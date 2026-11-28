@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -419,3 +420,49 @@ def test_splash_child_leaves_the_terminal_process_group() -> None:
         assert os.getpgid(handle.process.pid) != os.getpgrp()
     finally:
         stop(handle)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pass_fds is POSIX only")
+def test_splash_child_gets_the_read_end_it_inherits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The child's last argument names the one descriptor it inherits: the pipe's read end."""
+    monkeypatch.setattr(splash_mod, "_active_handle", None)
+    with (
+        patch("lilbee.runtime.splash._should_skip", return_value=False),
+        patch("lilbee.runtime.splash.subprocess.Popen") as popen,
+        patch("lilbee.runtime.splash.atexit.register"),
+    ):
+        handle = start()
+    assert handle is not None
+    handle.pipe.close()
+    (argv,), kwargs = popen.call_args
+    (read_fd,) = kwargs["pass_fds"]
+    assert argv[-1] == str(read_fd)
+
+
+_WINDOWS_HANDLE = 4242
+_WINDOWS_NEW_PROCESS_GROUP = 0x200
+
+
+def test_windows_splash_child_starts_in_its_own_process_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On Windows the child gets the pipe's handle and a new process group, away from Ctrl+C."""
+    msvcrt = MagicMock(name="msvcrt")
+    msvcrt.get_osfhandle.return_value = _WINDOWS_HANDLE
+    monkeypatch.setitem(sys.modules, "msvcrt", msvcrt)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(splash_mod.os, "set_handle_inheritable", MagicMock(), raising=False)
+    monkeypatch.setattr(splash_mod.subprocess, "STARTUPINFO", SimpleNamespace, raising=False)
+    monkeypatch.setattr(
+        splash_mod.subprocess,
+        "CREATE_NEW_PROCESS_GROUP",
+        _WINDOWS_NEW_PROCESS_GROUP,
+        raising=False,
+    )
+
+    pipe_ref, kwargs = splash_mod._spawn_args(7)
+
+    msvcrt.get_osfhandle.assert_called_once_with(7)
+    assert pipe_ref == str(_WINDOWS_HANDLE)
+    assert kwargs["creationflags"] == _WINDOWS_NEW_PROCESS_GROUP
+    assert kwargs["startupinfo"].lpAttributeList == {"handle_list": [_WINDOWS_HANDLE]}
