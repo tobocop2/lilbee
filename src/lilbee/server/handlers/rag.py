@@ -17,6 +17,7 @@ from lilbee.app.services import get_services
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_payload
 from lilbee.core.results import DocumentResult, group
+from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.store import ChunkType, EmbeddingEngineChangedError, EmbeddingModelMismatchError
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.roles import WorkerRole
@@ -361,22 +362,23 @@ async def _then_trailer(
     The trailer runs only on an answered turn, on the same response. A trailer
     that raises is logged and dropped here, so it never becomes an error frame
     that would replace an answer the client already has. A notes save that
-    failed before the answer is reported here, as an error after done.
+    failed before the answer is reported here, as the last frame of the
+    stream: the released obsidian-lilbee stops at any frame after done except
+    memory_extracted, so an earlier error would cost it the trailer.
     """
     record = _TurnRecord()
     async for frame in answer_stream(record):
         yield frame
+    if record.answered is not None:
+        try:
+            frames = await _memory_trailer(record.answered)
+        except Exception:
+            log.exception("a stream trailer failed after done; the answer is unaffected")
+            frames = []
+        for frame in frames:
+            yield frame
     if record.notes_unsaved is not None:
         yield sse_error(record.notes_unsaved.line, code=SseErrorCode.NOTES_NOT_SAVED)
-    if record.answered is None:
-        return
-    try:
-        frames = await _memory_trailer(record.answered)
-    except Exception:
-        log.exception("a stream trailer failed after done; the answer is unaffected")
-        return
-    for frame in frames:
-        yield frame
 
 
 def _mismatch_detail(exc: EmbeddingModelMismatchError) -> str | None:
@@ -598,6 +600,11 @@ _NOTES_NOT_SAVED = HealthWarning(
     message="The notes for this chat were not saved to its session.",
     remedy="Check that the disk has free space and the data folder is writable.",
 )
+_NOTES_LOCKED = HealthWarning(
+    code=WarningCode.NOTES_NOT_SAVED,
+    message="The notes for this chat were not saved to its session.",
+    remedy="Another process holds the notes. Try again in a moment.",
+)
 
 
 def _persist_summary(session_id: str | None, info: CompactionInfo | None) -> HealthWarning | None:
@@ -612,6 +619,9 @@ def _persist_summary(session_id: str | None, info: CompactionInfo | None) -> Hea
         get_services().session_store.set_summary(session_id, info.summary)
     except SessionNotFoundError:
         return None
+    except FileLockUnavailableError:
+        log.warning("The chat notes of session %s are locked", session_id, exc_info=True)
+        return _NOTES_LOCKED
     except OSError:
         log.warning("Could not save the chat notes for session %s", session_id, exc_info=True)
         return _NOTES_NOT_SAVED
