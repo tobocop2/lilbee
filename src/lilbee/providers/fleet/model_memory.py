@@ -456,16 +456,28 @@ def _safetensors_dtype_bytes(path: Path, size: int) -> dict[str, int] | None:
     return dtype_bytes
 
 
+def _spans_overlap(spans: list[tuple[int, int]]) -> bool:
+    """Whether any tensor range starts before the range that comes before it ends."""
+    reach = 0
+    for start, end in sorted(spans):
+        if start < reach:
+            return True
+        reach = end
+    return False
+
+
 def _header_layout(header: object) -> tuple[int, dict[str, int]] | None:
     """The data end and the bytes of each dtype in a safetensors header, or None when malformed.
 
-    The data end is the largest ``data_offsets`` end. A tensor that names no dtype counts
-    under the empty name.
+    The data end is the largest ``data_offsets`` end. A header whose tensor ranges overlap is
+    malformed: a whole file holds each byte once. A tensor that names no dtype counts under
+    the empty name.
     """
     if not isinstance(header, Mapping):
         return None
     data_end = 0
     dtype_bytes: dict[str, int] = {}
+    spans: list[tuple[int, int]] = []
     for name, entry in header.items():
         if name == _SAFETENSORS_METADATA_KEY:
             continue
@@ -476,10 +488,11 @@ def _header_layout(header: object) -> tuple[int, dict[str, int]] | None:
         if start is None or end is None or not 0 <= start <= end:
             return None
         data_end = max(data_end, end)
+        spans.append((start, end))
         dtype = entry.get(_SAFETENSORS_DTYPE_KEY)
         name_of_dtype = dtype if isinstance(dtype, str) else ""
         dtype_bytes[name_of_dtype] = dtype_bytes.get(name_of_dtype, 0) + end - start
-    return data_end, dtype_bytes
+    return None if _spans_overlap(spans) else (data_end, dtype_bytes)
 
 
 def _whole_safetensors(model_path: Path) -> tuple[int, dict[str, int]]:
