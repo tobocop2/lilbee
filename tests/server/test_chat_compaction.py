@@ -15,6 +15,7 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import WarningCode
+from lilbee.core.security import FileLockUnavailableError
 from lilbee.retrieval.query.compaction import (
     COMPACT_KEEP_RECENT,
     HISTORY_TOKEN_BUDGET_FRACTION,
@@ -23,7 +24,7 @@ from lilbee.retrieval.query.compaction import (
     summary_messages,
 )
 from lilbee.retrieval.query.searcher import RagContext
-from lilbee.runtime.progress.types import SseErrorCode
+from lilbee.runtime.progress.types import SseErrorCode, SseEvent
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalStreamEvent,
     ContentBlockDelta,
@@ -35,6 +36,7 @@ from lilbee.server.chat_dispatch.canonical import (
     TextDelta,
 )
 from lilbee.server.handlers import rag as _rag
+from lilbee.server.handlers.sse import sse_event
 from lilbee.server.models import ChatRequest, CompactionInfo
 from lilbee.sessions import SessionNotFoundError
 from tests.server.conftest import parse_sse_events
@@ -203,6 +205,19 @@ class TestPersistSummary:
         assert warning.code == WarningCode.NOTES_NOT_SAVED
         assert any("s1" in r.getMessage() and r.exc_info for r in caplog.records)
 
+    def test_a_lock_timeout_returns_a_warning_that_names_the_lock(
+        self, mock_svc, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(cfg, "sessions_enabled", True)
+        mock_svc.session_store.set_summary.side_effect = _lock_timeout()
+
+        warning = _rag._persist_summary("s1", CompactionInfo(summary="n", condensed=1, stranded=0))
+
+        assert warning is not None
+        assert warning.code == WarningCode.NOTES_NOT_SAVED
+        assert "another process" in warning.line.lower()
+        assert "disk" not in warning.line.lower()
+
     def test_an_error_other_than_a_disk_error_still_raises(self, mock_svc, monkeypatch) -> None:
         monkeypatch.setattr(cfg, "sessions_enabled", True)
         mock_svc.session_store.set_summary.side_effect = RuntimeError("a bug")
@@ -215,7 +230,11 @@ def _disk_full() -> OSError:
     return OSError(errno.ENOSPC, "No space left on device")
 
 
-def _compacting_turn(mock_svc, monkeypatch) -> None:
+def _lock_timeout() -> FileLockUnavailableError:
+    return FileLockUnavailableError("another lilbee process held the lock on s1.json")
+
+
+def _compacting_turn(mock_svc, monkeypatch, failure: OSError | None = None) -> None:
     """Set up a turn that folds its history and then fails to save the notes."""
     monkeypatch.setattr(cfg, "chat_compaction", True)
     monkeypatch.setattr(cfg, "chat_n_ctx_target", 2048)
@@ -223,7 +242,7 @@ def _compacting_turn(mock_svc, monkeypatch) -> None:
     mock_svc.searcher.summarize_history.return_value = CompactionResult(
         summary="the notes", condensed=6, stranded=0
     )
-    mock_svc.session_store.set_summary.side_effect = _disk_full()
+    mock_svc.session_store.set_summary.side_effect = failure or _disk_full()
 
 
 class TestFailedNotesSave:
@@ -247,7 +266,8 @@ class TestFailedNotesSave:
         events = parse_sse_events("".join(frames).encode())
         names = [name for name, _ in events]
         assert names.count("error") == 1
-        assert names.index("token") < names.index("done") < names.index("error")
+        assert names[-2:] == ["done", "error"]
+        assert names.index("token") < names.index("done")
         tokens = "".join(data["token"] for name, data in events if name == "token")
         assert tokens == "hi"
         error = dict(events)["error"]
@@ -266,7 +286,97 @@ class TestFailedNotesSave:
         ]
 
         names = [name for name, _ in parse_sse_events("".join(frames).encode())]
-        assert names.index("done") < names.index("error")
+        assert names[-2:] == ["done", "error"]
+
+    async def test_stream_sends_the_error_after_every_trailer_frame(
+        self, mock_svc, monkeypatch
+    ) -> None:
+        """A client that stops at the first frame it does not know after done must
+        still read the memory frame, so the error comes last."""
+        _compacting_turn(mock_svc, monkeypatch)
+        monkeypatch.setattr(
+            _rag, "dispatch_chat_stream", lambda req: _async_stream(_events_from(["hi"]))
+        )
+
+        async def _trailer(_turn: object) -> list[str]:
+            return [sse_event(SseEvent.MEMORY_EXTRACTED, {"count": 1, "items": []})]
+
+        monkeypatch.setattr(_rag, "_memory_trailer", _trailer)
+
+        frames = [
+            frame
+            async for frame in _rag.chat_stream(
+                "q", history=_msgs(40), top_k=0, summary="", session_id="s1"
+            )
+        ]
+
+        names = [name for name, _ in parse_sse_events("".join(frames).encode())]
+        assert names.index("token") < names.index("done")
+        assert names[names.index("done") :] == ["done", "memory_extracted", "error"]
+
+    async def test_stream_names_a_held_lock_not_a_full_disk(self, mock_svc, monkeypatch) -> None:
+        _compacting_turn(mock_svc, monkeypatch, _lock_timeout())
+        monkeypatch.setattr(
+            _rag, "dispatch_chat_stream", lambda req: _async_stream(_events_from(["hi"]))
+        )
+
+        frames = [
+            frame
+            async for frame in _rag.chat_stream(
+                "q", history=_msgs(40), top_k=0, summary="", session_id="s1"
+            )
+        ]
+
+        error = dict(parse_sse_events("".join(frames).encode()))["error"]
+        assert error["code"] == SseErrorCode.NOTES_NOT_SAVED
+        assert "another process" in error["message"].lower()
+        assert "disk" not in error["message"].lower()
+
+    async def test_stream_names_a_full_disk_not_a_held_lock(self, mock_svc, monkeypatch) -> None:
+        _compacting_turn(mock_svc, monkeypatch)
+        monkeypatch.setattr(
+            _rag, "dispatch_chat_stream", lambda req: _async_stream(_events_from(["hi"]))
+        )
+
+        frames = [
+            frame
+            async for frame in _rag.chat_stream(
+                "q", history=_msgs(40), top_k=0, summary="", session_id="s1"
+            )
+        ]
+
+        error = dict(parse_sse_events("".join(frames).encode()))["error"]
+        assert "disk" in error["message"].lower()
+        assert "another process" not in error["message"].lower()
+
+    async def test_plain_chat_names_a_held_lock_not_a_full_disk(
+        self, mock_svc, monkeypatch
+    ) -> None:
+        _compacting_turn(mock_svc, monkeypatch, _lock_timeout())
+        response = MagicMock()
+        response.content = [TextBlock(text="an answer")]
+        monkeypatch.setattr(_rag, "dispatch_chat", lambda req: response)
+
+        result = await _rag.chat("q", history=_msgs(40), top_k=0, summary="", session_id="s1")
+
+        (warning,) = result.warnings
+        assert warning.code == WarningCode.NOTES_NOT_SAVED
+        assert "another process" in warning.line.lower()
+        assert "disk" not in warning.line.lower()
+
+    async def test_plain_chat_names_a_full_disk_not_a_held_lock(
+        self, mock_svc, monkeypatch
+    ) -> None:
+        _compacting_turn(mock_svc, monkeypatch)
+        response = MagicMock()
+        response.content = [TextBlock(text="an answer")]
+        monkeypatch.setattr(_rag, "dispatch_chat", lambda req: response)
+
+        result = await _rag.chat("q", history=_msgs(40), top_k=0, summary="", session_id="s1")
+
+        (warning,) = result.warnings
+        assert "disk" in warning.line.lower()
+        assert "another process" not in warning.line.lower()
 
     async def test_plain_chat_answers_with_a_notes_warning(self, mock_svc, monkeypatch) -> None:
         _compacting_turn(mock_svc, monkeypatch)
