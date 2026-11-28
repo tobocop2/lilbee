@@ -81,6 +81,21 @@ ANSWERS_OK = {
     "/setup/crawler",
 }
 
+# Routes that answer with a server-sent event stream.
+STREAMS = {
+    "/api/add",
+    "/api/add/upload",
+    "/api/ask/stream",
+    "/api/chat/stream",
+    "/api/crawl",
+    "/api/import",
+    "/api/models/pull",
+    "/api/sync",
+    "/api/wiki/generate/{slug:path}",
+    "/api/wiki/synthesize",
+    "/setup/crawler",
+}
+
 EXPECTED = (
     dict.fromkeys(CREATES_AN_ITEM | UNDECIDED, CREATED) | dict.fromkeys(ANSWERS_OK, OK) | EXPLICIT
 )
@@ -146,6 +161,13 @@ class TestCensus:
             assert sorted(c for c in responses if c.startswith("2")) == [str(code)], path
             checked += 1
         assert checked == len(EXPECTED) - len(UNDECIDED)
+
+    @pytest.mark.parametrize("path", sorted(STREAMS))
+    def test_openapi_lists_the_event_stream_type_for_each_stream(self, client, path):
+        schema = client.app.openapi_schema.to_schema()
+        key = path.replace(":str", "").replace(":path", "")
+        content = schema["paths"][key]["post"]["responses"][str(OK)]["content"]
+        assert list(content) == [EVENT_STREAM]
 
 
 class TestStreamingRoutesAnswer200:
