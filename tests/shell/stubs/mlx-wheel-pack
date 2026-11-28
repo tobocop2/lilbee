@@ -50,6 +50,8 @@ with zipfile.ZipFile(path, "w") as archive:
         info = zipfile.ZipInfo(name)
         info.external_attr = ((0o777 if name.endswith("server") else 0o666) & ~umask) << 16
         archive.writestr(info, text)
-    archive.writestr(f"{dist}/RECORD", "".join(f"{name},,\n" for name in files) + f"{dist}/RECORD,,\n")
+    record = zipfile.ZipInfo(f"{dist}/RECORD")
+    record.external_attr = (0o666 & ~umask) << 16
+    archive.writestr(record, "".join(f"{name},,\n" for name in files) + f"{dist}/RECORD,,\n")
 PY
 echo "WHEEL $1/${name}"
