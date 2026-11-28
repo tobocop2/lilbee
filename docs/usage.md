@@ -761,7 +761,8 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
   into notes and the session cannot save them (for example, on a full disk),
   the client still gets the answer. `/api/chat` adds a warning with the code
   `notes_not_saved` to `warnings`. `/api/chat/stream` sends an `error` event
-  with the same `code` after `done`. The server log holds the full error.
+  with the same `code` as the last event of the stream, after `done` and after
+  any `memory_extracted` event. The server log holds the full error.
 - **A refused embedding role answers 400.** If the saved placement refuses the
   embedding role, `GET /api/search` answers 400 with the reason in the
   body. Earlier versions answered 503. Other search failures still answer 503.

@@ -292,7 +292,8 @@ async def chat_stream_route(data: ChatRequest) -> Stream:
     """Streaming SSE version of chat with conversation history.
 
     If the session cannot save the turn's notes, the answer still streams, and an
-    ``error`` event with the code ``notes_not_saved`` follows ``done``.
+    ``error`` event with the code ``notes_not_saved`` ends the stream, after
+    ``done`` and any ``memory_extracted`` event.
     """
     await _acquire_chat_lock_or_raise()
     history: list[ChatMessageDict] = [
