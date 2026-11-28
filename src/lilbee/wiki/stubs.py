@@ -368,9 +368,8 @@ def _rebuild(
     # incremental pass would derive an empty index. Rebuild in full to seed
     # the table; incremental passes maintain it from there.
     if sources is None or not store.has_wiki_mentions():
-        store.clear_wiki_mentions()
-        all_sources = {record["filename"] for record in store.get_sources()}
-        _write_source_mentions(store, extractor, _corpus_chunks(store), all_sources, cap)
+        by_source = _mention_rows_by_source(extractor.extract(_corpus_chunks(store)), cap)
+        store.replace_all_wiki_mentions([row for rows in by_source.values() for row in rows])
         stubs = _stubs_from_mention_rows(store.wiki_mention_rows(), config, cap)
     else:
         previous = load_stub_index(config)

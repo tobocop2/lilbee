@@ -1,0 +1,252 @@
+"""A full rebuild of the wiki mention table replaces it in one commit."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from lilbee.core.config import WIKI_MENTIONS_TABLE, cfg
+from lilbee.data.store import SourceType, Store
+from lilbee.data.store.schema import _wiki_mentions_schema
+from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
+from lilbee.wiki.stubs import _rebuild
+from tests.test_store import _make_records, _mention
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(wiki_isolated_env: Path):
+    yield wiki_isolated_env
+
+
+@pytest.fixture()
+def store(tmp_path):
+    return Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb_test"}))
+
+
+def _entity(slug: str, source: str) -> ExtractedEntity:
+    return ExtractedEntity(
+        slug=slug,
+        kind=EntityKind.ENTITY,
+        label=slug.title(),
+        type_hint="ORG",
+        chunk_refs=(ChunkRef(source=source, chunk_index=0),),
+    )
+
+
+def _slugs(store: Store) -> set[str]:
+    return {row["slug"] for row in store.wiki_mention_rows()}
+
+
+@pytest.fixture()
+def seeded(store):
+    """A store with three sources and an old mention row for each."""
+    store.add_chunks(_make_records(3))
+    for n in range(3):
+        name = f"doc{n}.md"
+        store.upsert_source(name, f"hash {n}", 1, SourceType.DOCUMENT)
+        store.replace_wiki_mentions_for_source(name, [_mention(f"old{n}", name, 2, [0])])
+    return store
+
+
+class _Extractor:
+    """An extractor that runs *during* *probe* and names one new subject per source."""
+
+    def __init__(self, probe=None, fail: Exception | None = None):
+        self.probe = probe
+        self.fail = fail
+
+    def extract(self, chunks):
+        if self.probe is not None:
+            self.probe()
+        if self.fail is not None:
+            raise self.fail
+        return [_entity(f"new{c.source[3]}", c.source) for c in chunks]
+
+
+class TestReplaceAllWikiMentions:
+    def test_replaces_every_row_and_drops_a_source_that_names_nothing(self, seeded):
+        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+
+        assert _slugs(seeded) == {"fresh"}
+
+    def test_empty_rows_empty_the_table(self, seeded):
+        seeded.replace_all_wiki_mentions([])
+
+        assert seeded.wiki_mention_rows() == []
+        assert seeded.has_wiki_mentions() is False
+
+    def test_an_emptied_table_keeps_its_schema_and_accepts_later_writes(self, seeded):
+        seeded.replace_all_wiki_mentions([])
+
+        table = seeded.open_table(WIKI_MENTIONS_TABLE)
+        assert table is not None
+        assert table.schema.names == _wiki_mentions_schema().names
+        seeded.replace_wiki_mentions_for_source("doc1.md", [_mention("again", "doc1.md", 1, [0])])
+        assert _slugs(seeded) == {"again"}
+        seeded.replace_all_wiki_mentions([_mention("whole", "doc2.md", 1, [0])])
+        assert _slugs(seeded) == {"whole"}
+
+    def test_empty_rows_create_the_table_on_a_cold_store(self, store):
+        store.replace_all_wiki_mentions([])
+
+        assert store.wiki_mention_rows() == []
+        store.add_chunks(_make_records(1))
+        store.upsert_source("doc0.md", "h", 1, SourceType.DOCUMENT)
+        store.replace_wiki_mentions_for_source("doc0.md", [_mention("a", "doc0.md", 1, [0])])
+        assert _slugs(store) == {"a"}
+
+    def test_creates_the_table_on_a_cold_store(self, store):
+        store.add_chunks(_make_records(1))
+        store.upsert_source("doc0.md", "h", 1, SourceType.DOCUMENT)
+
+        store.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+
+        assert _slugs(store) == {"fresh"}
+
+    def test_a_failed_write_keeps_the_old_rows(self, seeded, monkeypatch):
+        def fail(*args, **kwargs):
+            raise RuntimeError("write failed")
+
+        monkeypatch.setattr(seeded, "_ensure_ids_unlocked", fail)
+
+        with pytest.raises(RuntimeError, match="write failed"):
+            seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+
+        assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+
+class TestFullRebuildIsAtomic:
+    def test_a_reader_during_extraction_sees_the_old_mentions(self, seeded):
+        seen: list[set[str]] = []
+        extractor = _Extractor(probe=lambda: seen.append(_slugs(seeded)))
+
+        _rebuild(seeded, cfg, extractor, None)  # type: ignore[arg-type]
+
+        assert seen == [{"old0", "old1", "old2"}]
+        assert _slugs(seeded) == {"new0", "new1", "new2"}
+
+    def test_a_rebuild_that_names_nothing_leaves_an_empty_table_that_still_accepts_writes(
+        self, seeded
+    ):
+        class _Nothing:
+            def extract(self, chunks):
+                return []
+
+        _rebuild(seeded, cfg, _Nothing(), None)  # type: ignore[arg-type]
+
+        assert seeded.wiki_mention_rows() == []
+        assert seeded.has_wiki_mentions() is False
+        seeded.replace_wiki_mentions_for_source("doc0.md", [_mention("a", "doc0.md", 1, [0])])
+        assert _slugs(seeded) == {"a"}
+
+    def test_a_failed_extraction_keeps_the_old_mentions(self, seeded):
+        extractor = _Extractor(fail=RuntimeError("extractor down"))
+
+        with pytest.raises(RuntimeError, match="extractor down"):
+            _rebuild(seeded, cfg, extractor, None)  # type: ignore[arg-type]
+
+        assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+    def test_a_write_that_fails_partway_keeps_the_old_mentions(self, seeded, monkeypatch):
+        def fail(*args, **kwargs):
+            raise RuntimeError("write failed")
+
+        monkeypatch.setattr(seeded, "_ensure_ids_unlocked", fail)
+
+        with pytest.raises(RuntimeError, match="write failed"):
+            _rebuild(seeded, cfg, _Extractor(), None)  # type: ignore[arg-type]
+
+        assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+
+class _Db:
+    """The store's connection with the table swap observed, or made to fail."""
+
+    def __init__(self, db, events: list[str], fail: Exception | None = None):
+        self._db = db
+        self._events = events
+        self._fail = fail
+
+    def create_table(self, *args, **kwargs):
+        self._events.append("overwrite")
+        if self._fail is not None:
+            raise self._fail
+        return self._db.create_table(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
+class TestTheOverwriteItself:
+    def test_the_overwrite_runs_under_the_write_lock(self, seeded, monkeypatch):
+        events: list[str] = []
+        real = seeded.get_db()
+
+        @contextmanager
+        def _lock(_dir, _timeout):
+            events.append("lock")
+            try:
+                yield
+            finally:
+                events.append("unlock")
+
+        monkeypatch.setattr("lilbee.data.store.core.write_lock", _lock)
+        monkeypatch.setattr(seeded, "get_db", lambda: _Db(real, events))
+
+        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+
+        assert events == ["lock", "overwrite", "unlock"]
+        assert _slugs(seeded) == {"fresh"}
+
+    def test_a_failed_overwrite_keeps_the_old_rows(self, seeded, monkeypatch):
+        events: list[str] = []
+        real = seeded.get_db()
+        broken = _Db(real, events, RuntimeError("overwrite failed"))
+        monkeypatch.setattr(seeded, "get_db", lambda: broken)
+
+        with pytest.raises(RuntimeError, match="overwrite failed"):
+            seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+
+        assert events == ["overwrite"]
+        assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+    def test_a_rebuild_whose_overwrite_fails_keeps_the_old_mentions(self, seeded, monkeypatch):
+        events: list[str] = []
+        real = seeded.get_db()
+        broken = _Db(real, events, RuntimeError("overwrite failed"))
+        monkeypatch.setattr(seeded, "get_db", lambda: broken)
+
+        with pytest.raises(RuntimeError, match="overwrite failed"):
+            _rebuild(seeded, cfg, _Extractor(), None)  # type: ignore[arg-type]
+
+        assert events == ["overwrite"]
+        assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+
+class _OneWideEntity:
+    """An extractor that finds one subject named by five chunks of one source."""
+
+    def extract(self, chunks):
+        refs = tuple(ChunkRef(source="doc0.md", chunk_index=i) for i in range(5))
+        return [
+            ExtractedEntity(
+                slug="wide",
+                kind=EntityKind.ENTITY,
+                label="Wide",
+                type_hint="ORG",
+                chunk_refs=refs,
+            )
+        ]
+
+
+class TestFullRebuildCapsChunkIndices:
+    def test_the_stored_indices_stop_at_the_cap_and_the_count_does_not(self, seeded):
+        config = cfg.model_copy(update={"wiki_stub_max_chunk_refs": 2})
+
+        _rebuild(seeded, config, _OneWideEntity(), None)  # type: ignore[arg-type]
+
+        (row,) = seeded.wiki_mention_rows()
+        assert row["mention_count"] == 5
+        assert row["chunk_indices"] == [0, 1]
