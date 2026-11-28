@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -438,10 +439,6 @@ def test_splash_child_gets_the_read_end_it_inherits(monkeypatch: pytest.MonkeyPa
     assert argv[-1] == str(read_fd)
 
 
-class _FakeStartupInfo:
-    lpAttributeList: dict[str, list[int]]
-
-
 _WINDOWS_HANDLE = 4242
 _WINDOWS_NEW_PROCESS_GROUP = 0x200
 
@@ -455,7 +452,7 @@ def test_windows_splash_child_starts_in_its_own_process_group(
     monkeypatch.setitem(sys.modules, "msvcrt", msvcrt)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(splash_mod.os, "set_handle_inheritable", MagicMock(), raising=False)
-    monkeypatch.setattr(splash_mod.subprocess, "STARTUPINFO", _FakeStartupInfo, raising=False)
+    monkeypatch.setattr(splash_mod.subprocess, "STARTUPINFO", SimpleNamespace, raising=False)
     monkeypatch.setattr(
         splash_mod.subprocess,
         "CREATE_NEW_PROCESS_GROUP",
