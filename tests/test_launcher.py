@@ -369,11 +369,13 @@ def test_interrupt_in_splash_start_ends_quietly_with_130(
 def test_interrupt_in_cli_import_ends_quietly_with_130_and_shows_cursor(
     monkeypatch: pytest.MonkeyPatch, _no_completion_env: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Ctrl+C in the CLI import stops the splash, then exits 130 with the cursor shown."""
-    _, _, stop_spy = _patch_app_and_splash(monkeypatch)
+    """Ctrl+C in the CLI import stops the splash it started, exits 130 and shows the cursor."""
+    _, start_spy, stop_spy = _patch_app_and_splash(monkeypatch)
+    handle = Mock(name="splash handle")
+    start_spy.return_value = handle
     monkeypatch.setitem(sys.modules, "lilbee.cli", _InterruptOnImport())
     monkeypatch.setattr(sys, "argv", ["lilbee"])
 
     assert _status_of_main() == INTERRUPTED_EXIT_STATUS
     assert capsys.readouterr().err == _CURSOR_SHOW
-    stop_spy.assert_called_once()
+    stop_spy.assert_called_once_with(handle)
