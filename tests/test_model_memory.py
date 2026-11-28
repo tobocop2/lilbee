@@ -428,6 +428,18 @@ class TestInstalledEncoder:
         estimate = mm.estimate_installed_encoder(tmp_path, charge=charge)
         assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
 
+    @pytest.mark.parametrize("charge", [_FULL, _HALF], ids=["float32-launch", "float16-launch"])
+    def test_a_header_of_overlapping_ranges_with_no_data_is_unknown(
+        self, tmp_path: Path, charge: mm.EncoderCharge
+    ) -> None:
+        header = {
+            name: {"dtype": "F32", "shape": [4000], "data_offsets": [0, 4000]}
+            for name in ("a", "b")
+        }
+        (tmp_path / "model.safetensors").write_bytes(_safetensors(header, 0))
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=charge)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
     def test_tensors_that_touch_and_an_empty_tensor_are_whole(self, tmp_path: Path) -> None:
         header = {
             "late": _tensor(6, 10) | {"dtype": "F32"},
