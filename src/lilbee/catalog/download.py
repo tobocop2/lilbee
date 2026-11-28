@@ -65,8 +65,17 @@ log = logging.getLogger(__name__)
 PROJECTOR_LISTING_TIMEOUT = 3.0
 
 
-def gated_repo_message(hf_repo: str) -> str:
-    """The one text every surface shows when a HuggingFace repo needs a login."""
+def gated_repo_message(hf_repo: str, *, token_set: bool = False) -> str:
+    """The one text every surface shows when a HuggingFace repo refuses the caller.
+
+    With a token set, a login is no help: the token has no access, so the text
+    sends the user to the repo page instead.
+    """
+    if token_set:
+        return (
+            f"{hf_repo} is gated, and your HuggingFace token has no access to it. "
+            "Request access on the repo page."
+        )
     return (
         f"{hf_repo} requires HuggingFace authentication. "
         "Run `lilbee login`, run `/login` in the TUI, or set the HF_TOKEN variable. "
@@ -451,7 +460,9 @@ def _hf_download_or_translate(entry: CatalogModel, config: DownloadConfig) -> Pa
     except TaskCancelledError:
         raise
     except GatedRepoError:
-        raise PermissionError(gated_repo_message(entry.hf_repo)) from None
+        raise PermissionError(
+            gated_repo_message(entry.hf_repo, token_set=bool(config.token))
+        ) from None
     except RepositoryNotFoundError:
         raise RuntimeError(f"Repository {entry.hf_repo!r} not found on HuggingFace.") from None
     except EntryNotFoundError:
@@ -882,7 +893,7 @@ def _model_info(hf_repo: str, timeout: float) -> "ModelInfo":
     try:
         return HfApi().model_info(hf_repo, timeout=timeout, token=token)
     except GatedRepoError as exc:
-        raise PermissionError(gated_repo_message(hf_repo)) from exc
+        raise PermissionError(gated_repo_message(hf_repo, token_set=bool(token))) from exc
     except RepositoryNotFoundError as exc:
         if token:
             reason = (
@@ -1122,7 +1133,7 @@ def fetch_remote_file(hf_repo: str, filename: str) -> RemoteFile:
     except RemoteEntryNotFoundError:
         raise RuntimeError(_missing_file_message(hf_repo, filename)) from None
     except GatedRepoError:
-        raise PermissionError(gated_repo_message(hf_repo)) from None
+        raise PermissionError(gated_repo_message(hf_repo, token_set=bool(hf_token()))) from None
     except Exception:
         return RemoteFile(size=_SIZE_UNKNOWN, blob=None)
     return RemoteFile(size=size or _SIZE_UNKNOWN, blob=blob)
