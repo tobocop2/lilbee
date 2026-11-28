@@ -2876,7 +2876,17 @@ class TestReadGgufMetadata:
         from lilbee.providers.gguf_meta import read_gguf_metadata
 
         _stub_gguf_parser(monkeypatch, {"general.architecture": ("llama", _GGUF_STRING)})
-        assert read_gguf_metadata(tmp_path / "gone.gguf") == {"architecture": "llama"}
+        model = tmp_path / "gone.gguf"
+        model.write_bytes(b"GGUF")
+        real_stat = Path.stat
+
+        def _stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if self == model:
+                raise OSError("no stat")
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", _stat)
+        assert read_gguf_metadata(model) == {"architecture": "llama"}
 
     def test_caches_by_path_and_mtime(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -4166,7 +4176,9 @@ def test_parser_kv_skips_array_fields(tmp_path: Path, monkeypatch: pytest.Monkey
         "lilbee.providers.fleet.proc.run_bounded",
         lambda *a, **k: (_json.dumps(payload), 0),
     )
-    kv = gguf_meta._kv_via_parser(tmp_path / "model.gguf")
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    kv = gguf_meta._kv_via_parser(model)
     assert kv is not None
     assert "tokenizer.ggml.tokens" not in kv
     assert kv["general.architecture"].text == "qwen3"

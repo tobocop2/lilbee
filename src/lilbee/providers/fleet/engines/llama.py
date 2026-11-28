@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF, SUPPORTED_ARCHS
-from lilbee.catalog.header_probe import GGUF_MAGIC
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
 from lilbee.providers.fleet.adapters import (
@@ -203,15 +202,6 @@ def pack_backend(host: HostCaps) -> str:
     return _CPU_PACK
 
 
-def starts_with_gguf_magic(path: Path) -> bool:
-    """Whether the file opens with the GGUF magic; the registry stores blobs with no suffix."""
-    try:
-        with path.open("rb") as handle:
-            return handle.read(len(GGUF_MAGIC)) == GGUF_MAGIC
-    except OSError:
-        return False
-
-
 class LlamaCppAdapter:
     """llama-server behind the engine contract."""
 
@@ -320,8 +310,6 @@ class LlamaCppAdapter:
         return frozenset({RoleTarget.GPU})
 
     def model_meta(self, path: Path) -> dict[str, str] | None:
-        if not starts_with_gguf_magic(path):
-            return None
         return read_gguf_metadata(path)
 
     def assert_loadable(self, repo: str, filename: str, token: HfToken) -> None:
