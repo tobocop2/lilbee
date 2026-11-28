@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from unittest.mock import MagicMock, call, patch
 
@@ -365,6 +366,42 @@ async def test_compaction_survives_the_session_being_deleted_mid_chat(sessions):
             # Must not raise.
             screen._compact_history(screen._session_id, screen._conversation_generation)
         assert screen._summary == "NOTES"
+
+
+async def test_compaction_survives_a_failed_notes_save(sessions):
+    """A full disk on the notes save shows the save toast and keeps the fold."""
+    cfg.chat_compaction = True
+    cfg.chat_n_ctx_target = 512
+    session_id = sessions.create(model_ref=cfg.chat_model, scope="both")
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        screen._session_id = session_id
+        screen._history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 1200} for i in range(6)
+        ]
+        with (
+            patch.object(
+                get_services().searcher,
+                "summarize_history",
+                return_value=CompactionResult(summary="NOTES", condensed=4, stranded=0),
+            ),
+            patch.object(sessions, "set_summary", side_effect=OSError("disk full")),
+            patch.object(screen, "notify") as notify,
+            patch.object(screen, "_on_history_compacted") as compacted,
+        ):
+            # The chat worker's thread: the toast is posted to the UI thread,
+            # which Textual refuses from the UI thread itself.
+            await asyncio.to_thread(
+                screen._compact_history, screen._session_id, screen._conversation_generation
+            )
+        assert notify.call_args_list == [
+            call(msg.SESSIONS_SAVE_FAILED.format(error="disk full"), severity="error")
+        ]
+        compacted.assert_called_once_with(4, 0)
+        assert screen._summary == "NOTES"
+        assert len(screen._history) < 6
+        assert sessions.get(session_id).summary == ""
 
 
 async def test_compaction_marks_the_log_where_the_model_s_memory_becomes_a_summary(sessions):
