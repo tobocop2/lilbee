@@ -1439,7 +1439,10 @@ never drifts from the code.
 
 Extras exist only on a `pip` or `uv` install. If you installed a bundled build
 (standalone binary, Homebrew, AUR, Nix, Docker, Flatpak, Snap, Scoop) all three
-are already inside it and none of this applies to you.
+are already inside it and none of this applies to you. If a bundled build
+reports a missing engine, install it again: `brew reinstall lilbee` on
+Homebrew, `npm install -g lilbee` on npm, or a fresh download of the
+standalone binary.
 
 The model engine is not an extra. Run `lilbee engine install` to get the
 `llama-server` that runs your models, or let lilbee install it the first time a
