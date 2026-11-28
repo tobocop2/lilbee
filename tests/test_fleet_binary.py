@@ -569,7 +569,8 @@ def test_install_hint_commands_are_documented(monkeypatch) -> None:
     monkeypatch.setattr(first_use, "pack_lock", lambda: (None, "cell"))
     # The hint quotes each command in single quotes, whatever program it runs.
     hint_commands = set(re.findall(r"'([^']+)'", engine_install_hint(bundled=False)))
-    assert {"lilbee engine install", "brew reinstall lilbee", "npm install -g lilbee"} <= hint_commands
+    named = {"lilbee engine install", "brew reinstall lilbee", "npm install -g lilbee"}
+    assert named <= hint_commands
 
     root = Path(__file__).resolve().parents[1]
     for doc in ("docs/install.md", "docs/usage.md"):
