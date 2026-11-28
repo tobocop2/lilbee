@@ -413,7 +413,11 @@ class AskResponse(BaseModel):
     dropped_sources: list[CleanedChunk] = Field(default_factory=list)
     """Chunks the budget fit shed, so a client can say what was trimmed."""
     warnings: list[HealthWarning] = Field(default_factory=list)
-    """Search steps that failed, so a client can say the answer used fewer matches."""
+    """Search steps that failed, so a client can say the answer used fewer matches.
+
+    On /api/chat, a ``notes_not_saved`` entry says the turn's notes did not reach
+    the session; the answer and ``compaction`` still stand.
+    """
 
 
 class SetModelResponse(BaseModel):

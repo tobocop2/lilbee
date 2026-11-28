@@ -757,6 +757,11 @@ lilbee --json wiki wipe --yes                  # delete every generated page and
   `search` tool returns `warnings` in its structured result. The first search
   after the engine pack installs on a computer with a GPU the pack cannot use
   carries one more warning, with the code `gpu_not_served`, once.
+- **A failed notes save keeps the answer.** When a chat turn folds older turns
+  into notes and the session cannot save them (for example, on a full disk),
+  the client still gets the answer. `/api/chat` adds a warning with the code
+  `notes_not_saved` to `warnings`. `/api/chat/stream` sends an `error` event
+  with the same `code` after `done`. The server log holds the full error.
 - **A refused embedding role answers 400.** If the saved placement refuses the
   embedding role, `GET /api/search` answers 400 with the reason in the
   body. Earlier versions answered 503. Other search failures still answer 503.
