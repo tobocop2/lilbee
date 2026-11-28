@@ -2408,14 +2408,7 @@ class ChatScreen(Screen[None]):
         if opened and session_id and summary:
             # Sessions went on mid-chat: the fold of this turn had no session to
             # save its notes to, so they join the session this turn opened.
-            try:
-                with contextlib.suppress(SessionNotFoundError):
-                    get_services().session_store.set_summary(session_id, summary)
-            except OSError as exc:
-                log.warning("Could not save the notes of the earlier turns", exc_info=True)
-                call_from_thread(
-                    self, self.notify, msg.SESSIONS_SAVE_FAILED.format(error=exc), severity="error"
-                )
+            self._save_notes(session_id, summary)
         # No trim here: the next turn compacts before it builds its prompt, so
         # trimming now would drop turns without folding them in.
         self._save_assistant_turn(session_id, turn.answer, turn.source_refs)
@@ -2519,9 +2512,23 @@ class ChatScreen(Screen[None]):
             # next user turn reopens one and re-summarizes from there. The
             # toggle is re-checked because the fold keeps working in memory
             # after sessions go off, but must not reach the disk.
-            with contextlib.suppress(SessionNotFoundError):
-                get_services().session_store.set_summary(session_id, result.summary)
+            self._save_notes(session_id, result.summary)
         call_from_thread(self, self._on_history_compacted, result.condensed, result.stranded)
+
+    def _save_notes(self, session_id: str, summary: str) -> None:
+        """Save *summary* as *session_id*'s notes, telling the user when the save fails.
+
+        A session deleted mid-chat is ignored. A failed write (a full disk)
+        keeps the notes in memory only. Worker thread.
+        """
+        try:
+            with contextlib.suppress(SessionNotFoundError):
+                get_services().session_store.set_summary(session_id, summary)
+        except OSError as exc:
+            log.warning("Could not save the notes of the earlier turns", exc_info=True)
+            call_from_thread(
+                self, self.notify, msg.SESSIONS_SAVE_FAILED.format(error=exc), severity="error"
+            )
 
     def _set_compacting(self, compacting: bool) -> None:
         """Flip the chip into (or out of) its condensing state. Main thread only."""
