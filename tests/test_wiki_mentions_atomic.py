@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -158,3 +159,94 @@ class TestFullRebuildIsAtomic:
             _rebuild(seeded, cfg, _Extractor(), None)  # type: ignore[arg-type]
 
         assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+
+class _Db:
+    """The store's connection with the table swap observed, or made to fail."""
+
+    def __init__(self, db, events: list[str], fail: Exception | None = None):
+        self._db = db
+        self._events = events
+        self._fail = fail
+
+    def create_table(self, *args, **kwargs):
+        self._events.append("overwrite")
+        if self._fail is not None:
+            raise self._fail
+        return self._db.create_table(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
+class TestTheOverwriteItself:
+    def test_the_overwrite_runs_under_the_write_lock(self, seeded, monkeypatch):
+        events: list[str] = []
+        real = seeded.get_db()
+
+        @contextmanager
+        def _lock(_dir, _timeout):
+            events.append("lock")
+            try:
+                yield
+            finally:
+                events.append("unlock")
+
+        monkeypatch.setattr("lilbee.data.store.core.write_lock", _lock)
+        monkeypatch.setattr(seeded, "get_db", lambda: _Db(real, events))
+
+        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+
+        assert events == ["lock", "overwrite", "unlock"]
+        assert _slugs(seeded) == {"fresh"}
+
+    def test_a_failed_overwrite_keeps_the_old_rows(self, seeded, monkeypatch):
+        events: list[str] = []
+        real = seeded.get_db()
+        broken = _Db(real, events, RuntimeError("overwrite failed"))
+        monkeypatch.setattr(seeded, "get_db", lambda: broken)
+
+        with pytest.raises(RuntimeError, match="overwrite failed"):
+            seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+
+        assert events == ["overwrite"]
+        assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+    def test_a_rebuild_whose_overwrite_fails_keeps_the_old_mentions(self, seeded, monkeypatch):
+        events: list[str] = []
+        real = seeded.get_db()
+        broken = _Db(real, events, RuntimeError("overwrite failed"))
+        monkeypatch.setattr(seeded, "get_db", lambda: broken)
+
+        with pytest.raises(RuntimeError, match="overwrite failed"):
+            _rebuild(seeded, cfg, _Extractor(), None)  # type: ignore[arg-type]
+
+        assert events == ["overwrite"]
+        assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+
+class _OneWideEntity:
+    """An extractor that finds one subject named by five chunks of one source."""
+
+    def extract(self, chunks):
+        refs = tuple(ChunkRef(source="doc0.md", chunk_index=i) for i in range(5))
+        return [
+            ExtractedEntity(
+                slug="wide",
+                kind=EntityKind.ENTITY,
+                label="Wide",
+                type_hint="ORG",
+                chunk_refs=refs,
+            )
+        ]
+
+
+class TestFullRebuildCapsChunkIndices:
+    def test_the_stored_indices_stop_at_the_cap_and_the_count_does_not(self, seeded):
+        config = cfg.model_copy(update={"wiki_stub_max_chunk_refs": 2})
+
+        _rebuild(seeded, config, _OneWideEntity(), None)  # type: ignore[arg-type]
+
+        (row,) = seeded.wiki_mention_rows()
+        assert row["mention_count"] == 5
+        assert row["chunk_indices"] == [0, 1]
