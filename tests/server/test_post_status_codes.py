@@ -20,6 +20,7 @@ from tests.conftest import make_mock_services
 CREATED = 201
 OK = 200
 ACCEPTED = 202
+EVENT_STREAM = "text/event-stream"
 
 # Routes that add one item and answer with its id.
 CREATES_AN_ITEM = {
@@ -169,6 +170,7 @@ class TestStreamingRoutesAnswer200:
         ):
             resp = client.post(path, json=body) if body else client.post(path)
         assert resp.status_code == OK
+        assert resp.headers["content-type"].startswith(EVENT_STREAM)
         assert b"event: done" in resp.content
 
     def test_add_answers_200_when_the_stream_opens(self, client):
@@ -184,6 +186,19 @@ class TestStreamingRoutesAnswer200:
         ):
             resp = client.post("/api/add", json={"paths": ["a.md"]})
         assert resp.status_code == OK
+        assert resp.headers["content-type"].startswith(EVENT_STREAM)
+        assert b"event: done" in resp.content
+
+    def test_add_upload_answers_200_when_the_stream_opens(self, client):
+        with mock.patch(
+            "lilbee.server.handlers.add_uploads_stream",
+            return_value=_events("event: done\ndata: {}\n\n"),
+        ):
+            resp = client.post(
+                "/api/add/upload", files=[("data", ("notes.txt", b"hi", "text/plain"))]
+            )
+        assert resp.status_code == OK
+        assert resp.headers["content-type"].startswith(EVENT_STREAM)
         assert b"event: done" in resp.content
 
     def test_import_answers_200_when_the_stream_opens(self, client):
@@ -193,6 +208,7 @@ class TestStreamingRoutesAnswer200:
         ):
             resp = client.post("/api/import", params={"format": "jsonl"}, content=b"{}")
         assert resp.status_code == OK
+        assert resp.headers["content-type"].startswith(EVENT_STREAM)
         assert b"event: done" in resp.content
 
     def test_setup_crawler_answers_200(self, client):
