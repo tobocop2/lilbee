@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 _PREFIX_BYTES = 8
 _TENSOR_HEADER_BYTES = 128
@@ -35,20 +35,21 @@ def safetensors_bytes(size: int, dtype: str = "U8") -> bytes:
     return header + b"\0" * (size - len(header))
 
 
-def safetensors_mixed_bytes(data_bytes: Mapping[str, int]) -> bytes:
-    """A whole safetensors file with one tensor per dtype, each holding the stated data bytes.
+def safetensors_tensors_bytes(tensors: Sequence[tuple[str, int]]) -> bytes:
+    """A whole safetensors file with one tensor for each ``(dtype, data bytes)`` pair.
 
-    The tensors follow each other in the data, in the order of *data_bytes*.
+    The tensors follow each other in the data, in the order given, so a dtype may repeat.
     """
-    tensors: dict[str, object] = {}
+    header: dict[str, object] = {}
     start = 0
-    for dtype, count in data_bytes.items():
+    for index, (dtype, count) in enumerate(tensors):
         end = start + count
-        tensors[f"{dtype.lower()}_weights"] = {
-            "dtype": dtype,
-            "shape": [count],
-            "data_offsets": [start, end],
-        }
+        header[f"t{index}"] = {"dtype": dtype, "shape": [count], "data_offsets": [start, end]}
         start = end
-    body = json.dumps(tensors, separators=(",", ":")).encode()
+    body = json.dumps(header, separators=(",", ":")).encode()
     return len(body).to_bytes(_PREFIX_BYTES, "little") + body + b"\0" * start
+
+
+def safetensors_mixed_bytes(data_bytes: Mapping[str, int]) -> bytes:
+    """A whole safetensors file with one tensor per dtype, each holding the stated data bytes."""
+    return safetensors_tensors_bytes(list(data_bytes.items()))

@@ -18,7 +18,11 @@ from lilbee.providers.fleet import model_memory as mm
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
 from lilbee.providers.fleet.vram import GgufVramEstimate
-from tests._safetensors import safetensors_bytes, safetensors_mixed_bytes
+from tests._safetensors import (
+    safetensors_bytes,
+    safetensors_mixed_bytes,
+    safetensors_tensors_bytes,
+)
 from tests.conftest import child_pythonpath
 
 RESERVE = mm.UNKNOWN_SIZE_RESERVE_BYTES
@@ -369,6 +373,75 @@ class TestInstalledEncoder:
         (tmp_path / "model.safetensors").write_bytes(blob)
         estimate = mm.estimate_installed_encoder(tmp_path, charge=_FULL)
         assert estimate.device_bytes == len(blob) + mm.ENCODER_RUNTIME_BYTES
+
+    @pytest.mark.parametrize(
+        ("charge", "tensors", "changed"),
+        [
+            (_FULL, [("F16", 1000), ("F16", 600), ("BF16", 200), ("BF16", 300), ("F32", 50)], 2100),
+            (_HALF, [("F32", 1000), ("F32", 600), ("F16", 200), ("F32", 40)], -820),
+        ],
+        ids=["float32-launch", "float16-launch"],
+    )
+    def test_tensors_of_one_dtype_in_one_file_are_summed(
+        self, tmp_path: Path, charge: mm.EncoderCharge, tensors: list[tuple[str, int]], changed: int
+    ) -> None:
+        blob = safetensors_tensors_bytes(tensors)
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=charge)
+        assert estimate.device_bytes == len(blob) + changed + mm.ENCODER_RUNTIME_BYTES
+
+    def test_a_header_length_that_runs_past_the_file_is_unknown(self, tmp_path: Path) -> None:
+        (tmp_path / "model.safetensors").write_bytes((5).to_bytes(8, "little") + b"{}")
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_FULL)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    @pytest.mark.parametrize("charge", [_FULL, _HALF], ids=["float32-launch", "float16-launch"])
+    def test_a_tensor_whose_offsets_run_backwards_is_unknown(
+        self, tmp_path: Path, charge: mm.EncoderCharge
+    ) -> None:
+        tensor = {"dtype": "F32", "shape": [4], "data_offsets": [8, 4]}
+        (tmp_path / "model.safetensors").write_bytes(_safetensors({"weights": tensor}, 4))
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=charge)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    @pytest.mark.parametrize("charge", [_FULL, _HALF], ids=["float32-launch", "float16-launch"])
+    @pytest.mark.parametrize(
+        "spans",
+        [
+            [(0, 4000), (0, 4000)],
+            [(0, 6), (4, 10)],
+            [(0, 6), (5, 10)],
+            [(0, 10), (2, 4)],
+            [(0, 40)] + [(0, 40)] * 9,
+        ],
+        ids=["same-span", "partial", "by-one-byte", "inside", "ten-over-one"],
+    )
+    def test_tensors_that_overlap_make_the_file_unknown(
+        self, tmp_path: Path, charge: mm.EncoderCharge, spans: list[tuple[int, int]]
+    ) -> None:
+        header = {
+            f"t{index}": {"dtype": "F32", "shape": [end - start], "data_offsets": [start, end]}
+            for index, (start, end) in enumerate(spans)
+        }
+        data = max(end for _, end in spans)
+        (tmp_path / "model.safetensors").write_bytes(_safetensors(header, data))
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=charge)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    def test_tensors_that_touch_and_an_empty_tensor_are_whole(self, tmp_path: Path) -> None:
+        header = {
+            "late": _tensor(6, 10) | {"dtype": "F32"},
+            "empty": _tensor(6, 6) | {"dtype": "F32"},
+            "early": _tensor(0, 6) | {"dtype": "F32"},
+            "none": _tensor(0, 0) | {"dtype": "F32"},
+        }
+        blob = _safetensors(header, 10)
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_HALF)
+        assert (estimate.device_bytes, estimate.size_known) == (
+            len(blob) - 5 + mm.ENCODER_RUNTIME_BYTES,
+            True,
+        )
 
     def test_a_half_precision_tensor_that_is_cut_short_leaves_the_size_unknown(
         self, tmp_path: Path
