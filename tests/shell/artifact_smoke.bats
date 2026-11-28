@@ -145,11 +145,22 @@ live_with() {
   pgrep -f "$1" | grep -vx "$$" | wc -l | tr -d ' '
 }
 
+# The watchdog sends SIGTERM and returns; the signalled processes exit a
+# moment later. Poll until none holds the marker, for at most 10 s, so a
+# loaded host does not fail the test. A process that outlives the bound
+# still fails it.
+none_left_with() {
+  local deadline=$(( SECONDS + 10 ))
+  while [ "$(live_with "$1")" -ne 0 ]; do
+    [ "${SECONDS}" -lt "${deadline}" ] || return 1
+    sleep 0.05
+  done
+}
+
 @test "the watchdog leaves no process behind when the command finishes" {
   load_watchdog
   watchdog_timeout 31.37 sh -c 'sleep 0.1; true'
-  sleep 0.3
-  [ "$(live_with 'sleep 31\.37')" -eq 0 ]
+  none_left_with 'sleep 31\.37'
 }
 
 @test "the watchdog kills the command and its children on a timeout" {
@@ -157,8 +168,7 @@ live_with() {
   rc=0
   watchdog_timeout 1 sh -c 'sleep 47.5 & sleep 47.6; wait' || rc=$?
   [ "${rc}" -eq 124 ]
-  sleep 0.3
-  [ "$(live_with 'sleep 47\.[56]')" -eq 0 ]
+  none_left_with 'sleep 47\.[56]'
 }
 
 @test "a missing model gguf fails before any leg runs" {
