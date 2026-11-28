@@ -296,6 +296,37 @@ def test_harness_chat_sends_the_pinned_sampling() -> None:
     assert (sent[0]["temperature"], sent[0]["seed"]) == (0, 7)
 
 
+def test_named_step_sends_the_pinned_sampling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The named step reaches the provider through the routing provider, not the SDK factory."""
+    provider = _OptionsRecorder()
+    monkeypatch.setattr(RoutingProvider, "_get_sdk_provider", lambda _self: provider)
+    setup = Setup(("chat",), dict(_MODELS), strict=True)
+    with preset_check.configured("http://127.0.0.1:1", setup, tmp_path):
+        preset_check._STEP_FUNCTIONS["named"](setup)
+    assert len(provider.options) == 1
+    assert {k: provider.options[0].get(k) for k in ("temperature", "seed")} == {
+        "temperature": 0,
+        "seed": 7,
+    }
+
+
+def test_harness_stream_check_sends_the_pinned_sampling() -> None:
+    """The stream check builds its own body, so the chat helper of the probe does not cover it."""
+    sent: list[dict[str, Any]] = []
+
+    class _Spy(harness._Probe):
+        def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+            sent.append(body or {})
+            return 200, b"data: [DONE]\n"
+
+    harness._check_stream(_Spy("http://unused", {"chat": "m"}, 1.0))
+    assert len(sent) == 1
+    assert sent[0]["stream"] is True
+    assert (sent[0]["temperature"], sent[0]["seed"]) == (0, 7)
+
+
 def _reasoning_outcome(
     tmp_path: Path, message: dict[str, Any], finish: str = "stop"
 ) -> preset_check.Outcome:
