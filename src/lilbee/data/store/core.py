@@ -4265,6 +4265,23 @@ class Store:
             if rows:
                 table.add(_keyed(rows, "source", ids))
 
+    def replace_all_wiki_mentions(self, rows: list[dict]) -> None:
+        """Swap the whole wiki mention table for *rows* in one commit.
+
+        A full rebuild extracts every source first, then lands the result here.
+        The overwrite is a single new table version, so a reader sees the old
+        rows or the new ones, never an empty or half-written table, and a
+        failure leaves the old rows in place.
+        """
+        with self._write_lock():
+            ids = self._ensure_ids_unlocked(_documents(row["source"] for row in rows))
+            self.get_db().create_table(
+                WIKI_MENTIONS_TABLE,
+                data=_keyed(rows, "source", ids),
+                schema=_wiki_mentions_schema(),
+                mode="overwrite",
+            )
+
     def wiki_mention_rows(self, slugs: Iterable[str] | None = None) -> list[dict]:
         """Every wiki mention row, or only those for *slugs*, with its source's id and path.
 
