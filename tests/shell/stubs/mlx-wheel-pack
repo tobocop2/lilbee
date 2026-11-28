@@ -9,6 +9,9 @@
 #   MLX_WHEEL_TAG       the Tag line of its WHEEL file (default: py3-none-macosx_14_0_arm64)
 #   MLX_EXPRESSION      the License-Expression of its METADATA (default: MIT AND Apache-2.0)
 #   MLX_BUILD_FAIL      when set, the build fails before it writes a wheel
+#
+# The modes of the files in the wheel follow the umask, as files written to disk do. The chat server writes its
+# working folder to MLX_SERVER_CWD when that is set.
 
 set -euo pipefail
 
@@ -20,12 +23,19 @@ set -euo pipefail
 mkdir -p "$1"
 name="${MLX_WHEEL_NAME:-lilbee_engine_mlx-0.32.2-1.metal-py3-none-macosx_14_0_arm64.whl}"
 "${REAL_PYTHON:?}" - "$1/${name}" "${MLX_WHEEL_TAG:-py3-none-macosx_14_0_arm64}" "${MLX_EXPRESSION:-MIT AND Apache-2.0}" <<'PY'
-import sys, zipfile
+import os, sys, zipfile
 
 path, tag, expression = sys.argv[1:]
 dist = "lilbee_engine_mlx-0.32.2.dist-info"
 site = "lilbee_engine_mlx/python/lib/python3.12/site-packages"
-server = '#!/bin/sh\necho "$@" >> "${MLX_SERVER_LOG:?}"\n[ -z "${MLX_SERVER_FAIL-}" ]\n'
+server = (
+    '#!/bin/sh\necho "$@" >> "${MLX_SERVER_LOG:?}"\n'
+    '[ -z "${MLX_SERVER_CWD-}" ] || pwd > "${MLX_SERVER_CWD}"\n'
+    '[ -z "${MLX_SERVER_FAIL-}" ]\n'
+)
+# The real build writes the files to disk first, so the umask sets the modes that go into the wheel.
+umask = os.umask(0)
+os.umask(umask)
 files = {
     "lilbee_engine_mlx/__init__.py": "",
     "lilbee_engine_mlx/bin/mlx-lm-server": server,
@@ -38,7 +48,7 @@ files = {
 with zipfile.ZipFile(path, "w") as archive:
     for name, text in files.items():
         info = zipfile.ZipInfo(name)
-        info.external_attr = (0o755 if name.endswith("server") else 0o644) << 16
+        info.external_attr = ((0o777 if name.endswith("server") else 0o666) & ~umask) << 16
         archive.writestr(info, text)
     archive.writestr(f"{dist}/RECORD", "".join(f"{name},,\n" for name in files) + f"{dist}/RECORD,,\n")
 PY
