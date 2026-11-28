@@ -1091,7 +1091,33 @@ def test_a_wheel_with_two_top_level_metadata_files_is_refused(
     sha = _wheel_with_metadata(
         path, (("p-1.dist-info/METADATA", "MIT"), ("q-1.dist-info/METADATA", "MIT"))
     )
-    with pytest.raises(LicenceRefusedError, match=r"two METADATA.*'p-1.dist-info/METADATA'"):
+    with pytest.raises(
+        LicenceRefusedError,
+        match=r"two METADATA files, 'p-1\.dist-info/METADATA' and 'q-1\.dist-info/METADATA', so",
+    ):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+def test_a_metadata_file_outside_a_dist_info_folder_is_not_the_pack_metadata(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    """A ``p/METADATA`` beside the real one is neither read nor counted as a second file."""
+    path = tmp_path / "t.whl"
+    sha = _wheel_with_metadata(
+        path, (("p/METADATA", "GPL-3.0-only"), ("p-1.dist-info/METADATA", "MIT"))
+    )
+    store.install_from_wheel(pin(sha), path)
+    assert len(store.installed()) == 1
+
+
+def test_a_metadata_file_outside_a_dist_info_folder_declares_no_licence(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    """With no dist-info folder, a ``p/METADATA`` with a licence does not stand in for it."""
+    path = tmp_path / "t.whl"
+    sha = _wheel_with_metadata(path, (("p/METADATA", "MIT"),))
+    with pytest.raises(LicenceRefusedError, match="declares the licence ''"):
         store.install_from_wheel(pin(sha), path)
     assert store.installed() == []
 
