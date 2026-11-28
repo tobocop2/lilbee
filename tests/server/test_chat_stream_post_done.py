@@ -124,8 +124,7 @@ class TestPostDoneFrames:
         monkeypatch.setattr(rag, "dispatch_chat_stream", _answer_stream)
         monkeypatch.setattr(rag, "_memory_trailer", _trailer)
         history = [
-            {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 400}
-            for i in range(40)
+            {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 400} for i in range(40)
         ]
 
         async with AsyncTestClient(app_module.create_app()) as client:
