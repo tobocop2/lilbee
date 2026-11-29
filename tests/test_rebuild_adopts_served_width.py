@@ -170,9 +170,7 @@ async def test_a_same_name_rebuild_drops_the_store_and_writes_it_at_the_wider_wi
 
 async def test_a_rebuild_stopped_at_the_memory_step_puts_the_width_back(monkeypatch):
     store, _ = await _index_then_swap_to_a_wider_model()
-    monkeypatch.setattr(
-        store, "rebuild_memory_embeddings", MagicMock(side_effect=RuntimeError("down"))
-    )
+    monkeypatch.setattr(store, "_reembedded_memories", MagicMock(side_effect=RuntimeError("down")))
 
     with pytest.raises(RuntimeError, match="Rebuild stopped and the index is unchanged"):
         await sync(force_rebuild=True, quiet=True)

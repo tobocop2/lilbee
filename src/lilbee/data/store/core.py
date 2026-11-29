@@ -46,6 +46,7 @@ from lilbee.providers.base import ProviderError
 from lilbee.retrieval.embedding_profiles import resolve_embedding_profile
 from lilbee.runtime.lock import (
     LOCK_TIMEOUT,
+    LibraryUnlockableError,
     LockingUnsupportedError,
     LockTimeoutError,
     write_lock,
@@ -4322,7 +4323,7 @@ class Store:
         Empty when it was never cleared. A record that cannot be read is reported
         and read as empty, as the checkpoint records are: a rebuild never fails on it.
         """
-        record = self._config.lancedb_dir / _WIKI_MENTIONS_CLEARED_NAME
+        record = self._wiki_mentions_cleared_path()
         try:
             return record.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -4331,12 +4332,17 @@ class Store:
             log.warning(_WIKI_MENTIONS_CLEARED_UNREADABLE, record, exc)
             return ""
 
+    def _wiki_mentions_cleared_path(self) -> Path:
+        return self._config.lancedb_dir / _WIKI_MENTIONS_CLEARED_NAME
+
+    def _write_wiki_mentions_cleared(self) -> None:
+        """Write a new clear token; raises OSError when it cannot. Caller holds the lock."""
+        write_private_text(self._wiki_mentions_cleared_path(), uuid.uuid4().hex)
+
     def _record_wiki_mentions_cleared(self) -> bool:
         """Write a new clear token; False when it cannot be written. Caller holds the lock."""
         try:
-            write_private_text(
-                self._config.lancedb_dir / _WIKI_MENTIONS_CLEARED_NAME, uuid.uuid4().hex
-            )
+            self._write_wiki_mentions_cleared()
         except OSError as exc:
             log.warning("Cannot record the wiki mention clear (%s): nothing deleted", exc)
             return False
@@ -4609,39 +4615,54 @@ class Store:
         pruned after it; the replaced version stays, for a reader that opened it.
         """
         with self._write_lock():
-            table = self.open_table(MEMORIES_TABLE)
-            if table is None:
-                return 0
-            rows = table.search().limit(None).to_list()
-            if not rows:
-                return 0
-            replaced_version = table.version
-            memories = [MemoryRow(**r) for r in rows]
-            vectors = embed([m.text for m in memories])
-            dim = self._config.embedding_dim
-            if len(vectors) != len(memories):
-                raise ValueError(
-                    f"The embedder returned {len(vectors)} vectors for {len(memories)} memories"
-                )
-            for memory, vector in zip(memories, vectors, strict=True):
-                if len(vector) != dim:
-                    raise ValueError(
-                        f"The embedder returned a vector of dimension {len(vector)}, "
-                        f"but the embedding_dim setting is {dim}"
-                    )
-                # MemoryRow serializes to JSON on write, which has no ndarray encoding.
-                memory.vector = vector.tolist()
-            rebuilt = self.get_db().create_table(
-                MEMORIES_TABLE,
-                data=[m.model_dump(mode="json") for m in memories],
-                schema=self._memories_schema(),
-                mode="overwrite",
+            rebuilt = self._reembedded_memories(embed)
+            return self._swap_memories(rebuilt) if rebuilt is not None else 0
+
+    def _reembedded_memories(
+        self, embed: Callable[[list[str]], list[Vector]]
+    ) -> tuple[list[MemoryRow], int] | None:
+        """The memories with new vectors and the table version they came from; None if none.
+
+        Changes nothing on disk. Caller holds the write lock.
+        """
+        table = self.open_table(MEMORIES_TABLE)
+        if table is None:
+            return None
+        rows = table.search().limit(None).to_list()
+        if not rows:
+            return None
+        replaced_version = table.version
+        memories = [MemoryRow(**r) for r in rows]
+        vectors = embed([m.text for m in memories])
+        dim = self._config.embedding_dim
+        if len(vectors) != len(memories):
+            raise ValueError(
+                f"The embedder returned {len(vectors)} vectors for {len(memories)} memories"
             )
-            try:
-                prune_old_versions(rebuilt, keep_version=replaced_version)
-            except Exception as exc:
-                # The rebuilt rows are committed; a failed prune leaves old versions for the next.
-                log.warning("Pruning old versions of %s failed: %s", MEMORIES_TABLE, exc)
+        for memory, vector in zip(memories, vectors, strict=True):
+            if len(vector) != dim:
+                raise ValueError(
+                    f"The embedder returned a vector of dimension {len(vector)}, "
+                    f"but the embedding_dim setting is {dim}"
+                )
+            # MemoryRow serializes to JSON on write, which has no ndarray encoding.
+            memory.vector = vector.tolist()
+        return memories, replaced_version
+
+    def _swap_memories(self, rebuilt: tuple[list[MemoryRow], int]) -> int:
+        """Replace the memory table with the re-embedded rows in one commit; return the count."""
+        memories, replaced_version = rebuilt
+        table = self.get_db().create_table(
+            MEMORIES_TABLE,
+            data=[m.model_dump(mode="json") for m in memories],
+            schema=self._memories_schema(),
+            mode="overwrite",
+        )
+        try:
+            prune_old_versions(table, keep_version=replaced_version)
+        except Exception as exc:
+            # The rebuilt rows are committed; a failed prune leaves old versions for the next.
+            log.warning("Pruning old versions of %s failed: %s", MEMORIES_TABLE, exc)
         return len(memories)
 
     def close(self) -> None:
@@ -4651,7 +4672,7 @@ class Store:
         self._title_fts_ready = False
         self._scalar_ready = False
 
-    def drop_all(self) -> None:
+    def drop_all(self, embed: Callable[[list[str]], list[Vector]] | None = None) -> None:
         """Drop every table except ``_memories`` and ``_crawl_pages`` -- used by rebuild.
 
         Memory is user-authored data with no on-disk source, not derived from
@@ -4659,13 +4680,25 @@ class Store:
         under ``_web`` a crawl owns, which no document holds. Only a factory reset
         (which deletes the data directory) clears them.
 
-        The mention clear token goes first, under the write lock the swap of a wiki
+        With *embed*, the memories are re-embedded in the same call. The vectors
+        are computed first, so an embedder that fails changes nothing.
+
+        The mention clear token goes next, under the write lock the swap of a wiki
         rebuild in another process also takes: the rebuild then writes nothing after
-        the reset. A token that cannot be written drops nothing and raises OSError.
+        the reset. A token that cannot be written raises ``LibraryUnlockableError``
+        and nothing changes, the memories included.
         """
         with self._write_lock():
-            if not self._record_wiki_mentions_cleared():
-                raise OSError("Cannot record the table reset: nothing was dropped")
+            reembedded = self._reembedded_memories(embed) if embed is not None else None
+            try:
+                self._write_wiki_mentions_cleared()
+            except OSError as exc:
+                path = self._wiki_mentions_cleared_path()
+                raise LibraryUnlockableError(
+                    f"Cannot record the table reset in {path}, so nothing was dropped: {exc}"
+                ) from exc
+            if reembedded is not None:
+                self._swap_memories(reembedded)
             self._fts_ready = False
             self._title_fts_ready = False
             self._scalar_ready = False

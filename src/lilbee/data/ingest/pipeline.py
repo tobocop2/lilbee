@@ -137,6 +137,7 @@ from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.console import PlainConsole, ProgressDisplay, stdout_progress
 from lilbee.runtime.cpu import available_cpu_count, cpu_quota
 from lilbee.runtime.lock import (
+    LibraryUnlockableError,
     LockTimeoutError,
     SyncTurnOwner,
     sync_running,
@@ -1272,12 +1273,15 @@ def _forced_rebuild_at_served_width(store: Any) -> bool:
         return embedder.embed_batch(texts)
 
     try:
-        if not in_place or embedder.embedding_available():
-            store.rebuild_memory_embeddings(embed)
+        if in_place:
+            if embedder.embedding_available():
+                store.rebuild_memory_embeddings(embed)
+        else:
+            store.drop_all(embed)
+    except LibraryUnlockableError:
+        raise
     except Exception as error:
         raise _rebuild_stopped(error) from error
-    if not in_place:
-        store.drop_all()
     return in_place
 
 

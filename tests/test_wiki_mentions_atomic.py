@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 from lilbee.core.config import CHUNKS_TABLE, CITATIONS_TABLE, WIKI_MENTIONS_TABLE, cfg
 from lilbee.data.store import SourceType, Store, core
 from lilbee.data.store.schema import _wiki_mentions_schema
+from lilbee.runtime.lock import LibraryUnlockableError
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.stubs import _rebuild
 from tests.test_store import _make_records, _mention
@@ -469,7 +471,12 @@ class TestResetIsOrderedAgainstARebuild:
 
         monkeypatch.setattr("lilbee.data.store.core.write_private_text", refuse)
 
-        with pytest.raises(OSError, match="nothing was dropped"):
+        token = seeded._config.lancedb_dir / ".wiki_mentions_cleared"
+        with pytest.raises(
+            LibraryUnlockableError,
+            match=rf"Cannot record the table reset in {re.escape(str(token))}, "
+            r"so nothing was dropped: disk full",
+        ):
             seeded.drop_all()
 
         assert _slugs(seeded) == {"old0", "old1", "old2"}
