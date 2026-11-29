@@ -602,6 +602,30 @@ class ModelsShowResponse(BaseModel):
     model_config = {"extra": "allow"}
 
 
+class EngineOptionResponse(BaseModel):
+    """One engine a model can run on, or ``auto``, and how to get it when it has no build."""
+
+    name: str
+    installed: bool
+    bundled: bool
+    backend: str
+    download_bytes: int | None
+    route: InstallRoute
+    docs_url: str
+
+
+class FormatEngineResponse(BaseModel):
+    """The engine of one format of a catalog row.
+
+    ``engine`` runs the format now, or is null when no engine loads it. ``missing`` is the
+    engine to install first, or null when the engine is installed or none loads the format.
+    """
+
+    format: str
+    engine: str | None
+    missing: EngineOptionResponse | None
+
+
 class CatalogEntryResponse(BaseModel):
     """A single model in the catalog browser.
 
@@ -632,6 +656,8 @@ class CatalogEntryResponse(BaseModel):
     safety_stripped: bool = False
     formats: list[str] = Field(default_factory=lambda: [ModelFormat.GGUF.value])
     """The weight formats this host can run for the row; a pull takes one of them."""
+    format_engines: list[FormatEngineResponse] = Field(default_factory=list)
+    """The engine of each of ``formats``; empty for a hosted row, which has no format."""
     provider: str = ""
     key_status: KeyStatus | None = None
 
@@ -1235,18 +1261,6 @@ class EngineChosenResponse(BaseModel):
     """Response for an engine write: the engine now stored."""
 
     engine: str
-
-
-class EngineOptionResponse(BaseModel):
-    """One engine a model can run on, or ``auto``, and how to get it when it has no build."""
-
-    name: str
-    installed: bool
-    bundled: bool
-    backend: str
-    download_bytes: int | None
-    route: InstallRoute
-    docs_url: str
 
 
 class EngineRowResponse(BaseModel):

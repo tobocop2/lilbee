@@ -56,6 +56,14 @@ model ref to the engine stored for it. This route is the only way to read both v
 over HTTP: `GET /api/config` does not show them, and `PATCH /api/config` does not write
 them. Text that cannot be read as choices answers an empty `models`.
 
+Each native row of `GET /api/models/catalog` holds `format_engines`, one entry for each
+format in `formats`. An entry holds `format`, `engine` and `missing`. `engine` is the
+engine that runs the format now, or null when no engine loads it. `missing` is the engine to
+install first, in the shape of an option of `GET /api/engines/options`, or null when the
+engine is installed or none loads the format. The TUI install picker reads the same data.
+A hosted row has no format, so its `format_engines` is empty. The list holds no size or
+fit for a format, because that needs a read of the Hub for each row.
+
 The body of `PUT /api/engines/roles/{role}` holds `model`, `engine` and
 `confirm_embed_change`. The body of `PUT /api/engines/preferred` holds `engine` and
 `confirm_embed_change`. A role name that is not valid answers 400.

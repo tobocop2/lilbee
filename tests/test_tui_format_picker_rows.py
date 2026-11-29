@@ -62,10 +62,10 @@ def _model(
 
 def _options(
     table: dict[str, list[EngineOption]],
-) -> Callable[[str], list[EngineOption]]:
+) -> Callable[..., list[EngineOption]]:
     """An ``engine_options`` stand-in: the rows by the format named in the ref."""
 
-    def options(ref: str) -> list[EngineOption]:
+    def options(ref: str, _reads: object = None) -> list[EngineOption]:
         fmt = ref.rpartition("#")[2] if "#" in ref else "gguf"
         return table[fmt]
 

@@ -189,7 +189,7 @@ async def test_install_of_a_format_no_engine_loads_downloads_it(
     """Only a gguf engine is installed; the safetensors pick still downloads."""
     monkeypatch.setattr(
         "lilbee.cli.tui.format_rows.engine_service.engine_options",
-        lambda _ref: [EngineOption(choice.AUTO)],
+        lambda _ref, _reads=None: [EngineOption(choice.AUTO)],
     )
     model = _row("acme/two", frozenset({ModelFormat.GGUF, ModelFormat.SAFETENSORS}))
     async with _App().run_test(size=(120, 40)) as pilot:
