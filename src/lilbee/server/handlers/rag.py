@@ -15,8 +15,9 @@ from lilbee.app.memory import SavedMemory, auto_extract, auto_extract_enabled
 from lilbee.app.search import clean_results, resolve_vault_path, source_labels
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
-from lilbee.core.health_warnings import HealthWarning, warnings_payload
+from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_payload
 from lilbee.core.results import DocumentResult, group
+from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.store import ChunkType, EmbeddingEngineChangedError, EmbeddingModelMismatchError
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.roles import WorkerRole
@@ -331,9 +332,13 @@ class _AnsweredTurn:
 
 @dataclass
 class _TurnRecord:
-    """Filled by an answer stream just before it sends done; empty for a refusal."""
+    """Filled by an answer stream just before it sends done; empty for a refusal.
+
+    ``notes_unsaved`` is set when the turn's notes did not reach the session.
+    """
 
     answered: _AnsweredTurn | None = None
+    notes_unsaved: HealthWarning | None = None
 
 
 async def _memory_trailer(turn: _AnsweredTurn) -> list[str]:
@@ -356,20 +361,24 @@ async def _then_trailer(
     The answer stream ends at done, so done goes out before the trailer starts.
     The trailer runs only on an answered turn, on the same response. A trailer
     that raises is logged and dropped here, so it never becomes an error frame
-    that would replace an answer the client already has.
+    that would replace an answer the client already has. A notes save that
+    failed before the answer is reported here, as the last frame of the
+    stream: the released obsidian-lilbee stops at any frame after done except
+    memory_extracted, so an earlier error would cost it the trailer.
     """
     record = _TurnRecord()
     async for frame in answer_stream(record):
         yield frame
-    if record.answered is None:
-        return
-    try:
-        frames = await _memory_trailer(record.answered)
-    except Exception:
-        log.exception("a stream trailer failed after done; the answer is unaffected")
-        return
-    for frame in frames:
-        yield frame
+    if record.answered is not None:
+        try:
+            frames = await _memory_trailer(record.answered)
+        except Exception:
+            log.exception("a stream trailer failed after done; the answer is unaffected")
+            frames = []
+        for frame in frames:
+            yield frame
+    if record.notes_unsaved is not None:
+        yield sse_error(record.notes_unsaved.line, code=SseErrorCode.NOTES_NOT_SAVED)
 
 
 def _mismatch_detail(exc: EmbeddingModelMismatchError) -> str | None:
@@ -538,13 +547,14 @@ def _manage_history(
 
 
 async def _context_management_frames(
-    history: list[ChatMessage], summary: str, session_id: str | None
+    history: list[ChatMessage], summary: str, session_id: str | None, record: _TurnRecord
 ) -> AsyncGenerator[str | tuple[list[ChatMessage], CompactionInfo | None], None]:
     """Manage this turn's history off-loop, yielding its SSE frames, then the result.
 
     Yields the ``compacting`` announcement, per-batch progress frames, and the
     closing ``compaction`` frame (str items), persisting a fresh summary along
-    the way; the ``(history, info)`` tuple arrives exactly once, last.
+    the way; the ``(history, info)`` tuple arrives exactly once, last. A failed
+    save goes on *record*, so the error follows the answer instead of ending it.
     """
     if not _compaction_pending(history, summary):
         # Windowing only: pure arithmetic over the messages, no model call to wait on.
@@ -580,17 +590,42 @@ async def _context_management_frames(
         yield (prompt_history(history, summary, max_tokens=budget), None)
         return
     if compaction is not None:
-        await asyncio.to_thread(_persist_summary, session_id, compaction)
+        record.notes_unsaved = await asyncio.to_thread(_persist_summary, session_id, compaction)
         yield sse_event(SseEvent.COMPACTION, compaction.model_dump())
     yield (managed_history, compaction)
 
 
-def _persist_summary(session_id: str | None, info: CompactionInfo | None) -> None:
-    """Store fresh notes on the session; a session deleted mid-chat is tolerated."""
+_NOTES_NOT_SAVED = HealthWarning(
+    code=WarningCode.NOTES_NOT_SAVED,
+    message="The notes for this chat were not saved to its session.",
+    remedy="Check that the disk has free space and the data folder is writable.",
+)
+_NOTES_LOCKED = HealthWarning(
+    code=WarningCode.NOTES_NOT_SAVED,
+    message="The notes for this chat were not saved to its session.",
+    remedy="Another process holds the notes. Try again in a moment.",
+)
+
+
+def _persist_summary(session_id: str | None, info: CompactionInfo | None) -> HealthWarning | None:
+    """Store fresh notes on the session; return a warning when the write fails.
+
+    A session deleted mid-chat is tolerated. A disk error is logged and
+    reported, so the answer the turn already has still reaches the client.
+    """
     if info is None or not session_id or not info.summary or not sessions_enabled():
-        return
-    with contextlib.suppress(SessionNotFoundError):
+        return None
+    try:
         get_services().session_store.set_summary(session_id, info.summary)
+    except SessionNotFoundError:
+        return None
+    except FileLockUnavailableError:
+        log.warning("The chat notes of session %s are locked", session_id, exc_info=True)
+        return _NOTES_LOCKED
+    except OSError:
+        log.warning("Could not save the chat notes for session %s", session_id, exc_info=True)
+        return _NOTES_NOT_SAVED
+    return None
 
 
 class _ChatGrounding(NamedTuple):
@@ -598,6 +633,7 @@ class _ChatGrounding(NamedTuple):
 
     A set ``early`` is the finished response (a refusal or a canned answer);
     otherwise ``messages`` lead the model call and ``sources`` ground it.
+    ``warnings`` holds the failed search steps and a failed notes save.
     """
 
     early: AskResponse | None
@@ -605,7 +641,7 @@ class _ChatGrounding(NamedTuple):
     messages: list[ChatMessage]
     retrieval_query: str | None
     dropped: list[SearchChunk]
-    degraded: list[HealthWarning]
+    warnings: list[HealthWarning]
     compaction: CompactionInfo | None
 
 
@@ -624,35 +660,39 @@ def _prepare_chat_turn(
         early = AskResponse(answer=SEARCH_NEEDS_EMBEDDER, sources=[], cited_sources=[])
         return _ChatGrounding(early, [], [], None, [], [], None)
     history, compaction = _manage_history(history, summary)
-    _persist_summary(session_id, compaction)
+    unsaved = _persist_summary(session_id, compaction)
+    notes = [unsaved] if unsaved is not None else []
     if _retrieval_off(searcher, top_k):
         # Chat-only mode or an explicit top_k:0 pure-LLM call.
         messages = searcher.direct_messages(question, history)
-        return _ChatGrounding(None, [], messages, None, [], [], compaction)
+        return _ChatGrounding(None, [], messages, None, [], notes, compaction)
     # The searcher's own pre-retrieval ladder, so surfaces cannot drift.
     pre_answer = searcher.pre_retrieval_answer(question)
     if pre_answer is not None:
-        early = AskResponse(answer=pre_answer, sources=[], cited_sources=[], compaction=compaction)
-        return _ChatGrounding(early, [], [], None, [], [], compaction)
+        early = AskResponse(
+            answer=pre_answer, sources=[], cited_sources=[], compaction=compaction, warnings=notes
+        )
+        return _ChatGrounding(early, [], [], None, [], notes, compaction)
     rag = searcher.build_rag_context(
         question, top_k=top_k or 0, history=history, chunk_type=chunk_type
     )
+    warnings = [*rag.degraded, *notes]
     if rag.refused:
         early = AskResponse(
             answer=GROUNDED_REFUSAL,
             sources=[],
             cited_sources=[],
             compaction=compaction,
-            warnings=list(rag.degraded),
+            warnings=warnings,
         )
-        return _ChatGrounding(early, [], [], None, [], [], compaction)
+        return _ChatGrounding(early, [], [], None, [], warnings, compaction)
     return _ChatGrounding(
         None,
         rag.results,
         rag.messages,
         rag.retrieval_query,
         rag.dropped or [],
-        list(rag.degraded),
+        warnings,
         compaction,
     )
 
@@ -667,7 +707,7 @@ def _chat_response(answer: str, turn: _ChatGrounding) -> AskResponse:
         compaction=turn.compaction,
         retrieval_query=turn.retrieval_query,
         dropped_sources=_cleaned_chunks(turn.dropped, sources),
-        warnings=turn.degraded,
+        warnings=turn.warnings,
     )
 
 
@@ -806,7 +846,7 @@ async def _stream_chat_response(
     session_id: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Drive ``dispatch_chat_stream`` and emit reasoning/token/sources/done SSE events."""
-    async for item in _context_management_frames(history, summary, session_id):
+    async for item in _context_management_frames(history, summary, session_id, record):
         if isinstance(item, str):
             yield item
             continue

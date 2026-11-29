@@ -260,7 +260,11 @@ async def ask_stream_route(data: AskRequest) -> Stream:
 
 @post("/api/chat")
 async def chat_route(data: ChatRequest) -> AskResponse:
-    """RAG chat with conversation history, returning an answer with sources."""
+    """RAG chat with conversation history, returning an answer with sources.
+
+    If the session cannot save the turn's notes, the answer still returns, and
+    ``warnings`` holds an entry with the code ``notes_not_saved``.
+    """
     await _acquire_chat_lock_or_raise()
     history: list[ChatMessageDict] = [
         ChatMessageDict(role=m.role, content=m.content) for m in data.history
@@ -285,7 +289,12 @@ async def chat_route(data: ChatRequest) -> AskResponse:
 
 @post("/api/chat/stream", media_type=SSE_MEDIA_TYPE)
 async def chat_stream_route(data: ChatRequest) -> Stream:
-    """Streaming SSE version of chat with conversation history."""
+    """Streaming SSE version of chat with conversation history.
+
+    If the session cannot save the turn's notes, the answer still streams, and an
+    ``error`` event with the code ``notes_not_saved`` ends the stream, after
+    ``done`` and any ``memory_extracted`` event.
+    """
     await _acquire_chat_lock_or_raise()
     history: list[ChatMessageDict] = [
         ChatMessageDict(role=m.role, content=m.content) for m in data.history
