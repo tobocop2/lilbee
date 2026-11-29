@@ -18,6 +18,7 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import FLAG_BATCH_SIZE, FLAG_UBATCH_SIZE
 from lilbee.providers.fleet.binary import resolve_gguf_parser
 from lilbee.providers.fleet.proc import run_bounded
+from lilbee.providers.gguf_meta import starts_with_gguf_magic
 
 # gguf-parser CLI flags (the batch flags are shared with the llama-server argv builder).
 _FLAG_PATH = "--path"
@@ -360,7 +361,16 @@ def estimator_argv(
 
 
 def _run_parser(argv: list[str], path_str: str) -> str:
-    """Run gguf-parser, returning its JSON stdout or a user-facing error."""
+    """Run gguf-parser, returning its JSON stdout or a user-facing error.
+
+    Every spawn in this module comes through here, so a file that is not a GGUF (a saved
+    login page, a truncated download) is named as such and no parser runs.
+    """
+    if not starts_with_gguf_magic(Path(path_str)):
+        raise ProviderError(
+            f"Could not size the model '{path_str}': it is not a GGUF file.",
+            kind=ProviderErrorKind.BAD_REQUEST,
+        )
     failed = ProviderError(
         f"Could not size the model '{path_str}': the memory estimator failed to run.",
         kind=ProviderErrorKind.SERVER,

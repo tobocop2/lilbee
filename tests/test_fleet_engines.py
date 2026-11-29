@@ -266,14 +266,27 @@ def test_llama_model_meta_reads_a_gguf_header_whatever_the_name(
     assert seen == [model]
 
 
+def _forbid_the_parser(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Fail any test that gives a file to the GGUF parser; the real header reader runs."""
+    from lilbee.providers import gguf_meta
+
+    def spawn(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the parser must not run")
+
+    monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
+    gguf_meta._METADATA_CACHE.clear()
+    gguf_meta._UNANSWERED.clear()
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.binary.resolve_gguf_parser", lambda: Path("/fake/gguf-parser")
+    )
+    monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", spawn)
+
+
 @pytest.mark.parametrize("name", ["model.gguf", "model.safetensors", "sha256-0f3a9c1e7b2d4a68"])
 def test_llama_model_meta_skips_a_file_with_no_gguf_header(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
 ) -> None:
-    def _read(path: Path) -> dict[str, str]:
-        raise AssertionError(f"the parser must not run on {path}")
-
-    monkeypatch.setattr(f"{_LLAMA_MODULE}.read_gguf_metadata", _read)
+    _forbid_the_parser(monkeypatch, tmp_path)
     model = tmp_path / name
     model.write_bytes(b"{" + b"x" * 64)
     assert LLAMA.model_meta(model) is None
@@ -282,10 +295,7 @@ def test_llama_model_meta_skips_a_file_with_no_gguf_header(
 def test_llama_model_meta_skips_a_file_that_is_missing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def _read(path: Path) -> dict[str, str]:
-        raise AssertionError(f"the parser must not run on {path}")
-
-    monkeypatch.setattr(f"{_LLAMA_MODULE}.read_gguf_metadata", _read)
+    _forbid_the_parser(monkeypatch, tmp_path)
     assert LLAMA.model_meta(tmp_path / "gone.gguf") is None
 
 

@@ -4458,7 +4458,7 @@ class TestUnsendableHfToken:
         monkeypatch.setenv("HF_TOKEN", "hf_fake\nsecret")
         fake = MagicMock(return_value=SimpleNamespace(size=1, etag="e"))
         monkeypatch.setattr("huggingface_hub.get_hf_file_metadata", fake)
-        download._hf_file_metadata("org/repo", "m.gguf")
+        download.fetch_remote_file("org/repo", "m.gguf")
         assert fake.call_args.kwargs["token"] is False
 
     def test_download_config_token_reaches_hf_hub_download(

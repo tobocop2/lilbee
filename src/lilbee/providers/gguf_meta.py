@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from lilbee.catalog.header_probe import GGUF_ARCH_KEY
+from lilbee.catalog.header_probe import GGUF_ARCH_KEY, GGUF_MAGIC
 from lilbee.providers.base import ProviderError
 from lilbee.providers.folder_embed_width import read_folder_config
 
@@ -246,11 +246,24 @@ class _Unasked(enum.Enum):
     NO_PARSER_ANSWER = enum.auto()
 
 
+def starts_with_gguf_magic(path: Path) -> bool:
+    """Whether the file opens with the GGUF magic; the registry stores blobs with no suffix."""
+    try:
+        with path.open("rb") as handle:
+            return handle.read(len(GGUF_MAGIC)) == GGUF_MAGIC
+    except OSError:
+        return False
+
+
 def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
     """Every scalar metadata key in *model_path*, read by the engine's own parser.
 
     Returns ``None`` when there is no parser to ask or the parser did not run, and
-    ``{}`` when it ran and rejected the file.
+    ``{}`` when it ran and rejected the file, or when the file does not open with
+    the GGUF magic and the parser is not asked. The metadata reads in lilbee come
+    through here, and the estimator's spawns in ``fleet/vram.py`` check the same
+    magic, so a file that is not a GGUF (a saved login page, a truncated
+    download) never reaches a parser.
 
     gguf-parser is built from the pin that builds llama-server, so the tensor
     types it accepts are the ones the engine can decode. gguf-py carries its own
@@ -261,6 +274,9 @@ def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
     from lilbee.providers.fleet.binary import resolve_gguf_parser
     from lilbee.providers.fleet.proc import run_bounded
 
+    if not starts_with_gguf_magic(model_path):
+        log.warning("Not reading %s: it does not start with the GGUF magic bytes", model_path)
+        return {}
     try:
         parser = resolve_gguf_parser()
     except Exception as exc:
