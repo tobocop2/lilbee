@@ -67,29 +67,33 @@ class _Extractor:
 
 class TestReplaceAllWikiMentions:
     def test_replaces_every_row_and_drops_a_source_that_names_nothing(self, seeded):
-        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+        seeded.replace_all_wiki_mentions(
+            [_mention("fresh", "doc0.md", 1, [0])], seeded.wiki_mention_snapshot()
+        )
 
         assert _slugs(seeded) == {"fresh"}
 
     def test_empty_rows_empty_the_table(self, seeded):
-        seeded.replace_all_wiki_mentions([])
+        seeded.replace_all_wiki_mentions([], seeded.wiki_mention_snapshot())
 
         assert seeded.wiki_mention_rows() == []
         assert seeded.has_wiki_mentions() is False
 
     def test_an_emptied_table_keeps_its_schema_and_accepts_later_writes(self, seeded):
-        seeded.replace_all_wiki_mentions([])
+        seeded.replace_all_wiki_mentions([], seeded.wiki_mention_snapshot())
 
         table = seeded.open_table(WIKI_MENTIONS_TABLE)
         assert table is not None
         assert table.schema.names == _wiki_mentions_schema().names
         seeded.replace_wiki_mentions_for_source("doc1.md", [_mention("again", "doc1.md", 1, [0])])
         assert _slugs(seeded) == {"again"}
-        seeded.replace_all_wiki_mentions([_mention("whole", "doc2.md", 1, [0])])
+        seeded.replace_all_wiki_mentions(
+            [_mention("whole", "doc2.md", 1, [0])], seeded.wiki_mention_snapshot()
+        )
         assert _slugs(seeded) == {"whole"}
 
     def test_empty_rows_create_the_table_on_a_cold_store(self, store):
-        store.replace_all_wiki_mentions([])
+        store.replace_all_wiki_mentions([], store.wiki_mention_snapshot())
 
         assert store.wiki_mention_rows() == []
         store.add_chunks(_make_records(1))
@@ -101,7 +105,9 @@ class TestReplaceAllWikiMentions:
         store.add_chunks(_make_records(1))
         store.upsert_source("doc0.md", "h", 1, SourceType.DOCUMENT)
 
-        store.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+        store.replace_all_wiki_mentions(
+            [_mention("fresh", "doc0.md", 1, [0])], store.wiki_mention_snapshot()
+        )
 
         assert _slugs(store) == {"fresh"}
 
@@ -112,7 +118,9 @@ class TestReplaceAllWikiMentions:
         monkeypatch.setattr(seeded, "_ensure_ids_unlocked", fail)
 
         with pytest.raises(RuntimeError, match="write failed"):
-            seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+            seeded.replace_all_wiki_mentions(
+                [_mention("fresh", "doc0.md", 1, [0])], seeded.wiki_mention_snapshot()
+            )
 
         assert _slugs(seeded) == {"old0", "old1", "old2"}
 
@@ -195,7 +203,9 @@ class TestTheOverwriteItself:
         monkeypatch.setattr("lilbee.data.store.core.write_lock", _lock)
         monkeypatch.setattr(seeded, "get_db", lambda: _Db(real, events))
 
-        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+        seeded.replace_all_wiki_mentions(
+            [_mention("fresh", "doc0.md", 1, [0])], seeded.wiki_mention_snapshot()
+        )
 
         assert events == ["lock", "overwrite", "unlock"]
         assert _slugs(seeded) == {"fresh"}
@@ -207,7 +217,9 @@ class TestTheOverwriteItself:
         monkeypatch.setattr(seeded, "get_db", lambda: broken)
 
         with pytest.raises(RuntimeError, match="overwrite failed"):
-            seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])])
+            seeded.replace_all_wiki_mentions(
+                [_mention("fresh", "doc0.md", 1, [0])], seeded.wiki_mention_snapshot()
+            )
 
         assert events == ["overwrite"]
         assert _slugs(seeded) == {"old0", "old1", "old2"}
