@@ -60,8 +60,10 @@ The body of `PUT /api/engines/roles/{role}` holds `model`, `engine` and
 `confirm_embed_change`. The body of `PUT /api/engines/preferred` holds `engine` and
 `confirm_embed_change`. A role name that is not valid answers 400.
 
-On the HTTP server, the writes (`PUT /api/engines/models` too) need the setting `allow_http_engines`. It is off by
+On the HTTP server, the writes need the setting `allow_http_engines`. It is off by
 default. With it off, a write answers 409. `GET /api/engines` and `GET /api/engines/roles` need no setting.
+`PUT /api/engines/models` is a write, so it needs the setting too. The three new
+reads need no setting.
 
 The MCP engine tools need the setting `mcp_engines_enabled`. It is off by default.
 An MCP server registers the engine tools when it starts, only if the setting is on. If
