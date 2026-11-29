@@ -1,4 +1,4 @@
-"""Verify ``create_app`` serves the four engine routes that read and write the choice per model."""
+"""Verify ``create_app`` serves the engine routes for the model choice and the install stream."""
 
 from __future__ import annotations
 
@@ -9,10 +9,12 @@ EXPECTED = {
     ("PUT", "/api/engines/models"),
     ("GET", "/api/engines/choices"),
     ("GET", "/api/engines/rows"),
+    ("POST", "/api/engines/install/stream"),
+    ("POST", "/api/engines/install/cancel"),
 }
 
 
-def test_the_app_serves_the_four_engine_model_routes() -> None:
+def test_the_app_serves_the_engine_model_and_install_stream_routes() -> None:
     served = {
         (method, route.path)
         for route in create_app().routes
