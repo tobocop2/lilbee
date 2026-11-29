@@ -260,9 +260,10 @@ def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
 
     Returns ``None`` when there is no parser to ask or the parser did not run, and
     ``{}`` when it ran and rejected the file, or when the file does not open with
-    the GGUF magic and the parser is not asked. Every header read in lilbee comes
-    through here, so a file that is not a GGUF (a saved login page, a truncated
-    download) is turned away in one place.
+    the GGUF magic and the parser is not asked. The metadata reads in lilbee come
+    through here, and the estimator's spawns in ``fleet/vram.py`` check the same
+    magic, so a file that is not a GGUF (a saved login page, a truncated
+    download) never reaches a parser.
 
     gguf-parser is built from the pin that builds llama-server, so the tensor
     types it accepts are the ones the engine can decode. gguf-py carries its own
