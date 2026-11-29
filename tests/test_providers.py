@@ -2132,7 +2132,12 @@ class TestXdgDirs:
         assert out == [Path("share") / "sub", Path("opt") / "sub"]
 
     def test_empty_components_are_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Vulkan-Loader#2331: ``"a::b"`` and trailing colons must not yield ``Path("")``."""
+        """``"a::b"`` and trailing colons must not yield ``Path("")``.
+
+        Vulkan-Loader v1.4.369, loader/loader.c lines 2765-2773 (copy_data_file_info)
+        skips empty components:
+        ``while (cur_path[start] == PATH_SEPARATOR ...)`` then ``if (s) {``.
+        """
         from lilbee.providers.fleet import vulkan_icd_discovery
 
         monkeypatch.setenv("X_EXTRA_COLON_TEST", "::share:")
