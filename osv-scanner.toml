@@ -8,10 +8,6 @@
 id = "CVE-2025-69872"
 reason = "diskcache 5.6.3 is a direct lilbee dependency. No upstream fix published. Exploitation requires write access to the user's own cache directory, which is already a post-compromise scenario. Revisit when diskcache ships a fix."
 
-[[IgnoredVulns]]
-id = "PYSEC-2022-42969"
-reason = "py 1.11.0 (unmaintained) pulled in transitively by pytest-forked>=1.6.0, which the `make test-ci-forked` target uses. The advisory is a ReDoS in py.path.svnwc that requires attacker-controlled Subversion repository paths; lilbee and pytest-forked never call py.path.svnwc, and it is not exposed to untrusted input. No upstream fix will ship. Revisit if pytest-forked drops the py dependency."
-
 # pygments is never a runtime or dev dependency; it is only resolved
 # transitively under tools/qa/requirements.txt (the QA-matrix runner venv,
 # pulled in via pytest). That harness is not published to PyPI or shipped to
