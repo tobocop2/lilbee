@@ -184,7 +184,9 @@ def _copy_atomic(source_path: Path, blobs_dir: Path) -> str:
     the blob content, even when the source changes during the copy. The copy goes
     to a temp file first and is renamed, so a crash mid-copy leaves only the temp
     file, never a partial blob at the final digest path that callers would treat
-    as complete. Returns the digest.
+    as complete. A blob that already has the digest stays as it is and the temp file
+    is dropped, so a running engine that holds the blob open is not disturbed.
+    Returns the digest.
     """
     fd, tmp_name = tempfile.mkstemp(dir=str(blobs_dir), suffix=".part")
     tmp_path = Path(tmp_name)
@@ -193,7 +195,10 @@ def _copy_atomic(source_path: Path, blobs_dir: Path) -> str:
             hashing = _HashingWriter(dst)
             shutil.copyfileobj(src, hashing)
         digest = hashing.digest.hexdigest()
-        os.replace(tmp_path, blobs_dir / digest)
+        if (blobs_dir / digest).exists():
+            tmp_path.unlink()
+        else:
+            os.replace(tmp_path, blobs_dir / digest)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
