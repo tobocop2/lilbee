@@ -1,10 +1,13 @@
-"""Shared rendering of Litestar body-validation failures for wire envelopes."""
+"""Shared rendering of Litestar body failures for the compat wire envelopes."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
-from litestar.exceptions import ValidationException
+from litestar import Request, Response
+from litestar.exceptions import ClientException, HTTPException, ValidationException
+from litestar.status_codes import HTTP_400_BAD_REQUEST
 
 _BODY_KIND_PATTERN = re.compile(r"^Input should be a valid dictionary or instance of \w+$")
 BODY_KIND_MESSAGE = "The request body must be a JSON object."
@@ -36,3 +39,16 @@ def format_validation(exc: ValidationException) -> str:
     items: list[dict[str, str]] = exc.extra if isinstance(exc.extra, list) else []
     parts = [f"{err.get('key') or ''}: {err.get('message', '')}".lstrip(": ") for err in items]
     return "; ".join(parts) if parts else str(exc.detail)
+
+
+def body_read_handler(
+    envelope: Callable[[str], Response],
+) -> Callable[[Request, ClientException], Response]:
+    """Build a handler that wraps a body-read 400 in ``envelope`` and passes every other error on."""
+
+    def handler(request: Request, exc: ClientException) -> Response:
+        if type(exc) is not ClientException or exc.status_code != HTTP_400_BAD_REQUEST:
+            return request.app.exception_handlers[HTTPException](request, exc)
+        return envelope(str(exc.detail))
+
+    return handler
