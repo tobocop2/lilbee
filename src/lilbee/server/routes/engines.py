@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import asdict
 from typing import TypeVar
 
 from litestar import delete, get, post, put
@@ -20,6 +21,8 @@ from lilbee.server.models import (
     EngineChosenResponse,
     EngineInstallBody,
     EngineInstalledResponse,
+    EngineOptionResponse,
+    EngineOptionsResponse,
     EnginePreferBody,
     EngineRemovedResponse,
     EngineRoleResponse,
@@ -82,6 +85,19 @@ async def engine_builds_route() -> EngineBuildsResponse:
     """The engine builds installed beside the models."""
     view = await _call(service.engine_list)
     return EngineBuildsResponse.model_validate(name_damaged_folders(view.payload(), name_routes))
+
+
+@get("/api/engines/options", opt={NO_LIBRARY_KEY: True})
+async def engine_options_route(model: FromQuery[str]) -> EngineOptionsResponse:
+    """The engines a model can run on, for the engine picker. The model is a query parameter."""
+    view = await _call(lambda: service.model_engines(model))
+    return EngineOptionsResponse(
+        model=view.model,
+        format=view.format,
+        saved=view.saved,
+        auto_now=view.auto_now,
+        options=[EngineOptionResponse.model_validate(asdict(row)) for row in view.options],
+    )
 
 
 @delete(

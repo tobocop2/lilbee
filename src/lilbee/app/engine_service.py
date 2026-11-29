@@ -24,7 +24,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.download import retry_reporter
 from lilbee.catalog.download_progress import make_download_callback
 from lilbee.catalog.models import DownloadProgress
-from lilbee.catalog.refs import canonical_ref, model_format
+from lilbee.catalog.refs import canonical_ref, model_format, parse_model_ref
 from lilbee.catalog.runnable import refresh_session_host
 from lilbee.core import settings
 from lilbee.core.config import Config, cfg
@@ -612,6 +612,34 @@ def engine_options(model: str) -> list[EngineOption]:
 def saved_engine(model: str) -> str | None:
     """The engine the user saved for *model*, or None when the user saved none."""
     return stored_choices(cfg.engine_choices).get(model)
+
+
+@dataclass(frozen=True)
+class ModelEngines:
+    """The engine choice of one model: its format, the engine saved for it and the rows to pick.
+
+    ``auto_now`` is the engine that ``auto`` picks for the model now, or None when none loads it.
+    """
+
+    model: str
+    format: str
+    saved: str | None
+    auto_now: str | None
+    options: list[EngineOption]
+
+
+def model_engines(model: str) -> ModelEngines:
+    """What a surface shows to choose the engine of *model*; refuses a blank or malformed ref."""
+    if not model.strip():
+        raise EngineRefusedError("Give the model to show the engines of.")
+    try:
+        parse_model_ref(model)
+    except ValueError as exc:
+        raise EngineRefusedError(str(exc)) from None
+    ref = canonical_ref(model)
+    options = engine_options(ref)
+    fmt = str(model_format(ref))
+    return ModelEngines(ref, fmt, saved_engine(ref), options[0].auto_now, options)
 
 
 class EngineState(StrEnum):

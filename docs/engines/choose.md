@@ -28,6 +28,21 @@ Give `auto` to `engine use` or `engine prefer` to remove the choice.
 | Choose the engine of a model | `lilbee engine use ROLE MODEL ENGINE` | `/engine use ROLE MODEL ENGINE` | `PUT /api/engines/roles/{role}` | `engine_use` |
 | Set the preferred engine | `lilbee engine prefer ENGINE` | `/engine prefer ENGINE` | `PUT /api/engines/preferred` | `engine_prefer` |
 
+These routes have no CLI, chat command or MCP tool. The TUI shows the same data in its
+engine picker.
+
+| Action | REST |
+|---|---|
+| Show the engines a model can run on | `GET /api/engines/options?model=REF` |
+
+`GET /api/engines/options` takes the model as the query parameter `model`, because a
+model ref holds slashes. It answers `model`, `format`, `saved`, `auto_now` and
+`options`. `saved` is the engine stored for the model, or null. `auto_now` is the engine
+that `auto` picks now, or null when no engine loads the model. Each option holds `name`,
+`installed`, `bundled`, `backend`, `download_bytes`, `route` and `docs_url`. The first
+option is `auto`. `route` is `download`, `no_pack` or `by_hand`. A blank or malformed ref
+answers 422.
+
 The body of `PUT /api/engines/roles/{role}` holds `model`, `engine` and
 `confirm_embed_change`. The body of `PUT /api/engines/preferred` holds `engine` and
 `confirm_embed_change`. A role name that is not valid answers 400.

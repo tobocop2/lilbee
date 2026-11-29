@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar, cast
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
 
 from lilbee.app.agent_configs.document import AgentClient, AgentSurface, ConfigFormat
+from lilbee.app.engine_service import InstallRoute
 from lilbee.app.models import ModelEntry
 from lilbee.app.placement import PlacementRefusal
 from lilbee.app.profiles import (
@@ -1234,6 +1235,28 @@ class EngineChosenResponse(BaseModel):
     """Response for an engine write: the engine now stored."""
 
     engine: str
+
+
+class EngineOptionResponse(BaseModel):
+    """One engine a model can run on, or ``auto``, and how to get it when it has no build."""
+
+    name: str
+    installed: bool
+    bundled: bool
+    backend: str
+    download_bytes: int | None
+    route: InstallRoute
+    docs_url: str
+
+
+class EngineOptionsResponse(BaseModel):
+    """Response for the engines a model can run on."""
+
+    model: str
+    format: str
+    saved: str | None
+    auto_now: str | None
+    options: list[EngineOptionResponse]
 
 
 WHEEL_CLI_ONLY = "The wheel option works only with the lilbee engine install command."
