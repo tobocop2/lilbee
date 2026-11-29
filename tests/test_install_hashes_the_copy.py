@@ -84,3 +84,23 @@ def test_the_manifest_records_the_digest_of_the_copied_bytes(tmp_path: Path) -> 
     manifest = registry.get_manifest(f"{_REPO}/{_FILENAME}")
     assert manifest is not None
     assert manifest.blob == digest
+
+
+def test_a_model_linked_into_another_repos_cache_is_copied_into_this_repo(
+    tmp_path: Path,
+) -> None:
+    """A source named by a cache link, whose blob this repo lacks, still gets its blob."""
+    content = b"GGUF" + b"d" * 256
+    digest = hashlib.sha256(content).hexdigest()
+    other_blobs = tmp_path / "other-cache" / "models--other--Repo" / "blobs"
+    other_blobs.mkdir(parents=True)
+    (other_blobs / digest).write_bytes(content)
+    snapshot = tmp_path / "other-cache" / "snapshots" / "model.gguf"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.symlink_to(other_blobs / digest)
+    models = tmp_path / "models"
+
+    blob = ModelRegistry(models).install(_REPO, _FILENAME, snapshot, _manifest())
+
+    assert blob == models / f"models--{repo_to_dir(_REPO)}" / "blobs" / digest
+    assert blob.read_bytes() == content
