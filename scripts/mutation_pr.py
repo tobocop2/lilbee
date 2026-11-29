@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run mutmut on the functions that a change touches and print the mutation log.
 
-usage: python scripts/mutation_pr.py BASE   (make mutation-pr BASE=origin/main)
+usage: python scripts/mutation_pr.py BASE   (make mutation-pr MUTATION_BASE=origin/main)
 
 BASE is the branch or commit that the change targets. The run mutates each function under src/lilbee
 that the diff from the merge base to the working tree changes, and judges the mutants with the tests
@@ -57,6 +57,10 @@ DESELECT = (
 )
 # The statuses of `mutmut results` for a mutant that the tests did not kill.
 LIVED_STATUSES = ("survived", "no tests", "suspicious")
+# The statuses of a mutant that a run judged and the tests (or the type check) killed.
+KILLED_STATUSES = ("killed", "segfault", "caught by type check")
+# Every status that counts in the log. Any other status is a mutant that no run judged.
+JUDGED_STATUSES = (*KILLED_STATUSES, "timeout", *LIVED_STATUSES)
 USAGE_ARGS = 2
 
 
@@ -314,8 +318,9 @@ def report(base: str) -> int:
     mutmut("run", "--max-children", os.environ.get("MUTATION_CHILDREN", "4"), *globs)
     found = results(globs)
     counts = Counter(found.values())
-    if unchecked := counts.get("not checked", 0):
-        raise ToolError(f"{unchecked} selected mutant(s) were not checked")
+    for status in sorted(counts):
+        if status not in JUDGED_STATUSES:
+            raise ToolError(f"{counts[status]} selected mutant(s) have the status {status!r}")
     table = span_table(sorted(lines))
     # mutmut mutates the whole function. A survivor on a line that the change left alone is not
     # a finding of this change, so it is neither counted nor printed.
@@ -324,7 +329,7 @@ def report(base: str) -> int:
         for name in sorted(n for n, s in found.items() if s in LIVED_STATUSES)
         if (spot := where(name, table))[1] in lines[spot[0]]
     ]
-    killed = counts["killed"] + counts["segfault"]
+    killed = sum(counts[status] for status in KILLED_STATUSES)
     timed = counts["timeout"]
     lived = len(located)
     applied = killed + lived + timed
