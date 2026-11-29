@@ -106,7 +106,9 @@ def _write_stub_readelf(bin_dir: pathlib.Path, needed: dict[str, list[str]]) -> 
         "#!/usr/bin/env bash\n"
         'target="${!#}"\n'
         'base="$(basename "${target}")"\n'
-        f'if grep -q "{_BUILT_MARK}" "${{target}}" 2>/dev/null; then base="${{base}}@nosolver"; fi\n'
+        f'if grep -q "{_BUILT_MARK}" "${{target}}" 2>/dev/null; then\n'
+        '  base="${base}@nosolver"\n'
+        "fi\n"
         'case "${base}" in\n'
         f"{cases}\n"
         "    *) ;;\n"
@@ -278,7 +280,8 @@ def test_script_is_executable():
 
 def test_hipblas_build_script_is_executable():
     """The bundler runs it by path, so a lost bit fails the rocm cell after the engine built."""
-    assert (_ROOT / "tools/wheel-build/build_hipblas_without_solver.sh").stat().st_mode & stat.S_IEXEC
+    script = _ROOT / "tools/wheel-build/build_hipblas_without_solver.sh"
+    assert script.stat().st_mode & stat.S_IEXEC
 
 
 def test_builds_hipblas_under_the_sdks_soname(bundled, tmp_path):
@@ -296,7 +299,9 @@ def test_never_copies_rocsolver_into_the_bundle(bin_dir, rocm_tree, tmp_path):
     """Nothing links rocSOLVER now, so the walk never reaches its 888 MB, even for a moment."""
     result = _run(bin_dir, rocm_tree, tmp_path)
     assert result.returncode == 0, result.stderr
-    packed = next(line for line in result.stdout.splitlines() if line.startswith("bundled ROCm runtime:"))
+    packed = next(
+        line for line in result.stdout.splitlines() if line.startswith("bundled ROCm runtime:")
+    )
     assert "librocsolver" not in packed
     assert not (bin_dir / "librocsolver.so.0").exists()
 
@@ -312,7 +317,7 @@ def test_fails_when_the_bundled_hipblas_calls_rocsolver(bin_dir, rocm_tree, tmp_
 
 
 def test_passes_a_hipblas_with_no_rocsolver_symbol(bundled):
-    """The same check passes the built copy, so the failure above is the symbol and not the check."""
+    """The check passes the built copy, so the failure above is the symbol, not the check."""
     assert (bundled / "libhipblas.so.3").is_file()
 
 
