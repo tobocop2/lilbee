@@ -100,7 +100,7 @@ from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
-from lilbee.runtime.hardware import FitBudget, available_memory_for_fit, chip_for_size, task_budget
+from lilbee.runtime.hardware import FitBudget, chip_for_size, fit_budget
 
 log = logging.getLogger(__name__)
 
@@ -420,7 +420,10 @@ class CatalogScreen(Screen[None]):
         # Hardware-fit baseline. Captured once at construction so the
         # cached row-build path can stamp each row's fit chip without
         # re-probing on every refresh.
-        self._fit_budget: FitBudget | None = available_memory_for_fit()
+        self._fit_budget: FitBudget | None = fit_budget()
+        self._available_memory_bytes: int | None = (
+            None if self._fit_budget is None else self._fit_budget.fleet_bytes
+        )
 
     def _grid_for_tab(self, tab_id: str) -> VerticalScroll:
         """Return (and memoize) the scroll container hosting *tab_id*'s grids.
@@ -1280,9 +1283,7 @@ class CatalogScreen(Screen[None]):
         at __init__; if the probe failed, every row falls through chip-less.
         """
         for row in rows:
-            row.fit = chip_for_size(
-                row.sort_size, task_budget(self._fit_budget, ModelTask(row.task))
-            )
+            row.fit = chip_for_size(row.sort_size, self._available_memory_bytes)
 
     def _build_rows(self) -> list[LocalCatalogRow]:
         """Build filtered table rows from current data sources."""
@@ -2172,7 +2173,7 @@ class CatalogScreen(Screen[None]):
 
     def _offer_formats(self, model: CatalogModel) -> None:
         """Work out the format rows off the UI thread (a safetensors row reads the Hub)."""
-        rows = format_rows(model, task_budget(self._fit_budget, model.task))
+        rows = format_rows(model, self._fit_budget)
         call_from_thread(self, self._pick_format, model, rows)
 
     def _pick_format(self, model: CatalogModel, rows: list[FormatRow]) -> None:

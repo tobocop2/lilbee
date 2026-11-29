@@ -12,7 +12,6 @@ from cachetools import TTLCache, cached
 from pydantic import BaseModel
 
 from lilbee.catalog.models import CatalogModel, ModelFamily
-from lilbee.catalog.types import ModelTask
 from lilbee.core.config import cfg
 
 if TYPE_CHECKING:
@@ -21,8 +20,6 @@ if TYPE_CHECKING:
 _BYTES_PER_GB = 1024**3
 _FITS_HEADROOM_BYTES = 1 * _BYTES_PER_GB
 _MEMORY_PROBE_TTL_S = 60.0
-# The kinds the fleet planner may tensor-split across cards; every other kind runs on one card.
-_SPLITTABLE_TASKS = frozenset({ModelTask.CHAT})
 
 # The probe is an nvidia-smi subprocess; the catalog stamps a fit
 # chip on every page, so repeated requests share one probe per fraction.
@@ -80,7 +77,7 @@ def fit_for_size(size_gb: float, available_bytes: int | None) -> FitLevel | None
 
 
 def make_fit_filter(
-    worst: FitLevel | None, budget: FitBudget | None
+    worst: FitLevel | None, available_bytes: int | None
 ) -> Callable[[CatalogModel], bool] | None:
     """Row predicate for a *worst* acceptable fit, or None when no fit was asked for.
 
@@ -91,7 +88,7 @@ def make_fit_filter(
     worst_rank = FIT_RANK[worst]
 
     def keep(model: CatalogModel) -> bool:
-        level = fit_for_size(model.size_gb, task_budget(budget, model.task))
+        level = fit_for_size(model.size_gb, available_bytes)
         return level is None or FIT_RANK[level] <= worst_rank
 
     return keep
@@ -99,32 +96,19 @@ def make_fit_filter(
 
 @dataclass(frozen=True)
 class FitBudget:
-    """The memory a model may use, by whether its kind can run split across cards."""
+    """The memory a model may use: every card together, and the largest card alone."""
 
     fleet_bytes: int
     card_bytes: int
 
-    def for_task(self, task: ModelTask) -> int:
-        """The whole fleet for a chat model, the largest card for every other kind."""
-        return self.fleet_bytes if task in _SPLITTABLE_TASKS else self.card_bytes
 
-
-def task_budget(budget: FitBudget | None, task: ModelTask) -> int | None:
-    """Bytes available to a *task* model, or None when the host could not be measured."""
-    return None if budget is None else budget.for_task(task)
-
-
-def available_memory_for_fit() -> FitBudget | None:
+def fit_budget() -> FitBudget | None:
     """Memory available to a model after ``cfg.gpu_memory_fraction``, or None on probe failure.
 
-    A chat model is tensor-split across cards when one card is too small, so it is
-    sized against every card together. The fleet planner splits no other kind: an
-    embedding, rerank or vision model runs on one card, so it is sized against the
-    largest card. The planner decides the exact placement at load time.
-
-    Single entry point so the TUI and the HTTP catalog handler classify fit
-    against the same numbers; otherwise the same model would chip differently in
-    each surface.
+    A model that an engine splits across cards is sized against every card together; a
+    model that an engine runs on one card is sized against the largest card. The engine
+    of the model picks the figure, and the fleet planner decides the exact placement at
+    load time.
     """
     try:
         memory = _probe_available_memory(cfg.gpu_memory_fraction)
@@ -132,6 +116,17 @@ def available_memory_for_fit() -> FitBudget | None:
         return None
     headroom = _expert_offload_headroom()
     return FitBudget(fleet_bytes=memory.fleet + headroom, card_bytes=memory.largest_card + headroom)
+
+
+def available_memory_for_fit() -> int | None:
+    """Bytes of every card together, or None on probe failure.
+
+    Single entry point so the TUI and the HTTP catalog handler classify fit
+    against the same number; otherwise the same model would chip differently in
+    each surface.
+    """
+    budget = fit_budget()
+    return None if budget is None else budget.fleet_bytes
 
 
 @cached(_available_memory_cache, lock=_available_memory_lock)

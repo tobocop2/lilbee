@@ -15,9 +15,9 @@ from lilbee.runtime.hardware import (
     chip_for_size,
     compute_fit,
     family_size_variants,
+    fit_budget,
     fit_for_size,
     make_fit_filter,
-    task_budget,
 )
 
 _GB = 1024**3
@@ -95,11 +95,11 @@ def test_fit_rank_covers_every_level_best_first() -> None:
 
 
 def test_make_fit_filter_returns_no_predicate_without_a_threshold() -> None:
-    assert make_fit_filter(None, FitBudget(8 * _GB, 8 * _GB)) is None
+    assert make_fit_filter(None, 8 * _GB) is None
 
 
 def test_fit_filter_keeps_rows_no_worse_than_the_threshold() -> None:
-    keep = make_fit_filter(FitLevel.TIGHT, FitBudget(8 * _GB, 8 * _GB))
+    keep = make_fit_filter(FitLevel.TIGHT, 8 * _GB)
     assert keep is not None
     assert keep(make_test_catalog_model(size_gb=4.0)) is True
     assert keep(make_test_catalog_model(size_gb=7.5)) is True
@@ -107,14 +107,14 @@ def test_fit_filter_keeps_rows_no_worse_than_the_threshold() -> None:
 
 
 def test_fit_filter_at_fits_drops_a_tight_row() -> None:
-    keep = make_fit_filter(FitLevel.FITS, FitBudget(8 * _GB, 8 * _GB))
+    keep = make_fit_filter(FitLevel.FITS, 8 * _GB)
     assert keep is not None
     assert keep(make_test_catalog_model(size_gb=7.5)) is False
 
 
 def test_fit_filter_keeps_a_row_whose_size_is_unknown() -> None:
     """An unmeasurable row is kept: the host cannot prove it will not run."""
-    keep = make_fit_filter(FitLevel.FITS, FitBudget(8 * _GB, 8 * _GB))
+    keep = make_fit_filter(FitLevel.FITS, 8 * _GB)
     assert keep is not None
     assert keep(make_test_catalog_model(size_gb=0.0)) is True
 
@@ -140,38 +140,25 @@ def _fake_card_memory(monkeypatch, *, fleet_gb: int, card_gb: int) -> None:
     )
 
 
-def test_available_memory_for_fit_keeps_the_fleet_and_the_largest_card(monkeypatch) -> None:
+def test_available_memory_for_fit_sums_whole_fleet(monkeypatch) -> None:
+    """The list chip sizes against every card together, as the planner may split a model."""
     _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
-    budget = available_memory_for_fit()
-    assert budget == FitBudget(fleet_bytes=32 * _GB, card_bytes=8 * _GB)
+    assert available_memory_for_fit() == 32 * _GB
 
 
-def test_chat_is_sized_by_the_fleet_and_every_other_kind_by_the_largest_card(monkeypatch) -> None:
-    """Two 8 GB cards: a 12 GB encoder cannot run, a 12 GB chat model splits across both."""
-    from lilbee.catalog.types import ModelTask
-
-    _fake_card_memory(monkeypatch, fleet_gb=32, card_gb=16)
-    budget = available_memory_for_fit()
-    assert budget is not None
-    assert budget.for_task(ModelTask.CHAT) == 16 * _GB
-    for task in (ModelTask.EMBEDDING, ModelTask.RERANK, ModelTask.VISION):
-        assert budget.for_task(task) == 8 * _GB
+def test_fit_budget_keeps_the_fleet_and_the_largest_card(monkeypatch) -> None:
+    _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
+    assert fit_budget() == FitBudget(fleet_bytes=32 * _GB, card_bytes=8 * _GB)
 
 
-def test_task_budget_is_none_when_the_host_is_unmeasured() -> None:
-    from lilbee.catalog.types import ModelTask
+def test_fit_budget_is_none_when_the_probe_raises(monkeypatch) -> None:
+    import lilbee.providers.model_cache as mc
 
-    assert task_budget(None, ModelTask.CHAT) is None
+    def boom(_fraction: float) -> None:
+        raise RuntimeError("psutil missing")
 
-
-def test_fit_filter_drops_an_encoder_that_one_card_cannot_hold_and_keeps_a_split_chat() -> None:
-    budget = FitBudget(fleet_bytes=16 * _GB, card_bytes=8 * _GB)
-    keep = make_fit_filter(FitLevel.FITS, budget)
-    assert keep is not None
-    assert keep(make_test_catalog_model(task="chat", size_gb=12.0)) is True
-    assert keep(make_test_catalog_model(task="embedding", size_gb=12.0)) is False
-    assert keep(make_test_catalog_model(task="rerank", size_gb=12.0)) is False
-    assert keep(make_test_catalog_model(task="embedding", size_gb=4.0)) is True
+    monkeypatch.setattr(mc, "get_card_memory", boom)
+    assert fit_budget() is None
 
 
 def test_available_memory_for_fit_returns_none_when_probe_raises(monkeypatch) -> None:
@@ -274,7 +261,7 @@ def test_available_memory_for_fit_caches_within_ttl(monkeypatch) -> None:
     first = available_memory_for_fit()
     second = available_memory_for_fit()
 
-    assert first == second == FitBudget(fleet_bytes=35 * _GB, card_bytes=35 * _GB)
+    assert first == second == 32 * _GB + 3 * _GB
     assert calls["n"] == 1
 
 

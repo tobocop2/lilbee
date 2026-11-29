@@ -20,7 +20,6 @@ from lilbee.data.ingest import SyncResult
 from lilbee.data.store import FailedPage, SearchChunk
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.retrieval.query.searcher import RagContext, SearchReport
-from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import OcrBackendUsed, SseErrorCode
 from lilbee.server import handlers
 from lilbee.server.handlers import (
@@ -3779,10 +3778,7 @@ class TestModelsCatalog:
         assert by_repo["Qwen/Qwen3-8B-GGUF"].installed is True
         assert by_repo["TheBloke/Mistral-7B-GGUF"].installed is False
 
-    @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(fleet_bytes=16 * 1024**3, card_bytes=16 * 1024**3),
-    )
+    @patch("lilbee.server.handlers.models.available_memory_for_fit", return_value=16 * 1024**3)
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_fit_set_for_native_installed_row(self, mock_get_catalog, _mock_mem, mock_svc):
         """A native row with a known footprint gets a server-computed fit level."""
@@ -3812,45 +3808,7 @@ class TestModelsCatalog:
         result = await handlers.models_catalog()
         assert result.models[0].fit is FitLevel.FITS
 
-    @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(fleet_bytes=16 * 1024**3, card_bytes=8 * 1024**3),
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_a_model_of_one_card_is_sized_by_the_largest_card(
-        self, mock_get_catalog, _mock_mem, mock_svc
-    ):
-        """Two 8 GB cards: a 12 GB embedding model cannot run, a 12 GB chat model splits."""
-        from lilbee.catalog import CatalogModel, CatalogResult
-        from lilbee.runtime.hardware import FitLevel
-
-        def model(repo: str, task: str) -> CatalogModel:
-            return CatalogModel(
-                hf_repo=repo,
-                gguf_filename="*.gguf",
-                size_gb=12.0,
-                min_ram_gb=8.0,
-                description="",
-                featured=True,
-                downloads=0,
-                task=task,
-            )
-
-        mock_get_catalog.return_value = CatalogResult(
-            total=2,
-            limit=20,
-            offset=0,
-            models=[model("org/chat", "chat"), model("org/emb", "embedding")],
-        )
-        mock_svc.registry.list_installed.return_value = []
-        result = await handlers.models_catalog()
-        by_repo = {m.hf_repo: m.fit for m in result.models}
-        assert by_repo == {"org/chat": FitLevel.FITS, "org/emb": FitLevel.WONT_RUN}
-
-    @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(fleet_bytes=4 * 1024**3, card_bytes=4 * 1024**3),
-    )
+    @patch("lilbee.server.handlers.models.available_memory_for_fit", return_value=4 * 1024**3)
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_fit_set_for_native_not_installed_row(
         self, mock_get_catalog, _mock_mem, mock_svc
@@ -3910,10 +3868,7 @@ class TestModelsCatalog:
         result = await handlers.models_catalog()
         assert result.models[0].fit is None
 
-    @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3),
-    )
+    @patch("lilbee.server.handlers.models.available_memory_for_fit", return_value=8 * 1024**3)
     async def test_max_fit_returns_a_full_page_of_rows_that_run_here(self, _mock_mem, mock_svc):
         """The filter runs before the page window, so a limited request is not short."""
         from lilbee.runtime.hardware import FitLevel
@@ -3926,10 +3881,7 @@ class TestModelsCatalog:
         assert result.total == 3
         assert all(m.fit is FitLevel.FITS for m in result.models)
 
-    @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3),
-    )
+    @patch("lilbee.server.handlers.models.available_memory_for_fit", return_value=8 * 1024**3)
     async def test_max_fit_tight_keeps_the_rows_that_only_just_fit(self, _mock_mem, mock_svc):
         mock_svc.registry.list_installed.return_value = []
         result = await handlers.models_catalog(

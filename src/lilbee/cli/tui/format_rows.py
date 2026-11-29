@@ -16,8 +16,8 @@ from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_mark, format_size
 from lilbee.providers.fleet.engines import choice
-from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.runtime.hardware import FitLevel, compute_fit
+from lilbee.providers.fleet.engines.base import EngineName, runs_on_one_card
+from lilbee.runtime.hardware import FitBudget, FitLevel, compute_fit
 
 _BYTES_PER_GB = 1024**3
 # Formats whose memory need is worked out from the Hub header, for a chat model.
@@ -81,7 +81,13 @@ def _size_bytes(model: CatalogModel, fmt: ModelFormat, engine: str | None) -> in
     return None
 
 
-def format_rows(model: CatalogModel, available_bytes: int | None) -> list[FormatRow]:
+def _available_bytes(budget: FitBudget, engine: str | None) -> int:
+    """The largest card for an engine that runs a model on one card, else every card together."""
+    one_card = engine is not None and runs_on_one_card(choice.ADAPTERS[EngineName(engine)])
+    return budget.card_bytes if one_card else budget.fleet_bytes
+
+
+def format_rows(model: CatalogModel, budget: FitBudget | None) -> list[FormatRow]:
     """The rows for every format of *model*, the default format first, the rest in order."""
     ordered = [model.format, *sorted(model.formats - {model.format})]
     rows: list[FormatRow] = []
@@ -89,8 +95,8 @@ def format_rows(model: CatalogModel, available_bytes: int | None) -> list[Format
         engine, missing = _engine_for(replace(model, format=fmt).pull_ref)
         size = _size_bytes(model, fmt, engine)
         fit = None
-        if size is not None and available_bytes is not None:
-            fit = compute_fit(size, available_bytes).level
+        if size is not None and budget is not None:
+            fit = compute_fit(size, _available_bytes(budget, engine)).level
         rows.append(FormatRow(fmt, fmt is model.format, engine, size, fit, missing))
     return rows
 

@@ -1679,7 +1679,7 @@ def catalog_browse(
     except ValueError as exc:
         return _error(str(exc))
     # The rows here carry no fit chip; only the filter needs the uncached GPU probe.
-    budget = available_memory_for_fit() if parsed_max_fit is not None else None
+    available_bytes = available_memory_for_fit() if parsed_max_fit is not None else None
     try:
         result = get_catalog(
             task=parsed_task,
@@ -1687,7 +1687,7 @@ def catalog_browse(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=make_fit_filter(parsed_max_fit, budget),
+            fit_filter=make_fit_filter(parsed_max_fit, available_bytes),
             sort=parsed_sort,
             limit=limit,
             offset=offset,
