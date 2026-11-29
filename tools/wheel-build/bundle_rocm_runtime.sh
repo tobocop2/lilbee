@@ -28,6 +28,9 @@ dlopened_sonames=""
 # ggml's OpenMP is libomp from the second rather than the host's libgomp.
 rocm_lib_dirs="${rocm_root}/lib ${rocm_root}/lib/llvm/lib"
 
+# Where build_hipblas_without_solver puts its library.
+hipblas_dir=""
+
 # The libraries a required-check names. Everything else is discovered.
 #
 # libamd_comgr is here because nothing links it: libamdhip64 dlopens it by SONAME, on
@@ -74,8 +77,26 @@ soname_form() {
   done
 }
 
+# The SDK's libhipblas calls rocsolver_* functions, so it cannot load without librocsolver
+# (888 MB, and nothing here calls it). hipBLAS is built from the matching ROCm tag without
+# the solver entry points, under the SDK's own SONAME, and the walk below finds that copy
+# first. The SDK copy is never bundled, so rocSOLVER is never reached either.
+build_hipblas_without_solver() {
+  local soname
+  soname="$(soname_form libhipblas.so)"
+  [ -n "${soname}" ] || { echo "no libhipblas.so.N under ${rocm_root}/lib" >&2; exit 1; }
+  hipblas_dir="$(mktemp -d)"
+  trap 'rm -rf "${hipblas_dir}"' EXIT
+  ROCM_PATH="${rocm_root}" "${script_dir}/build_hipblas_without_solver.sh" "${soname}" "${hipblas_dir}"
+}
+
 resolve_in_rocm() {
   local soname="$1" dir
+  # Libraries built here come before the SDK's.
+  if [ -n "${hipblas_dir}" ] && [ -e "${hipblas_dir}/${soname}" ]; then
+    printf '%s' "${hipblas_dir}/${soname}"
+    return
+  fi
   for dir in ${rocm_lib_dirs}; do
     if [ -e "${dir}/${soname}" ]; then
       printf '%s' "${dir}/${soname}"
@@ -323,6 +344,7 @@ assert_bundle_is_complete() {
 assert_patchelf_available
 assert_rocm_dirs_exist
 assert_backend_was_built
+build_hipblas_without_solver
 copy_rocm_closure
 prune_unreachable_deps
 drop_redundant_copies

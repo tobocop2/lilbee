@@ -25,7 +25,18 @@ pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="the scripts under test are POSIX shell, Linux-only in CI"
 )
 
-_SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "tools/wheel-build/bundle_rocm_runtime.sh"
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+_SCRIPT = _ROOT / "tools/wheel-build/bundle_rocm_runtime.sh"
+
+# What the stand-in for build_hipblas_without_solver.sh writes. The stub readelf reads it to
+# give that copy the dependencies of a hipBLAS without the solver block.
+_BUILT_MARK = "built without solver"
+_STUB_BUILD = f"""#!/usr/bin/env bash
+echo "$@" >> "${{HIPBLAS_BUILD_LOG}}"
+[ -z "${{HIPBLAS_BUILD_FAILS:-}}" ] || {{ echo "hipBLAS build failed" >&2; exit 1; }}
+mkdir -p "$2"
+echo "elf: $1 {_BUILT_MARK}" > "$2/$1"
+"""
 
 # What the engine build itself drops in the wheel's bin/, before any ROCm is packed.
 _BUILT = ("llama-server", "libggml-hip.so", "libggml-base.so")
@@ -67,6 +78,8 @@ _NEEDED = {
     "libggml-hip.so": ["libamdhip64.so.7", "libhipblas.so.3"],
     "libggml-base.so": ["libstdc++.so.6", "libomp.so"],
     **_ROCM_GRAPH,
+    # The copy built from source has no solver block, so no rocSOLVER edge.
+    "libhipblas.so.3@nosolver": ["librocblas.so.5"],
 }
 
 
@@ -91,6 +104,7 @@ def _write_stub_readelf(bin_dir: pathlib.Path, needed: dict[str, list[str]]) -> 
         "#!/usr/bin/env bash\n"
         'target="${!#}"\n'
         'base="$(basename "${target}")"\n'
+        f'if grep -q "{_BUILT_MARK}" "${{target}}" 2>/dev/null; then base="${{base}}@nosolver"; fi\n'
         '{ case "${base}" in\n'
         f"{cases}\n"
         "    *) ;;\n"
@@ -168,6 +182,7 @@ _REAL_TOOLS = (
     "grep",
     "head",
     "mkdir",
+    "mktemp",
     "rm",
     "sed",
     "tr",
@@ -184,6 +199,25 @@ def _link_real_tools(stub_dir: pathlib.Path) -> None:
             target.symlink_to(found)
 
 
+def _sandbox(tmp_path: pathlib.Path) -> pathlib.Path:
+    """The bundler beside a stand-in for the hipBLAS build, which needs ROCm sources and an SDK.
+
+    The bundler finds its sibling script and engine-versions.env from its own location, so the
+    real script runs unchanged from a copy of the tree layout.
+    """
+    root = tmp_path / "repo"
+    tools = root / "tools/wheel-build"
+    tools.mkdir(parents=True, exist_ok=True)
+    script = tools / _SCRIPT.name
+    if not script.exists():
+        shutil.copy(_SCRIPT, script)
+        shutil.copy(_ROOT / "engine-versions.env", root / "engine-versions.env")
+        build = tools / "build_hipblas_without_solver.sh"
+        build.write_text(_STUB_BUILD)
+        build.chmod(build.stat().st_mode | stat.S_IEXEC)
+    return script
+
+
 def _run(
     bin_dir: pathlib.Path,
     rocm_tree: pathlib.Path,
@@ -191,6 +225,7 @@ def _run(
     needed: dict[str, list[str]] | None = None,
     targets: str | None = None,
     with_patchelf: bool = True,
+    build_fails: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     stub_dir = tmp_path / "stub"
     _write_stub_readelf(stub_dir, _NEEDED if needed is None else needed)
@@ -200,14 +235,17 @@ def _run(
     env = {
         "ROCM_PATH": str(rocm_tree),
         "PATH": str(stub_dir),
+        "HIPBLAS_BUILD_LOG": str(tmp_path / "hipblas-build.log"),
     }
     if targets is not None:
         env["ROCM_TARGETS"] = targets
+    if build_fails:
+        env["HIPBLAS_BUILD_FAILS"] = "1"
     # bash by absolute path: PATH above is the script's lookup table, not ours.
     bash = shutil.which("bash")
     assert bash, "bash not on PATH"
     return subprocess.run(
-        [bash, str(_SCRIPT), str(bin_dir)],
+        [bash, str(_sandbox(tmp_path)), str(bin_dir)],
         capture_output=True,
         text=True,
         env=env,
@@ -226,6 +264,39 @@ def bundled(bin_dir, rocm_tree, tmp_path):
 def test_script_is_executable():
     """build_llama_server.sh invokes it by path, so a lost bit fails the rocm cell."""
     assert _SCRIPT.stat().st_mode & stat.S_IEXEC
+
+
+def test_hipblas_build_script_is_executable():
+    """The bundler runs it by path, so a lost bit fails the rocm cell after the engine built."""
+    assert (_ROOT / "tools/wheel-build/build_hipblas_without_solver.sh").stat().st_mode & stat.S_IEXEC
+
+
+def test_builds_hipblas_under_the_sdks_soname(bundled, tmp_path):
+    """The backend links libhipblas.so.3 by name; a build under another name is never found."""
+    args = (tmp_path / "hipblas-build.log").read_text().split()
+    assert args[0] == "libhipblas.so.3"
+
+
+def test_bundles_the_hipblas_built_without_the_solver(bundled):
+    """The SDK copy calls 68 rocsolver_* functions; the build from source has none."""
+    assert "built without solver" in (bundled / "libhipblas.so.3").read_text()
+
+
+def test_never_copies_rocsolver_into_the_bundle(bin_dir, rocm_tree, tmp_path):
+    """Nothing links rocSOLVER now, so the walk never reaches its 888 MB, even for a moment."""
+    result = _run(bin_dir, rocm_tree, tmp_path)
+    assert result.returncode == 0, result.stderr
+    packed = next(line for line in result.stdout.splitlines() if line.startswith("bundled ROCm runtime:"))
+    assert "librocsolver" not in packed
+    assert not (bin_dir / "librocsolver.so.0").exists()
+
+
+def test_fails_when_hipblas_cannot_be_built(bin_dir, rocm_tree, tmp_path):
+    """Falling back to the SDK copy would ship the library that cannot load."""
+    result = _run(bin_dir, rocm_tree, tmp_path, build_fails=True)
+    assert result.returncode != 0
+    assert "hipBLAS build failed" in result.stderr
+    assert not (bin_dir / "libhipblas.so.3").exists()
 
 
 def test_bundles_the_direct_dependencies(bundled):
@@ -439,11 +510,9 @@ def test_keeps_every_kernel_when_the_targets_are_unknown(bin_dir, rocm_tree, tmp
     assert (kernels / "TensileLibrary_gfx942.dat").is_file()
 
 
-def test_drops_the_lapack_dependency_ggml_never_calls(bundled, tmp_path):
+def test_drops_the_lapack_dependency_ggml_never_calls(bundled):
     """rocSOLVER is 888MB of the bundle and ggml calls only the hipBLAS GEMM family."""
     assert not (bundled / "librocsolver.so.0").exists()
-    calls = (tmp_path / "patchelf.log").read_text()
-    assert "--remove-needed librocsolver.so.0" in calls
 
 
 def test_collects_what_the_dropped_dependency_alone_kept(bundled):
