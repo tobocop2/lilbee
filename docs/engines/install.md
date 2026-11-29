@@ -102,8 +102,29 @@ carry `engines_folder`, the same field as the list.
 
 During the download, the command line shows a progress bar on stderr, and the
 chat screen shows the bytes in the task bar. Each failed attempt prints its
-cause and its number. The MCP tool and the REST route return one result at the
-end and show no progress.
+cause and its number. The MCP tool and `POST /api/engines/install` return one result
+at the end and show no progress.
+
+### Install with progress over REST
+
+`POST /api/engines/install/stream` takes the body of `POST /api/engines/install` and answers
+with server-sent events. It needs `allow_http_engines`. The events are:
+
+| Event | Data |
+|---|---|
+| `progress` | `percent` and `detail` |
+| `retry` | `message`, the cause and number of a failed attempt |
+| `done` | the fields of the blocking route, or `{"cancelled": true}` after a cancel |
+| `error` | `message`, and `code` set to `engine_install_refused` for a refusal |
+
+A refusal arrives as an `error` event, because the install runs after the stream opens. The
+route answers 409 while an install of the same engine runs. Other engines install in parallel.
+A client that closes the stream stops the download.
+
+`POST /api/engines/install/cancel` takes `{"engine": "ENGINE"}`, stops the install of that
+engine and answers `{"engine": "ENGINE", "cancelling": true}`. The stream then ends with
+`done` and `cancelled`. The route answers 404 when no install of the engine runs. It needs
+`allow_http_engines`.
 
 ### How each llama.cpp pack reports memory
 
