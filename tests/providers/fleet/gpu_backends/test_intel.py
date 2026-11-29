@@ -344,3 +344,64 @@ def test_util_hint_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(intel_mod.subprocess, "run", _raise)
     assert intel_mod.intel_util_hint() is None
+
+
+# ---------------------------------------------------------------------------
+# The permission probe: what it runs, how long it waits, what it reads
+# ---------------------------------------------------------------------------
+
+
+class _RecordedRun:
+    """A stand-in for the subprocess boundary that records the call and returns canned stderr."""
+
+    def __init__(self, stderr: str) -> None:
+        self.stderr = stderr
+        self.calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        self.calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr=self.stderr)
+
+
+def test_permission_probe_runs_the_resolved_tool_with_json_and_a_short_sample(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe asks the installed binary for JSON samples with a 200 ms period."""
+    intel_mod.intel_util_hint.cache_clear()
+    monkeypatch.setattr(intel_mod.shutil, "which", lambda _t: "/opt/igt/intel_gpu_top")
+    fake = _RecordedRun(_PMU_DENIED)
+    monkeypatch.setattr(intel_mod.subprocess, "run", fake)
+    assert intel_mod.intel_util_hint() is not None
+    assert [argv for argv, _ in fake.calls] == [["/opt/igt/intel_gpu_top", "-J", "-s", "200"]]
+
+
+def test_permission_probe_gives_the_tool_one_second_to_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A working PMU streams forever, so the probe must bound the wait at one second."""
+    intel_mod.intel_util_hint.cache_clear()
+    monkeypatch.setattr(intel_mod.shutil, "which", lambda _t: "/usr/bin/intel_gpu_top")
+    fake = _RecordedRun(_PMU_DENIED)
+    monkeypatch.setattr(intel_mod.subprocess, "run", fake)
+    intel_mod.intel_util_hint()
+    assert [kwargs["timeout"] for _, kwargs in fake.calls] == [1.0]
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        pytest.param("CAP_PERFMON is required\n", id="cap-perfmon-only"),
+        pytest.param(
+            "Failed to initialize PMU! (Permission denied)\n", id="permission-denied-only"
+        ),
+    ],
+)
+def test_either_permission_message_alone_asks_for_the_grant(
+    monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    intel_mod.intel_util_hint.cache_clear()
+    monkeypatch.setattr(intel_mod.shutil, "which", lambda _t: "/usr/bin/intel_gpu_top")
+    monkeypatch.setattr(intel_mod.subprocess, "run", _RecordedRun(stderr))
+    hint = intel_mod.intel_util_hint()
+    assert hint is not None
+    assert hint.kind is IntelHintKind.GRANT

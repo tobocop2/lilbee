@@ -211,9 +211,9 @@ def _linux_vulkan_icd_directories() -> Iterator[Path]:
 def _xdg_dirs(env_var: str, default: str, subpath: str) -> Iterator[Path]:
     """Split *env_var* (or *default*) on ``:``, append *subpath* to each.
 
-    Empty components are dropped (the "extra slash in XDG_DATA_DIRS" loader
-    quirk, Vulkan-Loader#2331) and appends *subpath* to each remaining
-    entry. Falls back to *default* when the env var is unset.
+    Empty components are dropped, as the loader does (Vulkan-Loader v1.4.369,
+    loader/loader.c lines 2765-2772, copy_data_file_info). Falls back to
+    *default* when the env var is unset.
 
     The ":" separator is the XDG/Linux convention; this function is only
     called from Linux-gated discovery paths and must not be changed to ";"
