@@ -4658,8 +4658,14 @@ class Store:
         documents, so a rebuild preserves it. The crawl page table says which files
         under ``_web`` a crawl owns, which no document holds. Only a factory reset
         (which deletes the data directory) clears them.
+
+        The mention clear token goes first, under the write lock the swap of a wiki
+        rebuild in another process also takes: the rebuild then writes nothing after
+        the reset. A token that cannot be written drops nothing and raises OSError.
         """
         with self._write_lock():
+            if not self._record_wiki_mentions_cleared():
+                raise OSError("Cannot record the table reset: nothing was dropped")
             self._fts_ready = False
             self._title_fts_ready = False
             self._scalar_ready = False
