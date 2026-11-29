@@ -255,6 +255,16 @@ def _hf_search_value(search: str, fmt: ModelFormat = ModelFormat.GGUF) -> str:
 
 
 @functools.lru_cache(maxsize=64)
+def _hub_has_mmproj(hf_repo: str) -> bool:
+    """Read *hf_repo* from the Hub; a failed read raises, so the cache keeps no answer for it."""
+    from huggingface_hub import HfApi
+
+    from lilbee.catalog.refs import DEFAULT_MMPROJ_PATTERN
+
+    siblings = HfApi(token=hf_token()).model_info(hf_repo).siblings or []
+    return any(fnmatch.fnmatch(s.rfilename, DEFAULT_MMPROJ_PATTERN) for s in siblings)
+
+
 def repo_has_mmproj(hf_repo: str) -> bool:
     """True when *hf_repo* ships a multimodal projector (``mmproj*.gguf`` sibling).
 
@@ -262,18 +272,14 @@ def repo_has_mmproj(hf_repo: str) -> bool:
     its text architecture or name; mainstream VL repos (Qwen-VL, InternVL,
     gemma-3) match no vision name pattern. Fails open to False (any
     error: the probe is advisory) so an offline pull degrades to name-based
-    classification.
+    classification. A good answer is kept for the process; a failed read is
+    not, so the next call asks the Hub again.
     """
-    from huggingface_hub import HfApi
-
-    from lilbee.catalog.refs import DEFAULT_MMPROJ_PATTERN
-
     try:
-        siblings = HfApi(token=hf_token()).model_info(hf_repo).siblings or []
+        return _hub_has_mmproj(hf_repo)
     except Exception as exc:
         log.debug("mmproj sibling probe failed for %s: %s", hf_repo, exc)
         return False
-    return any(fnmatch.fnmatch(s.rfilename, DEFAULT_MMPROJ_PATTERN) for s in siblings)
 
 
 _HUB_READ_ERRORS = (
