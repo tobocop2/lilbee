@@ -4295,6 +4295,8 @@ class Store:
         every source, then lands the result here. Another process may write a
         source between the snapshot and the swap: a source whose rows differ
         from *since* keeps the rows it has now, and *rows* for it are dropped.
+        *rows* of a source that no longer exists are dropped too, so a source
+        that another process deleted does not come back.
         The overwrite is a single new table version, so a reader sees the old
         rows or the new ones, never an empty or half-written table, and a
         failure leaves the old rows in place.
@@ -4308,7 +4310,8 @@ class Store:
                 if by_source.get(source) != since.get(source)
             }
             kept = [row for row in current if row["source"] in written]
-            fresh = [row for row in rows if row["source"] not in written]
+            alive = self.source_ids({row["source"] for row in rows}, SourceType.DOCUMENT)
+            fresh = [row for row in rows if row["source"] not in written and row["source"] in alive]
             merged = fresh + kept
             ids = self._ensure_ids_unlocked(_documents(row["source"] for row in merged))
             self.get_db().create_table(

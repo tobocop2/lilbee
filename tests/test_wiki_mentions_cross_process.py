@@ -24,13 +24,36 @@ def isolated_env(wiki_isolated_env: Path):
     yield wiki_isolated_env
 
 
+def _corpus(tmp_path: Path, docs: int) -> Store:
+    store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb_test"}))
+    store.add_chunks(_make_records(docs))
+    for n in range(docs):
+        store.upsert_source(f"doc{n}.md", f"hash {n}", 1, SourceType.DOCUMENT)
+    return store
+
+
 @pytest.fixture()
 def store(tmp_path):
-    store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb_test"}))
-    store.add_chunks(_make_records(3))
+    """Three sources, each with an old mention row."""
+    store = _corpus(tmp_path, 3)
     for n in range(3):
         name = f"doc{n}.md"
-        store.upsert_source(name, f"hash {n}", 1, SourceType.DOCUMENT)
+        store.replace_wiki_mentions_for_source(name, [_mention(f"old{n}", name, 2, [0])])
+    return store
+
+
+@pytest.fixture()
+def cold_store(tmp_path):
+    """Three sources and no mention table yet."""
+    return _corpus(tmp_path, 3)
+
+
+@pytest.fixture()
+def store_with_unmentioned_doc(tmp_path):
+    """Four sources; the fourth has no mention row at the snapshot."""
+    store = _corpus(tmp_path, 4)
+    for n in range(3):
+        name = f"doc{n}.md"
         store.replace_wiki_mentions_for_source(name, [_mention(f"old{n}", name, 2, [0])])
     return store
 
@@ -73,6 +96,33 @@ class TestRebuildBesideAnotherProcess:
         _rebuild_beside_a_second_process(store, tmp_path, "empty")
 
         assert _slugs(store) == {"new0", "new2"}
+
+    def test_a_source_written_on_a_cold_store_keeps_its_rows(self, cold_store, tmp_path):
+        _rebuild_beside_a_second_process(cold_store, tmp_path, "write")
+
+        assert _slugs(cold_store) == {"new0", "other-process", "new2"}
+
+    @pytest.mark.parametrize(
+        ("action", "expected"),
+        [("rewrite-count", ("old1", 7, [0])), ("rewrite-indices", ("old1", 2, [3]))],
+    )
+    def test_a_rewrite_of_the_same_subject_keeps_the_new_rows(
+        self, store, tmp_path, action, expected
+    ):
+        _rebuild_beside_a_second_process(store, tmp_path, action)
+
+        rows = [r for r in store.wiki_mention_rows() if r["source"] == "doc1.md"]
+        assert [(r["slug"], r["mention_count"], r["chunk_indices"]) for r in rows] == [expected]
+
+    def test_a_source_deleted_during_extraction_does_not_come_back(
+        self, store_with_unmentioned_doc, tmp_path
+    ):
+        store = store_with_unmentioned_doc
+
+        _rebuild_beside_a_second_process(store, tmp_path, "delete")
+
+        assert _slugs(store) == {"new0", "new1", "new2"}
+        assert store.source_ids(["doc3.md"], SourceType.DOCUMENT) == {}
 
     def test_a_source_nobody_wrote_takes_the_extracted_rows(self, store):
         since = store.wiki_mention_snapshot()
