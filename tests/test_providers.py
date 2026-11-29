@@ -2134,7 +2134,7 @@ class TestXdgDirs:
     def test_empty_components_are_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """``"a::b"`` and trailing colons must not yield ``Path("")``.
 
-        Vulkan-Loader v1.4.369, loader/loader.c lines 2765-2772 (copy_data_file_info)
+        Vulkan-Loader v1.4.369, loader/loader.c lines 2765-2773 (copy_data_file_info)
         skips empty components:
         ``while (cur_path[start] == PATH_SEPARATOR ...)`` then ``if (s) {``.
         """

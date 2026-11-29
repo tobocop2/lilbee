@@ -212,7 +212,7 @@ def _xdg_dirs(env_var: str, default: str, subpath: str) -> Iterator[Path]:
     """Split *env_var* (or *default*) on ``:``, append *subpath* to each.
 
     Empty components are dropped, as the loader does (Vulkan-Loader v1.4.369,
-    loader/loader.c lines 2765-2772, copy_data_file_info). Falls back to
+    loader/loader.c lines 2765-2773, copy_data_file_info). Falls back to
     *default* when the env var is unset.
 
     The ":" separator is the XDG/Linux convention; this function is only
