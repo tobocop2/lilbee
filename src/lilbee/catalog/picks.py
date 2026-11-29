@@ -5,9 +5,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
-from lilbee.catalog.hf_client import HfClient, repo_has_mmproj
+from lilbee.catalog.hf_client import HUB_READ_ERRORS, HfClient, repo_has_mmproj
 from lilbee.catalog.models import CatalogModel, dedupe_models
 from lilbee.catalog.refs import hf_repo_from_ref
 from lilbee.catalog.types import CatalogSize, ModelCompat, ModelTask
@@ -38,13 +38,35 @@ _UNTIERED_WINDOW = 100
 _RETRY_BACKOFF_S = 30.0
 
 
-def _serves_role(model: CatalogModel, task: ModelTask) -> bool:
+@dataclass
+class _ProjectorReads:
+    """The projector answers read so far, and the repos whose read failed in this resolution."""
+
+    answers: dict[str, bool]
+    unreadable: list[str] = field(default_factory=list)
+
+
+def _has_projector(hf_repo: str, reads: _ProjectorReads) -> bool:
+    """True when *hf_repo* ships a projector; a failed Hub read counts as no and is recorded."""
+    if hf_repo in reads.answers:
+        return reads.answers[hf_repo]
+    try:
+        answer = repo_has_mmproj(hf_repo)
+    except HUB_READ_ERRORS as exc:
+        log.debug("Left %s out of the vision picks, its read failed: %s", hf_repo, exc)
+        reads.unreadable.append(hf_repo)
+        return False
+    reads.answers[hf_repo] = answer
+    return answer
+
+
+def _serves_role(model: CatalogModel, task: ModelTask, reads: _ProjectorReads) -> bool:
     """True when *model* serves *task*, ignoring its HF pipeline tag.
 
     Publishers mistag: a live fetch returned a Llama-2 chat model under
     ``text-classification`` and a 35B MoE chat model under ``feature-extraction``.
     Vision is settled by the mmproj sibling, which also catches VL repos no name
-    pattern matches. A failed projector read raises.
+    pattern matches.
     """
     # circular: query -> picks via get_picks
     from lilbee.catalog.query import reclassify_by_name
@@ -62,7 +84,7 @@ def _serves_role(model: CatalogModel, task: ModelTask) -> bool:
         # unless the user opts in.
         return False
     if task == ModelTask.VISION:
-        return repo_has_mmproj(model.hf_repo)
+        return _has_projector(model.hf_repo, reads)
     return reclassify_by_name(model.hf_repo, ModelTask.CHAT) == task
 
 
@@ -72,13 +94,13 @@ def _fetch_trending(
     needed: int | None = None,
     *,
     hf_client: HfClient,
-    unreadable: list[str],
+    reads: _ProjectorReads,
 ) -> list[CatalogModel]:
     """Trending models serving *task*, most popular first. Empty on fetch failure.
 
     Stops at *needed* so the vision probe costs one request per candidate
     examined, not per candidate fetched. Tag pages merge by trending score.
-    A candidate whose projector read fails is left out and added to *unreadable*.
+    A candidate whose projector read fails is left out and recorded in *reads*.
     """
     # circular: query -> picks via get_picks
     from lilbee.catalog.query import task_to_pipeline
@@ -97,13 +119,7 @@ def _fetch_trending(
     merged.sort(key=lambda m: m.trending_score, reverse=True)
     qualified: list[CatalogModel] = []
     for model in merged:
-        try:
-            serves = model.task == task and _serves_role(model, task)
-        except Exception as exc:
-            log.debug("Left %s out of the %s picks, its read failed: %s", model.hf_repo, task, exc)
-            unreadable.append(model.hf_repo)
-            continue
-        if not serves:
+        if model.task != task or not _serves_role(model, task, reads):
             continue
         qualified.append(model)
         if needed is not None and len(qualified) >= needed:
@@ -111,13 +127,13 @@ def _fetch_trending(
     return qualified
 
 
-def _chat_picks(*, hf_client: HfClient, unreadable: list[str]) -> list[CatalogModel]:
+def _chat_picks(*, hf_client: HfClient, reads: _ProjectorReads) -> list[CatalogModel]:
     """The most popular chat models of each parameter tier, in tier order."""
     # circular: query -> picks via get_picks
     from lilbee.catalog.query import size_bucket
 
     candidates = _fetch_trending(
-        ModelTask.CHAT, _CANDIDATE_WINDOW, hf_client=hf_client, unreadable=unreadable
+        ModelTask.CHAT, _CANDIDATE_WINDOW, hf_client=hf_client, reads=reads
     )
     by_tier: dict[CatalogSize, list[CatalogModel]] = {}
     for model in candidates:
@@ -133,12 +149,12 @@ def _chat_picks(*, hf_client: HfClient, unreadable: list[str]) -> list[CatalogMo
     return picks
 
 
-def _resolve_picks(*, hf_client: HfClient, unreadable: list[str]) -> tuple[CatalogModel, ...]:
+def _resolve_picks(*, hf_client: HfClient, reads: _ProjectorReads) -> tuple[CatalogModel, ...]:
     """One full set of picks across every role, flagged for the picks section.
 
-    The repos left out because their read failed are added to *unreadable*.
+    The repos left out because their read failed are recorded in *reads*.
     """
-    picks = list(_chat_picks(hf_client=hf_client, unreadable=unreadable))
+    picks = list(_chat_picks(hf_client=hf_client, reads=reads))
     for task in _UNTIERED_ROLES:
         picks.extend(
             _fetch_trending(
@@ -146,7 +162,7 @@ def _resolve_picks(*, hf_client: HfClient, unreadable: list[str]) -> tuple[Catal
                 _UNTIERED_WINDOW,
                 needed=_PICKS_PER_ROLE,
                 hf_client=hf_client,
-                unreadable=unreadable,
+                reads=reads,
             )
         )
     # The flag is what puts a row in the picks section and keeps the browse
@@ -172,6 +188,7 @@ class ModelPicks:
         self._picks: tuple[CatalogModel, ...] | None = None
         self._complete = False
         self._next_attempt_at = 0.0
+        self._answers: dict[str, bool] = {}
         self._lock = threading.Lock()
 
     def all(self, *, hf_client: HfClient) -> tuple[CatalogModel, ...]:
@@ -183,7 +200,9 @@ class ModelPicks:
         Re-resolution is rate-limited by ``_RETRY_BACKOFF_S`` so a degraded
         network cannot turn every read into a fresh fan-out. Resolution runs off
         the lock, which would otherwise serialize every reader behind the
-        slowest HTTP call.
+        slowest HTTP call. A retry asks the Hub again only for the repos whose
+        read failed: the answers already read stay here, whatever the size of
+        the probe cache.
         """
         with self._lock:
             if self._picks is not None and (
@@ -193,9 +212,9 @@ class ModelPicks:
             if self._picks is None and time.monotonic() < self._next_attempt_at:
                 return ()
 
-        unreadable: list[str] = []
+        reads = _ProjectorReads(self._answers)
         try:
-            resolved = _resolve_picks(hf_client=hf_client, unreadable=unreadable)
+            resolved = _resolve_picks(hf_client=hf_client, reads=reads)
         except Exception:
             log.warning("Could not fetch model picks from HuggingFace", exc_info=True)
             resolved = ()
@@ -205,7 +224,7 @@ class ModelPicks:
                 return self._picks or ()
             if resolved:
                 self._picks = resolved
-                self._complete = _is_complete(resolved) and not unreadable
+                self._complete = _is_complete(resolved) and not reads.unreadable
             if not self._complete:
                 self._next_attempt_at = time.monotonic() + _RETRY_BACKOFF_S
             return self._picks or ()
@@ -223,6 +242,7 @@ class ModelPicks:
             self._picks = None
             self._complete = False
             self._next_attempt_at = 0.0
+            self._answers.clear()
 
 
 _PICKS = ModelPicks()
