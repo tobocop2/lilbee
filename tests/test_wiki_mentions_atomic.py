@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from lilbee.core.config import WIKI_MENTIONS_TABLE, cfg
+from lilbee.core.config import CHUNKS_TABLE, CITATIONS_TABLE, WIKI_MENTIONS_TABLE, cfg
 from lilbee.data.store import SourceType, Store, core
 from lilbee.data.store.schema import _wiki_mentions_schema
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
@@ -355,10 +355,24 @@ class TestClearWikiMentions:
 
     def test_the_wipe_deletes_everything_under_one_lock_after_its_token(self, seeded, monkeypatch):
         events = _record_lock_events(monkeypatch)
+        real_clear = Store._clear_unlocked
+
+        def clear(self, name, predicate):
+            events.append(f"delete {name}")
+            return real_clear(self, name, predicate)
+
+        monkeypatch.setattr(Store, "_clear_unlocked", clear)
 
         assert seeded.delete_all_wiki_rows() is True
 
-        assert events == ["lock", "token", "unlock"]
+        assert events == [
+            "lock",
+            "token",
+            f"delete {CHUNKS_TABLE}",
+            f"delete {CITATIONS_TABLE}",
+            f"delete {WIKI_MENTIONS_TABLE}",
+            "unlock",
+        ]
 
     def test_the_snapshot_reads_the_token_under_the_write_lock(self, seeded, monkeypatch):
         events = _record_lock_events(monkeypatch)
