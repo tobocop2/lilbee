@@ -11,6 +11,7 @@ import os
 import selectors
 import signal
 import socket
+import stat
 import sys
 import threading
 import time
@@ -733,18 +734,42 @@ class _WakeupTakingPolicy(asyncio.DefaultEventLoopPolicy):
         return _WakeupTakingLoop()
 
 
+def _still_a_wakeup(fd: int) -> int:
+    """Return *fd* when it can still be the wakeup descriptor, else -1 (none).
+
+    Python takes a descriptor that is an open, non-blocking socket. A descriptor that an
+    earlier loop closed, or whose number another file took, is refused with an error.
+    """
+    if fd == -1 or sys.platform == "win32":
+        return fd
+    try:
+        is_open_socket = stat.S_ISSOCK(os.fstat(fd).st_mode) and not os.get_blocking(fd)
+    except OSError:
+        return -1
+    return fd if is_open_socket else -1
+
+
+@contextmanager
+def _wakeup_given_back() -> Iterator[None]:
+    """Start with no wakeup set; at the end put back the one found, if it is still usable."""
+    previous_fd = signal.set_wakeup_fd(-1)
+    try:
+        yield
+    finally:
+        signal.set_wakeup_fd(_still_a_wakeup(previous_fd))
+
+
 @pytest.fixture
 def wakeup_taking_loops() -> Iterator[None]:
     """Make every new loop take the signal wakeup on the main thread; start with no wakeup set."""
     previous_policy = asyncio.get_event_loop_policy()
-    previous_fd = signal.set_wakeup_fd(-1)
-    asyncio.set_event_loop_policy(_WakeupTakingPolicy())
-    try:
-        yield
-    finally:
-        asyncio_loop.shutdown()
-        asyncio.set_event_loop_policy(previous_policy)
-        signal.set_wakeup_fd(previous_fd)
+    with _wakeup_given_back():
+        asyncio.set_event_loop_policy(_WakeupTakingPolicy())
+        try:
+            yield
+        finally:
+            asyncio_loop.shutdown()
+            asyncio.set_event_loop_policy(previous_policy)
 
 
 def test_the_background_loop_leaves_the_main_threads_signal_wakeup_alone(
@@ -755,6 +780,57 @@ def test_the_background_loop_leaves_the_main_threads_signal_wakeup_alone(
     assert signal.set_wakeup_fd(-1) == -1
     asyncio_loop.shutdown()
     assert signal.set_wakeup_fd(-1) == -1
+
+
+@posix_only
+def test_a_wakeup_that_a_loop_closed_is_not_put_back() -> None:
+    """A closed descriptor put back as the wakeup would fail the restore with EBADF."""
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    held = signal.set_wakeup_fd(writer.fileno())
+    try:
+        with _wakeup_given_back():
+            writer.close()  # the owner closes it while the test runs
+            reader.close()
+        assert signal.set_wakeup_fd(-1) == -1
+    finally:
+        signal.set_wakeup_fd(_still_a_wakeup(held))
+
+
+@posix_only
+def test_a_wakeup_that_is_still_open_is_put_back() -> None:
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    with reader, writer:
+        held = signal.set_wakeup_fd(writer.fileno())
+        try:
+            with _wakeup_given_back():
+                assert signal.set_wakeup_fd(-1) == -1
+            assert signal.set_wakeup_fd(held) == writer.fileno()
+        finally:
+            signal.set_wakeup_fd(_still_a_wakeup(held))
+
+
+@posix_only
+def test_a_wakeup_whose_number_a_blocking_file_took_is_not_put_back() -> None:
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        assert _still_a_wakeup(writer.fileno()) == -1
+
+
+@posix_only
+def test_a_wakeup_whose_number_a_plain_file_took_is_not_put_back() -> None:
+    read_end, write_end = os.pipe()
+    try:
+        os.set_blocking(write_end, False)
+        assert _still_a_wakeup(write_end) == -1
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+
+
+def test_no_wakeup_stays_no_wakeup() -> None:
+    assert _still_a_wakeup(-1) == -1
 
 
 class _NoLoopPolicy(asyncio.DefaultEventLoopPolicy):
