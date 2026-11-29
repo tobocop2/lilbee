@@ -97,7 +97,7 @@ STUB
   chmod +x "${BIN}/unzip"
 }
 
-# Choose the cell: one of linux-cpu, linux-vulkan, linux-rocm, linux-cuda, windows-cpu, windows-vulkan, windows-cuda, macos-metal.
+# Choose the cell: one of linux-cpu, linux-vulkan, linux-rocm, linux-cuda, linux-openvino, windows-cpu, windows-vulkan, windows-cuda, macos-metal.
 cell() {
   CELL="$1"
   export BACKEND="${1#*-}"
@@ -184,6 +184,7 @@ build() {
         put "${I}/licenses/LICENSE-ROCm-${name}" 644
       done
       ;;
+    linux-openvino) openvino_runtime ;;
     linux-cuda)
       cpu_libraries
       put "${P}/libggml-cuda.so" 755
@@ -205,6 +206,14 @@ build() {
     macos-metal) put "${P}/libggml.0.dylib" 755 ;;
   esac
   if [ "${RUNNER_OS}" = Windows ]; then docx "${W}/vs-licence.docx"; fi
+}
+
+# The backend library, the five plugins and the runtime of the pin in engines/openvino.env (2026.4.1 installs as 2641).
+openvino_runtime() {
+  local plugin
+  put "${P}/libggml-openvino.so" 755
+  for plugin in intel_cpu intel_gpu intel_npu auto hetero; do put "${P}/libopenvino_${plugin}_plugin.so" 755; done
+  put "${P}/libopenvino.so.2641" 755
 }
 
 cuda_licences() {
@@ -636,6 +645,57 @@ fails_without() {  # cell path failed-fragment [later fragment]
   stops "the ROCm bundle does not close"
 }
 
+@test "a good wheel of the Linux OpenVINO cell passes and lists its devices" {
+  cell linux-openvino
+  build
+  check
+  passes
+  [[ "${output}" == *"device 0"* ]]
+}
+
+@test "the runtime that the test wheel carries is the runtime of the pin" {
+  grep -qx 'OPENVINO_VERSION=2026.4.1' "${REPO_ROOT}/engines/openvino.env"
+}
+
+@test "a Linux OpenVINO wheel without the OpenVINO backend is refused" {
+  fails_without linux-openvino "${P}/libggml-openvino.so" "libggml-openvino.so" "-name 'libopenvino.so"
+}
+
+@test "a Linux OpenVINO wheel without one of the five plugins is refused" {
+  local plugin
+  for plugin in intel_cpu intel_gpu intel_npu auto hetero; do
+    echo "plugin: ${plugin}"
+    fails_without linux-openvino "${P}/libopenvino_${plugin}_plugin.so" "wheel lacks the OpenVINO ${plugin} plugin" "-name 'libopenvino.so"
+  done
+}
+
+@test "a Linux OpenVINO wheel without the runtime is refused" {
+  cell linux-openvino
+  SKIP="|${P}/libopenvino.so.2641|"
+  build
+  check
+  stops "found: none"
+  says "wheel carries an OpenVINO runtime other than 2026.4.1 (libopenvino.so.2641); found: none"
+}
+
+@test "a Linux OpenVINO wheel with a stale runtime is refused" {
+  cell linux-openvino
+  SKIP="|${P}/libopenvino.so.2641|"
+  build
+  put "${P}/libopenvino.so.2630" 755
+  check
+  stops "found: libopenvino.so.2630" "--list-devices"
+  says "wheel carries an OpenVINO runtime other than 2026.4.1 (libopenvino.so.2641); found: libopenvino.so.2630"
+}
+
+@test "a Linux OpenVINO wheel with the pinned runtime and a second runtime is refused" {
+  cell linux-openvino
+  build
+  put "${P}/libopenvino.so.2630" 755
+  check
+  stops "found: libopenvino.so.2630"
+}
+
 @test "a Linux CUDA wheel without the NVIDIA notice is refused" {
   fails_without linux-cuda "${I}/licenses/NOTICE-NVIDIA-CUDA" "wheel lacks the NVIDIA notice" "CCCL"
 }
@@ -715,7 +775,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
 
 @test "a GPU wheel whose server cannot list its devices is refused, and a CPU wheel is not asked" {
   local name
-  for name in linux-vulkan linux-rocm linux-cuda windows-vulkan windows-cuda; do
+  for name in linux-vulkan linux-rocm linux-cuda linux-openvino windows-vulkan windows-cuda; do
     echo "cell: ${name}"
     cell "${name}"
     SERVER=$'#!/bin/sh\ncase "$1" in\n  --version) echo "llama.cpp stub" ;;\n  --list-devices) exit 4 ;;\nesac'
