@@ -54,7 +54,12 @@ def _delete(store: Store) -> None:
     store.delete_source("doc3.md")
 
 
+def _wipe(store: Store) -> None:
+    assert store.delete_all_wiki_rows() is True
+
+
 ACTIONS: dict[str, Callable[[Store], None]] = {
+    "wipe": _wipe,
     "write": _write,
     "empty": _empty,
     "rewrite-count": _rewrite_count,

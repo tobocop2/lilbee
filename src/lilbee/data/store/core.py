@@ -454,6 +454,8 @@ _CITATION_LOOKUP_IDS = 128
 # Beside the tables: the checkpoint up to which the wiki's page index covers the source rows.
 _WIKI_REFRESHED_NAME = ".wiki_refreshed"
 _WIKI_REFRESHED_UNREADABLE = "Cannot read %s (%s): the wiki index reads every source again"
+# Beside the tables: a token that changes each time the wiki mention table is cleared.
+_WIKI_MENTIONS_CLEARED_NAME = ".wiki_mentions_cleared"
 # Beside the tables: the checkpoint up to which the concept graph covers the source rows.
 _CONCEPTS_COVERED_NAME = ".concepts_covered"
 _CONCEPTS_COVERED_UNREADABLE = "Cannot read %s (%s): the concept graph reads every source again"
@@ -718,6 +720,16 @@ def _source_record(row: Mapping[str, Any], locations: SourceLocations) -> Source
     shown = {name: value for name, value in row.items() if name not in (_SOURCE_ID, *_HELD_COLUMNS)}
     shown[_OLD_PATH] = locations.name(shown.pop(_PATH))
     return cast("SourceRecord", shown)
+
+
+class MentionSnapshot(NamedTuple):
+    """The wiki mention table as a rebuild first saw it.
+
+    *by_source* holds each source's rows; *cleared* is the token of the last clear.
+    """
+
+    by_source: Mapping[str, frozenset[tuple]]
+    cleared: str
 
 
 class _SourceWrite(NamedTuple):
@@ -4282,32 +4294,47 @@ class Store:
             if rows:
                 table.add(_keyed(rows, "source", ids))
 
-    def wiki_mention_snapshot(self) -> dict[str, frozenset[tuple]]:
-        """Each source's mention rows now, for a rebuild to compare against at its swap."""
-        return _mentions_by_source(self.wiki_mention_rows())
+    def wiki_mention_snapshot(self) -> MentionSnapshot:
+        """The mention rows of each source and the clear token now, for a rebuild's swap.
 
-    def replace_all_wiki_mentions(
-        self, rows: list[dict], since: Mapping[str, frozenset[tuple]]
-    ) -> None:
+        The token is read first: a clear between the two reads then shows at the swap.
+        """
+        cleared = self._wiki_mentions_cleared()
+        return MentionSnapshot(_mentions_by_source(self.wiki_mention_rows()), cleared)
+
+    def _wiki_mentions_cleared(self) -> str:
+        """The token of the last clear of the mention table, empty when it was never cleared."""
+        try:
+            return (self._config.lancedb_dir / _WIKI_MENTIONS_CLEARED_NAME).read_text(
+                encoding="utf-8"
+            )
+        except FileNotFoundError:
+            return ""
+
+    def replace_all_wiki_mentions(self, rows: list[dict], since: MentionSnapshot) -> None:
         """Swap the whole wiki mention table for *rows* in one commit.
 
         A full rebuild takes *since* from ``wiki_mention_snapshot``, extracts
-        every source, then lands the result here. Another process may write a
-        source between the snapshot and the swap: a source whose rows differ
-        from *since* keeps the rows it has now, and *rows* for it are dropped.
-        *rows* of a source that no longer exists are dropped too, so a source
-        that another process deleted does not come back.
+        every source, then lands the result here. If the table was cleared
+        meanwhile, the rebuild stops and writes nothing: the clear wins.
+        Another process may write a source between the snapshot and the swap:
+        a source whose rows differ from *since* keeps the rows it has now, and
+        *rows* for it are dropped. *rows* of a source that no longer exists are
+        dropped too, so a source that another process deleted does not come back.
         The overwrite is a single new table version, so a reader sees the old
         rows or the new ones, never an empty or half-written table, and a
         failure leaves the old rows in place.
         """
         with self._write_lock():
+            if self._wiki_mentions_cleared() != since.cleared:
+                log.info("Wiki mention rebuild stopped: the table was cleared during it")
+                return
             current = self.wiki_mention_rows()
             by_source = _mentions_by_source(current)
             written = {
                 source
-                for source in by_source.keys() | since.keys()
-                if by_source.get(source) != since.get(source)
+                for source in by_source.keys() | since.by_source.keys()
+                if by_source.get(source) != since.by_source.get(source)
             }
             kept = [row for row in current if row["source"] in written]
             alive = self.source_ids({row["source"] for row in rows}, SourceType.DOCUMENT)
@@ -4347,8 +4374,21 @@ class Store:
         ]
 
     def clear_wiki_mentions(self) -> bool:
-        """Drop every wiki mention row (a full rebuild starts from nothing)."""
-        return self.clear_table(WIKI_MENTIONS_TABLE, "1 = 1")
+        """Drop every wiki mention row, and stop a rebuild in another process from writing back.
+
+        The new clear token goes first, under the write lock the swap of a rebuild
+        also takes. A token that cannot be written deletes nothing and returns False.
+        """
+        with self._write_lock():
+            try:
+                write_private_text(
+                    self._config.lancedb_dir / _WIKI_MENTIONS_CLEARED_NAME, uuid.uuid4().hex
+                )
+            except OSError as exc:
+                log.warning("Cannot record the wiki mention clear (%s): nothing deleted", exc)
+                return False
+            table = self.open_table(WIKI_MENTIONS_TABLE)
+            return table is None or _safe_delete_unlocked(table, "1 = 1")
 
     def has_wiki_mentions(self) -> bool:
         """Whether any wiki mention row exists.

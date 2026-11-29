@@ -237,6 +237,66 @@ class TestTheOverwriteItself:
         assert _slugs(seeded) == {"old0", "old1", "old2"}
 
 
+class TestClearWikiMentions:
+    def test_a_clear_between_the_snapshot_and_the_swap_stops_the_swap(self, seeded):
+        since = seeded.wiki_mention_snapshot()
+
+        assert seeded.clear_wiki_mentions() is True
+        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])], since)
+
+        assert _slugs(seeded) == set()
+
+    def test_a_clear_while_the_snapshot_reads_its_rows_stops_the_swap(self, store, monkeypatch):
+        store.add_chunks(_make_records(1))
+        store.upsert_source("doc0.md", "hash 0", 1, SourceType.DOCUMENT)
+        read_rows = store.wiki_mention_rows
+
+        def rows_then_a_clear(*args, **kwargs):
+            rows = read_rows(*args, **kwargs)
+            store.clear_wiki_mentions()
+            return rows
+
+        monkeypatch.setattr(store, "wiki_mention_rows", rows_then_a_clear)
+        since = store.wiki_mention_snapshot()
+        monkeypatch.setattr(store, "wiki_mention_rows", read_rows)
+
+        store.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])], since)
+
+        assert _slugs(store) == set()
+
+    def test_a_clear_on_a_missing_table_still_stops_the_swap(self, store):
+        store.add_chunks(_make_records(1))
+        store.upsert_source("doc0.md", "hash 0", 1, SourceType.DOCUMENT)
+        since = store.wiki_mention_snapshot()
+
+        assert store.clear_wiki_mentions() is True
+        store.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])], since)
+
+        assert _slugs(store) == set()
+
+    def test_a_snapshot_taken_after_the_clear_does_not_stop_the_swap(self, seeded):
+        seeded.clear_wiki_mentions()
+        since = seeded.wiki_mention_snapshot()
+
+        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])], since)
+
+        assert _slugs(seeded) == {"fresh"}
+
+    def test_a_clear_that_cannot_record_itself_deletes_nothing(self, seeded, monkeypatch):
+        def refuse(path, text):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("lilbee.data.store.core.write_private_text", refuse)
+
+        assert seeded.clear_wiki_mentions() is False
+        assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+    def test_a_failed_row_delete_returns_false(self, seeded, monkeypatch):
+        monkeypatch.setattr("lilbee.data.store.core._safe_delete_unlocked", lambda *_: False)
+
+        assert seeded.clear_wiki_mentions() is False
+
+
 class _OneWideEntity:
     """An extractor that finds one subject named by five chunks of one source."""
 

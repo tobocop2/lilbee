@@ -337,9 +337,15 @@ class TestDeleteAllWikiRows:
             cleared.append(name)
             return False
 
+        def _clear_mentions() -> bool:
+            cleared.append("mentions")
+            return False
+
         monkeypatch.setattr(store, "clear_table", _clear)
+        monkeypatch.setattr(store, "clear_wiki_mentions", _clear_mentions)
         store.delete_all_wiki_rows()
         assert len(cleared) == 3
+        assert cleared[-1] == "mentions"
 
 
 class TestWikiChunkSources:
