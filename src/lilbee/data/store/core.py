@@ -673,6 +673,23 @@ def _keyed(rows: Iterable[Mapping[str, Any]], key: str, ids: Mapping[str, str]) 
     ]
 
 
+def _mentions_by_source(rows: Iterable[Mapping[str, Any]]) -> dict[str, frozenset[tuple]]:
+    """Each source path of mention *rows* with the set of its rows, as comparable tuples."""
+    by_source: dict[str, set[tuple]] = {}
+    for row in rows:
+        by_source.setdefault(row["source"], set()).add(
+            (
+                row["slug"],
+                row["label"],
+                row["kind"],
+                row["type_hint"],
+                row["mention_count"],
+                tuple(row["chunk_indices"]),
+            )
+        )
+    return {source: frozenset(found) for source, found in by_source.items()}
+
+
 def _pathed(rows: Iterable[Mapping[str, Any]], key: str, paths: Mapping[str, str]) -> list[dict]:
     """*rows* with the path of their source id under *key*; a row of no source row drops."""
     return [
@@ -4265,19 +4282,38 @@ class Store:
             if rows:
                 table.add(_keyed(rows, "source", ids))
 
-    def replace_all_wiki_mentions(self, rows: list[dict]) -> None:
+    def wiki_mention_snapshot(self) -> dict[str, frozenset[tuple]]:
+        """Each source's mention rows now, for a rebuild to compare against at its swap."""
+        return _mentions_by_source(self.wiki_mention_rows())
+
+    def replace_all_wiki_mentions(
+        self, rows: list[dict], since: Mapping[str, frozenset[tuple]]
+    ) -> None:
         """Swap the whole wiki mention table for *rows* in one commit.
 
-        A full rebuild extracts every source first, then lands the result here.
+        A full rebuild takes *since* from ``wiki_mention_snapshot``, extracts
+        every source, then lands the result here. Another process may write a
+        source between the snapshot and the swap: a source whose rows differ
+        from *since* keeps the rows it has now, and *rows* for it are dropped.
         The overwrite is a single new table version, so a reader sees the old
         rows or the new ones, never an empty or half-written table, and a
         failure leaves the old rows in place.
         """
         with self._write_lock():
-            ids = self._ensure_ids_unlocked(_documents(row["source"] for row in rows))
+            current = self.wiki_mention_rows()
+            by_source = _mentions_by_source(current)
+            written = {
+                source
+                for source in by_source.keys() | since.keys()
+                if by_source.get(source) != since.get(source)
+            }
+            kept = [row for row in current if row["source"] in written]
+            fresh = [row for row in rows if row["source"] not in written]
+            merged = fresh + kept
+            ids = self._ensure_ids_unlocked(_documents(row["source"] for row in merged))
             self.get_db().create_table(
                 WIKI_MENTIONS_TABLE,
-                data=_keyed(rows, "source", ids),
+                data=_keyed(merged, "source", ids),
                 schema=_wiki_mentions_schema(),
                 mode="overwrite",
             )

@@ -90,7 +90,10 @@ class _FakeStore:
             rows = [r for r in rows if r["slug"] in wanted]
         return rows
 
-    def replace_all_wiki_mentions(self, rows):
+    def wiki_mention_snapshot(self):
+        return {}
+
+    def replace_all_wiki_mentions(self, rows, since):
         self._mentions = {}
         for row in rows:
             self._mentions.setdefault(row["source"], []).append(dict(row))

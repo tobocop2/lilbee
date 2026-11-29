@@ -1,0 +1,86 @@
+"""A full rebuild keeps a mention write that another process makes while it extracts."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from lilbee.core.config import cfg
+from lilbee.data.store import SourceType, Store
+from lilbee.wiki.stubs import _rebuild
+from tests.test_store import _make_records, _mention
+from tests.test_wiki_mentions_atomic import _Extractor, _slugs
+
+_CHILD = Path(__file__).parent / "_mention_child.py"
+_WAIT_S = 60.0
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(wiki_isolated_env: Path):
+    yield wiki_isolated_env
+
+
+@pytest.fixture()
+def store(tmp_path):
+    store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb_test"}))
+    store.add_chunks(_make_records(3))
+    for n in range(3):
+        name = f"doc{n}.md"
+        store.upsert_source(name, f"hash {n}", 1, SourceType.DOCUMENT)
+        store.replace_wiki_mentions_for_source(name, [_mention(f"old{n}", name, 2, [0])])
+    return store
+
+
+def _rebuild_beside_a_second_process(store: Store, tmp_path: Path, action: str) -> None:
+    """Rebuild in this process while a second process writes source doc1.md mid-extraction.
+
+    The extractor raises the barrier file the child waits on, then waits for the
+    child's write to land, so the write falls between the snapshot and the swap.
+    """
+    barrier = tmp_path / "barrier"
+    barrier.mkdir()
+    child = subprocess.Popen(
+        [sys.executable, str(_CHILD), str(store._config.lancedb_dir), str(barrier), action],
+        stdin=subprocess.DEVNULL,
+    )
+
+    def probe() -> None:
+        (barrier / "extracting").touch()
+        deadline = time.monotonic() + _WAIT_S
+        while not (barrier / "written").exists():
+            assert child.poll() in (None, 0), "the second process failed before its write"
+            assert time.monotonic() < deadline, "the second process never wrote"
+            time.sleep(0.02)
+
+    try:
+        _rebuild(store, cfg, _Extractor(probe=probe), None)  # type: ignore[arg-type]
+    finally:
+        child.wait(timeout=_WAIT_S)
+    assert child.returncode == 0
+
+
+class TestRebuildBesideAnotherProcess:
+    def test_a_source_the_other_process_wrote_keeps_its_rows(self, store, tmp_path):
+        _rebuild_beside_a_second_process(store, tmp_path, "write")
+
+        assert _slugs(store) == {"new0", "other-process", "new2"}
+
+    def test_a_source_the_other_process_emptied_stays_empty(self, store, tmp_path):
+        _rebuild_beside_a_second_process(store, tmp_path, "empty")
+
+        assert _slugs(store) == {"new0", "new2"}
+
+    def test_a_source_nobody_wrote_takes_the_extracted_rows(self, store):
+        since = store.wiki_mention_snapshot()
+        store.replace_wiki_mentions_for_source("doc1.md", [_mention("late", "doc1.md", 1, [0])])
+
+        store.replace_all_wiki_mentions(
+            [_mention("fresh0", "doc0.md", 1, [0]), _mention("fresh1", "doc1.md", 1, [0])],
+            since,
+        )
+
+        assert _slugs(store) == {"fresh0", "late"}
