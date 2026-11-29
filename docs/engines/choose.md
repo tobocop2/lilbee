@@ -34,6 +34,7 @@ engine picker.
 | Action | REST |
 |---|---|
 | Show the engines a model can run on | `GET /api/engines/options?model=REF` |
+| Choose the engine of any model | `PUT /api/engines/models` |
 
 `GET /api/engines/options` takes the model as the query parameter `model`, because a
 model ref holds slashes. It answers `model`, `format`, `saved`, `auto_now` and
@@ -43,11 +44,17 @@ that `auto` picks now, or null when no engine loads the model. Each option holds
 option is `auto`. `route` is `download`, `no_pack` or `by_hand`. A blank or malformed ref
 answers 422.
 
+The body of `PUT /api/engines/models` holds `model`, `engine` and `confirm_embed_change`.
+The route needs no role, so it sets the engine of any model. It makes the same checks as
+the role route: the engine is installed, runs on this computer and loads the format of the
+model. `auto` removes the choice. A change that can make the index unusable answers 409
+until `confirm_embed_change` is true.
+
 The body of `PUT /api/engines/roles/{role}` holds `model`, `engine` and
 `confirm_embed_change`. The body of `PUT /api/engines/preferred` holds `engine` and
 `confirm_embed_change`. A role name that is not valid answers 400.
 
-On the HTTP server, the writes need the setting `allow_http_engines`. It is off by
+On the HTTP server, the writes (`PUT /api/engines/models` too) need the setting `allow_http_engines`. It is off by
 default. With it off, a write answers 409. `GET /api/engines` and `GET /api/engines/roles` need no setting.
 
 The MCP engine tools need the setting `mcp_engines_enabled`. It is off by default.

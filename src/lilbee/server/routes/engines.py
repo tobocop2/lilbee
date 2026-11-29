@@ -14,6 +14,7 @@ from litestar.handlers.base import BaseRouteHandler
 from litestar.params import FromPath, FromQuery
 
 import lilbee.app.engine_service as service
+from lilbee.catalog.refs import canonical_ref
 from lilbee.core.config import cfg
 from lilbee.runtime.progress import SseErrorCode
 from lilbee.server.models import (
@@ -150,6 +151,18 @@ async def engine_use_route(role: FromPath[str], data: EngineUseBody) -> EngineCh
         lambda: service.use_for_role(
             parsed, data.model, data.engine, confirmed=data.confirm_embed_change
         )
+    )
+    return EngineChosenResponse(engine=chosen)
+
+
+@put("/api/engines/models", status_code=200, guards=[_require_engines_enabled])
+async def engine_use_model_route(data: EngineUseBody) -> EngineChosenResponse:
+    """Choose the engine for any model, with no role named.
+
+    Refused unless allow_http_engines is enabled. The engine ``auto`` removes the choice.
+    """
+    chosen = await _call(
+        lambda: service.use(canonical_ref(data.model), data.engine, data.confirm_embed_change)
     )
     return EngineChosenResponse(engine=chosen)
 

@@ -10,7 +10,7 @@ from lilbee.server.routes import engines as routes
 from tests._litestar_test_client import create_test_client
 
 OTHER_REF = "org/other/other-Q4_0.gguf"
-ROUTES = [routes.engine_options_route]
+ROUTES = [routes.engine_options_route, routes.engine_use_model_route]
 
 
 def rest(
