@@ -204,6 +204,27 @@ class TestFreePorts:
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", port))
 
+    def test_no_socket_closes_before_every_port_is_bound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events: list[str] = []
+
+        class _Sock:
+            def bind(self, address: tuple[str, int]) -> None:
+                events.append("bind")
+                self.port = 40000 + events.count("bind")
+
+            def getsockname(self) -> tuple[str, int]:
+                return ("127.0.0.1", self.port)
+
+            def close(self) -> None:
+                events.append("close")
+
+        monkeypatch.setattr(record_hw.socket, "socket", _Sock)
+        ports = record_hw._free_ports(3)
+        assert events == ["bind"] * 3 + ["close"] * 3
+        assert ports == [40001, 40002, 40003]
+
 
 class TestLaunch:
     def _argv(self, run: _Run, engine: EngineName, role: WorkerRole) -> list[str]:
