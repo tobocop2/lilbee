@@ -29,6 +29,7 @@ from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.hardware import FitLevel
 from tests._async_wait import wait_for_pull_check, wait_until
+from tests._hub_stall import stalled_hub
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conformance.fake_adapter import BundledFakeAdapter
 
@@ -570,3 +571,21 @@ def test_a_gguf_encoder_row_on_the_tei_host_keeps_the_catalog_size(
     _tei_host(monkeypatch, (7, 5), {"F16": _GIB})
     row = format_rows(_encoder(default=ModelFormat.GGUF), 4 * _GIB)[0]
     assert (row.size_bytes, row.fit) == (2 * _GIB, FitLevel.FITS)
+
+
+def test_an_encoder_row_whose_hub_never_answers_has_no_size_and_no_fit(
+    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
+    caps = collect(
+        system="Linux",
+        machine="x86_64",
+        cpu_info={"flags": ["avx", "avx2"], "brand_raw": "Test CPU"},
+        nvidia=None,
+    )
+    monkeypatch.setattr(runnable, "session_host", lambda: caps)
+    with stalled_hub() as timeouts:
+        row = format_rows(_encoder(), 16 * _GIB)[0]
+    assert (row.size_bytes, row.fit) == (None, None)
+    assert timeouts
+    assert None not in timeouts
