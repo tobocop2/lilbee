@@ -58,8 +58,9 @@ _HOST_LIBS = (
 _ROCM_GRAPH = {
     "libamdhip64.so.7": ["librocblas.so.5", *_HOST_LIBS],
     "librocblas.so.5": ["libamdhip64.so.7", "libstdc++.so.6"],
-    # hipBLAS drags in rocSOLVER for LAPACK entry points ggml never calls, and
-    # rocSOLVER alone keeps rocroller alive. 888 MB and 80 MB in the real bundle.
+    # The SDK's hipBLAS drags in rocSOLVER for LAPACK entry points ggml never calls, and
+    # rocSOLVER alone keeps rocroller alive. 888 MB and 80 MB in the real bundle. The
+    # bundler packs a hipBLAS built without the solver instead (see "@nosolver" below).
     "libhipblas.so.3": ["librocblas.so.5", "librocsolver.so.0"],
     "librocsolver.so.0": ["librocroller.so.1"],
     "librocroller.so.1": [],
@@ -99,22 +100,15 @@ def _write_stub_readelf(bin_dir: pathlib.Path, needed: dict[str, list[str]]) -> 
         for name, deps in needed.items()
     )
     stub = bin_dir / "readelf"
-    removed = bin_dir / "removed"
     stub.write_text(
         "#!/usr/bin/env bash\n"
         'target="${!#}"\n'
         'base="$(basename "${target}")"\n'
         f'if grep -q "{_BUILT_MARK}" "${{target}}" 2>/dev/null; then base="${{base}}@nosolver"; fi\n'
-        '{ case "${base}" in\n'
+        'case "${base}" in\n'
         f"{cases}\n"
         "    *) ;;\n"
         "esac\n"
-        "} | while IFS= read -r line; do\n"
-        '  dep="${line##*[}"; dep="${dep%]}"\n'
-        f'  if [ -f "{removed}" ] && grep -qxF "${{base}} ${{dep}}" "{removed}"\n'
-        "  then continue; fi\n"
-        '  printf "%s\\n" "${line}"\n'
-        "done\n"
     )
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
@@ -151,15 +145,7 @@ def bin_dir(tmp_path: pathlib.Path) -> pathlib.Path:
 def _write_stub_patchelf(bin_dir: pathlib.Path, log: pathlib.Path) -> None:
     """A patchelf that records its arguments instead of rewriting an ELF."""
     stub = bin_dir / "patchelf"
-    # --remove-needed must actually take effect, or the orphan collection below is
-    # tested against a graph that never changed.
-    stub.write_text(
-        "#!/usr/bin/env bash\n"
-        f'echo "$@" >> "{log}"\n'
-        'if [ "$1" = "--remove-needed" ]; then\n'
-        f'  echo "$(basename "$3") $2" >> "{bin_dir / "removed"}"\n'
-        "fi\n"
-    )
+    stub.write_text(f'#!/usr/bin/env bash\necho "$@" >> "{log}"\n')
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
 
@@ -417,7 +403,7 @@ def test_repoints_copied_libraries_at_the_bundle(bundled, tmp_path):
     calls = (tmp_path / "patchelf.log").read_text().splitlines()
     rewrites = [line for line in calls if "--set-rpath" in line]
     rewritten = {line.split()[-1].rsplit("/", 1)[-1] for line in rewrites}
-    # Not rocsolver or rocroller: those are pruned before this runs.
+    # Not rocsolver or rocroller: nothing in the bundle links them, so they are never copied.
     assert rewritten == {
         "libamdhip64.so.7",
         "librocblas.so.5",
@@ -510,18 +496,22 @@ def test_keeps_every_kernel_when_the_targets_are_unknown(bin_dir, rocm_tree, tmp
     assert (kernels / "TensileLibrary_gfx942.dat").is_file()
 
 
-def test_drops_the_lapack_dependency_ggml_never_calls(bundled):
-    """rocSOLVER is 888MB of the bundle and ggml calls only the hipBLAS GEMM family."""
-    assert not (bundled / "librocsolver.so.0").exists()
+def test_does_not_edit_dependency_edges():
+    """A removed DT_NEEDED entry leaves its symbols undefined and fails the load (#1503).
+
+    hipBLAS is built without the solver instead, so the edge never exists. The old step
+    dropped the rocSOLVER edge and kept the 68 calls through it.
+    """
+    assert "--remove-needed" not in _SCRIPT.read_text()
 
 
-def test_collects_what_the_dropped_dependency_alone_kept(bundled):
-    """rocroller is reachable only through rocSOLVER, so it goes with it."""
+def test_never_bundles_what_only_rocsolver_kept_alive(bundled):
+    """rocroller is reachable only through rocSOLVER, so it is never copied either."""
     assert not (bundled / "librocroller.so.1").exists()
 
 
 def test_keeps_libraries_still_reachable_by_another_path(bundled):
-    """rocBLAS hangs off hip as well as rocSOLVER; pruning one edge must not take it."""
+    """rocBLAS hangs off hip as well as hipBLAS; collecting one path must not take it."""
     assert (bundled / "librocblas.so.5").is_file()
     assert (bundled / "libhipblas.so.3").is_file()
     assert (bundled / "libamdhip64.so.7").is_file()
