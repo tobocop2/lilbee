@@ -1605,7 +1605,7 @@ class TestAddRoutesSendTheSseMediaType:
         from lilbee.server.app import create_app
 
         src = tmp_path / "wire.txt"
-        src.write_text("Content for the add wire test.")
+        src.write_text("Content for the add wire test.", encoding="utf-8")
 
         async with AsyncTestClient(create_app()) as client:
             resp = await client.post(
