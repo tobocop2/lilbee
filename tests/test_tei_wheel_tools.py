@@ -193,9 +193,7 @@ def test_ptx_of_an_older_isa_than_the_toolkit_writes_passes(tmp_path: Path) -> N
 
 
 def test_a_newer_ptxas_string_in_a_cubin_is_not_ptx(tmp_path: Path) -> None:
-    wheel = _wheel(
-        tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX + _CUBIN
-    )
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX + _CUBIN)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
 
 
@@ -1018,7 +1016,7 @@ def _run_build(
     base = getattr(sys, "_base_executable", sys.executable)
     (py / "python").write_text(f'#!/bin/sh\nexec "{base}" "$@"\n', encoding="utf-8")
     (py / "python").chmod(0o755)
-    cuda = tmp_path / "usr/local/cuda-12.9"
+    cuda = tmp_path / "usr/local/cuda-12.8"
     (cuda / "lib64/stubs").mkdir(parents=True)
     (cuda / "lib64/stubs/libcuda.so").write_text("", encoding="utf-8")
     (tmp_path / "tmp").mkdir(exist_ok=True)
@@ -1044,8 +1042,8 @@ def _run_build(
         "OUT": str(tmp_path / "out"),
         "OWNER": "1:1",
         "CUDA_CC": cuda_cc,
-        "CUDA_PACKAGE_SUFFIX": "12-9",
-        "CUDA_VERSION": "12.9.1",
+        "CUDA_PACKAGE_SUFFIX": "12-8",
+        "CUDA_VERSION": "12.8.1",
     }
     rooted = tmp_path / "tei_manylinux_rooted.sh"
     rooted.write_text(script, encoding="utf-8")

@@ -7,9 +7,10 @@ licence expression that the build wrote. A CUDA backend also needs a non-empty N
 and the NVIDIA licence term, and the cutlass licence under THIRD-PARTY/tei-notices; no other backend
 may carry the NVIDIA notice. A Linux wheel also holds LICENSE-openssl.
 An expression with MPL-2.0 needs a non-empty SOURCE-MPL-2.0. A router that holds ONNX Runtime is refused.
-A CUDA backend also needs the pinned CUDA version. No PTX module of its router may have a newer ISA than
-that toolkit writes: a driver loads PTX only if it knows the ISA. The nvcc and ptxas strings inside cubins
-are not PTX and are not read.
+A CUDA backend also needs the pinned CUDA version. The check reads the PTX ISA version of each uncompressed
+PTX module in the router, and refuses an ISA newer than that toolkit writes: a driver loads PTX only if it
+knows the ISA. The nvcc and ptxas strings inside cubins are not PTX and are not read. The check cannot see
+PTX in a compressed fatbin entry, so such PTX is not checked.
 Prints one line for each problem and exits 1, or prints OK.
 """
 
