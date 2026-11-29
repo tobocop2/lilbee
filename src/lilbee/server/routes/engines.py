@@ -29,6 +29,8 @@ from lilbee.server.models import (
     EngineRemovedResponse,
     EngineRoleResponse,
     EngineRolesResponse,
+    EngineRowResponse,
+    EngineRowsResponse,
     EngineUseBody,
 )
 from lilbee.server.route_names import name_damaged_folders, name_routes
@@ -161,6 +163,13 @@ async def engine_choices_route() -> EngineChoicesResponse:
     """The preferred engine and the engine saved for each model."""
     preferred, models = await _call(service.engine_choices)
     return EngineChoicesResponse(preferred_engine=preferred, models=models)
+
+
+@get("/api/engines/rows", opt={NO_LIBRARY_KEY: True})
+async def engine_rows_route() -> EngineRowsResponse:
+    """The rows of the engine table: each build, the bundled engine and each missing engine."""
+    rows = await _call(service.engine_rows)
+    return EngineRowsResponse(rows=[EngineRowResponse.model_validate(asdict(row)) for row in rows])
 
 
 @put("/api/engines/models", status_code=200, guards=[_require_engines_enabled])

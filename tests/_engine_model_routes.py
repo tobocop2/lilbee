@@ -15,6 +15,7 @@ ROUTES = [
     routes.engine_options_route,
     routes.engine_use_model_route,
     routes.engine_choices_route,
+    routes.engine_rows_route,
     config_route,
 ]
 
