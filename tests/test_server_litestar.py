@@ -11,7 +11,12 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
-from litestar.exceptions import NotAuthorizedException, NotFoundException
+from litestar.exceptions import (
+    ClientException,
+    HTTPException,
+    NotAuthorizedException,
+    NotFoundException,
+)
 from litestar.testing import TestClient
 
 from lilbee.catalog.types import ModelTask
@@ -157,7 +162,21 @@ class TestNonUtf8JsonBody:
         assert resp.json()["error"]["type"] == "invalid_request_error"
 
     @pytest.mark.parametrize("route", COMPAT_ROUTES)
-    def test_another_client_error_on_a_compat_route_keeps_the_app_answer(self, route, client):
+    def test_a_client_error_with_another_status_is_not_rewritten_as_400(self, route, client):
+        from litestar import Request
+
+        error = ClientException(
+            "conflict", status_code=409, headers={"x-reason": "busy"}, extra={"key": "value"}
+        )
+        with mock.patch.object(Request, "json", new_callable=AsyncMock, side_effect=error):
+            resp = client.post(route, json={"model": "m"})
+        assert resp.status_code == 409, resp.text
+        assert resp.headers["x-reason"] == "busy"
+        assert resp.json()["detail"] == "conflict"
+        assert resp.json()["extra"] == {"key": "value"}
+
+    @pytest.mark.parametrize("route", COMPAT_ROUTES)
+    def test_a_client_error_subclass_is_not_rewritten_as_400(self, route, client):
         from litestar import Request
 
         error = NotFoundException("gone")
@@ -165,6 +184,31 @@ class TestNonUtf8JsonBody:
             resp = client.post(route, json={"model": "m"})
         assert resp.status_code == 404, resp.text
         assert resp.json()["detail"] == "gone"
+
+    @pytest.mark.parametrize("body", [b'{"model": "\xff"}', b'{"model": '])
+    def test_the_openai_envelope_carries_the_invalid_request_code(self, body, client):
+        resp = client.post(
+            "/v1/chat/completions", content=body, headers={"content-type": "application/json"}
+        )
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "invalid_request"
+
+    def test_an_error_that_is_not_a_body_read_400_goes_to_the_app_handler_with_its_request(self):
+        from lilbee.server.validation_format import body_read_handler
+
+        seen: list[tuple[object, object]] = []
+
+        def app_handler(request, exc):
+            seen.append((request, exc))
+            return "app answer"
+
+        request = mock.Mock()
+        request.app.exception_handlers = {HTTPException: app_handler}
+        error = ClientException("conflict", status_code=409)
+        handler = body_read_handler(lambda message: "envelope " + message)
+        assert handler(request, error) == "app answer"
+        assert seen == [(request, error)]
+        assert handler(request, ClientException("bad body")) == "envelope bad body"
 
     def test_malformed_json_that_is_valid_utf8_keeps_its_400(self, client):
         resp = client.post(

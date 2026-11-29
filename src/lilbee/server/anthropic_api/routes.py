@@ -11,7 +11,6 @@ from litestar import Request, Router, post
 from litestar.background_tasks import BackgroundTask
 from litestar.exceptions import (
     ClientException,
-    HTTPException,
     NotAuthorizedException,
     ValidationException,
 )
@@ -64,7 +63,7 @@ from lilbee.server.chat_dispatch.reasoning_cap import (
     cap_aware_chat_stream,
 )
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
-from lilbee.server.validation_format import format_validation
+from lilbee.server.validation_format import body_read_handler, format_validation
 
 log = logging.getLogger(__name__)
 
@@ -301,11 +300,12 @@ def _validation_exception_handler(_: Request, exc: ValidationException) -> Respo
     return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, format_validation(exc))
 
 
-def _client_exception_handler(request: Request, exc: ClientException) -> Response:
-    """Wrap a body-read 400 in the Anthropic error envelope; other client errors pass on."""
-    if type(exc) is not ClientException:
-        return request.app.exception_handlers[HTTPException](request, exc)
-    return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc.detail))
+def _body_read_error(message: str) -> Response:
+    """Wrap a body-read 400 message in the Anthropic error envelope."""
+    return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, message)
+
+
+_client_exception_handler = body_read_handler(_body_read_error)
 
 
 def _response_id() -> str:
