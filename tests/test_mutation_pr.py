@@ -115,7 +115,9 @@ class TestClassify:
         assert mp.classify(old, new) == label
 
 
-def _run(monkeypatch, capsys, *, lines, results, show=SHOW, tests=("tests/test_mod.py",)):
+def _run(
+    monkeypatch, capsys, *, lines, results, show=SHOW, tests=("tests/test_mod.py",), calls=None
+):
     """Run the report with git and mutmut faked. Returns (exit code, printed lines)."""
     monkeypatch.setattr(mp, "changed_lines", lambda base: lines)
     monkeypatch.setattr(
@@ -129,6 +131,8 @@ def _run(monkeypatch, capsys, *, lines, results, show=SHOW, tests=("tests/test_m
     monkeypatch.setattr(mp.Path, "read_text", lambda self, encoding=None: SOURCE)
 
     def fake_mutmut(*args, check=True):
+        if calls is not None:
+            calls.append(args)
         if args[0] == "show":
             return subprocess.CompletedProcess(args, 0, show, "")
         if args[0] == "results":
@@ -526,3 +530,91 @@ class TestStatuses:
             "mutation-pr: applied=1 killed=1 lived=0 timed_out=0",
             "mutation-pr: end count=0 printed=0",
         ]
+
+
+class TestPickBounds:
+    def test_a_change_on_the_first_line_of_a_function_selects_it(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        Path("src/lilbee").mkdir(parents=True)
+        Path("src/lilbee/mod.py").write_text(SOURCE, encoding="utf-8")
+        assert mp.pick_globs({"src/lilbee/mod.py": [6]}) == ["lilbee.mod.x_plain__mutmut_*"]
+
+
+class TestModuleOf:
+    @pytest.mark.parametrize(
+        ("path", "module"),
+        [
+            ("src/lilbee/a/b.py", "lilbee.a.b"),
+            ("src/lilbee/pkg/__init__.py", "lilbee.pkg"),
+        ],
+    )
+    def test_a_path_is_a_dotted_module_and_a_package_init_is_the_package(self, path, module):
+        assert mp.module_of(path) == module
+
+
+class TestGit:
+    def test_a_failed_git_command_is_a_tool_error_with_its_message(self, monkeypatch):
+        monkeypatch.setattr(
+            mp.subprocess,
+            "run",
+            lambda *args, **kwargs: subprocess.CompletedProcess(args, 128, "", "bad ref\n"),
+        )
+        with pytest.raises(mp.ToolError, match="git merge-base origin/main failed: bad ref"):
+            mp.git("merge-base", "origin/main", "HEAD")
+
+    def test_a_git_command_returns_its_output(self, monkeypatch):
+        monkeypatch.setattr(
+            mp.subprocess,
+            "run",
+            lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, "out\n", ""),
+        )
+        assert mp.git("rev-parse", "HEAD") == "out\n"
+
+
+class TestMutmutCall:
+    def test_mutmut_off_the_path_is_a_tool_error(self, monkeypatch):
+        monkeypatch.setattr(mp.shutil, "which", lambda name: None)
+        with pytest.raises(mp.ToolError, match="mutmut is not on the path"):
+            mp.mutmut("run")
+
+    def test_a_failed_mutmut_command_is_a_tool_error_with_its_output(self, monkeypatch):
+        monkeypatch.setattr(mp.shutil, "which", lambda name: "/bin/mutmut")
+        monkeypatch.setattr(
+            mp.subprocess,
+            "run",
+            lambda *args, **kwargs: subprocess.CompletedProcess(args, 3, "out\n", "boom\n"),
+        )
+        with pytest.raises(mp.ToolError, match=r"mutmut run exited with 3: out \| boom"):
+            mp.mutmut("run")
+
+    def test_a_mutmut_command_returns_its_result(self, monkeypatch):
+        monkeypatch.setattr(mp.shutil, "which", lambda name: "/bin/mutmut")
+        seen = []
+
+        def fake_run(*args, **kwargs):
+            seen.append(args[0])
+            return subprocess.CompletedProcess(args, 0, "fine\n", "")
+
+        monkeypatch.setattr(mp.subprocess, "run", fake_run)
+        assert mp.mutmut("results", "--all", "true").stdout == "fine\n"
+        assert seen == [["/bin/mutmut", "results", "--all", "true"]]
+
+
+class TestChildren:
+    @pytest.mark.parametrize(("env", "children"), [(None, "4"), ("2", "2")])
+    def test_the_run_uses_the_children_of_the_environment_or_four(
+        self, monkeypatch, capsys, env, children
+    ):
+        if env is None:
+            monkeypatch.delenv("MUTATION_CHILDREN", raising=False)
+        else:
+            monkeypatch.setenv("MUTATION_CHILDREN", env)
+        calls = []
+        _run(
+            monkeypatch,
+            capsys,
+            lines={"src/lilbee/mod.py": [7]},
+            results=_results(**{"1": "killed"}),
+            calls=calls,
+        )
+        assert calls[0] == ("run", "--max-children", children, "lilbee.mod.x_plain__mutmut_*")
