@@ -9,7 +9,12 @@ from collections.abc import AsyncGenerator
 
 from litestar import Request, Router, post
 from litestar.background_tasks import BackgroundTask
-from litestar.exceptions import NotAuthorizedException, ValidationException
+from litestar.exceptions import (
+    ClientException,
+    HTTPException,
+    NotAuthorizedException,
+    ValidationException,
+)
 from litestar.response import Response, Stream
 
 from lilbee.app.services import get_services
@@ -296,6 +301,13 @@ def _validation_exception_handler(_: Request, exc: ValidationException) -> Respo
     return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, format_validation(exc))
 
 
+def _client_exception_handler(request: Request, exc: ClientException) -> Response:
+    """Wrap a body-read 400 in the Anthropic error envelope; other client errors pass on."""
+    if type(exc) is not ClientException:
+        return request.app.exception_handlers[HTTPException](request, exc)
+    return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc.detail))
+
+
 def _response_id() -> str:
     """Anthropic-style ``msg_*`` id."""
     return f"msg_{uuid.uuid4().hex[:24]}"
@@ -304,5 +316,8 @@ def _response_id() -> str:
 anthropic_router = Router(
     path="/",
     route_handlers=[messages_endpoint, count_tokens_endpoint],
-    exception_handlers={ValidationException: _validation_exception_handler},
+    exception_handlers={
+        ValidationException: _validation_exception_handler,
+        ClientException: _client_exception_handler,
+    },
 )

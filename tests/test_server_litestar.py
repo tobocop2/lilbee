@@ -11,7 +11,7 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
-from litestar.exceptions import NotAuthorizedException
+from litestar.exceptions import NotAuthorizedException, NotFoundException
 from litestar.testing import TestClient
 
 from lilbee.catalog.types import ModelTask
@@ -122,6 +122,9 @@ class TestGpuStatsStreamRoute:
         assert '"utilization_pct": 71' in resp.text
 
 
+COMPAT_ROUTES = ["/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"]
+
+
 class TestNonUtf8JsonBody:
     @pytest.mark.parametrize("route", ["/api/chat", "/api/ask", "/api/config"])
     def test_a_body_that_is_not_utf8_gets_400(self, route, client):
@@ -135,15 +138,33 @@ class TestNonUtf8JsonBody:
         assert resp.status_code == 400, resp.text
         assert resp.json()["detail"] == "Invalid UTF-8 encoded string"
 
-    @pytest.mark.parametrize(
-        "route", ["/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"]
-    )
-    def test_a_compat_route_answers_with_the_framework_envelope(self, route, client):
+    @pytest.mark.parametrize("route", COMPAT_ROUTES)
+    def test_a_compat_route_answers_in_its_own_envelope(self, route, client):
         resp = client.post(
             route, content=b'{"model": "\xff"}', headers={"content-type": "application/json"}
         )
         assert resp.status_code == 400, resp.text
-        assert resp.json() == {"detail": "Invalid UTF-8 encoded string", "status_code": 400}
+        assert resp.json()["error"]["message"] == "Invalid UTF-8 encoded string"
+        assert resp.json()["error"]["type"] == "invalid_request_error"
+
+    @pytest.mark.parametrize("route", COMPAT_ROUTES)
+    def test_malformed_json_on_a_compat_route_answers_in_its_own_envelope(self, route, client):
+        resp = client.post(
+            route, content=b'{"model": ', headers={"content-type": "application/json"}
+        )
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["message"] == "Input data was truncated"
+        assert resp.json()["error"]["type"] == "invalid_request_error"
+
+    @pytest.mark.parametrize("route", COMPAT_ROUTES)
+    def test_another_client_error_on_a_compat_route_keeps_the_app_answer(self, route, client):
+        from litestar import Request
+
+        error = NotFoundException("gone")
+        with mock.patch.object(Request, "json", new_callable=AsyncMock, side_effect=error):
+            resp = client.post(route, json={"model": "m"})
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["detail"] == "gone"
 
     def test_malformed_json_that_is_valid_utf8_keeps_its_400(self, client):
         resp = client.post(
