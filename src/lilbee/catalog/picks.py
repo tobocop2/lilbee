@@ -97,10 +97,8 @@ def _fetch_trending(
     merged.sort(key=lambda m: m.trending_score, reverse=True)
     qualified: list[CatalogModel] = []
     for model in merged:
-        if model.task != task:
-            continue
         try:
-            serves = _serves_role(model, task)
+            serves = model.task == task and _serves_role(model, task)
         except Exception as exc:
             log.debug("Left %s out of the %s picks, its read failed: %s", model.hf_repo, task, exc)
             unreadable.append(model.hf_repo)
