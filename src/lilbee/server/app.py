@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import anyio.to_thread
 from litestar import Litestar, MediaType, Request, Response
 from litestar.config.cors import CORSConfig
-from litestar.exceptions import HTTPException, SerializationException, ValidationException
+from litestar.exceptions import HTTPException, ValidationException
 from litestar.exceptions.responses import create_exception_response
 from litestar.middleware import ASGIMiddleware
 from litestar.middleware.base import DefineMiddleware
@@ -418,25 +418,6 @@ def _validation_error_response(request: Request, exc: ValidationException) -> Re
     return _json_error_response(request, plain_validation(exc))
 
 
-class Utf8Request(Request[Any, Any, Any]):
-    """A request that refuses a body which is not UTF-8 with a validation error."""
-
-    # Older msgspec raises UnicodeDecodeError, which Litestar cannot catch
-    # (https://github.com/msgspec/msgspec/issues/714). Newer msgspec raises its own decode
-    # error, which Litestar re-raises as a SerializationException with msgspec's wording.
-    # Both are answered with this message when the body bytes are not UTF-8.
-
-    async def json(self) -> Any:
-        try:
-            return await super().json()
-        except (UnicodeDecodeError, SerializationException) as exc:
-            try:
-                (await self.body()).decode("utf-8")
-            except UnicodeDecodeError:
-                raise ValidationException("The request body is not valid UTF-8") from exc
-            raise
-
-
 def _unhandled_error_response(request: Request, exc: Exception) -> Response:
     """Log an unmapped failure, then answer it as the same JSON 500.
 
@@ -515,7 +496,6 @@ def create_app() -> Litestar:
     return Litestar(
         lifespan=[_lifespan, mcp_session_lifespan],
         logging_config=None,
-        request_class=Utf8Request,
         middleware=[DefineMiddleware(AuthMiddleware), _LibraryOpenWait(), _ConfigFileReload()],
         exception_handlers={
             HTTPException: _json_error_response,
