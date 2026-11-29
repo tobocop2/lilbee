@@ -1098,11 +1098,11 @@ def _size_matches(dest: Path, expected: int) -> bool:
     return False
 
 
-def _hf_file_metadata(hf_repo: str, filename: str) -> tuple[int | None, str | None]:
+def _hf_file_metadata(hf_repo: str, filename: str, token: HfToken) -> tuple[int | None, str | None]:
     """Byte size and cache blob huggingface_hub resolves for *filename*."""
     from huggingface_hub import get_hf_file_metadata, hf_hub_url
 
-    metadata = get_hf_file_metadata(hf_hub_url(hf_repo, filename), token=hf_token())
+    metadata = get_hf_file_metadata(hf_hub_url(hf_repo, filename), token=token)
     return metadata.size, metadata.etag
 
 
@@ -1128,12 +1128,13 @@ def fetch_remote_file(hf_repo: str, filename: str) -> RemoteFile:
     """
     from huggingface_hub.errors import GatedRepoError, RemoteEntryNotFoundError
 
+    token = hf_token()
     try:
-        size, blob = _hf_file_metadata(hf_repo, filename)
+        size, blob = _hf_file_metadata(hf_repo, filename, token)
     except RemoteEntryNotFoundError:
         raise RuntimeError(_missing_file_message(hf_repo, filename)) from None
     except GatedRepoError:
-        raise PermissionError(gated_repo_message(hf_repo, token_set=bool(hf_token()))) from None
+        raise PermissionError(gated_repo_message(hf_repo, token_set=bool(token))) from None
     except Exception:
         return RemoteFile(size=_SIZE_UNKNOWN, blob=None)
     return RemoteFile(size=size or _SIZE_UNKNOWN, blob=blob)
