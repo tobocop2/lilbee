@@ -78,3 +78,27 @@ def test_a_file_with_the_magic_is_given_to_the_parser(spawns: list[object], tmp_
     model.write_bytes(b"GGUF" + b"\x00" * 28)
     assert gguf_meta.read_gguf_metadata(model) == {"architecture": "bert"}
     assert len(spawns) == 1
+
+
+def test_an_unreadable_stat_and_no_parser_is_asked_again_next_time(
+    spawns: list[object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no cache key and no parser, the read is neither cached nor remembered."""
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF" + b"x" * 28)
+    real_stat = Path.stat
+
+    def stat(self: Path, *args: object, **kwargs: object) -> object:
+        if self == model:
+            raise OSError("stat refused")
+        return real_stat(self, *args, **kwargs)
+
+    def missing() -> Path:
+        raise FileNotFoundError("no gguf-parser")
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr("lilbee.providers.fleet.binary.resolve_gguf_parser", missing)
+
+    assert gguf_meta.read_gguf_metadata(model) is None
+    assert not gguf_meta._UNANSWERED
+    assert spawns == []
