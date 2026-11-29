@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -58,11 +59,14 @@ def store_with_unmentioned_doc(tmp_path):
     return store
 
 
-def _rebuild_beside_a_second_process(store: Store, tmp_path: Path, action: str) -> None:
-    """Rebuild in this process while a second process writes source doc1.md mid-extraction.
+def _rebuild_beside_a_second_process(
+    store: Store, tmp_path: Path, action: str, after: Callable[[], None] | None = None
+) -> None:
+    """Rebuild in this process while a second process acts on the store mid-extraction.
 
     The extractor raises the barrier file the child waits on, then waits for the
     child's write to land, so the write falls between the snapshot and the swap.
+    *after* runs in this process once the child's write has landed.
     """
     barrier = tmp_path / "barrier"
     barrier.mkdir()
@@ -78,12 +82,72 @@ def _rebuild_beside_a_second_process(store: Store, tmp_path: Path, action: str) 
             assert child.poll() in (None, 0), "the second process failed before its write"
             assert time.monotonic() < deadline, "the second process never wrote"
             time.sleep(0.02)
+        if after is not None:
+            after()
 
     try:
         _rebuild(store, cfg, _Extractor(probe=probe), None)  # type: ignore[arg-type]
     finally:
         child.wait(timeout=_WAIT_S)
     assert child.returncode == 0
+
+
+def _run_second_process_now(store: Store, tmp_path: Path, action: str) -> None:
+    """Run the second process to its end before this process does anything else."""
+    barrier = tmp_path / "barrier-now"
+    barrier.mkdir()
+    (barrier / "extracting").touch()
+    done = subprocess.run(
+        [sys.executable, str(_CHILD), str(store._config.lancedb_dir), str(barrier), action],
+        stdin=subprocess.DEVNULL,
+        timeout=_WAIT_S,
+    )
+    assert done.returncode == 0
+
+
+class TestWipeBesideARebuild:
+    def test_a_wipe_during_extraction_empties_a_warm_table(self, store, tmp_path):
+        _rebuild_beside_a_second_process(store, tmp_path, "wipe")
+
+        assert _slugs(store) == set()
+
+    def test_a_wipe_during_extraction_empties_a_cold_table(self, cold_store, tmp_path):
+        _rebuild_beside_a_second_process(cold_store, tmp_path, "wipe")
+
+        assert _slugs(cold_store) == set()
+
+    def test_a_wipe_during_extraction_empties_a_source_that_had_no_rows(
+        self, store_with_unmentioned_doc, tmp_path
+    ):
+        store = store_with_unmentioned_doc
+
+        _rebuild_beside_a_second_process(store, tmp_path, "wipe")
+
+        assert _slugs(store) == set()
+
+    def test_a_write_after_the_wipe_is_kept(self, cold_store, tmp_path):
+        store = cold_store
+
+        def write_after_wipe() -> None:
+            store.replace_wiki_mentions_for_source("doc1.md", [_mention("late", "doc1.md", 1, [0])])
+
+        _rebuild_beside_a_second_process(store, tmp_path, "wipe", after=write_after_wipe)
+
+        assert _slugs(store) == {"late"}
+
+    def test_a_rebuild_that_starts_after_a_wipe_writes_its_rows(self, store, tmp_path):
+        _run_second_process_now(store, tmp_path, "wipe")
+
+        _rebuild(store, cfg, _Extractor(), None)  # type: ignore[arg-type]
+
+        assert _slugs(store) == {"new0", "new1", "new2"}
+
+    def test_a_wipe_after_the_rebuild_empties_the_table(self, store, tmp_path):
+        _rebuild(store, cfg, _Extractor(), None)  # type: ignore[arg-type]
+
+        _run_second_process_now(store, tmp_path, "wipe")
+
+        assert _slugs(store) == set()
 
 
 class TestRebuildBesideAnotherProcess:
