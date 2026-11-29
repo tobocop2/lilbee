@@ -456,6 +456,7 @@ _WIKI_REFRESHED_NAME = ".wiki_refreshed"
 _WIKI_REFRESHED_UNREADABLE = "Cannot read %s (%s): the wiki index reads every source again"
 # Beside the tables: a token that changes each time the wiki mention table is cleared.
 _WIKI_MENTIONS_CLEARED_NAME = ".wiki_mentions_cleared"
+_WIKI_MENTIONS_CLEARED_UNREADABLE = "Cannot read %s (%s): read as never cleared"
 # Beside the tables: the checkpoint up to which the concept graph covers the source rows.
 _CONCEPTS_COVERED_NAME = ".concepts_covered"
 _CONCEPTS_COVERED_UNREADABLE = "Cannot read %s (%s): the concept graph reads every source again"
@@ -4189,10 +4190,15 @@ class Store:
         swallowed failure.
         """
         with self._write_lock():
-            table = self.open_table(name)
-            if table is None:
-                return True
-            return _safe_delete_unlocked(table, predicate)
+            return self._clear_unlocked(name, predicate)
+
+    def _clear_unlocked(self, name: str, predicate: str) -> bool:
+        """Delete rows matching *predicate* from *name*; a missing table succeeds.
+
+        The caller holds the write lock.
+        """
+        table = self.open_table(name)
+        return table is None or _safe_delete_unlocked(table, predicate)
 
     def clear_and_add(self, name: str, schema: pa.Schema, rows: list[dict], predicate: str) -> None:
         """Replace the rows matching *predicate* with *rows* in one locked write.
@@ -4258,11 +4264,16 @@ class Store:
         Returns whether all deletes succeeded, so a caller cannot report a wipe
         over a swallowed failure. Only the wiki layer writes citations and
         mentions, so wiping it empties those tables outright. All deletes run
-        before the results combine.
+        under one write lock, after the mention clear token is written: a token
+        that cannot be written deletes nothing and returns False. All deletes
+        run before the results combine.
         """
-        chunks_cleared = self.clear_table(CHUNKS_TABLE, _WIKI_CHUNK)
-        citations_cleared = self.clear_table(CITATIONS_TABLE, "1 = 1")
-        mentions_cleared = self.clear_wiki_mentions()
+        with self._write_lock():
+            if not self._record_wiki_mentions_cleared():
+                return False
+            chunks_cleared = self._clear_unlocked(CHUNKS_TABLE, _WIKI_CHUNK)
+            citations_cleared = self._clear_unlocked(CITATIONS_TABLE, "1 = 1")
+            mentions_cleared = self._clear_unlocked(WIKI_MENTIONS_TABLE, "1 = 1")
         return chunks_cleared and citations_cleared and mentions_cleared
 
     def replace_citations_for_wiki(self, wiki_source: str, records: list[CitationRecord]) -> None:
@@ -4297,19 +4308,39 @@ class Store:
     def wiki_mention_snapshot(self) -> MentionSnapshot:
         """The mention rows of each source and the clear token now, for a rebuild's swap.
 
-        The token is read first: a clear between the two reads then shows at the swap.
+        The token is read first, under the write lock: a clear holds that lock from
+        its token to its last delete, so the snapshot sees a whole clear or none,
+        and a clear after the read shows at the swap.
         """
-        cleared = self._wiki_mentions_cleared()
+        with self._write_lock():
+            cleared = self._wiki_mentions_cleared()
         return MentionSnapshot(_mentions_by_source(self.wiki_mention_rows()), cleared)
 
     def _wiki_mentions_cleared(self) -> str:
-        """The token of the last clear of the mention table, empty when it was never cleared."""
+        """The token of the last clear of the mention table.
+
+        Empty when it was never cleared. A record that cannot be read is reported
+        and read as empty, as the checkpoint records are: a rebuild never fails on it.
+        """
+        record = self._config.lancedb_dir / _WIKI_MENTIONS_CLEARED_NAME
         try:
-            return (self._config.lancedb_dir / _WIKI_MENTIONS_CLEARED_NAME).read_text(
-                encoding="utf-8"
-            )
+            return record.read_text(encoding="utf-8")
         except FileNotFoundError:
             return ""
+        except (OSError, ValueError) as exc:
+            log.warning(_WIKI_MENTIONS_CLEARED_UNREADABLE, record, exc)
+            return ""
+
+    def _record_wiki_mentions_cleared(self) -> bool:
+        """Write a new clear token; False when it cannot be written. Caller holds the lock."""
+        try:
+            write_private_text(
+                self._config.lancedb_dir / _WIKI_MENTIONS_CLEARED_NAME, uuid.uuid4().hex
+            )
+        except OSError as exc:
+            log.warning("Cannot record the wiki mention clear (%s): nothing deleted", exc)
+            return False
+        return True
 
     def replace_all_wiki_mentions(self, rows: list[dict], since: MentionSnapshot) -> None:
         """Swap the whole wiki mention table for *rows* in one commit.
@@ -4380,15 +4411,9 @@ class Store:
         also takes. A token that cannot be written deletes nothing and returns False.
         """
         with self._write_lock():
-            try:
-                write_private_text(
-                    self._config.lancedb_dir / _WIKI_MENTIONS_CLEARED_NAME, uuid.uuid4().hex
-                )
-            except OSError as exc:
-                log.warning("Cannot record the wiki mention clear (%s): nothing deleted", exc)
-                return False
-            table = self.open_table(WIKI_MENTIONS_TABLE)
-            return table is None or _safe_delete_unlocked(table, "1 = 1")
+            return self._record_wiki_mentions_cleared() and self._clear_unlocked(
+                WIKI_MENTIONS_TABLE, "1 = 1"
+            )
 
     def has_wiki_mentions(self) -> bool:
         """Whether any wiki mention row exists.

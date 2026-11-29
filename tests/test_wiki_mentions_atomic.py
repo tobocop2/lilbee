@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from lilbee.core.config import WIKI_MENTIONS_TABLE, cfg
-from lilbee.data.store import SourceType, Store
+from lilbee.data.store import SourceType, Store, core
 from lilbee.data.store.schema import _wiki_mentions_schema
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.stubs import _rebuild
@@ -191,6 +191,7 @@ class TestTheOverwriteItself:
     def test_the_overwrite_runs_under_the_write_lock(self, seeded, monkeypatch):
         events: list[str] = []
         real = seeded.get_db()
+        since = seeded.wiki_mention_snapshot()
 
         @contextmanager
         def _lock(_dir, _timeout):
@@ -203,9 +204,7 @@ class TestTheOverwriteItself:
         monkeypatch.setattr("lilbee.data.store.core.write_lock", _lock)
         monkeypatch.setattr(seeded, "get_db", lambda: _Db(real, events))
 
-        seeded.replace_all_wiki_mentions(
-            [_mention("fresh", "doc0.md", 1, [0])], seeded.wiki_mention_snapshot()
-        )
+        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])], since)
 
         assert events == ["lock", "overwrite", "unlock"]
         assert _slugs(seeded) == {"fresh"}
@@ -235,6 +234,35 @@ class TestTheOverwriteItself:
 
         assert events == ["overwrite"]
         assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+
+def _record_lock_events(monkeypatch) -> list[str]:
+    """Record the write lock taken and released, a token written and a token read."""
+    events: list[str] = []
+
+    @contextmanager
+    def _lock(_dir, _timeout):
+        events.append("lock")
+        try:
+            yield
+        finally:
+            events.append("unlock")
+
+    real_write = core.write_private_text
+    real_read = Store._wiki_mentions_cleared
+
+    def write(path, text):
+        events.append("token")
+        real_write(path, text)
+
+    def read(self):
+        events.append("check")
+        return real_read(self)
+
+    monkeypatch.setattr("lilbee.data.store.core.write_lock", _lock)
+    monkeypatch.setattr("lilbee.data.store.core.write_private_text", write)
+    monkeypatch.setattr(Store, "_wiki_mentions_cleared", read)
+    return events
 
 
 class TestClearWikiMentions:
@@ -290,6 +318,62 @@ class TestClearWikiMentions:
 
         assert seeded.clear_wiki_mentions() is False
         assert _slugs(seeded) == {"old0", "old1", "old2"}
+
+    @pytest.mark.parametrize("bad", ["non-utf8", "directory", "unreadable"])
+    def test_a_token_record_that_cannot_be_read_does_not_stop_a_rebuild(
+        self, seeded, monkeypatch, caplog, bad
+    ):
+        record = seeded._config.lancedb_dir / ".wiki_mentions_cleared"
+        if bad == "non-utf8":
+            record.write_bytes(b"\xff\xfe\x00")
+        elif bad == "directory":
+            record.mkdir()
+        else:
+            real_read = Path.read_text
+
+            def refuse(path, *args, **kwargs):
+                if path == record:
+                    raise PermissionError("denied")
+                return real_read(path, *args, **kwargs)
+
+            record.write_text("token", encoding="utf-8")
+            monkeypatch.setattr(Path, "read_text", refuse)
+
+        with caplog.at_level("WARNING"):
+            since = seeded.wiki_mention_snapshot()
+            seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])], since)
+
+        assert _slugs(seeded) == {"fresh"}
+        assert "Cannot read" in caplog.text
+
+    def test_the_clear_writes_its_token_under_the_write_lock(self, seeded, monkeypatch):
+        events = _record_lock_events(monkeypatch)
+
+        seeded.clear_wiki_mentions()
+
+        assert events == ["lock", "token", "unlock"]
+
+    def test_the_wipe_deletes_everything_under_one_lock_after_its_token(self, seeded, monkeypatch):
+        events = _record_lock_events(monkeypatch)
+
+        assert seeded.delete_all_wiki_rows() is True
+
+        assert events == ["lock", "token", "unlock"]
+
+    def test_the_snapshot_reads_the_token_under_the_write_lock(self, seeded, monkeypatch):
+        events = _record_lock_events(monkeypatch)
+
+        seeded.wiki_mention_snapshot()
+
+        assert events == ["lock", "check", "unlock"]
+
+    def test_the_swap_checks_the_token_under_the_write_lock(self, seeded, monkeypatch):
+        since = seeded.wiki_mention_snapshot()
+        events = _record_lock_events(monkeypatch)
+
+        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])], since)
+
+        assert events == ["lock", "check", "unlock"]
 
     def test_a_failed_row_delete_returns_false(self, seeded, monkeypatch):
         monkeypatch.setattr("lilbee.data.store.core._safe_delete_unlocked", lambda *_: False)

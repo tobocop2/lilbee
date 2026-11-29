@@ -16,7 +16,15 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from lilbee.core.config import CHUNKS_TABLE, META_TABLE, PAGE_TEXTS_TABLE, SOURCES_TABLE, cfg
+from lilbee.core.config import (
+    CHUNKS_TABLE,
+    CITATIONS_TABLE,
+    META_TABLE,
+    PAGE_TEXTS_TABLE,
+    SOURCES_TABLE,
+    WIKI_MENTIONS_TABLE,
+    cfg,
+)
 from lilbee.data.store import (
     ChunkType,
     ChunkWrite,
@@ -322,30 +330,42 @@ class TestDeleteAllWikiRows:
     def test_empty_store_succeeds(self, store):
         assert store.delete_all_wiki_rows() is True
 
-    def test_reports_a_failed_delete(self, store, monkeypatch):
-        """A caller must not report a wipe over a swallowed failure."""
-        store.add_chunks(_make_records(1, chunk_type=ChunkType.WIKI))
-        monkeypatch.setattr(store, "clear_table", lambda name, predicate: False)
-        assert store.delete_all_wiki_rows() is False
-
-    def test_every_delete_runs_even_when_the_first_fails(self, store, monkeypatch):
-        """A short-circuit would leave citations or mentions behind whenever an
-        earlier delete failed, so every delete runs and none is skipped."""
-        cleared: list[str] = []
+    @pytest.mark.parametrize("failing", [CHUNKS_TABLE, CITATIONS_TABLE, WIKI_MENTIONS_TABLE])
+    def test_a_failed_delete_of_any_one_table_fails_the_wipe_and_the_others_still_run(
+        self, store, monkeypatch, failing
+    ):
+        """A caller must not report a wipe over a swallowed failure, and a failed
+        delete must not skip the deletes after it."""
+        ran: list[str] = []
 
         def _clear(name: str, predicate: str) -> bool:
-            cleared.append(name)
-            return False
+            ran.append(name)
+            return name != failing
 
-        def _clear_mentions() -> bool:
-            cleared.append("mentions")
-            return False
+        monkeypatch.setattr(store, "_clear_unlocked", _clear)
 
-        monkeypatch.setattr(store, "clear_table", _clear)
-        monkeypatch.setattr(store, "clear_wiki_mentions", _clear_mentions)
-        store.delete_all_wiki_rows()
-        assert len(cleared) == 3
-        assert cleared[-1] == "mentions"
+        assert store.delete_all_wiki_rows() is False
+        assert ran == [CHUNKS_TABLE, CITATIONS_TABLE, WIKI_MENTIONS_TABLE]
+
+    def test_a_token_that_cannot_be_written_deletes_nothing(self, store, monkeypatch):
+        from tests.conftest import make_citation
+
+        store.add_chunks(_make_records(2, chunk_type=ChunkType.WIKI))
+        store.add_citations([make_citation(wiki_source="wiki/concepts/a.md")])
+        store.replace_wiki_mentions_for_source("doc0.md", [_mention("boeing", "doc0.md", 2, [0])])
+        # A directory at the token path makes the token write fail on a real filesystem.
+        (store._config.lancedb_dir / ".wiki_mentions_cleared").mkdir()
+
+        assert store.delete_all_wiki_rows() is False
+
+        wiki_chunks = [
+            r
+            for r in store.open_table(CHUNKS_TABLE).search().to_list()
+            if r["chunk_type"] == "wiki"
+        ]
+        assert len(wiki_chunks) == 2
+        assert store.wiki_citation_sources() == {"wiki/concepts/a.md"}
+        assert [r["slug"] for r in store.wiki_mention_rows()] == ["boeing"]
 
 
 class TestWikiChunkSources:
