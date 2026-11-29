@@ -19,6 +19,7 @@ import argparse
 import dataclasses
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -200,7 +201,6 @@ def _parser() -> argparse.ArgumentParser:
         default="",
         help="Name of the card for the row; the default is the first NVIDIA card of the host.",
     )
-    parser.add_argument("--base-port", type=int, default=8501)
     parser.add_argument(
         "--as-vulkan-host",
         action="store_true",
@@ -373,6 +373,18 @@ def _start(
     return Running(part, f"http://127.0.0.1:{port}", log, argv, proc, health)
 
 
+def _free_ports(count: int) -> list[int]:
+    """Ports the OS picked, all held open until every one is chosen so none repeats."""
+    socks = [socket.socket() for _ in range(count)]
+    try:
+        for sock in socks:
+            sock.bind(("127.0.0.1", 0))
+        return [int(sock.getsockname()[1]) for sock in socks]
+    finally:
+        for sock in socks:
+            sock.close()
+
+
 def _wait(server: Running) -> None:
     for _ in range(_HEALTH_SECONDS // _POLL_SECONDS):
         if server.proc.poll() is not None:
@@ -525,7 +537,7 @@ def run(args: argparse.Namespace, extra: list[str]) -> int:
         mmproj = fetch_model(_MMPROJ, args.models) if adapter.name is EngineName.LLAMA else None
         servers: list[Running] = []
         try:
-            for port, part in enumerate(parts, start=args.base_port):
+            for port, part in zip(_free_ports(len(parts)), parts, strict=True):
                 vision = mmproj if part.role is WorkerRole.VISION else None
                 target = _target(args.backend)
                 servers.append(_start(adapter, part, binary, vision, port, args.logs, target))
