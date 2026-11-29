@@ -178,7 +178,6 @@ dev = [
     "pytest-httpserver>=1.1.5",
     "types-pyyaml>=6.0.12.20250915",
     "pytest-xdist>=3.8.0",
-    "pytest-forked>=1.6.0",
     "pytest-timeout>=2.3",
     # tools/qa/assert_engine_bundle.py reads the import tables of a Windows bundle.
     # Its tests and the `uv run --no-sync` bundle checks in CI run in this group.
