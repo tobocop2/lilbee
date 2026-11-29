@@ -364,6 +364,43 @@ def test_a_turing_build_doubles_the_half_precision_bytes_in_the_header(
     )
 
 
+def _vocabulary_charge(file_bytes: int) -> int:
+    return file_bytes * 5 // 4 + 1280 * _MIB
+
+
+@pytest.mark.parametrize(
+    "gpu", [T4, L4, A100], ids=["sm75-float32", "sm89-float16", "sm80-float16"]
+)
+@pytest.mark.parametrize("dtype", ["F16", "BF16", "F32"])
+def test_a_cpu_role_on_a_cuda_build_is_charged_as_a_cpu_launch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    gpu: tuple[str, tuple[int, int]],
+    dtype: str,
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    folder, size = _mixed_encoder_folder(tmp_path, {dtype: 3_000}, {})
+    request = dataclasses.replace(_encoder_request(folder), on_cpu=True)
+    estimate = TEI.estimate_memory(request)
+    assert estimate.device_bytes == estimate.shared_bytes == _vocabulary_charge(size)
+
+
+@pytest.mark.parametrize("gpu", [T4, L4], ids=["sm75", "sm89"])
+def test_a_gpu_role_on_a_cuda_build_keeps_its_cuda_charge_beside_a_cpu_role(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gpu: tuple[str, tuple[int, int]]
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    folder, size = _mixed_encoder_folder(tmp_path, {"F16": 3_000}, {})
+    on_gpu = TEI.estimate_memory(_encoder_request(folder)).device_bytes
+    on_cpu = TEI.estimate_memory(
+        dataclasses.replace(_encoder_request(folder), on_cpu=True)
+    ).device_bytes
+    doubled = 3_000 if gpu is T4 else 0
+    assert on_gpu == size + doubled + ENCODER_RUNTIME_BYTES
+    assert on_cpu == _vocabulary_charge(size)
+    assert on_gpu != on_cpu
+
+
 @pytest.mark.parametrize("gpu", [L4, A100], ids=["sm89", "sm80"])
 def test_a_newer_cuda_build_keeps_the_stored_size_of_a_half_precision_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gpu: tuple[str, tuple[int, int]]
@@ -394,6 +431,27 @@ def test_the_planner_launch_for_a_role_carries_the_dtype_of_the_build(
     folder = _encoder_folder(tmp_path, 64, None)
     argv = planning.build_single_role_launch(role, folder, engine=TEI).argv
     assert [argv[i + 1] for i, word in enumerate(argv[:-1]) if word == "--dtype"] == flags
+
+
+@pytest.mark.parametrize(
+    ("target", "cuda_charge"),
+    [(RoleTarget.GPU, True), (RoleTarget.CPU, False)],
+    ids=["gpu-role", "cpu-role"],
+)
+def test_the_planner_charges_a_cpu_role_on_a_turing_host_as_a_cpu_launch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: RoleTarget, cuda_charge: bool
+) -> None:
+    from lilbee.providers.fleet import planning
+
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=T4))
+    monkeypatch.setattr(
+        type(TEI), "binary", lambda _self: Path("/engines/bin/text-embeddings-router")
+    )
+    monkeypatch.setattr(planning, "_runnable_target", lambda _engine, _wanted: target)
+    folder, size = _mixed_encoder_folder(tmp_path, {"F16": 3_000}, {})
+    launch = planning.build_single_role_launch(WorkerRole.EMBED, folder, engine=TEI)
+    expected = size + 3_000 + ENCODER_RUNTIME_BYTES if cuda_charge else _vocabulary_charge(size)
+    assert launch.est_vram_bytes == expected
 
 
 def _small_card_roles(

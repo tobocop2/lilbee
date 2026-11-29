@@ -133,10 +133,8 @@ class TestWeightsFromHeader:
     def test_a_header_of_zero_tensors_is_unknown(self) -> None:
         assert mm.weights_from_header({"BF16": 0}) is None
 
-    def test_narrowing_counts_float32_at_two_bytes_and_leaves_other_dtypes(self) -> None:
-        counts = {"F32": 1000, "BF16": 10, "I64": 1}
-        assert mm.weights_from_header(counts) == 4000 + 20 + 8
-        assert mm.weights_from_header(counts, narrow_f32=True) == 2000 + 20 + 8
+    def test_each_dtype_counts_at_its_own_width(self) -> None:
+        assert mm.weights_from_header({"F32": 1000, "BF16": 10, "I64": 1}) == 4000 + 20 + 8
 
 
 GQA = {

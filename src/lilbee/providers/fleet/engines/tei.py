@@ -127,6 +127,17 @@ def _runs_float32(backend: str | None) -> bool:
     return int(backend.removeprefix(_CUDA_PREFIX)) < _FLOAT32_BELOW_CELL
 
 
+def _encoder_charge(backend: str | None, *, on_cpu: bool) -> EncoderCharge:
+    """How a launch holds the weights: a CPU role is a CPU launch whatever the build."""
+    if on_cpu:
+        return EncoderCharge.VOCABULARY
+    if _runs_float32(backend):
+        return EncoderCharge.CUDA_FLOAT32
+    if backend is not None and backend.startswith(_CUDA_PREFIX):
+        return EncoderCharge.CUDA_FLOAT16
+    return EncoderCharge.VOCABULARY
+
+
 class TeiAdapter:
     """text-embeddings-inference behind the engine contract; embed and rerank only."""
 
@@ -256,16 +267,11 @@ class TeiAdapter:
         return frozenset({RoleTarget.GPU, RoleTarget.CPU})
 
     def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
-        """The load peak: by vocabulary on a CPU build, weights plus an allowance on CUDA."""
+        """The load peak: by vocabulary for a CPU launch, weights plus an allowance on CUDA."""
         from lilbee.catalog.runnable import session_host
 
         backend = self.pick_build(session_host()).backend
-        if _runs_float32(backend):
-            charge = EncoderCharge.CUDA_FLOAT32
-        elif backend is not None and backend.startswith(_CUDA_PREFIX):
-            charge = EncoderCharge.CUDA_FLOAT16
-        else:
-            charge = EncoderCharge.VOCABULARY
+        charge = _encoder_charge(backend, on_cpu=request.on_cpu)
         return estimate_installed_encoder(request.model_path, charge=charge)
 
     def check_readback(self, binary: Path) -> bool:

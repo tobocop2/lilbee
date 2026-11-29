@@ -63,8 +63,6 @@ _WIDEST_DTYPE_BYTES = 8
 _MAX_PARAMETER_COUNT = 10**13
 """A tensor count past this is a bad header, not a model."""
 
-_NARROWED_F32_BYTES = 2
-"""A float32 tensor counts at this width when the engine runs it as float16."""
 _F32 = "F32"
 _CONFIG_TEXT_KEY = "text_config"
 _HALF_DTYPES = ("F16", "BF16")
@@ -179,12 +177,9 @@ def _whole_number(value: object) -> int | None:
     return None
 
 
-def weights_from_header(
-    parameter_count: Mapping[str, int], *, narrow_f32: bool = False
-) -> int | None:
+def weights_from_header(parameter_count: Mapping[str, int]) -> int | None:
     """Weight bytes from a safetensors header: the tensor count of each dtype times its width.
 
-    *narrow_f32* counts float32 tensors at 2 bytes, for an engine that runs them as float16.
     An empty header, or a count that is negative, not a whole number, or larger than any
     real model, gives None: the size is unknown.
     """
@@ -193,9 +188,7 @@ def weights_from_header(
         count = _whole_number(raw)
         if count is None or not 0 <= count <= _MAX_PARAMETER_COUNT:
             return None
-        narrowed = narrow_f32 and dtype == _F32
-        width = _NARROWED_F32_BYTES if narrowed else _DTYPE_BYTES.get(dtype, _WIDEST_DTYPE_BYTES)
-        total += count * width
+        total += count * _DTYPE_BYTES.get(dtype, _WIDEST_DTYPE_BYTES)
     return total if total > 0 else None
 
 
