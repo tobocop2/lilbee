@@ -63,7 +63,7 @@ _NOOP = "#!/usr/bin/env bash\nexit 0\n"
 
 
 def _stub(path: pathlib.Path, body: str) -> None:
-    path.write_text(body)
+    path.write_text(body, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
@@ -85,7 +85,7 @@ def bundle(tmp_path: pathlib.Path) -> pathlib.Path:
     path = tmp_path / "bundle"
     path.mkdir()
     for name in ("llama-server", "libggml-hip.so", "libhipblas.so.3", "libamd_comgr.so.3"):
-        (path / name).write_text(f"elf: {name}")
+        (path / name).write_text(f"elf: {name}", encoding="utf-8")
     return path
 
 
@@ -99,13 +99,14 @@ def _run(stubs: pathlib.Path, bundle: pathlib.Path) -> subprocess.CompletedProce
         [bash, str(_SCRIPT), str(bundle)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=env,
         check=False,
     )
 
 
 def _calls(bundle: pathlib.Path) -> list[str]:
-    return (bundle.parent / "calls.log").read_text().splitlines()
+    return (bundle.parent / "calls.log").read_text(encoding="utf-8").splitlines()
 
 
 def test_passes_a_bundle_that_binds_cleanly(stubs, bundle):
@@ -117,7 +118,7 @@ def test_passes_a_bundle_that_binds_cleanly(stubs, bundle):
 
 def test_fails_on_an_undefined_symbol_that_only_immediate_binding_shows(stubs, bundle):
     """libhipblas called rocsolver_* with the library gone; lazy ldd printed nothing."""
-    (bundle / "libhipblas.so.3").write_text("elf: libhipblas UNDEFINED_SYMBOL")
+    (bundle / "libhipblas.so.3").write_text("elf: libhipblas UNDEFINED_SYMBOL", encoding="utf-8")
     result = _run(stubs, bundle)
     assert result.returncode == 1
     assert "UNRESOLVED in libhipblas.so.3" in result.stderr
@@ -125,7 +126,7 @@ def test_fails_on_an_undefined_symbol_that_only_immediate_binding_shows(stubs, b
 
 
 def test_fails_on_an_undefined_symbol_in_the_server_binary(stubs, bundle):
-    (bundle / "llama-server").write_text("elf: llama-server UNDEFINED_SYMBOL")
+    (bundle / "llama-server").write_text("elf: llama-server UNDEFINED_SYMBOL", encoding="utf-8")
     result = _run(stubs, bundle)
     assert result.returncode == 1
     assert "UNRESOLVED in llama-server" in result.stderr
@@ -133,7 +134,7 @@ def test_fails_on_an_undefined_symbol_in_the_server_binary(stubs, bundle):
 
 def test_fails_when_a_library_does_not_load(stubs, bundle):
     """ldd -r can pass and the load still fail, so each library is also loaded."""
-    (bundle / "libggml-hip.so").write_text("elf: libggml-hip DLOPEN_FAILS")
+    (bundle / "libggml-hip.so").write_text("elf: libggml-hip DLOPEN_FAILS", encoding="utf-8")
     result = _run(stubs, bundle)
     assert result.returncode == 1
     assert "UNRESOLVED in libggml-hip.so" in result.stderr
