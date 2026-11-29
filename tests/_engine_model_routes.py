@@ -7,10 +7,16 @@ from typing import Any
 from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.server.routes import engines as routes
+from lilbee.server.routes.general import config_route
 from tests._litestar_test_client import create_test_client
 
 OTHER_REF = "org/other/other-Q4_0.gguf"
-ROUTES = [routes.engine_options_route, routes.engine_use_model_route]
+ROUTES = [
+    routes.engine_options_route,
+    routes.engine_use_model_route,
+    routes.engine_choices_route,
+    config_route,
+]
 
 
 def rest(

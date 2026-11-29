@@ -1249,6 +1249,13 @@ class EngineOptionResponse(BaseModel):
     docs_url: str
 
 
+class EngineChoicesResponse(BaseModel):
+    """Response for the stored engine choices: the preferred engine and the engine per model."""
+
+    preferred_engine: str
+    models: dict[str, str]
+
+
 class EngineOptionsResponse(BaseModel):
     """Response for the engines a model can run on."""
 

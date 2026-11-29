@@ -588,6 +588,7 @@ def create_app() -> Litestar:
             engine_routes.engine_roles_route,
             engine_routes.engine_use_route,
             engine_routes.engine_use_model_route,
+            engine_routes.engine_choices_route,
             engine_routes.engine_prefer_route,
             engine_routes.engine_install_route,
             preset_routes.presets_list_route,

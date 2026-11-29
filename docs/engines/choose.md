@@ -35,6 +35,7 @@ engine picker.
 |---|---|
 | Show the engines a model can run on | `GET /api/engines/options?model=REF` |
 | Choose the engine of any model | `PUT /api/engines/models` |
+| Show the stored choices | `GET /api/engines/choices` |
 
 `GET /api/engines/options` takes the model as the query parameter `model`, because a
 model ref holds slashes. It answers `model`, `format`, `saved`, `auto_now` and
@@ -49,6 +50,11 @@ The route needs no role, so it sets the engine of any model. It makes the same c
 the role route: the engine is installed, runs on this computer and loads the format of the
 model. `auto` removes the choice. A change that can make the index unusable answers 409
 until `confirm_embed_change` is true.
+
+`GET /api/engines/choices` answers `preferred_engine` and `models`. `models` maps each
+model ref to the engine stored for it. This route is the only way to read both values
+over HTTP: `GET /api/config` does not show them, and `PATCH /api/config` does not write
+them. Text that cannot be read as choices answers an empty `models`.
 
 The body of `PUT /api/engines/roles/{role}` holds `model`, `engine` and
 `confirm_embed_change`. The body of `PUT /api/engines/preferred` holds `engine` and

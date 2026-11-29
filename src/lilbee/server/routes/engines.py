@@ -19,6 +19,7 @@ from lilbee.core.config import cfg
 from lilbee.runtime.progress import SseErrorCode
 from lilbee.server.models import (
     EngineBuildsResponse,
+    EngineChoicesResponse,
     EngineChosenResponse,
     EngineInstallBody,
     EngineInstalledResponse,
@@ -153,6 +154,13 @@ async def engine_use_route(role: FromPath[str], data: EngineUseBody) -> EngineCh
         )
     )
     return EngineChosenResponse(engine=chosen)
+
+
+@get("/api/engines/choices", opt={NO_LIBRARY_KEY: True})
+async def engine_choices_route() -> EngineChoicesResponse:
+    """The preferred engine and the engine saved for each model."""
+    preferred, models = await _call(service.engine_choices)
+    return EngineChoicesResponse(preferred_engine=preferred, models=models)
 
 
 @put("/api/engines/models", status_code=200, guards=[_require_engines_enabled])

@@ -614,6 +614,11 @@ def saved_engine(model: str) -> str | None:
     return stored_choices(cfg.engine_choices).get(model)
 
 
+def engine_choices() -> tuple[str, dict[str, str]]:
+    """The preferred engine and the engine saved for each model; unreadable text reads as none."""
+    return str(cfg.preferred_engine), stored_choices(cfg.engine_choices)
+
+
 @dataclass(frozen=True)
 class ModelEngines:
     """The engine choice of one model: its format, the engine saved for it and the rows to pick.
