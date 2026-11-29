@@ -487,11 +487,9 @@ class TestOvmsOnTheCpu:
     """OVMS has no pack: the run uses the ovms on PATH and starts it on the CPU."""
 
     @pytest.fixture(autouse=True)
-    def _no_device(self, run: _Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def _no_device(self, run: _Run, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("FAKE_HW_DEVICE", "none")
-        cpuinfo = tmp_path / "cpuinfo"
-        cpuinfo.write_text(f"processor\t: 0\nmodel name\t: {_XEON}\n", encoding="utf-8")
-        monkeypatch.setattr(record_hw, "_CPUINFO", cpuinfo)
+        monkeypatch.setattr(record_hw.cpuinfo, "get_cpu_info", lambda: {"brand_raw": _XEON})
 
     def _main(self, run: _Run) -> int:
         return run.main("ovms", "--cell", _OVMS_CELL, "--name", "ovms-cpu", backend="cpu")
@@ -594,11 +592,9 @@ class TestOvmsOnTheCpu:
         assert not [line for line in log if line.startswith("gpu:")]
 
     def test_a_cpuinfo_with_no_model_name_stops_the_run(
-        self, run: _Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self, run: _Run, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        bare = tmp_path / "bare-cpuinfo"
-        bare.write_text("processor\t: 0\n", encoding="utf-8")
-        monkeypatch.setattr(record_hw, "_CPUINFO", bare)
+        monkeypatch.setattr(record_hw.cpuinfo, "get_cpu_info", lambda: {})
         with pytest.raises(SystemExit, match="names no CPU model"):
             self._main(run)
 
@@ -653,6 +649,38 @@ class TestIrFetch:
 def test_the_documented_setup_installs_the_providers_extra() -> None:
     page = Path(record_hw.__file__).parents[2] / "docs" / "engine-integration.md"
     assert "uv sync --python 3.13 --extra providers" in page.read_text(encoding="utf-8")
+
+
+class TestCpuHost:
+    def test_a_cuda_card_gets_the_cpu_pack_when_presented_as_a_cpu_host(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        live = _host(_L4)
+        monkeypatch.setattr(runnable, "session_host", lambda: live)
+        assert pack_backend(live) == "cuda"
+        assert pack_backend(record_hw.cpu_host()) == "cpu"
+
+    @pytest.mark.parametrize(("backend", "pack"), [("cpu", "cpu"), ("cuda", "cuda")])
+    def test_the_install_of_a_cpu_run_sees_a_cpu_host_and_a_gpu_run_sees_the_live_host(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, backend: str, pack: str
+    ) -> None:
+        live = _host(_L4)
+        monkeypatch.setattr(runnable, "detect", lambda: live)
+        runnable.refresh_session_host()
+        seen: list[str] = []
+
+        def install(adapter: object, cell: str) -> None:
+            seen.append(pack_backend(runnable.session_host()))
+            raise SystemExit("stop at the install")
+
+        monkeypatch.setattr(record_hw, "install_pinned", install)
+        results = tmp_path / "engine-results.md"
+        results.write_text(_RESULTS_PAGE, encoding="utf-8")
+        argv = ["--engine", "llama.cpp", "--cell", _CELL, "--backend", backend, "--name", "x"]
+        argv += ["--models", str(tmp_path / "m"), "--logs", str(tmp_path / "l")]
+        with pytest.raises(SystemExit, match="stop at the install"):
+            record_hw.main([*argv, "--results-doc", str(results)])
+        assert seen == [pack]
 
 
 class TestVulkanHost:

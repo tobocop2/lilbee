@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import IO, cast
 from unittest import mock
 
+import cpuinfo
+
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
 from lilbee.providers.engine_params import resolve_n_gpu_layers
@@ -66,7 +68,6 @@ _OVMS_SERVED_ID = "default_model"
 _VULKAN_BACKEND = "vulkan"
 _CPU_BACKEND = "cpu"
 _CPU_HOST = "CPU host"
-_CPUINFO = Path("/proc/cpuinfo")
 _TABLE_HEAD = "| Recording | Roles |"
 
 # The cross-encoder of the TEI record in the CPU comparison.
@@ -217,6 +218,14 @@ def vulkan_host() -> HostCaps:
         amd_gfx=(),
         vulkan_loader=True,
         display_vendors=frozenset({PCIVendorID.AMD}),
+    )
+
+
+def cpu_host() -> HostCaps:
+    """The live host with no GPU and no Vulkan loader, so that it installs the CPU pack."""
+    host = runnable.session_host()
+    return dataclasses.replace(
+        host, gpus=(), amd_gfx=(), vulkan_loader=False, display_vendors=frozenset()
     )
 
 
@@ -441,11 +450,11 @@ def recorder_command(
 
 
 def cpu_model() -> str:
-    """The model name of the first CPU in /proc/cpuinfo."""
-    for line in _CPUINFO.read_text(encoding="utf-8").split("\n"):
-        if line.startswith("model name"):
-            return line.split(":", 1)[1].strip()
-    raise SystemExit(f"{_CPUINFO} names no CPU model")
+    """The brand of the CPU, as py-cpuinfo reads it on Linux and on Windows."""
+    brand = cpuinfo.get_cpu_info().get("brand_raw")
+    if not brand:
+        raise SystemExit("py-cpuinfo names no CPU model")
+    return str(brand)
 
 
 def card_name(args: argparse.Namespace) -> str:
@@ -508,6 +517,8 @@ def run(args: argparse.Namespace, extra: list[str]) -> int:
     card = card_name(args)
     args.logs.mkdir(parents=True, exist_ok=True)
     host = vulkan_host() if args.as_vulkan_host else None
+    if args.backend == _CPU_BACKEND:
+        host = cpu_host()
     with presented_as(host):
         binary, version = install_pinned(adapter, args.cell)
         parts = _parts(adapter.name, args.models)
