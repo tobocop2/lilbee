@@ -273,6 +273,61 @@ class TestRoleVerification:
         assert len(probed) == quota  # stopped at the quota, did not scan the rest
 
 
+class TestUnreadableProjector:
+    """A failed projector read must not leave a repo out of the picks for the process."""
+
+    def _hub(self, monkeypatch, outcomes: dict[str, list[object]]) -> list[str]:
+        """Patch the Hub client; each repo takes its next outcome (an exception is raised)."""
+        from types import SimpleNamespace
+
+        calls: list[str] = []
+
+        class _Api:
+            def __init__(self, token: object = None) -> None:
+                pass
+
+            def model_info(self, repo: str) -> object:
+                calls.append(repo)
+                outcome = outcomes[repo].pop(0)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return SimpleNamespace(siblings=[SimpleNamespace(rfilename=outcome)])
+
+        monkeypatch.setattr("huggingface_hub.HfApi", _Api)
+        return calls
+
+    def test_a_repo_whose_read_failed_returns_once_the_hub_recovers(self, monkeypatch) -> None:
+        from lilbee.catalog import hf_client
+        from lilbee.catalog.picks import picks_for
+
+        vision = [
+            _model("v/First-VL-GGUF", "vision", 8_000_000_000),
+            _model("v/Second-VL-GGUF", "vision", 8_000_000_000),
+        ]
+        _stub_fetch(monkeypatch, dict(_ALL_ROLES, vision=vision))
+        calls = self._hub(
+            monkeypatch,
+            {
+                "v/First-VL-GGUF": [OSError("timed out"), "mmproj-f16.gguf"],
+                "v/Second-VL-GGUF": ["mmproj-f16.gguf"],
+            },
+        )
+        hf_client.repo_has_mmproj.cache_clear()
+        try:
+            client = get_services().hf_client
+            first = [m.hf_repo for m in picks_for(ModelTask.VISION, hf_client=client)]
+            second = [m.hf_repo for m in picks_for(ModelTask.VISION, hf_client=client)]
+            settled = len(calls)
+            third = [m.hf_repo for m in picks_for(ModelTask.VISION, hf_client=client)]
+        finally:
+            hf_client.repo_has_mmproj.cache_clear()
+
+        assert first == ["v/Second-VL-GGUF"]
+        assert second == ["v/First-VL-GGUF", "v/Second-VL-GGUF"]
+        assert third == second
+        assert len(calls) == settled  # a fully read set is final
+
+
 class TestPickFlagAndCaching:
     def test_picks_are_flagged_for_the_picks_section(self, monkeypatch) -> None:
         """fetch_models builds plain browse rows; the flag is what stars them."""
@@ -421,7 +476,11 @@ class TestMultiTagFanout:
             {"feature-extraction": low, "sentence-similarity": high},
         )
         got = _fetch_trending(
-            ModelTask.EMBEDDING, 100, needed=2, hf_client=get_services().hf_client
+            ModelTask.EMBEDDING,
+            100,
+            needed=2,
+            hf_client=get_services().hf_client,
+            unreadable=[],
         )
 
         assert [m.hf_repo for m in got] == ["e/high-embed-a-GGUF", "e/high-embed-b-GGUF"]
