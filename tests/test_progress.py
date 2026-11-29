@@ -58,6 +58,7 @@ class TestSseEvent:
         assert SseEvent.ERROR == "error"
         assert SseEvent.DONE == "done"
         assert SseEvent.PROGRESS == "progress"
+        assert SseEvent.RETRY == "retry"
 
     def test_sse_event_is_str(self) -> None:
         assert isinstance(SseEvent.TOKEN, str)
