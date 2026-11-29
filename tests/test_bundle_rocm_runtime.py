@@ -31,13 +31,15 @@ _SCRIPT = _ROOT / "tools/wheel-build/bundle_rocm_runtime.sh"
 # What the stand-in for build_hipblas_without_solver.sh writes. The stub readelf reads it to
 # give that copy the dependencies of a hipBLAS without the solver block.
 _BUILT_MARK = "built without solver"
+# A built hipBLAS that still has the solver block: the stub nm lists rocsolver_* as undefined.
+_CALLS_MARK = "calls rocsolver"
 _STUB_BUILD = f"""#!/usr/bin/env bash
 echo "$@" >> "${{HIPBLAS_BUILD_LOG}}"
 [ -z "${{HIPBLAS_BUILD_FAILS:-}}" ] || {{ echo "hipBLAS build failed" >&2; exit 1; }}
 mkdir -p "$2"
 echo "elf: $1 {_BUILT_MARK}" > "$2/$1"
+[ -z "${{HIPBLAS_BUILD_CALLS_SOLVER:-}}" ] || echo "{_CALLS_MARK}" >> "$2/$1"
 """
-
 # What the engine build itself drops in the wheel's bin/, before any ROCm is packed.
 _BUILT = ("llama-server", "libggml-hip.so", "libggml-base.so")
 
@@ -142,6 +144,24 @@ def bin_dir(tmp_path: pathlib.Path) -> pathlib.Path:
     return path
 
 
+def _write_stub_nm(bin_dir: pathlib.Path) -> None:
+    """An nm that lists the dynamic undefined symbols of a stub library.
+
+    Every library imports a hipBLAS-free symbol; one marked as still carrying the solver
+    block also imports rocsolver_cgetrf_npvt, the first of the 68 that #1503 reported.
+    """
+    stub = bin_dir / "nm"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'target="${!#}"\n'
+        'echo "                 U hipblasCreate"\n'
+        f'if grep -q "{_CALLS_MARK}" "${{target}}"; then\n'
+        '  echo "                 U rocsolver_cgetrf_npvt"\n'
+        "fi\n"
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+
+
 def _write_stub_patchelf(bin_dir: pathlib.Path, log: pathlib.Path) -> None:
     """A patchelf that records its arguments instead of rewriting an ELF."""
     stub = bin_dir / "patchelf"
@@ -212,9 +232,11 @@ def _run(
     targets: str | None = None,
     with_patchelf: bool = True,
     build_fails: bool = False,
+    build_calls_solver: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     stub_dir = tmp_path / "stub"
     _write_stub_readelf(stub_dir, _NEEDED if needed is None else needed)
+    _write_stub_nm(stub_dir)
     if with_patchelf:
         _write_stub_patchelf(stub_dir, tmp_path / "patchelf.log")
     _link_real_tools(stub_dir)
@@ -227,6 +249,8 @@ def _run(
         env["ROCM_TARGETS"] = targets
     if build_fails:
         env["HIPBLAS_BUILD_FAILS"] = "1"
+    if build_calls_solver:
+        env["HIPBLAS_BUILD_CALLS_SOLVER"] = "1"
     # bash by absolute path: PATH above is the script's lookup table, not ours.
     bash = shutil.which("bash")
     assert bash, "bash not on PATH"
@@ -275,6 +299,21 @@ def test_never_copies_rocsolver_into_the_bundle(bin_dir, rocm_tree, tmp_path):
     packed = next(line for line in result.stdout.splitlines() if line.startswith("bundled ROCm runtime:"))
     assert "librocsolver" not in packed
     assert not (bin_dir / "librocsolver.so.0").exists()
+
+
+def test_fails_when_the_bundled_hipblas_calls_rocsolver(bin_dir, rocm_tree, tmp_path):
+    """The pack ships no librocsolver, so one undefined rocsolver_ symbol fails the load of
+    the HIP backend and the engine runs on the CPU with no error (#1503).
+    """
+    result = _run(bin_dir, rocm_tree, tmp_path, build_calls_solver=True)
+    assert result.returncode == 1
+    assert "libhipblas.so.3 calls rocSOLVER" in result.stderr
+    assert "rocsolver_cgetrf_npvt" in result.stderr
+
+
+def test_passes_a_hipblas_with_no_rocsolver_symbol(bundled):
+    """The same check passes the built copy, so the failure above is the symbol and not the check."""
+    assert (bundled / "libhipblas.so.3").is_file()
 
 
 def test_fails_when_hipblas_cannot_be_built(bin_dir, rocm_tree, tmp_path):

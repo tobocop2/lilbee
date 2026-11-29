@@ -305,6 +305,23 @@ assert_backend_was_built() {
   }
 }
 
+# hipBLAS with its solver block calls rocsolver_* functions, and the pack carries no
+# librocsolver. ggml loads the HIP backend with dlopen(RTLD_NOW), so one undefined symbol
+# fails that load and the engine runs on the CPU (#1503). Read the symbol table of what
+# is about to ship rather than trusting that the build option took effect.
+assert_hipblas_calls_no_rocsolver() {
+  local lib calls
+  for lib in "${pkg_bin_dir}"/libhipblas.so*; do
+    [ -f "${lib}" ] || continue
+    calls="$(nm -D --undefined-only "${lib}" | grep -E '(^|[[:space:]])rocsolver_' || true)"
+    [ -z "${calls}" ] || {
+      echo "$(basename "${lib}") calls rocSOLVER, which the bundle does not carry:" >&2
+      echo "${calls}" | head -5 >&2
+      exit 1
+    }
+  done
+}
+
 # A driverless runner cannot exec this to find out, so gate on the copy.
 assert_bundle_is_complete() {
   local required
@@ -329,5 +346,6 @@ drop_orphans
 drop_redundant_copies
 repoint_runpaths "${bundled}"
 copy_rocblas_kernels
+assert_hipblas_calls_no_rocsolver
 assert_bundle_is_complete
 echo "rocm bundle size: $(du -sh "${pkg_bin_dir}" | cut -f1)"
