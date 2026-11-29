@@ -143,3 +143,10 @@ class TestAHubThatNeverAnswers:
         with stalled_hub() as timeouts:
             assert read_parameter_count("org/model") == {}
         assert timeouts == [hf_client.DEFAULT_TIMEOUT]
+
+    def test_the_projector_read_is_bounded_by_the_client_timeout_and_finds_none(self) -> None:
+        hf_client.repo_has_mmproj.cache_clear()
+        with stalled_hub() as timeouts:
+            assert hf_client.repo_has_mmproj("org/stalled-vl") is False
+        hf_client.repo_has_mmproj.cache_clear()
+        assert timeouts == [hf_client.DEFAULT_TIMEOUT]
