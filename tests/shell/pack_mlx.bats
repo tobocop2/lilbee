@@ -58,14 +58,38 @@ setup() {
   [ ! -e "${MLX_BUILD_LOG}" ]
 }
 
-@test "a Mac without zstd is refused before the build" {
-  PATH="${BIN}:/usr/bin:/bin"
-  mv "${BIN}/zstd" "${BIN}/zstd-gone"
-  if command -v zstd > /dev/null; then skip "this computer has zstd in /usr/bin or /bin"; fi
-  run bash "${SCRIPT}"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"zstd is not installed"* ]]
+@test "a Mac without curl or zstd is refused before the build" {
+  local bare name missing
+  for missing in curl zstd; do
+    bare="${BATS_TEST_TMPDIR}/bare-${missing}"
+    mkdir -p "${bare}"
+    for name in bash dirname curl zstd; do
+      [ "${name}" = "${missing}" ] || ln -s "$(command -v "${name}")" "${bare}/${name}"
+    done
+    PATH="${bare}" run "${bare}/bash" "${SCRIPT}"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"${missing} is not installed"* ]]
+  done
   [ ! -e "${MLX_BUILD_LOG}" ]
+}
+
+@test "the files of the unpacked wheel keep their modes under a restrictive umask" {
+  umask 077
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [ -n "$(find "${ROOT}/check" -type f -name mlx-lm-server -perm 755)" ]
+  [ -n "$(find "${ROOT}/check" -type f -name METADATA -perm 644)" ]
+  [ -z "$(find "${ROOT}/check" -type f ! -perm 644 ! -perm 755)" ]
+}
+
+@test "the chat server starts in a folder that holds no pack files" {
+  local cwd
+  MLX_SERVER_CWD="${BATS_TEST_TMPDIR}/server-cwd" run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  cwd="$(cat "${BATS_TEST_TMPDIR}/server-cwd")"
+  [ -n "${cwd}" ]
+  [ ! -e "${cwd}/tools/wheel-build/pack_mlx.sh" ]
+  [ ! -e "${cwd}/check" ]
 }
 
 @test "a backend that the pin file does not name is refused before the build" {
