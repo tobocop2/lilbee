@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import asdict
 from typing import TypeVar
 
 from litestar import delete, get, post, put
@@ -13,17 +14,23 @@ from litestar.handlers.base import BaseRouteHandler
 from litestar.params import FromPath, FromQuery
 
 import lilbee.app.engine_service as service
+from lilbee.catalog.refs import canonical_ref
 from lilbee.core.config import cfg
 from lilbee.runtime.progress import SseErrorCode
 from lilbee.server.models import (
     EngineBuildsResponse,
+    EngineChoicesResponse,
     EngineChosenResponse,
     EngineInstallBody,
     EngineInstalledResponse,
+    EngineOptionResponse,
+    EngineOptionsResponse,
     EnginePreferBody,
     EngineRemovedResponse,
     EngineRoleResponse,
     EngineRolesResponse,
+    EngineRowResponse,
+    EngineRowsResponse,
     EngineUseBody,
 )
 from lilbee.server.route_names import name_damaged_folders, name_routes
@@ -84,6 +91,19 @@ async def engine_builds_route() -> EngineBuildsResponse:
     return EngineBuildsResponse.model_validate(name_damaged_folders(view.payload(), name_routes))
 
 
+@get("/api/engines/options", opt={NO_LIBRARY_KEY: True})
+async def engine_options_route(model: FromQuery[str]) -> EngineOptionsResponse:
+    """The engines a model can run on, for the engine picker. The model is a query parameter."""
+    view = await _call(lambda: service.model_engines(model))
+    return EngineOptionsResponse(
+        model=view.model,
+        format=view.format,
+        saved=view.saved,
+        auto_now=view.auto_now,
+        options=[EngineOptionResponse.model_validate(asdict(row)) for row in view.options],
+    )
+
+
 @delete(
     "/api/engines/{engine:str}/{version:str}/{backend:str}",
     status_code=200,
@@ -134,6 +154,32 @@ async def engine_use_route(role: FromPath[str], data: EngineUseBody) -> EngineCh
         lambda: service.use_for_role(
             parsed, data.model, data.engine, confirmed=data.confirm_embed_change
         )
+    )
+    return EngineChosenResponse(engine=chosen)
+
+
+@get("/api/engines/choices", opt={NO_LIBRARY_KEY: True})
+async def engine_choices_route() -> EngineChoicesResponse:
+    """The preferred engine and the engine saved for each model."""
+    preferred, models = await _call(service.engine_choices)
+    return EngineChoicesResponse(preferred_engine=preferred, models=models)
+
+
+@get("/api/engines/rows", opt={NO_LIBRARY_KEY: True})
+async def engine_rows_route() -> EngineRowsResponse:
+    """The rows of the engine table: each build, the bundled engine and each missing engine."""
+    rows = await _call(service.engine_rows)
+    return EngineRowsResponse(rows=[EngineRowResponse.model_validate(asdict(row)) for row in rows])
+
+
+@put("/api/engines/models", status_code=200, guards=[_require_engines_enabled])
+async def engine_use_model_route(data: EngineUseBody) -> EngineChosenResponse:
+    """Choose the engine for any model, with no role named.
+
+    Refused unless allow_http_engines is enabled. The engine ``auto`` removes the choice.
+    """
+    chosen = await _call(
+        lambda: service.use(canonical_ref(data.model), data.engine, data.confirm_embed_change)
     )
     return EngineChosenResponse(engine=chosen)
 

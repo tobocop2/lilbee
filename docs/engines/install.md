@@ -15,6 +15,15 @@ See [the engine table](README.md) for the engines.
 The body of `POST /api/engines/install` holds `engine`. The REST route and the MCP
 tool take only an engine name. They do not take a pack file.
 
+`GET /api/engines/rows` answers the rows of the engine table in the TUI settings, as
+`{"rows": [...]}`. The route has no CLI, chat command or MCP tool. Each row holds `engine`,
+`state`, `version`, `backend`, `download_bytes`, `size_bytes` and `roles`. `state` is
+`installed`, `bundled`, `user_installed`, `not_installed` or `differs_from_pin`.
+`download_bytes` is set only for an engine with no build and a pack for this computer.
+`size_bytes` is the size of a build on disk. `roles` names the roles that use the engine.
+`GET /api/engines` keeps its own shape, which is the same on the CLI, REST and MCP. The
+rows route needs no setting.
+
 On the HTTP server, the install and the removal need the setting
 `allow_http_engines`. The MCP engine tools need the setting `mcp_engines_enabled`.
 See [Choose the engine of a model](choose.md#every-surface).
