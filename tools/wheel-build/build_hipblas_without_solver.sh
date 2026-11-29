@@ -45,6 +45,8 @@ if [ "${commit}" != "${ENGINE_ROCM_LIBRARIES_COMMIT:?}" ]; then
   exit 1
 fi
 
+# The library lands in ${work}/lib. Without the output directory it goes to the build
+# folder of library/src, a layout of the hipBLAS tree that this script does not own.
 # shellcheck disable=SC2086  # HIPBLAS_CXX_FLAGS is a flag string on purpose
 cmake -S "${work}/src/${project}" -B "${work}/build" \
   -DCMAKE_BUILD_TYPE=Release \
@@ -52,11 +54,12 @@ cmake -S "${work}/src/${project}" -B "${work}/build" \
   -DBUILD_CLIENTS_TESTS=OFF -DBUILD_CLIENTS_BENCHMARKS=OFF -DBUILD_CLIENTS_SAMPLES=OFF \
   -DROCM_PATH="${rocm_root}" \
   -DCMAKE_PREFIX_PATH="${rocm_root}" \
+  -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="${work}/lib" \
   -DCMAKE_CXX_COMPILER="${rocm_root}/lib/llvm/bin/clang++" \
   -DCMAKE_CXX_FLAGS="${HIPBLAS_CXX_FLAGS:-}"
 cmake --build "${work}/build" --target hipblas --parallel "$(nproc)"
 
-built="$(readlink -f "${work}/build/library/${soname}")"
+built="$(readlink -f "${work}/lib/${soname}")"
 [ -f "${built}" ] || { echo "the hipBLAS build produced no ${soname}" >&2; exit 1; }
 
 # Same SONAME as the SDK copy, so ggml's DT_NEEDED entry finds it.
