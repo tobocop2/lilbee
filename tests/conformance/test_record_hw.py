@@ -104,24 +104,6 @@ def _host(nvidia: dict[str, Any] | None) -> host_caps.HostCaps:
     )
 
 
-def _free_base_port() -> int:
-    """A port with the three above it free, for a run of up to four servers."""
-    for base in range(18500, 19500, 7):
-        socks: list[socket.socket] = []
-        try:
-            for port in range(base, base + 4):
-                sock = socket.socket()
-                socks.append(sock)
-                sock.bind(("127.0.0.1", port))
-        except OSError:
-            continue
-        finally:
-            for sock in socks:
-                sock.close()
-        return base
-    raise AssertionError("no free ports")
-
-
 def _answers(url: str) -> bool:
     try:
         urllib.request.urlopen(url + "/health", timeout=1)  # noqa: S310  a local http URL
@@ -199,8 +181,6 @@ class _Run:
                 str(self.tmp / "out"),
                 "--results-doc",
                 str(self.results),
-                "--base-port",
-                str(_free_base_port()),
                 *extra,
             ]
         )
@@ -214,6 +194,15 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
 
 def _flag(command: list[str], name: str) -> str:
     return command[command.index(name) + 1]
+
+
+class TestFreePorts:
+    def test_the_os_picks_distinct_ports_that_can_be_bound(self) -> None:
+        ports = record_hw._free_ports(4)
+        assert len(set(ports)) == 4
+        for port in ports:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", port))
 
 
 class TestLaunch:
