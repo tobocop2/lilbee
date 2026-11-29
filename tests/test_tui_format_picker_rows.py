@@ -27,7 +27,7 @@ from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
-from lilbee.runtime.hardware import FitLevel
+from lilbee.runtime.hardware import FitBudget, FitLevel
 from tests._async_wait import wait_for_pull_check, wait_until
 from tests._hub_stall import stalled_hub
 from tests._lilbee_app_test_host import LilbeeAppHost
@@ -414,9 +414,14 @@ def test_the_fit_word_takes_its_colour(level: FitLevel, text: str, color: str) -
     assert _span_styles(format_prompt(row), text) == [color]
 
 
+@pytest.mark.parametrize(
+    ("task", "expected"),
+    [(ModelTask.CHAT, 12345), (ModelTask.EMBEDDING, 6789), (ModelTask.RERANK, 6789)],
+)
 async def test_the_fit_is_worked_out_from_the_memory_the_screen_read(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, task: ModelTask, expected: int
 ) -> None:
+    """A chat model gets the whole fleet's memory; an encoder gets the largest card's."""
     asked: list[tuple[object, ...]] = []
     monkeypatch.setattr(
         "lilbee.cli.tui.screens.catalog.format_rows",
@@ -427,10 +432,10 @@ async def test_the_fit_is_worked_out_from_the_memory_the_screen_read(
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)
         await pilot.pause()
-        screen._available_memory_bytes = 12345
-        model = _model()
+        screen._fit_budget = FitBudget(fleet_bytes=12345, card_bytes=6789)
+        model = _model(task=task)
         screen._offer_formats(model)
-    assert asked == [(model, 12345)]
+    assert asked == [(model, expected)]
 
 
 async def test_the_engine_install_gets_the_running_app(

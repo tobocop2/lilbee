@@ -29,7 +29,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
 )
 from lilbee.cli.tui.widgets.catalog_detail import CatalogDetailDrawer
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
-from lilbee.runtime.hardware import FitChip, FitLevel, chip_for_size
+from lilbee.runtime.hardware import FitBudget, FitChip, FitLevel, chip_for_size
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 
@@ -482,10 +482,10 @@ def test_available_memory_for_fit_returns_none_on_failure(monkeypatch) -> None:
     import lilbee.providers.model_cache as mc
     from lilbee.runtime.hardware import available_memory_for_fit
 
-    def boom(_fraction: float) -> int:
+    def boom(_fraction: float) -> None:
         raise RuntimeError("psutil missing")
 
-    monkeypatch.setattr(mc, "get_available_memory", boom)
+    monkeypatch.setattr(mc, "get_card_memory", boom)
     assert available_memory_for_fit() is None
 
 
@@ -493,7 +493,7 @@ def test_stamp_fit_no_op_without_probe() -> None:
     """When the host probe failed (memory bytes is None), _stamp_fit no-ops."""
 
     screen = CatalogScreen.__new__(CatalogScreen)
-    screen._available_memory_bytes = None
+    screen._fit_budget = None
     rows = [_row("Llama")]
     # Should not raise; row.fit stays None.
     screen._stamp_fit(rows)
@@ -507,7 +507,7 @@ def test_stamp_fit_matches_the_shared_helper_over_seeded_sizes() -> None:
     sizes += [0.0, -1.0, 4.0]
     budget = 8 * 1024**3
     screen = CatalogScreen.__new__(CatalogScreen)
-    screen._available_memory_bytes = budget
+    screen._fit_budget = FitBudget(fleet_bytes=budget, card_bytes=budget)
     rows = [_row(f"m-{size}") for size in sizes]
     for row, size in zip(rows, sizes, strict=True):
         row.sort_size = size
@@ -517,6 +517,19 @@ def test_stamp_fit_matches_the_shared_helper_over_seeded_sizes() -> None:
     assert rows[-3].fit is None
     assert rows[-2].fit is None
     assert rows[-1].fit == FitChip(level=FitLevel.FITS, headroom_gb=4.0)
+
+
+def test_stamp_fit_sizes_an_encoder_by_the_largest_card() -> None:
+    """Two 8 GB cards: a 12 GB embedding row cannot run, a 12 GB chat row splits across both."""
+    screen = CatalogScreen.__new__(CatalogScreen)
+    screen._fit_budget = FitBudget(fleet_bytes=16 * 1024**3, card_bytes=8 * 1024**3)
+    chat = _row("chat", task=ModelTask.CHAT)
+    embed = _row("embed", task=ModelTask.EMBEDDING)
+    for row in (chat, embed):
+        row.sort_size = 12.0
+    screen._stamp_fit([chat, embed])
+    assert chat.fit == FitChip(level=FitLevel.FITS, headroom_gb=4.0)
+    assert embed.fit == FitChip(level=FitLevel.WONT_RUN, headroom_gb=-4.0)
 
 
 async def test_discover_rail_fills_when_the_probe_failed() -> None:
@@ -537,7 +550,7 @@ async def test_discover_rail_fills_when_the_probe_failed() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
-        screen._available_memory_bytes = None
+        screen._fit_budget = None
         screen._families = [family]
         screen._family_rows_cache = None
         screen._populate_discover_rails()
@@ -571,7 +584,7 @@ async def test_switching_to_discover_after_activation_settles_fills_the_rails() 
         screen = pilot.app.query_one(CatalogScreen)
         settled = await wait_until(pilot, lambda: screen._activation_settled, timeout=30.0)
         assert settled, "activation never settled"
-        screen._available_memory_bytes = None
+        screen._fit_budget = None
         screen._families = [family]
         screen._family_rows_cache = None
         grid = screen.query_one("#discover-grid-for-you", ModelGrid)
@@ -589,7 +602,7 @@ async def test_discover_fresh_rail_drops_cards_for_you_already_took() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
-        screen._available_memory_bytes = 16 * 1024**3
+        screen._fit_budget = FitBudget(fleet_bytes=16 * 1024**3, card_bytes=16 * 1024**3)
         screen._families = []
         screen._hf_models = [
             CatalogModel(

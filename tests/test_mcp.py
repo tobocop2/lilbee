@@ -76,6 +76,7 @@ from lilbee.mcp_server import (
 )
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.retrieval.query.searcher import SearchReport
+from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import (
     CrawlPageFailedEvent,
     EmbedEvent,
@@ -3584,7 +3585,10 @@ class TestCatalogBrowseMcp:
 
     def test_browse_max_fit_pages_only_rows_that_run_here(self, isolated_env, mock_svc):
         """The agent surface filters by host fit before the page window, like the route."""
-        with mock.patch("lilbee.mcp_server.available_memory_for_fit", return_value=8 * 1024**3):
+        with mock.patch(
+            "lilbee.mcp_server.available_memory_for_fit",
+            return_value=FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3),
+        ):
             result = catalog_browse(
                 task="chat", featured=True, sort="size_desc", max_fit="fits", limit=3
             )

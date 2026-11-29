@@ -117,6 +117,7 @@ class TestExpertOffloadFitBudget:
     def test_a_model_past_vram_can_still_run_with_offload(self, monkeypatch) -> None:
         # The case that matters: a 49GB sparse coder on a 24GB card.
         from lilbee.core.config import cfg
+        from lilbee.providers.model_cache import CardMemory
         from lilbee.runtime import hardware
         from lilbee.runtime.hardware import FitLevel, compute_fit
 
@@ -125,11 +126,12 @@ class TestExpertOffloadFitBudget:
         self._nvidia(monkeypatch, present=True)
         self._ram(monkeypatch, gib=64)
         monkeypatch.setattr(
-            "lilbee.providers.model_cache.get_available_memory", lambda *_a, **_k: 24 * 1024**3
+            "lilbee.providers.model_cache.get_card_memory",
+            lambda _fraction: CardMemory(fleet=24 * 1024**3, largest_card=24 * 1024**3),
         )
         budget = hardware.available_memory_for_fit()
         assert budget is not None
-        assert compute_fit(49 * 1024**3, budget).level is FitLevel.FITS
+        assert compute_fit(49 * 1024**3, budget.fleet_bytes).level is FitLevel.FITS
 
     def test_headroom_survives_a_probe_failure(self, monkeypatch) -> None:
         from lilbee.core.config import cfg

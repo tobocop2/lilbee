@@ -15,10 +15,12 @@ from lilbee.providers.fleet.gpu_backends.nvidia import CardTotal
 from lilbee.providers.model_cache import (
     _DYNAMIC_CTX_FLOOR,
     _KV_BYTES_PER_CTX_TOKEN,
+    CardMemory,
     _try_nvidia_memory,
     compute_dynamic_ctx,
     free_system_memory,
     get_available_memory,
+    get_card_memory,
     has_nvidia_gpu,
     kv_bytes_per_token,
     total_system_memory,
@@ -233,20 +235,43 @@ class TestGetAvailableMemory:
         )
         assert get_available_memory(0.5) == 2_000_000_000
 
-    def test_total_uses_sum_reducer_default_uses_min(self, monkeypatch) -> None:
-        """total=True sums every card; the default sizes against the smallest."""
-        captured: dict[str, object] = {}
-
-        def fake(reducer=min):  # per-card totals for a 3-GPU host
-            captured["reducer"] = reducer
-            return reducer([10, 20, 30])
-
+    def test_sizes_against_the_smallest_card_of_a_fleet(self, monkeypatch) -> None:
         monkeypatch.setattr(platform, "system", lambda: "Linux")
-        monkeypatch.setattr("lilbee.providers.model_cache._try_nvidia_memory", fake)
-        assert get_available_memory(1.0) == 10
-        assert captured["reducer"] is min
-        assert get_available_memory(1.0, total=True) == 60
-        assert captured["reducer"] is sum
+        _smi_lists(monkeypatch, 8192, 24576)
+        assert get_available_memory(1.0) == 8 * 1024**3
+
+
+class TestGetCardMemory:
+    def test_an_unequal_fleet_reports_the_sum_and_the_largest_card(self, monkeypatch) -> None:
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
+        _smi_lists(monkeypatch, 8192, 24576)
+        assert get_card_memory(0.5) == CardMemory(fleet=16 * 1024**3, largest_card=12 * 1024**3)
+
+    def test_one_card_is_both_the_fleet_and_the_largest_card(self, monkeypatch) -> None:
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
+        _smi_lists(monkeypatch, 8192)
+        assert get_card_memory(1.0) == CardMemory(fleet=8 * 1024**3, largest_card=8 * 1024**3)
+
+    def test_the_cuda_mask_limits_both_figures(self, monkeypatch) -> None:
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+        _smi_lists(monkeypatch, 8192, 24576)
+        assert get_card_memory(1.0) == CardMemory(fleet=24 * 1024**3, largest_card=24 * 1024**3)
+
+    def test_a_host_without_nvidia_cards_reports_system_memory_twice(self, monkeypatch) -> None:
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
+        _smi_lists(monkeypatch, output="")
+        monkeypatch.setattr(
+            "lilbee.providers.model_cache.total_system_memory", lambda: 32 * 1024**3
+        )
+        assert get_card_memory(0.5) == CardMemory(fleet=16 * 1024**3, largest_card=16 * 1024**3)
+
+    def test_apple_unified_memory_reports_system_memory_twice(self, monkeypatch) -> None:
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(
+            "lilbee.providers.model_cache.total_system_memory", lambda: 32 * 1024**3
+        )
+        assert get_card_memory(0.5) == CardMemory(fleet=16 * 1024**3, largest_card=16 * 1024**3)
 
 
 class TestFreeSystemMemory:

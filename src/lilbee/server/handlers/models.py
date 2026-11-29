@@ -50,12 +50,14 @@ from lilbee.providers.model_ref import format_remote_ref, parse_model_ref
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.hardware import (
+    FitBudget,
     FitLevel,
     SizeVariantInfo,
     available_memory_for_fit,
     family_size_variants,
     fit_for_size,
     make_fit_filter,
+    task_budget,
 )
 from lilbee.runtime.progress import SseEvent
 from lilbee.server.handlers.sse import SseStream, sse_done, sse_error, sse_event
@@ -339,11 +341,11 @@ def _parse_source(source: str) -> ModelSource:
     return ModelSource(source)
 
 
-def _row_fit(enriched: EnrichedModel, available_bytes: int | None) -> FitLevel | None:
+def _row_fit(enriched: EnrichedModel, budget: FitBudget | None) -> FitLevel | None:
     """Fit level for *enriched*, or None when host memory or row size can't be measured."""
     if enriched.source != ModelSource.NATIVE.value:
         return None
-    return fit_for_size(enriched.size_gb, available_bytes)
+    return fit_for_size(enriched.size_gb, task_budget(budget, enriched.task))
 
 
 def _families_by_repo() -> dict[str, ModelFamily]:
@@ -368,7 +370,7 @@ def _row_size_variants(
 def _build_catalog_entry(
     enriched: EnrichedModel,
     *,
-    available_bytes: int | None,
+    budget: FitBudget | None,
     families_by_repo: dict[str, ModelFamily],
 ) -> CatalogEntryResponse:
     """Translate one enriched catalog model into its HTTP response row."""
@@ -386,7 +388,7 @@ def _build_catalog_entry(
         downloads=enriched.downloads,
         installed=enriched.installed,
         source=enriched.source,
-        fit=_row_fit(enriched, available_bytes),
+        fit=_row_fit(enriched, budget),
         size_variants=_row_size_variants(enriched, families_by_repo),
         architecture=enriched.architecture,
         compat=enriched.compat,
@@ -505,7 +507,7 @@ async def models_catalog(
         )
     window = page_window(len(hosted), offset, limit)
 
-    available_bytes = available_memory_for_fit()
+    budget = available_memory_for_fit()
     # A listing filtered to one hosted source has no native part.
     result = CatalogResult(total=0, limit=0, offset=0, models=[])
     if parsed_source in (None, ModelSource.NATIVE):
@@ -518,7 +520,7 @@ async def models_catalog(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=make_fit_filter(parsed_max_fit, available_bytes),
+            fit_filter=make_fit_filter(parsed_max_fit, budget),
             sort=parsed_sort,
             limit=window.rest_limit,
             offset=window.rest_offset,
@@ -532,8 +534,7 @@ async def models_catalog(
     families_by_repo = _families_by_repo()
 
     native_rows = [
-        _build_catalog_entry(e, available_bytes=available_bytes, families_by_repo=families_by_repo)
-        for e in enriched
+        _build_catalog_entry(e, budget=budget, families_by_repo=families_by_repo) for e in enriched
     ]
     has_more = len(hosted) > offset + limit or result.has_more
     return ModelsCatalogResponse(
