@@ -58,6 +58,11 @@ stamp_tool = _load("stamp_engine_wheel")
 check_tool = _load("check_tei_wheel")
 
 
+_CUDA = "12.8.1"
+_PTX = b"\x7fELF// Cuda compilation tools, release 12.8, V12.8.93\n\n.version 8.7\n.target sm_120\n"
+_CUBIN = b"Cuda compilation tools, release 12.9, V12.9.19\x00Build cuda_12.9.r12.9\x00-arch sm_100"
+
+
 def _wheel(
     tmp_path: Path,
     name: str = _CPU_NAME,
@@ -89,8 +94,8 @@ def _wheel(
     return path
 
 
-def _problems(wheel: Path, backend: str, expression: str) -> list[str]:
-    return check_tool.problems(wheel, backend, expression)
+def _problems(wheel: Path, backend: str, expression: str, cuda_version: str = _CUDA) -> list[str]:
+    return check_tool.problems(wheel, backend, expression, cuda_version)
 
 
 def test_stamp_sets_version_expression_and_files_before_requires_python() -> None:
@@ -135,13 +140,15 @@ def test_a_metadata_file_with_crlf_line_ends_passes(tmp_path: Path) -> None:
 
 def test_a_complete_cuda_wheel_passes(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND MIT AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS))
+    wheel = _wheel(
+        tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX
+    )
     assert _problems(wheel, "cuda-sm89", expression) == []
 
 
 def test_a_cuda_wheel_without_the_cutlass_licence_is_named(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA",))
+    wheel = _wheel(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA",), router=_PTX)
     assert _problems(wheel, "cuda-sm89", expression) == [
         "no cutlass licence file under licenses/THIRD-PARTY/tei-notices/"
     ]
@@ -149,7 +156,9 @@ def test_a_cuda_wheel_without_the_cutlass_licence_is_named(tmp_path: Path) -> No
 
 def test_a_cuda_wheel_with_an_empty_cutlass_licence_is_named(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS))
+    wheel = _wheel(
+        tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX
+    )
     rewritten = tmp_path / "empty" / wheel.name
     rewritten.parent.mkdir()
     with zipfile.ZipFile(wheel) as source, zipfile.ZipFile(rewritten, "w") as target:
@@ -159,6 +168,70 @@ def test_a_cuda_wheel_with_an_empty_cutlass_licence_is_named(tmp_path: Path) -> 
     assert _problems(rewritten, "cuda-sm89", expression) == [
         "no cutlass licence file under licenses/THIRD-PARTY/tei-notices/"
     ]
+
+
+_CUDA_EXPRESSION = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
+_CUDA_EXTRA = ("NOTICE-NVIDIA-CUDA", _CUTLASS)
+
+
+def test_a_cuda_router_with_ptx_of_the_pinned_release_passes(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
+
+
+def test_a_cuda_router_with_newer_ptx_is_named(tmp_path: Path) -> None:
+    router = _PTX + b".version 8.8\n.target sm_120\n"
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_ptx_of_an_older_isa_than_the_toolkit_writes_passes(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.9.1") == []
+
+
+def test_a_newer_ptxas_string_in_a_cubin_is_not_ptx(tmp_path: Path) -> None:
+    wheel = _wheel(
+        tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX + _CUBIN
+    )
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
+
+
+def test_a_toolkit_with_no_known_ptx_isa_is_named(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "13.0.1") == [
+        "no PTX ISA is known for CUDA 13.0; add it to TOOLKIT_PTX_ISA"
+    ]
+
+
+def test_a_cuda_router_with_no_ptx_is_named(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_CUBIN)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
+        "the router holds no PTX module"
+    ]
+
+
+def test_a_cuda_wheel_checked_without_a_cuda_version_is_named(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "") == [
+        "no CUDA version to check the PTX of the router against"
+    ]
+
+
+def test_a_cuda_wheel_without_a_router_is_named_once(tmp_path: Path) -> None:
+    wheel = _wheel(
+        tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, skip=("text-embeddings-router",)
+    )
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
+        "no lilbee_engine_tei/bin/text-embeddings-router"
+    ]
+
+
+def test_a_cpu_router_with_ptx_of_any_release_passes(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, router=_PTX)
+    assert _problems(wheel, "cpu", "Apache-2.0 AND MIT", "") == []
 
 
 def test_a_router_without_the_execute_bit_is_named(tmp_path: Path) -> None:
@@ -191,7 +264,7 @@ def test_a_macos_wheel_needs_no_openssl_licence(tmp_path: Path) -> None:
 
 def test_a_cuda_wheel_without_the_notice_is_named(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=(_CUTLASS,))
+    wheel = _wheel(tmp_path, expression=expression, extra=(_CUTLASS,), router=_PTX)
     assert _problems(wheel, "cuda-sm80", expression) == ["no non-empty licenses/NOTICE-NVIDIA-CUDA"]
 
 
@@ -215,7 +288,7 @@ def test_an_expression_without_apache_is_named(tmp_path: Path) -> None:
 
 
 def test_a_cuda_backend_without_the_nvidia_term_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS))
+    wheel = _wheel(tmp_path, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX)
     assert _problems(wheel, "cuda-sm90", "Apache-2.0 AND MIT") == [
         "License-Expression and backend cuda-sm90 disagree on LicenseRef-NVIDIA-CUDA-EULA"
     ]
@@ -237,6 +310,20 @@ def test_main_prints_ok_for_a_good_wheel(
     assert (code, capsys.readouterr().out) == (0, "OK\n")
 
 
+def test_main_passes_the_cuda_version_to_the_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    expression = tmp_path / "expression.txt"
+    expression.write_text(_CUDA_EXPRESSION + "\n", encoding="utf-8")
+    router = _PTX + b".version 8.8\n.target sm_120\n"
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
+    argv = ["check", str(wheel), "cuda-sm120", str(expression)]
+    assert check_tool.main([*argv, "12.9.1"]) == 0
+    capsys.readouterr()
+    assert check_tool.main([*argv, "12.8.1"]) == 1
+    assert "above ISA 8.7 of CUDA 12.8" in capsys.readouterr().out
+
+
 def test_main_prints_each_problem_and_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -249,6 +336,7 @@ def test_main_prints_each_problem_and_fails(
 
 def test_main_needs_three_arguments(capsys: pytest.CaptureFixture[str]) -> None:
     assert check_tool.main(["check"]) == 2
+    assert check_tool.main(["check", "a", "b", "c", "d", "e"]) == 2
     assert "Usage: check_tei_wheel.py" in capsys.readouterr().out
 
 

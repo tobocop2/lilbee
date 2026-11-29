@@ -320,6 +320,15 @@ only_venv_python() {  # call...
   [ ! -e "${ROUTER_LOG}" ]
 }
 
+@test "a CUDA router with PTX newer than its toolkit writes is refused" {
+  cuda
+  WHEEL_PTX_ISA=9.0 run bash "${SCRIPT}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"PTX of ISA 9.0, above ISA 8.8 of CUDA 12.9"* ]]
+  [ ! -e "${OUT}" ]
+  [ ! -e "${ROUTER_LOG}" ]
+}
+
 @test "a router that does not start is refused" {
   cuda
   ROUTER_FAIL=1 run bash "${SCRIPT}"
