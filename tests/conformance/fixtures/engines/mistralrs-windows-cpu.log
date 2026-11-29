@@ -1,0 +1,19 @@
+engine: mistralrs-windows-cpu
+version: mistral.rs 0.9.5 windows-x86_64-cpu
+host: Windows-2022Server-10.0.20348-SP0
+backend: cpu
+reported-backend: none
+devices: none
+devices-from: none
+models: chat=default,embed=default,vision=default
+server-flags: chat: C:\Users\lbrec\AppData\Local\lilbee\engines\mistral.rs\0.9.5-cpu\lilbee_engine_mistral_rs\bin\mistralrs.exe serve --host 127.0.0.1 --port 8501 text --cpu --max-model-len 16384 -m C:\w\models\chat17 -f Qwen3-1.7B-Q8_0.gguf; embed: C:\Users\lbrec\AppData\Local\lilbee\engines\mistral.rs\0.9.5-cpu\lilbee_engine_mistral_rs\bin\mistralrs.exe serve --host 127.0.0.1 --port 8502 embedding --cpu -m C:\w\models\st_embed; vision: C:\Users\lbrec\AppData\Local\lilbee\engines\mistral.rs\0.9.5-cpu\lilbee_engine_mistral_rs\bin\mistralrs.exe serve --host 127.0.0.1 --port 8503 multimodal --cpu -m C:\w\models\st_vision
+cpu: Intel(R) Xeon(R) CPU @ 2.30GHz
+STEP mistralrs-windows-cpu template ok=True finish=stop
+STEP mistralrs-windows-cpu tool ok=True tool_calls=['get_weather']
+STEP mistralrs-windows-cpu overflow ok=True kind=context_overflow
+STEP mistralrs-windows-cpu json_object ok=True finish=stop
+STEP mistralrs-windows-cpu json_schema ok=True finish=stop
+STEP mistralrs-windows-cpu reasoning ok=True finish=stop
+STEP mistralrs-windows-cpu embed ok=True dims=[1024]
+STEP mistralrs-windows-cpu vision ok=True red_named=True blue_called_red=False
+STEP mistralrs-windows-cpu named ok=True log=['served by engine=mistralrs-windows-cpu version=preset build=none role=chat model=mistralrs-windows-cpu/default'] status={<WorkerRole.CHAT: 'chat'>: 'mistralrs-windows-cpu', <WorkerRole.EMBED: 'embed'>: 'mistralrs-windows-cpu'}
