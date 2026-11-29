@@ -1903,3 +1903,18 @@ async def test_grid_search_cta_shows_a_bracketed_query_as_written() -> None:
         await pilot.pause()
         ctas = [str(w.render()) for w in screen._grid_container.query(".search-hf-cta")]
     assert any("qwen[/x]" in text for text in ctas)
+
+
+def test_a_new_screen_stamps_a_row_by_the_fleet_not_the_largest_card(monkeypatch) -> None:
+    """Two 8 GB cards: a 12 GB row fits the 16 GB sum, which a stamp by one card would refuse."""
+    from lilbee.runtime.hardware import FitBudget
+
+    monkeypatch.setattr(
+        "lilbee.cli.tui.screens.catalog.fit_budget",
+        lambda: FitBudget(fleet_bytes=16 * 1024**3, card_bytes=8 * 1024**3),
+    )
+    screen = CatalogScreen()
+    row = _row("twelve")
+    row.sort_size = 12.0
+    screen._stamp_fit([row])
+    assert row.fit == FitChip(level=FitLevel.FITS, headroom_gb=4.0)

@@ -294,3 +294,12 @@ def test_available_memory_for_fit_does_not_cache_a_failed_probe(monkeypatch) -> 
     assert available_memory_for_fit() is None
     assert available_memory_for_fit() is None
     assert calls["n"] == 2
+
+
+def test_fit_budget_adds_the_expert_offload_headroom_to_both_figures(monkeypatch) -> None:
+    """The headroom raises the card figure as it raises the fleet figure."""
+    from lilbee.runtime import hardware
+
+    _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
+    monkeypatch.setattr(hardware, "_expert_offload_headroom", lambda: 3 * _GB)
+    assert fit_budget() == FitBudget(fleet_bytes=35 * _GB, card_bytes=11 * _GB)
