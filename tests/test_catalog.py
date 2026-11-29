@@ -4100,7 +4100,7 @@ class TestRegisterDownloadedModel:
 
 
 class TestRepoHasMmproj:
-    """The mmproj sibling probe: authoritative vision signal, fail-open on errors."""
+    """The mmproj sibling probe: authoritative vision signal; a failed read raises."""
 
     def _patch_model_info(self, monkeypatch: pytest.MonkeyPatch, siblings: list[str]) -> None:
         from types import SimpleNamespace
@@ -4120,17 +4120,17 @@ class TestRepoHasMmproj:
         from lilbee.catalog import hf_client
 
         self._patch_model_info(monkeypatch, ["model-Q4_K_M.gguf", "mmproj-model-f16.gguf"])
-        hf_client._hub_has_mmproj.cache_clear()
+        hf_client.repo_has_mmproj.cache_clear()
         assert hf_client.repo_has_mmproj("org/vl-repo") is True
 
     def test_false_when_no_mmproj_sibling(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from lilbee.catalog import hf_client
 
         self._patch_model_info(monkeypatch, ["model-Q4_K_M.gguf"])
-        hf_client._hub_has_mmproj.cache_clear()
+        hf_client.repo_has_mmproj.cache_clear()
         assert hf_client.repo_has_mmproj("org/chat-repo") is False
 
-    def test_fails_open_to_false_on_network_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_network_error_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from lilbee.catalog import hf_client
 
         class _Api:
@@ -4141,8 +4141,9 @@ class TestRepoHasMmproj:
                 raise OSError("offline")
 
         monkeypatch.setattr("huggingface_hub.HfApi", _Api)
-        hf_client._hub_has_mmproj.cache_clear()
-        assert hf_client.repo_has_mmproj("org/unreachable") is False
+        hf_client.repo_has_mmproj.cache_clear()
+        with pytest.raises(OSError, match="offline"):
+            hf_client.repo_has_mmproj("org/unreachable")
 
     def _count_calls(self, monkeypatch: pytest.MonkeyPatch, outcomes: list[object]) -> list[str]:
         """Patch the Hub client; each call takes the next outcome (an exception is raised)."""
@@ -4171,8 +4172,9 @@ class TestRepoHasMmproj:
 
         vision = SimpleNamespace(siblings=[SimpleNamespace(rfilename="mmproj-model-f16.gguf")])
         calls = self._count_calls(monkeypatch, [OSError("offline"), vision])
-        hf_client._hub_has_mmproj.cache_clear()
-        assert hf_client.repo_has_mmproj("org/vl-repo") is False
+        hf_client.repo_has_mmproj.cache_clear()
+        with pytest.raises(OSError, match="offline"):
+            hf_client.repo_has_mmproj("org/vl-repo")
         assert hf_client.repo_has_mmproj("org/vl-repo") is True
         assert calls == ["org/vl-repo", "org/vl-repo"]
 
@@ -4183,7 +4185,7 @@ class TestRepoHasMmproj:
 
         vision = SimpleNamespace(siblings=[SimpleNamespace(rfilename="mmproj-model-f16.gguf")])
         calls = self._count_calls(monkeypatch, [vision, OSError("must not be read")])
-        hf_client._hub_has_mmproj.cache_clear()
+        hf_client.repo_has_mmproj.cache_clear()
         assert hf_client.repo_has_mmproj("org/vl-repo") is True
         assert hf_client.repo_has_mmproj("org/vl-repo") is True
         assert calls == ["org/vl-repo"]
@@ -4195,7 +4197,7 @@ class TestRepoHasMmproj:
 
         text_only = SimpleNamespace(siblings=[SimpleNamespace(rfilename="model-Q4_K_M.gguf")])
         calls = self._count_calls(monkeypatch, [text_only, OSError("must not be read")])
-        hf_client._hub_has_mmproj.cache_clear()
+        hf_client.repo_has_mmproj.cache_clear()
         assert hf_client.repo_has_mmproj("org/chat-repo") is False
         assert hf_client.repo_has_mmproj("org/chat-repo") is False
         assert calls == ["org/chat-repo"]
@@ -4502,7 +4504,7 @@ class TestUnsendableHfToken:
                 return SimpleNamespace(siblings=[])
 
         monkeypatch.setattr("huggingface_hub.HfApi", _Api)
-        _hf_client._hub_has_mmproj.cache_clear()
+        _hf_client.repo_has_mmproj.cache_clear()
         _hf_client.repo_has_mmproj("org/some-repo")
         assert seen["token"] is False
 

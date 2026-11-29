@@ -44,7 +44,7 @@ def _serves_role(model: CatalogModel, task: ModelTask) -> bool:
     Publishers mistag: a live fetch returned a Llama-2 chat model under
     ``text-classification`` and a 35B MoE chat model under ``feature-extraction``.
     Vision is settled by the mmproj sibling, which also catches VL repos no name
-    pattern matches.
+    pattern matches. A failed projector read raises.
     """
     # circular: query -> picks via get_picks
     from lilbee.catalog.query import reclassify_by_name
@@ -67,12 +67,18 @@ def _serves_role(model: CatalogModel, task: ModelTask) -> bool:
 
 
 def _fetch_trending(
-    task: ModelTask, limit: int, needed: int | None = None, *, hf_client: HfClient
+    task: ModelTask,
+    limit: int,
+    needed: int | None = None,
+    *,
+    hf_client: HfClient,
+    unreadable: list[str],
 ) -> list[CatalogModel]:
     """Trending models serving *task*, most popular first. Empty on fetch failure.
 
     Stops at *needed* so the vision probe costs one request per candidate
     examined, not per candidate fetched. Tag pages merge by trending score.
+    A candidate whose projector read fails is left out and added to *unreadable*.
     """
     # circular: query -> picks via get_picks
     from lilbee.catalog.query import task_to_pipeline
@@ -91,7 +97,15 @@ def _fetch_trending(
     merged.sort(key=lambda m: m.trending_score, reverse=True)
     qualified: list[CatalogModel] = []
     for model in merged:
-        if model.task != task or not _serves_role(model, task):
+        if model.task != task:
+            continue
+        try:
+            serves = _serves_role(model, task)
+        except Exception as exc:
+            log.debug("Left %s out of the %s picks, its read failed: %s", model.hf_repo, task, exc)
+            unreadable.append(model.hf_repo)
+            continue
+        if not serves:
             continue
         qualified.append(model)
         if needed is not None and len(qualified) >= needed:
@@ -99,12 +113,14 @@ def _fetch_trending(
     return qualified
 
 
-def _chat_picks(*, hf_client: HfClient) -> list[CatalogModel]:
+def _chat_picks(*, hf_client: HfClient, unreadable: list[str]) -> list[CatalogModel]:
     """The most popular chat models of each parameter tier, in tier order."""
     # circular: query -> picks via get_picks
     from lilbee.catalog.query import size_bucket
 
-    candidates = _fetch_trending(ModelTask.CHAT, _CANDIDATE_WINDOW, hf_client=hf_client)
+    candidates = _fetch_trending(
+        ModelTask.CHAT, _CANDIDATE_WINDOW, hf_client=hf_client, unreadable=unreadable
+    )
     by_tier: dict[CatalogSize, list[CatalogModel]] = {}
     for model in candidates:
         tier = size_bucket(model.params)  # None when the repo publishes no count
@@ -119,12 +135,21 @@ def _chat_picks(*, hf_client: HfClient) -> list[CatalogModel]:
     return picks
 
 
-def _resolve_picks(*, hf_client: HfClient) -> tuple[CatalogModel, ...]:
-    """One full set of picks across every role, flagged for the picks section."""
-    picks = list(_chat_picks(hf_client=hf_client))
+def _resolve_picks(*, hf_client: HfClient, unreadable: list[str]) -> tuple[CatalogModel, ...]:
+    """One full set of picks across every role, flagged for the picks section.
+
+    The repos left out because their read failed are added to *unreadable*.
+    """
+    picks = list(_chat_picks(hf_client=hf_client, unreadable=unreadable))
     for task in _UNTIERED_ROLES:
         picks.extend(
-            _fetch_trending(task, _UNTIERED_WINDOW, needed=_PICKS_PER_ROLE, hf_client=hf_client)
+            _fetch_trending(
+                task,
+                _UNTIERED_WINDOW,
+                needed=_PICKS_PER_ROLE,
+                hf_client=hf_client,
+                unreadable=unreadable,
+            )
         )
     # The flag is what puts a row in the picks section and keeps the browse
     # list from duplicating it.
@@ -154,12 +179,13 @@ class ModelPicks:
     def all(self, *, hf_client: HfClient) -> tuple[CatalogModel, ...]:
         """Every pick across every role, read through *hf_client* when not memoized.
 
-        A set missing a role is served but not treated as final: each role is
-        fetched independently, so one failure would otherwise leave that role
-        empty for the process lifetime. Re-resolution is rate-limited by
-        ``_RETRY_BACKOFF_S`` so a degraded network cannot turn every read into a
-        fresh fan-out. Resolution runs off the lock, which would otherwise
-        serialize every reader behind the slowest HTTP call.
+        A set missing a role, or missing a repo whose read failed, is served but
+        not treated as final: each role is fetched independently, so one failure
+        would otherwise leave that role or repo out for the process lifetime.
+        Re-resolution is rate-limited by ``_RETRY_BACKOFF_S`` so a degraded
+        network cannot turn every read into a fresh fan-out. Resolution runs off
+        the lock, which would otherwise serialize every reader behind the
+        slowest HTTP call.
         """
         with self._lock:
             if self._picks is not None and (
@@ -169,8 +195,9 @@ class ModelPicks:
             if self._picks is None and time.monotonic() < self._next_attempt_at:
                 return ()
 
+        unreadable: list[str] = []
         try:
-            resolved = _resolve_picks(hf_client=hf_client)
+            resolved = _resolve_picks(hf_client=hf_client, unreadable=unreadable)
         except Exception:
             log.warning("Could not fetch model picks from HuggingFace", exc_info=True)
             resolved = ()
@@ -180,7 +207,7 @@ class ModelPicks:
                 return self._picks or ()
             if resolved:
                 self._picks = resolved
-                self._complete = _is_complete(resolved)
+                self._complete = _is_complete(resolved) and not unreadable
             if not self._complete:
                 self._next_attempt_at = time.monotonic() + _RETRY_BACKOFF_S
             return self._picks or ()
