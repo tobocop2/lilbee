@@ -22,6 +22,7 @@ from lilbee.runtime.hardware import FitLevel, compute_fit
 _BYTES_PER_GB = 1024**3
 # Formats whose memory need is worked out from the Hub header, for a chat model.
 _SIZED_FROM_HUB = frozenset({ModelFormat.SAFETENSORS, ModelFormat.MLX})
+_ENCODER_TASKS = frozenset({ModelTask.EMBEDDING, ModelTask.RERANK})
 _FIT_TEXT: dict[FitLevel, tuple[str, str]] = {
     FitLevel.FITS: (msg.FORMAT_FIT_FITS, "$success"),
     FitLevel.TIGHT: (msg.FORMAT_FIT_TIGHT, "$warning"),
@@ -65,6 +66,16 @@ def _size_bytes(model: CatalogModel, fmt: ModelFormat, engine: str | None) -> in
 
         fit = chat_pull_fit(model.hf_repo, choice.ADAPTERS[EngineName(engine)], token=hf_token())
         return fit.device_bytes if fit.size_known else None
+    if fmt is ModelFormat.SAFETENSORS and model.task in _ENCODER_TASKS and engine is not None:
+        # heavy: lilbee.catalog and lilbee.providers.fleet (>50ms)
+        from lilbee.catalog.hf_client import hf_token
+        from lilbee.catalog.pull_fit import encoder_pull_fit
+
+        estimate = encoder_pull_fit(
+            model.hf_repo, choice.ADAPTERS[EngineName(engine)], token=hf_token()
+        )
+        if estimate is not None:
+            return estimate.device_bytes if estimate.size_known else None
     if fmt is model.format and model.size_gb > 0:
         return int(model.size_gb * _BYTES_PER_GB)
     return None

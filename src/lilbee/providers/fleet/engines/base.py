@@ -357,6 +357,17 @@ class SplitChecked(Protocol):
 
 
 @runtime_checkable
+class EncoderPullSized(Protocol):
+    """An engine that sizes an encoder from the Hub's tensor counts, before the model downloads."""
+
+    def estimate_pull_memory(
+        self, parameter_count: Mapping[str, int], config: Mapping[str, Any] | None
+    ) -> MemoryEstimate:
+        """The memory a launch of the repo takes, by the rule ``estimate_memory`` applies."""
+        ...
+
+
+@runtime_checkable
 class RoleFormatChecked(Protocol):
     """An engine that loads a format for some roles and not for others."""
 
