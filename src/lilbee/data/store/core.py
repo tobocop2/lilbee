@@ -1331,12 +1331,7 @@ class Store:
         if table is None:
             return {}
         key = self._locations().key
-        wanted = {
-            key(name, kind): name
-            for name in set(names)
-            for kind in _READ_ORDER
-            if kind != SourceType.WIKI
-        }
+        wanted = {key(name, kind): name for name in set(names) for kind in _READ_ORDER}
         found: dict[str, tuple[str, str]] = {}
         paths = sorted(wanted)
         for start in range(0, len(paths), _SOURCE_STAT_BATCH_ROWS):
