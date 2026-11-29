@@ -154,6 +154,18 @@ def test_the_options_follow_the_reads_they_are_given() -> None:
     assert not any(option.installed for option in rest)
 
 
+def test_an_installed_build_shows_its_backend_in_the_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        engine_service, "builds", lambda: [engine_service.BuildView("mlx", "1.0", "metal-x")]
+    )
+    reads = engine_service.read_engines()
+    assert reads.backends == {"mlx": "metal-x"}
+    row = {o.name: o for o in engine_service.engine_options("acme/two#mlx", reads)}["mlx"]
+    assert row.backend == "metal-x"
+
+
 def test_a_hosted_row_carries_no_format_engines() -> None:
     remote = RemoteModel(
         name="gemini", task=ModelTask.CHAT, family="", parameter_size="", provider="Gemini"
