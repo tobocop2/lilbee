@@ -78,6 +78,21 @@ check_licences() {  # wheel bindir
   fi
 }
 
+check_openvino() {  # bindir
+  local bindir="$1" plugin version year minor patch suffix found
+  test -f "${bindir}/libggml-openvino.so"
+  for plugin in intel_cpu intel_gpu intel_npu auto hetero; do
+    test -f "${bindir}/libopenvino_${plugin}_plugin.so" || refuse "wheel lacks the OpenVINO ${plugin} plugin"
+  done
+  # The runtime installs as libopenvino.so.<YYMP>, the year, minor and patch of the pin (2026.4.1 is 2641).
+  version="$(sed -n 's/^OPENVINO_VERSION=//p' "${tools}/../engines/openvino.env")"
+  IFS=. read -r year minor patch <<< "${version}"
+  suffix="${year#20}${minor}${patch}"
+  found="$(find "${bindir}" -maxdepth 1 -name 'libopenvino.so.*' | sed 's|.*/||' | sort)"
+  [ "${found}" = "libopenvino.so.${suffix}" ] \
+    || refuse "wheel carries an OpenVINO runtime other than ${version} (libopenvino.so.${suffix}); found: ${found:-none}"
+}
+
 check_backend() {  # bindir
   local bindir="$1" lic dll
   if [ "${BACKEND}" = cpu ] && [ "${os}" = Linux ]; then
@@ -109,6 +124,7 @@ check_backend() {  # bindir
     bash "${tools}/qa/assert_rocm_host_libs.sh" "${bindir}"
     bash "${tools}/qa/assert_rocm_bundle_loads.sh" "${bindir}"
   fi
+  if [ "${BACKEND}" = openvino ]; then check_openvino "${bindir}"; fi
   if [ "${BACKEND}" = cuda ]; then
     listed "dist-info/licenses/NOTICE-NVIDIA-CUDA$" "wheel lacks the NVIDIA notice"
     listed "dist-info/licenses/THIRD-PARTY/llama.cpp/_deps/cccl/LICENSE$" "wheel lacks the CCCL licence"
@@ -149,7 +165,7 @@ main() {
     return 2
   fi
   wheel="$1"
-  case "${BACKEND-}" in cpu | vulkan | rocm | cuda | metal) ;; *) refuse "unknown BACKEND: ${BACKEND-}" ;; esac
+  case "${BACKEND-}" in cpu | vulkan | rocm | cuda | openvino | metal) ;; *) refuse "unknown BACKEND: ${BACKEND-}" ;; esac
   # A venv of an earlier check keeps its installed copy of a wheel with the same version.
   [ ! -e check-venv ] || { echo "check_llama_wheel: an earlier check used this folder (check-venv exists). Use a fresh one." >&2; return 2; }
   python -m venv check-venv
@@ -164,7 +180,7 @@ main() {
   if [ "${os}" = macOS ]; then check_macos "${bindir}"; fi
   cd /
   "${exe}" --version
-  case "${BACKEND}" in cuda | vulkan | rocm) "${exe}" --list-devices ;; esac
+  case "${BACKEND}" in cuda | vulkan | rocm | openvino) "${exe}" --list-devices ;; esac
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
