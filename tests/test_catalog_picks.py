@@ -327,6 +327,72 @@ class TestUnreadableProjector:
         assert third == second
         assert len(calls) == settled  # a fully read set is final
 
+    def test_a_retry_asks_the_hub_again_only_for_the_repos_that_failed(self, monkeypatch) -> None:
+        """One repo that never reads must not make every retry rescan the whole window."""
+        import itertools
+        from types import SimpleNamespace
+
+        from lilbee.catalog import hf_client
+        from lilbee.catalog import picks as picks_mod
+        from lilbee.catalog.picks import picks_for
+
+        window = picks_mod._UNTIERED_WINDOW
+        assert window > 64  # the probe cache holds 64 keys, so it cannot carry the scan
+        vision = [_model(f"v/VL-{i}-GGUF", "vision", 8_000_000_000) for i in range(window)]
+        bad = "v/VL-50-GGUF"
+        with_projector = {m.hf_repo for m in vision[:5]}
+        _stub_fetch(monkeypatch, dict(_ALL_ROLES, vision=vision))
+        calls: list[str] = []
+
+        class _Api:
+            def __init__(self, token: object = None) -> None:
+                pass
+
+            def model_info(self, repo: str) -> object:
+                calls.append(repo)
+                if repo == bad:
+                    raise OSError("never reads")
+                name = "mmproj-f16.gguf" if repo in with_projector else "model.gguf"
+                return SimpleNamespace(siblings=[SimpleNamespace(rfilename=name)])
+
+        monkeypatch.setattr("huggingface_hub.HfApi", _Api)
+        monkeypatch.setattr(picks_mod, "_RETRY_BACKOFF_S", 30.0)
+        clock = itertools.count(0, 5)  # a reader every 5 s for 300 s
+        now = {"t": 0.0}
+        monkeypatch.setattr(picks_mod.time, "monotonic", lambda: now["t"])
+        hf_client.repo_has_mmproj.cache_clear()
+        try:
+            client = get_services().hf_client
+            for _ in range(61):
+                now["t"] = float(next(clock))
+                picks_for(ModelTask.VISION, hf_client=client)
+        finally:
+            hf_client.repo_has_mmproj.cache_clear()
+
+        retries = calls.count(bad)
+        assert retries >= 10  # the retries ran, so the count below says something
+        assert all(calls.count(m.hf_repo) == 1 for m in vision if m.hf_repo != bad)
+        assert len(calls) == window + retries - 1
+
+    def test_a_defect_in_the_role_check_is_not_a_failed_read(self, monkeypatch) -> None:
+        """Only a Hub read error counts as an unreadable repo; any other error raises."""
+        from lilbee.catalog import picks as picks_mod
+        from lilbee.catalog.picks import _fetch_trending, _ProjectorReads
+
+        _stub_fetch(monkeypatch, {"vision": [_model("v/VL-GGUF", "vision", 8_000_000_000)]})
+
+        def broken(_repo: str) -> bool:
+            raise RuntimeError("a defect, not a Hub error")
+
+        monkeypatch.setattr(picks_mod, "repo_has_mmproj", broken)
+        with pytest.raises(RuntimeError, match="a defect"):
+            _fetch_trending(
+                ModelTask.VISION,
+                100,
+                hf_client=get_services().hf_client,
+                reads=_ProjectorReads({}),
+            )
+
 
 class TestPickFlagAndCaching:
     def test_picks_are_flagged_for_the_picks_section(self, monkeypatch) -> None:
@@ -461,7 +527,7 @@ class TestMultiTagFanout:
         """Tag one must not fill the quota when tag two trends higher."""
         from dataclasses import replace
 
-        from lilbee.catalog.picks import _fetch_trending
+        from lilbee.catalog.picks import _fetch_trending, _ProjectorReads
 
         low = [
             replace(_model("e/low-embed-a-GGUF", "embedding", 100_000_000), trending_score=1),
@@ -480,7 +546,7 @@ class TestMultiTagFanout:
             100,
             needed=2,
             hf_client=get_services().hf_client,
-            unreadable=[],
+            reads=_ProjectorReads({}),
         )
 
         assert [m.hf_repo for m in got] == ["e/high-embed-a-GGUF", "e/high-embed-b-GGUF"]
