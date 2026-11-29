@@ -11,7 +11,7 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
-from litestar.exceptions import NotAuthorizedException
+from litestar.exceptions import NotAuthorizedException, SerializationException
 from litestar.testing import TestClient
 
 from lilbee.catalog.types import ModelTask
@@ -3588,6 +3588,43 @@ class TestOnlyADecodeErrorInTheBodyReadIsA400:
     def test_another_error_in_the_body_read_is_a_500(self, error, client):
         from litestar import Request
 
+        with mock.patch.object(Request, "json", new_callable=AsyncMock, side_effect=error):
+            resp = client.post("/api/chat", json={"question": "q", "history": []})
+        assert resp.status_code == 500, resp.text
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+            SerializationException("Invalid UTF-8 encoded string"),
+        ],
+        ids=["UnicodeDecodeError", "SerializationException"],
+    )
+    def test_either_decode_failure_of_a_non_utf8_body_is_a_400(self, error, client):
+        from litestar import Request
+
+        with mock.patch.object(Request, "json", new_callable=AsyncMock, side_effect=error):
+            resp = client.post(
+                "/api/chat",
+                content=b'{"question": "\xff"}',
+                headers={"content-type": "application/json"},
+            )
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == "The request body is not valid UTF-8"
+
+    def test_a_serialization_error_on_a_utf8_body_keeps_the_framework_answer(self, client):
+        resp = client.post(
+            "/api/chat",
+            content=b'{"question": ',
+            headers={"content-type": "application/json"},
+        )
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] != "The request body is not valid UTF-8"
+
+    def test_a_decode_error_on_a_utf8_body_is_a_500(self, client):
+        from litestar import Request
+
+        error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
         with mock.patch.object(Request, "json", new_callable=AsyncMock, side_effect=error):
             resp = client.post("/api/chat", json={"question": "q", "history": []})
         assert resp.status_code == 500, resp.text
