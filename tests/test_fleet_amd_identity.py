@@ -7,6 +7,7 @@ import json
 import pytest
 
 from lilbee.providers.fleet import devices
+from lilbee.providers.fleet import gpu_stats as stats_mod
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.gpu_backends import amd as amd_mod
 from lilbee.providers.fleet.gpu_stats import probe_gpu_stats, probe_throttle_signal
@@ -463,3 +464,184 @@ class TestARowThatIsNotAskedForDoesNotStopTheRest:
             ]
         )
         assert list(amd_mod._parse_amd_smi(raw, frozenset({1}))) == [1]
+
+
+_IGPU_NAME = "AMD Radeon Graphics"
+_VEGA_NAME = "AMD Radeon RX Vega"
+_VEGA_MOBILE_NAME = "AMD Radeon RX Vega (mobile / OEM)"
+_VEGA = PciAddress(0, 0xA, 0, 0)
+_XTX_ROW = _row(20, 50, "0000:03:00.0", _XTX_NAME)
+_IGPU_ROW = _row(5, 40, "0000:0c:00.0", _IGPU_NAME)
+_XTX_READING = [(20, 50)]
+_NO_READING = [(None, None)]
+_SUFFIXED_XTX = [
+    f"{_XTX_NAME} (RADV NAVI31)",
+    f"{_XTX_NAME} (RADV GFX1100)",
+    f"{_XTX_NAME} (RADV NAVI31 (LLVM 17.0.6))",
+    f"{_XTX_NAME} (RADV NAVI31 (LLVM 9.0.1))",
+]
+_NO_MARKET_NAME = ["AMD Unknown (RADV NAVI31)", "AMD RADV NAVI31 (ACO)", "Unknown AMD GPU"]
+
+
+@pytest.fixture
+def loader(monkeypatch: pytest.MonkeyPatch) -> dict[str, PciAddress]:
+    """The bus address the Vulkan loader gives each adapter, by its printed name."""
+    found: dict[str, PciAddress] = {}
+    monkeypatch.setattr(stats_mod, "vulkan_addresses", lambda: found)
+    return found
+
+
+def _vulkan(*names: str) -> list[FleetDevice]:
+    return _fleet(*names, backend="Vulkan")
+
+
+class TestALoneVulkanDeviceWithADriverSuffixReadsItsCard:
+    @pytest.mark.parametrize("printed", _SUFFIXED_XTX)
+    def test_the_name_without_its_suffix_joins_beside_an_igpu(
+        self, tools, loader, printed: str
+    ) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        assert _loads(_vulkan(printed)) == _XTX_READING
+
+    @pytest.mark.parametrize("printed", _SUFFIXED_XTX)
+    def test_the_address_joins_when_the_loader_gives_one(self, tools, loader, printed: str) -> None:
+        tools["rocm-smi"] = _cards(_IGPU_ROW, _XTX_ROW)
+        loader[printed] = _XTX
+        assert _loads(_vulkan(printed)) == _XTX_READING
+
+    @pytest.mark.parametrize("printed", _NO_MARKET_NAME)
+    def test_the_address_reads_a_name_with_no_market_name(
+        self, tools, loader, printed: str
+    ) -> None:
+        tools["rocm-smi"] = _cards(_IGPU_ROW, _XTX_ROW)
+        loader[printed] = _XTX
+        assert _loads(_vulkan(printed)) == _XTX_READING
+
+    @pytest.mark.parametrize("printed", _NO_MARKET_NAME)
+    def test_a_name_with_no_market_name_and_no_address_reads_nothing(
+        self, tools, loader, printed: str
+    ) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        assert _loads(_vulkan(printed)) == _NO_READING
+
+    def test_a_plain_name_joins_as_before(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        assert _loads(_vulkan(_XTX_NAME)) == _XTX_READING
+
+    def test_the_stat_carries_the_address_of_the_card_it_read(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_IGPU_ROW, _XTX_ROW)
+        loader["Unknown AMD GPU"] = _XTX
+        assert [s.pci for s in probe_gpu_stats(_vulkan("Unknown AMD GPU")).values()] == [_XTX]
+
+    def test_the_throttle_reads_the_card_of_the_lone_device(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        assert _throttle(_vulkan(_SUFFIXED_XTX[2])) == (20.0, 50.0)
+
+    def test_the_throttle_reads_the_card_the_address_names(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        loader["Unknown AMD GPU"] = _XTX
+        assert _throttle(_vulkan("Unknown AMD GPU")) == (20.0, 50.0)
+
+
+class TestTheAddressIsReadBeforeTheName:
+    def test_the_address_beats_a_name_that_names_another_card(self, tools, loader) -> None:
+        loader[_XTX_NAME] = _6600
+        assert _loads(_vulkan(_XTX_NAME)) == [(70, 66)]
+
+    def test_the_igpu_device_reads_the_igpu_by_its_address(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        name = f"{_IGPU_NAME} (RADV RAPHAEL_MENDOCINO)"
+        loader[name] = _IGPU
+        assert _loads(_vulkan(name)) == [(5, 40)]
+
+    def test_the_igpu_device_reads_the_igpu_by_its_name_with_no_address(
+        self, tools, loader
+    ) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        assert _loads(_vulkan(f"{_IGPU_NAME} (RADV RAPHAEL_MENDOCINO)")) == [(5, 40)]
+
+    def test_an_address_on_two_cards_falls_back_to_the_name(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(20, 50, "0000:03:00.0", _XTX_NAME), _row(70, 66, "0000:03:00.0", _6600_NAME)
+        )
+        name = f"{_6600_NAME} (RADV NAVI23)"
+        loader[name] = _XTX
+        assert _loads(_vulkan(name)) == [(70, 66)]
+
+    def test_an_address_no_card_prints_falls_back_to_the_name(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        name = f"{_XTX_NAME} (RADV NAVI31)"
+        loader[name] = _6600
+        assert _loads(_vulkan(name)) == _XTX_READING
+
+    def test_an_address_no_card_prints_and_no_name_reads_nothing(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        loader["Unknown AMD GPU"] = _6600
+        assert _loads(_vulkan("Unknown AMD GPU")) == _NO_READING
+
+    def test_cards_that_print_no_address_join_by_the_name(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_row(20, 50, None, _XTX_NAME), _row(5, 40, None, _IGPU_NAME))
+        loader[f"{_XTX_NAME} (RADV NAVI31)"] = _XTX
+        assert _loads(_vulkan(f"{_XTX_NAME} (RADV NAVI31)")) == _XTX_READING
+
+
+class TestOnlyTheMesaSuffixIsRemovedFromAName:
+    def test_a_plain_vega_with_the_suffix_reads_the_plain_vega(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(11, 41, "0000:0a:00.0", _VEGA_NAME),
+            _row(22, 42, "0000:0b:00.0", _VEGA_MOBILE_NAME),
+            _row(5, 40, "0000:0c:00.0", _IGPU_NAME),
+        )
+        assert _loads(_vulkan(f"{_VEGA_NAME} (RADV VEGA10)")) == [(11, 41)]
+
+    def test_a_mobile_vega_with_no_row_of_its_own_reads_nothing(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(11, 41, "0000:0a:00.0", _VEGA_NAME), _row(5, 40, "0000:0c:00.0", _IGPU_NAME)
+        )
+        assert _loads(_vulkan(f"{_VEGA_MOBILE_NAME} (RADV VEGA10)")) == _NO_READING
+
+    @pytest.mark.parametrize(
+        "printed",
+        [
+            f"{_XTX_NAME} (rev 1)",
+            f"{_XTX_NAME} (radv navi31)",
+            f"{_XTX_NAME} (RADV NAVI31) (rev 1)",
+            f"{_XTX_NAME} (RADV NAVI31) Edition",
+            f"{_XTX_NAME} (Intel Arc)",
+            f"{_XTX_NAME} (RADV navi31)",
+        ],
+    )
+    def test_any_other_parenthesis_stays_in_the_name(self, tools, loader, printed: str) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        assert _loads(_vulkan(printed)) == _NO_READING
+
+    def test_a_name_that_two_cards_carry_reads_nothing(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(20, 50, "0000:03:00.0", _XTX_NAME), _row(70, 66, "0000:07:00.0", _XTX_NAME)
+        )
+        assert _loads(_vulkan(f"{_XTX_NAME} (RADV NAVI31)")) == _NO_READING
+
+    def test_a_name_with_two_suffix_groups_loses_only_the_last(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        assert _loads(_vulkan(f"{_XTX_NAME} (RADV NAVI31) (RADV NAVI31)")) == _NO_READING
+
+
+class TestTwoVulkanDevices:
+    def test_two_devices_with_addresses_each_read_nothing(self, tools, loader) -> None:
+        names = [f"{_XTX_NAME} (RADV NAVI31)", f"{_6600_NAME} (RADV NAVI23)"]
+        loader[names[0]], loader[names[1]] = _XTX, _6600
+        assert _loads(_vulkan(*names)) == _NONE_TWICE
+
+    def test_the_throttle_over_two_devices_is_the_mean_of_their_cards(self, tools, loader) -> None:
+        names = [f"{_XTX_NAME} (RADV NAVI31)", f"{_6600_NAME} (RADV NAVI23)"]
+        loader[names[0]], loader[names[1]] = _XTX, _6600
+        assert _throttle(_vulkan(*names)) == (45.0, 66.0)
+
+
+class TestAnAddressIsAskedForOnlyWhenAVulkanDeviceJoins:
+    def test_a_rocm_device_never_asks_the_loader(self, tools, monkeypatch) -> None:
+        def refuse() -> dict[str, PciAddress]:
+            raise AssertionError("the loader was asked")
+
+        monkeypatch.setattr(stats_mod, "vulkan_addresses", refuse)
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]

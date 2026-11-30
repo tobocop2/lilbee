@@ -228,12 +228,15 @@ def _amd_samples(
 ) -> dict[int, UtilSample]:
     """The live sample of each AMD device in *group*, keyed by the device's index.
 
-    A device joins the card the tool lists under its name. A Vulkan device of AMD joins only
-    when it is the one device listed, or when *whole_set* reads every card for the throttle.
+    A Vulkan device joins the card that prints the bus address the loader gives it, else the
+    card the tool lists under its name. Any other device joins by name. A Vulkan device of AMD
+    joins only when it is the one device listed, or when *whole_set* reads every card for the
+    throttle.
     """
     joinable = group if whole_set or lone else [d for d in group if d.backend in AMD_BACKENDS]
     pair = set_cards if whole_set else match_cards
-    return {i: c.sample for i, c in pair(joinable, _safe_amd_cards()).items()}
+    addresses = _bus_addresses([d for d in joinable if d.backend == VULKAN_BACKEND])
+    return {i: c.sample for i, c in pair(joinable, _safe_amd_cards(), addresses).items()}
 
 
 def _live_samples(backend_name: str, group: Sequence[DeviceLike]) -> dict[int, UtilSample]:
