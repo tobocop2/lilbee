@@ -33,7 +33,7 @@ from lilbee.providers.fleet.gpu_backends import (
 from lilbee.providers.fleet.gpu_backends import (
     intel_util_hint as _detect_intel_util_hint,
 )
-from lilbee.providers.fleet.gpu_backends.amd import AmdCard, cards, match_cards
+from lilbee.providers.fleet.gpu_backends.amd import AmdCard, cards, match_cards, set_cards
 from lilbee.providers.fleet.gpu_backends.nvidia import card_count, samples_by_address
 from lilbee.providers.fleet.pci import PciAddress
 
@@ -147,8 +147,12 @@ def probe_gpu_stats(devices: Sequence[DeviceLike]) -> dict[int, GpuStat]:
 
 
 def probe_throttle_signal(devices: Sequence[DeviceLike]) -> ThrottleSignal:
-    """The mean load and the maximum temperature of *devices*."""
-    stats = probe_gpu_stats(devices).values()
+    """The mean load and the maximum temperature of *devices*.
+
+    The AMD cards are read as one set, because neither figure depends on which card a number
+    names.
+    """
+    stats = _merged_stats(devices, whole_set=True).values()
     loads = [s.utilization_pct for s in stats if s.utilization_pct is not None]
     temps = [s.temperature_c for s in stats if s.temperature_c is not None]
     return ThrottleSignal(
@@ -157,8 +161,10 @@ def probe_throttle_signal(devices: Sequence[DeviceLike]) -> ThrottleSignal:
     )
 
 
-def _merged_stats(devices: Sequence[DeviceLike]) -> dict[int, GpuStat]:
+def _merged_stats(devices: Sequence[DeviceLike], *, whole_set: bool = False) -> dict[int, GpuStat]:
     """Structural stats of *devices*, with live samples merged in.
+
+    *whole_set* asks for the set of AMD cards, not each device's own card; see ``set_cards``.
 
     Groups *devices* by vendor backend and dispatches once per group. Any index the
     backend can't cover falls back to structural VRAM.
@@ -174,8 +180,14 @@ def _merged_stats(devices: Sequence[DeviceLike]) -> dict[int, GpuStat]:
     for d in devices:
         by_backend.setdefault(util_backend_name(d.backend, d.name), []).append(d)
 
+    lone = len(devices) == 1
     for backend_name, group in by_backend.items():
-        for index, sample in _live_samples(backend_name, group).items():
+        live = (
+            _amd_samples(group, whole_set=whole_set, lone=lone)
+            if backend_name in AMD_BACKENDS
+            else _live_samples(backend_name, group)
+        )
+        for index, sample in live.items():
             base = stats[index]
             # Keep structural VRAM when the backend returns the 0/0 sentinel
             # (amd-smi metric mode and xpu-smi stats both omit total VRAM); a
@@ -211,22 +223,30 @@ def _bus_addresses(group: Sequence[DeviceLike]) -> dict[int, PciAddress]:
     return found
 
 
+def _amd_samples(
+    group: Sequence[DeviceLike], *, whole_set: bool, lone: bool
+) -> dict[int, UtilSample]:
+    """The live sample of each AMD device in *group*, keyed by the device's index.
+
+    A device joins the card the tool lists under its name. A Vulkan device of AMD joins only
+    when it is the one device listed, or when *whole_set* reads every card for the throttle.
+    """
+    joinable = group if whole_set or lone else [d for d in group if d.backend in AMD_BACKENDS]
+    pair = set_cards if whole_set else match_cards
+    return {i: c.sample for i, c in pair(joinable, _safe_amd_cards()).items()}
+
+
 def _live_samples(backend_name: str, group: Sequence[DeviceLike]) -> dict[int, UtilSample]:
     """The live sample of each device in *group*, keyed by the device's index.
 
-    An AMD device joins the card the tool lists under its name. A Vulkan device of AMD joins
-    nothing, as any Vulkan device of a vendor whose reader prints no address.
     A CUDA or Vulkan device joins by bus address: its own address and the address printed
     in the reading's own row, so a mask, a loader order or an engine order never changes the
     answer. A device with no address reads nothing, unless it is the host's only GPU of its
     vendor and the vendor's tool printed one row, and that row read: then it reads that card.
-    A device whose card printed no reading is left out and keeps its structural figures. Only
-    the NVIDIA reader prints an address so far, so a Vulkan device of another vendor reads
-    nothing. Other backends join by the engine's index until their readers print an address.
+    A device whose card printed no reading is left out and keeps its structural figures. No
+    Intel reader prints an address so far, so a Vulkan device of Intel reads nothing. Other
+    backends join by the engine's index until their readers print an address.
     """
-    if backend_name in AMD_BACKENDS:
-        amd = [d for d in group if d.backend in AMD_BACKENDS]
-        return {i: c.sample for i, c in match_cards(amd, _safe_amd_cards()).items()}
     joined: dict[int, UtilSample] = {}
     addressed = [d for d in group if d.backend in _ADDRESSED_BACKENDS]
     if addressed and backend_name == _NVIDIA_UTIL_BACKEND:
