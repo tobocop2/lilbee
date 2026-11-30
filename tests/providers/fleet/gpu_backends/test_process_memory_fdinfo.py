@@ -298,6 +298,30 @@ def test_a_pid_with_no_fdinfo_does_not_hide_the_next_pid(tmp_path: Path) -> None
     assert held.bytes_by_pci == {CARD_A: 2 * GIB}
 
 
+def test_a_file_with_a_byte_that_is_not_utf8_does_not_stop_the_read(tmp_path: Path) -> None:
+    folder = tmp_path / "100" / "fdinfo"
+    folder.mkdir(parents=True)
+    text = _vram(["drm-memory-vram:\t1 KiB"], client_id=1)
+    (folder / "3").write_bytes(text.encode() + b"drm-client-name:\t\xff\n")
+    _write(tmp_path, 100, 4, _vram(["drm-memory-vram:\t2 KiB"], client_id=2))
+    held = fdinfo_held_memory({100}, tmp_path)
+    assert held is not None
+    assert held.bytes_by_pci == {CARD_A: 3 * 1024}
+
+
+@pytest.mark.parametrize("error", [PermissionError, NotADirectoryError, FileNotFoundError])
+def test_a_pid_whose_fdinfo_cannot_be_listed_gives_no_value(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: type[OSError]
+) -> None:
+    _write(tmp_path, 100, 5, AMD)
+
+    def _refuse(self: Path) -> None:
+        raise error("refused")
+
+    monkeypatch.setattr(Path, "iterdir", _refuse)
+    assert fdinfo_held_memory({100}, tmp_path) is None
+
+
 def test_the_default_root_is_the_system_proc() -> None:
     assert Path("/proc") == _PROC
 

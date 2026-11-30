@@ -19,7 +19,7 @@ from pathlib import Path
 
 from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.gpu_backends.base import run_tool
-from lilbee.providers.fleet.gpu_backends.fdinfo import ClientKey, client_key, fdinfo_texts
+from lilbee.providers.fleet.gpu_backends.fdinfo import _PROC, ClientKey, client_key, fdinfo_texts
 
 _TOOL = "nvidia-smi"
 # The call always passes nounits, so a row with a units suffix (482 MiB) is dropped, not scaled.
@@ -34,7 +34,6 @@ _DIGITS = re.compile(r"[0-9]+")
 # nvidia-smi prints an eight-digit domain (00000000:03:00.0); the kernel prints four digits.
 _BUS_ID = re.compile(r"([0-9a-f]+):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])", re.IGNORECASE)
 
-_PROC = Path("/proc")
 # A memory line of a DRM fdinfo file. Only a device-local region counts: vram (amdgpu), vram0 and
 # vram1 (xe), local0 (i915). System, gtt, cpu and stolen are host memory. "memory" is the old name
 # of "resident" and only amdgpu prints it.

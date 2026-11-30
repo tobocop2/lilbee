@@ -143,7 +143,8 @@ def fdinfo_texts(pid: Path) -> Iterator[tuple[str, str]]:
     """The descriptor name and text of each readable fdinfo file of the process folder *pid*.
 
     A process with no fdinfo folder, or an entry that cannot be read, gives nothing for it.
-    The entries come in name order.
+    The entries come in name order. A byte that is not UTF-8 (a client name set by the process)
+    becomes a replacement character, so one odd file never stops the read.
     """
     try:
         entries = sorted((pid / "fdinfo").iterdir())
@@ -151,7 +152,7 @@ def fdinfo_texts(pid: Path) -> Iterator[tuple[str, str]]:
         return
     for entry in entries:
         try:
-            text = entry.read_text(encoding="utf-8")
+            text = entry.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         yield entry.name, text
