@@ -59,6 +59,10 @@ def test_parse_adds_two_rows_of_one_pid_on_one_card() -> None:
         "5, not-a-bus, 10\n",
         "5, 00000000:03:00.0\n",
         "5, 00000000:03:00.0, 10, 11\n",
+        "5, 00000000:03:00.0, 482 MiB\n",
+        "5, 00000000:03:00.0, \n",
+        ", 00000000:03:00.0, 10\n",
+        "12abc, 00000000:03:00.0, 10\n",
     ],
 )
 def test_parse_drops_a_row_that_does_not_parse(text: str) -> None:

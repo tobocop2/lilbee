@@ -24,9 +24,9 @@ _ARGS = (
 )
 _TIMEOUT_S = 5.0
 _FIELDS = 3
-# nvidia-smi prints an eight-digit domain (00000000:03:00.0); the kernel prints four digits.
 # ASCII only: str.isdigit() accepts a superscript digit that int() then rejects.
 _DIGITS = re.compile(r"[0-9]+")
+# nvidia-smi prints an eight-digit domain (00000000:03:00.0); the kernel prints four digits.
 _BUS_ID = re.compile(r"([0-9a-f]+):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])", re.IGNORECASE)
 
 
