@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 _INNER_CONFTEST = """
-from tests.conftest import _adapters_keep_engine_order  # noqa: F401
+from tests._adapters_order import _adapters_keep_engine_order  # noqa: F401
 """
 
-# The first test deletes every adapter and puts them back, as the picker tests do; monkeypatch
-# returns each key at the end of the mapping. The second test runs next in the same process.
+# The first test deletes every adapter in order and puts them back, as the picker tests do;
+# monkeypatch returns the last deleted key first, so the mapping ends reversed. The second test
+# runs next in the same process.
 _INNER_TEST = """
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
@@ -16,7 +17,7 @@ _IN_ORDER = [name for name in EngineName if name in choice.ADAPTERS]
 
 
 def test_a_test_deletes_and_restores_every_adapter(monkeypatch):
-    for name in reversed(list(choice.ADAPTERS)):
+    for name in list(choice.ADAPTERS):
         monkeypatch.delitem(choice.ADAPTERS, name)
     assert list(choice.ADAPTERS) == []
 
