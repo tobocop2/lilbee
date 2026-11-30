@@ -733,18 +733,29 @@ class _WakeupTakingPolicy(asyncio.DefaultEventLoopPolicy):
         return _WakeupTakingLoop()
 
 
+@contextmanager
+def _wakeup_given_back() -> Iterator[None]:
+    """Start with no wakeup set; at the end put back the one found, if Python still takes it."""
+    previous_fd = signal.set_wakeup_fd(-1)
+    try:
+        yield
+    finally:
+        # A descriptor that another loop closed makes Python refuse it; none stays set.
+        with contextlib.suppress(OSError, ValueError):
+            signal.set_wakeup_fd(previous_fd)
+
+
 @pytest.fixture
 def wakeup_taking_loops() -> Iterator[None]:
     """Make every new loop take the signal wakeup on the main thread; start with no wakeup set."""
     previous_policy = asyncio.get_event_loop_policy()
-    previous_fd = signal.set_wakeup_fd(-1)
-    asyncio.set_event_loop_policy(_WakeupTakingPolicy())
-    try:
-        yield
-    finally:
-        asyncio_loop.shutdown()
-        asyncio.set_event_loop_policy(previous_policy)
-        signal.set_wakeup_fd(previous_fd)
+    with _wakeup_given_back():
+        asyncio.set_event_loop_policy(_WakeupTakingPolicy())
+        try:
+            yield
+        finally:
+            asyncio_loop.shutdown()
+            asyncio.set_event_loop_policy(previous_policy)
 
 
 def test_the_background_loop_leaves_the_main_threads_signal_wakeup_alone(
@@ -755,6 +766,30 @@ def test_the_background_loop_leaves_the_main_threads_signal_wakeup_alone(
     assert signal.set_wakeup_fd(-1) == -1
     asyncio_loop.shutdown()
     assert signal.set_wakeup_fd(-1) == -1
+
+
+@posix_only
+def test_a_wakeup_that_a_loop_closed_is_not_put_back() -> None:
+    """A closed descriptor put back as the wakeup would fail the restore with EBADF."""
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    with _wakeup_given_back():
+        signal.set_wakeup_fd(writer.fileno())
+        with _wakeup_given_back():
+            writer.close()  # the owner closes it while the test runs
+            reader.close()
+        assert signal.set_wakeup_fd(-1) == -1
+
+
+@posix_only
+def test_a_wakeup_that_is_still_open_is_put_back() -> None:
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    with reader, writer, _wakeup_given_back():
+        signal.set_wakeup_fd(writer.fileno())
+        with _wakeup_given_back():
+            assert signal.set_wakeup_fd(-1) == -1
+        assert signal.set_wakeup_fd(-1) == writer.fileno()
 
 
 class _NoLoopPolicy(asyncio.DefaultEventLoopPolicy):
