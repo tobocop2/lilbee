@@ -12,7 +12,6 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 
 from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.gpu_backends.base import run_tool
@@ -24,7 +23,6 @@ _ARGS = (
     "--format=csv,noheader,nounits",
 )
 _TIMEOUT_S = 5.0
-_PROC = Path("/proc")
 _FIELDS = 3
 # ASCII only: str.isdigit() accepts a superscript digit that int() then rejects.
 _DIGITS = re.compile(r"[0-9]+")
@@ -71,13 +69,10 @@ def probe_compute_apps() -> str | None:
     return out if code == 0 else None
 
 
-def held_memory(
-    pids: Iterable[int], smi_output: str | None, *, proc: Path = _PROC
-) -> HeldMemory | None:
+def held_memory(pids: Iterable[int], smi_output: str | None) -> HeldMemory | None:
     """The sum over *pids* of what each holds per card, or ``None`` when no pid has a reading.
 
     *smi_output* is the text of ``probe_compute_apps``; ``None`` means the tool gave nothing.
-    *proc* is the folder the per-process files are read from; the NVIDIA reading does not use it.
     """
     if smi_output is None:
         return None

@@ -260,9 +260,13 @@ def _launches_by_group(
 
 
 def _sum_held(first: HeldMemory | None, second: HeldMemory | None) -> HeldMemory | None:
-    """The readings of two replicas of one role added per card; a missing one adds nothing."""
+    """The readings of two replicas of one role added per card.
+
+    A replica without a reading makes the total unknown: a sum that leaves out a running
+    replica reads as the whole hold, which it is not.
+    """
     if first is None or second is None:
-        return second if first is None else first
+        return None
     cards = dict(first.bytes_by_pci)
     for address, used in second.bytes_by_pci.items():
         cards[address] = cards.get(address, 0) + used
@@ -2765,8 +2769,12 @@ class FleetProvider:
         for swap, launches in groups:
             by_model = swap.held()
             for launch in launches:
-                if launch.model_id in by_model:
-                    held[launch.role] = _sum_held(held.get(launch.role), by_model[launch.model_id])
+                if launch.model_id not in by_model:
+                    continue
+                reading = by_model[launch.model_id]
+                held[launch.role] = (
+                    _sum_held(held[launch.role], reading) if launch.role in held else reading
+                )
         return held
 
     def chat_prefill_progress(self) -> tuple[int, int] | None:

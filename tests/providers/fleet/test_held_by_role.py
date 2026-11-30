@@ -60,11 +60,53 @@ def test_a_provider_with_no_engine_holds_nothing() -> None:
     assert FleetProvider().held_by_role() == {}
 
 
-def test_a_reading_beside_a_missing_one_keeps_the_reading() -> None:
+def test_a_reading_beside_a_missing_one_is_unknown() -> None:
     reading = HeldMemory({_CARD_A: 3}, MemorySource.NVIDIA_SMI)
-    assert _sum_held(reading, None) is reading
-    assert _sum_held(None, reading) is reading
+    assert _sum_held(reading, None) is None
+    assert _sum_held(None, reading) is None
     assert _sum_held(None, None) is None
+
+
+def test_a_role_with_one_unread_replica_is_none_not_a_partial_sum() -> None:
+    first, second = _launch(WorkerRole.CHAT, 0), _launch(WorkerRole.CHAT, 1)
+    swap = _Swap(
+        {
+            first.model_id: HeldMemory({_CARD_A: 100}, MemorySource.NVIDIA_SMI),
+            second.model_id: None,
+        }
+    )
+    held = _provider(SwapGroup.CHAT, swap, [first, second]).held_by_role()
+    assert held == {WorkerRole.CHAT: None}
+
+
+def test_an_unread_replica_first_keeps_the_role_none() -> None:
+    first, second = _launch(WorkerRole.CHAT, 0), _launch(WorkerRole.CHAT, 1)
+    swap = _Swap(
+        {
+            first.model_id: None,
+            second.model_id: HeldMemory({_CARD_A: 100}, MemorySource.NVIDIA_SMI),
+        }
+    )
+    held = _provider(SwapGroup.CHAT, swap, [first, second]).held_by_role()
+    assert held == {WorkerRole.CHAT: None}
+
+
+def test_an_unread_replica_in_the_middle_keeps_the_role_none() -> None:
+    launches = [_launch(WorkerRole.CHAT, index) for index in range(3)]
+    reading = HeldMemory({_CARD_A: 1}, MemorySource.NVIDIA_SMI)
+    swap = _Swap(
+        {launches[0].model_id: reading, launches[1].model_id: None, launches[2].model_id: reading}
+    )
+    held = _provider(SwapGroup.CHAT, swap, launches).held_by_role()
+    assert held == {WorkerRole.CHAT: None}
+
+
+def test_a_role_not_launched_has_no_key_beside_a_role_with_none() -> None:
+    chat, embed = _launch(WorkerRole.CHAT), _launch(WorkerRole.EMBED)
+    swap = _Swap({chat.model_id: None})
+    held = _provider(SwapGroup.CHAT, swap, [chat, embed]).held_by_role()
+    assert held == {WorkerRole.CHAT: None}
+    assert WorkerRole.EMBED not in held
 
 
 def test_the_routing_provider_asks_the_local_engine_once_it_exists() -> None:
