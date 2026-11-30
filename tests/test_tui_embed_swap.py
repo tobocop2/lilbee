@@ -671,9 +671,10 @@ async def test_a_cancelled_sync_shows_cancelling_until_its_worker_exits_then_can
         run.screen.run_sync()
         await run.cancel_on_tasks()
         assert run.app.task_bar.cancelling_tasks()
-        assert await pump_until(run.pilot, lambda: msg.TASK_STATUS_CANCELLING in _task_frame(run))
+        shown = (msg.TASK_STATUS_CANCELLING, f"{msg.TASKBAR_CANCELLING} {msg.TASK_NAME_SYNC}")
+        assert await pump_until(run.pilot, lambda: all(text in _task_frame(run) for text in shown))
         frame = _task_frame(run)
-        assert f"{msg.TASKBAR_CANCELLING} {msg.TASK_NAME_SYNC}" in frame
+        assert all(text in frame for text in shown)
         assert "cancelled" not in frame
         with mock.patch.object(run.app, "notify", wraps=run.app.notify) as notify:
             run.screen.run_sync()
