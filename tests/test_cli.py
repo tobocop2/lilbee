@@ -6812,27 +6812,6 @@ class TestWikiRunProgress:
         assert result.exit_code == 0
         assert json.loads(result.output)["command"] == "wiki_build"
 
-    @pytest.mark.parametrize(
-        ("event_type", "data", "expected"),
-        [
-            (
-                EventType.WIKI_PHASE,
-                WikiPhaseEvent(phase=WikiPhase.EXTRACT),
-                msg.WIKI_BUILD_PHASE.format(phase="extract"),
-            ),
-            (
-                EventType.WIKI_PAGE,
-                WikiPageEvent(label="a.md", pages=1, current=3, total=9),
-                msg.WIKI_BUILD_PAGE.format(label="a.md", current=3, total=9),
-            ),
-            (EventType.CRAWL_DONE, CrawlDoneEvent(pages_crawled=2, files_written=1), None),
-        ],
-    )
-    def test_progress_line_per_event(self, event_type, data, expected):
-        from lilbee.cli.commands.wiki import _wiki_progress_line
-
-        assert _wiki_progress_line(event_type, data) == expected
-
 
 class TestWikiBrowseCommands:
     """``wiki list`` and ``wiki read`` mirror the HTTP and MCP browse surface."""

@@ -25,7 +25,8 @@ from lilbee.core.security import PathTraversalError
 from lilbee.core.text import strip_control_characters
 from lilbee.runtime.cancellation import sigint_cancel
 from lilbee.runtime.console import PlainConsole, live_progress, styled
-from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhaseEvent
+from lilbee.runtime.progress import EventType
+from lilbee.wiki.progress import wiki_progress_line
 from lilbee.wiki.shared import (
     INVALID_DRAFT_SLUG_ERROR,
     WikiSubdir,
@@ -88,19 +89,6 @@ def _exit_if_model_calls_failed(stats: BuildStatsDict) -> None:
     raise SystemExit(1)
 
 
-def _wiki_progress_line(event_type: EventType, data: ProgressEvent) -> str | None:
-    """Progress description for a wiki run event, or None when it carries no line.
-
-    Wording is shared with the TUI task bar so both surfaces name a phase and a
-    page the same way.
-    """
-    if event_type is EventType.WIKI_PHASE and isinstance(data, WikiPhaseEvent):
-        return msg.WIKI_BUILD_PHASE.format(phase=data.phase.value)
-    if event_type is EventType.WIKI_PAGE and isinstance(data, WikiPageEvent):
-        return msg.WIKI_BUILD_PAGE.format(label=data.label, current=data.current, total=data.total)
-    return None
-
-
 @contextmanager
 def _wiki_progress() -> Iterator[DetailedProgressCallback]:
     """Render a wiki run's phase and page events on a spinner line.
@@ -123,7 +111,7 @@ def _wiki_progress() -> Iterator[DetailedProgressCallback]:
         task = progress.add_task(msg.WIKI_BUILD_STARTING, total=None)
 
         def on_progress(event_type: EventType, data: ProgressEvent) -> None:
-            line = _wiki_progress_line(event_type, data)
+            line = wiki_progress_line(event_type, data)
             if line is not None:
                 progress.update(task, description=line)
 
