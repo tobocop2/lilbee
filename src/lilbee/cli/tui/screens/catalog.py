@@ -39,7 +39,7 @@ from lilbee.catalog.download import (
     plan_pull,
     preflight,
 )
-from lilbee.catalog.compat import LayoutProbes
+from lilbee.catalog.compat import LayoutProbes, is_probeable_file
 from lilbee.catalog.hf_client import hf_token
 from lilbee.catalog.models import CatalogResult, estimate_min_ram_gb
 from lilbee.catalog.refs import canonical_ref, is_gguf_filename
@@ -1317,7 +1317,7 @@ class CatalogScreen(Screen[None]):
             for row in rows
             if row.sort_size > 0 and budget.needs_layout(size_bytes_of(row.sort_size))
         }
-        files = {f for f in files if f[1] and f not in self._layout_probed}
+        files = {f for f in files if is_probeable_file(f[1]) and f not in self._layout_probed}
         if not files:
             return
         self._layout_probed |= files

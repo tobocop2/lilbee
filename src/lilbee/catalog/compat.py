@@ -77,6 +77,11 @@ _LAYOUT_PROBE_DEADLINE_S = 10.0
 _LAYOUT_PROBE_WORKERS = 8
 
 
+def is_probeable_file(filename: str) -> bool:
+    """True when *filename* names one concrete GGUF file whose header can be read."""
+    return is_gguf_filename(filename) and WILDCARD not in filename
+
+
 class LayoutProbes:
     """Expert layouts of GGUF files, from the client cache or at most *cap* header probes.
 
@@ -98,7 +103,7 @@ class LayoutProbes:
 
     def layout(self, repo: str, filename: str) -> ExpertLayout:
         """The layout of *filename* in *repo*."""
-        if not is_gguf_filename(filename) or WILDCARD in filename:
+        if not is_probeable_file(filename):
             return ExpertLayout.UNKNOWN
         cached = self._hf_client.get_cached_layout(repo, filename)
         if cached is not None:
