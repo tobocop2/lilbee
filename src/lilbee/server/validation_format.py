@@ -44,7 +44,7 @@ def format_validation(exc: ValidationException) -> str:
 def body_read_handler(
     envelope: Callable[[str], Response],
 ) -> Callable[[Request, ClientException], Response]:
-    """Build a handler that wraps a body-read 400 in ``envelope`` and passes every other error on."""
+    """Build a handler that wraps a body-read 400 in ``envelope``; other errors pass on."""
 
     def handler(request: Request, exc: ClientException) -> Response:
         if type(exc) is not ClientException or exc.status_code != HTTP_400_BAD_REQUEST:
