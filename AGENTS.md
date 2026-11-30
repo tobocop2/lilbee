@@ -599,13 +599,14 @@ An MCP server is configured in `.claude/settings.json` for this project. Tools a
 | Tool | Description |
 |------|-------------|
 | `search(query, top_k)` | Search for relevant chunks |
+| `ask(question, top_k, scope)` | Answer a question from the indexed documents, with cited sources |
 | `status()` | Show indexed docs and config |
 | `sync()` | Sync documents to vector store |
 | `add(paths, force, vision_model)` | Add files/dirs and sync |
 | `init(path)` | Initialize a local `.lilbee/` knowledge base |
 | `reset(confirm)` | Delete all documents and data (factory reset, requires confirm=true) |
 
-Prefer `search` -- it returns pre-embedded chunks without calling the LLM at query time.
+Prefer `search` -- it returns pre-embedded chunks without calling the LLM at query time. Use `ask` when the agent wants a finished answer: it runs the same retrieval and prompt as `lilbee ask` and `/api/ask`, and waits at most 100 seconds.
 
 ### JSON CLI (fallback)
 

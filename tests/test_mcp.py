@@ -3625,6 +3625,7 @@ _AMBIENT_TOOL_PREFIXES = ("wiki_", "memory_", "session", "crawl")
 _DEFAULT_TOOL_NAMES = frozenset(
     {
         "add",
+        "ask",
         "catalog_browse",
         "clear_placement",
         "export_dataset",

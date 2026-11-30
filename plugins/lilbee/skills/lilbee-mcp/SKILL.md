@@ -32,6 +32,7 @@ Pick one path and stay on it.
 |---|---|---|
 | Check the library | `lilbee_status` | `lilbee --json status` |
 | Search | `lilbee_search` | `lilbee --json search "query" --top-k 12` |
+| Ask | `lilbee_ask` | `lilbee --json ask "question"` |
 | Add content | `lilbee_add` | `lilbee --json add <path or URL>...` |
 | Re-index after edits | `lilbee_sync` | `lilbee --json sync` |
 | Remove content | `lilbee_remove` | `lilbee --json remove <name, folder or glob>` |
