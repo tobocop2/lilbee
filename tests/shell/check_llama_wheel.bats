@@ -184,7 +184,10 @@ build() {
         put "${I}/licenses/LICENSE-ROCm-${name}" 644
       done
       ;;
-    linux-openvino) openvino_runtime ;;
+    linux-openvino)
+      cpu_libraries
+      openvino_runtime
+      ;;
     linux-cuda)
       cpu_libraries
       put "${P}/libggml-cuda.so" 755
@@ -659,6 +662,32 @@ fails_without() {  # cell path failed-fragment [later fragment]
 
 @test "a Linux OpenVINO wheel without the OpenVINO backend is refused" {
   fails_without linux-openvino "${P}/libggml-openvino.so" "libggml-openvino.so" "-name 'libopenvino.so"
+}
+
+@test "a Linux OpenVINO wheel without the backend library says why it is refused" {
+  fails_without linux-openvino "${P}/libggml-openvino.so" "wheel lacks the OpenVINO backend library libggml-openvino.so" "-name 'libopenvino.so"
+}
+
+@test "a Linux OpenVINO wheel with one CPU library is refused" {
+  fails_without linux-openvino "${P}/libggml-cpu-b.so" "-ge 2" "-name 'libopenvino.so"
+}
+
+@test "a Linux OpenVINO wheel with an unresolved library is refused" {
+  cell linux-openvino
+  build
+  echo libmissing.so.1 > "${T}/${P}/ldd-missing"
+  check
+  stops "llama-server has an unresolved library" "check_glibc_floor"
+  says "llama-server has an unresolved library"
+  [[ "${output}" == *"libmissing.so.1 => not found"* ]]
+}
+
+@test "a Linux OpenVINO wheel that needs a newer glibc than its tag is refused" {
+  cell linux-openvino
+  build
+  echo GLIBC_2.35 > "${T}/${P}/glibc-symbol"
+  check
+  stops "needs glibc 2.35, above 2.34" "--list-devices"
 }
 
 @test "a Linux OpenVINO wheel without one of the five plugins is refused" {

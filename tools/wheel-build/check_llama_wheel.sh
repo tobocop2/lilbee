@@ -80,7 +80,8 @@ check_licences() {  # wheel bindir
 
 check_openvino() {  # bindir
   local bindir="$1" plugin version year minor patch suffix found
-  test -f "${bindir}/libggml-openvino.so"
+  test -f "${bindir}/libggml-openvino.so" || refuse "wheel lacks the OpenVINO backend library libggml-openvino.so"
+  cpu_libraries "${bindir}"
   for plugin in intel_cpu intel_gpu intel_npu auto hetero; do
     test -f "${bindir}/libopenvino_${plugin}_plugin.so" || refuse "wheel lacks the OpenVINO ${plugin} plugin"
   done
@@ -91,6 +92,8 @@ check_openvino() {  # bindir
   found="$(find "${bindir}" -maxdepth 1 -name 'libopenvino.so.*' | sed 's|.*/||' | sort)"
   [ "${found}" = "libopenvino.so.${suffix}" ] \
     || refuse "wheel carries an OpenVINO runtime other than ${version} (libopenvino.so.${suffix}); found: ${found:-none}"
+  unresolved "${bindir}/llama-server"
+  bash "${tools}/wheel-build/check_glibc_floor.sh" "${bindir}"
 }
 
 check_backend() {  # bindir
