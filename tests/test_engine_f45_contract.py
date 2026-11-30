@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from lilbee.providers.roles import WorkerRole
 
 ADAPTERS = [OPENVINO, LEMONADE]
 BINARY = Path("/engines/bin/tool")
+# The pack cell of the fixed Linux x86-64 test host that each adapter publishes; None means no pack.
+PUBLISHED_CELL = {"openvino": "linux-x86_64-openvino", "lemonade": None}
 
 
 def _unread() -> HostCaps:
@@ -63,10 +66,17 @@ def test_the_identity_names_the_engine_and_the_binary(adapter) -> None:
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS, ids=lambda a: a.name.value)
-def test_the_pin_names_a_licence_and_no_pack_is_published(adapter) -> None:
+def test_the_pin_names_a_licence_and_a_pack_only_where_a_row_is_recorded(adapter) -> None:
     pin = adapter.pin_record()
     assert pin["licenses"]
-    assert (pin["engine"], pin["sha256"], pin["platforms"]) == (adapter.name.value, None, {})
+    cell = PUBLISHED_CELL[adapter.name.value]
+    if cell is None:
+        assert (pin["engine"], pin["sha256"], pin["platforms"]) == (adapter.name.value, None, {})
+        return
+    assert pin["engine"] == adapter.name.value
+    assert list(pin["platforms"]) == [cell]
+    assert re.fullmatch(r"[0-9a-f]{64}", pin["sha256"])
+    assert pin["sha256"] == pin["platforms"][cell]["sha256"]
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS, ids=lambda a: a.name.value)
