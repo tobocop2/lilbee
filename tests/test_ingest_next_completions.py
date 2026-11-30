@@ -29,13 +29,15 @@ async def test_pending_prefetch_is_not_counted_as_a_running_file() -> None:
     second = asyncio.ensure_future(_park(asyncio.Event()))
     prefetch: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
 
-    finish_first.set()
-    completed, remaining = await pipeline._next_completions({first, second}, prefetch)
+    try:
+        finish_first.set()
+        completed, remaining = await pipeline._next_completions({first, second}, prefetch)
 
-    assert set(completed) == {first}
-    assert remaining == {second}
-    assert not prefetch.done()
-    await _cancel(second, prefetch)
+        assert set(completed) == {first}
+        assert remaining == {second}
+        assert not prefetch.done()
+    finally:
+        await _cancel(first, second, prefetch)
 
 
 async def test_finished_prefetch_is_reported_and_files_keep_running() -> None:
@@ -44,9 +46,11 @@ async def test_finished_prefetch_is_reported_and_files_keep_running() -> None:
     second = asyncio.ensure_future(_park(asyncio.Event()))
     prefetch: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
 
-    prefetch.set_result(None)
-    completed, remaining = await pipeline._next_completions({first, second}, prefetch)
+    try:
+        prefetch.set_result(None)
+        completed, remaining = await pipeline._next_completions({first, second}, prefetch)
 
-    assert set(completed) == {prefetch}
-    assert remaining == {first, second}
-    await _cancel(first, second)
+        assert set(completed) == {prefetch}
+        assert remaining == {first, second}
+    finally:
+        await _cancel(first, second, prefetch)
