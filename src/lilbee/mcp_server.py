@@ -502,7 +502,7 @@ async def _answer_then_release(
         return await asyncio.to_thread(_ask_reply, result)
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
-    except (ProviderError, RuntimeError) as exc:
+    except Exception as exc:
         return _error(str(exc))
     finally:
         await concurrency.release_chat_slot()

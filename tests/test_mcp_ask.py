@@ -199,3 +199,67 @@ async def test_a_cancelled_call_still_frees_the_slot_when_the_worker_ends(svc):
 def test_the_server_instructions_point_a_lookup_to_search_and_an_answer_to_ask():
     assert "call lilbee_search first" in mcp_mod._INSTRUCTIONS
     assert "call lilbee_ask" in mcp_mod._INSTRUCTIONS
+
+
+@pytest.mark.parametrize("top_k", [1, 2, 7])
+async def test_a_top_k_of_one_or_more_reaches_the_answer_path(svc, top_k):
+    svc.searcher.ask_raw.return_value = AskResult(answer="x", sources=[])
+    await mcp_mod.ask(question="q", top_k=top_k)
+    assert svc.searcher.ask_raw.call_args.kwargs["top_k"] == top_k
+
+
+async def test_reply_rows_are_numbered_by_the_retrieved_list(svc):
+    a, b, c = _chunk("a.pdf", 0), _chunk("b.pdf", 1), _chunk("c.pdf", 2)
+    svc.searcher.ask_raw.return_value = AskResult(
+        answer="x [2]", sources=[a, b, c], cited_sources=[b], dropped_sources=[c]
+    )
+    reply = await mcp_mod.ask(question="q")
+    assert [r["citation_number"] for r in reply["sources"]] == [1, 2, 3]
+    assert [r["citation_number"] for r in reply["cited_sources"]] == [2]
+    assert [(r["source"], r["citation_number"]) for r in reply["dropped_sources"]] == [
+        ("c.pdf", 3)
+    ]
+
+
+async def test_the_retrieval_query_reaches_the_reply(svc):
+    svc.searcher.ask_raw.return_value = AskResult(
+        answer="x", sources=[], retrieval_query="oil filter interval"
+    )
+    reply = await mcp_mod.ask(question="q")
+    assert reply["retrieval_query"] == "oil filter interval"
+
+
+@pytest.mark.parametrize("error", [ValueError("bad input"), OSError("disk gone")])
+async def test_any_other_error_is_an_error_reply_and_frees_the_slot(svc, error):
+    svc.searcher.ask_raw.side_effect = error
+    reply = await mcp_mod.ask(question="q")
+    assert reply == {"error": str(error)}
+    assert concurrency.chat_gate().in_flight == 0
+
+
+async def test_a_failing_reply_builder_is_an_error_reply_and_frees_the_slot(svc, monkeypatch):
+    svc.searcher.ask_raw.return_value = AskResult(answer="x", sources=[])
+
+    def _boom(*args, **kwargs):
+        raise OSError("store unreadable")
+
+    monkeypatch.setattr(mcp_mod, "clean_results", _boom)
+    reply = await mcp_mod.ask(question="q")
+    assert reply == {"error": "store unreadable"}
+    assert concurrency.chat_gate().in_flight == 0
+
+
+async def test_the_reply_is_built_off_the_event_loop(svc, monkeypatch):
+    svc.searcher.ask_raw.return_value = AskResult(answer="x", sources=[])
+    loop_thread = threading.get_ident()
+    built_on: list[int] = []
+    real = mcp_mod._ask_reply
+
+    def _spy(result):
+        built_on.append(threading.get_ident())
+        return real(result)
+
+    monkeypatch.setattr(mcp_mod, "_ask_reply", _spy)
+    await mcp_mod.ask(question="q")
+    assert built_on
+    assert built_on[0] != loop_thread
