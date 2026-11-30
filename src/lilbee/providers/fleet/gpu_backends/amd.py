@@ -167,9 +167,8 @@ def _ends_with_words(text: str, tail: str) -> bool:
 def _same_card(engine_name: str, tool_name: str) -> bool:
     """Whether the tool name lists the engine name: equal keys, or a later alternative ends it."""
     ours, theirs = _name_keys(engine_name), _name_keys(tool_name)
-    return (
-        any(a == b for a in ours for b in theirs)
-        or any(_ends_with_words(a, b) for a in ours for b in theirs[1:])
+    return any(a == b for a in ours for b in theirs) or any(
+        _ends_with_words(a, b) for a in ours for b in theirs[1:]
     )
 
 
