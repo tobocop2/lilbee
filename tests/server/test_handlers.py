@@ -778,6 +778,30 @@ class TestSseStreamDrain:
         assert any("embed" in r for r in received)
 
 
+class TestRestChatOptions:
+    """A per-request option reaches the canonical request the REST chat paths send."""
+
+    def test_request_min_p_reaches_the_canonical_request(self):
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        req = _build_canonical_request(
+            [{"role": "user", "content": "hi"}], {"min_p": 0.5, "api_key": "x"}
+        )
+        assert req.min_p == 0.5
+
+    def test_request_min_p_of_zero_is_kept(self):
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        req = _build_canonical_request([{"role": "user", "content": "hi"}], {"min_p": 0.0})
+        assert req.min_p == 0.0
+
+    def test_no_min_p_means_none(self):
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        req = _build_canonical_request([{"role": "user", "content": "hi"}], {"seed": 1})
+        assert req.min_p is None
+
+
 class TestOptionsPassthrough:
     """Verify generation options are extracted from request body and passed through."""
 

@@ -1070,6 +1070,7 @@ def _build_canonical_request(
         temperature=opts.get("temperature"),
         top_p=opts.get("top_p"),
         top_k=opts.get("top_k"),
+        min_p=opts.get("min_p"),
         max_tokens=opts.get("num_predict"),
         stop=opts.get("stop"),
     )
