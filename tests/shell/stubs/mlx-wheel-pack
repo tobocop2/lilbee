@@ -10,7 +10,8 @@
 #   MLX_EXPRESSION      the License-Expression of its METADATA (default: MIT AND Apache-2.0)
 #   MLX_BUILD_FAIL      when set, the build fails before it writes a wheel
 #
-# The modes of the files in the wheel follow the umask, as files written to disk do. The chat server writes its
+# The modes of the files in the wheel are those of a real build: the files follow the umask, the chat server is 755 (the
+# build chmods it) and RECORD is 664 (the wheel packer writes it at 664 whatever the umask). The chat server writes its
 # working folder to MLX_SERVER_CWD when that is set.
 
 set -euo pipefail
@@ -48,10 +49,10 @@ files = {
 with zipfile.ZipFile(path, "w") as archive:
     for name, text in files.items():
         info = zipfile.ZipInfo(name)
-        info.external_attr = ((0o777 if name.endswith("server") else 0o666) & ~umask) << 16
+        info.external_attr = (0o755 if name.endswith("server") else 0o666 & ~umask) << 16
         archive.writestr(info, text)
     record = zipfile.ZipInfo(f"{dist}/RECORD")
-    record.external_attr = (0o666 & ~umask) << 16
+    record.external_attr = 0o664 << 16
     archive.writestr(record, "".join(f"{name},,\n" for name in files) + f"{dist}/RECORD,,\n")
 PY
 echo "WHEEL $1/${name}"
