@@ -183,6 +183,7 @@ def test_llama_estimate_memory_passes_every_request_field(
         mmproj_path=Path("/m/p.gguf"),
         tensor_split=(2, 1),
         batch_size=512,
+        ubatch_size=1024,
         expert_offload=("blk.*",),
     )
     assert LLAMA.estimate_memory(request) == MemoryEstimate(
@@ -203,6 +204,7 @@ def test_llama_estimate_memory_passes_every_request_field(
         "mmproj_path": Path("/m/p.gguf"),
         "tensor_split": (2, 1),
         "batch_size": 512,
+        "ubatch_size": 1024,
         "expert_offload": ("blk.*",),
     }
 

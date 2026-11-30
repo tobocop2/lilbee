@@ -43,6 +43,14 @@ SSE_PING_SECONDS = "30"
 # checkpoints each slot keeps. Both live in system memory, and the plan sizes both.
 FLAG_CACHE_RAM = "--cache-ram"
 FLAG_CTX_CHECKPOINTS = "--ctx-checkpoints"
+# The smallest chunk of a resent prompt that the engine moves in the KV cache instead of
+# reprocessing. The engine turns it off for a multimodal or non-shiftable context.
+FLAG_CACHE_REUSE = "--cache-reuse"
+CACHE_REUSE_TOKENS = 256
+# The device cache, in MiB, for the expert tensors that stay in system memory.
+FLAG_MOE_CACHE_MIB = "--moe-cache-mib"
+# The engine serves a web page on its loopback port. Lilbee does not use it.
+FLAG_NO_WEBUI = "--no-webui"
 
 
 @dataclass(frozen=True)
@@ -234,6 +242,16 @@ def _host_cache_args(cache_ram_mib: int | None, ctx_checkpoints: int | None) -> 
     return args
 
 
+def _reuse_and_ui_args(moe_cache_mib: int | None, cache_reuse: int | None) -> list[str]:
+    """``--moe-cache-mib`` and ``--cache-reuse`` when given, then ``--no-webui``."""
+    args: list[str] = []
+    if moe_cache_mib is not None:
+        args += [FLAG_MOE_CACHE_MIB, str(moe_cache_mib)]
+    if cache_reuse is not None:
+        args += [FLAG_CACHE_REUSE, str(cache_reuse)]
+    return [*args, FLAG_NO_WEBUI]
+
+
 def _thread_args() -> list[str]:
     """``--threads`` when a CPU cap applies to this process, else empty.
 
@@ -285,6 +303,9 @@ _OPTIONAL_FLAGS: dict[str, _OptionalFlag] = {
     "--mmproj": _OptionalFlag(1, "images are not read"),
     "--n-cpu-moe": _OptionalFlag(1, "expert layers stay on the GPU"),
     "--cpu-moe": _OptionalFlag(0, "expert layers stay on the GPU"),
+    FLAG_MOE_CACHE_MIB: _OptionalFlag(1, "no expert cache sits on the GPU"),
+    FLAG_CACHE_REUSE: _OptionalFlag(1, "a resent prompt is reprocessed after its first change"),
+    FLAG_NO_WEBUI: _OptionalFlag(0, "the engine serves its web page"),
     _FLAG_THREADS: _OptionalFlag(1, "the engine picks its own thread count"),
     "--jinja": _OptionalFlag(0, "the model's chat template is not applied"),
     "--reasoning-format": _OptionalFlag(1, "reasoning text stays in the answer"),
@@ -365,9 +386,12 @@ def build_server_argv(
     flash_attn: str | None = None,
     cache_type: str | None = None,
     batch_size: int | None = None,
+    ubatch_size: int | None = None,
     no_mmap: bool = False,
     cpu_moe: bool = False,
     n_cpu_moe: int | None = None,
+    moe_cache_mib: int | None = None,
+    cache_reuse: int | None = None,
     memory_endpoint: bool = False,
     fit_target_mib: tuple[int, ...] = (),
     kv_unified_per_slot: int | None = None,
@@ -389,6 +413,9 @@ def build_server_argv(
     at that window. Every argv carries ``--no-context-shift`` when the binary's
     ``--help`` lists it. ``cache_ram_mib`` and ``ctx_checkpoints`` bound the engine's
     prompt cache and the context checkpoints of each slot; each stays absent when unset.
+    ``ubatch_size`` raises only ``--ubatch-size``; ``batch_size`` raises both. The expert
+    cache flag follows an expert offload only, and ``cache_reuse`` is one chunk size.
+    Every argv carries ``--no-webui`` when the binary's ``--help`` lists it.
     """
     argv = [
         str(binary),
@@ -409,6 +436,8 @@ def build_server_argv(
     optional += _attention_args(flash_attn, cache_type)
     if batch_size is not None:
         optional += [FLAG_BATCH_SIZE, str(batch_size), FLAG_UBATCH_SIZE, str(batch_size)]
+    elif ubatch_size is not None:
+        optional += [FLAG_UBATCH_SIZE, str(ubatch_size)]
     if mmproj is not None:  # vision: the CLIP/mtmd projector sidecar
         optional += ["--mmproj", str(mmproj)]
     if device_names:
@@ -442,5 +471,7 @@ def build_server_argv(
     optional += [FLAG_NO_CONTEXT_SHIFT]
     optional += list(spec.extra_args)
     optional += [FLAG_SSE_PING, SSE_PING_SECONDS]
+    offloads_experts = cpu_moe or n_cpu_moe is not None
+    optional += _reuse_and_ui_args(moe_cache_mib if offloads_experts else None, cache_reuse)
     _require_rank_pooling(binary, spec)
     return argv + _drop_unlisted_flags(binary, optional)

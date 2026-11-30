@@ -171,6 +171,7 @@ def estimate_instance_footprint(
     mmproj_path: Path | None = None,
     tensor_split: tuple[int, ...] = (),
     batch_size: int | None = None,
+    ubatch_size: int | None = None,
     expert_offload: tuple[str, ...] = (),
 ) -> GgufVramEstimate:
     """gguf-parser's UMA-aware footprint for one llama-server instance.
@@ -179,7 +180,8 @@ def estimate_instance_footprint(
     with) so gguf-parser reports the real per-device breakdown; without it the
     estimate is single-device and the per-GPU peak that actually OOMs is invisible.
     Pass *batch_size* when the launch raises ``--batch-size``/``--ubatch-size``
-    (pooled embed/rerank), so the compute-buffer estimate matches the launch.
+    (pooled embed/rerank), so the compute-buffer estimate matches the launch. Pass
+    *ubatch_size* when the launch raises only ``--ubatch-size`` (chat on a discrete card).
 
     With an *mmproj_path* the discrete-GPU number is corrected: gguf-parser's
     nonuma merge overcharges a multimodal projector by roughly 10 GiB of compute
@@ -202,6 +204,7 @@ def estimate_instance_footprint(
             mmproj.stat().st_mtime_ns if mmproj is not None else 0,
             tensor_split,
             batch_size,
+            ubatch_size,
             expert_offload,
         )
 
@@ -262,6 +265,7 @@ def _cached_footprint(
     _mmproj_mtime_ns: int,
     tensor_split: tuple[int, ...],
     batch_size: int | None,
+    ubatch_size: int | None,
     expert_offload: tuple[str, ...],
 ) -> GgufVramEstimate:
     """Memoised gguf-parser run keyed on engine + path + mtime + sizing.
@@ -280,6 +284,7 @@ def _cached_footprint(
         mmproj=mmproj,
         tensor_split=tensor_split,
         batch_size=batch_size,
+        ubatch_size=ubatch_size,
         expert_offload=expert_offload,
     )
     return _parse_estimate(
@@ -300,6 +305,7 @@ def estimator_argv(
     mmproj: str | None,
     tensor_split: tuple[int, ...],
     batch_size: int | None,
+    ubatch_size: int | None = None,
     expert_offload: tuple[str, ...] = (),
 ) -> list[str]:
     """The gguf-parser command line for one instance's sizing parameters.
@@ -337,6 +343,8 @@ def estimator_argv(
         # Pooled embed/rerank launch with --batch-size/--ubatch-size raised to the
         # context; the default ubatch (512) would under-estimate their compute buffer.
         argv += [FLAG_BATCH_SIZE, str(batch_size), FLAG_UBATCH_SIZE, str(batch_size)]
+    elif ubatch_size is not None:
+        argv += [FLAG_UBATCH_SIZE, str(ubatch_size)]
     if tensor_split:
         # The split proportions are gguf-parser's only signal for the device count,
         # so it returns one ``vrams[]`` entry per GPU instead of a single total.
