@@ -8,12 +8,15 @@ from pathlib import Path
 import httpx
 import pytest
 
+from lilbee.core.config import cfg
 from lilbee.providers import gguf_meta
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.client import LlamaServerClient
+from lilbee.providers.fleet.engines.ik_llama import IK_LLAMA
 from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.engines.mistral import MISTRAL
+from lilbee.providers.fleet.engines.mlx import MLX
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.roles import WorkerRole
 
@@ -28,6 +31,10 @@ _MESSAGES = [{"role": "user", "content": "hi"}]
 
 
 def _sent(file_sampling, options) -> dict:
+    return _sent_to(MISTRAL, file_sampling, options)
+
+
+def _sent_to(engine, file_sampling, options) -> dict:
     bodies: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -38,7 +45,7 @@ def _sent(file_sampling, options) -> dict:
         "http://gpu0",
         "m",
         http=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0"),
-        profile=MISTRAL.request_profile(WorkerRole.CHAT),
+        profile=engine.request_profile(WorkerRole.CHAT),
         file_sampling=file_sampling,
     )
     client._needs_alternation = False
@@ -73,6 +80,11 @@ class TestReadingTheFile:
         meta = {"sampling_temperature": "hot", "sampling_top_k": "5"}
         assert gguf_meta.file_sampling_options(meta) == {"top_k": 5}
 
+    @pytest.mark.parametrize("bad", ["inf", "-inf", "nan"])
+    @pytest.mark.parametrize("field", list(gguf_meta.SAMPLING_OPTION_TYPES))
+    def test_a_value_that_is_not_finite_is_left_out(self, field, bad) -> None:
+        assert gguf_meta.file_sampling_options({field: bad, "sampling_top_k": "5"}) == {"top_k": 5}
+
 
 class TestTheBody:
     def test_the_file_values_fill_a_request_with_no_sampling_field(self) -> None:
@@ -88,11 +100,35 @@ class TestTheBody:
         assert body["top_k"] == 40
         assert body["top_p"] == 0.9
 
-    def test_a_user_setting_wins_over_the_file(self) -> None:
-        # The dispatch layer merges the user settings into the options before the client.
-        body = _sent(gguf_meta.file_sampling_options(_FILE), {"top_p": 0.5, "repeat_penalty": 1.0})
+    def test_a_user_setting_wins_over_the_file(self, monkeypatch) -> None:
+        """The options come from the config path the dispatch layer uses for a request."""
+        monkeypatch.setattr(cfg, "top_p", 0.5)
+        monkeypatch.setattr(cfg, "repeat_penalty", 1.0)
+        body = _sent(gguf_meta.file_sampling_options(_FILE), cfg.generation_options())
         assert body["top_p"] == 0.5
-        assert body["repeat_penalty"] == 1.0
+        assert body["repetition_penalty"] == 1.0
+        assert body["top_k"] == 5
+
+    def test_the_file_repeat_penalty_goes_out_under_the_name_mistral_reads(self) -> None:
+        body = _sent(gguf_meta.file_sampling_options(_FILE), {})
+        assert body["repetition_penalty"] == 1.2
+        assert "repeat_penalty" not in body
+
+
+@pytest.mark.parametrize(
+    ("engine", "name"),
+    [
+        pytest.param(MISTRAL, "repetition_penalty", id="mistral.rs"),
+        pytest.param(MLX, "repetition_penalty", id="mlx-lm"),
+        pytest.param(LLAMA, "repeat_penalty", id="llama.cpp"),
+        pytest.param(IK_LLAMA, "repeat_penalty", id="ik_llama.cpp"),
+    ],
+)
+def test_a_request_repeat_penalty_goes_out_under_the_name_each_engine_reads(engine, name) -> None:
+    other = "repeat_penalty" if name == "repetition_penalty" else "repetition_penalty"
+    body = _sent_to(engine, {}, {"repeat_penalty": 1.3})
+    assert body[name] == 1.3
+    assert other not in body
 
     def test_a_file_with_no_keys_sends_nothing_new(self) -> None:
         body = _sent({}, {})

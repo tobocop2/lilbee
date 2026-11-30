@@ -11,6 +11,7 @@ import enum
 import hashlib
 import json
 import logging
+import math
 import os
 import subprocess
 import threading
@@ -242,7 +243,10 @@ def file_sampling_options(meta: dict[str, str] | None) -> dict[str, float | int]
         if raw is None:
             continue
         try:
-            options[option] = float(raw) if kind is float else int(float(raw))
+            number = float(raw)
+            if not math.isfinite(number):
+                raise ValueError(raw)
+            options[option] = number if kind is float else int(number)
         except ValueError:
             log.debug("Ignoring unreadable GGUF sampling value %s=%r", field_name, raw)
     return options
