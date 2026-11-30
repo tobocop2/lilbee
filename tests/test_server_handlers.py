@@ -3992,6 +3992,32 @@ class TestModelsCatalog:
 
     @patch(
         "lilbee.server.handlers.models.available_memory_for_fit",
+        return_value=FitBudget(8 * 1024**3),
+    )
+    async def test_hidden_list_follows_the_max_fit_filter(self, _mock_mem, mock_svc, monkeypatch):
+        """A hidden row that the fit filter drops is not reported; one that passes it is."""
+        from dataclasses import replace
+
+        from lilbee.catalog import query
+        from lilbee.catalog.types import ModelFormat
+        from tests.conftest import make_test_catalog_model
+
+        mock_svc.registry.list_installed.return_value = []
+        mlx = replace(
+            make_test_catalog_model(name="MlxPick", featured=True, size_gb=20.0),
+            formats=frozenset({ModelFormat.MLX}),
+        )
+        gguf = make_test_catalog_model(name="GgufPick", featured=True, size_gb=2.0)
+        monkeypatch.setattr(query, "get_picks", lambda **_: [mlx, gguf])
+        dropped = await handlers.models_catalog(task="chat", featured=True, max_fit="fits")
+        assert (dropped.hidden, dropped.hidden_summary) == ([], "")
+        monkeypatch.setattr(query, "get_picks", lambda **_: [replace(mlx, size_gb=2.0), gguf])
+        kept = await handlers.models_catalog(task="chat", featured=True, max_fit="fits")
+        assert [h.hf_repo for h in kept.hidden] == ["test/MlxPick"]
+        assert kept.hidden_summary.startswith("1 hidden")
+
+    @patch(
+        "lilbee.server.handlers.models.available_memory_for_fit",
         return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
     )
     @patch("lilbee.server.handlers.models.get_catalog")

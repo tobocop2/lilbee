@@ -131,6 +131,8 @@ def get_catalog(
             if m.hf_repo not in pick_repos
         )
         hf_matches = list(islice(fit(filter(keep, rows)), wanted))
+    hidden_rows = [(m, h) for m, h in refused if keep(m)]
+    shown = {id(m) for m in fit(m for m, _ in hidden_rows)}
     window = page_window(len(leading), offset, limit)
     hf_page = hf_matches[window.rest_offset : window.rest_offset + window.rest_limit]
     return CatalogResult(
@@ -140,7 +142,7 @@ def get_catalog(
         models=leading[offset : offset + limit] + _sort_models(hf_page, sort),
         has_more=len(leading) + len(hf_matches) > offset + limit,
         truncated=scan.truncated,
-        hidden=tuple({h.hf_repo: h for m, h in refused if keep(m)}.values()),
+        hidden=tuple({h.hf_repo: h for m, h in hidden_rows if id(m) in shown}.values()),
     )
 
 

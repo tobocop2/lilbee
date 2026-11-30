@@ -3637,6 +3637,31 @@ class TestCatalogBrowseMcp:
             for i in range(count)
         ]
 
+    def test_browse_hidden_list_follows_the_max_fit_filter(
+        self, isolated_env, mock_svc, monkeypatch
+    ):
+        from dataclasses import replace
+
+        from lilbee.catalog import query
+        from lilbee.catalog.types import ModelFormat
+        from tests.conftest import make_test_catalog_model
+
+        mlx = replace(
+            make_test_catalog_model(name="MlxPick", featured=True, size_gb=20.0),
+            formats=frozenset({ModelFormat.MLX}),
+        )
+        gguf = make_test_catalog_model(name="GgufPick", featured=True, size_gb=2.0)
+        with mock.patch(
+            "lilbee.mcp_server.available_memory_for_fit", return_value=FitBudget(8 * 1024**3)
+        ):
+            monkeypatch.setattr(query, "get_picks", lambda **_: [mlx, gguf])
+            dropped = catalog_browse(task="chat", featured=True, max_fit="fits")
+            monkeypatch.setattr(query, "get_picks", lambda **_: [replace(mlx, size_gb=2.0), gguf])
+            kept = catalog_browse(task="chat", featured=True, max_fit="fits")
+        assert (dropped["hidden"], dropped["hidden_summary"]) == ([], "")
+        assert [h["hf_repo"] for h in kept["hidden"]] == ["test/MlxPick"]
+        assert kept["hidden_summary"].startswith("1 hidden")
+
     def test_a_browse_request_reads_at_most_24_headers(self, isolated_env, mock_svc, monkeypatch):
         from lilbee.catalog import compat
         from lilbee.catalog.header_probe import GgufHeader
