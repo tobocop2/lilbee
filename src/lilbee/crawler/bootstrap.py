@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib.util
 import os
 import re
 import shlex
@@ -82,11 +81,13 @@ _PROGRESS_LINE_RE = re.compile(
 
 
 def _bundled_browsers_path() -> Path | None:
-    """The browser folder inside the Playwright package, or None if the package is absent."""
-    spec = importlib.util.find_spec("playwright")
-    if spec is None or spec.origin is None:
+    """The browser folder next to the Playwright driver's CLI, or None if Playwright is absent."""
+    try:
+        from playwright._impl._driver import compute_driver_executable
+    except ImportError:
         return None
-    return Path(spec.origin).parent / "driver" / "package" / _BUNDLED_BROWSERS_DIR
+    _node, driver_cli = compute_driver_executable()
+    return Path(driver_cli).parent / _BUNDLED_BROWSERS_DIR
 
 
 def _default_browsers_path() -> Path:
