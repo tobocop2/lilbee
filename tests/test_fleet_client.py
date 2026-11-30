@@ -4957,6 +4957,18 @@ def test_the_mlx_server_gets_the_repeat_penalty_under_its_own_name(call) -> None
 
 
 @pytest.mark.parametrize("call", list(_CHAT_CALLS))
+def test_a_llama_engine_gets_a_request_min_p(call) -> None:
+    body = _body_sent_by(LLAMA, call, min_p=0.5)
+    assert body["min_p"] == 0.5
+
+
+@pytest.mark.parametrize("call", list(_CHAT_CALLS))
+def test_a_llama_engine_gets_no_sampling_field_nobody_set(call) -> None:
+    body = _body_sent_by(LLAMA, call)
+    assert not {"repeat_penalty", "min_p", "temperature", "top_p", "top_k"} & body.keys()
+
+
+@pytest.mark.parametrize("call", list(_CHAT_CALLS))
 def test_a_llama_engine_keeps_the_repeat_penalty_name(call) -> None:
     body = _body_sent_by(LLAMA, call, repeat_penalty=1.3)
     assert body["repeat_penalty"] == 1.3

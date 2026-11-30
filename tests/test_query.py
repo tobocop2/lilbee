@@ -1759,10 +1759,7 @@ class TestGenerationOptions:
         cfg.temperature = 0.7
         try:
             get_services().searcher.ask_raw("q")
-            assert mock_svc.provider.chat.call_args[1]["options"] == {
-                "temperature": 0.7,
-                "repeat_penalty": 1.1,
-            }
+            assert mock_svc.provider.chat.call_args[1]["options"] == {"temperature": 0.7}
         finally:
             cfg.temperature = None
 
