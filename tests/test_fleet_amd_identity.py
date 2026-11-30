@@ -766,6 +766,18 @@ class TestAPlaceholderDeviceBesideANamedDevice:
         tools["rocm-smi"] = _cards(*_placeholder_rows(name, _XTX_NAME)[:2])
         assert _loads(_fleet(name)) == _XTX_READING
 
+    def test_the_placeholder_after_the_named_device_takes_no_other_row(self, tools) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows("Unknown", _RAPHAEL))
+        assert _loads(_fleet(_6600_NAME, "AMD Unknown")) == [(70, 66), (None, None)]
+
+    def test_a_repeated_unknown_is_a_placeholder(self, tools) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows("Unknown Unknown", _RAPHAEL)[:2])
+        assert _loads(_fleet("AMD Unknown Unknown")) == _NO_READING
+
+    def test_a_first_word_that_only_starts_with_unknown_is_no_placeholder(self, tools) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows("Unknownish", _XTX_NAME)[:2])
+        assert _loads(_fleet("AMD Unknownish")) == _XTX_READING
+
 
 _NO_SUFFIX_TAILS = [
     "(NAVI31)",
