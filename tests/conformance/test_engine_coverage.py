@@ -36,6 +36,10 @@ MULTI_DEVICE_BACKENDS = {
     "openvino": {Device.CPU, Device.INTEL_IGPU, Device.INTEL_ARC, Device.NPU},
 }
 
+# An engine that installs the wheel of another engine: the pack table lists that wheel under the
+# other engine's name.
+PACK_ENGINE_OF = {"openvino": "llama.cpp"}
+
 Cell = tuple[str, str]
 Manifests = Mapping[str, Mapping[str, Mapping[str, Any]]]
 
@@ -87,8 +91,11 @@ def own_cells(
 
 
 def row_cells(rows: Iterable[CoverageRow]) -> set[Cell]:
-    """The (engine, cell) pairs the rows name, preset rows apart."""
-    return {(r.engine, r.cell) for r in rows if r.cell != PRESET_CELL}
+    """The (engine, cell) pairs the rows name, and the wheel's engine for each, preset rows apart."""
+    named = [r for r in rows if r.cell != PRESET_CELL]
+    return {(r.engine, r.cell) for r in named} | {
+        (PACK_ENGINE_OF.get(r.engine, r.engine), r.cell) for r in named
+    }
 
 
 def uncovered(shipped: set[Cell], rows: Iterable[CoverageRow]) -> list[Cell]:
@@ -321,7 +328,7 @@ def route_of(
     """The route the code gives a row's engine: a preset, a pack, a user install or neither."""
     if row.cell == PRESET_CELL:
         return Route.PRESET
-    if (row.engine, row.cell) in pack_cells(manifests):
+    if (PACK_ENGINE_OF.get(row.engine, row.engine), row.cell) in pack_cells(manifests):
         return Route.PACK
     adapter = adapters[EngineName(row.engine)]
     return Route.USER_INSTALLED if isinstance(adapter, UserInstalled) else Route.UNPUBLISHED
@@ -360,8 +367,25 @@ def test_every_route_value_is_used() -> None:
 
 
 def test_every_pack_cell_has_a_pack_row() -> None:
-    packed = {(r.engine, r.cell) for r in COVERAGE_ROWS if r.route is Route.PACK}
+    packed = {
+        (PACK_ENGINE_OF.get(r.engine, r.engine), r.cell)
+        for r in COVERAGE_ROWS
+        if r.route is Route.PACK
+    }
     assert packed == pack_cells(MANIFESTS)
+
+
+def test_the_wheel_engine_of_each_mapped_engine_holds_the_cell_its_pin_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert PACK_ENGINE_OF
+    host = _best_host(HostOS.LINUX, HostArch.X86_64)
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: host)
+    for engine, wheel_engine in PACK_ENGINE_OF.items():
+        named = set(install_pin(engine)["platforms"])
+        held = {key for cells in MANIFESTS[wheel_engine].values() for key in cells}
+        assert named
+        assert named <= held
 
 
 def test_a_pack_route_on_a_cell_outside_the_pack_table_is_named() -> None:
@@ -393,7 +417,7 @@ def test_the_install_path_refuses_each_row_that_has_no_pack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     refused = [r for r in COVERAGE_ROWS if r.route in (Route.UNPUBLISHED, Route.USER_INSTALLED)]
-    assert {r.engine for r in refused} == {"mlx", "openvino", "ovms", "lemonade"}
+    assert {r.engine for r in refused} == {"mlx", "ovms", "lemonade"}
     assert {install_refusal(r, monkeypatch) for r in refused} == {"NoPublishedPackError"}
 
 
@@ -403,6 +427,14 @@ def test_the_install_path_accepts_each_pack_row_it_can_run_here(
     accepted = [r for r in COVERAGE_ROWS if r.route is Route.PACK and r.cell == LINUX_CPU]
     assert {r.engine for r in accepted} == {"ik_llama.cpp", "llama.cpp", "mistral.rs", "tei"}
     assert {install_refusal(r, monkeypatch) for r in accepted} == {""}
+
+
+def test_the_install_path_accepts_each_openvino_pack_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [r for r in COVERAGE_ROWS if r.engine == "openvino"]
+    assert {r.route for r in rows} == {Route.PACK}
+    assert {install_refusal(r, monkeypatch) for r in rows} == {""}
 
 
 def test_a_row_that_claims_a_pack_for_an_engine_with_none_is_refused_by_the_install_path(
