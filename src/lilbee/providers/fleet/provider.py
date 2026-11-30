@@ -65,7 +65,7 @@ from lilbee.providers.fleet.contract import (
     decoded_launches,
     vision_slots_cover,
 )
-from lilbee.providers.fleet.engines.base import EngineAdapter
+from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile
 from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.gpu_env import (
     CUDA_VISIBLE_VAR,
@@ -734,6 +734,24 @@ def _retry_on_other_replica(
         return retry_result
     finally:
         retry.release()
+
+
+def _file_sampling_of(
+    profile: RequestProfile, role: WorkerRole, launch: InstanceLaunch
+) -> dict[str, float | int]:
+    """The model file's sampling values, for a chat engine that does not apply them itself.
+
+    Read once when the client is built, so a request never reads the header.
+    """
+    if role is not WorkerRole.CHAT or profile.applies_file_sampling:
+        return {}
+    from lilbee.providers.engine_params import resolve_model_path
+    from lilbee.providers.gguf_meta import file_sampling_options, read_gguf_metadata
+
+    try:
+        return file_sampling_options(read_gguf_metadata(resolve_model_path(launch.model)))
+    except ProviderError:
+        return {}
 
 
 def _output_log_of(engine: EngineAdapter, launch: InstanceLaunch, swap_log: Path) -> Path:
@@ -2316,6 +2334,7 @@ class FleetProvider:
                     engine_log=_output_log_of(engine, launch, swap.log_path),
                     model_ref=launch.model,
                     profile=profile,
+                    file_sampling=_file_sampling_of(profile, role, launch),
                     load=functools.partial(load_role, role),
                 )
                 for launch in role_launches

@@ -161,6 +161,11 @@ class RequestProfile:
     """True when the engine reads the ``cache_prompt`` field of a chat body; others never get it."""
     option_names: Mapping[str, str] = field(default_factory=dict)
     """The name this engine reads for a chat option, by lilbee's name; others keep theirs."""
+    applies_file_sampling: bool = True
+    """True when the engine fills a sampling field a request leaves out from the model file.
+
+    When False, the client reads the file's ``general.sampling.*`` values and sends them.
+    """
     takes_seed: bool = False
     """True when the engine reads ``seed``; others never get a seed that lilbee chose."""
     rerank_fields: Mapping[str, Any] = field(default_factory=dict)
