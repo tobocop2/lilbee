@@ -3,12 +3,14 @@
 import heapq
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
+from functools import partial
 from itertools import islice
 from typing import Any
 
 from huggingface_hub.utils import HFValidationError, validate_repo_id
 
 from lilbee.catalog import runnable
+from lilbee.catalog.compat import LAYOUT_PROBE_WORKERS
 from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.models import (
     CatalogModel,
@@ -81,6 +83,7 @@ def get_catalog(
     installed: bool | None = None,
     featured: bool | None = None,
     fit_filter: Callable[[CatalogModel], bool] | None = None,
+    warm_fit: Callable[[Sequence[CatalogModel]], None] | None = None,
     sort: CatalogSort = CatalogSort.FEATURED,
     limit: int = 20,
     offset: int = 0,
@@ -91,7 +94,8 @@ def get_catalog(
     Filters apply before paging, so *offset* counts matching rows and
     ``has_more`` means another match exists. A page that ends inside the picks
     makes no HuggingFace request. The browse total is unknown because
-    HuggingFace exposes no count, so it is None.
+    HuggingFace exposes no count, so it is None. *warm_fit* gets each batch of rows
+    just before *fit_filter* checks them, so their layouts are read at once.
     """
     all_picks = get_picks(hf_client=hf_client)
     host, offers = runnable.session_host(), default_offers()
@@ -102,13 +106,15 @@ def get_catalog(
         search=search,
         size=size,
         installed_filter=_installed_filter(installed, model_manager),
-        fit_filter=fit_filter,
         featured=featured,
     )
-    leading = _sort_models([m for m in picks if keep(m)], sort)
+    fit = partial(_fit_stage, fit_filter=fit_filter, warm_fit=warm_fit)
+    leading = _sort_models(list(fit(m for m in picks if keep(m))), sort)
     if not featured:
         engine_rows = _engine_rows(offers, hf_client=hf_client)
-        leading += [m for m in _runnable_rows(engine_rows, host, offers, refused) if keep(m)]
+        leading += list(
+            fit(m for m in _runnable_rows(engine_rows, host, offers, refused) if keep(m))
+        )
     wanted = offset + limit + 1 - len(leading)
     hf_matches: list[CatalogModel] = []
     scan = _HfScan(
@@ -124,7 +130,7 @@ def get_catalog(
             for m in _runnable_rows(scan.rows(), host, offers, refused)
             if m.hf_repo not in pick_repos
         )
-        hf_matches = list(islice(filter(keep, rows), wanted))
+        hf_matches = list(islice(fit(filter(keep, rows)), wanted))
     window = page_window(len(leading), offset, limit)
     hf_page = hf_matches[window.rest_offset : window.rest_offset + window.rest_limit]
     return CatalogResult(
@@ -230,13 +236,30 @@ def _installed_filter(
     return lambda m: ((m.hf_repo, m.format) in keys) == installed
 
 
+def _fit_stage(
+    rows: Iterable[CatalogModel],
+    *,
+    fit_filter: Callable[[CatalogModel], bool] | None,
+    warm_fit: Callable[[Sequence[CatalogModel]], None] | None,
+) -> Iterator[CatalogModel]:
+    """Rows that pass *fit_filter*, with the layouts of each batch read at once by *warm_fit*."""
+    if fit_filter is None:
+        yield from rows
+    elif warm_fit is None:
+        yield from filter(fit_filter, rows)
+    else:
+        source = iter(rows)
+        while batch := list(islice(source, LAYOUT_PROBE_WORKERS)):
+            warm_fit(batch)
+            yield from filter(fit_filter, batch)
+
+
 def _row_filter(
     *,
     task: ModelTask | None,
     search: str,
     size: CatalogSize | None,
     installed_filter: Callable[[CatalogModel], bool] | None,
-    fit_filter: Callable[[CatalogModel], bool] | None,
     featured: bool | None,
 ) -> Callable[[CatalogModel], bool]:
     """Row predicate that passes a row only when it passes every requested filter."""
@@ -247,7 +270,8 @@ def _row_filter(
         lambda m: size is None or size_bucket(m.params) == size,
         lambda m: featured is None or m.featured == featured,
     ]
-    checks.extend(f for f in (installed_filter, fit_filter) if f is not None)
+    if installed_filter is not None:
+        checks.append(installed_filter)
     return lambda m: all(check(m) for check in checks)
 
 

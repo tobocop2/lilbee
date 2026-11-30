@@ -58,7 +58,7 @@ from lilbee.runtime.hardware import (
     family_size_variants,
     fit_for_size,
     make_fit_filter,
-    size_bytes_of,
+    make_fit_warmup,
 )
 from lilbee.runtime.progress import SseEvent
 from lilbee.server.handlers.sse import SseStream, sse_done, sse_error, sse_event
@@ -413,12 +413,9 @@ def _build_native_entries(
     families_by_repo: dict[str, ModelFamily],
 ) -> list[CatalogEntryResponse]:
     """The response rows for *enriched*; reads GGUF headers, so run it off the event loop."""
-    if budget is not None:
-        probes.prefetch(
-            (e.hf_repo, e.gguf_filename)
-            for e in enriched
-            if budget.needs_layout(size_bytes_of(e.size_gb))
-        )
+    warm = make_fit_warmup(budget, probes.prefetch)
+    if warm is not None:
+        warm(enriched)
     return [
         _build_catalog_entry(e, budget=budget, probes=probes, families_by_repo=families_by_repo)
         for e in enriched
@@ -550,6 +547,7 @@ async def models_catalog(
             installed=installed,
             featured=featured,
             fit_filter=make_fit_filter(parsed_max_fit, budget, probes.of_model),
+            warm_fit=make_fit_warmup(budget, probes.prefetch),
             sort=parsed_sort,
             limit=window.rest_limit,
             offset=window.rest_offset,

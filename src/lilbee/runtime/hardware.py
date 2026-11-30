@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 
 from cachetools import TTLCache, cached
 from pydantic import BaseModel
@@ -129,6 +129,41 @@ def make_fit_filter(
         return level is None or FIT_RANK[level] <= worst_rank
 
     return keep
+
+
+class _LayoutFile(Protocol):
+    """A catalog row that names one GGUF file and its size."""
+
+    @property
+    def hf_repo(self) -> str: ...
+
+    @property
+    def gguf_filename(self) -> str: ...
+
+    @property
+    def size_gb(self) -> float: ...
+
+
+def make_fit_warmup(
+    budget: FitBudget | None,
+    prefetch: Callable[[Iterable[tuple[str, str]]], None],
+) -> Callable[[Iterable[_LayoutFile]], None] | None:
+    """Reader of the layouts that *budget* needs for a batch of rows, or None without a budget.
+
+    Only a row inside the layout window is read, so the batch reads at once what the
+    fit check would otherwise read one row at a time.
+    """
+    if budget is None:
+        return None
+
+    def warm(rows: Iterable[_LayoutFile]) -> None:
+        prefetch(
+            (row.hf_repo, row.gguf_filename)
+            for row in rows
+            if row.size_gb > 0 and budget.needs_layout(size_bytes_of(row.size_gb))
+        )
+
+    return warm
 
 
 def available_memory_for_fit() -> FitBudget | None:

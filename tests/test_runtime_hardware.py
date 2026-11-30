@@ -210,8 +210,30 @@ def test_headroom_figure_outside_the_layout_window_equals_the_credited_base(
 def test_budget_does_not_probe_without_offload(headroom: int) -> None:
     reads: list[ExpertLayout] = []
     budget = FitBudget(device_bytes=8 * _GB, offload_headroom_bytes=headroom)
-    level = fit_for_size(20.0, budget, _layout(ExpertLayout.SPARSE, reads))
-    assert (level, reads) == (FitLevel.WONT_RUN, [])
+    level = fit_for_size(7.5, budget, _layout(ExpertLayout.SPARSE, reads))
+    assert (level, reads) == (FitLevel.TIGHT, [])
+
+
+def test_fit_warmup_reads_only_rows_inside_the_window() -> None:
+    from lilbee.runtime.hardware import make_fit_warmup
+
+    asked: list[tuple[str, str]] = []
+    warm = make_fit_warmup(_OFFLOAD_BUDGET, lambda files: asked.extend(files))
+    assert warm is not None
+    rows = [
+        make_test_catalog_model(hf_repo="a/in", gguf_filename="in.gguf", size_gb=20.0),
+        make_test_catalog_model(hf_repo="a/small", gguf_filename="small.gguf", size_gb=2.0),
+        make_test_catalog_model(hf_repo="a/huge", gguf_filename="huge.gguf", size_gb=90.0),
+        make_test_catalog_model(hf_repo="a/none", gguf_filename="none.gguf", size_gb=0.0),
+    ]
+    warm(rows)
+    assert asked == [("a/in", "in.gguf")]
+
+
+def test_fit_warmup_needs_a_budget() -> None:
+    from lilbee.runtime.hardware import make_fit_warmup
+
+    assert make_fit_warmup(None, lambda files: None) is None
 
 
 def test_budget_cpu_only_host_gives_no_credit(monkeypatch) -> None:
