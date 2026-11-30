@@ -338,6 +338,8 @@ _RELOAD_KEY_VALUES: dict[str, object] = {
     "reranker_type": "llm",
     "chunk_size": 256,
     "gpu_memory_fraction": 0.5,
+    "usable_vram_fraction": 0.7,
+    "system_memory_reserve_gb": 2.0,
     "ocr": "off",
 }
 _OTHER_KEY_VALUES: dict[str, object] = {"top_k": 3, "placement": '{"chat": {"devices": [0]}}'}
