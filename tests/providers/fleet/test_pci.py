@@ -6,6 +6,8 @@ import pytest
 
 from lilbee.providers.fleet.pci import PciAddress
 
+NO_BREAK_SPACE = chr(0xA0)
+
 
 class TestParse:
     @pytest.mark.parametrize(
@@ -17,10 +19,16 @@ class TestParse:
             pytest.param("00000000:01:00.0", "0000:01:00.0", id="nvidia-smi-eight-digit-domain"),
             pytest.param("10000:e0:06.0", "10000:e0:06.0", id="vmd-domain-wider-than-four"),
             pytest.param("  0000:03:00.0\n", "0000:03:00.0", id="surrounding-space"),
+            pytest.param("ffffffff:ff:1f.7", "ffffffff:ff:1f.7", id="every-field-at-its-limit"),
         ],
     )
     def test_accepted_forms_have_one_written_form(self, text: str, written: str) -> None:
         assert str(PciAddress.parse(text)) == written
+
+    def test_a_no_break_space_around_the_text_is_stripped(self) -> None:
+        padded = f"{NO_BREAK_SPACE}0000:03:00.0{NO_BREAK_SPACE}"
+
+        assert str(PciAddress.parse(padded)) == "0000:03:00.0"
 
     @pytest.mark.parametrize(
         "text",
@@ -31,6 +39,8 @@ class TestParse:
             pytest.param("0000:01:00.8", id="function-above-seven"),
             pytest.param("0000:01:20.0", id="device-above-1f"),
             pytest.param("0000:1:00.0", id="one-digit-bus"),
+            pytest.param("0:01:00.0", id="one-digit-domain"),
+            pytest.param("00:01:00.0", id="two-digit-domain"),
             pytest.param("000:01:00.0", id="three-digit-domain"),
             pytest.param("000000000:01:00.0", id="nine-digit-domain"),
             pytest.param("0000:0g:00.0", id="not-hex"),
@@ -56,6 +66,12 @@ class TestParse:
 
 
 class TestRange:
+    def test_a_value_at_every_upper_limit_builds(self) -> None:
+        limit = PciAddress(0xFFFF_FFFF, 0xFF, 0x1F, 7)
+
+        assert limit == PciAddress.parse("ffffffff:ff:1f.7")
+        assert str(limit) == "ffffffff:ff:1f.7"
+
     @pytest.mark.parametrize(
         ("field", "args"),
         [

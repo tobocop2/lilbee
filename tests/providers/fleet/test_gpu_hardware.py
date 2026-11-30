@@ -383,6 +383,24 @@ class TestInstalledGpus:
             PciAddress.parse("0000:02:00.0"),
         ]
 
+    def test_a_non_display_device_before_a_card_does_not_end_the_walk(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A bridge or network device sorts before the card, as on a real host."""
+        _write_pci_device(
+            tmp_path, "0000:00:1f.0", class_code=NETWORK_CONTROLLER_CLASS, vendor="0x8086"
+        )
+        _write_pci_device(
+            tmp_path, "0000:01:00.0", class_code=VGA_CONTROLLER_CLASS, vendor="0x10de"
+        )
+        monkeypatch.setattr(gpu_hardware.sys, "platform", "linux")
+        monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
+
+        assert gpu_hardware.installed_gpus() == (
+            gpu_hardware.InstalledGpu(NVIDIA, PciAddress.parse("0000:01:00.0")),
+        )
+        assert gpu_hardware.installed_gpu_counts() == {NVIDIA: 1}
+
     def test_a_card_with_no_driver_is_not_listed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
