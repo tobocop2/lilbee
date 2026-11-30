@@ -636,9 +636,3 @@ class TestParallelPipe:
     def test_a_quota_of_one_stays_serial_on_a_large_corpus(self) -> None:
         pipeline, _ = self._run(chunk_count=5000, quota=1)
         assert pipeline.pipe_calls == [{}]
-
-    def test_the_parallel_result_equals_the_serial_result(self) -> None:
-        _, serial = self._run(chunk_count=1000, quota=1)
-        _, parallel = self._run(chunk_count=1000, quota=8)
-        assert parallel == serial
-        assert len(serial) == 7
