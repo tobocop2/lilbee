@@ -307,6 +307,21 @@ only_venv_python() {  # call...
   only_venv_python '-m pip install --require-hashes --force-reinstall -r ' '-m build --wheel --no-isolation ' '-m wheel tags ' '-m zipfile -l ' 'tools/wheel-build/check_tei_wheel.py ' '-m venv check-venv'
 }
 
+@test "a CUDA cell installs the decoders of the PTX check before the check" {
+  cuda
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  grep -qF -- '-m pip install --require-hashes --force-reinstall -r tools/wheel-build/tei-check-tools.constraints | ' "${PYTHON_LOG}"
+  [ "$(grep -n 'tei-check-tools.constraints' "${PYTHON_CALLS}" | cut -d: -f1)" -lt "$(grep -n 'check_tei_wheel.py' "${PYTHON_CALLS}" | cut -d: -f1)" ]
+}
+
+@test "a CPU cell installs no decoder of the PTX check" {
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  run grep -F 'tei-check-tools.constraints' "${PYTHON_LOG}"
+  [ "$status" -eq 1 ]
+}
+
 @test "a wheel that lacks a licence is refused" {
   cuda
   local name

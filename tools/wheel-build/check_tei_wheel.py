@@ -84,7 +84,7 @@ def fatbin_ptx(router: bytes) -> tuple[bytes, list[str]]:
                 )
             except Exception as error:  # the decoders of zstandard and lz4 raise their own types
                 found.append(f"a compressed PTX entry of the router cannot be read: {error}")
-        at = router.find(FATBIN_MAGIC, at + len(FATBIN_MAGIC))
+        at = router.find(FATBIN_MAGIC, max(end, at + len(FATBIN_MAGIC)))
     return b"\n".join(texts), found
 
 
