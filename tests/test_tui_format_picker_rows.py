@@ -233,7 +233,7 @@ def test_a_format_other_than_the_default_reads_no_gguf_header(
     reads: list[str] = []
     monkeypatch.setattr(compat, "probe_header", lambda url: reads.append(url) or GgufHeader())
     model = replace(_model(), gguf_filename="big-Q4_K_M.gguf", size_gb=20.0)
-    format_rows(model, FitBudget(2 * _GIB, 16 * _GIB), LayoutProbes(make_hf_client()))
+    format_rows(model, FitBudget(2 * _GIB, 24 * _GIB), LayoutProbes(make_hf_client()))
     assert reads == [compat.hf_hub_url("acme/two", "big-Q4_K_M.gguf")]
 
 
