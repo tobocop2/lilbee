@@ -174,7 +174,13 @@ def _engine_gone(engine_dir: Path):
 def _watch_keep_warm(
     engine_dir: Path, monkeypatch: pytest.MonkeyPatch, server: HTTPServer, *steps
 ) -> list[int]:
-    """Run the real watch loop, one step per poll sleep; the unload count seen at each sleep."""
+    """Run the real watch loop, one step per poll sleep.
+
+    Returns the unload count at each sleep, then at exit.
+
+    The watch must end on the last step's poll: a step left over, or a sleep past the
+    last step, fails the run.
+    """
     clock = _Clock()
     seen: list[int] = []
 
@@ -187,6 +193,8 @@ def _watch_keep_warm(
 
     _sleep_runs(monkeypatch, *(_record(step) for step in steps))
     reaper_mod.watch(engine_dir, _held(engine_dir), poll_s=0, clock=clock)
+    assert len(seen) == len(steps)
+    seen.append(_unloads(server))
     return seen
 
 
@@ -213,12 +221,12 @@ def test_a_keep_warm_engine_unloads_once_after_the_idle_time(
         unload_server,
         _wait(299),  # the count starts at the first poll with no user
         _wait(1),
-        _wait(600),
-        lambda _c: _engine_gone(tmp_path)(),
     )
 
-    assert seen == [0, 0, 1, 1]  # one unload at 300 s, no repeat while unloaded
+    assert seen == [0, 0, 1]  # one unload at 300 s, and the watch ends with no poll after it
     assert stops == []  # the engine process stays up
+    assert not reaper_running(tmp_path)  # a bind starts a new reaper
+    assert list(tmp_path.glob("llama-swap.state.*"))  # the engine stays recorded
 
 
 def test_a_user_who_joins_mid_count_cancels_the_unload_and_resets_the_count(
@@ -241,7 +249,6 @@ def test_a_user_who_joins_mid_count_cancels_the_unload_and_resets_the_count(
         _then(_wait(1000), _leaves),  # the user held it past the idle time
         _wait(299),
         _wait(1),
-        lambda _c: _engine_gone(tmp_path)(),
     )
 
     assert seen == [0, 0, 0, 0, 1]  # 300 s after the user left, not after the first idle poll
@@ -273,7 +280,6 @@ def test_a_user_who_binds_while_the_unload_waits_for_the_lock_restarts_the_count
         lambda _c: joined[0].release_and_check_last(),
         _wait(59),
         _wait(1),
-        lambda _c: _engine_gone(tmp_path)(),
     )
 
     assert seen == [0, 0, 0, 0, 1]  # a whole idle time after the binder left, not at once
@@ -290,7 +296,7 @@ def test_a_zero_marker_never_unloads(
         tmp_path, monkeypatch, unload_server, _wait(10**6), lambda _c: _engine_gone(tmp_path)()
     )
 
-    assert seen == [0, 0]
+    assert seen == [0, 0, 0]
     assert stops == []
 
 
@@ -307,7 +313,6 @@ def test_the_largest_marker_sets_the_idle_time(
         _wait(180),
         _wait(419),
         _wait(1),
-        lambda _c: _engine_gone(tmp_path)(),
     )
 
     assert seen == [0, 0, 0, 1]  # 600 s, not 180 s
@@ -327,7 +332,6 @@ def test_an_empty_marker_reads_as_the_default_idle_time(
         unload_server,
         _wait(default_s - 1),
         _wait(1),
-        lambda _c: _engine_gone(tmp_path)(),
     )
 
     assert seen == [0, 0, 1]
@@ -354,11 +358,9 @@ def test_a_refused_unload_is_tried_once_per_idle_window(
         _wait(1),  # the next polls wait out a whole idle window
         _wait(58),
         _wait(1),  # the second try, accepted
-        _wait(600),
-        lambda _c: _engine_gone(tmp_path)(),
     )
 
-    assert seen == [0, 1, 1, 1, 2, 2]
+    assert seen == [0, 1, 1, 1, 2]
     assert stops == []
 
 
