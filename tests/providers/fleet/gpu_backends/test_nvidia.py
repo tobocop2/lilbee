@@ -249,6 +249,20 @@ def test_readable_cards_leave_out_only_the_card_that_does_not_read(
     assert nvidia_mod.cards() == []
 
 
+def test_readable_cards_leave_out_a_row_that_does_not_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Smi(
+        monkeypatch,
+        cards=(
+            "0, GPU-a, 0000:00:00.0, 24576, 23552, n0\n"
+            "garbage\n"
+            "2, GPU-c, 0000:02:00.0, 8192, 8000, n2\n"
+        ),
+    )
+    assert [c.uuid for c in nvidia_mod.readable_cards()] == ["GPU-a", "GPU-c"]
+
+
 def test_sample_falls_back_to_empty_on_smi_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: ""))
     backend = NvidiaBackend()
