@@ -600,3 +600,18 @@ def test_launch_hermes_model_block_keeps_user_keys_and_drops_stale_base_url(tmp_
 def test_launch_hermes_replaces_string_form_model(tmp_path):
     config = _launch_hermes_over(tmp_path, {"model": "some-old-model"})
     assert config["model"]["provider"] == "lilbee"
+
+
+def test_hermes_prepare_leaves_the_model_block_alone_when_nothing_is_pinned(tmp_path, monkeypatch):
+    from lilbee.cli.launchers.hermes import HermesLauncher
+
+    _serve_ctx_on_port(monkeypatch, _SERVED_CTX)
+    monkeypatch.setattr(cfg, "chat_model", "")
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    user_model = {"default": "mine", "provider": "custom", "base_url": "http://user-host:1/v1"}
+    (home / "config.yaml").write_text(yaml.safe_dump({"model": user_model}), encoding="utf-8")
+
+    HermesLauncher(include_mcp=False).prepare(token=_TOKEN, port=_PORT, model_refs=[])
+
+    assert _hermes_config(tmp_path)["model"] == user_model
