@@ -82,6 +82,58 @@ def test_held_source_prints_as_the_tool_name() -> None:
     assert str(held.source) == "nvidia-smi"
 
 
+def test_held_counts_a_repeated_pid_once() -> None:
+    assert held_memory([1234, 1234], SMI) == held_memory({1234}, SMI)
+
+
+@pytest.mark.parametrize(
+    ("bus_id", "key"),
+    [
+        ("00000000:00:1E.0", "0000:00:1e.0"),
+        ("00000000:03:00.1", "0000:03:00.1"),
+        ("00000000:03:00.7", "0000:03:00.7"),
+        ("10000:E0:06.0", "10000:e0:06.0"),
+        ("0000000A:03:00.0", "000a:03:00.0"),
+    ],
+)
+def test_parse_reads_each_form_of_bus_id(bus_id: str, key: str) -> None:
+    assert parse_compute_apps(f"77, {bus_id}, 100\n") == {77: {key: 100 * MIB}}
+
+
+@pytest.mark.parametrize(
+    "bus_id",
+    [
+        "00000000:3:00.0",
+        "00000000:03:0.0",
+        "00000000:03:00.8",
+        "00000000:03:00.0x",
+        "00000000:003:00.0",
+        "00000000:03:000.0",
+        "00000000:03:00.10",
+        "x00000000:03:00.0",
+    ],
+)
+def test_parse_drops_a_malformed_bus_id(bus_id: str) -> None:
+    assert parse_compute_apps(f"77, {bus_id}, 100\n") == {}
+
+
+@pytest.mark.parametrize(
+    "bad_row",
+    ["5, 00000000:03:00.0", "5, 00000000:03:00.0, [N/A]", "x, 00000000:03:00.0, 10"],
+)
+def test_parse_keeps_the_rows_after_a_bad_row(bad_row: str) -> None:
+    text = f"{bad_row}\n77, 00000000:04:00.0, 100\n"
+    assert parse_compute_apps(text) == {77: {CARD_B: 100 * MIB}}
+
+
+# A superscript two and an Arabic-Indic five: str.isdigit() accepts both, int() rejects the first.
+@pytest.mark.parametrize("digit", [chr(0xB2), chr(0x665)])
+@pytest.mark.parametrize("field", ["pid", "memory"])
+def test_parse_drops_a_non_ascii_digit_without_raising(digit: str, field: str) -> None:
+    pid, used = (digit, "10") if field == "pid" else ("5", digit)
+    assert parse_compute_apps(f"{pid}, 00000000:03:00.0, {used}\n") == {}
+
+
 def test_held_none_when_pid_not_listed() -> None:
     assert held_memory({42}, SMI) is None
 
@@ -99,10 +151,10 @@ def test_held_none_for_no_pids() -> None:
 
 
 def test_probe_returns_the_printed_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, tuple[str, ...]]] = []
+    calls: list[tuple[str, tuple[str, ...], float]] = []
 
     def fake(tool: str, args: tuple[str, ...], timeout: float) -> tuple[str, int | None]:
-        calls.append((tool, tuple(args)))
+        calls.append((tool, tuple(args), timeout))
         return SMI, 0
 
     monkeypatch.setattr(pm, "run_tool", fake)
@@ -114,6 +166,7 @@ def test_probe_returns_the_printed_rows(monkeypatch: pytest.MonkeyPatch) -> None
                 "--query-compute-apps=pid,gpu_bus_id,used_memory",
                 "--format=csv,noheader,nounits",
             ),
+            5.0,
         )
     ]
 

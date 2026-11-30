@@ -17,6 +17,7 @@ from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.gpu_backends.base import run_tool
 
 _TOOL = "nvidia-smi"
+# The call always passes nounits, so a row with a units suffix (482 MiB) is dropped, not scaled.
 _ARGS = (
     "--query-compute-apps=pid,gpu_bus_id,used_memory",
     "--format=csv,noheader,nounits",
@@ -24,6 +25,8 @@ _ARGS = (
 _TIMEOUT_S = 5.0
 _FIELDS = 3
 # nvidia-smi prints an eight-digit domain (00000000:03:00.0); the kernel prints four digits.
+# ASCII only: str.isdigit() accepts a superscript digit that int() then rejects.
+_DIGITS = re.compile(r"[0-9]+")
 _BUS_ID = re.compile(r"([0-9a-f]+):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])", re.IGNORECASE)
 
 
@@ -54,7 +57,7 @@ def parse_compute_apps(text: str) -> dict[int, dict[str, int]]:
             continue
         pid, bus, used = parts
         address = _pci_address(bus)
-        if not pid.isdigit() or address is None or not used.isdigit():
+        if not _DIGITS.fullmatch(pid) or address is None or not _DIGITS.fullmatch(used):
             continue
         apps[int(pid)][address] += int(used) * MIB
     return {pid: dict(cards) for pid, cards in apps.items()}
