@@ -216,9 +216,7 @@ async def test_reply_rows_are_numbered_by_the_retrieved_list(svc):
     reply = await mcp_mod.ask(question="q")
     assert [r["citation_number"] for r in reply["sources"]] == [1, 2, 3]
     assert [r["citation_number"] for r in reply["cited_sources"]] == [2]
-    assert [(r["source"], r["citation_number"]) for r in reply["dropped_sources"]] == [
-        ("c.pdf", 3)
-    ]
+    assert [(r["source"], r["citation_number"]) for r in reply["dropped_sources"]] == [("c.pdf", 3)]
 
 
 async def test_the_retrieval_query_reaches_the_reply(svc):
