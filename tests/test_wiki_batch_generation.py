@@ -707,6 +707,36 @@ class TestBatchWikiSourceCitations:
         assert stats.citations_dropped_unverified == 0
 
 
+class TestBatchWikiSourceCutByBudget:
+    def test_a_wiki_page_source_cut_by_the_budget_is_not_counted_as_dropped(
+        self, stub_embedder, monkeypatch
+    ):
+        page = "wiki/summaries/p.md"
+        monkeypatch.setattr(
+            "lilbee.wiki.synthesis.truncate_chunks_to_budget",
+            lambda chunks, config, prompt_chars=None: [],
+        )
+        text = _section("Henry Ford", f"> {_EXCERPT}[^src1]\n") + _valid_citation_block(page)
+        stats = BuildStats()
+        page_chunk = _chunk(page, 0, "Unrelated page text.").model_copy(
+            update={"chunk_type": "wiki"}
+        )
+
+        generate_source_batch(
+            source=page,
+            entities=[_entity("henry-ford", "Henry Ford", [page])],
+            chunks=[page_chunk],
+            provider=_mock_batch_provider(text),
+            store=MagicMock(),
+            config=cfg,
+            extract_concepts=False,
+            written_concept_slugs={},
+            stats=stats,
+        )
+
+        assert stats.citations_dropped_unverified == 0
+
+
 class TestBatchSectionCitationRendering:
     """A section publishes only the footnotes that verified."""
 

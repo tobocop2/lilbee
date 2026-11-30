@@ -85,6 +85,34 @@ class TestGenerateStubPage:
         assert kwargs["source_names"] == ["a.md", "b.md"]
         assert {c.source for c in kwargs["chunks"]} == {"a.md", "b.md"}
 
+    def test_a_wiki_page_cut_by_the_budget_is_still_named_a_wiki_page(self):
+        """The names are read from every chunk gathered, before the budget keeps a prefix."""
+        page = "wiki/summaries/p.md"
+        save_stub_index({"ford": _stub("ford", (("a.md", 0), ("a.md", 1), (page, 0)))})
+        page_chunk = make_search_chunk(source=page, chunk_index=0).model_copy(
+            update={"chunk_type": "wiki"}
+        )
+        store = _store_with(
+            {
+                "a.md": [
+                    make_search_chunk(source="a.md", chunk_index=0),
+                    make_search_chunk(source="a.md", chunk_index=1),
+                ],
+                page: [page_chunk],
+            }
+        )
+        with (
+            patch(
+                "lilbee.wiki.lazy.truncate_chunks_to_budget",
+                lambda chunks, config, prompt_chars=None: [c for c in chunks if c.source == "a.md"],
+            ),
+            patch("lilbee.wiki.lazy.generate_page", return_value=Path("p.md")) as gen,
+        ):
+            generate_stub_page("ford", store, cfg)
+        kwargs = gen.call_args.kwargs
+        assert {c.source for c in kwargs["chunks"]} == {"a.md"}
+        assert kwargs["wiki_pages"] == {page}
+
     def test_a_source_named_by_id_is_read_and_cited_by_its_path(self):
         save_stub_index({"ford": _stub("ford", (("id-a", 0), ("gone-id", 0)))})
         store = _store_with({"a.md": [make_search_chunk(source="a.md", chunk_index=0)]})
