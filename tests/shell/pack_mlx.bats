@@ -94,7 +94,7 @@ unexpected_modes() {
   local mode
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  for mode in 666 600; do
+  for mode in 666 600 775; do
     chmod "${mode}" "${ROOT}/check/lilbee_engine_mlx/__init__.py"
     [ -n "$(unexpected_modes "${ROOT}/check")" ]
     chmod 644 "${ROOT}/check/lilbee_engine_mlx/__init__.py"
