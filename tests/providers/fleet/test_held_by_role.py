@@ -101,6 +101,27 @@ def test_an_unread_replica_in_the_middle_keeps_the_role_none() -> None:
     assert held == {WorkerRole.CHAT: None}
 
 
+def test_a_card_only_the_second_replica_holds_is_added_as_it_is() -> None:
+    first = HeldMemory({_CARD_A: 10}, MemorySource.NVIDIA_SMI)
+    second = HeldMemory({_CARD_B: 5}, MemorySource.NVIDIA_SMI)
+    both = HeldMemory({_CARD_A: 10, _CARD_B: 5}, MemorySource.NVIDIA_SMI)
+    assert _sum_held(first, second) == both
+
+
+def test_a_swap_group_with_no_launches_adds_no_role() -> None:
+    provider = FleetProvider()
+    provider._swaps[SwapGroup.CHAT] = _Swap({})  # type: ignore[assignment]
+    assert provider.held_by_role() == {}
+
+
+def test_a_launch_the_swap_did_not_start_does_not_hide_the_launches_after_it() -> None:
+    not_started, started = _launch(WorkerRole.CHAT, 0), _launch(WorkerRole.CHAT, 1)
+    reading = HeldMemory({_CARD_A: 7}, MemorySource.NVIDIA_SMI)
+    swap = _Swap({started.model_id: reading})
+    held = _provider(SwapGroup.CHAT, swap, [not_started, started]).held_by_role()
+    assert held == {WorkerRole.CHAT: reading}
+
+
 def test_a_role_not_launched_has_no_key_beside_a_role_with_none() -> None:
     chat, embed = _launch(WorkerRole.CHAT), _launch(WorkerRole.EMBED)
     swap = _Swap({chat.model_id: None})
