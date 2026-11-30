@@ -27,6 +27,8 @@ from lilbee.data.ingest.adaptive import (
 )
 from lilbee.providers.fleet import devices, gpu_hardware, gpu_stats, planning
 from lilbee.providers.fleet.devices import FleetDevice, visible_env
+from lilbee.providers.fleet.gpu_backends import UtilSample
+from lilbee.providers.fleet.gpu_backends.amd import AmdCard
 from lilbee.providers.fleet.gpu_stats import GpuStat, probe_gpu_stats
 from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.roles import WorkerRole
@@ -69,7 +71,11 @@ def host(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     def sample(_backend: str, wanted: frozenset[int]) -> dict[int, GpuStat]:
         return {p: GpuStat(p, 10, _card_free(p), 100 * GIB) for p in wanted}
 
+    def amd_cards() -> list[AmdCard]:
+        return [AmdCard("", UtilSample(0, 10, None, _card_free(0), 100 * GIB, _address(0)))]
+
     monkeypatch.setattr(gpu_stats, "_safe_sample", sample)
+    monkeypatch.setattr(gpu_stats, "_safe_amd_cards", amd_cards)
     monkeypatch.setattr(gpu_stats, "_safe_samples_by_address", _readings)
     monkeypatch.setattr(gpu_stats, "cuda_addresses", lambda: {i: _address(i) for i in range(8)})
     for var in ("CUDA_DEVICE_ORDER", "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES"):
@@ -350,7 +356,12 @@ def _hot_cards(host, fleet: list[FleetDevice]) -> Signals:
         for i in range(8)
     }
     named = {d.name: _address(d.index) for d in fleet}
+
+    def amd_cards() -> list[AmdCard]:
+        return [AmdCard("", UtilSample(0, 99, 90, _card_free(0), 100 * GIB, _address(0)))]
+
     host.setattr(gpu_stats, "_safe_sample", sample)
+    host.setattr(gpu_stats, "_safe_amd_cards", amd_cards)
     host.setattr(gpu_stats, "_safe_samples_by_address", lambda: hot)
     host.setattr(gpu_stats, "vulkan_addresses", lambda: named)
     host.setattr(psutil, "cpu_percent", lambda interval: 10.0)
@@ -385,18 +396,15 @@ def test_the_throttle_signal_leaves_the_figures_of_each_card_alone(host) -> None
     assert [s.temperature_c for s in stats.values()] == [None, None]
 
 
-@pytest.mark.parametrize("name", [_INTEL, _AMD], ids=["intel", "amd"])
-def test_a_vulkan_device_of_another_vendor_reads_nothing_by_its_vulkan_number(
-    host, name: str
-) -> None:
+def test_a_vulkan_intel_device_reads_nothing_by_its_vulkan_number(host) -> None:
     """The vendor tool's index is not the Vulkan number, and no address joins the two yet."""
 
     def by_index(_backend: str, _wanted: frozenset[int]) -> dict[int, GpuStat]:
         raise AssertionError("a Vulkan number must not name a vendor tool's card")
 
     host.setattr(gpu_stats, "_safe_sample", by_index)
-    host.setattr(gpu_stats, "vulkan_addresses", lambda: {name: _address(0)})
-    stats = probe_gpu_stats(_fleet(name))
+    host.setattr(gpu_stats, "vulkan_addresses", lambda: {_INTEL: _address(0)})
+    stats = probe_gpu_stats(_fleet(_INTEL))
     assert stats[0].utilization_pct is None
     assert stats[0].free_bytes == _VULKAN_FREE
 
