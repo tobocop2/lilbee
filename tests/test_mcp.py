@@ -3595,8 +3595,8 @@ class TestCatalogBrowseMcp:
         assert result["total"] == 3
 
     @staticmethod
-    def _browse_filter(monkeypatch, header):
-        """The fit filter catalog_browse hands to get_catalog on an offload host."""
+    def _browse_kwargs(monkeypatch, header):
+        """The keyword arguments catalog_browse hands to get_catalog on an offload host."""
         from lilbee.catalog import compat
         from lilbee.catalog.models import CatalogResult
 
@@ -3610,7 +3610,61 @@ class TestCatalogBrowseMcp:
             mock.patch("lilbee.catalog.query.get_catalog", return_value=empty) as get_catalog,
         ):
             catalog_browse(max_fit="fits")
-        return get_catalog.call_args.kwargs["fit_filter"]
+        return get_catalog.call_args.kwargs
+
+    @classmethod
+    def _browse_filter(cls, monkeypatch, header):
+        """The fit filter catalog_browse hands to get_catalog on an offload host."""
+        return cls._browse_kwargs(monkeypatch, header)["fit_filter"]
+
+    @staticmethod
+    def _count_browse_reads(kwargs, rows) -> None:
+        """Run the filter over *rows* in batches of 8, as get_catalog does."""
+        for start in range(0, len(rows), 8):
+            batch = rows[start : start + 8]
+            kwargs["warm_fit"](batch)
+            for row in batch:
+                kwargs["fit_filter"](row)
+
+    @staticmethod
+    def _band_models(count):
+        from tests.conftest import make_test_catalog_model
+
+        return [
+            make_test_catalog_model(
+                hf_repo=f"acme/m{i}-GGUF", gguf_filename=f"m{i}-Q4_K_M.gguf", size_gb=20.0
+            )
+            for i in range(count)
+        ]
+
+    def test_a_browse_request_reads_at_most_24_headers(self, isolated_env, mock_svc, monkeypatch):
+        from lilbee.catalog import compat
+        from lilbee.catalog.header_probe import GgufHeader
+
+        reads: list[str] = []
+        header = GgufHeader("qwen3", "model")
+        kwargs = self._browse_kwargs(monkeypatch, header)
+        monkeypatch.setattr(compat, "probe_header", lambda url: reads.append(url) or header)
+        self._count_browse_reads(kwargs, self._band_models(30))
+        assert len(reads) == 24
+
+    def test_no_browse_header_read_starts_after_10_seconds(
+        self, isolated_env, mock_svc, monkeypatch
+    ):
+        import itertools
+        from types import SimpleNamespace
+
+        from lilbee.catalog import compat
+        from lilbee.catalog.header_probe import GgufHeader
+
+        reads: list[str] = []
+        header = GgufHeader("qwen3", "model")
+        ticks = itertools.count(0, 4)
+        monkeypatch.setattr(compat, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+        kwargs = self._browse_kwargs(monkeypatch, header)
+        monkeypatch.setattr(compat, "probe_header", lambda url: reads.append(url) or header)
+        self._count_browse_reads(kwargs, self._band_models(5))
+        assert len(reads) == 2
 
     def test_mcp_dense_gets_no_offload_credit(self, isolated_env, mock_svc, monkeypatch):
         from lilbee.catalog.header_probe import GgufHeader

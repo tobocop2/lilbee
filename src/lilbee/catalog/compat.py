@@ -74,7 +74,7 @@ def file_header(hf_repo: str, filename: str) -> GgufHeader:
 
 _LAYOUT_PROBE_CAP = 24
 _LAYOUT_PROBE_DEADLINE_S = 10.0
-_LAYOUT_PROBE_WORKERS = 8
+LAYOUT_PROBE_WORKERS = 8
 
 
 def is_probeable_file(filename: str) -> bool:
@@ -121,7 +121,7 @@ class LayoutProbes:
 
     def prefetch(self, files: Iterable[tuple[str, str]]) -> None:
         """Read the layout of every (repo, file name) pair, a few probes at a time."""
-        with ThreadPoolExecutor(max_workers=_LAYOUT_PROBE_WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=LAYOUT_PROBE_WORKERS) as pool:
             list(pool.map(lambda pair: self.layout(*pair), dict.fromkeys(files)))
 
     def _take_probe(self) -> bool:

@@ -4,7 +4,7 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1144,6 +1144,47 @@ class TestGetCatalog:
         assert sorted(m.hf_repo for m in result.models) == ["test/Small", "test/Unmeasured"]
         assert result.total is None
         assert result.has_more is False
+
+    def test_fit_filter_warms_each_batch_of_eight_rows_before_checking_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The layouts of a batch are read at once, before the first row of it is checked."""
+        upstream = [make_test_catalog_model(name=f"Row{i}", size_gb=2.0) for i in range(20)]
+        stub_hf_listing(monkeypatch, {"text-generation": upstream})
+        events: list[str] = []
+
+        def warm(batch: Sequence[CatalogModel]) -> None:
+            events.append(f"warm{len(batch)}")
+
+        def keep(row: CatalogModel) -> bool:
+            events.append("check")
+            return True
+
+        result = get_catalog(
+            task=ModelTask.CHAT,
+            featured=False,
+            limit=20,
+            fit_filter=keep,
+            warm_fit=warm,
+            hf_client=get_services().hf_client,
+        )
+        assert len(result.models) == 20
+        assert events[-23:] == (
+            ["warm8"] + ["check"] * 8 + ["warm8"] + ["check"] * 8 + ["warm4"] + ["check"] * 4
+        )
+
+    def test_warm_fit_does_nothing_without_a_fit_filter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub_hf_listing(monkeypatch, {"text-generation": [make_test_catalog_model(size_gb=2.0)]})
+        warmed: list[int] = []
+        get_catalog(
+            task=ModelTask.CHAT,
+            featured=False,
+            warm_fit=lambda batch: warmed.append(len(batch)),
+            hf_client=get_services().hf_client,
+        )
+        assert warmed == []
 
     def test_filter_featured_true(self) -> None:
         result = get_catalog(featured=True, hf_client=get_services().hf_client)
