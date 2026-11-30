@@ -284,22 +284,17 @@ def run_interruptible(coro: Awaitable[T], cancel: SignalFlag) -> T:
 def run_blocking_interruptible(
     func: Callable[..., T], cancel: SignalFlag, /, *args: Any, **kwargs: Any
 ) -> T:
-    """Run the plain function *func* as the bound run of *cancel*, and return what it returns.
+    """Run the plain function *func* as the bound run of *cancel*, and return its result.
 
-    *func* runs on a worker thread of the run's loop. The first Ctrl-C only sets *cancel*,
-    so *func* stops at its own poll point with its work intact. A later Ctrl-C raises in
-    the wait on this thread, also while *func* sits in a native call that no signal ends.
+    *func* holds the run's loop thread, so the first Ctrl-C only sets *cancel* and *func*
+    stops at its own poll point. A later Ctrl-C raises in the wait on this thread, also
+    while *func* sits in a native call that no signal ends.
     """
 
-    async def in_thread() -> T:
-        work = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
-        try:
-            return await asyncio.shield(work)
-        except asyncio.CancelledError:
-            # The bound run's stop cancels this task; the work itself ends on the token.
-            return await work
+    async def in_run() -> T:
+        return func(*args, **kwargs)
 
-    return run_interruptible(in_thread(), cancel)
+    return run_interruptible(in_run(), cancel)
 
 
 def run_without_join(coro: Awaitable[T]) -> T:

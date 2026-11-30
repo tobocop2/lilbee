@@ -153,7 +153,7 @@ def fake_prune(store, cancel):
     return PruneReport()
 
 
-def fake_lint(store, record_log, cancel):
+def fake_lint(store, cancel, record_log=True):
     held_blocking(cancel)
     return LintReport()
 
@@ -309,7 +309,14 @@ def test_the_first_ctrl_c_stops_at_the_poll_point_and_closes_the_store(
 
 # Commands whose library call is a plain function: the command binds it to a run, so a
 # second Ctrl+C reaches the main thread while a native call holds the work.
-_BLOCKING_COMMANDS = ["wiki build", "wiki synthesize", "wiki prune", "wiki status", "export"]
+_BLOCKING_COMMANDS = [
+    "wiki build",
+    "wiki synthesize",
+    "wiki prune",
+    "wiki status",
+    "wiki lint",
+    "export",
+]
 
 
 @posix_only

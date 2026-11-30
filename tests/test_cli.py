@@ -6795,7 +6795,9 @@ class TestWikiRunProgress:
             press_ctrl_c_in_a_run(cancel)
             press_ctrl_c_in_a_run()
             # The run is still going when the second Ctrl+C lands, as a stuck run is.
+            deadline = time.monotonic() + 10
             while not cancel.interrupted:
+                assert time.monotonic() < deadline, "the second Ctrl+C never interrupted the run"
                 time.sleep(0.01)
 
         monkeypatch.setattr(Progress, "stop", stop)

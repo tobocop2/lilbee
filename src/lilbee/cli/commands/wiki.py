@@ -170,9 +170,12 @@ def wiki_lint(
     from lilbee.wiki.lint import lint_all as _lint_all
 
     store = get_services().store
-    report = (
-        LintReport(issues=lint_wiki_page(wiki_source, store)) if wiki_source else _lint_all(store)
-    )
+    with sigint_cancel() as cancel:
+        report = (
+            LintReport(issues=lint_wiki_page(wiki_source, store))
+            if wiki_source
+            else run_blocking_interruptible(_lint_all, cancel, store, cancel=cancel)
+        )
     issues = report.issues
 
     if cfg.json_mode:
