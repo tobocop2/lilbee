@@ -11,6 +11,7 @@ from lilbee.app.settings import reindex_values
 from lilbee.core.config import cfg
 from lilbee.data.ingest import sync
 from lilbee.data.store import Store
+from lilbee.data.store.lance_helpers import table_names
 from lilbee.providers.base import ProviderError
 from tests.conftest import make_mock_services
 
@@ -194,3 +195,24 @@ async def test_rebuild_with_a_failed_file_leaves_the_schema_stamp_alone():
     embedder.embed_batch.side_effect = ProviderError("down")
     await sync(force_rebuild=True, quiet=True)
     stamped.assert_not_called()
+
+
+async def test_a_table_drop_that_fails_part_way_reaches_the_caller_as_the_drop_error(monkeypatch):
+    embedder = _embedder()
+    store = await _indexed(embedder)
+    cfg.embedding_model = "other/embedder-GGUF"
+    cfg.embedding_dim = DIM + 4
+    embedder.embed_batch.side_effect = lambda texts, **kw: [[0.2] * (DIM + 4) for _ in texts]
+    db = store.get_db()
+    real_drop = db.drop_table
+
+    def drop(name, *args, **kwargs):
+        if name != "_sources":
+            raise OSError("disk gone")
+        return real_drop(name, *args, **kwargs)
+
+    monkeypatch.setattr(db, "drop_table", drop)
+    with pytest.raises(OSError, match="disk gone") as raised:
+        await sync(force_rebuild=True, quiet=True)
+    assert "unchanged" not in str(raised.value)
+    assert "_sources" not in table_names(db)

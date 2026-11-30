@@ -130,7 +130,7 @@ class _FakeIndex:
             taken[move.new] = old
         return SourceRelocation(taken, len(moves))
 
-    def drop_all(self):
+    def drop_all(self, embed=None):
         self.sources.clear()
         self.held.clear()
 
