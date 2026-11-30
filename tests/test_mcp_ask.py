@@ -261,3 +261,22 @@ async def test_the_reply_is_built_off_the_event_loop(svc, monkeypatch):
     await mcp_mod.ask(question="q")
     assert built_on
     assert built_on[0] != loop_thread
+
+
+@pytest.mark.parametrize("question", ["", "   ", "\n\t"])
+@pytest.mark.parametrize("state", ["busy", "loading"])
+async def test_a_blank_question_is_refused_before_the_gate_and_the_readiness_check(
+    svc, monkeypatch, question, state
+):
+    gate = concurrency.chat_gate()
+    if state == "busy":
+        await gate.acquire(1, 1.0)
+        monkeypatch.setattr(concurrency, "DEFAULT_BUSY_WAIT_S", 0.0)
+    else:
+        svc.provider.role_ready.return_value = False
+        svc.provider.warm_progress.return_value = WarmProgress(phase=WarmPhase.LOADING_ENGINE)
+    held = gate.in_flight
+    reply = await mcp_mod.ask(question=question)
+    assert reply == {"error": "question must not be empty"}
+    assert gate.in_flight == held
+    svc.searcher.ask_raw.assert_not_called()
