@@ -69,17 +69,23 @@ class FitBudget:
     offload_headroom_bytes: int = 0
 
     def needs_layout(self, size_bytes: int) -> bool:
-        """True when the expert layout can change the answer for a model of *size_bytes*."""
+        """True when the expert layout can change the answer for a model of *size_bytes*.
+
+        A model that fits the card with room to spare, or does not fit even with the
+        offload headroom, reads the same for every layout.
+        """
         return (
             self.offload_headroom_bytes > 0
             and self.device_bytes - size_bytes < _FITS_HEADROOM_BYTES
+            and size_bytes <= self.device_bytes + self.offload_headroom_bytes
         )
 
     def bytes_for(self, size_bytes: int, layout_of: Callable[[], ExpertLayout]) -> int:
-        """The budget for a model of *size_bytes*; only a SPARSE model gets the offload headroom."""
-        if self.needs_layout(size_bytes) and layout_of() is ExpertLayout.SPARSE:
-            return self.device_bytes + self.offload_headroom_bytes
-        return self.device_bytes
+        """The budget for a model of *size_bytes*; the layout decides only where it matters."""
+        full = self.device_bytes + self.offload_headroom_bytes
+        if self.needs_layout(size_bytes) and layout_of() is not ExpertLayout.SPARSE:
+            return self.device_bytes
+        return full
 
 
 def size_bytes_of(size_gb: float) -> int:
