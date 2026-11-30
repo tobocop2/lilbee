@@ -65,7 +65,7 @@ class TestKvBytesPerToken:
             {"block_count": "-4", "head_count": "8", "embedding_length": "4096"},
             {
                 "block_count": "32",
-                "head_count": "0",
+                "head_count": "32",
                 "head_count_kv": "0",
                 "embedding_length": "4096",
             },
@@ -85,6 +85,37 @@ class TestKvBytesPerToken:
     )
     def test_returns_default_on_non_positive_field(self, meta: dict[str, str]) -> None:
         assert kv_bytes_per_token(meta) == _KV_BYTES_PER_CTX_TOKEN
+
+    @pytest.mark.parametrize(
+        ("meta", "expected"),
+        [
+            (
+                {
+                    "block_count": "32",
+                    "head_count": "32",
+                    "head_count_kv": "1",
+                    "key_length": "128",
+                    "value_length": "128",
+                },
+                32 * 1 * 256 * 2,
+            ),
+            (
+                {
+                    "block_count": "1",
+                    "head_count": "1",
+                    "head_count_kv": "1",
+                    "key_length": "1",
+                    "value_length": "1",
+                },
+                4,
+            ),
+        ],
+    )
+    def test_smallest_positive_field_is_computed_not_defaulted(
+        self, meta: dict[str, str], expected: int
+    ) -> None:
+        """A field of exactly 1 (multi-query attention) is valid metadata."""
+        assert kv_bytes_per_token(meta) == expected
 
     def test_quantized_kv_charges_the_real_block_bytes(self) -> None:
         """q4_0 stores 32 elements in an 18-byte block (0.5625 bytes/element).
