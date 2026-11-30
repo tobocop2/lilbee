@@ -130,43 +130,38 @@ def _archive_page(
     _delete_wiki_rows(wiki_source, store)
 
 
-def _live_sources(citations: list[CitationRecord], store: Store, config: Config) -> set[str]:
+def _live_sources(citations: list[CitationRecord], store: Store) -> set[str]:
     """Return the distinct cited source files still backing a page.
 
     A document source is live only when it is both registered in the store and
     present on disk. ``lilbee remove`` unregisters a source while its file may
     remain on disk, and an on-disk delete removes the file; either drops it. A
     source whose raw chunks were pruned at publish (``wiki_prune_raw``) stays
-    registered and so stays live. Wiki-page sources (a synthesis page citing
-    other pages) never appear in the document registry, so they are judged by
-    file presence alone.
+    registered and so stays live. A wiki-page source (a synthesis page citing
+    other pages) is told by its source type, never by its name. It never appears
+    in the document registry, so it is judged by file presence alone.
     """
     from lilbee.data.ingest.discovery import resolve_source_path
 
     registered = store.source_ingested_at_map()
-    wiki_prefix = config.wiki_dir + "/"
+    cited = {c["source_filename"] for c in citations}
+    wiki_pages = store.wiki_page_names(cited)
     live: set[str] = set()
-    for source_filename in {c["source_filename"] for c in citations}:
+    for source_filename in cited:
         if not resolve_source_path(source_filename).exists():
             continue
-        if source_filename.startswith(wiki_prefix) or source_filename in registered:
+        if source_filename in wiki_pages or source_filename in registered:
             live.add(source_filename)
     return live
 
 
-def _check_all_sources_deleted(
-    wiki_source: str,
-    store: Store,
-    config: Config | None = None,
-) -> bool:
+def _check_all_sources_deleted(wiki_source: str, store: Store) -> bool:
     """Return True if every cited source has left the library (file deleted or
     the source removed from the index)."""
-    if config is None:
-        config = cfg
     citations = store.get_citations_for_wiki(wiki_source)
     if not citations:
         return False
-    return not _live_sources(citations, store, config)
+    return not _live_sources(citations, store)
 
 
 def _check_cluster_below_threshold(
@@ -184,7 +179,7 @@ def _check_cluster_below_threshold(
     citations = store.get_citations_for_wiki(wiki_source)
     if not citations:
         return False
-    return len(_live_sources(citations, store, config)) < min_sources
+    return len(_live_sources(citations, store)) < min_sources
 
 
 def _check_stale_majority(
@@ -219,7 +214,7 @@ def _evaluate_page(
     wiki_source: str, wiki_root: Path, store: Store, config: Config
 ) -> PruneRecord | None:
     """Check a single wiki page against pruning rules. Returns a record or None."""
-    if _check_all_sources_deleted(wiki_source, store, config):
+    if _check_all_sources_deleted(wiki_source, store):
         return _archive_and_record(
             wiki_source, wiki_root, store, config, "all cited sources deleted"
         )

@@ -9,7 +9,7 @@ import pytest
 
 from conftest import make_citation, source_hash, write_source, write_wiki_page
 from lilbee.core.config import cfg
-from lilbee.data.store import SourceType, Store
+from lilbee.data.store import ChunkType, SourceType, Store
 from lilbee.wiki.prune import (
     PruneAction,
     PruneRecord,
@@ -119,6 +119,7 @@ class TestCheckAllSourcesDeleted:
             make_citation(source_filename="wiki/entities/member.md"),
         ]
         store.source_ingested_at_map.return_value = {}
+        store.wiki_page_names.return_value = {"wiki/entities/member.md"}
         assert not _check_all_sources_deleted("wiki/synthesis/topic.md", store)
 
 
@@ -621,3 +622,62 @@ class TestPruneCancellation:
 
         assert report.archived_count == 1
         assert not (tmp_path / "wiki" / "summaries" / "doc.md").exists()
+
+
+def _chunk_rows(source: str, chunk_type: ChunkType) -> list[dict]:
+    return [
+        {
+            "source": source,
+            "content_type": "text",
+            "chunk_type": chunk_type,
+            "page_start": 0,
+            "page_end": 0,
+            "line_start": 0,
+            "line_end": 0,
+            "chunk": "some text",
+            "chunk_index": 0,
+            "vector": [0.1] * cfg.embedding_dim,
+        }
+    ]
+
+
+class TestSourceTypeNotNamePrefix:
+    """A cited source is a wiki page by its source type, never by the folder in its name."""
+
+    def test_a_document_under_the_wiki_folder_name_is_not_live_once_unindexed(self, tmp_path: Path):
+        # `wiki/notes.md` is a user document (documents/wiki/notes.md) that
+        # `lilbee remove` unindexed; the file stays on disk. A name-prefix test
+        # reads it as a wiki page and keeps the citing page alive forever.
+        write_source(tmp_path, "wiki/notes.md", "content")
+        store = Store(cfg)
+        store.add_chunks(_chunk_rows("wiki/summaries/doc.md", ChunkType.WIKI))
+        store.add_citations([make_citation(source_filename="wiki/notes.md")])
+
+        assert _check_all_sources_deleted("wiki/summaries/doc.md", store)
+
+    def test_a_document_under_the_wiki_folder_name_is_live_while_indexed(self, tmp_path: Path):
+        write_source(tmp_path, "wiki/notes.md", "content")
+        store = Store(cfg)
+        store.add_chunks(_chunk_rows("wiki/notes.md", ChunkType.RAW))
+        store.upsert_source("wiki/notes.md", "hash", 1)
+        store.add_citations([make_citation(source_filename="wiki/notes.md")])
+
+        assert not _check_all_sources_deleted("wiki/summaries/doc.md", store)
+
+    def test_an_indexed_wiki_page_is_live_by_file_presence(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        page = write_wiki_page(tmp_path, "entities", "member", "# Member\n")
+        monkeypatch.setattr("lilbee.data.ingest.discovery.resolve_source_path", lambda _f: page)
+        store = Store(cfg)
+        store.add_chunks(_chunk_rows("wiki/entities/member.md", ChunkType.WIKI))
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename="wiki/entities/member.md",
+                )
+            ]
+        )
+
+        assert not _check_all_sources_deleted("wiki/synthesis/topic.md", store)
