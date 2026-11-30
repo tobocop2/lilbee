@@ -55,6 +55,15 @@ _AMD_METRIC = json.dumps(
 )
 
 
+_AMD_STATIC = json.dumps(
+    [
+        {"gpu": 0, "asic": {"market_name": "AMD Radeon RX 6600"}},
+        {"gpu": 1, "asic": {"market_name": "Raphael"}},
+        {"gpu": 2, "asic": {"market_name": "AMD Radeon RX 7900 XTX"}},
+    ]
+)
+
+
 @pytest.fixture
 def tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """The text each tool prints, by tool name and first argument."""
@@ -131,6 +140,22 @@ class TestAmdSmiNamesItsCardsByAddressToo:
         tools.clear()
         tools["amd-smi list"] = _AMD_LIST
         tools["amd-smi metric"] = _AMD_METRIC
+        tools["amd-smi static"] = _AMD_STATIC
+
+    def test_an_igpu_in_the_tool_list_does_not_shift_the_cards(self) -> None:
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
+
+    @pytest.mark.parametrize(
+        "static",
+        [
+            "not json",
+            json.dumps([{"gpu": 2, "asic": "none"}, {"gpu": 0, "asic": {"market_name": 7}}]),
+        ],
+        ids=["no-answer", "no-name"],
+    )
+    def test_two_cards_with_no_names_take_no_sample(self, tools, static: str) -> None:
+        tools["amd-smi static"] = static
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(None, None), (None, None)]
 
     def test_the_card_list_carries_the_bdf_of_each_card(self) -> None:
         assert [c.sample.pci for c in amd_mod.cards()] == [_6600, _IGPU, _XTX]
@@ -146,6 +171,11 @@ class TestAmdSmiNamesItsCardsByAddressToo:
     def test_no_bdf_list_leaves_no_card(self, tools) -> None:
         tools["amd-smi list"] = "not json"
         assert amd_mod.cards() == []
+
+
+def test_a_tool_answer_that_is_no_card_map_names_no_card(tools) -> None:
+    tools["rocm-smi"] = json.dumps([_row(1, 2, "0000:07:00.0", "Navi 23")])
+    assert amd_mod.cards() == []
 
 
 class TestEachEngineDeviceTakesTheAddressOfItsCard:
