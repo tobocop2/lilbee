@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
@@ -12,6 +11,7 @@ from lilbee.app.services import get_services
 from lilbee.core.config import active_config
 from lilbee.data.export import (
     DatasetFormat,
+    PageStream,
     build_page_dataset,
     decode_format,
     deserialize_dataset,
@@ -26,9 +26,6 @@ from lilbee.data.store import EmbeddingModelMismatchError, PageTextRecord
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.runtime.lock import sync_running
 from lilbee.runtime.progress import DetailedProgressCallback, noop_callback
-
-if TYPE_CHECKING:
-    import pyarrow as pa
 
 
 class DatasetError(Exception):
@@ -74,15 +71,15 @@ def require_format(value: str) -> DatasetFormat:
         raise DatasetError(str(exc)) from None
 
 
-def _build_validated(source: str | None) -> pa.Table:
-    """Build the dataset table for *source* (or all), validating the request."""
+def _build_validated(source: str | None) -> PageStream:
+    """Build the dataset stream for *source* (or all), validating the request."""
     store = get_services().store
     if source is not None and source not in {s["filename"] for s in store.get_sources()}:
         raise DatasetError(f"Source not found: {source}")
-    table = build_page_dataset(store, source)
-    if table.num_rows == 0:
+    stream = build_page_dataset(store, source)
+    if stream.is_empty:
         raise DatasetError("Nothing to export: the store has no indexed pages.")
-    return table
+    return stream
 
 
 def export_to_path(
@@ -94,34 +91,27 @@ def export_to_path(
 ) -> ExportSummary:
     """Write the per-page dataset to *output*; format from *fmt_value* or suffix.
 
-    Setting *cancel* stops between row groups and removes the partial file. The
-    table build ahead of it is a single columnar scan with no boundary to poll,
-    so the stop lands on the write rather than the read.
+    Setting *cancel* stops between batches and removes the partial file. The
+    first scan batch is read before the write starts, so an empty store fails
+    ahead of it.
     """
     try:
         fmt = resolve_format(fmt_value, output)
     except ValueError as exc:
         raise DatasetError(str(exc)) from None
-    table = _build_validated(source)
-    write_dataset(table, output, fmt, cancel)
+    stream = _build_validated(source)
+    write_dataset(stream.reader(), output, fmt, cancel)
     return ExportSummary(
-        format=str(fmt),
-        output=str(output),
-        pages=table.num_rows,
-        sources=len(table.column("source").unique()),
+        format=str(fmt), output=str(output), pages=stream.pages, sources=stream.sources
     )
 
 
 def export_to_bytes(fmt_value: str, source: str | None) -> ExportPayload:
     """Encode the per-page dataset to bytes; empty *fmt_value* defaults to parquet."""
     fmt = require_format(fmt_value) if fmt_value else DatasetFormat.PARQUET
-    table = _build_validated(source)
-    return ExportPayload(
-        data=serialize_dataset(table, fmt),
-        fmt=fmt,
-        pages=table.num_rows,
-        sources=len(table.column("source").unique()),
-    )
+    stream = _build_validated(source)
+    data = serialize_dataset(stream.reader(), fmt)
+    return ExportPayload(data=data, fmt=fmt, pages=stream.pages, sources=stream.sources)
 
 
 @owns_ingest_pool

@@ -3133,18 +3133,42 @@ class Store:
         whole set in Arrow (no per-row Python objects) from read through file
         write. Empty with the canonical schema when the table or *source* is empty.
         """
-
         table = self.open_table(PAGE_TEXTS_TABLE)
-        source_id = None
+        if table is None:
+            return self._shown_page_texts(_page_texts_schema().empty_table())
+        return self._shown_page_texts(self._page_texts_query(table, source).limit(None).to_arrow())
+
+    def page_texts_schema(self) -> pa.Schema:
+        """The schema of the tables :meth:`page_texts_arrow` returns."""
+        return self._shown_page_texts(_page_texts_schema().empty_table()).schema
+
+    def page_texts_batches(
+        self, source: str | None = None, batch_size: int = 10_000
+    ) -> Iterator[pa.Table]:
+        """Yield per-page text rows as Arrow tables of at most *batch_size* rows.
+
+        The streaming sibling of :meth:`page_texts_arrow`, in storage order. The
+        scan reads one batch at a time, so a caller that writes each batch before
+        it asks for the next never holds the whole table. Yields nothing when the
+        table or *source* is empty.
+        """
+        table = self.open_table(PAGE_TEXTS_TABLE)
+        if table is None:
+            return
+        reader = self._page_texts_query(table, source).limit(None).to_batches(batch_size)
+        for batch in reader:
+            yield self._shown_page_texts(pa.Table.from_batches([batch]))
+
+    def _page_texts_query(self, table: LanceTable, source: str | None) -> LanceQueryBuilder:
+        """The page-text scan of *table*, narrowed to *source* when one is named."""
+        query = table.search().select(_page_texts_schema().names)
         if source is not None:
             source_id = self.source_ids([source], SourceType.DOCUMENT).get(source, "")
-        if table is None:
-            arrow = _page_texts_schema().empty_table()
-        else:
-            query = table.search().select(_page_texts_schema().names)
-            if source_id is not None:
-                query = query.where(f"{_SOURCE_ID} = '{escape_sql_string(source_id)}'")
-            arrow = query.limit(None).to_arrow()
+            query = query.where(f"{_SOURCE_ID} = '{escape_sql_string(source_id)}'")
+        return query
+
+    def _shown_page_texts(self, arrow: pa.Table) -> pa.Table:
+        """*arrow* with each source id replaced by its shown name; rows with no source drop."""
         ids = arrow.column(_SOURCE_ID).to_pylist()
         paths = self.source_paths(ids)
         shown = pa.array([paths.get(key) for key in ids], pa.utf8())

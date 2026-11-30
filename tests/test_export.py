@@ -54,6 +54,19 @@ class _StubEmbedder:
         return [[0.1] * cfg.embedding_dim for _ in texts]
 
 
+def _reader(table):
+    """*table* as a one-pass batch reader, the shape the writers take."""
+    return pa.RecordBatchReader.from_batches(
+        table.schema, table.to_batches(max_chunksize=export_mod._WRITE_BATCH_ROWS)
+    )
+
+
+def _dataset(store, source=None):
+    """The whole export of *store* read into one table."""
+    stream = build_page_dataset(store, source)
+    return pa.Table.from_batches(list(stream.reader()), stream.schema)
+
+
 def _chunk(source, page, chunk_index, text):
     return {
         "source": source,
@@ -97,7 +110,7 @@ class TestWriteRoundTrip:
     def test_round_trip(self, tmp_path, fmt):
         table = pa.Table.from_pylist([_page("a.pdf", 1, "hello"), _page("a.pdf", 2, "world")])
         path = tmp_path / f"pages.{fmt}"
-        write_dataset(table, path, fmt)
+        write_dataset(_reader(table), path, fmt)
         loaded = load_page_dataset(path, fmt)
         assert [(r["source"], r["page"], r["text"]) for r in loaded] == [
             ("a.pdf", 1, "hello"),
@@ -119,7 +132,7 @@ class TestWriteRoundTrip:
             ]
         )
         path = tmp_path / f"pages.{fmt}"
-        write_dataset(table, path, fmt)
+        write_dataset(_reader(table), path, fmt)
         loaded = load_page_dataset(path, fmt)
         meta = _source_meta_from_rows(loaded, "a.pdf")
         assert (meta.title, meta.authors, meta.created_at) == (
@@ -138,7 +151,7 @@ class TestWriteRoundTrip:
             path = tmp_path / "no-such-folder" / "pages.jsonl"
         table = pa.Table.from_pylist([_page("a.pdf", 1, "hello")])
         with pytest.raises(OSError) as caught:
-            write_dataset(table, path, DatasetFormat.JSONL)
+            write_dataset(_reader(table), path, DatasetFormat.JSONL)
         assert caught.value.filename == str(path)
         assert caught.value.filename2 is None
         assert f".{path.name}." not in str(caught.value)
@@ -169,14 +182,14 @@ class TestBuildPageDataset:
     def test_clean_path_uses_captured_text(self, store):
         store.add_page_texts([_page("a.pdf", 1, "clean one"), _page("a.pdf", 2, "clean two")])
         store.upsert_source("a.pdf", "h", 2)
-        rows = build_page_dataset(store).to_pylist()
+        rows = _dataset(store).to_pylist()
         assert [(r["page"], r["text"]) for r in rows] == [(1, "clean one"), (2, "clean two")]
 
     def test_fallback_reconstructs_from_chunks(self, store):
         # No page texts captured; reconstruct from chunks, ordered by chunk_index.
         store.add_chunks([_chunk("b.pdf", 1, 1, "second"), _chunk("b.pdf", 1, 0, "first")])
         store.upsert_source("b.pdf", "h", 2)
-        rows = build_page_dataset(store).to_pylist()
+        rows = _dataset(store).to_pylist()
         assert len(rows) == 1
         assert rows[0]["page"] == 1
         assert rows[0]["text"] == "first\nsecond"
@@ -186,7 +199,7 @@ class TestBuildPageDataset:
         store.add_page_texts([_page("b.pdf", 1, "b-text")])
         store.upsert_source("a.pdf", "h", 1)
         store.upsert_source("b.pdf", "h", 1)
-        rows = build_page_dataset(store, source="b.pdf").to_pylist()
+        rows = _dataset(store, source="b.pdf").to_pylist()
         assert {r["source"] for r in rows} == {"b.pdf"}
 
     def test_single_source_reconstructs_when_not_captured(self, store):
@@ -194,7 +207,7 @@ class TestBuildPageDataset:
         # reconstructs just that source from its chunks.
         store.add_chunks([_chunk("only-chunks.pdf", 1, 0, "rebuilt body")])
         store.upsert_source("only-chunks.pdf", "h", 1)
-        rows = build_page_dataset(store, source="only-chunks.pdf").to_pylist()
+        rows = _dataset(store, source="only-chunks.pdf").to_pylist()
         assert [(r["source"], r["text"]) for r in rows] == [("only-chunks.pdf", "rebuilt body")]
 
     def test_all_sources_scans_page_texts_once(self, store, monkeypatch):
@@ -206,14 +219,14 @@ class TestBuildPageDataset:
             store.add_page_texts([_page(f"s{i}.pdf", 1, f"t{i}")])
             store.upsert_source(f"s{i}.pdf", "h", 1)
         calls: list[str | None] = []
-        real = store.page_texts_arrow
+        real = store.page_texts_batches
 
-        def spy(source=None):
+        def spy(source=None, batch_size=10_000):
             calls.append(source)
-            return real(source)
+            return real(source, batch_size)
 
-        monkeypatch.setattr(store, "page_texts_arrow", spy)
-        table = build_page_dataset(store)
+        monkeypatch.setattr(store, "page_texts_batches", spy)
+        table = _dataset(store)
         assert table.num_rows == 5
         # Exactly one full-table scan (source=None); never a per-source query.
         assert calls == [None]
@@ -225,7 +238,7 @@ class TestBuildPageDataset:
         store.add_page_texts([_page("real.pdf", 1, "kept")])
         store.upsert_source("real.pdf", "h", 1)
         store.add_page_texts([_page("orphan.pdf", 1, "dropped")])  # no upsert_source
-        rows = build_page_dataset(store).to_pylist()
+        rows = _dataset(store).to_pylist()
         assert {r["source"] for r in rows} == {"real.pdf"}
 
     def test_mixed_captured_and_reconstructed_sources(self, store):
@@ -235,23 +248,105 @@ class TestBuildPageDataset:
         store.upsert_source("cap.pdf", "h", 1)
         store.add_chunks([_chunk("recon.pdf", 1, 0, "rebuilt")])
         store.upsert_source("recon.pdf", "h", 1)
-        rows = build_page_dataset(store).to_pylist()
+        rows = _dataset(store).to_pylist()
         assert [(r["source"], r["text"]) for r in rows] == [
             ("cap.pdf", "captured"),
             ("recon.pdf", "rebuilt"),
         ]
 
-    def test_sorted_by_source_and_page(self, store):
+    def test_rows_come_in_storage_order(self, store):
         store.add_page_texts(
             [_page("b.pdf", 1, "b1"), _page("a.pdf", 2, "a2"), _page("a.pdf", 1, "a1")]
         )
         store.upsert_source("a.pdf", "h", 2)
         store.upsert_source("b.pdf", "h", 1)
-        rows = build_page_dataset(store).to_pylist()
+        rows = _dataset(store).to_pylist()
         assert [(r["source"], r["page"]) for r in rows] == [
-            ("a.pdf", 1),
-            ("a.pdf", 2),
             ("b.pdf", 1),
+            ("a.pdf", 2),
+            ("a.pdf", 1),
+        ]
+
+
+class TestStreamedBuild:
+    """The page dataset is read and written one batch at a time, never as one table."""
+
+    @pytest.fixture()
+    def many(self, store):
+        for i in range(6):
+            store.add_page_texts([_page(f"s{i}.pdf", p, f"s{i} p{p}") for p in (1, 2)])
+            store.upsert_source(f"s{i}.pdf", "h", 2, meta=SourceMeta(f"T{i}", "Ada", "2020"))
+        return store
+
+    def test_the_whole_page_table_is_never_scanned_into_one_table(self, many, monkeypatch):
+        def boom(*_args, **_kwargs):
+            raise AssertionError("the export must stream batches, not scan the whole table")
+
+        monkeypatch.setattr(many, "page_texts_arrow", boom)
+        assert _dataset(many).num_rows == 12
+
+    def test_no_batch_exceeds_the_batch_size(self, many, monkeypatch):
+        monkeypatch.setattr(export_mod, "_WRITE_BATCH_ROWS", 5)
+        sizes = [batch.num_rows for batch in build_page_dataset(many).reader()]
+        assert sum(sizes) == 12
+        assert max(sizes) <= 5
+
+    def test_rows_are_read_as_the_writer_asks_for_them(self, many, monkeypatch):
+        monkeypatch.setattr(export_mod, "_WRITE_BATCH_ROWS", 2)
+        stream = build_page_dataset(many)
+        reader = stream.reader()
+        next(reader)
+        # One batch out; the rest is still unread, so the stream holds no more than it handed on.
+        assert stream.pages < 12
+        assert len(list(reader)) > 0
+        assert stream.pages == 12
+
+    def test_totals_count_rows_and_distinct_sources_across_batches(self, many, monkeypatch):
+        monkeypatch.setattr(export_mod, "_WRITE_BATCH_ROWS", 3)
+        stream = build_page_dataset(many)
+        assert sum(batch.num_rows for batch in stream.reader()) == 12
+        assert (stream.pages, stream.sources) == (12, 6)
+
+    def test_an_empty_store_is_an_empty_stream(self, store):
+        stream = build_page_dataset(store)
+        assert stream.is_empty
+        assert list(stream.reader()) == []
+
+    def test_a_populated_store_is_not_an_empty_stream(self, many):
+        assert not build_page_dataset(many).is_empty
+
+    @pytest.mark.parametrize("fmt", [DatasetFormat.PARQUET, DatasetFormat.JSONL])
+    def test_the_written_file_holds_every_row_with_its_metadata(self, tmp_path, many, fmt):
+        # Captured sources and a chunk-rebuilt one, across several batches.
+        many.add_chunks([_chunk("recon.pdf", 1, 0, "rebuilt a"), _chunk("recon.pdf", 2, 0, "b")])
+        many.upsert_source("recon.pdf", "h", 2, meta=SourceMeta("R", "Bo", "2021"))
+        many.add_page_texts([_page("orphan.pdf", 1, "dropped")])
+        path = tmp_path / f"pages.{fmt}"
+        stream = build_page_dataset(many)
+        write_dataset(stream.reader(), path, fmt)
+        rows = sorted(load_page_dataset(path, fmt), key=lambda r: (r["source"], r["page"]))
+        captured = [
+            (f"s{i}.pdf", p, f"s{i} p{p}", f"T{i}", "Ada") for i in range(6) for p in (1, 2)
+        ]
+        recon = [("recon.pdf", 1, "rebuilt a", "R", "Bo"), ("recon.pdf", 2, "b", "R", "Bo")]
+        assert [(r["source"], r["page"], r["text"], r["title"], r["authors"]) for r in rows] == (
+            sorted(captured + recon, key=lambda t: (t[0], t[1]))
+        )
+        assert (stream.pages, stream.sources) == (14, 7)
+
+    def test_rebuilt_sources_flush_in_bounded_batches(self, store, monkeypatch):
+        monkeypatch.setattr(export_mod, "_WRITE_BATCH_ROWS", 2)
+        for i in range(5):
+            store.add_chunks([_chunk(f"r{i}.pdf", 1, 0, f"t{i}"), _chunk(f"r{i}.pdf", 2, 0, "x")])
+            store.upsert_source(f"r{i}.pdf", "h", 2)
+        sizes = [batch.num_rows for batch in build_page_dataset(store).reader()]
+        assert (sum(sizes), max(sizes)) == (10, 2)
+
+    def test_a_named_source_reads_only_its_pages(self, many):
+        rows = _dataset(many, source="s3.pdf").to_pylist()
+        assert [(r["source"], r["page"], r["title"]) for r in rows] == [
+            ("s3.pdf", 1, "T3"),
+            ("s3.pdf", 2, "T3"),
         ]
 
 
@@ -278,7 +373,7 @@ class TestSixtyFourBitOffsets:
     def test_captured_scan_is_large_string_through_sort_and_metadata(self, store):
         store.add_page_texts([_page("a.pdf", 1, "one"), _page("a.pdf", 2, "two")])
         store.upsert_source("a.pdf", "h", 2)
-        types = self._text_types(build_page_dataset(store))
+        types = self._text_types(_dataset(store))
         assert types == dict.fromkeys(self.TEXT_COLUMNS, pa.large_string())
 
     def test_reconstructed_rows_are_large_string(self, store):
@@ -288,13 +383,13 @@ class TestSixtyFourBitOffsets:
         store.upsert_source("cap.pdf", "h", 1)
         store.add_chunks([_chunk("recon.pdf", 1, 0, "rebuilt")])
         store.upsert_source("recon.pdf", "h", 1)
-        types = self._text_types(build_page_dataset(store))
+        types = self._text_types(_dataset(store))
         assert types == dict.fromkeys(self.TEXT_COLUMNS, pa.large_string())
 
     def test_single_source_export_is_large_string(self, store):
         store.add_page_texts([_page("a.pdf", 1, "one")])
         store.upsert_source("a.pdf", "h", 1)
-        types = self._text_types(build_page_dataset(store, source="a.pdf"))
+        types = self._text_types(_dataset(store, source="a.pdf"))
         assert types == dict.fromkeys(self.TEXT_COLUMNS, pa.large_string())
 
     @pytest.mark.parametrize("fmt", [DatasetFormat.PARQUET, DatasetFormat.JSONL])
@@ -305,7 +400,7 @@ class TestSixtyFourBitOffsets:
         store.add_page_texts([_page("a.pdf", 1, "body text")])
         store.upsert_source("a.pdf", "h", 1)
         path = tmp_path / f"pages.{fmt}"
-        write_dataset(build_page_dataset(store), path, fmt)
+        write_dataset(build_page_dataset(store).reader(), path, fmt)
         loaded = load_page_dataset(path, fmt)
         assert [(r["source"], r["page"], r["text"]) for r in loaded] == [("a.pdf", 1, "body text")]
 
@@ -327,12 +422,12 @@ class TestColumnarSourceMetadata:
             raise AssertionError("the export must read sources columnar, not row by row")
 
         monkeypatch.setattr(store, "get_sources", boom)
-        assert build_page_dataset(store).num_rows == 2
+        assert _dataset(store).num_rows == 2
 
     def test_metadata_lands_on_every_page_of_its_source(self, store):
         store.add_page_texts([_page("a.pdf", 1, "one"), _page("a.pdf", 2, "two")])
         store.upsert_source("a.pdf", "h", 2, meta=SourceMeta("Alpha", "Ada", "2020-01-01"))
-        rows = build_page_dataset(store).to_pylist()
+        rows = _dataset(store).to_pylist()
         assert [(r["page"], r["title"], r["authors"]) for r in rows] == [
             (1, "Alpha", "Ada"),
             (2, "Alpha", "Ada"),
@@ -349,7 +444,7 @@ class TestColumnarSourceMetadata:
         sources = store.open_table("_sources")
         (row,) = sources.to_arrow().to_pylist()
         sources.add([{**row, "file_hash": "h2", "title": "Second", "authors": "y"}])
-        rows = build_page_dataset(store).to_pylist()
+        rows = _dataset(store).to_pylist()
         assert len(rows) == 1
         # Last wins, as the dict did, and the metadata comes from one row.
         assert (rows[0]["title"], rows[0]["authors"]) == ("Second", "y")
@@ -359,7 +454,7 @@ class TestColumnarSourceMetadata:
         # pages rather than drop them out of the export.
         store.add_page_texts([_page("bare.pdf", 1, "text")])
         store.upsert_source("bare.pdf", "h", 1)
-        rows = build_page_dataset(store).to_pylist()
+        rows = _dataset(store).to_pylist()
         assert len(rows) == 1
         assert rows[0]["title"] in (None, "")
 
@@ -411,7 +506,7 @@ class TestStreamingWrites:
     def test_jsonl_writes_once_per_batch_not_once_per_export(self, monkeypatch):
         monkeypatch.setattr(export_mod, "_WRITE_BATCH_ROWS", 2)
         sink = _CountingSink()
-        export_mod._write_jsonl(self._table(5), sink)
+        export_mod._write_jsonl(_reader(self._table(5)), sink, None)
         # 5 rows in batches of 2 is three batches; a single write means the whole
         # corpus was assembled before anything reached the sink.
         assert sink.writes == 3
@@ -422,7 +517,7 @@ class TestStreamingWrites:
 
         monkeypatch.setattr(export_mod, "_WRITE_BATCH_ROWS", 2)
         sink = io.BytesIO()
-        export_mod._write_parquet(self._table(5), sink)
+        export_mod._write_parquet(_reader(self._table(5)), sink, None)
         parquet = pq.ParquetFile(io.BytesIO(sink.getvalue()))
         assert parquet.num_row_groups == 3
         assert parquet.metadata.num_rows == 5
@@ -437,7 +532,7 @@ class TestStreamingWrites:
 
         monkeypatch.setattr(export_mod, "serialize_dataset", boom)
         path = tmp_path / f"pages.{fmt}"
-        write_dataset(self._table(5), path, fmt)
+        write_dataset(_reader(self._table(5)), path, fmt)
         assert len(load_page_dataset(path, fmt)) == 5
 
     @pytest.mark.parametrize("fmt", [DatasetFormat.PARQUET, DatasetFormat.JSONL])
@@ -446,8 +541,8 @@ class TestStreamingWrites:
         # through the same writer, so the two must not drift.
         table = self._table(5)
         path = tmp_path / f"pages.{fmt}"
-        write_dataset(table, path, fmt)
-        assert path.read_bytes() == serialize_dataset(table, fmt)
+        write_dataset(_reader(table), path, fmt)
+        assert path.read_bytes() == serialize_dataset(_reader(table), fmt)
 
 
 class TestImportDataset:
@@ -547,7 +642,7 @@ class TestImportDataset:
             "created_at": "2021-05-01",
         }
         await import_dataset(store, [row])
-        exported = build_page_dataset(store).to_pylist()
+        exported = _dataset(store).to_pylist()
         assert exported
         assert all(r["title"] == "Annual Report" for r in exported)
         assert all(r["authors"] == "Ada, Grace" for r in exported)
@@ -573,7 +668,7 @@ class TestWriteCancellation:
         cancel.set()  # already cancelled: stop on the first boundary
 
         with pytest.raises(TaskCancelledError):
-            write_dataset(self._big_table(), path, fmt, cancel)
+            write_dataset(_reader(self._big_table()), path, fmt, cancel)
 
         assert not path.exists(), "a cancelled export left a partial file behind"
 
@@ -597,7 +692,7 @@ class TestWriteCancellation:
         path = tmp_path / f"pages.{fmt}"
 
         with pytest.raises(KeyboardInterrupt):
-            write_dataset(self._big_table(), path, fmt, self._interrupt_after(2))
+            write_dataset(_reader(self._big_table()), path, fmt, self._interrupt_after(2))
 
         assert not path.exists(), "an interrupted export left a partial file under its name"
         assert list(tmp_path.iterdir()) == [], "an interrupted export left its temporary file"
@@ -629,7 +724,7 @@ class TestWriteCancellation:
         path = tmp_path / f"pages.{fmt}"
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [
-                pool.submit(write_dataset, table, path, fmt, _MeetAfterBatchOne())
+                pool.submit(write_dataset, _reader(table), path, fmt, _MeetAfterBatchOne())
                 for table in tables.values()
             ]
             for future in futures:
@@ -660,7 +755,7 @@ class TestWriteCancellation:
     def test_a_rename_another_handle_blocks_on_windows_is_tried_again(self, tmp_path, monkeypatch):
         attempts, waits = self._refuse_renames(monkeypatch, "win32", refusals=2)
         path = tmp_path / "pages.jsonl"
-        write_dataset(self._big_table(3), path, DatasetFormat.JSONL, None)
+        write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
         assert len(attempts) == 3
         assert waits == [export_mod._RENAME_RETRY_WAIT_S] * 2
         assert len(load_page_dataset(path, DatasetFormat.JSONL)) == 3
@@ -670,7 +765,7 @@ class TestWriteCancellation:
         attempts, waits = self._refuse_renames(monkeypatch, "win32", refusals=99)
         path = tmp_path / "pages.jsonl"
         with pytest.raises(PermissionError, match="Could not put the finished export there"):
-            write_dataset(self._big_table(3), path, DatasetFormat.JSONL, None)
+            write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
         assert len(attempts) == export_mod._RENAME_ATTEMPTS
         assert len(waits) == export_mod._RENAME_ATTEMPTS - 1
         assert list(tmp_path.iterdir()) == []
@@ -679,14 +774,16 @@ class TestWriteCancellation:
         attempts, waits = self._refuse_renames(monkeypatch, "linux", refusals=99)
         path = tmp_path / "pages.jsonl"
         with pytest.raises(PermissionError, match="Could not put the finished export there"):
-            write_dataset(self._big_table(3), path, DatasetFormat.JSONL, None)
+            write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
         assert len(attempts) == 1
         assert waits == []
         assert list(tmp_path.iterdir()) == []
 
     def test_each_retry_waits_before_the_next_attempt(self, tmp_path, monkeypatch):
         attempts, waits = self._refuse_renames(monkeypatch, "win32", refusals=2)
-        write_dataset(self._big_table(3), tmp_path / "pages.jsonl", DatasetFormat.JSONL, None)
+        write_dataset(
+            _reader(self._big_table(3)), tmp_path / "pages.jsonl", DatasetFormat.JSONL, None
+        )
         assert len(attempts) == 3
         assert len(waits) == 2
         assert all(wait > 0 for wait in waits)
@@ -704,7 +801,9 @@ class TestWriteCancellation:
         monkeypatch.setattr(export_mod.os, "replace", _replace)
         monkeypatch.setattr(export_mod.time, "sleep", lambda _s: None)
         with pytest.raises(OSError, match="No space left"):
-            write_dataset(self._big_table(3), tmp_path / "pages.jsonl", DatasetFormat.JSONL, None)
+            write_dataset(
+                _reader(self._big_table(3)), tmp_path / "pages.jsonl", DatasetFormat.JSONL, None
+            )
         assert len(attempts) == 1
 
     @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need a privilege on Windows")
@@ -725,24 +824,24 @@ class TestWriteCancellation:
             real_replace(src, dst)
 
         monkeypatch.setattr(export_mod.os, "replace", _replace)
-        write_dataset(self._big_table(3), link, DatasetFormat.JSONL, None)
+        write_dataset(_reader(self._big_table(3)), link, DatasetFormat.JSONL, None)
         assert partial_dirs == [target.parent.resolve()]
 
     def test_a_re_export_replaces_the_file_at_the_name(self, tmp_path):
         # Runs on every platform: the mode test below skips Windows, and this is
         # the run that reaches the copy of the old file's mode there.
         path = tmp_path / "pages.jsonl"
-        write_dataset(self._big_table(3), path, DatasetFormat.JSONL, None)
-        write_dataset(self._big_table(5), path, DatasetFormat.JSONL, None)
+        write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
+        write_dataset(_reader(self._big_table(5)), path, DatasetFormat.JSONL, None)
         assert len(load_page_dataset(path, DatasetFormat.JSONL)) == 5
         assert list(tmp_path.iterdir()) == [path]
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits")
     def test_a_re_export_keeps_the_mode_of_the_file_it_replaces(self, tmp_path):
         path = tmp_path / "pages.jsonl"
-        write_dataset(self._big_table(3), path, DatasetFormat.JSONL, None)
+        write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
         path.chmod(0o600)
-        write_dataset(self._big_table(5), path, DatasetFormat.JSONL, None)
+        write_dataset(_reader(self._big_table(5)), path, DatasetFormat.JSONL, None)
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert len(load_page_dataset(path, DatasetFormat.JSONL)) == 5
 
@@ -754,10 +853,10 @@ class TestWriteCancellation:
         target = tmp_path / "real" / "pages.jsonl"
         target.parent.mkdir()
         if target_exists:
-            write_dataset(self._big_table(3), target, DatasetFormat.JSONL, None)
+            write_dataset(_reader(self._big_table(3)), target, DatasetFormat.JSONL, None)
         link = tmp_path / "pages.jsonl"
         link.symlink_to(target)
-        write_dataset(self._big_table(5), link, DatasetFormat.JSONL, None)
+        write_dataset(_reader(self._big_table(5)), link, DatasetFormat.JSONL, None)
         assert link.is_symlink()
         assert link.resolve() == target.resolve()
         assert len(load_page_dataset(target, DatasetFormat.JSONL)) == 5
@@ -775,7 +874,7 @@ class TestWriteCancellation:
         except OSError:
             pytest.skip("this host grants no right to make a symlink")
         with pytest.raises(OSError) as caught:
-            write_dataset(self._big_table(3), path, DatasetFormat.JSONL, None)
+            write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
         assert (caught.value.errno, caught.value.filename) == (errno.ELOOP, str(path))
         assert path.is_symlink() and other.is_symlink()
         assert sorted(p.name for p in tmp_path.iterdir()) == ["other.jsonl", "pages.jsonl"]
@@ -788,7 +887,7 @@ class TestWriteCancellation:
         theirs = sibling_temp_path(path)
         theirs.write_text("another writer's file", encoding="utf-8")
         with pytest.raises(FileExistsError) as caught:
-            write_dataset(self._big_table(3), path, DatasetFormat.JSONL, None)
+            write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
         assert caught.value.filename == str(path)
         assert theirs.read_text(encoding="utf-8") == "another writer's file"
         assert not path.exists()
@@ -796,11 +895,11 @@ class TestWriteCancellation:
     @pytest.mark.parametrize("fmt", [DatasetFormat.PARQUET, DatasetFormat.JSONL])
     def test_an_interrupt_mid_write_keeps_the_previous_export(self, tmp_path, fmt):
         path = tmp_path / f"pages.{fmt}"
-        write_dataset(self._big_table(3), path, fmt, None)
+        write_dataset(_reader(self._big_table(3)), path, fmt, None)
         previous = path.read_bytes()
 
         with pytest.raises(KeyboardInterrupt):
-            write_dataset(self._big_table(), path, fmt, self._interrupt_after(2))
+            write_dataset(_reader(self._big_table()), path, fmt, self._interrupt_after(2))
 
         assert path.read_bytes() == previous
         assert list(tmp_path.iterdir()) == [path]
@@ -810,7 +909,7 @@ class TestWriteCancellation:
         import threading
 
         path = tmp_path / f"pages.{fmt}"
-        write_dataset(self._big_table(), path, fmt, threading.Event())
+        write_dataset(_reader(self._big_table()), path, fmt, threading.Event())
         assert path.exists()
         assert len(load_page_dataset(path, fmt)) == 60_000
 
@@ -820,7 +919,7 @@ class TestWriteCancellation:
         an empty dataset first), but the file must still be valid."""
         empty = pa.Table.from_pylist([], schema=self._big_table(1).schema)
         path = tmp_path / "empty.parquet"
-        write_dataset(empty, path, DatasetFormat.PARQUET, None)
+        write_dataset(_reader(empty), path, DatasetFormat.PARQUET, None)
         assert path.exists()
         assert len(load_page_dataset(path, DatasetFormat.PARQUET)) == 0
 
@@ -831,7 +930,7 @@ class TestWriteCancellation:
 
         table = self._big_table(30_000)
         ours = tmp_path / "ours.parquet"
-        write_dataset(table, ours, DatasetFormat.PARQUET, None)
+        write_dataset(_reader(table), ours, DatasetFormat.PARQUET, None)
 
         reference = io.BytesIO()
         pq.write_table(table, reference, row_group_size=export_mod._WRITE_BATCH_ROWS)
