@@ -269,7 +269,9 @@ def repo_has_mmproj(hf_repo: str) -> bool:
     from lilbee.catalog.refs import DEFAULT_MMPROJ_PATTERN
 
     try:
-        siblings = HfApi(token=hf_token()).model_info(hf_repo).siblings or []
+        siblings = (
+            HfApi(token=hf_token()).model_info(hf_repo, timeout=DEFAULT_TIMEOUT).siblings or []
+        )
     except Exception as exc:
         log.debug("mmproj sibling probe failed for %s: %s", hf_repo, exc)
         return False
@@ -293,7 +295,9 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
     caller reaches the unknown-size reserve instead of an error.
     """
     try:
-        info = HfApi().model_info(repo, expand=["safetensors"], token=token)
+        info = HfApi().model_info(
+            repo, expand=["safetensors"], token=token, timeout=DEFAULT_TIMEOUT
+        )
         counts = info.safetensors.parameters if info.safetensors else {}
         return {str(dtype): count for dtype, count in counts.items()}
     except _HUB_READ_ERRORS as exc:
