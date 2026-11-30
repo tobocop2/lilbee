@@ -1,4 +1,4 @@
-"""An AMD reading joins an engine device by bus address, never by the tool's card number."""
+"""An AMD reading joins an engine device by the card's name and the card count, never by card number."""
 
 from __future__ import annotations
 
@@ -9,12 +9,7 @@ import pytest
 from lilbee.providers.fleet import devices
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.gpu_backends import amd as amd_mod
-from lilbee.providers.fleet.gpu_stats import (
-    GpuStat,
-    _merged_stats,
-    probe_gpu_stats,
-    probe_throttle_signal,
-)
+from lilbee.providers.fleet.gpu_stats import probe_gpu_stats, probe_throttle_signal
 from lilbee.providers.fleet.pci import PciAddress
 
 GIB = 1024**3
@@ -22,23 +17,32 @@ _XTX = PciAddress(0, 3, 0, 0)
 _6600 = PciAddress(0, 7, 0, 0)
 _IGPU = PciAddress(0, 0xC, 0, 0)
 
+_XTX_NAME = "AMD Radeon RX 7900 XTX"
+_6600_NAME = "AMD Radeon RX 6600"
+_XTX_AND_6600 = (_XTX_NAME, _6600_NAME)
+_TIMEOUT = 5.0
 
-def _row(util: int, temp: int, bus: str, series: str) -> dict[str, str]:
-    return {
-        "GPU use (%)": str(util),
-        "Temperature (Sensor edge) (C)": str(temp),
-        "PCI Bus": bus,
-        "Card Series": series,
-    }
+
+def _row(
+    util: int, temp: int, bus: str | None, series: str | None, key: str = "Card Series"
+) -> dict[str, str]:
+    row = {"GPU use (%)": str(util), "Temperature (Sensor edge) (C)": str(temp)}
+    if bus is not None:
+        row["PCI Bus"] = bus
+    if series is not None:
+        row[key] = series
+    return row
+
+
+def _cards(*rows: dict[str, str]) -> str:
+    return json.dumps({f"card{i}": row for i, row in enumerate(rows)})
 
 
 # rocm-smi lists the iGPU between the two cards; the engine does not see it.
-_ROCM = json.dumps(
-    {
-        "card0": _row(70, 66, "0000:07:00.0", "Navi 23 [Radeon RX 6600]"),
-        "card1": _row(5, 40, "0000:0c:00.0", "Raphael"),
-        "card2": _row(20, 50, "0000:03:00.0", "Navi 31 [Radeon RX 7900 XTX]"),
-    }
+_ROCM = _cards(
+    _row(70, 66, "0000:07:00.0", _6600_NAME),
+    _row(5, 40, "0000:0c:00.0", "Raphael"),
+    _row(20, 50, "0000:03:00.0", _XTX_NAME),
 )
 _AMD_LIST = json.dumps(
     [
@@ -53,24 +57,38 @@ _AMD_METRIC = json.dumps(
         for i, (u, t) in enumerate([(70, 66), (5, 40), (20, 50)])
     ]
 )
-
-
 _AMD_STATIC = json.dumps(
     [
-        {"gpu": 0, "asic": {"market_name": "AMD Radeon RX 6600"}},
+        {"gpu": 0, "asic": {"market_name": _6600_NAME}},
         {"gpu": 1, "asic": {"market_name": "Raphael"}},
-        {"gpu": 2, "asic": {"market_name": "AMD Radeon RX 7900 XTX"}},
+        {"gpu": 2, "asic": {"market_name": _XTX_NAME}},
     ]
 )
+
+# What each amd-smi call must carry to get its answer, by the call's first argument.
+_AMD_SMI_FLAGS = {
+    "metric": {"--usage", "--temperature", "--json"},
+    "list": {"--json"},
+    "static": {"--asic", "--json"},
+}
 
 
 @pytest.fixture
 def tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """The text each tool prints, by tool name and first argument."""
+    """The text each tool prints, by tool name and first argument.
+
+    The fake answers as the real tools do: rocm-smi prints a field only when its flag is
+    given, and amd-smi answers a call only when it carries the call's flags and a time limit.
+    """
     answers = {"rocm-smi": _ROCM}
 
-    def run(tool: str, args: list[str], _timeout: float) -> str:
-        return answers.get(tool if tool == "rocm-smi" else f"{tool} {args[0]}", "")
+    def run(tool: str, args: list[str], timeout: float) -> str:
+        assert timeout == _TIMEOUT
+        if tool == "rocm-smi":
+            return _rocm_answer(answers.get("rocm-smi", ""), args)
+        if not _AMD_SMI_FLAGS[args[0]] <= set(args):
+            return ""
+        return answers.get(f"{tool} {args[0]}", "")
 
     monkeypatch.setattr(amd_mod, "run_smi", run)
     for var in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
@@ -78,23 +96,46 @@ def tools(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     return answers
 
 
+def _rocm_answer(text: str, args: list[str]) -> str:
+    """*text* with the fields whose flag is missing from *args* taken out."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if not isinstance(data, dict):
+        return text
+    dropped = set()
+    if "--showbus" not in args:
+        dropped.add("PCI Bus")
+    if "--showproductname" not in args:
+        dropped |= {"Card Series", "Card series"}
+    return json.dumps(
+        {k: {f: v for f, v in row.items() if f not in dropped} for k, row in data.items()}
+    )
+
+
+def _without(args: tuple[str, ...], flag: str) -> tuple[str, ...]:
+    assert flag in args
+    return tuple(a for a in args if a != flag)
+
+
 def _fleet(*names: str, backend: str = "ROCm") -> list[FleetDevice]:
     return [FleetDevice(backend, i, n, 8 * GIB, 8 * GIB) for i, n in enumerate(names)]
-
-
-_XTX_AND_6600 = ("AMD Radeon RX 7900 XTX", "AMD Radeon RX 6600")
-
-
-def _merged(devs: list[FleetDevice]) -> list[GpuStat]:
-    """Every device sampled, as the throttle does; the panel's one-device rule is not asked."""
-    return list(_merged_stats(devs, devs).values())
 
 
 def _loads(devs: list[FleetDevice]) -> list[tuple[int | None, int | None]]:
     return [(s.utilization_pct, s.temperature_c) for s in probe_gpu_stats(devs).values()]
 
 
-class TestTheReadingFollowsTheAddress:
+def _throttle(devs: list[FleetDevice]) -> tuple[float | None, float | None]:
+    signal = probe_throttle_signal(devs)
+    return signal.load_pct, signal.temperature_c
+
+
+_NONE_TWICE = [(None, None), (None, None)]
+
+
+class TestTheReadingFollowsTheCardName:
     def test_an_igpu_in_the_tool_list_does_not_shift_the_cards(self, tools) -> None:
         assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
 
@@ -104,37 +145,173 @@ class TestTheReadingFollowsTheAddress:
 
     def test_a_mask_does_not_change_the_card_a_name_selects(self, tools, monkeypatch) -> None:
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
-        assert _loads(_fleet("AMD Radeon RX 6600")) == [(70, 66)]
+        assert _loads(_fleet(_6600_NAME)) == [(70, 66)]
 
-    def test_the_throttle_signal_reads_the_engines_cards_only(self, tools) -> None:
-        signal = probe_throttle_signal(_fleet(*_XTX_AND_6600))
-        assert (signal.load_pct, signal.temperature_c) == (45.0, 66.0)
+    def test_a_lone_vulkan_listed_card_joins_the_same_way(self, tools) -> None:
+        assert _loads(_fleet(_XTX_NAME, backend="Vulkan")) == [(20, 50)]
 
-    def test_a_vulkan_listed_card_joins_the_same_way(self, tools) -> None:
-        devs = _fleet(*_XTX_AND_6600, backend="Vulkan")
-        assert [s.utilization_pct for s in _merged(devs)] == [20, 70]
+    def test_two_vulkan_listed_cards_read_nothing(self, tools) -> None:
+        """A Vulkan device beside another device joins by the loader's address, not a card name."""
+        assert _loads(_fleet(*_XTX_AND_6600, backend="Vulkan")) == _NONE_TWICE
+
+    def test_the_throttle_counts_two_vulkan_listed_cards(self, tools) -> None:
+        assert _throttle(_fleet(*_XTX_AND_6600, backend="Vulkan")) == (45.0, 66.0)
 
     def test_a_card_with_no_matching_name_takes_no_sample(self, tools) -> None:
-        assert _loads(_fleet("AMD Radeon RX 7900 XTX", "AMD Radeon RX 6600 XT")) == [
-            (20, 50),
-            (None, None),
-        ]
+        assert _loads(_fleet(_XTX_NAME, "AMD Radeon RX 6600 XT")) == [(20, 50), (None, None)]
 
     def test_two_engine_devices_with_one_name_take_no_sample(self, tools) -> None:
-        assert _loads(_fleet("AMD Radeon RX 6600", "AMD Radeon RX 6600")) == [
-            (None, None),
-            (None, None),
-        ]
+        assert _loads(_fleet(_6600_NAME, _6600_NAME)) == _NONE_TWICE
 
     def test_a_lone_engine_device_reads_the_lone_card_whatever_the_names(self, tools) -> None:
-        tools["rocm-smi"] = json.dumps({"card0": _row(33, 44, "0000:07:00.0", "Navi 23")})
+        tools["rocm-smi"] = _cards(_row(33, 44, "0000:07:00.0", "Navi 23"))
         assert _loads(_fleet("AMD Radeon Graphics")) == [(33, 44)]
 
     def test_a_lone_engine_device_beside_an_igpu_needs_its_name(self, tools) -> None:
         assert _loads(_fleet("AMD Radeon Graphics")) == [(None, None)]
 
+    def test_a_card_with_no_bus_still_joins_by_its_name(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, None, _6600_NAME), _row(20, 50, "0000:03:00.0", _XTX_NAME)
+        )
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
 
-class TestAmdSmiNamesItsCardsByAddressToo:
+    def test_a_lone_device_with_no_bus_never_reads_an_igpu_that_has_one(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, None, _6600_NAME), _row(5, 40, "0000:0c:00.0", "Raphael")
+        )
+        assert _loads(_fleet(_6600_NAME)) == [(70, 66)]
+
+    def test_a_lone_device_matching_neither_of_two_cards_reads_none(self, tools) -> None:
+        tools["rocm-smi"] = _cards(_row(70, 66, None, None), _row(5, 40, "0000:0c:00.0", None))
+        assert _loads(_fleet("gfx1100")) == [(None, None)]
+
+    def test_a_card_with_no_product_name_joins_by_the_count(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, "0000:07:00.0", None), _row(20, 50, None, _XTX_NAME)
+        )
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
+
+    def test_the_name_key_spelled_card_series_joins_too(self, tools) -> None:
+        key = "Card series"
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, "0000:07:00.0", _6600_NAME, key), _row(20, 50, None, _XTX_NAME, key)
+        )
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
+
+    def test_a_chip_name_joins_the_market_name(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, None, "Navi 23 [Radeon RX 6600]"),
+            _row(20, 50, None, "Navi 31 [Radeon RX 7900 XTX]"),
+        )
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
+
+    def test_a_model_list_name_joins_by_a_later_alternative(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(5, 40, None, "Raphael [Radeon 610M]"),
+            _row(70, 66, None, "Navi 23 [Radeon RX 6600/6600 XT/6600M]"),
+            _row(20, 50, None, "Navi 31 [Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M]"),
+        )
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
+
+    def test_a_later_alternative_must_end_the_name_word_for_word(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(5, 40, None, "Raphael [Radeon 610M]"),
+            _row(20, 50, None, "Navi 31 [Radeon RX 7900 XT/7900 XTX]"),
+        )
+        assert _loads(_fleet("AMD Radeon RX 7900 X", "AMD Radeon Pro")) == _NONE_TWICE
+
+    def test_the_one_card_left_pairs_with_the_one_device_left(self, tools) -> None:
+        tools["rocm-smi"] = _cards(_row(70, 66, None, _6600_NAME), _row(20, 50, None, _XTX_NAME))
+        assert _loads(_fleet(_XTX_NAME + " (gfx1100)", _6600_NAME)) == [(20, 50), (70, 66)]
+
+    def test_a_name_that_is_a_prefix_of_another_card_pairs_by_the_count(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, None, _6600_NAME + " XT"), _row(20, 50, None, _XTX_NAME)
+        )
+        assert _loads(_fleet(_6600_NAME, _XTX_NAME)) == [(70, 66), (20, 50)]
+
+    def test_identical_cards_with_no_address_on_the_engine_side_take_no_sample(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, "0000:07:00.0", _XTX_NAME), _row(20, 50, "0000:03:00.0", _XTX_NAME)
+        )
+        assert _loads(_fleet(_XTX_NAME, _XTX_NAME)) == _NONE_TWICE
+
+    def test_a_tool_answer_that_is_no_card_map_names_no_card(self, tools) -> None:
+        tools["rocm-smi"] = json.dumps([_row(1, 2, "0000:07:00.0", "Navi 23")])
+        assert amd_mod.cards() == []
+
+
+class TestTheToolIsAskedForTheBusAndTheName:
+    def test_the_card_list_carries_the_bus_and_the_name_of_each_card(self, tools) -> None:
+        assert [(c.name, c.sample.pci) for c in amd_mod.cards()] == [
+            (_6600_NAME, _6600),
+            ("Raphael", _IGPU),
+            (_XTX_NAME, _XTX),
+        ]
+
+    def test_without_the_bus_flag_no_card_carries_an_address(self, tools, monkeypatch) -> None:
+        args = _without(amd_mod._ROCM_SMI_ARGS, "--showbus")
+        monkeypatch.setattr(amd_mod, "_ROCM_SMI_ARGS", args)
+        assert [c.sample.pci for c in amd_mod.cards()] == [None, None, None]
+
+    def test_without_the_name_flag_two_cards_take_no_sample(self, tools, monkeypatch) -> None:
+        args = _without(amd_mod._ROCM_SMI_ARGS, "--showproductname")
+        monkeypatch.setattr(amd_mod, "_ROCM_SMI_ARGS", args)
+        assert _loads(_fleet(*_XTX_AND_6600)) == _NONE_TWICE
+
+
+class TestThrottleReadsTheSetOfCards:
+    """The mean load and the top temperature need no card for a device, only the set of cards."""
+
+    def test_the_throttle_signal_reads_the_engines_cards_only(self, tools) -> None:
+        assert _throttle(_fleet(*_XTX_AND_6600)) == (45.0, 66.0)
+
+    def test_identical_cards_give_the_mean_though_no_card_has_a_device(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, "0000:07:00.0", _XTX_NAME), _row(20, 50, "0000:03:00.0", _XTX_NAME)
+        )
+        assert _throttle(_fleet(_XTX_NAME, _XTX_NAME)) == (45.0, 66.0)
+
+    def test_a_listed_igpu_with_identical_cards_leaves_the_set_unknown(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, "0000:07:00.0", _XTX_NAME),
+            _row(5, 40, "0000:0c:00.0", "Raphael"),
+            _row(20, 50, None, _XTX_NAME),
+        )
+        assert _throttle(_fleet(_XTX_NAME, _XTX_NAME)) == (None, None)
+
+    def test_a_device_with_no_bus_reads_its_own_card_not_the_igpu(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, None, _6600_NAME), _row(5, 40, "0000:0c:00.0", "Raphael")
+        )
+        assert _throttle(_fleet(_6600_NAME)) == (70.0, 66.0)
+
+    def test_a_masked_device_reads_its_own_card(self, tools, monkeypatch) -> None:
+        tools["rocm-smi"] = _cards(_row(20, 50, None, _XTX_NAME), _row(70, 66, None, _6600_NAME))
+        monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
+        assert _throttle(_fleet(_6600_NAME)) == (70.0, 66.0)
+
+    def test_eight_identical_cards_on_one_address_still_give_the_mean(self, tools) -> None:
+        name = "AMD Instinct MI300X"
+        tools["rocm-smi"] = _cards(*[_row(10 * i, 40 + i, "0000:0a:00.0", name) for i in range(8)])
+        assert _throttle(_fleet(*[name] * 8)) == (35.0, 47.0)
+
+    def test_identical_amd_smi_cards_give_the_mean(self, tools) -> None:
+        tools.clear()
+        tools["amd-smi metric"] = json.dumps(
+            [
+                {"gpu": 0, "gfx_activity": 70, "temperature_c": 66},
+                {"gpu": 1, "gfx_activity": 20, "temperature_c": 50},
+            ]
+        )
+        tools["amd-smi static"] = json.dumps(
+            [{"gpu": i, "asic": {"market_name": _XTX_NAME}} for i in range(2)]
+        )
+        assert _throttle(_fleet(_XTX_NAME, _XTX_NAME)) == (45.0, 66.0)
+
+
+class TestAmdSmiNamesItsCards:
     @pytest.fixture(autouse=True)
     def _only_amd_smi(self, tools) -> None:
         tools.clear()
@@ -155,27 +332,53 @@ class TestAmdSmiNamesItsCardsByAddressToo:
     )
     def test_two_cards_with_no_names_take_no_sample(self, tools, static: str) -> None:
         tools["amd-smi static"] = static
-        assert _loads(_fleet(*_XTX_AND_6600)) == [(None, None), (None, None)]
+        assert _loads(_fleet(*_XTX_AND_6600)) == _NONE_TWICE
 
     def test_the_card_list_carries_the_bdf_of_each_card(self) -> None:
         assert [c.sample.pci for c in amd_mod.cards()] == [_6600, _IGPU, _XTX]
 
     def test_a_sole_engine_device_reads_the_sole_card(self, tools) -> None:
         tools["amd-smi list"] = json.dumps([{"gpu": 0, "bdf": "0000:07:00.0"}])
-        assert _loads(_fleet("AMD Radeon RX 6600")) == [(70, 66)]
+        tools["amd-smi metric"] = json.dumps([{"gpu": 0, "gfx_activity": 70, "temperature_c": 66}])
+        assert _loads(_fleet(_6600_NAME)) == [(70, 66)]
 
-    def test_a_card_with_no_bdf_is_left_out(self, tools) -> None:
+    def test_a_card_with_no_bdf_is_still_a_card(self, tools) -> None:
         tools["amd-smi list"] = json.dumps([{"gpu": 0}, {"gpu": 2, "bdf": "0000:03:00.0"}])
-        assert [c.sample.pci for c in amd_mod.cards()] == [_XTX]
+        assert [c.sample.pci for c in amd_mod.cards()] == [None, None, _XTX]
 
-    def test_no_bdf_list_leaves_no_card(self, tools) -> None:
+    def test_no_bdf_list_still_joins_by_name(self, tools) -> None:
         tools["amd-smi list"] = "not json"
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
+
+    def test_no_bdf_list_gives_no_address(self, tools) -> None:
+        tools["amd-smi list"] = "not json"
+        assert [d.pci for d in devices.attach_pci(_fleet(*_XTX_AND_6600))] == [None, None]
+
+    def test_a_card_whose_asic_is_no_dict_has_no_name(self, tools) -> None:
+        tools["amd-smi static"] = json.dumps(
+            [{"gpu": 0, "asic": "N/A"}, {"gpu": 1, "asic": ["x"]}, {"gpu": 2, "asic": 5}]
+        )
+        assert [c.name for c in amd_mod.cards()] == ["", "", ""]
+
+    def test_a_missing_tool_gives_no_card(self, tools) -> None:
+        tools.clear()
         assert amd_mod.cards() == []
 
+    def test_the_list_call_carries_its_flag(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            amd_mod, "_AMD_SMI_LIST_ARGS", _without(amd_mod._AMD_SMI_LIST_ARGS, "--json")
+        )
+        assert [c.sample.pci for c in amd_mod.cards()] == [None, None, None]
 
-def test_a_tool_answer_that_is_no_card_map_names_no_card(tools) -> None:
-    tools["rocm-smi"] = json.dumps([_row(1, 2, "0000:07:00.0", "Navi 23")])
-    assert amd_mod.cards() == []
+    def test_the_static_call_carries_its_flag(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            amd_mod, "_AMD_SMI_STATIC_ARGS", _without(amd_mod._AMD_SMI_STATIC_ARGS, "--asic")
+        )
+        assert [c.name for c in amd_mod.cards()] == ["", "", ""]
+
+    def test_the_metric_call_carries_its_flags(self, monkeypatch) -> None:
+        monkeypatch.setattr(amd_mod, "_AMD_SMI_ARGS", _without(amd_mod._AMD_SMI_ARGS, "--usage"))
+        assert amd_mod.cards() == []
 
 
 class TestEachEngineDeviceTakesTheAddressOfItsCard:
@@ -189,3 +392,17 @@ class TestEachEngineDeviceTakesTheAddressOfItsCard:
 
     def test_a_device_whose_name_matches_no_card_keeps_none(self, tools) -> None:
         assert [d.pci for d in devices.attach_pci(_fleet("AMD Radeon Pro W7800"))] == [None]
+
+    def test_identical_cards_get_no_address(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, "0000:07:00.0", _XTX_NAME), _row(20, 50, "0000:03:00.0", _XTX_NAME)
+        )
+        assert [d.pci for d in devices.attach_pci(_fleet(_XTX_NAME, _XTX_NAME))] == [None, None]
+
+    def test_a_host_with_no_amd_device_runs_no_amd_tool(self, tools, monkeypatch) -> None:
+        def refuse(*_args: object) -> str:
+            raise AssertionError("an AMD tool ran on a host with no AMD device")
+
+        monkeypatch.setattr(amd_mod, "run_smi", refuse)
+        found = devices.attach_pci(_fleet("Apple M2", backend="Metal"))
+        assert [d.pci for d in found] == [None]

@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING
 
 from lilbee.providers.fleet.gpu_backends.base import (
     UtilSample,
@@ -23,6 +22,9 @@ from lilbee.providers.fleet.gpu_backends.base import (
 )
 from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.pci import PciAddress, read_pci
+
+if TYPE_CHECKING:
+    from lilbee.providers.fleet.gpu_stats import DeviceLike
 
 _TOOL_AMD_SMI = "amd-smi"
 _TOOL_ROCM_SMI = "rocm-smi"
@@ -48,7 +50,8 @@ _ROCM_VRAM_USED_KEY = "VRAM Total Used Memory (B)"
 
 # The bus address and the product name are keys of the same per-card object as the readings.
 _ROCM_BUS_KEY = "PCI Bus"
-_ROCM_NAME_KEY = "Card Series"
+# rocm-smi spells the name key "Card series" up to ROCm 6.1 and "Card Series" from 6.2.
+_ROCM_NAME_KEYS = ("Card Series", "Card series")
 _AMD_SMI_BDF_KEY = "bdf"
 _AMD_SMI_NAME_KEY = "market_name"
 
@@ -86,49 +89,89 @@ class AmdCard:
     sample: UtilSample
 
 
-class _Named(Protocol):
-    @property
-    def index(self) -> int: ...
-    @property
-    def name(self) -> str: ...
-
-
 def cards() -> list[AmdCard]:
-    """Every card the tool lists with a bus address, rocm-smi first, else amd-smi."""
+    """Every card the tool lists, rocm-smi first, else amd-smi."""
     listed = _rocm_cards(_rocm_smi_output())
     if listed:
         return listed
     addresses = _amd_smi_addresses(run_smi(_TOOL_AMD_SMI, list(_AMD_SMI_LIST_ARGS), _TIMEOUT_S))
     names = _amd_smi_names(run_smi(_TOOL_AMD_SMI, list(_AMD_SMI_STATIC_ARGS), _TIMEOUT_S))
     samples = _parse_amd_smi(_amd_smi_output(), None, addresses).values()
-    return [AmdCard(names.get(s.index, ""), s) for s in samples if s.pci is not None]
+    return [AmdCard(names.get(s.index, ""), s) for s in samples]
 
 
-def match_cards(devices: Sequence[_Named], listed: Sequence[AmdCard]) -> dict[int, AmdCard]:
+def match_cards(devices: Sequence[DeviceLike], listed: Sequence[AmdCard]) -> dict[int, AmdCard]:
     """The card of each engine device, by device index.
 
-    A name that is unique among the devices and among the cards joins them. A host with one
-    device and one card needs no name. A listed card that no device names, such as an iGPU the
-    engine does not offer, joins nothing.
+    Every listed card counts, with or without an address or a name. A device pairs with a card
+    when each is the only one the other matches by name. When the tool lists as many cards as
+    the engine has devices and one of each is left, they pair.
     """
-    if len(devices) == 1 and len(listed) == 1:
-        return {devices[0].index: listed[0]}
-    wanted = Counter(_name_key(d.name) for d in devices)
-    have = Counter(_name_key(c.name) for c in listed)
-    by_key = {_name_key(c.name): c for c in listed}
-    keys = {d.index: _name_key(d.name) for d in devices}
-    return {i: by_key[k] for i, k in keys.items() if k and wanted[k] == have[k] == 1}
+    return {i: listed[row] for i, row in _pairs(devices, listed).items()}
+
+
+def set_cards(devices: Sequence[DeviceLike], listed: Sequence[AmdCard]) -> dict[int, AmdCard]:
+    """``match_cards``, plus every other card of an equal count under the devices left over.
+
+    For a figure that is a mean or a maximum: the set of cards is the set of devices, so which
+    card belongs to which device does not change it.
+    """
+    pairs = _pairs(devices, listed)
+    paired = {i: listed[row] for i, row in pairs.items()}
+    if len(devices) != len(listed):
+        return paired
+    free_rows = [c for r, c in enumerate(listed) if r not in pairs.values()]
+    free_devices = [d.index for d in devices if d.index not in pairs]
+    return paired | dict(zip(free_devices, free_rows, strict=True))
+
+
+def _pairs(devices: Sequence[DeviceLike], listed: Sequence[AmdCard]) -> dict[int, int]:
+    """Device index to position in *listed*, for each device that has a card by name or count."""
+    hits = {
+        d.index: [r for r, c in enumerate(listed) if _same_card(d.name, c.name)] for d in devices
+    }
+    pairs = {
+        i: rows[0]
+        for i, rows in hits.items()
+        if len(rows) == 1 and sum(rows[0] in other for other in hits.values()) == 1
+    }
+    free_devices = [d.index for d in devices if d.index not in pairs]
+    free_rows = [r for r in range(len(listed)) if r not in pairs.values()]
+    if len(devices) == len(listed) and len(free_devices) == len(free_rows) == 1:
+        pairs[free_devices[0]] = free_rows[0]
+    return pairs
 
 
 _BRACKETED = re.compile(r"\[(.+)\]")
 
 
-def _name_key(name: str) -> str:
-    """The product name without its vendor prefix or chip code: ``Navi 31 [Radeon RX 7900 XTX]``
-    and ``AMD Radeon RX 7900 XTX`` both give ``radeon rx 7900 xtx``."""
+def _name_keys(name: str) -> list[str]:
+    """The lower-case alternatives of a product name, without the chip code or ``AMD``.
+
+    ``Navi 31 [Radeon RX 7900 XT/7900 XTX]`` gives ``radeon rx 7900 xt`` and ``7900 xtx``.
+    """
     bracketed = _BRACKETED.search(name)
-    words = (bracketed[1] if bracketed else name).lower().split()
-    return " ".join(words[1:] if words[:1] == ["amd"] else words)
+    keys = []
+    for part in (bracketed[1] if bracketed else name).lower().split("/"):
+        words = part.split()
+        key = " ".join(words[1:] if words[:1] == ["amd"] else words)
+        if key:
+            keys.append(key)
+    return keys
+
+
+def _ends_with_words(text: str, tail: str) -> bool:
+    return f" {text}".endswith(f" {tail}")
+
+
+def _same_card(engine_name: str, tool_name: str) -> bool:
+    """Whether two names give one card: equal keys, or a later alternative ending the other key."""
+    ours, theirs = _name_keys(engine_name), _name_keys(tool_name)
+    return (
+        any(a == b for a in ours for b in theirs)
+        or any(_ends_with_words(a, b) for a in ours for b in theirs[1:])
+        or any(_ends_with_words(b, a) for a in ours[1:] for b in theirs)
+    )
 
 
 def _amd_smi_addresses(raw: str) -> dict[int, PciAddress]:
@@ -284,10 +327,9 @@ def _parse_rocm_smi(raw: str, indices: frozenset[int] | None) -> dict[int, UtilS
 
 
 def _rocm_cards(raw: str) -> list[AmdCard]:
-    """The cards of rocm-smi JSON that printed a bus address, with their product names."""
+    """The cards of rocm-smi JSON, with their product names."""
     names = _rocm_names(raw)
-    samples = _parse_rocm_smi(raw, None).values()
-    return [AmdCard(names.get(s.index, ""), s) for s in samples if s.pci is not None]
+    return [AmdCard(names.get(s.index, ""), s) for s in _parse_rocm_smi(raw, None).values()]
 
 
 def _rocm_names(raw: str) -> dict[int, str]:
@@ -298,9 +340,11 @@ def _rocm_names(raw: str) -> dict[int, str]:
         return {}
     rows = data.items() if isinstance(data, dict) else ()
     return {
-        i: str(v[_ROCM_NAME_KEY])
+        i: str(v[key])
         for k, v in rows
-        if isinstance(v, dict) and _ROCM_NAME_KEY in v and (i := parse_device_index(k)) is not None
+        if isinstance(v, dict) and (i := parse_device_index(k)) is not None
+        for key in _ROCM_NAME_KEYS
+        if key in v
     }
 
 

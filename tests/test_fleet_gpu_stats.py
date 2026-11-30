@@ -96,7 +96,7 @@ class TestCudaDevicesJoinTheirReadingByBusAddress:
 
 
 class TestAMaskDoesNotChangeWhichAmdCardIsRead:
-    """The AMD join keys on the bus address, so no visible-devices mask changes the card read."""
+    """The AMD join keys on the card name, so no visible-devices mask changes the card read."""
 
     @pytest.fixture(autouse=True)
     def _sampler(self, monkeypatch: pytest.MonkeyPatch) -> list[frozenset[int]]:
@@ -120,7 +120,7 @@ class TestAMaskDoesNotChangeWhichAmdCardIsRead:
 
     @pytest.mark.parametrize("var", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"])
     @pytest.mark.parametrize("backend", ["ROCm", "HIP"])
-    def test_a_mask_reads_the_card_by_its_address(
+    def test_a_mask_reads_the_card_the_name_selects(
         self, monkeypatch, var: str, backend: str
     ) -> None:
         monkeypatch.setenv(var, "1,2")
