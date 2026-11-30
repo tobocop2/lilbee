@@ -3643,14 +3643,16 @@ class TestCatalogBrowseMcp:
         from dataclasses import replace
 
         from lilbee.catalog import query
-        from lilbee.catalog.types import ModelFormat
+        from lilbee.catalog.types import ModelFormat, ModelTask
         from tests.conftest import make_test_catalog_model
 
         mlx = replace(
             make_test_catalog_model(name="MlxPick", featured=True, size_gb=20.0),
             formats=frozenset({ModelFormat.MLX}),
         )
-        gguf = make_test_catalog_model(name="GgufPick", featured=True, size_gb=2.0)
+        gguf = make_test_catalog_model(
+            name="GgufPick", featured=True, size_gb=2.0, task=ModelTask.CHAT
+        )
         with mock.patch(
             "lilbee.mcp_server.available_memory_for_fit", return_value=FitBudget(8 * 1024**3)
         ):
