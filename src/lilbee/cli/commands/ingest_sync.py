@@ -617,7 +617,7 @@ def run_rebuild() -> SyncResult:
     """Re-ingest every document in place; a refused rebuild exits 1 with its reason."""
     try:
         return rebuild_or_raise()
-    except (RuntimeError, ProviderError) as exc:
+    except (RuntimeError, ProviderError, ValueError, OSError) as exc:
         if cfg.json_mode:
             json_output({"error": str(exc)})
             raise SystemExit(1) from None
