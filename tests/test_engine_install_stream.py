@@ -78,10 +78,24 @@ def _wait_for_cancel(cancel: CancelSignal, seconds: float = 5.0) -> None:
     raise AssertionError("the install never saw its cancel")
 
 
-def _post(path: str, body: dict | None = None) -> tuple[int, Any, str]:
+def _post(
+    path: str, body: dict | None = None, *, settle: str | None = None
+) -> tuple[int, Any, str]:
+    """Post *body*; with *settle*, keep the app up until the engine of that name is freed."""
     with create_test_client(ROUTES, debug=False) as client:
         res = client.post(path, json=body)
+        deadline = time.monotonic() + 5.0
+        while settle is not None and _held(settle) and time.monotonic() < deadline:
+            time.sleep(0.005)
         return res.status_code, res.text, res.headers.get("content-type", "")
+
+
+async def _freed(name: str, seconds: float = 5.0) -> bool:
+    """Wait for the end of the install of *name*; the registry frees the name on the loop."""
+    deadline = time.monotonic() + seconds
+    while _held(name) and time.monotonic() < deadline:
+        await asyncio.sleep(0.005)
+    return not _held(name)
 
 
 class TestTheStream:
@@ -95,7 +109,9 @@ class TestTheStream:
             return BUILD
 
         _install_with(monkeypatch, script)
-        code, text, media = _post("/api/engines/install/stream", {"engine": "llama.cpp"})
+        code, text, media = _post(
+            "/api/engines/install/stream", {"engine": "llama.cpp"}, settle="llama.cpp"
+        )
 
         assert code == 200
         assert media.startswith("text/event-stream")
@@ -122,7 +138,7 @@ class TestTheStream:
             raise engine_service.EngineInstallRefusedError("No pack for this computer.")
 
         _install_with(monkeypatch, refuse)
-        code, text, _ = _post("/api/engines/install/stream", {"engine": "mlx"})
+        code, text, _ = _post("/api/engines/install/stream", {"engine": "mlx"}, settle="mlx")
 
         assert code == 200
         assert parse_sse_events(text.encode()) == [
@@ -145,7 +161,9 @@ class TestTheStream:
             raise OSError("disk full")
 
         _install_with(monkeypatch, fail)
-        _, text, _ = _post("/api/engines/install/stream", {"engine": "llama.cpp"})
+        _, text, _ = _post(
+            "/api/engines/install/stream", {"engine": "llama.cpp"}, settle="llama.cpp"
+        )
 
         assert parse_sse_events(text.encode()) == [("error", {"message": "disk full"})]
         assert not _held("llama.cpp")
@@ -203,7 +221,7 @@ class TestTheHandler:
             ("progress", {"percent": 5.0, "detail": "1/20 MB"}),
             ("done", {"cancelled": True}),
         ]
-        assert not _held("llama.cpp")
+        assert await _freed("llama.cpp")
         assert cancel_engine_install("llama.cpp") is False
 
     async def test_a_cancel_of_an_engine_that_does_not_install_finds_nothing(self) -> None:
@@ -216,6 +234,7 @@ class TestTheHandler:
         stops: list[int] = []
         release = get_services().add_registry.reserve("llama.cpp", lambda: stops.append(1))
         frames = [frame async for frame in engine_install_stream("llama.cpp")]
+        assert await _freed("llama.cpp")
         found = cancel_engine_install("llama.cpp")
         release()
 
@@ -233,7 +252,7 @@ class TestTheHandler:
         frames = [frame async for frame in first]
 
         assert [name for name, _ in _events(frames)] == ["done"]
-        assert not _held("llama.cpp")
+        assert await _freed("llama.cpp")
 
     async def test_a_client_that_leaves_sets_the_cancel_and_ends_the_worker(
         self, monkeypatch: pytest.MonkeyPatch
@@ -259,7 +278,7 @@ class TestTheHandler:
 
         assert await asyncio.to_thread(ended.wait, 5.0)
         assert seen == [True]
-        assert not _held("llama.cpp")
+        assert await _freed("llama.cpp")
 
     async def test_a_client_that_leaves_sets_the_cancel_before_the_drain_is_collected(
         self, monkeypatch: pytest.MonkeyPatch
@@ -330,12 +349,43 @@ class TestTheHandler:
         assert len(items) == 2 and items[1] is None
         assert items[0] is not None and items[0].startswith("event: done")
 
-    async def test_a_stream_that_is_never_read_frees_the_engine(self) -> None:
+    async def test_a_stream_that_is_never_read_stops_its_install_and_frees_the_engine(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_with(
+            monkeypatch, lambda _update, _retry, cancel: _wait_for_cancel(cancel, seconds=3.0)
+        )
         stream = engine_install_stream("llama.cpp")
         assert _held("llama.cpp")
         del stream
         gc.collect()
-        assert not _held("llama.cpp")
+        assert await _freed("llama.cpp", seconds=1.5)
+
+    async def test_a_stream_dropped_on_another_thread_frees_the_engine_on_the_loop_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_with(
+            monkeypatch, lambda _update, _retry, cancel: _wait_for_cancel(cancel, seconds=3.0)
+        )
+        registry = get_services().engine_install_registry
+        real_reserve = registry.reserve
+        threads: list[threading.Thread] = []
+
+        def reserve(name: str, stop: Callable[[], None]) -> Callable[[], None]:
+            release = real_reserve(name, stop)
+
+            def spying_release() -> None:
+                threads.append(threading.current_thread())
+                release()
+
+            return spying_release
+
+        monkeypatch.setattr(registry, "reserve", reserve)
+        kept = [engine_install_stream("llama.cpp")]
+        await asyncio.to_thread(lambda: (kept.clear(), gc.collect()))
+
+        assert await _freed("llama.cpp", seconds=1.5)
+        assert threads == [threading.current_thread()]
 
 
 class TestTheSchema:
@@ -361,6 +411,13 @@ class TestTheCancelRoute:
         assert '"cancelling":true' in text.replace(" ", "")
         assert '"engine":"llama.cpp"' in text.replace(" ", "")
         assert stops == [1]
+
+    def test_a_cancel_body_with_no_engine_is_refused(self) -> None:
+        release = get_services().engine_install_registry.reserve("llama.cpp", lambda: None)
+        code, _, _ = _post("/api/engines/install/cancel", {})
+        release()
+
+        assert code == 400
 
     def test_a_cancel_of_an_engine_that_does_not_install_answers_404(self) -> None:
         code, text, _ = _post("/api/engines/install/cancel", {"engine": "llama.cpp"})

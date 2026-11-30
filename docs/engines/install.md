@@ -119,11 +119,13 @@ with server-sent events. It needs `allow_http_engines`. The events are:
 
 A refusal arrives as an `error` event, because the install runs after the stream opens. The
 route answers 409 while an install of the same engine runs. Other engines install in parallel.
-A client that closes the stream stops the download.
+A client that closes the stream stops the download. The engine stays reserved until the
+download ends. The engine routes answer 200. The pull and add streams answer 201.
 
 `POST /api/engines/install/cancel` takes `{"engine": "ENGINE"}`, stops the install of that
 engine and answers `{"engine": "ENGINE", "cancelling": true}`. The stream then ends with
-`done` and `cancelled`. The route answers 404 when no install of the engine runs. It needs
+`done` and `cancelled`. A cancel that lands after the build is installed ends with `done`
+and a note: the build stays, and the router that starts it is missing. The route answers 404 when no install of the engine runs. It needs
 `allow_http_engines`.
 
 ### How each llama.cpp pack reports memory
