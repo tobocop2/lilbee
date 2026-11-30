@@ -56,6 +56,9 @@ def test_the_pin_holds_the_runtime_the_notice_and_the_release_cell_only() -> Non
         "ONETBB_NOTICE_SHA256",
         "ONETBB_LICENSE_URL",
         "ONETBB_LICENSE_SHA256",
+        "HWLOC_VERSION",
+        "HWLOC_LICENSE_URL",
+        "HWLOC_LICENSE_SHA256",
         "OPENVINO_CELL",
         "OPENVINO_BACKEND",
         "OPENVINO_PLATFORM",
@@ -89,6 +92,23 @@ def test_the_pin_names_the_onetbb_notice_and_licence_of_the_wheels_libtbb() -> N
     )
 
 
+def test_the_pin_names_the_hwloc_licence_of_the_wheels_libhwloc() -> None:
+    pin = _pin()
+    assert pin["HWLOC_VERSION"] == "2.9.3"
+    assert pin["HWLOC_LICENSE_URL"] == (
+        f"https://raw.githubusercontent.com/open-mpi/hwloc/hwloc-{pin['HWLOC_VERSION']}/COPYING"
+    )
+    assert pin["HWLOC_LICENSE_SHA256"] == (
+        "d79a936a42f3c6cb7c8375a023d43f4435f4664d3a5a2ea6b4623cff83c7fc06"
+    )
+
+
+def test_the_build_ships_the_hwloc_licence_next_to_the_other_licences() -> None:
+    script = _script()
+    assert 'cp "${ov_hwloc_licence}" "${LICENSE_DIR}/LICENSE-hwloc"' in script
+    assert '"${LICENSE_DIR}/LICENSE-hwloc"' in script.split("chown -R", 1)[1]
+
+
 def test_the_release_cell_is_the_cell_the_adapter_installs() -> None:
     pin = _pin()
     assert pin["OPENVINO_CELL"] == f"linux-x86_64-{pin['OPENVINO_BACKEND']}"
@@ -105,7 +125,7 @@ def test_the_pin_names_a_build_script_that_builds_its_backend() -> None:
 
 def test_the_build_checks_the_digest_of_every_file_it_downloads() -> None:
     script = _script()
-    for name in ("OPENVINO_WHEEL", "ONETBB_NOTICE", "ONETBB_LICENSE"):
+    for name in ("OPENVINO_WHEEL", "ONETBB_NOTICE", "ONETBB_LICENSE", "HWLOC_LICENSE"):
         assert f'"${{{name}_URL}}"' in script
         assert f"${{{name}_SHA256}}" in script
     assert "sha256sum -c" in script
