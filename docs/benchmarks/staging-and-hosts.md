@@ -12,25 +12,30 @@ page gives the steps that produced them.
 The repository has no script that builds the corpus, no script that sends the
 queries, and no script that writes the run file. The steps below use the `lilbee`
 commands and the official scorers. Steps 3 and 6 name the work that you do by
-hand today.
+hand today: the staging script is tracked in
+[#1599](https://github.com/tobocop2/lilbee/issues/1599), and the query runner in
+[#1600](https://github.com/tobocop2/lilbee/issues/1600). The host memory, the
+index disk size and the missing run times are tracked in
+[#1601](https://github.com/tobocop2/lilbee/issues/1601).
 
 ## Step 1: Choose the host
 
 Choose the host from the run that you want to repeat. These are the runs on
 record.
 
-| Run | Corpus | Host | Time on record |
-|---|---|---|---|
-| Behaviour check of a multi-GPU ingest | 20,000 passages | 2 GPUs of 24 GB each, 96 cores | 121 s for the first sync, 8 s for a second sync with no change |
-| Throughput check of a multi-GPU ingest | 250,000 passages | 8 GPUs of 80 GB each, 224 cores | 639 s to 647 s per sync |
-| Retrieval quality | 8,841,823 passages, 6,980 queries | 1 GPU of 80 GB | Not recorded |
+| Run | Corpus | Embedder | Host | Time on record |
+|---|---|---|---|---|
+| Behaviour check of a multi-GPU ingest | 20,000 passages | Qwen3-Embedding-0.6B, Q8_0, 1,024 dimensions | 2 GPUs of 24 GB each, 96 cores | 121 s for the first sync, 8 s for a second sync with no change |
+| Throughput check of a multi-GPU ingest | 250,000 passages | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 8 GPUs of 80 GB each, 224 cores | 639 s to 647 s per sync |
+| Retrieval quality | 8,841,823 passages, 6,980 queries | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 1 GPU of 80 GB | Not recorded ([#1601](https://github.com/tobocop2/lilbee/issues/1601)) |
 
 Use the smallest host that answers your question. A change to the ingest path
 needs the 20,000-passage run first. A change to ranking needs a corpus large
 enough to build the vector index.
 
 The reports do not record the memory size of the host or the disk space of the
-index. Measure both on your first run and add them to the report.
+index ([#1601](https://github.com/tobocop2/lilbee/issues/1601)). Measure both on
+your first run and add them to the report.
 
 A corpus below `ann_index_threshold` chunks (50,000 by default) uses an exact
 scan, with no approximate index. A ranking change measured on 20,000 passages
@@ -51,7 +56,8 @@ lilbee --version
 
 Get the MS MARCO passage collection, `msmarco-passage`, from its public source.
 Write each passage to its own file. Use the passage id as the file name, with
-the `.txt` extension.
+the `.txt` extension. The repository has no script for this step
+([#1599](https://github.com/tobocop2/lilbee/issues/1599)).
 
 Put the files in buckets of 1,000. The bucket name is the passage id divided by
 1,000 (whole number), padded to five digits. Passage 6949140 goes to
@@ -82,8 +88,8 @@ Pull the models and give each one its role. The reports used these models:
 
 | Role | Model in the report |
 |---|---|
-| Embedder, ingest checks | `Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf`, 1,024 dimensions |
-| Embedder, retrieval run | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions |
+| Embedder, 20,000-passage ingest run | `Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf`, 1,024 dimensions |
+| Embedder, 250,000-passage ingest run and retrieval run | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions |
 | Reranker, retrieval run | bge-reranker-v2-m3, Q8_0 |
 
 Run these commands, with the reference for each model:
@@ -147,7 +153,8 @@ lilbee --json search "vec: <query text>" --top-k 100
 The JSON output has a `results` list. Each result has a `source` field. Remove
 the bucket folder and the extension from `source` to get the passage id.
 
-The repository has no loop for this step. Write the loop outside the repository.
+The repository has no loop for this step
+([#1600](https://github.com/tobocop2/lilbee/issues/1600)). Write the loop outside the repository.
 For each query, write the lines of a TREC run file: query id, `Q0`, passage id,
 rank, score, run name. Compress the file with `gzip`.
 
@@ -155,8 +162,7 @@ The `--top-k` option stops at 100. A larger value gives 100 results.
 
 ## Step 7: Score the run
 
-Score the run file with the official tools. Do not use a scorer from this
-repository.
+Score the run file with the official tools.
 
 ```bash
 gunzip -k run.rerank.trec.gz
@@ -180,7 +186,7 @@ your scorer setup.
 | MRR@10 | How high the correct passage ranks. Compare it with 0.365 for the full pipeline and 0.347 for the dense arm. |
 | nDCG@10 | The quality of the top 10. The reports give 0.437 and 0.398. |
 | Recall@100 | The share of correct passages in the top 100. The reports give 0.90 and 0.67. |
-| Throughput | Passages divided by seconds. The reports give 165 on 2 GPUs and 387 on 8 GPUs. |
+| Throughput | Passages divided by seconds. The reports give 165 docs/s on 2 GPUs with the 0.6B embedder, and 387 docs/s on 8 GPUs with the 8B embedder. Compare a run only with a report that used the same embedder. |
 | GPU utilisation | The cards must be close to each other. One card at 95% and the others at 0% is a fault, even if the index is correct. |
 
 Run a second sync with no change. It must finish in seconds and leave the chunk
@@ -189,12 +195,3 @@ count the same. A second sync that re-embeds is a fault.
 Write down the model, the host, the corpus, the number of runs and the limits,
 as the existing reports do. Run an ingest check at least twice: two runs of the
 same setup differ by about 1%.
-
-## Open items
-
-These items are not in the repository. Each one needs a script or a record.
-
-- A script that stages the corpus.
-- A script that sends the queries and writes the run file.
-- The index disk size and the host memory for each run.
-- The time of the 8.8-million-passage ingest and of the query run.
