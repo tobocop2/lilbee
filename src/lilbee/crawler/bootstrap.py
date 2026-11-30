@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import os
 import re
 import shlex
@@ -40,6 +41,9 @@ class CrawlerBackendError(RuntimeError):
 
 
 _CHROMIUM_COMPONENT = "chromium"
+# PLAYWRIGHT_BROWSERS_PATH value that selects the browser folder inside the Playwright package.
+_BUNDLED_BROWSERS_VALUE = "0"
+_BUNDLED_BROWSERS_DIR = ".local-browsers"
 # Playwright's name for the headless shell in browsers.json, and its cache directory prefix.
 _HEADLESS_SHELL_BROWSER = "chromium-headless-shell"
 _HEADLESS_SHELL_DIR_PREFIX = "chromium_headless_shell-"
@@ -77,18 +81,39 @@ _PROGRESS_LINE_RE = re.compile(
 )
 
 
-def _browsers_cache_path() -> Path:
-    """Return the root path where Playwright stores browser binaries."""
-    override = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
-    if override:
-        return Path(override).expanduser()
+def _bundled_browsers_path() -> Path | None:
+    """The browser folder inside the Playwright package, or None if the package is absent."""
+    spec = importlib.util.find_spec("playwright")
+    if spec is None or spec.origin is None:
+        return None
+    return Path(spec.origin).parent / "driver" / "package" / _BUNDLED_BROWSERS_DIR
+
+
+def _default_browsers_path() -> Path:
+    """The folder Playwright uses when PLAYWRIGHT_BROWSERS_PATH is unset."""
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Caches" / "ms-playwright"
     if sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA")
         base = Path(local) if local else Path.home() / "AppData" / "Local"
         return base / "ms-playwright"
-    return Path.home() / ".cache" / "ms-playwright"
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    return (Path(xdg) if xdg else Path.home() / ".cache") / "ms-playwright"
+
+
+def _browsers_cache_path() -> Path:
+    """Return the root path where Playwright stores browser binaries.
+
+    Follows Playwright's own rule: ``0`` means the folder inside its package.
+    """
+    override = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if override == _BUNDLED_BROWSERS_VALUE:
+        bundled = _bundled_browsers_path()
+        if bundled is not None:
+            return bundled
+    elif override:
+        return Path(override).expanduser()
+    return _default_browsers_path()
 
 
 def _read_chromium_revision(browsers_json: Path) -> str | None:
