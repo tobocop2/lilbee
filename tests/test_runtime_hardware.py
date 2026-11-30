@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from conftest import make_test_catalog_model
 from lilbee.catalog.models import ModelFamily, ModelVariant
+from lilbee.providers.model_cache import CardMemory
 from lilbee.runtime.hardware import (
     FIT_RANK,
+    FitBudget,
     FitChip,
     FitLevel,
     SizeVariantInfo,
@@ -13,6 +15,7 @@ from lilbee.runtime.hardware import (
     chip_for_size,
     compute_fit,
     family_size_variants,
+    fit_budget,
     fit_for_size,
     make_fit_filter,
 )
@@ -122,32 +125,49 @@ def test_fit_filter_keeps_every_row_when_the_memory_probe_failed() -> None:
     assert keep(make_test_catalog_model(size_gb=500.0)) is True
 
 
-def test_available_memory_for_fit_sums_whole_fleet(monkeypatch) -> None:
-    """The fit chip must ask for the whole-fleet total (total=True) so a model
-    that tensor-splits across cards isn't wrongly marked 'won't run'."""
+def _fake_card_memory(monkeypatch, *, fleet_gb: int, card_gb: int) -> None:
+    """Make the probe report a fleet of *fleet_gb* whose largest card holds *card_gb*."""
     import lilbee.providers.model_cache as mc
     from lilbee.core.config import cfg
 
-    cfg.gpu_memory_fraction = 0.5
-    captured: dict[str, object] = {}
+    monkeypatch.setattr(cfg, "gpu_memory_fraction", 0.5)
+    monkeypatch.setattr(
+        mc,
+        "get_card_memory",
+        lambda fraction: CardMemory(
+            fleet=int(fleet_gb * _GB * fraction), largest_card=int(card_gb * _GB * fraction)
+        ),
+    )
 
-    def fake(fraction: float, *, total: bool = False) -> int:
-        captured["total"] = total
-        # one 16 GB card vs four 16 GB cards summed
-        return int((64 if total else 16) * _GB * fraction)
 
-    monkeypatch.setattr(mc, "get_available_memory", fake)
+def test_available_memory_for_fit_sums_whole_fleet(monkeypatch) -> None:
+    """The list chip sizes against every card together, as the planner may split a model."""
+    _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
     assert available_memory_for_fit() == 32 * _GB
-    assert captured["total"] is True
+
+
+def test_fit_budget_keeps_the_fleet_and_the_largest_card(monkeypatch) -> None:
+    _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
+    assert fit_budget() == FitBudget(fleet_bytes=32 * _GB, card_bytes=8 * _GB)
+
+
+def test_fit_budget_is_none_when_the_probe_raises(monkeypatch) -> None:
+    import lilbee.providers.model_cache as mc
+
+    def boom(_fraction: float) -> None:
+        raise RuntimeError("psutil missing")
+
+    monkeypatch.setattr(mc, "get_card_memory", boom)
+    assert fit_budget() is None
 
 
 def test_available_memory_for_fit_returns_none_when_probe_raises(monkeypatch) -> None:
     import lilbee.providers.model_cache as mc
 
-    def boom(_fraction: float, *, total: bool = False) -> int:
+    def boom(_fraction: float) -> None:
         raise RuntimeError("psutil missing")
 
-    monkeypatch.setattr(mc, "get_available_memory", boom)
+    monkeypatch.setattr(mc, "get_card_memory", boom)
     assert available_memory_for_fit() is None
 
 
@@ -221,11 +241,11 @@ def _count_probes(monkeypatch) -> dict[str, int]:
 
     calls = {"n": 0}
 
-    def fake(fraction: float, *, total: bool = False) -> int:
+    def fake(fraction: float) -> CardMemory:
         calls["n"] += 1
-        return int(64 * _GB * fraction)
+        return CardMemory(fleet=int(64 * _GB * fraction), largest_card=int(64 * _GB * fraction))
 
-    monkeypatch.setattr(mc, "get_available_memory", fake)
+    monkeypatch.setattr(mc, "get_card_memory", fake)
     return calls
 
 
@@ -265,12 +285,21 @@ def test_available_memory_for_fit_does_not_cache_a_failed_probe(monkeypatch) -> 
 
     calls = {"n": 0}
 
-    def failing(fraction: float, *, total: bool = False) -> int:
+    def failing(fraction: float) -> CardMemory:
         calls["n"] += 1
         raise RuntimeError("nvidia-smi timed out")
 
-    monkeypatch.setattr(mc, "get_available_memory", failing)
+    monkeypatch.setattr(mc, "get_card_memory", failing)
 
     assert available_memory_for_fit() is None
     assert available_memory_for_fit() is None
     assert calls["n"] == 2
+
+
+def test_fit_budget_adds_the_expert_offload_headroom_to_both_figures(monkeypatch) -> None:
+    """The headroom raises the card figure as it raises the fleet figure."""
+    from lilbee.runtime import hardware
+
+    _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
+    monkeypatch.setattr(hardware, "_expert_offload_headroom", lambda: 3 * _GB)
+    assert fit_budget() == FitBudget(fleet_bytes=35 * _GB, card_bytes=11 * _GB)

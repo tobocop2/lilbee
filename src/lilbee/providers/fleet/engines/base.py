@@ -367,6 +367,15 @@ class EncoderPullSized(Protocol):
         ...
 
 
+def runs_on_one_card(engine: EngineAdapter) -> bool:
+    """Whether *engine* places a model on one card and never splits it over several.
+
+    An encoder engine sizes a model as one figure with no per-device share, and
+    placement accepts a split only when the estimate gives one share per card.
+    """
+    return isinstance(engine, EncoderPullSized)
+
+
 @runtime_checkable
 class RoleFormatChecked(Protocol):
     """An engine that loads a format for some roles and not for others."""

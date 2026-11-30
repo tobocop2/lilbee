@@ -269,7 +269,8 @@ def repo_has_mmproj(hf_repo: str) -> bool:
     from lilbee.catalog.refs import DEFAULT_MMPROJ_PATTERN
 
     try:
-        siblings = HfApi(token=hf_token()).model_info(hf_repo).siblings or []
+        info = HfApi(token=hf_token()).model_info(hf_repo, timeout=DEFAULT_TIMEOUT)
+        siblings = info.siblings or []
     except Exception as exc:
         log.debug("mmproj sibling probe failed for %s: %s", hf_repo, exc)
         return False

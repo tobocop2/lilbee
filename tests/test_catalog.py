@@ -4111,7 +4111,7 @@ class TestRepoHasMmproj:
             def __init__(self, token: str | None = None) -> None:
                 pass
 
-            def model_info(self, _repo: str) -> object:
+            def model_info(self, _repo: str, **_kwargs: object) -> object:
                 return info
 
         monkeypatch.setattr("huggingface_hub.HfApi", _Api)
