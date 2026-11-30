@@ -12,9 +12,16 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.data.store import SearchChunk
-from lilbee.providers.base import ChatResult, FinishReason, ProviderError, ProviderErrorKind
+from lilbee.providers.base import (
+    ChatResult,
+    FinishReason,
+    ProviderError,
+    ProviderErrorKind,
+    StructuredOutputRefusedError,
+)
+from lilbee.wiki.citations import parse_wiki_citations
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
-from lilbee.wiki.page import StructuredOutputRefusedError, request_wiki_text
+from lilbee.wiki.page import request_wiki_text
 from lilbee.wiki.shared import PENDING_MARKER_KEYWORD_PARSE, WikiSubdir
 from lilbee.wiki.stats import BuildStats
 from lilbee.wiki.synthesis import (
@@ -196,7 +203,7 @@ class TestStructuredBatchCall:
 
 class TestRefusedStructuredOutput:
     def _refusing(self):
-        refusal = ProviderError("no schema", kind=ProviderErrorKind.BAD_REQUEST)
+        refusal = StructuredOutputRefusedError("no schema")
 
         def answer(labels, options):
             if "response_format" in options:
@@ -234,11 +241,28 @@ class TestRefusedStructuredOutput:
     def test_request_wiki_text_names_the_refusal(self):
         provider = MagicMock()
         provider.get_capabilities.return_value = []
-        provider.chat.side_effect = ProviderError("no", kind=ProviderErrorKind.BAD_REQUEST)
+        provider.chat.side_effect = StructuredOutputRefusedError("no")
         stats = BuildStats()
         with pytest.raises(StructuredOutputRefusedError, match="no"):
             request_wiki_text("s", "p", provider, cfg, stats, {"type": "json_schema"})
         assert stats.model_calls_failed == 1
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "engine launch refused: not enough memory",
+            "model is on a device other than the one the role was placed on",
+            "content policy refused the request",
+            "the call named a model this server does not serve",
+        ],
+    )
+    def test_a_bad_request_that_is_not_a_schema_refusal_is_not_resent(self, reason):
+        provider = FakeProvider(ProviderError(reason, kind=ProviderErrorKind.BAD_REQUEST))
+        pages, stats = _run(provider, FIVE)
+        assert pages == []
+        assert len(provider.calls) == 1
+        assert not stats.structured_output_refused
+        assert _markers(FIVE) == FIVE
 
     def test_a_bad_request_without_a_format_is_a_failed_call(self):
         provider = MagicMock()
@@ -306,6 +330,18 @@ class TestRecomposeStructured:
             "<!-- citations (auto-generated from _citations table -- do not edit) -->\n"
             '[^src1]: s.txt, excerpt: "quoted"'
         )
+
+    def test_a_multi_line_excerpt_stays_one_footnote_line(self):
+        text = json.dumps(
+            {
+                "sections": [{"heading": "Henry Ford", "body": "Text[^src1]"}],
+                "citations": [{"key": "src1", "excerpt": "Henry Ford founded\n  Ford Motor."}],
+            }
+        )
+        recomposed = _recompose_structured(text, "s.txt")
+        assert recomposed is not None
+        (citation,) = parse_wiki_citations(recomposed)
+        assert citation.source_ref == 's.txt, excerpt: "Henry Ford founded Ford Motor."'
 
     def test_empty_lists_recompose_to_empty_text(self):
         assert _recompose_structured('{"sections": [], "citations": []}', "s.txt") == ""

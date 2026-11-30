@@ -5144,8 +5144,81 @@ def _recording_client(engine) -> tuple[LlamaServerClient, list[dict[str, object]
     return client, sent
 
 
+def _rejecting_client(engine, body: str) -> LlamaServerClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text=body)
+
+    return LlamaServerClient(
+        "http://gpu0",
+        "test-model",
+        http=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0"),
+        async_transport=httpx.MockTransport(handler),
+        profile=engine.request_profile(WorkerRole.CHAT),
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"error": {"message": "Failed to parse grammar", "type": "invalid_request_error"}}',
+        '{"error": {"message": "JSON schema conversion failed: unsupported type"}}',
+    ],
+)
+def test_an_engine_400_on_a_schema_request_is_a_structured_output_refusal(body: str) -> None:
+    from lilbee.providers.base import ProviderErrorKind, StructuredOutputRefusedError
+
+    client = _rejecting_client(LLAMA, body)
+    client._needs_alternation = False
+    with pytest.raises(StructuredOutputRefusedError) as refused:
+        client.chat_result(
+            [{"role": "user", "content": "hi"}], options={"response_format": _SCHEMA_FORMAT}
+        )
+    assert refused.value.kind is ProviderErrorKind.BAD_REQUEST
+    assert "refused the JSON schema" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("body", "options"),
+    [
+        ('{"error": {"message": "Failed to parse grammar"}}', {}),
+        (
+            '{"error": {"message": "Failed to parse grammar"}}',
+            {"response_format": {"type": "text"}},
+        ),
+        ('{"error": {"message": "invalid role in messages"}}', {"response_format": _SCHEMA_FORMAT}),
+    ],
+)
+def test_an_engine_400_that_is_not_about_the_schema_stays_a_plain_error(
+    body: str, options: dict[str, object]
+) -> None:
+    from lilbee.providers.base import StructuredOutputRefusedError
+
+    client = _rejecting_client(LLAMA, body)
+    client._needs_alternation = False
+    with pytest.raises(ProviderError) as failed:
+        client.chat_result([{"role": "user", "content": "hi"}], options=options)
+    assert not isinstance(failed.value, StructuredOutputRefusedError)
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (b"not json", False),
+        (b"[1, 2]", False),
+        (b'{"messages": []}', False),
+        (b'{"response_format": {"type": "json_object"}}', False),
+        (b'{"response_format": {"type": "json_schema"}}', True),
+    ],
+)
+def test_request_asked_for_schema_reads_the_sent_body(content: bytes, expected: bool) -> None:
+    from lilbee.providers.fleet.client import _request_asked_for_schema
+
+    request = httpx.Request("POST", "http://gpu0/v1/chat/completions", content=content)
+    assert _request_asked_for_schema(httpx.Response(400, request=request)) is expected
+
+
 def test_json_schema_refused_on_mlx() -> None:
-    from lilbee.providers.base import ProviderErrorKind
+    from lilbee.providers.base import ProviderErrorKind, StructuredOutputRefusedError
     from lilbee.providers.fleet.engines.mlx import MLX
 
     client, sent = _recording_client(MLX)
@@ -5153,6 +5226,7 @@ def test_json_schema_refused_on_mlx() -> None:
         client.chat_result(
             [{"role": "user", "content": "hi"}], options={"response_format": _SCHEMA_FORMAT}
         )
+    assert isinstance(refused.value, StructuredOutputRefusedError)
     assert refused.value.kind is ProviderErrorKind.BAD_REQUEST
     assert str(refused.value) == (
         "mlx-lm does not enforce a JSON schema. Use a llama.cpp model for structured output."

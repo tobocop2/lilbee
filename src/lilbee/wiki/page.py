@@ -26,7 +26,7 @@ from lilbee.data.store import (
     SearchChunk,
     Store,
 )
-from lilbee.providers.base import ChosenSeed, LLMProvider, ProviderError, ProviderErrorKind
+from lilbee.providers.base import ChosenSeed, LLMProvider, StructuredOutputRefusedError
 from lilbee.retrieval.reasoning import strip_reasoning
 from lilbee.wiki.citations import (
     ParsedCitation,
@@ -387,10 +387,6 @@ def index_wiki_page(
     return store.replace_chunks(wiki_source, ChunkType.WIKI, records)
 
 
-class StructuredOutputRefusedError(Exception):
-    """The engine rejected the structured-output format a wiki call sent."""
-
-
 def request_wiki_text(
     label: str,
     prompt: str,
@@ -404,8 +400,8 @@ def request_wiki_text(
     The single place a wiki run calls the model. Each outcome is counted in
     *stats*, so a run can tell a build that wrote nothing because every call
     failed from one that had nothing to write. Raises
-    :class:`StructuredOutputRefusedError` when *response_format* was sent and the
-    engine answered with a bad-request error.
+    :class:`StructuredOutputRefusedError` when the engine refused the
+    *response_format* it was sent.
     """
     messages = build_wiki_messages(prompt, provider, config)
     options = wiki_generation_options(config)
@@ -413,15 +409,11 @@ def request_wiki_text(
         options["response_format"] = response_format
     try:
         response = provider.chat(messages, stream=False, options=options)
+    except StructuredOutputRefusedError as exc:
+        log.info("Structured output refused for %s: %s", label, exc)
+        stats.record_model_call(str(exc), error_type=type(exc).__name__)
+        raise
     except Exception as exc:
-        if (
-            response_format is not None
-            and isinstance(exc, ProviderError)
-            and exc.kind is ProviderErrorKind.BAD_REQUEST
-        ):
-            log.info("Structured output refused for %s: %s", label, exc)
-            stats.record_model_call(str(exc), error_type=type(exc).__name__)
-            raise StructuredOutputRefusedError(str(exc)) from exc
         log.warning("Model call failed for %s: %s", label, exc)
         stats.record_model_call(str(exc), error_type=type(exc).__name__)
         return None

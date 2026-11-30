@@ -29,7 +29,7 @@ import yaml
 from lilbee.core.config import Config
 from lilbee.core.text import clean_label_for_display, make_slug
 from lilbee.data.store import CitationRecord, SearchChunk, Store
-from lilbee.providers.base import LLMProvider
+from lilbee.providers.base import LLMProvider, StructuredOutputRefusedError
 from lilbee.wiki.batch import (
     finalize_section,
     hash_existing_sources,
@@ -43,7 +43,6 @@ from lilbee.wiki.citations import (
 from lilbee.wiki.entity_extractor import EntityKind, ExtractedEntity
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.page import (
-    StructuredOutputRefusedError,
     chunks_to_text,
     generate_page,
     request_wiki_text,
@@ -369,7 +368,11 @@ def _recompose_structured(text: str, source: str) -> str | None:
     parts.extend(f"## {s['heading']}\n\n{s['body']}" for s in sections)
     if citations:
         lines = [CITATION_BLOCK_SEP, CITATION_BLOCK_COMMENT]
-        lines.extend(f'[^{c["key"]}]: {source}, excerpt: "{c["excerpt"]}"' for c in citations)
+        # A footnote is one line: fold the line breaks a multi-line quote carries.
+        lines.extend(
+            f'[^{c["key"]}]: {source}, excerpt: "{" ".join(c["excerpt"].split())}"'
+            for c in citations
+        )
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 
