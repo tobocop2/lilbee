@@ -73,6 +73,12 @@ libextra.so.1" run check
   [[ "$output" == *"manifest not found"* ]]
 }
 
+@test "a failed run whose text lists missing libraries is refused and not read as a report" {
+  LOADER_FAIL_FILE=libggml-hip.so LOADER_FAIL_RC=1 LOADER_FAIL_MSG="$(printf '\tlibdrm.so.2 => not found')" run check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the loader failed on libggml-hip.so with status 1"* ]]
+}
+
 @test "a host with no docker is refused with status 127" {
   mkdir -p "${BATS_TEST_TMPDIR}/min"
   for tool in basename sed sort; do ln -s "$(command -v "${tool}")" "${BATS_TEST_TMPDIR}/min/${tool}"; done
