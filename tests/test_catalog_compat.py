@@ -200,6 +200,13 @@ class TestLayoutProbes:
         assert LayoutProbes(make_hf_client()).layout("acme/m", filename) is ExpertLayout.UNKNOWN
         assert urls == []
 
+    def test_a_glob_name_does_not_spend_a_probe(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        probes = LayoutProbes(make_hf_client(), cap=1)
+        probes.layout("acme/moe", "*.gguf")
+        assert probes.layout("acme/moe", "moe-Q4_K_M.gguf") is ExpertLayout.SPARSE
+        assert len(urls) == 1
+
     def test_probe_failure_layout_unknown_and_not_cached(self, monkeypatch) -> None:
         urls = _count_header_reads(monkeypatch, GgufHeader())
         client = make_hf_client()
