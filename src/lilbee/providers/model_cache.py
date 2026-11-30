@@ -49,7 +49,8 @@ def kv_bytes_per_token(
     Formula: n_layers * n_kv_heads * (k_dim * k_elem_bytes + v_dim * v_elem_bytes).
     K and V are always one type in a launch, so callers pass the same cost for
     both. ``v_elem_bytes`` defaults to the K cost. Falls back to
-    ``_KV_BYTES_PER_CTX_TOKEN`` when metadata is missing.
+    ``_KV_BYTES_PER_CTX_TOKEN`` when metadata is missing, unreadable, or holds a
+    zero or negative field.
     """
     if v_elem_bytes is None:
         v_elem_bytes = k_elem_bytes
@@ -66,6 +67,8 @@ def kv_bytes_per_token(
             head_count = int(meta.get("head_count") or head_count_kv)
             k_dim = v_dim = embed // head_count
     except (KeyError, ValueError, ZeroDivisionError):
+        return _KV_BYTES_PER_CTX_TOKEN
+    if min(n_layers, head_count_kv, k_dim, v_dim) <= 0:
         return _KV_BYTES_PER_CTX_TOKEN
     return int(n_layers * head_count_kv * (k_dim * k_elem_bytes + v_dim * v_elem_bytes))
 
