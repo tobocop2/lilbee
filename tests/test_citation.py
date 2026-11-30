@@ -16,6 +16,7 @@ from lilbee.wiki.citations import (
     strip_citation_block,
     verify_citation,
     verify_citations,
+    wiki_pages_in,
     wiki_sourced_count,
 )
 from tests.conftest import make_citation as _citation_record
@@ -609,31 +610,35 @@ def _chunk(source: str, chunk_type: ChunkType) -> SearchChunk:
     )
 
 
-class TestWikiSourcedCount:
-    def test_counts_only_citations_naming_a_wiki_page(self):
+class TestWikiPagesIn:
+    def test_names_only_the_sources_with_wiki_chunks(self):
         chunks = [
             _chunk(f"{cfg.wiki_dir}/summaries/page.md", ChunkType.WIKI),
             _chunk("doc.md", ChunkType.RAW),
         ]
+        assert wiki_pages_in(chunks) == {f"{cfg.wiki_dir}/summaries/page.md"}
+
+    def test_a_document_under_the_wiki_folder_name_is_not_a_page(self):
+        assert wiki_pages_in([_chunk(f"{cfg.wiki_dir}/notes.md", ChunkType.RAW)]) == frozenset()
+
+
+class TestWikiSourcedCount:
+    def test_counts_only_citations_naming_a_wiki_page(self):
+        pages = frozenset({f"{cfg.wiki_dir}/summaries/page.md"})
         records = [
             _citation_record(source_filename=f"{cfg.wiki_dir}/summaries/page.md"),
             _citation_record(source_filename="doc.md"),
         ]
-        assert wiki_sourced_count(records, chunks) == 1
+        assert wiki_sourced_count(records, pages) == 1
 
     def test_verify_citations_skips_a_citation_of_a_wiki_page(self):
         chunks = [_chunk("wiki/summaries/page.md", ChunkType.WIKI)]
         records = [_citation_record(source_filename="wiki/summaries/page.md")]
-        assert verify_citations(records, chunks, "label") == []
-
-    def test_a_document_under_the_wiki_folder_name_is_not_wiki_sourced(self):
-        chunks = [_chunk(f"{cfg.wiki_dir}/notes.md", ChunkType.RAW)]
-        records = [_citation_record(source_filename=f"{cfg.wiki_dir}/notes.md")]
-        assert wiki_sourced_count(records, chunks) == 0
+        assert verify_citations(records, chunks, "label", wiki_pages_in(chunks)) == []
 
     def test_a_document_under_the_wiki_folder_name_is_verified_against_its_chunks(self):
         """The excerpt is in the document's own chunk, so the citation publishes."""
         chunks = [_chunk(f"{cfg.wiki_dir}/notes.md", ChunkType.RAW)]
         name = f"{cfg.wiki_dir}/notes.md"
         records = [_citation_record(source_filename=name, excerpt="some text")]
-        assert verify_citations(records, chunks, "label") == records
+        assert verify_citations(records, chunks, "label", wiki_pages_in(chunks)) == records
