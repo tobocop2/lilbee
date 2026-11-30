@@ -395,6 +395,16 @@ def _stat_unchanged(stored: SourceStat, current: SourceStat) -> bool:
     return stored.captured_ns != SOURCE_STAT_UNKNOWN and current.mtime_ns < stored.captured_ns
 
 
+def _stat_write_arms_skip(stored: SourceStat | None, current: SourceStat) -> bool:
+    """Whether writing *current* lets the next sync skip the hash.
+
+    A file dated ahead of the clock keeps its mtime at or past every capture, so a
+    rewrite of the same (size, mtime) never arms the skip; it is not written again.
+    """
+    same_pair = stored is not None and stored[:2] == current[:2]
+    return not same_pair or current.mtime_ns < current.captured_ns
+
+
 @dataclass(frozen=True)
 class _FileChangeVerdict:
     """One file's sync verdict: process it, hold it out on its record, or unchanged.
@@ -450,7 +460,9 @@ def _classify_file_change(
         # sync skips the hash entirely.
         backfill = (
             SourceStatBackfill(record, current_stat)
-            if record is not None and current_stat is not None
+            if record is not None
+            and current_stat is not None
+            and _stat_write_arms_skip(stored_stat, current_stat)
             else None
         )
         return _FileChangeVerdict(backfill=backfill)

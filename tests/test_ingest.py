@@ -3849,6 +3849,59 @@ class TestStatShortCircuit:
         assert plan.stat_backfills[0].record["filename"] == "touched.txt"
         assert plan.stat_backfills[0].stat.mtime_ns == f.stat().st_mtime_ns
 
+    _ONE_DAY_NS = 86_400 * 1_000_000_000
+
+    def _future_dated(self, directory: Path, name: str, content: str) -> tuple[Path, dict]:
+        """A tracked file dated a day ahead of the clock, with the record a prior sync wrote."""
+        import os
+        import time
+
+        from lilbee.data.ingest import file_hash
+
+        f = directory / name
+        f.write_text(content, encoding="utf-8")
+        future_ns = time.time_ns() + self._ONE_DAY_NS
+        os.utime(f, ns=(future_ns, future_ns))
+        record = self._record(name, file_hash(f), f)
+        record["stat_captured_ns"] = time.time_ns()  # the prior sync ran before the mtime
+        return f, record
+
+    def test_unchanged_future_dated_file_is_not_rewritten(self, isolated_env, monkeypatch):
+        from lilbee.data.ingest import file_hash, pipeline
+
+        f, record = self._future_dated(isolated_env, "future.txt", "future content")
+
+        hash_calls: list[Path] = []
+
+        def _counting_hash(path: Path) -> str:
+            hash_calls.append(path)
+            return file_hash(path)
+
+        monkeypatch.setattr(pipeline, "file_hash", _counting_hash)
+        plan = pipeline._plan_file_changes({"future.txt": f}, {"future.txt": record}, cancel=None)
+        # The hash still runs: a stat match cannot clear a mtime ahead of the clock.
+        assert hash_calls == [f]
+        assert plan.unchanged == 1
+        assert plan.files_to_process == []
+        # A fresh capture still predates the mtime, so a write could not arm the skip.
+        assert plan.stat_backfills == []
+
+    def test_edited_future_dated_file_is_still_processed(self, isolated_env):
+        import os
+
+        from lilbee.data.ingest import pipeline
+
+        f, record = self._future_dated(isolated_env, "future.txt", "future content")
+        st = f.stat()
+        f.write_text("edited content", encoding="utf-8")  # same size, same restored mtime
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        assert f.stat().st_size == record["size_bytes"]
+
+        plan = pipeline._plan_file_changes({"future.txt": f}, {"future.txt": record}, cancel=None)
+        assert [item.name for item in plan.files_to_process] == ["future.txt"]
+        assert plan.updated == {"future.txt": None}
+        assert plan.unchanged == 0
+
     def test_missing_stat_fields_backfill(self, isolated_env):
         from lilbee.data.ingest import file_hash, pipeline
 
@@ -3943,6 +3996,40 @@ class TestStatShortCircuit:
         backfills = mock_svc.store.update_source_stats.call_args.args[0]
         assert backfills[0].record["filename"] == "legacy.txt"
         assert backfills[0].stat.size_bytes == f.stat().st_size
+
+    async def test_second_sync_of_a_future_dated_file_writes_no_stat(self, isolated_env, mock_svc):
+        import os
+        import time
+
+        from lilbee.data.ingest import file_hash, sync
+
+        f = isolated_env / "future.txt"
+        f.write_text("future content", encoding="utf-8")
+        future_ns = time.time_ns() + 86_400 * 1_000_000_000
+        os.utime(f, ns=(future_ns, future_ns))
+        st = f.stat()
+        # The row a first sync wrote: right hash, right stat, captured before the mtime.
+        row = {
+            "filename": "future.txt",
+            "file_hash": file_hash(f),
+            "ingested_at": "",
+            "chunk_count": 1,
+            "source_type": "document",
+            "size_bytes": st.st_size,
+            "mtime_ns": st.st_mtime_ns,
+            "stat_captured_ns": time.time_ns(),
+        }
+        mock_svc.store.get_sources.side_effect = lambda: [row]
+        mock_svc.store.iter_source_heads.side_effect = lambda: iter([{"filename": "future.txt"}])
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document",
+            new_callable=mock.AsyncMock,
+            return_value=_make_xberg_result(),
+        ):
+            result = await sync(quiet=True)
+        assert result.unchanged == 1
+        mock_svc.store.update_source_stats.assert_not_called()
 
     async def test_sync_refuses_without_an_embedding_model(self, isolated_env, mock_svc):
         """Ingest cannot degrade the way search can: warning and continuing pays the
