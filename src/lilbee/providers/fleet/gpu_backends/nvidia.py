@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import Any, NamedTuple
@@ -187,7 +187,34 @@ class SmiCache:
             self._parsed_from = None
 
 
+class _KeyedMemo:
+    """The last answer built for a key; a new key builds again. An empty key is never kept."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held: tuple[object, dict[int, PciAddress]] | None = None
+
+    def get(
+        self,
+        key: tuple[frozenset[PciAddress], str | None],
+        build: Callable[[], dict[int, PciAddress]],
+    ) -> dict[int, PciAddress]:
+        with self._lock:
+            if self._held is not None and self._held[0] == key:
+                return self._held[1]
+            built = build()
+            # No address in the stats probe means no card list to key the answer on.
+            self._held = (key, built) if key[0] else None
+            return built
+
+    def reset(self) -> None:
+        with self._lock:
+            self._held = None
+
+
 _cache = SmiCache()
+# The address map of the cards a child sees, built from the card query when the card list changes.
+address_map = _KeyedMemo()
 _cards_probe = _Probe(_CARD_ARGS, _CACHE_TTL_S, len(_CARD_COLUMNS))
 # The compute capability and the driver CUDA version do not change while the process runs;
 # an answer stays for the process and a failure is read again.
