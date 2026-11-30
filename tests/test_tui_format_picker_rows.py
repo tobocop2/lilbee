@@ -12,7 +12,7 @@ from textual.content import Content
 from textual.widgets import OptionList, Static
 
 from lilbee.app.engine_service import EngineOption
-from lilbee.catalog import runnable
+from lilbee.catalog import hf_client, runnable
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.pull_fit import PullFit
 from lilbee.catalog.types import ModelFormat, ModelTask
@@ -29,6 +29,7 @@ from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.hardware import FitLevel
 from tests._async_wait import wait_for_pull_check, wait_until
+from tests._hub_stall import stalled_hub
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conformance.fake_adapter import BundledFakeAdapter
 
@@ -449,3 +450,142 @@ async def test_the_engine_install_gets_the_running_app(
         assert await wait_until(pilot, lambda: bool(apps))
         assert apps == [screen.app]
         assert apps[0] is pilot.app
+
+
+_TEI_NOW = [
+    EngineOption(choice.AUTO, auto_now="tei"),
+    EngineOption("tei", bundled=True),
+]
+_RUNTIME = 500 * 1024**2
+
+
+def _encoder(
+    default: ModelFormat = ModelFormat.SAFETENSORS, task: ModelTask = ModelTask.EMBEDDING
+) -> CatalogModel:
+    return _model(default=default, task=task)
+
+
+def _tei_host(
+    monkeypatch: pytest.MonkeyPatch,
+    cc: tuple[int, int] | None,
+    counts: dict[str, int],
+    tokens: list[object] | None = None,
+) -> None:
+    """A host with a card of capability *cc* (or none) and a Hub repo of *counts* tensors."""
+    nvidia = (
+        {"driver": "570.0", "cuda_driver": 12080, "gpus": [{"name": "card", "cc": list(cc)}]}
+        if cc is not None
+        else None
+    )
+    caps = collect(
+        system="Linux",
+        machine="x86_64",
+        cpu_info={"flags": ["avx", "avx2"], "brand_raw": "Test CPU"},
+        nvidia=nvidia,
+    )
+    monkeypatch.setattr(runnable, "session_host", lambda: caps)
+
+    def read_counts(_repo: str, *, token: object = None) -> dict[str, int]:
+        if tokens is not None:
+            tokens.append(token)
+        return counts
+
+    monkeypatch.setattr(hf_client, "read_parameter_count", read_counts)
+    monkeypatch.setattr(hf_client, "read_model_config", lambda *_a, **_kw: {})
+
+
+@pytest.mark.parametrize("task", [ModelTask.EMBEDDING, ModelTask.RERANK])
+def test_a_turing_encoder_row_is_sized_at_the_float32_launch_and_wont_run(
+    engines: Callable[[dict[str, list[EngineOption]]], None],
+    monkeypatch: pytest.MonkeyPatch,
+    task: ModelTask,
+) -> None:
+    """The stored 2 GiB would fit 4 GiB; the float32 launch holds 4 GiB plus the runtime."""
+    engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
+    _tei_host(monkeypatch, (7, 5), {"F16": _GIB})
+    row = format_rows(_encoder(task=task), 4 * _GIB)[0]
+    assert (row.size_bytes, row.fit) == (4 * _GIB + _RUNTIME, FitLevel.WONT_RUN)
+    assert str(format_prompt(row)).count(msg.FORMAT_FIT_WONT_RUN) == 1
+
+
+def test_a_newer_cuda_encoder_row_is_sized_at_the_float16_launch(
+    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
+    _tei_host(monkeypatch, (8, 0), {"F16": _GIB})
+    row = format_rows(_encoder(), 4 * _GIB)[0]
+    assert (row.size_bytes, row.fit) == (2 * _GIB + _RUNTIME, FitLevel.FITS)
+
+
+def test_a_cpu_build_encoder_row_is_sized_at_the_vocabulary_charge_and_tight(
+    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
+    _tei_host(monkeypatch, None, {"F16": _GIB})
+    row = format_rows(_encoder(), 4 * _GIB)[0]
+    assert (row.size_bytes, row.fit) == (2 * _GIB * 5 // 4 + 1280 * 1024**2, FitLevel.TIGHT)
+
+
+def test_a_non_default_safetensors_encoder_row_is_sized_by_the_launch_charge(
+    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
+    _tei_host(monkeypatch, (8, 0), {"F16": _GIB})
+    row = format_rows(_encoder(default=ModelFormat.GGUF), 16 * _GIB)[1]
+    assert (row.fmt, row.size_bytes) == (ModelFormat.SAFETENSORS, 2 * _GIB + _RUNTIME)
+
+
+def test_the_encoder_size_request_carries_the_hub_token(
+    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
+    tokens: list[object] = []
+    _tei_host(monkeypatch, (8, 0), {"F16": _GIB}, tokens)
+    monkeypatch.setattr("lilbee.catalog.hf_client.hf_token", lambda: "tok")
+    format_rows(_encoder(), 16 * _GIB)
+    assert tokens == ["tok"]
+
+
+def test_an_encoder_row_with_no_hub_figures_has_no_size_and_no_fit(
+    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
+    _tei_host(monkeypatch, (7, 5), {})
+    row = format_rows(_encoder(), 16 * _GIB)[0]
+    assert (row.size_bytes, row.fit) == (None, None)
+
+
+def test_an_encoder_row_on_an_engine_with_no_pull_estimate_keeps_the_catalog_size(
+    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
+    _tei_host(monkeypatch, (7, 5), {"F16": _GIB})
+    row = format_rows(_encoder(), 4 * _GIB)[0]
+    assert (row.size_bytes, row.fit) == (2 * _GIB, FitLevel.FITS)
+
+
+def test_a_gguf_encoder_row_on_the_tei_host_keeps_the_catalog_size(
+    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
+    _tei_host(monkeypatch, (7, 5), {"F16": _GIB})
+    row = format_rows(_encoder(default=ModelFormat.GGUF), 4 * _GIB)[0]
+    assert (row.size_bytes, row.fit) == (2 * _GIB, FitLevel.FITS)
+
+
+def test_an_encoder_row_whose_hub_never_answers_has_no_size_and_no_fit(
+    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
+    caps = collect(
+        system="Linux",
+        machine="x86_64",
+        cpu_info={"flags": ["avx", "avx2"], "brand_raw": "Test CPU"},
+        nvidia=None,
+    )
+    monkeypatch.setattr(runnable, "session_host", lambda: caps)
+    with stalled_hub() as timeouts:
+        row = format_rows(_encoder(), 16 * _GIB)[0]
+    assert (row.size_bytes, row.fit) == (None, None)
+    assert timeouts
+    assert None not in timeouts

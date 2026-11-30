@@ -1019,3 +1019,33 @@ class TestColdImport:
             },
         )
         assert done.returncode == 0, done.stderr
+
+
+class TestHubEncoderEstimate:
+    @pytest.mark.parametrize(
+        ("charge", "held"),
+        [(_FULL, 5_096), (_HALF, 2_596)],
+        ids=["float32-launch", "float16-launch"],
+    )
+    def test_each_dtype_is_held_as_the_launch_holds_it(
+        self, charge: mm.EncoderCharge, held: int
+    ) -> None:
+        # Stored: F16 1000 + BF16 500 + F32 2000 + I64 96 = 3596 bytes.
+        counts = {"F16": 500, "BF16": 250, "F32": 500, "I64": 12}
+        estimate = mm.estimate_hub_encoder(counts, {}, charge=charge)
+        assert estimate.device_bytes == held + mm.ENCODER_RUNTIME_BYTES
+
+    @pytest.mark.parametrize("counts", [{}, {"F16": 0}, {"F16": -1}, {"F16": 2.5}])
+    def test_counts_that_name_no_size_are_the_unknown_size_reserve(
+        self, counts: dict[str, Any]
+    ) -> None:
+        estimate = mm.estimate_hub_encoder(counts, {}, charge=mm.EncoderCharge.CUDA_FLOAT16)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    def test_a_vocabulary_charge_reads_the_config(self) -> None:
+        small = mm.estimate_hub_encoder(
+            {"F16": 500}, {"vocab_size": 30_000}, charge=mm.EncoderCharge.VOCABULARY
+        )
+        none = mm.estimate_hub_encoder({"F16": 500}, None, charge=mm.EncoderCharge.VOCABULARY)
+        assert small.device_bytes == 1_000 * 3 // 2 + 64 * 1024**2
+        assert none.device_bytes == 1_000 * 5 // 4 + 1280 * 1024**2

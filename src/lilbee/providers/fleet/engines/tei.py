@@ -33,7 +33,11 @@ from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
-from lilbee.providers.fleet.model_memory import EncoderCharge, estimate_installed_encoder
+from lilbee.providers.fleet.model_memory import (
+    EncoderCharge,
+    estimate_hub_encoder,
+    estimate_installed_encoder,
+)
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 _VERSION = "1.9.4"
@@ -266,13 +270,23 @@ class TeiAdapter:
             return frozenset({RoleTarget.CPU})
         return frozenset({RoleTarget.GPU, RoleTarget.CPU})
 
-    def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
-        """The load peak: by vocabulary for a CPU launch, weights plus an allowance on CUDA."""
+    def _charge(self, *, on_cpu: bool) -> EncoderCharge:
+        """The charge of a launch on the build this host gets."""
         from lilbee.catalog.runnable import session_host
 
-        backend = self.pick_build(session_host()).backend
-        charge = _encoder_charge(backend, on_cpu=request.on_cpu)
-        return estimate_installed_encoder(request.model_path, charge=charge)
+        return _encoder_charge(self.pick_build(session_host()).backend, on_cpu=on_cpu)
+
+    def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
+        """The load peak: by vocabulary for a CPU launch, weights plus an allowance on CUDA."""
+        return estimate_installed_encoder(
+            request.model_path, charge=self._charge(on_cpu=request.on_cpu)
+        )
+
+    def estimate_pull_memory(
+        self, parameter_count: Mapping[str, int], config: Mapping[str, Any] | None
+    ) -> MemoryEstimate:
+        """The load peak of a repo that is not downloaded yet, as a launch on a card takes it."""
+        return estimate_hub_encoder(parameter_count, config, charge=self._charge(on_cpu=False))
 
     def check_readback(self, binary: Path) -> bool:
         return False

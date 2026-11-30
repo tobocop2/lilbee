@@ -2316,3 +2316,71 @@ def test_a_finished_request_clears_its_slot() -> None:
     assert client._single_flight(("k",), lambda: 1) == 1
     assert client._single_flight(("k",), lambda: 2) == 2
     assert client._flights == {}
+
+
+def _pull_cases() -> list[Any]:
+    """Each build with the charge of a 3000-byte repo: one F16 tensor, one F32 tensor."""
+    runtime = ENCODER_RUNTIME_BYTES
+    vocabulary = _vocabulary_charge(3_000)
+    return [
+        pytest.param(T4, "F16", 1_500, 6_000 + runtime, id="sm75-f16"),
+        pytest.param(T4, "F32", 750, 3_000 + runtime, id="sm75-f32"),
+        pytest.param(A100, "F16", 1_500, 3_000 + runtime, id="sm80-f16"),
+        pytest.param(L4, "F32", 750, 1_500 + runtime, id="sm89-f32"),
+        pytest.param(None, "F16", 1_500, vocabulary, id="cpu-build-f16"),
+        pytest.param(None, "F32", 750, vocabulary, id="cpu-build-f32"),
+    ]
+
+
+@pytest.mark.parametrize(("gpu", "dtype", "count", "charge"), _pull_cases())
+def test_the_pull_time_estimate_is_the_gpu_launch_charge_of_the_hub_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    gpu: tuple[str, tuple[int, int]] | None,
+    dtype: str,
+    count: int,
+    charge: int,
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    estimate = TEI.estimate_pull_memory({dtype: count}, {})
+    assert (estimate.device_bytes, estimate.size_known) == (charge, True)
+
+
+@pytest.mark.parametrize("gpu", [T4, L4, None], ids=["sm75", "sm89", "cpu-build"])
+@pytest.mark.parametrize("dtype", ["F16", "BF16", "F32"])
+def test_the_pull_time_estimate_matches_the_launch_of_the_same_weights(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    gpu: tuple[str, tuple[int, int]] | None,
+    dtype: str,
+) -> None:
+    """The Hub counts and the installed header describe the same weights: one charge."""
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    folder, size = _mixed_encoder_folder(tmp_path, {dtype: 4_000}, {})
+    header_bytes = size - 4_000
+    launch = TEI.estimate_memory(_encoder_request(folder)).device_bytes
+    width = 4 if dtype == "F32" else 2
+    pull = TEI.estimate_pull_memory({dtype: 4_000 // width}, {}).device_bytes
+    if gpu is None:
+        assert pull == _vocabulary_charge(4_000)
+        assert launch == _vocabulary_charge(size)
+    else:
+        assert launch - pull == header_bytes
+
+
+def test_the_pull_time_estimate_reads_the_vocabulary_of_the_config_on_a_cpu_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps())
+    small = TEI.estimate_pull_memory({"F16": 1_500}, {"vocab_size": 30_000})
+    large = TEI.estimate_pull_memory({"F16": 1_500}, {"vocab_size": 250_000})
+    assert small.device_bytes == 3_000 * 3 // 2 + 64 * _MIB
+    assert large.device_bytes == _vocabulary_charge(3_000)
+
+
+@pytest.mark.parametrize("counts", [{}, {"F16": -1}, {"F16": 0}], ids=["empty", "negative", "zero"])
+def test_the_pull_time_estimate_is_the_unknown_size_reserve_without_tensor_counts(
+    monkeypatch: pytest.MonkeyPatch, counts: dict[str, int]
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=T4))
+    estimate = TEI.estimate_pull_memory(counts, {})
+    assert (estimate.device_bytes, estimate.size_known) == (UNKNOWN_SIZE_RESERVE_BYTES, False)

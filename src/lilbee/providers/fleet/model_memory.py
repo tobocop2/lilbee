@@ -177,18 +177,25 @@ def _whole_number(value: object) -> int | None:
     return None
 
 
+def _header_dtype_bytes(parameter_count: Mapping[str, int]) -> dict[str, int] | None:
+    """The bytes of each dtype in a safetensors header; None when any count is malformed."""
+    sizes: dict[str, int] = {}
+    for dtype, raw in parameter_count.items():
+        count = _whole_number(raw)
+        if count is None or not 0 <= count <= _MAX_PARAMETER_COUNT:
+            return None
+        sizes[dtype] = count * _DTYPE_BYTES.get(dtype, _WIDEST_DTYPE_BYTES)
+    return sizes
+
+
 def weights_from_header(parameter_count: Mapping[str, int]) -> int | None:
     """Weight bytes from a safetensors header: the tensor count of each dtype times its width.
 
     An empty header, or a count that is negative, not a whole number, or larger than any
     real model, gives None: the size is unknown.
     """
-    total = 0
-    for dtype, raw in parameter_count.items():
-        count = _whole_number(raw)
-        if count is None or not 0 <= count <= _MAX_PARAMETER_COUNT:
-            return None
-        total += count * _DTYPE_BYTES.get(dtype, _WIDEST_DTYPE_BYTES)
+    sizes = _header_dtype_bytes(parameter_count)
+    total = sum(sizes.values()) if sizes is not None else 0
     return total if total > 0 else None
 
 
@@ -533,6 +540,21 @@ class EncoderCharge(StrEnum):
     """Any other build: the charge follows the vocabulary in ``config.json``."""
 
 
+def _charged_encoder(
+    weights: int,
+    dtype_bytes: Mapping[str, int],
+    config: Mapping[str, Any] | None,
+    charge: EncoderCharge,
+) -> MemoryEstimate:
+    """The encoder figure of *weights* held as *charge* says, given the bytes of each dtype."""
+    if charge is EncoderCharge.CUDA_FLOAT16:
+        return encoder_estimate(weights - dtype_bytes.get(_F32, 0) // 2)
+    if charge is EncoderCharge.CUDA_FLOAT32:
+        return encoder_estimate(weights + sum(dtype_bytes.get(d, 0) for d in _HALF_DTYPES))
+    vocab_size = _whole_number((config or {}).get(_CONFIG_VOCAB_KEY))
+    return cpu_encoder_estimate(weights, vocab_size)
+
+
 def estimate_installed_encoder(model_path: Path, *, charge: EncoderCharge) -> MemoryEstimate:
     """The encoder figure of an installed folder.
 
@@ -544,13 +566,21 @@ def estimate_installed_encoder(model_path: Path, *, charge: EncoderCharge) -> Me
     weights, dtype_bytes = _whole_safetensors(model_path)
     if not weights:
         return _unknown_estimate(installed_safetensors_bytes(model_path))
-    if charge is EncoderCharge.CUDA_FLOAT16:
-        return encoder_estimate(weights - dtype_bytes.get(_F32, 0) // 2)
-    if charge is EncoderCharge.CUDA_FLOAT32:
-        return encoder_estimate(weights + sum(dtype_bytes.get(d, 0) for d in _HALF_DTYPES))
-    config = installed_config(model_path)
-    vocab_size = _whole_number((config or {}).get(_CONFIG_VOCAB_KEY))
-    return cpu_encoder_estimate(weights, vocab_size)
+    return _charged_encoder(weights, dtype_bytes, installed_config(model_path), charge)
+
+
+def estimate_hub_encoder(
+    parameter_count: Mapping[str, int], config: Mapping[str, Any] | None, *, charge: EncoderCharge
+) -> MemoryEstimate:
+    """The encoder figure of a Hub repo from its tensor counts and ``config.json``.
+
+    It is the figure of an installed folder with the same weights: both end in one charge rule.
+    """
+    dtype_bytes = _header_dtype_bytes(parameter_count)
+    weights = sum(dtype_bytes.values()) if dtype_bytes is not None else 0
+    if dtype_bytes is None or weights <= 0:
+        return _unknown_estimate(None)
+    return _charged_encoder(weights, dtype_bytes, config, charge)
 
 
 def _estimate_installed_chat(request: MemoryRequest) -> MemoryEstimate:
