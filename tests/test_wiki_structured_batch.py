@@ -187,8 +187,9 @@ class TestStructuredBatchCall:
         provider = FakeProvider(answer)
         pages, stats = _run(provider, FIVE)
         assert len(pages) == 5
-        assert [c["labels"] for c in provider.calls[1:]] == [[n] for n in FIVE]
-        assert stats.model_calls == 6
+        assert "response_format" not in provider.calls[1]["options"]
+        assert [c["labels"] for c in provider.calls[2:]] == [[n] for n in FIVE]
+        assert stats.model_calls == 7
         assert _markers(FIVE) == []
 
     def test_a_template_override_without_the_placeholder_asks_for_markdown(self):
@@ -199,6 +200,45 @@ class TestStructuredBatchCall:
         pages, _ = _run(provider, FIVE)
         assert len(pages) == 5
         assert "response_format" not in provider.calls[0]["options"]
+
+
+class TestAnswerThatIgnoresTheSchema:
+    """A backend that drops response_format answers the JSON call with markdown."""
+
+    def _ignoring(self):
+        return FakeProvider(lambda labels, options: _result(_markdown(labels)))
+
+    def test_a_markdown_answer_to_the_json_call_is_resent_as_markdown(self):
+        provider = self._ignoring()
+        pages, _ = _run(provider, FIVE)
+        assert len(pages) == 5
+        assert len(provider.calls) == 2
+        assert "response_format" in provider.calls[0]["options"]
+        assert "response_format" not in provider.calls[1]["options"]
+        assert _markers(FIVE) == []
+
+    def test_a_json_answer_with_no_sections_is_resent_as_markdown(self):
+        empty = '{"sections": [], "citations": []}'
+        provider = FakeProvider(
+            lambda labels, options: _result(
+                empty if "response_format" in options else _markdown(labels)
+            )
+        )
+        pages, _ = _run(provider, FIVE)
+        assert len(pages) == 5
+        assert len(provider.calls) == 2
+
+    def test_a_failed_resend_leaves_the_pending_markers(self):
+        def answer(labels, options):
+            if "response_format" in options:
+                return _result("not json")
+            raise ProviderError("down", kind=ProviderErrorKind.SERVER)
+
+        provider = FakeProvider(answer)
+        pages, _ = _run(provider, FIVE)
+        assert pages == []
+        assert len(provider.calls) == 2
+        assert _markers(FIVE) == FIVE
 
 
 class TestRefusedStructuredOutput:
@@ -289,7 +329,7 @@ class TestPerEntityRetry:
         with caplog.at_level(logging.WARNING, logger="lilbee.wiki.synthesis"):
             pages, _ = _run(provider, labels)
         assert pages == []
-        assert len(provider.calls) == 1 + _MAX_ENTITY_RETRIES
+        assert len(provider.calls) == 2 + _MAX_ENTITY_RETRIES
         assert _markers(labels) == labels
         assert "Left 4 entities" in caplog.text
 
@@ -299,7 +339,7 @@ class TestPerEntityRetry:
         )
         pages, stats = _run(provider, FIVE)
         assert pages == []
-        assert len(provider.calls) == 2
+        assert len(provider.calls) == 3
         assert stats.model_calls_failed == 1
         assert _markers(FIVE) == FIVE
 
@@ -307,7 +347,7 @@ class TestPerEntityRetry:
         provider = FakeProvider(lambda labels, options: _result("{"))
         pages, _ = _run(provider, FIVE, concepts=True)
         assert len(pages) == 5
-        for call in provider.calls[1:]:
+        for call in provider.calls[2:]:
             assert len(call["labels"]) == 1
             assert "response_format" not in call["options"]
             assert "CONCEPTS" not in call["prompt"]

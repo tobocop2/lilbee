@@ -594,9 +594,9 @@ def _request_batch_sections(
 
     Asks for JSON when the prompt template carries the format placeholder and
     the engine has not refused it in this run, then recomposes the JSON to the
-    markdown the section parser reads. A malformed JSON answer returns empty
-    markdown, so the caller retries each entity. A refused request is resent
-    once as markdown.
+    markdown the section parser reads. A refused request, an answer that does
+    not parse against the schema (a backend that ignores the format answers in
+    markdown) and an answer with no sections are each resent once as markdown.
     """
     if _FORMAT_PLACEHOLDER in config.wiki_entity_batch_prompt and not (
         stats.structured_output_refused
@@ -615,7 +615,8 @@ def _request_batch_sections(
         else:
             if raw is None:
                 return None, True
-            return _recompose_structured(raw, source) or "", True
+            if markdown := _recompose_structured(raw, source):
+                return markdown, True
     return request_wiki_text(
         source, render(BatchFormat.MARKDOWN, chunks_text), provider, config, stats
     ), False
