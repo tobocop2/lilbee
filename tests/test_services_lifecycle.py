@@ -1823,6 +1823,31 @@ def test_the_wakeup_descriptor_set_before_the_loop_signals_returns_after_them():
     assert after == wakeup
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no loop signal handlers")
+def test_a_saved_wakeup_that_dies_inside_the_routed_signals_leaves_none_set():
+    """The failed restore raises, and no closed descriptor stays as the signal wakeup."""
+    install_engine_lifecycle_hooks()
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+
+    async def close_the_saved_wakeup_inside() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            writer.close()  # the owner closes the saved wakeup while the loop holds its own
+            reader.close()
+
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        previous = signal.set_wakeup_fd(writer.fileno())
+        try:
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                runner.run(close_the_saved_wakeup_inside())
+            installed = signal.set_wakeup_fd(-1)
+        finally:
+            with contextlib.suppress(OSError, ValueError):
+                signal.set_wakeup_fd(previous)
+
+    assert installed == -1
+
+
 def test_the_thread_seam_lists_the_running_threads():
     assert threading.current_thread() in services_mod._all_threads()
 
