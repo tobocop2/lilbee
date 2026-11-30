@@ -83,7 +83,10 @@ class TestReadingTheFile:
     @pytest.mark.parametrize("bad", ["inf", "-inf", "nan"])
     @pytest.mark.parametrize("field", list(gguf_meta.SAMPLING_OPTION_TYPES))
     def test_a_value_that_is_not_finite_is_left_out(self, field, bad) -> None:
-        assert gguf_meta.file_sampling_options({field: bad, "sampling_top_k": "5"}) == {"top_k": 5}
+        companion = "sampling_top_p" if field == "sampling_top_k" else "sampling_top_k"
+        kept = {"top_p": 0.9} if companion == "sampling_top_p" else {"top_k": 5}
+        value = "0.9" if companion == "sampling_top_p" else "5"
+        assert gguf_meta.file_sampling_options({field: bad, companion: value}) == kept
 
 
 class TestTheBody:
@@ -115,6 +118,11 @@ class TestTheBody:
         assert "repeat_penalty" not in body
 
 
+    def test_a_file_with_no_keys_sends_nothing_new(self) -> None:
+        body = _sent({}, {})
+        assert not {"temperature", "top_k", "top_p", "min_p", "repeat_penalty"} & body.keys()
+
+
 @pytest.mark.parametrize(
     ("engine", "name"),
     [
@@ -129,10 +137,6 @@ def test_a_request_repeat_penalty_goes_out_under_the_name_each_engine_reads(engi
     body = _sent_to(engine, {}, {"repeat_penalty": 1.3})
     assert body[name] == 1.3
     assert other not in body
-
-    def test_a_file_with_no_keys_sends_nothing_new(self) -> None:
-        body = _sent({}, {})
-        assert not {"temperature", "top_k", "top_p", "min_p", "repeat_penalty"} & body.keys()
 
 
 def _launch(model: str = "m") -> InstanceLaunch:
