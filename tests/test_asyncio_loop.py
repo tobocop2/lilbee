@@ -793,8 +793,18 @@ def test_a_wakeup_that_is_still_open_is_put_back() -> None:
 
 
 @posix_only
-def test_a_saved_wakeup_that_dies_in_the_signal_wake_context_leaves_none_set() -> None:
+def test_a_saved_wakeup_that_dies_in_the_signal_wake_context_leaves_none_set_and_no_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     loop = asyncio.new_event_loop()
+    removed: list[int] = []
+    remove_reader = loop.remove_reader
+
+    def spy_on_remove_reader(fd: int) -> bool:
+        removed.append(fd)
+        return remove_reader(fd)
+
+    monkeypatch.setattr(loop, "remove_reader", spy_on_remove_reader)
     reader, writer = socket.socketpair()
     writer.setblocking(False)
     try:
@@ -810,6 +820,8 @@ def test_a_saved_wakeup_that_dies_in_the_signal_wake_context_leaves_none_set() -
                 close_the_saved_wakeup_inside_the_context()
             # The loop's socket is closed by now: it must not stay as the wakeup.
             assert signal.set_wakeup_fd(-1) == -1
+            # The loop gives up its reader of that socket even when the restore fails.
+            assert len(removed) == 1
     finally:
         loop.close()
 
