@@ -266,16 +266,29 @@ def test_proof_the_npu_and_arc_are_not_run_so_auto_never_picks_openvino() -> Non
     assert not proof.is_proven("openvino")
 
 
-def test_s12_the_shipped_record_holds_the_openvino_pack_for_an_intel_linux_host(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(runnable, "session_host", lambda: _host("intel-core-ultra-linux"))
-    pin = OPENVINO.pin_record()
-    assert list(pin["platforms"]) == [_OPENVINO_CELL]
-    assert pin["sha256"] == "99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c"
-
-
 _OPENVINO_CELL = "linux-x86_64-openvino"
+PUBLISHED_DIGEST = "99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c"
+
+
+@pytest.mark.parametrize(
+    ("host_name", "cells"),
+    [
+        ("intel-core-ultra-linux", [_OPENVINO_CELL]),
+        ("no-accel-linux", [_OPENVINO_CELL]),
+        ("mac-arm64", []),
+        ("windows-amd64", []),
+    ],
+)
+def test_s12_the_shipped_record_names_the_openvino_pack_for_a_linux_x86_64_host_only(
+    monkeypatch: pytest.MonkeyPatch, host_name: str, cells: list[str]
+) -> None:
+    """The record picks the pack by platform; the Intel check is the host gate, not the record."""
+    monkeypatch.setattr(runnable, "session_host", lambda: _host(host_name))
+    pin = OPENVINO.pin_record()
+    assert list(pin["platforms"]) == cells
+    assert pin["sha256"] == (PUBLISHED_DIGEST if cells else None)
+
+
 # The Intel term of the RHEL 8 archive. The PyPI wheel the pack ships is Apache-2.0.
 _INTEL_RUNTIME_TERM = "LicenseRef-Intel-OpenVINO-Distribution-License"
 # The terms of the files the pack ships: llama.cpp and its vendored files (MIT, ISC, MIT-0,
