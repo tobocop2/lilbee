@@ -11,8 +11,11 @@ from textual.app import ComposeResult
 from textual.content import Content
 from textual.widgets import OptionList, Static
 
+from conftest import make_hf_client
 from lilbee.app.engine_service import EngineOption
-from lilbee.catalog import runnable
+from lilbee.catalog import compat, runnable
+from lilbee.catalog.compat import LayoutProbes
+from lilbee.catalog.header_probe import GgufHeader
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.pull_fit import PullFit
 from lilbee.catalog.types import ModelFormat, ModelTask
@@ -27,7 +30,7 @@ from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.roles import WorkerRole
-from lilbee.runtime.hardware import FitLevel
+from lilbee.runtime.hardware import FitBudget, FitLevel
 from tests._async_wait import wait_for_pull_check, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conformance.fake_adapter import BundledFakeAdapter
@@ -39,6 +42,11 @@ _ENGINE_MB = 180_000_000
 class _App(LilbeeAppHost):
     def compose(self) -> ComposeResult:
         yield Static("host")
+
+
+def _rows(model: CatalogModel, available: int | None) -> list[FormatRow]:
+    budget = None if available is None else FitBudget(available)
+    return format_rows(model, budget, LayoutProbes(make_hf_client()))
 
 
 def _model(
@@ -107,7 +115,7 @@ def test_default_format_comes_first_and_says_so(
     engines: Callable[[dict[str, list[EngineOption]]], None], hub_fit: list[tuple[str, str]]
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
-    rows = format_rows(_model(default=ModelFormat.SAFETENSORS), 16 * _GIB)
+    rows = _rows(_model(default=ModelFormat.SAFETENSORS), 16 * _GIB)
     assert [(r.fmt, r.default) for r in rows] == [
         (ModelFormat.SAFETENSORS, True),
         (ModelFormat.GGUF, False),
@@ -120,7 +128,7 @@ def test_a_gguf_row_has_size_fit_and_engine(
     engines: Callable[[dict[str, list[EngineOption]]], None], hub_fit: list[tuple[str, str]]
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
-    gguf = format_rows(_model(), 16 * _GIB)[0]
+    gguf = _rows(_model(), 16 * _GIB)[0]
     assert (gguf.size_bytes, gguf.fit, gguf.engine, gguf.missing) == (
         2 * _GIB,
         FitLevel.FITS,
@@ -137,7 +145,7 @@ def test_a_safetensors_chat_row_takes_its_size_from_the_hub_fit(
     engines: Callable[[dict[str, list[EngineOption]]], None], hub_fit: list[tuple[str, str]]
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
-    safetensors = format_rows(_model(), 16 * _GIB)[1]
+    safetensors = _rows(_model(), 16 * _GIB)[1]
     assert safetensors.size_bytes == 3 * _GIB
     assert hub_fit == [("acme/two", "llama.cpp")]
 
@@ -152,7 +160,7 @@ def test_a_hub_row_with_an_unknown_size_says_so(
             device_bytes=_GIB, ctx=4096, size_known=False, upper_bound=False
         ),
     )
-    row = format_rows(_model(), 16 * _GIB)[1]
+    row = _rows(_model(), 16 * _GIB)[1]
     assert (row.size_bytes, row.fit) == (None, None)
     assert msg.FORMAT_SIZE_UNKNOWN in str(format_prompt(row))
 
@@ -161,7 +169,7 @@ def test_a_non_default_format_of_another_task_has_no_size(
     engines: Callable[[dict[str, list[EngineOption]]], None], hub_fit: list[tuple[str, str]]
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
-    row = format_rows(_model(task=ModelTask.EMBEDDING), 16 * _GIB)[1]
+    row = _rows(_model(task=ModelTask.EMBEDDING), 16 * _GIB)[1]
     assert row.size_bytes is None
     assert hub_fit == []
 
@@ -182,16 +190,58 @@ def test_the_fit_follows_the_memory_available(
     text: str,
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
-    gguf = format_rows(_model(), available)[0]
+    gguf = _rows(_model(), available)[0]
     assert gguf.fit is level
     assert text in str(format_prompt(gguf))
+
+
+def _offload_rows(monkeypatch: pytest.MonkeyPatch, header: GgufHeader) -> list[FormatRow]:
+    """The GGUF row of a 20 GiB model on an 8 GiB card with 16 GiB of offload headroom."""
+    monkeypatch.setattr(compat, "probe_header", lambda _url: header)
+    model = replace(_model(), gguf_filename="big-Q4_K_M.gguf", size_gb=20.0)
+    budget = FitBudget(8 * _GIB, 16 * _GIB)
+    return format_rows(model, budget, LayoutProbes(make_hf_client()))
+
+
+def test_format_rows_dense_gets_no_offload_credit(
+    engines: Callable[[dict[str, list[EngineOption]]], None],
+    hub_fit: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
+    row = _offload_rows(monkeypatch, GgufHeader("qwen3", "model"))[0]
+    assert row.fit is FitLevel.WONT_RUN
+
+
+def test_format_rows_sparse_keeps_offload_credit(
+    engines: Callable[[dict[str, list[EngineOption]]], None],
+    hub_fit: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
+    row = _offload_rows(monkeypatch, GgufHeader("qwen3moe", "model", 128))[0]
+    assert row.fit is FitLevel.FITS
+
+
+def test_a_format_other_than_the_default_reads_no_gguf_header(
+    engines: Callable[[dict[str, list[EngineOption]]], None],
+    hub_fit: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The safetensors row is not the file the model's GGUF name points at."""
+    engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
+    reads: list[str] = []
+    monkeypatch.setattr(compat, "probe_header", lambda url: reads.append(url) or GgufHeader())
+    model = replace(_model(), gguf_filename="big-Q4_K_M.gguf", size_gb=20.0)
+    format_rows(model, FitBudget(2 * _GIB, 16 * _GIB), LayoutProbes(make_hf_client()))
+    assert reads == [compat.hf_hub_url("acme/two", "big-Q4_K_M.gguf")]
 
 
 def test_no_fit_when_memory_cannot_be_read(
     engines: Callable[[dict[str, list[EngineOption]]], None], hub_fit: list[tuple[str, str]]
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
-    gguf = format_rows(_model(), None)[0]
+    gguf = _rows(_model(), None)[0]
     assert gguf.fit is None
     assert gguf.size_bytes == 2 * _GIB
 
@@ -200,7 +250,7 @@ def test_a_missing_engine_adds_the_muted_download_size(
     engines: Callable[[dict[str, list[EngineOption]]], None], hub_fit: list[tuple[str, str]]
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _MLX_MISSING})
-    row = format_rows(_model(), 16 * _GIB)[1]
+    row = _rows(_model(), 16 * _GIB)[1]
     assert row.engine == "mlx"
     assert row.missing is _MLX_MISSING[1]
     prompt = format_prompt(row)
@@ -224,7 +274,7 @@ def test_an_installed_engine_without_a_default_is_shown_without_a_download(
             "safetensors": [EngineOption(choice.AUTO), EngineOption("mlx", backend="metal")],
         }
     )
-    row = format_rows(_model(), 16 * _GIB)[1]
+    row = _rows(_model(), 16 * _GIB)[1]
     assert (row.engine, row.missing) == ("mlx", None)
 
 
@@ -232,7 +282,7 @@ def test_a_format_no_engine_loads_says_no_engine(
     engines: Callable[[dict[str, list[EngineOption]]], None], hub_fit: list[tuple[str, str]]
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": [EngineOption(choice.AUTO)]})
-    row = format_rows(_model(), 16 * _GIB)[1]
+    row = _rows(_model(), 16 * _GIB)[1]
     assert (row.engine, row.missing, row.size_bytes) == (None, None, None)
     assert msg.FORMAT_NO_ENGINE in str(format_prompt(row))
     assert hub_fit == []
@@ -263,7 +313,7 @@ def two_installed_engines(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
 def test_an_installed_default_engine_is_the_engine_of_the_row_through_the_real_lookup(
     two_installed_engines: None,
 ) -> None:
-    row = format_rows(_model(formats=frozenset({ModelFormat.GGUF})), 16 * _GIB)[0]
+    row = _rows(_model(formats=frozenset({ModelFormat.GGUF})), 16 * _GIB)[0]
     assert (row.engine, row.missing) == ("llama.cpp", None)
 
 
@@ -271,7 +321,7 @@ def test_the_row_names_the_engine_auto_picks_not_the_first_installed_engine(
     two_installed_engines: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cfg, "preferred_engine", EngineSetting.OPENVINO)
-    row = format_rows(_model(formats=frozenset({ModelFormat.GGUF})), 16 * _GIB)[0]
+    row = _rows(_model(formats=frozenset({ModelFormat.GGUF})), 16 * _GIB)[0]
     assert (row.engine, row.missing) == ("openvino", None)
 
 
@@ -370,7 +420,7 @@ def test_the_hub_size_request_carries_the_hub_token(
 
     monkeypatch.setattr("lilbee.catalog.hf_client.hf_token", lambda: "tok")
     monkeypatch.setattr("lilbee.catalog.pull_fit.chat_pull_fit", fit)
-    format_rows(_model(), 16 * _GIB)
+    _rows(_model(), 16 * _GIB)
     assert seen == ["tok"]
 
 
@@ -378,7 +428,7 @@ def test_a_catalog_size_of_zero_is_an_unknown_size(
     engines: Callable[[dict[str, list[EngineOption]]], None], hub_fit: list[tuple[str, str]]
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
-    row = format_rows(replace(_model(), size_gb=0.0), 16 * _GIB)[0]
+    row = _rows(replace(_model(), size_gb=0.0), 16 * _GIB)[0]
     assert (row.size_bytes, row.fit) == (None, None)
 
 
@@ -386,7 +436,7 @@ def test_a_catalog_size_under_one_gigabyte_is_kept(
     engines: Callable[[dict[str, list[EngineOption]]], None], hub_fit: list[tuple[str, str]]
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
-    row = format_rows(replace(_model(), size_gb=0.5), 16 * _GIB)[0]
+    row = _rows(replace(_model(), size_gb=0.5), 16 * _GIB)[0]
     assert row.size_bytes == int(0.5 * _GIB)
 
 
@@ -419,17 +469,17 @@ async def test_the_fit_is_worked_out_from_the_memory_the_screen_read(
     asked: list[tuple[object, ...]] = []
     monkeypatch.setattr(
         "lilbee.cli.tui.screens.catalog.format_rows",
-        lambda model, available: asked.append((model, available)) or [],
+        lambda model, budget, probes: asked.append((model, budget)) or [],
     )
     monkeypatch.setattr("lilbee.cli.tui.screens.catalog.call_from_thread", lambda *_a, **_kw: None)
     async with _App().run_test(size=(140, 40)) as pilot:
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)
         await pilot.pause()
-        screen._available_memory_bytes = 12345
+        screen._fit_budget = FitBudget(12345)
         model = _model()
         screen._offer_formats(model)
-    assert asked == [(model, 12345)]
+    assert asked == [(model, FitBudget(12345))]
 
 
 async def test_the_engine_install_gets_the_running_app(
