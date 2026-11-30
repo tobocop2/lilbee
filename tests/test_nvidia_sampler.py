@@ -139,6 +139,18 @@ def test_a_lone_vulkan_device_with_no_address_and_one_unreadable_card_takes_no_s
     assert (stat.utilization_pct, stat.temperature_c) == (None, None)
 
 
+def test_two_vulkan_devices_with_no_address_and_one_printed_card_read_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(nvidia_mod, "run_tool", _smi(_CARD0))
+    _loader_gives(monkeypatch, None)
+    stats = probe_gpu_stats(_fleet("Vulkan", count=2))
+    assert [(s.utilization_pct, s.temperature_c) for s in stats.values()] == [
+        (None, None),
+        (None, None),
+    ]
+
+
 def test_the_stats_stream_of_a_vulkan_device_never_touches_the_driver_library(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
