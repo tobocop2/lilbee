@@ -478,7 +478,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
 
 @test "a Linux wheel with a bundled third-party library and without its licence is refused" {
   local entry
-  for entry in libhwloc.so.15:hwloc libtbb.so.12:oneTBB libOpenCL.so.1:ocl-icd libopenvino.so.2641:OpenVINO-Apache-2.0; do
+  for entry in libhwloc.so.15:hwloc libtbb.so.12:oneTBB libtbbmalloc.so.2:oneTBB libtbbbind_2_5.so.3:oneTBB libOpenCL.so.1:ocl-icd libopenvino.so.2641:OpenVINO-Apache-2.0; do
     echo "library: ${entry%%:*}"
     cell linux-cpu
     build
