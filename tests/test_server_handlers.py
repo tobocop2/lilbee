@@ -3961,6 +3961,25 @@ class TestModelsCatalog:
         return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
+    async def test_server_prefetches_the_layout_of_each_row_that_needs_it(
+        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
+    ):
+        from lilbee.catalog import compat
+
+        asked: list[list[tuple[str, str]]] = []
+        monkeypatch.setattr(
+            compat.LayoutProbes, "prefetch", lambda self, files: asked.append(list(files))
+        )
+        mock_get_catalog.return_value = self._big_row()
+        mock_svc.registry.list_installed.return_value = []
+        await handlers.models_catalog()
+        assert asked == [[("acme/Big-GGUF", "Big-Q4_K_M.gguf")]]
+
+    @patch(
+        "lilbee.server.handlers.models.available_memory_for_fit",
+        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+    )
+    @patch("lilbee.server.handlers.models.get_catalog")
     async def test_max_fit_filter_reads_the_layout_of_each_row(
         self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
     ):
