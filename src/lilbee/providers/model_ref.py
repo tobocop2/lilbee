@@ -224,7 +224,7 @@ def translate_options(options: dict[str, Any], ref: ProviderModelRef) -> dict[st
 
     A local ref forced through the SDK keeps the raw filtered options; an API ref
     gets the shared per-call mapping (``num_predict`` -> ``max_tokens``, drop
-    ``num_ctx``) plus a ``top_k`` and ``repeat_penalty`` drop: hosted APIs do not
+    ``num_ctx``) plus a ``top_k``, ``min_p`` and ``repeat_penalty`` drop: hosted APIs do not
     take either, so dropping them keeps the wire request clean. An Anthropic ref
     refuses a ``seed`` or penalty set to any value, zero included, with a bad-request
     error, with or without ``response_format``; it drops a seed that is a
@@ -253,6 +253,7 @@ def translate_options(options: dict[str, Any], ref: ProviderModelRef) -> dict[st
             api_options.pop(name, None)
     api_options.pop("cache_prompt", None)
     api_options.pop("top_k", None)
+    api_options.pop("min_p", None)
     api_options.pop("repeat_penalty", None)
     api_options.pop("think", None)
     return api_options
