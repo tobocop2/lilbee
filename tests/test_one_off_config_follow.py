@@ -19,7 +19,7 @@ import pytest
 from lilbee.app.services import follow_config_one_off, get_services, set_services
 from lilbee.cli.app import apply_overrides
 from lilbee.core import settings as persistent_settings
-from lilbee.core.config import Config, cfg
+from lilbee.core.config import cfg
 from tests.test_fleet_reload_plan import real_planner
 from tests.test_fleet_settings_bind import (
     _call_failing_once_then_binding,
@@ -85,32 +85,24 @@ def test_a_one_off_peer_keeps_its_start_time_library_settings(
     assert cfg.chunk_size == start
 
 
-def test_a_one_off_retry_takes_the_owner_gpu_memory_fraction_write(
-    real_planner, monkeypatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("key", "new"),
+    [
+        ("gpu_memory_fraction", 0.5),
+        ("usable_vram_fraction", 0.7),
+        ("system_memory_reserve_gb", 2.0),
+    ],
+)
+def test_a_one_off_retry_takes_the_owner_memory_budget_write(
+    real_planner, monkeypatch, tmp_path: Path, key: str, new: float
 ) -> None:
-    """gpu_memory_fraction is an engine tuning key: a one-off retry follows the owner's write."""
-    from lilbee.providers.reload_keys import ENGINE_TUNING_KEYS
-
-    assert "gpu_memory_fraction" in ENGINE_TUNING_KEYS
-    new = 0.5 if cfg.gpu_memory_fraction != 0.5 else 0.6
+    """Each memory budget setting is an engine tuning key: a one-off retry follows the write."""
+    assert getattr(cfg, key) != new
     follow_config_one_off(frozenset())
     refresh = _refresh_a_one_off_process_gets(monkeypatch)
-    persistent_settings.save(cfg.data_root, {"gpu_memory_fraction": new})
+    persistent_settings.save(cfg.data_root, {key: new})
     refresh()  # type: ignore[operator]
-    assert cfg.gpu_memory_fraction == new
-
-
-MEMORY_BUDGET_KEYS = ("gpu_memory_fraction", "usable_vram_fraction", "system_memory_reserve_gb")
-
-
-@pytest.mark.parametrize("key", MEMORY_BUDGET_KEYS)
-def test_every_memory_budget_setting_rebuilds_the_fleet_and_reaches_a_one_off(key: str) -> None:
-    """Each setting the placement budget reads is a reload key and an engine tuning key."""
-    from lilbee.providers.reload_keys import ENGINE_TUNING_KEYS, FLEET_RELOAD_KEYS
-
-    assert key in Config.model_fields
-    assert key in FLEET_RELOAD_KEYS
-    assert key in ENGINE_TUNING_KEYS
+    assert getattr(cfg, key) == new
 
 
 def test_ask_with_num_ctx_keeps_the_flag_over_the_owner_num_ctx_write(
