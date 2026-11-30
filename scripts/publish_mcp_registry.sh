@@ -48,8 +48,14 @@ fi
 
 name=$(jq -r '.name' "${server_json}")
 version=$(jq -r '.version' "${server_json}")
-[ -n "${name}" ] && [ "${name}" != "null" ] || { echo "${server_json} has no name"; exit 1; }
-[ -n "${version}" ] && [ "${version}" != "null" ] || { echo "${server_json} has no version"; exit 1; }
+if ! { [ -n "${name}" ] && [ "${name}" != "null" ]; }; then
+  echo "${server_json} has no name"
+  exit 1
+fi
+if ! { [ -n "${version}" ] && [ "${version}" != "null" ]; }; then
+  echo "${server_json} has no version"
+  exit 1
+fi
 
 # Sets lookup_code to the HTTP status and lookup_rc to the curl exit status.
 lookup() { # <max seconds> <url> <body file>
