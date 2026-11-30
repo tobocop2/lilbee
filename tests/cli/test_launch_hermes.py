@@ -523,3 +523,42 @@ def test_the_launch_prints_the_plan_of_its_mcp_mode(tmp_path, mode, names_mcp):
     assert "First-time hermes setup will write:" in result.stdout
     assert ("lilbee MCP entry -> the same config.yaml" in result.stdout) is names_mcp
     assert ("hermes's mcp extra" in result.stdout) is names_mcp
+
+
+def test_launch_hermes_drops_stale_base_url_and_keeps_user_keys(tmp_path):
+    _write_server_session()
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "model": {
+                    "default": "old",
+                    "provider": "custom",
+                    "base_url": "http://old-host:1/v1",
+                },
+                "providers": {
+                    "lilbee": {"api": "http://old-host:1/v1", "base_url": "http://old-host:1/v1"},
+                    "openrouter": {"api": "x"},
+                },
+                "mcp_servers": {"lilbee": {"url": "http://old-host:1/mcp"}, "mine": {"url": "u"}},
+                "memory": {"k": 1},
+            }
+        ),
+        encoding="utf-8",
+    )
+    completed = MagicMock(returncode=0)
+    with (
+        patch("lilbee.cli.launchers.hermes.shutil.which", return_value="/usr/local/bin/hermes"),
+        patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed),
+        patch("lilbee.cli.launchers.server.spawn_server"),
+    ):
+        runner.invoke(app, ["launch", "hermes"])
+
+    config = _hermes_config(tmp_path)
+    assert "old-host" not in yaml.safe_dump(config)
+    assert "base_url" not in config["model"]
+    assert "base_url" not in config["providers"]["lilbee"]
+    assert config["providers"]["openrouter"] == {"api": "x"}
+    assert config["mcp_servers"]["mine"] == {"url": "u"}
+    assert config["memory"] == {"k": 1}

@@ -10,7 +10,7 @@ import typer
 import yaml
 
 from lilbee.app.agent_configs.hermes import hermes_config
-from lilbee.app.agent_configs.merge import deep_merge, prune_lilbee
+from lilbee.app.agent_configs.merge import prune_lilbee, replace_lilbee_keys
 from lilbee.cli.launchers import config_file
 from lilbee.cli.launchers.hermes_mcp import ensure_hermes_http_mcp
 from lilbee.cli.launchers.launcher import LILBEE_TOKEN_ENV_VAR, run_launcher
@@ -24,6 +24,7 @@ _HERMES_INSTALL_HINT = (
 )
 _TOKEN_REF = "${" + LILBEE_TOKEN_ENV_VAR + "}"
 _MCP_CONTAINER_KEY = "mcp_servers"
+_PROVIDERS_CONTAINER_KEY = "providers"
 _CONFIG_LABEL = "hermes config (config.yaml)"
 _SETUP_MARKER_NAME = "hermes-setup.json"
 # Consent to the --no-mcp plan; consent to the MCP plan covers it too.
@@ -157,7 +158,7 @@ class HermesLauncher:
             chat_ctx=chat_ctx,
             include_mcp=self._include_mcp,
         )
-        deep_merge(config, fragment)
+        replace_lilbee_keys(config, fragment, shared=(_PROVIDERS_CONTAINER_KEY, _MCP_CONTAINER_KEY))
         if not self._include_mcp:
             prune_lilbee(config, _MCP_CONTAINER_KEY)
         config_file.atomic_write_text(
