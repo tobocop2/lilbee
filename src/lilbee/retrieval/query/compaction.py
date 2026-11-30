@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from lilbee.providers.tokens import fallback_chars
+from lilbee.providers.tokens import fallback_cut
 from lilbee.retrieval.query.history_window import (
     engine_estimator,
     estimate_tokens,
@@ -292,5 +292,7 @@ def merge_notes(previous_summary: str, notes: list[str]) -> str:
 
 def _truncated(message: ChatMessage, max_tokens: int) -> ChatMessage:
     """A copy of *message* clipped to roughly *max_tokens*, marked as clipped."""
-    keep = fallback_chars(max_tokens)
-    return {"role": message["role"], "content": message["content"][:keep] + " […clipped]"}
+    return {
+        "role": message["role"],
+        "content": fallback_cut(message["content"], max_tokens) + " […clipped]",
+    }

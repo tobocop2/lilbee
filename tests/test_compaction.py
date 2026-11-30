@@ -114,6 +114,12 @@ def test_batches_each_fit_the_current_model_window() -> None:
     assert sum(len(b) for b in batches) == len(dropped)
 
 
+def test_a_multibyte_oversized_turn_is_clipped_inside_the_window() -> None:
+    huge = [{"role": "user", "content": "日" * 200_000}]
+    batches = batch_overflow(huge, ctx_target=2048)
+    assert estimate_tokens(batches[0][0]) < 2048
+
+
 def test_a_single_oversized_turn_is_clipped_rather_than_sent_to_fail() -> None:
     """One turn bigger than the window would fail every call and lose the lot."""
     huge = [{"role": "user", "content": "y" * 200_000}]

@@ -90,6 +90,19 @@ class TestEngineTokenizerBudget:
         _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 6
         assert len(_build(count=30).results) == fallback_kept
 
+    def test_an_engine_with_no_tokenizer_keeps_the_estimate(self, _services):
+        _services.provider.count_chat_text_tokens.side_effect = NotImplementedError("no route")
+        fallback_kept = len(_build(count=30).results)
+        _services.provider.count_chat_text_tokens.side_effect = None
+        _services.provider.count_chat_text_tokens.return_value = None
+        assert len(_build(count=30).results) == fallback_kept
+
+    def test_the_same_prompt_is_measured_once_across_two_builds(self, _services):
+        _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 6
+        _build()
+        _build()
+        assert len(_counted(_services)) == 1
+
     def test_a_prompt_that_fits_is_measured_once_as_it_is_sent(self, _services):
         _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 6
         rag = _build()

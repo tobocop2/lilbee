@@ -385,6 +385,17 @@ class TestAssistantMessageAsync:
             assert isinstance(am._reasoning_widget, Collapsible)
             assert am._reasoning_widget.is_mounted
 
+    async def test_finish_counts_reasoning_tokens_with_the_shared_estimate(self) -> None:
+        app = _MsgApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            am = app._am
+            am.append_reasoning("日本語" * 10)
+            am.append_content("answer")
+            am.finish()
+            assert am._reasoning_widget is not None
+            assert "30 tokens" in am._reasoning_widget.title
+
     async def test_finish_collapses_the_reasoning_block(self) -> None:
         app = _MsgApp()
         async with app.run_test() as pilot:

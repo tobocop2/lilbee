@@ -759,7 +759,7 @@ class Config(BaseSettings):
     # because a tiny memory corpus floods at the wider document threshold.
     memory_max_distance: float = ConfigField(default=0.6, ge=0.0, le=1.0, writable=True)
 
-    # Char/4 token budget for the injected memory block.
+    # Token budget for the injected memory block, counted with the shared fallback estimate.
     memory_token_budget: int = ConfigField(default=512, ge=0, writable=True)
 
     # Per-owner soft cap; oldest memories evicted past it (runaway-write guard).

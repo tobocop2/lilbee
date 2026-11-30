@@ -218,7 +218,7 @@ def _serve_never_ends_the_test_process(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _empty_token_cache() -> Generator[None]:
-    """Start each test with no cached engine token count, so a reused provider id never hits."""
+    """Start each test with no cached engine token count."""
     from lilbee.providers.tokens import token_cache
 
     token_cache.clear()

@@ -160,7 +160,7 @@ def generate_stub_page(
         render = functools.partial(
             config.wiki_entity_page_prompt.format, topic=display, source_list=source_list
         )
-        all_chunks = truncate_chunks_to_budget(all_chunks, config, len(render(chunks_text="")))
+        all_chunks = truncate_chunks_to_budget(all_chunks, config, render(chunks_text=""))
         prompt = render(chunks_text=chunks_to_text(all_chunks))
         source_hashes = hash_existing_sources(source_names)
 

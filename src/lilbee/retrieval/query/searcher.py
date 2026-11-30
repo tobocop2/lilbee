@@ -38,7 +38,7 @@ from lilbee.providers.base import (
     prompt_token_budget,
 )
 from lilbee.providers.fleet import first_use
-from lilbee.providers.tokens import fallback_tokens, scaled_tokens
+from lilbee.providers.tokens import count_text, fallback_tokens, scaled_tokens
 from lilbee.providers.truncation import truncation_scope
 from lilbee.retrieval.embedder import Embedder
 from lilbee.retrieval.language import noun_variants, query_language
@@ -1389,13 +1389,10 @@ class Searcher:
         the budget charges.
         """
         joined = "\n".join(m["content"] for m in messages)
-        try:
-            tokens = self._provider.count_chat_text_tokens(joined)
-        except ProviderError:
-            log.debug("Chat engine tokenize failed; budgeting with the fallback estimate.")
+        counted = count_text(joined, provider=self._provider)
+        if not counted.exact:
             return None
-        if not tokens:
-            return None
+        tokens = counted.tokens
         overhead = CHAT_MESSAGE_OVERHEAD_TOKENS * len(messages)
         return _Measurement(tokens + overhead, tokens / max(1, fallback_tokens(joined)))
 

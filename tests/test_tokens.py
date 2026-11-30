@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import gc
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from lilbee.app.services import services_scope
+from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
-from lilbee.providers.roles import WorkerRole
 from lilbee.providers.tokens import (
     TokenCount,
     _TokenCache,
@@ -24,9 +25,8 @@ from tests.conftest import make_mock_services
 
 
 class _Engine:
-    def __init__(self, chat: Any = 7, embed: Any = 5) -> None:
+    def __init__(self, chat: Any = 7) -> None:
         self.chat = chat
-        self.embed = embed
         self.calls: list[tuple[str, str]] = []
 
     def count_chat_text_tokens(self, text: str) -> int | None:
@@ -34,12 +34,6 @@ class _Engine:
         if isinstance(self.chat, Exception):
             raise self.chat
         return self.chat
-
-    def count_tokens(self, text: str) -> int:
-        self.calls.append(("embed", text))
-        if isinstance(self.embed, Exception):
-            raise self.embed
-        return self.embed
 
 
 class TestFallback:
@@ -65,17 +59,11 @@ class TestCountText:
         assert count_text("", provider=engine) == TokenCount(0, True)  # type: ignore[arg-type]
         assert engine.calls == []
 
-    def test_chat_role_asks_the_chat_route(self) -> None:
+    def test_it_asks_the_chat_route(self) -> None:
         engine = _Engine()
-        out = count_text("hello", role=WorkerRole.CHAT, provider=engine)  # type: ignore[arg-type]
+        out = count_text("hello", provider=engine)  # type: ignore[arg-type]
         assert out == TokenCount(7, True)
         assert engine.calls == [("chat", "hello")]
-
-    def test_embed_role_asks_the_embed_route(self) -> None:
-        engine = _Engine()
-        out = count_text("hello", role=WorkerRole.EMBED, provider=engine)  # type: ignore[arg-type]
-        assert out == TokenCount(5, True)
-        assert engine.calls == [("embed", "hello")]
 
     @pytest.mark.parametrize(
         "answer", [None, 0, -3, NotImplementedError("no route"), ProviderError("down")]
@@ -98,11 +86,32 @@ class TestCountText:
         engine.chat = 9
         assert count_text("same", provider=engine) == TokenCount(9, True)  # type: ignore[arg-type]
 
-    def test_roles_and_providers_do_not_share_entries(self) -> None:
+    def test_providers_do_not_share_entries(self) -> None:
         first, second = _Engine(chat=7), _Engine(chat=11)
         assert count_text("t", provider=first).tokens == 7  # type: ignore[arg-type]
         assert count_text("t", provider=second).tokens == 11  # type: ignore[arg-type]
-        assert count_text("t", role=WorkerRole.EMBED, provider=first).tokens == 5  # type: ignore[arg-type]
+
+    def test_a_new_provider_never_reads_a_dead_providers_count(self) -> None:
+        first = _Engine(chat=7)
+        assert count_text("t", provider=first).tokens == 7  # type: ignore[arg-type]
+        del first
+        gc.collect()
+        assert count_text("t", provider=_Engine(chat=11)).tokens == 11  # type: ignore[arg-type]
+
+    def test_models_do_not_share_entries(self) -> None:
+        engine = _Engine()
+        count_text("t", provider=engine, model="vendor/a")  # type: ignore[arg-type]
+        count_text("t", provider=engine, model="vendor/b")  # type: ignore[arg-type]
+        count_text("t", provider=engine, model="vendor/a")  # type: ignore[arg-type]
+        assert len(engine.calls) == 2
+
+    def test_the_configured_chat_model_is_the_default_key(self, monkeypatch) -> None:
+        engine = _Engine()
+        monkeypatch.setattr(cfg, "chat_model", "vendor/one")
+        count_text("t", provider=engine)  # type: ignore[arg-type]
+        monkeypatch.setattr(cfg, "chat_model", "vendor/two")
+        count_text("t", provider=engine)  # type: ignore[arg-type]
+        assert len(engine.calls) == 2
 
     def test_default_provider_is_the_active_one(self) -> None:
         provider = MagicMock()
@@ -128,14 +137,15 @@ class TestFallbackCut:
 class TestCache:
     def test_evicts_the_least_recently_used(self) -> None:
         cache = _TokenCache(size=2)
-        a, b, c = ((1, WorkerRole.CHAT, "m", k) for k in "abc")
-        cache.put(a, 1)
-        cache.put(b, 2)
-        assert cache.get(a) == 1
-        cache.put(c, 3)
-        assert cache.get(b) is None
-        assert cache.get(a) == 1
-        assert cache.get(c) == 3
+        owner = _Engine()
+        a, b, c = (("m", k) for k in "abc")
+        cache.put(a, owner, 1)  # type: ignore[arg-type]
+        cache.put(b, owner, 2)  # type: ignore[arg-type]
+        assert cache.get(a, owner) == 1  # type: ignore[arg-type]
+        cache.put(c, owner, 3)  # type: ignore[arg-type]
+        assert cache.get(b, owner) is None  # type: ignore[arg-type]
+        assert cache.get(a, owner) == 1  # type: ignore[arg-type]
+        assert cache.get(c, owner) == 3  # type: ignore[arg-type]
 
 
 class TestCalibratedCost:

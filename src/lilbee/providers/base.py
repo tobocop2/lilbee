@@ -412,7 +412,7 @@ class LLMProvider(Protocol):
         """
         from lilbee.providers.tokens import count_text
 
-        return count_text(text, role=WorkerRole.CHAT, provider=self).tokens
+        return count_text(text, provider=self, model=model).tokens
 
     @overload
     def chat(

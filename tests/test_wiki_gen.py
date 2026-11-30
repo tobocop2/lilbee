@@ -272,10 +272,23 @@ class TestTruncateChunksToBudget:
         cfg.wiki_summary_max_tokens = 2048
         chunks = [_make_chunk("x" * 500, chunk_index=i) for i in range(40)]
         from_template = truncate_chunks_to_budget(chunks, cfg)
-        rendered_chars = len(cfg.wiki_entity_batch_prompt) + 8000
-        from_rendered = truncate_chunks_to_budget(chunks, cfg, rendered_chars)
-        assert prompt_overhead_tokens(cfg, rendered_chars) > prompt_overhead_tokens(cfg)
+        rendered = cfg.wiki_entity_batch_prompt + "é" * 4000
+        from_rendered = truncate_chunks_to_budget(chunks, cfg, rendered)
+        assert prompt_overhead_tokens(cfg, rendered) > prompt_overhead_tokens(cfg)
         assert len(from_rendered) < len(from_template)
+
+
+class TestPromptOverheadCountsBytes:
+    def test_multibyte_prompt_text_costs_its_bytes(self):
+        text = "é" * 300
+        assert prompt_overhead_tokens(cfg, text) >= 200
+
+    def test_the_overhead_is_the_fallback_count_of_the_text_and_directive(self):
+        from lilbee.providers.tokens import fallback_tokens
+        from lilbee.wiki.page import _NO_THINK_DIRECTIVE
+
+        text = "日本語" * 50
+        assert prompt_overhead_tokens(cfg, text) == fallback_tokens(text + _NO_THINK_DIRECTIVE)
 
 
 class TestWikiGenerationOptions:

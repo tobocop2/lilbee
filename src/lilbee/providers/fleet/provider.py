@@ -3180,7 +3180,7 @@ class FleetProvider:
 
     def estimate_chat_tokens(self, text: str, *, model: str | None = None) -> int:
         """Tokens in *text* from the chat server's tokenize route, else the shared fallback."""
-        return count_text(text, role=WorkerRole.CHAT, provider=self).tokens
+        return count_text(text, provider=self, model=model).tokens
 
     def vision_ocr(
         self,

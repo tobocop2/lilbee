@@ -643,6 +643,16 @@ def test_estimate_chat_tokens_asks_the_chat_servers_tokenize_route() -> None:
     client.count_text_tokens.assert_called_once_with("héllo")
 
 
+def test_estimate_chat_tokens_counts_each_model_once() -> None:
+    client = _fake_client()
+    client.count_text_tokens.return_value = 4
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    p.estimate_chat_tokens("héllo", model="vendor/a")
+    p.estimate_chat_tokens("héllo", model="vendor/b")
+    p.estimate_chat_tokens("héllo", model="vendor/a")
+    assert client.count_text_tokens.call_count == 2
+
+
 def test_estimate_chat_tokens_falls_back_when_the_engine_has_no_tokenize_route() -> None:
     client = _fake_client()
     client.count_text_tokens.return_value = None
