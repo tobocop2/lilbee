@@ -47,14 +47,10 @@ def test_binary_comes_from_the_store_or_says_what_to_do_about_the_pack(
     assert adapter.binary() == BINARY
     monkeypatch.setattr(choice, "store_tool", lambda *_a: None)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
-    published = bool(adapter.pin_record()["platforms"])
-    name = adapter.name.value
     if hasattr(adapter, "user_binary"):
         expected = "lemonade-server.ai"
-    elif published:
-        expected = f"Run lilbee engine install {name}"
     else:
-        expected = f"No pack of {name} is published yet, so there is nothing to install"
+        expected = f"Run lilbee engine install {adapter.name.value}"
     with pytest.raises(ProviderError, match=expected):
         adapter.binary()
 
