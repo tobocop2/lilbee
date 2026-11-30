@@ -44,12 +44,51 @@ libextra.so.1" run check
 @test "a run of the loader that fails on one file is refused and names the file" {
   LOADER_MISSING="${SIX}" LOADER_FAIL_FILE=libggml-hip.so run check
   [ "$status" -ne 0 ]
-  [[ "$output" == *"the loader failed on libggml-hip.so"* ]]
-  [[ "$output" == *"status 125"* ]]
+  [[ "$output" == *"the loader failed on libggml-hip.so with status 125"* ]]
 }
 
-@test "a failed run is refused even when the other files report no missing library" {
+@test "a failed run shows the text of docker with the refusal" {
+  LOADER_MISSING="${SIX}" LOADER_FAIL_FILE=libggml-base.so.0 LOADER_FAIL_MSG="docker: pull access denied" run check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"pull access denied"* ]]
+}
+
+@test "a failed run is refused with its status when no file reports a missing library" {
   LOADER_FAIL_FILE=llama-server LOADER_FAIL_RC=1 run check
   [ "$status" -ne 0 ]
-  [[ "$output" == *"the loader failed on llama-server"* ]]
+  [[ "$output" == *"the loader failed on llama-server with status 1"* ]]
+}
+
+@test "a failed run whose text holds command not found is refused as a failed run" {
+  LOADER_MISSING="${SIX}" LOADER_FAIL_FILE=libggml-hip.so LOADER_FAIL_RC=127 LOADER_FAIL_MSG="docker: command not found" run check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the loader failed on libggml-hip.so with status 127"* ]]
+  [[ "$output" == *"docker: command not found"* ]]
+}
+
+@test "a failed run whose text holds image not found is refused as a failed run" {
+  LOADER_MISSING="${SIX}" LOADER_FAIL_FILE=llama-server LOADER_FAIL_RC=125 LOADER_FAIL_MSG="Unable to find image: manifest not found" run check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the loader failed on llama-server with status 125"* ]]
+  [[ "$output" == *"manifest not found"* ]]
+}
+
+@test "a host with no docker is refused with status 127" {
+  mkdir -p "${BATS_TEST_TMPDIR}/min"
+  for tool in basename sed sort; do ln -s "$(command -v "${tool}")" "${BATS_TEST_TMPDIR}/min/${tool}"; done
+  run env PATH="${BATS_TEST_TMPDIR}/min" "$(command -v bash)" "${SCRIPT}" "${BUNDLE}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the loader failed on llama-server with status 127"* ]]
+}
+
+@test "a failure on a later file is refused after an earlier file reported the six libraries" {
+  LOADER_MISSING="${SIX}" LOADER_MISSING_FILE=llama-server LOADER_FAIL_FILE=libggml-hip.so run check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the loader failed on libggml-hip.so"* ]]
+}
+
+@test "a pack where only one file reports the six libraries passes" {
+  LOADER_MISSING="${SIX}" LOADER_MISSING_FILE=llama-server run check
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the pack names exactly the six host libraries"* ]]
 }
