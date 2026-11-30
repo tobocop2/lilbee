@@ -172,11 +172,16 @@ def _engine_gone(engine_dir: Path):
 
 
 def _watch_keep_warm(
-    engine_dir: Path, monkeypatch: pytest.MonkeyPatch, server: HTTPServer, *steps
+    engine_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    server: HTTPServer,
+    *steps,
+    lock: FileLock | None = None,
 ) -> list[int]:
     """Run the real watch loop, one step per poll sleep.
 
-    Returns the unload count at each sleep, then at exit.
+    Returns the unload count at each sleep, then at exit. A test that checks the release
+    passes its own *lock*: one made here dies with the call and reads as released.
 
     The watch must end on the last step's poll: a step left over, or a sleep past the
     last step, fails the run.
@@ -192,7 +197,8 @@ def _watch_keep_warm(
         return _run
 
     _sleep_runs(monkeypatch, *(_record(step) for step in steps))
-    reaper_mod.watch(engine_dir, _held(engine_dir), poll_s=0, clock=clock)
+    lock = _held(engine_dir) if lock is None else lock
+    reaper_mod.watch(engine_dir, lock, poll_s=0, clock=clock)
     assert len(seen) == len(steps)
     seen.append(_unloads(server))
     return seen
@@ -214,6 +220,7 @@ def test_a_keep_warm_engine_unloads_once_after_the_idle_time(
     tmp_path: Path, stops, monkeypatch: pytest.MonkeyPatch, unload_server: HTTPServer
 ) -> None:
     request_keep_warm(tmp_path, tmp_path / "install", 5)
+    lock = _held(tmp_path)  # referenced here, so only the watch can release it
 
     seen = _watch_keep_warm(
         tmp_path,
@@ -221,12 +228,35 @@ def test_a_keep_warm_engine_unloads_once_after_the_idle_time(
         unload_server,
         _wait(299),  # the count starts at the first poll with no user
         _wait(1),
+        lock=lock,
     )
 
     assert seen == [0, 0, 1]  # one unload at 300 s, and the watch ends with no poll after it
     assert stops == []  # the engine process stays up
     assert not reaper_running(tmp_path)  # a bind starts a new reaper
     assert list(tmp_path.glob("llama-swap.state.*"))  # the engine stays recorded
+
+
+def test_the_next_bind_starts_a_new_reaper_after_an_unload(
+    tmp_path: Path, stops, monkeypatch: pytest.MonkeyPatch, unload_server: HTTPServer
+) -> None:
+    request_keep_warm(tmp_path, tmp_path / "install", 1)
+    _watch_keep_warm(tmp_path, monkeypatch, unload_server, _wait(60))
+    spawned: list[list[str]] = []
+    claims: list[FileLock] = []
+
+    def _reaper_claims(argv: list[str], **_kwargs: object) -> _FakeReaper:
+        spawned.append(argv)
+        claims.append(_held(tmp_path))
+        return _FakeReaper(exit_code=None)
+
+    monkeypatch.setattr(sm.subprocess, "Popen", _reaper_claims)
+    try:
+        assert sm.ensure_engine_reaper(tmp_path) is True
+    finally:
+        claims[0].release()
+
+    assert len(spawned) == 1  # the ended reaper left the dir unwatched
 
 
 def test_a_user_who_joins_mid_count_cancels_the_unload_and_resets_the_count(
