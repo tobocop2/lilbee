@@ -7378,3 +7378,26 @@ class TestPartlyReadOverHttp:
             {"name": "scan.pdf", "pages": [{"page": 2, "error": "timed out", "recovered": False}]}
         ]
         assert sync["reasons"] == {"blank.pdf": "no text extracted (0 chunks)"}
+
+
+class TestAskForwardsItsArguments:
+    async def test_the_one_shot_handler_passes_top_k_and_scope_to_the_searcher(self, mock_svc):
+        from lilbee.core.chunk_type import ChunkType
+        from lilbee.retrieval.query import AskResult
+
+        mock_svc.searcher.ask_raw.return_value = AskResult(answer="x", sources=[])
+        await handlers.ask("what?", top_k=7, chunk_type=ChunkType.WIKI)
+        kwargs = mock_svc.searcher.ask_raw.call_args.kwargs
+        assert kwargs["top_k"] == 7
+        assert kwargs["chunk_type"] == ChunkType.WIKI
+
+    async def test_the_default_top_k_is_zero(self, mock_svc):
+        from lilbee.retrieval.query import AskResult
+
+        mock_svc.searcher.ask_raw.return_value = AskResult(answer="x", sources=[])
+        await handlers.ask("what?")
+        assert mock_svc.searcher.ask_raw.call_args.kwargs["top_k"] == 0
+
+    async def test_a_blank_question_is_refused_with_its_reason(self, mock_svc):
+        with pytest.raises(ValueError, match="question must not be empty"):
+            await handlers.ask_answer("  ")

@@ -60,24 +60,8 @@ def svc(monkeypatch, tmp_path):
     svc_mod.set_services(None)
 
 
-def _ask_tool():
-    tool = getattr(mcp_mod, "ask", None)
-    if tool is None:
-        pytest.fail("lilbee.mcp_server has no ask tool")
-    return tool
-
-
 def _call(**kwargs):
-    out = _ask_tool()(**kwargs)
-    if inspect.isawaitable(out):
-        out = asyncio.run(out)
-    return out
-
-
-def _payload(result) -> dict:
-    """The reply as a dict: a plain dict, or a CallToolResult's structured content."""
-    structured = getattr(result, "structured_content", None)
-    return structured if structured is not None else result
+    return asyncio.run(mcp_mod.ask(**kwargs))
 
 
 # ---- Expected behaviour rows (one per cell of the table in the plan) ----
@@ -88,7 +72,7 @@ def test_row_normal_question(svc):
     svc.searcher.ask_raw.return_value = AskResult(
         answer="Every 5000 km [1].", sources=sources, cited_sources=sources[:1]
     )
-    reply = _payload(_call(question="how often do I change the oil filter?"))
+    reply = _call(question="how often do I change the oil filter?")
     assert reply["answer"] == "Every 5000 km [1]."
     assert [s["source"] for s in reply["sources"]] == ["a.pdf", "b.pdf"]
     assert [s["source"] for s in reply["cited_sources"]] == ["a.pdf"]
@@ -117,7 +101,7 @@ def test_row_nonpositive_top_k_uses_default(svc):
 
 def test_row_empty_index(svc):
     svc.searcher.ask_raw.return_value = AskResult(answer=EMPTY_LIBRARY, sources=[])
-    reply = _payload(_call(question="anything"))
+    reply = _call(question="anything")
     assert reply["answer"] == EMPTY_LIBRARY
     assert reply["sources"] == []
     assert "error" not in reply
@@ -126,7 +110,7 @@ def test_row_empty_index(svc):
 def test_row_no_chat_model(svc, monkeypatch):
     monkeypatch.setattr(cfg, "chat_model", "")
     started = time.monotonic()
-    reply = _payload(_call(question="anything"))
+    reply = _call(question="anything")
     assert time.monotonic() - started < 5
     assert "chat model" in reply["error"].lower()
     assert "lilbee model pull" not in reply["error"]  # a command is named as its MCP tool
@@ -137,7 +121,7 @@ def test_row_model_warming(svc):
     svc.provider.role_ready.return_value = False
     svc.provider.warm_progress.return_value = WarmProgress(phase=WarmPhase.LOADING_ENGINE)
     started = time.monotonic()
-    reply = _payload(_call(question="anything"))
+    reply = _call(question="anything")
     assert time.monotonic() - started < 5
     assert "loading" in reply["error"].lower()
     svc.searcher.ask_raw.assert_not_called()
@@ -148,14 +132,14 @@ def test_row_model_warm_failed(svc):
     svc.provider.warm_progress.return_value = WarmProgress(
         phase=WarmPhase.ERROR, error="out of memory"
     )
-    reply = _payload(_call(question="anything"))
+    reply = _call(question="anything")
     assert "out of memory" in reply["error"]
     svc.searcher.ask_raw.assert_not_called()
 
 
 def test_row_filter_with_no_hit(svc):
     svc.searcher.ask_raw.return_value = AskResult(answer=GROUNDED_REFUSAL, sources=[])
-    reply = _payload(_call(question="anything", scope="wiki"))
+    reply = _call(question="anything", scope="wiki")
     assert reply["answer"] == GROUNDED_REFUSAL
     assert reply["sources"] == [] and reply["cited_sources"] == []
     assert svc.searcher.ask_raw.call_args.kwargs["chunk_type"] == ChunkType.WIKI
@@ -169,7 +153,7 @@ def test_row_unknown_scope_falls_back_to_both(svc):
 
 @pytest.mark.parametrize("question", ["", "   "])
 def test_row_empty_question(svc, question):
-    reply = _payload(_call(question=question))
+    reply = _call(question=question)
     assert reply == {"error": "question must not be empty"}
     svc.searcher.ask_raw.assert_not_called()
 
@@ -180,7 +164,7 @@ def test_row_provider_error_is_an_error_reply(svc):
     svc.searcher.ask_raw.side_effect = ProviderError(
         "engine fell over", kind=ProviderErrorKind.SERVER
     )
-    reply = _payload(_call(question="q"))
+    reply = _call(question="q")
     assert "engine fell over" in reply["error"]
 
 
@@ -192,20 +176,17 @@ def test_row_chat_busy_is_an_error_not_a_hang(svc, monkeypatch):
 
     monkeypatch.setattr(concurrency, "acquire_chat_slot_or_busy", _busy)
     svc.searcher.ask_raw.return_value = AskResult(answer="x", sources=[])
-    reply = _payload(_call(question="q"))
+    reply = _call(question="q")
     assert "busy" in reply["error"].lower()
     svc.searcher.ask_raw.assert_not_called()
 
 
 def test_row_deadline_is_below_the_launcher_timeout():
-    deadline = getattr(mcp_mod, "ASK_DEADLINE_S", None)
-    assert deadline is not None, "lilbee.mcp_server has no ASK_DEADLINE_S"
-    assert 0 < deadline < OPENCODE_TIMEOUT_S
+    assert 0 < mcp_mod.ASK_DEADLINE_S < OPENCODE_TIMEOUT_S
 
 
 def test_row_deadline_returns_an_error_and_frees_the_slot(svc, monkeypatch):
-    monkeypatch.setattr(mcp_mod, "ASK_DEADLINE_S", 0.2, raising=False)
-    _ask_tool()  # red at the base when the tool is missing
+    monkeypatch.setattr(mcp_mod, "ASK_DEADLINE_S", 0.2)
 
     def _slow(*a, **k):
         time.sleep(1.0)
@@ -215,11 +196,11 @@ def test_row_deadline_returns_an_error_and_frees_the_slot(svc, monkeypatch):
 
     async def _timed_call():
         started = time.monotonic()
-        result = await _ask_tool()(question="q")
+        result = await mcp_mod.ask(question="q")
         return result, time.monotonic() - started
 
     result, elapsed = asyncio.run(_timed_call())
-    reply = _payload(result)
+    reply = result
     assert elapsed < 0.9
     assert "retry" in reply["error"].lower()
 
