@@ -401,8 +401,12 @@ def _stat_write_arms_skip(stored: SourceStat | None, current: SourceStat) -> boo
     A file dated ahead of the clock keeps its mtime at or past every capture, so a
     rewrite of the same (size, mtime) never arms the skip; it is not written again.
     """
-    same_pair = stored is not None and stored[:2] == current[:2]
-    return not same_pair or current.mtime_ns < current.captured_ns
+    drifted = (
+        stored is None
+        or stored.size_bytes != current.size_bytes
+        or stored.mtime_ns != current.mtime_ns
+    )
+    return drifted or _stat_unchanged(current, current)
 
 
 @dataclass(frozen=True)
@@ -456,8 +460,8 @@ def _classify_file_change(
     old_hash = record["file_hash"] if record is not None else None
     current_hash = file_hash(path)
     if old_hash == current_hash and not stale:
-        # Content verified unchanged; persist the stat pair so the next
-        # sync skips the hash entirely.
+        # Content verified unchanged; persist the stat pair when that lets the
+        # next sync skip the hash.
         backfill = (
             SourceStatBackfill(record, current_stat)
             if record is not None

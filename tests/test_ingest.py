@@ -3902,6 +3902,41 @@ class TestStatShortCircuit:
         assert plan.updated == {"future.txt": None}
         assert plan.unchanged == 0
 
+    def test_future_dated_file_is_written_once_the_clock_passes_its_mtime(
+        self, isolated_env, monkeypatch
+    ):
+        import time
+
+        from lilbee.data.ingest import pipeline
+
+        f, record = self._future_dated(isolated_env, "future.txt", "future content")
+        mtime_ns = f.stat().st_mtime_ns
+
+        def _plan_at(clock_ns: int):
+            monkeypatch.setattr(time, "time_ns", lambda: clock_ns)
+            return pipeline._plan_file_changes(
+                {"future.txt": f}, {"future.txt": record}, cancel=None
+            )
+
+        # Before the clock reaches the mtime, and at the very tick, no write can arm the skip.
+        assert _plan_at(mtime_ns - 1).stat_backfills == []
+        assert _plan_at(mtime_ns).stat_backfills == []
+        # One tick later the capture is newer than the mtime: write once.
+        plan = _plan_at(mtime_ns + 1)
+        assert plan.unchanged == 1
+        assert [b.stat.captured_ns for b in plan.stat_backfills] == [mtime_ns + 1]
+        # The written row then skips the hash and queues nothing.
+        stat = plan.stat_backfills[0].stat
+        record.update(
+            size_bytes=stat.size_bytes,
+            mtime_ns=stat.mtime_ns,
+            stat_captured_ns=stat.captured_ns,
+        )
+        monkeypatch.setattr(pipeline, "file_hash", lambda path: pytest.fail("hashed"))
+        plan = _plan_at(mtime_ns + 5)
+        assert plan.unchanged == 1
+        assert plan.stat_backfills == []
+
     def test_missing_stat_fields_backfill(self, isolated_env):
         from lilbee.data.ingest import file_hash, pipeline
 
