@@ -396,6 +396,46 @@ class TestTestFiles:
         assert mp.test_files(["src/lilbee/pkg/__init__.py"]) == ["tests/test_pkg.py"]
 
 
+class _WindowsTest:
+    """A test file path as Windows shows it: str() has backslashes, as_posix() has slashes."""
+
+    def __init__(self, posix, text):
+        self._posix = posix
+        self._text = text
+        self.parts = tuple(posix.split("/"))
+
+    def __lt__(self, other):
+        return self._posix < other._posix
+
+    def __str__(self):
+        return self._posix.replace("/", "\\")
+
+    def as_posix(self):
+        return self._posix
+
+    def read_text(self, encoding=None, errors=None):
+        return self._text
+
+
+class TestTestFilesOnWindows:
+    def test_the_paths_use_slashes_whatever_the_separator_of_the_system(self, monkeypatch):
+        found = [
+            _WindowsTest("tests/test_b.py", "import lilbee.mod\n"),
+            _WindowsTest("tests/sub/test_a.py", "import lilbee.mod\n"),
+            _WindowsTest("tests/test_c.py", "import lilbee.other\n"),
+        ]
+
+        class FakePath:
+            def __init__(self, name):
+                assert name == "tests"
+
+            def rglob(self, pattern):
+                return found
+
+        monkeypatch.setattr(mp, "Path", FakePath)
+        assert mp.test_files(["src/lilbee/mod.py"]) == ["tests/sub/test_a.py", "tests/test_b.py"]
+
+
 class TestTrackedRoots:
     def test_roots_are_the_tracked_top_level_paths_without_src_and_tests(self, monkeypatch):
         listing = "src/a.py\0tests/t.py\0Makefile\0docs/a.md\0docs/b/c.md\0pyproject.toml\0"

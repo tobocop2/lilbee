@@ -162,7 +162,7 @@ def test_files(paths: list[str]) -> list[str]:
             continue
         text = test.read_text(encoding="utf-8", errors="replace")
         if any(p.search(text) for p in patterns):
-            hits.append(str(test))
+            hits.append(test.as_posix())
     return hits
 
 
