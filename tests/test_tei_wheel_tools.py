@@ -197,6 +197,143 @@ def test_a_newer_ptxas_string_in_a_cubin_is_not_ptx(tmp_path: Path) -> None:
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
 
 
+def _entry(kind: int, payload: bytes, flags: int = 0, uncompressed: int = 0) -> bytes:
+    """A fatbin entry: the 64-byte header of an NVIDIA fatbin, then the payload padded to 8 bytes."""
+    padded = payload + b"\0" * (-len(payload) % 8)
+    header = check_tool.FATBIN_ENTRY.pack(
+        kind, 0x101, 64, len(padded), 0, len(payload), 0, 0, 120, 64, 0, flags, 0, uncompressed
+    )
+    return header + padded
+
+
+def _fatbin(*entries: bytes) -> bytes:
+    body = b"".join(entries)
+    return check_tool.FATBIN_HEADER.pack(check_tool.FATBIN_MAGIC, 1, 16, len(body)) + body
+
+
+_NEW_PTX = b"// Cuda compilation tools, release 12.9\n\n.version 8.8\n.target sm_120\n"
+_LZ4 = 0x2000
+_ZSTD = 0x1000
+
+
+class _Decoder:
+    """Stands in for the zstandard module. A frame is the magic and the text reversed, so no PTX shows in it."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    def ZstdDecompressor(self) -> "_Decoder":
+        return self
+
+    def decompress(self, payload: bytes, max_output_size: int) -> bytes:
+        assert max_output_size == self.size
+        return payload.removeprefix(check_tool.ZSTD_MAGIC)[::-1]
+
+
+def _zstd_entry(text: bytes) -> bytes:
+    return _entry(1, check_tool.ZSTD_MAGIC + text[::-1], _ZSTD, len(text))
+
+
+def test_ptx_in_a_compressed_fatbin_entry_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_NEW_PTX)))
+    router = _PTX + b"\0" + _fatbin(_entry(1, _PTX), _zstd_entry(_NEW_PTX))
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_compressed_ptx_of_the_pinned_release_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_PTX)))
+    wheel = _wheel(
+        tmp_path,
+        expression=_CUDA_EXPRESSION,
+        extra=_CUDA_EXTRA,
+        router=b"\x7fELF" + _fatbin(_zstd_entry(_PTX)),
+    )
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
+
+
+def test_a_router_that_holds_only_compressed_ptx_is_not_a_router_with_no_ptx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_PTX)))
+    router = _CUBIN + _fatbin(_zstd_entry(_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == []
+
+
+def test_compressed_ptx_with_no_decoder_installed_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    router = _PTX + _fatbin(_zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "a compressed PTX entry needs the zstandard package of tei-check-tools.constraints"
+    ]
+
+
+def test_a_compressed_entry_that_cannot_be_decoded_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Broken(_Decoder):
+        def decompress(self, payload: bytes, max_output_size: int) -> bytes:
+            raise ValueError("bad frame")
+
+    monkeypatch.setitem(sys.modules, "zstandard", Broken(0))
+    router = _PTX + _fatbin(_zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "a compressed PTX entry of the router cannot be read: bad frame"
+    ]
+
+
+def test_a_compressed_entry_that_is_not_ptx_is_not_decoded() -> None:
+    cubin = _entry(2, check_tool.ZSTD_MAGIC + _NEW_PTX[::-1], _ZSTD, len(_NEW_PTX))
+    assert check_tool.ptx_problems(_PTX + _fatbin(cubin), "12.8.1") == []
+
+
+def test_every_fatbin_of_the_router_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_NEW_PTX)))
+    router = _fatbin(_entry(1, _PTX)) + b"\0\0" + _fatbin(_entry(2, b"elf"), _zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_a_fatbin_cut_inside_its_header_is_named() -> None:
+    router = _PTX + check_tool.FATBIN_MAGIC + b"\x01\x00"
+    assert check_tool.ptx_problems(router, "12.8.1") == [check_tool.FATBIN_CUT]
+
+
+def test_a_fatbin_entry_with_no_header_is_named_and_not_looped_on() -> None:
+    entry = check_tool.FATBIN_ENTRY.pack(1, 0x101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    assert check_tool.ptx_problems(_PTX + _fatbin(entry), "12.8.1") == [check_tool.FATBIN_CUT]
+
+
+def test_a_real_lz4_block_of_ptx_is_decoded() -> None:
+    pytest.importorskip("lz4.block")
+    # A block of one run of literals: the token holds 15, the next byte the rest of the length.
+    block = bytes([0xF0, len(_NEW_PTX) - 15]) + _NEW_PTX
+    router = _PTX + _fatbin(_entry(1, block, _LZ4, len(_NEW_PTX)))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_a_real_zstd_frame_of_ptx_is_decoded() -> None:
+    pytest.importorskip("zstandard")
+    # A frame of one raw block: a single segment with a one-byte content size.
+    size = len(_NEW_PTX)
+    frame = b"\x28\xb5\x2f\xfd\x20" + bytes([size]) + ((size << 3) | 1).to_bytes(3, "little") + _NEW_PTX
+    router = _PTX + _fatbin(_entry(1, frame, _ZSTD, size))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
 def test_a_toolkit_with_no_known_ptx_isa_is_named(tmp_path: Path) -> None:
     wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
     assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "13.0.1") == [

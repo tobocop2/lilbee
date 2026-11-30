@@ -64,6 +64,7 @@ tool() {  # name line...
 cuda() {
   export BACKEND=cuda-sm80 CUDA_CC=80
   WHEEL=lilbee_engine_tei-1.9.4-2.cuda_sm80-py3-none-manylinux_2_34_x86_64.whl
+  "${REAL_PYTHON}" "${BATS_TEST_DIRNAME}/tei_build_tools.py" "${PIP_FIND_LINKS}" "${ROOT}/tools/wheel-build/tei-check-tools.constraints"
 }
 
 # Set up the macOS cell. The Rust and Mac tools append to STEP_LOG, in the order of the calls.
