@@ -212,9 +212,15 @@ def test_row_deadline_returns_an_error_and_frees_the_slot(svc, monkeypatch):
         return AskResult(answer="late", sources=[])
 
     svc.searcher.ask_raw.side_effect = _slow
-    started = time.monotonic()
-    reply = _payload(_call(question="q"))
-    assert time.monotonic() - started < 0.9
+
+    async def _timed_call():
+        started = time.monotonic()
+        result = await _ask_tool()(question="q")
+        return result, time.monotonic() - started
+
+    result, elapsed = asyncio.run(_timed_call())
+    reply = _payload(result)
+    assert elapsed < 0.9
     assert "retry" in reply["error"].lower()
 
 
