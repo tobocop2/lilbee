@@ -17,7 +17,12 @@ from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.gpu_backends import base as base_mod
 from lilbee.providers.fleet.gpu_backends import nvidia as nvidia_mod
 from lilbee.providers.fleet.gpu_backends.nvidia import NvidiaBackend, SmiCache, _parse_smi_output
+from lilbee.providers.fleet.pci import PciAddress
 from tests._nvidia_smi import prints
+
+_A0 = PciAddress.parse("0000:00:00.0")
+_A1 = PciAddress.parse("0000:01:00.0")
+_AF = PciAddress.parse("0000:0f:00.0")
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +43,7 @@ def _fake_run(stdout: str, returncode: int = 0):
 
 
 def test_parse_smi_output_happy_path() -> None:
-    out = "0, 37, 61, 3536, 46068\n1, 12, 61, 3352, 46068\n"
+    out = "0, 37, 61, 3536, 46068, 0000:00:00.0\n1, 12, 61, 3352, 46068, 0000:01:00.0\n"
     result = _parse_smi_output(out)
     assert result[0].utilization_pct == 37
     assert result[0].free_bytes == (46068 - 3536) * MIB
@@ -48,12 +53,14 @@ def test_parse_smi_output_happy_path() -> None:
 
 
 def test_parse_smi_output_reads_each_cards_temperature() -> None:
-    result = _parse_smi_output("0, 37, 70, 3536, 46068\n1, 12, 86, 3352, 46068\n")
+    result = _parse_smi_output(
+        "0, 37, 70, 3536, 46068, 0000:00:00.0\n1, 12, 86, 3352, 46068, 0000:01:00.0\n"
+    )
     assert [result[0].temperature_c, result[1].temperature_c] == [70, 86]
 
 
 def test_parse_smi_output_unavailable_temperature_keeps_the_rest() -> None:
-    result = _parse_smi_output("0, 37, [N/A], 3536, 46068\n")
+    result = _parse_smi_output("0, 37, [N/A], 3536, 46068, 0000:00:00.0\n")
     assert result[0].temperature_c is None
     assert result[0].utilization_pct == 37
     assert result[0].total_bytes == 46068 * MIB
@@ -67,7 +74,7 @@ def test_parse_smi_output_four_column_row_is_skipped() -> None:
 def test_card_count_counts_rows_whose_memory_did_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    csv = "0, 37, 61, 100, 46068\n1, 12, 61, [N/A], [N/A]\nbad row\n"
+    csv = "0, 37, 61, 100, 46068, 0000:00:00.0\n1, 12, 61, [N/A], [N/A], 0000:01:00.0\nbad row\n"
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
     assert nvidia_mod.card_count() == 2
     assert list(nvidia_mod._cache.stats()) == [0]
@@ -76,7 +83,7 @@ def test_card_count_counts_rows_whose_memory_did_not_read(
 def test_a_stats_row_whose_index_does_not_read_names_no_card(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    csv = "0, 37, 61, 100, 46068\n[N/A], 12, 61, 100, 46068\n"
+    csv = "0, 37, 61, 100, 46068, 0000:00:00.0\n[N/A], 12, 61, 100, 46068, 0000:0f:00.0\n"
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
     assert nvidia_mod.card_count() == 1
     assert list(nvidia_mod._cache.stats()) == [0]
@@ -92,7 +99,7 @@ def test_card_count_and_stats_share_one_probe(monkeypatch: pytest.MonkeyPatch) -
 
     def _count(*_a: object, **_k: object) -> str:
         calls["n"] += 1
-        return "0, 30, 61, 100, 46068\n"
+        return "0, 30, 61, 100, 46068, 0000:00:00.0\n"
 
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(_count))
     nvidia_mod.card_count()
@@ -108,7 +115,7 @@ def test_a_slow_probe_does_not_age_its_own_entry(monkeypatch: pytest.MonkeyPatch
     def _slow(*_a: object, **_k: object) -> str:
         calls["n"] += 1
         now[0] += 5.0
-        return "0, 30, 61, 100, 46068\n"
+        return "0, 30, 61, 100, 46068, 0000:00:00.0\n"
 
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(_slow))
     monkeypatch.setattr(nvidia_mod.time, "monotonic", lambda: now[0])
@@ -119,7 +126,7 @@ def test_a_slow_probe_does_not_age_its_own_entry(monkeypatch: pytest.MonkeyPatch
 
 
 def test_parse_smi_output_malformed_lines_skipped() -> None:
-    out = "garbage\n0, x, 61, y, z\n1, 20, 61, 1024, 46068\n"
+    out = "garbage\n0, x, 61, y, z\n1, 20, 61, 1024, 46068, 0000:01:00.0\n"
     result = _parse_smi_output(out)
     assert 0 not in result
     assert result[1].utilization_pct == 20
@@ -136,12 +143,56 @@ def test_parse_smi_output_empty() -> None:
 
 def test_sample_returns_indexed_subset(monkeypatch: pytest.MonkeyPatch) -> None:
     # run_tool is imported by name into nvidia_mod; patch there, not in base.
-    csv = "0, 37, 61, 100, 46068\n1, 12, 61, 100, 46068\n"
+    csv = "0, 37, 61, 100, 46068, 0000:00:00.0\n1, 12, 61, 100, 46068, 0000:01:00.0\n"
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
     backend = NvidiaBackend()
     result = backend.sample(frozenset({0}))
     assert 0 in result
     assert 1 not in result
+
+
+def test_the_stats_query_asks_for_the_bus_address_in_the_row_of_the_figures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+
+    def run(_tool: str, args: list[str], *_rest: object) -> str:
+        asked.append(args[0])
+        return "0, 37, 61, 100, 46068, 00000000:0a:00.0\n"
+
+    monkeypatch.setattr(nvidia_mod, "run_tool", prints(run))
+    assert NvidiaBackend().sample(frozenset({0}))[0].pci == PciAddress.parse("0000:0a:00.0")
+    assert asked[0].split(",")[-1] == "pci.bus_id"
+
+
+def test_samples_by_address_keys_each_reading_by_the_address_of_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    csv = "0, 37, 61, 100, 46068, 0000:03:00.0\n1, 12, 61, 100, 46068, 0000:01:00.0\n"
+    monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
+    found = nvidia_mod.samples_by_address()
+    assert {a: s.utilization_pct for a, s in found.items()} == {
+        PciAddress.parse("0000:03:00.0"): 37,
+        PciAddress.parse("0000:01:00.0"): 12,
+    }
+
+
+@pytest.mark.parametrize("printed", ["[N/A]", "not-an-address", ""], ids=["na", "text", "empty"])
+def test_a_reading_whose_address_does_not_read_is_not_keyed(
+    monkeypatch: pytest.MonkeyPatch, printed: str
+) -> None:
+    csv = f"0, 37, 61, 100, 46068, {printed}\n"
+    monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
+    assert nvidia_mod.samples_by_address() == {}
+    assert nvidia_mod.SmiCache().stats()[0].utilization_pct == 37
+
+
+def test_a_card_whose_address_does_not_read_is_still_a_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Smi(monkeypatch, cards="0, GPU-a, [N/A], 24576, 23552, n0\n")
+    assert nvidia_mod.cards() == [nvidia_mod.NvidiaCard(0, "GPU-a", "n0", 24576 * MIB, 23552 * MIB)]
+    assert nvidia_mod.card_totals() == [nvidia_mod.CardTotal(0, "GPU-a", 24576 * MIB)]
 
 
 def test_sample_falls_back_to_empty_on_smi_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -166,7 +217,7 @@ def test_cache_coalesces_concurrent_calls(monkeypatch: pytest.MonkeyPatch) -> No
 
     def _count(*_a: object, **_k: object) -> str:
         calls["n"] += 1
-        return "0, 30, 61, 100, 46068\n"
+        return "0, 30, 61, 100, 46068, 0000:00:00.0\n"
 
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(_count))
     backend = NvidiaBackend()
@@ -184,7 +235,7 @@ def test_cache_ttl_triggers_new_probe(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def _count(*_a: object, **_k: object) -> str:
         calls["n"] += 1
-        return "0, 10, 61, 100, 46068\n"
+        return "0, 10, 61, 100, 46068, 0000:00:00.0\n"
 
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(_count))
     monkeypatch.setattr(nvidia_mod.time, "monotonic", lambda: fake_now[0])
@@ -216,7 +267,9 @@ def test_concurrent_threads_probe_once(monkeypatch: pytest.MonkeyPatch) -> None:
         return original(out)
 
     monkeypatch.setattr(nvidia_mod, "_parse_smi_output", _gated)
-    monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: "0, 20, 61, 100, 46068\n"))
+    monkeypatch.setattr(
+        nvidia_mod, "run_tool", prints(lambda *_a, **_k: "0, 20, 61, 100, 46068, 0000:00:00.0\n")
+    )
 
     cache = SmiCache()
     results: list[dict] = [{}, {}]
@@ -262,7 +315,7 @@ def test_which_resolved_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
         base_mod.subprocess,
         "run",
         lambda *_a, **_k: subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="0, 10, 61, 100, 46068\n", stderr=""
+            args=[], returncode=0, stdout="0, 10, 61, 100, 46068, 0000:00:00.0\n", stderr=""
         ),
     )
     nvidia_mod._cache.stats()
@@ -283,10 +336,10 @@ def test_registry_maps_cuda_to_nvidia_backend() -> None:
 # ---------------------------------------------------------------------------
 
 _CARDS_CSV = (
-    "0, GPU-a, 24576, 23552, NVIDIA GeForce RTX 3090\n"
-    "1, GPU-b, 12288, 10240, NVIDIA GeForce RTX 3060\n"
+    "0, GPU-a, 0000:00:00.0, 24576, 23552, NVIDIA GeForce RTX 3090\n"
+    "1, GPU-b, 0000:01:00.0, 12288, 10240, NVIDIA GeForce RTX 3060\n"
 )
-_NA_FIRST_CSV = "0, GPU-a, [N/A], [N/A], n0\n1, GPU-b, 8192, 8000, n1\n"
+_NA_FIRST_CSV = "0, GPU-a, 0000:00:00.0, [N/A], [N/A], n0\n1, GPU-b, 0000:01:00.0, 8192, 8000, n1\n"
 _COMPUTE_CSV = "0, 8.6\n1, 8.6\n"
 _CUDA_XML = (
     "<nvidia_smi_log><driver_version>550.1</driver_version>"
@@ -324,8 +377,8 @@ class _Smi:
 def test_cards_read_uuid_name_and_memory_in_driver_order(monkeypatch: pytest.MonkeyPatch) -> None:
     _Smi(monkeypatch)
     assert nvidia_mod.cards() == [
-        nvidia_mod.NvidiaCard(0, "GPU-a", "NVIDIA GeForce RTX 3090", 24576 * MIB, 23552 * MIB),
-        nvidia_mod.NvidiaCard(1, "GPU-b", "NVIDIA GeForce RTX 3060", 12288 * MIB, 10240 * MIB),
+        nvidia_mod.NvidiaCard(0, "GPU-a", "NVIDIA GeForce RTX 3090", 24576 * MIB, 23552 * MIB, _A0),
+        nvidia_mod.NvidiaCard(1, "GPU-b", "NVIDIA GeForce RTX 3060", 12288 * MIB, 10240 * MIB, _A1),
     ]
 
 
@@ -344,7 +397,7 @@ def test_cards_are_unknown_when_one_memory_figure_does_not_read(
 
 _LOST_CARD0_CSV = (
     "Unable to determine the device handle for GPU0000:01:00.0: Unknown Error\n"
-    "1, GPU-b, 12288, 10240, NVIDIA GeForce RTX 3060\n"
+    "1, GPU-b, 0000:01:00.0, 12288, 10240, NVIDIA GeForce RTX 3060\n"
 )
 
 
@@ -352,8 +405,8 @@ _LOST_CARD0_CSV = (
     "csv",
     [
         _LOST_CARD0_CSV,
-        "0, GPU-a, 24576, 23552, n0\n1, GPU-b, 8192, n1\n",
-        "0, GPU-a, 24576, 23552, n0\nx1, GPU-b, 8192, 8000, n1\n",
+        "0, GPU-a, 0000:00:00.0, 24576, 23552, n0\n1, GPU-b, 8192, n1\n",
+        "0, GPU-a, 0000:00:00.0, 24576, 23552, n0\nx1, GPU-b, 8192, 8000, n1\n",
     ],
 )
 def test_cards_are_unknown_when_a_row_does_not_parse(
@@ -368,7 +421,7 @@ def test_cards_are_unknown_when_a_row_does_not_parse(
     ("csv", "rows"),
     [
         (_NA_FIRST_CSV, 2),
-        ("0, GPU-a, 24576, 23552, n0\n1, GPU-b, [N/A], [N/A], n1\n", 2),
+        ("0, GPU-a, 0000:00:00.0, 24576, 23552, n0\n1, GPU-b, 0000:01:00.0, [N/A], [N/A], n1\n", 2),
         (_LOST_CARD0_CSV, 2),
         ("", 0),
     ],
@@ -388,7 +441,7 @@ def test_card_totals_keep_a_row_that_does_not_parse_as_an_unread_card(
     _Smi(monkeypatch, cards=_LOST_CARD0_CSV)
     assert nvidia_mod.card_totals() == [
         nvidia_mod.CardTotal(0, "", None),
-        nvidia_mod.CardTotal(1, "GPU-b", 12288 * MIB),
+        nvidia_mod.CardTotal(1, "GPU-b", 12288 * MIB, _A1),
     ]
 
 
@@ -405,19 +458,28 @@ def test_cards_are_unknown_when_a_uuid_or_name_does_not_read(
 ) -> None:
     row = {"uuid": "GPU-b", "name": "n1"} | {field: "[N/A]"}
     second = f"1, {row['uuid']}, 8192, 8000, {row['name']}\n"
-    _Smi(monkeypatch, cards=f"0, GPU-a, 24576, 23552, n0\n{second}")
+    _Smi(monkeypatch, cards=f"0, GPU-a, 0000:00:00.0, 24576, 23552, n0\n{second}")
     assert nvidia_mod.cards() == []
 
 
 def test_the_na_marker_is_not_a_gpu_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    _Smi(monkeypatch, cards="0, GPU-a, 24576, 23552, n0\n1, GPU-b, 8192, 8000, [N/A]\n")
+    _Smi(
+        monkeypatch,
+        cards=(
+            "0, GPU-a, 0000:00:00.0, 24576, 23552, n0\n1, GPU-b, 0000:01:00.0, 8192, 8000, [N/A]\n"
+        ),
+    )
     assert nvidia_mod.host_facts() == {"cuda_driver": 12040, "gpus": None}
 
 
 def test_a_name_that_holds_the_na_marker_and_a_comma_is_a_gpu_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _Smi(monkeypatch, cards="0, GPU-a, 24576, 23552, Card [N/A]x, rev 2\n", compute="0, 8.6\n")
+    _Smi(
+        monkeypatch,
+        cards="0, GPU-a, 0000:00:00.0, 24576, 23552, Card [N/A]x, rev 2\n",
+        compute="0, 8.6\n",
+    )
     assert nvidia_mod.host_facts() == {
         "cuda_driver": 12040,
         "gpus": [{"name": "Card [N/A]x, rev 2", "cc": [8, 6]}],
@@ -427,25 +489,25 @@ def test_a_name_that_holds_the_na_marker_and_a_comma_is_a_gpu_name(
 def test_the_card_list_keeps_a_name_that_holds_the_na_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _Smi(monkeypatch, cards="0, GPU-a, 24576, 23552, Card [N/A]x, rev 2\n")
+    _Smi(monkeypatch, cards="0, GPU-a, 0000:00:00.0, 24576, 23552, Card [N/A]x, rev 2\n")
     assert nvidia_mod.cards() == [
-        nvidia_mod.NvidiaCard(0, "GPU-a", "Card [N/A]x, rev 2", 24576 * MIB, 23552 * MIB)
+        nvidia_mod.NvidiaCard(0, "GPU-a", "Card [N/A]x, rev 2", 24576 * MIB, 23552 * MIB, _A0)
     ]
 
 
 def test_the_card_list_keeps_a_uuid_that_holds_the_na_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _Smi(monkeypatch, cards="0, GPU-[N/A]-a, 24576, 23552, n0\n")
+    _Smi(monkeypatch, cards="0, GPU-[N/A]-a, 0000:00:00.0, 24576, 23552, n0\n")
     assert nvidia_mod.cards() == [
-        nvidia_mod.NvidiaCard(0, "GPU-[N/A]-a", "n0", 24576 * MIB, 23552 * MIB)
+        nvidia_mod.NvidiaCard(0, "GPU-[N/A]-a", "n0", 24576 * MIB, 23552 * MIB, _A0)
     ]
 
 
 def test_the_card_list_is_unknown_when_a_name_is_exactly_the_na_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _Smi(monkeypatch, cards="0, GPU-a, 24576, 23552, [N/A]\n")
+    _Smi(monkeypatch, cards="0, GPU-a, 0000:00:00.0, 24576, 23552, [N/A]\n")
     assert nvidia_mod.cards() == []
 
 
@@ -454,13 +516,15 @@ def test_a_card_whose_index_does_not_read_takes_its_row_position(
 ) -> None:
     _Smi(
         monkeypatch,
-        cards="0, GPU-a, 24576, 23552, n0\n[N/A], GPU-b, 8192, 8000, n1\n",
+        cards=(
+            "0, GPU-a, 0000:00:00.0, 24576, 23552, n0\n[N/A], GPU-b, 0000:0f:00.0, 8192, 8000, n1\n"
+        ),
         compute="0, 8.6\n[N/A], 7.5\n",
     )
     assert [(c.index, c.uuid) for c in nvidia_mod.cards()] == [(0, "GPU-a"), (1, "GPU-b")]
     assert nvidia_mod.card_totals() == [
-        nvidia_mod.CardTotal(0, "GPU-a", 24576 * MIB),
-        nvidia_mod.CardTotal(1, "GPU-b", 8192 * MIB),
+        nvidia_mod.CardTotal(0, "GPU-a", 24576 * MIB, _A0),
+        nvidia_mod.CardTotal(1, "GPU-b", 8192 * MIB, _AF),
     ]
     assert nvidia_mod.host_facts() == {
         "cuda_driver": 12040,
@@ -603,18 +667,23 @@ def test_card_totals_keep_a_card_whose_total_does_not_read_with_its_index(
 ) -> None:
     _Smi(monkeypatch, cards=_NA_FIRST_CSV)
     assert nvidia_mod.card_totals() == [
-        nvidia_mod.CardTotal(0, "GPU-a", None),
-        nvidia_mod.CardTotal(1, "GPU-b", 8192 * MIB),
+        nvidia_mod.CardTotal(0, "GPU-a", None, _A0),
+        nvidia_mod.CardTotal(1, "GPU-b", 8192 * MIB, _A1),
     ]
 
 
 def test_card_totals_keep_a_card_whose_free_memory_does_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _Smi(monkeypatch, cards="0, GPU-a, 24576, 20000, n0\n1, GPU-b, 12288, [N/A], n1\n")
+    _Smi(
+        monkeypatch,
+        cards=(
+            "0, GPU-a, 0000:00:00.0, 24576, 20000, n0\n1, GPU-b, 0000:01:00.0, 12288, [N/A], n1\n"
+        ),
+    )
     assert nvidia_mod.card_totals() == [
-        nvidia_mod.CardTotal(0, "GPU-a", 24576 * MIB),
-        nvidia_mod.CardTotal(1, "GPU-b", 12288 * MIB),
+        nvidia_mod.CardTotal(0, "GPU-a", 24576 * MIB, _A0),
+        nvidia_mod.CardTotal(1, "GPU-b", 12288 * MIB, _A1),
     ]
 
 
@@ -622,6 +691,7 @@ _CARD_TABLE = (
     {
         "index": "0",
         "uuid": "GPU-a",
+        "pci.bus_id": "00000000:00:00.0",
         "name": "Acme, Inc. Card",
         "memory.total": "24576",
         "memory.free": "23552",
@@ -629,6 +699,7 @@ _CARD_TABLE = (
     {
         "index": "1",
         "uuid": "GPU-b",
+        "pci.bus_id": "00000000:01:00.0",
         "name": "NVIDIA GeForce RTX 3060",
         "memory.total": "12288",
         "memory.free": "10240",
@@ -651,12 +722,12 @@ def test_the_card_query_and_its_parser_name_the_same_columns(
 ) -> None:
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(_print_asked_columns))
     assert nvidia_mod.cards() == [
-        nvidia_mod.NvidiaCard(0, "GPU-a", "Acme, Inc. Card", 24576 * MIB, 23552 * MIB),
-        nvidia_mod.NvidiaCard(1, "GPU-b", "NVIDIA GeForce RTX 3060", 12288 * MIB, 10240 * MIB),
+        nvidia_mod.NvidiaCard(0, "GPU-a", "Acme, Inc. Card", 24576 * MIB, 23552 * MIB, _A0),
+        nvidia_mod.NvidiaCard(1, "GPU-b", "NVIDIA GeForce RTX 3060", 12288 * MIB, 10240 * MIB, _A1),
     ]
     assert nvidia_mod.card_totals() == [
-        nvidia_mod.CardTotal(0, "GPU-a", 24576 * MIB),
-        nvidia_mod.CardTotal(1, "GPU-b", 12288 * MIB),
+        nvidia_mod.CardTotal(0, "GPU-a", 24576 * MIB, _A0),
+        nvidia_mod.CardTotal(1, "GPU-b", 12288 * MIB, _A1),
     ]
     facts = nvidia_mod.host_facts()
     assert facts is not None
@@ -685,7 +756,10 @@ def test_host_facts_keep_a_card_whose_memory_does_not_read(
 
 
 def test_a_gpu_name_with_a_comma_keeps_its_card(monkeypatch: pytest.MonkeyPatch) -> None:
-    csv = "0, GPU-a, 24576, 23552, Acme, Inc. Card\n1, GPU-b, 8192, 8000, n1\n"
+    csv = (
+        "0, GPU-a, 0000:00:00.0, 24576, 23552, Acme, Inc. Card\n"
+        "1, GPU-b, 0000:01:00.0, 8192, 8000, n1\n"
+    )
     _Smi(monkeypatch, cards=csv)
     assert [(c.uuid, c.name, c.total_bytes) for c in nvidia_mod.cards()] == [
         ("GPU-a", "Acme, Inc. Card", 24576 * MIB),
@@ -725,10 +799,10 @@ def test_a_tool_that_never_answers_is_stopped_at_the_time_limit(
 
 
 _TWO_CARDS = (
-    "0, GPU-aaaa, 8192, 8000, NVIDIA GeForce GTX 1070 Ti\n"
-    "1, GPU-bbbb, 8192, 7000, NVIDIA GeForce GTX 1070 Ti\n"
+    "0, GPU-aaaa, 0000:00:00.0, 8192, 8000, NVIDIA GeForce GTX 1070 Ti\n"
+    "1, GPU-bbbb, 0000:01:00.0, 8192, 7000, NVIDIA GeForce GTX 1070 Ti\n"
 )
-_TWO_STATS = "0, 37, 61, 3536, 8192\n1, 12, 61, 3352, 8192\n"
+_TWO_STATS = "0, 37, 61, 3536, 8192, 0000:00:00.0\n1, 12, 61, 3352, 8192, 0000:01:00.0\n"
 _DRIVER_ERROR = "Unable to determine the device handle for GPU 0000:01:00.0: Unknown Error\n"
 
 
@@ -851,8 +925,8 @@ class TestNonZeroExit:
     @pytest.mark.parametrize(
         "printed",
         [
-            _DRIVER_ERROR + "1, GPU-bbbb, 8192, 7000, NVIDIA GeForce GTX 1070 Ti\n"
-            "2, GPU-cccc, 8192, 7000, NVIDIA GeForce GTX 1070 Ti\n",
+            _DRIVER_ERROR + "1, GPU-bbbb, 0000:01:00.0, 8192, 7000, NVIDIA GeForce GTX 1070 Ti\n"
+            "2, GPU-cccc, 0000:02:00.0, 8192, 7000, NVIDIA GeForce GTX 1070 Ti\n",
             _DRIVER_ERROR + _TWO_CARDS,
             _TWO_CARDS + _DRIVER_ERROR,
         ],
@@ -870,7 +944,8 @@ class TestNonZeroExit:
     @pytest.mark.parametrize(
         "printed",
         [
-            _DRIVER_ERROR + "1, 12, 61, 3352, 8192\n2, 40, 61, 3352, 8192\n",
+            _DRIVER_ERROR
+            + "1, 12, 61, 3352, 8192, 0000:01:00.0\n2, 40, 61, 3352, 8192, 0000:02:00.0\n",
             _DRIVER_ERROR + _TWO_STATS,
             _TWO_STATS + _DRIVER_ERROR,
         ],

@@ -23,7 +23,7 @@ topo)
   printf 'GPU0\\t X \\tPHB\\t0-31\\n'
   printf 'GPU1\\tPHB\\t X \\t0-31\\n'
   ;;
-*) echo "0, GPU-fake-0, 24576, 24000, NVIDIA Fake Card" ;;
+*) echo "0, GPU-fake-0, 0000:00:00.0, 24576, 24000, NVIDIA Fake Card" ;;
 esac
 """
 

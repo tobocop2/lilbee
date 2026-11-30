@@ -123,14 +123,17 @@ class TestHostCardsTotal:
         self, monkeypatch: pytest.MonkeyPatch, memory: str
     ) -> None:
         """The driver printed a row for the card, so the host holds it."""
-        csv = f"0, GPU-a, 8192, 8000, {_NV_NAME}\n1, GPU-b, {memory}, {_NV_NAME}\n"
+        csv = f"0, GPU-a, 0000:00:00.0, 8192, 8000, {_NV_NAME}\n1, GPU-b, {memory}, {_NV_NAME}\n"
         monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
         assert planning.HostCards([]).nvidia_driver == 2
 
     def test_a_failed_second_read_counts_the_hidden_card_in_the_total(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        csv = f"0, GPU-a, 8192, 8000, {_NV_NAME}\n1, GPU-b, [N/A], [N/A], {_NV_NAME}\n"
+        csv = (
+            f"0, GPU-a, 0000:00:00.0, 8192, 8000, {_NV_NAME}\n"
+            f"1, GPU-b, 0000:01:00.0, [N/A], [N/A], {_NV_NAME}\n"
+        )
         monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
         monkeypatch.setattr(gpu_hardware, "installed_gpu_counts", Counter)
         on_host = planning.HostCards([_card(0, _NV_NAME, "CUDA")])
@@ -158,7 +161,10 @@ class TestHostCardsTotal:
     def test_the_gate_counts_every_card_of_a_readable_list(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        csv = f"0, GPU-a, 8192, 8000, {_NV_NAME}\n1, GPU-b, 8192, 8000, {_NV_NAME}\n"
+        csv = (
+            f"0, GPU-a, 0000:00:00.0, 8192, 8000, {_NV_NAME}\n"
+            f"1, GPU-b, 0000:01:00.0, 8192, 8000, {_NV_NAME}\n"
+        )
         monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
         assert planning.HostCards([]).nvidia_driver == 2
 

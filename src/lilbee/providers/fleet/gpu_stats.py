@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from lilbee.providers.fleet.devices import VULKAN_BACKEND
+from lilbee.providers.fleet.devices import VULKAN_BACKEND, cuda_addresses
 from lilbee.providers.fleet.gpu_backends import (
     IntelUtilHint,
     UtilSample,
@@ -28,13 +28,9 @@ from lilbee.providers.fleet.gpu_backends import (
 from lilbee.providers.fleet.gpu_backends import (
     intel_util_hint as _detect_intel_util_hint,
 )
-from lilbee.providers.fleet.gpu_backends.nvidia import card_count
-from lilbee.providers.fleet.gpu_env import (
-    CUDA_VISIBLE_VAR,
-    HIP_VISIBLE_VAR,
-    ROCR_VISIBLE_VAR,
-    gpu_environ,
-)
+from lilbee.providers.fleet.gpu_backends.nvidia import card_count, samples_by_address
+from lilbee.providers.fleet.gpu_env import HIP_VISIBLE_VAR, ROCR_VISIBLE_VAR, gpu_environ
+from lilbee.providers.fleet.pci import PciAddress
 
 
 class DeviceLike(Protocol):
@@ -61,6 +57,8 @@ class GpuStat:
     free_bytes: int
     total_bytes: int
     temperature_c: int | None = None
+    # The bus address the live reading came from; ``None`` when no reading joined this card.
+    pci: PciAddress | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +79,14 @@ def _safe_sample(
         return {}
     try:
         return backend.sample(indices)
+    except Exception:  # backends must never crash the sampler
+        return {}
+
+
+def _safe_samples_by_address() -> dict[PciAddress, UtilSample]:
+    """The NVIDIA readings by bus address; ``{}`` on any failure."""
+    try:
+        return samples_by_address()
     except Exception:  # backends must never crash the sampler
         return {}
 
@@ -114,55 +120,18 @@ def probe_gpu_stats_shared(devices: Sequence[DeviceLike]) -> dict[int, GpuStat]:
         return stats
 
 
-# Which visible-devices variable masks each util backend's index space. The
-# engine numbers its devices after the mask, the SMI tools before it, so under
-# CUDA_VISIBLE_DEVICES=2,3 the fleet holds devices 0 and 1 while nvidia-smi keeps
-# reporting 0..3. Merging those two spaces by ordinal attributes another
-# tenant's cards' utilization, temperature and free memory to this fleet.
-_BACKEND_VISIBLE_VARS: dict[str, tuple[str, ...]] = {
-    "CUDA": (CUDA_VISIBLE_VAR,),
-    # Innermost mask first. ROCr filters, then HIP re-indexes within the
-    # survivors, so walking outward from the fleet's index means undoing HIP
-    # before ROCr.
-    "ROCm": (HIP_VISIBLE_VAR, ROCR_VISIBLE_VAR),
-    "HIP": (HIP_VISIBLE_VAR, ROCR_VISIBLE_VAR),
-}
-
-
-def _physical_index(backend_name: str, fleet_index: int) -> int | None:
-    """The index the vendor's SMI tool uses for the fleet's device *fleet_index*.
-
-    Resolved by walking the visible-devices masks outward from the fleet's own
-    index, undoing each one in the reverse of the order the runtime applied it.
-    ``None`` when a mask cannot be undone, which is the whole point of the
-    return type.
-
-    A mask naming devices by UUID or MIG instance cannot be inverted by
-    arithmetic, and neither can an index the mask does not reach. Returning the
-    fleet index there was a guess, and on a masked host it is reliably the wrong
-    card: another tenant's utilization, temperature and free VRAM then drive both
-    the GPU panel and the adaptive ingest throttle. No sample is the honest
-    answer, and the caller already has a device-reported baseline to fall back on.
-
-    An unset mask, or a backend with no mask, leaves the index alone: that is
-    every unmasked host. Intel is absent because ONEAPI_DEVICE_SELECTOR is a
-    selector grammar rather than an index list, and xpu-smi is called with the
-    fleet index directly.
-    """
-    index = fleet_index
-    env = gpu_environ()
-    for var in _BACKEND_VISIBLE_VARS.get(backend_name, ()):
-        raw = env.get(var)
-        if not raw:
-            continue
-        entries = [e.strip() for e in raw.split(",")]
-        if not all(e.isdigit() for e in entries) or index >= len(entries):
-            return None
-        index = int(entries[index])
-    return index
-
-
 _NVIDIA_UTIL_BACKEND = "CUDA"
+_AMD_UTIL_BACKENDS = frozenset({"ROCm", "HIP"})
+# The engine numbers its AMD devices after these masks and rocm-smi numbers them before. No key
+# joins the two until the AMD reader prints a bus address, so a masked AMD host takes no sample
+# rather than another card's.
+_AMD_MASK_VARS = (HIP_VISIBLE_VAR, ROCR_VISIBLE_VAR)
+
+
+def _amd_masked(backend_name: str) -> bool:
+    """Whether *backend_name* is an AMD util backend and a visible-devices mask is set."""
+    env = gpu_environ()
+    return backend_name in _AMD_UTIL_BACKENDS and any(env.get(var) for var in _AMD_MASK_VARS)
 
 
 def _takes_a_sample(device: DeviceLike, devices: Sequence[DeviceLike]) -> bool:
@@ -225,20 +194,7 @@ def _merged_stats(
         by_backend.setdefault(util_backend_name(d.backend, d.name), []).append(d)
 
     for backend_name, group in by_backend.items():
-        # Ask the SMI tool about its own indices, and merge its answers back into
-        # the engine's; the two spaces differ whenever a visible-devices mask is set.
-        # A device whose mask cannot be inverted is left out entirely rather than
-        # merged under a guessed index: it keeps the structural reading the probe
-        # already gave it, which is right, instead of another card's live one.
-        fleet_by_physical = {
-            physical: d.index
-            for d in group
-            if (physical := _physical_index(backend_name, d.index)) is not None
-        }
-        for physical, sample in _safe_sample(backend_name, frozenset(fleet_by_physical)).items():
-            index = fleet_by_physical.get(physical)
-            if index is None or index not in stats:
-                continue
+        for index, sample in _live_samples(backend_name, group).items():
             base = stats[index]
             # Keep structural VRAM when the backend returns the 0/0 sentinel
             # (amd-smi metric mode and xpu-smi stats both omit total VRAM); a
@@ -251,9 +207,34 @@ def _merged_stats(
                 free_bytes=free,
                 total_bytes=total,
                 temperature_c=sample.temperature_c,
+                pci=sample.pci,
             )
 
     return {i: stats[i] for i in sorted(stats)}
+
+
+def _live_samples(backend_name: str, group: Sequence[DeviceLike]) -> dict[int, UtilSample]:
+    """The live sample of each device in *group*, keyed by the device's index.
+
+    A CUDA device joins by bus address: its card's address and the address printed in the
+    reading's own row, so a mask by index or by uuid never changes the answer. A device
+    with no address, or whose card printed no reading, is left out and keeps its structural
+    figures. Other backends join by the engine's index until their readers print an address.
+    """
+    joined: dict[int, UtilSample] = {}
+    cuda = [d for d in group if d.backend == _NVIDIA_UTIL_BACKEND]
+    if cuda:
+        readings = _safe_samples_by_address()
+        addresses = cuda_addresses()
+        for d in cuda:
+            address = addresses.get(d.index)
+            if address is not None and address in readings:
+                joined[d.index] = readings[address]
+    rest = [d for d in group if d.backend != _NVIDIA_UTIL_BACKEND]
+    if rest and not _amd_masked(backend_name):
+        by_index = _safe_sample(backend_name, frozenset(d.index for d in rest))
+        joined |= {d.index: by_index[d.index] for d in rest if d.index in by_index}
+    return joined
 
 
 def intel_util_hint(

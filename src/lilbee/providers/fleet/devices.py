@@ -13,13 +13,14 @@ import logging
 import re
 import signal
 import subprocess
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.gpu_select import USABLE_VULKAN_TYPES, VkDeviceType
+from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.roles import EngineBackend
 from lilbee.runtime.vc_runtime import STATUS_DLL_NOT_FOUND, VC_REDIST_URL
@@ -117,6 +118,9 @@ class FleetDevice:
     # The card's UUID where the reader has one (the driver query does; the
     # engine's listing does not). Empty when unknown.
     uuid: str = ""
+    # The card's PCI bus address, the one identity every reader of the card shares. ``None``
+    # when no reader printed it for this card; no guess stands in for it.
+    pci: PciAddress | None = None
 
 
 @dataclass(frozen=True)
@@ -321,7 +325,7 @@ def probe_devices(binary: Path, *, timeout_s: float = _LIST_DEVICES_TIMEOUT_S) -
             "LILBEE_ENGINE_DIR",
         )
     return DeviceProbe(
-        selected,
+        attach_pci(selected),
         output,
         spoke_protocol=spoke,
         refused_all=bool(offered) and not selected,
@@ -672,14 +676,42 @@ def visible_nvidia_cards() -> list[FleetDevice]:
     cards = read_cards()
     if gpu_environ().get(CUDA_VISIBLE_VAR) is None:
         return [
-            FleetDevice("CUDA", c.index, c.name, c.total_bytes, c.free_bytes, uuid=c.uuid)
+            FleetDevice(
+                "CUDA", c.index, c.name, c.total_bytes, c.free_bytes, uuid=c.uuid, pci=c.pci
+            )
             for c in cards
         ]
     # Under a mask the child's index is the card's place in the mask list.
     return [
-        FleetDevice("CUDA", place, card.name, card.total_bytes, card.free_bytes, uuid=card.uuid)
+        FleetDevice(
+            "CUDA",
+            place,
+            card.name,
+            card.total_bytes,
+            card.free_bytes,
+            uuid=card.uuid,
+            pci=card.pci,
+        )
         for place, card in enumerate(cuda_visible_cards(cards))
     ]
+
+
+def cuda_addresses() -> dict[int, PciAddress]:
+    """The bus address of each CUDA card a child sees, by the index the child numbers it with."""
+    return {card.index: card.pci for card in visible_nvidia_cards() if card.pci is not None}
+
+
+def attach_pci(devices: Sequence[FleetDevice]) -> list[FleetDevice]:
+    """*devices* with the bus address filled in wherever a reader printed one for the card.
+
+    The one producer of ``FleetDevice.pci`` for engine listings. A CUDA device takes the
+    address of the nvidia-smi card at its place in the visible list, the list
+    ``visible_nvidia_cards`` builds with the mask applied. Other backends are not changed.
+    """
+    if not any(d.backend == "CUDA" for d in devices):
+        return list(devices)
+    addresses = cuda_addresses()
+    return [replace(d, pci=addresses.get(d.index)) if d.backend == "CUDA" else d for d in devices]
 
 
 def visible_env(devices: tuple[FleetDevice, ...]) -> dict[str, str]:
