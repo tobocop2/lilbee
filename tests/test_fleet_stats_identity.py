@@ -7,7 +7,7 @@ import pytest
 from lilbee.providers.fleet import devices
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.gpu_backends import nvidia as nvidia_mod
-from lilbee.providers.fleet.gpu_stats import probe_gpu_stats
+from lilbee.providers.fleet.gpu_stats import probe_gpu_stats, probe_throttle_signal
 from lilbee.providers.fleet.pci import PciAddress
 from tests._nvidia_smi import answers_by_column, card
 
@@ -163,3 +163,13 @@ class TestOneCardThatDoesNotReadDropsOnlyThatCard:
         _cards_read(monkeypatch, _BUSY_3090, broken, _BUSY_3060)
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
         assert _util(1) == [87]
+
+
+class TestACudaDeviceAndAVulkanNvidiaDeviceInOneGroup:
+    def test_each_reads_by_its_own_key(self) -> None:
+        # CUDA0 joins by address (11 %); the Vulkan device is the second card, read by index (87 %).
+        group = [
+            FleetDevice("CUDA", 0, "NVIDIA GeForce RTX 3090", 24 * GIB, 20 * GIB),
+            FleetDevice("Vulkan", 1, "NVIDIA RTX 3060", 12 * GIB, 10 * GIB),
+        ]
+        assert probe_throttle_signal(group).load_pct == 49.0
