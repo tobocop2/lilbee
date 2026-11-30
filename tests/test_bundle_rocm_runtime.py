@@ -12,6 +12,7 @@ Whether the result actually loads on a machine without ROCm is settled elsewhere
 from __future__ import annotations
 
 import pathlib
+import shlex
 import shutil
 import stat
 import subprocess
@@ -615,3 +616,59 @@ def test_never_repoints_a_library_it_deleted(bundled, tmp_path):
     assert rewritten, "no runpaths rewritten at all"
     missing = [path for path in rewritten if not pathlib.Path(path).exists()]
     assert missing == [], f"repointed files that no longer exist: {missing}"
+
+
+def _commands(path: str, start: str = ""):
+    """Each command line of a script after `start`, as the words the shell passes on.
+
+    Backslash continuations are joined and comments are dropped, so a word in a comment
+    is not in the command.
+    """
+    text = (_ROOT / path).read_text(encoding="utf-8")
+    text = text[text.index(start) :]
+    for line in text.replace("\\\n", " ").splitlines():
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:  # a heredoc or here-string line with an open quote
+            continue
+        if words:
+            yield words
+
+
+def _one_command(path: str, start: str, *, has: str, begins: tuple[str, ...]) -> list[str]:
+    found = [w for w in _commands(path, start) if tuple(w[: len(begins)]) == begins and has in w]
+    assert len(found) == 1, f"{len(found)} commands {begins} with {has} in {path}"
+    return found[0]
+
+
+def test_the_manylinux_image_installs_rocm_cmake():
+    """hipBLAS fetches rocm-cmake from GitHub at configure time when the image has none."""
+    words = _one_command(
+        "tools/wheel-build/llama_gpu_manylinux.sh",
+        "  rocm)\n",
+        has="hipcc",
+        begins=("dnf", "install"),
+    )
+    assert "rocm-cmake" in words
+
+
+def test_the_ubuntu_runner_installs_rocm_cmake_at_the_rocm_version():
+    """The versioned name, like the other ROCm packages, so no other ROCm can answer."""
+    words = _one_command(
+        "tools/wheel-build/install_gpu_toolkit.sh",
+        "linux_install_rocm()",
+        has="patchelf",
+        begins=("sudo", "apt-get", "install"),
+    )
+    assert "rocm-cmake${version}" in words
+
+
+def test_the_hipblas_configure_cannot_download_rocm_cmake():
+    """A configure that finds no rocm-cmake stops, rather than cloning a tag from GitHub."""
+    words = _one_command(
+        "tools/wheel-build/build_hipblas_without_solver.sh",
+        "",
+        has="-DBUILD_WITH_SOLVER=OFF",
+        begins=("cmake", "-S"),
+    )
+    assert "-DFETCHCONTENT_FULLY_DISCONNECTED=ON" in words

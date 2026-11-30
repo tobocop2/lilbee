@@ -62,9 +62,10 @@ gpgcheck=1
 gpgkey=https://repo.radeon.com/rocm/rocm.gpg.key
 REPO
     # hipcc and rocm-llvm compile the device code. The -devel packages carry the cmake
-    # configs that ggml looks up. hipblaslt is a runtime dependency of rocblas.
+    # configs that ggml looks up. hipblaslt is a runtime dependency of rocblas. rocm-cmake
+    # is what the hipBLAS build of the bundle step needs, and nothing above pulls it in.
     dnf install -y --setopt=install_weak_deps=False \
-      hipcc rocm-llvm rocm-device-libs hip-devel hipblas-devel rocblas-devel hipblaslt
+      hipcc rocm-llvm rocm-device-libs hip-devel hipblas-devel rocblas-devel hipblaslt rocm-cmake
     rpm -qa --qf '%{SIZE} %{NAME}-%{VERSION}-%{RELEASE}\n' | sort -n | tail -40
     df -h / | tail -1
     : "${LICENSE_DIR:?}"
