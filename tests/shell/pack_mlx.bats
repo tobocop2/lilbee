@@ -105,6 +105,9 @@ unexpected_modes() {
   chmod 664 "${ROOT}/check/lilbee_engine_mlx/__init__.py"
   [ -n "$(unexpected_modes "${ROOT}/check")" ]
   chmod 644 "${ROOT}/check/lilbee_engine_mlx/__init__.py"
+  chmod 644 "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
+  [ -n "$(unexpected_modes "${ROOT}/check")" ]
+  chmod 664 "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
   [ -z "$(unexpected_modes "${ROOT}/check")" ]
 }
 
