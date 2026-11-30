@@ -7382,7 +7382,7 @@ class TestPartlyReadOverHttp:
 
 class TestAskForwardsItsArguments:
     async def test_the_one_shot_handler_passes_top_k_and_scope_to_the_searcher(self, mock_svc):
-        from lilbee.core.chunk_type import ChunkType
+        from lilbee.data.store import ChunkType
         from lilbee.retrieval.query import AskResult
 
         mock_svc.searcher.ask_raw.return_value = AskResult(answer="x", sources=[])
