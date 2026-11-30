@@ -19,7 +19,6 @@ _DISPATCH_CELLS = [
     ("cpu", "Linux"),
     ("cpu", "Windows"),
     ("vulkan", "Linux"),
-    ("openvino", "Linux"),
 ]
 _CAPPED_CELLS = [
     ("vulkan", "Windows"),
@@ -62,18 +61,9 @@ def test_vulkan_linux_dispatch_keeps_the_vulkan_backend() -> None:
     assert "-DGGML_VULKAN=ON" in flags
 
 
-def test_openvino_linux_is_its_own_cell_with_only_the_openvino_backend() -> None:
-    flags = _flags("openvino", "Linux", "x86_64")
-    assert "-DGGML_OPENVINO=ON" in flags
-    assert "-DGGML_VULKAN=OFF" in flags
-    assert "-DGGML_CUDA=OFF" in flags
-    for backend, runner_os in _DISPATCH_CELLS + _CAPPED_CELLS:
-        if backend != "openvino":
-            assert "-DGGML_OPENVINO=ON" not in _flags(backend, runner_os, "x86_64")
-
-
-@pytest.mark.parametrize("runner_os", ["Windows", "macOS"])
-def test_openvino_is_refused_off_linux(runner_os: str) -> None:
+@pytest.mark.parametrize("runner_os", ["Linux", "Windows", "macOS"])
+def test_openvino_is_not_a_cell_here(runner_os: str) -> None:
+    # The OpenVINO pack builds in llama_gpu_manylinux.sh with its own flags.
     result = subprocess.run(
         ["bash", str(_SCRIPT), "--print"],
         capture_output=True,
@@ -88,7 +78,7 @@ def test_openvino_is_refused_off_linux(runner_os: str) -> None:
     )
     assert result.returncode == 1
     assert result.stdout == ""
-    assert f"backend 'openvino' is not supported on {runner_os}" in result.stderr
+    assert f"unknown backend 'openvino' on {runner_os}" in result.stderr
 
 
 def test_macos_arm64_cpu_stays_single_variant() -> None:
