@@ -441,13 +441,13 @@ def _check(
 @pytest.mark.parametrize("runner", ["Linux", "macOS", "Windows"])
 def test_the_check_passes_a_wheel_that_holds_every_licence(tmp_path: Path, runner: str) -> None:
     done = _check(tmp_path, _wheel(tmp_path), "check_licences", RUNNER_OS=runner)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.mark.parametrize("stage", ["check_tag", "check_licences"])
 def test_the_check_reads_the_crlf_files_of_a_windows_build(tmp_path: Path, stage: str) -> None:
     done = _check(tmp_path, _wheel(tmp_path, newline="\r\n"), stage, RUNNER_OS="Windows")
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.mark.parametrize(
@@ -531,7 +531,7 @@ def test_the_whole_check_fails_a_wheel_with_a_wrong_tag(
 def test_the_tag_check_takes_the_build_number_of_the_cell(tmp_path: Path) -> None:
     second = _wheel(tmp_path, name_tag=f"2.cpu-py3-none-{_HOST_PLATFORM}")
     ok = _check(tmp_path, second, "check_tag", BUILD_NUMBER="2")
-    assert ok.returncode == 0, ok.stderr
+    assert ok.returncode == 0, ok.stdout + ok.stderr
     first = _check(tmp_path, _wheel(tmp_path), "check_tag", BUILD_NUMBER="2")
     assert first.returncode == 1
     assert "wrong tag on" in first.stderr
@@ -590,7 +590,7 @@ def test_the_check_passes_a_metal_wheel_whose_tag_covers_its_libraries(
     tmp_path: Path, platform: str, parts: list[bytes]
 ) -> None:
     done = _metal_floor(tmp_path, platform, *parts)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.mark.parametrize(
@@ -720,7 +720,7 @@ def test_the_whole_check_fails_a_metal_wheel_whose_platform_names_no_macos(
 def test_the_check_reads_the_metal_floor_of_a_metal_wheel_only(tmp_path: Path) -> None:
     wheel = _wheel(tmp_path, more={f"{_LICENCES}/notes.txt": b"air64-apple-macosx99.0.0"})
     cpu = _check(tmp_path, wheel, "check_metal_floor")
-    assert cpu.returncode == 0, cpu.stderr
+    assert cpu.returncode == 0, cpu.stdout + cpu.stderr
     metal = _check(
         tmp_path, wheel, "check_metal_floor", BACKEND="metal", PLATFORM="macosx_15_0_arm64"
     )
@@ -736,7 +736,7 @@ _POSIX_TOOL = pytest.mark.skipif(
 @_POSIX_TOOL
 def test_the_whole_check_starts_the_tool_and_asks_a_cpu_wheel_one_question(tmp_path: Path) -> None:
     done = _check(tmp_path, _wheel(tmp_path))
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
     assert "mistralrs 0.9.5" in done.stdout
     asked = (tmp_path / "lilbee" / "tools" / "qa" / "asked").read_text(encoding="utf-8")
     exe, model = asked.splitlines()
@@ -747,7 +747,7 @@ def test_the_whole_check_starts_the_tool_and_asks_a_cpu_wheel_one_question(tmp_p
 @_POSIX_TOOL
 def test_the_check_asks_a_metal_wheel_no_question(tmp_path: Path) -> None:
     done = _check(tmp_path, _wheel(tmp_path), "start_tool", BACKEND="metal")
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
     assert not (tmp_path / "lilbee" / "tools" / "qa" / "asked").exists()
 
 
@@ -809,7 +809,7 @@ def test_the_check_fails_a_macos_tool_that_loads_a_library_outside_the_system(
     )
     otool.chmod(0o755)
     done = _check(tmp_path, _wheel(tmp_path), "start_tool", RUNNER_OS="macOS", BACKEND="metal")
-    assert done.returncode == status, done.stderr
+    assert done.returncode == status, done.stdout + done.stderr
     assert ("loads a library outside the system" in done.stderr) == bool(status)
 
 
@@ -860,7 +860,7 @@ def test_the_check_fails_a_windows_wheel_whose_dll_imports_a_runtime_dll_it_lack
     bundled = {name: b"dll" for name in _RUNTIME if name != missing}
     bundled["engine.dll"] = pe_file(("kernel32.dll", *_RUNTIME))
     done = _windows_check(tmp_path, bundled)
-    assert done.returncode == (0 if missing is None else 1), done.stderr
+    assert done.returncode == (0 if missing is None else 1), done.stdout + done.stderr
     if missing is not None:
         assert f"engine.dll imports {missing}" in done.stderr
 
@@ -870,7 +870,7 @@ def test_the_check_asks_a_windows_wheel_for_no_runtime_dll_that_nothing_imports(
     tmp_path: Path,
 ) -> None:
     done = _windows_check(tmp_path, {"engine.dll": pe_file(("kernel32.dll",))})
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @_POSIX_TOOL
@@ -890,7 +890,7 @@ def test_the_pack_refuses_an_empty_licence_file(tmp_path: Path, name: str) -> No
     for held in ("LICENSE-mistral.rs", "NOTICE-OpenSSL", "SOURCE-MPL-2.0"):
         (tree / held).write_text("text", encoding="utf-8")
     ok = _pack_stage(tmp_path, "name_licences")
-    assert ok.returncode == 0, ok.stderr
+    assert ok.returncode == 0, ok.stdout + ok.stderr
     (tree / name).write_text("", encoding="utf-8")
     bad = _pack_stage(tmp_path, "name_licences")
     assert bad.returncode == 1
@@ -914,7 +914,7 @@ def _wheel_listing(tmp_path: Path) -> set[str]:
     stamped = _pack_stage(
         tmp_path, "stamp_project", MISTRALRS_TAG="v0.9.5", LICENSE_EXPRESSION=_EXPRESSION
     )
-    assert stamped.returncode == 0, stamped.stderr
+    assert stamped.returncode == 0, stamped.stdout + stamped.stderr
     uv = shutil.which("uv")
     assert uv is not None
     subprocess.run(
@@ -1027,7 +1027,7 @@ def test_the_repack_stage_exports_the_archive_time_to_the_later_stages(tmp_path:
     done = _pack_stage(
         tmp_path, "repack; bash -c 'echo read=${SOURCE_DATE_EPOCH}'", ASSET="a.tar.gz"
     )
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
     assert "read=1700000000" in done.stdout.splitlines()
 
 
@@ -1050,7 +1050,7 @@ def _cuda_licence_check(
 
 def test_the_check_passes_a_cuda_wheel_that_holds_the_nvidia_licences(tmp_path: Path) -> None:
     done = _cuda_licence_check(tmp_path)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.mark.parametrize("name", ["NOTICE-NVIDIA-CUDA", "LICENSE-NCCL"])
@@ -1073,7 +1073,7 @@ def test_the_check_fails_a_cuda_wheel_whose_expression_lacks_the_cuda_eula(
 def test_the_check_names_a_cuda_cell_by_its_wheel_local_tag(tmp_path: Path) -> None:
     wheel = _wheel(tmp_path, name_tag=_CUDA_SM86)
     done = _check(tmp_path, wheel, "check_tag", BACKEND="cuda-sm86")
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def _libs(tmp_path: Path, names: list[str]) -> Path:
@@ -1087,7 +1087,7 @@ def _libs(tmp_path: Path, names: list[str]) -> Path:
 def test_the_check_passes_a_cuda_wheel_with_the_five_libraries(tmp_path: Path) -> None:
     folder = _libs(tmp_path, CUDA_LIBS)
     done = _check(tmp_path, folder, "check_cuda_libs", BACKEND="cuda-sm86")
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.mark.parametrize("missing", CUDA_LIBS)
@@ -1114,7 +1114,7 @@ def test_the_whole_check_of_a_cuda_wheel_stops_at_the_libraries_not_at_the_start
         tool=b"#!/bin/sh\nexit 99\n",
     )
     done = _check(tmp_path, wheel, expression=_CUDA_EXPRESSION, BACKEND="cuda-sm86")
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_the_pack_asks_a_cuda_cell_for_its_cuda_inputs(tmp_path: Path) -> None:
@@ -1135,7 +1135,7 @@ def test_the_pack_asks_a_cuda_cell_for_its_cuda_inputs(tmp_path: Path) -> None:
         "NCCL_TAG": "v2.26.2-1",
     }
     ok = _pack_stage(tmp_path, "require_inputs", **base)
-    assert ok.returncode == 0, ok.stderr
+    assert ok.returncode == 0, ok.stdout + ok.stderr
     for name in ("CUDA_VERSION", "NCCL_TAG", "RUST_FEATURES"):
         done = _pack_stage(tmp_path, "require_inputs", **{**base, name: ""})
         assert done.returncode == 2
@@ -1259,7 +1259,7 @@ def test_the_notice_step_names_the_four_eula_libraries_and_fetches_the_nccl_lice
     tmp_path: Path,
 ) -> None:
     done, tree = _notice_stage(tmp_path, "cuda-sm86")
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
     notice = (tree / "NOTICE-NVIDIA-CUDA").read_text(encoding="utf-8")
     assert f"carries NVIDIA CUDA 12.8.1 shared libraries without change: {_EULA_LIBS}" in notice
     assert (tree / "LICENSE-NCCL").read_text(encoding="utf-8") == "nccl-bsd-text\n"
@@ -1274,7 +1274,7 @@ def test_the_notice_step_names_the_four_eula_libraries_and_fetches_the_nccl_lice
 @_SHA256SUM
 def test_the_notice_step_of_a_cpu_cell_writes_no_nvidia_notice(tmp_path: Path) -> None:
     done, tree = _notice_stage(tmp_path, "cpu")
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
     assert not (tree / "NOTICE-NVIDIA-CUDA").exists()
     assert not (tree / "LICENSE-NCCL").exists()
     assert not (tmp_path / "curl-args").exists()
@@ -1310,5 +1310,5 @@ def test_the_notice_writer_reads_a_sha256sum_list_of_either_mode(
         text=True,
         encoding="utf-8",
     )
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
     assert _EULA_LIBS in notice.read_text(encoding="utf-8")
