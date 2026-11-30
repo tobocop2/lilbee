@@ -273,6 +273,10 @@ class TestTheToolIsAskedForTheBusAndTheName:
             (_XTX_NAME, _XTX),
         ]
 
+    def test_a_card_with_no_name_key_has_the_empty_name(self, tools) -> None:
+        tools["rocm-smi"] = _cards(_row(70, 66, "0000:07:00.0", None))
+        assert [(c.name, c.sample.pci) for c in amd_mod.cards()] == [("", _6600)]
+
     def test_without_the_bus_flag_no_card_carries_an_address(self, tools, monkeypatch) -> None:
         args = _without(amd_mod._ROCM_SMI_ARGS, "--showbus")
         monkeypatch.setattr(amd_mod, "_ROCM_SMI_ARGS", args)
