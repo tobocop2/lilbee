@@ -438,7 +438,7 @@ def _request_asked_for_schema(resp: httpx.Response) -> bool:
     """Whether the request that got *resp* carried a ``json_schema`` response format."""
     try:
         payload = json.loads(resp.request.content)
-    except json.JSONDecodeError:
+    except (RuntimeError, json.JSONDecodeError):  # RuntimeError: the response has no request
         return False
     reply_format = payload.get("response_format") if isinstance(payload, dict) else None
     return isinstance(reply_format, dict) and reply_format.get("type") == "json_schema"

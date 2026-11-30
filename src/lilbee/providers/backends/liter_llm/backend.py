@@ -25,6 +25,7 @@ from lilbee.providers.backends.liter_llm.errors import (
     PresetCall,
     _preset_call,
     _provider_error,
+    asks_for_schema,
 )
 from lilbee.providers.backends.liter_llm.events import (
     _finish_reason,
@@ -139,7 +140,13 @@ class LiterLlmBackend:
                 liter_llm.chat(client, liter_llm.ChatCompletionRequest(**fields))
             )
         except Exception as exc:
-            raise _provider_error(_CHAT_FAILED, exc, model, preset=preset) from exc
+            raise _provider_error(
+                _CHAT_FAILED,
+                exc,
+                model,
+                preset=preset,
+                schema_requested=asks_for_schema(request.options),
+            ) from exc
         choice = response.choices[0] if response.choices else None
         message = choice.message if choice is not None else None
         content = _text(message.content) if message is not None else ""
@@ -175,7 +182,13 @@ class LiterLlmBackend:
             stream = liter_llm.chat_stream(client, liter_llm.ChatCompletionRequest(**fields))
             first = asyncio_loop.run(_next_chunk(stream))
         except Exception as exc:
-            raise _provider_error(_CHAT_FAILED, exc, model, preset=preset) from exc
+            raise _provider_error(
+                _CHAT_FAILED,
+                exc,
+                model,
+                preset=preset,
+                schema_requested=asks_for_schema(request.options),
+            ) from exc
         return self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
 
     @staticmethod

@@ -5200,6 +5200,12 @@ def test_an_engine_400_that_is_not_about_the_schema_stays_a_plain_error(
     assert not isinstance(failed.value, StructuredOutputRefusedError)
 
 
+def test_a_response_with_no_request_asked_for_no_schema() -> None:
+    from lilbee.providers.fleet.client import _request_asked_for_schema
+
+    assert _request_asked_for_schema(httpx.Response(400)) is False
+
+
 @pytest.mark.parametrize(
     ("content", "expected"),
     [
