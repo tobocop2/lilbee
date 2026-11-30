@@ -124,7 +124,6 @@ from lilbee.data.store import (
     failed_pages,
     scope_to_chunk_type,
 )
-from lilbee.modelhub.models import NO_CHAT_MODEL_GUIDANCE
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.fleet.placement_spec import PlacementError
@@ -168,7 +167,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from lilbee.providers.fleet.placement_spec import PlacementSpec
-    from lilbee.server.models import AskResponse
+    from lilbee.retrieval.query.searcher import AskResult
 
 log = logging.getLogger(__name__)
 # What a sync of this server is called in the notice of a sync that waits for it.
@@ -463,6 +462,7 @@ def search(
 
 # Under the 120 s call timeout that the opencode launcher writes into its MCP config.
 ASK_DEADLINE_S = 100.0
+_ASK_NO_CHAT_MODEL = "No chat model is installed. Call the model_pull tool to install one."
 _ASK_LOADING = "The chat model is still loading. Retry in a minute."
 _ASK_LOAD_FAILED = "The chat model failed to load"
 _ASK_NOT_READY = "The answer is not ready. Retry the question."
@@ -471,7 +471,7 @@ _ASK_NOT_READY = "The answer is not ready. Retry the question."
 def _ask_refusal() -> str | None:
     """Why the chat model cannot take a question now, or None when it can."""
     if not cfg.chat_model:
-        return NO_CHAT_MODEL_GUIDANCE
+        return _ASK_NO_CHAT_MODEL
     status, reason = handlers.chat_readiness(get_services().provider)
     if status == "loading":
         return _ASK_LOADING
@@ -480,20 +480,16 @@ def _ask_refusal() -> str | None:
     return None
 
 
-def _chunk_rows(chunks: Iterable[BaseModel]) -> list[dict[str, Any]]:
-    """*chunks* as the JSON rows the ``search`` tool returns."""
-    return [chunk.model_dump(mode="json", exclude_none=True) for chunk in chunks]
-
-
-def _ask_reply(response: AskResponse) -> dict[str, Any]:
-    """The ``ask`` tool reply for *response*: the answer, its sources and the failed steps."""
+def _ask_reply(result: AskResult) -> dict[str, Any]:
+    """The ``ask`` tool reply for *result*; reads the store, so call it off the loop."""
+    sources = result.sources
     return {
-        "answer": response.answer,
-        "sources": _chunk_rows(response.sources),
-        "cited_sources": _chunk_rows(response.cited_sources),
-        "retrieval_query": response.retrieval_query,
-        "dropped_sources": _chunk_rows(response.dropped_sources),
-        "warnings": warnings_payload(name_warnings(response.warnings, _name_tools)),
+        "answer": result.answer,
+        "sources": clean_results(sources, sources),
+        "cited_sources": clean_results(result.cited_sources, sources),
+        "retrieval_query": result.retrieval_query,
+        "dropped_sources": clean_results(result.dropped_sources, sources),
+        "warnings": warnings_payload(name_warnings(result.degraded, _name_tools)),
     }
 
 
@@ -502,7 +498,8 @@ async def _answer_then_release(
 ) -> dict[str, Any]:
     """Answer *question*, then free the chat slot the caller took, whenever the work ends."""
     try:
-        return _ask_reply(await handlers.ask(question, top_k=top_k, chunk_type=chunk_type))
+        result = await handlers.ask_answer(question, top_k=top_k, chunk_type=chunk_type)
+        return await asyncio.to_thread(_ask_reply, result)
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
     except (ProviderError, RuntimeError) as exc:
