@@ -215,11 +215,21 @@ class TestTheReadingFollowsTheCardName:
         assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
 
     def test_a_later_alternative_must_end_the_name_word_for_word(self, tools) -> None:
+        # "900 XTX" ends the engine name in letters, but not on a word edge. Three cards are
+        # listed for two devices, so the count rule cannot pair the card by default.
         tools["rocm-smi"] = _cards(
-            _row(5, 40, None, "Raphael [Radeon 610M]"),
-            _row(20, 50, None, "Navi 31 [Radeon RX 7900 XT/7900 XTX]"),
+            _row(20, 50, None, "Navi 31 [Radeon RX 7900 XT/900 XTX]"),
+            _row(70, 66, None, _6600_NAME),
+            _row(5, 40, None, "Raphael"),
         )
-        assert _loads(_fleet("AMD Radeon RX 7900 X", "AMD Radeon Pro")) == _NONE_TWICE
+        assert _loads(_fleet(*_XTX_AND_6600)) == [(None, None), (70, 66)]
+
+    def test_one_device_over_two_cards_of_its_name_reads_none(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, "0000:07:00.0", _XTX_NAME), _row(20, 50, "0000:03:00.0", _XTX_NAME)
+        )
+        assert _loads(_fleet(_XTX_NAME)) == [(None, None)]
+        assert _throttle(_fleet(_XTX_NAME)) == (None, None)
 
     def test_the_one_card_left_pairs_with_the_one_device_left(self, tools) -> None:
         tools["rocm-smi"] = _cards(_row(70, 66, None, _6600_NAME), _row(20, 50, None, _XTX_NAME))
@@ -412,6 +422,14 @@ class TestEachEngineDeviceTakesTheAddressOfItsCard:
         )
         assert [d.pci for d in devices.attach_pci(_fleet(_XTX_NAME, _XTX_NAME))] == [None, None]
 
+    def test_a_host_with_no_cuda_device_runs_no_nvidia_tool(self, tools, monkeypatch) -> None:
+        def refuse() -> dict[int, PciAddress]:
+            raise AssertionError("the NVIDIA tool ran on a host with no CUDA device")
+
+        monkeypatch.setattr(devices, "cuda_addresses", refuse)
+        found = devices.attach_pci(_fleet(*_XTX_AND_6600))
+        assert [d.pci for d in found] == [_XTX, _6600]
+
     def test_a_host_with_no_amd_device_runs_no_amd_tool(self, tools, monkeypatch) -> None:
         def refuse(*_args: object) -> str:
             raise AssertionError("an AMD tool ran on a host with no AMD device")
@@ -419,3 +437,25 @@ class TestEachEngineDeviceTakesTheAddressOfItsCard:
         monkeypatch.setattr(amd_mod, "run_smi", refuse)
         found = devices.attach_pci(_fleet("Apple M2", backend="Metal"))
         assert [d.pci for d in found] == [None]
+
+
+class TestARowThatIsNotAskedForDoesNotStopTheRest:
+    def test_rocm_smi_skips_a_key_with_no_number_and_a_card_not_asked_for(self) -> None:
+        raw = json.dumps(
+            {
+                "system": {"GPU use (%)": "9"},
+                "card0": {"GPU use (%)": "10"},
+                "card1": {"GPU use (%)": "70"},
+            }
+        )
+        assert list(amd_mod._parse_rocm_smi(raw, frozenset({1}))) == [1]
+
+    def test_amd_smi_skips_a_row_with_no_index_and_a_card_not_asked_for(self) -> None:
+        raw = json.dumps(
+            [
+                {"gpu": "x", "gfx_activity": 9},
+                {"gpu": 0, "gfx_activity": 10},
+                {"gpu": 1, "gfx_activity": 70},
+            ]
+        )
+        assert list(amd_mod._parse_amd_smi(raw, frozenset({1}))) == [1]
