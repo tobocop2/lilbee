@@ -327,6 +327,16 @@ class TestDispatchChat:
             "stop": ["</s>"],
         }
 
+    def test_min_p_passed_to_provider(self, services_with_model) -> None:
+        dispatch_chat(_req(min_p=0.5))
+        opts = services_with_model.provider.chat.call_args.kwargs["options"]
+        assert opts == {"min_p": 0.5}
+
+    def test_min_p_of_zero_passed_to_provider(self, services_with_model) -> None:
+        dispatch_chat(_req(min_p=0.0))
+        opts = services_with_model.provider.chat.call_args.kwargs["options"]
+        assert opts == {"min_p": 0.0}
+
     def test_seed_and_penalties_passed_to_provider(self, services_with_model) -> None:
         dispatch_chat(
             _req(seed=7, frequency_penalty=0.5, presence_penalty=-0.5),

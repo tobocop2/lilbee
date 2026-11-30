@@ -4963,8 +4963,17 @@ def test_a_llama_engine_gets_a_request_min_p(call) -> None:
 
 
 @pytest.mark.parametrize("call", list(_CHAT_CALLS))
-def test_a_llama_engine_gets_no_sampling_field_nobody_set(call) -> None:
-    body = _body_sent_by(LLAMA, call)
+def test_a_fresh_config_makes_a_request_with_no_sampling_field(call, tmp_path) -> None:
+    """A default Config adds no sampling field to the body, so the model file decides."""
+    import os
+    from unittest import mock
+
+    from conftest import clean_env
+    from lilbee.core.config import Config
+
+    with mock.patch.dict(os.environ, clean_env(tmp_path), clear=True):
+        options = Config().generation_options()
+    body = _body_sent_by(LLAMA, call, **options)
     assert not {"repeat_penalty", "min_p", "temperature", "top_p", "top_k"} & body.keys()
 
 
