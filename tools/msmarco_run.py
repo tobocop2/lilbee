@@ -28,14 +28,13 @@ TOP_K = 100
 
 
 class Arm(NamedTuple):
-    """One run: its name, the prefix put before each query and the field that ranks it."""
+    """One run: its name and the prefix put before each query."""
 
     name: str
     prefix: str
-    score_field: str
 
 
-ARMS = (Arm("vec", "vec: ", "score"), Arm("rerank", "", "rerank_score"))
+ARMS = (Arm("vec", "vec: "), Arm("rerank", ""))
 
 Searcher = Callable[[str], list[dict[str, Any]]]
 
@@ -45,23 +44,21 @@ def passage_id(source: str) -> str:
     return Path(source).stem
 
 
-def row_score(result: dict[str, Any], field: str) -> float:
-    """The ranking score of a result: *field* when the row has it, else the fused ``score``."""
-    return result[field] if field in result else result["score"]
+def run_lines(query_id: str, results: Sequence[dict[str, Any]], run_name: str) -> list[str]:
+    """TREC run lines for one query, in the order search returned them.
 
-
-def run_lines(query_id: str, results: Sequence[dict[str, Any]], arm: Arm) -> list[str]:
-    """TREC run lines for one query, best score first. A passage keeps its best chunk only."""
-    ranked = sorted(results, key=lambda r: row_score(r, arm.score_field), reverse=True)
+    Scorers sort by the score column, so the score is 1/rank: strictly decreasing, and the
+    rerank pool and the rows after it share one scale. A passage keeps its first row only.
+    """
     lines: list[str] = []
     seen: set[str] = set()
-    for result in ranked:
+    for result in results:
         pid = passage_id(result["source"])
         if pid in seen:
             continue
         seen.add(pid)
-        score = row_score(result, arm.score_field)
-        lines.append(f"{query_id} Q0 {pid} {len(lines) + 1} {score:.6f} {arm.name}")
+        rank = len(lines) + 1
+        lines.append(f"{query_id} Q0 {pid} {rank} {1 / rank:.6f} {run_name}")
     return lines
 
 
@@ -82,7 +79,7 @@ def write_run(queries: Iterable[Any], arm: Arm, searcher: Searcher, out_dir: Pat
     path = out_dir / f"run.{arm.name}.trec.gz"
     with gzip.open(path, "wt", encoding="utf-8") as fh:
         for query in queries:
-            for line in run_lines(query.query_id, searcher(arm.prefix + query.text), arm):
+            for line in run_lines(query.query_id, searcher(arm.prefix + query.text), arm.name):
                 fh.write(line + "\n")
     return path
 
