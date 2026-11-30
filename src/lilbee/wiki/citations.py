@@ -167,19 +167,21 @@ def _scrub_line(line: str, verified_keys: set[str]) -> str:
     return CHUNK_MARKER_RE.sub("", line)
 
 
-def wiki_sourced_count(records: list[CitationRecord], chunks: list[SearchChunk]) -> int:
+def wiki_sourced_count(records: list[CitationRecord], wiki_pages: frozenset[str]) -> int:
     """Number of *records* citing a wiki page rather than a raw source.
 
     :func:`verify_citations` skips these, so they are neither rendered nor
     dropped as unverified.
     """
-    wiki_pages = _wiki_pages_in(chunks)
     return sum(1 for rec in records if rec["source_filename"] in wiki_pages)
 
 
-def _wiki_pages_in(chunks: list[SearchChunk]) -> set[str]:
-    """The sources among *chunks* that are wiki pages, by chunk type, never by name."""
-    return {chunk.source for chunk in chunks if chunk.chunk_type == ChunkType.WIKI}
+def wiki_pages_in(chunks: list[SearchChunk]) -> frozenset[str]:
+    """The sources among *chunks* that are wiki pages, by chunk type, never by name.
+
+    Callers pass every chunk of the cited sources, before any budget cut.
+    """
+    return frozenset(chunk.source for chunk in chunks if chunk.chunk_type == ChunkType.WIKI)
 
 
 def excerpt_in_chunks(excerpt: str, chunk_texts: list[str]) -> bool:
@@ -421,6 +423,7 @@ def verify_citations(
     citation_records: list[CitationRecord],
     chunks: list[SearchChunk],
     label: str,
+    wiki_pages: frozenset[str],
 ) -> list[CitationRecord]:
     """Filter citation records, keeping only those whose excerpts are in their own source.
 
@@ -433,7 +436,6 @@ def verify_citations(
     chunk_texts_by_source: dict[str, list[str]] = defaultdict(list)
     for chunk in chunks:
         chunk_texts_by_source[chunk.source].append(chunk.chunk)
-    wiki_pages = _wiki_pages_in(chunks)
     verified: list[CitationRecord] = []
     for rec in citation_records:
         if rec["source_filename"] in wiki_pages:
