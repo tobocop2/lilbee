@@ -59,7 +59,7 @@ from lilbee.catalog import (
     query as _query,
 )
 from lilbee.catalog.compat import UnsupportedQuantError
-from lilbee.catalog.header_probe import GgufHeader
+from lilbee.catalog.header_probe import ExpertLayout, GgufHeader
 from lilbee.catalog.hf_client import HfClient, hf_token
 from lilbee.catalog.models import HfPage
 from lilbee.catalog.refs import (
@@ -71,9 +71,13 @@ from lilbee.catalog.refs import (
 from lilbee.catalog.types import CatalogSize, CatalogSort, ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.runtime.hardware import FitLevel, fit_for_size, make_fit_filter
+from lilbee.runtime.hardware import FitBudget, FitLevel, fit_for_size, make_fit_filter
 
 _EMPTY_HF_PAGE = HfPage(models=[])
+
+
+def _no_layout(*_: object) -> ExpertLayout:
+    raise AssertionError("a layout was read for a budget with no offload headroom")
 
 
 @pytest.fixture(autouse=True)
@@ -1065,7 +1069,10 @@ class TestGetCatalog:
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [68.6, 40.0, 19.4]
-        assert all(fit_for_size(m.size_gb, 8 * 1024**3) is FitLevel.WONT_RUN for m in result.models)
+        budget = FitBudget(8 * 1024**3)
+        assert all(
+            fit_for_size(m.size_gb, budget, _no_layout) is FitLevel.WONT_RUN for m in result.models
+        )
 
     def test_fit_filter_applies_before_the_page_window(self) -> None:
         """A limited request comes back full, not short by the rows the filter dropped."""
@@ -1074,7 +1081,7 @@ class TestGetCatalog:
             featured=True,
             sort=CatalogSort.SIZE_DESC,
             limit=3,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [4.6, 1.8, 0.6]
@@ -1086,7 +1093,7 @@ class TestGetCatalog:
             featured=True,
             sort=CatalogSort.SIZE_DESC,
             limit=2,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [4.6, 1.8]
@@ -1104,7 +1111,7 @@ class TestGetCatalog:
             task=ModelTask.CHAT,
             featured=False,
             limit=2,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
             hf_client=get_services().hf_client,
         )
         assert [m.hf_repo for m in result.models] == ["test/Small0", "test/Small1"]
@@ -1131,7 +1138,7 @@ class TestGetCatalog:
             task=ModelTask.CHAT,
             featured=False,
             limit=50,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
             hf_client=get_services().hf_client,
         )
         assert sorted(m.hf_repo for m in result.models) == ["test/Small", "test/Unmeasured"]
