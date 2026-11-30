@@ -574,11 +574,6 @@ def test_bundles_the_library_that_is_only_ever_dlopened(bundled):
     assert (bundled / "libamd_comgr.so.3").is_file()
 
 
-def test_never_collects_a_dlopened_library_as_an_orphan(bundled):
-    """It is unreachable by construction; collecting it breaks every AMD GPU."""
-    assert (bundled / "libamd_comgr.so.3").is_file()
-
-
 def test_fails_when_the_dlopened_library_is_missing(bin_dir, rocm_tree, tmp_path):
     """Nothing links it, so only an explicit check can notice it never got copied."""
     (rocm_tree / "lib/libamd_comgr.so.3").unlink()
