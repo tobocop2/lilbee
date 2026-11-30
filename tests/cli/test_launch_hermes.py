@@ -562,3 +562,41 @@ def test_launch_hermes_drops_stale_base_url_and_keeps_user_keys(tmp_path):
     assert config["providers"]["openrouter"] == {"api": "x"}
     assert config["mcp_servers"]["mine"] == {"url": "u"}
     assert config["memory"] == {"k": 1}
+
+
+def _launch_hermes_over(tmp_path, existing: dict) -> dict:
+    _write_server_session()
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(yaml.safe_dump(existing), encoding="utf-8")
+    completed = MagicMock(returncode=0)
+    with (
+        patch("lilbee.cli.launchers.hermes.shutil.which", return_value="/usr/local/bin/hermes"),
+        patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed),
+        patch("lilbee.cli.launchers.server.spawn_server"),
+    ):
+        runner.invoke(app, ["launch", "hermes"])
+    return _hermes_config(tmp_path)
+
+
+def test_launch_hermes_model_block_keeps_user_keys_and_drops_stale_base_url(tmp_path):
+    config = _launch_hermes_over(
+        tmp_path,
+        {
+            "model": {
+                "default": "old",
+                "provider": "custom",
+                "base_url": "http://old-host:1/v1",
+                "context_length": 65536,
+            }
+        },
+    )
+    assert config["model"]["context_length"] == 65536
+    assert "base_url" not in config["model"]
+    assert config["model"]["provider"] == "lilbee"
+    assert config["model"]["default"] != "old"
+
+
+def test_launch_hermes_replaces_string_form_model(tmp_path):
+    config = _launch_hermes_over(tmp_path, {"model": "some-old-model"})
+    assert config["model"]["provider"] == "lilbee"
