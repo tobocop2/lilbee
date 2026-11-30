@@ -48,8 +48,10 @@ class _FakePipeline:
 
     def __init__(self, doc_map: dict[str, _FakeDoc]) -> None:
         self._doc_map = doc_map
+        self.pipe_calls: list[dict[str, int]] = []
 
-    def pipe(self, texts: Any) -> Any:
+    def pipe(self, texts: Any, **options: int) -> Any:
+        self.pipe_calls.append(options)
         for text in texts:
             yield self._doc_map.get(text, _FakeDoc())
 
@@ -600,3 +602,43 @@ class TestNlpLockSerialization:
 
         assert locked_during == [True]  # lock held during pipe iteration
         assert not ner_concepts._NLP_LOCK.locked()  # released afterwards
+
+
+class TestParallelPipe:
+    """A large corpus runs spaCy in worker processes; a small one stays serial."""
+
+    @staticmethod
+    def _run(chunk_count: int, quota: int) -> tuple[_FakePipeline, list[ExtractedEntity]]:
+        docs = {
+            f"t{i}": _FakeDoc(ents=[_FakeSpan(f"Entity {i % 7}", "PERSON")])
+            for i in range(chunk_count)
+        }
+        pipeline = _FakePipeline(docs)
+        chunks = [_chunk("a.md", i, f"t{i}") for i in range(chunk_count)]
+        with (
+            patch("lilbee.wiki.entity_extractor.ner_concepts._load_spacy", return_value=pipeline),
+            patch("lilbee.wiki.entity_extractor.ner_concepts.cpu_quota", return_value=quota),
+        ):
+            return pipeline, NerConceptsExtractor(MagicMock(), cfg).extract(chunks)
+
+    def test_a_small_corpus_runs_in_one_process(self) -> None:
+        pipeline, _ = self._run(chunk_count=499, quota=8)
+        assert pipeline.pipe_calls == [{}]
+
+    def test_a_large_corpus_gets_a_process_for_each_block_of_chunks(self) -> None:
+        pipeline, _ = self._run(chunk_count=1000, quota=8)
+        assert pipeline.pipe_calls == [{"n_process": 4, "batch_size": 64}]
+
+    def test_the_process_count_stops_at_the_cpu_quota(self) -> None:
+        pipeline, _ = self._run(chunk_count=5000, quota=3)
+        assert pipeline.pipe_calls == [{"n_process": 3, "batch_size": 64}]
+
+    def test_a_quota_of_one_stays_serial_on_a_large_corpus(self) -> None:
+        pipeline, _ = self._run(chunk_count=5000, quota=1)
+        assert pipeline.pipe_calls == [{}]
+
+    def test_the_parallel_result_equals_the_serial_result(self) -> None:
+        _, serial = self._run(chunk_count=1000, quota=1)
+        _, parallel = self._run(chunk_count=1000, quota=8)
+        assert parallel == serial
+        assert len(serial) == 7
