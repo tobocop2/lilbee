@@ -13,6 +13,7 @@ import shutil
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock
@@ -6790,8 +6791,12 @@ class TestWikiRunProgress:
             steps.append("spinner closed")
 
         def run(config=None, on_progress=noop_callback, cancel=None):
-            signal.raise_signal(signal.SIGINT)
-            signal.raise_signal(signal.SIGINT)
+            # Two signals that arrive together are one handler call, so the presses wait.
+            press_ctrl_c_in_a_run(cancel)
+            press_ctrl_c_in_a_run()
+            # The run is still going when the second Ctrl+C lands, as a stuck run is.
+            while not cancel.interrupted:
+                time.sleep(0.01)
 
         monkeypatch.setattr(Progress, "stop", stop)
         monkeypatch.setattr(svc_mod, "force_quit", lambda: steps.append("force quit"))

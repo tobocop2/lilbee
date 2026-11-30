@@ -651,6 +651,56 @@ def test_a_ctrl_c_that_stops_the_run_cancels_its_task() -> None:
     assert flag.winding_down
 
 
+def test_run_blocking_interruptible_returns_what_the_function_returns() -> None:
+    flag = SignalFlag()
+    main = threading.current_thread()
+
+    def work(left: int, right: int, *, scale: int) -> tuple[int, bool]:
+        return (left + right) * scale, threading.current_thread() is not main
+
+    assert asyncio_loop.run_blocking_interruptible(work, flag, 1, 2, scale=10) == (30, True)
+    assert flag.winding_down
+
+
+def test_a_first_ctrl_c_lets_a_blocking_function_end_on_its_token() -> None:
+    """The stop of the run cancels its task, yet the function still ends at its poll point."""
+    flag = SignalFlag()
+
+    def polls() -> str:
+        press_ctrl_c_in_a_run(flag)
+        # The cancel reached the run's task before this function returns.
+        time.sleep(0.2)
+        return "stopped at the poll point"
+
+    def press(_signum: int, _frame: object) -> None:
+        flag.set()
+        flag.stop_run()
+
+    with _sigint_handler(press):
+        result = asyncio_loop.run_blocking_interruptible(polls, flag)
+    assert result == "stopped at the poll point"
+
+
+def test_a_second_ctrl_c_ends_the_wait_for_a_blocking_function_stuck_in_a_native_call() -> None:
+    flag = SignalFlag()
+    release = threading.Event()
+
+    def stuck() -> None:
+        press_ctrl_c_in_a_run()
+        release.wait()
+
+    def interrupt(_signum: int, _frame: object) -> None:
+        flag.interrupt()
+
+    try:
+        with _sigint_handler(interrupt), pytest.raises(KeyboardInterrupt):
+            asyncio_loop.run_blocking_interruptible(stuck, flag)
+        assert flag.winding_down
+    finally:
+        release.set()
+    _join_the_run_thread()
+
+
 def test_a_raising_handler_ends_the_wait_for_a_run_stuck_in_a_sync_step() -> None:
     """The main thread never waits on the stuck loop; the run's tasks get the cancel.
 
