@@ -41,7 +41,8 @@ members = {
 }
 if backend.startswith("cuda"):
     isa = os.environ.get("WHEEL_PTX_ISA") or {"12.8": "8.7", "12.9": "8.8"}[".".join(os.environ["CUDA_VERSION"].split(".")[:2])]
-    members["lilbee_engine_tei/bin/text-embeddings-router"] += f"# PTX\n.version {isa}\n.target sm_80\n"
+    # The lines after "exit 0" are data that the shell never runs, as the PTX of the real router is not code of its shell.
+    members["lilbee_engine_tei/bin/text-embeddings-router"] += f"exit 0\n# PTX\n.version {isa}\n.target sm_80\n"
     members[f"{licences}/NOTICE-NVIDIA-CUDA"] = "notice"
     members[f"{licences}/THIRD-PARTY/tei-notices/candle/cutlass/LICENSE.txt"] = "cutlass"
 with zipfile.ZipFile(path, "w") as wheel:
