@@ -190,7 +190,8 @@ class SmiCache:
 class _KeyedMemo:
     """The last complete address map built for a key; a new key builds again.
 
-    A map is kept only when it is not empty and, with no mask, names every address of the key.
+    A map is kept only when the key and the map are not empty and, with no mask, the map names
+    every address of the key.
     A failed or short card query is built again on the next call. A card whose memory prints
     unread in the card query alone is left out of the map, so with no mask the map stays
     incomplete and the card query repeats each tick until that card reads. Under a mask the
@@ -211,7 +212,8 @@ class _KeyedMemo:
             if self._held is not None and self._held[0] == key:
                 return self._held[1]
             built = build()
-            complete = bool(built) and (key[1] is not None or key[0] <= set(built.values()))
+            covers = key[1] is not None or key[0] <= set(built.values())
+            complete = bool(key[0]) and bool(built) and covers
             self._held = (key, built) if complete else None
             return built
 

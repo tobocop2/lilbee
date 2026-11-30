@@ -24,12 +24,15 @@ class _Host:
         self.cards = [card("0000:01:00.0"), card("0000:02:00.0")]
         self.fail_card_queries = 0
         self.fail_everything = False
+        self.fail_stats = False
         self.runs: list[list[str]] = []
         self.now = 100.0
 
         def counting(tool: str, args: list[str], *rest: object) -> tuple[str, int | None]:
             self.runs.append(list(args))
             if self.fail_everything:
+                return "", None
+            if self.fail_stats and not self.is_card_query(args):
                 return "", None
             if self.is_card_query(args) and self.fail_card_queries > 0:
                 self.fail_card_queries -= 1
@@ -124,3 +127,46 @@ def test_a_host_that_prints_no_address_asks_for_the_cards_every_time(host: _Host
     assert host.addresses() == {}
     assert host.addresses() == {}
     assert host.card_queries() == 2
+
+
+def test_a_card_that_does_not_read_in_the_card_query_keeps_the_query_running(host: _Host) -> None:
+    unread = card("0000:02:00.0")
+    unread["memory.free"] = "[N/A]"
+    host.cards = [card("0000:01:00.0"), unread]
+
+    assert host.addresses() == {0: _A1}
+    before = host.card_queries()
+
+    assert host.addresses() == {0: _A1}
+    assert host.card_queries() == before + 1
+
+
+def test_a_map_under_a_mask_is_kept_for_the_next_call(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert host.addresses() == {0: _A2}
+    before = host.card_queries()
+
+    assert host.addresses() == {0: _A2}
+    assert host.card_queries() == before
+
+
+def test_a_failed_card_query_under_a_mask_is_asked_again(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    host.fail_card_queries = 1
+
+    assert host.addresses() == {}
+    assert host.addresses() == {0: _A2}
+
+
+def test_a_map_is_not_kept_when_the_stats_probe_prints_nothing(host: _Host) -> None:
+    host.fail_stats = True
+
+    assert host.addresses() == {0: _A1, 1: _A2}
+    before = host.card_queries()
+
+    assert host.addresses() == {0: _A1, 1: _A2}
+    assert host.card_queries() == before + 1
