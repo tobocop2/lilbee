@@ -645,3 +645,27 @@ class TestAnAddressIsAskedForOnlyWhenAVulkanDeviceJoins:
 
         monkeypatch.setattr(stats_mod, "vulkan_addresses", refuse)
         assert _loads(_fleet(*_XTX_AND_6600)) == [(20, 50), (70, 66)]
+
+
+class TestTheKeyGivesOneCardToOneDevice:
+    def test_two_devices_that_claim_one_address_take_no_card_by_it(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _row(70, 66, "0000:07:00.0", _6600_NAME))
+        twins = _vulkan(_XTX_NAME, _XTX_NAME)
+        claims = {0: _XTX, 1: _XTX}
+        assert amd_mod.match_cards(twins, amd_mod.cards(), claims) == {}
+
+    def test_the_set_of_cards_of_twin_claims_is_the_set_the_tool_lists(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _row(70, 66, "0000:07:00.0", _6600_NAME))
+        twins = _vulkan(_XTX_NAME, _XTX_NAME)
+        got = amd_mod.set_cards(twins, amd_mod.cards(), {0: _XTX, 1: _XTX})
+        assert {i: c.sample.utilization_pct for i, c in got.items()} == {0: 20, 1: 70}
+
+    def test_the_throttle_over_twin_claims_reads_both_cards(self, tools, loader) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _row(70, 66, "0000:07:00.0", _6600_NAME))
+        loader[_XTX_NAME] = _XTX
+        assert _throttle(_vulkan(_XTX_NAME, _XTX_NAME)) == (45.0, 66.0)
+
+    def test_a_row_the_key_took_is_not_claimed_again_by_name(self, tools, loader) -> None:
+        keyed, by_name = _vulkan("Unknown AMD GPU", _XTX_NAME)
+        got = amd_mod.match_cards([keyed, by_name], amd_mod.cards(), {keyed.index: _XTX})
+        assert {i: c.sample.pci for i, c in got.items()} == {keyed.index: _XTX}

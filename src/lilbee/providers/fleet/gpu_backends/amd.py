@@ -137,14 +137,17 @@ def set_cards(
 def _keyed_pairs(
     devices: Sequence[DeviceLike], listed: Sequence[AmdCard], addresses: Mapping[int, PciAddress]
 ) -> dict[int, int]:
-    """Device index to position in *listed*, for each device whose address one card prints."""
-    pairs = {}
+    """Device index to position in *listed*, for each device that is the only one to claim a card.
+
+    A device claims the one card that prints its address. A card two devices claim goes to none.
+    """
+    claims = {}
     for d in devices:
         address = addresses.get(d.index)
         rows = [r for r, c in enumerate(listed) if address is not None and c.sample.pci == address]
         if len(rows) == 1:
-            pairs[d.index] = rows[0]
-    return pairs
+            claims[d.index] = rows[0]
+    return {i: r for i, r in claims.items() if list(claims.values()).count(r) == 1}
 
 
 def _pairs(
