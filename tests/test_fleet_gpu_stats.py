@@ -8,6 +8,7 @@ import pytest
 
 from lilbee.providers.fleet import gpu_stats as mod
 from lilbee.providers.fleet.gpu_backends import UtilSample
+from lilbee.providers.fleet.gpu_backends.amd import AmdCard
 from lilbee.providers.fleet.pci import PciAddress
 
 
@@ -94,8 +95,8 @@ class TestCudaDevicesJoinTheirReadingByBusAddress:
         assert stat.pci is None
 
 
-class TestAMaskedAmdHostTakesNoSample:
-    """No key joins the engine's AMD numbers to rocm-smi's until the reader prints an address."""
+class TestAMaskDoesNotChangeWhichAmdCardIsRead:
+    """The AMD join keys on the bus address, so no visible-devices mask changes the card read."""
 
     @pytest.fixture(autouse=True)
     def _sampler(self, monkeypatch: pytest.MonkeyPatch) -> list[frozenset[int]]:
@@ -105,7 +106,9 @@ class TestAMaskedAmdHostTakesNoSample:
             asked.append(indices)
             return {i: UtilSample(i, 77, 1, 2, None) for i in indices}
 
+        card = AmdCard("rx", UtilSample(5, 66, 1, 2, None, _address(3)))
         monkeypatch.setattr(mod, "_safe_sample", sample)
+        monkeypatch.setattr(mod, "cards", lambda: [card])
         for var in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "ONEAPI_DEVICE_SELECTOR"):
             monkeypatch.delenv(var, raising=False)
         self.asked = asked
@@ -117,20 +120,26 @@ class TestAMaskedAmdHostTakesNoSample:
 
     @pytest.mark.parametrize("var", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"])
     @pytest.mark.parametrize("backend", ["ROCm", "HIP"])
-    def test_a_mask_leaves_the_card_unread(self, monkeypatch, var: str, backend: str) -> None:
+    def test_a_mask_reads_the_card_by_its_address(
+        self, monkeypatch, var: str, backend: str
+    ) -> None:
         monkeypatch.setenv(var, "1,2")
 
-        stats = mod.probe_gpu_stats(self._amd(backend))
+        stat = mod.probe_gpu_stats(self._amd(backend))[0]
 
-        assert stats[0].utilization_pct is None
+        assert (stat.utilization_pct, stat.pci) == (66, _address(3))
         assert self.asked == []
 
-    def test_no_mask_reads_by_the_engine_index(self) -> None:
-        assert mod.probe_gpu_stats(self._amd("ROCm"))[0].utilization_pct == 77
+    def test_no_mask_reads_the_same_card(self) -> None:
+        assert mod.probe_gpu_stats(self._amd("ROCm"))[0].utilization_pct == 66
 
-    def test_an_empty_mask_is_no_mask(self, monkeypatch) -> None:
-        monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
-        assert mod.probe_gpu_stats(self._amd("ROCm"))[0].utilization_pct == 77
+    def test_a_failing_tool_leaves_the_card_unread(self, monkeypatch) -> None:
+        def broken() -> list[AmdCard]:
+            raise RuntimeError("tool crashed")
+
+        monkeypatch.setattr(mod, "cards", broken)
+
+        assert mod.probe_gpu_stats(self._amd("ROCm"))[0].utilization_pct is None
 
     def test_intel_reads_by_the_engine_index_whatever_the_selector(self, monkeypatch) -> None:
         """ONEAPI_DEVICE_SELECTOR is a selector grammar, not an index list."""

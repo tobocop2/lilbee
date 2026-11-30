@@ -18,7 +18,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from lilbee.providers.fleet.devices import VULKAN_BACKEND, cuda_addresses, vulkan_addresses
+from lilbee.providers.fleet.devices import (
+    AMD_BACKENDS,
+    VULKAN_BACKEND,
+    cuda_addresses,
+    vulkan_addresses,
+)
 from lilbee.providers.fleet.gpu_backends import (
     IntelUtilHint,
     UtilSample,
@@ -28,8 +33,8 @@ from lilbee.providers.fleet.gpu_backends import (
 from lilbee.providers.fleet.gpu_backends import (
     intel_util_hint as _detect_intel_util_hint,
 )
+from lilbee.providers.fleet.gpu_backends.amd import AmdCard, cards, match_cards
 from lilbee.providers.fleet.gpu_backends.nvidia import card_count, samples_by_address
-from lilbee.providers.fleet.gpu_env import HIP_VISIBLE_VAR, ROCR_VISIBLE_VAR, gpu_environ
 from lilbee.providers.fleet.pci import PciAddress
 
 
@@ -83,6 +88,14 @@ def _safe_sample(
         return {}
 
 
+def _safe_amd_cards() -> list[AmdCard]:
+    """The cards of the AMD tool with their readings; ``[]`` on any failure."""
+    try:
+        return cards()
+    except Exception:  # backends must never crash the sampler
+        return []
+
+
 def _safe_samples_by_address() -> dict[PciAddress, UtilSample]:
     """The NVIDIA readings by bus address; ``{}`` on any failure."""
     try:
@@ -121,18 +134,7 @@ def probe_gpu_stats_shared(devices: Sequence[DeviceLike]) -> dict[int, GpuStat]:
 
 
 _NVIDIA_UTIL_BACKEND = "CUDA"
-_AMD_UTIL_BACKENDS = frozenset({"ROCm", "HIP"})
 _ADDRESSED_BACKENDS = frozenset({_NVIDIA_UTIL_BACKEND, VULKAN_BACKEND})
-# The engine numbers its AMD devices after these masks and rocm-smi numbers them before. No key
-# joins the two until the AMD reader prints a bus address, so a masked AMD host takes no sample
-# rather than another card's.
-_AMD_MASK_VARS = (HIP_VISIBLE_VAR, ROCR_VISIBLE_VAR)
-
-
-def _amd_masked(backend_name: str) -> bool:
-    """Whether *backend_name* is an AMD util backend and a visible-devices mask is set."""
-    env = gpu_environ()
-    return backend_name in _AMD_UTIL_BACKENDS and any(env.get(var) for var in _AMD_MASK_VARS)
 
 
 def probe_gpu_stats(devices: Sequence[DeviceLike]) -> dict[int, GpuStat]:
@@ -212,6 +214,8 @@ def _bus_addresses(group: Sequence[DeviceLike]) -> dict[int, PciAddress]:
 def _live_samples(backend_name: str, group: Sequence[DeviceLike]) -> dict[int, UtilSample]:
     """The live sample of each device in *group*, keyed by the device's index.
 
+    An AMD device joins the card the tool lists under its name. A Vulkan device of AMD joins
+    nothing, as any Vulkan device of a vendor whose reader prints no address.
     A CUDA or Vulkan device joins by bus address: its own address and the address printed
     in the reading's own row, so a mask, a loader order or an engine order never changes the
     answer. A device with no address reads nothing, unless it is the host's only GPU of its
@@ -220,6 +224,9 @@ def _live_samples(backend_name: str, group: Sequence[DeviceLike]) -> dict[int, U
     the NVIDIA reader prints an address so far, so a Vulkan device of another vendor reads
     nothing. Other backends join by the engine's index until their readers print an address.
     """
+    if backend_name in AMD_BACKENDS:
+        amd = [d for d in group if d.backend in AMD_BACKENDS]
+        return {i: c.sample for i, c in match_cards(amd, _safe_amd_cards()).items()}
     joined: dict[int, UtilSample] = {}
     addressed = [d for d in group if d.backend in _ADDRESSED_BACKENDS]
     if addressed and backend_name == _NVIDIA_UTIL_BACKEND:
@@ -233,7 +240,7 @@ def _live_samples(backend_name: str, group: Sequence[DeviceLike]) -> dict[int, U
             elif address is not None and address in readings:
                 joined[d.index] = readings[address]
     rest = [d for d in group if d.backend not in _ADDRESSED_BACKENDS]
-    if rest and not _amd_masked(backend_name):
+    if rest:
         by_index = _safe_sample(backend_name, frozenset(d.index for d in rest))
         joined |= {d.index: by_index[d.index] for d in rest if d.index in by_index}
     return joined
