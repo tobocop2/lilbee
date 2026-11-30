@@ -100,23 +100,32 @@ def cards() -> list[AmdCard]:
     return [AmdCard(names.get(s.index, ""), s) for s in samples]
 
 
-def match_cards(devices: Sequence[DeviceLike], listed: Sequence[AmdCard]) -> dict[int, AmdCard]:
+def match_cards(
+    devices: Sequence[DeviceLike],
+    listed: Sequence[AmdCard],
+    addresses: Mapping[int, PciAddress] | None = None,
+) -> dict[int, AmdCard]:
     """The card of each engine device, by device index.
 
-    Every listed card counts, with or without an address or a name. A device pairs with a card
-    when each is the only one the other matches by name. When the tool lists as many cards as
-    the engine has devices and one of each is left, they pair.
+    Every listed card counts, with or without an address or a name. A device with an address in
+    *addresses* pairs with the one card that prints it. The others pair with a card when each
+    is the only one the other matches by name. When the tool lists as many cards as the engine
+    has devices and one of each is left, they pair.
     """
-    return {i: listed[row] for i, row in _pairs(devices, listed).items()}
+    return {i: listed[row] for i, row in _pairs(devices, listed, addresses or {}).items()}
 
 
-def set_cards(devices: Sequence[DeviceLike], listed: Sequence[AmdCard]) -> dict[int, AmdCard]:
+def set_cards(
+    devices: Sequence[DeviceLike],
+    listed: Sequence[AmdCard],
+    addresses: Mapping[int, PciAddress] | None = None,
+) -> dict[int, AmdCard]:
     """``match_cards``, plus every other card of an equal count under the devices left over.
 
     For a figure that is a mean or a maximum: the set of cards is the set of devices, so which
     card belongs to which device does not change it.
     """
-    pairs = _pairs(devices, listed)
+    pairs = _pairs(devices, listed, addresses or {})
     paired = {i: listed[row] for i, row in pairs.items()}
     if len(devices) != len(listed):
         return paired
@@ -125,12 +134,30 @@ def set_cards(devices: Sequence[DeviceLike], listed: Sequence[AmdCard]) -> dict[
     return paired | dict(zip(free_devices, free_rows, strict=True))
 
 
-def _pairs(devices: Sequence[DeviceLike], listed: Sequence[AmdCard]) -> dict[int, int]:
-    """Device index to position in *listed*, for each device that has a card by name or count."""
+def _keyed_pairs(
+    devices: Sequence[DeviceLike], listed: Sequence[AmdCard], addresses: Mapping[int, PciAddress]
+) -> dict[int, int]:
+    """Device index to position in *listed*, for each device whose address one card prints."""
+    pairs = {}
+    for d in devices:
+        address = addresses.get(d.index)
+        rows = [r for r, c in enumerate(listed) if address is not None and c.sample.pci == address]
+        if len(rows) == 1:
+            pairs[d.index] = rows[0]
+    return pairs
+
+
+def _pairs(
+    devices: Sequence[DeviceLike], listed: Sequence[AmdCard], addresses: Mapping[int, PciAddress]
+) -> dict[int, int]:
+    """Device index to position in *listed*, for each device that has a card."""
+    pairs = _keyed_pairs(devices, listed, addresses)
+    open_devices = [d for d in devices if d.index not in pairs]
+    open_rows = [r for r in range(len(listed)) if r not in pairs.values()]
     hits = {
-        d.index: [r for r, c in enumerate(listed) if _same_card(d.name, c.name)] for d in devices
+        d.index: [r for r in open_rows if _same_card(d.name, listed[r].name)] for d in open_devices
     }
-    pairs = {
+    pairs |= {
         i: rows[0]
         for i, rows in hits.items()
         if len(rows) == 1 and sum(rows[0] in other for other in hits.values()) == 1
@@ -143,6 +170,7 @@ def _pairs(devices: Sequence[DeviceLike], listed: Sequence[AmdCard]) -> dict[int
 
 
 _BRACKETED = re.compile(r"\[(.+)\]")
+_RADV_SUFFIX = re.compile(r" \(RADV [A-Z0-9_]+(?: \(LLVM [0-9.]+\))?\)$")
 
 
 def _name_keys(name: str) -> list[str]:
@@ -166,7 +194,7 @@ def _ends_with_words(text: str, tail: str) -> bool:
 
 def _same_card(engine_name: str, tool_name: str) -> bool:
     """Whether the tool name lists the engine name: equal keys, or a later alternative ends it."""
-    ours, theirs = _name_keys(engine_name), _name_keys(tool_name)
+    ours, theirs = _name_keys(_RADV_SUFFIX.sub("", engine_name)), _name_keys(tool_name)
     return any(a == b for a in ours for b in theirs) or any(
         _ends_with_words(a, b) for a in ours for b in theirs[1:]
     )
