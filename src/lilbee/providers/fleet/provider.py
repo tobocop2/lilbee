@@ -67,6 +67,7 @@ from lilbee.providers.fleet.contract import (
 )
 from lilbee.providers.fleet.engines.base import EngineAdapter
 from lilbee.providers.fleet.engines.choice import shipped_adapter
+from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.gpu_env import (
     CUDA_VISIBLE_VAR,
     HIP_VISIBLE_VAR,
@@ -256,6 +257,16 @@ def _launches_by_group(
     for launch in plan.launches:
         grouped.setdefault(group_for(launch.role, plan.co_tenants), []).append(launch)
     return {group: tuple(group_launches) for group, group_launches in grouped.items()}
+
+
+def _sum_held(first: HeldMemory | None, second: HeldMemory | None) -> HeldMemory | None:
+    """The readings of two replicas of one role added per card; a missing one adds nothing."""
+    if first is None or second is None:
+        return second if first is None else first
+    cards = dict(first.bytes_by_pci)
+    for address, used in second.bytes_by_pci.items():
+        cards[address] = cards.get(address, 0) + used
+    return HeldMemory(cards, first.source)
 
 
 def _by_role(launches: list[InstanceLaunch]) -> dict[WorkerRole, list[InstanceLaunch]]:
@@ -2741,6 +2752,22 @@ class FleetProvider:
         for swap in swaps:
             warnings.extend(swap.health_warnings())
         return warnings
+
+    def held_by_role(self) -> dict[WorkerRole, HeldMemory | None]:
+        """What the OS says each running role's engines hold, summed over its replicas.
+
+        A role with no launch has no entry. A role none of whose engines gave a
+        reading maps to ``None``, never to zero.
+        """
+        with self._lock:
+            groups = [(swap, self._launches.get(group, ())) for group, swap in self._swaps.items()]
+        held: dict[WorkerRole, HeldMemory | None] = {}
+        for swap, launches in groups:
+            by_model = swap.held()
+            for launch in launches:
+                if launch.model_id in by_model:
+                    held[launch.role] = _sum_held(held.get(launch.role), by_model[launch.model_id])
+        return held
 
     def chat_prefill_progress(self) -> tuple[int, int] | None:
         """``(processed, total)`` of a chat prefill in flight, or None when idle."""
