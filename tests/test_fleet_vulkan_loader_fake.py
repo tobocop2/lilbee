@@ -11,7 +11,9 @@ from __future__ import annotations
 import ctypes
 from ctypes import POINTER, c_char_p, c_uint32, c_void_p
 
-from lilbee.providers.fleet import gpu_select
+import pytest
+
+from lilbee.providers.fleet import devices, gpu_select
 from lilbee.providers.fleet.pci import PciAddress
 
 GIB = 1024**3
@@ -295,3 +297,17 @@ def test_an_adapter_whose_heaps_hold_no_budget_has_no_free_memory() -> None:
     lib = _FakeLoader([adapter])
 
     assert gpu_select._list_devices_with_instance(lib)[0].free_bytes == 0
+
+
+def test_the_address_of_an_adapter_reaches_the_device_module_through_the_loader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found = gpu_select._list_devices_with_instance(_FakeLoader(_adapters()))
+    monkeypatch.setattr(gpu_select, "_enumerate_vulkan_devices", lambda: found)
+    gpu_select.vulkan_addresses_by_name.cache_clear()
+    try:
+        assert devices.vulkan_addresses() == {
+            "NVIDIA GeForce RTX 3060": PciAddress(0, 0x0A, 0x1F, 3)
+        }
+    finally:
+        gpu_select.vulkan_addresses_by_name.cache_clear()

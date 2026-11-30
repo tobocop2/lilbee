@@ -119,6 +119,26 @@ def test_a_vulkan_device_whose_card_printed_no_memory_takes_no_sample(
     assert probe_gpu_stats(_fleet("Vulkan"))[0].utilization_pct is None
 
 
+def test_a_lone_vulkan_device_whose_own_card_printed_no_memory_does_not_read_the_card_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        nvidia_mod, "run_tool", _smi("0, [N/A], [N/A], [N/A], [N/A], 0000:01:00.0", _CARD1)
+    )
+    _loader_gives(monkeypatch, None)
+    stat = probe_gpu_stats(_fleet("Vulkan"))[0]
+    assert (stat.utilization_pct, stat.temperature_c) == (None, None)
+
+
+def test_a_lone_vulkan_device_with_no_address_and_one_unreadable_card_takes_no_sample(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(nvidia_mod, "run_tool", _smi("0, [N/A], [N/A], [N/A], [N/A], 0000:01:00.0"))
+    _loader_gives(monkeypatch, None)
+    stat = probe_gpu_stats(_fleet("Vulkan"))[0]
+    assert (stat.utilization_pct, stat.temperature_c) == (None, None)
+
+
 def test_the_stats_stream_of_a_vulkan_device_never_touches_the_driver_library(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

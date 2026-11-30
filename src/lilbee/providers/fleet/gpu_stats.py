@@ -28,7 +28,7 @@ from lilbee.providers.fleet.gpu_backends import (
 from lilbee.providers.fleet.gpu_backends import (
     intel_util_hint as _detect_intel_util_hint,
 )
-from lilbee.providers.fleet.gpu_backends.nvidia import samples_by_address
+from lilbee.providers.fleet.gpu_backends.nvidia import card_count, samples_by_address
 from lilbee.providers.fleet.gpu_env import HIP_VISIBLE_VAR, ROCR_VISIBLE_VAR, gpu_environ
 from lilbee.providers.fleet.pci import PciAddress
 
@@ -215,17 +215,17 @@ def _live_samples(backend_name: str, group: Sequence[DeviceLike]) -> dict[int, U
     A CUDA or Vulkan device joins by bus address: its own address and the address printed
     in the reading's own row, so a mask, a loader order or an engine order never changes the
     answer. A device with no address reads nothing, unless it is the host's only GPU of its
-    vendor and the vendor's tool printed one card: then it reads that card. A device whose
-    card printed no reading is left out and keeps its structural figures. Only the NVIDIA
-    reader prints an address so far, so a Vulkan device of another vendor reads nothing. Other
-    backends join by the engine's index until their readers print an address.
+    vendor and the vendor's tool printed one row, and that row read: then it reads that card.
+    A device whose card printed no reading is left out and keeps its structural figures. Only
+    the NVIDIA reader prints an address so far, so a Vulkan device of another vendor reads
+    nothing. Other backends join by the engine's index until their readers print an address.
     """
     joined: dict[int, UtilSample] = {}
     addressed = [d for d in group if d.backend in _ADDRESSED_BACKENDS]
     if addressed and backend_name == _NVIDIA_UTIL_BACKEND:
         readings = _safe_samples_by_address()
         addresses = _bus_addresses(addressed)
-        only_card = len(group) == 1 and len(readings) == 1
+        only_card = len(group) == 1 and card_count() == 1 and len(readings) == 1
         for d in addressed:
             address = addresses.get(d.index)
             if address is None and only_card:
