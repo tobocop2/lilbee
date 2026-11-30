@@ -11,8 +11,9 @@ import math
 import re
 import threading
 import time
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import Any, NamedTuple
 
@@ -266,6 +267,19 @@ def cards() -> list[NvidiaCard]:
     return readable if len(readable) == len(listed) else []
 
 
+def readable_cards() -> list[NvidiaCard]:
+    """Each card that reads, in driver order; a card that does not read is left out alone.
+
+    The printed index of every other card stands, so this list names each of them correctly.
+    Use ``cards`` when the whole host must be known.
+    """
+    return [card for row in _listed(_cards_probe.read().out) if (card := _card_of(row))]
+
+
+def _card_of(row: _Listed | None) -> NvidiaCard | None:
+    return None if row is None else row.card()
+
+
 def card_rows() -> int:
     """Rows the driver prints, one per card even when it does not parse; 0 when it cannot run."""
     return len(_listed(_cards_probe.read().out))
@@ -339,11 +353,25 @@ def _compute_caps(out: str) -> dict[int, list[int]]:
 
 
 def _listed(out: str) -> list[_Listed | None]:
-    """Every row of the card query, ``None`` for a row that does not parse."""
-    return [
+    """Every row of the card query, ``None`` for a row that does not parse.
+
+    An address that more than one row prints names no card, so it is taken from every row
+    that prints it.
+    """
+    rows = [
         None if parts is None else _listed_row(index, parts)
         for index, parts in _numbered(out, len(_CARD_COLUMNS))
     ]
+    repeated = _repeated(row.pci for row in rows if row is not None)
+    return [
+        replace(row, pci=None) if row is not None and row.pci in repeated else row for row in rows
+    ]
+
+
+def _repeated(addresses: Iterable[PciAddress | None]) -> frozenset[PciAddress]:
+    """The addresses that more than one row prints."""
+    counts = Counter(a for a in addresses if a is not None)
+    return frozenset(a for a, n in counts.items() if n > 1)
 
 
 def _listed_row(index: int, parts: list[str]) -> _Listed:
@@ -423,4 +451,5 @@ def _parse_smi_output(out: str) -> dict[int, UtilSample]:
             total_bytes=total,
             pci=_as_pci(parts[5]),
         )
-    return samples
+    repeated = _repeated(s.pci for s in samples.values())
+    return {i: replace(s, pci=None) if s.pci in repeated else s for i, s in samples.items()}

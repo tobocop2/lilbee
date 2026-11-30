@@ -99,3 +99,67 @@ class TestEachDeviceTakesTheAddressOfItsOwnCard:
         monkeypatch.setattr(devices, "_run_list_devices", lambda _binary, _timeout: (listing, 0))
         found = devices.probe_devices(tmp_path / "llama-server").devices
         assert [d.pci for d in found] == [PciAddress(0, 1, 0, 0), PciAddress(0, 2, 0, 0)]
+
+
+def _cards_read(monkeypatch: pytest.MonkeyPatch, *cards: dict[str, str]) -> None:
+    monkeypatch.setattr(nvidia_mod, "run_tool", answers_by_column(*cards))
+    nvidia_mod._cache.reset()
+    nvidia_mod._cards_probe.reset()
+
+
+class TestOnlyACudaDeviceTakesACudaCardsAddress:
+    def test_a_vulkan_device_beside_a_cuda_device_keeps_no_address(self) -> None:
+        mixed = [
+            FleetDevice("CUDA", 0, "gpu", GIB, GIB),
+            FleetDevice("Vulkan", 1, "gpu", GIB, GIB),
+        ]
+        assert [d.pci for d in devices.attach_pci(mixed)] == [PciAddress(0, 1, 0, 0), None]
+
+    def test_a_list_with_no_cuda_device_never_starts_nvidia_smi(self, monkeypatch) -> None:
+        started: list[object] = []
+
+        def runner(*args: object, **_kwargs: object) -> tuple[str, int | None]:
+            started.append(args)
+            raise OSError("no nvidia-smi")
+
+        monkeypatch.setattr(nvidia_mod, "run_tool", runner)
+        nvidia_mod._cache.reset()
+        nvidia_mod._cards_probe.reset()
+        vulkan = [FleetDevice("Vulkan", 0, "gpu", GIB, GIB)]
+        assert devices.attach_pci(vulkan) == vulkan
+        assert started == []
+
+
+class TestALoneVulkanNvidiaCard:
+    def test_reads_under_any_cuda_mask(self, monkeypatch) -> None:
+        _cards_read(monkeypatch, _BUSY_3090)
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5")
+        lone = [FleetDevice("Vulkan", 0, "NVIDIA GeForce RTX 3090", 24 * GIB, 20 * GIB)]
+        assert [s.utilization_pct for s in probe_gpu_stats(lone).values()] == [11]
+
+
+class TestAnEmptyMaskHidesEveryCard:
+    def test_a_cuda_fleet_under_an_empty_mask_takes_no_sample(self, monkeypatch) -> None:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+        assert _util(2) == [None, None]
+
+
+class TestOneAddressPrintedTwiceNamesNoCard:
+    def test_both_cards_read_nothing_and_a_third_still_reads(self, monkeypatch) -> None:
+        twin_a = card("00000000:09:00.0", uuid="GPU-twin-a", util="33")
+        twin_b = card("00000000:09:00.0", uuid="GPU-twin-b", util="44")
+        _cards_read(monkeypatch, twin_a, twin_b, _BUSY_3060)
+        assert _util(3) == [None, None, 87]
+
+
+class TestOneCardThatDoesNotReadDropsOnlyThatCard:
+    def test_its_neighbours_keep_their_readings(self, monkeypatch) -> None:
+        broken = card("00000000:09:00.0", uuid="GPU-broken", util="55", name="[N/A]")
+        _cards_read(monkeypatch, _BUSY_3090, broken, _BUSY_3060)
+        assert _util(3) == [11, None, 87]
+
+    def test_a_mask_keeps_the_address_of_the_card_it_names(self, monkeypatch) -> None:
+        broken = card("00000000:09:00.0", uuid="GPU-broken", util="55", name="[N/A]")
+        _cards_read(monkeypatch, _BUSY_3090, broken, _BUSY_3060)
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
+        assert _util(1) == [87]

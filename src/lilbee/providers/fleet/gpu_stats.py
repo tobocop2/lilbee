@@ -225,11 +225,10 @@ def _live_samples(backend_name: str, group: Sequence[DeviceLike]) -> dict[int, U
     cuda = [d for d in group if d.backend == _NVIDIA_UTIL_BACKEND]
     if cuda:
         readings = _safe_samples_by_address()
-        addresses = cuda_addresses()
-        for d in cuda:
-            address = addresses.get(d.index)
-            if address is not None and address in readings:
-                joined[d.index] = readings[address]
+        wanted = {d.index for d in cuda}
+        for index, address in cuda_addresses().items():
+            if index in wanted and address in readings:
+                joined[index] = readings[address]
     rest = [d for d in group if d.backend != _NVIDIA_UTIL_BACKEND]
     if rest and not _amd_masked(backend_name):
         by_index = _safe_sample(backend_name, frozenset(d.index for d in rest))

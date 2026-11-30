@@ -195,6 +195,60 @@ def test_a_card_whose_address_does_not_read_is_still_a_card(
     assert nvidia_mod.card_totals() == [nvidia_mod.CardTotal(0, "GPU-a", 24576 * MIB)]
 
 
+def test_an_address_two_readings_print_keys_neither_and_both_still_read_by_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    csv = (
+        "0, 37, 61, 100, 46068, 0000:03:00.0\n"
+        "1, 12, 61, 100, 46068, 0000:03:00.0\n"
+        "2, 50, 61, 100, 46068, 0000:01:00.0\n"
+    )
+    monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
+    found = nvidia_mod.samples_by_address()
+    assert {a: s.utilization_pct for a, s in found.items()} == {
+        PciAddress.parse("0000:01:00.0"): 50
+    }
+    assert [s.utilization_pct for s in nvidia_mod.SmiCache().stats().values()] == [37, 12, 50]
+
+
+def test_an_address_two_cards_print_belongs_to_neither_and_both_stay_cards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Smi(
+        monkeypatch,
+        cards=(
+            "0, GPU-a, 0000:03:00.0, 24576, 23552, n0\n"
+            "1, GPU-b, 0000:03:00.0, 8192, 8000, n1\n"
+            "2, GPU-c, 0000:01:00.0, 8192, 8000, n2\n"
+        ),
+    )
+    assert [(c.uuid, c.pci) for c in nvidia_mod.cards()] == [
+        ("GPU-a", None),
+        ("GPU-b", None),
+        ("GPU-c", PciAddress.parse("0000:01:00.0")),
+    ]
+    assert [t.pci for t in nvidia_mod.card_totals()] == [
+        None,
+        None,
+        PciAddress.parse("0000:01:00.0"),
+    ]
+
+
+def test_readable_cards_leave_out_only_the_card_that_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Smi(
+        monkeypatch,
+        cards=(
+            "0, GPU-a, 0000:00:00.0, 24576, 23552, n0\n"
+            "1, GPU-b, 0000:01:00.0, 8192, [N/A], n1\n"
+            "2, GPU-c, 0000:02:00.0, 8192, 8000, n2\n"
+        ),
+    )
+    assert [(c.index, c.uuid) for c in nvidia_mod.readable_cards()] == [(0, "GPU-a"), (2, "GPU-c")]
+    assert nvidia_mod.cards() == []
+
+
 def test_sample_falls_back_to_empty_on_smi_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: ""))
     backend = NvidiaBackend()

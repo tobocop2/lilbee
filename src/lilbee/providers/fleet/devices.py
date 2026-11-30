@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.gpu_select import USABLE_VULKAN_TYPES, VkDeviceType
@@ -24,6 +25,9 @@ from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.roles import EngineBackend
 from lilbee.runtime.vc_runtime import STATUS_DLL_NOT_FOUND, VC_REDIST_URL
+
+if TYPE_CHECKING:
+    from lilbee.providers.fleet.gpu_backends.nvidia import NvidiaCard
 
 log = logging.getLogger(__name__)
 
@@ -671,9 +675,14 @@ def visible_nvidia_cards() -> list[FleetDevice]:
     """
     # circular: nvidia -> devices via MIB
     from lilbee.providers.fleet.gpu_backends.nvidia import cards as read_cards
+
+    return _visible_devices(read_cards())
+
+
+def _visible_devices(cards: Sequence[NvidiaCard]) -> list[FleetDevice]:
+    """The devices a child would see of *cards*, under the CUDA mask when one is set."""
     from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR, cuda_visible_cards, gpu_environ
 
-    cards = read_cards()
     if gpu_environ().get(CUDA_VISIBLE_VAR) is None:
         return [
             FleetDevice(
@@ -697,8 +706,16 @@ def visible_nvidia_cards() -> list[FleetDevice]:
 
 
 def cuda_addresses() -> dict[int, PciAddress]:
-    """The bus address of each CUDA card a child sees, by the index the child numbers it with."""
-    return {card.index: card.pci for card in visible_nvidia_cards() if card.pci is not None}
+    """The bus address of each CUDA card a child sees, by the index the child numbers it with.
+
+    A card that does not read is left out alone, so its neighbours keep their addresses.
+    """
+    # circular: nvidia -> devices via MIB
+    from lilbee.providers.fleet.gpu_backends.nvidia import readable_cards
+
+    return {
+        card.index: card.pci for card in _visible_devices(readable_cards()) if card.pci is not None
+    }
 
 
 def attach_pci(devices: Sequence[FleetDevice]) -> list[FleetDevice]:
