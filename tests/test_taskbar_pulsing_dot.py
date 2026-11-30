@@ -372,3 +372,25 @@ async def test_taskbar_busy_at_mount_keeps_one_poll_timer_through_idle() -> None
             app.task_bar.queue.complete_task(tid)
         assert await wait_until(pilot, lambda: bar._idle_mode, max_pauses=50, timeout=6.0)
         assert _live_poll_intervals(bar) == [_POLL_INTERVAL_IDLE_S]
+
+
+@pytest.mark.asyncio
+async def test_taskbar_idle_at_mount_notices_new_work_through_its_own_timer() -> None:
+    """A bar mounted idle picks up new work on its own timer and keeps one timer."""
+    from lilbee.cli.tui.widgets.task_bar import _POLL_INTERVAL_ACTIVE_S, _POLL_INTERVAL_IDLE_S
+
+    app = _Harness()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        bar = app.query_one(TaskBar)
+        assert _live_poll_intervals(bar) == [_POLL_INTERVAL_IDLE_S]
+        ticks_before = bar._tick_count
+        app.task_bar.queue.enqueue(lambda: None, "late", TaskType.SYNC.value)
+        app.task_bar.queue.advance(TaskType.SYNC.value)
+        assert await wait_until(
+            pilot,
+            lambda: _live_poll_intervals(bar) == [_POLL_INTERVAL_ACTIVE_S],
+            max_pauses=50,
+            timeout=6.0,
+        )
+        assert bar._tick_count > ticks_before
