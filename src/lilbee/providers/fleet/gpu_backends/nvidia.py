@@ -188,7 +188,15 @@ class SmiCache:
 
 
 class _KeyedMemo:
-    """The last answer built for a key; a new key builds again. An empty key is never kept."""
+    """The last complete address map built for a key; a new key builds again.
+
+    A map is kept only when it is not empty and, with no mask, names every address of the key.
+    A failed or short card query is built again on the next call. A card whose memory prints
+    unread in the card query alone is left out of the map, so with no mask the map stays
+    incomplete and the card query repeats each tick until that card reads. Under a mask the
+    map is kept once it is not empty, and such a card stays out until the card list or the
+    mask changes.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -203,8 +211,8 @@ class _KeyedMemo:
             if self._held is not None and self._held[0] == key:
                 return self._held[1]
             built = build()
-            # No address in the stats probe means no card list to key the answer on.
-            self._held = (key, built) if key[0] else None
+            complete = bool(built) and (key[1] is not None or key[0] <= set(built.values()))
+            self._held = (key, built) if complete else None
             return built
 
     def reset(self) -> None:
