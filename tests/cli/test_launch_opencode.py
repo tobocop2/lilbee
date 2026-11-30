@@ -1279,3 +1279,36 @@ def test_opencode_prepare_names_the_config_in_the_parse_error(tmp_path, capsys):
         "Your opencode config (opencode.json) did not parse, so lilbee will not overwrite it. "
         "Fix or remove it, then retry.\n"
     )
+
+
+def test_opencode_prepare_drops_stale_lilbee_keys_and_keeps_user_keys(tmp_path, monkeypatch):
+    from lilbee.cli.launchers.opencode import OpencodeLauncher
+
+    _serve_ctx_on_port(monkeypatch, _SERVED_CTX)
+    monkeypatch.setattr(cfg, "chat_model", _PINNED_REF)
+    config_dir = tmp_path / ".config" / "opencode"
+    config_dir.mkdir(parents=True)
+    (config_dir / "opencode.json").write_text(
+        json.dumps(
+            {
+                "provider": {
+                    "lilbee": {"options": {"baseURL": "http://old-host:1/v1", "base_url": "old"}},
+                    "other": {"name": "other"},
+                },
+                "mcp": {"lilbee": {"url": "http://old-host:1/mcp"}, "mine": {"url": "u"}},
+                "theme": "dark",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    OpencodeLauncher(assume_yes=True, include_mcp=True).prepare(
+        token=_TOKEN, port=_PORT, model_refs=[_PINNED_REF]
+    )
+
+    config = json.loads((config_dir / "opencode.json").read_text(encoding="utf-8"))
+    assert "old-host" not in json.dumps(config)
+    assert "base_url" not in config["provider"]["lilbee"]["options"]
+    assert config["provider"]["other"] == {"name": "other"}
+    assert config["mcp"]["mine"] == {"url": "u"}
+    assert config["theme"] == "dark"

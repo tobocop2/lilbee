@@ -1,22 +1,10 @@
-"""Non-destructive deep-merge of a lilbee config fragment into a user's agent config."""
+"""Writes a lilbee config fragment into a user's agent config, keeping the user's own keys."""
 
 from __future__ import annotations
 
 from typing import Any
 
 LILBEE_PROVIDER_KEY = "lilbee"
-
-
-def deep_merge(base: dict[str, Any], fragment: dict[str, Any]) -> dict[str, Any]:
-    """Recursively merge *fragment* into *base*; fragment wins on leaf conflicts,
-    dict values merge key-by-key so unrelated keys in *base* survive."""
-    for key, value in fragment.items():
-        existing = base.get(key)
-        if isinstance(existing, dict) and isinstance(value, dict):
-            deep_merge(existing, value)
-        else:
-            base[key] = value
-    return base
 
 
 def replace_lilbee_keys(
