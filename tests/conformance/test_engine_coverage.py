@@ -91,7 +91,7 @@ def own_cells(
 
 
 def row_cells(rows: Iterable[CoverageRow]) -> set[Cell]:
-    """The (engine, cell) pairs the rows name, and the wheel's engine for each, preset rows apart."""
+    """The (engine, cell) pairs the rows name, with the wheel's engine; preset rows apart."""
     named = [r for r in rows if r.cell != PRESET_CELL]
     return {(r.engine, r.cell) for r in named} | {
         (PACK_ENGINE_OF.get(r.engine, r.engine), r.cell) for r in named
