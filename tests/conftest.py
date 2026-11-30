@@ -15,6 +15,7 @@ from collections.abc import Callable, Generator, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
+from typing import Any, cast
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -499,6 +500,31 @@ def _fresh_session_host(request, monkeypatch):
         monkeypatch.setattr(engine_manifest, "host_os_version", lambda _os: "99.0")
     yield
     session_host.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _adapters_keep_engine_order() -> Iterator[None]:
+    """Hand each test ``choice.ADAPTERS`` in the order of ``EngineName``.
+
+    ``monkeypatch.delitem`` puts a deleted key back at the end, so a test that deletes adapters
+    reorders the shared mapping for every later test in the process.
+    """
+    _put_adapters_in_engine_order()
+    yield
+    _put_adapters_in_engine_order()
+
+
+def _put_adapters_in_engine_order() -> None:
+    choice = sys.modules.get("lilbee.providers.fleet.engines.choice")
+    if choice is None:
+        return
+    from lilbee.providers.fleet.engines.base import EngineName
+
+    adapters = cast("dict[EngineName, Any]", choice.ADAPTERS)
+    held = dict(adapters)
+    adapters.clear()
+    adapters.update({name: held.pop(name) for name in EngineName if name in held})
+    adapters.update(held)
 
 
 @pytest.fixture(autouse=True)
