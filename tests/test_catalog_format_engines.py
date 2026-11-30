@@ -17,6 +17,7 @@ from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.cli.tui.format_rows import format_rows
 from lilbee.modelhub.model_manager.types import RemoteModel
 from lilbee.providers.fleet.engines import choice
+from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.host_caps import collect
 from lilbee.server.handlers import models as handlers
 from lilbee.server.routes.models import models_catalog_route
@@ -164,6 +165,31 @@ def test_an_installed_build_shows_its_backend_in_the_options(
     assert reads.backends == {"mlx": "metal-x"}
     row = {o.name: o for o in engine_service.engine_options("acme/two#mlx", reads)}["mlx"]
     assert row.backend == "metal-x"
+
+
+def _host_refuses_the_installed_ik_llama(monkeypatch: pytest.MonkeyPatch) -> None:
+    host = collect(system="Linux", machine="x86_64", cpu_info={"flags": ["sse4_2"]}, nvidia=None)
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(
+        engine_service, "installed_engines", lambda: {EngineName.IK_LLAMA: frozenset({"gguf"})}
+    )
+
+
+def test_a_catalog_row_never_names_an_installed_engine_the_host_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host_refuses_the_installed_ik_llama(monkeypatch)
+    (row,) = _catalog([_model(formats=frozenset({ModelFormat.GGUF}))])["models"]
+    (entry,) = row["format_engines"]
+    assert entry["engine"] != "ik_llama.cpp"
+
+
+def test_the_tui_picker_never_names_an_installed_engine_the_host_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host_refuses_the_installed_ik_llama(monkeypatch)
+    (row,) = format_rows(_model(formats=frozenset({ModelFormat.GGUF})), None)
+    assert row.engine != "ik_llama.cpp"
 
 
 def test_a_hosted_row_carries_no_format_engines() -> None:
