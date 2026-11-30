@@ -145,14 +145,14 @@ class TaskBar(Static):
         yield Label("", id="task-status-label")
 
     def on_mount(self) -> None:
-        self._refresh_display()
         # Capture the handle so we can cancel the poll on unmount. Without
         # this, a screen push/pop cycle leaves the previous TaskBar's
         # interval firing against a detached widget, racing with the new
         # TaskBar and occasionally setting ``display=False`` on the live
-        # instance. Start at the idle cadence; the first tick re-arms at
-        # 10 Hz if work is already in flight.
+        # instance. Arm the idle cadence before the first refresh, so a
+        # refresh that finds work in flight replaces this one timer.
         self._interval = self.set_interval(_POLL_INTERVAL_IDLE_S, self._tick)
+        self._refresh_display()
 
     def on_unmount(self) -> None:
         if self._interval is not None:
