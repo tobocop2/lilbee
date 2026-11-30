@@ -245,6 +245,47 @@ def test_apply_with_reindex_reports_both_when_the_rebuild_fails(project, monkeyp
     assert payload["reindex_error"] == "A sync is already running"
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "The embedder returned 1 vectors for 2 memories",
+        "The embedder returned a vector of dimension 3, but the embedding_dim setting is 8",
+        "Cannot read the memory table: memory table unreadable",
+    ],
+    ids=["too-few-vectors", "wrong-width", "unreadable-memory-table"],
+)
+@pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
+def test_apply_with_reindex_reports_a_store_refusal_without_a_traceback(
+    project, monkeypatch, message, json_mode
+):
+    from lilbee.runtime.lock import LibraryUnlockableError
+
+    monkeypatch.setattr(
+        "lilbee.cli.commands.ingest_sync.run_sync_with_signal_cancel",
+        MagicMock(side_effect=LibraryUnlockableError(message)),
+    )
+    _write(_global_dir(), "court-filings", CREDITED)
+    result = _invoke(project, "apply", "Court filings", "--reindex", json_mode=json_mode)
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert isinstance(result.exception, SystemExit)
+    if json_mode:
+        assert json.loads(result.output)["reindex_error"] == message
+    else:
+        assert message in result.output.replace("\n", " ")
+
+
+def test_apply_with_reindex_keeps_the_traceback_of_a_bug(project, monkeypatch):
+    bug = ValueError("not enough values to unpack")
+    monkeypatch.setattr(
+        "lilbee.cli.commands.ingest_sync.run_sync_with_signal_cancel",
+        MagicMock(side_effect=bug),
+    )
+    _write(_global_dir(), "court-filings", CREDITED)
+    result = _invoke(project, "apply", "Court filings", "--reindex")
+    assert result.exception is bug
+
+
 def test_apply_with_reindex_exits_nonzero_when_the_rebuild_fails(project, monkeypatch):
     rebuilds = MagicMock(side_effect=RuntimeError("A sync is already running"))
     monkeypatch.setattr("lilbee.cli.commands.ingest_sync.rebuild_or_raise", rebuilds)

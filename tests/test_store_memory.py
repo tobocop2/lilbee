@@ -758,7 +758,9 @@ class TestRebuildKeepsMemories:
         return _vectors_by_text(store)
 
     def test_wrong_dimension_keeps_old_vectors(self, store, kept):
-        with pytest.raises(ValueError, match="dimension 5, but the embedding_dim setting is"):
+        with pytest.raises(
+            LibraryUnlockableError, match="dimension 5, but the embedding_dim setting is"
+        ):
             store.rebuild_memory_embeddings(
                 lambda texts: [np.ones(5, dtype=np.float32)] * len(texts)
             )
@@ -766,8 +768,18 @@ class TestRebuildKeepsMemories:
 
     def test_wrong_count_keeps_old_vectors(self, store, kept):
         dim = store._config.embedding_dim
-        with pytest.raises(ValueError, match="1 vectors for 3 memories"):
+        with pytest.raises(LibraryUnlockableError, match="1 vectors for 3 memories"):
             store.rebuild_memory_embeddings(lambda texts: [_unit_array(dim, 1)])
+        assert _vectors_by_text(store) == kept
+
+    def test_unreadable_memory_table_is_a_refusal(self, store, kept, monkeypatch):
+        def unreadable(self, *args, **kwargs):
+            raise OSError("table unreadable")
+
+        monkeypatch.setattr(type(store.open_table(MEMORIES_TABLE)), "search", unreadable)
+        with pytest.raises(LibraryUnlockableError, match="Cannot read the memory table"):
+            store.rebuild_memory_embeddings(lambda texts: [])
+        monkeypatch.undo()
         assert _vectors_by_text(store) == kept
 
     def test_embedder_failure_keeps_old_vectors(self, store, kept):

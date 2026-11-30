@@ -128,7 +128,7 @@ class ResetRefusedError(RuntimeError):
 
 
 class LibraryUnlockableError(RuntimeError):
-    """Raised when the data root cannot be locked or a table reset cannot be recorded."""
+    """Raised when the data root cannot be locked or a rebuild cannot reset or redo the memories."""
 
 
 class _NoHardLinksError(OSError):
