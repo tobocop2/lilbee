@@ -1814,15 +1814,18 @@ class TestPlaywrightBrowserCheck:
 class TestCrawlerEnvironmentPin:
     """Importing the crawler package pins the browser folder in the environment."""
 
-    def test_import_pins_the_folder_the_resolver_names(self, tmp_path):
-        """A fresh import with the variable unset pins the platform default folder."""
+    @staticmethod
+    def _pin_after_import(tmp_path: Path, preset: str | None) -> str:
+        """Import the crawler in a fresh process and return the pinned folder."""
         env = {key: value for key, value in os.environ.items() if key != "PLAYWRIGHT_BROWSERS_PATH"}
         env.update(
-            HOME=str(tmp_path),
-            USERPROFILE=str(tmp_path),
-            XDG_CACHE_HOME=str(tmp_path),
-            LOCALAPPDATA=str(tmp_path),
+            HOME=str(tmp_path / "home"),
+            USERPROFILE=str(tmp_path / "home"),
+            XDG_CACHE_HOME=str(tmp_path / "cache"),
+            LOCALAPPDATA=str(tmp_path / "local"),
         )
+        if preset is not None:
+            env["PLAYWRIGHT_BROWSERS_PATH"] = preset
         probe = "import os, lilbee.crawler; print(os.environ['PLAYWRIGHT_BROWSERS_PATH'])"
         result = subprocess.run(
             [sys.executable, "-c", probe],
@@ -1833,9 +1836,21 @@ class TestCrawlerEnvironmentPin:
             timeout=120,
             stdin=subprocess.DEVNULL,
         )
-        pinned = Path(result.stdout.strip())
-        assert pinned.name == "ms-playwright"
-        assert tmp_path in pinned.parents
+        return result.stdout.strip()
+
+    def test_import_pins_the_folder_the_resolver_names(self, tmp_path):
+        """A fresh import with the variable unset pins the exact platform default folder."""
+        if sys.platform == "darwin":
+            expected = tmp_path / "home" / "Library" / "Caches" / "ms-playwright"
+        elif sys.platform == "win32":
+            expected = tmp_path / "local" / "ms-playwright"
+        else:
+            expected = tmp_path / "cache" / "ms-playwright"
+        assert Path(self._pin_after_import(tmp_path, None)) == expected
+
+    def test_import_keeps_a_folder_the_user_already_set(self, tmp_path):
+        """A variable that is already set survives the import unchanged, not expanded."""
+        assert self._pin_after_import(tmp_path, "~/kept-browsers") == "~/kept-browsers"
 
 
 class TestSetupEventHelpers:
