@@ -39,6 +39,7 @@ from lilbee.wiki.citations import (
     ParsedCitation,
     parse_wiki_citations,
     resolve_multi_source_citations,
+    wiki_pages_in,
 )
 from lilbee.wiki.entity_extractor import EntityKind, ExtractedEntity
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
@@ -117,6 +118,7 @@ def generate_synthesis_page(
         log.warning("No chunks for synthesis topic %r, skipping", topic)
         return None
 
+    wiki_pages = wiki_pages_in(all_chunks)
     source_list = "\n".join(f"- {name}" for name in sorted(source_names))
     template = config.wiki_synthesis_prompt
     display_topic = clean_label_for_display(topic)
@@ -143,6 +145,7 @@ def generate_synthesis_page(
         provider=provider,
         store=store,
         config=config,
+        wiki_pages=wiki_pages,
         stats=stats,
     )
 
@@ -475,6 +478,7 @@ def generate_source_batch(
     overhead = max(
         len(render_for(entities, fmt, "", with_concepts=extract_concepts)) for fmt in BatchFormat
     )
+    wiki_pages = wiki_pages_in(chunks)
     budgeted = truncate_chunks_to_budget(chunks, config, overhead)
     chunks_text = chunks_to_text(budgeted)
     text, structured = _request_batch_sections(
@@ -506,6 +510,7 @@ def generate_source_batch(
         source_names=source_names,
         store=store,
         config=config,
+        wiki_pages=wiki_pages,
         source=source,
         written_concept_slugs=written_concept_slugs,
         drafts_dir=drafts_dir,
