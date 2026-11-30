@@ -266,9 +266,13 @@ def test_proof_the_npu_and_arc_are_not_run_so_auto_never_picks_openvino() -> Non
     assert not proof.is_proven("openvino")
 
 
-def test_s12_a_pack_for_the_engine_is_not_published_yet() -> None:
-    assert OPENVINO.pin_record()["platforms"] == {}
-    assert OPENVINO.pin_record()["sha256"] is None
+def test_s12_the_shipped_record_holds_the_openvino_pack_for_an_intel_linux_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("intel-core-ultra-linux"))
+    pin = OPENVINO.pin_record()
+    assert list(pin["platforms"]) == [_OPENVINO_CELL]
+    assert pin["sha256"] == "99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c"
 
 
 _OPENVINO_CELL = "linux-x86_64-openvino"
