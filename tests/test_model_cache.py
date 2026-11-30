@@ -240,10 +240,20 @@ class TestGetAvailableMemory:
         _smi_lists(monkeypatch, 8192, 24576)
         assert get_available_memory(1.0) == 8 * 1024**3
 
+    def test_windows_sizes_against_the_smallest_card(self, monkeypatch) -> None:
+        monkeypatch.setattr(platform, "system", lambda: "Windows")
+        _smi_lists(monkeypatch, 8192, 24576)
+        assert get_available_memory(1.0) == 8 * 1024**3
+
 
 class TestGetCardMemory:
     def test_an_unequal_fleet_reports_the_sum_and_the_largest_card(self, monkeypatch) -> None:
         monkeypatch.setattr(platform, "system", lambda: "Linux")
+        _smi_lists(monkeypatch, 8192, 24576)
+        assert get_card_memory(0.5) == CardMemory(fleet=16 * 1024**3, largest_card=12 * 1024**3)
+
+    def test_windows_reports_the_sum_and_the_largest_card(self, monkeypatch) -> None:
+        monkeypatch.setattr(platform, "system", lambda: "Windows")
         _smi_lists(monkeypatch, 8192, 24576)
         assert get_card_memory(0.5) == CardMemory(fleet=16 * 1024**3, largest_card=12 * 1024**3)
 
