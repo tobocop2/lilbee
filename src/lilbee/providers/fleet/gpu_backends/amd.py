@@ -29,6 +29,7 @@ _TOOL_ROCM_SMI = "rocm-smi"
 
 _AMD_SMI_ARGS = ("metric", "--usage", "--temperature", "--json")
 _AMD_SMI_LIST_ARGS = ("list", "--json")
+_AMD_SMI_STATIC_ARGS = ("static", "--asic", "--json")
 _ROCM_SMI_ARGS = (
     "--showuse",
     "--showmeminfo",
@@ -49,6 +50,7 @@ _ROCM_VRAM_USED_KEY = "VRAM Total Used Memory (B)"
 _ROCM_BUS_KEY = "PCI Bus"
 _ROCM_NAME_KEY = "Card Series"
 _AMD_SMI_BDF_KEY = "bdf"
+_AMD_SMI_NAME_KEY = "market_name"
 
 # amdgpu reports 100% busy whenever a compute context is resident, idle or not,
 # so power draw as a fraction of the board cap is the activity signal on AMD.
@@ -97,8 +99,9 @@ def cards() -> list[AmdCard]:
     if listed:
         return listed
     addresses = _amd_smi_addresses(run_smi(_TOOL_AMD_SMI, list(_AMD_SMI_LIST_ARGS), _TIMEOUT_S))
+    names = _amd_smi_names(run_smi(_TOOL_AMD_SMI, list(_AMD_SMI_STATIC_ARGS), _TIMEOUT_S))
     samples = _parse_amd_smi(_amd_smi_output(), None, addresses).values()
-    return [AmdCard("", s) for s in samples if s.pci is not None]
+    return [AmdCard(names.get(s.index, ""), s) for s in samples if s.pci is not None]
 
 
 def match_cards(devices: Sequence[_Named], listed: Sequence[AmdCard]) -> dict[int, AmdCard]:
@@ -137,6 +140,18 @@ def _amd_smi_addresses(raw: str) -> dict[int, PciAddress]:
         if index is not None and address is not None:
             addresses[index] = address
     return addresses
+
+
+def _amd_smi_names(raw: str) -> dict[int, str]:
+    """The product name of each card in ``amd-smi static --asic --json``, by the tool's index."""
+    names: dict[int, str] = {}
+    for item in _amd_smi_items(raw) or []:
+        asic = item.get("asic")
+        name = asic.get(_AMD_SMI_NAME_KEY) if isinstance(asic, dict) else None
+        index = extract_int(item, ("gpu",))
+        if index is not None and isinstance(name, str):
+            names[index] = name
+    return names
 
 
 def _amd_smi_output() -> str:
@@ -210,8 +225,14 @@ def _parse_amd_smi(
     return samples
 
 
-def _rocm_rows(raw: str) -> dict[int, dict[str, object]]:
-    """The per-card objects of rocm-smi JSON by the tool's card index, or {} on failure."""
+def _parse_rocm_smi(raw: str, indices: frozenset[int] | None) -> dict[int, UtilSample]:
+    """Parse rocm-smi JSON into UtilSample per index (all indices when ``None``), or {}.
+
+    utilization_pct is power draw as a percent of the board power cap when both
+    keys are present; the busy flag is the fallback for older rocm-smi output.
+    VRAM is parsed when the rocm-smi VRAM keys are present (byte values);
+    absent keys leave free_bytes/total_bytes as 0 (structural-fallback sentinel).
+    """
     if not raw:
         return {}
     try:
@@ -221,68 +242,66 @@ def _rocm_rows(raw: str) -> dict[int, dict[str, object]]:
     # rocm-smi --json emits {"card0": {...}, "card1": {...}} or {"GPU[0]": {...}}.
     if not isinstance(data, dict):
         return {}
-    rows = {parse_device_index(k): v for k, v in data.items() if isinstance(v, dict)}
-    return {i: v for i, v in rows.items() if i is not None}
-
-
-def _parse_rocm_smi(raw: str, indices: frozenset[int] | None) -> dict[int, UtilSample]:
-    """Parse rocm-smi JSON into UtilSample per index (all indices when ``None``), or {}.
-
-    utilization_pct is power draw as a percent of the board power cap when both
-    keys are present; the busy flag is the fallback for older rocm-smi output.
-    VRAM is parsed when the rocm-smi VRAM keys are present (byte values);
-    absent keys leave free_bytes/total_bytes as 0 (structural-fallback sentinel).
-    """
-    return {
-        index: _rocm_sample(index, row)
-        for index, row in _rocm_rows(raw).items()
-        if indices is None or index in indices
-    }
+    samples: dict[int, UtilSample] = {}
+    for key, val in data.items():
+        if not isinstance(val, dict):
+            continue
+        index = parse_device_index(key)
+        if index is None or (indices is not None and index not in indices):
+            continue
+        util = extract_int(val, ("GPU use (%)", "GPU_UTIL", "gfx_activity"))
+        power = extract_int(val, _ROCM_POWER_KEYS)
+        cap = extract_int(val, _ROCM_POWER_CAP_KEYS)
+        if power is not None and cap:
+            util = min(100, round(power * 100 / cap))
+        # Datacenter cards (MI300X) have no edge sensor; junction carries it.
+        temp = extract_int(
+            val,
+            (
+                "Temperature (Sensor edge) (C)",
+                "Temperature (Sensor junction) (C)",
+                "temp_edge",
+                "temp",
+            ),
+        )
+        # VRAM keys carry byte strings; parse when present.
+        total_b = extract_int(val, (_ROCM_VRAM_TOTAL_KEY,))
+        used_b = extract_int(val, (_ROCM_VRAM_USED_KEY,))
+        if total_b is not None:
+            free_b = max(total_b - (used_b or 0), 0)
+        else:
+            total_b = 0
+            free_b = 0
+        samples[index] = UtilSample(
+            index=index,
+            utilization_pct=util,
+            temperature_c=temp,
+            free_bytes=free_b,
+            total_bytes=total_b,
+            pci=read_pci(val.get(_ROCM_BUS_KEY)),
+        )
+    return samples
 
 
 def _rocm_cards(raw: str) -> list[AmdCard]:
     """The cards of rocm-smi JSON that printed a bus address, with their product names."""
-    rows = _rocm_rows(raw)
-    return [
-        AmdCard(str(row.get(_ROCM_NAME_KEY, "")), sample)
-        for index, row in rows.items()
-        if (sample := _rocm_sample(index, row)).pci is not None
-    ]
+    names = _rocm_names(raw)
+    samples = _parse_rocm_smi(raw, None).values()
+    return [AmdCard(names.get(s.index, ""), s) for s in samples if s.pci is not None]
 
 
-def _rocm_sample(index: int, val: dict[str, object]) -> UtilSample:
-    """One card's reading from its rocm-smi object."""
-    util = extract_int(val, ("GPU use (%)", "GPU_UTIL", "gfx_activity"))
-    power = extract_int(val, _ROCM_POWER_KEYS)
-    cap = extract_int(val, _ROCM_POWER_CAP_KEYS)
-    if power is not None and cap:
-        util = min(100, round(power * 100 / cap))
-    # Datacenter cards (MI300X) have no edge sensor; junction carries it.
-    temp = extract_int(
-        val,
-        (
-            "Temperature (Sensor edge) (C)",
-            "Temperature (Sensor junction) (C)",
-            "temp_edge",
-            "temp",
-        ),
-    )
-    # VRAM keys carry byte strings; parse when present.
-    total_b = extract_int(val, (_ROCM_VRAM_TOTAL_KEY,))
-    used_b = extract_int(val, (_ROCM_VRAM_USED_KEY,))
-    if total_b is not None:
-        free_b = max(total_b - (used_b or 0), 0)
-    else:
-        total_b = 0
-        free_b = 0
-    return UtilSample(
-        index=index,
-        utilization_pct=util,
-        temperature_c=temp,
-        free_bytes=free_b,
-        total_bytes=total_b,
-        pci=read_pci(val.get(_ROCM_BUS_KEY)),
-    )
+def _rocm_names(raw: str) -> dict[int, str]:
+    """The product name of each card in rocm-smi JSON, by the tool's card index."""
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    rows = data.items() if isinstance(data, dict) else ()
+    return {
+        i: str(v[_ROCM_NAME_KEY])
+        for k, v in rows
+        if isinstance(v, dict) and _ROCM_NAME_KEY in v and (i := parse_device_index(k)) is not None
+    }
 
 
 def _amd_smi_samples(indices: frozenset[int]) -> dict[int, UtilSample]:
