@@ -110,7 +110,7 @@ def match_cards(
     Every listed card counts, with or without an address or a name. A device with an address in
     *addresses* pairs with the one card that prints it. The others pair with a card when each
     is the only one the other matches by name. When the tool lists as many cards as the engine
-    has devices and one of each is left, they pair.
+    has devices and one of each is left, they pair. A card two devices claim goes to neither.
     """
     return {i: listed[row] for i, row in _pairs(devices, listed, addresses or {}).items()}
 
@@ -172,6 +172,7 @@ def _pairs(
     return pairs
 
 
+_PLACEHOLDER = "unknown"
 _BRACKETED = re.compile(r"\[(.+)\]")
 _RADV_SUFFIX = re.compile(r" \(RADV [A-Z0-9_]+(?: \(LLVM [0-9.]+\))?\)$")
 
@@ -196,8 +197,14 @@ def _ends_with_words(text: str, tail: str) -> bool:
 
 
 def _same_card(engine_name: str, tool_name: str) -> bool:
-    """Whether the tool name lists the engine name: equal keys, or a later alternative ends it."""
-    ours, theirs = _name_keys(_RADV_SUFFIX.sub("", engine_name)), _name_keys(tool_name)
+    """Whether the tool name lists the engine name: equal keys, or a later alternative ends it.
+
+    A device name that says no card (first word ``unknown``) lists no card.
+    """
+    ours = [
+        k for k in _name_keys(_RADV_SUFFIX.sub("", engine_name)) if k.split()[0] != _PLACEHOLDER
+    ]
+    theirs = _name_keys(tool_name)
     return any(a == b for a in ours for b in theirs) or any(
         _ends_with_words(a, b) for a in ours for b in theirs[1:]
     )
