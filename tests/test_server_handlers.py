@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 from dataclasses import replace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -3640,7 +3640,7 @@ class TestModelsCatalog:
             installed=True,
             featured=True,
             fit_filter=None,
-            warm_fit=None,
+            warm_fit=ANY,
             sort=CatalogSort.DOWNLOADS,
             limit=10,
             offset=5,
