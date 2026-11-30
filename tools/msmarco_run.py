@@ -28,13 +28,14 @@ TOP_K = 100
 
 
 class Arm(NamedTuple):
-    """One run: its name and the prefix put before each query."""
+    """One run: its name, the prefix put before each query and the field that ranks it."""
 
     name: str
     prefix: str
+    score_field: str
 
 
-ARMS = (Arm("vec", "vec: "), Arm("rerank", ""))
+ARMS = (Arm("vec", "vec: ", "score"), Arm("rerank", "", "rerank_score"))
 
 Searcher = Callable[[str], list[dict[str, Any]]]
 
@@ -44,19 +45,23 @@ def passage_id(source: str) -> str:
     return Path(source).stem
 
 
-def run_lines(query_id: str, results: Sequence[dict[str, Any]], run_name: str) -> list[str]:
-    """TREC run lines for one query. A passage keeps its best-ranked chunk only."""
+def row_score(result: dict[str, Any], field: str) -> float:
+    """The ranking score of a result: *field* when the row has it, else the fused ``score``."""
+    return result[field] if field in result else result["score"]
+
+
+def run_lines(query_id: str, results: Sequence[dict[str, Any]], arm: Arm) -> list[str]:
+    """TREC run lines for one query, best score first. A passage keeps its best chunk only."""
+    ranked = sorted(results, key=lambda r: row_score(r, arm.score_field), reverse=True)
     lines: list[str] = []
     seen: set[str] = set()
-    for result in results:
+    for result in ranked:
         pid = passage_id(result["source"])
         if pid in seen:
             continue
         seen.add(pid)
-        score = result.get("relevance_score")
-        if score is None:
-            score = -result["distance"]
-        lines.append(f"{query_id} Q0 {pid} {len(lines) + 1} {score:.6f} {run_name}")
+        score = row_score(result, arm.score_field)
+        lines.append(f"{query_id} Q0 {pid} {len(lines) + 1} {score:.6f} {arm.name}")
     return lines
 
 
@@ -72,14 +77,12 @@ def lilbee_search(query: str) -> list[dict[str, Any]]:
     return json.loads(proc.stdout)["results"]
 
 
-def write_run(
-    queries: Iterable[Any], arm: Arm, searcher: Searcher, out_dir: Path
-) -> Path:
+def write_run(queries: Iterable[Any], arm: Arm, searcher: Searcher, out_dir: Path) -> Path:
     """Write the gzip run file of *arm* into *out_dir* and return its path."""
     path = out_dir / f"run.{arm.name}.trec.gz"
     with gzip.open(path, "wt", encoding="utf-8") as fh:
         for query in queries:
-            for line in run_lines(query.query_id, searcher(arm.prefix + query.text), arm.name):
+            for line in run_lines(query.query_id, searcher(arm.prefix + query.text), arm):
                 fh.write(line + "\n")
     return path
 
