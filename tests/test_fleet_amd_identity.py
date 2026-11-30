@@ -1,4 +1,4 @@
-"""An AMD reading joins an engine device by the card's name and the card count, never by card number."""
+"""An AMD reading joins an engine device by card name and card count, never by card number."""
 
 from __future__ import annotations
 
@@ -243,6 +243,19 @@ class TestTheReadingFollowsTheCardName:
 
 
 class TestTheToolIsAskedForTheBusAndTheName:
+    def test_a_bus_that_is_not_an_address_leaves_the_card_without_one(self, tools) -> None:
+        tools["rocm-smi"] = _cards(_row(70, 66, "N/A", _6600_NAME), _row(20, 50, "x", _XTX_NAME))
+        assert [(c.name, c.sample.pci) for c in amd_mod.cards()] == [
+            (_6600_NAME, None),
+            (_XTX_NAME, None),
+        ]
+
+    def test_a_bdf_that_is_not_an_address_leaves_the_card_without_one(self, tools) -> None:
+        tools.clear()
+        tools["amd-smi list"] = json.dumps([{"gpu": 0, "bdf": "N/A"}, {"gpu": 1, "bdf": 7}])
+        tools["amd-smi metric"] = _AMD_METRIC
+        assert [c.sample.pci for c in amd_mod.cards()] == [None, None, None]
+
     def test_the_card_list_carries_the_bus_and_the_name_of_each_card(self, tools) -> None:
         assert [(c.name, c.sample.pci) for c in amd_mod.cards()] == [
             (_6600_NAME, _6600),
