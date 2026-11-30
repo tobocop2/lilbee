@@ -83,7 +83,6 @@ def _row(source: str, **fields: float) -> dict:
 
 
 VEC = run_tool.ARMS[0]
-RERANK = run_tool.ARMS[1]
 
 
 class TestRunLines:
@@ -96,37 +95,38 @@ class TestRunLines:
         assert run_tool.passage_id("06949/6949140.txt") == "6949140"
         assert run_tool.passage_id("00001/1000.txt") == "1000"
 
-    def test_rerank_arm_scores_by_rerank_score_in_reranked_order(self) -> None:
+    def test_rows_keep_search_order_with_a_strictly_decreasing_score(self) -> None:
         results = [
-            _row("00000/1.txt", distance=0.1, score=0.8, rerank_score=0.2),
             _row("00000/2.txt", distance=0.5, score=0.6, rerank_score=0.9),
+            _row("00000/1.txt", distance=0.1, score=0.8, rerank_score=0.2),
         ]
-        assert run_tool.run_lines("42", results, RERANK) == [
-            "42 Q0 2 1 0.900000 rerank",
-            "42 Q0 1 2 0.200000 rerank",
+        assert run_tool.run_lines("42", results, "rerank") == [
+            "42 Q0 2 1 1.000000 rerank",
+            "42 Q0 1 2 0.500000 rerank",
         ]
 
-    def test_vec_arm_scores_by_score_not_rerank_score(self) -> None:
-        results = [_row("00000/7.txt", distance=0.2, score=0.8, rerank_score=0.1)]
-        assert run_tool.run_lines("1", results, VEC) == ["1 Q0 7 1 0.800000 vec"]
+    def test_rows_past_the_rerank_pool_stay_after_reranked_rows(self) -> None:
+        results = [
+            _row("00000/1.txt", score=0.5, rerank_score=0.9),
+            _row("00000/2.txt", score=0.4, rerank_score=0.8),
+            _row("00000/3.txt", score=0.99),
+        ]
+        lines = run_tool.run_lines("1", results, "rerank")
+        by_score = sorted(lines, key=lambda line: float(line.split()[4]), reverse=True)
+        assert [line.split()[2] for line in by_score] == ["1", "2", "3"]
 
-    def test_row_without_distance_or_rerank_score_uses_score(self) -> None:
+    def test_row_without_distance_or_rerank_score_is_listed(self) -> None:
         results = [_row("00000/3.txt", bm25_score=3.0, score=0.7)]
-        assert run_tool.run_lines("1", results, RERANK) == ["1 Q0 3 1 0.700000 rerank"]
+        assert run_tool.run_lines("1", results, "rerank") == ["1 Q0 3 1 1.000000 rerank"]
 
-    def test_zero_score_is_kept(self) -> None:
-        results = [_row("00000/3.txt", score=0.5, rerank_score=0.0)]
-        assert run_tool.run_lines("1", results, RERANK) == ["1 Q0 3 1 0.000000 rerank"]
-
-    @pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 2, 0)])
-    def test_dedupe_keeps_best_chunk_whatever_the_row_order(self, order: tuple[int, ...]) -> None:
+    def test_dedupe_keeps_the_first_row_of_a_passage(self) -> None:
         rows = [
-            _row("00000/7.txt", score=0.3, rerank_score=0.3),
             _row("00000/7.txt", score=0.9, rerank_score=0.9),
             _row("00000/999.txt", score=0.5, rerank_score=0.5),
+            _row("00000/7.txt", score=0.3, rerank_score=0.3),
         ]
-        lines = run_tool.run_lines("1", [rows[i] for i in order], RERANK)
-        assert lines == ["1 Q0 7 1 0.900000 rerank", "1 Q0 999 2 0.500000 rerank"]
+        lines = run_tool.run_lines("1", rows, "rerank")
+        assert [line.split()[2:4] for line in lines] == [["7", "1"], ["999", "2"]]
 
 
 class TestWriteRun:

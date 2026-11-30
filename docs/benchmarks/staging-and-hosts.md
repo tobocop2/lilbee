@@ -162,9 +162,11 @@ uv run tools/msmarco_run.py <out-dir>
 For each query and each arm, the script calls the command above. It writes the
 TREC run file lines (query id, `Q0`, passage id, rank, score, run name) to
 `run.vec.trec.gz` and `run.rerank.trec.gz`. A passage that returns more than one
-chunk keeps its best-scoring chunk only. The score is `score` for the dense arm
-and `rerank_score` for the full pipeline. Add `--limit <n>` to use the first `n`
-queries. Add `--score` to print MRR@10 of each run, computed by ir_measures.
+chunk keeps its first row only. The rows stay in the order that `lilbee search`
+returns them, and the score column is 1 divided by the rank, so a scorer that
+sorts by score sees the order of the product. Add `--limit <n>` to use the first
+`n` queries. Add `--score` to print MRR@10 of each run, computed by ir_measures.
+The repository tests check the MRR@10 call only where ir_measures is installed.
 
 The `--top-k` option stops at 100. A larger value gives 100 results.
 
