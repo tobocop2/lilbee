@@ -2554,6 +2554,11 @@ class TestSetupCrawlerRoutes:
         assert body["component"] == "chromium"
         assert "browsers_path" in body
 
+    def test_status_reports_the_folder_the_resolver_names(self, tmp_path, monkeypatch, client):
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "chosen-browsers"))
+        body = client.get("/setup/crawler/status").json()
+        assert body["browsers_path"] == str(tmp_path / "chosen-browsers")
+
     @mock.patch("lilbee.server.routes.setup.chromium_installed", return_value=False)
     def test_status_when_missing(self, _mock, client):
         resp = client.get("/setup/crawler/status")

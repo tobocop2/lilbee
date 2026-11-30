@@ -1811,6 +1811,33 @@ class TestPlaywrightBrowserCheck:
         assert _browsers_cache_path() == tmp_path / "AppData" / "Local" / "ms-playwright"
 
 
+class TestCrawlerEnvironmentPin:
+    """Importing the crawler package pins the browser folder in the environment."""
+
+    def test_import_pins_the_folder_the_resolver_names(self, tmp_path):
+        """A fresh import with the variable unset pins the platform default folder."""
+        env = {key: value for key, value in os.environ.items() if key != "PLAYWRIGHT_BROWSERS_PATH"}
+        env.update(
+            HOME=str(tmp_path),
+            USERPROFILE=str(tmp_path),
+            XDG_CACHE_HOME=str(tmp_path),
+            LOCALAPPDATA=str(tmp_path),
+        )
+        probe = "import os, lilbee.crawler; print(os.environ['PLAYWRIGHT_BROWSERS_PATH'])"
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=120,
+            stdin=subprocess.DEVNULL,
+        )
+        pinned = Path(result.stdout.strip())
+        assert pinned.name == "ms-playwright"
+        assert tmp_path in pinned.parents
+
+
 class TestSetupEventHelpers:
     """bb-wq8g: _emit_setup_start / _emit_setup_done no-op when callback is None."""
 
