@@ -216,15 +216,15 @@ _VULKAN_INTEL = (
 )
 
 
-def test_vulkan_intel_device_routes_to_intel_util() -> None:
-    """A Vulkan device named Intel dispatches to the Intel (SYCL) util backend."""
+def test_vulkan_intel_device_reads_nothing_until_its_reader_prints_an_address() -> None:
+    """A Vulkan number names no card of the Intel tools, so no sample is asked for."""
     live = {0: _sample(0, util=77)}
     with patch("lilbee.providers.fleet.gpu_stats.resolve_backend") as mock_resolve:
         mock_resolve.return_value.sample.return_value = live
         result = probe_gpu_stats(_VULKAN_INTEL)
-    mock_resolve.assert_called_once_with("SYCL")
-    assert result[0].utilization_pct == 77
-    # structural VRAM is kept (the util backend reports 0/0 for an iGPU)
+    mock_resolve.return_value.sample.assert_not_called()
+    assert result[0].utilization_pct is None
+    # structural VRAM is kept
     assert result[0].total_bytes == 12 * 1024 * MIB
 
 
@@ -265,10 +265,11 @@ def test_intel_util_hint_missing_util_returns_hint(monkeypatch: pytest.MonkeyPat
     assert intel_util_hint([dev], {0: GpuStat(0, None, 0, 0)}) == _GRANT_HINT
 
 
-def test_intel_util_hint_vulkan_intel_routes_to_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_intel_util_hint_silent_for_vulkan_intel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No tool can read a Vulkan device yet, so installing one would not help."""
     _hint(monkeypatch, _GRANT_HINT)
     dev = FleetDevice("Vulkan", 0, "Intel(R) UHD Graphics", 0, 0)
-    assert intel_util_hint([dev], {0: GpuStat(0, None, 0, 0)}) == _GRANT_HINT
+    assert intel_util_hint([dev], {0: GpuStat(0, None, 0, 0)}) is None
 
 
 def test_intel_util_hint_silent_when_util_present(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -71,12 +71,11 @@ def test_parse_smi_output_four_column_row_is_skipped() -> None:
     assert _parse_smi_output("0, 37, 3536, 46068\n") == {}
 
 
-def test_card_count_counts_rows_whose_memory_did_not_read(
+def test_a_stats_row_whose_memory_did_not_read_is_dropped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     csv = "0, 37, 61, 100, 46068, 0000:00:00.0\n1, 12, 61, [N/A], [N/A], 0000:01:00.0\nbad row\n"
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
-    assert nvidia_mod.card_count() == 2
     assert list(nvidia_mod._cache.stats()) == [0]
 
 
@@ -85,26 +84,7 @@ def test_a_stats_row_whose_index_does_not_read_names_no_card(
 ) -> None:
     csv = "0, 37, 61, 100, 46068, 0000:00:00.0\n[N/A], 12, 61, 100, 46068, 0000:0f:00.0\n"
     monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: csv))
-    assert nvidia_mod.card_count() == 1
     assert list(nvidia_mod._cache.stats()) == [0]
-
-
-def test_card_count_is_zero_when_smi_cannot_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(nvidia_mod, "run_tool", prints(lambda *_a, **_k: ""))
-    assert nvidia_mod.card_count() == 0
-
-
-def test_card_count_and_stats_share_one_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = {"n": 0}
-
-    def _count(*_a: object, **_k: object) -> str:
-        calls["n"] += 1
-        return "0, 30, 61, 100, 46068, 0000:00:00.0\n"
-
-    monkeypatch.setattr(nvidia_mod, "run_tool", prints(_count))
-    nvidia_mod.card_count()
-    NvidiaBackend().sample(frozenset({0}))
-    assert calls["n"] == 1
 
 
 def test_a_slow_probe_does_not_age_its_own_entry(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -896,7 +876,6 @@ class TestNonZeroExit:
 
     def test_the_stats_probe_keeps_its_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(nvidia_mod, "run_tool", _exits(255, _TWO_STATS))
-        assert nvidia_mod.card_count() == 2
         assert sorted(nvidia_mod._cache.stats()) == [0, 1]
 
     def test_a_new_stats_cache_keeps_the_rows_of_a_failed_run(
@@ -904,7 +883,6 @@ class TestNonZeroExit:
     ) -> None:
         monkeypatch.setattr(nvidia_mod, "run_tool", _exits(255, _TWO_STATS))
         fresh = SmiCache()
-        assert fresh.cards() == 2
         assert sorted(fresh.stats()) == [0, 1]
 
     def test_one_warning_names_the_exit_code(
@@ -941,7 +919,6 @@ class TestNonZeroExit:
         monkeypatch.setattr(nvidia_mod, "run_tool", _exits(255, _DRIVER_ERROR))
         assert nvidia_mod.cards() == []
         assert nvidia_mod.card_rows() == 0
-        assert nvidia_mod.card_count() == 0
 
     def test_a_timeout_reports_no_cards(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(nvidia_mod, "run_tool", _exits(None, _TWO_CARDS))
@@ -987,7 +964,6 @@ class TestNonZeroExit:
     def test_a_gap_in_the_stats_rows_counts_no_card(self, monkeypatch: pytest.MonkeyPatch) -> None:
         gap = _TWO_STATS.replace("1, 12", "2, 12")
         monkeypatch.setattr(nvidia_mod, "run_tool", _exits(255, gap))
-        assert nvidia_mod.card_count() == 0
         assert nvidia_mod._cache.stats() == {}
 
     @pytest.mark.parametrize(
@@ -1023,7 +999,6 @@ class TestNonZeroExit:
         self, monkeypatch: pytest.MonkeyPatch, printed: str
     ) -> None:
         monkeypatch.setattr(nvidia_mod, "run_tool", _exits(255, printed))
-        assert nvidia_mod.card_count() == 0
         assert nvidia_mod._cache.stats() == {}
 
     def test_a_gap_after_an_exit_zero_is_not_this_probes_rule(
@@ -1057,5 +1032,6 @@ class TestNonZeroExit:
         monkeypatch.setattr(nvidia_mod, "run_tool", _exits(code, _TWO_CARDS))
         assert (nvidia_mod.cards(), nvidia_mod.card_rows()) == ([], 0)
         assert nvidia_mod.host_facts() is None
+        nvidia_mod._cache.reset()
         monkeypatch.setattr(nvidia_mod, "run_tool", _exits(code, _TWO_STATS))
-        assert nvidia_mod.card_count() == 0
+        assert nvidia_mod._cache.stats() == {}

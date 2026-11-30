@@ -153,32 +153,24 @@ class _Probe:
 
 
 class SmiCache:
-    """Utilization and card count from one shared nvidia-smi probe, parsed once per probe."""
+    """Utilization from one shared nvidia-smi probe, parsed once per probe."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._probe = _Probe(_STATS_ARGS, _CACHE_TTL_S, _FIELDS)
         self._parsed_from: Reading | None = None
         self._value: dict[int, UtilSample] = {}
-        self._cards = 0
 
     def stats(self) -> dict[int, UtilSample]:
         with self._lock:
             self._refresh()
             return self._value
 
-    def cards(self) -> int:
-        """Rows with an index in the last probe, whether or not their memory read."""
-        with self._lock:
-            self._refresh()
-            return self._cards
-
     def _refresh(self) -> None:
         reading = self._probe.read()
         if reading is self._parsed_from:
             return
         self._value = _parse_smi_output(reading.out)
-        self._cards = sum(1 for _ in _rows(reading.out, _FIELDS))
         self._parsed_from = reading
 
     def reset(self) -> None:
@@ -285,11 +277,6 @@ class NvidiaBackend:
 def samples_by_address() -> dict[PciAddress, UtilSample]:
     """Each reading the shared probe printed with a bus address, keyed by that address."""
     return {s.pci: s for s in _cache.stats().values() if s.pci is not None}
-
-
-def card_count() -> int:
-    """Cards the driver shows, from the cached nvidia-smi probe; 0 when it cannot run."""
-    return _cache.cards()
 
 
 def cards() -> list[NvidiaCard]:
