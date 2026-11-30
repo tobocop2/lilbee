@@ -125,6 +125,7 @@ _PROFILE = RequestProfile(
     batch_overflow=re.compile(r"(?!)"),
     unreadable_embedding_hint="mistral.rs answers embeddings as lists of floats.",
     reasoning_field="reasoning_content",
+    applies_file_sampling=False,
 )
 
 

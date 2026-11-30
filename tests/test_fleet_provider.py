@@ -1230,6 +1230,32 @@ def test_adopt_group_gives_each_client_its_engine_request_profile(monkeypatch) -
     assert captured["profile"] is sentinel
 
 
+def test_adopt_group_gives_a_chat_client_the_model_files_sampling(monkeypatch) -> None:
+    launch = _fake_launch(WorkerRole.CHAT)
+    captured: dict[str, object] = {}
+
+    def _capture(_endpoint, _model, **kw):
+        captured["file_sampling"] = kw.get("file_sampling")
+        return _fake_client()
+
+    monkeypatch.setattr(prov_mod, "SwapManager", lambda _data_dir, _group: _FakeSwap())
+    monkeypatch.setattr(prov_mod, "LlamaServerClient", _capture)
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda role: "m" if role is WorkerRole.CHAT else ""
+    )
+    monkeypatch.setattr(
+        planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
+    )
+    monkeypatch.setattr(
+        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+    )
+    monkeypatch.setattr(
+        prov_mod, "_file_sampling_of", lambda _profile, _role, _launch: {"temperature": 0.05}
+    )
+    FleetProvider()._ensure_fleet()
+    assert captured["file_sampling"] == {"temperature": 0.05}
+
+
 def test_adopt_group_logs_the_embed_window_warning(monkeypatch) -> None:
     """Every serving process passes through adoption, so the window check fires there."""
     launch = _fake_launch(WorkerRole.EMBED)
