@@ -34,7 +34,6 @@ from lilbee.providers.base import (
     StreamFinish,
     ToolCall,
     ToolCallDelta,
-    byte_token_estimate,
     require_role_ref,
 )
 from lilbee.providers.key_check import provider_api_key_in_use
@@ -53,6 +52,7 @@ from lilbee.providers.sdk_backend import (
     RerankRequest,
 )
 from lilbee.providers.server_registry import RerankWire, ServerRoute, check_role
+from lilbee.providers.tokens import fallback_tokens
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.daemon_call import DaemonCall
 
@@ -153,13 +153,13 @@ class SdkLLMProvider(LLMProvider):
         raise NotImplementedError("SDK backends have no tokenizer for chat prompt counts")
 
     def estimate_chat_tokens(self, text: str, *, model: str | None = None) -> int:
-        """Count *text* with the model's own tokenizer where the SDK has one, else in bytes."""
+        """Count *text* with the model's own tokenizer where the SDK has one, else estimate."""
         ref = parse_model_ref(require_role_ref(model or cfg.chat_model, WorkerRole.CHAT))
         try:
             return self._backend.count_chat_tokens(ref, text)
         except (NotImplementedError, ProviderError):
-            log.debug("No tokenizer count for %s; counting bytes", ref.for_display(), exc_info=True)
-            return byte_token_estimate(text)
+            log.debug("No tokenizer count for %s; estimating", ref.for_display(), exc_info=True)
+            return fallback_tokens(text)
 
     @overload
     def chat(

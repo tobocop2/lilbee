@@ -34,6 +34,7 @@ from lilbee.data.types import (
 from lilbee.providers.base import aux_options
 from lilbee.providers.engine_params import INPUT_HEADROOM_TOKENS
 from lilbee.providers.model_ref import parse_model_ref
+from lilbee.providers.tokens import fallback_chars
 from lilbee.retrieval.embedding_profiles import resolve_embedding_profile
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.runtime.progress import (
@@ -45,7 +46,6 @@ from lilbee.runtime.progress import (
     noop_callback,
 )
 
-from .backends.tokenizer import FALLBACK_CHARS_PER_TOKEN
 from .backends.vision_ocr import backend_options_for, ocr_request
 from .batch import active_extract_batcher
 from .chunk import (
@@ -175,7 +175,7 @@ def _head_budget() -> _HeadBudget:
     config = active_config()
     prefix = resolve_embedding_profile(config.embedding_model).doc_prefix
     if config.embedding_model and parse_model_ref(config.embedding_model).is_remote:
-        longest_chunk = config.chunk_size * FALLBACK_CHARS_PER_TOKEN
+        longest_chunk = fallback_chars(config.chunk_size)
         return _HeadBudget(embed_char_budget(config) - len(prefix) - 1 - longest_chunk, len)
     full = config.chunk_size + INPUT_HEADROOM_TOKENS
     window = get_services().provider.embed_token_cap()

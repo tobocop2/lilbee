@@ -227,6 +227,23 @@ class TestOffLoopCallsKeepTheirArguments:
         assert (cfg.documents_dir / "note.md").read_bytes() == content
 
 
+class TestWindowingAfterAFailedCompactionStaysOffTheLoop:
+    """The windowing fallback asks the engine for a count, so it runs on a worker thread."""
+
+    async def test_the_fallback_window_runs_off_the_loop(self, services):
+        threads: list[int] = []
+        with (
+            patch.object(rag_handlers, "_compaction_pending", return_value=True),
+            patch.object(rag_handlers, "_manage_history", side_effect=RuntimeError("boom")),
+            patch.object(
+                rag_handlers, "prompt_history", side_effect=_recording(threads, returns=[])
+            ),
+        ):
+            frames = [f async for f in rag_handlers._context_management_frames([], "", "s1")]
+        assert frames[-1] == ([], None)
+        _assert_off_the_loop(threads, 1)
+
+
 class TestChatSummaryPersistStaysOffTheLoop:
     """A fresh compaction summary is saved to the session store on a worker thread."""
 

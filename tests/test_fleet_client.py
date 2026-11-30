@@ -4630,6 +4630,17 @@ def test_embed_without_tokenize_route_truncates_by_characters() -> None:
     assert sent == ["x" * 12]
 
 
+def test_embed_without_tokenize_route_cuts_multibyte_text_by_bytes() -> None:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.extend(json.loads(request.content)["input"])
+        return httpx.Response(200, json=_embed_body([[0.5]]))
+
+    _no_route_client(handler, cap=4).embed(["日" * 100])
+    assert sent == ["日" * 4]
+
+
 def test_embed_without_tokenize_route_keeps_input_within_cap() -> None:
     sent: list[str] = []
 

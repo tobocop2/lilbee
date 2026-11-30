@@ -217,6 +217,25 @@ def _serve_never_ends_the_test_process(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _empty_token_cache() -> Generator[None]:
+    """Start each test with no cached engine token count, so a reused provider id never hits."""
+    from lilbee.providers.tokens import token_cache
+
+    token_cache.clear()
+    yield
+
+
+@pytest.fixture
+def counting_engine() -> Generator[MagicMock]:
+    """A mock provider installed as the active one; set its ``count_chat_text_tokens`` answer."""
+    from lilbee.app.services import services_scope
+
+    provider = MagicMock()
+    with services_scope(make_mock_services(provider=provider)):
+        yield provider
+
+
+@pytest.fixture(autouse=True)
 def _no_real_browser(monkeypatch):
     """Stop a test from opening a page on the machine that runs the suite."""
     monkeypatch.setattr("webbrowser.open", MagicMock())
@@ -1246,7 +1265,7 @@ def _default_provider_mock():
     every downstream string consumer (regex, ``strip()``, etc.). Tests that
     care about the chat output override the return value explicitly.
     """
-    from lilbee.providers.base import ChatResult, FinishReason, LLMProvider, byte_token_estimate
+    from lilbee.providers.base import ChatResult, FinishReason, LLMProvider
 
     provider = MagicMock(spec=LLMProvider)
     provider.chat.return_value = ChatResult(text="", tool_calls=(), finish_reason=FinishReason.STOP)
@@ -1268,8 +1287,8 @@ def _default_provider_mock():
     # Retrieval budgets with the chat tokenizer when it answers; None keeps the character rule.
     provider.count_chat_text_tokens.return_value = None
     # The count route's estimate reads an int from here; the default counts bytes.
-    provider.estimate_chat_tokens.side_effect = lambda text, *, model=None: byte_token_estimate(
-        text
+    provider.estimate_chat_tokens.side_effect = lambda text, *, model=None: len(
+        text.encode("utf-8")
     )
     provider.health_warnings.return_value = []
     # warm_progress feeds the /api/warm/stream handler (WarmProgress | None);

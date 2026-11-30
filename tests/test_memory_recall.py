@@ -6,8 +6,8 @@ import numpy as np
 
 from lilbee.core.config import cfg
 from lilbee.data.store import LOCAL_OWNER, MemoryKind, MemoryRow, MemorySource
+from lilbee.providers.tokens import fallback_tokens
 from lilbee.retrieval.query import Searcher
-from lilbee.retrieval.query.history_window import estimate_text_tokens
 from lilbee.retrieval.query.memory import (
     MEMORY_BLOCK_FOOTER,
     MEMORY_BLOCK_HEADER,
@@ -34,15 +34,6 @@ def _searcher(store: MagicMock, embedder: MagicMock) -> Searcher:
     return Searcher(cfg, MagicMock(), store, embedder, MagicMock(), MagicMock())
 
 
-class TestEstimateTextTokens:
-    def test_floor_is_one(self):
-        assert estimate_text_tokens("") == 1
-        assert estimate_text_tokens("abc") == 1
-
-    def test_char_over_four(self):
-        assert estimate_text_tokens("a" * 40) == 10
-
-
 class TestFormatMemoryBlock:
     def test_empty_when_nothing(self):
         assert format_memory_block([], [], 512) == ""
@@ -60,9 +51,9 @@ class TestFormatMemoryBlock:
         facts = [_mem("f" * 80)]
         # Budget fits exactly the framing + the preference line, so the fact overflows.
         budget = (
-            estimate_text_tokens(MEMORY_BLOCK_HEADER)
-            + estimate_text_tokens(MEMORY_BLOCK_FOOTER)
-            + estimate_text_tokens("- " + "p" * 80)
+            fallback_tokens(MEMORY_BLOCK_HEADER)
+            + fallback_tokens(MEMORY_BLOCK_FOOTER)
+            + fallback_tokens("- " + "p" * 80)
         )
         block = format_memory_block(prefs, facts, budget)
         assert "p" * 80 in block
@@ -75,9 +66,9 @@ class TestFormatMemoryBlock:
         """The footer is appended unconditionally, so it has to be budgeted:
         otherwise the rendered block overruns the budget it was given."""
         prefs = [_mem("p" * 80, MemoryKind.PREFERENCE)]
-        budget = estimate_text_tokens(MEMORY_BLOCK_HEADER) + estimate_text_tokens("- " + "p" * 80)
+        budget = fallback_tokens(MEMORY_BLOCK_HEADER) + fallback_tokens("- " + "p" * 80)
         block = format_memory_block(prefs, [], budget)
-        assert estimate_text_tokens(block) <= budget
+        assert fallback_tokens(block) <= budget
 
     def test_one_oversized_preference_does_not_block_every_fact(self):
         """'Preferences claim the budget first; facts fill the remainder' --
@@ -85,7 +76,7 @@ class TestFormatMemoryBlock:
         fill and strand every fact behind it."""
         prefs = [_mem("p" * 4000, MemoryKind.PREFERENCE)]
         facts = [_mem("uses rust")]
-        budget = estimate_text_tokens(MEMORY_BLOCK_HEADER) + 200
+        budget = fallback_tokens(MEMORY_BLOCK_HEADER) + 200
         block = format_memory_block(prefs, facts, budget)
         assert "uses rust" in block
 

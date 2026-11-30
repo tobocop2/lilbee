@@ -553,13 +553,22 @@ class TestRoutingProvider:
         assert rp.estimate_chat_tokens("some text") == 9
         mock_llama.estimate_chat_tokens.assert_called_once_with("some text", model=None)
 
-    def test_the_default_estimate_counts_utf8_bytes(self) -> None:
-        """No token encodes fewer than one byte, so the default never reads low."""
+    def test_the_default_estimate_falls_back_when_there_is_no_tokenize_route(self) -> None:
         from lilbee.providers.base import LLMProvider
+        from lilbee.providers.tokens import fallback_tokens
 
         class _Bare(LLMProvider): ...
 
-        assert _Bare().estimate_chat_tokens("héllo", model="any/model") == len("héllo".encode())
+        assert _Bare().estimate_chat_tokens("héllo", model="any/model") == fallback_tokens("héllo")
+
+    def test_the_default_estimate_asks_the_chat_tokenize_route(self) -> None:
+        from lilbee.providers.base import LLMProvider
+
+        class _Counting(LLMProvider):
+            def count_chat_text_tokens(self, text: str) -> int | None:
+                return 42
+
+        assert _Counting().estimate_chat_tokens("héllo") == 42
 
     def test_local_ref_never_falls_through_to_sdk(self) -> None:
         """Local HF refs stay on the local engine even when the providers extra is installed.

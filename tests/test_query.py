@@ -22,8 +22,8 @@ from lilbee.providers.base import (
     FinishReason,
     ProviderError,
     ProviderErrorKind,
-    estimate_budget_tokens,
 )
+from lilbee.providers.tokens import fallback_tokens
 from lilbee.retrieval.query import (
     SOURCES_BLOCK_MARKER,
     Searcher,
@@ -1214,9 +1214,9 @@ class TestContextBudget:
         kept = _fit(results, system, question)
 
         assembled = (
-            estimate_budget_tokens(system)
-            + estimate_budget_tokens(question)
-            + sum(estimate_budget_tokens(r.chunk) for r in kept)
+            fallback_tokens(system)
+            + fallback_tokens(question)
+            + sum(fallback_tokens(r.chunk) for r in kept)
         )
         assert kept, "the top-ranked source is always kept"
         assert assembled <= prompt_token_budget(ctx), (
@@ -1263,7 +1263,7 @@ class TestContextBudget:
             _make_result(source="b.pdf", chunk=huge),
             _make_result(source="c.pdf", chunk=small),
         ]
-        one = estimate_budget_tokens(small) + _PER_SOURCE_TOKENS
+        one = fallback_tokens(small) + _PER_SOURCE_TOKENS
         kept, used, dropped = searcher._fit_to_budget(results, one * 2)
         assert [r.source for r in kept] == ["a.pdf", "c.pdf"]
         assert [r.source for r in dropped] == ["b.pdf"]
@@ -1377,9 +1377,9 @@ class TestNeighborExpansion:
         # Non-vacuous: at least one neighbor was actually merged in.
         assert widened[0].chunk != "c" * 1500
         assembled = (
-            estimate_budget_tokens(system)
-            + estimate_budget_tokens(question)
-            + sum(estimate_budget_tokens(r.chunk) + _PER_SOURCE_TOKENS for r in widened)
+            fallback_tokens(system)
+            + fallback_tokens(question)
+            + sum(fallback_tokens(r.chunk) + _PER_SOURCE_TOKENS for r in widened)
             + _CONTEXT_TEMPLATE_TOKENS
         )
         assert assembled <= prompt_token_budget(ctx), (

@@ -9,7 +9,7 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.core.config.model import published_config
-from lilbee.data.extract.chunk import CHARS_PER_TOKEN
+from lilbee.providers.tokens import fallback_chars
 from lilbee.providers.truncation import cut_inputs_in_scope, truncation_scope
 from lilbee.retrieval.embedder import Embedder, is_model_available
 
@@ -63,7 +63,7 @@ class TestTokenBoundedProvider:
     def test_a_chunk_of_long_tokens_reaches_the_provider_whole(self, embedder, capped):
         # 512 tokens of 8 characters each: 4096 characters, past 4 characters a token.
         chunk = " ".join(f"identifier_{n:03d}"[:8] + str(n % 7) for n in range(512))
-        assert len(chunk) > cfg.chunk_size * CHARS_PER_TOKEN
+        assert len(chunk) > fallback_chars(cfg.chunk_size)
         embedder.embed_batch([chunk])
         [sent] = capped.embed.call_args[0][0]
         assert sent == "search_document: " + chunk
@@ -189,14 +189,13 @@ class TestEmbedBatch:
 
     def test_batch_char_budget_feeds_full_engine_batches(self, embedder):
         """The app-layer cap allows a full packed batch of max-size chunks."""
-        assert (
-            embedder.batch_char_budget
-            == cfg.embed_batch_sequences * cfg.chunk_size * CHARS_PER_TOKEN
+        assert embedder.batch_char_budget == cfg.embed_batch_sequences * fallback_chars(
+            cfg.chunk_size
         )
 
     def test_many_default_chunks_fit_one_request(self, embedder, mock_provider):
         """A typical bulk-ingest batch of default-size chunks lands in one embed request."""
-        chunk_chars = cfg.chunk_size * CHARS_PER_TOKEN
+        chunk_chars = fallback_chars(cfg.chunk_size)
         texts = ["x" * (chunk_chars // 2) for _ in range(cfg.embed_batch_sequences)]
         mock_provider.embed.return_value = [[0.1] * 768 for _ in texts]
         embedder.embed_batch(texts)

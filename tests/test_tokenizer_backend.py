@@ -13,7 +13,6 @@ from lilbee.data.extract.backends.tokenizer import (
     _XBERG_PROBE_TEXT,
     LilbeeTokenizerBackend,
     TokenCountError,
-    _estimate_tokens,
     _ProviderTokenizers,
     provider_tokenizers,
 )
@@ -21,6 +20,7 @@ from lilbee.data.extract.chunk import build_chunking_config, chunk_text
 from lilbee.data.extract.xberg import BatchItem, aextract_batch, extract_document
 from lilbee.data.types import TokenizerBackendName
 from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.tokens import fallback_tokens
 from tests.conftest import make_mock_services
 
 _NOTE = b"A note about turbines and pumps. " * 20
@@ -119,7 +119,7 @@ def test_not_implemented_falls_back_to_char_estimate():
 
     backend = LilbeeTokenizerBackend(count_fn=boom)
     text = "x" * 9
-    assert backend.count_tokens(text) == _estimate_tokens(text)
+    assert backend.count_tokens(text) == fallback_tokens(text)
 
 
 def test_unexpected_error_raises_instead_of_estimating():
@@ -137,7 +137,7 @@ def test_zero_count_for_non_empty_text_falls_back_to_estimate():
     """xberg rejects a zero count for non-empty text; degrade to the estimate."""
     backend = LilbeeTokenizerBackend(count_fn=lambda _t: 0)
     text = "x" * 9
-    assert backend.count_tokens(text) == _estimate_tokens(text)
+    assert backend.count_tokens(text) == fallback_tokens(text)
 
 
 class _Provider:
@@ -531,9 +531,3 @@ def test_the_token_count_error_tells_the_user_what_failed_and_what_to_do():
         "was not indexed. Check that the embedding model is running, then try again."
     )
     assert error.kind == ProviderErrorKind.CONNECTION
-
-
-def test_estimate_is_conservative_and_at_least_one():
-    assert _estimate_tokens("") == 1
-    assert _estimate_tokens("abc") == 1
-    assert _estimate_tokens("a" * 9) == 3

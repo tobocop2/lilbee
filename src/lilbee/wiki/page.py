@@ -27,6 +27,7 @@ from lilbee.data.store import (
     Store,
 )
 from lilbee.providers.base import ChosenSeed, LLMProvider
+from lilbee.providers.tokens import FALLBACK_BYTES_PER_TOKEN, calibrated_cost
 from lilbee.retrieval.reasoning import strip_reasoning
 from lilbee.wiki.citations import (
     ParsedCitation,
@@ -67,10 +68,6 @@ WikiProgressCallback = Callable[[str, dict[str, object]], None]
 # Floor on the chunk budget as a fraction of the context window, applied when
 # the output cap plus the template reserve already exceed ``num_ctx``.
 _MIN_CONTEXT_BUDGET_FRACTION = 0.25
-
-# Approximate characters per token for budget estimation. 4 chars/token
-# is a widely used heuristic for English text.
-_CHARS_PER_TOKEN = 4
 
 # Separator ``chunks_to_text`` puts between formatted chunk blocks.
 _CHUNK_SEPARATOR = "\n\n"
@@ -126,7 +123,7 @@ def prompt_overhead_tokens(config: Config, prompt_chars: int | None = None) -> i
         len(config.wiki_entity_batch_prompt),
     )
     chars = longest if prompt_chars is None else prompt_chars
-    return -(-(chars + len(_NO_THINK_DIRECTIVE)) // _CHARS_PER_TOKEN)
+    return -(-(chars + len(_NO_THINK_DIRECTIVE)) // FALLBACK_BYTES_PER_TOKEN)
 
 
 def truncate_chunks_to_budget(
@@ -141,7 +138,7 @@ def truncate_chunks_to_budget(
     leaves nothing: a positive budget is used as-is, so the floor can never
     raise the budget past what the window actually has room for. Chunks are
     measured as :func:`chunks_to_text` formats them, numbering and separators
-    included. Uses a chars/4 heuristic for token estimation.
+    included. The chat engine counts the chunk text once; the fallback scales to that count.
     """
     context_window = config.num_ctx or DEFAULT_NUM_CTX
     overhead = prompt_overhead_tokens(config, prompt_chars)
@@ -149,16 +146,17 @@ def truncate_chunks_to_budget(
     budget_tokens = (
         available if available > 0 else int(context_window * _MIN_CONTEXT_BUDGET_FRACTION)
     )
-    budget_chars = budget_tokens * _CHARS_PER_TOKEN
+    blocks = [_format_chunk(chunk, index) + _CHUNK_SEPARATOR for index, chunk in enumerate(chunks)]
+    cost = calibrated_cost("".join(blocks))
 
-    total_chars = 0
+    total_tokens = 0
     kept: list[SearchChunk] = []
-    for index, chunk in enumerate(chunks):
-        chunk_chars = len(_format_chunk(chunk, index)) + len(_CHUNK_SEPARATOR)
-        if total_chars + chunk_chars > budget_chars and kept:
+    for chunk, block in zip(chunks, blocks, strict=True):
+        block_tokens = cost(block)
+        if total_tokens + block_tokens > budget_tokens and kept:
             break
         kept.append(chunk)
-        total_chars += chunk_chars
+        total_tokens += block_tokens
 
     if len(kept) < len(chunks):
         log.warning(

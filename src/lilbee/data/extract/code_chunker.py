@@ -20,8 +20,9 @@ from tree_sitter_language_pack import (
 )
 
 from lilbee.core.config import cfg
+from lilbee.providers.tokens import fallback_chars
 
-from .chunk import CHARS_PER_TOKEN, chunk_text, count_embed_tokens, token_budget
+from .chunk import chunk_text, count_embed_tokens, token_budget
 
 log = logging.getLogger(__name__)
 
@@ -207,7 +208,7 @@ def chunk_code(file_path: Path, source_name: str | None = None) -> list[CodeChun
             docstrings=True,
             # tree-sitter's chunk_max_size is bytes; cfg.chunk_size is tokens,
             # so convert with the same char budget the text path uses.
-            chunk_max_size=cfg.chunk_size * CHARS_PER_TOKEN,
+            chunk_max_size=fallback_chars(cfg.chunk_size),
         )
         result = process(source_text, config)  # type: ignore[arg-type]  # tslp 1.8.0 typing bug, see init() above
     except Exception:

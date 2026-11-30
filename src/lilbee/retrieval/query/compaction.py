@@ -12,8 +12,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from lilbee.providers.tokens import fallback_chars
 from lilbee.retrieval.query.history_window import (
-    chars_for_tokens,
+    engine_estimator,
     estimate_tokens,
     windowed_history,
 )
@@ -53,8 +54,8 @@ _SUMMARY_MIN_TOKENS = 64
 
 # Rough cost of the instruction wrapper around a batch transcript.
 _PROMPT_OVERHEAD_TOKENS = 64
-# Fraction of the window a batch may claim: chars/4 under-counts terse text by
-# up to ~1.8x (measured), and an overflowing batch strands its turns.
+# Fraction of the window a batch may claim: a flat per-character estimate under-counts terse text by
+# up to ~1.8x (measured at 4 chars per token), and an overflowing batch strands its turns.
 _ESTIMATE_SAFETY_FRACTION = 0.6
 # Never build a batch smaller than this, however tight the window.
 _MIN_BATCH_TOKENS = 128
@@ -158,16 +159,17 @@ def prompt_history(
     turn too big to share, the live question beats notes about old ones.
     """
     pair = summary_messages(summary)
-    reserved = sum(estimate_tokens(m) for m in pair)
-    recent = windowed_history(history, max_tokens=max(1, max_tokens - reserved))
-    if reserved + sum(estimate_tokens(m) for m in recent) > max_tokens:
-        return windowed_history(history, max_tokens=max_tokens)
+    cost = engine_estimator([*pair, *history])
+    reserved = sum(cost(m) for m in pair)
+    recent = windowed_history(history, max_tokens=max(1, max_tokens - reserved), estimator=cost)
+    if reserved + sum(cost(m) for m in recent) > max_tokens:
+        return windowed_history(history, max_tokens=max_tokens, estimator=cost)
     return pair + recent
 
 
 def overflow(history: list[ChatMessage], *, max_tokens: int) -> list[ChatMessage]:
     """The oldest turns that do not fit *max_tokens*, i.e. what compaction folds away."""
-    kept = windowed_history(history, max_tokens=max_tokens)
+    kept = windowed_history(history, max_tokens=max_tokens, estimator=engine_estimator(history))
     dropped = len(history) - len(kept)
     return history[:dropped] if dropped > 0 else []
 
@@ -179,8 +181,9 @@ def compaction_due(history: list[ChatMessage], summary: str, *, max_tokens: int)
     compacting on every subsequent turn, because folding just the overflow leaves
     it full again. See COMPACT_TRIGGER_FRACTION.
     """
-    used = sum(estimate_tokens(m) for m in history)
-    used += sum(estimate_tokens(m) for m in summary_messages(summary))
+    pair = summary_messages(summary)
+    cost = engine_estimator([*pair, *history])
+    used = sum(cost(m) for m in history) + sum(cost(m) for m in pair)
     return used > max_tokens * COMPACT_TRIGGER_FRACTION
 
 
@@ -289,5 +292,5 @@ def merge_notes(previous_summary: str, notes: list[str]) -> str:
 
 def _truncated(message: ChatMessage, max_tokens: int) -> ChatMessage:
     """A copy of *message* clipped to roughly *max_tokens*, marked as clipped."""
-    keep = chars_for_tokens(max_tokens)
+    keep = fallback_chars(max_tokens)
     return {"role": message["role"], "content": message["content"][:keep] + " […clipped]"}

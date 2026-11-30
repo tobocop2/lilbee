@@ -222,12 +222,22 @@ class TestTruncateChunksToBudget:
         budget_chars = (cfg.num_ctx - cfg.wiki_summary_max_tokens - prompt_overhead_tokens(cfg)) * 4
         assert len(chunks_to_text(kept)) <= budget_chars
 
+    def test_the_chat_engine_count_sets_how_many_chunks_fit(self, counting_engine):
+        """The engine is asked once for the whole chunk text, and its count scales the estimate."""
+        cfg.num_ctx = 4096
+        cfg.wiki_summary_max_tokens = 8192
+        chunks = [_make_chunk("x" * 200, chunk_index=i) for i in range(60)]
+        counting_engine.count_chat_text_tokens.return_value = 60 * 71 // 2
+        kept = truncate_chunks_to_budget(chunks, cfg)
+        assert counting_engine.count_chat_text_tokens.call_count == 1
+        assert len(kept) == 28
+
     def test_budget_floors_at_a_quarter_of_the_window(self):
         """An output cap larger than the whole window still leaves chunks room.
 
-        Nineteen is what a quarter of a 4096-token window holds, and the count
-        moves with the fraction: a deleted floor keeps 1, an eighth keeps 9, a
-        half keeps 38. Enough chunks are offered that the budget is what binds,
+        Fourteen is what a quarter of a 4096-token window holds, and the count
+        moves with the fraction: a deleted floor keeps 1, an eighth keeps 7, a
+        half keeps 28. Enough chunks are offered that the budget is what binds,
         so the number pins the quarter itself rather than the weaker claim that
         some floor exists. An inflated floor is the failure that matters, since
         this branch runs only when the window has no room left, and a floor of
@@ -236,7 +246,7 @@ class TestTruncateChunksToBudget:
         cfg.num_ctx = 4096
         cfg.wiki_summary_max_tokens = 8192
         chunks = [_make_chunk("x" * 200, chunk_index=i) for i in range(60)]
-        assert len(truncate_chunks_to_budget(chunks, cfg)) == 19
+        assert len(truncate_chunks_to_budget(chunks, cfg)) == 14
 
     def test_the_floor_never_raises_a_positive_budget(self):
         """A budget between zero and a quarter of the window is honest and small.

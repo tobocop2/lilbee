@@ -2474,7 +2474,7 @@ class ChatScreen(Screen[None]):
     def _refresh_context_usage(self) -> None:
         """Push current history pressure to the chip. Main thread only.
 
-        Cheap: the same char/4 estimate the windower already uses, over messages
+        Cheap: the fallback token estimate, with no engine call, over messages
         that are in memory anyway. Recomputed per turn rather than per keystroke.
         """
         with self._history_lock:

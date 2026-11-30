@@ -40,8 +40,8 @@ def _build(chunk: str = _DENSE_CHUNK, count: int = _CHUNKS):
 
 
 def _mixed_tokens(text: str) -> int:
-    """A tokenizer that spends one token per CJK character and one per four other characters."""
-    wide = sum(1 for c in text if ord(c) > 0x2E80)
+    """A tokenizer that spends one token per digit and one per four other characters."""
+    wide = sum(1 for c in text if c.isdigit())
     return wide + math.ceil((len(text) - wide) / 4)
 
 
@@ -111,7 +111,7 @@ class TestEngineTokenizerBudget:
         One average over the list costs a dense chunk at a third of its tokens, so
         the list overflows the window the engine count says is full.
         """
-        dense = "一二三四" * 250
+        dense = "4471" * 250
         sparse = "plain english words " * 60
         _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
         results = [
@@ -130,7 +130,7 @@ class TestEngineTokenizerBudget:
         A refit packed to the brim by the ratio alone overflows again on this
         list, so it takes a third measurement.
         """
-        dense = "一二三四" * 400
+        dense = "4471" * 400
         sparse = "plain english words " * 120
         _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
         results = [

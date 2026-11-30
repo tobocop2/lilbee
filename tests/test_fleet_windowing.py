@@ -7,7 +7,6 @@ import json
 from lilbee.providers.fleet.windowing import (
     _message_tokens,
     _tools_tokens,
-    estimate_tokens,
     window_messages,
 )
 
@@ -30,11 +29,6 @@ def _pair(i: int, arg_len: int = 200, result_len: int = 400) -> list[dict]:
         },
         {"role": "tool", "tool_call_id": f"c{i}", "content": "y" * result_len},
     ]
-
-
-def test_estimate_tokens_rounds_up() -> None:
-    assert estimate_tokens("") == 0
-    assert estimate_tokens("abcd") == 2  # ceil(4/3)
 
 
 def test_message_tokens_counts_content_and_tool_calls() -> None:

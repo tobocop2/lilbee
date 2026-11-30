@@ -49,6 +49,7 @@ from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready_model_ids
 from lilbee.providers.reasoning import ThinkInliner, inline_reasoning
 from lilbee.providers.roles import RerankMode
+from lilbee.providers.tokens import fallback_cut, fallback_tokens
 from lilbee.providers.truncation import note_cut_to_limit, note_truncated
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
@@ -90,12 +91,6 @@ _LLM_RERANK_NO_VERDICT_ERROR = (
 # else token_cap) and this sequence count: a corpus of many tiny chunks would otherwise pack one
 # request past the server's batch/sequence limit and trip a 500.
 _EMBED_N_SEQ_MAX = 64
-# Estimate a chunk's token count from its character length so the bulk embed
-# path packs sub-batches without a /tokenize round-trip per input. The factor is
-# held below the corpus average (data.extract.chunk.CHARS_PER_TOKEN, 4 for Latin text)
-# so the estimate over-counts tokens and a sub-batch never packs past the
-# server's n_batch (== token_cap).
-_EMBED_EST_CHARS_PER_TOKEN = 3
 # TEI 1.9.4 refuses a request body past its --payload-limit (default 2,000,000 bytes) with 413.
 # For an engine that cuts inputs by its own tokens, the client packs each embed request so that
 # its encoded body stays within the limit less the margin, and cuts a single longer input.
@@ -206,11 +201,6 @@ _TRUNCATION_CHECK_FAILURES = (httpx.HTTPError, ProviderError, KeyError, TypeErro
 _TRUNCATION_CHECK_TIMEOUT_S = 5.0
 # The longest a read of a device or load-failure route may take, in seconds; the model is loaded.
 _UPSTREAM_CHECK_TIMEOUT_S = 10.0
-
-
-def _estimate_tokens(text: str) -> int:
-    """Conservative (over-counting) token estimate from character length."""
-    return max(1, -(-len(text) // _EMBED_EST_CHARS_PER_TOKEN))
 
 
 def _message_text(message: Mapping[str, Any]) -> str:
@@ -1795,7 +1785,7 @@ class LlamaServerClient:
     def _embed_subbatch(self, sub_batch: list[str]) -> list[dict[str, Any]]:
         """Embed one estimate-budgeted sub-batch, re-truncating exactly on overflow.
 
-        ``_estimate_tokens`` is char-based and can under-count token-dense inputs
+        The fallback estimate is byte-based and can under-count token-dense inputs
         (XML, code), so an estimate-trusted input may still exceed the server's
         context. On that error -- and only that -- redo the batch with exact
         server-side tokenization, which truncates the oversize input to the cap.
@@ -1992,7 +1982,7 @@ class LlamaServerClient:
         ``batch_limit``.
 
         When ``estimate`` is set the per-input token count comes from
-        :func:`_estimate_tokens`, and ``/tokenize`` is consulted only for the
+        :func:`fallback_tokens`, and ``/tokenize`` is consulted only for the
         rare input whose estimate exceeds the cap -- eliminating a round-trip per
         chunk during bulk ingest. ``estimate=False`` (the overflow redo) tokenizes
         every input exactly.
@@ -2038,7 +2028,7 @@ class LlamaServerClient:
         input goes whole, within the payload bound; another engine gets the estimate cut.
         """
         if estimate or self._profile.tokenize_path is None:
-            est = _estimate_tokens(text)
+            est = fallback_tokens(text)
             if est <= cap:
                 return text, est
             if self._profile.tokenize_path is None:
@@ -2048,7 +2038,7 @@ class LlamaServerClient:
                         text = _cut_to_wire_bytes(text, room)
                     return text, cap
                 note_cut_to_limit(f"~{est}", cap)
-                return text[: cap * _EMBED_EST_CHARS_PER_TOKEN], cap
+                return fallback_cut(text, cap), cap
         tokens = self._tokenize(text)
         if len(tokens) > cap:
             note_cut_to_limit(str(len(tokens)), cap)
@@ -2231,9 +2221,9 @@ class LlamaServerClient:
         return retry_on_gateway_error(_call)
 
     def count_tokens(self, text: str) -> int:
-        """Tokens in *text* under the server's tokenizer, or a character estimate with no route."""
+        """Tokens in *text* under the server's tokenizer, or the fallback estimate with no route."""
         tokens = self._first_answer(lambda: self.count_text_tokens(text))
-        return _estimate_tokens(text) if tokens is None else tokens
+        return fallback_tokens(text) if tokens is None else tokens
 
     def count_text_tokens(self, text: str) -> int | None:
         """Tokens in *text* under the server's tokenizer, or None when the engine has no route."""

@@ -1,9 +1,9 @@
 """Tests for neighbor-window expansion (pure logic, mocked store)."""
 
-import math
 from unittest.mock import MagicMock, patch
 
 from lilbee.data.store import SearchChunk
+from lilbee.providers.tokens import fallback_tokens
 from lilbee.retrieval.query import neighbors
 from lilbee.retrieval.query.neighbors import (
     NeighborCache,
@@ -13,8 +13,8 @@ from lilbee.retrieval.query.neighbors import (
 
 
 def _cost(text: str) -> int:
-    """Mirror estimate_budget_tokens (3 chars per token, ceil 1)."""
-    return max(1, math.ceil(len(text) / 3))
+    """Mirror the fallback estimate (ceil of UTF-8 bytes over 3)."""
+    return fallback_tokens(text)
 
 
 def _chunk(

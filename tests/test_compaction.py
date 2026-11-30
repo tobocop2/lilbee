@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+from lilbee.providers.tokens import token_cache
 from lilbee.retrieval.query.compaction import (
     COMPACT_KEEP_RECENT,
     COMPACT_MAX_TOKENS,
     SUMMARY_REQUEST,
     batch_overflow,
+    compaction_due,
     foldable,
     overflow,
     prompt_history,
@@ -141,15 +145,33 @@ def test_an_oversized_turn_flushes_the_batch_being_built() -> None:
 
 def test_a_summary_that_fits_buys_its_room_from_recent_turns() -> None:
     """Carrying the summary must not push the prompt past the limit it enforces."""
-    history = _msgs(10)  # ~100 tokens each, ~1000 total
-    # Sized so the summary (~312 with its request line) forces turns out, while
+    history = _msgs(10)  # ~134 tokens each, ~1340 total
+    # Sized so the summary (~420 with its request line) forces turns out, while
     # the newest pair still fits the remainder: the buy-back case, not the drop.
-    budget = 1000
+    budget = 1400
     with_summary = prompt_history(history, "s" * 1200, max_tokens=budget)
     without = prompt_history(history, "", max_tokens=budget)
     assert with_summary[0]["content"] == SUMMARY_REQUEST, "the summary rode along"
     assert len(with_summary) < len(without), "and it was paid for out of the recent turns"
     assert sum(estimate_tokens(m) for m in with_summary) <= budget
+
+
+def test_the_engine_count_decides_when_compaction_is_due(counting_engine: MagicMock) -> None:
+    history = _msgs(10)
+    counting_engine.count_chat_text_tokens.return_value = 10
+    assert not compaction_due(history, "", max_tokens=1000)
+    token_cache.clear()
+    counting_engine.count_chat_text_tokens.return_value = 5000
+    assert compaction_due(history, "", max_tokens=1000)
+
+
+def test_the_engine_count_decides_what_overflows(counting_engine: MagicMock) -> None:
+    history = _msgs(10)
+    counting_engine.count_chat_text_tokens.return_value = 10
+    assert overflow(history, max_tokens=1000) == []
+    token_cache.clear()
+    counting_engine.count_chat_text_tokens.return_value = 5000
+    assert overflow(history, max_tokens=1000)
 
 
 def test_a_summary_that_cannot_fit_is_dropped_not_stacked() -> None:

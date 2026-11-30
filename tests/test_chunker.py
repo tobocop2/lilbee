@@ -167,7 +167,8 @@ class TestChunkTextHandsXbergItsArguments:
 class TestBuildChunkingConfig:
     def test_semantic_chunker_overlaps_by_the_character_budget(self, monkeypatch):
         from lilbee.core.config import cfg
-        from lilbee.data.extract.chunk import CHARS_PER_TOKEN, build_chunking_config
+        from lilbee.data.extract.chunk import build_chunking_config
+        from lilbee.providers.tokens import fallback_chars
 
         monkeypatch.setattr(cfg, "semantic_chunking", True)
         monkeypatch.setattr(cfg, "chunk_size", 512)
@@ -175,7 +176,7 @@ class TestBuildChunkingConfig:
 
         result = build_chunking_config()
 
-        assert result.overlap == 37 * CHARS_PER_TOKEN
+        assert result.overlap == fallback_chars(37)
 
     @pytest.mark.parametrize("semantic", [True, False])
     def test_table_extraction_repeats_the_header_row_on_every_chunker(self, monkeypatch, semantic):
@@ -192,7 +193,7 @@ class TestBuildChunkingConfig:
 
         assert result.table_chunking == TableChunkingMode.REPEAT_HEADER
         assert result.chunker_type == ("semantic" if semantic else "text")
-        assert result.max_characters == (1200 if semantic else 300)
+        assert result.max_characters == (900 if semantic else 300)
 
     @pytest.mark.parametrize("semantic", [True, False])
     def test_without_table_extraction_the_table_mode_stays_at_the_default(
@@ -226,12 +227,13 @@ class TestBuildChunkingConfig:
     def test_semantic_respects_max_chars_when_embedding_present(self, monkeypatch):
         """With an embedding attached xberg honors max_characters on the semantic path."""
         from lilbee.core.config import cfg
-        from lilbee.data.extract.chunk import CHARS_PER_TOKEN, build_chunking_config
+        from lilbee.data.extract.chunk import build_chunking_config
+        from lilbee.providers.tokens import fallback_chars
 
         monkeypatch.setattr(cfg, "semantic_chunking", True)
         monkeypatch.setattr(cfg, "chunk_size", 512)
         result = build_chunking_config()
-        assert result.max_characters == 512 * CHARS_PER_TOKEN
+        assert result.max_characters == fallback_chars(512)
         assert result.embedding is not None
         # Boundary detection routes to the current provider's embedder via xberg's plugin
         # backend (registered in lilbee.data.extract.backends.embedding), not the ONNX preset.
@@ -267,13 +269,14 @@ class TestBuildChunkingConfig:
     def test_heading_path_shares_char_budget(self, monkeypatch):
         """The heading-aware path uses the same token->char budget as the default path."""
         from lilbee.core.config import cfg
-        from lilbee.data.extract.chunk import CHARS_PER_TOKEN, _char_budget
+        from lilbee.data.extract.chunk import _char_budget
+        from lilbee.providers.tokens import fallback_chars
 
         monkeypatch.setattr(cfg, "chunk_size", 256)
         monkeypatch.setattr(cfg, "chunk_overlap", 40)
         max_chars, max_overlap = _char_budget()
-        assert max_chars == 256 * CHARS_PER_TOKEN
-        assert max_overlap == 40 * CHARS_PER_TOKEN
+        assert max_chars == fallback_chars(256)
+        assert max_overlap == fallback_chars(40)
 
 
 _BGE_SMALL_CAP = 504
@@ -350,12 +353,13 @@ class TestChunkBudgetUnderTheEmbedWindow:
 
     def test_character_budget_is_never_cut_to_the_cap(self, monkeypatch, mock_services):
         from lilbee.core.config import cfg
-        from lilbee.data.extract.chunk import CHARS_PER_TOKEN, _char_budget
+        from lilbee.data.extract.chunk import _char_budget
+        from lilbee.providers.tokens import fallback_chars
 
         monkeypatch.setattr(cfg, "chunk_size", 512)
         monkeypatch.setattr(cfg, "chunk_overlap", 100)
         mock_services.provider.embed_token_cap.return_value = _BGE_SMALL_CAP
-        assert _char_budget() == (512 * CHARS_PER_TOKEN, 100 * CHARS_PER_TOKEN)
+        assert _char_budget() == (fallback_chars(512), fallback_chars(100))
 
     def test_no_managed_embedder_keeps_chunk_size(self, monkeypatch, mock_services):
         from lilbee.core.config import cfg
@@ -446,13 +450,14 @@ class TestTokenSizing:
         """The semantic chunker sizes by characters (xberg's ChunkSizing has no
         effect on that path)."""
         from lilbee.core.config import cfg
-        from lilbee.data.extract.chunk import CHARS_PER_TOKEN, build_chunking_config
+        from lilbee.data.extract.chunk import build_chunking_config
+        from lilbee.providers.tokens import fallback_chars
 
         monkeypatch.setattr(cfg, "semantic_chunking", True)
         monkeypatch.setattr(cfg, "chunk_size", 512)
         result = build_chunking_config()
         assert result.chunker_type == "semantic"
-        assert result.max_characters == 512 * CHARS_PER_TOKEN
+        assert result.max_characters == fallback_chars(512)
 
     def test_heading_path_attaches_tokenizer_sizing(self, monkeypatch):
         from lilbee.data.extract.chunk import chunk_text
@@ -1242,8 +1247,8 @@ class Greeter:
         from unittest.mock import patch
 
         from lilbee.core.config import cfg
-        from lilbee.data.extract.chunk import CHARS_PER_TOKEN
         from lilbee.data.extract.code_chunker import chunk_code
+        from lilbee.providers.tokens import fallback_chars
 
         result = _FakeResult([_FakeTSChunk("x = 1\n", start_line=0, end_line=1, symbols=[])])
         with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
@@ -1262,7 +1267,7 @@ class Greeter:
             path.unlink()
 
         proc.assert_called_once()
-        assert config_cls.call_args.kwargs["chunk_max_size"] == cfg.chunk_size * CHARS_PER_TOKEN
+        assert config_cls.call_args.kwargs["chunk_max_size"] == fallback_chars(cfg.chunk_size)
 
     def test_a_parser_chunk_without_metadata_has_no_symbols(self):
         result = SimpleNamespace(

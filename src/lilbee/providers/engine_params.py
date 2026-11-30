@@ -23,7 +23,6 @@ from lilbee.providers.base import (
     GENERATION_RESERVE_TOKENS,
     ProviderError,
     ProviderErrorKind,
-    estimate_budget_tokens,
     normalize_generation_options,
 )
 from lilbee.providers.gguf_meta import read_gguf_metadata, train_ctx_from_meta
@@ -33,6 +32,7 @@ from lilbee.providers.model_cache import (
     kv_bytes_per_token,
 )
 from lilbee.providers.model_ref import is_loose_model_file
+from lilbee.providers.tokens import fallback_tokens
 from lilbee.retrieval.embedding_profiles import resolve_embedding_profile
 
 log = logging.getLogger(__name__)
@@ -292,7 +292,7 @@ def min_usable_chat_ctx() -> int:
     """Smallest chat window that serves one grounded answer: the system prompt,
     one retrieved source, the question, and the generation reserve plus margin."""
     return (
-        estimate_budget_tokens(cfg.rag_system_prompt)
+        fallback_tokens(cfg.rag_system_prompt)
         + cfg.chunk_size
         + _GROUNDED_QUESTION_TOKENS
         + GENERATION_RESERVE_TOKENS

@@ -529,8 +529,8 @@ def _estimate_prompt_tokens(
     """Estimate of *req*'s prompt tokens, for a backend that cannot render the prompt.
 
     The provider counts the request's own text for *canonical_model*: with the
-    model's own tokenizer where it has one, else in UTF-8 bytes, which no token
-    encodes fewer than one of. The template text the request does not carry gets
+    model's own tokenizer where it has one, else with the shared fallback estimate
+    of one token per three UTF-8 bytes. The template text the request does not carry gets
     the fixed allowances above, which are measured rather than proved: four of the
     47 surveyed templates substitute more than they cover. A chars-per-token
     ratio fails differently, reading dense input short.
