@@ -69,6 +69,7 @@ from lilbee.server.handlers.models import (
 )
 from lilbee.server.handlers.rag import (
     ask,
+    ask_answer,
     ask_stream,
     chat,
     chat_stream,
@@ -334,6 +335,7 @@ __all__ = [
     "agent_config",
     "agent_config_index",
     "ask",
+    "ask_answer",
     "ask_stream",
     "cancel_add",
     "chat",
