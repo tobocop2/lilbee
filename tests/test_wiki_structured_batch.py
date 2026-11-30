@@ -1,0 +1,346 @@
+"""Tests for the structured batch call and the per-entity retry of lost sections."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from lilbee.core.config import cfg
+from lilbee.data.store import SearchChunk
+from lilbee.providers.base import ChatResult, FinishReason, ProviderError, ProviderErrorKind
+from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
+from lilbee.wiki.page import StructuredOutputRefusedError, request_wiki_text
+from lilbee.wiki.shared import PENDING_MARKER_KEYWORD_PARSE, WikiSubdir
+from lilbee.wiki.stats import BuildStats
+from lilbee.wiki.synthesis import (
+    _MAX_ENTITY_RETRIES,
+    BatchFormat,
+    _batch_response_format,
+    _concept_instruction,
+    _format_instruction,
+    _recompose_structured,
+    generate_source_batch,
+)
+
+SOURCE = "s.txt"
+EXCERPT = "Henry Ford founded Ford Motor."
+FIVE = ["Henry Ford", "Ford Motor", "Model T", "Assembly Line", "Edsel Ford"]
+
+
+def _slug(label: str) -> str:
+    return label.lower().replace(" ", "-")
+
+
+def _entity(label: str) -> ExtractedEntity:
+    return ExtractedEntity(
+        slug=_slug(label),
+        kind=EntityKind.ENTITY,
+        label=label,
+        type_hint="PERSON",
+        chunk_refs=(ChunkRef(source=SOURCE, chunk_index=0),),
+    )
+
+
+def _chunk() -> SearchChunk:
+    return SearchChunk(
+        source=SOURCE, content_type="text/plain", chunk_type="raw", page_start=0, page_end=0,
+        line_start=0, line_end=0, chunk=EXCERPT, chunk_index=0, vector=[0.1] * cfg.embedding_dim,
+    )  # fmt: skip
+
+
+def _markdown(labels: list[str]) -> str:
+    body = "".join(f"## {n}\n\n> {EXCERPT}[^src1]\n\n" for n in labels)
+    block = (
+        "---\n<!-- citations (auto-generated from _citations table -- do not edit) -->\n"
+        f'[^src1]: {SOURCE}, excerpt: "{EXCERPT}"\n'
+    )
+    return body + block
+
+
+def _json(labels: list[str], concepts: list[str] | None = None) -> str:
+    payload: dict[str, object] = {
+        "sections": [{"heading": n, "body": f"> {EXCERPT}[^src1]"} for n in labels],
+        "citations": [{"key": "src1", "excerpt": EXCERPT}],
+    }
+    if concepts is not None:
+        payload["concepts"] = concepts
+    return json.dumps(payload)
+
+
+def _result(text: str, finish: FinishReason = FinishReason.STOP) -> ChatResult:
+    return ChatResult(text=text, tool_calls=(), finish_reason=finish)
+
+
+def _plain_markdown(labels, options):
+    return _result(_markdown(labels))
+
+
+class FakeProvider:
+    """Answers a batch prompt through *batch* and a one-entity prompt through *single*."""
+
+    def __init__(self, batch, single=_plain_markdown):
+        self.calls: list[dict] = []
+        self.batch = batch
+        self.single = single
+
+    def get_capabilities(self, *_a, **_kw):
+        return []
+
+    def chat(self, messages, *, stream=False, options=None, **_kw):
+        prompt = "\n".join(str(m.get("content", "")) for m in messages)
+        match = re.search(r"NER ENTITIES: ([^\n]+)", prompt)
+        assert match is not None
+        labels = match.group(1).split(", ")
+        options = options or {}
+        self.calls.append({"labels": labels, "options": options, "prompt": prompt})
+        answer = self.single if len(labels) == 1 else self.batch
+        if isinstance(answer, Exception):
+            raise answer
+        return answer(labels, options)
+
+
+@pytest.fixture(autouse=True)
+def isolated(wiki_isolated_env: Path, monkeypatch):
+    cfg.wiki = True
+    cfg.wiki_batch_min_chunks = 1
+    svc = MagicMock()
+    svc.embedder.embed_batch.side_effect = lambda texts, **kw: [
+        [0.1] * cfg.embedding_dim for _ in texts
+    ]
+    monkeypatch.setattr("lilbee.wiki.page.get_services", lambda: svc)
+    monkeypatch.setattr("lilbee.wiki.quality.get_services", lambda: svc)
+    yield wiki_isolated_env
+
+
+def _run(provider, labels, *, concepts=False, stats=None):
+    stats = stats or BuildStats()
+    store = MagicMock()
+    store.source_ids.return_value = {}
+    pages = generate_source_batch(
+        source=SOURCE,
+        entities=[_entity(n) for n in labels],
+        chunks=[_chunk()],
+        provider=provider,
+        store=store,
+        config=cfg,
+        extract_concepts=concepts,
+        written_concept_slugs={},
+        stats=stats,
+    )
+    return pages, stats
+
+
+def _markers(labels: list[str]) -> list[str]:
+    drafts = cfg.data_root / cfg.wiki_dir / WikiSubdir.DRAFTS
+    return [
+        n
+        for n in labels
+        if (drafts / f"{_slug(n)}.md").exists()
+        and PENDING_MARKER_KEYWORD_PARSE in (drafts / f"{_slug(n)}.md").read_text(encoding="utf-8")
+    ]
+
+
+def _structured_answer(labels, options):
+    return _result(_json(labels) if "response_format" in options else _markdown(labels))
+
+
+class TestStructuredBatchCall:
+    def test_a_well_formed_json_batch_writes_every_page_in_one_call(self):
+        provider = FakeProvider(_structured_answer)
+        pages, _ = _run(provider, FIVE)
+        assert len(pages) == 5
+        assert len(provider.calls) == 1
+        assert provider.calls[0]["options"]["response_format"]["type"] == "json_schema"
+        assert "Reply with one JSON object" in provider.calls[0]["prompt"]
+        assert "## Name" not in provider.calls[0]["prompt"]
+
+    def test_a_declared_concept_in_json_becomes_a_concept_page(self):
+        def answer(labels, options):
+            return _result(_json([*labels, "Mass Production"], concepts=["Mass Production"]))
+
+        provider = FakeProvider(answer)
+        pages, _ = _run(provider, FIVE, concepts=True)
+        assert len(pages) == 6
+        assert "`concepts` array" in provider.calls[0]["prompt"]
+        assert "CONCEPTS: first" not in provider.calls[0]["prompt"]
+        schema = provider.calls[0]["options"]["response_format"]["json_schema"]["schema"]
+        assert "concepts" in schema["required"]
+
+    def test_a_json_answer_cut_at_the_output_cap_falls_back_per_entity(self):
+        cut = _json(FIVE)[:-40]
+
+        def answer(labels, options):
+            return _result(cut, FinishReason.LENGTH)
+
+        provider = FakeProvider(answer)
+        pages, stats = _run(provider, FIVE)
+        assert len(pages) == 5
+        assert [c["labels"] for c in provider.calls[1:]] == [[n] for n in FIVE]
+        assert stats.model_calls == 6
+        assert _markers(FIVE) == []
+
+    def test_a_template_override_without_the_placeholder_asks_for_markdown(self):
+        cfg.wiki_entity_batch_prompt = (
+            "NER ENTITIES: {entity_list}\n{concept_instruction}{chunks_text}{source}"
+        )
+        provider = FakeProvider(_plain_markdown)
+        pages, _ = _run(provider, FIVE)
+        assert len(pages) == 5
+        assert "response_format" not in provider.calls[0]["options"]
+
+
+class TestRefusedStructuredOutput:
+    def _refusing(self):
+        refusal = ProviderError("no schema", kind=ProviderErrorKind.BAD_REQUEST)
+
+        def answer(labels, options):
+            if "response_format" in options:
+                raise refusal
+            return _result(_markdown(labels))
+
+        return FakeProvider(answer)
+
+    def test_a_refusal_resends_the_markdown_prompt_once(self):
+        provider = self._refusing()
+        pages, stats = _run(provider, FIVE)
+        assert len(pages) == 5
+        assert len(provider.calls) == 2
+        assert "response_format" not in provider.calls[1]["options"]
+        assert "## Name" in provider.calls[1]["prompt"]
+        assert stats.structured_output_refused
+
+    def test_later_sources_of_the_build_skip_the_structured_attempt(self):
+        provider = self._refusing()
+        stats = BuildStats()
+        _run(provider, FIVE, stats=stats)
+        provider.calls.clear()
+        _run(provider, FIVE, stats=stats)
+        assert len(provider.calls) == 1
+        assert "response_format" not in provider.calls[0]["options"]
+
+    def test_another_provider_error_is_not_resent(self):
+        provider = FakeProvider(ProviderError("down", kind=ProviderErrorKind.SERVER))
+        pages, stats = _run(provider, FIVE)
+        assert pages == []
+        assert len(provider.calls) == 1
+        assert not stats.structured_output_refused
+        assert _markers(FIVE) == FIVE
+
+    def test_request_wiki_text_names_the_refusal(self):
+        provider = MagicMock()
+        provider.get_capabilities.return_value = []
+        provider.chat.side_effect = ProviderError("no", kind=ProviderErrorKind.BAD_REQUEST)
+        stats = BuildStats()
+        with pytest.raises(StructuredOutputRefusedError, match="no"):
+            request_wiki_text("s", "p", provider, cfg, stats, {"type": "json_schema"})
+        assert stats.model_calls_failed == 1
+
+    def test_a_bad_request_without_a_format_is_a_failed_call(self):
+        provider = MagicMock()
+        provider.get_capabilities.return_value = []
+        provider.chat.side_effect = ProviderError("no", kind=ProviderErrorKind.BAD_REQUEST)
+        assert request_wiki_text("s", "p", provider, cfg, BuildStats()) is None
+
+
+class TestPerEntityRetry:
+    def test_only_the_lost_entities_are_retried(self):
+        def answer(labels, options):
+            return _result(_json(labels[:3]))
+
+        provider = FakeProvider(answer)
+        pages, _ = _run(provider, FIVE)
+        assert len(pages) == 5
+        assert [c["labels"] for c in provider.calls[1:]] == [[n] for n in FIVE[3:]]
+
+    def test_retries_are_capped_and_the_rest_keep_their_markers(self, caplog):
+        labels = [f"Entity {chr(65 + i)}" for i in range(12)]
+        provider = FakeProvider(
+            lambda labels, options: _result("{"), single=lambda labels, options: _result("x")
+        )
+        with caplog.at_level(logging.WARNING, logger="lilbee.wiki.synthesis"):
+            pages, _ = _run(provider, labels)
+        assert pages == []
+        assert len(provider.calls) == 1 + _MAX_ENTITY_RETRIES
+        assert _markers(labels) == labels
+        assert "Left 4 entities" in caplog.text
+
+    def test_a_failed_retry_call_stops_the_retries(self):
+        provider = FakeProvider(
+            lambda labels, options: _result("{"), single=RuntimeError("engine went away")
+        )
+        pages, stats = _run(provider, FIVE)
+        assert pages == []
+        assert len(provider.calls) == 2
+        assert stats.model_calls_failed == 1
+        assert _markers(FIVE) == FIVE
+
+    def test_a_retry_asks_for_one_entity_as_markdown_without_concepts(self):
+        provider = FakeProvider(lambda labels, options: _result("{"))
+        pages, _ = _run(provider, FIVE, concepts=True)
+        assert len(pages) == 5
+        for call in provider.calls[1:]:
+            assert len(call["labels"]) == 1
+            assert "response_format" not in call["options"]
+            assert "CONCEPTS" not in call["prompt"]
+            assert "## Name" in call["prompt"]
+
+
+class TestRecomposeStructured:
+    def test_json_becomes_the_markdown_the_section_parser_reads(self):
+        text = json.dumps(
+            {
+                "concepts": ["Mass Production", "Fordism"],
+                "sections": [{"heading": "Henry Ford", "body": "Text[^src1]"}],
+                "citations": [{"key": "src1", "excerpt": "quoted"}],
+            }
+        )
+        assert _recompose_structured(text, "s.txt") == (
+            "CONCEPTS: Mass Production; Fordism\n\n"
+            "## Henry Ford\n\nText[^src1]\n\n"
+            "---\n"
+            "<!-- citations (auto-generated from _citations table -- do not edit) -->\n"
+            '[^src1]: s.txt, excerpt: "quoted"'
+        )
+
+    def test_empty_lists_recompose_to_empty_text(self):
+        assert _recompose_structured('{"sections": [], "citations": []}', "s.txt") == ""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "not json",
+            '{"sections": [{"heading": "A", "body": "tru',
+            "[1, 2]",
+            '{"citations": []}',
+            '{"sections": "x", "citations": []}',
+            '{"sections": [{"heading": 1, "body": "b"}], "citations": []}',
+            '{"sections": [], "citations": [{"key": "src1"}]}',
+            '{"sections": [], "citations": [], "concepts": "x"}',
+            '{"sections": [], "citations": [], "concepts": [1]}',
+        ],
+    )
+    def test_malformed_json_is_none(self, text):
+        assert _recompose_structured(text, "s.txt") is None
+
+
+class TestFormatPieces:
+    def test_the_markdown_instruction_carries_the_citation_block_format(self):
+        text = _format_instruction(BatchFormat.MARKDOWN)
+        assert "## Name" in text
+        assert '[^src1]: {source_name}, excerpt: "exact quoted text"' in text
+
+    def test_the_schema_lists_concepts_only_when_asked(self):
+        with_concepts = _batch_response_format(True)["json_schema"]["schema"]
+        without = _batch_response_format(False)["json_schema"]["schema"]
+        assert sorted(with_concepts["required"]) == ["citations", "concepts", "sections"]
+        assert sorted(without["required"]) == ["citations", "sections"]
+        assert without["additionalProperties"] is False
+
+    def test_the_json_concept_instruction_does_not_ask_for_the_declaration_line(self):
+        assert "CONCEPTS: first" in _concept_instruction([], BatchFormat.MARKDOWN)
+        assert "CONCEPTS: first" not in _concept_instruction([], BatchFormat.JSON)

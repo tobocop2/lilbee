@@ -16,10 +16,13 @@ The shared output-parsing helpers (``_split_batched_output``,
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import re
 from collections.abc import Callable
+from enum import StrEnum
 from pathlib import Path
+from typing import Any, TypeGuard
 
 import yaml
 
@@ -38,7 +41,9 @@ from lilbee.wiki.citations import (
     resolve_multi_source_citations,
 )
 from lilbee.wiki.entity_extractor import EntityKind, ExtractedEntity
+from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.page import (
+    StructuredOutputRefusedError,
     chunks_to_text,
     generate_page,
     request_wiki_text,
@@ -81,6 +86,19 @@ _CONCEPT_LABEL_DECORATION = " \t*_`"
 # The list is a nudge toward established names, not a complete index, and an
 # uncapped one eats the whole chunk budget on a large wiki.
 _MAX_REUSE_CONCEPT_LABELS = 50
+
+# Most single-entity retries one source batch may spend on entities it lost.
+_MAX_ENTITY_RETRIES = 8
+
+_FORMAT_PLACEHOLDER = "{format_instruction}"
+_STRUCTURED_SCHEMA_NAME = "wiki_batch"
+
+
+class BatchFormat(StrEnum):
+    """Answer format a batched wiki call asks the model for."""
+
+    MARKDOWN = "markdown"
+    JSON = "json"
 
 
 def generate_synthesis_page(
@@ -228,7 +246,9 @@ def _existing_concept_labels(wiki_root: Path) -> list[str]:
     return labels[:_MAX_REUSE_CONCEPT_LABELS]
 
 
-def _concept_instruction(existing_concepts: list[str]) -> str:
+def _concept_instruction(
+    existing_concepts: list[str], fmt: BatchFormat = BatchFormat.MARKDOWN
+) -> str:
     """Concept-curation paragraph, including the declaration-line contract.
 
     Lives in code rather than in the writable prompt template: the declaration
@@ -242,17 +262,122 @@ def _concept_instruction(existing_concepts: list[str]) -> str:
             f"{', '.join(existing_concepts)}.\n\n"
         )
     separator = f"{_CONCEPT_DECLARATION_SEPARATOR} "
+    if fmt is BatchFormat.JSON:
+        declaration = "List them in the `concepts` array before writing any section. "
+    else:
+        declaration = (
+            f"Declare them on a single line as `{_CONCEPT_DECLARATION_PREFIX} "
+            f"first{separator}second{separator}third` before writing anything else. "
+        )
     return (
         "First, identify 3-5 CONCEPTS: abstract topics or domain terms "
         "from the source that deserve a standalone wiki page. Do NOT include "
         "pronouns, articles, or generic nouns.\n\n"
         f"{reuse}"
-        f"Declare them on a single line as `{_CONCEPT_DECLARATION_PREFIX} "
-        f"first{separator}second{separator}third` before writing anything else. "
+        f"{declaration}"
         "A section whose heading is neither a declared concept nor a listed "
         "entity is discarded.\n\n"
         "Then write a wiki section for each of the concepts you identified, "
         "PLUS one section for each NER ENTITY listed below.\n\n"
+    )
+
+
+def _format_instruction(fmt: BatchFormat) -> str:
+    """Output-format and citation-block paragraph for the batch prompt."""
+    if fmt is BatchFormat.JSON:
+        return (
+            "Reply with one JSON object and nothing else. Its `sections` array "
+            "holds one object per section: `heading` is the exact entity or "
+            "concept name, and `body` is the section text with [^src1]-style "
+            "citations. Its `citations` array holds one object per footnote you "
+            "cited: `key` is the footnote key such as `src1`, and `excerpt` is "
+            "the exact quoted text from the source.\n\n"
+        )
+    return (
+        "Format each section exactly as:\n"
+        "## Name\n"
+        "{content with [^src1]-style citations}\n\n"
+        "End the response with a citation block in this format:\n\n"
+        f"{CITATION_BLOCK_SEP}\n"
+        f"{CITATION_BLOCK_COMMENT}\n"
+        '[^src1]: {source_name}, excerpt: "exact quoted text"\n'
+        '[^src2]: {source_name}, excerpt: "exact quoted text"\n\n'
+    )
+
+
+def _batch_response_format(extract_concepts: bool) -> dict[str, Any]:
+    """The json_schema request option for a structured batch call."""
+    string = {"type": "string"}
+    properties: dict[str, Any] = {
+        "sections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"heading": string, "body": string},
+                "required": ["heading", "body"],
+                "additionalProperties": False,
+            },
+        },
+        "citations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"key": string, "excerpt": string},
+                "required": ["key", "excerpt"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    if extract_concepts:
+        properties["concepts"] = {"type": "array", "items": string}
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": _STRUCTURED_SCHEMA_NAME,
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": properties,
+                "required": list(properties),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _recompose_structured(text: str, source: str) -> str | None:
+    """Rebuild the markdown a batched answer given as JSON, or None when it is malformed."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    sections, citations = data.get("sections"), data.get("citations")
+    concepts = data.get("concepts", [])
+    if not (
+        _is_object_list(sections, "heading", "body")
+        and _is_object_list(citations, "key", "excerpt")
+        and isinstance(concepts, list)
+        and all(isinstance(c, str) for c in concepts)
+    ):
+        return None
+    parts: list[str] = []
+    if concepts:
+        separator = f"{_CONCEPT_DECLARATION_SEPARATOR} "
+        parts.append(f"{_CONCEPT_DECLARATION_PREFIX} {separator.join(concepts)}")
+    parts.extend(f"## {s['heading']}\n\n{s['body']}" for s in sections)
+    if citations:
+        lines = [CITATION_BLOCK_SEP, CITATION_BLOCK_COMMENT]
+        lines.extend(f'[^{c["key"]}]: {source}, excerpt: "{c["excerpt"]}"' for c in citations)
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts)
+
+
+def _is_object_list(value: object, *keys: str) -> TypeGuard[list[dict[str, str]]]:
+    """True for a list of dicts whose *keys* all hold strings."""
+    return isinstance(value, list) and all(
+        isinstance(item, dict) and all(isinstance(item.get(k), str) for k in keys) for item in value
     )
 
 
@@ -262,6 +387,7 @@ def _build_batch_prompt(
     chunks_text: str,
     concept_instruction: str,
     config: Config,
+    fmt: BatchFormat = BatchFormat.MARKDOWN,
 ) -> str:
     """Render :attr:`Config.wiki_entity_batch_prompt` for one source call.
 
@@ -275,6 +401,7 @@ def _build_batch_prompt(
         entity_list=entity_labels,
         chunks_text=chunks_text,
         concept_instruction=concept_instruction,
+        format_instruction=_format_instruction(fmt),
     )
 
 
@@ -332,21 +459,30 @@ def generate_source_batch(
         return []
     wiki_root = config.data_root / config.wiki_dir
     drafts_dir = wiki_root / WikiSubdir.DRAFTS
-    concept_instruction = (
-        _concept_instruction(_existing_concept_labels(wiki_root)) if extract_concepts else ""
-    )
-    render = functools.partial(
-        _build_batch_prompt,
-        source,
-        entities,
-        concept_instruction=concept_instruction,
-        config=config,
-    )
+    existing_concepts = _existing_concept_labels(wiki_root) if extract_concepts else []
+
+    def render_for(
+        batch: list[ExtractedEntity], fmt: BatchFormat, chunks_text: str, *, with_concepts: bool
+    ) -> str:
+        instruction = _concept_instruction(existing_concepts, fmt) if with_concepts else ""
+        return _build_batch_prompt(source, batch, chunks_text, instruction, config, fmt)
+
     # Budget against the prompt as it renders: the concept instruction and the
     # entity list are per-call substitutions the raw template does not carry.
-    budgeted = truncate_chunks_to_budget(chunks, config, len(render("")))
-    prompt = render(chunks_to_text(budgeted))
-    text = _request_batch_sections(source, prompt, provider, config, stats)
+    overhead = max(
+        len(render_for(entities, fmt, "", with_concepts=extract_concepts)) for fmt in BatchFormat
+    )
+    budgeted = truncate_chunks_to_budget(chunks, config, overhead)
+    chunks_text = chunks_to_text(budgeted)
+    text, structured = _request_batch_sections(
+        source,
+        functools.partial(render_for, entities, with_concepts=extract_concepts),
+        chunks_text,
+        extract_concepts,
+        provider,
+        config,
+        stats,
+    )
     if extract_concepts:
         stats.record_concept_call(failed=text is None)
     if text is None:
@@ -354,12 +490,9 @@ def generate_source_batch(
         _write_pending_markers(entities, set(), source, drafts_dir, stats)
         return []
 
-    declared_concepts = _parse_declared_concepts(text) if extract_concepts else set()
-    parsed = _split_batched_output(text, {e.label for e in entities}, declared_concepts)
-
     source_names = [source]
-    finalize = functools.partial(
-        finalize_section,
+    finalize_for = functools.partial(
+        _finalize_for_text,
         chunks=budgeted,
         citation_resolver=functools.partial(
             resolve_multi_source_citations,
@@ -373,16 +506,54 @@ def generate_source_batch(
         source=source,
         written_concept_slugs=written_concept_slugs,
         drafts_dir=drafts_dir,
-        # Citation definitions live in the trailing block of the WHOLE response,
-        # not inside any one section body. Parse once and replay for every
-        # section, so pages other than the last still resolve their footnotes.
-        shared_parsed_citations=parse_wiki_citations(text),
         scoring_chunks_by_label=_entity_scoring_chunks(entities, budgeted),
         stats=stats,
     )
-    pages, written_labels = _finalize_sections(parsed, finalize)
+    declared_concepts = _parse_declared_concepts(text) if extract_concepts else set()
+    parsed = _split_batched_output(text, {e.label for e in entities}, declared_concepts)
+    pages, written_labels = _finalize_sections(parsed, finalize_for(text))
+    missing = [e for e in entities if e.label not in written_labels]
+    if missing:
+        log.info(
+            "Batch for %s yielded %d of %d entity pages (structured=%s)",
+            source,
+            len(entities) - len(missing),
+            len(entities),
+            structured,
+        )
+        for entity in missing[:_MAX_ENTITY_RETRIES]:
+            retry_prompt = render_for(
+                [entity], BatchFormat.MARKDOWN, chunks_text, with_concepts=False
+            )
+            retry_text = request_wiki_text(source, retry_prompt, provider, config, stats)
+            if retry_text is None:
+                break
+            retried = _split_batched_output(retry_text, {entity.label})
+            retry_pages, retry_written = _finalize_sections(retried, finalize_for(retry_text))
+            pages.extend(retry_pages)
+            written_labels |= retry_written
+        if len(missing) > _MAX_ENTITY_RETRIES:
+            log.warning(
+                "Left %d entities of %s without a retry; the next build retries them",
+                len(missing) - _MAX_ENTITY_RETRIES,
+                source,
+            )
     _write_pending_markers(entities, written_labels, source, drafts_dir, stats)
     return pages
+
+
+def _finalize_for_text(text: str, **finalize_kwargs: Any) -> Callable[..., Path | None]:
+    """A section finalizer that resolves footnotes from the trailing block of *text*.
+
+    Citation definitions live in the trailing block of the WHOLE response, not
+    inside any one section body. Parse once and replay for every section, so
+    pages other than the last still resolve their footnotes.
+    """
+    return functools.partial(
+        finalize_section,
+        shared_parsed_citations=parse_wiki_citations(text),
+        **finalize_kwargs,
+    )
 
 
 def _entity_scoring_chunks(
@@ -409,17 +580,42 @@ def _entity_scoring_chunks(
 
 def _request_batch_sections(
     source: str,
-    prompt: str,
+    render: Callable[[BatchFormat, str], str],
+    chunks_text: str,
+    extract_concepts: bool,
     provider: LLMProvider,
     config: Config,
     stats: BuildStats,
-) -> str | None:
-    """Issue the batched LLM call; None when it raised or came back empty.
+) -> tuple[str | None, bool]:
+    """Issue the batched LLM call; return its markdown (None on failure) and the structured flag.
 
-    Each outcome is counted in *stats* so the run can tell a build that wrote
-    nothing because every call failed from one that had nothing to write.
+    Asks for JSON when the prompt template carries the format placeholder and
+    the engine has not refused it in this run, then recomposes the JSON to the
+    markdown the section parser reads. A malformed JSON answer returns empty
+    markdown, so the caller retries each entity. A refused request is resent
+    once as markdown.
     """
-    return request_wiki_text(source, prompt, provider, config, stats)
+    if _FORMAT_PLACEHOLDER in config.wiki_entity_batch_prompt and not (
+        stats.structured_output_refused
+    ):
+        try:
+            raw = request_wiki_text(
+                source,
+                render(BatchFormat.JSON, chunks_text),
+                provider,
+                config,
+                stats,
+                _batch_response_format(extract_concepts),
+            )
+        except StructuredOutputRefusedError:
+            stats.structured_output_refused = True
+        else:
+            if raw is None:
+                return None, True
+            return _recompose_structured(raw, source) or "", True
+    return request_wiki_text(
+        source, render(BatchFormat.MARKDOWN, chunks_text), provider, config, stats
+    ), False
 
 
 def _finalize_sections(
