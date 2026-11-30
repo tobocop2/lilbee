@@ -32,13 +32,13 @@ for file in "${bundle_dir}"/llama-server "${bundle_dir}"/*.so*; do
   status=0
   listing="$(docker run --rm -e LD_TRACE_LOADED_OBJECTS=1 --entrypoint "${loader}" -v "${bundle_dir}:/bundle:ro" "${image}" \
     "/bundle/$(basename "${file}")" 2>&1)" || status=$?
-  not_found="$(printf '%s\n' "${listing}" | sed -n 's/^[[:space:]]*\([^ ]*\) => not found.*/\1/p')"
-  # The loader exits non-zero when it reports a missing library. A failure with no such line inspected nothing.
-  if [ "${status}" -ne 0 ] && [ -z "${not_found}" ]; then
+  # The loader exits 0 when it reports missing libraries, so any other status is a failed run.
+  if [ "${status}" -ne 0 ]; then
     echo "the loader failed on $(basename "${file}") with status ${status}:" >&2
     printf '%s\n' "${listing}" >&2
     exit 1
   fi
+  not_found="$(printf '%s\n' "${listing}" | sed -n 's/^[[:space:]]*\([^ ]*\) => not found.*/\1/p')"
   missing="${missing}${not_found}"$'\n'
 done
 [ "${count}" -gt 0 ] || { echo "no file to check in ${bundle_dir}" >&2; exit 1; }
