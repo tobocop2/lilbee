@@ -669,3 +669,132 @@ class TestTheKeyGivesOneCardToOneDevice:
         keyed, by_name = _vulkan("Unknown AMD GPU", _XTX_NAME)
         got = amd_mod.match_cards([keyed, by_name], amd_mod.cards(), {keyed.index: _XTX})
         assert {i: c.sample.pci for i, c in got.items()} == {keyed.index: _XTX}
+
+
+_PLACEHOLDER_PAIRS = [
+    ("AMD Unknown (RADV NAVI31)", "Unknown"),
+    ("AMD Unknown (RADV NAVI31)", "AMD Unknown"),
+    ("AMD Unknown (RADV NAVI31 (LLVM 17.0.6))", "Unknown"),
+    ("Unknown AMD GPU", "Unknown AMD GPU"),
+]
+_PLACEHOLDER_IDS = ["radv", "radv-amd-row", "radv-llvm", "pal"]
+_RAPHAEL = "Raphael"
+
+
+def _placeholder_rows(label: str, labelled: str) -> list[dict[str, str]]:
+    """The rows of the iGPU, the XTX and the 6600, the one named *labelled* printed as *label*."""
+    cards = {
+        _RAPHAEL: (5, 40, "0000:0c:00.0"),
+        _XTX_NAME: (20, 50, "0000:03:00.0"),
+        _6600_NAME: (70, 66, "0000:07:00.0"),
+    }
+    return [
+        _row(u, t, bus, label if name == labelled else name) for name, (u, t, bus) in cards.items()
+    ]
+
+
+@pytest.mark.parametrize(("printed", "label"), _PLACEHOLDER_PAIRS, ids=_PLACEHOLDER_IDS)
+class TestAPlaceholderDeviceNameTakesNoRowByName:
+    def test_the_row_of_another_card_is_not_read(self, tools, loader, printed, label) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows(label, _RAPHAEL)[:2])
+        assert _loads(_vulkan(printed)) == _NO_READING
+
+    def test_the_row_of_another_card_among_three_is_not_read(
+        self, tools, loader, printed, label
+    ) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows(label, _RAPHAEL))
+        assert _loads(_vulkan(printed)) == _NO_READING
+
+    def test_the_throttle_does_not_read_the_row_of_another_card(
+        self, tools, loader, printed, label
+    ) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows(label, _RAPHAEL)[:2])
+        assert _throttle(_vulkan(printed)) == (None, None)
+
+    def test_a_row_with_the_same_key_as_the_own_card_is_not_read(
+        self, tools, loader, printed, label
+    ) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows(label, _XTX_NAME)[:2])
+        assert _loads(_vulkan(printed)) == _NO_READING
+
+    def test_the_address_still_reads_the_card_it_names(self, tools, loader, printed, label) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows(label, _RAPHAEL)[:2])
+        loader[printed] = _XTX
+        assert _loads(_vulkan(printed)) == _XTX_READING
+
+    def test_the_throttle_reads_by_the_address(self, tools, loader, printed, label) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows(label, _RAPHAEL)[:2])
+        loader[printed] = _XTX
+        assert _throttle(_vulkan(printed)) == (20.0, 50.0)
+
+    def test_the_one_row_left_pairs_with_the_one_device(
+        self, tools, loader, printed, label
+    ) -> None:
+        tools["rocm-smi"] = _cards(_row(20, 50, "0000:03:00.0", label))
+        assert _loads(_vulkan(printed)) == _XTX_READING
+
+    def test_a_rocm_device_attaches_no_bus_of_another_card(
+        self, tools, loader, printed, label
+    ) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows(label, _RAPHAEL)[:2])
+        assert [s.pci for s in probe_gpu_stats(_fleet(printed)).values()] == [None]
+
+
+class TestAPlaceholderDeviceBesideANamedDevice:
+    def test_the_named_device_reads_and_the_placeholder_takes_no_other_row(self, tools) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows("Unknown", _RAPHAEL))
+        assert _loads(_fleet("AMD Unknown", _6600_NAME)) == [(None, None), (70, 66)]
+
+    def test_the_placeholder_takes_the_one_row_left(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, "0000:07:00.0", _6600_NAME), _row(20, 50, "0000:03:00.0", "Unknown")
+        )
+        assert _loads(_fleet("AMD Unknown", _6600_NAME)) == [(20, 50), (70, 66)]
+
+    def test_two_placeholder_devices_and_two_placeholder_rows_read_nothing(self, tools) -> None:
+        tools["rocm-smi"] = _cards(
+            _row(70, 66, "0000:07:00.0", "Unknown"), _row(20, 50, "0000:03:00.0", "Unknown")
+        )
+        assert _loads(_fleet("AMD Unknown", "AMD Unknown (RADV NAVI23)")) == _NONE_TWICE
+
+    def test_a_named_device_reads_its_card_beside_an_unknown_row(self, tools) -> None:
+        tools["rocm-smi"] = _cards(*_placeholder_rows("Unknown", _RAPHAEL)[:2])
+        assert _loads(_fleet(_XTX_NAME)) == _XTX_READING
+
+    def test_unknown_inside_a_name_is_no_placeholder(self, tools) -> None:
+        name = "AMD Radeon Unknown Edition"
+        tools["rocm-smi"] = _cards(*_placeholder_rows(name, _XTX_NAME)[:2])
+        assert _loads(_fleet(name)) == _XTX_READING
+
+
+_NO_SUFFIX_TAILS = [
+    "(NAVI31)",
+    "(GFX1100)",
+    "(RADV)",
+    "(ACO)",
+    "(RADV NAVI31 ACO)",
+    "(RADV Navi31)",
+    "(RADV NAVI31) (GFX1100)",
+    "(GFX1100) (RADV NAVI31)",
+    "(RADV NAVI31 (LLVM 17.0.6) ACO)",
+    "(RADV NAVI31 (LLVM 17.0.6 git))",
+    "(RADV NAVI31 (LLVM 17.0.6-rc1))",
+    "(RADV NAVI31 (LLVM))",
+    "(RADV NAVI31 (LLVM abc))",
+    "(RADV NAVI31 (LLVM17))",
+    "(RADV NAVI31 (LLVM 17.0.6)) extra",
+    "(RADV NAVI31 (LLVM 17.0.6) (ACO))",
+]
+
+
+@pytest.mark.parametrize("tail", _NO_SUFFIX_TAILS)
+class TestAnUnrecognizedSuffixStaysInTheName:
+    def test_the_name_joins_no_row_without_the_address(self, tools, loader, tail) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        assert _loads(_vulkan(f"{_XTX_NAME} {tail}")) == _NO_READING
+
+    def test_the_address_reads_the_card(self, tools, loader, tail) -> None:
+        tools["rocm-smi"] = _cards(_XTX_ROW, _IGPU_ROW)
+        printed = f"{_XTX_NAME} {tail}"
+        loader[printed] = _XTX
+        assert _loads(_vulkan(printed)) == _XTX_READING
