@@ -2378,6 +2378,21 @@ class TestWikiBuildTool:
         assert result["note"]
 
 
+class TestWikiDryRunOffLoop:
+    async def test_the_preview_runs_off_the_event_loop_thread(self, mock_svc, monkeypatch):
+        cfg.wiki = True
+        threads: list[int] = []
+
+        def preview(*a, **kw):
+            threads.append(threading.get_ident())
+            return []
+
+        monkeypatch.setattr("lilbee.wiki.generation.preview_build_entities", preview)
+        await wiki_build(dry_run=True)
+        assert threads
+        assert threads != [threading.get_ident()]
+
+
 class TestWikiProviderFailure:
     async def test_a_provider_failure_in_a_build_returns_a_tool_error(self, mock_svc, monkeypatch):
         cfg.wiki = True
@@ -2475,7 +2490,7 @@ class TestWikiProgressOverMcp:
 
     @staticmethod
     def _emit(events):
-        def run(config, on_progress, cancel):
+        def run(config, on_progress=noop_callback, cancel=None):
             for event_type, data in events:
                 on_progress(event_type, data)
             return {"paths": [], "count": 0}
@@ -2489,9 +2504,14 @@ class TestWikiProgressOverMcp:
         return ctx
 
     @staticmethod
-    async def _settled():
-        for _ in range(3):
-            await asyncio.sleep(0)
+    async def _notifications(ctx, count):
+        """The progress calls once *count* have arrived; fails if they never do."""
+        for _ in range(500):
+            if ctx.report_progress.await_count >= count:
+                break
+            await asyncio.sleep(0.01)
+        assert ctx.report_progress.await_count == count
+        return [c.kwargs for c in ctx.report_progress.await_args_list]
 
     async def test_a_build_sends_a_rising_count_with_a_total_known_at_generate(
         self, mock_svc, monkeypatch
@@ -2510,9 +2530,8 @@ class TestWikiProgressOverMcp:
         ctx = self._ctx()
 
         await wiki_build(ctx=ctx)
-        await self._settled()
 
-        sent = [c.kwargs for c in ctx.report_progress.await_args_list]
+        sent = await self._notifications(ctx, 5)
         assert [(k["progress"], k["total"], k["message"]) for k in sent] == [
             (0.0, None, "extract..."),
             (1.0, 4.0, "generate... (0/2)"),
@@ -2533,9 +2552,8 @@ class TestWikiProgressOverMcp:
         ctx = self._ctx()
 
         await wiki_synthesize(ctx=ctx)
-        await self._settled()
 
-        sent = [c.kwargs for c in ctx.report_progress.await_args_list]
+        sent = await self._notifications(ctx, 2)
         assert [(k["progress"], k["total"]) for k in sent] == [(0.0, 1.0), (1.0, 1.0)]
 
     async def test_an_update_reports_under_its_own_name(self, mock_svc, monkeypatch):
@@ -2553,7 +2571,6 @@ class TestWikiProgressOverMcp:
         ctx = self._ctx()
 
         await wiki_build(ctx=ctx)
-        await self._settled()
 
         ctx.report_progress.assert_not_awaited()
 
@@ -2572,7 +2589,7 @@ class TestWikiProgressOverMcp:
         started = threading.Event()
         seen: dict[str, threading.Event] = {}
 
-        def run(config, on_progress, cancel):
+        def run(config, on_progress=noop_callback, cancel=None):
             seen["cancel"] = cancel
             started.set()
             cancel.wait(5)

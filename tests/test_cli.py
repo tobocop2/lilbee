@@ -6812,6 +6812,22 @@ class TestWikiRunProgress:
         assert result.exit_code == 0
         assert json.loads(result.output)["command"] == "wiki_build"
 
+    @pytest.mark.usefixtures("wiki_enabled")
+    def test_the_spinner_line_follows_the_run_events(self, mock_svc, isolated_env, monkeypatch):
+        lines: list[str] = []
+        real_update = Progress.update
+
+        def update(progress: Progress, task_id, *args, **kwargs):
+            if "description" in kwargs:
+                lines.append(kwargs["description"])
+            return real_update(progress, task_id, *args, **kwargs)
+
+        monkeypatch.setattr(Progress, "update", update)
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emitting_run([]))
+        result = runner.invoke(app, ["wiki", "build"])
+        assert result.exit_code == 0
+        assert lines == ["generate... (0/2)", "a.md (1/2)"]
+
 
 class TestWikiBrowseCommands:
     """``wiki list`` and ``wiki read`` mirror the HTTP and MCP browse surface."""
