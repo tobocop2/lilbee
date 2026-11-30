@@ -252,6 +252,50 @@ def test_value_reads_the_named_line_only() -> None:
     assert fdinfo._value(text, "drm-pdev") is None
 
 
+def test_fdinfo_texts_reads_each_entry_in_name_order(tmp_path: Path) -> None:
+    _write_fdinfo(tmp_path, 100, 5, "second\n")
+    _write_fdinfo(tmp_path, 100, 3, "first\n")
+    assert list(fdinfo.fdinfo_texts(tmp_path / "100")) == [("3", "first\n"), ("5", "second\n")]
+
+
+def test_fdinfo_texts_skips_an_unreadable_entry_and_reads_on(tmp_path: Path) -> None:
+    (tmp_path / "100" / "fdinfo" / "3").mkdir(parents=True)
+    _write_fdinfo(tmp_path, 100, 4, "next\n")
+    assert list(fdinfo.fdinfo_texts(tmp_path / "100")) == [("4", "next\n")]
+
+
+def test_fdinfo_texts_of_a_process_without_fdinfo_is_empty(tmp_path: Path) -> None:
+    (tmp_path / "100").mkdir()
+    assert list(fdinfo.fdinfo_texts(tmp_path / "100")) == []
+
+
+def test_snapshot_reads_on_after_a_client_of_another_driver(tmp_path: Path) -> None:
+    _write_fdinfo(tmp_path, 100, 3, "drm-driver:\tamdgpu\ndrm-engine-gfx:\t500 ns\n")
+    _write_fdinfo(tmp_path, 100, 5, _I915_FD)
+    result = fdinfo._snapshot("i915", tmp_path)
+    assert result is not None and result[0][None]["render"] == 500
+
+
+def test_client_key_names_the_device_and_the_client_id() -> None:
+    text = "drm-driver:\tamdgpu\ndrm-client-id:\t7\ndrm-pdev:\t0000:03:00.0\n"
+    assert fdinfo.client_key(text, "100", "5") == fdinfo.ClientKey("0000:03:00.0", "id:7")
+
+
+def test_client_key_is_the_same_for_two_descriptors_of_one_client() -> None:
+    text = "drm-client-id:\t7\ndrm-pdev:\t0000:03:00.0\n"
+    assert fdinfo.client_key(text, "100", "5") == fdinfo.client_key(text, "200", "9")
+
+
+def test_client_key_without_an_id_names_the_descriptor() -> None:
+    text = "drm-pdev:\t0000:03:00.0\n"
+    assert fdinfo.client_key(text, "100", "5") == fdinfo.ClientKey("0000:03:00.0", "fd:100/5")
+    assert fdinfo.client_key(text, "100", "6") != fdinfo.client_key(text, "100", "5")
+
+
+def test_client_key_without_a_device_has_no_pdev() -> None:
+    assert fdinfo.client_key("drm-client-id:\t7\n", "100", "5") == fdinfo.ClientKey(None, "id:7")
+
+
 def test_parse_engine_line() -> None:
     assert fdinfo._parse_engine_line("drm-engine-render:\t123 ns") == ("render", 123)
     assert fdinfo._parse_engine_line("drm-engine-x:\tabc ns") == ("x", None)
@@ -277,9 +321,9 @@ def test_snapshot_keeps_reading_a_pid_after_a_duplicate_fd(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, order: tuple[str, ...]
 ) -> None:
     clients = {
-        "dup-first": fdinfo._Client(_PDEV_A, "id:7", {"render": 500}),
-        "dup-second": fdinfo._Client(_PDEV_A, "id:7", {"render": 500}),
-        "other": fdinfo._Client(_PDEV_A, "id:8", {"render": 100}),
+        "dup-first": fdinfo._Client(fdinfo.ClientKey(_PDEV_A, "id:7"), {"render": 500}),
+        "dup-second": fdinfo._Client(fdinfo.ClientKey(_PDEV_A, "id:7"), {"render": 500}),
+        "other": fdinfo._Client(fdinfo.ClientKey(_PDEV_A, "id:8"), {"render": 100}),
     }
     (tmp_path / "100").mkdir()
     monkeypatch.setattr(fdinfo, "_pid_clients", lambda _pid, _driver: [clients[n] for n in order])
