@@ -157,6 +157,7 @@ def _layout(
         (20.0, FitLevel.WONT_RUN, FitLevel.FITS),
         (23.5, FitLevel.WONT_RUN, FitLevel.TIGHT),
         (25.0, FitLevel.WONT_RUN, FitLevel.WONT_RUN),
+        (24.0, FitLevel.WONT_RUN, FitLevel.TIGHT),
     ],
 )
 def test_budget_credits_headroom_only_to_sparse_model(
@@ -190,6 +191,19 @@ def test_budget_probes_at_the_first_size_that_is_not_a_clear_fit() -> None:
     reads: list[ExpertLayout] = []
     fit_for_size(7.01, _OFFLOAD_BUDGET, _layout(ExpertLayout.DENSE, reads))
     assert reads == [ExpertLayout.DENSE]
+
+
+@pytest.mark.parametrize(
+    ("size_gb", "headroom_gb"), [(2.0, 22.0), (7.0, 17.0), (25.0, -1.0), (40.0, -16.0)]
+)
+@pytest.mark.parametrize("layout", [ExpertLayout.DENSE, ExpertLayout.SPARSE, ExpertLayout.UNKNOWN])
+def test_headroom_figure_outside_the_layout_window_equals_the_credited_base(
+    size_gb: float, headroom_gb: float, layout: ExpertLayout
+) -> None:
+    reads: list[ExpertLayout] = []
+    chip = chip_for_size(size_gb, _OFFLOAD_BUDGET, _layout(layout, reads))
+    assert chip is not None
+    assert (chip.headroom_gb, reads) == (headroom_gb, [])
 
 
 @pytest.mark.parametrize("headroom", [0, -1])
