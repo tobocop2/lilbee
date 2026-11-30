@@ -29,8 +29,8 @@ from lilbee.cli.tui.screens.catalog_utils import (
     CatalogRow,
     LocalCatalogRow,
 )
-from lilbee.cli.tui.screens.engine_picker import EnginePickerModal
-from lilbee.cli.tui.widgets.dialog import Dialog
+from lilbee.cli.tui.screens.engine_picker import EnginePickerModal, engine_picker_open
+from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
 from lilbee.cli.tui.widgets.model_bar import ModelOption
 from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
 from lilbee.cli.tui.widgets.model_pick import config_key_for_scope
@@ -240,7 +240,12 @@ class ModelPickerModal(Dialog[str | None]):
                 select_on_focus=False,
             )
             yield ModelList(id="picker-list")
-            yield Static(msg.MODEL_PICKER_HINT, id="picker-hint")
+            with DialogFooter(id="picker-footer"):
+                yield Static(msg.MODEL_PICKER_HINT, id="picker-hint")
+                yield CancelButton()
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.query_one("#picker-root").styles.max_height = min(event.size.height * 4 // 5, 30)
 
     def on_mount(self) -> None:
         self._refresh_list("")
@@ -299,6 +304,8 @@ class ModelPickerModal(Dialog[str | None]):
         The saved engine, or auto when none is saved, is the highlighted row. Esc leaves
         the picker and the model list stays as it was.
         """
+        if engine_picker_open(self.app):
+            return True
         if not ref or not routes_to_native_model(ref):
             return False
         options = engine_service.engine_options(ref)
