@@ -80,6 +80,11 @@ class TestReadingTheFile:
         meta = {"sampling_temperature": "hot", "sampling_top_k": "5"}
         assert gguf_meta.file_sampling_options(meta) == {"top_k": 5}
 
+    def test_top_k_is_an_integer_because_the_engine_reads_an_integer(self) -> None:
+        options = gguf_meta.file_sampling_options({"sampling_top_k": "5", "sampling_top_p": "0.9"})
+        assert type(options["top_k"]) is int
+        assert type(options["top_p"]) is float
+
     @pytest.mark.parametrize("bad", ["inf", "-inf", "nan"])
     @pytest.mark.parametrize("field", list(gguf_meta.SAMPLING_OPTION_TYPES))
     def test_a_value_that_is_not_finite_is_left_out(self, field, bad) -> None:
