@@ -1509,3 +1509,48 @@ class TestReasoningRequestField:
                     "reasoning": "loud",
                 }
             )
+
+
+class TestThinkingPartsAndRole:
+    """Two thinking parts join with no separator inline; a thinking-first stream has a role."""
+
+    def test_inline_response_joins_two_thinking_parts_with_no_separator(self) -> None:
+        resp = CanonicalResponse(
+            id="msg_abc",
+            model="m",
+            content=[
+                ThinkingBlock(thinking="a"),
+                ThinkingBlock(thinking="b"),
+                TextBlock(text="answer"),
+            ],
+            stop_reason=StopReason.END_TURN,
+            usage=CanonicalUsage(input_tokens=0, output_tokens=0),
+        )
+        body = canonical_to_completions_response(
+            resp, response_id=_RESPONSE_ID, mode=ReasoningMode.INLINE
+        )
+        assert body.choices[0].message.content == "ab\n\nanswer"
+
+    async def test_a_stream_that_starts_with_thinking_opens_with_the_assistant_role(self) -> None:
+        events: list[CanonicalStreamEvent] = [
+            MessageStart(id="msg_x", model="m"),
+            ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+            ContentBlockDelta(index=0, delta=ThinkingDelta(text="why")),
+            ContentBlockStop(index=0),
+            ContentBlockStart(index=1, block=TextBlock(text="")),
+            ContentBlockDelta(index=1, delta=TextDelta(text="hi")),
+            ContentBlockStop(index=1),
+            MessageDelta(stop_reason=StopReason.END_TURN),
+            MessageStop(),
+        ]
+        chunks = await _drain(
+            canonical_stream_to_completions_chunks(
+                _async_iter(events), model="m", response_id="msg_x"
+            )
+        )
+        deltas = [c.choices[0].delta for c in chunks if c.choices]
+        assert deltas[0].role == "assistant"
+        assert deltas[0].reasoning_content is None
+        assert [d.role for d in deltas if d.role is not None] == ["assistant"]
+        assert [d.reasoning_content for d in deltas if d.reasoning_content] == ["why"]
+        assert [d.content for d in deltas if d.content] == ["hi"]

@@ -1644,3 +1644,26 @@ def test_an_image_only_turn_to_a_text_model_keeps_the_turns_alternating(
 def test_two_text_blocks_of_a_turn_join_with_no_separator(services_with_model) -> None:
     msg = CanonicalMessage(role="user", content=[TextBlock(text="ab"), TextBlock(text="cd")])
     assert _provider_messages(_req(messages=[msg])) == [{"role": "user", "content": "abcd"}]
+
+
+class TestThinkingBlocksInTheEstimate:
+    """A thinking block carries no text of its own into the counted prompt."""
+
+    def test_a_thinking_block_adds_an_empty_piece_to_the_counted_text(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError
+        req = _req(
+            messages=[
+                CanonicalMessage(role="user", content=[TextBlock(text="hi")]),
+                CanonicalMessage(
+                    role="assistant",
+                    content=[ThinkingBlock(thinking="secret " * 50), TextBlock(text="ok")],
+                ),
+            ]
+        )
+
+        count_request_tokens(req, canonical_model="vendor/model::Q4")
+
+        counted = services_with_model.provider.estimate_chat_tokens.call_args.args[0]
+        assert counted == "\nhi\n\nok"

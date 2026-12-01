@@ -525,3 +525,24 @@ class TestAnswerText:
 
     def test_no_reasoning_is_the_answer(self):
         assert answer_text(_result("answer"), show_reasoning=True) == "answer"
+
+
+def test_a_shown_continuation_keeps_its_reasoning_as_answer_text_in_arrival_order():
+    """With show_reasoning on, the continuation's reasoning is the first answer token."""
+    provider = MagicMock()
+    provider.chat.side_effect = [iter([_think("x " * 400)]), iter([_think("hmm "), "answer."])]
+    events = list(
+        stream_chat_with_cap(
+            provider,
+            [{"role": "user", "content": "q"}],
+            options=None,
+            model="test-model",
+            show_reasoning=True,
+            cap_chars=512,
+        )
+    )
+    notice_at = next(i for i, e in enumerate(events) if isinstance(e, CapNotice))
+    assert events[notice_at + 1 :] == [
+        StreamToken(content="hmm ", is_reasoning=False),
+        StreamToken(content="answer.", is_reasoning=False),
+    ]
