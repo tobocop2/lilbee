@@ -346,6 +346,12 @@ def _false_container(version: int, header_size: int, files_size: int) -> bytes:
         pytest.param(7, 16, 8, id="unknown-version"),
         pytest.param(1, 4, 8, id="header-smaller-than-the-header-struct"),
         pytest.param(1, 2**15, 8, id="header-larger-than-the-router"),
+        pytest.param(
+            1,
+            4,
+            12 + len(_fatbin(_zstd_entry(_NEW_PTX))),
+            id="header-smaller-than-the-header-struct-and-size-reaching-the-fatbin",
+        ),
     ],
 )
 def test_a_false_magic_before_a_fatbin_does_not_hide_the_fatbin(
@@ -359,7 +365,7 @@ def test_a_false_magic_before_a_fatbin_does_not_hide_the_fatbin(
     ]
 
 
-def test_a_false_magic_with_a_short_entry_header_is_not_a_cut_fatbin() -> None:
+def test_a_magic_with_a_version_other_than_1_is_not_a_cut_fatbin() -> None:
     router = _PTX + _false_container(0, 16, 64) + b"\0" * 64
     assert check_tool.ptx_problems(router, "12.8.1") == []
 
@@ -367,6 +373,11 @@ def test_a_false_magic_with_a_short_entry_header_is_not_a_cut_fatbin() -> None:
 def test_a_false_magic_at_the_end_of_the_router_is_not_a_cut_fatbin() -> None:
     router = _PTX + check_tool.FATBIN_MAGIC + b"\x09\x00"
     assert check_tool.ptx_problems(router, "12.8.1") == []
+
+
+def test_a_fatbin_cut_inside_its_version_field_is_named() -> None:
+    router = _PTX + check_tool.FATBIN_MAGIC + b"\x01"
+    assert check_tool.ptx_problems(router, "12.8.1") == [check_tool.FATBIN_CUT]
 
 
 def test_a_fatbin_cut_inside_its_header_is_named() -> None:
