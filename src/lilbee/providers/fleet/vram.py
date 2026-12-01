@@ -378,13 +378,14 @@ def _run_parser(argv: list[str], path_str: str) -> str:
 
 def repacked_weight_bytes(model_path: Path) -> int:
     """Bytes of the weights the llama.cpp CPU build copies into its repacked layout."""
+    stat = model_path.stat()
     return _cached_repacked_bytes(
-        engine_build_identity(), str(model_path), model_path.stat().st_mtime_ns
+        engine_build_identity(), str(model_path), stat.st_mtime_ns, stat.st_size
     )
 
 
 @lru_cache(maxsize=_CACHE_SIZE)
-def _cached_repacked_bytes(_engine_id: str, path_str: str, _mtime_ns: int) -> int:
+def _cached_repacked_bytes(_engine_id: str, path_str: str, _mtime_ns: int, _size: int) -> int:
     """Memoised sum of the matrix tensors that have a repacked CPU layout."""
     from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
 
