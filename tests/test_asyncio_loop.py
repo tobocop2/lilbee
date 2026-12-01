@@ -850,6 +850,28 @@ def test_a_saved_wakeup_that_dies_in_a_wait_leaves_none_set() -> None:
 
 
 @posix_only
+def test_a_saved_wakeup_that_turns_blocking_in_a_wait_leaves_none_set() -> None:
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    done: concurrent.futures.Future[int] = concurrent.futures.Future()
+
+    def make_the_saved_wakeup_blocking_then_finish() -> None:
+        writer.setblocking(True)  # Python refuses a blocking descriptor as the wakeup
+        done.set_result(1)
+
+    with reader, writer, _wakeup_given_back():
+        signal.set_wakeup_fd(writer.fileno())
+        timer = threading.Timer(0.1, make_the_saved_wakeup_blocking_then_finish)
+        timer.start()
+        try:
+            with pytest.raises(ValueError, match="non-blocking"):
+                asyncio_loop._wait_for(done, SignalFlag())
+        finally:
+            timer.join()
+        assert signal.set_wakeup_fd(-1) == -1
+
+
+@posix_only
 def test_a_saved_wakeup_that_stays_open_is_put_back_after_a_wait() -> None:
     reader, writer = socket.socketpair()
     writer.setblocking(False)
