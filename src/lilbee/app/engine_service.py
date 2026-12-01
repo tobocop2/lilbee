@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
@@ -24,8 +24,9 @@ from lilbee.catalog import runnable
 from lilbee.catalog.download import retry_reporter
 from lilbee.catalog.download_progress import make_download_callback
 from lilbee.catalog.models import DownloadProgress
-from lilbee.catalog.refs import canonical_ref, model_format, parse_model_ref
+from lilbee.catalog.refs import ModelRef, canonical_ref, model_format, parse_model_ref
 from lilbee.catalog.runnable import refresh_session_host
+from lilbee.catalog.types import ModelFormat
 from lilbee.core import settings
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
@@ -484,13 +485,18 @@ def _install_gate(name: EngineName) -> HostGate:
     return choice.install_offer(adapter, runnable.session_host())
 
 
-def offered_engines() -> choice.InstalledEngines:
-    """The installed engines that the host gate lets this host run: the ones a surface may offer."""
+def _host_runnable(installed: InstalledEngines) -> InstalledEngines:
+    """The engines of *installed* that the host gate lets this host run."""
     return {
         name: formats
-        for name, formats in installed_engines().items()
+        for name, formats in installed.items()
         if choice.host_answer(name, runnable.session_host).ok
     }
+
+
+def offered_engines() -> choice.InstalledEngines:
+    """The installed engines that the host gate lets this host run: the ones a surface may offer."""
+    return _host_runnable(installed_engines())
 
 
 def not_installed() -> list[str]:
@@ -549,10 +555,30 @@ class EngineOption:
         return not self.installed and self.route is InstallRoute.DOWNLOAD
 
 
-def _auto_now(model: str) -> str | None:
+@dataclass(frozen=True)
+class EngineReads:
+    """One read of the engines on disk, shared by every row of one request.
+
+    A request that answers for many models reads the store once and passes this to
+    ``engine_options``. Make a new one for each request: an install changes the store.
+    """
+
+    installed: InstalledEngines
+    offered: InstalledEngines
+    backends: dict[str, str]
+
+
+def read_engines() -> EngineReads:
+    """Read the installed engines and the builds once, for ``engine_options``."""
+    installed = installed_engines()
+    backends = {b.engine: b.backend for b in builds()}
+    return EngineReads(installed, _host_runnable(installed), backends)
+
+
+def _auto_now(model: str, reads: EngineReads) -> str | None:
     """The engine that ``auto`` picks for *model* now, or None when no engine loads it."""
     try:
-        return engine_for_format(model_format(model), cfg).name
+        return engine_for_format(model_format(model), cfg, reads.installed).name
     except choice.NoEngineError:
         return None
 
@@ -588,25 +614,62 @@ def _bundled_backend(name: EngineName) -> str:
     return pack_backend(runnable.session_host()) if name is EngineName.LLAMA else ""
 
 
-def engine_options(model: str) -> list[EngineOption]:
+def engine_options(model: str, reads: EngineReads | None = None) -> list[EngineOption]:
     """The rows a surface shows to choose the engine of *model*: ``auto``, then each engine.
 
     An engine row appears for an engine that loads the format of *model* and that the host
-    gate lets this host run, whether or not a build of it is installed.
+    gate lets this host run, whether or not a build of it is installed. A caller that asks
+    for many models passes one ``read_engines()`` result, so the store is read once.
     """
     fmt = model_format(model)
-    present = offered_engines()
-    backends = {b.engine: b.backend for b in builds()}
-    rows = [EngineOption(AUTO, auto_now=_auto_now(model))]
+    reads = reads or read_engines()
+    rows = [EngineOption(AUTO, auto_now=_auto_now(model, reads))]
     for name, adapter in choice.ADAPTERS.items():
         if fmt not in adapter.formats:
             continue
-        if name in present:
-            backend = backends.get(str(name)) or _bundled_backend(name)
+        if name in reads.offered:
+            backend = reads.backends.get(str(name)) or _bundled_backend(name)
             rows.append(EngineOption(str(name), bundled=adapter.bundled, backend=backend))
         elif _install_gate(name).ok:
             rows.append(_missing_option(name, adapter))
     return rows
+
+
+@dataclass(frozen=True)
+class FormatEngine:
+    """The engine of one format of a catalog model.
+
+    ``engine`` runs the format now, or is None when no engine loads it. ``missing`` is the
+    option to install first, or None when the engine is installed or none loads the format.
+    """
+
+    format: ModelFormat
+    engine: str | None
+    missing: EngineOption | None
+
+
+def format_engine(
+    ref: str, reads: EngineReads | None = None
+) -> tuple[str | None, EngineOption | None]:
+    """The engine that runs *ref*, and the option to install when that engine is missing."""
+    auto, *options = engine_options(ref, reads)
+    if auto.auto_now is not None:
+        return auto.auto_now, None
+    pick = next((o for o in options if o.installed), options[0] if options else None)
+    if pick is None:
+        return None, None
+    return pick.name, None if pick.installed else pick
+
+
+def format_engines(
+    hf_repo: str, formats: Iterable[ModelFormat], reads: EngineReads | None = None
+) -> list[FormatEngine]:
+    """The engine of each of *formats* of the catalog model *hf_repo*, in format order."""
+    reads = reads or read_engines()
+    return [
+        FormatEngine(fmt, *format_engine(ModelRef(hf_repo, "", fmt).canonical, reads))
+        for fmt in sorted(formats)
+    ]
 
 
 def saved_engine(model: str) -> str | None:

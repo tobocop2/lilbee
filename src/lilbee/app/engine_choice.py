@@ -82,12 +82,17 @@ def resolve_engines(config: Config) -> EngineAssignment:
     )
 
 
-def engine_for_format(fmt: ModelFormat, config: Config) -> EngineAdapter:
-    """The adapter that loads *fmt* under *config*; raises ``NoEngineError`` when none does."""
+def engine_for_format(
+    fmt: ModelFormat, config: Config, installed: InstalledEngines | None = None
+) -> EngineAdapter:
+    """The adapter that loads *fmt* under *config*; raises ``NoEngineError`` when none does.
+
+    A caller that answers for many models reads the installed engines once and passes them.
+    """
     choice = choose_engine(
         fmt=fmt,
         host=runnable.session_host,
-        installed=installed_engines(),
+        installed=installed_engines() if installed is None else installed,
         preferred=str(config.preferred_engine),
         override=None,
     )
