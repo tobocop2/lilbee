@@ -169,6 +169,18 @@ async def ask(
     chunk_type: ChunkType | None = None,
 ) -> AskResponse:
     """One-shot RAG answer. Returns answer and sources."""
+    result = await ask_answer(question, top_k, options, chunk_type)
+    # Cleaning reads the stored web titles, so it runs on a worker too.
+    return await asyncio.to_thread(_ask_response, result)
+
+
+async def ask_answer(
+    question: str,
+    top_k: int = 0,
+    options: dict[str, Any] | None = None,
+    chunk_type: ChunkType | None = None,
+) -> AskResult:
+    """One-shot RAG answer as the searcher returns it, after memory extraction."""
     if not question or not question.strip():
         raise ValueError("question must not be empty")
     opts = _resolve_generation_options(options)
@@ -186,8 +198,7 @@ async def ask(
     # but never from the search-needs-embedder refusal ask_raw returns.
     if not await asyncio.to_thread(searcher.search_unavailable):
         await _store_extracted_memories(question, result.answer)
-    # Cleaning reads the stored web titles, so it runs on a worker too.
-    return await asyncio.to_thread(_ask_response, result)
+    return result
 
 
 def _ask_response(result: AskResult) -> AskResponse:
