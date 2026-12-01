@@ -312,6 +312,18 @@ def test_magic_bytes_inside_compressed_data_do_not_start_a_fatbin(
     assert check_tool.ptx_problems(_fatbin(entry), "12.8.1") == []
 
 
+@pytest.mark.timeout(10)
+def test_a_container_with_no_body_does_not_stop_the_scan_at_its_own_magic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_NEW_PTX)))
+    empty = check_tool.FATBIN_HEADER.pack(check_tool.FATBIN_MAGIC, 1, 0, 0)
+    router = _PTX + empty + _fatbin(_zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
 def test_a_fatbin_cut_inside_its_header_is_named() -> None:
     router = _PTX + check_tool.FATBIN_MAGIC + b"\x01\x00"
     assert check_tool.ptx_problems(router, "12.8.1") == [check_tool.FATBIN_CUT]
