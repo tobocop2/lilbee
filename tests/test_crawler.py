@@ -1811,6 +1811,48 @@ class TestPlaywrightBrowserCheck:
         assert _browsers_cache_path() == tmp_path / "AppData" / "Local" / "ms-playwright"
 
 
+class TestCrawlerEnvironmentPin:
+    """Importing the crawler package pins the browser folder in the environment."""
+
+    @staticmethod
+    def _pin_after_import(tmp_path: Path, preset: str | None) -> str:
+        """Import the crawler in a fresh process and return the pinned folder."""
+        env = {key: value for key, value in os.environ.items() if key != "PLAYWRIGHT_BROWSERS_PATH"}
+        env.update(
+            HOME=str(tmp_path / "home"),
+            USERPROFILE=str(tmp_path / "home"),
+            XDG_CACHE_HOME=str(tmp_path / "cache"),
+            LOCALAPPDATA=str(tmp_path / "local"),
+        )
+        if preset is not None:
+            env["PLAYWRIGHT_BROWSERS_PATH"] = preset
+        probe = "import os, lilbee.crawler; print(os.environ['PLAYWRIGHT_BROWSERS_PATH'])"
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=120,
+            stdin=subprocess.DEVNULL,
+        )
+        return result.stdout.strip()
+
+    def test_import_pins_the_folder_the_resolver_names(self, tmp_path):
+        """A fresh import with the variable unset pins the exact platform default folder."""
+        if sys.platform == "darwin":
+            expected = tmp_path / "home" / "Library" / "Caches" / "ms-playwright"
+        elif sys.platform == "win32":
+            expected = tmp_path / "local" / "ms-playwright"
+        else:
+            expected = tmp_path / "cache" / "ms-playwright"
+        assert Path(self._pin_after_import(tmp_path, None)) == expected
+
+    def test_import_keeps_a_folder_the_user_already_set(self, tmp_path):
+        """A variable that is already set survives the import unchanged, not expanded."""
+        assert self._pin_after_import(tmp_path, "~/kept-browsers") == "~/kept-browsers"
+
+
 class TestSetupEventHelpers:
     """bb-wq8g: _emit_setup_start / _emit_setup_done no-op when callback is None."""
 
