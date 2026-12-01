@@ -1323,9 +1323,11 @@ class Config(BaseSettings):
     wiki_batch_min_chunks: int = ConfigField(default=3, ge=1, writable=True)
 
     # Prompt template for the per-source batched call. Placeholders:
-    # {source}, {entity_list}, {chunks_text}, {concept_instruction}.
-    # {concept_instruction} is filled with a concept-curation paragraph
-    # when concepts are requested, or the empty string otherwise.
+    # {source}, {entity_list}, {chunks_text}, {concept_instruction},
+    # {format_instruction}. {concept_instruction} is filled with a
+    # concept-curation paragraph when concepts are requested, or the empty
+    # string otherwise. {format_instruction} is filled with the answer-format
+    # paragraph; a template without it asks for markdown only.
     # Single-entity page written on demand from that entity's chunks across
     # every source naming it. The batched prompt above cannot serve this: it
     # writes every section for one source in one call.
@@ -1360,21 +1362,14 @@ class Config(BaseSettings):
             "You are writing wiki sections based on these chunks from {source}.\n\n"
             "{concept_instruction}"
             "Write a wiki section for each of these NER ENTITIES: {entity_list}\n\n"
-            "Format each section exactly as:\n"
-            "## Name\n"
-            "{{content with [^src1]-style citations}}\n\n"
             "Rules:\n"
             "1. Every factual claim MUST have an inline citation [^src1], [^src2], etc. "
             "Never cite by chunk label: [Chunk N] labels only organize the "
             "chunks below and must not appear in the page.\n"
             "2. Cite the EXACT text from the source that supports each claim by quoting it.\n"
             "3. For interpretations or connections not directly stated, mark with [*inference*].\n"
-            "4. Use blockquotes (>) for directly cited facts.\n"
-            "5. End the response with a citation block in this format:\n\n"
-            "---\n"
-            "<!-- citations (auto-generated from _citations table -- do not edit) -->\n"
-            '[^src1]: {{source_name}}, excerpt: "exact quoted text"\n'
-            '[^src2]: {{source_name}}, excerpt: "exact quoted text"\n\n'
+            "4. Use blockquotes (>) for directly cited facts.\n\n"
+            "{format_instruction}"
             "Source chunks:\n{chunks_text}\n"
         ),
     )

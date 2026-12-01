@@ -26,7 +26,7 @@ from lilbee.data.store import (
     SearchChunk,
     Store,
 )
-from lilbee.providers.base import ChosenSeed, LLMProvider
+from lilbee.providers.base import ChosenSeed, LLMProvider, StructuredOutputRefusedError
 from lilbee.retrieval.reasoning import strip_reasoning
 from lilbee.wiki.citations import (
     ParsedCitation,
@@ -393,16 +393,26 @@ def request_wiki_text(
     provider: LLMProvider,
     config: Config,
     stats: BuildStats,
+    response_format: dict[str, Any] | None = None,
 ) -> str | None:
     """Issue one wiki model call; None when it raised or came back empty.
 
     The single place a wiki run calls the model. Each outcome is counted in
     *stats*, so a run can tell a build that wrote nothing because every call
-    failed from one that had nothing to write.
+    failed from one that had nothing to write. Raises
+    :class:`StructuredOutputRefusedError` when the engine refused the
+    *response_format* it was sent.
     """
     messages = build_wiki_messages(prompt, provider, config)
+    options = wiki_generation_options(config)
+    if response_format is not None:
+        options["response_format"] = response_format
     try:
-        response = provider.chat(messages, stream=False, options=wiki_generation_options(config))
+        response = provider.chat(messages, stream=False, options=options)
+    except StructuredOutputRefusedError as exc:
+        log.info("Structured output refused for %s: %s", label, exc)
+        stats.record_model_call(str(exc), error_type=type(exc).__name__)
+        raise
     except Exception as exc:
         log.warning("Model call failed for %s: %s", label, exc)
         stats.record_model_call(str(exc), error_type=type(exc).__name__)

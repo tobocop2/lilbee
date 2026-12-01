@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
-from lilbee.providers.base import ProviderError, ProviderErrorKind, is_prompt_length_overflow
+from lilbee.providers.base import (
+    ProviderError,
+    ProviderErrorKind,
+    StructuredOutputRefusedError,
+    is_prompt_length_overflow,
+)
 from lilbee.providers.model_ref import ProviderModelRef
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import RerankWire
 
 _PROVIDER_NAME = "remote"
+_BAD_REQUEST_CLASS = "BadRequestError"
 
 # User-facing message per recognised error kind. Each names the problem against
 # {model} and makes clear the cause sits with the user's provider account or
@@ -61,7 +68,7 @@ _ERROR_KINDS: dict[str, ProviderErrorKind] = {
     "RateLimitedError": ProviderErrorKind.RATE_LIMIT,
     "ProviderQuotaExceededError": ProviderErrorKind.RATE_LIMIT,
     "ContextWindowExceededError": ProviderErrorKind.CONTEXT_OVERFLOW,
-    "BadRequestError": ProviderErrorKind.BAD_REQUEST,
+    _BAD_REQUEST_CLASS: ProviderErrorKind.BAD_REQUEST,
     "ContentPolicyError": ProviderErrorKind.BAD_REQUEST,
     "EndpointNotSupportedError": ProviderErrorKind.BAD_REQUEST,
     "LiterLlmTimeoutError": ProviderErrorKind.CONNECTION,
@@ -239,8 +246,34 @@ def _rerank_wire_hint(wire: RerankWire) -> str:
     return _RERANK_WIRE_HINT.format(route=wire.route, wire=wire.value, others=others)
 
 
+# What a provider's 400 says when it rejects the requested response format.
+_SCHEMA_REFUSAL = re.compile(r"json_schema|response_format|schema", re.IGNORECASE)
+_HTTP_BAD_REQUEST = 400
+
+
+def asks_for_schema(options: Mapping[str, Any]) -> bool:
+    """Whether the call *options* carry a ``json_schema`` response format."""
+    reply_format = options.get("response_format")
+    return isinstance(reply_format, Mapping) and reply_format.get("type") == "json_schema"
+
+
+def _schema_refusal(exc: Exception, model: str) -> StructuredOutputRefusedError | None:
+    """The typed refusal for a plain 400 that names the schema or response format, else None."""
+    if type(exc).__name__ != _BAD_REQUEST_CLASS or not isinstance(exc, _StatusReply):
+        return None
+    if exc.status != _HTTP_BAD_REQUEST or not _SCHEMA_REFUSAL.search(exc.message):
+        return None
+    reason = _reason(exc.message) or "no reason given"
+    return StructuredOutputRefusedError(f"{model} refused the JSON schema: {reason}")
+
+
 def _provider_error(
-    fallback: str, exc: Exception, model: str, *, preset: PresetCall | None = None
+    fallback: str,
+    exc: Exception,
+    model: str,
+    *,
+    preset: PresetCall | None = None,
+    schema_requested: bool = False,
 ) -> ProviderError:
     """Wrap a liter-llm failure as a ``ProviderError`` classified by type.
 
@@ -248,6 +281,8 @@ def _provider_error(
     keep the raw ``{fallback}: {exc}`` shape so nothing is lost when debugging.
     """
     kind = _classify_error(exc)
+    if schema_requested and (refusal := _schema_refusal(exc, model)) is not None:
+        return refusal
     if kind is ProviderErrorKind.NOT_FOUND and preset is not None:
         message = _PRESET_NOT_FOUND.format(model=model, role=preset.role, url=preset.base_url)
         if preset.wire is not None:

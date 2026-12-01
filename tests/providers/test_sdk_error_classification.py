@@ -20,7 +20,7 @@ from lilbee.providers.backends.liter_llm.errors import (
     _classify_error,
     _provider_error,
 )
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import ProviderError, ProviderErrorKind, StructuredOutputRefusedError
 from lilbee.providers.model_ref import parse_model_ref
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import CompletionRequest, EmbeddingRequest
@@ -443,3 +443,126 @@ def test_a_422_error_names_the_remote_provider_and_the_bad_request_kind(
         "Embedding failed", sdk.error("BadRequestError", "too many", status=422), "m"
     )
     assert error.kind is ProviderErrorKind.BAD_REQUEST
+
+
+_SCHEMA_OPTIONS = {
+    "response_format": {
+        "type": "json_schema",
+        "json_schema": {"name": "x", "strict": True, "schema": {"type": "object"}},
+    }
+}
+_SCHEMA_400 = '{"error": {"message": "Invalid schema for response_format: unsupported keyword"}}'
+
+
+def _schema_request(options: dict[str, object]) -> CompletionRequest:
+    return CompletionRequest(
+        ref=parse_model_ref("gemini/gemini-3.1-pro"),
+        messages=[{"role": "user", "content": "test"}],
+        options=options,
+    )
+
+
+def test_a_400_that_rejects_the_schema_is_a_structured_output_refusal(sdk: fakes.FakeSdk) -> None:
+    sdk.chat_error = sdk.error("BadRequestError", _SCHEMA_400, status=400)
+    with pytest.raises(StructuredOutputRefusedError) as caught:
+        LiterLlmBackend().complete(_schema_request(_SCHEMA_OPTIONS))
+    assert caught.value.kind == ProviderErrorKind.BAD_REQUEST
+    assert "Invalid schema for response_format" in str(caught.value)
+
+
+def test_a_streamed_call_that_the_provider_refuses_over_the_schema_is_typed(
+    sdk: fakes.FakeSdk,
+) -> None:
+    sdk.stream_open_error = sdk.error("BadRequestError", _SCHEMA_400, status=400)
+    with pytest.raises(StructuredOutputRefusedError):
+        LiterLlmBackend().complete_stream(_schema_request(_SCHEMA_OPTIONS))
+
+
+@pytest.mark.parametrize(
+    ("exc_name", "body", "status"),
+    [
+        ("ContentPolicyError", "The schema of your prompt broke the content policy", None),
+        ("BadRequestError", "The model gemini-3.1-pro does not exist", 400),
+        ("BadRequestError", "Invalid schema for response_format", 422),
+        ("OutboundForbiddenError", "response_format schema is blocked", None),
+    ],
+)
+def test_other_400s_stay_plain_when_the_request_carried_a_schema(
+    sdk: fakes.FakeSdk, exc_name: str, body: str, status: int | None
+) -> None:
+    sdk.chat_error = sdk.error(exc_name, body, status=status)
+    with pytest.raises(ProviderError) as caught:
+        LiterLlmBackend().complete(_schema_request(_SCHEMA_OPTIONS))
+    assert not isinstance(caught.value, StructuredOutputRefusedError)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"response_format": {"type": "json_object"}}, {"response_format": "json_schema"}],
+)
+def test_a_schema_400_stays_plain_when_the_request_carried_no_schema(
+    sdk: fakes.FakeSdk, options: dict[str, object]
+) -> None:
+    sdk.chat_error = sdk.error("BadRequestError", _SCHEMA_400, status=400)
+    with pytest.raises(ProviderError) as caught:
+        LiterLlmBackend().complete(_schema_request(options))
+    assert not isinstance(caught.value, StructuredOutputRefusedError)
+
+
+def _refusal_of(sdk: fakes.FakeSdk, body: str) -> ProviderError:
+    exc = sdk.error("BadRequestError", body, status=400)
+    return _provider_error("Chat failed", exc, "model-x", schema_requested=True)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "response_format is not supported here",
+        "unsupported schema keyword in the request",
+        "INVALID JSON SCHEMA",
+    ],
+    ids=["names only response_format", "names only schema", "upper case"],
+)
+def test_a_400_that_names_the_format_in_any_form_is_a_structured_output_refusal(
+    sdk: fakes.FakeSdk, body: str
+) -> None:
+    error = _refusal_of(sdk, body)
+    assert isinstance(error, StructuredOutputRefusedError)
+    assert str(error) == f"model-x refused the JSON schema: {body}"
+
+
+def test_a_refusal_with_no_readable_reason_says_no_reason_given(sdk: fakes.FakeSdk) -> None:
+    error = _refusal_of(sdk, "<html>schema</html>")
+    assert isinstance(error, StructuredOutputRefusedError)
+    assert str(error) == "model-x refused the JSON schema: no reason given"
+
+
+def test_a_refusal_message_names_the_model_and_the_reason(sdk: fakes.FakeSdk) -> None:
+    error = _refusal_of(sdk, '{"error": {"message": "schema is too deep"}}')
+    assert str(error) == "model-x refused the JSON schema: schema is too deep"
+
+
+def test_a_status_400_on_another_error_class_stays_plain(sdk: fakes.FakeSdk) -> None:
+    class ServerError(Exception):
+        message = "Invalid schema for response_format"
+        status = 400
+
+    error = _provider_error("Chat failed", ServerError(), "model-x", schema_requested=True)
+    assert not isinstance(error, StructuredOutputRefusedError)
+    assert error.kind is ProviderErrorKind.SERVER
+
+
+def test_a_bad_request_that_carries_no_status_stays_plain() -> None:
+    class BadRequestError(Exception):
+        message = "Invalid schema for response_format"
+
+    error = _provider_error("Chat failed", BadRequestError(), "model-x", schema_requested=True)
+    assert not isinstance(error, StructuredOutputRefusedError)
+    assert error.kind is ProviderErrorKind.BAD_REQUEST
+
+
+def test_a_call_that_does_not_say_it_sent_a_schema_gets_a_plain_error(sdk: fakes.FakeSdk) -> None:
+    exc = sdk.error("BadRequestError", "Invalid schema for response_format", status=400)
+    error = _provider_error("Chat failed", exc, "model-x")
+    assert not isinstance(error, StructuredOutputRefusedError)
+    assert str(error) == _KIND_MESSAGES[ProviderErrorKind.BAD_REQUEST].format(model="model-x")
