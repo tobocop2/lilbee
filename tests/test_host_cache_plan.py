@@ -357,7 +357,7 @@ class TestCheckpointBytes:
         monkeypatch.setattr(vram_mod, "resolve_gguf_parser", lambda: Path("/bin/gguf-parser"))
         monkeypatch.setattr(vram_mod, "_run_parser", lambda _argv, _p: _report(_GEMMA3_4B))
         parsed = vram_mod._cached_footprint.__wrapped__(
-            "e", "m.gguf", 0, 4096, 1, 0, True, KvCacheType.Q4_0.value, None, 0, (), None, ()
+            "e", "m.gguf", 0, 0, 4096, 1, 0, True, KvCacheType.Q4_0.value, None, 0, 0, (), None, ()
         )
         assert parsed.checkpoint_bytes == int(116 * _MIB * 18 / 64)
 
