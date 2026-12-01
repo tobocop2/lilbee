@@ -11,6 +11,7 @@ import enum
 import hashlib
 import json
 import logging
+import math
 import os
 import subprocess
 import threading
@@ -43,6 +44,24 @@ _TOKENIZER_FIELDS: dict[str, str] = {
     "tokenizer.ggml.add_bos_token": "add_bos_token",
     "tokenizer.ggml.add_eos_token": "add_eos_token",
     "tokenizer.ggml.add_sep_token": "add_sep_token",
+}
+
+# The sampling values a model file recommends (llama.cpp's general.sampling.* keys)
+# -> the name this reader reports them under.
+_SAMPLING_FIELDS: dict[str, str] = {
+    "general.sampling.temp": "sampling_temperature",
+    "general.sampling.top_p": "sampling_top_p",
+    "general.sampling.top_k": "sampling_top_k",
+    "general.sampling.min_p": "sampling_min_p",
+    "general.sampling.penalty_repeat": "sampling_repeat_penalty",
+}
+# The chat option each reported sampling field fills, with its Python type.
+SAMPLING_OPTION_TYPES: dict[str, tuple[str, type]] = {
+    "sampling_temperature": ("temperature", float),
+    "sampling_top_p": ("top_p", float),
+    "sampling_top_k": ("top_k", int),
+    "sampling_min_p": ("min_p", float),
+    "sampling_repeat_penalty": ("repeat_penalty", float),
 }
 
 # Arch-prefixed metadata key suffix -> the lilbee field name it maps to. The
@@ -115,7 +134,8 @@ _UNANSWERED: set[tuple[str, int, int]] = set()
 # Version 3: reads made with no parser, or where the parser did not run, were
 # cached as "no metadata" and indistinguishable from the parser's own answer.
 # Version 4: the tokenizer fields of the rerank pair layout.
-_DISK_CACHE_VERSION = 4
+# Version 5: the general.sampling.* values.
+_DISK_CACHE_VERSION = 5
 _DISK_CACHE_DIRNAME = "gguf-meta"
 # Distinguishes "no entry on disk" from a cached "this file has no metadata".
 _DISK_MISS = object()
@@ -210,6 +230,26 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
             _METADATA_CACHE[key] = result
         _disk_cache_store(key, result)
     return dict(result) if result is not None else None
+
+
+def file_sampling_options(meta: dict[str, str] | None) -> dict[str, float | int]:
+    """The chat options a model file's ``general.sampling.*`` keys set, by lilbee's option names.
+
+    A value the file wrote that does not read as its type is left out.
+    """
+    options: dict[str, float | int] = {}
+    for field_name, (option, kind) in SAMPLING_OPTION_TYPES.items():
+        raw = (meta or {}).get(field_name)
+        if raw is None:
+            continue
+        try:
+            number = float(raw)
+            if not math.isfinite(number):
+                raise ValueError(raw)
+            options[option] = number if kind is float else int(number)
+        except ValueError:
+            log.debug("Ignoring unreadable GGUF sampling value %s=%r", field_name, raw)
+    return options
 
 
 def forget_unanswered_reads() -> None:
@@ -326,6 +366,7 @@ def _read_gguf_metadata_uncached(model_path: Path) -> dict[str, str] | None | _U
         (_FILE_TYPE_KEY, "file_type"),
         (_NAME_KEY, "name"),
         *_TOKENIZER_FIELDS.items(),
+        *_SAMPLING_FIELDS.items(),
     ):
         value = kv.get(raw_key)
         if value is not None:

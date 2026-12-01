@@ -746,8 +746,11 @@ class LlamaServerClient:
         engine_log: Path | None = None,
         model_ref: str | None = None,
         profile: RequestProfile,
+        file_sampling: Mapping[str, Any] | None = None,
         load: Callable[[LlamaServerClient], None] | None = None,
     ) -> None:
+        # The sampling values of the model file, for an engine that does not apply them.
+        self._file_sampling = dict(file_sampling or {})
         # The request fields and native paths of this server's engine.
         self._profile = profile
         self._base = base_url.rstrip("/")
@@ -1468,7 +1471,8 @@ class LlamaServerClient:
         asks for nothing and goes through. Any other format is refused, because the server
         ignores it.
         """
-        wire = {self._profile.option_names.get(k, k): v for k, v in (options or {}).items()}
+        given = {**self._file_sampling, **(options or {})}
+        wire = {self._profile.option_names.get(k, k): v for k, v in given.items()}
         if not self._profile.takes_cache_prompt:
             wire.pop("cache_prompt", None)
         if not self._profile.takes_seed and isinstance(wire.get("seed"), ChosenSeed):
