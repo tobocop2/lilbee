@@ -39,11 +39,14 @@ _BUS_ID = re.compile(r"([0-9a-f]+):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])", re.IGN
 
 # A memory line of a DRM fdinfo file. "memory" is the old name of "resident" and only amdgpu
 # prints it. A device-local region counts: vram (amdgpu), vram0 and vram1 (xe), local0 and
-# stolen-local0 (i915). A host region (system, gtt, cpu, stolen) does not count. A region with
-# any other name does not count either, and the reader logs its name.
+# stolen-local0 (i915). The bare stolen region of xe is carved from VRAM on a discrete card and
+# is host memory on an iGPU, so it counts only beside another device region of the same client.
+# A host region (system, gtt, cpu) does not count. A region with any other name does not count
+# either, and the reader logs its name.
 _REGION_KEY = re.compile(r"drm-(resident|memory)-([a-z][a-z0-9-]*)")
 _DEVICE_REGION = re.compile(r"(?:stolen-)?(?:vram|local)[0-9]*")
-_HOST_REGION = re.compile(r"(?:stolen-)?system[0-9]*|gtt|cpu|stolen")
+_HOST_REGION = re.compile(r"(?:stolen-)?system[0-9]*|gtt|cpu")
+_STOLEN = "stolen"
 # A size is a bare number of bytes, or a number with a unit.
 _AMOUNT = re.compile(r"([0-9]+)(?: ?(KiB|MiB|GiB))?")
 _UNIT_BYTES = {None: 1, "KiB": 1024, "MiB": MIB, "GiB": 1024 * MIB}
@@ -139,13 +142,15 @@ def _device_bytes(text: str) -> int | None:
         amount = _AMOUNT.fullmatch(value.strip())
         if region is None or amount is None:
             continue
-        if not _DEVICE_REGION.fullmatch(region[2]):
+        if region[2] != _STOLEN and not _DEVICE_REGION.fullmatch(region[2]):
             if not _HOST_REGION.fullmatch(region[2]):
                 log.debug("Ignored DRM memory region %s of a client", region[2])
             continue
         sizes = resident if region[1] == "resident" else memory
         sizes[region[2]] = int(amount[1]) * _UNIT_BYTES[amount[2]]
     regions = memory | resident
+    if regions.keys() == {_STOLEN}:
+        return None
     return sum(regions.values()) if regions else None
 
 
