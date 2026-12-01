@@ -6102,6 +6102,22 @@ class TestWikiBuild:
         assert data["stats"]["pages_failed"] == 2
         assert data["stats"]["last_model_failure"] == "The chat model is not running"
 
+    @pytest.mark.parametrize("command", ["build", "update"])
+    def test_the_build_runs_with_the_config_the_command_loaded(
+        self, mock_svc, isolated_env, monkeypatch, command
+    ):
+        received: list[tuple] = []
+
+        def record(*args, **kwargs):
+            received.append(args)
+            return _stub_build_summary([], 0)
+
+        monkeypatch.setattr("lilbee.wiki.run_full_build", record)
+        result = runner.invoke(app, ["wiki", command])
+        assert result.exit_code == 0
+        assert len(received) == 1
+        assert received[0][0] is cfg
+
     def test_a_synthesize_that_lost_some_pages_exits_1_with_the_count(
         self, mock_svc, isolated_env, monkeypatch
     ):
