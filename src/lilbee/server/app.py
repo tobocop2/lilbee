@@ -418,19 +418,6 @@ def _validation_error_response(request: Request, exc: ValidationException) -> Re
     return _json_error_response(request, plain_validation(exc))
 
 
-class Utf8Request(Request[Any, Any, Any]):
-    """A request that refuses a body which is not UTF-8 with a validation error."""
-
-    # msgspec raises UnicodeDecodeError, not its DecodeError, so Litestar cannot catch it
-    # (https://github.com/msgspec/msgspec/issues/714). Delete this class when msgspec fixes it.
-
-    async def json(self) -> Any:
-        try:
-            return await super().json()
-        except UnicodeDecodeError as exc:
-            raise ValidationException("The request body is not valid UTF-8") from exc
-
-
 def _unhandled_error_response(request: Request, exc: Exception) -> Response:
     """Log an unmapped failure, then answer it as the same JSON 500.
 
@@ -486,7 +473,11 @@ def _config_read_only_response(request: Request, exc: ReadOnlyConfigError) -> Re
 
 def _services_stopping_response(request: Request, exc: ServicesStoppingError) -> Response:
     """Answer a request that lands after the engine stop began as a 503."""
-    unavailable = HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    unavailable = HTTPException(
+        status_code=HTTP_503_SERVICE_UNAVAILABLE,
+        detail=str(exc),
+        headers=retry_after_headers(),
+    )
     return _json_error_response(request, unavailable)
 
 
@@ -509,7 +500,6 @@ def create_app() -> Litestar:
     return Litestar(
         lifespan=[_lifespan, mcp_session_lifespan],
         logging_config=None,
-        request_class=Utf8Request,
         middleware=[DefineMiddleware(AuthMiddleware), _LibraryOpenWait(), _ConfigFileReload()],
         exception_handlers={
             HTTPException: _json_error_response,

@@ -1,0 +1,9 @@
+# The Python packages that check_tei_wheel.py needs to read the PTX of a compressed fatbin entry (zstd or LZ4) of a
+# CUDA router. pack_tei.sh installs them with install_build_tools. The digests are the wheels for manylinux x86_64 and
+# aarch64 of CPython 3.12.
+lz4==4.4.5 \
+    --hash=sha256:24092635f47538b392c4eaeff14c7270d2c8e806bf4be2a6446a378591c5e69e \
+    --hash=sha256:2c3ea562c3af274264444819ae9b14dbbf1ab070aff214a05e97db6896c7597e
+zstandard==0.25.0 \
+    --hash=sha256:5a56ba0db2d244117ed744dfa8f6f5b366e14148e00de44723413b2f3938a902 \
+    --hash=sha256:6dffecc361d079bb48d7caef5d673c88c8988d3d33fb74ab95b7ee6da42652ea

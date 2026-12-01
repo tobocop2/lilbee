@@ -95,7 +95,7 @@ class TestChatRouteUsesDispatch:
                 headers=_auth_headers(),
             )
 
-        assert resp.status_code == 201
+        assert resp.status_code == 200
         assert resp.json()["answer"] == "hello"
         assert len(captured) == 1
         assert isinstance(captured[0], CanonicalChatRequest)
@@ -147,7 +147,7 @@ class TestChatStreamRouteUsesDispatch:
                 headers=_auth_headers(),
             )
 
-        assert resp.status_code == 201
+        assert resp.status_code == 200
         assert "text/event-stream" in resp.headers["content-type"]
         events = parse_sse_events(resp.content)
         tokens = [data["token"] for kind, data in events if kind == "token"]
@@ -260,3 +260,58 @@ class TestRagHandlerHelpers:
 
         with pytest.raises(ValueError, match="Unsupported message role"):
             _canonical_role("system")
+
+
+_USER_SAMPLING = {
+    "repeat_penalty": 1.3,
+    "temperature": 0.4,
+    "top_p": 0.9,
+    "top_k_sampling": 30,
+    "seed": 5,
+}
+
+
+class TestChatRouteSendsSamplingSettings:
+    """The REST chat route sends the user's sampling settings, a request value wins."""
+
+    async def _post(self, services, monkeypatch, path: str, options: dict[str, Any] | None):
+        from lilbee.server import app as app_module
+
+        monkeypatch.setattr(cfg, "chat_model", "vendor/Model-GGUF/model-Q4.gguf")
+        refs = {cfg.chat_model}
+        services.known_models.refs = MagicMock(return_value=refs)
+        services.known_models.resolve = MagicMock(side_effect=lambda m: m if m in refs else None)
+        for name, value in _USER_SAMPLING.items():
+            monkeypatch.setattr(cfg, name, value)
+        body: dict[str, Any] = {"question": "q", "history": []}
+        if options is not None:
+            body["options"] = options
+        async with AsyncTestClient(app_module.create_app()) as client:
+            resp = await client.post(path, json=body, headers=_auth_headers())
+        assert resp.status_code in (200, 201), resp.text
+        return services.provider.chat.call_args.kwargs["options"]
+
+    async def test_user_settings_reach_the_engine(
+        self, services_with_chat_dispatch, monkeypatch
+    ) -> None:
+        sent = await self._post(services_with_chat_dispatch, monkeypatch, "/api/chat", None)
+        assert sent["repeat_penalty"] == 1.3
+        assert sent["temperature"] == 0.4
+        assert sent["top_p"] == 0.9
+        assert sent["top_k"] == 30
+        assert sent["seed"] == 5
+
+    async def test_a_request_value_beats_the_user_setting(
+        self, services_with_chat_dispatch, monkeypatch
+    ) -> None:
+        sent = await self._post(
+            services_with_chat_dispatch,
+            monkeypatch,
+            "/api/chat",
+            {"repeat_penalty": 1.7, "temperature": 0.9},
+        )
+        assert sent["repeat_penalty"] == 1.7
+        assert sent["temperature"] == 0.9
+        assert sent["top_p"] == 0.9
+        assert sent["top_k"] == 30
+        assert sent["seed"] == 5
