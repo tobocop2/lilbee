@@ -337,6 +337,8 @@ extend-immutable-calls = ["litestar.params.Body"]
 "tools/wheel-build/repack_llama_archives.py" = ["S603", "S607"]
 # Invokes the trusted `gh` CLI with fixed args to list the engine pack releases.
 "tools/build_pack_index.py" = ["S603", "S607"]
+# Invokes the trusted `lilbee` CLI with a fixed argv, one call for each query.
+"tools/msmarco_run.py" = ["S603", "S607"]
 "conftest.py" = ["S101"]
 
 [tool.mypy]
