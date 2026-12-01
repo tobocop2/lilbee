@@ -502,3 +502,69 @@ libggml.so => not found" 0
   [ "$status" -ne 0 ]
   [[ "$output" == *"libggml.so => not found"* ]]
 }
+
+# The glibc floor of the two manylinux builds comes from check_glibc_floor.sh, which owns the rule.
+# The whole call line of each script, floor included: the floor is the default of the shared check, so no prefix sets it.
+floor_call_text() {  # script
+  case "$1" in
+    ik_llama_manylinux.sh) echo '"$(dirname "${BASH_SOURCE[0]}")/check_glibc_floor.sh" "${BIN_DIR}"' ;;
+    llama_cuda_manylinux.sh) echo '"${script_dir}/check_glibc_floor.sh" "${BIN_DIR}"' ;;
+  esac
+}
+
+# How many if, for, while, case and function blocks are open at the call line; "missing" when the line is not there.
+floor_call_depth() {  # script
+  awk -v target="$(floor_call_text "$1")" '
+    { line = $0; sub(/^[ \t]+/, "", line)
+      if (line ~ /^#/) next
+      if ($0 == target) { print depth + 0; found = 1; exit }
+      if (line ~ /^(if|for|while|until|case)[ \t]/) { depth++; if (line ~ /(;|^)[ \t]*(fi|done|esac)([ \t;]|\\)*$/) depth-- }
+      else if (line ~ /^(fi|done|esac)([ \t;<|&)]|$)/) depth--
+      else if (line ~ /^[A-Za-z_][A-Za-z_0-9]*\(\) \{[ \t]*$/) depth++
+      else if (line ~ /^\}/) depth-- }
+    END { if (!found) print "missing" }' "${REPO_ROOT}/tools/wheel-build/$1"
+}
+
+# Run the call line of one script beside a stand-in check that records its arguments and exits with $2.
+floor_call_driver() {  # script stub-exit-status
+  local script="$1" dir="${BATS_TEST_TMPDIR}/floor-$1"
+  mkdir -p "${dir}"
+  printf '#!/bin/sh\necho "$@" > "%s/args"\nexit %s\n' "${dir}" "$2" > "${dir}/check_glibc_floor.sh"
+  chmod +x "${dir}/check_glibc_floor.sh"
+  printf 'set -euo pipefail\nscript_dir=%s\nBIN_DIR=/the/bin\n%s\necho after\n' "${dir}" "$(floor_call_text "${script}")" > "${dir}/driver.sh"
+  FLOOR_DIR="${dir}"
+}
+
+@test "each manylinux build calls the shared floor check once, at the top level, with the default floor" {
+  local script path
+  for script in ik_llama_manylinux.sh llama_cuda_manylinux.sh; do
+    path="${REPO_ROOT}/tools/wheel-build/${script}"
+    # The whole line: no prefix, no condition, no redirect on the line.
+    [ "$(grep -Fxc -- "$(floor_call_text "${script}")" "${path}")" -eq 1 ]
+    [ "$(grep -c 'check_glibc_floor' "${path}")" -eq 1 ]
+    # No block around the call, and nothing that sets another floor.
+    [ "$(floor_call_depth "${script}")" = 0 ]
+    run grep -nE 'MAX_GLIBC|objdump' "${path}"
+    [ "$status" -eq 1 ]
+  done
+}
+
+@test "each manylinux build passes the bin directory to the shared floor check" {
+  local script
+  for script in ik_llama_manylinux.sh llama_cuda_manylinux.sh; do
+    floor_call_driver "${script}" 0
+    run bash "${FLOOR_DIR}/driver.sh"
+    [ "$status" -eq 0 ]
+    [ "$(cat "${FLOOR_DIR}/args")" = "/the/bin" ]
+  done
+}
+
+@test "each manylinux build stops when the shared floor check fails" {
+  local script
+  for script in ik_llama_manylinux.sh llama_cuda_manylinux.sh; do
+    floor_call_driver "${script}" 1
+    run bash "${FLOOR_DIR}/driver.sh"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *after* ]]
+  done
+}

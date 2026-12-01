@@ -6,8 +6,8 @@
 #   TEI_REPO, TEI_TAG    the router source to build
 #   RUSTC_VERSION        the Rust toolchain of the tag (rust-toolchain.toml)
 #   CUDA_CC              the CUDA compute capability to build for, for example 89; empty for the CPU build
-#   CUDA_PACKAGE_SUFFIX  the toolkit version in package names, for example 12-9
-#   CUDA_VERSION         the full toolkit version, for example 12.9.1; names the EULA text of the notice
+#   CUDA_PACKAGE_SUFFIX  the toolkit version in package names, for example 12-8
+#   CUDA_VERSION         the full toolkit version, for example 12.8.1; names the EULA text of the notice
 #   WHEEL_VERSION        the version of the wheel
 #   BUILD_NUMBER         the build number of the wheel
 #   BACKEND              the backend of the wheel build tag, for example cuda-sm89

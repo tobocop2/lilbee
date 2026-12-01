@@ -76,6 +76,20 @@ check_licences() {  # wheel bindir
   if [ -f "${bindir}/libomp.dll" ]; then
     listed "dist-info/licenses/LICENSE-LLVM-OpenMP$" "wheel lacks the LLVM OpenMP licence"
   fi
+  bundled_licences "${bindir}"
+}
+
+# A third-party library that the wheel carries ships with the licence file of its owner. Each entry is a file pattern of
+# the bin folder and the name of the licence file.
+bundled_licences() {  # bindir
+  local bindir="$1" entry pattern lic
+  for entry in 'libhwloc.so*:hwloc' 'libtbb*.so*:oneTBB' 'libOpenCL.so*:ocl-icd' 'libopenvino.so*:OpenVINO-Apache-2.0'; do
+    pattern="${entry%%:*}"
+    lic="${entry#*:}"
+    if [ -n "$(find "${bindir}" -maxdepth 1 -name "${pattern}" -print -quit)" ]; then
+      listed "dist-info/licenses/LICENSE-${lic}$" "wheel lacks the ${lic} licence"
+    fi
+  done
 }
 
 check_openvino() {  # bindir
