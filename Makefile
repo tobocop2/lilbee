@@ -1,4 +1,4 @@
-.PHONY: mutation-pr coverage-gate lint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-ci-forked test-integration test-presets imports-check fuzz-smoke engine-archs docs-settings docs-formats check clean install demo demo-prep demo-publish build publish release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
+.PHONY: mutation-pr coverage-gate lint license-check lint-shell test-shell format format-check typecheck test test-ci test-ci-split test-ci-serial test-integration test-presets imports-check fuzz-smoke engine-archs docs-settings docs-formats check clean install demo demo-prep demo-publish build publish release promote release-promote docs docs-api docs-site site site-serve site-tar dns-setup qa-pod-volume qa-pod-up qa-pod-logs qa-pod-down
 
 lint: lint-shell
 	uv run ruff check src/ tests/ tools/qa/ scripts/qa/ tools/readme_media.py tools/gen_settings_reference.py tools/gen_formats_table.py tools/gen_engine_packs.py tools/build_wheel_indexes.py tools/check_pack_licences.py tools/wheel-build/metal_floor.py tools/wheel-build/llama_cuda_notice.py tools/wheel-build/repack_llama_archives.py hatch_build.py scripts/mutation_pr.py
@@ -69,7 +69,7 @@ LILBEE_TEST_HANG_DUMP_S ?= 90
 ifeq ($(strip $(LILBEE_TEST_HANG_DUMP_S)),)
 $(error LILBEE_TEST_HANG_DUMP_S is empty: the hang watchdog would be off)
 endif
-UNIT_TEST_RECIPES := test test-ci test-ci-split test-ci-serial test-ci-forked
+UNIT_TEST_RECIPES := test test-ci test-ci-split test-ci-serial
 $(UNIT_TEST_RECIPES): export LILBEE_TEST_HANG_DUMP_S := $(LILBEE_TEST_HANG_DUMP_S)
 
 # Branch data is on for the whole run. coverage.py has no per-package branch switch, so pytest-cov's
@@ -104,9 +104,6 @@ test-ci-split:
 
 test-ci-serial:
 	uv run pytest --cov=lilbee --cov-report=term-missing --cov-report=html -v -p no:xdist
-
-test-ci-forked:
-	uv run pytest --forked -v $(XDIST)
 
 imports-check:
 	uv run python -c "import lilbee; from lilbee import cli; from lilbee.core import config; from lilbee.data.extract import chunk, code_chunker; from lilbee.data import store, ingest; from lilbee.retrieval import embedder, query"
