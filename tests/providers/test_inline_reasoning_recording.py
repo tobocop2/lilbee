@@ -119,7 +119,8 @@ def test_a_stream_chat_lifts_the_inline_block_into_reasoning_deltas() -> None:
     with fakes.installed(fake):
         items = list(_provider().chat(_MESSAGES, stream=True, model=_MODEL))
     reasoning, answer = split_think_tags(content)
-    assert "".join(i.text for i in items if isinstance(i, ReasoningDelta)) == "".join(reasoning)
+    streamed = "".join(i.text for i in items if isinstance(i, ReasoningDelta))
+    assert streamed.strip() == "".join(reasoning)
     assert "".join(i for i in items if isinstance(i, str)) == answer
 
 

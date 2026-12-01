@@ -902,6 +902,11 @@ class TestReasoningStreamSplitsDeltas:
         assert content == "done"
         assert reasoning == "hm"
 
+    async def test_empty_text_and_thinking_deltas_send_nothing(self) -> None:
+        deltas = await self._deltas(["", "x"], [""])
+        assert [d.content for d in deltas if d.content is not None] == ["x"]
+        assert all(d.reasoning_content is None for d in deltas)
+
     async def test_stream_without_reasoning_is_unchanged(self) -> None:
         deltas = await self._deltas(["he", "llo"])
         assert "".join(d.content or "" for d in deltas) == "hello"

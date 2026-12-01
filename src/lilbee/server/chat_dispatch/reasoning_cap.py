@@ -85,6 +85,28 @@ def _reindexed(event: CanonicalStreamEvent, offset: int) -> CanonicalStreamEvent
     return event
 
 
+@dataclasses.dataclass
+class _StreamTally:
+    """What a stream has shown so far: block indexes, open thinking block, reasoning, usage."""
+
+    reasoning_chars: int = 0
+    max_index: int = -1
+    thinking_index: int | None = None
+    spent: CanonicalUsage | None = None
+
+    def see(self, event: CanonicalStreamEvent) -> None:
+        if isinstance(event, MessageDelta) and event.usage is not None:
+            self.spent = event.usage
+        if isinstance(event, ContentBlockStart | ContentBlockDelta | ContentBlockStop):
+            self.max_index = max(self.max_index, event.index)
+        if isinstance(event, ContentBlockStart) and isinstance(event.block, ThinkingBlock):
+            self.thinking_index = event.index
+        elif isinstance(event, ContentBlockStop) and event.index == self.thinking_index:
+            self.thinking_index = None
+        elif isinstance(event, ContentBlockDelta) and isinstance(event.delta, ThinkingDelta):
+            self.reasoning_chars += len(event.delta.text)
+
+
 async def cap_aware_chat_stream(
     stream: AsyncIterator[CanonicalStreamEvent],
     req: CanonicalChatRequest,
@@ -98,27 +120,19 @@ async def cap_aware_chat_stream(
     close it, splice in the continuation. The continuation is not capped again.
     ``cap_chars <= 0`` forwards the stream verbatim.
     """
-    reasoning_chars = 0
+    seen = _StreamTally()
     capped_index: int | None = None
-    max_index = -1
-    thinking_index: int | None = None
-    spent = None
     try:
         async for event in stream:
-            if isinstance(event, MessageDelta) and event.usage is not None:
-                spent = event.usage
-            if isinstance(event, ContentBlockStart | ContentBlockDelta | ContentBlockStop):
-                max_index = max(max_index, event.index)
-            if isinstance(event, ContentBlockStart) and isinstance(event.block, ThinkingBlock):
-                thinking_index = event.index
-            elif isinstance(event, ContentBlockStop) and event.index == thinking_index:
-                thinking_index = None
-            elif isinstance(event, ContentBlockDelta) and isinstance(event.delta, ThinkingDelta):
-                reasoning_chars += len(event.delta.text)
+            seen.see(event)
             yield event
             # Only cap while a thinking block is open; a closed block already answered.
-            if cap_chars > 0 and thinking_index is not None and reasoning_chars > cap_chars:
-                capped_index = thinking_index
+            if (
+                cap_chars > 0
+                and seen.thinking_index is not None
+                and seen.reasoning_chars > cap_chars
+            ):
+                capped_index = seen.thinking_index
                 break
     finally:
         if capped_index is not None:
@@ -132,12 +146,12 @@ async def cap_aware_chat_stream(
         delta=ThinkingDelta(text=_cap_notice(cap_chars)),
     )
     yield ContentBlockStop(index=capped_index)
-    offset = max_index + 1
+    offset = seen.max_index + 1
     async for event in dispatch_chat_stream(nudged_request(req), canonical_model=canonical_model):
         # The message already started; a second prelude would restart it.
         if isinstance(event, MessageStart):
             continue
-        yield _reindexed(_with_spent(event, spent), offset)
+        yield _reindexed(_with_spent(event, seen.spent), offset)
 
 
 def _summed(first: CanonicalUsage, second: CanonicalUsage) -> CanonicalUsage:
