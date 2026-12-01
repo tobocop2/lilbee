@@ -3356,7 +3356,7 @@ class FleetProvider:
         declares tools is the signal that the model was trained to emit them.
         Cached on ``(path, mtime, size)`` so a tool-bearing chat doesn't re-read the
         GGUF header each request; a re-quantised file at the same path
-        invalidates because its mtime changes. A model folder has no GGUF
+        invalidates because its mtime or size changes. A model folder has no GGUF
         header, so it passes to its engine, and raises ``NoEngineError`` when
         no installed engine loads it.
         """
