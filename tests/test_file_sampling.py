@@ -117,7 +117,6 @@ class TestTheBody:
         assert body["repetition_penalty"] == 1.2
         assert "repeat_penalty" not in body
 
-
     def test_a_file_with_no_keys_sends_nothing_new(self) -> None:
         body = _sent({}, {})
         assert not {"temperature", "top_k", "top_p", "min_p", "repeat_penalty"} & body.keys()
