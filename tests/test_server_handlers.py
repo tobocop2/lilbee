@@ -3890,9 +3890,13 @@ class TestModelsCatalog:
 
         offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
         monkeypatch.setattr("lilbee.server.handlers.models.fit_budget", lambda: offload)
-        monkeypatch.setattr(
-            "lilbee.catalog.compat.LayoutProbes.layout", lambda _self, _repo, _file: layout
-        )
+        asked: list[tuple[str, str]] = []
+
+        def read(_self, repo: str, filename: str) -> ExpertLayout:
+            asked.append((repo, filename))
+            return layout
+
+        monkeypatch.setattr("lilbee.catalog.compat.LayoutProbes.layout", read)
         mock_get_catalog.return_value = CatalogResult(
             total=1,
             limit=20,
@@ -3913,6 +3917,7 @@ class TestModelsCatalog:
         mock_svc.registry.list_installed.return_value = []
         result = await handlers.models_catalog()
         assert result.models[0].fit == fit
+        assert set(asked) == {("acme/embed-GGUF", "embed-Q8_0.gguf")}
 
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_the_rows_are_built_off_the_event_loop(
