@@ -337,6 +337,27 @@ class TestDispatchChat:
         opts = services_with_model.provider.chat.call_args.kwargs["options"]
         assert opts == {"min_p": 0.0}
 
+    def test_request_repeat_penalty_beats_the_user_setting(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "repeat_penalty", 1.3)
+        monkeypatch.setattr(cfg, "top_p", 0.9)
+        dispatch_chat(_req(repeat_penalty=1.7))
+        opts = services_with_model.provider.chat.call_args.kwargs["options"]
+        assert opts == {"repeat_penalty": 1.7, "top_p": 0.9}
+
+    def test_user_repeat_penalty_is_sent_when_the_request_has_none(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "repeat_penalty", 1.3)
+        dispatch_chat(_req())
+        opts = services_with_model.provider.chat.call_args.kwargs["options"]
+        assert opts == {"repeat_penalty": 1.3}
+
     def test_seed_and_penalties_passed_to_provider(self, services_with_model) -> None:
         dispatch_chat(
             _req(seed=7, frequency_penalty=0.5, presence_penalty=-0.5),
