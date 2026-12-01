@@ -708,14 +708,27 @@ def _visible_devices(cards: Sequence[NvidiaCard]) -> list[FleetDevice]:
 def cuda_addresses() -> dict[int, PciAddress]:
     """The bus address of each CUDA card a child sees, by the index the child numbers it with.
 
-    A card that does not read is left out alone, so its neighbours keep their addresses.
+    A card that does not read is left out alone, so its neighbours keep their addresses. The
+    card query runs again only when the addresses in the shared stats probe or the mask
+    change, so a stats tick starts one nvidia-smi child and not two.
     """
     # circular: nvidia -> devices via MIB
-    from lilbee.providers.fleet.gpu_backends.nvidia import readable_cards
+    from lilbee.providers.fleet.gpu_backends.nvidia import (
+        address_map,
+        readable_cards,
+        samples_by_address,
+    )
+    from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR, gpu_environ
 
-    return {
-        card.index: card.pci for card in _visible_devices(readable_cards()) if card.pci is not None
-    }
+    key = (frozenset(samples_by_address()), gpu_environ().get(CUDA_VISIBLE_VAR))
+    return address_map.get(
+        key,
+        lambda: {
+            card.index: card.pci
+            for card in _visible_devices(readable_cards())
+            if card.pci is not None
+        },
+    )
 
 
 def attach_pci(devices: Sequence[FleetDevice]) -> list[FleetDevice]:

@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import Any, NamedTuple
@@ -187,7 +187,44 @@ class SmiCache:
             self._parsed_from = None
 
 
+class _KeyedMemo:
+    """The last complete address map built for a key; a new key builds again.
+
+    A map is kept only when the key and the map are not empty and, with no mask, the map names
+    every address of the key.
+    A failed or short card query is built again on the next call. A card whose memory prints
+    unread in the card query alone is left out of the map, so with no mask the map stays
+    incomplete and the card query repeats each tick until that card reads. Under a mask the
+    map is kept once it is not empty, and such a card stays out until the card list or the
+    mask changes.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held: tuple[object, dict[int, PciAddress]] | None = None
+
+    def get(
+        self,
+        key: tuple[frozenset[PciAddress], str | None],
+        build: Callable[[], dict[int, PciAddress]],
+    ) -> dict[int, PciAddress]:
+        with self._lock:
+            if self._held is not None and self._held[0] == key:
+                return self._held[1]
+            built = build()
+            covers = key[1] is not None or key[0] <= set(built.values())
+            complete = bool(key[0]) and bool(built) and covers
+            self._held = (key, built) if complete else None
+            return built
+
+    def reset(self) -> None:
+        with self._lock:
+            self._held = None
+
+
 _cache = SmiCache()
+# The address map of the cards a child sees, built from the card query when the card list changes.
+address_map = _KeyedMemo()
 _cards_probe = _Probe(_CARD_ARGS, _CACHE_TTL_S, len(_CARD_COLUMNS))
 # The compute capability and the driver CUDA version do not change while the process runs;
 # an answer stays for the process and a failure is read again.
