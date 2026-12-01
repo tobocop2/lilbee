@@ -52,7 +52,7 @@ from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.fleet.repeat_guard import RepeatedLineGuard
 from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready_model_ids
-from lilbee.providers.reasoning import ThinkTagSplitter, split_think_tags
+from lilbee.providers.reasoning import ThinkTagSplitter, message_parts
 from lilbee.providers.roles import RerankMode
 from lilbee.providers.truncation import note_cut_to_limit, note_truncated
 from lilbee.runtime.asyncio_loop import run_main
@@ -935,6 +935,7 @@ class LlamaServerClient:
         timeout: float = _DEFAULT_TIMEOUT_S,
         rerank_mode: RerankMode | None = None,
         rerank_pair: RerankPair | None = None,
+        lift_reasoning: bool = False,
         on_prefill: Callable[[tuple[int, int] | None], None] | None = None,
         engine_log: Path | None = None,
         model_ref: str | None = None,
@@ -961,6 +962,9 @@ class LlamaServerClient:
         # frame during a streamed chat's prompt processing, then None once the
         # first generated frame proves the prefill is over.
         self._on_prefill = on_prefill
+        # Chat-role clients keep reasoning as parts; the other roles (vision OCR)
+        # return the content as the server sent it and drop the reasoning field.
+        self._lift_reasoning = lift_reasoning
         self._http = http or httpx.Client(
             base_url=self._base, timeout=timeout, verify=_LOOPBACK_SSL_CONTEXT
         )
@@ -1472,7 +1476,7 @@ class LlamaServerClient:
                 )
                 async for line in lines:
                     text, reason = _line_text_and_finish(
-                        line, splitter, self._profile.reasoning_field
+                        line, splitter, self._profile.reasoning_field, self._lift_reasoning
                     )
                     parts.append(text)
                     if reason is not None:
@@ -1518,7 +1522,7 @@ class LlamaServerClient:
             resp = self._http.post(_CHAT_PATH, json=payload)
             self._raise_for_status(resp)
             message = resp.json()["choices"][0]["message"]
-        _, content = _message_parts(message, self._profile.reasoning_field)
+        _, content = _message_parts(message, self._profile.reasoning_field, self._lift_reasoning)
         native = _parse_native_tool_calls(message.get("tool_calls"))
         if native:
             return ChatToolResult(content=content, tool_calls=native)
@@ -1558,7 +1562,9 @@ class LlamaServerClient:
         choice = body["choices"][0]
         usage = _usage_from_body(body) or TokenUsage()
         message = choice["message"]
-        reasoning, content = _message_parts(message, self._profile.reasoning_field)
+        reasoning, content = _message_parts(
+            message, self._profile.reasoning_field, self._lift_reasoning
+        )
         finish_reason = _coerce_finish_reason(choice.get("finish_reason"))
         native = _parse_native_tool_calls(message.get("tool_calls"))
         if native:
@@ -1651,7 +1657,7 @@ class LlamaServerClient:
                             prefilling = True
                             on_prefill(progress)
                     for item in _parse_sse_stream_items(
-                        line, splitter, self._profile.reasoning_field
+                        line, splitter, self._profile.reasoning_field, self._lift_reasoning
                     ):
                         if prefilling and on_prefill is not None:
                             # The first real frame proves prefill is over.
@@ -2854,15 +2860,19 @@ def _parse_sse_deltas(line: str, reasoning_field: str) -> tuple[str, str]:
     return str(delta.get(reasoning_field) or ""), str(delta.get("content") or "")
 
 
-def _message_parts(message: Mapping[str, Any], reasoning_field: str) -> tuple[tuple[str, ...], str]:
+def _message_parts(
+    message: Mapping[str, Any], reasoning_field: str, lift: bool
+) -> tuple[tuple[str, ...], str]:
     """A non-streaming message's reasoning parts and its answer text.
 
     The engine's own reasoning field is the first part. An engine that leaves
-    ``<think>`` tags in the content adds one part per block.
+    ``<think>`` tags in the content adds one part per block. Without *lift* the
+    content comes back as sent and there are no parts.
     """
+    if not lift:
+        return (), str(message.get("content") or "")
     extracted = str(message.get(reasoning_field) or "")
-    inline_parts, answer = split_think_tags(str(message.get("content") or ""))
-    return ((extracted,) if extracted else ()) + inline_parts, answer
+    return message_parts(extracted, str(message.get("content") or ""))
 
 
 def _cached_prompt_tokens(usage: Mapping[str, Any]) -> int:
@@ -3112,7 +3122,7 @@ def _sse_data_body(line: str) -> str | None:
 
 
 def _parse_sse_stream_items(
-    line: str, splitter: ThinkTagSplitter, reasoning_field: str
+    line: str, splitter: ThinkTagSplitter, reasoning_field: str, lift: bool
 ) -> Iterator[ChatStreamItem]:
     """Yield the text, reasoning, tool-call and finish frames of one SSE line.
 
@@ -3140,9 +3150,12 @@ def _parse_sse_stream_items(
             yield usage
         return
     delta = choices[0].get("delta") or {}
-    yield from splitter.feed_fields(
-        str(delta.get(reasoning_field) or ""), str(delta.get("content") or "")
-    )
+    if lift:
+        yield from splitter.feed_fields(
+            str(delta.get(reasoning_field) or ""), str(delta.get("content") or "")
+        )
+    elif content := str(delta.get("content") or ""):
+        yield content
     raw_calls = delta.get("tool_calls") or []
     for i, call in enumerate(raw_calls):
         if isinstance(call, Mapping):
@@ -3153,12 +3166,12 @@ def _parse_sse_stream_items(
 
 
 def _line_text_and_finish(
-    line: str, splitter: ThinkTagSplitter, reasoning_field: str
+    line: str, splitter: ThinkTagSplitter, reasoning_field: str, lift: bool
 ) -> tuple[str, FinishReason | None]:
     """The text one SSE line adds, and the finish reason it carries, if any."""
     text = ""
     finish: FinishReason | None = None
-    for item in _parse_sse_stream_items(line, splitter, reasoning_field):
+    for item in _parse_sse_stream_items(line, splitter, reasoning_field, lift):
         # The frames are a union; a text-only call keeps the text and the finish frame.
         if isinstance(item, StreamFinish):
             finish = item.reason

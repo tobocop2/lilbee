@@ -8,6 +8,7 @@ from lilbee.providers.base import ReasoningDelta
 from lilbee.providers.reasoning import (
     PSEUDO_THINKING_TAGS,
     ThinkTagSplitter,
+    message_parts,
     split_think_tags,
 )
 
@@ -84,6 +85,12 @@ class TestThinkTagSplitter:
     def test_feed_fields_puts_the_reasoning_field_first(self):
         splitter = ThinkTagSplitter()
         assert splitter.feed_fields("thought", "answer") == [ReasoningDelta("thought"), "answer"]
+
+    def test_feed_fields_drops_the_blank_line_between_the_field_and_the_answer(self):
+        splitter = ThinkTagSplitter()
+        assert splitter.feed_fields("thought", "") == [ReasoningDelta("thought")]
+        assert splitter.feed_fields("", "\n\n") == []
+        assert splitter.feed_fields("", "answer") == ["answer"]
 
     def test_feed_fields_with_no_reasoning_field_only_splits_the_content(self):
         splitter = ThinkTagSplitter()
@@ -162,9 +169,15 @@ class TestSplitThinkTags:
 
     def test_multiline_block_and_the_blank_line_after_it(self):
         assert split_think_tags("<think>\nline1\nline2\n</think>\nresult") == (
-            ("\nline1\nline2\n",),
+            ("line1\nline2",),
             "result",
         )
+
+    def test_a_block_loses_its_outer_whitespace(self):
+        assert split_think_tags("<think>\n plan \n</think>answer") == (("plan",), "answer")
+
+    def test_a_whitespace_only_block_is_no_part(self):
+        assert split_think_tags("<think> \n</think>answer") == ((), "answer")
 
     def test_empty_text(self):
         assert split_think_tags("") == ((), "")
@@ -174,3 +187,17 @@ class TestSplitThinkTags:
             ("plan",),
             "answer",
         )
+
+
+class TestMessageParts:
+    def test_the_engine_field_comes_first_and_is_stripped(self):
+        assert message_parts("\nown\n", "<think>x</think>a") == (("own", "x"), "a")
+
+    def test_the_blank_line_after_the_engine_field_is_dropped(self):
+        assert message_parts("own", "\n\nAnswer") == (("own",), "Answer")
+
+    def test_without_an_engine_field_the_answer_keeps_its_whitespace(self):
+        assert message_parts("", "\n\nAnswer") == ((), "\n\nAnswer")
+
+    def test_a_whitespace_only_engine_field_is_no_part(self):
+        assert message_parts(" ", "\nAnswer") == ((), "Answer")

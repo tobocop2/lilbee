@@ -284,6 +284,34 @@ class TestReasoningModeOnStream:
         ]
 
     @pytest.mark.asyncio
+    async def test_inline_keeps_one_text_block_across_the_thinking_stop(self):
+        pairs = await _drain(_thinking_stream(), mode=ReasoningMode.INLINE)
+        assert _types(pairs).count("content_block_start") == 1
+        assert _types(pairs).count("content_block_stop") == 1
+        assert _types(pairs)[-3:] == ["content_block_stop", "message_delta", "message_stop"]
+
+    @pytest.mark.asyncio
+    async def test_inline_with_only_thinking_still_closes_its_block(self):
+        pairs = await _drain(
+            [
+                ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+                ContentBlockDelta(index=0, delta=ThinkingDelta(text="plan")),
+                ContentBlockStop(index=0),
+                MessageDelta(stop_reason=StopReason.END_TURN),
+                MessageStop(),
+            ],
+            mode=ReasoningMode.INLINE,
+        )
+        assert _types(pairs) == [
+            "message_start",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "message_delta",
+            "message_stop",
+        ]
+
+    @pytest.mark.asyncio
     async def test_off_emits_no_thinking_delta(self):
         pairs = await _drain(_thinking_stream(), mode=ReasoningMode.OFF)
         assert _block_kinds(pairs) == ["text"]

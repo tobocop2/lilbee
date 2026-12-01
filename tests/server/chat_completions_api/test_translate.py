@@ -854,11 +854,11 @@ class TestReasoningLeavesContentClean:
         assert message.reasoning_content == "still thinking"
         assert not message.content
 
-    def test_two_thinking_parts_join_with_a_blank_line(self) -> None:
+    def test_two_thinking_parts_join_with_no_separator_as_the_stream_does(self) -> None:
         body = canonical_to_completions_response(
             self._resp("done", "first", "second"), response_id=_RESPONSE_ID
         )
-        assert body.choices[0].message.reasoning_content == "first\n\nsecond"
+        assert body.choices[0].message.reasoning_content == "firstsecond"
 
 
 class TestReasoningStreamSplitsDeltas:

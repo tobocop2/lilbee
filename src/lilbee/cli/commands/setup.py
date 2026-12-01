@@ -202,6 +202,7 @@ def _self_check_server(
     client = LlamaServerClient(
         swap.endpoint(),
         launch.model_id,
+        lift_reasoning=role is WorkerRole.CHAT,
         profile=engine.request_profile(role),
         load=functools.partial(load_role, role),
     )
