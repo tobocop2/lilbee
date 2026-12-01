@@ -1348,6 +1348,19 @@ class EngineInstalledResponse(BaseModel):
     engines_folder: str
 
 
+class EngineInstallCancelBody(BaseModel):
+    """Request body for stopping the install of one engine."""
+
+    engine: str
+
+
+class EngineInstallCancelResponse(BaseModel):
+    """Answer of the install cancel: the install stops, and its stream ends with ``done``."""
+
+    engine: str
+    cancelling: bool
+
+
 class PresetAddBody(BaseModel):
     """Request body for adding a server preset. The key is write only."""
 

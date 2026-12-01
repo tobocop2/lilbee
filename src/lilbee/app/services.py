@@ -159,6 +159,8 @@ class Services:
     session_store: SessionStore = field(default_factory=_default_session_store)
     profile_store: ProfileStore = field(default_factory=_default_profile_store)
     add_registry: AddRegistry = field(default_factory=AddRegistry)
+    engine_install_registry: AddRegistry = field(default_factory=AddRegistry)
+    """The engine installs that run, keyed by engine name, with the function that stops each."""
 
     def cancel_inference(self) -> None:
         """Interrupt any in-flight generation. Idempotent.

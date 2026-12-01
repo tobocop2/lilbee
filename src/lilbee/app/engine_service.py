@@ -68,7 +68,7 @@ from lilbee.providers.fleet.engines.proof import experimental_clause, experiment
 from lilbee.providers.fleet.router_install import ROUTER_REFUSALS, install_router
 from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole, unserved_role_message
 from lilbee.retrieval.canary_probe import embedder_trigger
-from lilbee.runtime.cancellation import CancelSignal
+from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 log = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -843,6 +843,17 @@ def _installable(name: str) -> EngineAdapter:
     return adapter
 
 
+class RouterCancelledError(TaskCancelledError):
+    """A cancel arrived after the build was installed, while the router downloaded.
+
+    The build stays in the store; only the router that starts it is missing.
+    """
+
+    def __init__(self, built: InstalledBuild) -> None:
+        super().__init__()
+        self.built = built
+
+
 def install(
     name: str,
     wheel: Path | None = None,
@@ -918,17 +929,22 @@ def _install_adapter(
         raise EngineRefusedError(str(exc)) from exc
     except _UNREADABLE_WHEEL as exc:
         raise EngineRefusedError(f"Engine {name} was not installed: {exc}") from exc
-    _install_router(name, on_update, on_retry, cancel)
-    return InstalledBuild(lock.engine, lock.version, lock.backend, gate.reason)
+    built = InstalledBuild(lock.engine, lock.version, lock.backend, gate.reason)
+    _install_router(name, built, on_update, on_retry, cancel)
+    return built
 
 
 def _install_router(
     name: str,
+    built: InstalledBuild,
     on_update: Callable[[DownloadProgress], None] | None,
     on_retry: Callable[[str], None] | None,
     cancel: CancelSignal | None,
 ) -> None:
-    """Install the router that starts every engine; a router already installed is kept."""
+    """Install the router that starts every engine; a router already installed is kept.
+
+    A cancel raises :class:`RouterCancelledError`, which carries *built*, the build installed.
+    """
     try:
         install_router(
             on_progress=make_download_callback(on_update) if on_update is not None else None,
@@ -939,6 +955,8 @@ def _install_router(
         raise EngineRefusedError(
             f"Engine {name} is installed, but the router that starts it is not. {exc}"
         ) from exc
+    except TaskCancelledError as exc:
+        raise RouterCancelledError(built) from exc
 
 
 def _pack_installable() -> bool:
