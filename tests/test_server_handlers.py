@@ -6768,6 +6768,27 @@ class TestPlacementHandlers:
         }
         assert probe.call_count == 2
 
+    async def test_gpu_stats_stream_does_not_send_the_bus_address(self):
+        from lilbee.app.placement import GpuInfo
+        from lilbee.providers.fleet.gpu_stats import GpuStat
+        from lilbee.providers.fleet.pci import PciAddress
+
+        gpu = GpuInfo(
+            index=0, backend="CUDA", label="CUDA0", name="A40", total_bytes=200, free_bytes=200
+        )
+        stat = {0: GpuStat(0, 64, 150, 200, pci=PciAddress(0, 1, 0, 0))}
+        with patch("lilbee.providers.fleet.gpu_stats.probe_gpu_stats_shared", return_value=stat):
+            chunks = [c async for c in handlers.gpu_stats_stream((gpu,), interval_s=0, max_ticks=1)]
+        events = [
+            json.loads(line[len("data:") :].strip())
+            for chunk in chunks
+            for line in chunk.splitlines()
+            if line.startswith("data:")
+        ]
+        assert [set(g) for g in events[0]["gpus"]] == [
+            {"index", "utilization_pct", "free_bytes", "total_bytes", "temperature_c"}
+        ]
+
     async def test_concurrent_viewers_share_one_probe(self):
         """The probe shells out to a vendor SMI tool with a five-second timeout.
 

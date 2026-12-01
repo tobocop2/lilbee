@@ -307,7 +307,10 @@ class TestTotalSystemMemory:
 
 def _smi_lists(monkeypatch, *totals_mib: int, output: str | None = None) -> None:
     """Make nvidia-smi list one card per figure, each with *total* MiB of memory."""
-    rows = "".join(f"{i}, GPU-{i}, {mib}, {mib}, card{i}\n" for i, mib in enumerate(totals_mib))
+    rows = "".join(
+        f"{i}, GPU-{i}, 0000:{i:02x}:00.0, {mib}, {mib}, card{i}\n"
+        for i, mib in enumerate(totals_mib)
+    )
     text = rows if output is None else output
     monkeypatch.setattr(
         "lilbee.providers.fleet.gpu_backends.nvidia.run_tool", prints(lambda *_a, **_k: text)
@@ -324,13 +327,17 @@ class TestTryNvidiaMemory:
         assert _try_nvidia_memory() is None
 
     def test_returns_none_when_the_only_cards_memory_does_not_read(self, monkeypatch) -> None:
-        _smi_lists(monkeypatch, output="0, GPU-0, [N/A], [N/A], card0\n")
+        _smi_lists(monkeypatch, output="0, GPU-0, 0000:00:00.0, [N/A], [N/A], card0\n")
         assert _try_nvidia_memory() is None
         assert has_nvidia_gpu() is False
 
     def test_keeps_the_good_card_of_a_fleet_with_one_unread_card(self, monkeypatch) -> None:
         _smi_lists(
-            monkeypatch, output="0, GPU-0, 8192, 8192, card0\n1, GPU-1, [N/A], [N/A], card1\n"
+            monkeypatch,
+            output=(
+                "0, GPU-0, 0000:00:00.0, 8192, 8192, card0\n"
+                "1, GPU-1, 0000:01:00.0, [N/A], [N/A], card1\n"
+            ),
         )
         assert _try_nvidia_memory() == 8 * 1024**3
         assert has_nvidia_gpu() is True
@@ -338,7 +345,11 @@ class TestTryNvidiaMemory:
     def test_keeps_a_card_whose_free_memory_does_not_read(self, monkeypatch) -> None:
         """Only the total sizes the budget, so an unread free figure drops no card."""
         _smi_lists(
-            monkeypatch, output="0, GPU-0, 24576, 20000, card0\n1, GPU-1, 12288, [N/A], card1\n"
+            monkeypatch,
+            output=(
+                "0, GPU-0, 0000:00:00.0, 24576, 20000, card0\n"
+                "1, GPU-1, 0000:01:00.0, 12288, [N/A], card1\n"
+            ),
         )
         assert _try_nvidia_memory() == 12 * 1024**3
         assert _try_nvidia_memory(sum) == 36 * 1024**3
@@ -452,9 +463,9 @@ class TestMaskNamesCardsByIndex:
     """
 
     _OUTPUT = (
-        "0, GPU-0, [N/A], [N/A], card0\n"
-        "1, GPU-1, 16384, 16384, card1\n"
-        "2, GPU-2, 8192, 8192, card2\n"
+        "0, GPU-0, 0000:00:00.0, [N/A], [N/A], card0\n"
+        "1, GPU-1, 0000:01:00.0, 16384, 16384, card1\n"
+        "2, GPU-2, 0000:02:00.0, 8192, 8192, card2\n"
     )
 
     def test_a_mask_picks_the_cards_it_names(self, monkeypatch) -> None:
@@ -481,13 +492,23 @@ class TestMaskNamesCardsByIndex:
 
     def test_a_mask_names_the_printed_index_not_the_list_position(self, monkeypatch) -> None:
         """Cards that print indexes 1 and 2 sit at list positions 0 and 1."""
-        _smi_lists(monkeypatch, output="1, GPU-1, 16384, 16384, c1\n2, GPU-2, 8192, 8192, c2\n")
+        _smi_lists(
+            monkeypatch,
+            output=(
+                "1, GPU-1, 0000:01:00.0, 16384, 16384, c1\n2, GPU-2, 0000:02:00.0, 8192, 8192, c2\n"
+            ),
+        )
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
         assert _try_nvidia_memory() == 8 * 1024**3
 
     def test_a_mask_naming_a_card_after_an_unparsed_row_picks_that_card(self, monkeypatch) -> None:
         _smi_lists(
-            monkeypatch, output="0, GPU-0, 16384, 16384, c0\ngarbage\n2, GPU-2, 8192, 8192, c2\n"
+            monkeypatch,
+            output=(
+                "0, GPU-0, 0000:00:00.0, 16384, 16384, c0\n"
+                "garbage\n"
+                "2, GPU-2, 0000:02:00.0, 8192, 8192, c2\n"
+            ),
         )
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
         assert _try_nvidia_memory() == 8 * 1024**3
@@ -497,7 +518,7 @@ class TestMaskNamesCardsByIndex:
         self, monkeypatch, mask: str
     ) -> None:
         """The card that reads never stands in for the one that does not."""
-        _smi_lists(monkeypatch, output="0, GPU-0, 16384, 16384, c0\ngarbage\n")
+        _smi_lists(monkeypatch, output="0, GPU-0, 0000:00:00.0, 16384, 16384, c0\ngarbage\n")
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
         assert _try_nvidia_memory() is None
 
@@ -523,7 +544,7 @@ class TestMaskNamesCardsByIndex:
         assert _try_nvidia_memory(sum) == expected
 
     def test_no_mask_ignores_an_unparsed_row(self, monkeypatch) -> None:
-        _smi_lists(monkeypatch, output="0, GPU-0, 16384, 16384, c0\ngarbage\n")
+        _smi_lists(monkeypatch, output="0, GPU-0, 0000:00:00.0, 16384, 16384, c0\ngarbage\n")
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
         assert _try_nvidia_memory(sum) == 16 * 1024**3
 
