@@ -31,6 +31,7 @@ from lilbee.providers.base import (
     FinishReason,
     LLMProvider,
     ProviderError,
+    ReasoningDelta,
     StreamFinish,
     ToolCall,
     ToolCallDelta,
@@ -202,8 +203,8 @@ class SdkLLMProvider(LLMProvider):
 
         Non-streaming returns a :class:`ChatResult` carrying the assistant
         text, any tool-call frames the model emitted, and a finish reason.
-        Streaming yields :data:`ChatStreamItem` frames (text tokens and
-        tool-call deltas). *role* is the role a server preset must serve: vision for OCR.
+        Streaming yields :data:`ChatStreamItem` frames (text tokens, reasoning
+        deltas and tool-call deltas). *role* is the role a server preset must serve: vision for OCR.
         """
         self._ensure_initialized()
         ref = parse_model_ref(require_role_ref(model or cfg.chat_model, role))
@@ -243,6 +244,7 @@ class SdkLLMProvider(LLMProvider):
             ),
             finish_reason=FinishReason.coerce(result.finish_reason),
             usage=result.usage,
+            reasoning=result.reasoning,
         )
 
     def supports_tools(self, model_ref: str) -> bool:
@@ -286,6 +288,8 @@ class SdkLLMProvider(LLMProvider):
         try:
             stream = self._backend.complete_stream(request)
             for chunk in stream:
+                if chunk.reasoning:
+                    yield ReasoningDelta(text=chunk.reasoning)
                 if chunk.content:
                     yield chunk.content
                 for delta in chunk.tool_call_deltas:

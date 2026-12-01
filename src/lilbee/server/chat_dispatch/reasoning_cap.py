@@ -1,7 +1,7 @@
 """Applies ``cfg.max_reasoning_chars`` to the canonical chat surfaces.
 
 Counting and the stop-thinking nudge live in :mod:`lilbee.retrieval.reasoning`.
-The cap notice is written into the still-open ``<think>`` block rather than
+The cap notice is written into the still-open thinking block rather than
 handled per surface, so every downstream translator presents a capped turn.
 Under ``inline`` that block is the answer text, so the notice reads there.
 """
@@ -12,13 +12,7 @@ import contextlib
 import dataclasses
 from collections.abc import AsyncGenerator, AsyncIterator
 
-from lilbee.providers.base import THINK_CLOSE_TAG, THINK_OPEN_TAG
-from lilbee.retrieval.reasoning import (
-    CAP_CONTINUATION_PROMPT,
-    CAP_NOTICE_TEMPLATE,
-    TagParser,
-    split_reasoning,
-)
+from lilbee.retrieval.reasoning import CAP_CONTINUATION_PROMPT, CAP_NOTICE_TEMPLATE
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
     CanonicalMessage,
@@ -31,9 +25,11 @@ from lilbee.server.chat_dispatch.canonical import (
     ContentBlockStop,
     MessageDelta,
     MessageStart,
-    TextBlock,
-    TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     ToolUseBlock,
+    text_of,
+    thinking_parts_of,
 )
 from lilbee.server.chat_dispatch.dispatch import dispatch_chat, dispatch_chat_stream
 
@@ -98,14 +94,14 @@ async def cap_aware_chat_stream(
 ) -> AsyncIterator[CanonicalStreamEvent]:
     """Forward *stream*, stopping the reasoning at *cap_chars* and forcing an answer.
 
-    On cap-fire: close upstream, write the notice into the open thinking block,
-    splice in the continuation. The continuation is not capped again.
+    On cap-fire: close upstream, write the notice into the open thinking block and
+    close it, splice in the continuation. The continuation is not capped again.
     ``cap_chars <= 0`` forwards the stream verbatim.
     """
-    parser = TagParser(show=True)
-    cap_fired = False
+    reasoning_chars = 0
+    capped_index: int | None = None
     max_index = -1
-    open_index = 0
+    thinking_index: int | None = None
     spent = None
     try:
         async for event in stream:
@@ -113,25 +109,29 @@ async def cap_aware_chat_stream(
                 spent = event.usage
             if isinstance(event, ContentBlockStart | ContentBlockDelta | ContentBlockStop):
                 max_index = max(max_index, event.index)
-            if isinstance(event, ContentBlockDelta) and isinstance(event.delta, TextDelta):
-                open_index = event.index
-                parser.feed(event.delta.text)
+            if isinstance(event, ContentBlockStart) and isinstance(event.block, ThinkingBlock):
+                thinking_index = event.index
+            elif isinstance(event, ContentBlockStop) and event.index == thinking_index:
+                thinking_index = None
+            elif isinstance(event, ContentBlockDelta) and isinstance(event.delta, ThinkingDelta):
+                reasoning_chars += len(event.delta.text)
             yield event
-            # Only cap while still inside <think>; a closed block already answered.
-            if cap_chars > 0 and parser.in_thinking and parser.reasoning_chars > cap_chars:
-                cap_fired = True
+            # Only cap while a thinking block is open; a closed block already answered.
+            if cap_chars > 0 and thinking_index is not None and reasoning_chars > cap_chars:
+                capped_index = thinking_index
                 break
     finally:
-        if cap_fired:
+        if capped_index is not None:
             await _aclose(stream)
 
-    if not cap_fired:
+    if capped_index is None:
         return
 
     yield ContentBlockDelta(
-        index=open_index,
-        delta=TextDelta(text=f"{_cap_notice(cap_chars)}{THINK_CLOSE_TAG}"),
+        index=capped_index,
+        delta=ThinkingDelta(text=_cap_notice(cap_chars)),
     )
+    yield ContentBlockStop(index=capped_index)
     offset = max_index + 1
     async for event in dispatch_chat_stream(nudged_request(req), canonical_model=canonical_model):
         # The message already started; a second prelude would restart it.
@@ -146,6 +146,7 @@ def _summed(first: CanonicalUsage, second: CanonicalUsage) -> CanonicalUsage:
         input_tokens=first.input_tokens + second.input_tokens,
         output_tokens=first.output_tokens + second.output_tokens,
         cached_input_tokens=first.cached_input_tokens + second.cached_input_tokens,
+        reasoning_tokens=first.reasoning_tokens + second.reasoning_tokens,
     )
 
 
@@ -174,10 +175,10 @@ def cap_aware_chat(
     resp = dispatch_chat(req, canonical_model=canonical_model)
     if cap_chars <= 0:
         return resp
-    text = "".join(b.text for b in resp.content if isinstance(b, TextBlock))
-    reasoning, answer = split_reasoning(text)
+    reasoning = thinking_parts_of(resp.content)
+    answered = bool(text_of(resp.content).strip())
     tool_uses = [b for b in resp.content if isinstance(b, ToolUseBlock)]
-    if len(reasoning) <= cap_chars or answer.strip() or tool_uses:
+    if sum(len(part) for part in reasoning) <= cap_chars or answered or tool_uses:
         return resp
 
     continuation = dispatch_chat(nudged_request(req), canonical_model=canonical_model)
@@ -189,18 +190,29 @@ def _merged_response(
     continuation: CanonicalResponse,
     *,
     cap_chars: int,
-    reasoning: str,
+    reasoning: list[str],
 ) -> CanonicalResponse:
     """Fold a capped turn and its continuation into one response.
 
-    Reasoning is truncated to the cap; both calls' token counts are summed.
+    Reasoning is truncated to the cap and carries the notice; both calls' token
+    counts are summed.
     """
-    kept = f"{THINK_OPEN_TAG}{reasoning[:cap_chars]}{_cap_notice(cap_chars)}{THINK_CLOSE_TAG}"
-    tail = "".join(b.text for b in continuation.content if isinstance(b, TextBlock))
-    content: list[ContentBlock] = [TextBlock(text=f"{kept}{tail}")]
-    content.extend(b for b in continuation.content if isinstance(b, ToolUseBlock))
+    kept = ThinkingBlock(thinking=f"{_truncated(reasoning, cap_chars)}{_cap_notice(cap_chars)}")
+    content: list[ContentBlock] = [kept, *continuation.content]
     return dataclasses.replace(
         continuation,
         content=content,
         usage=_summed(capped.usage, continuation.usage),
     )
+
+
+def _truncated(parts: list[str], cap_chars: int) -> str:
+    """The first *cap_chars* characters of the reasoning *parts*, kept in order."""
+    kept: list[str] = []
+    room = cap_chars
+    for part in parts:
+        kept.append(part[:room])
+        room -= len(kept[-1])
+        if room <= 0:
+            break
+    return "".join(kept)

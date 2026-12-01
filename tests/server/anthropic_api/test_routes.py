@@ -13,7 +13,7 @@ from litestar import Litestar
 from litestar.testing import AsyncTestClient
 
 from lilbee.app.services import set_services
-from lilbee.providers.base import ChatResult, FinishReason, ToolCall
+from lilbee.providers.base import ChatResult, FinishReason, ReasoningDelta, ToolCall
 from lilbee.server import auth as _auth_mod
 from lilbee.server.anthropic_api.routes import COUNT_ACCURACY_HEADER, anthropic_router
 from lilbee.server.chat_dispatch.canonical import (
@@ -576,11 +576,12 @@ class TestErrorPaths:
 class TestThinkingControlOnRoute:
     """The reasoning mode: the ``thinking`` parameter first, then the setting."""
 
-    _THINKING_TEXT = "<think>weighing</think>Answer."
-
     def _thinking_provider(self, services) -> None:
         services.provider.chat.return_value = ChatResult(
-            text=self._THINKING_TEXT, tool_calls=(), finish_reason=FinishReason.STOP
+            text="Answer.",
+            tool_calls=(),
+            finish_reason=FinishReason.STOP,
+            reasoning=("weighing",),
         )
 
     def _set_mode(self, monkeypatch, mode) -> None:
@@ -687,7 +688,7 @@ class TestThinkingControlOnRoute:
         self, services_with_chat_model, _auth_token
     ):
         services_with_chat_model.provider.chat.return_value = FakeProviderStream(
-            ["<think>", "why", "</think>", "hi"]
+            [ReasoningDelta("why"), "hi"]
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -726,7 +727,9 @@ class TestReasoningCapOnRoute:
     ):
         self._cap(monkeypatch, 10)
         services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream(["<think>", "x" * 40, "still thinking", "</think>", "ignored"]),
+            FakeProviderStream(
+                [ReasoningDelta("x" * 40), ReasoningDelta("still thinking"), "ignored"]
+            ),
             FakeProviderStream(["forced answer"]),
         ]
         async with AsyncTestClient(_build_app()) as client:
@@ -758,9 +761,10 @@ class TestReasoningCapOnRoute:
         self._cap(monkeypatch, 10)
         services_with_chat_model.provider.chat.side_effect = [
             ChatResult(
-                text="<think>" + "x" * 50 + "</think>",
+                text="",
                 tool_calls=(),
                 finish_reason=FinishReason.STOP,
+                reasoning=("x" * 50,),
             ),
             ChatResult(text="forced answer", tool_calls=(), finish_reason=FinishReason.STOP),
         ]
@@ -807,7 +811,7 @@ class TestReasoningCapOnRoute:
         """1024 tokens is 4096 chars, well under the configured 64000."""
         self._cap(monkeypatch, 64_000)
         services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream(["<think>", "x" * 5000, "</think>", "ignored"]),
+            FakeProviderStream([ReasoningDelta("x" * 5000), "ignored"]),
             FakeProviderStream(["forced answer"]),
         ]
         async with AsyncTestClient(_build_app()) as client:
@@ -835,7 +839,7 @@ class TestReasoningCapOnRoute:
         """
         self._cap(monkeypatch, 2_000)
         services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream(["<think>", "x" * 5000, "</think>"]),
+            FakeProviderStream([ReasoningDelta("x" * 5000)]),
             FakeProviderStream(["forced answer"]),
         ]
         async with AsyncTestClient(_build_app()) as client:
@@ -865,7 +869,7 @@ class TestReasoningCapOnRoute:
         """A huge budget must not buy more thinking than the operator allows."""
         self._cap(monkeypatch, 10)
         services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream(["<think>", "x" * 40, "</think>", "ignored"]),
+            FakeProviderStream([ReasoningDelta("x" * 40), "ignored"]),
             FakeProviderStream(["forced answer"]),
         ]
         async with AsyncTestClient(_build_app()) as client:
@@ -888,7 +892,7 @@ class TestReasoningCapOnRoute:
     ):
         self._cap(monkeypatch, 0)
         services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream(["<think>", "x" * 400, "</think>", "answer"]),
+            FakeProviderStream([ReasoningDelta("x" * 400), "answer"]),
         ]
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(

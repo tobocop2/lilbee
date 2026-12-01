@@ -131,6 +131,7 @@ class CompletionResult:
     model: str | None = None
     tool_calls: tuple[SdkToolCall, ...] = ()
     usage: TokenUsage = field(default_factory=TokenUsage)
+    reasoning: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,7 @@ class StreamChunk:
     finish_reason: str | None = None
     tool_call_deltas: tuple[SdkToolCallDelta, ...] = ()
     usage: TokenUsage | None = None
+    reasoning: str = ""
 
 
 @dataclass(frozen=True)
@@ -160,8 +162,7 @@ class CompletionRequest:
     message list (may contain ``images`` bytes); the adapter formats it
     for its SDK. ``api_base`` is populated for local/Ollama deployments
     and omitted for API-hosted models. ``role`` is the role the call serves:
-    the adapter names it in an error and re-inlines server-extracted reasoning
-    as ``<think>`` text for the chat role only.
+    the adapter names it in an error.
     """
 
     ref: ProviderModelRef

@@ -28,12 +28,14 @@ from lilbee.core.config import cfg
 from lilbee.core.vectors import Vector
 from lilbee.providers.base import (
     ChatResult,
+    ChatStreamItem,
     ChatToolResult,
     ChosenSeed,
     ClosableIterator,
     FinishReason,
     ProviderError,
     ProviderErrorKind,
+    ReasoningDelta,
     StreamFinish,
     TokenUsage,
     ToolCall,
@@ -47,7 +49,7 @@ from lilbee.providers.fleet.engines.base import RequestProfile, UpstreamCheck
 from lilbee.providers.fleet.normalize import ChatMessage, to_alternating
 from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready_model_ids
-from lilbee.providers.reasoning import ThinkInliner, inline_reasoning
+from lilbee.providers.reasoning import ThinkTagSplitter, split_think_tags
 from lilbee.providers.roles import RerankMode
 from lilbee.providers.tokens import fallback_cut, fallback_tokens
 from lilbee.providers.truncation import note_cut_to_limit, note_truncated
@@ -731,7 +733,6 @@ class LlamaServerClient:
         timeout: float = _DEFAULT_TIMEOUT_S,
         rerank_mode: RerankMode | None = None,
         rerank_pair: RerankPair | None = None,
-        inline_reasoning: bool = False,
         on_prefill: Callable[[tuple[int, int] | None], None] | None = None,
         engine_log: Path | None = None,
         model_ref: str | None = None,
@@ -773,9 +774,6 @@ class LlamaServerClient:
         self._device_checking = False
         # The thread that runs the check; its own load request passes the gate.
         self._device_checker: int | None = None
-        # Chat-role clients re-inline server-extracted reasoning as <think> text;
-        # the other roles (vision OCR) keep dropping it, as their servers already did.
-        self._inline_reasoning = inline_reasoning
         # Per-slot context for embed/rerank servers: inputs longer than this are
         # token-truncated (via the server's tokenizer) before embedding, mirroring
         # the in-process backstop. None for chat/vision, which don't truncate inputs.
@@ -1073,11 +1071,7 @@ class LlamaServerClient:
             self._raise_for_status(resp)
             # content is null for a refusal / content-filter stop / empty completion;
             # coerce to "" (like chat_result/chat_tools) so callers never see "None".
-            return _inline_message_reasoning(
-                resp.json()["choices"][0]["message"],
-                enabled=self._inline_reasoning,
-                reasoning_field=self._profile.reasoning_field,
-            )
+            return str(resp.json()["choices"][0]["message"].get("content") or "")
 
     def _bound_body(self, resp: httpx.Response) -> httpx.Request | None:
         """Bound the body reads of *resp* from the headers on, or from the first frame.
@@ -1096,7 +1090,6 @@ class LlamaServerClient:
     def _chat_stream(
         self, payload: dict[str, Any], timeout: Any = httpx.USE_CLIENT_DEFAULT
     ) -> Iterator[str]:
-        inliner = ThinkInliner(enabled=self._inline_reasoning)
         started = False
         bounded: httpx.Request | None = None
         try:
@@ -1110,13 +1103,10 @@ class LlamaServerClient:
                 bounded = self._bound_body(resp)
                 self._abortable(resp)
                 for line in self._body_lines(resp):
-                    delta = inliner.feed(*_parse_sse_deltas(line, self._profile.reasoning_field))
+                    _, delta = _parse_sse_deltas(line, self._profile.reasoning_field)
                     if delta:
                         started = True
                         yield delta
-                tail = inliner.finish()
-                if tail:
-                    yield tail
         except httpx.TransportError as exc:
             _raise_stream_failure(exc, started=started, bounded=bounded)
             raise
@@ -1173,7 +1163,6 @@ class LlamaServerClient:
             return chat.result()
 
     async def _stream_text(self, http: httpx.AsyncClient, payload: dict[str, Any]) -> str:
-        inliner = ThinkInliner(enabled=self._inline_reasoning)
         parts: list[str] = []
         bounded: httpx.Request | None = None
         try:
@@ -1188,13 +1177,10 @@ class LlamaServerClient:
                     else resp.aiter_lines()
                 )
                 async for line in lines:
-                    parts.append(
-                        inliner.feed(*_parse_sse_deltas(line, self._profile.reasoning_field))
-                    )
+                    parts.append(_parse_sse_deltas(line, self._profile.reasoning_field)[1])
         except httpx.TransportError as exc:
             _raise_stream_failure(exc, started=any(parts), bounded=bounded)
             raise
-        parts.append(inliner.finish())
         return "".join(parts)
 
     def chat_tools(
@@ -1225,9 +1211,7 @@ class LlamaServerClient:
             resp = self._http.post(_CHAT_PATH, json=payload)
             self._raise_for_status(resp)
             message = resp.json()["choices"][0]["message"]
-        content = _inline_message_reasoning(
-            message, enabled=self._inline_reasoning, reasoning_field=self._profile.reasoning_field
-        )
+        _, content = _message_parts(message, self._profile.reasoning_field)
         native = _parse_native_tool_calls(message.get("tool_calls"))
         if native:
             return ChatToolResult(content=content, tool_calls=native)
@@ -1261,9 +1245,7 @@ class LlamaServerClient:
         choice = body["choices"][0]
         usage = _usage_from_body(body) or TokenUsage()
         message = choice["message"]
-        content = _inline_message_reasoning(
-            message, enabled=self._inline_reasoning, reasoning_field=self._profile.reasoning_field
-        )
+        reasoning, content = _message_parts(message, self._profile.reasoning_field)
         finish_reason = _coerce_finish_reason(choice.get("finish_reason"))
         native = _parse_native_tool_calls(message.get("tool_calls"))
         if native:
@@ -1272,6 +1254,7 @@ class LlamaServerClient:
                 tool_calls=tuple(native),
                 finish_reason=finish_reason,
                 usage=usage,
+                reasoning=reasoning,
             )
         recovered = _recover_bare_json_tool_calls(content) if tools else None
         if recovered is not None and recovered.tool_calls:
@@ -1280,8 +1263,15 @@ class LlamaServerClient:
                 tool_calls=tuple(recovered.tool_calls),
                 finish_reason=FinishReason.TOOL_CALLS,
                 usage=usage,
+                reasoning=reasoning,
             )
-        return ChatResult(text=content, tool_calls=(), finish_reason=finish_reason, usage=usage)
+        return ChatResult(
+            text=content,
+            tool_calls=(),
+            finish_reason=finish_reason,
+            usage=usage,
+            reasoning=reasoning,
+        )
 
     def chat_stream_items(
         self,
@@ -1290,8 +1280,8 @@ class LlamaServerClient:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
-    ) -> ClosableIterator[str | ToolCallDelta | TokenUsage | StreamFinish]:
-        """Stream text tokens and tool-call deltas from the server's OpenAI SSE.
+    ) -> ClosableIterator[ChatStreamItem]:
+        """Stream text tokens, reasoning deltas and tool-call deltas from the server's OpenAI SSE.
 
         Each SSE chunk's ``choices[0].delta`` carries a ``content`` token and/or
         a ``tool_calls`` array; both are surfaced as :data:`ChatStreamItem`
@@ -1320,10 +1310,10 @@ class LlamaServerClient:
         tools: list[dict[str, Any]] | None,
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
-    ) -> Generator[str | ToolCallDelta | TokenUsage | StreamFinish]:
+    ) -> Generator[ChatStreamItem]:
         """Open one SSE chat stream and yield its frames; raises before the first frame."""
         payload = self._chat_payload(messages, tools, tool_choice, options, stream=True)
-        inliner = ThinkInliner(enabled=self._inline_reasoning)
+        splitter = ThinkTagSplitter()
         on_prefill = self._on_prefill
         prefilling = False
         started = False
@@ -1344,7 +1334,7 @@ class LlamaServerClient:
                             prefilling = True
                             on_prefill(progress)
                     for item in _parse_sse_stream_items(
-                        line, inliner, self._profile.reasoning_field
+                        line, splitter, self._profile.reasoning_field
                     ):
                         if prefilling and on_prefill is not None:
                             # The first real frame proves prefill is over.
@@ -1354,9 +1344,9 @@ class LlamaServerClient:
                         ended |= isinstance(item, StreamFinish)
                         yield item
                     ended |= _is_done_line(line)
-                tail = inliner.finish()
-                if tail:
-                    yield tail
+                for item in splitter.finish():
+                    started = True
+                    yield item
                 _raise_if_cut(started=started, ended=ended)
         except httpx.TransportError as exc:
             _raise_stream_failure(exc, started=started, bounded=bounded)
@@ -2500,12 +2490,15 @@ def _parse_sse_deltas(line: str, reasoning_field: str) -> tuple[str, str]:
     return str(delta.get(reasoning_field) or ""), str(delta.get("content") or "")
 
 
-def _inline_message_reasoning(
-    message: Mapping[str, Any], *, enabled: bool, reasoning_field: str
-) -> str:
-    """A non-streaming message's text with any extracted reasoning re-inlined."""
-    reasoning = str(message.get(reasoning_field) or "") if enabled else ""
-    return inline_reasoning(reasoning, str(message.get("content") or ""))
+def _message_parts(message: Mapping[str, Any], reasoning_field: str) -> tuple[tuple[str, ...], str]:
+    """A non-streaming message's reasoning parts and its answer text.
+
+    The engine's own reasoning field is the first part. An engine that leaves
+    ``<think>`` tags in the content adds one part per block.
+    """
+    extracted = str(message.get(reasoning_field) or "")
+    inline_parts, answer = split_think_tags(str(message.get("content") or ""))
+    return ((extracted,) if extracted else ()) + inline_parts, answer
 
 
 def _cached_prompt_tokens(usage: Mapping[str, Any]) -> int:
@@ -2515,6 +2508,15 @@ def _cached_prompt_tokens(usage: Mapping[str, Any]) -> int:
         return 0
     cached = details.get("cached_tokens")
     return cached if isinstance(cached, int) else 0
+
+
+def _reasoning_tokens(usage: Mapping[str, Any]) -> int:
+    """Read ``completion_tokens_details.reasoning_tokens``, or 0 when the engine omits it."""
+    details = usage.get("completion_tokens_details")
+    if not isinstance(details, Mapping):
+        return 0
+    spent = details.get("reasoning_tokens")
+    return spent if isinstance(spent, int) else 0
 
 
 def _usage_from_body(body: Mapping[str, Any]) -> TokenUsage | None:
@@ -2533,6 +2535,7 @@ def _usage_from_body(body: Mapping[str, Any]) -> TokenUsage | None:
         prompt_tokens=prompt if isinstance(prompt, int) else 0,
         completion_tokens=completion if isinstance(completion, int) else 0,
         cached_prompt_tokens=_cached_prompt_tokens(usage),
+        reasoning_tokens=_reasoning_tokens(usage),
     )
 
 
@@ -2745,12 +2748,13 @@ def _sse_data_body(line: str) -> str | None:
 
 
 def _parse_sse_stream_items(
-    line: str, inliner: ThinkInliner, reasoning_field: str
-) -> Iterator[str | ToolCallDelta | TokenUsage | StreamFinish]:
-    """Yield text tokens, tool-call deltas, and the finish frame from one SSE line.
+    line: str, splitter: ThinkTagSplitter, reasoning_field: str
+) -> Iterator[ChatStreamItem]:
+    """Yield the text, reasoning, tool-call and finish frames of one SSE line.
 
-    A chunk can carry a ``content`` token, a ``reasoning_content`` token (routed
-    through *inliner*), a ``tool_calls`` delta array, or a mix; each is yielded as
+    A chunk can carry a ``content`` token (run through *splitter*, which lifts
+    any ``<think>`` block the engine left in it), a ``reasoning_content`` token,
+    a ``tool_calls`` delta array, or a mix; each is yielded as
     its own :data:`ChatStreamItem` frame. The chunk that closes the turn carries
     ``choices[0].finish_reason``, surfaced as a :class:`StreamFinish` so the
     dispatch reports ``length`` (and friends), not just the default end-of-turn.
@@ -2772,9 +2776,9 @@ def _parse_sse_stream_items(
             yield usage
         return
     delta = choices[0].get("delta") or {}
-    text = inliner.feed(str(delta.get(reasoning_field) or ""), str(delta.get("content") or ""))
-    if text:
-        yield text
+    yield from splitter.feed_fields(
+        str(delta.get(reasoning_field) or ""), str(delta.get("content") or "")
+    )
     raw_calls = delta.get("tool_calls") or []
     for i, call in enumerate(raw_calls):
         if isinstance(call, Mapping):
@@ -2881,8 +2885,8 @@ def _tool_call_delta_from_recovered(call: ToolCall, index: int) -> ToolCallDelta
 
 
 def _recover_bare_json_stream(
-    items: Iterator[str | ToolCallDelta | TokenUsage | StreamFinish],
-) -> ClosableIterator[str | ToolCallDelta | TokenUsage | StreamFinish]:
+    items: Iterator[ChatStreamItem],
+) -> ClosableIterator[ChatStreamItem]:
     """Wrap a raw chat stream to recover a tool call emitted as bare-JSON text.
 
     Some small models print ``{"name": ..., "arguments": {...}}`` as content
@@ -2902,6 +2906,9 @@ def _recover_bare_json_stream(
             if isinstance(item, ToolCallDelta):
                 yield from _flush_plain(buffer)
                 buffer, committed = "", True
+                yield item
+            elif isinstance(item, ReasoningDelta):
+                # Reasoning precedes the answer; it never decides whether the answer is a call.
                 yield item
             elif isinstance(item, TokenUsage | StreamFinish):
                 yield from _recover_buffer(buffer)

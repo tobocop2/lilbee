@@ -28,7 +28,6 @@ from lilbee.retrieval.entities.schema import (
     ExtractorKind,
     extractor_key,
 )
-from lilbee.retrieval.reasoning import strip_reasoning
 
 if TYPE_CHECKING:
     from lilbee.providers.base import LLMProvider
@@ -139,7 +138,7 @@ def induce_schema(sample_texts: list[str], provider: LLMProvider) -> EntitySchem
     except Exception:
         log.warning("Entity schema induction failed at the provider", exc_info=True)
         return None
-    payload = first_json_object(strip_reasoning(response.text))
+    payload = first_json_object(response.text)
     if payload is None:
         log.warning("Entity schema induction returned no parseable JSON")
         return None
@@ -258,7 +257,7 @@ def _extract_llm_batch(
     except Exception:
         log.warning("LLM entity extraction failed for a batch", exc_info=True)
         return None
-    payload = first_json_object(strip_reasoning(response.text))
+    payload = first_json_object(response.text)
     if payload is None:
         return empty
     results = empty

@@ -22,6 +22,7 @@ from lilbee.providers.base import (
     FinishReason,
     ProviderError,
     ProviderErrorKind,
+    ReasoningDelta,
 )
 from lilbee.providers.tokens import fallback_tokens
 from lilbee.retrieval.query import (
@@ -63,9 +64,11 @@ from tests._crafted_titles import (
 )
 
 
-def _text_result(text: str) -> ChatResult:
-    """Build a text-only ``ChatResult`` for non-streaming chat mocks."""
-    return ChatResult(text=text, tool_calls=(), finish_reason=FinishReason.STOP)
+def _text_result(text: str, *reasoning: str) -> ChatResult:
+    """Build a ``ChatResult`` for non-streaming chat mocks; *reasoning* are its parts."""
+    return ChatResult(
+        text=text, tool_calls=(), finish_reason=FinishReason.STOP, reasoning=reasoning
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -862,12 +865,12 @@ class TestExpandQuery:
         )
         assert len(variants) == 3
 
-    def test_strips_reasoning_from_expansion_output(self, mock_svc):
-        """A reasoning chat model's think block must not become variants that
+    def test_reasoning_parts_do_not_become_expansion_variants(self, mock_svc):
+        """A reasoning chat model's reasoning must not become variants that
         get embedded and searched."""
         mock_svc.provider.chat.return_value = _text_result(
-            "<think>the user wants alternatives, let me consider</think>\n"
-            "how do pods get scheduled\nkubernetes pod scheduling"
+            "how do pods get scheduled\nkubernetes pod scheduling",
+            "the user wants alternatives, let me consider",
         )
         variants = get_services().searcher._llm_expand("explain pod scheduling", 3)
         assert variants == ["how do pods get scheduled", "kubernetes pod scheduling"]
@@ -884,7 +887,7 @@ class TestExpandQuery:
     def test_expansion_turns_thinking_off(self, mock_svc):
         """The user's log: 9 of 18 completions in a day were expansion calls
         that produced zero variants. A reasoning model spends the whole cap
-        inside <think>, and stripping it leaves nothing to split into lines."""
+        reasoning, and the answer text has nothing to split into lines."""
         mock_svc.provider.chat.return_value = _text_result("A\nB")
         get_services().searcher._llm_expand("explain pod scheduling", 2)
         assert mock_svc.provider.chat.call_args.kwargs["options"]["think"] is False
@@ -1556,25 +1559,23 @@ class TestAskRaw:
         messages = mock_svc.provider.chat.call_args[0][0]
         assert len(messages) == 3  # system + history + user
 
-    def test_ask_raw_strips_think_tags(self, mock_svc):
+    def test_ask_raw_leaves_the_reasoning_out_of_the_answer(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = _text_result(
-            "<think>reasoning</think>The answer is 42."
-        )
+        mock_svc.provider.chat.return_value = _text_result("The answer is 42.", "reasoning")
         result = get_services().searcher.ask_raw("question")
-        assert "<think>" not in result.answer
+        assert "reasoning" not in result.answer
         assert result.answer == "The answer is 42."
 
-    def test_ask_raw_preserves_think_tags_when_show_reasoning(self, mock_svc):
+    def test_ask_raw_shows_the_reasoning_as_plain_text_when_show_reasoning(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = _text_result(
-            "<think>reasoning</think>The answer is 42."
-        )
+        mock_svc.provider.chat.return_value = _text_result("The answer is 42.", "reasoning")
         old = cfg.show_reasoning
         cfg.show_reasoning = True
         try:
             result = get_services().searcher.ask_raw("question")
-            assert "<think>reasoning</think>" in result.answer
+            assert result.answer.startswith("reasoning")
+            assert "The answer is 42." in result.answer
+            assert "<think>" not in result.answer
         finally:
             cfg.show_reasoning = old
 
@@ -1714,7 +1715,7 @@ class TestAskStream:
 
     def test_reasoning_stripped_by_default(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = iter(["<think>reasoning</think>answer"])
+        mock_svc.provider.chat.return_value = iter([ReasoningDelta("reasoning"), "answer"])
         stream_tokens = list(get_services().searcher.ask_stream("test"))
         # Only inspect the model-answer tokens; the trailing Sources event names
         # absolute paths that may coincidentally contain the test name.
@@ -1856,7 +1857,7 @@ class TestAskStreamCapNotice:
         from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
 
         mock_svc.store.search.return_value = [_make_result()]
-        long_reasoning = "<think>" + ("x " * 400) + "</think>"
+        long_reasoning = ReasoningDelta("x " * 400)
         mock_svc.provider.chat.side_effect = [
             iter([long_reasoning]),
             iter(["final ", "answer"]),
@@ -1880,7 +1881,7 @@ class TestAskStreamCapNotice:
         from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
 
         mock_svc.store.search.return_value = []
-        long_reasoning = "<think>" + ("x " * 400) + "</think>"
+        long_reasoning = ReasoningDelta("x " * 400)
         mock_svc.provider.chat.side_effect = [
             iter([long_reasoning]),
             iter(["direct ", "answer"]),
@@ -2410,14 +2411,14 @@ class TestHydeSearch:
         """A reasoning model's deliberation must not be embedded as the
         hypothetical passage."""
         mock_svc.provider.chat.return_value = _text_result(
-            "<think>what would a real document say here</think>the actual passage"
+            "the actual passage", "what would a real document say here"
         )
         mock_svc.store.search.return_value = []
         get_services().searcher._hyde_search("explain X", top_k=5)
         mock_svc.embedder.embed_query.assert_called_once_with("the actual passage")
 
     def test_output_that_is_all_reasoning_is_a_blank_passage(self, mock_svc):
-        mock_svc.provider.chat.return_value = _text_result("<think>only deliberation</think>")
+        mock_svc.provider.chat.return_value = _text_result("", "only deliberation")
         with pytest.raises(ProviderError, match="no passage"):
             get_services().searcher._hyde_search("test", top_k=5)
 
@@ -3648,7 +3649,7 @@ class TestHistoryCondensation:
 
     def test_reasoning_stripped_from_rewrite(self, mock_svc):
         mock_svc.provider.chat.return_value = _text_result(
-            "<think>the user means the journal</think>when was the Split Rock journal written"
+            "when was the Split Rock journal written", "the user means the journal"
         )
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
@@ -4546,14 +4547,12 @@ class TestAskRawNoEmbed:
 
     def test_chat_mode_no_embedder_answers_ungrounded(self, mock_svc):
         """Chat mode continues without an embedder: a direct, ungrounded answer
-        under the general system prompt, with <think> tags stripped."""
+        under the general system prompt, without the reasoning parts."""
         old = cfg.chat_mode
         cfg.chat_mode = "chat"
         try:
             mock_svc.embedder.embedding_available.return_value = False
-            mock_svc.provider.chat.return_value = _text_result(
-                "<think>inner thought</think>direct answer"
-            )
+            mock_svc.provider.chat.return_value = _text_result("direct answer", "inner thought")
             searcher = Searcher(
                 cfg,
                 mock_svc.provider,
@@ -4563,7 +4562,7 @@ class TestAskRawNoEmbed:
                 mock_svc.concepts,
             )
             result = searcher.ask_raw("hello")
-            assert "<think>" not in result.answer
+            assert "inner thought" not in result.answer
             assert "direct answer" in result.answer
             assert result.sources == []
             sent = mock_svc.provider.chat.call_args[0][0]

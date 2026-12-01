@@ -21,8 +21,8 @@ from lilbee.retrieval.entities import (
 from lilbee.retrieval.language import noun_variants
 
 
-def _text_result(text):
-    return SimpleNamespace(text=text)
+def _text_result(text, *reasoning):
+    return SimpleNamespace(text=text, reasoning=reasoning)
 
 
 def _chunk(text, source="a.txt", idx=0, page=1):
@@ -139,8 +139,7 @@ class TestInduceSchema:
     def test_parses_valid_proposal(self):
         provider = MagicMock()
         provider.chat.return_value = _text_result(
-            "<think>identifiers dominate</think>"
-            + json.dumps(
+            json.dumps(
                 {
                     "types": [
                         {
@@ -153,7 +152,8 @@ class TestInduceSchema:
                         {"name": "person", "kind": "spacy", "pattern": "PERSON"},
                     ]
                 }
-            )
+            ),
+            "identifiers dominate",
         )
         schema = induce_schema(["part PX4471 shipped"], provider)
         assert schema is not None
@@ -464,7 +464,7 @@ class TestExtractEntities:
 
     def test_extraction_turns_thinking_off(self):
         """The call wants one JSON object on a fixed cap. A thinking model
-        spends the cap inside <think> and every batch parses to nothing."""
+        spends the cap reasoning and every batch parses to nothing."""
         provider = MagicMock()
         provider.chat.return_value = _text_result(json.dumps({"0": []}))
         extract_entities([_chunk("no ships here")], EntitySchema(types=[VESSEL]), provider=provider)

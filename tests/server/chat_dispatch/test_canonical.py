@@ -17,10 +17,13 @@ from lilbee.server.chat_dispatch.canonical import (
     CanonicalUsage,
     StopReason,
     TextBlock,
+    ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
     images_dropped_headers,
     images_dropped_response_headers,
+    text_of,
+    thinking_parts_of,
 )
 
 
@@ -171,3 +174,23 @@ def test_the_images_only_message_gives_the_log_reason_and_asks_for_text() -> Non
     assert IMAGES_DROPPED_REASON in IMAGES_ONLY_MESSAGE
     assert "cannot pass images" not in IMAGES_ONLY_MESSAGE
     assert IMAGES_ONLY_MESSAGE.endswith("Send text with the request.")
+
+
+def test_thinking_block_keeps_its_text_apart_from_the_answer() -> None:
+    blocks = [ThinkingBlock(thinking="plan"), TextBlock(text="answer"), TextBlock(text=" more")]
+    assert thinking_parts_of(blocks) == ["plan"]
+    assert text_of(blocks) == "answer more"
+
+
+def test_thinking_parts_keep_their_order_and_one_entry_per_block() -> None:
+    blocks = [
+        ThinkingBlock(thinking="a"),
+        TextBlock(text="x"),
+        ThinkingBlock(thinking="b"),
+    ]
+    assert thinking_parts_of(blocks) == ["a", "b"]
+
+
+def test_usage_reasoning_tokens_default_to_zero() -> None:
+    assert CanonicalUsage(input_tokens=1, output_tokens=2).reasoning_tokens == 0
+
