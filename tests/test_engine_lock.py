@@ -349,6 +349,7 @@ def test_kernel_arbitrates_locks_is_false_when_the_filesystem_has_no_flock(
     el.kernel_arbitrates_locks.cache_clear()
     try:
         assert el.kernel_arbitrates_locks(tmp_path / "engine") is False
+        assert not list((tmp_path / "engine").glob(".flock-probe*"))
     finally:
         el.kernel_arbitrates_locks.cache_clear()
 
@@ -366,6 +367,7 @@ def test_kernel_arbitrates_locks_stays_true_for_a_flock_error_other_than_enosys(
     el.kernel_arbitrates_locks.cache_clear()
     try:
         assert el.kernel_arbitrates_locks(tmp_path / "engine") is True
+        assert not list((tmp_path / "engine").glob(".flock-probe*"))
     finally:
         el.kernel_arbitrates_locks.cache_clear()
 

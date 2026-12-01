@@ -146,18 +146,18 @@ def kernel_arbitrates_locks(engine_dir: Path) -> bool:
     probe_path = engine_dir / f"{_FLOCK_PROBE_PREFIX}{os.getpid()}"
     lock = FileLock(probe_path, thread_local=False, fallback_to_soft=False)
     try:
-        lock.acquire(timeout=_HOLD_TIMEOUT_S)
-    except FileLockTimeout:
-        return True
-    except OSError as exc:
-        # Only ENOSYS says the filesystem has no flock. Any other unusable probe
-        # file says nothing about flock support; assume the filesystem is fine
-        # rather than refuse the shared slot over it.
-        return exc.errno != errno.ENOSYS
-    try:
+        try:
+            lock.acquire(timeout=_HOLD_TIMEOUT_S)
+        except FileLockTimeout:
+            return True
+        except OSError as exc:
+            # Only ENOSYS says the filesystem has no flock. Any other unusable
+            # probe file says nothing about flock support; assume the filesystem
+            # is fine rather than refuse the shared slot over it.
+            return exc.errno != errno.ENOSYS
+        lock.release()
         return True
     finally:
-        lock.release()
         probe_path.unlink(missing_ok=True)
 
 
