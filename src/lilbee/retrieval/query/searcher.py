@@ -95,11 +95,11 @@ from lilbee.retrieval.query.neighbors import NeighborCache, expand_neighbors
 from lilbee.retrieval.query.structural import is_structural_chunk
 from lilbee.retrieval.query.tokenize import _idf_weights, _tokenize
 from lilbee.retrieval.reasoning import (
+    ReasoningBudget,
     RetrievalNotice,
     StreamToken,
     answer_text,
     cap_events_as_stream_tokens,
-    effective_reasoning_cap,
     stream_chat_with_cap,
 )
 from lilbee.retrieval.rerank_failure import rerank_failure
@@ -1841,7 +1841,7 @@ class Searcher:
             options=opts,
             model=self._config.chat_model,
             show_reasoning=self._config.show_reasoning,
-            cap_chars=effective_reasoning_cap(),
+            budget=ReasoningBudget.per_request(provider=self._provider),
         )
         try:
             yield from cap_events_as_stream_tokens(events)
@@ -1891,7 +1891,7 @@ class Searcher:
             options=opts,
             model=self._config.chat_model,
             show_reasoning=self._config.show_reasoning,
-            cap_chars=effective_reasoning_cap(),
+            budget=ReasoningBudget.per_request(provider=self._provider),
         )
         yield from self._filtered_answer_tokens(events)
         # A model that emits its own trailing Sources block has had it dropped by

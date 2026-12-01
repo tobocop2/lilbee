@@ -120,7 +120,7 @@ class TestThinkingBudgetFloor:
         assert request.thinking.budget_tokens == 1024
 
     def test_zero_budget_is_rejected(self):
-        """0 would resolve to 0 chars, which the cap reads as unlimited."""
+        """0 would read as an unlimited budget downstream."""
         with pytest.raises(ValidationError):
             MessagesRequest.model_validate(self._body(budget_tokens=0))
 

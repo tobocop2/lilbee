@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lilbee.app.services import set_services
+from lilbee.core.config import cfg
 from lilbee.retrieval.reasoning import CAP_CONTINUATION_PROMPT, CAP_NOTICE_TEMPLATE
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
@@ -27,13 +30,22 @@ from lilbee.server.chat_dispatch.canonical import (
     ToolUseDelta,
 )
 from lilbee.server.chat_dispatch.reasoning_cap import (
-    budget_capped_chars,
     cap_aware_chat,
     cap_aware_chat_stream,
     nudged_request,
 )
 
 _MODEL = "vendor/Model-GGUF/model-Q4.gguf"
+
+
+@pytest.fixture(autouse=True)
+def _services():
+    """Active services whose engine gives no token count, so the fallback rule decides."""
+    from tests.conftest import make_mock_services
+
+    set_services(make_mock_services())
+    yield
+    set_services(None)
 
 
 def _request(**overrides) -> CanonicalChatRequest:
@@ -52,6 +64,7 @@ def _response(
     tool_calls=(),
     output_tokens: int = 5,
     cached_input_tokens: int = 0,
+    reasoning_tokens: int = 0,
 ) -> CanonicalResponse:
     content: list = [ThinkingBlock(thinking="".join(reasoning))] if reasoning else []
     if text:
@@ -63,7 +76,10 @@ def _response(
         content=content,
         stop_reason=StopReason.TOOL_USE if tool_calls else StopReason.END_TURN,
         usage=CanonicalUsage(
-            input_tokens=10, output_tokens=output_tokens, cached_input_tokens=cached_input_tokens
+            input_tokens=10,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+            reasoning_tokens=reasoning_tokens,
         ),
     )
 
@@ -76,13 +92,11 @@ def _thinking_of(resp: CanonicalResponse) -> str:
     return "".join(b.thinking for b in resp.content if isinstance(b, ThinkingBlock))
 
 
-async def _collect(events, req, *, cap_chars):
-    """Drain the cap wrapper over a canned first stream."""
+async def _collect(events, req, *, budget):
+    """Drain the cap wrapper over a canned first stream, with *budget* tokens of reasoning."""
+    req = dataclasses.replace(req, reasoning_budget_tokens=budget)
     return [
-        event
-        async for event in cap_aware_chat_stream(
-            events, req, canonical_model=_MODEL, cap_chars=cap_chars
-        )
+        event async for event in cap_aware_chat_stream(events, req, canonical_model=_MODEL)
     ]
 
 
@@ -141,36 +155,6 @@ def _text_deltas(events) -> str:
     )
 
 
-class TestBudgetCappedChars:
-    """``budget_tokens`` may tighten a configured cap, never loosen it."""
-
-    def test_no_budget_keeps_the_configured_cap(self):
-        assert budget_capped_chars(64_000, None) == 64_000
-
-    def test_budget_tightens_a_larger_cap(self):
-        assert budget_capped_chars(64_000, 1_000) == 4_000
-
-    def test_budget_cannot_loosen_a_smaller_cap(self):
-        assert budget_capped_chars(4_000, 1_000_000) == 4_000
-
-    def test_budget_bounds_an_unlimited_cap(self):
-        """0 means unlimited, so any budget is a tightening."""
-        assert budget_capped_chars(0, 1_000) == 4_000
-
-    def test_no_budget_leaves_unlimited_unlimited(self):
-        assert budget_capped_chars(0, None) == 0
-
-    def test_negative_budget_is_ignored(self):
-        assert budget_capped_chars(64_000, -1) == 64_000
-
-    def test_zero_budget_does_not_erase_the_cap(self):
-        """0 chars would read as unlimited downstream, inverting the rule."""
-        assert budget_capped_chars(64_000, 0) == 64_000
-
-    def test_zero_budget_leaves_unlimited_unlimited(self):
-        assert budget_capped_chars(0, 0) == 0
-
-
 class TestNudgedRequest:
     def test_appends_the_continuation_prompt_and_keeps_tools(self):
         tools = [MagicMock()]
@@ -189,12 +173,47 @@ class TestCapAwareChatStream:
     """The streaming cap: stop the reasoning, then force an answer."""
 
     @pytest.mark.asyncio
-    async def test_uncapped_stream_passes_through_untouched(self):
+    async def test_uncapped_stream_passes_through_untouched(self, monkeypatch):
+        monkeypatch.setattr(cfg, "max_reasoning_tokens", 0)
         req = _request()
-        events = await _collect(_think_stream(["a"], "answer"), req, cap_chars=0)
-        assert _thinking_deltas(events) == "a"
+        with patch("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream") as dispatch:
+            events = await _collect(_think_stream(["a" * 3000], "answer"), req, budget=None)
+        dispatch.assert_not_called()
+        assert _thinking_deltas(events) == "a" * 3000
         assert _text_deltas(events) == "answer"
         assert isinstance(events[-1], MessageStop)
+
+    @pytest.mark.asyncio
+    async def test_the_setting_caps_a_request_that_carries_no_budget(self, monkeypatch):
+        monkeypatch.setattr(cfg, "max_reasoning_tokens", 10)
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_stream_of("forced"),
+        ) as dispatch:
+            events = await _collect(_think_stream(["x" * 50], "never"), _request(), budget=None)
+        dispatch.assert_called_once()
+        assert _thinking_deltas(events) == "x" * 50 + CAP_NOTICE_TEMPLATE.format(tokens=10)
+
+    @pytest.mark.asyncio
+    async def test_a_request_budget_above_the_setting_does_not_loosen_it(self, monkeypatch):
+        monkeypatch.setattr(cfg, "max_reasoning_tokens", 10)
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_stream_of("forced"),
+        ) as dispatch:
+            await _collect(_think_stream(["x" * 50], "never"), _request(), budget=1_000_000)
+        dispatch.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_request_budget_below_the_setting_tightens_it(self, monkeypatch):
+        monkeypatch.setattr(cfg, "max_reasoning_tokens", 1_000_000)
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_stream_of("forced"),
+        ) as dispatch:
+            events = await _collect(_think_stream(["x" * 50], "never"), _request(), budget=10)
+        dispatch.assert_called_once()
+        assert CAP_NOTICE_TEMPLATE.format(tokens=10) in _thinking_deltas(events)
 
     @pytest.mark.asyncio
     async def test_capped_stream_reports_both_calls_usage(self):
@@ -232,7 +251,7 @@ class TestCapAwareChatStream:
             "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
             side_effect=_continuation,
         ):
-            events = await _collect(_first(), _request(), cap_chars=10)
+            events = await _collect(_first(), _request(), budget=10)
         usage = [e.usage for e in events if isinstance(e, MessageDelta) and e.usage][-1]
         assert usage.output_tokens == 47
         assert usage.input_tokens == 4
@@ -267,7 +286,7 @@ class TestCapAwareChatStream:
             "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
             side_effect=_continuation,
         ):
-            events = await _collect(_first(), _request(), cap_chars=10)
+            events = await _collect(_first(), _request(), budget=10)
         usage = [e.usage for e in events if isinstance(e, MessageDelta) and e.usage][-1]
         assert usage.cached_input_tokens == 15
 
@@ -275,7 +294,7 @@ class TestCapAwareChatStream:
     async def test_reasoning_under_the_cap_is_not_interrupted(self):
         req = _request()
         with patch("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream") as dispatch:
-            events = await _collect(_think_stream(["ab"], "answer"), req, cap_chars=100)
+            events = await _collect(_think_stream(["ab"], "answer"), req, budget=100)
         dispatch.assert_not_called()
         assert _thinking_deltas(events) == "ab"
         assert _text_deltas(events) == "answer"
@@ -291,9 +310,9 @@ class TestCapAwareChatStream:
             events = await _collect(
                 _think_stream(["x" * 50, "y" * 50], "never"),
                 req,
-                cap_chars=10,
+                budget=10,
             )
-        notice = CAP_NOTICE_TEMPLATE.format(chars=10)
+        notice = CAP_NOTICE_TEMPLATE.format(tokens=10)
         # The reasoning is cut off mid-block, so the rest of the first stream
         # (including its own answer) never arrives.
         assert "never" not in _text_deltas(events)
@@ -323,7 +342,7 @@ class TestCapAwareChatStream:
             "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
             return_value=_stream_of("done"),
         ):
-            await _collect(_endless(), _request(), cap_chars=10)
+            await _collect(_endless(), _request(), budget=10)
         assert closed is True
 
     @pytest.mark.asyncio
@@ -349,7 +368,7 @@ class TestCapAwareChatStream:
             "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
             return_value=_stream_of("forced answer"),
         ):
-            events = await _collect(_Iterator(), _request(), cap_chars=10)
+            events = await _collect(_Iterator(), _request(), budget=10)
         assert "forced answer" in _text_deltas(events)
 
     @pytest.mark.asyncio
@@ -361,7 +380,7 @@ class TestCapAwareChatStream:
             "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
             return_value=continuation,
         ) as dispatch:
-            events = await _collect(_think_stream(["x" * 50]), req, cap_chars=10)
+            events = await _collect(_think_stream(["x" * 50]), req, budget=10)
         assert dispatch.call_count == 1
         assert "late answer" in _text_deltas(events)
 
@@ -376,7 +395,7 @@ class TestCapAwareChatStream:
             yield MessageDelta(stop_reason=StopReason.TOOL_USE)
             yield MessageStop()
 
-        events = await _collect(_tool_stream(), _request(), cap_chars=10)
+        events = await _collect(_tool_stream(), _request(), budget=10)
         assert any(
             isinstance(e, ContentBlockDelta) and isinstance(e.delta, ToolUseDelta) for e in events
         )
@@ -397,7 +416,7 @@ class TestCapAwareChatStream:
             "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
             return_value=_continuation(),
         ):
-            events = await _collect(_think_stream(["x" * 50]), _request(), cap_chars=10)
+            events = await _collect(_think_stream(["x" * 50]), _request(), budget=10)
         indices = {e.index for e in events if isinstance(e, ContentBlockStart)}
         assert indices == {0, 1}
         # The continuation's own prelude must not restart the message.
@@ -408,7 +427,7 @@ class TestCapAwareChatStream:
         """Only the thinking block is counted; a long answer needs no continuation."""
         req = _request()
         with patch("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream") as dispatch:
-            events = await _collect(_think_stream(["ab"], "y" * 100), req, cap_chars=10)
+            events = await _collect(_think_stream(["ab"], "y" * 100), req, budget=10)
         dispatch.assert_not_called()
         assert _text_deltas(events) == "y" * 100
 
@@ -421,11 +440,12 @@ class TestCapAwareChatStream:
             return_value=_stream_of("forced"),
         ) as dispatch:
             events = await _collect(
-                _think_stream(["abcd", "efgh", "ijkl", "mnop"]), req, cap_chars=10
+                _think_stream(["abcdef", "ghijkl", "mnopqr", "stuvwx"]), req, budget=5
             )
         dispatch.assert_called_once()
-        assert _thinking_deltas(events).startswith("abcdefghijkl")
-        assert "mnop" not in _thinking_deltas(events)
+        # Each delta is two tokens: the third passes five, the fourth never arrives.
+        assert _thinking_deltas(events).startswith("abcdefghijklmnopqr")
+        assert "stuvwx" not in _thinking_deltas(events)
 
 
 class TestCapAwareChat:
@@ -437,24 +457,25 @@ class TestCapAwareChat:
             side_effect=list(responses),
         )
 
-    def test_uncapped_response_passes_through(self):
-        resp = _response("", reasoning=("x" * 100,))
+    def test_uncapped_response_passes_through(self, monkeypatch):
+        monkeypatch.setattr(cfg, "max_reasoning_tokens", 0)
+        resp = _response("", reasoning=("x" * 3000,))
         with self._dispatch(resp) as dispatch:
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=0)
+            out = cap_aware_chat(_request(), canonical_model=_MODEL)
         assert out is resp
         assert dispatch.call_count == 1
 
     def test_reasoning_under_the_cap_passes_through(self):
         resp = _response("answer", reasoning=("ab",))
         with self._dispatch(resp):
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=100)
+            out = cap_aware_chat(_request(reasoning_budget_tokens=100), canonical_model=_MODEL)
         assert out is resp
 
     def test_long_reasoning_with_an_answer_is_kept(self):
         """The cap exists to get an answer; this turn already has one."""
         resp = _response("answer", reasoning=("x" * 100,))
         with self._dispatch(resp) as dispatch:
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=10)
+            out = cap_aware_chat(_request(reasoning_budget_tokens=10), canonical_model=_MODEL)
         assert dispatch.call_count == 1
         assert out is resp
 
@@ -465,7 +486,7 @@ class TestCapAwareChat:
             tool_calls=(ToolUseBlock(id="t1", name="search", input={}),),
         )
         with self._dispatch(resp) as dispatch:
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=10)
+            out = cap_aware_chat(_request(reasoning_budget_tokens=10), canonical_model=_MODEL)
         assert dispatch.call_count == 1
         assert out is resp
 
@@ -473,32 +494,47 @@ class TestCapAwareChat:
         first = _response("", reasoning=("x" * 100,))
         second = _response("forced answer", output_tokens=7)
         with self._dispatch(first, second) as dispatch:
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=10)
+            out = cap_aware_chat(_request(reasoning_budget_tokens=10), canonical_model=_MODEL)
         assert dispatch.call_count == 2
         nudged = dispatch.call_args_list[1].args[0]
         assert nudged.messages[-1].content[0].text == CAP_CONTINUATION_PROMPT
         assert _text_of(out) == "forced answer"
-        assert _thinking_of(out).endswith(CAP_NOTICE_TEMPLATE.format(chars=10))
+        assert _thinking_of(out).endswith(CAP_NOTICE_TEMPLATE.format(tokens=10))
+
+    def test_the_engine_reported_reasoning_tokens_decide_the_re_issue(self):
+        """The text is 34 tokens by the fallback rule; the engine says 5, under the budget."""
+        resp = _response("", reasoning=("x" * 100,), reasoning_tokens=5)
+        with self._dispatch(resp) as dispatch:
+            out = cap_aware_chat(_request(reasoning_budget_tokens=10), canonical_model=_MODEL)
+        assert dispatch.call_count == 1
+        assert out is resp
+
+    def test_engine_reported_reasoning_tokens_over_the_budget_re_issue(self):
+        first = _response("", reasoning=("x" * 100,), reasoning_tokens=50)
+        with self._dispatch(first, _response("answer")) as dispatch:
+            out = cap_aware_chat(_request(reasoning_budget_tokens=10), canonical_model=_MODEL)
+        assert dispatch.call_count == 2
+        assert _text_of(out) == "answer"
 
     def test_re_issued_response_truncates_the_reasoning_to_the_cap(self):
         first = _response("", reasoning=("x" * 100,))
         with self._dispatch(first, _response("answer")):
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=10)
-        assert "x" * 100 not in _thinking_of(out)
-        assert _thinking_of(out).startswith("x" * 10)
+            out = cap_aware_chat(_request(reasoning_budget_tokens=10), canonical_model=_MODEL)
+        # Ten tokens by the shared rule are thirty bytes.
+        assert _thinking_of(out) == "x" * 30 + CAP_NOTICE_TEMPLATE.format(tokens=10)
 
     def test_re_issued_response_truncates_across_parts_in_order(self):
         first = _response("", reasoning=("abcdef", "ghijkl"))
         with self._dispatch(first, _response("answer")):
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=8)
-        assert _thinking_of(out) == "abcdefgh" + CAP_NOTICE_TEMPLATE.format(chars=8)
+            out = cap_aware_chat(_request(reasoning_budget_tokens=3), canonical_model=_MODEL)
+        assert _thinking_of(out) == "abcdefghi" + CAP_NOTICE_TEMPLATE.format(tokens=3)
 
     def test_re_issued_response_sums_both_calls_usage(self):
         """The caller paid for the capped turn too; the count must say so."""
         first = _response("", reasoning=("x" * 100,), output_tokens=40)
         second = _response("answer", output_tokens=7)
         with self._dispatch(first, second):
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=10)
+            out = cap_aware_chat(_request(reasoning_budget_tokens=10), canonical_model=_MODEL)
         assert out.usage.output_tokens == 47
 
     def test_re_issued_response_sums_both_calls_cached_tokens(self):
@@ -506,13 +542,13 @@ class TestCapAwareChat:
         first = _response("", reasoning=("x" * 100,), cached_input_tokens=6)
         second = _response("answer", cached_input_tokens=9)
         with self._dispatch(first, second):
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=10)
+            out = cap_aware_chat(_request(reasoning_budget_tokens=10), canonical_model=_MODEL)
         assert out.usage.cached_input_tokens == 15
 
     def test_continuation_tool_calls_are_kept(self):
         first = _response("", reasoning=("x" * 100,))
         second = _response("", tool_calls=(ToolUseBlock(id="t1", name="search", input={}),))
         with self._dispatch(first, second):
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=10)
+            out = cap_aware_chat(_request(reasoning_budget_tokens=10), canonical_model=_MODEL)
         assert any(isinstance(b, ToolUseBlock) for b in out.content)
         assert out.stop_reason is StopReason.TOOL_USE

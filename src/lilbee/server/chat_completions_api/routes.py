@@ -23,7 +23,6 @@ from lilbee.core.config.enums import ReasoningMode
 from lilbee.providers.fleet.engines.choice import loadable_refs
 from lilbee.providers.model_ref import default_first
 from lilbee.providers.roles import WorkerRole
-from lilbee.retrieval.reasoning import effective_reasoning_cap
 from lilbee.server.auth import auth_checked_in_handler, session_manager
 from lilbee.server.chat_completions_api.errors import (
     CompletionsErrorCode,
@@ -247,12 +246,7 @@ async def _run_non_stream(
         # cap_aware_chat blocks for the whole generation; run it off the event loop
         # so a slow chat does not stall other admitted requests. The preflight
         # already resolved the model, so hand it in to avoid re-running it.
-        resp = await asyncio.to_thread(
-            cap_aware_chat,
-            req,
-            canonical_model=canonical_model,
-            cap_chars=effective_reasoning_cap(),
-        )
+        resp = await asyncio.to_thread(cap_aware_chat, req, canonical_model=canonical_model)
     except Exception as exc:
         classified = classify_provider_error(exc)
         if classified is None:
@@ -299,7 +293,6 @@ async def _gated_completions_stream(
                 dispatch_chat_stream(req, canonical_model=model),
                 req,
                 canonical_model=model,
-                cap_chars=effective_reasoning_cap(),
             )
             chunks = canonical_stream_to_completions_chunks(
                 events,

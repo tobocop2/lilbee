@@ -15,10 +15,8 @@ from litestar.response import Response, Stream
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ReasoningMode
-from lilbee.retrieval.reasoning import effective_reasoning_cap
 from lilbee.server.anthropic_api.errors import anthropic_error_body, anthropic_error_type
 from lilbee.server.anthropic_api.models import (
-    _THINKING_DISABLED,
     AnthropicEventType,
     CountTokensRequest,
     CountTokensResponse,
@@ -53,11 +51,7 @@ from lilbee.server.chat_dispatch.dispatch import (
     preflight_chat_request,
     resolve_served_model,
 )
-from lilbee.server.chat_dispatch.reasoning_cap import (
-    budget_capped_chars,
-    cap_aware_chat,
-    cap_aware_chat_stream,
-)
+from lilbee.server.chat_dispatch.reasoning_cap import cap_aware_chat, cap_aware_chat_stream
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
 from lilbee.server.validation_format import format_validation
 
@@ -88,7 +82,6 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
     """
     # Thinking is opt-in per request; the setting only presents it.
     mode = resolve_reasoning_mode(data.thinking, default=cfg.messages_reasoning)
-    cap_chars = budget_capped_chars(effective_reasoning_cap(), _budget_tokens(data))
     try:
         req = messages_to_canonical_request(data, mode=mode)
     except ValueError as exc:
@@ -115,16 +108,12 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
         # The after-send hook frees the slot when a disconnect lands before the
         # generator's first iteration (its finally never runs in that case).
         return Stream(
-            _gated_messages_stream(
-                req, guard, model=resolved_model, mode=mode, cap_chars=cap_chars
-            ),
+            _gated_messages_stream(req, guard, model=resolved_model, mode=mode),
             media_type=SSE_MEDIA_TYPE,
             background=BackgroundTask(guard.release),
             headers=images_dropped_response_headers(req),
         )
-    return await _run_non_stream(
-        req, guard, canonical_model=resolved_model, mode=mode, cap_chars=cap_chars
-    )
+    return await _run_non_stream(req, guard, canonical_model=resolved_model, mode=mode)
 
 
 @post("/v1/messages/count_tokens", status_code=200, before_request=_auth_before_request)
@@ -160,13 +149,6 @@ async def count_tokens_endpoint(request: Request, data: CountTokensRequest) -> R
     )
 
 
-def _budget_tokens(data: MessagesRequest) -> int | None:
-    """The thinking budget this request asks for; ``disabled`` carries none."""
-    if data.thinking is None or data.thinking.type == _THINKING_DISABLED:
-        return None
-    return data.thinking.budget_tokens
-
-
 async def _preflight_resolved_model(req: CanonicalChatRequest) -> str | Response:
     """Validate *req* before any streaming response starts (see completions)."""
     try:
@@ -191,13 +173,10 @@ async def _run_non_stream(
     *,
     canonical_model: str,
     mode: ReasoningMode = ReasoningMode.SEPARATE,
-    cap_chars: int = 0,
 ) -> Response:
     """Dispatch a non-streaming chat call, translating errors to the envelope."""
     try:
-        resp = await asyncio.to_thread(
-            cap_aware_chat, req, canonical_model=canonical_model, cap_chars=cap_chars
-        )
+        resp = await asyncio.to_thread(cap_aware_chat, req, canonical_model=canonical_model)
     except Exception as exc:
         return _classified_error_response(exc)
     finally:
@@ -218,7 +197,6 @@ async def _gated_messages_stream(
     *,
     model: str,
     mode: ReasoningMode = ReasoningMode.SEPARATE,
-    cap_chars: int = 0,
 ) -> AsyncGenerator[bytes, None]:
     """Drive dispatch -> translate -> SSE-encode, freeing the slot on exit.
 
@@ -233,7 +211,6 @@ async def _gated_messages_stream(
                 dispatch_chat_stream(req, canonical_model=model),
                 req,
                 canonical_model=model,
-                cap_chars=cap_chars,
             )
             pairs = canonical_stream_to_anthropic_events(
                 events, model=model, response_id=response_id, mode=mode
