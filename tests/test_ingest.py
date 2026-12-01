@@ -5392,6 +5392,50 @@ class TestTaskWindow:
         assert high_water <= window
         assert created == total
 
+    async def test_a_planned_batch_is_admitted_while_a_file_still_runs(self):
+        """The plan prefetch landing wakes the collect loop, which starts the new file."""
+        from lilbee.data.ingest.pipeline import _collect_results, _ResultFeed
+        from lilbee.data.types import _IngestResult
+
+        a_started = asyncio.Event()
+        release_a = asyncio.Event()
+        plan_ready = asyncio.Event()
+        b_started = asyncio.Event()
+
+        async def _file_a() -> _IngestResult:
+            a_started.set()
+            await release_a.wait()
+            return _IngestResult("a.txt", Path("a.txt"), chunk_count=0, error=None)
+
+        async def _file_b() -> _IngestResult:
+            b_started.set()
+            return _IngestResult("b.txt", Path("b.txt"), chunk_count=0, error=None)
+
+        async def _plan():
+            yield [_file_a()]
+            await plan_ready.wait()
+            yield [_file_b()]
+
+        bound = 5  # only a failing run waits this long; a passing run never waits on it
+        skipped: dict[str, None] = {}
+        collect = asyncio.ensure_future(
+            _collect_results(_ResultFeed(_plan()), {}, {}, {}, skipped, window=2)
+        )
+        try:
+            await asyncio.wait_for(a_started.wait(), bound)
+            plan_ready.set()  # the prefetch resolves while a.txt is still running
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(b_started.wait(), bound)
+            assert b_started.is_set(), "b.txt was not started until a.txt finished"
+            assert not release_a.is_set()
+            release_a.set()
+            await asyncio.wait_for(collect, bound)
+            assert sorted(skipped) == ["a.txt", "b.txt"]
+        finally:
+            release_a.set()
+            collect.cancel()
+            await asyncio.gather(collect, return_exceptions=True)
+
     async def test_cancel_mid_stream_flushes_buffer_and_stops(self, mock_svc):
         # Files completed before the cancel are flushed in the finally; files
         # never pulled from the iterator are never started.
