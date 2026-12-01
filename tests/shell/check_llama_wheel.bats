@@ -476,6 +476,31 @@ fails_without() {  # cell path failed-fragment [later fragment]
   passes
 }
 
+@test "a Linux wheel with a bundled third-party library and without its licence is refused" {
+  local entry
+  for entry in libhwloc.so.15:hwloc libtbb.so.12:oneTBB libtbbmalloc.so.2:oneTBB libtbbbind_2_5.so.3:oneTBB libOpenCL.so.1:ocl-icd libopenvino.so.2641:OpenVINO-Apache-2.0; do
+    echo "library: ${entry%%:*}"
+    cell linux-cpu
+    build
+    put "${P}/${entry%%:*}" 755
+    check
+    stops "wheel lacks the ${entry#*:} licence"
+    says "wheel lacks the ${entry#*:} licence"
+  done
+}
+
+@test "a Linux wheel with bundled third-party libraries and their licences passes" {
+  local entry
+  cell linux-cpu
+  build
+  for entry in libhwloc.so.15:hwloc libtbb.so.12:oneTBB libOpenCL.so.1:ocl-icd libopenvino.so.2641:OpenVINO-Apache-2.0; do
+    put "${P}/${entry%%:*}" 755
+    put "${I}/licenses/LICENSE-${entry#*:}" 644
+  done
+  check
+  passes
+}
+
 @test "a Linux CPU wheel with one CPU library is refused" {
   fails_without linux-cpu "${P}/libggml-cpu-b.so" "-ge 2" "ldd"
 }
