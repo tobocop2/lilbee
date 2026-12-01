@@ -62,6 +62,8 @@ if [ ! -x "${ENGINE_BIN_DIR}/llama-server" ]; then
   if ! command -v go >/dev/null 2>&1; then
     # Go toolchain for the llama-swap / gguf-parser source builds, pinned with
     # the rest of the engine versions.
+    # WORK_DIR is the checkout on the rented host (${HOME}/lilbee), so the path exists only at run time.
+    # shellcheck source=/dev/null
     source "${WORK_DIR}/engine-versions.env"
     curl -fsSL "https://go.dev/dl/go${ENGINE_GO_VERSION}.linux-amd64.tar.gz" | sudo tar -xz -C /usr/local
     export PATH="/usr/local/go/bin:${PATH}"

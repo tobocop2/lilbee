@@ -14,7 +14,7 @@ PORT=6001
 TRACE=/tmp/lilbee-trace.log
 : >"$TRACE"
 
-cd "$WORKSPACE"
+cd "$WORKSPACE" || exit 1
 LILBEE_LOG_LEVEL=DEBUG uv --project /root/lilbee run lilbee serve --port "$PORT" >"$TRACE" 2>&1 &
 SERVE_PID=$!
 sleep 6
