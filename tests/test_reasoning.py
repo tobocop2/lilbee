@@ -99,9 +99,7 @@ class TestReasoningCap:
     def test_cap_yields_no_response_after_fire(self):
         """When the cap fires, iteration stops; later items don't reach the consumer."""
         items = [_think("x" * 1500), "answer"]
-        result = list(
-            filter_reasoning(iter(items), show=True, cap_chars=1024, on_cap=lambda: None)
-        )
+        result = list(filter_reasoning(iter(items), show=True, cap_chars=1024, on_cap=lambda: None))
         assert "answer" not in _text(result, reasoning=False)
 
     def test_no_cap_when_zero(self):

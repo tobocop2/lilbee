@@ -499,6 +499,20 @@ class _AnthropicStreamMapper:
             )
         ]
 
+    def events_for(
+        self, event: CanonicalStreamEvent
+    ) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
+        """The block events one canonical event adds; a message delta closes the open block."""
+        if isinstance(event, ContentBlockStart):
+            return self.block_start(event)
+        if isinstance(event, ContentBlockDelta):
+            return self.block_delta(event)
+        if isinstance(event, ContentBlockStop):
+            return self.block_stop()
+        if isinstance(event, MessageDelta):
+            return self.close()
+        return []
+
     def close(self) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
         """Close the block still open at the end of the message."""
         return self._close_open()
@@ -511,6 +525,26 @@ class _AnthropicStreamMapper:
         events = self._answer_events(self._pseudo.finish()) if self._pseudo is not None else []
         events.extend(self._close_open())
         return events
+
+
+def _message_delta_event(event: MessageDelta) -> tuple[AnthropicEventType, dict[str, Any]]:
+    usage = event.usage or CanonicalUsage(input_tokens=0, output_tokens=0)
+    return (
+        AnthropicEventType.MESSAGE_DELTA,
+        {
+            "type": "message_delta",
+            "delta": {
+                "stop_reason": str(event.stop_reason or StopReason.END_TURN),
+                "stop_sequence": None,
+            },
+            "usage": {
+                "input_tokens": usage.uncached_input_tokens,
+                "output_tokens": usage.output_tokens,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": usage.cached_input_tokens,
+            },
+        },
+    )
 
 
 async def canonical_stream_to_anthropic_events(
@@ -547,37 +581,11 @@ async def canonical_stream_to_anthropic_events(
         },
     )
     async for event in events:
+        for out in mapper.events_for(event):
+            yield out
         if isinstance(event, MessageDelta):
-            for out in mapper.close():
-                yield out
-        if isinstance(event, ContentBlockStart):
-            for out in mapper.block_start(event):
-                yield out
-        elif isinstance(event, ContentBlockDelta):
-            for out in mapper.block_delta(event):
-                yield out
-        elif isinstance(event, ContentBlockStop):
-            for out in mapper.block_stop():
-                yield out
-        elif isinstance(event, MessageDelta):
-            usage = event.usage or CanonicalUsage(input_tokens=0, output_tokens=0)
-            yield (
-                AnthropicEventType.MESSAGE_DELTA,
-                {
-                    "type": "message_delta",
-                    "delta": {
-                        "stop_reason": str(event.stop_reason or StopReason.END_TURN),
-                        "stop_sequence": None,
-                    },
-                    "usage": {
-                        "input_tokens": usage.uncached_input_tokens,
-                        "output_tokens": usage.output_tokens,
-                        "cache_creation_input_tokens": 0,
-                        "cache_read_input_tokens": usage.cached_input_tokens,
-                    },
-                },
-            )
-        # MessageStart and MessageStop match no branch. The Anthropic message_start is
+            yield _message_delta_event(event)
+        # MessageStart and MessageStop add no event. The Anthropic message_start is
         # emitted eagerly above (it needs no canonical data), and message_stop follows
         # the loop so it stays last even if the provider never sends one.
     for out in mapper.close():
