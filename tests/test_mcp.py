@@ -3620,6 +3620,24 @@ class TestCatalogBrowseMcp:
         catalog_browse(task="embedding", featured=True, max_fit="fits")
         assert seen == [False]
 
+    def test_a_max_fit_browse_hands_the_catalog_a_filter_and_its_warm_step(
+        self, isolated_env, mock_svc, monkeypatch
+    ):
+        from lilbee.catalog.models import CatalogResult
+
+        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
+        monkeypatch.setattr("lilbee.mcp_server.fit_budget", lambda: offload)
+        seen: list[dict] = []
+
+        def fake_get_catalog(**kwargs):
+            seen.append(kwargs)
+            return CatalogResult(total=0, limit=0, offset=0, models=[])
+
+        monkeypatch.setattr("lilbee.catalog.query.get_catalog", fake_get_catalog)
+        catalog_browse(task="chat", featured=True, max_fit="fits")
+        assert callable(seen[0]["fit_filter"])
+        assert callable(seen[0]["warm_fit"])
+
     def test_browse_skips_host_probe_without_max_fit(self, isolated_env, mock_svc):
         """The agent surface reads host memory only when a fit was asked for."""
         with mock.patch("lilbee.mcp_server.fit_budget") as probe:

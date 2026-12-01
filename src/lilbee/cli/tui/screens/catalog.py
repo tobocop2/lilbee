@@ -136,15 +136,6 @@ def _model_field_for_task(task: ModelTask | str) -> str:
     return _TASK_TO_MODEL_FIELD.get(ModelTask(task), "chat_model")
 
 
-def _row_entry_file(row: LocalCatalogRow) -> tuple[str, str]:
-    """The repo and file name of the GGUF file *row* stands for; empty when it names none."""
-    if row.catalog_model is not None:
-        return row.catalog_model.hf_repo, row.catalog_model.gguf_filename
-    if row.variant is not None:
-        return row.variant.hf_repo, row.variant.filename
-    return "", ""
-
-
 def _pull_refusal(model: CatalogModel) -> tuple[str, SeverityLevel] | None:
     """Why the pull of *model* should not be enqueued, or None when it should.
 
@@ -223,6 +214,15 @@ class _GridCacheKey(NamedTuple):
     data_version: int
     rows: tuple[tuple[str, bool], ...]
     search: str
+
+
+def _row_entry_file(row: LocalCatalogRow) -> tuple[str, str]:
+    """The repo and file name of the GGUF file *row* stands for; empty when it names none."""
+    if row.catalog_model is not None:
+        return row.catalog_model.hf_repo, row.catalog_model.gguf_filename
+    if row.variant is not None:
+        return row.variant.hf_repo, row.variant.filename
+    return "", ""
 
 
 def _shown_sections(container: Widget) -> tuple[list[ModelGrid], list[Static]]:
