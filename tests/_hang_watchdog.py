@@ -36,7 +36,9 @@ When unset, it equals ``LILBEE_TEST_HANG_DUMP_S``.
 Unset or ``0`` is a no-op, so local runs are untouched. Dumps go to
 ``hang-<workerid>.txt`` in ``LILBEE_TEST_HANG_DUMP_DIR``, else in the
 ``hang-dumps`` folder of the run's own pytest temp folder, so concurrent runs
-keep their own dumps. The run's header names the folder. The next test's
+keep their own dumps. A run that a test starts inherits ``PYTEST_CURRENT_TEST``
+and ignores ``LILBEE_TEST_HANG_DUMP_DIR``, so it never opens the parent run's
+files. The run's header names the folder. The next test's
 setup truncates the file, so the copy on stderr is the one that lasts.
 """
 
@@ -57,6 +59,8 @@ import pytest
 _ENV_SECONDS = "LILBEE_TEST_HANG_DUMP_S"
 _ENV_DIR = "LILBEE_TEST_HANG_DUMP_DIR"
 _ENV_TEARDOWN_SECONDS = "LILBEE_TEST_HANG_TEARDOWN_S"
+# Set by pytest while a test runs, so a run that a test starts inherits it.
+_ENV_CURRENT_TEST = "PYTEST_CURRENT_TEST"
 
 # The early dump fires at this share of the test's own timeout.
 _EARLY_SHARE = 0.75
@@ -209,9 +213,12 @@ def _cancel_stall() -> None:
 
 
 def _run_dump_dir(config: pytest.Config) -> Path:
-    """The folder from ``LILBEE_TEST_HANG_DUMP_DIR``, else one in the run's temp folder."""
+    """The folder from ``LILBEE_TEST_HANG_DUMP_DIR``, else one in the run's temp folder.
+
+    A run that a test starts does not use the variable: it names the parent run's folder.
+    """
     override = os.environ.get(_ENV_DIR)
-    if override:
+    if override and _ENV_CURRENT_TEST not in os.environ:
         return Path(override)
     basetemp = config._tmp_path_factory.getbasetemp()  # type: ignore[attr-defined]
     # An xdist worker's temp folder sits inside the controller's, which holds the run's dumps.

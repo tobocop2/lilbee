@@ -21,6 +21,10 @@ _RUN_LIMIT_S = 60
 # The parent run's pytest and coverage state must not leak into the child run.
 _PARENT_ENV_PREFIXES = ("PYTEST_", "COV_CORE_")
 _DUMP_DIR_ENV = "LILBEE_TEST_HANG_DUMP_DIR"
+_CURRENT_TEST_ENV = "PYTEST_CURRENT_TEST"
+# What a test that starts a child run leaves in the child's environment.
+_PARENT_DUMPS = "parent-dumps"
+_PARENT_TEST = "tests/test_parent.py::test_starts_a_run (call)"
 _HUNG_TEST = """
 import threading
 import time
@@ -131,20 +135,21 @@ def _child_run(
     *extra: str,
     backstop_s: int,
     teardown_s: int | None = None,
-    dump_dir_set: bool = True,
+    inside_test: bool = False,
 ) -> tuple[list[str], dict[str, str], Path]:
-    """The command, environment and dump directory of a child pytest run."""
+    """The command, environment and dump directory of a child pytest run.
+
+    A run that CI starts sets the folder for its own dumps. A run that a test starts
+    inherits the parent's folder and the name of the test that is running.
+    """
     test_file = tmp_path / "test_case.py"
     test_file.write_text(source, encoding="utf-8")
     dump_dir = tmp_path / "dumps"
     env = {
-        **{
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith(_PARENT_ENV_PREFIXES) and k != _DUMP_DIR_ENV
-        },
+        **{k: v for k, v in os.environ.items() if not k.startswith(_PARENT_ENV_PREFIXES)},
         "LILBEE_TEST_HANG_DUMP_S": str(backstop_s),
-        **({_DUMP_DIR_ENV: str(dump_dir)} if dump_dir_set else {}),
+        _DUMP_DIR_ENV: str(tmp_path / _PARENT_DUMPS if inside_test else dump_dir),
+        **({_CURRENT_TEST_ENV: _PARENT_TEST} if inside_test else {}),
         **({} if teardown_s is None else {"LILBEE_TEST_HANG_TEARDOWN_S": str(teardown_s)}),
         "PYTHONPATH": child_pythonpath(_TESTS_DIR),
         "ENTERED": str(tmp_path / "entered"),
@@ -175,7 +180,7 @@ def _run_pytest(
     *extra: str,
     backstop_s: int = _BACKSTOP_S,
     teardown_s: int | None = None,
-    dump_dir_set: bool = True,
+    inside_test: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     command, env, dump_dir = _child_run(
         tmp_path,
@@ -183,7 +188,7 @@ def _run_pytest(
         *extra,
         backstop_s=backstop_s,
         teardown_s=teardown_s,
-        dump_dir_set=dump_dir_set,
+        inside_test=inside_test,
     )
     result = subprocess.run(
         command,
@@ -352,7 +357,7 @@ def test_a_collection_slower_than_the_stall_limit_does_not_end_the_run(tmp_path:
     [((), {"hang-master.txt"}), (("-n", "1"), {"hang-master.txt", "hang-gw0.txt"})],
     ids=["single-process", "xdist-worker"],
 )
-def test_a_run_with_no_dump_folder_set_writes_its_dumps_in_its_own_temp_folder(
+def test_a_run_that_a_test_starts_writes_its_dumps_in_its_own_temp_folder(
     tmp_path: Path, extra: tuple[str, ...], dump_names: set[str]
 ) -> None:
     basetemp = tmp_path / "basetemp"
@@ -362,14 +367,45 @@ def test_a_run_with_no_dump_folder_set_writes_its_dumps_in_its_own_temp_folder(
         "--basetemp",
         str(basetemp),
         *extra,
-        dump_dir_set=False,
+        inside_test=True,
     )
 
     assert "1 passed" in result.stdout, result.stdout + result.stderr
     run_dumps = basetemp.resolve() / "hang-dumps"
     assert {f.name for f in run_dumps.glob("hang-*.txt")} == dump_names
     assert f"hang dumps: {run_dumps}" in result.stdout
+    assert not (tmp_path / _PARENT_DUMPS).exists()
     assert not list(tmp_path.glob("hang-*.txt"))
+
+
+@pytest.mark.parametrize("extra", [(), ("-n", "1")], ids=["single-process", "xdist-worker"])
+def test_a_pytester_run_leaves_the_dump_files_of_the_parent_run_as_they_were(
+    pytester: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    extra: tuple[str, ...],
+) -> None:
+    parent_dumps = tmp_path / _PARENT_DUMPS
+    parent_dumps.mkdir()
+    for name in ("hang-master.txt", "hang-gw0.txt"):
+        (parent_dumps / name).write_text(f"hang watchdog armed for {name}\n", encoding="utf-8")
+    before = {f.name: f.read_bytes() for f in parent_dumps.iterdir()}
+    for name in list(os.environ):
+        if name.startswith(_PARENT_ENV_PREFIXES) and name != _CURRENT_TEST_ENV:
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("LILBEE_TEST_HANG_DUMP_S", str(_BACKSTOP_S))
+    monkeypatch.setenv(_DUMP_DIR_ENV, str(parent_dumps))
+    monkeypatch.setenv("PYTHONPATH", child_pythonpath(_TESTS_DIR))
+    pytester.makepyfile(test_inner=_PASSING_TEST)
+
+    result = pytester.runpytest_subprocess("-p", "_hang_watchdog", "-p", "no:cacheprovider", *extra)
+
+    result.assert_outcomes(passed=1)
+    assert {f.name: f.read_bytes() for f in parent_dumps.iterdir()} == before
+    header = next(line for line in result.outlines if line.startswith("hang dumps: "))
+    own_dumps = Path(header.removeprefix("hang dumps: ")).resolve()
+    assert own_dumps.is_relative_to(pytester.path.resolve())
+    assert list(own_dumps.glob("hang-*.txt"))
 
 
 class _RecordedTimer:
