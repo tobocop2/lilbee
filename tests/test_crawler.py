@@ -1113,6 +1113,18 @@ _PLAYWRIGHT_SHELLS = [
 ]
 
 
+def _fake_driver_folder(monkeypatch: pytest.MonkeyPatch, root: Path) -> Path:
+    """Stand in for the Playwright driver lookup and return the browser folder beside its CLI."""
+    package = root / "site" / "playwright" / "driver" / "package"
+    cli = package / "cli.js"
+    driver = types.ModuleType("playwright._impl._driver")
+    driver.compute_driver_executable = lambda: (package.parent / "node", cli)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright._impl", types.ModuleType("playwright._impl"))
+    monkeypatch.setitem(sys.modules, "playwright._impl._driver", driver)
+    return package / ".local-browsers"
+
+
 def _install_shell(
     root: Path,
     revision: str,
@@ -1662,10 +1674,111 @@ class TestPlaywrightBrowserCheck:
         from lilbee.crawler.bootstrap import _browsers_cache_path
 
         monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
         monkeypatch.setattr("sys.platform", "linux")
         path = _browsers_cache_path()
         assert path.name == "ms-playwright"
         assert ".cache" in str(path)
+
+    def test_path_linux_follows_xdg_cache_home(self, monkeypatch, tmp_path):
+        """On Linux the default folder sits under XDG_CACHE_HOME, as Playwright's does."""
+        from lilbee.crawler.bootstrap import _browsers_cache_path
+
+        monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+        monkeypatch.setattr("sys.platform", "linux")
+        assert _browsers_cache_path() == tmp_path / "xdg" / "ms-playwright"
+
+    def test_path_linux_empty_xdg_cache_home_uses_home_cache(self, monkeypatch, tmp_path):
+        from lilbee.crawler.bootstrap import _browsers_cache_path
+
+        monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+        monkeypatch.setenv("XDG_CACHE_HOME", "")
+        monkeypatch.setattr("sys.platform", "linux")
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+        assert _browsers_cache_path() == tmp_path / ".cache" / "ms-playwright"
+
+    def test_path_darwin_ignores_xdg_cache_home(self, monkeypatch, tmp_path):
+        from lilbee.crawler.bootstrap import _browsers_cache_path
+
+        monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+        monkeypatch.setattr("sys.platform", "darwin")
+        assert _browsers_cache_path() == Path.home() / "Library" / "Caches" / "ms-playwright"
+
+    def test_zero_names_the_folder_inside_the_playwright_package(self, monkeypatch):
+        """With the real package installed, value 0 names the folder beside its driver CLI."""
+        playwright = pytest.importorskip("playwright")
+        from lilbee.crawler.bootstrap import _browsers_cache_path
+
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+        expected = Path(playwright.__file__).parent / "driver" / "package" / ".local-browsers"
+        assert _browsers_cache_path() == expected
+
+    def test_zero_names_the_folder_beside_the_driver_cli(self, tmp_path, monkeypatch):
+        from lilbee.crawler.bootstrap import _browsers_cache_path
+
+        folder = _fake_driver_folder(monkeypatch, tmp_path)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+        assert _browsers_cache_path() == folder
+
+    def test_zero_finds_a_shell_installed_in_the_package_folder(self, tmp_path, monkeypatch):
+        """With the value 0 the installed shell counts, so a crawl runs no bootstrap."""
+        from lilbee.crawler.bootstrap import chromium_installed
+
+        _install_shell(_fake_driver_folder(monkeypatch, tmp_path), "1234")
+        monkeypatch.setattr("lilbee.crawler.bootstrap._expected_chromium_revision", lambda: None)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+        assert chromium_installed()
+
+    def test_zero_status_path_names_the_package_folder(self, tmp_path, monkeypatch):
+        """The accessor behind the status route and the environment pin follows value 0."""
+        from lilbee.crawler import crawler_browsers_path
+
+        folder = _fake_driver_folder(monkeypatch, tmp_path)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+        assert crawler_browsers_path() == folder
+
+    def test_xdg_status_path_follows_xdg_cache_home(self, tmp_path, monkeypatch):
+        from lilbee.crawler import crawler_browsers_path
+
+        monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+        monkeypatch.setattr("sys.platform", "linux")
+        assert crawler_browsers_path() == tmp_path / "ms-playwright"
+
+    def test_zero_puts_the_bootstrap_lock_in_the_package_folder(self, tmp_path, monkeypatch):
+        folder = _fake_driver_folder(monkeypatch, tmp_path)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+        lock = bootstrap_mod._bootstrap_lock_path()
+        assert lock == folder / ".lilbee-bootstrap.lock"
+        assert folder.is_dir()
+
+    def test_empty_value_uses_the_default_folder(self, tmp_path, monkeypatch):
+        from lilbee.crawler.bootstrap import _browsers_cache_path
+
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "")
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+        monkeypatch.setattr("sys.platform", "linux")
+        assert _browsers_cache_path() == tmp_path / "ms-playwright"
+
+    def test_zero_without_the_package_uses_the_default_folder(self, monkeypatch, tmp_path):
+        import builtins
+
+        from lilbee.crawler.bootstrap import _browsers_cache_path
+
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "playwright._impl._driver":
+                raise ImportError("No module named 'playwright'")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", fake_import)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+        monkeypatch.setattr("sys.platform", "linux")
+        assert _browsers_cache_path() == tmp_path / "ms-playwright"
 
     def test_path_win32_default(self, monkeypatch):
         from lilbee.crawler.bootstrap import _browsers_cache_path
@@ -1696,6 +1809,48 @@ class TestPlaywrightBrowserCheck:
         monkeypatch.setattr("sys.platform", "win32")
         monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
         assert _browsers_cache_path() == tmp_path / "AppData" / "Local" / "ms-playwright"
+
+
+class TestCrawlerEnvironmentPin:
+    """Importing the crawler package pins the browser folder in the environment."""
+
+    @staticmethod
+    def _pin_after_import(tmp_path: Path, preset: str | None) -> str:
+        """Import the crawler in a fresh process and return the pinned folder."""
+        env = {key: value for key, value in os.environ.items() if key != "PLAYWRIGHT_BROWSERS_PATH"}
+        env.update(
+            HOME=str(tmp_path / "home"),
+            USERPROFILE=str(tmp_path / "home"),
+            XDG_CACHE_HOME=str(tmp_path / "cache"),
+            LOCALAPPDATA=str(tmp_path / "local"),
+        )
+        if preset is not None:
+            env["PLAYWRIGHT_BROWSERS_PATH"] = preset
+        probe = "import os, lilbee.crawler; print(os.environ['PLAYWRIGHT_BROWSERS_PATH'])"
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=120,
+            stdin=subprocess.DEVNULL,
+        )
+        return result.stdout.strip()
+
+    def test_import_pins_the_folder_the_resolver_names(self, tmp_path):
+        """A fresh import with the variable unset pins the exact platform default folder."""
+        if sys.platform == "darwin":
+            expected = tmp_path / "home" / "Library" / "Caches" / "ms-playwright"
+        elif sys.platform == "win32":
+            expected = tmp_path / "local" / "ms-playwright"
+        else:
+            expected = tmp_path / "cache" / "ms-playwright"
+        assert Path(self._pin_after_import(tmp_path, None)) == expected
+
+    def test_import_keeps_a_folder_the_user_already_set(self, tmp_path):
+        """A variable that is already set survives the import unchanged, not expanded."""
+        assert self._pin_after_import(tmp_path, "~/kept-browsers") == "~/kept-browsers"
 
 
 class TestSetupEventHelpers:

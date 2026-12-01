@@ -45,7 +45,7 @@ setup() {
   export QEMU_LOG="${BATS_TEST_TMPDIR}/qemu.log" ROUTER_LOG="${BATS_TEST_TMPDIR}/router.log" ROUTER_FAIL=
   export STEP_LOG="${BATS_TEST_TMPDIR}/step.log" TMPDIR="${BATS_TEST_TMPDIR}/tmp/"
   export TEI_REPO="${BATS_TEST_TMPDIR}/tei-origin" TEI_TAG=v1.9.4 RUSTC_VERSION=1.92.0 WHEEL_VERSION=1.9.4 BUILD_NUMBER=2
-  export CUDA_VERSION=12.9.1 CUDA_PACKAGE_SUFFIX=12-9 CUDA_CC= BACKEND=cpu PLATFORM=manylinux_2_34_x86_64
+  export CUDA_VERSION=12.8.1 CUDA_PACKAGE_SUFFIX=12-8 CUDA_CC= BACKEND=cpu PLATFORM=manylinux_2_34_x86_64
   export MANYLINUX_IMAGE=quay.io/pypa/x@sha256:abc RUNNER_OS=Linux OUT="${BATS_TEST_TMPDIR}/packs-out"
   export PIP_NO_INDEX=1 PIP_FIND_LINKS="${BATS_TEST_TMPDIR}/wheels" PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_CONFIG_FILE=/dev/null
   unset SOURCE_DATE_EPOCH EMULATE_CPU STUB_DIR PIP_CONSTRAINT PIP_REQUIRE_HASHES CARGO_HOME RUSTFLAGS
@@ -64,6 +64,7 @@ tool() {  # name line...
 cuda() {
   export BACKEND=cuda-sm80 CUDA_CC=80
   WHEEL=lilbee_engine_tei-1.9.4-2.cuda_sm80-py3-none-manylinux_2_34_x86_64.whl
+  "${REAL_PYTHON}" "${BATS_TEST_DIRNAME}/tei_build_tools.py" "${PIP_FIND_LINKS}" "${ROOT}/tools/wheel-build/tei-check-tools.constraints"
 }
 
 # Set up the macOS cell. The Rust and Mac tools append to STEP_LOG, in the order of the calls.
@@ -306,6 +307,21 @@ only_venv_python() {  # call...
   only_venv_python '-m pip install --require-hashes --force-reinstall -r ' '-m build --wheel --no-isolation ' '-m wheel tags ' '-m zipfile -l ' 'tools/wheel-build/check_tei_wheel.py ' '-m venv check-venv'
 }
 
+@test "a CUDA cell installs the decoders of the PTX check before the check" {
+  cuda
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  grep -qF -- '-m pip install --require-hashes --force-reinstall -r tools/wheel-build/tei-check-tools.constraints | ' "${PYTHON_LOG}"
+  [ "$(grep -n 'tei-check-tools.constraints' "${PYTHON_CALLS}" | cut -d: -f1)" -lt "$(grep -n 'check_tei_wheel.py' "${PYTHON_CALLS}" | cut -d: -f1)" ]
+}
+
+@test "a CPU cell installs no decoder of the PTX check" {
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  run grep -F 'tei-check-tools.constraints' "${PYTHON_LOG}"
+  [ "$status" -eq 1 ]
+}
+
 @test "a wheel that lacks a licence is refused" {
   cuda
   local name
@@ -316,6 +332,15 @@ only_venv_python() {  # call...
     [ "$status" -eq 1 ]
     [[ "$output" == *"licen"* ]]
   done
+  [ ! -e "${OUT}" ]
+  [ ! -e "${ROUTER_LOG}" ]
+}
+
+@test "a CUDA router with PTX newer than its toolkit writes is refused" {
+  cuda
+  WHEEL_PTX_ISA=9.0 run bash "${SCRIPT}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"PTX of ISA 9.0, above ISA 8.7 of CUDA 12.8"* ]]
   [ ! -e "${OUT}" ]
   [ ! -e "${ROUTER_LOG}" ]
 }

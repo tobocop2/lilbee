@@ -4,7 +4,7 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,7 +59,7 @@ from lilbee.catalog import (
     query as _query,
 )
 from lilbee.catalog.compat import UnsupportedQuantError
-from lilbee.catalog.header_probe import GgufHeader
+from lilbee.catalog.header_probe import ExpertLayout, GgufHeader
 from lilbee.catalog.hf_client import HfClient, hf_token
 from lilbee.catalog.models import HfPage
 from lilbee.catalog.refs import (
@@ -71,9 +71,13 @@ from lilbee.catalog.refs import (
 from lilbee.catalog.types import CatalogSize, CatalogSort, ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.runtime.hardware import FitLevel, fit_for_size, make_fit_filter
+from lilbee.runtime.hardware import FitBudget, FitLevel, fit_for_size, make_fit_filter
 
 _EMPTY_HF_PAGE = HfPage(models=[])
+
+
+def _no_layout(*_: object) -> ExpertLayout:
+    raise AssertionError("a layout was read for a budget with no offload headroom")
 
 
 @pytest.fixture(autouse=True)
@@ -1065,7 +1069,10 @@ class TestGetCatalog:
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [68.6, 40.0, 19.4]
-        assert all(fit_for_size(m.size_gb, 8 * 1024**3) is FitLevel.WONT_RUN for m in result.models)
+        budget = FitBudget(8 * 1024**3)
+        assert all(
+            fit_for_size(m.size_gb, budget, _no_layout) is FitLevel.WONT_RUN for m in result.models
+        )
 
     def test_fit_filter_applies_before_the_page_window(self) -> None:
         """A limited request comes back full, not short by the rows the filter dropped."""
@@ -1074,7 +1081,7 @@ class TestGetCatalog:
             featured=True,
             sort=CatalogSort.SIZE_DESC,
             limit=3,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [4.6, 1.8, 0.6]
@@ -1086,7 +1093,7 @@ class TestGetCatalog:
             featured=True,
             sort=CatalogSort.SIZE_DESC,
             limit=2,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [4.6, 1.8]
@@ -1104,7 +1111,7 @@ class TestGetCatalog:
             task=ModelTask.CHAT,
             featured=False,
             limit=2,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
             hf_client=get_services().hf_client,
         )
         assert [m.hf_repo for m in result.models] == ["test/Small0", "test/Small1"]
@@ -1131,12 +1138,177 @@ class TestGetCatalog:
             task=ModelTask.CHAT,
             featured=False,
             limit=50,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
             hf_client=get_services().hf_client,
         )
         assert sorted(m.hf_repo for m in result.models) == ["test/Small", "test/Unmeasured"]
         assert result.total is None
         assert result.has_more is False
+
+    def test_fit_filter_warms_each_batch_of_eight_rows_before_checking_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The layouts of a batch are read at once, before the first row of it is checked."""
+        upstream = [make_test_catalog_model(name=f"Row{i}", size_gb=2.0) for i in range(20)]
+        stub_hf_listing(monkeypatch, {"text-generation": upstream})
+        events: list[str] = []
+
+        def warm(batch: Sequence[CatalogModel]) -> None:
+            events.append(f"warm{len(batch)}")
+
+        def keep(row: CatalogModel) -> bool:
+            events.append("check")
+            return True
+
+        result = get_catalog(
+            task=ModelTask.CHAT,
+            featured=False,
+            limit=20,
+            fit_filter=keep,
+            warm_fit=warm,
+            hf_client=get_services().hf_client,
+        )
+        assert len(result.models) == 20
+        assert events[-23:] == (
+            ["warm8"] + ["check"] * 8 + ["warm8"] + ["check"] * 8 + ["warm4"] + ["check"] * 4
+        )
+
+    def test_warm_fit_does_nothing_without_a_fit_filter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub_hf_listing(monkeypatch, {"text-generation": [make_test_catalog_model(size_gb=2.0)]})
+        warmed: list[int] = []
+        get_catalog(
+            task=ModelTask.CHAT,
+            featured=False,
+            warm_fit=lambda batch: warmed.append(len(batch)),
+            hf_client=get_services().hf_client,
+        )
+        assert warmed == []
+
+    @staticmethod
+    def _recording_stage() -> tuple[list[str], Callable[..., None], Callable[..., bool]]:
+        events: list[str] = []
+
+        def warm(batch: Sequence[CatalogModel]) -> None:
+            events.append(f"warm{len(batch)}")
+
+        def keep(row: CatalogModel) -> bool:
+            events.append("check")
+            return True
+
+        return events, warm, keep
+
+    def test_fit_filter_warms_the_picks_before_checking_them(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        picks = [make_test_catalog_model(name=f"Pick{i}", featured=True) for i in range(3)]
+        monkeypatch.setattr(_query, "get_picks", lambda **_: picks)
+        events, warm, keep = self._recording_stage()
+        get_catalog(
+            task=ModelTask.CHAT,
+            featured=True,
+            fit_filter=keep,
+            warm_fit=warm,
+            hf_client=get_services().hf_client,
+        )
+        assert events == ["warm3", "check", "check", "check"]
+
+    def test_fit_filter_warms_the_engine_rows_before_checking_them(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        engine = [make_test_catalog_model(name=f"Engine{i}") for i in range(2)]
+        monkeypatch.setattr(_query, "get_picks", lambda **_: [])
+        monkeypatch.setattr(_query, "_engine_rows", lambda *a, **kw: engine)
+        stub_hf_listing(monkeypatch, {})
+        events, warm, keep = self._recording_stage()
+        get_catalog(
+            task=ModelTask.CHAT,
+            featured=False,
+            fit_filter=keep,
+            warm_fit=warm,
+            hf_client=get_services().hf_client,
+        )
+        assert events == ["warm2", "check", "check"]
+
+    def test_hidden_list_only_holds_rows_that_pass_the_fit_filter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A row the fit filter drops is not on the page, so it is not reported as hidden."""
+        mlx_pick = replace(
+            make_test_catalog_model(name="MlxPick", featured=True, size_gb=20.0),
+            formats=frozenset({ModelFormat.MLX}),
+        )
+        gguf_pick = make_test_catalog_model(name="GgufPick", featured=True, size_gb=2.0)
+        monkeypatch.setattr(_query, "get_picks", lambda **_: [mlx_pick, gguf_pick])
+        budget = FitBudget(8 * 1024**3)
+        dropped = get_catalog(
+            task=ModelTask.CHAT,
+            featured=True,
+            fit_filter=make_fit_filter(FitLevel.FITS, budget, _no_layout),
+            hf_client=get_services().hf_client,
+        )
+        assert [m.hf_repo for m in dropped.models] == ["test/GgufPick"]
+        assert dropped.hidden == ()
+        small_mlx = replace(mlx_pick, size_gb=2.0)
+        monkeypatch.setattr(_query, "get_picks", lambda **_: [small_mlx, gguf_pick])
+        kept = get_catalog(
+            task=ModelTask.CHAT,
+            featured=True,
+            fit_filter=make_fit_filter(FitLevel.FITS, budget, _no_layout),
+            hf_client=get_services().hf_client,
+        )
+        assert [h.hf_repo for h in kept.hidden] == ["test/MlxPick"]
+
+    def test_hidden_list_only_holds_rows_that_pass_the_search_and_size_filters(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A row the search or size filter drops is not on the page, so it is not hidden."""
+        mlx_pick = replace(
+            make_test_catalog_model(name="MlxPick", featured=True),
+            formats=frozenset({ModelFormat.MLX}),
+            params=3_000_000_000,
+        )
+        gguf_pick = make_test_catalog_model(name="GgufPick", featured=True)
+        monkeypatch.setattr(_query, "get_picks", lambda **_: [mlx_pick, gguf_pick])
+
+        def hidden(**filters: Any) -> list[str]:
+            result = get_catalog(
+                task=ModelTask.CHAT,
+                featured=True,
+                hf_client=get_services().hf_client,
+                **filters,
+            )
+            return [h.hf_repo for h in result.hidden]
+
+        assert hidden() == ["test/MlxPick"]
+        assert hidden(size=CatalogSize.SMALL) == ["test/MlxPick"]
+        assert hidden(search="gguf") == []
+        assert hidden(size=CatalogSize.HUGE) == []
+
+    def test_fit_filter_warms_the_refused_rows_before_checking_them(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Rows no engine here can run reach the fit filter in warmed batches of eight."""
+        refused = [
+            replace(
+                make_test_catalog_model(name=f"Mlx{i}", featured=True),
+                formats=frozenset({ModelFormat.MLX}),
+            )
+            for i in range(10)
+        ]
+        monkeypatch.setattr(_query, "get_picks", lambda **_: refused)
+        events, warm, keep = self._recording_stage()
+        result = get_catalog(
+            task=ModelTask.CHAT,
+            featured=True,
+            fit_filter=keep,
+            warm_fit=warm,
+            hf_client=get_services().hf_client,
+        )
+        assert result.models == []
+        assert len(result.hidden) == 10
+        assert events == ["warm8"] + ["check"] * 8 + ["warm2"] + ["check"] * 2
 
     def test_filter_featured_true(self) -> None:
         result = get_catalog(featured=True, hf_client=get_services().hf_client)

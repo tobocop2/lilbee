@@ -2267,3 +2267,56 @@ class TestResponseFormatOnRoute:
         assert resp.status_code == 200
         provider.chat.assert_called_once()
         assert provider.chat.call_args.kwargs["options"]["response_format"] == value
+
+
+_USER_SAMPLING = {
+    "repeat_penalty": 1.3,
+    "temperature": 0.4,
+    "top_p": 0.9,
+    "top_k_sampling": 30,
+    "seed": 5,
+}
+
+
+class TestCompletionsSendsSamplingSettings:
+    """The user's sampling settings reach the engine; a request value wins."""
+
+    async def _post(self, services, monkeypatch, **body_fields):
+        from lilbee.core.config import cfg
+
+        for name, value in _USER_SAMPLING.items():
+            monkeypatch.setattr(cfg, name, value)
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=_h(),
+                json={
+                    "model": INSTALLED_REF,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    **body_fields,
+                },
+            )
+        assert resp.status_code == 200
+        return services.provider.chat.call_args.kwargs["options"]
+
+    async def test_user_settings_reach_the_engine(
+        self, services_with_chat_model, _auth_token, monkeypatch
+    ):
+        sent = await self._post(services_with_chat_model, monkeypatch)
+        assert sent["repeat_penalty"] == 1.3
+        assert sent["temperature"] == 0.4
+        assert sent["top_p"] == 0.9
+        assert sent["top_k"] == 30
+        assert sent["seed"] == 5
+
+    async def test_a_request_value_beats_the_user_setting(
+        self, services_with_chat_model, _auth_token, monkeypatch
+    ):
+        sent = await self._post(
+            services_with_chat_model, monkeypatch, temperature=0.9, top_k=7, seed=9
+        )
+        assert sent["temperature"] == 0.9
+        assert sent["top_k"] == 7
+        assert sent["seed"] == 9
+        assert sent["repeat_penalty"] == 1.3
+        assert sent["top_p"] == 0.9

@@ -92,14 +92,8 @@ done
 (cd "${cuda_dir}/targets/x86_64-linux/lib" && sha256sum -b libcudart.so.12 libcublas.so.12 libcublasLt.so.12) \
   > "${SHA_FILE}"
 
-# glibc and libstdc++ the wheel needs: 2.34 is the floor of the manylinux_2_34 tag.
-worst=0
-for f in "${BIN_DIR}"/*; do
-  max="$(objdump -T "${f}" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1 || true)"
-  [ -z "${max}" ] || echo "${f##*/} glibc ${max}"
-  if [ -n "${max}" ] && [ "$(printf '%s\n2.34\n' "${max}" | sort -V | tail -1)" != "2.34" ]; then worst=1; fi
-done
-[ "${worst}" -eq 0 ] || { echo "a file needs glibc newer than 2.34" >&2; exit 1; }
+# The shared check owns the floor rule: glibc 2.34 is the floor of the manylinux_2_34 tag.
+"${script_dir}/check_glibc_floor.sh" "${BIN_DIR}"
 readelf -d "${BIN_DIR}/llama-server" | grep -E 'NEEDED|RUNPATH|RPATH'
 readelf -d "${BIN_DIR}/libggml-cuda.so" | grep -E 'NEEDED|RUNPATH|RPATH'
 assert_libraries_resolve "${BIN_DIR}/llama-server"
