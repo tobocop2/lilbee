@@ -502,3 +502,40 @@ libggml.so => not found" 0
   [ "$status" -ne 0 ]
   [[ "$output" == *"libggml.so => not found"* ]]
 }
+
+# The glibc floor of the two manylinux builds comes from check_glibc_floor.sh, which owns the rule.
+floor_call_driver() {  # script stub-exit-status
+  local script="$1" dir="${BATS_TEST_TMPDIR}/floor"
+  mkdir -p "${dir}"
+  printf '#!/bin/sh\necho "$@" > "%s/args"\nexit %s\n' "${dir}" "$2" > "${dir}/check_glibc_floor.sh"
+  chmod +x "${dir}/check_glibc_floor.sh"
+  local call
+  call="$(grep -F 'check_glibc_floor.sh" "${BIN_DIR}"' "${REPO_ROOT}/tools/wheel-build/${script}")"
+  # The line must be there once, whole.
+  [ -n "${call}" ]
+  [ "$(printf '%s\n' "${call}" | wc -l)" -eq 1 ]
+  printf 'set -euo pipefail\nscript_dir=%s\nBIN_DIR=/the/bin\n%s\necho after\n' "${dir}" "${call}" > "${dir}/driver.sh"
+  FLOOR_DIR="${dir}"
+}
+
+@test "the ik and CUDA manylinux builds run the shared floor check and carry no objdump loop" {
+  local script
+  for script in ik_llama_manylinux.sh llama_cuda_manylinux.sh; do
+    floor_call_driver "${script}" 0
+    run bash "${FLOOR_DIR}/driver.sh"
+    [ "$status" -eq 0 ]
+    [ "$(cat "${FLOOR_DIR}/args")" = "/the/bin" ]
+    run grep -n 'objdump' "${REPO_ROOT}/tools/wheel-build/${script}"
+    [ "$status" -eq 1 ]
+  done
+}
+
+@test "the ik and CUDA manylinux builds stop when the shared floor check fails" {
+  local script
+  for script in ik_llama_manylinux.sh llama_cuda_manylinux.sh; do
+    floor_call_driver "${script}" 1
+    run bash "${FLOOR_DIR}/driver.sh"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *after* ]]
+  done
+}
