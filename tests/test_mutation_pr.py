@@ -242,9 +242,7 @@ class TestMapChanges:
         assert found.unmapped == [f"{fresh}:1-3 module-level -"]
         assert (found.paths, found.hunks) == ([fresh], 1)
 
-    def test_an_untracked_module_and_a_tracked_change_are_both_counted(
-        self, tmp_path, monkeypatch
-    ):
+    def test_an_untracked_module_and_a_tracked_change_are_both_counted(self, tmp_path, monkeypatch):
         base = _repo(tmp_path, monkeypatch, {MOD: SOURCE})
         _put({"src/lilbee/fresh.py": "def grow(a):\n    return a + 1\n"})
         _edit("    c = a * 2\n", "    c = a * 3\n")
