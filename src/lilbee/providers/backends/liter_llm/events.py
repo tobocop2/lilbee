@@ -74,7 +74,12 @@ def _usage(usage: Any) -> TokenUsage:
     """Return a ``Usage`` as lilbee's token counts; zero when the reply carries none."""
     if usage is None:
         return TokenUsage()
-    return TokenUsage(prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens)
+    details = usage.completion_tokens_details
+    return TokenUsage(
+        prompt_tokens=usage.prompt_tokens,
+        completion_tokens=usage.completion_tokens,
+        reasoning_tokens=(details.reasoning_tokens or 0) if details is not None else 0,
+    )
 
 
 async def _next_chunk(stream: Any) -> Any:

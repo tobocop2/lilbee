@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from lilbee.providers.backends.liter_llm.backend import LiterLlmBackend
-from lilbee.providers.base import THINK_CLOSE_TAG, THINK_OPEN_TAG
+from lilbee.providers.base import ReasoningDelta
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 from tests import _fake_sdk as fakes
@@ -59,13 +59,22 @@ def _provider() -> SdkLLMProvider:
     return SdkLLMProvider(LiterLlmBackend())
 
 
-def _streamed() -> str:
-    """The text pieces of a streamed preset chat, joined; the finish marker is not text."""
-    return "".join(
+def _streamed_items() -> list[Any]:
+    """The items of a streamed preset chat, with the finish marker left out."""
+    return [
         item
         for item in _provider().chat(_MESSAGES, stream=True, model=_MODEL)
-        if isinstance(item, str)
-    )
+        if isinstance(item, (str, ReasoningDelta))
+    ]
+
+
+def _streamed() -> str:
+    """The text pieces of a streamed preset chat, joined; reasoning is not text."""
+    return "".join(item for item in _streamed_items() if isinstance(item, str))
+
+
+def _streamed_reasoning() -> str:
+    return "".join(item.text for item in _streamed_items() if isinstance(item, ReasoningDelta))
 
 
 @pytest.mark.parametrize("name", _RECORDINGS)
@@ -75,21 +84,18 @@ class TestPresetKeepsReasoning:
         assert message["reasoning_content"].strip()
         assert message["content"].strip()
 
-    def test_non_stream_chat_inlines_the_reasoning(self, name: str) -> None:
+    def test_non_stream_chat_keeps_the_reasoning_as_a_part(self, name: str) -> None:
         message = _find_message(name)
         fake = fakes.FakeSdk()
         fake.chat_result = fakes.text_response(
             message["content"], reasoning=message["reasoning_content"]
         )
         with fakes.installed(fake):
-            text = _provider().chat(_MESSAGES, model=_MODEL).text
-        reasoning, _, answer = text.removeprefix(THINK_OPEN_TAG).partition(THINK_CLOSE_TAG)
-        assert text.startswith(THINK_OPEN_TAG)
-        assert reasoning == message["reasoning_content"]
-        assert answer == message["content"]
-        assert message["reasoning_content"] not in answer
+            result = _provider().chat(_MESSAGES, model=_MODEL)
+        assert result.reasoning == (message["reasoning_content"],)
+        assert result.text == message["content"]
 
-    def test_stream_chat_inlines_the_reasoning(self, name: str) -> None:
+    def test_stream_chat_yields_the_reasoning_as_deltas(self, name: str) -> None:
         message = _find_message(name)
         fake = fakes.FakeSdk()
         fake.stream_chunks = [
@@ -98,13 +104,12 @@ class TestPresetKeepsReasoning:
             fakes.chunk(finish="stop"),
         ]
         with fakes.installed(fake):
-            text = _streamed()
-        reasoning, _, answer = text.removeprefix(THINK_OPEN_TAG).partition(THINK_CLOSE_TAG)
-        assert text.startswith(THINK_OPEN_TAG)
-        assert reasoning == message["reasoning_content"]
-        assert answer == message["content"]
+            items = _streamed_items()
+        assert items[0] == ReasoningDelta(_slices(message["reasoning_content"])[0])
+        assert _streamed_reasoning_of(items) == message["reasoning_content"]
+        assert "".join(i for i in items if isinstance(i, str)) == message["content"]
 
-    def test_stream_that_ends_inside_reasoning_closes_the_block(self, name: str) -> None:
+    def test_stream_that_ends_inside_reasoning_has_reasoning_and_no_text(self, name: str) -> None:
         message = _find_message(name)
         fake = fakes.FakeSdk()
         fake.stream_chunks = [
@@ -112,15 +117,20 @@ class TestPresetKeepsReasoning:
             fakes.chunk(finish="length"),
         ]
         with fakes.installed(fake):
-            text = _streamed()
-        assert text == f"{THINK_OPEN_TAG}{message['reasoning_content']}{THINK_CLOSE_TAG}"
+            assert _streamed_reasoning() == message["reasoning_content"]
+            assert _streamed() == ""
 
 
-def test_stream_cut_off_inside_reasoning_closes_the_block() -> None:
+def _streamed_reasoning_of(items: list[Any]) -> str:
+    return "".join(item.text for item in items if isinstance(item, ReasoningDelta))
+
+
+def test_stream_cut_off_inside_reasoning_has_no_answer_text() -> None:
     fake = fakes.FakeSdk()
     fake.stream_chunks = [fakes.chunk(reasoning="partial")]
     with fakes.installed(fake):
-        assert _streamed() == f"{THINK_OPEN_TAG}partial{THINK_CLOSE_TAG}"
+        assert _streamed_reasoning() == "partial"
+        assert _streamed() == ""
 
 
 def test_non_chat_role_drops_the_reasoning() -> None:
@@ -132,6 +142,17 @@ def test_non_chat_role_drops_the_reasoning() -> None:
         assert provider.chat(_MESSAGES, model=_MODEL, role=WorkerRole.VISION).text == "page text"
         streamed = provider.chat(_MESSAGES, stream=True, model=_MODEL, role=WorkerRole.VISION)
         assert "".join(i for i in streamed if isinstance(i, str)) == "page"
+
+
+def test_the_engine_reasoning_token_count_reaches_the_usage() -> None:
+    fake = fakes.FakeSdk()
+    fake.chat_result = fakes.text_response(
+        "Pong.", usage=fakes.Usage(prompt_tokens=4, completion_tokens=20, reasoning_tokens=15)
+    )
+    with fakes.installed(fake):
+        result = _provider().chat(_MESSAGES, model=_MODEL)
+    assert result.usage.reasoning_tokens == 15
+    assert result.usage.completion_tokens == 20
 
 
 def test_reply_without_reasoning_is_unchanged() -> None:

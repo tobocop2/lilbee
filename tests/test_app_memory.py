@@ -149,9 +149,11 @@ class TestListForgetFlags:
         svc.store.update_memory.assert_called_once_with("u1", shared=True, owner=LOCAL_OWNER)
 
 
-def _chat_result(text: str) -> ChatResult:
+def _chat_result(text: str, *reasoning: str) -> ChatResult:
     """A non-streaming chat result carrying ``text`` (what auto_extract reads)."""
-    return ChatResult(text=text, tool_calls=(), finish_reason=FinishReason.STOP)
+    return ChatResult(
+        text=text, tool_calls=(), finish_reason=FinishReason.STOP, reasoning=reasoning
+    )
 
 
 class TestAutoExtract:
@@ -190,12 +192,12 @@ class TestAutoExtract:
         assert record.source is MemorySource.EXTRACTED
 
     def test_reasoning_text_is_not_stored(self, svc):
-        """A JSON array inside the reasoning block never becomes a memory."""
+        """A JSON array in the reasoning parts never becomes a memory."""
         cfg.memory_enabled = True
         cfg.memory_auto_extract = True
         svc.provider.chat.return_value = _chat_result(
-            '<think>[{"text": "a draft", "kind": "fact"}]</think>'
-            '[{"text": "the user prefers rust", "kind": "fact"}]'
+            '[{"text": "the user prefers rust", "kind": "fact"}]',
+            '[{"text": "a draft", "kind": "fact"}]',
         )
         stored = app_memory.auto_extract("I love rust", "Rust is great.")
         assert [m.text for m in stored] == ["the user prefers rust"]

@@ -13,9 +13,9 @@ from typing import Any
 import pytest
 
 from lilbee.providers.backends.liter_llm.backend import LiterLlmBackend
-from lilbee.providers.base import THINK_CLOSE_TAG, THINK_OPEN_TAG
+from lilbee.providers.base import THINK_CLOSE_TAG, THINK_OPEN_TAG, ReasoningDelta
+from lilbee.providers.reasoning import split_think_tags
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
-from lilbee.retrieval.reasoning import split_reasoning
 from tests import _fake_sdk as fakes
 from tests.conformance.harness import reasoning_fault, reasoning_split_fault
 from tests.conformance.preset_check import load_fixture
@@ -90,23 +90,26 @@ def test_the_engine_put_the_reasoning_inline_and_sent_no_field() -> None:
 
 
 def test_the_inline_block_splits_into_reasoning_and_answer() -> None:
-    split = split_reasoning(_content())
-    assert split.reasoning.strip()
-    assert split.answer.strip()
-    assert THINK_OPEN_TAG not in split.answer
-    assert THINK_CLOSE_TAG not in split.answer
+    reasoning, answer = split_think_tags(_content())
+    assert "".join(reasoning).strip()
+    assert answer.strip()
+    assert THINK_OPEN_TAG not in answer
+    assert THINK_CLOSE_TAG not in answer
 
 
-def test_a_non_stream_chat_keeps_the_inline_block() -> None:
+def test_a_non_stream_chat_lifts_the_inline_block_into_a_reasoning_part() -> None:
     content = _content()
     fake = fakes.FakeSdk()
     fake.chat_result = fakes.text_response(content)
     with fakes.installed(fake):
-        text = _provider().chat(_MESSAGES, model=_MODEL).text
-    assert text == content
+        result = _provider().chat(_MESSAGES, model=_MODEL)
+    reasoning, answer = split_think_tags(content)
+    assert result.reasoning == reasoning
+    assert result.text == answer
+    assert THINK_OPEN_TAG not in result.text
 
 
-def test_a_stream_chat_keeps_the_inline_block() -> None:
+def test_a_stream_chat_lifts_the_inline_block_into_reasoning_deltas() -> None:
     content = _content()
     fake = fakes.FakeSdk()
     fake.stream_chunks = [
@@ -114,14 +117,15 @@ def test_a_stream_chat_keeps_the_inline_block() -> None:
         fakes.chunk(finish="stop"),
     ]
     with fakes.installed(fake):
-        streamed = _provider().chat(_MESSAGES, stream=True, model=_MODEL)
-        text = "".join(item for item in streamed if isinstance(item, str))
-    assert text == content
+        items = list(_provider().chat(_MESSAGES, stream=True, model=_MODEL))
+    reasoning, answer = split_think_tags(content)
+    assert "".join(i.text for i in items if isinstance(i, ReasoningDelta)) == "".join(reasoning)
+    assert "".join(i for i in items if isinstance(i, str)) == answer
 
 
 @pytest.mark.parametrize("check", [reasoning_fault, reasoning_split_fault])
 def test_the_checks_refuse_the_recorded_reply_without_its_block(check: Any) -> None:
     choice = _reasoning_choice()
-    answer = split_reasoning(choice["message"]["content"]).answer
+    answer = split_think_tags(choice["message"]["content"])[1]
     assert check({"content": answer}, choice["finish_reason"]) != ""
     assert check(choice["message"], choice["finish_reason"]) == ""
