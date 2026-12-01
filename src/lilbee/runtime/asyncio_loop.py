@@ -132,12 +132,25 @@ def _signals_wake(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
             reader.setblocking(False)
             writer.setblocking(False)
             loop.add_reader(reader, _read_wakeups, reader)
-            previous = signal.set_wakeup_fd(writer.fileno())
             try:
-                yield
+                with _wakeup_set(writer):
+                    yield
             finally:
-                signal.set_wakeup_fd(previous)
                 loop.remove_reader(reader)
+
+
+@contextlib.contextmanager
+def _wakeup_set(writer: socket.socket) -> Iterator[None]:
+    """Make *writer* the signal wakeup; at the end put back the one found, or none if it is dead."""
+    previous = signal.set_wakeup_fd(writer.fileno())
+    try:
+        yield
+    finally:
+        try:
+            signal.set_wakeup_fd(previous)
+        except (OSError, ValueError):
+            signal.set_wakeup_fd(-1)
+            raise
 
 
 def _read_wakeups(reader: socket.socket) -> None:
@@ -170,16 +183,13 @@ def _wait_for(done: concurrent.futures.Future[Any], cancel: SignalFlag) -> None:
         reader.setblocking(False)
         writer.setblocking(False)
         done.add_done_callback(lambda _done: _send_wakeup(writer))
-        previous = signal.set_wakeup_fd(writer.fileno())
-        try:
+        with _wakeup_set(writer):
             while not cancel.interrupted:
                 if done.done():
                     return
                 select.select([reader], [], [])
                 _read_wakeups(reader)
             raise KeyboardInterrupt
-        finally:
-            signal.set_wakeup_fd(previous)
 
 
 if sys.platform == "win32":  # pragma: windows only - the Windows CI lanes measure it
