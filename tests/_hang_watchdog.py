@@ -327,14 +327,17 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     _dump_handle.write(f"hang watchdog armed for {item.nodeid} ({_timeout_s}s)\n")
     _dump_handle.flush()
     _early_fired.clear()
-    early = _test_timeout_s(item) * _EARLY_SHARE
-    if 0 < early < _timeout_s:
+    own_timeout = _test_timeout_s(item)
+    # A test that sets a longer timeout of its own gets a backstop that waits for it.
+    backstop = max(_timeout_s, own_timeout)
+    early = own_timeout * _EARLY_SHARE
+    if 0 < early < backstop:
         _early_timer = threading.Timer(early, _early_dump, (item.config, item.nodeid, early))
         _early_timer.daemon = True
         _early_timer.start()
     # Re-arms (resets) the single C-thread timer for this test. dump_traceback_later
     # dumps every thread by default, which is what we want on a wedged worker.
-    faulthandler.dump_traceback_later(_timeout_s, file=_dump_handle, exit=True)
+    faulthandler.dump_traceback_later(backstop, file=_dump_handle, exit=True)
 
 
 def _disarm_test(handle: TextIO) -> None:

@@ -202,6 +202,28 @@ def _run_pytest(
     return result, dump_dir
 
 
+_SLOW_TEST_WITH_OWN_TIMEOUT = """
+import time
+
+import pytest
+
+
+@pytest.mark.timeout(30)
+def test_slow_but_within_its_own_timeout():
+    time.sleep(4)
+"""
+_SHORT_BACKSTOP_S = 2
+
+
+def test_a_test_with_a_longer_timeout_of_its_own_outlives_the_backstop(tmp_path: Path) -> None:
+    result, _dump_dir = _run_pytest(
+        tmp_path, _SLOW_TEST_WITH_OWN_TIMEOUT, backstop_s=_SHORT_BACKSTOP_S
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout
+
+
 @pytest.mark.parametrize("extra", [(), ("-n", "1")], ids=["single-process", "xdist-worker"])
 def test_hung_test_dumps_stacks_to_the_job_log_before_its_timeout(
     tmp_path: Path, extra: tuple[str, ...]
