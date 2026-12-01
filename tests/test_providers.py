@@ -2585,6 +2585,17 @@ class TestLLMOptions:
 
 
 class TestFilterOptions:
+    def test_a_request_min_p_is_kept(self) -> None:
+        from lilbee.providers.base import filter_options
+
+        assert filter_options({"min_p": 0.5}) == {"min_p": 0.5}
+
+    def test_a_request_min_p_of_zero_is_kept(self) -> None:
+        """Zero switches the min_p filter off; it is a value, not a missing one."""
+        from lilbee.providers.base import filter_options
+
+        assert filter_options({"min_p": 0.0}) == {"min_p": 0.0}
+
     def test_a_chosen_seed_keeps_its_type_and_a_user_seed_stays_plain(self) -> None:
         from lilbee.providers.base import ChosenSeed, filter_options
 
