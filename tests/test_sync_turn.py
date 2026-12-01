@@ -41,8 +41,7 @@ _TURN_OWNER = "sync.turn.owner.json"
 
 
 def _wait_for_add() -> str:
-    """The wait message, built when a test runs: under pytest --forked the module is imported in the
-    worker and each test runs in a fork with another pid."""
+    """The wait message, built when a test runs, with that process's pid."""
     return (
         f"A sync started by lilbee add (process {os.getpid()}) is running on this library. "
         "Waiting for it to finish. Press Ctrl-C to stop waiting."
