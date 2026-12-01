@@ -10,14 +10,21 @@ from lilbee.retrieval.reasoning import (
     CAP_CONTINUATION_PROMPT,
     REASONING_EXHAUSTED_NOTICE,
     CapNotice,
+    ReasoningBudget,
     StreamToken,
     answer_text,
-    effective_reasoning_cap,
     filter_reasoning,
     stream_chat_with_cap,
 )
 
 _NO_CAP = 1_000_000
+
+
+def _budget(tokens: int) -> ReasoningBudget:
+    """A budget whose engine cannot count, so the fallback rule decides."""
+    provider = MagicMock()
+    provider.count_chat_text_tokens.side_effect = NotImplementedError
+    return ReasoningBudget(tokens, provider)
 
 
 def _think(text: str) -> ReasoningDelta:
@@ -28,9 +35,9 @@ def _collect(
     items: list[object],
     *,
     show: bool,
-    cap_chars: int = _NO_CAP,
+    budget_tokens: int = _NO_CAP,
 ) -> list[StreamToken]:
-    return list(filter_reasoning(iter(items), show=show, cap_chars=cap_chars))
+    return list(filter_reasoning(iter(items), show=show, budget=_budget(budget_tokens)))
 
 
 def _text(tokens: list[StreamToken], *, reasoning: bool) -> str:
@@ -86,61 +93,66 @@ class TestFilterReasoningShowTrue:
 
 class TestReasoningCap:
     def test_cap_fires_on_long_reasoning(self):
-        """on_cap is invoked when reasoning exceeds cap_chars."""
+        """on_cap is invoked when reasoning exceeds the budget."""
         fired = [False]
 
         def _on_cap() -> None:
             fired[0] = True
 
         items = [_think("x" * 1500), "answer"]
-        list(filter_reasoning(iter(items), show=True, cap_chars=1024, on_cap=_on_cap))
+        list(filter_reasoning(iter(items), show=True, budget=_budget(300), on_cap=_on_cap))
         assert fired[0]
 
     def test_cap_yields_no_response_after_fire(self):
         """When the cap fires, iteration stops; later items don't reach the consumer."""
         items = [_think("x" * 1500), "answer"]
-        result = list(filter_reasoning(iter(items), show=True, cap_chars=1024, on_cap=lambda: None))
+        result = list(
+            filter_reasoning(iter(items), show=True, budget=_budget(300), on_cap=lambda: None)
+        )
         assert "answer" not in _text(result, reasoning=False)
 
     def test_no_cap_when_zero(self):
-        """cap_chars=0 disables the cap entirely; on_cap never fires."""
+        """A budget of 0 disables the cap entirely; on_cap never fires."""
         fired = [False]
 
         def _on_cap() -> None:
             fired[0] = True
 
         items = [_think("x" * 5000), "answer"]
-        list(filter_reasoning(iter(items), show=False, cap_chars=0, on_cap=_on_cap))
+        list(filter_reasoning(iter(items), show=False, budget=_budget(0), on_cap=_on_cap))
         assert fired == [False]
 
     def test_on_cap_optional(self):
         """Cap firing without an on_cap callback still terminates cleanly."""
         items = [_think("x" * 1500), "answer"]
-        result = list(filter_reasoning(iter(items), show=False, cap_chars=512))
+        result = list(filter_reasoning(iter(items), show=False, budget=_budget(170)))
         assert _text(result, reasoning=False) == ""
 
     def test_hidden_reasoning_counts_toward_the_cap(self):
         fired = [False]
-        items = [_think("x")] * 2000
+        items = [_think("xxx")] * 600
         list(
             filter_reasoning(
-                iter(items), show=False, cap_chars=512, on_cap=lambda: fired.__setitem__(0, True)
+                iter(items),
+                show=False,
+                budget=_budget(512),
+                on_cap=lambda: fired.__setitem__(0, True),
             )
         )
         assert fired[0]
 
     def test_on_progress_fires_during_reasoning(self):
-        """on_progress receives running reasoning-chars counts as reasoning arrives."""
+        """on_progress receives running reasoning-token counts as reasoning arrives."""
         progress: list[int] = []
         items = [_think("x" * 100) for _ in range(10)] + ["answer"]
         list(
             filter_reasoning(
-                iter(items), show=False, cap_chars=_NO_CAP, on_progress=progress.append
+                iter(items), show=False, budget=_budget(_NO_CAP), on_progress=progress.append
             )
         )
         assert progress
         assert progress == sorted(progress)
-        assert progress[-1] >= 1000
+        assert progress[-1] == 340
 
     def test_on_progress_reports_a_short_tail_at_the_end(self):
         progress: list[int] = []
@@ -148,11 +160,11 @@ class TestReasoningCap:
             filter_reasoning(
                 iter([_think("x" * 300), _think("y" * 10)]),
                 show=False,
-                cap_chars=_NO_CAP,
+                budget=_budget(_NO_CAP),
                 on_progress=progress.append,
             )
         )
-        assert progress[-1] == 310
+        assert progress[-1] == 104
 
     def test_on_progress_optional(self):
         """Stream completes cleanly when on_progress is omitted."""
@@ -166,12 +178,12 @@ class TestReasoningCap:
         def runaway_items():
             try:
                 while True:
-                    yield _think("x")
+                    yield _think("xxx")
             except GeneratorExit:
                 closed["value"] = True
                 raise
 
-        list(filter_reasoning(runaway_items(), show=True, cap_chars=512, on_cap=lambda: None))
+        list(filter_reasoning(runaway_items(), show=True, budget=_budget(512), on_cap=lambda: None))
         assert closed["value"]
 
     def test_close_called_on_stream_wrapper_early_exit(self):
@@ -179,7 +191,7 @@ class TestReasoningCap:
 
         class FakeStream:
             def __init__(self) -> None:
-                self.items = iter([_think("x")] * 2000)
+                self.items = iter([_think("xxx")] * 600)
                 self.closed = False
 
             def __iter__(self):
@@ -192,26 +204,129 @@ class TestReasoningCap:
                 self.closed = True
 
         stream = FakeStream()
-        list(filter_reasoning(stream, show=True, cap_chars=512, on_cap=lambda: None))
+        list(filter_reasoning(stream, show=True, budget=_budget(512), on_cap=lambda: None))
         assert stream.closed
 
 
-class TestEffectiveReasoningCap:
-    """The single source of truth for which cap value applies right now."""
+class TestReasoningBudget:
+    """The budget counts tokens through the shared module, not characters."""
 
-    @pytest.fixture(autouse=True)
-    def _isolated(self):
-        snapshot_cap = cfg.max_reasoning_chars
-        yield
-        cfg.max_reasoning_chars = snapshot_cap
+    @pytest.mark.parametrize(
+        ("setting", "request_tokens", "expected"),
+        [
+            (100, 1000, 100),
+            (5000, None, 5000),
+            (5000, 0, 5000),
+            (5000, -1, 5000),
+            (0, 1000, 1000),
+            (0, None, 0),
+            (0, 0, 0),
+            (5000, 300, 300),
+        ],
+    )
+    def test_a_request_budget_only_tightens_the_setting(
+        self, monkeypatch, setting, request_tokens, expected
+    ):
+        monkeypatch.setattr(cfg, "max_reasoning_tokens", setting)
+        assert ReasoningBudget.per_request(request_tokens).tokens == expected
 
-    def test_uses_cfg(self):
-        cfg.max_reasoning_chars = 8000
-        assert effective_reasoning_cap() == 8000
+    def test_the_setting_defaults_to_twenty_thousand_tokens(self):
+        assert type(cfg).model_fields["max_reasoning_tokens"].default == 20_000
 
-    def test_global_zero_means_unlimited(self):
-        cfg.max_reasoning_chars = 0
-        assert effective_reasoning_cap() == 0
+    def test_a_budget_in_tokens_stops_a_stream_at_the_token_count_not_a_character_count(self):
+        pulled: list[int] = []
+
+        def stream():
+            for i in range(10):
+                pulled.append(i)
+                yield _think("a" * 30)
+
+        fired: list[bool] = []
+        list(
+            filter_reasoning(
+                stream(), show=False, budget=_budget(25), on_cap=lambda: fired.append(True)
+            )
+        )
+        # 30 characters are 10 tokens: 25 tokens last through two deltas, and the third stops.
+        # A cap of 25 characters would have stopped at the first.
+        assert fired == [True]
+        assert len(pulled) == 3
+
+    def test_a_delta_counts_by_the_shared_fallback_rule(self):
+        budget = _budget(100)
+        budget.spend("a" * 30)
+        budget.spend("字" * 3)
+        assert budget.spent == 10 + 3
+
+    def test_an_empty_delta_costs_nothing(self):
+        budget = _budget(100)
+        budget.spend("")
+        assert budget.spent == 0
+
+    def test_an_unlimited_budget_counts_but_is_never_due(self):
+        budget = _budget(0)
+        budget.spend("x" * 3000)
+        assert budget.spent == 1000
+        assert not budget.due
+
+    def test_the_engine_count_replaces_the_fallback_before_the_stop(self):
+        provider = MagicMock()
+        provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 4
+        budget = ReasoningBudget(100, provider)
+        for _ in range(15):
+            budget.spend("x" * 20)
+        assert budget.spent == 105
+        assert budget.due
+        assert budget.settle() is False
+        assert budget.spent == 75
+        assert not budget.fired
+        assert not budget.due
+
+    def test_a_stream_the_engine_counts_under_the_limit_is_not_stopped(self):
+        provider = MagicMock()
+        provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 4
+        fired: list[bool] = []
+        items = [*[_think("x" * 20)] * 15, "answer"]
+        result = list(
+            filter_reasoning(
+                iter(items),
+                show=False,
+                budget=ReasoningBudget(100, provider),
+                on_cap=lambda: fired.append(True),
+            )
+        )
+        assert fired == []
+        assert _text(result, reasoning=False) == "answer"
+
+    def test_the_engine_reported_count_wins_over_counting_the_text(self):
+        provider = MagicMock()
+        budget = ReasoningBudget(100, provider)
+        budget.spend("x" * 400)
+        assert budget.due
+        assert budget.settle(50) is False
+        assert budget.spent == 50
+        provider.count_chat_text_tokens.assert_not_called()
+
+    def test_an_engine_reported_count_over_the_limit_fires_the_budget(self):
+        budget = ReasoningBudget(100, MagicMock())
+        budget.spend("x" * 400)
+        assert budget.settle(500) is True
+        assert budget.fired
+        assert not budget.due
+
+    def test_a_reported_zero_means_the_engine_did_not_report(self):
+        provider = MagicMock()
+        provider.count_chat_text_tokens.return_value = 400
+        budget = ReasoningBudget(100, provider)
+        budget.spend("x" * 400)
+        assert budget.settle(0) is True
+        provider.count_chat_text_tokens.assert_called_once_with("x" * 400)
+
+    def test_an_engine_that_cannot_count_leaves_the_fallback_to_decide(self):
+        budget = _budget(100)
+        budget.spend("x" * 400)
+        assert budget.settle() is True
+        assert budget.spent == 134
 
 
 class TestStreamChatWithCap:
@@ -231,7 +346,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=True,
-                cap_chars=64_000,
+                budget=_budget(20_000),
             )
         )
         assert not any(isinstance(e, CapNotice) for e in events)
@@ -254,7 +369,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=False,
-                cap_chars=0,
+                budget=_budget(0),
             )
         )
         answer = "".join(
@@ -271,7 +386,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=False,
-                cap_chars=0,
+                budget=_budget(0),
             )
         )
         answer = "".join(
@@ -289,7 +404,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=False,
-                cap_chars=512,
+                budget=_budget(100),
             )
         )
         answer = "".join(
@@ -307,12 +422,12 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=True,
-                cap_chars=512,
+                budget=_budget(100),
             )
         )
         notices = [e for e in events if isinstance(e, CapNotice)]
         assert len(notices) == 1
-        assert notices[0].cap_chars == 512
+        assert notices[0].tokens == 100
         response = "".join(
             e.content for e in events if isinstance(e, StreamToken) and not e.is_reasoning
         )
@@ -335,7 +450,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=False,
-                cap_chars=512,
+                budget=_budget(100),
             )
         )
         response = "".join(
@@ -357,7 +472,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=True,
-                cap_chars=512,
+                budget=_budget(100),
             )
         )
         after_notice = events[events.index(next(e for e in events if isinstance(e, CapNotice))) :]
@@ -379,7 +494,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=False,
-                cap_chars=512,
+                budget=_budget(100),
             )
         )
         assert len([e for e in events if isinstance(e, CapNotice)]) == 1
@@ -415,7 +530,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=True,
-                cap_chars=512,
+                budget=_budget(100),
             )
         )
         assert first.closed  # the capped first stream was closed, not leaked
@@ -430,7 +545,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=False,
-                cap_chars=512,
+                budget=_budget(100),
             )
         )
         nudged = provider.chat.call_args_list[1].args[0]
@@ -438,7 +553,7 @@ class TestStreamChatWithCap:
         assert nudged[0] == {"role": "user", "content": "q"}
 
     def test_unlimited_cap_skips_continuation_even_for_long_reasoning(self):
-        """cap_chars=0 disables the cap; the orchestrator never re-issues."""
+        """A budget of 0 disables the cap; the orchestrator never re-issues."""
         provider = self._make_provider([_think("x " * 5000), "real answer"])
         events = list(
             stream_chat_with_cap(
@@ -447,7 +562,7 @@ class TestStreamChatWithCap:
                 options=None,
                 model="test-model",
                 show_reasoning=False,
-                cap_chars=0,
+                budget=_budget(0),
             )
         )
         assert not any(isinstance(e, CapNotice) for e in events)
@@ -478,7 +593,7 @@ class TestStreamChatWithCap:
             options=None,
             model="test-model",
             show_reasoning=False,
-            cap_chars=512,
+            budget=_budget(100),
         )
         produced: list[object] = []
         for event in gen:
@@ -496,12 +611,12 @@ class TestCapEventsAsStreamTokens:
         events = [
             StreamToken(content="", is_reasoning=False),
             StreamToken(content="hi", is_reasoning=False),
-            CapNotice(cap_chars=5),
+            CapNotice(tokens=5),
         ]
         out = list(cap_events_as_stream_tokens(iter(events)))
         assert out == [
             StreamToken(content="hi", is_reasoning=False),
-            StreamToken(content=CAP_NOTICE_TEMPLATE.format(chars=5), is_reasoning=True),
+            StreamToken(content=CAP_NOTICE_TEMPLATE.format(tokens=5), is_reasoning=True),
         ]
 
 
@@ -538,7 +653,7 @@ def test_a_shown_continuation_keeps_its_reasoning_as_answer_text_in_arrival_orde
             options=None,
             model="test-model",
             show_reasoning=True,
-            cap_chars=512,
+            budget=_budget(128),
         )
     )
     notice_at = next(i for i, e in enumerate(events) if isinstance(e, CapNotice))

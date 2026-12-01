@@ -1236,12 +1236,12 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.GENERATION,
         help_text="Hard cap on generated tokens per response (blank = the model's context window)",
     ),
-    "max_reasoning_chars": SettingDef(
+    "max_reasoning_tokens": SettingDef(
         int,
         nullable=False,
         group=SettingGroup.GENERATION,
         help_text=(
-            "Maximum reasoning characters before lilbee forces the model to answer "
+            "Maximum reasoning tokens before lilbee forces the model to answer "
             "(0 = unlimited; per-model overrides apply on top)"
         ),
         advanced=True,

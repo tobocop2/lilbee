@@ -84,6 +84,7 @@ def services_with_chat_model(monkeypatch):
         text="hello", tool_calls=(), finish_reason=FinishReason.STOP
     )
     provider.supports_tools.return_value = False
+    provider.count_chat_text_tokens.return_value = None
     services = _services_with(provider, [_installed_chat_model()])
     set_services(services)
     yield services
@@ -717,10 +718,10 @@ class TestThinkingControlOnRoute:
 class TestReasoningCapOnRoute:
     """The reasoning cap bounds thinking on /v1/messages, both paths."""
 
-    def _cap(self, monkeypatch, chars: int) -> None:
+    def _cap(self, monkeypatch, tokens: int) -> None:
         from lilbee.core.config import cfg
 
-        monkeypatch.setattr(cfg, "max_reasoning_chars", chars)
+        monkeypatch.setattr(cfg, "max_reasoning_tokens", tokens)
 
     async def test_streaming_cap_stops_thinking_and_forces_an_answer(
         self, services_with_chat_model, _auth_token, monkeypatch
@@ -751,7 +752,7 @@ class TestReasoningCapOnRoute:
         )
         # The cap notice rides the thinking channel, and the answer is the
         # continuation's -- the capped stream's own answer never arrives.
-        assert "reasoning capped at 10 chars" in thinking
+        assert "reasoning capped at 10 tokens" in thinking
         assert text == "forced answer"
         assert "ignored" not in text
 
@@ -780,7 +781,7 @@ class TestReasoningCapOnRoute:
     async def test_zero_budget_is_rejected_and_cannot_erase_the_cap(
         self, services_with_chat_model, _auth_token, monkeypatch
     ):
-        """0 chars reads as unlimited downstream, so the wire refuses it."""
+        """A budget of 0 reads as unlimited downstream, so the wire refuses it."""
         self._cap(monkeypatch, 10)
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -795,7 +796,7 @@ class TestReasoningCapOnRoute:
     async def test_budget_below_the_anthropic_floor_is_rejected(
         self, services_with_chat_model, _auth_token, monkeypatch
     ):
-        self._cap(monkeypatch, 64_000)
+        self._cap(monkeypatch, 20_000)
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
                 "/v1/messages",
@@ -808,8 +809,8 @@ class TestReasoningCapOnRoute:
     async def test_budget_at_the_floor_tightens_the_cap(
         self, services_with_chat_model, _auth_token, monkeypatch
     ):
-        """1024 tokens is 4096 chars, well under the configured 64000."""
-        self._cap(monkeypatch, 64_000)
+        """A 1024-token budget stops 1667 tokens of thinking that the 20000-token setting allows."""
+        self._cap(monkeypatch, 20_000)
         services_with_chat_model.provider.chat.side_effect = [
             FakeProviderStream([ReasoningDelta("x" * 5000), "ignored"]),
             FakeProviderStream(["forced answer"]),
@@ -837,7 +838,7 @@ class TestReasoningCapOnRoute:
         Asserting the cap does *not* fire would pass just as well if the absent
         budget had resolved to 0, which the cap reads as unlimited.
         """
-        self._cap(monkeypatch, 2_000)
+        self._cap(monkeypatch, 500)
         services_with_chat_model.provider.chat.side_effect = [
             FakeProviderStream([ReasoningDelta("x" * 5000)]),
             FakeProviderStream(["forced answer"]),
@@ -859,7 +860,7 @@ class TestReasoningCapOnRoute:
             for t, p in events
             if t == "content_block_delta" and p["delta"]["type"] == "text_delta"
         )
-        assert "reasoning capped at 2000 chars" in thinking
+        assert "reasoning capped at 500 tokens" in thinking
         assert text == "forced answer"
         assert services_with_chat_model.provider.chat.call_count == 2
 

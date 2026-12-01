@@ -113,6 +113,7 @@ def messages_to_canonical_request(
         max_tokens=request.max_tokens,
         stop=list(request.stop_sequences) if request.stop_sequences else None,
         stream=request.stream,
+        reasoning_budget_tokens=request.thinking.budget_tokens if request.thinking else None,
     )
 
 
