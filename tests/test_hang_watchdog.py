@@ -20,6 +20,7 @@ _BACKSTOP_S = 90
 _RUN_LIMIT_S = 60
 # The parent run's pytest and coverage state must not leak into the child run.
 _PARENT_ENV_PREFIXES = ("PYTEST_", "COV_CORE_")
+_DUMP_DIR_ENV = "LILBEE_TEST_HANG_DUMP_DIR"
 _HUNG_TEST = """
 import threading
 import time
@@ -63,21 +64,17 @@ def slow_to_close():
 def test_last(slow_to_close):
     pass
 """
-# Skip the stall timer armed at session start, so worker start-up is not in the race.
-_ARM_AFTER_A_REPORT = """
-import _hang_watchdog
-
-_arm = _hang_watchdog._arm_stall
-
-
-def _arm_after_a_report(last_report):
-    if last_report != "session start":
-        _arm(last_report)
-
-
-_hang_watchdog._arm_stall = _arm_after_a_report
-"""
 _STALL_BACKSTOP_S = 1
+# The controller stall limit of the slow collection test is 4 x 2 s, and it exits 5 s later.
+_SLOW_COLLECTION_BACKSTOP_S = 2
+# The worker collects for longer than the controller's stall limit and its exit grace.
+_SLOW_COLLECTION = """
+import time
+
+
+def pytest_collection_finish(session):
+    time.sleep(16)
+"""
 # The test fails, which stops pytest-timeout, then its teardown never returns.
 _FAILED_THEN_WEDGED = """
 import threading
@@ -117,6 +114,7 @@ def test_fails(wedged_teardown):
 # The controller stall limit is four times the long window, so the worker backstop fires first.
 _TEARDOWN_BACKSTOP_S = 2
 _FAILED_FAST = "def test_fails():\n    assert False\n"
+_PASSING_TEST = "def test_ok():\n    assert True\n"
 # The session ends after the failed test's teardown, slower than the backstop.
 _SLOW_SESSION_FINISH = f"""
 import time
@@ -128,16 +126,25 @@ def pytest_sessionfinish(session):
 
 
 def _child_run(
-    tmp_path: Path, source: str, *extra: str, backstop_s: int, teardown_s: int | None = None
+    tmp_path: Path,
+    source: str,
+    *extra: str,
+    backstop_s: int,
+    teardown_s: int | None = None,
+    dump_dir_set: bool = True,
 ) -> tuple[list[str], dict[str, str], Path]:
     """The command, environment and dump directory of a child pytest run."""
     test_file = tmp_path / "test_case.py"
     test_file.write_text(source, encoding="utf-8")
     dump_dir = tmp_path / "dumps"
     env = {
-        **{k: v for k, v in os.environ.items() if not k.startswith(_PARENT_ENV_PREFIXES)},
+        **{
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(_PARENT_ENV_PREFIXES) and k != _DUMP_DIR_ENV
+        },
         "LILBEE_TEST_HANG_DUMP_S": str(backstop_s),
-        "LILBEE_TEST_HANG_DUMP_DIR": str(dump_dir),
+        **({_DUMP_DIR_ENV: str(dump_dir)} if dump_dir_set else {}),
         **({} if teardown_s is None else {"LILBEE_TEST_HANG_TEARDOWN_S": str(teardown_s)}),
         "PYTHONPATH": child_pythonpath(_TESTS_DIR),
         "ENTERED": str(tmp_path / "entered"),
@@ -168,9 +175,15 @@ def _run_pytest(
     *extra: str,
     backstop_s: int = _BACKSTOP_S,
     teardown_s: int | None = None,
+    dump_dir_set: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     command, env, dump_dir = _child_run(
-        tmp_path, source, *extra, backstop_s=backstop_s, teardown_s=teardown_s
+        tmp_path,
+        source,
+        *extra,
+        backstop_s=backstop_s,
+        teardown_s=teardown_s,
+        dump_dir_set=dump_dir_set,
     )
     result = subprocess.run(
         command,
@@ -215,7 +228,6 @@ def test_hung_test_dumps_stacks_to_the_job_log_before_its_timeout(
 def test_a_failed_test_whose_teardown_blocks_ends_at_the_backstop(
     tmp_path: Path, extra: tuple[str, ...], dump_name: str
 ) -> None:
-    (tmp_path / "conftest.py").write_text(_ARM_AFTER_A_REPORT, encoding="utf-8")
     result, dump_dir = _run_pytest(
         tmp_path, _FAILED_THEN_WEDGED, *extra, teardown_s=_TEARDOWN_BACKSTOP_S
     )
@@ -268,7 +280,7 @@ def test_a_failed_test_does_not_arm_the_backstop_past_its_teardown(tmp_path: Pat
 
 
 def test_quiet_test_leaves_no_dump(tmp_path: Path) -> None:
-    result, dump_dir = _run_pytest(tmp_path, "def test_ok():\n    assert True\n")
+    result, dump_dir = _run_pytest(tmp_path, _PASSING_TEST)
 
     assert "1 passed" in result.stdout
     assert all(f.stat().st_size == 0 for f in dump_dir.glob("hang-*.txt"))
@@ -277,7 +289,6 @@ def test_quiet_test_leaves_no_dump(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no signal to make a worker dump")
 def test_a_stall_outside_any_test_ends_the_run_with_every_stack(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "release")
-    (tmp_path / "conftest.py").write_text(_ARM_AFTER_A_REPORT, encoding="utf-8")
     command, env, dump_dir = _child_run(
         tmp_path, _STALLED_TEARDOWN, "-n", "1", "--timeout=0", backstop_s=_STALL_BACKSTOP_S
     )
@@ -315,12 +326,50 @@ def _release_stalled_worker(fifo: Path) -> None:
 
 
 def test_a_single_process_run_arms_no_stall_watchdog(tmp_path: Path) -> None:
-    result, dump_dir = _run_pytest(
-        tmp_path, "def test_ok():\n    assert True\n", backstop_s=_STALL_BACKSTOP_S
-    )
+    result, dump_dir = _run_pytest(tmp_path, _PASSING_TEST, backstop_s=_STALL_BACKSTOP_S)
 
     assert "1 passed" in result.stdout
     assert (dump_dir / "hang-master.txt").read_text(encoding="utf-8") == ""
+
+
+def test_a_collection_slower_than_the_stall_limit_does_not_end_the_run(tmp_path: Path) -> None:
+    (tmp_path / "conftest.py").write_text(_SLOW_COLLECTION, encoding="utf-8")
+    result, dump_dir = _run_pytest(
+        tmp_path,
+        _PASSING_TEST,
+        "-n",
+        "1",
+        backstop_s=_SLOW_COLLECTION_BACKSTOP_S,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout
+    assert "no test report for" not in (dump_dir / "hang-master.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("extra", "dump_names"),
+    [((), {"hang-master.txt"}), (("-n", "1"), {"hang-master.txt", "hang-gw0.txt"})],
+    ids=["single-process", "xdist-worker"],
+)
+def test_a_run_with_no_dump_folder_set_writes_its_dumps_in_its_own_temp_folder(
+    tmp_path: Path, extra: tuple[str, ...], dump_names: set[str]
+) -> None:
+    basetemp = tmp_path / "basetemp"
+    result, _ = _run_pytest(
+        tmp_path,
+        _PASSING_TEST,
+        "--basetemp",
+        str(basetemp),
+        *extra,
+        dump_dir_set=False,
+    )
+
+    assert "1 passed" in result.stdout, result.stdout + result.stderr
+    run_dumps = basetemp.resolve() / "hang-dumps"
+    assert {f.name for f in run_dumps.glob("hang-*.txt")} == dump_names
+    assert f"hang dumps: {run_dumps}" in result.stdout
+    assert not list(tmp_path.glob("hang-*.txt"))
 
 
 class _RecordedTimer:
@@ -395,12 +444,29 @@ def _xdist_controller_session() -> pytest.Session:
     return types.SimpleNamespace(config=types.SimpleNamespace(pluginmanager=manager))  # type: ignore[return-value]
 
 
-def test_session_start_arms_the_stall_timer_and_the_exit(
+def _report(nodeid: str, when: str = "call") -> pytest.TestReport:
+    return types.SimpleNamespace(nodeid=nodeid, when=when)  # type: ignore[return-value]
+
+
+def test_session_start_sets_the_stall_limit_and_arms_nothing(
     watchdog: types.ModuleType, stall_recorders: _Recorders
 ) -> None:
     watchdog.pytest_sessionstart(_xdist_controller_session())
 
-    assert [(t.delay, t.args) for t in stall_recorders.timers] == [(4.0, ("session start",))]
+    assert watchdog._stall_s == 4.0
+    assert stall_recorders.timers == []
+    assert stall_recorders.exit_dumps == []
+
+
+def test_the_first_report_arms_the_stall_timer_and_the_exit(
+    watchdog: types.ModuleType, stall_recorders: _Recorders
+) -> None:
+    watchdog.pytest_sessionstart(_xdist_controller_session())
+    watchdog.pytest_runtest_logreport(_report("test_case.py::test_a", "setup"))
+
+    assert [(t.delay, t.args) for t in stall_recorders.timers] == [
+        (4.0, ("test_case.py::test_a (setup)",)),
+    ]
     assert stall_recorders.exit_dumps == [(4.0 + watchdog._STALL_EXIT_GRACE_S, True)]
 
 
@@ -408,8 +474,8 @@ def test_a_report_re_arms_the_stall_timer_under_its_own_name(
     watchdog: types.ModuleType, stall_recorders: _Recorders
 ) -> None:
     watchdog.pytest_sessionstart(_xdist_controller_session())
-    report = types.SimpleNamespace(nodeid="test_case.py::test_a", when="call")
-    watchdog.pytest_runtest_logreport(report)  # type: ignore[arg-type]
+    watchdog.pytest_runtest_logreport(_report("test_case.py::test_a", "setup"))
+    watchdog.pytest_runtest_logreport(_report("test_case.py::test_a"))
 
     first, second = stall_recorders.timers
     assert first.cancelled
@@ -422,12 +488,20 @@ _CRASHED_TEST = "tests/test_case.py::test_wedged"
 
 
 class _FakeConfig:
-    """Answers the two timeout lookups the crash hook makes."""
+    """Answers the two timeout lookups the crash hook makes, and holds the dump folder."""
 
-    def __init__(self, option: object, ini: object, rootpath: Path) -> None:
-        self.rootpath = rootpath
+    def __init__(
+        self,
+        option: object,
+        ini: object,
+        watchdog: types.ModuleType,
+        dump_dir: Path | None = None,
+    ) -> None:
         self._option = option
         self._ini = ini
+        self.stash = pytest.Stash()
+        if dump_dir is not None:
+            self.stash[watchdog._DUMP_DIR] = dump_dir
 
     def getoption(self, name: str, default: object = None) -> object:
         assert name == "timeout"
@@ -449,12 +523,11 @@ def _crash_report(
 
 
 def test_a_crashed_worker_report_names_the_configured_timeout_and_the_dump(
-    watchdog: types.ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    watchdog: types.ModuleType, tmp_path: Path
 ) -> None:
     dump = f"hang dump: {_CRASHED_TEST} still running after 45s\nall thread stacks:\n"
     (tmp_path / "hang-gw2.txt").write_text(dump, encoding="utf-8")
-    monkeypatch.setenv("LILBEE_TEST_HANG_DUMP_DIR", str(tmp_path))
-    report = _crash_report(_FakeConfig(option=None, ini="37", rootpath=tmp_path))
+    report = _crash_report(_FakeConfig(None, "37", watchdog, tmp_path))
 
     result = watchdog.pytest_handlecrashitem(_CRASHED_TEST, report, None)
 
@@ -468,10 +541,9 @@ def test_a_crashed_worker_report_names_the_configured_timeout_and_the_dump(
 
 
 def test_a_command_line_timeout_overrides_the_ini_value_in_the_crash_report(
-    watchdog: types.ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    watchdog: types.ModuleType, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("LILBEE_TEST_HANG_DUMP_DIR", str(tmp_path))
-    report = _crash_report(_FakeConfig(option=12.5, ini="60", rootpath=tmp_path))
+    report = _crash_report(_FakeConfig(12.5, "60", watchdog, tmp_path))
 
     watchdog.pytest_handlecrashitem(_CRASHED_TEST, report, None)
 
@@ -479,10 +551,9 @@ def test_a_command_line_timeout_overrides_the_ini_value_in_the_crash_report(
 
 
 def test_a_crash_with_no_dump_file_says_no_dump_was_written(
-    watchdog: types.ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    watchdog: types.ModuleType, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("LILBEE_TEST_HANG_DUMP_DIR", str(tmp_path))
-    report = _crash_report(_FakeConfig(option=None, ini="60", rootpath=tmp_path))
+    report = _crash_report(_FakeConfig(None, "60", watchdog, tmp_path))
 
     watchdog.pytest_handlecrashitem(_CRASHED_TEST, report, None)
 
@@ -493,12 +564,11 @@ def test_a_crash_with_no_dump_file_says_no_dump_was_written(
 
 
 def test_a_dump_of_another_test_is_not_attached_to_the_crash_report(
-    watchdog: types.ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    watchdog: types.ModuleType, tmp_path: Path
 ) -> None:
     other = "hang dump: tests/test_case.py::test_other still running after 45s\n"
     (tmp_path / "hang-gw2.txt").write_text(other, encoding="utf-8")
-    monkeypatch.setenv("LILBEE_TEST_HANG_DUMP_DIR", str(tmp_path))
-    report = _crash_report(_FakeConfig(option=None, ini="60", rootpath=tmp_path))
+    report = _crash_report(_FakeConfig(None, "60", watchdog, tmp_path))
 
     watchdog.pytest_handlecrashitem(_CRASHED_TEST, report, None)
 
@@ -508,14 +578,23 @@ def test_a_dump_of_another_test_is_not_attached_to_the_crash_report(
 
 
 def test_a_crash_report_without_a_timeout_says_the_timeout_is_off(
-    watchdog: types.ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    watchdog: types.ModuleType,
 ) -> None:
-    monkeypatch.delenv("LILBEE_TEST_HANG_DUMP_DIR", raising=False)
-    report = _crash_report(_FakeConfig(option=None, ini=0, rootpath=tmp_path))
+    report = _crash_report(_FakeConfig(None, 0, watchdog))
 
     watchdog.pytest_handlecrashitem(_CRASHED_TEST, report, None)
 
     assert "pytest-timeout is off." in str(report.longrepr)
+
+
+def test_a_crash_with_the_watchdog_off_says_no_dump_was_written(
+    watchdog: types.ModuleType,
+) -> None:
+    report = _crash_report(_FakeConfig(None, "60", watchdog))
+
+    watchdog.pytest_handlecrashitem(_CRASHED_TEST, report, None)
+
+    assert f"No hang dump was written for {_CRASHED_TEST} by gw2." in str(report.longrepr)
 
 
 def test_session_finish_cancels_the_stall_timer_and_the_exit(
@@ -523,6 +602,7 @@ def test_session_finish_cancels_the_stall_timer_and_the_exit(
 ) -> None:
     session = _xdist_controller_session()
     watchdog.pytest_sessionstart(session)
+    watchdog.pytest_runtest_logreport(_report("test_case.py::test_a"))
     watchdog.pytest_sessionfinish(session)
 
     assert stall_recorders.timers[-1].cancelled
