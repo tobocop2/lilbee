@@ -170,3 +170,18 @@ def test_a_map_is_not_kept_when_the_stats_probe_prints_nothing(host: _Host) -> N
 
     assert host.addresses() == {0: _A1, 1: _A2}
     assert host.card_queries() == before + 1
+
+
+def test_a_new_memo_builds_once_and_holds_the_map_for_the_same_key() -> None:
+    memo = nvidia_mod._KeyedMemo()
+    builds: list[int] = []
+
+    def build() -> dict[int, PciAddress]:
+        builds.append(1)
+        return {0: _A1}
+
+    key = (frozenset({_A1}), None)
+
+    assert memo.get(key, build) == {0: _A1}
+    assert memo.get(key, build) == {0: _A1}
+    assert len(builds) == 1
