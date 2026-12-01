@@ -17,6 +17,7 @@ from lilbee.providers.fleet.gpu_backends.process_memory import (
 GIB = 1024 * MIB
 CARD_A = "0000:03:00.0"
 CARD_B = "0000:04:00.0"
+LOGGER = "lilbee.providers.fleet.gpu_backends.process_memory"
 
 
 def _fdinfo(driver: str, client_id: int | None, pdev: str | None, memory: list[str]) -> str:
@@ -165,6 +166,94 @@ def test_a_discrete_i915_card_counts_its_local_region(tmp_path: Path) -> None:
     held = fdinfo_held_memory({100}, tmp_path)
     assert held is not None
     assert held.bytes_by_pci == {CARD_B: 256 * MIB}
+
+
+def test_i915_stolen_local_memory_counts_with_the_local_region(tmp_path: Path) -> None:
+    text = _fdinfo(
+        "i915", 4, CARD_B, ["drm-resident-local0:\t256 MiB", "drm-resident-stolen-local0:\t16 MiB"]
+    )
+    _write(tmp_path, 100, 5, text)
+    held = fdinfo_held_memory({100}, tmp_path)
+    assert held is not None
+    assert held.bytes_by_pci == {CARD_B: 272 * MIB}
+
+
+def test_i915_stolen_local_memory_alone_is_a_reading(tmp_path: Path) -> None:
+    text = _fdinfo("i915", 4, CARD_B, ["drm-resident-stolen-local0:\t16 MiB"])
+    _write(tmp_path, 100, 5, text)
+    held = fdinfo_held_memory({100}, tmp_path)
+    assert held is not None
+    assert held.bytes_by_pci == {CARD_B: 16 * MIB}
+
+
+def test_a_region_of_an_unknown_name_is_logged_and_not_counted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    text = _fdinfo(
+        "xe", 9, CARD_B, ["drm-resident-vram0:\t512 MiB", "drm-resident-mystery0:\t64 MiB"]
+    )
+    _write(tmp_path, 100, 5, text)
+    with caplog.at_level("DEBUG", logger=LOGGER):
+        held = fdinfo_held_memory({100}, tmp_path)
+    assert held is not None
+    assert held.bytes_by_pci == {CARD_B: 512 * MIB}
+    assert [r.getMessage() for r in caplog.records] == [
+        "Ignored DRM memory region mystery0 of a client"
+    ]
+
+
+def test_the_known_host_regions_are_not_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _write(tmp_path, 100, 5, XE)
+    _write(tmp_path, 100, 6, I915_SYSTEM_ONLY)
+    _write(tmp_path, 100, 7, AMD)
+    host = _fdinfo(
+        "i915",
+        5,
+        CARD_B,
+        [
+            "drm-resident-local0:\t1 MiB",
+            "drm-resident-system0:\t1 MiB",
+            "drm-resident-stolen-system0:\t1 MiB",
+        ],
+    )
+    _write(tmp_path, 100, 8, host)
+    with caplog.at_level("DEBUG", logger=LOGGER):
+        fdinfo_held_memory({100}, tmp_path)
+    assert caplog.records == []
+
+
+def test_xe_stolen_memory_of_a_discrete_card_counts_with_its_vram(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    text = _fdinfo(
+        "xe",
+        9,
+        CARD_B,
+        [
+            "drm-resident-system:\t8 MiB",
+            "drm-resident-vram0:\t512 MiB",
+            "drm-resident-stolen:\t16 MiB",
+        ],
+    )
+    _write(tmp_path, 100, 5, text)
+    with caplog.at_level("DEBUG", logger=LOGGER):
+        held = fdinfo_held_memory({100}, tmp_path)
+    assert held is not None
+    assert held.bytes_by_pci == {CARD_B: 528 * MIB}
+    assert caplog.records == []
+
+
+def test_xe_stolen_memory_of_an_igpu_is_host_memory(tmp_path: Path) -> None:
+    text = _fdinfo(
+        "xe",
+        9,
+        "0000:00:02.0",
+        ["drm-resident-system:\t8 MiB", "drm-resident-stolen:\t16 MiB"],
+    )
+    _write(tmp_path, 100, 5, text)
+    assert fdinfo_held_memory({100}, tmp_path) is None
 
 
 def test_an_igpu_with_only_system_memory_gives_no_value(tmp_path: Path) -> None:
