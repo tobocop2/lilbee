@@ -21,6 +21,7 @@ from lilbee.providers.base import (
 )
 from lilbee.wiki.citations import parse_wiki_citations
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
+from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.page import request_wiki_text
 from lilbee.wiki.shared import PENDING_MARKER_KEYWORD_PARSE, WikiSubdir
 from lilbee.wiki.stats import BuildStats
@@ -28,6 +29,7 @@ from lilbee.wiki.synthesis import (
     _MAX_ENTITY_RETRIES,
     BatchFormat,
     _batch_response_format,
+    _build_batch_prompt,
     _concept_instruction,
     _format_instruction,
     _recompose_structured,
@@ -420,3 +422,150 @@ class TestFormatPieces:
     def test_the_json_concept_instruction_does_not_ask_for_the_declaration_line(self):
         assert "CONCEPTS: first" in _concept_instruction([], BatchFormat.MARKDOWN)
         assert "CONCEPTS: first" not in _concept_instruction([], BatchFormat.JSON)
+
+
+def _schema_of(extract_concepts: bool) -> dict:
+    return _batch_response_format(extract_concepts)["json_schema"]["schema"]
+
+
+class TestBatchResponseFormatValues:
+    def test_the_response_format_is_a_strict_json_schema_named_wiki_batch(self):
+        fmt = _batch_response_format(False)
+        assert fmt["type"] == "json_schema"
+        assert fmt["json_schema"]["name"] == "wiki_batch"
+        assert fmt["json_schema"]["strict"] is True
+
+    def test_a_section_requires_a_heading_and_a_body_and_no_more(self):
+        section = _schema_of(False)["properties"]["sections"]["items"]
+        assert section["required"] == ["heading", "body"]
+        assert section["additionalProperties"] is False
+        assert section["properties"] == {"heading": {"type": "string"}, "body": {"type": "string"}}
+
+    def test_a_citation_requires_a_key_and_an_excerpt_and_no_more(self):
+        citation = _schema_of(False)["properties"]["citations"]["items"]
+        assert citation["required"] == ["key", "excerpt"]
+        assert citation["additionalProperties"] is False
+        assert citation["properties"] == {"key": {"type": "string"}, "excerpt": {"type": "string"}}
+
+    def test_the_concepts_property_is_an_array_of_strings(self):
+        assert _schema_of(True)["properties"]["concepts"] == {
+            "type": "array",
+            "items": {"type": "string"},
+        }
+
+
+class TestFormatInstructionText:
+    def test_the_json_instruction_names_every_property_of_the_schema(self):
+        properties = _schema_of(True)["properties"]
+        assert sorted(properties) == ["citations", "concepts", "sections"]
+        text = _format_instruction(BatchFormat.JSON) + _concept_instruction([], BatchFormat.JSON)
+        for name in properties:
+            assert f"`{name}` array" in text
+
+    def test_the_markdown_instruction_carries_the_citation_block_separator_and_comment(self):
+        text = _format_instruction(BatchFormat.MARKDOWN)
+        assert f"\n\n{CITATION_BLOCK_SEP}\n{CITATION_BLOCK_COMMENT}\n[^src1]" in text
+
+    def test_the_markdown_instruction_asks_to_end_with_a_citation_block(self):
+        text = _format_instruction(BatchFormat.MARKDOWN)
+        assert "End the response with a citation block in this format:\n\n" in text
+
+
+class TestRecomposeDetails:
+    def test_a_footnote_carries_the_key_of_its_citation(self):
+        text = json.dumps(
+            {
+                "sections": [{"heading": "Henry Ford", "body": "Text[^src2]"}],
+                "citations": [{"key": "src2", "excerpt": "quoted"}],
+            }
+        )
+        recomposed = _recompose_structured(text, "s.txt")
+        assert recomposed is not None
+        assert recomposed.endswith('[^src2]: s.txt, excerpt: "quoted"')
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            '{"sections": ["a heading"], "citations": []}',
+            '{"sections": [], "citations": ["src1"]}',
+        ],
+        ids=["section is not an object", "citation is not an object"],
+    )
+    def test_a_list_item_that_is_not_an_object_is_malformed(self, text):
+        assert _recompose_structured(text, "s.txt") is None
+
+    def test_a_json_answer_with_a_non_object_section_is_resent_as_markdown(self):
+        bad = '{"sections": ["Henry Ford"], "citations": []}'
+        provider = FakeProvider(
+            lambda labels, options: _result(
+                bad if "response_format" in options else _markdown(labels)
+            )
+        )
+        pages, _ = _run(provider, FIVE)
+        assert len(pages) == 5
+        assert len(provider.calls) == 2
+        assert "response_format" not in provider.calls[1]["options"]
+
+
+class TestPromptBudget:
+    """The chunk budget reserves room for the longest prompt that the call can send."""
+
+    def _overhead(self, monkeypatch, *, concepts: bool) -> int:
+        seen: list[int] = []
+
+        def record(chunks, config, overhead):
+            seen.append(overhead)
+            return chunks
+
+        monkeypatch.setattr("lilbee.wiki.synthesis.truncate_chunks_to_budget", record)
+        _run(FakeProvider(_plain_markdown), FIVE, concepts=concepts)
+        assert len(seen) == 1
+        return seen[0]
+
+    def _rendered(self, fmt: BatchFormat, *, concepts: bool) -> int:
+        instruction = _concept_instruction([], fmt) if concepts else ""
+        return len(
+            _build_batch_prompt(SOURCE, [_entity(n) for n in FIVE], "", instruction, cfg, fmt)
+        )
+
+    @pytest.mark.parametrize(
+        ("json_text", "markdown_text", "longer"),
+        [("J" * 400, "M" * 10, BatchFormat.JSON), ("J" * 10, "M" * 400, BatchFormat.MARKDOWN)],
+        ids=["json is longer", "markdown is longer"],
+    )
+    def test_the_budget_uses_the_longer_format_prompt(
+        self, monkeypatch, json_text, markdown_text, longer
+    ):
+        texts = {BatchFormat.JSON: json_text, BatchFormat.MARKDOWN: markdown_text}
+        monkeypatch.setattr("lilbee.wiki.synthesis._format_instruction", lambda fmt: texts[fmt])
+        shorter = BatchFormat.MARKDOWN if longer is BatchFormat.JSON else BatchFormat.JSON
+        assert self._rendered(longer, concepts=False) > self._rendered(shorter, concepts=False)
+        assert self._overhead(monkeypatch, concepts=False) == self._rendered(longer, concepts=False)
+
+    def test_the_budget_counts_the_concept_instruction_of_a_concept_run(self, monkeypatch):
+        with_concepts = self._overhead(monkeypatch, concepts=True)
+        expected = max(self._rendered(fmt, concepts=True) for fmt in BatchFormat)
+        assert with_concepts == expected
+        assert with_concepts > max(self._rendered(fmt, concepts=False) for fmt in BatchFormat)
+
+
+class TestRetryScope:
+    def test_a_retry_answer_writes_only_the_retried_entity(self):
+        def single(labels, options):
+            if labels == ["Assembly Line"]:
+                return _result(_markdown(["Assembly Line", "Edsel Ford"]))
+            raise ProviderError("down", kind=ProviderErrorKind.SERVER)
+
+        provider = FakeProvider(lambda labels, options: _result(_json(FIVE[:3])), single=single)
+        pages, _ = _run(provider, FIVE)
+        assert len(pages) == 4
+        assert _markers(FIVE) == ["Edsel Ford"]
+
+
+class TestDeclaredConcepts:
+    def test_a_concepts_line_is_ignored_when_concepts_were_not_asked_for(self):
+        def answer(labels, options):
+            return _result(_json([*labels, "Mass Production"], concepts=["Mass Production"]))
+
+        pages, _ = _run(FakeProvider(answer), FIVE, concepts=False)
+        assert len(pages) == 5

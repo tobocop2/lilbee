@@ -507,3 +507,62 @@ def test_a_schema_400_stays_plain_when_the_request_carried_no_schema(
     with pytest.raises(ProviderError) as caught:
         LiterLlmBackend().complete(_schema_request(options))
     assert not isinstance(caught.value, StructuredOutputRefusedError)
+
+
+def _refusal_of(sdk: fakes.FakeSdk, body: str) -> ProviderError:
+    exc = sdk.error("BadRequestError", body, status=400)
+    return _provider_error("Chat failed", exc, "model-x", schema_requested=True)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "response_format is not supported here",
+        "unsupported schema keyword in the request",
+        "INVALID JSON SCHEMA",
+    ],
+    ids=["names only response_format", "names only schema", "upper case"],
+)
+def test_a_400_that_names_the_format_in_any_form_is_a_structured_output_refusal(
+    sdk: fakes.FakeSdk, body: str
+) -> None:
+    error = _refusal_of(sdk, body)
+    assert isinstance(error, StructuredOutputRefusedError)
+    assert str(error) == f"model-x refused the JSON schema: {body}"
+
+
+def test_a_refusal_with_no_readable_reason_says_no_reason_given(sdk: fakes.FakeSdk) -> None:
+    error = _refusal_of(sdk, "<html>schema</html>")
+    assert isinstance(error, StructuredOutputRefusedError)
+    assert str(error) == "model-x refused the JSON schema: no reason given"
+
+
+def test_a_refusal_message_names_the_model_and_the_reason(sdk: fakes.FakeSdk) -> None:
+    error = _refusal_of(sdk, '{"error": {"message": "schema is too deep"}}')
+    assert str(error) == "model-x refused the JSON schema: schema is too deep"
+
+
+def test_a_status_400_on_another_error_class_stays_plain(sdk: fakes.FakeSdk) -> None:
+    class ServerError(Exception):
+        message = "Invalid schema for response_format"
+        status = 400
+
+    error = _provider_error("Chat failed", ServerError(), "model-x", schema_requested=True)
+    assert not isinstance(error, StructuredOutputRefusedError)
+    assert error.kind is ProviderErrorKind.SERVER
+
+
+def test_a_bad_request_that_carries_no_status_stays_plain() -> None:
+    class BadRequestError(Exception):
+        message = "Invalid schema for response_format"
+
+    error = _provider_error("Chat failed", BadRequestError(), "model-x", schema_requested=True)
+    assert not isinstance(error, StructuredOutputRefusedError)
+    assert error.kind is ProviderErrorKind.BAD_REQUEST
+
+
+def test_a_call_that_does_not_say_it_sent_a_schema_gets_a_plain_error(sdk: fakes.FakeSdk) -> None:
+    exc = sdk.error("BadRequestError", "Invalid schema for response_format", status=400)
+    error = _provider_error("Chat failed", exc, "model-x")
+    assert not isinstance(error, StructuredOutputRefusedError)
+    assert str(error) == _KIND_MESSAGES[ProviderErrorKind.BAD_REQUEST].format(model="model-x")

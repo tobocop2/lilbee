@@ -23,6 +23,7 @@ from lilbee.providers.base import (
     ChosenSeed,
     ProviderError,
     StreamFinish,
+    StructuredOutputRefusedError,
     TokenUsage,
     aux_options,
 )
@@ -5399,3 +5400,44 @@ def test_the_client_timeout_ends_a_request_the_server_answers_late(how: str) -> 
         with pytest.raises(httpx.ReadTimeout):
             _WIRE_CALLS[how](client)
     assert seen.paths == ["/v1/chat/completions"]
+
+
+def _replying_client(engine, status: int, body: str) -> LlamaServerClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, text=body)
+
+    return LlamaServerClient(
+        "http://gpu0",
+        "test-model",
+        http=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0"),
+        async_transport=httpx.MockTransport(handler),
+        profile=engine.request_profile(WorkerRole.CHAT),
+    )
+
+
+def _ask_for_schema(client: LlamaServerClient) -> None:
+    client._needs_alternation = False
+    client.chat_result(
+        [{"role": "user", "content": "hi"}], options={"response_format": _SCHEMA_FORMAT}
+    )
+
+
+def test_an_upper_case_schema_or_grammar_body_is_a_structured_output_refusal() -> None:
+    for body in ("INVALID SCHEMA", "BAD GRAMMAR"):
+        with pytest.raises(StructuredOutputRefusedError):
+            _ask_for_schema(_replying_client(LLAMA, 400, body))
+
+
+def test_a_422_whose_body_names_the_schema_is_not_a_refusal() -> None:
+    with pytest.raises(ProviderError) as failed:
+        _ask_for_schema(_replying_client(LLAMA, 422, "Failed to parse the schema"))
+    assert not isinstance(failed.value, StructuredOutputRefusedError)
+
+
+def test_the_refusal_message_names_the_engine_and_holds_600_characters_of_the_body() -> None:
+    body = "schema" + "z" * 694
+    assert len(body) == 700
+    with pytest.raises(StructuredOutputRefusedError) as refused:
+        _ask_for_schema(_replying_client(LLAMA, 400, body))
+    label = LLAMA.request_profile(WorkerRole.CHAT).label
+    assert str(refused.value) == f"{label} refused the JSON schema: {body[:600]}"
