@@ -39,7 +39,9 @@ demo-publish:  ## Copy rendered GIFs/PNGs into demos/ (served path) + commit
 # asciinema pipeline. Reels listed here render from demos-src/asciinema/reels/<name>.py
 # instead of a .tape; see demos-src/asciinema/README.md.
 REELS := tui-palette tui-settings tui-catalog tui-unsupported what_is_lilbee \
-         first-start later-start cold-start tui-crawl tui-crawl-site
+         first-start later-start cold-start tui-crawl tui-crawl-site \
+         engines-auto engines-switch engines-mlx engines-cuda \
+         engines-cpu engines-mixed engines-install engines-experimental
 
 reels:  ## Record + gate every migrated reel (needs a working lilbee on PATH)
 	@for reel in $(REELS); do \

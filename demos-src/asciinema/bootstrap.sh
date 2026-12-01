@@ -37,11 +37,13 @@ install -m 0755 "$GOLDEN/bin/ttyd" /usr/local/bin/ttyd
 # Self-contained runtime bundles -> local NVMe (never run python off the volume)
 tar --zstd -xf "$GOLDEN/venv.tar.zst" -C /root      # /root/venv (main lilbee + qa deps)
 tar --zstd -xf "$GOLDEN/agents.tar.zst" -C /         # /root/.opencode + hermes FHS layout
-tar --zstd -xf "$GOLDEN/engine-multiarch.tar.zst" -C /root   # archive root is engine/ -> /root/engine
+tar --zstd -xf "$GOLDEN/engines.tar.zst" -C /   # the engines folder (pack + router) and /root/engine, by absolute path
 
-for bin in /root/engine/llama-server /root/engine/llama-swap \
-           /root/.opencode/bin/opencode /usr/local/bin/hermes; do
+for bin in /root/.opencode/bin/opencode /usr/local/bin/hermes; do
   [ -x "$bin" ] || { echo "BOOTSTRAP_FAIL: $bin missing"; exit 1; }
 done
+LILBEE_MODELS_DIR=/root/models /root/venv/bin/lilbee --json engine list \
+  | /root/venv/bin/python3 -c 'import json,sys; assert any(b["engine"]=="llama.cpp" for b in json.load(sys.stdin)["builds"])' \
+  || { echo "BOOTSTRAP_FAIL: llama.cpp pack not installed"; exit 1; }
 
 echo "BOOTSTRAP_OK $(date -u +%H:%M:%S)"

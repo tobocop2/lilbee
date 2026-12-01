@@ -10,7 +10,13 @@ cd /workspace
 mkdir -p golden reels-out qa
 DONE=/workspace/golden/.done
 mkdir -p "$DONE"
-LLAMA_CPP_PIN="${LLAMA_CPP_PIN:-b6660}"   # nearest release tag to the proven 6658925 build
+# The release candidate every reel records from (plans/reels-1454.md). The lilbee
+# checkout and the venv come from this tag, so the version on screen is the one that ships.
+LILBEE_TAG="${LILBEE_TAG:-v0.6.90b694}"
+# Router and gguf-parser pins: engine-versions.env on main (ENGINE_LLAMA_SWAP_VERSION,
+# ENGINE_GGUF_PARSER_REF). Bump them together with that file.
+LLAMA_SWAP_VERSION="${LLAMA_SWAP_VERSION:-v272}"
+GGUF_PARSER_VERSION="${GGUF_PARSER_VERSION:-v0.28.2}"
 
 CURRENT_STEP=""
 trap 'echo "STEP_FAIL ${CURRENT_STEP}"' ERR
@@ -45,16 +51,17 @@ seed_fresh_volume() {
   fi
   [ -f cv-manual.pdf ] || { echo "SEED_FAIL: cv-manual.pdf missing (scatter uploads it)"; exit 1; }
   mkdir -p /workspace/engine-cache/cu124
-  if [ ! -x /workspace/engine-cache/cu124/llama-swap ]; then
+  if [ ! -f "/workspace/engine-cache/cu124/llama-swap_${LLAMA_SWAP_VERSION#v}_linux_amd64.tar.gz" ]; then
     curl -fsSL -o /tmp/lswap.tar.gz \
-      https://github.com/mostlygeek/llama-swap/releases/download/v235/llama-swap_235_linux_amd64.tar.gz \
+      "https://github.com/mostlygeek/llama-swap/releases/download/${LLAMA_SWAP_VERSION}/llama-swap_${LLAMA_SWAP_VERSION#v}_linux_amd64.tar.gz" \
+      && cp /tmp/lswap.tar.gz "/workspace/engine-cache/cu124/llama-swap_${LLAMA_SWAP_VERSION#v}_linux_amd64.tar.gz" \
       && tar -xzf /tmp/lswap.tar.gz -C /tmp \
       && install -m0755 /tmp/llama-swap /workspace/engine-cache/cu124/llama-swap
   fi
-  if [ ! -x /workspace/engine-cache/cu124/gguf-parser ]; then
+  if [ ! -x "/workspace/engine-cache/cu124/gguf-parser-${GGUF_PARSER_VERSION}" ]; then
     curl -fsSL -o /tmp/gguf-parser-linux-amd64 \
-      https://github.com/gpustack/gguf-parser-go/releases/download/v0.24.1/gguf-parser-linux-amd64 \
-      && install -m0755 /tmp/gguf-parser-linux-amd64 /workspace/engine-cache/cu124/gguf-parser
+      "https://github.com/gpustack/gguf-parser-go/releases/download/${GGUF_PARSER_VERSION}/gguf-parser-linux-amd64" \
+      && install -m0755 /tmp/gguf-parser-linux-amd64 "/workspace/engine-cache/cu124/gguf-parser-${GGUF_PARSER_VERSION}"
   fi
   if ! ls /workspace/models/models--*Embedding* >/dev/null 2>&1; then
     pip install -q -U "huggingface_hub[cli]" 2>/dev/null || pip install -q huggingface_hub
@@ -69,14 +76,10 @@ seed_fresh_volume() {
 }
 
 refresh_checkout() {
-  # demos/final-reels = latest origin/main + the search overhaul (#508,
-  # fix/hybrid-ann-recall) merged in. #508 never landed on main, so we
-  # reproduce the exact local merge from two already-pushed origin refs
-  # (deterministic; the merge was verified clean, zero conflicts).
+  # The candidate tag, nothing merged on top: the reels show the build that ships.
   cd /workspace/lilbee
-  git fetch origin main fix/hybrid-ann-recall
-  git checkout -B demos/final-reels origin/main
-  git -c user.email=demos@lilbee -c user.name=demos merge --no-edit origin/fix/hybrid-ann-recall
+  git fetch --tags origin
+  git checkout -q "$LILBEE_TAG"
   git rev-parse HEAD > /workspace/golden/lilbee_sha
   cd /workspace
   tar --zstd --exclude=.git -cf /workspace/golden/lilbee-src.tar.zst -C /workspace lilbee
@@ -96,36 +99,37 @@ install_render_stack() {
 
 rebuild_venv() {
   # self-contained venv at /root/venv (non-editable install so the tarball
-  # works at the same path on every pod) + the qa-script deps
+  # works at the same path on every pod) + the qa-script deps. No engine
+  # wheel: the engine comes from the pack in install_engine, as it does for users.
   python3 -m venv /root/venv
   /root/venv/bin/pip install -q --upgrade pip
-  # lilbee-engine resolves via [tool.uv.sources] (in-repo path) which plain
-  # pip ignores; install it from the repo first. Its empty bin/ is fine —
-  # LILBEE_LLAMA_SERVER_PATH points at our multi-arch build.
-  /root/venv/bin/pip install -q /workspace/lilbee/packaging/engine-wheel
   /root/venv/bin/pip install -q /workspace/lilbee numpy pillow pyyaml
-  /root/venv/bin/lilbee --version
+  [ "$(/root/venv/bin/lilbee --version | awk '{print $2}')" = "${LILBEE_TAG#v}" ] \
+    || { echo "VENV_FAIL: lilbee version is not ${LILBEE_TAG#v}"; exit 1; }
   /root/venv/bin/python3 -c "import numpy, PIL, yaml"
   tar --zstd -cf /workspace/golden/venv.tar.zst -C /root venv
 }
 
-build_engine() {
-  # multi-arch llama-server: the cached sm_90-only build fails on every
-  # A40/4090/A100 pod. Pinned tag for re-run determinism.
-  command -v cmake >/dev/null || { apt-get update -qq && apt-get install -y -qq cmake build-essential; }
-  export PATH=/usr/local/cuda/bin:$PATH CUDACXX=/usr/local/cuda/bin/nvcc   # nvcc absent from non-interactive PATH
-  [ -d /workspace/llama.cpp ] || git clone https://github.com/ggerganov/llama.cpp /workspace/llama.cpp
-  cd /workspace/llama.cpp
-  git fetch --tags -q && git checkout -q "$LLAMA_CPP_PIN"
-  cmake -B build-multi -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80;86;89;90" \
-        -DLLAMA_CURL=OFF -DBUILD_SHARED_LIBS=OFF 2>&1 | tail -1
-  cmake --build build-multi -j"$(nproc)" --target llama-server 2>&1 | tail -1
+install_engine() {
+  # The real llama.cpp pack, installed with `lilbee engine install`, so the
+  # Engine column matches what users see. The router archive goes into the
+  # packs folder first, so the install needs no second download.
+  export PATH=/root/venv/bin:$PATH LILBEE_MODELS_DIR=/root/models
+  unset LILBEE_LLAMA_SERVER_PATH
+  mkdir -p /root/models
+  folder=$(lilbee --json engine list | python3 -c 'import json,sys; print(json.load(sys.stdin)["engines_folder"])')
+  mkdir -p "$folder/packs"
+  cp "/workspace/engine-cache/cu124/llama-swap_${LLAMA_SWAP_VERSION#v}_linux_amd64.tar.gz" "$folder/packs/"
+  lilbee engine install llama.cpp
+  lilbee --json engine list | python3 -c 'import json,sys; b=json.load(sys.stdin)["builds"]; assert any(x["engine"]=="llama.cpp" for x in b), b'
+  # gguf-parser ships in the pack. If this lilbee cannot resolve one, fall back to the pinned download on PATH.
+  if ! python3 -c 'from lilbee.providers.fleet.binary import resolve_gguf_parser as r; print(r())' 2>/dev/null; then
+    mkdir -p /root/engine
+    cp "/workspace/engine-cache/cu124/gguf-parser-${GGUF_PARSER_VERSION}" /root/engine/gguf-parser
+  fi
   mkdir -p /root/engine
-  cp build-multi/bin/llama-server /root/engine/
-  cp /workspace/engine-cache/cu124/llama-swap /root/engine/
-  cp /workspace/engine-cache/cu124/gguf-parser /root/engine/
-  for bin in llama-server llama-swap gguf-parser; do [ -x /root/engine/$bin ]; done
-  tar --zstd -cf /workspace/golden/engine-multiarch.tar.zst -C /root engine
+  tar --zstd -cf /workspace/golden/engines.tar.zst -C / "${folder#/}" root/engine
+  echo "$folder" > /workspace/golden/engines_folder
   cd /workspace
 }
 
@@ -133,7 +137,7 @@ reextract_kbs() {
   # main's kreuzberg 4.9 extractor; embedding runs on this pod's GPU via the
   # multi-arch engine (also proves the build on this pod's arch pre-fan-out)
   export PATH=/root/venv/bin:/root/engine:$PATH
-  export LILBEE_LLAMA_SERVER_PATH=/root/engine/llama-server
+  export LILBEE_MODELS_DIR=/root/models
   export LILBEE_EMBEDDING_MODEL="Qwen/Qwen3-Embedding-8B-GGUF/Qwen3-Embedding-8B-Q8_0.gguf"
   # embedder served from local NVMe (MFS reads are the slow path)
   mkdir -p /root/models-prep
@@ -276,7 +280,7 @@ step refresh_checkout refresh_checkout
 step stage_golden stage_golden
 step install_render_stack install_render_stack
 step rebuild_venv rebuild_venv
-step build_engine build_engine
+step install_engine install_engine
 step reextract_kbs reextract_kbs
 step bundle_agents bundle_agents
 step resolve_pull_refs resolve_pull_refs
