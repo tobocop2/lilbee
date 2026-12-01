@@ -5428,3 +5428,101 @@ def test_the_client_timeout_ends_a_request_the_server_answers_late(how: str) -> 
         with pytest.raises(httpx.ReadTimeout):
             _WIRE_CALLS[how](client)
     assert seen.paths == ["/v1/chat/completions"]
+
+
+_NATIVE_WEATHER_CALL = {
+    "id": "c1",
+    "type": "function",
+    "function": {"name": "get_weather", "arguments": '{"city":"SF"}'},
+}
+_BARE_WEATHER_CALL = '{"name":"get_weather","arguments":{"city":"SF"}}'
+
+
+def _message_handler(message: dict, finish_reason: str = "stop"):
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = {"choices": [{"message": message, "finish_reason": finish_reason}]}
+        return httpx.Response(200, json=body)
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    ("message", "answer"),
+    [
+        pytest.param(
+            {"content": "\n\nThe answer.", "reasoning_content": "plan"}, "The answer.", id="field"
+        ),
+        pytest.param({"content": "<think>plan</think>The answer."}, "The answer.", id="tags"),
+    ],
+)
+def test_chat_tools_lifts_the_reasoning_out_of_the_answer(message: dict, answer: str) -> None:
+    client = _reasoning_client(_message_handler(message))
+    result = client.chat_tools([{"role": "user", "content": "q"}], tools=_tools())
+    assert result.content == answer
+
+
+def test_chat_result_keeps_the_reasoning_beside_a_native_tool_call() -> None:
+    from lilbee.providers.base import FinishReason
+
+    message = {"content": "", "reasoning_content": "plan", "tool_calls": [_NATIVE_WEATHER_CALL]}
+    client = _reasoning_client(_message_handler(message, "tool_calls"))
+    result = client.chat_result([{"role": "user", "content": "q"}], tools=_tools())
+    assert result.reasoning == ("plan",)
+    assert [call.name for call in result.tool_calls] == ["get_weather"]
+    assert result.finish_reason is FinishReason.TOOL_CALLS
+
+
+def test_chat_result_keeps_the_reasoning_beside_a_recovered_bare_json_call() -> None:
+    from lilbee.providers.base import FinishReason
+
+    message = {"content": _BARE_WEATHER_CALL, "reasoning_content": "plan"}
+    client = _reasoning_client(_message_handler(message))
+    result = client.chat_result([{"role": "user", "content": "q"}], tools=_tools())
+    assert result.reasoning == ("plan",)
+    assert result.text == ""
+    assert [call.name for call in result.tool_calls] == ["get_weather"]
+    assert result.finish_reason is FinishReason.TOOL_CALLS
+
+
+def test_chat_stream_items_releases_text_held_for_a_partial_tag_at_the_end() -> None:
+    body = _content_sse("ab<th") + "data: [DONE]\n\n"
+    items = list(
+        _reasoning_client(_stream_handler(body)).chat_stream_items(
+            [{"role": "user", "content": "q"}]
+        )
+    )
+    assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == ["ab<th"]
+
+
+def test_a_stream_cut_after_only_held_text_still_counts_as_started() -> None:
+    """The held ``<th`` is the one frame the stream sent, so a body with no end is a cut."""
+    items: list[object] = []
+    stream = _reasoning_client(_stream_handler(_content_sse("<th"))).chat_stream_items(
+        [{"role": "user", "content": "q"}]
+    )
+    with pytest.raises(StreamInterruptedError):
+        for item in stream:
+            items.append(item)
+    assert items == ["<th"]
+
+
+def test_chat_stream_items_passes_reasoning_before_a_recovered_bare_json_call() -> None:
+    from lilbee.providers.base import ToolCallDelta
+
+    body = (
+        'data: {"choices":[{"delta":{"reasoning_content":"plan"}}]}\n\n'
+        + _content_sse(_BARE_WEATHER_CALL)
+        + 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+        + "data: [DONE]\n\n"
+    )
+    items = list(
+        _reasoning_client(_stream_handler(body)).chat_stream_items(
+            [{"role": "user", "content": "q"}], tools=_tools()
+        )
+    )
+    assert items[0] == ReasoningDelta("plan")
+    (call,) = [i for i in items if isinstance(i, ToolCallDelta)]
+    assert call.name == "get_weather"
+    assert json.loads(call.arguments_delta or "") == {"city": "SF"}
+    assert not any(isinstance(i, str) for i in items)
+    assert isinstance(items[-1], StreamFinish)

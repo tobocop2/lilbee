@@ -4999,3 +4999,55 @@ class TestNearDuplicateSuppression:
         a = _make_result(source="a.md", chunk="first passage", score=0.9)
         b = _make_result(source="b.md", chunk="second passage", score=0.8)
         assert len(prepare_results([a, b])) == 2
+
+
+def _four_turn_backlog() -> list[dict[str, str]]:
+    """Four turns that one compaction call folds, as the summarize tests use."""
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " + "x" * 400}
+        for i in range(4)
+    ]
+
+
+class TestCompactionSummaryText:
+    """The compaction call's summary is its answer text, then its reasoning parts."""
+
+    def test_the_summary_is_the_answer_text_and_not_the_reasoning(self, mock_svc, monkeypatch):
+        monkeypatch.setattr(cfg, "chat_n_ctx_target", 8192)
+        mock_svc.provider.chat.return_value = _text_result("S", "scratch work")
+        result = get_services().searcher.summarize_history(_four_turn_backlog(), "")
+        assert result.summary == "S"
+        assert result.condensed == 4
+        assert result.stranded == 0
+
+    def test_a_reply_with_no_answer_text_is_summarized_by_its_joined_reasoning(
+        self, mock_svc, monkeypatch
+    ):
+        monkeypatch.setattr(cfg, "chat_n_ctx_target", 8192)
+        mock_svc.provider.chat.return_value = _text_result("", "a", "b")
+        result = get_services().searcher.summarize_history(_four_turn_backlog(), "")
+        assert result.summary == "a\n\nb"
+        assert result.condensed == 4
+        assert result.stranded == 0
+
+
+class TestDirectChatReasoning:
+    """A chat-mode answer follows ``show_reasoning`` like every other answer."""
+
+    def test_the_reasoning_comes_first_when_show_reasoning_is_on(self, mock_svc, monkeypatch):
+        from lilbee.core.config.enums import ChatMode
+
+        monkeypatch.setattr(cfg, "chat_mode", ChatMode.CHAT.value)
+        monkeypatch.setattr(cfg, "show_reasoning", True)
+        mock_svc.provider.chat.return_value = _text_result("The answer.", "first", "second")
+        result = get_services().searcher.ask_raw("question")
+        assert result.answer == "first\n\nsecond\n\nThe answer."
+
+    def test_the_answer_alone_comes_back_when_show_reasoning_is_off(self, mock_svc, monkeypatch):
+        from lilbee.core.config.enums import ChatMode
+
+        monkeypatch.setattr(cfg, "chat_mode", ChatMode.CHAT.value)
+        monkeypatch.setattr(cfg, "show_reasoning", False)
+        mock_svc.provider.chat.return_value = _text_result("The answer.", "first", "second")
+        result = get_services().searcher.ask_raw("question")
+        assert result.answer == "The answer."

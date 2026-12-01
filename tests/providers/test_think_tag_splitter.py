@@ -201,3 +201,15 @@ class TestMessageParts:
 
     def test_a_whitespace_only_engine_field_is_no_part(self):
         assert message_parts(" ", "\nAnswer") == ((), "Answer")
+
+
+class TestWholeReplyBlocks:
+    def test_blocks_with_no_answer_between_them_are_one_part(self):
+        assert split_think_tags("<think>a</think><think>b</think>") == (("ab",), "")
+
+    def test_a_held_partial_close_tag_joins_the_part_it_continues(self):
+        """The first block ends in ``feed``; the tail the splitter holds comes out of ``finish``."""
+        assert split_think_tags("<think>a</think><think>b</thi") == (("ab</thi",), "")
+
+    def test_an_answer_between_blocks_keeps_them_apart(self):
+        assert split_think_tags("<think>a</think>x<think>b</thi") == (("a", "b</thi"), "x")

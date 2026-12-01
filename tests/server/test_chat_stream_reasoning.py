@@ -289,3 +289,43 @@ def _installed_manifest(ref: str):
     m.ref = ref
     m.task = "chat"
     return m
+
+
+class TestChatStreamStopsAtTheCap:
+    async def test_nothing_the_first_stream_sends_after_the_cap_reaches_the_client(
+        self, mock_svc, monkeypatch
+    ) -> None:
+        """The cap fires on the first thinking delta over it: later deltas and the answer drop."""
+        import json
+
+        mock_svc.searcher.build_rag_context.return_value = _rag_return()
+        monkeypatch.setattr(cfg, "max_reasoning_chars", 64)
+        monkeypatch.setattr(cfg, "show_reasoning", True)
+        first = {"sent": 0, "closed": False}
+        calls = {"n": 0}
+
+        def _stream(_req: CanonicalChatRequest):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                return _async_stream(_events_from(["final answer."]))
+
+            async def _gen():
+                try:
+                    for event in _events_from(["never reached"], ["x" * 200, "after the cap"]):
+                        first["sent"] += 1
+                        yield event
+                finally:
+                    first["closed"] = True
+
+            return _gen()
+
+        monkeypatch.setattr(_rag, "dispatch_chat_stream", _stream)
+        frames = [e async for e in _rag.chat_stream("q", [])]
+
+        tokens = {
+            name: [json.loads(d)["token"] for n, d in _parse(frames) if n == name]
+            for name in ("reasoning", "token")
+        }
+        assert tokens["reasoning"] == ["x" * 200, CAP_NOTICE_TEMPLATE.format(chars=64)]
+        assert tokens["token"] == ["final answer."]
+        assert first == {"sent": 3, "closed": True}

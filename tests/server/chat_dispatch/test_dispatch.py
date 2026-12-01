@@ -1408,3 +1408,26 @@ class TestCountRequestTokens:
             "read it",
         ):
             assert piece in counted
+
+
+class TestThinkingBlocksInTheEstimate:
+    """A thinking block carries no text of its own into the counted prompt."""
+
+    def test_a_thinking_block_adds_an_empty_piece_to_the_counted_text(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError
+        req = _req(
+            messages=[
+                CanonicalMessage(role="user", content=[TextBlock(text="hi")]),
+                CanonicalMessage(
+                    role="assistant",
+                    content=[ThinkingBlock(thinking="secret " * 50), TextBlock(text="ok")],
+                ),
+            ]
+        )
+
+        count_request_tokens(req, canonical_model="vendor/model::Q4")
+
+        counted = services_with_model.provider.estimate_chat_tokens.call_args.args[0]
+        assert counted == "\nhi\n\nok"
