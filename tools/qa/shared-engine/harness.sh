@@ -38,13 +38,13 @@ check() { # check <name> <0-for-pass>
 engine_llama_servers() { pgrep -fc "lilbee_engine_llama_cpp/bin/llama-server"; }
 engine_swaps() { pgrep -fc "lilbee_engine_llama_cpp/bin/llama-swap"; }
 vram_used_mb() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1; }
-user_locks() { ls "$LILBEE_ENGINE_DIR/engine-users/" 2>/dev/null | wc -l; }
+user_locks() { find "$LILBEE_ENGINE_DIR/engine-users/" -mindepth 1 -maxdepth 1 -name '[!.]*' 2>/dev/null | wc -l; }
 
 # ── Phase 0: fixtures ───────────────────────────────────────────────
 note "phase 0: fixtures (4 project roots, per-project KBs, shared models+slot)"
 for i in 1 2 3 4; do
   PROJ="$AGENTS_ROOT/proj$i"
-  rm -rf "$PROJ/kb" "$PROJ/.lilbee/data" "$PROJ/home"
+  rm -rf "${PROJ:?}/kb" "${PROJ:?}/.lilbee/data" "${PROJ:?}/home"
   mkdir -p "$PROJ/.lilbee" "$PROJ/kb" "$PROJ/home"
   cp "$REPO_DIR/docs/usage.md" "$REPO_DIR/docs/architecture.md" "$REPO_DIR"/docs/internals/*.md "$PROJ/kb/" 2>/dev/null
   # documents_dir stays default (.lilbee/documents): pointing it at kb/ would
@@ -132,7 +132,7 @@ PY
 run_agent() { # run_agent <proj-index>
   local proj="$AGENTS_ROOT/proj$1"
   (
-    cd "$proj"
+    cd "$proj" || exit 1
     HOME="$proj/home" PATH="$PATH" timeout "$AGENT_TIMEOUT_S" \
       opencode run "$(cat prompt.txt)" > "$RESULTS/agent$1.log" 2>&1
     echo $? > "$RESULTS/agent$1.exit"
@@ -196,10 +196,14 @@ note "load phase: $((LOAD_T1 - LOAD_T0))s total; exits: $(cat "$RESULTS"/agent{1
 
 # ── Phase 3: assertions ─────────────────────────────────────────────
 note "phase 3: assertions"
-[ "$MID_SWAPS" -ge 1 ] && [ "$MID_SWAPS" -le 2 ]; check "one engine: llama-swap proxies 1..2 (got $MID_SWAPS)" $?
-[ "$MID_SERVERS" -ge 1 ] && [ "$MID_SERVERS" -le 2 ]; check "one engine: llama-server count 1..2 (got $MID_SERVERS)" $?
-[ "$POST_BIND_SWAPS" -le 2 ]; check "servers 2..4 bound instead of building (swaps stayed $POST_BIND_SWAPS)" $?
-[ "$MID_LOCKS" -ge 4 ]; check "membership: >=4 user locks mid-load (got $MID_LOCKS)" $?
+rc=0; { [ "$MID_SWAPS" -ge 1 ] && [ "$MID_SWAPS" -le 2 ]; } || rc=1
+check "one engine: llama-swap proxies 1..2 (got $MID_SWAPS)" "$rc"
+rc=0; { [ "$MID_SERVERS" -ge 1 ] && [ "$MID_SERVERS" -le 2 ]; } || rc=1
+check "one engine: llama-server count 1..2 (got $MID_SERVERS)" "$rc"
+rc=0; [ "$POST_BIND_SWAPS" -le 2 ] || rc=1
+check "servers 2..4 bound instead of building (swaps stayed $POST_BIND_SWAPS)" "$rc"
+rc=0; [ "$MID_LOCKS" -ge 4 ] || rc=1
+check "membership: >=4 user locks mid-load (got $MID_LOCKS)" "$rc"
 python3 - "$BASELINE_VRAM" "$MID_VRAM" <<'PY'
 import sys
 

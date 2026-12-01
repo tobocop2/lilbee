@@ -24,6 +24,7 @@ fi
 # zipfile.extractall drops the executable bits; gguf-parser missing +x silently
 # degrades planning to file-size estimates.
 chmod +x "$ENGINE_CACHE"/llama-* "$ENGINE_CACHE"/gguf-parser 2>/dev/null
+# shellcheck disable=SC2012  # a human-readable listing for the log, not parsed
 ls -la "$ENGINE_CACHE" | head -8
 
 # 2. Bootstrap (clones the branch, uv sync, CUDA runtime libs, opencode pin).
@@ -33,6 +34,7 @@ BRANCH="$BRANCH" bash /tmp/pod_bootstrap.sh 2>&1 | tee /root/bootstrap.log | tai
 
 # 3. Run the harness.
 log "starting harness"
+# shellcheck source=/dev/null  # exists only on the pod at run time
 source /root/lilbee_venv/bin/activate
 export UV_PROJECT_ENVIRONMENT=/root/lilbee_venv UV_NO_SYNC=1
 export PATH="$HOME/.opencode/bin:$PATH"

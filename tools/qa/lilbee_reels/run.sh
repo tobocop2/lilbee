@@ -5,6 +5,7 @@
 # Writes /workspace/reels-out/ and a DONE marker so the driver can tear down.
 set -uo pipefail
 
+# shellcheck source=/dev/null  # exists only on the pod at run time
 source /workspace/qa_env.sh 2>/dev/null || true
 REPO=/workspace/lilbee
 REEL_MODEL="${REEL_MODEL:?set REEL_MODEL}"
@@ -129,9 +130,11 @@ TAPE
 log "recording opencode reel"
 # VHS must run from the tape's dir with RELATIVE Output paths (absolute trips its
 # parser on the pod); the tape itself cd's into the repo for the commands.
-( cd "$OUT" && VHS_NO_SANDBOX=true vhs opencode.tape > "$OUT/vhs-opencode.log" 2>&1 ) \
-  && log "opencode reel recorded" \
-  || { log "vhs FAILED"; tail -8 "$OUT/vhs-opencode.log"; echo "REELS_FAILED vhs" > "$OUT/DONE"; exit 4; }
+if ( cd "$OUT" && VHS_NO_SANDBOX=true vhs opencode.tape > "$OUT/vhs-opencode.log" 2>&1 ); then
+  log "opencode reel recorded"
+else
+  log "vhs FAILED"; tail -8 "$OUT/vhs-opencode.log"; echo "REELS_FAILED vhs" > "$OUT/DONE"; exit 4
+fi
 
 # 6. Extract unique frames for review (frame-by-frame QA happens off-pod).
 mkdir -p "$OUT/frames-opencode"
