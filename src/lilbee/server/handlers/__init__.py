@@ -69,6 +69,7 @@ from lilbee.server.handlers.models import (
 )
 from lilbee.server.handlers.rag import (
     ask,
+    ask_answer,
     ask_stream,
     chat,
     chat_stream,
@@ -113,7 +114,7 @@ _WARM_POLL_INTERVAL_S = 0.25
 _WARM_STREAM_TIMEOUT_S = 1800.0
 
 
-def _chat_status(
+def chat_readiness(
     provider: LLMProvider,
 ) -> tuple[Literal["ready", "loading", "not_started", "error"], str | None]:
     """Classify the chat engine's readiness for /api/health, with the error reason.
@@ -142,7 +143,7 @@ async def health() -> HealthResponse:
     """Return service health, version, and whether the chat engine is warm."""
     services = get_services()
     provider = services.provider
-    chat_status, chat_error = _chat_status(provider)
+    chat_status, chat_error = chat_readiness(provider)
     prefill = provider.chat_prefill_progress()
     store_warnings, upgrade = await asyncio.to_thread(_store_health, services.store)
     return HealthResponse(
@@ -334,9 +335,11 @@ __all__ = [
     "agent_config",
     "agent_config_index",
     "ask",
+    "ask_answer",
     "ask_stream",
     "cancel_add",
     "chat",
+    "chat_readiness",
     "chat_stream",
     "classify_load_error",
     "crawl_stream",

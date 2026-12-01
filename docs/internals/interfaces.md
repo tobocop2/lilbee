@@ -54,7 +54,7 @@ That purpose is why reads are gated too. Reads used to be open on the reasoning 
 The tradeoff is that the token is all-or-nothing: a client trusted with retrieval also gets generation and the mutating tools (`reset`, `remove`, `model_rm`, `settings_set`). That is acceptable for the user's own agents on localhost. Giving retrieval-only access to a less-trusted client would require a scoped token, which lilbee does not have today.
 
 ### MCP Server
-- Search + lifecycle: `search(query, top_k, scope)`, `status`, `sync`, `add`, `crawl`, `crawl_status`, `init`, `remove`, `list_documents`, `reset`
+- Search + lifecycle: `search(query, top_k, scope)`, `ask(question, top_k, scope)`, `status`, `sync`, `add`, `crawl`, `crawl_status`, `init`, `remove`, `list_documents`, `reset`
 - Models: `model_list`, `model_show`, `model_pull`, `model_rm`
 - Wiki: `wiki_list`, `wiki_read`, `wiki_status`, `wiki_build`, `wiki_update`, `wiki_synthesize`, `wiki_lint`, `wiki_citations`, `wiki_drafts_list`, `wiki_drafts_diff`, `wiki_prune`, `wiki_index`, `wiki_generate`, `wiki_wipe` (needs `confirm=true`, and stays registered while the wiki is disabled). Accepting or rejecting a draft is deliberately absent from MCP: that call is a human review decision, so it stays on the CLI, the TUI, and the authenticated HTTP API.
 
@@ -111,7 +111,7 @@ tools (~10% of a 32K context, ~35% of Gemma 4's 7K).
   into per-parameter schema descriptions).
 - `LilbeeMCP.list_tools` in `mcp_server.py` drops the SDK/Pydantic
   auto-generated `title` keys before the tools hit the wire.
-- `tests/test_mcp.py::TestToolsSchemaSize` caps the schema at 7 KB; new
+- `tests/test_mcp.py::TestToolsSchemaSize` caps the schema at 7,833 bytes; new
   tools or doc bloat trip the cap and force a deliberate review.
 
 ### Python library
