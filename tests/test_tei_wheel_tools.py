@@ -290,6 +290,15 @@ def test_a_compressed_entry_that_cannot_be_decoded_is_named(
     ]
 
 
+def test_an_unreadable_entry_and_no_other_ptx_name_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    router = _CUBIN + _fatbin(_zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "a compressed PTX entry needs the zstandard package of tei-check-tools.constraints",
+        "the router holds no PTX module",
+    ]
+
+
 def test_a_compressed_entry_that_is_not_ptx_is_not_decoded() -> None:
     cubin = _entry(2, check_tool.ZSTD_MAGIC + _NEW_PTX[::-1], _ZSTD, len(_NEW_PTX))
     assert check_tool.ptx_problems(_PTX + _fatbin(cubin), "12.8.1") == []
@@ -334,23 +343,27 @@ def test_a_fatbin_entry_with_no_header_is_named_and_not_looped_on() -> None:
     assert check_tool.ptx_problems(_PTX + _fatbin(entry), "12.8.1") == [check_tool.FATBIN_CUT]
 
 
+# The text repeats, so an encoder keeps one copy as literals and codes the rest as a match. The
+# literals end after ".version 8.8\n", so ".target sm_" follows only once the payload is decoded.
+_SPLIT_PTX = b".target sm_120\n.version 8.8\n" * 20
+
+
 def test_a_real_lz4_block_of_ptx_is_decoded() -> None:
-    pytest.importorskip("lz4.block")
-    # A block of one run of literals: the token holds 15, the next byte the rest of the length.
-    block = bytes([0xF0, len(_NEW_PTX) - 15]) + _NEW_PTX
-    router = _PTX + _fatbin(_entry(1, block, _LZ4, len(_NEW_PTX)))
+    lz4_block = pytest.importorskip("lz4.block")
+    block = lz4_block.compress(_SPLIT_PTX, store_size=False)
+    assert not check_tool.PTX_MODULE.search(block)
+    router = _PTX + _fatbin(_entry(1, block, _LZ4, len(_SPLIT_PTX)))
     assert check_tool.ptx_problems(router, "12.8.1") == [
         "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
     ]
 
 
 def test_a_real_zstd_frame_of_ptx_is_decoded() -> None:
-    pytest.importorskip("zstandard")
-    # A frame of one raw block: a single segment with a one-byte content size.
-    size = len(_NEW_PTX)
-    block_header = ((size << 3) | 1).to_bytes(3, "little")
-    frame = check_tool.ZSTD_MAGIC + b"\x20" + bytes([size]) + block_header + _NEW_PTX
-    router = _PTX + _fatbin(_entry(1, frame, _ZSTD, size))
+    zstandard = pytest.importorskip("zstandard")
+    frame = zstandard.ZstdCompressor().compress(_SPLIT_PTX)
+    assert frame.startswith(check_tool.ZSTD_MAGIC)
+    assert not check_tool.PTX_MODULE.search(frame)
+    router = _PTX + _fatbin(_entry(1, frame, _ZSTD, len(_SPLIT_PTX)))
     assert check_tool.ptx_problems(router, "12.8.1") == [
         "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
     ]
