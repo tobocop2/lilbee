@@ -49,6 +49,10 @@ dependencies = [
     # 2.24 caches routing on the router class, so each finished app stays alive
     # (litestar-org/litestar#4876); 2.25.0 keeps the cache per router.
     "litestar>=2.25.0",
+    # 0.23.0 is the first release that raises a catchable decode error for a body that is not
+    # UTF-8; older releases raise UnicodeDecodeError, which the framework does not map to a 400
+    # (msgspec/msgspec#714, fixed in msgspec/msgspec#1331).
+    "msgspec>=0.23.0",
     # 0.50.0 is the first release whose startup() exits on a failed lifespan;
     # older releases return, and the serve loop then reads a server never bound.
     "uvicorn>=0.50.0",
