@@ -1,16 +1,19 @@
 """The rows of the install format picker: size, fit and engine for each format of a model.
 
-Building the rows reads the Hub for a safetensors model, so run it off the UI thread.
+Building the rows reads the Hub for a safetensors model and the GGUF header for a fit, so run
+it off the UI thread.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 
 from textual.content import Content
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineOption
+from lilbee.catalog.compat import LayoutProbes
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
@@ -81,14 +84,13 @@ def _size_bytes(model: CatalogModel, fmt: ModelFormat, engine: str | None) -> in
     return None
 
 
-def _available_bytes(budget: FitBudget, engine: str | None) -> int:
-    """The largest card for an engine that runs a model on one card, else every card together."""
-    one_card = engine is not None and runs_on_one_card(choice.ADAPTERS[EngineName(engine)])
-    return budget.card_bytes if one_card else budget.fleet_bytes
+def format_rows(
+    model: CatalogModel, budget: FitBudget | None, probes: LayoutProbes
+) -> list[FormatRow]:
+    """The rows for every format of *model*, the default format first, the rest in order.
 
-
-def format_rows(model: CatalogModel, budget: FitBudget | None) -> list[FormatRow]:
-    """The rows for every format of *model*, the default format first, the rest in order."""
+    Reads GGUF headers through *probes*, so run it off the UI thread.
+    """
     ordered = [model.format, *sorted(model.formats - {model.format})]
     rows: list[FormatRow] = []
     for fmt in ordered:
@@ -96,7 +98,11 @@ def format_rows(model: CatalogModel, budget: FitBudget | None) -> list[FormatRow
         size = _size_bytes(model, fmt, engine)
         fit = None
         if size is not None and budget is not None:
-            fit = compute_fit(size, _available_bytes(budget, engine)).level
+            one_card = engine is not None and runs_on_one_card(choice.ADAPTERS[EngineName(engine)])
+            is_default_gguf = fmt is model.format and fmt is ModelFormat.GGUF
+            filename = model.gguf_filename if is_default_gguf else ""
+            layout_of = partial(probes.layout, model.hf_repo, filename)
+            fit = compute_fit(size, budget.pool_for(one_card, layout_of)).level
         rows.append(FormatRow(fmt, fmt is model.format, engine, size, fit, missing))
     return rows
 
