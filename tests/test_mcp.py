@@ -2562,6 +2562,58 @@ class TestWikiProgressOverMcp:
         result = await wiki_update(ctx=self._ctx())
         assert result == {"command": "wiki_update", "paths": [], "count": 0}
 
+    async def test_an_update_sends_a_rising_count_with_a_total_known_at_generate(
+        self, mock_svc, monkeypatch
+    ):
+        from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
+
+        cfg.wiki = True
+        events = [
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.EXTRACT)),
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.GENERATE, total=2)),
+            (EventType.WIKI_PAGE, WikiPageEvent(label="a.md", pages=1, current=1, total=2)),
+            (EventType.WIKI_PAGE, WikiPageEvent(label="b.md", pages=1, current=2, total=2)),
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.INDEX)),
+        ]
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emit(events))
+        ctx = self._ctx()
+
+        await wiki_update(ctx=ctx)
+
+        sent = await self._notifications(ctx, 5)
+        assert [(k["progress"], k["total"], k["message"]) for k in sent] == [
+            (0.0, None, "extract..."),
+            (1.0, 4.0, "generate... (0/2)"),
+            (2.0, 4.0, "a.md (1/2)"),
+            (3.0, 4.0, "b.md (2/2)"),
+            (4.0, 4.0, "index..."),
+        ]
+
+    async def test_a_failed_progress_notification_is_logged_and_the_build_returns(
+        self, mock_svc, monkeypatch, caplog
+    ):
+        from lilbee.runtime.progress import EventType, WikiPhase, WikiPhaseEvent
+
+        cfg.wiki = True
+        events = [(EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.EXTRACT))]
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emit(events))
+        ctx = self._ctx()
+        ctx.report_progress = AsyncMock(side_effect=RuntimeError("client went away"))
+
+        with caplog.at_level(logging.WARNING, logger="lilbee.mcp_server"):
+            result = await wiki_build(ctx=ctx)
+            for _ in range(500):
+                if any("MCP report_progress failed" in r.message for r in caplog.records):
+                    break
+                await asyncio.sleep(0.01)
+
+        assert result == {"command": "wiki_build", "paths": [], "count": 0}
+        failures = [r for r in caplog.records if r.message == "MCP report_progress failed"]
+        assert len(failures) == 1
+        assert failures[0].levelno == logging.WARNING
+        assert failures[0].exc_info is not None
+        assert str(failures[0].exc_info[1]) == "client went away"
+
     async def test_events_without_text_send_nothing(self, mock_svc, monkeypatch):
         from lilbee.runtime.progress import CrawlDoneEvent, EventType
 

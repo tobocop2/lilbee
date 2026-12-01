@@ -24,6 +24,7 @@ from tools.qa.mcp_stdio_probe import CORE_TOOLS
 
 from lilbee.mcp_server import _offload_sync
 from lilbee.mcp_server import sync as mcp_sync
+from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
 
 
 async def test_the_handshake_identifies_lilbee() -> None:
@@ -332,3 +333,72 @@ async def test_every_long_wiki_tool_passes_the_stop_token(monkeypatch, tool_name
     monkeypatch.setattr(wiki_mod, "run_full_synthesize", fake)
     await _offload_sync(getattr(mcp_mod, tool_name))()
     assert seen["token"] is not None, f"{tool_name} called the wiki with no stop token"
+
+
+
+def _build_events() -> list[tuple[EventType, WikiPhaseEvent | WikiPageEvent]]:
+    return [
+        (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.EXTRACT)),
+        (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.GENERATE, total=2)),
+        (EventType.WIKI_PAGE, WikiPageEvent(label="a.md", pages=1, current=1, total=2)),
+        (EventType.WIKI_PAGE, WikiPageEvent(label="b.md", pages=1, current=2, total=2)),
+        (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.INDEX)),
+    ]
+
+
+def _synthesize_events() -> list[tuple[EventType, WikiPhaseEvent | WikiPageEvent]]:
+    return [
+        (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.GENERATE, total=1)),
+        (EventType.WIKI_PAGE, WikiPageEvent(label="c1", pages=1, current=1, total=1)),
+    ]
+
+
+_BUILD_PROGRESS = [
+    (0.0, None, "extract..."),
+    (1.0, 4.0, "generate... (0/2)"),
+    (2.0, 4.0, "a.md (1/2)"),
+    (3.0, 4.0, "b.md (2/2)"),
+    (4.0, 4.0, "index..."),
+]
+_SYNTHESIZE_PROGRESS = [(0.0, 1.0, "generate... (0/1)"), (1.0, 1.0, "c1 (1/1)")]
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "runner", "events", "expected"),
+    [
+        ("wiki_build", "run_full_build", _build_events, _BUILD_PROGRESS),
+        ("wiki_update", "run_full_build", _build_events, _BUILD_PROGRESS),
+        ("wiki_synthesize", "run_full_synthesize", _synthesize_events, _SYNTHESIZE_PROGRESS),
+    ],
+)
+async def test_a_real_client_receives_each_wiki_tool_progress(
+    monkeypatch, tool_name, runner, events, expected
+) -> None:
+    """FastMCP injects the context by its annotation, so a tool that
+    mis-annotates it sends nothing; only a client call can see that."""
+    import lilbee.wiki as wiki_mod
+    from lilbee.core.config import cfg
+
+    monkeypatch.setattr(cfg, "wiki", True, raising=False)
+    received: list[tuple[float, float | None, str | None]] = []
+    all_arrived = threading.Event()
+
+    def fake(_config, *, cancel=None, on_progress=None):
+        for event_type, data in events():
+            on_progress(event_type, data)
+        # The result must not overtake the notifications: the client drops
+        # progress that arrives after its call has returned.
+        assert all_arrived.wait(10), "the client never received every notification"
+        return {"paths": [], "count": 0}
+
+    async def on_progress(progress: float, total: float | None, message: str | None) -> None:
+        received.append((progress, total, message))
+        if len(received) == len(expected):
+            all_arrived.set()
+
+    monkeypatch.setattr(wiki_mod, runner, fake)
+    async with mcp_client() as (session, _init, _drop):
+        result = await session.call_tool(tool_name, {}, progress_callback=on_progress)
+
+    assert not result.is_error
+    assert received == expected

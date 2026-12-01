@@ -29,6 +29,8 @@ from lilbee.wiki.progress import wiki_progress_line
             "a.md (3/9)",
         ),
         (EventType.CRAWL_DONE, CrawlDoneEvent(pages_crawled=2, files_written=1), None),
+        (EventType.WIKI_PHASE, WikiPageEvent(label="a.md", pages=1, current=3, total=9), None),
+        (EventType.CRAWL_DONE, WikiPageEvent(label="a.md", pages=1, current=3, total=9), None),
     ],
 )
 def test_progress_line_per_event(event_type, data, expected):
