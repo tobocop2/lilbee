@@ -16,7 +16,7 @@ from textual.events import Key
 from textual.widgets import Input, TabbedContent
 
 from conftest import make_test_catalog_model
-from lilbee.catalog.header_probe import ExpertLayout
+from lilbee.catalog.header_probe import ExpertLayout, GgufHeader
 from lilbee.catalog.models import CatalogModel, CatalogResult, ModelFamily, ModelVariant
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
@@ -52,6 +52,10 @@ def _hermetic_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr("lilbee.cli.tui.screens.catalog.classify_all_remote_models", lambda: [])
     monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
+
+
+def _unread_layout() -> ExpertLayout:
+    raise AssertionError("the layout was read for a budget with no offload headroom")
 
 
 def _row(
@@ -496,15 +500,15 @@ def test_stamp_fit_matches_the_shared_helper_over_seeded_sizes() -> None:
     rng = random.Random(20260912)
     sizes = [round(rng.uniform(0, 20), 6) for _ in range(50)]
     sizes += [0.0, -1.0, 4.0]
-    budget = 8 * 1024**3
+    budget = FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3)
     screen = CatalogScreen.__new__(CatalogScreen)
-    screen._fit_budget = FitBudget(fleet_bytes=budget, card_bytes=budget)
+    screen._fit_budget = budget
     rows = [_row(f"m-{size}") for size in sizes]
     for row, size in zip(rows, sizes, strict=True):
         row.sort_size = size
     screen._stamp_fit(rows)
     for row, size in zip(rows, sizes, strict=True):
-        assert row.fit == chip_for_size(size, budget)
+        assert row.fit == chip_for_size(size, budget, _unread_layout)
     assert rows[-3].fit is None
     assert rows[-2].fit is None
     assert rows[-1].fit == FitChip(level=FitLevel.FITS, headroom_gb=4.0)
@@ -1930,52 +1934,133 @@ def _encoder_row(*, task: str = ModelTask.EMBEDDING) -> LocalCatalogRow:
     return catalog_to_row(model, installed=False)
 
 
-def _kept_layouts(monkeypatch, layouts: dict[tuple[str, str], ExpertLayout]) -> None:
-    from cachetools import TTLCache
+class _Spawned:
+    """Records the workers a bare screen starts, in place of Textual's worker manager."""
 
-    from lilbee.catalog import compat
+    def __init__(self, screen: CatalogScreen) -> None:
+        self.calls: list[tuple[object, bool]] = []
+        screen.run_worker = self  # type: ignore[method-assign,assignment]
 
-    cache: TTLCache[tuple[str, str], ExpertLayout] = TTLCache(maxsize=8, ttl=60)
-    cache.update(layouts)
-    monkeypatch.setattr(compat, "_layout_cache", cache)
+    def __call__(self, work: object, *, thread: bool = False) -> None:
+        self.calls.append((work, thread))
 
 
-def test_stamp_fit_gives_an_encoder_no_headroom_and_reads_no_header(monkeypatch) -> None:
-    """An 8.5 GiB encoder on a 6 GiB card: the offload room is not its own, and no network ran."""
-    from lilbee.catalog import compat
+def _bare_screen(budget: FitBudget | None = _OFFLOAD_HOST) -> tuple[CatalogScreen, _Spawned]:
+    from lilbee.app.services import get_services
 
-    _kept_layouts(monkeypatch, {})
-    monkeypatch.setattr(compat, "file_header", lambda *_a: pytest.fail("a header was read"))
+    get_services().hf_client._layout_cache.clear()
     screen = CatalogScreen.__new__(CatalogScreen)
-    screen._fit_budget = _OFFLOAD_HOST
+    screen._fit_budget = budget
+    screen._layout_probed = set()
+    screen._data_version = 0
+    return screen, _Spawned(screen)
+
+
+def _keep_layout(layout: ExpertLayout, repo: str = "acme/m", filename: str = "m.gguf") -> None:
+    from lilbee.app.services import get_services
+
+    get_services().hf_client.cache_layout(repo, filename, layout)
+
+
+def test_stamp_fit_never_probes_on_the_ui_thread(monkeypatch) -> None:
+    """An 8.5 GiB model on a 6 GiB card: the room is not its own, and no network ran."""
+    from lilbee.catalog import compat
+
+    def probe(_url: str) -> GgufHeader:
+        raise AssertionError("a header was read while stamping")
+
+    monkeypatch.setattr(compat, "probe_header", probe)
+    screen, spawned = _bare_screen()
     row = _encoder_row()
     screen._stamp_fit([row])
     assert row.fit is not None
     assert row.fit.level is FitLevel.WONT_RUN
+    assert [thread for _work, thread in spawned.calls] == [True]
 
 
-def test_stamp_fit_credits_an_encoder_whose_kept_header_names_experts(monkeypatch) -> None:
-    _kept_layouts(monkeypatch, {("acme/m", "m.gguf"): ExpertLayout.SPARSE})
-    screen = CatalogScreen.__new__(CatalogScreen)
-    screen._fit_budget = _OFFLOAD_HOST
-    row = _encoder_row()
+@pytest.mark.parametrize("task", [ModelTask.CHAT, ModelTask.EMBEDDING])
+def test_stamp_fit_gives_a_dense_model_no_headroom(task: str) -> None:
+    screen, _spawned = _bare_screen()
+    _keep_layout(ExpertLayout.DENSE)
+    row = _encoder_row(task=task)
     screen._stamp_fit([row])
-    assert row.fit is not None
-    assert row.fit.level is FitLevel.FITS
+    assert row.fit == FitChip(level=FitLevel.WONT_RUN, headroom_gb=-2.5)
 
 
-def test_stamp_fit_gives_a_chat_row_no_headroom_without_a_kept_header(monkeypatch) -> None:
-    _kept_layouts(monkeypatch, {})
-    screen = CatalogScreen.__new__(CatalogScreen)
-    screen._fit_budget = _OFFLOAD_HOST
-    row = _encoder_row(task=ModelTask.CHAT)
+@pytest.mark.parametrize("task", [ModelTask.CHAT, ModelTask.EMBEDDING])
+def test_stamp_fit_credits_a_model_whose_kept_header_names_experts(task: str) -> None:
+    screen, _spawned = _bare_screen()
+    _keep_layout(ExpertLayout.SPARSE)
+    row = _encoder_row(task=task)
     screen._stamp_fit([row])
-    assert row.fit is not None
-    assert row.fit.level is FitLevel.WONT_RUN
+    assert row.fit == FitChip(level=FitLevel.FITS, headroom_gb=21.5)
 
 
-def test_row_file_names_the_variant_file_of_a_family_row() -> None:
-    from lilbee.cli.tui.screens.catalog import _row_file
+def test_the_layout_worker_fills_the_cache_and_the_restamp_credits_the_row(monkeypatch) -> None:
+    from lilbee.catalog import compat
+    from lilbee.cli.tui.screens import catalog as catalog_screen
+
+    monkeypatch.setattr(compat, "probe_header", lambda _u: GgufHeader("qwen3moe", "model", 128))
+    landed: list[object] = []
+    monkeypatch.setattr(
+        catalog_screen, "call_from_thread", lambda _w, fn, *a: landed.append((fn, a))
+    )
+    screen, spawned = _bare_screen()
+    screen._refresh_view = lambda: None  # type: ignore[method-assign]
+    rows = [_encoder_row()]
+    screen._stamp_fit(rows)
+    assert rows[0].fit is not None
+    assert rows[0].fit.level is FitLevel.WONT_RUN
+    [(work, _thread)] = spawned.calls
+    work()  # type: ignore[operator]
+    assert [fn for fn, _args in landed] == [screen._restamp_fit]
+    screen._restamp_fit()
+    screen._stamp_fit(rows)
+    assert rows[0].fit == FitChip(level=FitLevel.FITS, headroom_gb=21.5)
+    assert screen._data_version == 1
+
+
+def test_a_row_that_fits_the_card_still_gets_its_layout_read() -> None:
+    """The chip shows the room left, so a small sparse model reads its headroom too."""
+    screen, spawned = _bare_screen()
+    small = _encoder_row()
+    small.sort_size = 0.5
+    screen._stamp_fit([small])
+    assert len(spawned.calls) == 1
+
+
+def test_stamp_fit_starts_one_worker_per_file() -> None:
+    screen, spawned = _bare_screen()
+    rows = [_encoder_row()]
+    screen._stamp_fit(rows)
+    screen._stamp_fit(rows)
+    assert len(spawned.calls) == 1
+
+
+def _glob_row() -> LocalCatalogRow:
+    from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
+
+    model = make_test_catalog_model(size_gb=8.5, hf_repo="acme/m", gguf_filename="*.gguf")
+    return catalog_to_row(model, installed=False)
+
+
+@pytest.mark.parametrize("row", [_glob_row(), _row("remote")], ids=["glob name", "remote row"])
+def test_stamp_fit_starts_no_worker_for_a_row_with_no_file_to_read(row: LocalCatalogRow) -> None:
+    screen, spawned = _bare_screen()
+    screen._stamp_fit([row])
+    assert spawned.calls == []
+
+
+def test_stamp_fit_starts_no_worker_without_a_budget_or_headroom() -> None:
+    screen, spawned = _bare_screen(None)
+    screen._stamp_fit([_encoder_row()])
+    plain, plain_spawned = _bare_screen(FitBudget(fleet_bytes=6 * _GIB, card_bytes=6 * _GIB))
+    plain._stamp_fit([_encoder_row()])
+    assert spawned.calls == [] and plain_spawned.calls == []
+
+
+def test_row_entry_file_names_the_variant_file_of_a_family_row() -> None:
+    from lilbee.cli.tui.screens.catalog import _row_entry_file
     from lilbee.cli.tui.screens.catalog_utils import variant_to_row
 
     variant = ModelVariant(
@@ -1984,23 +2069,7 @@ def test_row_file_names_the_variant_file_of_a_family_row() -> None:
     family = ModelFamily(
         slug="llama", name="Llama", task=ModelTask.CHAT, description="x", variants=(variant,)
     )
-    assert _row_file(variant_to_row(variant, family, installed=False)) == (
-        "a/Llama-GGUF",
-        "llama.gguf",
-    )
-
-
-def test_row_file_names_the_gguf_file_of_a_catalog_row() -> None:
-    from lilbee.cli.tui.screens.catalog import _row_file
-
-    assert _row_file(_encoder_row()) == ("acme/m", "m.gguf")
-
-
-def test_row_file_is_empty_for_a_row_without_a_gguf_file() -> None:
-    from lilbee.cli.tui.screens.catalog import _row_file
-
-    assert _row_file(_row("remote")) == ("", "")
-    row = _encoder_row()
-    assert row.catalog_model is not None
-    row.catalog_model = replace(row.catalog_model, format=ModelFormat.SAFETENSORS)
-    assert _row_file(row) == ("", "")
+    row = variant_to_row(variant, family, installed=False)
+    assert _row_entry_file(row) == ("a/Llama-GGUF", "llama.gguf")
+    assert _row_entry_file(_encoder_row()) == ("acme/m", "m.gguf")
+    assert _row_entry_file(_row("remote")) == ("", "")

@@ -3889,7 +3889,9 @@ class TestModelsCatalog:
 
         offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
         monkeypatch.setattr("lilbee.server.handlers.models.fit_budget", lambda: offload)
-        monkeypatch.setattr("lilbee.catalog.compat.file_layout", lambda *_a, **_k: layout)
+        monkeypatch.setattr(
+            "lilbee.catalog.compat.LayoutProbes.layout", lambda _self, _repo, _file: layout
+        )
         mock_get_catalog.return_value = CatalogResult(
             total=1,
             limit=20,
@@ -3910,6 +3912,77 @@ class TestModelsCatalog:
         mock_svc.registry.list_installed.return_value = []
         result = await handlers.models_catalog()
         assert result.models[0].fit == fit
+
+    @patch("lilbee.server.handlers.models.get_catalog")
+    async def test_the_rows_are_built_off_the_event_loop(
+        self, mock_get_catalog, mock_svc, monkeypatch
+    ):
+        """Building a row can read a GGUF header, so it must not run on the loop thread."""
+        from lilbee.catalog import CatalogModel, CatalogResult
+
+        on_loop: list[bool] = []
+
+        def build(*_args, **_kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop.append(False)
+            else:
+                on_loop.append(True)
+            return []
+
+        monkeypatch.setattr("lilbee.server.handlers.models._build_native_entries", build)
+        mock_get_catalog.return_value = CatalogResult(
+            total=1,
+            limit=20,
+            offset=0,
+            models=[
+                CatalogModel(
+                    hf_repo="acme/m-GGUF",
+                    gguf_filename="m-Q8_0.gguf",
+                    size_gb=1.0,
+                    min_ram_gb=1.0,
+                    description="",
+                    featured=True,
+                    downloads=0,
+                    task="chat",
+                )
+            ],
+        )
+        mock_svc.registry.list_installed.return_value = []
+        await handlers.models_catalog()
+        assert on_loop == [False]
+
+    def test_the_native_rows_are_warmed_in_one_batch_before_they_are_built(self):
+        """The headers a page needs are read together by the warm step, not one row at a time."""
+        from lilbee.catalog import CatalogModel, CatalogResult, enrich_catalog
+        from lilbee.catalog.compat import LayoutProbes
+        from lilbee.server.handlers.models import _build_native_entries
+
+        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
+        sizes = {"in-window": 8.5, "small": 0.5, "huge": 60.0}
+        models = [
+            CatalogModel(
+                hf_repo=f"acme/{name}",
+                gguf_filename=f"{name}.gguf",
+                size_gb=size,
+                min_ram_gb=1.0,
+                description="",
+                featured=True,
+                downloads=0,
+                task="chat",
+            )
+            for name, size in sizes.items()
+        ]
+        enriched = enrich_catalog(
+            CatalogResult(total=3, limit=20, offset=0, models=models, has_more=False), set()
+        )
+        warmed: list[tuple[str, str]] = []
+        probes = MagicMock(spec=LayoutProbes)
+        probes.prefetch.side_effect = lambda files: warmed.extend(files)
+        probes.layout.return_value = ExpertLayout.SPARSE
+        _build_native_entries(enriched, budget=offload, probes=probes, families_by_repo={})
+        assert warmed == [("acme/in-window", "in-window.gguf")]
 
     @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(8))
     async def test_max_fit_returns_a_full_page_of_rows_that_run_here(self, _mock_mem, mock_svc):

@@ -32,6 +32,7 @@ from lilbee.catalog import (
     get_catalog,
     get_families,
 )
+from lilbee.catalog.compat import LayoutProbes, is_probeable_file
 from lilbee.catalog.download import (
     _BYTES_PER_GB,
     ListingFailedError,
@@ -100,7 +101,7 @@ from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
-from lilbee.runtime.hardware import FitBudget, available_for_row, chip_for_size, fit_budget
+from lilbee.runtime.hardware import FitBudget, chip_for_size, fit_budget
 
 log = logging.getLogger(__name__)
 
@@ -135,13 +136,12 @@ def _model_field_for_task(task: ModelTask | str) -> str:
     return _TASK_TO_MODEL_FIELD.get(ModelTask(task), "chat_model")
 
 
-def _row_file(row: LocalCatalogRow) -> tuple[str, str]:
-    """The repo and GGUF file name behind *row*, empty when the row names no GGUF file."""
+def _row_entry_file(row: LocalCatalogRow) -> tuple[str, str]:
+    """The repo and file name of the GGUF file *row* stands for; empty when it names none."""
+    if row.catalog_model is not None:
+        return row.catalog_model.hf_repo, row.catalog_model.gguf_filename
     if row.variant is not None:
         return row.variant.hf_repo, row.variant.filename
-    model = row.catalog_model
-    if model is not None and model.format is ModelFormat.GGUF:
-        return model.hf_repo, model.gguf_filename
     return "", ""
 
 
@@ -178,6 +178,9 @@ _WORKER_FETCH_SEARCH = "fetch_hf_search"
 _WORKER_FETCH_FRONTIER = "fetch_frontier_models"
 _WORKER_FETCH_FAMILIES = "fetch_families"
 _WORKER_CHECK_PULL = "check_pull"
+
+# Seconds after which the layout worker starts no further GGUF header read.
+_LAYOUT_PROBE_DEADLINE_S = 60.0
 
 _GRID_PAGE_ROWS = 3
 _LIST_PAGE_ROWS = 10
@@ -431,6 +434,8 @@ class CatalogScreen(Screen[None]):
         # cached row-build path can stamp each row's fit chip without
         # re-probing on every refresh.
         self._fit_budget: FitBudget | None = fit_budget()
+        # GGUF files whose header the layout worker already read or tried to read.
+        self._layout_probed: set[tuple[str, str]] = set()
 
     def _grid_for_tab(self, tab_id: str) -> VerticalScroll:
         """Return (and memoize) the scroll container hosting *tab_id*'s grids.
@@ -1288,14 +1293,39 @@ class CatalogScreen(Screen[None]):
         (remote / unknown size) leave ``fit`` as ``None`` and the card
         renderer omits the chip. Available-memory probe is captured once
         at __init__; if the probe failed, every row falls through chip-less.
+        Reads only cached expert layouts: a row not yet probed gets no offload
+        credit until the layout worker restamps it.
         """
+        cached_layouts = LayoutProbes(get_services().hf_client, cap=0)
         for row in rows:
-            repo, filename = _row_file(row)
-            # No header read here: this runs on the UI thread, so only a kept answer counts.
-            available = available_for_row(
-                self._fit_budget, repo, filename, row.sort_size, fetch=False
-            )
-            row.fit = chip_for_size(row.sort_size, available)
+            layout_of = partial(cached_layouts.layout, *_row_entry_file(row))
+            row.fit = chip_for_size(row.sort_size, self._fit_budget, layout_of)
+        self._probe_layouts_in_background(rows)
+
+    def _probe_layouts_in_background(self, rows: list[LocalCatalogRow]) -> None:
+        """Start a worker that reads the GGUF header of each row the offload room can help."""
+        budget = self._fit_budget
+        if budget is None or not budget.offload_headroom_bytes:
+            return
+        files = {_row_entry_file(row) for row in rows if row.sort_size > 0}
+        files = {f for f in files if is_probeable_file(f[1]) and f not in self._layout_probed}
+        if not files:
+            return
+        self._layout_probed |= files
+        self.run_worker(partial(self._probe_layouts, sorted(files)), thread=True)
+
+    def _probe_layouts(self, files: list[tuple[str, str]]) -> None:
+        """Read the layouts of *files* off the UI thread, then restamp the rows."""
+        probes = LayoutProbes(
+            get_services().hf_client, cap=len(files), deadline_s=_LAYOUT_PROBE_DEADLINE_S
+        )
+        probes.prefetch(files)
+        call_from_thread(self, self._restamp_fit)
+
+    def _restamp_fit(self) -> None:
+        """Rebuild the cached rows so their fit chips read the probed layouts."""
+        self._data_version += 1
+        self._refresh_view()
 
     def _build_rows(self) -> list[LocalCatalogRow]:
         """Build filtered table rows from current data sources."""
@@ -2185,7 +2215,7 @@ class CatalogScreen(Screen[None]):
 
     def _offer_formats(self, model: CatalogModel) -> None:
         """Work out the format rows off the UI thread (a safetensors row reads the Hub)."""
-        rows = format_rows(model, self._fit_budget)
+        rows = format_rows(model, self._fit_budget, LayoutProbes(get_services().hf_client))
         call_from_thread(self, self._pick_format, model, rows)
 
     def _pick_format(self, model: CatalogModel, rows: list[FormatRow]) -> None:

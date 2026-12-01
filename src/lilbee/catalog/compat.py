@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import threading
+import time
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
-from cachetools import TTLCache
 from huggingface_hub import hf_hub_url
 from huggingface_hub.utils import HFValidationError
 
 from lilbee.catalog.header_probe import ExpertLayout, GgufHeader, header_layout, probe_header
+from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.refs import (
     WILDCARD,
     gguf_filename_from_ref,
     hf_repo_from_ref,
+    is_gguf_filename,
     is_native_gguf_shape,
 )
 from lilbee.catalog.types import ModelCompat
@@ -68,32 +72,64 @@ def file_header(hf_repo: str, filename: str) -> GgufHeader:
     return probe_header(url)
 
 
-_LAYOUT_TTL_S = 600
-_LAYOUT_CACHE_SIZE = 512
-_layout_cache: TTLCache[tuple[str, str], ExpertLayout] = TTLCache(
-    maxsize=_LAYOUT_CACHE_SIZE, ttl=_LAYOUT_TTL_S
-)
-_layout_lock = threading.Lock()
+_LAYOUT_PROBE_CAP = 24
+_LAYOUT_PROBE_DEADLINE_S = 10.0
+LAYOUT_PROBE_WORKERS = 8
 
 
-def file_layout(hf_repo: str, filename: str, *, fetch: bool = True) -> ExpertLayout:
-    """Whether one repo file names experts in its GGUF header, UNKNOWN when it cannot be read.
+def is_probeable_file(filename: str) -> bool:
+    """True when *filename* names one concrete GGUF file whose header can be read."""
+    return is_gguf_filename(filename) and WILDCARD not in filename
 
-    A readable answer is kept for a while; an unreadable one is asked again next time.
-    With ``fetch`` off, only a kept answer counts, so the call never touches the network.
+
+class LayoutProbes:
+    """Expert layouts of GGUF files, from the client cache or at most *cap* header probes.
+
+    No probe starts after *deadline_s*. A file that is not read, or is not a concrete
+    GGUF file name, reads UNKNOWN. Every layout read, an unreadable one too, is cached per
+    repo and file name.
     """
-    key = (hf_repo, filename)
-    with _layout_lock:
-        known = _layout_cache.get(key)
-    if known is not None:
-        return known
-    if not fetch:
-        return ExpertLayout.UNKNOWN
-    layout = header_layout(file_header(hf_repo, filename))
-    if layout is not ExpertLayout.UNKNOWN:
-        with _layout_lock:
-            _layout_cache[key] = layout
-    return layout
+
+    def __init__(
+        self,
+        hf_client: HfClient,
+        *,
+        cap: int = _LAYOUT_PROBE_CAP,
+        deadline_s: float = _LAYOUT_PROBE_DEADLINE_S,
+    ) -> None:
+        self._hf_client = hf_client
+        self._probes_left = cap
+        self._deadline = time.monotonic() + deadline_s
+        self._lock = threading.Lock()
+
+    def layout(self, repo: str, filename: str) -> ExpertLayout:
+        """The layout of *filename* in *repo*."""
+        if not is_probeable_file(filename):
+            return ExpertLayout.UNKNOWN
+        cached = self._hf_client.get_cached_layout(repo, filename)
+        if cached is not None:
+            return cached
+        if not self._take_probe():
+            return ExpertLayout.UNKNOWN
+        layout = header_layout(file_header(repo, filename))
+        self._hf_client.cache_layout(repo, filename, layout)
+        return layout
+
+    def of_model(self, model: CatalogModel) -> ExpertLayout:
+        """The layout of the entry file of *model*."""
+        return self.layout(model.hf_repo, model.gguf_filename)
+
+    def prefetch(self, files: Iterable[tuple[str, str]]) -> None:
+        """Read the layout of every (repo, file name) pair, a few probes at a time."""
+        with ThreadPoolExecutor(max_workers=LAYOUT_PROBE_WORKERS) as pool:
+            list(pool.map(lambda pair: self.layout(*pair), dict.fromkeys(files)))
+
+    def _take_probe(self) -> bool:
+        with self._lock:
+            if self._probes_left <= 0 or time.monotonic() > self._deadline:
+                return False
+            self._probes_left -= 1
+            return True
 
 
 def _resolve_blob_url(ref: str) -> str:

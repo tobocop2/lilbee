@@ -3605,7 +3605,8 @@ class TestCatalogBrowseMcp:
         offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
         monkeypatch.setattr("lilbee.mcp_server.fit_budget", lambda: offload)
         monkeypatch.setattr(
-            "lilbee.catalog.compat.file_layout", lambda *_a, **_k: ExpertLayout.DENSE
+            "lilbee.catalog.compat.LayoutProbes.layout",
+            lambda _self, _repo, _file: ExpertLayout.DENSE,
         )
         seen: list[bool] = []
 
