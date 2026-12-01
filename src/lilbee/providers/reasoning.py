@@ -42,8 +42,15 @@ class ThinkTagSplitter:
         return out
 
     def feed_fields(self, reasoning: str, content: str) -> list[SplitItem]:
-        """Take one engine delta: its separate reasoning field first, then its content."""
-        out: list[SplitItem] = [ReasoningDelta(reasoning)] if reasoning else []
+        """Take one engine delta: its separate reasoning field first, then its content.
+
+        Whitespace between the engine's reasoning and the answer is dropped, as
+        it is after a closing tag.
+        """
+        out: list[SplitItem] = []
+        if reasoning:
+            out.append(ReasoningDelta(reasoning))
+            self._skip_space = True
         out.extend(self.feed(content))
         return out
 
@@ -111,8 +118,9 @@ class ThinkTagSplitter:
 def split_think_tags(text: str, *, pseudo: bool = False) -> tuple[tuple[str, ...], str]:
     """Split a whole reply into its reasoning blocks and its answer text.
 
-    Each reasoning block is one part, in order. An unterminated block holds
-    everything after its tag: the model never reached an answer.
+    Each reasoning block is one part, in order, with its outer whitespace
+    removed. An unterminated block holds everything after its tag: the model
+    never reached an answer.
     """
     splitter = ThinkTagSplitter(pseudo=pseudo)
     blocks: list[str] = []
@@ -128,7 +136,22 @@ def split_think_tags(text: str, *, pseudo: bool = False) -> tuple[tuple[str, ...
         else:
             answer.append(item)
             in_block = False
-    return tuple(blocks), "".join(answer)
+    stripped = (block.strip() for block in blocks)
+    return tuple(block for block in stripped if block), "".join(answer)
+
+
+def message_parts(extracted: str, content: str) -> tuple[tuple[str, ...], str]:
+    """A whole reply's reasoning parts and answer text.
+
+    *extracted* is the reasoning the engine reported in its own field. It is the
+    first part, and the whitespace between it and the answer is dropped. Any
+    ``<think>`` block the engine left in *content* adds one part.
+    """
+    inline_parts, answer = split_think_tags(content)
+    own = extracted.strip()
+    if extracted:
+        answer = answer.lstrip()
+    return ((own,) if own else ()) + inline_parts, answer
 
 
 def _could_be_partial(tag: str, buf: str) -> bool:

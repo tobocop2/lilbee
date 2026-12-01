@@ -154,7 +154,7 @@ class TestReasoningModeOnResponse:
             response_id="msg_1",
             mode=ReasoningMode.INLINE,
         )
-        assert body.content == [{"type": "text", "text": "first\n\nsecond\n\nanswer"}]
+        assert body.content == [{"type": "text", "text": "firstsecond\n\nanswer"}]
 
 
 class TestPseudoThinkingStripOnResponse:

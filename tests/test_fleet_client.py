@@ -4101,6 +4101,7 @@ def test_parse_sse_stream_items_skips_malformed_json() -> None:
                 "data: {not json",
                 ThinkTagSplitter(),
                 reasoning_field=LLAMA.request_profile(WorkerRole.CHAT).reasoning_field,
+                lift=True,
             )
         )
         == []
@@ -4116,6 +4117,7 @@ def test_parse_sse_stream_items_skips_empty_choices() -> None:
                 'data: {"choices": []}',
                 ThinkTagSplitter(),
                 reasoning_field=LLAMA.request_profile(WorkerRole.CHAT).reasoning_field,
+                lift=True,
             )
         )
         == []
@@ -4132,6 +4134,7 @@ def test_parse_sse_stream_items_emits_finish_frame_on_length() -> None:
             line,
             ThinkTagSplitter(),
             reasoning_field=LLAMA.request_profile(WorkerRole.CHAT).reasoning_field,
+            lift=True,
         )
     )
     assert items == ["x", StreamFinish(reason=FinishReason.LENGTH)]
@@ -4147,6 +4150,7 @@ def test_parse_sse_stream_items_no_finish_frame_without_reason() -> None:
             line,
             ThinkTagSplitter(),
             reasoning_field=LLAMA.request_profile(WorkerRole.CHAT).reasoning_field,
+            lift=True,
         )
     )
     assert not any(isinstance(i, StreamFinish) for i in items)
@@ -4420,8 +4424,48 @@ def _reasoning_handler(request: httpx.Request) -> httpx.Response:
 def _reasoning_client(handler) -> LlamaServerClient:
     http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
     return LlamaServerClient(
-        "http://gpu0", "m", http=http, profile=LLAMA.request_profile(WorkerRole.CHAT)
+        "http://gpu0",
+        "m",
+        http=http,
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+        lift_reasoning=True,
     )
+
+
+def _plain_client(handler) -> LlamaServerClient:
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
+    return LlamaServerClient(
+        "http://gpu0", "m", http=http, profile=LLAMA.request_profile(WorkerRole.VISION)
+    )
+
+
+def test_a_client_that_does_not_lift_returns_literal_think_tags_as_content() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = "<think>table</think>cell text"
+        body = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+        return httpx.Response(200, json=body)
+
+    result = _plain_client(handler).chat_result([{"role": "user", "content": "q"}])
+    assert result.text == "<think>table</think>cell text"
+    assert result.reasoning == ()
+
+
+def test_a_client_that_does_not_lift_drops_the_reasoning_field_in_a_stream() -> None:
+    items = list(
+        _plain_client(_reasoning_sse_handler).chat_stream_items([{"role": "user", "content": "q"}])
+    )
+    assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == ["4"]
+
+
+def test_chat_result_drops_the_blank_line_after_the_reasoning_field() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        message = {"content": "\n\nThe answer.", "reasoning_content": "\nplan\n"}
+        body = {"choices": [{"message": message, "finish_reason": "stop"}]}
+        return httpx.Response(200, json=body)
+
+    result = _reasoning_client(handler).chat_result([{"role": "user", "content": "q"}])
+    assert result.reasoning == ("plan",)
+    assert result.text == "The answer."
 
 
 def test_chat_result_keeps_reasoning_as_a_part() -> None:

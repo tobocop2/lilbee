@@ -162,3 +162,41 @@ def test_reply_without_reasoning_is_unchanged() -> None:
     with fakes.installed(fake):
         assert _provider().chat(_MESSAGES, model=_MODEL).text == "Pong."
         assert _streamed() == "Pong."
+
+
+def test_non_chat_role_returns_literal_think_tags_untouched() -> None:
+    page = "<think>a table</think>cell text"
+    fake = fakes.FakeSdk()
+    fake.chat_result = fakes.text_response(page)
+    fake.stream_chunks = [fakes.chunk(page[:9]), fakes.chunk(page[9:], finish="stop")]
+    with fakes.installed(fake):
+        provider = _provider()
+        result = provider.chat(_MESSAGES, model=_MODEL, role=WorkerRole.VISION)
+        assert (result.text, result.reasoning) == (page, ())
+        streamed = provider.chat(_MESSAGES, stream=True, model=_MODEL, role=WorkerRole.VISION)
+        assert list(i for i in streamed if isinstance(i, (str, ReasoningDelta))) == [
+            page[:9],
+            page[9:],
+        ]
+
+
+def test_the_blank_line_after_the_engine_reasoning_is_dropped_from_the_answer() -> None:
+    fake = fakes.FakeSdk()
+    fake.chat_result = fakes.text_response("\n\nAnswer", reasoning="plan")
+    fake.stream_chunks = [
+        fakes.chunk(reasoning="plan"),
+        fakes.chunk("\n\n"),
+        fakes.chunk("Answer", finish="stop"),
+    ]
+    with fakes.installed(fake):
+        assert _provider().chat(_MESSAGES, model=_MODEL).text == "Answer"
+        assert _streamed() == "Answer"
+
+
+def test_reasoning_parts_lose_their_outer_whitespace() -> None:
+    fake = fakes.FakeSdk()
+    fake.chat_result = fakes.text_response("<think>\n plan \n</think>\nAnswer", reasoning="\nown\n")
+    with fakes.installed(fake):
+        result = _provider().chat(_MESSAGES, model=_MODEL)
+    assert result.reasoning == ("own", "plan")
+    assert result.text == "Answer"
