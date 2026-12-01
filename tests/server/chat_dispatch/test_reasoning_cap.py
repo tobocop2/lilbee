@@ -516,3 +516,90 @@ class TestCapAwareChat:
             out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=10)
         assert any(isinstance(b, ToolUseBlock) for b in out.content)
         assert out.stop_reason is StopReason.TOOL_USE
+
+
+def _two_part_response(first: str, second: str, *, reasoning_tokens: int = 0) -> CanonicalResponse:
+    """A reasoning-only response whose reasoning is two thinking blocks."""
+    return CanonicalResponse(
+        id="x",
+        model=_MODEL,
+        content=[ThinkingBlock(thinking=first), ThinkingBlock(thinking=second)],
+        stop_reason=StopReason.END_TURN,
+        usage=CanonicalUsage(input_tokens=10, output_tokens=5, reasoning_tokens=reasoning_tokens),
+    )
+
+
+class TestCapBoundaries:
+    """The stop of the capped block, the cut across parts, and the summed reasoning tokens."""
+
+    @pytest.mark.asyncio
+    async def test_the_capped_block_is_stopped_right_after_the_notice(self):
+        async def _first():
+            yield MessageStart(id="m", model=_MODEL)
+            yield ContentBlockStart(index=0, block=TextBlock(text=""))
+            yield ContentBlockDelta(index=0, delta=TextDelta(text="lead-in"))
+            yield ContentBlockStop(index=0)
+            yield ContentBlockStart(index=1, block=ThinkingBlock(thinking=""))
+            yield ContentBlockDelta(index=1, delta=ThinkingDelta(text="x" * 50))
+
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_stream_of("forced answer"),
+        ):
+            events = await _collect(_first(), _request(), cap_chars=10)
+        notice = ContentBlockDelta(
+            index=1, delta=ThinkingDelta(text=CAP_NOTICE_TEMPLATE.format(chars=10))
+        )
+        at = events.index(notice)
+        assert events[at + 1] == ContentBlockStop(index=1)
+        assert events[at + 2] == ContentBlockStart(index=2, block=TextBlock(text=""))
+
+    def test_a_cut_through_several_thinking_parts_spends_the_room_each_part_uses(self):
+        first = _two_part_response("abc", "def")
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat",
+            side_effect=[first, _response("answer")],
+        ):
+            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=4)
+        assert _thinking_of(out) == "abcd" + CAP_NOTICE_TEMPLATE.format(chars=4)
+
+    def test_the_reasoning_tokens_of_both_calls_are_summed(self):
+        import dataclasses
+
+        first = _two_part_response("x" * 100, "", reasoning_tokens=3)
+        second = dataclasses.replace(
+            _response("answer"),
+            usage=CanonicalUsage(input_tokens=1, output_tokens=2, reasoning_tokens=4),
+        )
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat",
+            side_effect=[first, second],
+        ):
+            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=10)
+        assert out.usage.reasoning_tokens == 7
+
+    @pytest.mark.asyncio
+    async def test_the_streamed_reasoning_tokens_of_both_calls_are_summed(self):
+        async def _first():
+            yield MessageStart(id="m", model=_MODEL)
+            yield ContentBlockStart(index=0, block=ThinkingBlock(thinking=""))
+            yield MessageDelta(
+                usage=CanonicalUsage(input_tokens=3, output_tokens=40, reasoning_tokens=3)
+            )
+            yield ContentBlockDelta(index=0, delta=ThinkingDelta(text="x" * 100))
+
+        async def _continuation():
+            yield MessageStart(id="m2", model=_MODEL)
+            yield MessageDelta(
+                stop_reason=StopReason.END_TURN,
+                usage=CanonicalUsage(input_tokens=1, output_tokens=7, reasoning_tokens=4),
+            )
+            yield MessageStop()
+
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_continuation(),
+        ):
+            events = await _collect(_first(), _request(), cap_chars=10)
+        usage = [e.usage for e in events if isinstance(e, MessageDelta) and e.usage][-1]
+        assert usage.reasoning_tokens == 7
