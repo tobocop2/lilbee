@@ -13,6 +13,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import io
+import logging
 import os
 import subprocess
 import sys
@@ -20,6 +21,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from lilbee.runtime._splash_runner import TAKEOVER_BYTE
+
+log = logging.getLogger(__name__)
 
 _SHOW_CURSOR = "\033[?25h"
 
@@ -54,6 +57,9 @@ def _spawn_args(read_fd: int) -> tuple[str, dict[str, Any]]:
     (msvcrt.open_osfhandle in the runner; inherited handles keep their value
     in the child). handle_list restricts inheritance to exactly this handle,
     the same no-leak guarantee pass_fds gives on POSIX.
+
+    The child leaves the terminal's foreground group (a new session on POSIX, a
+    new process group on Windows), so Ctrl+C reaches only the main process.
     """
     if sys.platform == "win32":  # pragma: no cover - Windows-only, covered on the Windows CI leg
         import msvcrt
@@ -62,9 +68,12 @@ def _spawn_args(read_fd: int) -> tuple[str, dict[str, Any]]:
         os.set_handle_inheritable(handle, True)
         startupinfo = subprocess.STARTUPINFO()
         startupinfo.lpAttributeList = {"handle_list": [handle]}
-        return str(handle), {"startupinfo": startupinfo}
+        return str(handle), {
+            "startupinfo": startupinfo,
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP,
+        }
     os.set_inheritable(read_fd, True)
-    return str(read_fd), {"pass_fds": (read_fd,)}
+    return str(read_fd), {"pass_fds": (read_fd,), "start_new_session": True}
 
 
 def start() -> SplashHandle | None:
@@ -104,6 +113,18 @@ def start() -> SplashHandle | None:
     return handle
 
 
+def _reap(process: subprocess.Popen[bytes]) -> None:
+    """Wait for the child, kill it after the timeout, and give up on one that outlives the kill."""
+    try:
+        process.wait(timeout=_STOP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            log.warning("splash child %d outlived SIGKILL and was left", process.pid)
+
+
 def stop(handle: SplashHandle | None) -> None:
     """Stop the splash animation and wait for the subprocess to exit."""
     global _active_handle
@@ -113,11 +134,7 @@ def stop(handle: SplashHandle | None) -> None:
 
     handle.pipe.close()
 
-    try:
-        handle.process.wait(timeout=_STOP_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        handle.process.kill()
-        handle.process.wait(timeout=1.0)
+    _reap(handle.process)
 
     _active_handle = None
 
@@ -145,11 +162,7 @@ def dismiss() -> None:
     # where writing cursor-show would produce a visible artifact.
     _signal_takeover(handle.pipe)
     handle.pipe.close()
-    try:
-        handle.process.wait(timeout=_STOP_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        handle.process.kill()
-        handle.process.wait(timeout=1.0)
+    _reap(handle.process)
 
 
 def _signal_takeover(pipe: io.FileIO) -> None:
