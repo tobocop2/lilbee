@@ -940,11 +940,11 @@ def _tell_listeners(listeners: tuple[Callable[[WorkerRole], None], ...], role: W
 
 
 @functools.lru_cache(maxsize=32)
-def _supports_tools_cached(path_str: str, _mtime_ns: int) -> bool:
-    """Memoised tool-template probe keyed on the GGUF's path + mtime.
+def _supports_tools_cached(path_str: str, _mtime_ns: int, _size: int) -> bool:
+    """Memoised tool-template probe keyed on the GGUF's path, mtime and size.
 
-    The mtime arg participates in the cache key only; a re-quantised file at the
-    same path invalidates automatically because its mtime changes.
+    The mtime and size args participate in the cache key only; a re-quantised file at
+    the same path invalidates automatically because its mtime or size changes.
     """
     from lilbee.providers.gguf_meta import read_gguf_metadata
 
@@ -3354,7 +3354,7 @@ class FleetProvider:
 
         The server parses native tool calls via ``--jinja``; a template that
         declares tools is the signal that the model was trained to emit them.
-        Cached on ``(path, mtime)`` so a tool-bearing chat doesn't re-read the
+        Cached on ``(path, mtime, size)`` so a tool-bearing chat doesn't re-read the
         GGUF header each request; a re-quantised file at the same path
         invalidates because its mtime changes. A model folder has no GGUF
         header, so it passes to its engine, and raises ``NoEngineError`` when
@@ -3371,10 +3371,11 @@ class FleetProvider:
             self._adopt_engine(WorkerRole.CHAT)
             return True
         try:
-            mtime_ns = path.stat().st_mtime_ns
+            stat = path.stat()
+            mtime_ns, size = stat.st_mtime_ns, stat.st_size
         except OSError:
-            mtime_ns = 0
-        return _supports_tools_cached(str(path), mtime_ns)
+            mtime_ns = size = 0
+        return _supports_tools_cached(str(path), mtime_ns, size)
 
     def warm_up_pool(self) -> None:
         """Pre-load every configured role off the caller's thread (idempotent).
