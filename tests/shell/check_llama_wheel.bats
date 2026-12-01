@@ -211,12 +211,14 @@ build() {
   if [ "${RUNNER_OS}" = Windows ]; then docx "${W}/vs-licence.docx"; fi
 }
 
-# The backend library, the five plugins and the runtime of the pin in engines/openvino.env (2026.4.1 installs as 2641).
+# The backend library, the five plugins and the runtime of the pin in engines/openvino.env (2026.4.1 installs as 2641),
+# with the licence that the check asks for when the wheel bundles the runtime.
 openvino_runtime() {
   local plugin
   put "${P}/libggml-openvino.so" 755
   for plugin in intel_cpu intel_gpu intel_npu auto hetero; do put "${P}/libopenvino_${plugin}_plugin.so" 755; done
   put "${P}/libopenvino.so.2641" 755
+  put "${I}/licenses/LICENSE-OpenVINO-Apache-2.0" 644
 }
 
 cuda_licences() {
@@ -686,15 +688,15 @@ fails_without() {  # cell path failed-fragment [later fragment]
 }
 
 @test "a Linux OpenVINO wheel without the OpenVINO backend is refused" {
-  fails_without linux-openvino "${P}/libggml-openvino.so" "libggml-openvino.so" "-name 'libopenvino.so"
+  fails_without linux-openvino "${P}/libggml-openvino.so" "libggml-openvino.so" "-name 'libopenvino.so.*'"
 }
 
 @test "a Linux OpenVINO wheel without the backend library says why it is refused" {
-  fails_without linux-openvino "${P}/libggml-openvino.so" "wheel lacks the OpenVINO backend library libggml-openvino.so" "-name 'libopenvino.so"
+  fails_without linux-openvino "${P}/libggml-openvino.so" "wheel lacks the OpenVINO backend library libggml-openvino.so" "-name 'libopenvino.so.*'"
 }
 
 @test "a Linux OpenVINO wheel with one CPU library is refused" {
-  fails_without linux-openvino "${P}/libggml-cpu-b.so" "-ge 2" "-name 'libopenvino.so"
+  fails_without linux-openvino "${P}/libggml-cpu-b.so" "-ge 2" "-name 'libopenvino.so.*'"
 }
 
 @test "a Linux OpenVINO wheel with an unresolved library is refused" {
@@ -719,7 +721,7 @@ fails_without() {  # cell path failed-fragment [later fragment]
   local plugin
   for plugin in intel_cpu intel_gpu intel_npu auto hetero; do
     echo "plugin: ${plugin}"
-    fails_without linux-openvino "${P}/libopenvino_${plugin}_plugin.so" "wheel lacks the OpenVINO ${plugin} plugin" "-name 'libopenvino.so"
+    fails_without linux-openvino "${P}/libopenvino_${plugin}_plugin.so" "wheel lacks the OpenVINO ${plugin} plugin" "-name 'libopenvino.so.*'"
   done
 }
 
