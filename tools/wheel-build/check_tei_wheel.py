@@ -10,7 +10,8 @@ An expression with MPL-2.0 needs a non-empty SOURCE-MPL-2.0. A router that holds
 A CUDA backend also needs the pinned CUDA version. The check reads the PTX ISA version of each PTX module in
 the router, and refuses an ISA newer than that toolkit writes: a driver loads PTX only if it knows the ISA. It
 decompresses each compressed (zstd or LZ4) PTX entry of a fatbin first, with the zstandard and lz4 packages of
-tei-check-tools.constraints; a compressed entry with no decoder installed is a problem. The nvcc and ptxas
+tei-check-tools.constraints; a compressed entry with no decoder installed is a problem. A fatbin magic with
+a version other than 1, or with sizes that do not fit the router, is chance data and is skipped. The nvcc and ptxas
 strings inside cubins are not PTX and are not read.
 Prints one line for each problem and exits 1, or prints OK.
 """
@@ -35,6 +36,7 @@ TOOLKIT_PTX_ISA = {"12.8": (8, 7), "12.9": (8, 8)}
 FATBIN_MAGIC = b"\x50\xed\x55\xba"
 FATBIN_HEADER = struct.Struct("<4sHHQ")
 """A fatbin container: magic, version, header size, and the size of the entries after the header."""
+FATBIN_VERSION = 1
 FATBIN_ENTRY = struct.Struct("<HHIIIIIIIIIQQQ")
 """A fatbin entry header of 64 bytes: kind, header and padded sizes, payload size, flags, plain size."""
 FATBIN_KIND_PTX = 1
@@ -54,17 +56,29 @@ def _decompress(payload: bytes, size: int) -> bytes:
     return lz4.block.decompress(payload, uncompressed_size=size)
 
 
+def _is_fatbin(router: bytes, at: int) -> bool:
+    """Whether the magic at *at* can start a container: the version field, if it is there, is 1."""
+    version = router[at + 4 : at + 6]
+    return len(version) < 2 or int.from_bytes(version, "little") == FATBIN_VERSION
+
+
 def fatbin_ptx(router: bytes) -> tuple[bytes, list[str]]:
     """The PTX text that the compressed fatbin entries of *router* hold, and each entry that cannot be read."""
     texts: list[bytes] = []
     found: list[str] = []
     at = router.find(FATBIN_MAGIC)
     while at != -1:
+        if not _is_fatbin(router, at):
+            at = router.find(FATBIN_MAGIC, at + 1)
+            continue
         if at + FATBIN_HEADER.size > len(router):
             found.append(FATBIN_CUT)
             break
         _, _, header_size, files_size = FATBIN_HEADER.unpack_from(router, at)
-        cursor, end = at + header_size, min(at + header_size + files_size, len(router))
+        cursor, end = at + header_size, at + header_size + files_size
+        if header_size < FATBIN_HEADER.size or end > len(router):
+            at = router.find(FATBIN_MAGIC, at + 1)
+            continue
         while cursor + FATBIN_ENTRY.size <= end:
             kind, _, entry_header, padded, _, size, _, _, _, _, _, flags, _, uncompressed = (
                 FATBIN_ENTRY.unpack_from(router, cursor)
