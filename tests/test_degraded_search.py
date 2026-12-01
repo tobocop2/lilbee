@@ -12,6 +12,12 @@ from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
 from lilbee.retrieval.query.searcher import Searcher
 from lilbee.retrieval.reasoning import RetrievalNotice
+from lilbee.server.chat_dispatch.canonical import (
+    CanonicalResponse,
+    CanonicalUsage,
+    StopReason,
+    TextBlock,
+)
 from tests.server.conftest import parse_sse_events
 from tests.test_query import (
     _make_result,
@@ -571,16 +577,22 @@ def test_mcp_search_blocks_are_the_indented_json_of_each_row_and_warning():
     assert result.structured_content["result"] is rows
 
 
+_ANSWER = CanonicalResponse(
+    id="m",
+    model="x",
+    content=[TextBlock(text="an answer")],
+    stop_reason=StopReason.END_TURN,
+    usage=CanonicalUsage(input_tokens=0, output_tokens=0),
+)
+
+
 @pytest.mark.parametrize("step", list(STEPS))
 async def test_chat_answer_carries_the_failed_step(mock_svc, step):  # noqa: F811
     from lilbee.server import handlers
 
     patches = _arranged(mock_svc, step)
     try:
-        with (
-            mock.patch("lilbee.server.handlers.rag.dispatch_chat"),
-            mock.patch("lilbee.server.handlers.rag._join_text_blocks", return_value="an answer"),
-        ):
+        with mock.patch("lilbee.server.handlers.rag.dispatch_chat", return_value=_ANSWER):
             result = await handlers.chat(QUESTION, [])
     finally:
         _stop(patches)

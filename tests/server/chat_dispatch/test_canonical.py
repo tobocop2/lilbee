@@ -193,4 +193,3 @@ def test_thinking_parts_keep_their_order_and_one_entry_per_block() -> None:
 
 def test_usage_reasoning_tokens_default_to_zero() -> None:
     assert CanonicalUsage(input_tokens=1, output_tokens=2).reasoning_tokens == 0
-

@@ -92,8 +92,8 @@ class TestPresetKeepsReasoning:
         )
         with fakes.installed(fake):
             result = _provider().chat(_MESSAGES, model=_MODEL)
-        assert result.reasoning == (message["reasoning_content"],)
-        assert result.text == message["content"]
+        assert result.reasoning == (message["reasoning_content"].strip(),)
+        assert result.text == message["content"].lstrip()
 
     def test_stream_chat_yields_the_reasoning_as_deltas(self, name: str) -> None:
         message = _find_message(name)
@@ -107,7 +107,7 @@ class TestPresetKeepsReasoning:
             items = _streamed_items()
         assert items[0] == ReasoningDelta(_slices(message["reasoning_content"])[0])
         assert _streamed_reasoning_of(items) == message["reasoning_content"]
-        assert "".join(i for i in items if isinstance(i, str)) == message["content"]
+        assert "".join(i for i in items if isinstance(i, str)) == message["content"].lstrip()
 
     def test_stream_that_ends_inside_reasoning_has_reasoning_and_no_text(self, name: str) -> None:
         message = _find_message(name)

@@ -195,15 +195,16 @@ class _StreamMapper:
             )
         return None
 
+    def _text_delta(self, delta: TextDelta | ThinkingDelta) -> CompletionsStreamDelta | None:
+        if not delta.text:
+            return None
+        if isinstance(delta, ThinkingDelta) and not self._inline:
+            return CompletionsStreamDelta(reasoning_content=delta.text)
+        return CompletionsStreamDelta(content=delta.text)
+
     def block_delta(self, event: ContentBlockDelta) -> CompletionsStreamDelta | None:
-        if isinstance(event.delta, TextDelta):
-            return CompletionsStreamDelta(content=event.delta.text) if event.delta.text else None
-        if isinstance(event.delta, ThinkingDelta):
-            if not event.delta.text:
-                return None
-            if self._inline:
-                return CompletionsStreamDelta(content=event.delta.text)
-            return CompletionsStreamDelta(reasoning_content=event.delta.text)
+        if isinstance(event.delta, TextDelta | ThinkingDelta):
+            return self._text_delta(event.delta)
         if isinstance(event.delta, ToolUseDelta):
             # A delta for a block we never saw start is a provider quirk, not a
             # server fault; a bare subscript turned it into a KeyError that

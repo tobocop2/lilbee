@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -35,7 +36,7 @@ from lilbee.providers.backends.liter_llm.events import (
     _tool_call_delta,
     _usage,
 )
-from lilbee.providers.base import ProviderError, ProviderErrorKind, ReasoningDelta
+from lilbee.providers.base import ProviderError, ProviderErrorKind, ReasoningDelta, TokenUsage
 from lilbee.providers.local_servers import (
     OLLAMA,
     LocalServerSpec,
@@ -79,6 +80,29 @@ def _item_chunk(item: str | ReasoningDelta) -> StreamChunk:
     if isinstance(item, ReasoningDelta):
         return StreamChunk(content="", reasoning=item.text)
     return StreamChunk(content=item)
+
+
+def _delta_chunks(
+    items: list[str | ReasoningDelta],
+    finish_reason: str | None,
+    tool_call_deltas: tuple[SdkToolCallDelta, ...],
+    usage: TokenUsage | None,
+) -> list[StreamChunk]:
+    """The chunks of one engine delta; finish, tool-call and usage fields ride on the last text."""
+    chunks = [_item_chunk(item) for item in items]
+    if not (finish_reason or tool_call_deltas or usage is not None):
+        return chunks
+    if chunks and not chunks[-1].reasoning:
+        last = replace(
+            chunks[-1], finish_reason=finish_reason, tool_call_deltas=tool_call_deltas, usage=usage
+        )
+        return [*chunks[:-1], last]
+    return [
+        *chunks,
+        StreamChunk(
+            content="", finish_reason=finish_reason, tool_call_deltas=tool_call_deltas, usage=usage
+        ),
+    ]
 
 
 def _message_parts(message: Any) -> tuple[tuple[str, ...], str]:
@@ -225,14 +249,7 @@ class LiterLlmBackend:
                 usage = _usage(chunk.usage) if chunk.usage is not None else None
                 if finish_reason:
                     items += splitter.finish()
-                yield from map(_item_chunk, items)
-                if finish_reason or tool_call_deltas or usage is not None:
-                    yield StreamChunk(
-                        content="",
-                        finish_reason=finish_reason,
-                        tool_call_deltas=tool_call_deltas,
-                        usage=usage,
-                    )
+                yield from _delta_chunks(items, finish_reason, tool_call_deltas, usage)
                 chunk = asyncio_loop.run(_next_chunk(stream))
             yield from map(_item_chunk, splitter.finish())
         except Exception as exc:

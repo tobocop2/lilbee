@@ -1162,6 +1162,7 @@ def _canonical_thinking_stream(thoughts):
         ContentBlockStop(index=0),
         MessageStop(),
     ]
+
     async def _gen():
         for ev in events:
             yield ev

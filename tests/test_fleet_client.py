@@ -3723,9 +3723,7 @@ def _unterminated_reasoning_sse_handler(request: httpx.Request) -> httpx.Respons
 def test_chat_stream_items_unterminated_reasoning_has_no_answer_text() -> None:
     c = _reasoning_client(_unterminated_reasoning_sse_handler)
     items = list(c.chat_stream_items([{"role": "user", "content": "q"}]))
-    assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == [
-        ReasoningDelta("endless")
-    ]
+    assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == [ReasoningDelta("endless")]
 
 
 def test_chat_stream_items_splits_think_tags_split_across_chunks() -> None:

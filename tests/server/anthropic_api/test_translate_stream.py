@@ -236,6 +236,24 @@ async def test_an_empty_delta_opens_no_block():
     assert _types(pairs) == ["message_start", "message_delta", "message_stop"]
 
 
+@pytest.mark.asyncio
+async def test_a_stream_that_ends_inside_a_text_block_closes_it_before_the_stop():
+    """The provider sent no message delta: the open block still closes, and message_stop is last."""
+    pairs = await _drain(
+        [
+            ContentBlockStart(index=0, block=TextBlock(text="")),
+            ContentBlockDelta(index=0, delta=TextDelta(text="hi")),
+        ]
+    )
+    assert _types(pairs) == [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_stop",
+    ]
+
+
 def _thinking_stream():
     return [
         ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
