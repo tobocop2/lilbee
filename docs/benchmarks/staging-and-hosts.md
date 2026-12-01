@@ -9,13 +9,11 @@ page gives the steps that produced them.
 
 ## What the repository provides
 
-The repository has no script that builds the corpus, no script that sends the
-queries, and no script that writes the run file. The steps below use the `lilbee`
-commands and the official scorers. Steps 3 and 6 name the work that you do by
-hand today: the staging script is tracked in
-[#1599](https://github.com/tobocop2/lilbee/issues/1599), and the query runner in
-[#1600](https://github.com/tobocop2/lilbee/issues/1600). The host memory, the
-index disk size and the missing run times are tracked in
+The repository has two scripts: `tools/msmarco_stage.py` builds the corpus, and
+`tools/msmarco_run.py` sends the queries and writes the run files. Both use
+[ir_datasets](https://ir-datasets.com/) for the collection, the queries and the
+judgments, and `uv run` installs it for you. The host memory, the index disk
+size and the missing run times are tracked in
 [#1601](https://github.com/tobocop2/lilbee/issues/1601).
 
 ## Step 1: Choose the host
@@ -54,14 +52,16 @@ lilbee --version
 
 ## Step 3: Stage the corpus
 
-Get the MS MARCO passage collection, `msmarco-passage`, from its public source.
-Write each passage to its own file. Use the passage id as the file name, with
-the `.txt` extension. The repository has no script for this step
-([#1599](https://github.com/tobocop2/lilbee/issues/1599)).
+Stage the MS MARCO passage collection, `msmarco-passage`, with the script:
 
-Put the files in buckets of 1,000. The bucket name is the passage id divided by
-1,000 (whole number), padded to five digits. Passage 6949140 goes to
-`06949/6949140.txt`.
+```bash
+uv run tools/msmarco_stage.py <target-folder>
+```
+
+The script writes each passage to its own file, with the passage id as the file
+name and the `.txt` extension. It puts the files in buckets of 1,000. The bucket
+name is the passage id divided by 1,000 (whole number), padded to five digits.
+Passage 6949140 goes to `06949/6949140.txt`. The script prints the file count.
 
 The file name matters. A run file names each result by its passage id, and the
 scorers join on that id. If the names do not match the judgments, every metric
@@ -78,9 +78,9 @@ lilbee init
 `lilbee init` creates `.lilbee/documents/` and `.lilbee/data/`. Copy the buckets
 into `.lilbee/documents/`.
 
-For the retrieval run, also get the `msmarco-passage/dev/small` queries and
-judgments: 6,980 queries and 7,437 judgments. Keep them outside the
-`documents/` folder.
+The query script reads the `msmarco-passage/dev/small` queries and judgments
+(6,980 queries and 7,437 judgments) from ir_datasets in step 6. Keep any copy
+outside the `documents/` folder.
 
 ## Step 4: Select the models
 
@@ -150,13 +150,23 @@ For one query, the command is:
 lilbee --json search "vec: <query text>" --top-k 100
 ```
 
-The JSON output has a `results` list. Each result has a `source` field. Remove
-the bucket folder and the extension from `source` to get the passage id.
+The JSON output has a `results` list. Each result has a `source` field. The
+bucket folder and the extension of `source` give the passage id.
 
-The repository has no loop for this step
-([#1600](https://github.com/tobocop2/lilbee/issues/1600)). Write the loop outside the repository.
-For each query, write the lines of a TREC run file: query id, `Q0`, passage id,
-rank, score, run name. Compress the file with `gzip`.
+Run the script in the knowledge base folder:
+
+```bash
+uv run tools/msmarco_run.py <out-dir>
+```
+
+For each query and each arm, the script calls the command above. It writes the
+TREC run file lines (query id, `Q0`, passage id, rank, score, run name) to
+`run.vec.trec.gz` and `run.rerank.trec.gz`. A passage that returns more than one
+chunk keeps its first row only. The rows stay in the order that `lilbee search`
+returns them, and the score column is 1 divided by the rank, so a scorer that
+sorts by score sees the order of the product. Add `--limit <n>` to use the first
+`n` queries. Add `--score` to print MRR@10 of each run, computed by ir_measures.
+The repository tests check the MRR@10 call only where ir_measures is installed.
 
 The `--top-k` option stops at 100. A larger value gives 100 results.
 
