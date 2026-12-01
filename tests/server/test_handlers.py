@@ -805,6 +805,26 @@ class TestRestChatOptions:
         assert (req.repeat_penalty, req.seed) == (1.7, 3)
         assert (req.frequency_penalty, req.presence_penalty) == (0.5, 0.25)
 
+    def test_system_roles_top_p_top_k_and_stop_reach_the_canonical_request(self):
+        from lilbee.server.chat_dispatch.canonical import CanonicalMessage
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        req = _build_canonical_request(
+            [
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+            ],
+            {"top_p": 0.42, "top_k": 7, "stop": ["END", "STOP"]},
+        )
+        assert req.system == "be brief"
+        assert req.messages == [
+            CanonicalMessage.from_string(role="user", text="hi"),
+            CanonicalMessage.from_string(role="assistant", text="hello"),
+        ]
+        assert (req.top_p, req.top_k) == (0.42, 7)
+        assert req.stop == ["END", "STOP"]
+
     def test_the_canonical_request_holds_no_user_setting(self, monkeypatch):
         from lilbee.core.config import cfg
         from lilbee.server.handlers.rag import _build_canonical_request
