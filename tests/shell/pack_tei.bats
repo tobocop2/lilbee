@@ -45,7 +45,7 @@ setup() {
   export QEMU_LOG="${BATS_TEST_TMPDIR}/qemu.log" ROUTER_LOG="${BATS_TEST_TMPDIR}/router.log" ROUTER_FAIL=
   export STEP_LOG="${BATS_TEST_TMPDIR}/step.log" TMPDIR="${BATS_TEST_TMPDIR}/tmp/"
   export TEI_REPO="${BATS_TEST_TMPDIR}/tei-origin" TEI_TAG=v1.9.4 RUSTC_VERSION=1.92.0 WHEEL_VERSION=1.9.4 BUILD_NUMBER=2
-  export CUDA_VERSION=12.9.1 CUDA_PACKAGE_SUFFIX=12-9 CUDA_CC= BACKEND=cpu PLATFORM=manylinux_2_34_x86_64
+  export CUDA_VERSION=12.8.1 CUDA_PACKAGE_SUFFIX=12-8 CUDA_CC= BACKEND=cpu PLATFORM=manylinux_2_34_x86_64
   export MANYLINUX_IMAGE=quay.io/pypa/x@sha256:abc RUNNER_OS=Linux OUT="${BATS_TEST_TMPDIR}/packs-out"
   export PIP_NO_INDEX=1 PIP_FIND_LINKS="${BATS_TEST_TMPDIR}/wheels" PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_CONFIG_FILE=/dev/null
   unset SOURCE_DATE_EPOCH EMULATE_CPU STUB_DIR PIP_CONSTRAINT PIP_REQUIRE_HASHES CARGO_HOME RUSTFLAGS
@@ -316,6 +316,15 @@ only_venv_python() {  # call...
     [ "$status" -eq 1 ]
     [[ "$output" == *"licen"* ]]
   done
+  [ ! -e "${OUT}" ]
+  [ ! -e "${ROUTER_LOG}" ]
+}
+
+@test "a CUDA router with PTX newer than its toolkit writes is refused" {
+  cuda
+  WHEEL_PTX_ISA=9.0 run bash "${SCRIPT}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"PTX of ISA 9.0, above ISA 8.7 of CUDA 12.8"* ]]
   [ ! -e "${OUT}" ]
   [ ! -e "${ROUTER_LOG}" ]
 }

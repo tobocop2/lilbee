@@ -159,7 +159,7 @@ main() {
   cp out/license-expression.txt wheel/
   wheel="$(ls wheel/*.whl)"
   check_tag "${wheel}"
-  python tools/wheel-build/check_tei_wheel.py "${wheel}" "${BACKEND}" wheel/license-expression.txt
+  python tools/wheel-build/check_tei_wheel.py "${wheel}" "${BACKEND}" wheel/license-expression.txt "${CUDA_VERSION:-}"
   start_router "${wheel}"
   # Only a wheel that passed its checks reaches the output folder.
   mkdir -p "${OUT}"
