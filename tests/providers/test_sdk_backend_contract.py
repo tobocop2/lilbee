@@ -1390,16 +1390,16 @@ class TestStreamChunkShape:
     def test_text_held_for_a_partial_tag_rides_on_the_finish_chunk(
         self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
     ) -> None:
-        sdk.stream_chunks = [fakes.chunk("ab<th", finish="stop")]
+        sdk.stream_chunks = [fakes.chunk("ab"), fakes.chunk("<th", finish="stop")]
         chunks = list(backend.complete_stream(_completion_request()))
-        assert [(c.content, c.finish_reason) for c in chunks] == [("ab<th", "stop")]
+        assert [(c.content, c.finish_reason) for c in chunks] == [("ab", None), ("<th", "stop")]
 
     def test_text_held_for_a_partial_tag_comes_out_when_the_stream_ends_without_a_finish(
         self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
     ) -> None:
-        sdk.stream_chunks = [fakes.chunk("ab<th")]
+        sdk.stream_chunks = [fakes.chunk("ab"), fakes.chunk("<th")]
         chunks = list(backend.complete_stream(_completion_request()))
-        assert [(c.content, c.finish_reason) for c in chunks] == [("ab<th", None)]
+        assert [(c.content, c.finish_reason) for c in chunks] == [("ab", None), ("<th", None)]
 
     def test_a_delta_with_reasoning_content_and_finish_keeps_all_three(
         self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
