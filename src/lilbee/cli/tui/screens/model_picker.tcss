@@ -5,7 +5,7 @@ ModelPickerModal {
 
 #picker-root {
     width: 80%;
-    height: 80%;
+    height: auto;
     max-width: 90;
     max-height: 30;
     background: $surface;
@@ -26,12 +26,18 @@ ModelPickerModal {
 }
 
 #picker-list {
-    height: 1fr;
+    height: auto;
+    max-height: 100%;
     border: solid $surface-lighten-2;
+}
+
+/* Docked, so the list gives up its rows and the footer and Cancel stay in view. */
+#picker-footer {
+    dock: bottom;
+    height: 1;
 }
 
 #picker-hint {
     height: 1;
     color: $text-muted;
-    padding: 1 0 0 0;
 }
