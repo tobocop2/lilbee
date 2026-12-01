@@ -23,6 +23,7 @@ from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_st
 from lilbee.catalog.compat import classify
 from lilbee.catalog.content import is_safety_stripped
 from lilbee.catalog.formats import formats_from_tags, hf_listing_params, select_files
+from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import (
     CatalogModel,
     HfGgufMeta,
@@ -378,6 +379,7 @@ class HfClient:
         self._cache: dict[str, tuple[float, HfPage]] = {}
         self._cache_lock = threading.Lock()
         self._arch_cache: dict[str, str] = {}
+        self._layout_cache: dict[tuple[str, str], ExpertLayout] = {}
         self._engine_cache: dict[str, tuple[float, list[CatalogModel]]] = {}
         # A source that never warned reads as -inf, not 0.0: on a freshly booted machine
         # ``time.monotonic()`` can be smaller than the window, which would push the first
@@ -391,6 +393,14 @@ class HfClient:
     def cache_arch(self, ref: str, architecture: str) -> None:
         """Record *architecture* for *ref* in the per-instance cache."""
         self._arch_cache[ref] = architecture
+
+    def get_cached_layout(self, repo: str, filename: str) -> ExpertLayout | None:
+        """The cached expert layout of *filename* in *repo*, or None if not cached."""
+        return self._layout_cache.get((repo, filename))
+
+    def cache_layout(self, repo: str, filename: str, layout: ExpertLayout) -> None:
+        """Record the expert *layout* of *filename* in *repo*."""
+        self._layout_cache[(repo, filename)] = layout
 
     def _page_engine(self, fmt: ModelFormat) -> EngineAdapter | None:
         """The engine for the verdict on a page: only GGUF rows get one.
