@@ -261,23 +261,19 @@ def repo_has_mmproj(hf_repo: str) -> bool:
 
     A projector sibling marks the repo's model as a vision loader regardless of
     its text architecture or name; mainstream VL repos (Qwen-VL, InternVL,
-    gemma-3) match no vision name pattern. Fails open to False (any
-    error: the probe is advisory) so an offline pull degrades to name-based
-    classification.
+    gemma-3) match no vision name pattern. A good answer is kept for the process.
+    A failed Hub read raises, so the cache keeps nothing for it and the caller
+    decides what an unreadable repo means.
     """
     from huggingface_hub import HfApi
 
     from lilbee.catalog.refs import DEFAULT_MMPROJ_PATTERN
 
-    try:
-        siblings = HfApi(token=hf_token()).model_info(hf_repo).siblings or []
-    except Exception as exc:
-        log.debug("mmproj sibling probe failed for %s: %s", hf_repo, exc)
-        return False
+    siblings = HfApi(token=hf_token()).model_info(hf_repo).siblings or []
     return any(fnmatch.fnmatch(s.rfilename, DEFAULT_MMPROJ_PATTERN) for s in siblings)
 
 
-_HUB_READ_ERRORS = (
+HUB_READ_ERRORS = (
     httpx2.HTTPError,
     OSError,
     AttributeError,
@@ -297,7 +293,7 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
         info = HfApi().model_info(repo, expand=["safetensors"], token=token)
         counts = info.safetensors.parameters if info.safetensors else {}
         return {str(dtype): count for dtype, count in counts.items()}
-    except _HUB_READ_ERRORS as exc:
+    except HUB_READ_ERRORS as exc:
         log.debug("No safetensors figures for %s: %s", repo, exc)
         return {}
 
@@ -313,7 +309,7 @@ def read_model_config(repo: str, *, token: HfToken = None) -> dict[str, Any] | N
         )
         hf_raise_for_status(resp)
         config = resp.json()
-    except _HUB_READ_ERRORS as exc:
+    except HUB_READ_ERRORS as exc:
         log.debug("No config.json for %s: %s", repo, exc)
         return None
     return config if isinstance(config, dict) else None
