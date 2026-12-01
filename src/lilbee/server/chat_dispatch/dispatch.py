@@ -590,6 +590,8 @@ def _sampler_options(req: CanonicalChatRequest) -> dict[str, Any]:
         out["top_p"] = req.top_p
     if req.top_k is not None:
         out["top_k"] = req.top_k
+    if req.min_p is not None:
+        out["min_p"] = req.min_p
     if req.max_tokens is not None:
         out["num_predict"] = req.max_tokens
     if req.seed is not None:

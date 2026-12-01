@@ -32,6 +32,15 @@ class TestGenerationOptionsMerge:
         cfg.num_ctx = 4096
         assert cfg.generation_options() == {"temperature": 0.3, "num_ctx": 4096}
 
+    def test_unset_repeat_penalty_is_not_sent(self):
+        assert "repeat_penalty" not in cfg.generation_options(temperature=0.5)
+
+    def test_request_min_p_survives_the_option_filter_into_the_merge(self):
+        from lilbee.providers.base import filter_options
+
+        merged = cfg.generation_options(**filter_options({"min_p": 0.5, "api_key": "x"}))
+        assert merged == {"min_p": 0.5}
+
     def test_per_call_overrides_win(self):
         cfg.temperature = 0.3
         assert cfg.generation_options(temperature=1.0)["temperature"] == 1.0
