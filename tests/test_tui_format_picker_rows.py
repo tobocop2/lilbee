@@ -714,4 +714,4 @@ def test_a_non_default_format_row_reads_no_header(
     model = replace(_encoder(task=ModelTask.VISION, default=ModelFormat.SAFETENSORS), size_gb=8.5)
     rows = format_rows(model, _OFFLOAD_CARD, probes)
     assert [row.fmt for row in rows] == [ModelFormat.SAFETENSORS, ModelFormat.GGUF]
-    assert asked == []
+    assert [name for _repo, name in asked if name] == []

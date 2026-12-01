@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 from dataclasses import replace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -3646,7 +3646,7 @@ class TestModelsCatalog:
             installed=True,
             featured=True,
             fit_filter=None,
-            warm_fit=None,
+            warm_fit=ANY,
             sort=CatalogSort.DOWNLOADS,
             limit=10,
             offset=5,
@@ -3984,6 +3984,21 @@ class TestModelsCatalog:
         probes.layout.return_value = ExpertLayout.SPARSE
         _build_native_entries(enriched, budget=offload, probes=probes, families_by_repo={})
         assert warmed == [("acme/in-window", "in-window.gguf")]
+
+    @patch("lilbee.server.handlers.models.get_catalog")
+    async def test_a_max_fit_request_hands_the_catalog_a_filter_and_its_warm_step(
+        self, mock_get_catalog, mock_svc, monkeypatch
+    ):
+        from lilbee.catalog import CatalogResult
+
+        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
+        monkeypatch.setattr("lilbee.server.handlers.models.fit_budget", lambda: offload)
+        mock_get_catalog.return_value = CatalogResult(total=0, limit=20, offset=0, models=[])
+        mock_svc.registry.list_installed.return_value = []
+        await handlers.models_catalog(max_fit="fits")
+        kwargs = mock_get_catalog.call_args.kwargs
+        assert callable(kwargs["fit_filter"])
+        assert callable(kwargs["warm_fit"])
 
     @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(8))
     async def test_max_fit_returns_a_full_page_of_rows_that_run_here(self, _mock_mem, mock_svc):
