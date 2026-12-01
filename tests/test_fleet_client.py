@@ -30,6 +30,7 @@ from lilbee.providers.base import (
     FinishReason,
     ProviderError,
     ProviderErrorKind,
+    ReasoningDelta,
     StreamFinish,
     StructuredOutputRefusedError,
     TokenUsage,
@@ -56,7 +57,7 @@ from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.engines.mistral import MISTRAL
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.rerank_pair import RerankPair
-from lilbee.providers.reasoning import ThinkInliner
+from lilbee.providers.reasoning import ThinkTagSplitter
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -4098,7 +4099,7 @@ def test_parse_sse_stream_items_skips_malformed_json() -> None:
         list(
             _parse_sse_stream_items(
                 "data: {not json",
-                ThinkInliner(enabled=True),
+                ThinkTagSplitter(),
                 reasoning_field=LLAMA.request_profile(WorkerRole.CHAT).reasoning_field,
             )
         )
@@ -4113,7 +4114,7 @@ def test_parse_sse_stream_items_skips_empty_choices() -> None:
         list(
             _parse_sse_stream_items(
                 'data: {"choices": []}',
-                ThinkInliner(enabled=True),
+                ThinkTagSplitter(),
                 reasoning_field=LLAMA.request_profile(WorkerRole.CHAT).reasoning_field,
             )
         )
@@ -4129,7 +4130,7 @@ def test_parse_sse_stream_items_emits_finish_frame_on_length() -> None:
     items = list(
         _parse_sse_stream_items(
             line,
-            ThinkInliner(enabled=True),
+            ThinkTagSplitter(),
             reasoning_field=LLAMA.request_profile(WorkerRole.CHAT).reasoning_field,
         )
     )
@@ -4144,7 +4145,7 @@ def test_parse_sse_stream_items_no_finish_frame_without_reason() -> None:
     items = list(
         _parse_sse_stream_items(
             line,
-            ThinkInliner(enabled=True),
+            ThinkTagSplitter(),
             reasoning_field=LLAMA.request_profile(WorkerRole.CHAT).reasoning_field,
         )
     )
@@ -4399,37 +4400,6 @@ def test_chat_forwards_per_request_timeout() -> None:
     assert seen["timeout"] == {"connect": 7.5, "read": 7.5, "write": 7.5, "pool": 7.5}
 
 
-class TestThinkInliner:
-    def test_wraps_reasoning_then_content(self) -> None:
-        inliner = ThinkInliner(enabled=True)
-        out = (
-            inliner.feed("step one", "")
-            + inliner.feed(" step two", "")
-            + inliner.feed("", "answer")
-        )
-        out += inliner.finish()
-        assert out == "<think>step one step two</think>answer"
-
-    def test_mixed_delta_carries_both(self) -> None:
-        inliner = ThinkInliner(enabled=True)
-        assert inliner.feed("thought", "answer") == "<think>thought</think>answer"
-
-    def test_unterminated_reasoning_closed_at_finish(self) -> None:
-        inliner = ThinkInliner(enabled=True)
-        out = inliner.feed("endless thought", "") + inliner.finish()
-        assert out == "<think>endless thought</think>"
-
-    def test_disabled_drops_reasoning_and_passes_content(self) -> None:
-        inliner = ThinkInliner(enabled=False)
-        assert inliner.feed("secret reasoning", "ocr text") == "ocr text"
-        assert inliner.finish() == ""
-
-    def test_no_reasoning_passthrough(self) -> None:
-        inliner = ThinkInliner(enabled=True)
-        assert inliner.feed("", "plain") == "plain"
-        assert inliner.finish() == ""
-
-
 def _reasoning_handler(request: httpx.Request) -> httpx.Response:
     return httpx.Response(
         200,
@@ -4447,25 +4417,33 @@ def _reasoning_handler(request: httpx.Request) -> httpx.Response:
     )
 
 
-def test_chat_result_inlines_reasoning_for_chat_clients() -> None:
-    http = httpx.Client(transport=httpx.MockTransport(_reasoning_handler), base_url="http://gpu0")
-    c = LlamaServerClient(
-        "http://gpu0",
-        "m",
-        http=http,
-        inline_reasoning=True,
-        profile=LLAMA.request_profile(WorkerRole.CHAT),
-    )
-    result = c.chat_result([{"role": "user", "content": "q"}])
-    assert result.text == "<think>Let me think.</think>The answer."
-
-
-def test_chat_result_drops_reasoning_when_disabled() -> None:
-    http = httpx.Client(transport=httpx.MockTransport(_reasoning_handler), base_url="http://gpu0")
-    c = LlamaServerClient(
+def _reasoning_client(handler) -> LlamaServerClient:
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
+    return LlamaServerClient(
         "http://gpu0", "m", http=http, profile=LLAMA.request_profile(WorkerRole.CHAT)
     )
-    assert c.chat_result([{"role": "user", "content": "q"}]).text == "The answer."
+
+
+def test_chat_result_keeps_reasoning_as_a_part() -> None:
+    result = _reasoning_client(_reasoning_handler).chat_result([{"role": "user", "content": "q"}])
+    assert result.text == "The answer."
+    assert result.reasoning == ("Let me think.",)
+
+
+def test_chat_result_splits_inline_think_tags_into_parts() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = "<think>first</think>mid<think>second</think>The answer."
+        body = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+        return httpx.Response(200, json=body)
+
+    result = _reasoning_client(handler).chat_result([{"role": "user", "content": "q"}])
+    assert result.reasoning == ("first", "second")
+    assert result.text == "midThe answer."
+
+
+def test_chat_str_return_is_content_only() -> None:
+    out = _reasoning_client(_reasoning_handler).chat([{"role": "user", "content": "q"}])
+    assert out == "The answer."
 
 
 def _reasoning_sse_handler(request: httpx.Request) -> httpx.Response:
@@ -4478,19 +4456,20 @@ def _reasoning_sse_handler(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, content=lines.encode())
 
 
-def test_chat_stream_inlines_reasoning_deltas() -> None:
-    http = httpx.Client(
-        transport=httpx.MockTransport(_reasoning_sse_handler), base_url="http://gpu0"
-    )
-    c = LlamaServerClient(
-        "http://gpu0",
-        "m",
-        http=http,
-        inline_reasoning=True,
-        profile=LLAMA.request_profile(WorkerRole.CHAT),
-    )
+def test_chat_stream_str_path_carries_no_reasoning() -> None:
+    c = _reasoning_client(_reasoning_sse_handler)
     text = "".join(c.chat([{"role": "user", "content": "2+2?"}], stream=True))
-    assert text == "<think>hmm ok</think>4"
+    assert text == "4"
+
+
+def test_chat_stream_items_yields_reasoning_deltas_then_text() -> None:
+    c = _reasoning_client(_reasoning_sse_handler)
+    items = [i for i in c.chat_stream_items([{"role": "user", "content": "2+2?"}])]
+    assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == [
+        ReasoningDelta("hmm "),
+        ReasoningDelta("ok"),
+        "4",
+    ]
 
 
 def _unterminated_reasoning_sse_handler(request: httpx.Request) -> httpx.Response:
@@ -4499,35 +4478,72 @@ def _unterminated_reasoning_sse_handler(request: httpx.Request) -> httpx.Respons
     return httpx.Response(200, content=lines.encode())
 
 
-def test_chat_stream_closes_unterminated_reasoning() -> None:
-    http = httpx.Client(
-        transport=httpx.MockTransport(_unterminated_reasoning_sse_handler), base_url="http://gpu0"
-    )
-    c = LlamaServerClient(
-        "http://gpu0",
-        "m",
-        http=http,
-        inline_reasoning=True,
-        profile=LLAMA.request_profile(WorkerRole.CHAT),
-    )
-    text = "".join(c.chat([{"role": "user", "content": "q"}], stream=True))
-    assert text == "<think>endless</think>"
-
-
-def test_chat_stream_items_closes_unterminated_reasoning() -> None:
-    http = httpx.Client(
-        transport=httpx.MockTransport(_unterminated_reasoning_sse_handler), base_url="http://gpu0"
-    )
-    c = LlamaServerClient(
-        "http://gpu0",
-        "m",
-        http=http,
-        inline_reasoning=True,
-        profile=LLAMA.request_profile(WorkerRole.CHAT),
-    )
+def test_chat_stream_items_unterminated_reasoning_has_no_answer_text() -> None:
+    c = _reasoning_client(_unterminated_reasoning_sse_handler)
     items = list(c.chat_stream_items([{"role": "user", "content": "q"}]))
-    text = "".join(i for i in items if isinstance(i, str))
-    assert text == "<think>endless</think>"
+    assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == [
+        ReasoningDelta("endless")
+    ]
+
+
+def test_chat_stream_items_splits_think_tags_split_across_chunks() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        lines = (
+            'data: {"choices":[{"delta":{"content":"<thi"}}]}\n\n'
+            'data: {"choices":[{"delta":{"content":"nk>plan</think>ans"}}]}\n\n'
+            'data: {"choices":[{"delta":{"content":"wer"}}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, content=lines.encode())
+
+    items = list(_reasoning_client(handler).chat_stream_items([{"role": "user", "content": "q"}]))
+    parts = [i for i in items if isinstance(i, (str, ReasoningDelta))]
+    assert "".join(i.text for i in parts if isinstance(i, ReasoningDelta)) == "plan"
+    assert "".join(i for i in parts if isinstance(i, str)) == "answer"
+
+
+def test_chat_result_usage_keeps_the_reasoning_token_count() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 5,
+                "completion_tokens": 30,
+                "completion_tokens_details": {"reasoning_tokens": 22},
+            },
+        }
+        return httpx.Response(200, json=body)
+
+    result = _reasoning_client(handler).chat_result([{"role": "user", "content": "q"}])
+    assert result.usage.reasoning_tokens == 22
+    assert result.usage.completion_tokens == 30
+
+
+def test_chat_result_usage_reasoning_tokens_default_to_zero_when_the_engine_omits_them() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 3},
+        }
+        return httpx.Response(200, json=body)
+
+    result = _reasoning_client(handler).chat_result([{"role": "user", "content": "q"}])
+    assert result.usage.reasoning_tokens == 0
+
+
+def test_stream_usage_frame_keeps_the_reasoning_token_count() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        lines = (
+            'data: {"choices":[{"delta":{"content":"4"}}]}\n\n'
+            'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":9,'
+            '"completion_tokens_details":{"reasoning_tokens":7}}}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, content=lines.encode())
+
+    items = list(_reasoning_client(handler).chat_stream_items([{"role": "user", "content": "q"}]))
+    usage = [i for i in items if isinstance(i, TokenUsage)]
+    assert [u.reasoning_tokens for u in usage] == [7]
 
 
 def _streamed_body_handler(request: httpx.Request) -> httpx.Response:

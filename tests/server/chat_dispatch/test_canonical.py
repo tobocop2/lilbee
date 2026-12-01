@@ -19,6 +19,7 @@ from lilbee.server.chat_dispatch.canonical import (
     ImageMediaType,
     StopReason,
     TextBlock,
+    ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
     has_images,
@@ -27,6 +28,8 @@ from lilbee.server.chat_dispatch.canonical import (
     images_dropped_response_headers,
     require_content_beside_images,
     strip_images,
+    text_of,
+    thinking_parts_of,
 )
 
 
@@ -275,3 +278,22 @@ def test_a_tool_result_with_no_content_is_not_content_beside_dropped_images() ->
     )
     with pytest.raises(ValueError, match="holds only image content"):
         require_content_beside_images(req)
+
+
+def test_thinking_block_keeps_its_text_apart_from_the_answer() -> None:
+    blocks = [ThinkingBlock(thinking="plan"), TextBlock(text="answer"), TextBlock(text=" more")]
+    assert thinking_parts_of(blocks) == ["plan"]
+    assert text_of(blocks) == "answer more"
+
+
+def test_thinking_parts_keep_their_order_and_one_entry_per_block() -> None:
+    blocks = [
+        ThinkingBlock(thinking="a"),
+        TextBlock(text="x"),
+        ThinkingBlock(thinking="b"),
+    ]
+    assert thinking_parts_of(blocks) == ["a", "b"]
+
+
+def test_usage_reasoning_tokens_default_to_zero() -> None:
+    assert CanonicalUsage(input_tokens=1, output_tokens=2).reasoning_tokens == 0

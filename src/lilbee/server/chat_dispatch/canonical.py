@@ -25,6 +25,14 @@ class TextBlock:
 
 
 @dataclass(frozen=True)
+class ThinkingBlock:
+    """One block of the model's reasoning, kept apart from the answer text."""
+
+    thinking: str
+    type: Literal["thinking"] = "thinking"
+
+
+@dataclass(frozen=True)
 class ToolUseBlock:
     """Assistant-emitted tool invocation with parsed JSON arguments."""
 
@@ -62,7 +70,7 @@ class ImageBlock:
     type: Literal["image"] = "image"
 
 
-ContentBlock = TextBlock | ToolUseBlock | ToolResultBlock | ImageBlock
+ContentBlock = TextBlock | ThinkingBlock | ToolUseBlock | ToolResultBlock | ImageBlock
 
 
 def image_block(media_type: str | None, data: str | None) -> ImageBlock:
@@ -183,6 +191,16 @@ def images_dropped_response_headers(req: CanonicalChatRequest) -> dict[str, str]
     return {**images_dropped_headers(req), IMAGES_DROPPED_REASON_HEADER: IMAGES_DROPPED_REASON}
 
 
+def text_of(blocks: list[ContentBlock]) -> str:
+    """The answer text of *blocks*: every text block joined, thinking and tool blocks left out."""
+    return "".join(b.text for b in blocks if isinstance(b, TextBlock))
+
+
+def thinking_parts_of(blocks: list[ContentBlock]) -> list[str]:
+    """The reasoning of *blocks*, one entry per thinking block, in order."""
+    return [b.thinking for b in blocks if isinstance(b, ThinkingBlock)]
+
+
 def _blocks_carry_content(blocks: list[ContentBlock]) -> bool:
     for block in blocks:
         if isinstance(block, TextBlock) and block.text:
@@ -230,6 +248,8 @@ class CanonicalUsage:
     output_tokens: int
     # Prompt tokens served from the engine's cache, a subset of input_tokens.
     cached_input_tokens: int = 0
+    # Output tokens the engine spent on reasoning, a subset of output_tokens.
+    reasoning_tokens: int = 0
 
     @property
     def uncached_input_tokens(self) -> int:
@@ -287,6 +307,13 @@ class TextDelta:
 
 
 @dataclass(frozen=True)
+class ThinkingDelta:
+    """One reasoning delta within an open thinking block."""
+
+    text: str
+
+
+@dataclass(frozen=True)
 class ToolUseDelta:
     """Accumulating JSON fragment within an open tool-use block."""
 
@@ -298,7 +325,7 @@ class ContentBlockDelta:
     """Delta payload routed to the content block at ``index``."""
 
     index: int
-    delta: TextDelta | ToolUseDelta
+    delta: TextDelta | ThinkingDelta | ToolUseDelta
 
 
 @dataclass(frozen=True)

@@ -11,6 +11,7 @@ from lilbee.server.chat_dispatch.canonical import (
     CanonicalUsage,
     StopReason,
     TextBlock,
+    ThinkingBlock,
     ToolUseBlock,
 )
 
@@ -57,9 +58,10 @@ def test_cache_read_input_tokens_is_zero_without_reuse():
     assert body.usage.cache_read_input_tokens == 0
 
 
-def test_inline_think_becomes_thinking_block():
+def test_a_thinking_block_stays_a_thinking_block():
     body = canonical_to_messages_response(
-        _response([TextBlock(text="<think>plan</think>answer")]), response_id="msg_1"
+        _response([ThinkingBlock(thinking="plan"), TextBlock(text="answer")]),
+        response_id="msg_1",
     )
     assert body.content == [
         {"type": "thinking", "thinking": "plan"},
@@ -88,9 +90,9 @@ def test_empty_content_still_emits_text_block():
 
 
 class TestReasoningModeOnResponse:
-    """How each mode presents a thinking model's ``<think>`` text."""
+    """How each mode presents a thinking model's thinking blocks."""
 
-    _THINKING: ClassVar = [TextBlock(text="<think>plan</think>answer")]
+    _THINKING: ClassVar = [ThinkingBlock(thinking="plan"), TextBlock(text="answer")]
 
     def test_separate_keeps_the_thinking_block(self):
         body = canonical_to_messages_response(
@@ -116,11 +118,43 @@ class TestReasoningModeOnResponse:
 
     def test_off_with_only_thinking_still_emits_a_text_block(self):
         body = canonical_to_messages_response(
-            _response([TextBlock(text="<think>plan</think>")]),
+            _response([ThinkingBlock(thinking="plan")]),
             response_id="msg_1",
             mode=ReasoningMode.OFF,
         )
         assert body.content == [{"type": "text", "text": ""}]
+
+    def test_separate_keeps_each_part_as_its_own_thinking_block(self):
+        body = canonical_to_messages_response(
+            _response(
+                [
+                    ThinkingBlock(thinking="first"),
+                    ThinkingBlock(thinking="second"),
+                    TextBlock(text="answer"),
+                ]
+            ),
+            response_id="msg_1",
+            mode=ReasoningMode.SEPARATE,
+        )
+        assert body.content == [
+            {"type": "thinking", "thinking": "first"},
+            {"type": "thinking", "thinking": "second"},
+            {"type": "text", "text": "answer"},
+        ]
+
+    def test_inline_joins_the_parts_and_the_answer_with_a_blank_line(self):
+        body = canonical_to_messages_response(
+            _response(
+                [
+                    ThinkingBlock(thinking="first"),
+                    ThinkingBlock(thinking="second"),
+                    TextBlock(text="answer"),
+                ]
+            ),
+            response_id="msg_1",
+            mode=ReasoningMode.INLINE,
+        )
+        assert body.content == [{"type": "text", "text": "first\n\nsecond\n\nanswer"}]
 
 
 class TestPseudoThinkingStripOnResponse:

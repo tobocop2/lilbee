@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.providers.fleet.client import _EMBED_N_SEQ_MAX as EMBED_REQUEST_LIMIT
-from lilbee.retrieval.reasoning import split_reasoning
+from lilbee.providers.reasoning import split_think_tags
 from tests.conformance.request_set import PINNED_SAMPLING
 
 GOLDEN_DIR = Path(__file__).parent / "golden"
@@ -526,7 +526,7 @@ def _ask_colour(probe: _Probe, rgb: tuple[int, int, int]) -> tuple[int, str | No
 
 def answer_words(content: Any) -> list[str]:
     """The lower-case words of a reply text, after any reasoning block."""
-    return re.findall(r"[a-z]+", split_reasoning(str(content or "")).answer.lower())
+    return re.findall(r"[a-z]+", split_think_tags(str(content or ""))[1].lower())
 
 
 def colour_fault(content: Any, want: str) -> str:

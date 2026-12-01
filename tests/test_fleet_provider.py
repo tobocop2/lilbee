@@ -10959,7 +10959,7 @@ class TestReportsReadAfterTheLoad:
 class TestAdoptGroupPins:
     """The values adoption hands to each client and to the retiring pool."""
 
-    def test_only_the_chat_client_inlines_reasoning(self, monkeypatch) -> None:
+    def test_no_client_is_built_with_an_inline_reasoning_option(self, monkeypatch) -> None:
         launches = [_fake_launch(WorkerRole.CHAT), _fake_launch(WorkerRole.EMBED)]
         for launch in launches:
             launch.rerank_mode = None
@@ -10967,7 +10967,7 @@ class TestAdoptGroupPins:
         inline: dict[WorkerRole, object] = {}
 
         def _capture(_endpoint, model, **kw):
-            inline[model] = kw.get("inline_reasoning")
+            inline[model] = "inline_reasoning" in kw
             return _fake_client()
 
         monkeypatch.setattr(prov_mod, "SwapManager", lambda _data_dir, _group: _FakeSwap())
@@ -10978,8 +10978,7 @@ class TestAdoptGroupPins:
             lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
         )
         FleetProvider()._ensure_fleet(list(WorkerRole))
-        assert inline[WorkerRole.CHAT] is True
-        assert inline[WorkerRole.EMBED] is False
+        assert inline == {WorkerRole.CHAT: False, WorkerRole.EMBED: False}
 
     def test_the_old_clients_wait_in_the_dir_of_the_group_they_ran_in(
         self, monkeypatch, tmp_path: Path

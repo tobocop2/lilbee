@@ -220,7 +220,6 @@ def _enrich_texts(texts: list[str], doc_head: str, source_name: str) -> list[str
     """
     if not active_config().contextual_enrichment or not texts:
         return [""] * len(texts)
-    from lilbee.retrieval.reasoning import strip_reasoning
 
     provider = get_services().provider
     head = doc_head[:_ENRICH_HEAD_CHARS]
@@ -235,7 +234,7 @@ def _enrich_texts(texts: list[str], doc_head: str, source_name: str) -> list[str
                 options=aux_options(_ENRICH_MAX_TOKENS),
                 internal=True,
             )
-            lines = strip_reasoning(response.text).strip().splitlines()
+            lines = response.text.strip().splitlines()
             sentence = lines[0].strip() if lines else ""
         except Exception:
             failed += 1

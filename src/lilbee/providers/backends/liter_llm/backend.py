@@ -37,7 +37,12 @@ from lilbee.providers.backends.liter_llm.events import (
     _tool_call_delta,
     _usage,
 )
-from lilbee.providers.base import ClosableIterator, ProviderError, ProviderErrorKind
+from lilbee.providers.base import (
+    ClosableIterator,
+    ProviderError,
+    ProviderErrorKind,
+    ReasoningDelta,
+)
 from lilbee.providers.local_servers import (
     OLLAMA,
     LocalServerSpec,
@@ -46,7 +51,7 @@ from lilbee.providers.local_servers import (
     openai_models_url,
 )
 from lilbee.providers.model_ref import ProviderModelRef
-from lilbee.providers.reasoning import ThinkInliner, inline_reasoning
+from lilbee.providers.reasoning import ThinkTagSplitter, split_think_tags
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import (
     CompletionRequest,
@@ -116,6 +121,22 @@ class _OpenStream:
         """Close the chunk generator and the SDK stream, whether or not iteration began."""
         self._chunks.close()
         _close_chunk_stream(self._stream)
+
+
+def _item_chunk(item: str | ReasoningDelta) -> StreamChunk:
+    """The stream chunk that carries one split item: answer text or a reasoning delta."""
+    if isinstance(item, ReasoningDelta):
+        return StreamChunk(content="", reasoning=item.text)
+    return StreamChunk(content=item)
+
+
+def _message_parts(message: Any) -> tuple[tuple[str, ...], str]:
+    """A reply message's reasoning parts and answer text; its field comes first."""
+    if message is None:
+        return (), ""
+    extracted = _reasoning(message)
+    inline_parts, answer = split_think_tags(_text(message.content))
+    return ((extracted,) if extracted else ()) + inline_parts, answer
 
 
 class LiterLlmBackend:
@@ -192,11 +213,10 @@ class LiterLlmBackend:
             ) from exc
         choice = response.choices[0] if response.choices else None
         message = choice.message if choice is not None else None
-        content = _text(message.content) if message is not None else ""
-        if message is not None and request.role is WorkerRole.CHAT:
-            content = inline_reasoning(_reasoning(message), content)
+        reasoning, content = _message_parts(message)
         return CompletionResult(
             content=content,
+            reasoning=reasoning,
             finish_reason=_finish_reason(choice.finish_reason) if choice is not None else None,
             usage=_usage(response.usage),
             model=response.model or None,
@@ -232,12 +252,12 @@ class LiterLlmBackend:
                 preset=preset,
                 schema_requested=asks_for_schema(request.options),
             ) from exc
-        chunks = self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
+        chunks = self._stream_chunks(stream, first, model, preset)
         return _OpenStream(chunks, stream)
 
     @staticmethod
     def _stream_chunks(
-        stream: Any, first: Any, model: str, preset: PresetCall | None, inline: bool
+        stream: Any, first: Any, model: str, preset: PresetCall | None
     ) -> Generator[StreamChunk]:
         """Yield ``StreamChunk`` values from a liter-llm chunk stream.
 
@@ -246,31 +266,31 @@ class LiterLlmBackend:
         where the SDK failed.
         """
         chunk = first
-        inliner = ThinkInliner(enabled=inline)
+        splitter = ThinkTagSplitter()
         try:
             while chunk is not None:
                 choice = chunk.choices[0] if chunk.choices else None
-                text = ""
+                items: list[str | ReasoningDelta] = []
                 finish_reason = None
                 tool_call_deltas: tuple[SdkToolCallDelta, ...] = ()
                 if choice is not None:
                     delta = choice.delta
-                    text = inliner.feed(_reasoning(delta), delta.content or "")
+                    items = splitter.feed_fields(_reasoning(delta), delta.content or "")
                     finish_reason = _finish_reason(choice.finish_reason)
                     tool_call_deltas = tuple(_tool_call_delta(c) for c in delta.tool_calls or [])
                 usage = _usage(chunk.usage) if chunk.usage is not None else None
                 if finish_reason:
-                    text += inliner.finish()
-                if text or finish_reason or tool_call_deltas or usage is not None:
+                    items += splitter.finish()
+                yield from map(_item_chunk, items)
+                if finish_reason or tool_call_deltas or usage is not None:
                     yield StreamChunk(
-                        content=text,
+                        content="",
                         finish_reason=finish_reason,
                         tool_call_deltas=tool_call_deltas,
                         usage=usage,
                     )
                 chunk = asyncio_loop.run(_next_chunk(stream))
-            if tail := inliner.finish():
-                yield StreamChunk(content=tail)
+            yield from map(_item_chunk, splitter.finish())
         except Exception as exc:
             raise _provider_error(_CHAT_FAILED, exc, model, preset=preset) from exc
 
