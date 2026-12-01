@@ -8,6 +8,7 @@ FAMILY="${1:?usage: reelrun.sh <family> <ref> <small|mid|coder|giant>}"
 REF="${2:?ref}"
 TIER="${3:?tier}"
 
+# shellcheck source=/dev/null  # exists only on the pod at run time
 source /workspace/qa_env.sh
 QA=/workspace/lilbee/tools/qa/opencode
 WS="$QA/workspace/$FAMILY"

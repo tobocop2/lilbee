@@ -4,6 +4,7 @@
 # then records `lilbee launch hermes` doing real work on the lilbee source.
 set -uo pipefail
 
+# shellcheck source=/dev/null  # exists only on the pod at run time
 source /workspace/qa_env.sh 2>/dev/null || true
 REPO=/workspace/lilbee
 REEL_MODEL="${REEL_MODEL:?set REEL_MODEL}"
@@ -31,7 +32,11 @@ cat > /usr/local/bin/hermes <<WRAP
 exec env -u UV_PROJECT_ENVIRONMENT -u VIRTUAL_ENV uv run --project $HERMES_DIR hermes "\$@"
 WRAP
 chmod +x /usr/local/bin/hermes
-command -v hermes >/dev/null && log "hermes shim ready: $(command -v hermes)" || { log "hermes NOT on PATH"; echo "REELS_FAILED hermes-install" > "$OUT/DONE-hermes"; exit 2; }
+if command -v hermes >/dev/null; then
+  log "hermes shim ready: $(command -v hermes)"
+else
+  log "hermes NOT on PATH"; echo "REELS_FAILED hermes-install" > "$OUT/DONE-hermes"; exit 2
+fi
 
 # hermes builds its TUI deps on the FIRST TUI launch ("Installing TUI dependencies").
 # Trigger that now (cached on the volume) so the reel's `lilbee launch hermes` opens
@@ -142,9 +147,11 @@ Screenshot hermes.png
 TAPE
 
 log "recording hermes reel"
-( cd "$OUT" && VHS_NO_SANDBOX=true vhs hermes.tape > "$OUT/vhs-hermes.log" 2>&1 ) \
-  && log "hermes reel recorded" \
-  || { log "vhs FAILED"; tail -8 "$OUT/vhs-hermes.log"; echo "REELS_FAILED vhs" > "$OUT/DONE-hermes"; exit 4; }
+if ( cd "$OUT" && VHS_NO_SANDBOX=true vhs hermes.tape > "$OUT/vhs-hermes.log" 2>&1 ); then
+  log "hermes reel recorded"
+else
+  log "vhs FAILED"; tail -8 "$OUT/vhs-hermes.log"; echo "REELS_FAILED vhs" > "$OUT/DONE-hermes"; exit 4
+fi
 
 mkdir -p "$OUT/frames-hermes"
 ffmpeg -y -loglevel error -i "$OUT/hermes.mp4" -vf fps=1 "$OUT/frames-hermes/f_%04d.png" 2>/dev/null || true

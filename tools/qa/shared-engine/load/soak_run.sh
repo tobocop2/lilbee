@@ -4,6 +4,7 @@
 # kill of an engine process to prove self-healing. Metrics land as one CSV
 # row per round; any invariant breach is recorded and the soak continues.
 set -uo pipefail
+# shellcheck source=/dev/null  # written on the pod before the run
 source /root/bench.env   # PORT, TOKEN
 ROUNDS=${ROUNDS:-40}
 STREAMS=${STREAMS:-4}
@@ -21,7 +22,7 @@ vram() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head
 count() { local n; n=$(pgrep -fc "$1" 2>/dev/null | head -1); echo "${n:-0}"; }
 swaps() { count "bin/llama-swap"; }
 servers() { count "bin/llama-server"; }
-locks() { ls "$LILBEE_ENGINE_DIR/engine-users/" 2>/dev/null | wc -l | tr -d " "; }
+locks() { find "$LILBEE_ENGINE_DIR/engine-users/" -mindepth 1 -maxdepth 1 -name '[!.]*' 2>/dev/null | wc -l | tr -d " "; }
 
 one_stream() { # one_stream <round> <idx>: a multi-turn chat exchange
   local r=$1 idx=$2 out
