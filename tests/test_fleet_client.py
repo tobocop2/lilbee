@@ -5485,13 +5485,13 @@ def test_chat_result_keeps_the_reasoning_beside_a_recovered_bare_json_call() -> 
 
 
 def test_chat_stream_items_releases_text_held_for_a_partial_tag_at_the_end() -> None:
-    body = _content_sse("ab<th") + "data: [DONE]\n\n"
+    body = _content_sse("ab") + _content_sse("<th") + "data: [DONE]\n\n"
     items = list(
         _reasoning_client(_stream_handler(body)).chat_stream_items(
             [{"role": "user", "content": "q"}]
         )
     )
-    assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == ["ab<th"]
+    assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == ["ab", "<th"]
 
 
 def test_a_stream_cut_after_only_held_text_still_counts_as_started() -> None:
