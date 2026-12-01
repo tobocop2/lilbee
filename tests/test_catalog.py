@@ -71,9 +71,10 @@ from lilbee.catalog.refs import (
 from lilbee.catalog.types import CatalogSize, CatalogSort, ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.runtime.hardware import FitLevel, fit_for_size, make_fit_filter
+from lilbee.runtime.hardware import FitBudget, FitLevel, fit_for_size, make_fit_filter
 
 _EMPTY_HF_PAGE = HfPage(models=[])
+_EIGHT_GIB = FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3)
 
 
 @pytest.fixture(autouse=True)
@@ -1074,7 +1075,7 @@ class TestGetCatalog:
             featured=True,
             sort=CatalogSort.SIZE_DESC,
             limit=3,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, _EIGHT_GIB),
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [4.6, 1.8, 0.6]
@@ -1086,7 +1087,7 @@ class TestGetCatalog:
             featured=True,
             sort=CatalogSort.SIZE_DESC,
             limit=2,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, _EIGHT_GIB),
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [4.6, 1.8]
@@ -1104,7 +1105,7 @@ class TestGetCatalog:
             task=ModelTask.CHAT,
             featured=False,
             limit=2,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, _EIGHT_GIB),
             hf_client=get_services().hf_client,
         )
         assert [m.hf_repo for m in result.models] == ["test/Small0", "test/Small1"]
@@ -1131,7 +1132,7 @@ class TestGetCatalog:
             task=ModelTask.CHAT,
             featured=False,
             limit=50,
-            fit_filter=make_fit_filter(FitLevel.FITS, 8 * 1024**3),
+            fit_filter=make_fit_filter(FitLevel.FITS, _EIGHT_GIB),
             hf_client=get_services().hf_client,
         )
         assert sorted(m.hf_repo for m in result.models) == ["test/Small", "test/Unmeasured"]

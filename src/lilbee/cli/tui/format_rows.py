@@ -81,14 +81,11 @@ def _size_bytes(model: CatalogModel, fmt: ModelFormat, engine: str | None) -> in
     return None
 
 
-def _available_bytes(budget: FitBudget, engine: str | None) -> int:
-    """The largest card for an engine that runs a model on one card, else every card together."""
-    one_card = engine is not None and runs_on_one_card(choice.ADAPTERS[EngineName(engine)])
-    return budget.card_bytes if one_card else budget.fleet_bytes
-
-
 def format_rows(model: CatalogModel, budget: FitBudget | None) -> list[FormatRow]:
-    """The rows for every format of *model*, the default format first, the rest in order."""
+    """The rows for every format of *model*, the default format first, the rest in order.
+
+    Reads a GGUF header for some rows, so run it off the UI thread.
+    """
     ordered = [model.format, *sorted(model.formats - {model.format})]
     rows: list[FormatRow] = []
     for fmt in ordered:
@@ -96,7 +93,11 @@ def format_rows(model: CatalogModel, budget: FitBudget | None) -> list[FormatRow
         size = _size_bytes(model, fmt, engine)
         fit = None
         if size is not None and budget is not None:
-            fit = compute_fit(size, _available_bytes(budget, engine)).level
+            one_card = engine is not None and runs_on_one_card(choice.ADAPTERS[EngineName(engine)])
+            is_default_gguf = fmt is model.format and fmt is ModelFormat.GGUF
+            filename = model.gguf_filename if is_default_gguf else ""
+            available = budget.bytes_for_file(model.hf_repo, filename, one_card=one_card)
+            fit = compute_fit(size, available).level
         rows.append(FormatRow(fmt, fmt is model.format, engine, size, fit, missing))
     return rows
 

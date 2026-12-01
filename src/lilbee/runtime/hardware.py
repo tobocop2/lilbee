@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from cachetools import TTLCache, cached
 from pydantic import BaseModel
 
+from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import CatalogModel, ModelFamily
 from lilbee.core.config import cfg
 
@@ -77,7 +78,7 @@ def fit_for_size(size_gb: float, available_bytes: int | None) -> FitLevel | None
 
 
 def make_fit_filter(
-    worst: FitLevel | None, available_bytes: int | None
+    worst: FitLevel | None, budget: FitBudget | None
 ) -> Callable[[CatalogModel], bool] | None:
     """Row predicate for a *worst* acceptable fit, or None when no fit was asked for.
 
@@ -88,7 +89,8 @@ def make_fit_filter(
     worst_rank = FIT_RANK[worst]
 
     def keep(model: CatalogModel) -> bool:
-        level = fit_for_size(model.size_gb, available_bytes)
+        available = available_for_row(budget, model.hf_repo, model.gguf_filename, model.size_gb)
+        level = fit_for_size(model.size_gb, available)
         return level is None or FIT_RANK[level] <= worst_rank
 
     return keep
@@ -96,10 +98,64 @@ def make_fit_filter(
 
 @dataclass(frozen=True)
 class FitBudget:
-    """The memory a model may use: every card together, and the largest card alone."""
+    """The memory a model may use: every card, the largest card, and the RAM expert offload adds.
+
+    Neither card figure holds the offload headroom. ``pool`` is the only place that adds it.
+    """
 
     fleet_bytes: int
     card_bytes: int
+    offload_headroom_bytes: int = 0
+
+    def pool(self, one_card: bool, layout: ExpertLayout) -> int:
+        """The bytes a model may use.
+
+        An engine that runs a model on one card never offloads experts, so it gets the card
+        alone. Any other engine gets every card, plus the offload headroom unless the GGUF
+        header names experts. A model whose layout is unknown reads as dense.
+        """
+        if one_card:
+            return self.card_bytes
+        if layout is ExpertLayout.SPARSE:
+            return self.fleet_bytes + self.offload_headroom_bytes
+        return self.fleet_bytes
+
+    def bytes_for_file(
+        self,
+        hf_repo: str,
+        filename: str,
+        *,
+        one_card: bool = False,
+        fetch: bool = True,
+    ) -> int:
+        """The bytes a model may use, reading its GGUF header when the host has headroom to give.
+
+        A model with no file name, or with an unreadable header, reads as dense. With ``fetch``
+        off, only a header read earlier counts: use it where the network must not run.
+        """
+        if one_card or not self.offload_headroom_bytes:
+            return self.pool(one_card, ExpertLayout.UNKNOWN)
+        layout = ExpertLayout.UNKNOWN
+        if filename:
+            # heavy: lilbee.catalog.compat (>50ms)
+            from lilbee.catalog.compat import file_layout
+
+            layout = file_layout(hf_repo, filename, fetch=fetch)
+        return self.pool(False, layout)
+
+
+def available_for_row(
+    budget: FitBudget | None,
+    hf_repo: str,
+    filename: str,
+    size_gb: float,
+    *,
+    fetch: bool = True,
+) -> int | None:
+    """The bytes for a catalog row of *size_gb*, or None when the fit cannot be measured."""
+    if budget is None or size_gb <= 0:
+        return None
+    return budget.bytes_for_file(hf_repo, filename, fetch=fetch)
 
 
 def fit_budget() -> FitBudget | None:
@@ -109,24 +165,19 @@ def fit_budget() -> FitBudget | None:
     model that an engine runs on one card is sized against the largest card. The engine
     of the model picks the figure, and the fleet planner decides the exact placement at
     load time.
+
+    Single entry point so the TUI, the HTTP catalog handler and MCP classify fit against the
+    same numbers; otherwise the same model would chip differently in each surface.
     """
     try:
         memory = _probe_available_memory(cfg.gpu_memory_fraction)
     except Exception:
         return None
-    headroom = _expert_offload_headroom()
-    return FitBudget(fleet_bytes=memory.fleet + headroom, card_bytes=memory.largest_card + headroom)
-
-
-def available_memory_for_fit() -> int | None:
-    """Bytes of every card together, or None on probe failure.
-
-    Single entry point so the TUI and the HTTP catalog handler classify fit
-    against the same number; otherwise the same model would chip differently in
-    each surface.
-    """
-    budget = fit_budget()
-    return None if budget is None else budget.fleet_bytes
+    return FitBudget(
+        fleet_bytes=memory.fleet,
+        card_bytes=memory.largest_card,
+        offload_headroom_bytes=_expert_offload_headroom(),
+    )
 
 
 @cached(_available_memory_cache, lock=_available_memory_lock)
@@ -145,10 +196,8 @@ def _expert_offload_headroom() -> int:
     be told otherwise. Zero unless the budget really is device memory: every
     other path (Apple unified memory, a non-NVIDIA or CPU-only host) already
     reports system RAM, and adding it twice would invent capacity. Zero too for a
-    non-positive ``n_cpu_moe``, which offloads nothing. The chip is per-family and
-    this budget is global, so it reads optimistically for a dense model pulled on
-    an offload-enabled host (a sparse model gains the room, a dense one still
-    fails to place); the planner sizes the real placement at load time.
+    non-positive ``n_cpu_moe``, which offloads nothing. A row counts this room only when
+    its GGUF header names experts; the planner sizes the real placement at load time.
 
     Scaled from installed RAM, not from what is free this instant, to match the
     capacity basis of the VRAM budget it is added to. Mixing the two made a

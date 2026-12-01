@@ -100,7 +100,7 @@ from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
-from lilbee.runtime.hardware import FitBudget, chip_for_size, fit_budget
+from lilbee.runtime.hardware import FitBudget, available_for_row, chip_for_size, fit_budget
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +133,16 @@ _KEY_PROBLEM_MESSAGE: dict[KeyStatus, str] = {
 
 def _model_field_for_task(task: ModelTask | str) -> str:
     return _TASK_TO_MODEL_FIELD.get(ModelTask(task), "chat_model")
+
+
+def _row_file(row: LocalCatalogRow) -> tuple[str, str]:
+    """The repo and GGUF file name behind *row*, empty when the row names no GGUF file."""
+    if row.variant is not None:
+        return row.variant.hf_repo, row.variant.filename
+    model = row.catalog_model
+    if model is not None and model.format is ModelFormat.GGUF:
+        return model.hf_repo, model.gguf_filename
+    return "", ""
 
 
 def _pull_refusal(model: CatalogModel) -> tuple[str, SeverityLevel] | None:
@@ -421,9 +431,6 @@ class CatalogScreen(Screen[None]):
         # cached row-build path can stamp each row's fit chip without
         # re-probing on every refresh.
         self._fit_budget: FitBudget | None = fit_budget()
-        self._available_memory_bytes: int | None = (
-            None if self._fit_budget is None else self._fit_budget.fleet_bytes
-        )
 
     def _grid_for_tab(self, tab_id: str) -> VerticalScroll:
         """Return (and memoize) the scroll container hosting *tab_id*'s grids.
@@ -1283,7 +1290,12 @@ class CatalogScreen(Screen[None]):
         at __init__; if the probe failed, every row falls through chip-less.
         """
         for row in rows:
-            row.fit = chip_for_size(row.sort_size, self._available_memory_bytes)
+            repo, filename = _row_file(row)
+            # No header read here: this runs on the UI thread, so only a kept answer counts.
+            available = available_for_row(
+                self._fit_budget, repo, filename, row.sort_size, fetch=False
+            )
+            row.fit = chip_for_size(row.sort_size, available)
 
     def _build_rows(self) -> list[LocalCatalogRow]:
         """Build filtered table rows from current data sources."""

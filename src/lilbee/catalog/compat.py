@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING
 
+from cachetools import TTLCache
 from huggingface_hub import hf_hub_url
 from huggingface_hub.utils import HFValidationError
 
-from lilbee.catalog.header_probe import GgufHeader, probe_header
+from lilbee.catalog.header_probe import ExpertLayout, GgufHeader, header_layout, probe_header
 from lilbee.catalog.refs import (
     WILDCARD,
     gguf_filename_from_ref,
@@ -64,6 +66,34 @@ def file_header(hf_repo: str, filename: str) -> GgufHeader:
     except (HFValidationError, ValueError):
         return GgufHeader()
     return probe_header(url)
+
+
+_LAYOUT_TTL_S = 600
+_LAYOUT_CACHE_SIZE = 512
+_layout_cache: TTLCache[tuple[str, str], ExpertLayout] = TTLCache(
+    maxsize=_LAYOUT_CACHE_SIZE, ttl=_LAYOUT_TTL_S
+)
+_layout_lock = threading.Lock()
+
+
+def file_layout(hf_repo: str, filename: str, *, fetch: bool = True) -> ExpertLayout:
+    """Whether one repo file names experts in its GGUF header, UNKNOWN when it cannot be read.
+
+    A readable answer is kept for a while; an unreadable one is asked again next time.
+    With ``fetch`` off, only a kept answer counts, so the call never touches the network.
+    """
+    key = (hf_repo, filename)
+    with _layout_lock:
+        known = _layout_cache.get(key)
+    if known is not None:
+        return known
+    if not fetch:
+        return ExpertLayout.UNKNOWN
+    layout = header_layout(file_header(hf_repo, filename))
+    if layout is not ExpertLayout.UNKNOWN:
+        with _layout_lock:
+            _layout_cache[key] = layout
+    return layout
 
 
 def _resolve_blob_url(ref: str) -> str:

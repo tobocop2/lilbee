@@ -6,6 +6,7 @@ from __future__ import annotations
 import random
 import sys
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
@@ -14,8 +15,10 @@ from textual.css.query import NoMatches
 from textual.events import Key
 from textual.widgets import Input, TabbedContent
 
+from conftest import make_test_catalog_model
+from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import CatalogModel, CatalogResult, ModelFamily, ModelVariant
-from lilbee.catalog.types import ModelCompat, ModelTask
+from lilbee.catalog.types import ModelCompat, ModelFormat, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_grouping import (
     for_you_by_role,
@@ -29,7 +32,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
 )
 from lilbee.cli.tui.widgets.catalog_detail import CatalogDetailDrawer
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
-from lilbee.runtime.hardware import FitChip, FitLevel, chip_for_size
+from lilbee.runtime.hardware import FitBudget, FitChip, FitLevel, chip_for_size
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 
@@ -477,23 +480,11 @@ def test_for_you_sort_key_orders_fit_levels_then_name() -> None:
     assert [r.name for r in ordered] == ["a-fits", "b-tight", "c-wont", "d-none"]
 
 
-def test_available_memory_for_fit_returns_none_on_failure(monkeypatch) -> None:
-    """Hardware probe failures fall through chip-less, never crash."""
-    import lilbee.providers.model_cache as mc
-    from lilbee.runtime.hardware import available_memory_for_fit
-
-    def boom(_fraction: float) -> None:
-        raise RuntimeError("psutil missing")
-
-    monkeypatch.setattr(mc, "get_card_memory", boom)
-    assert available_memory_for_fit() is None
-
-
 def test_stamp_fit_no_op_without_probe() -> None:
     """When the host probe failed (memory bytes is None), _stamp_fit no-ops."""
 
     screen = CatalogScreen.__new__(CatalogScreen)
-    screen._available_memory_bytes = None
+    screen._fit_budget = None
     rows = [_row("Llama")]
     # Should not raise; row.fit stays None.
     screen._stamp_fit(rows)
@@ -507,7 +498,7 @@ def test_stamp_fit_matches_the_shared_helper_over_seeded_sizes() -> None:
     sizes += [0.0, -1.0, 4.0]
     budget = 8 * 1024**3
     screen = CatalogScreen.__new__(CatalogScreen)
-    screen._available_memory_bytes = budget
+    screen._fit_budget = FitBudget(fleet_bytes=budget, card_bytes=budget)
     rows = [_row(f"m-{size}") for size in sizes]
     for row, size in zip(rows, sizes, strict=True):
         row.sort_size = size
@@ -537,7 +528,7 @@ async def test_discover_rail_fills_when_the_probe_failed() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
-        screen._available_memory_bytes = None
+        screen._fit_budget = None
         screen._families = [family]
         screen._family_rows_cache = None
         screen._populate_discover_rails()
@@ -571,7 +562,7 @@ async def test_switching_to_discover_after_activation_settles_fills_the_rails() 
         screen = pilot.app.query_one(CatalogScreen)
         settled = await wait_until(pilot, lambda: screen._activation_settled, timeout=30.0)
         assert settled, "activation never settled"
-        screen._available_memory_bytes = None
+        screen._fit_budget = None
         screen._families = [family]
         screen._family_rows_cache = None
         grid = screen.query_one("#discover-grid-for-you", ModelGrid)
@@ -589,7 +580,7 @@ async def test_discover_fresh_rail_drops_cards_for_you_already_took() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
-        screen._available_memory_bytes = 16 * 1024**3
+        screen._fit_budget = FitBudget(fleet_bytes=16 * 1024**3, card_bytes=16 * 1024**3)
         screen._families = []
         screen._hf_models = [
             CatalogModel(
@@ -1909,13 +1900,10 @@ def test_a_new_screen_has_no_stamp_figure_when_the_memory_probe_fails(monkeypatc
     monkeypatch.setattr("lilbee.cli.tui.screens.catalog.fit_budget", lambda: None)
     screen = CatalogScreen()
     assert screen._fit_budget is None
-    assert screen._available_memory_bytes is None
 
 
 def test_a_new_screen_stamps_a_row_by_the_fleet_not_the_largest_card(monkeypatch) -> None:
     """Two 8 GB cards: a 12 GB row fits the 16 GB sum, which a stamp by one card would refuse."""
-    from lilbee.runtime.hardware import FitBudget
-
     monkeypatch.setattr(
         "lilbee.cli.tui.screens.catalog.fit_budget",
         lambda: FitBudget(fleet_bytes=16 * 1024**3, card_bytes=8 * 1024**3),
@@ -1925,3 +1913,94 @@ def test_a_new_screen_stamps_a_row_by_the_fleet_not_the_largest_card(monkeypatch
     row.sort_size = 12.0
     screen._stamp_fit([row])
     assert row.fit == FitChip(level=FitLevel.FITS, headroom_gb=4.0)
+
+
+_GIB = 1024**3
+_OFFLOAD_HOST = FitBudget(
+    fleet_bytes=6 * _GIB, card_bytes=6 * _GIB, offload_headroom_bytes=24 * _GIB
+)
+
+
+def _encoder_row(*, task: str = ModelTask.EMBEDDING) -> LocalCatalogRow:
+    from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
+
+    model = make_test_catalog_model(
+        task=task, size_gb=8.5, hf_repo="acme/m", gguf_filename="m.gguf"
+    )
+    return catalog_to_row(model, installed=False)
+
+
+def _kept_layouts(monkeypatch, layouts: dict[tuple[str, str], ExpertLayout]) -> None:
+    from cachetools import TTLCache
+
+    from lilbee.catalog import compat
+
+    cache: TTLCache[tuple[str, str], ExpertLayout] = TTLCache(maxsize=8, ttl=60)
+    cache.update(layouts)
+    monkeypatch.setattr(compat, "_layout_cache", cache)
+
+
+def test_stamp_fit_gives_an_encoder_no_headroom_and_reads_no_header(monkeypatch) -> None:
+    """An 8.5 GiB encoder on a 6 GiB card: the offload room is not its own, and no network ran."""
+    from lilbee.catalog import compat
+
+    _kept_layouts(monkeypatch, {})
+    monkeypatch.setattr(compat, "file_header", lambda *_a: pytest.fail("a header was read"))
+    screen = CatalogScreen.__new__(CatalogScreen)
+    screen._fit_budget = _OFFLOAD_HOST
+    row = _encoder_row()
+    screen._stamp_fit([row])
+    assert row.fit is not None
+    assert row.fit.level is FitLevel.WONT_RUN
+
+
+def test_stamp_fit_credits_an_encoder_whose_kept_header_names_experts(monkeypatch) -> None:
+    _kept_layouts(monkeypatch, {("acme/m", "m.gguf"): ExpertLayout.SPARSE})
+    screen = CatalogScreen.__new__(CatalogScreen)
+    screen._fit_budget = _OFFLOAD_HOST
+    row = _encoder_row()
+    screen._stamp_fit([row])
+    assert row.fit is not None
+    assert row.fit.level is FitLevel.FITS
+
+
+def test_stamp_fit_gives_a_chat_row_no_headroom_without_a_kept_header(monkeypatch) -> None:
+    _kept_layouts(monkeypatch, {})
+    screen = CatalogScreen.__new__(CatalogScreen)
+    screen._fit_budget = _OFFLOAD_HOST
+    row = _encoder_row(task=ModelTask.CHAT)
+    screen._stamp_fit([row])
+    assert row.fit is not None
+    assert row.fit.level is FitLevel.WONT_RUN
+
+
+def test_row_file_names_the_variant_file_of_a_family_row() -> None:
+    from lilbee.cli.tui.screens.catalog import _row_file
+    from lilbee.cli.tui.screens.catalog_utils import variant_to_row
+
+    variant = ModelVariant(
+        hf_repo="a/Llama-GGUF", filename="llama.gguf", param_count="8B", quant="Q4", size_mb=4600
+    )
+    family = ModelFamily(
+        slug="llama", name="Llama", task=ModelTask.CHAT, description="x", variants=(variant,)
+    )
+    assert _row_file(variant_to_row(variant, family, installed=False)) == (
+        "a/Llama-GGUF",
+        "llama.gguf",
+    )
+
+
+def test_row_file_names_the_gguf_file_of_a_catalog_row() -> None:
+    from lilbee.cli.tui.screens.catalog import _row_file
+
+    assert _row_file(_encoder_row()) == ("acme/m", "m.gguf")
+
+
+def test_row_file_is_empty_for_a_row_without_a_gguf_file() -> None:
+    from lilbee.cli.tui.screens.catalog import _row_file
+
+    assert _row_file(_row("remote")) == ("", "")
+    row = _encoder_row()
+    assert row.catalog_model is not None
+    row.catalog_model = replace(row.catalog_model, format=ModelFormat.SAFETENSORS)
+    assert _row_file(row) == ("", "")

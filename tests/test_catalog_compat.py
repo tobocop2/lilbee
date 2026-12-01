@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import pytest
+from cachetools import TTLCache
 
+from lilbee.catalog import compat
 from lilbee.catalog.compat import (
     UnsupportedArchError,
     classify,
+    file_layout,
 )
+from lilbee.catalog.header_probe import ExpertLayout, GgufHeader
 from lilbee.catalog.types import ModelCompat
 from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.model_cache import CardMemory
 
 SUPPORTED_ARCHS = LLAMA.architectures
 
@@ -49,6 +54,49 @@ def test_unsupported_arch_error_carries_fields() -> None:
 def test_unsupported_arch_error_is_exception() -> None:
     with pytest.raises(UnsupportedArchError):
         raise UnsupportedArchError("a", "b")
+
+
+class TestFileLayout:
+    """The expert layout of one repo file, read from its GGUF header and kept for a while."""
+
+    @staticmethod
+    def _headers(monkeypatch, header: GgufHeader) -> list[tuple[str, str]]:
+        monkeypatch.setattr(compat, "_layout_cache", TTLCache(maxsize=8, ttl=60))
+        asked: list[tuple[str, str]] = []
+
+        def fake(repo: str, filename: str) -> GgufHeader:
+            asked.append((repo, filename))
+            return header
+
+        monkeypatch.setattr(compat, "file_header", fake)
+        return asked
+
+    def test_a_header_with_experts_reads_as_sparse(self, monkeypatch) -> None:
+        self._headers(monkeypatch, GgufHeader(architecture="qwen3moe", expert_count=128))
+        assert file_layout("acme/m", "m.gguf") is ExpertLayout.SPARSE
+
+    def test_a_header_without_experts_reads_as_dense(self, monkeypatch) -> None:
+        self._headers(monkeypatch, GgufHeader(architecture="bert"))
+        assert file_layout("acme/m", "m.gguf") is ExpertLayout.DENSE
+
+    def test_a_readable_answer_is_read_once(self, monkeypatch) -> None:
+        asked = self._headers(monkeypatch, GgufHeader(architecture="bert"))
+        file_layout("acme/m", "m.gguf")
+        file_layout("acme/m", "m.gguf")
+        assert asked == [("acme/m", "m.gguf")]
+
+    def test_an_unreadable_header_is_unknown_and_asked_again(self, monkeypatch) -> None:
+        asked = self._headers(monkeypatch, GgufHeader())
+        assert file_layout("acme/m", "m.gguf") is ExpertLayout.UNKNOWN
+        assert file_layout("acme/m", "m.gguf") is ExpertLayout.UNKNOWN
+        assert len(asked) == 2
+
+    def test_fetch_off_never_reads_and_still_serves_a_kept_answer(self, monkeypatch) -> None:
+        asked = self._headers(monkeypatch, GgufHeader(architecture="qwen3moe", expert_count=8))
+        assert file_layout("acme/m", "m.gguf", fetch=False) is ExpertLayout.UNKNOWN
+        assert asked == []
+        file_layout("acme/m", "m.gguf")
+        assert file_layout("acme/m", "m.gguf", fetch=False) is ExpertLayout.SPARSE
 
 
 class TestExpertOffloadFitBudget:
@@ -124,12 +172,18 @@ class TestExpertOffloadFitBudget:
         monkeypatch.setattr(cfg, "gpu_memory_fraction", 1.0)
         self._nvidia(monkeypatch, present=True)
         self._ram(monkeypatch, gib=64)
+        card = 24 * 1024**3
         monkeypatch.setattr(
-            "lilbee.providers.model_cache.get_available_memory", lambda *_a, **_k: 24 * 1024**3
+            "lilbee.providers.model_cache.get_card_memory",
+            lambda fraction: CardMemory(fleet=card, largest_card=card),
         )
-        budget = hardware.available_memory_for_fit()
+        budget = hardware.fit_budget()
         assert budget is not None
-        assert compute_fit(49 * 1024**3, budget).level is FitLevel.FITS
+        sparse = budget.pool(False, ExpertLayout.SPARSE)
+        assert compute_fit(49 * 1024**3, sparse).level is FitLevel.FITS
+        # The same model with a dense header gets no headroom and does not fit.
+        dense = budget.pool(False, ExpertLayout.DENSE)
+        assert compute_fit(49 * 1024**3, dense).level is FitLevel.WONT_RUN
 
     def test_headroom_survives_a_probe_failure(self, monkeypatch) -> None:
         from lilbee.core.config import cfg

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from conftest import make_test_catalog_model
+from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import ModelFamily, ModelVariant
+from lilbee.catalog.types import ModelTask
 from lilbee.providers.model_cache import CardMemory
 from lilbee.runtime.hardware import (
     FIT_RANK,
@@ -11,7 +13,7 @@ from lilbee.runtime.hardware import (
     FitChip,
     FitLevel,
     SizeVariantInfo,
-    available_memory_for_fit,
+    available_for_row,
     chip_for_size,
     compute_fit,
     family_size_variants,
@@ -21,6 +23,11 @@ from lilbee.runtime.hardware import (
 )
 
 _GB = 1024**3
+
+
+def _flat(total: int) -> FitBudget:
+    """A budget whose fleet and largest card are the same *total* bytes, with no offload."""
+    return FitBudget(fleet_bytes=total, card_bytes=total)
 
 
 def test_fits_when_headroom_at_least_one_gb() -> None:
@@ -95,11 +102,11 @@ def test_fit_rank_covers_every_level_best_first() -> None:
 
 
 def test_make_fit_filter_returns_no_predicate_without_a_threshold() -> None:
-    assert make_fit_filter(None, 8 * _GB) is None
+    assert make_fit_filter(None, _flat(8 * _GB)) is None
 
 
 def test_fit_filter_keeps_rows_no_worse_than_the_threshold() -> None:
-    keep = make_fit_filter(FitLevel.TIGHT, 8 * _GB)
+    keep = make_fit_filter(FitLevel.TIGHT, _flat(8 * _GB))
     assert keep is not None
     assert keep(make_test_catalog_model(size_gb=4.0)) is True
     assert keep(make_test_catalog_model(size_gb=7.5)) is True
@@ -107,14 +114,14 @@ def test_fit_filter_keeps_rows_no_worse_than_the_threshold() -> None:
 
 
 def test_fit_filter_at_fits_drops_a_tight_row() -> None:
-    keep = make_fit_filter(FitLevel.FITS, 8 * _GB)
+    keep = make_fit_filter(FitLevel.FITS, _flat(8 * _GB))
     assert keep is not None
     assert keep(make_test_catalog_model(size_gb=7.5)) is False
 
 
 def test_fit_filter_keeps_a_row_whose_size_is_unknown() -> None:
     """An unmeasurable row is kept: the host cannot prove it will not run."""
-    keep = make_fit_filter(FitLevel.FITS, 8 * _GB)
+    keep = make_fit_filter(FitLevel.FITS, _flat(8 * _GB))
     assert keep is not None
     assert keep(make_test_catalog_model(size_gb=0.0)) is True
 
@@ -140,12 +147,6 @@ def _fake_card_memory(monkeypatch, *, fleet_gb: int, card_gb: int) -> None:
     )
 
 
-def test_available_memory_for_fit_sums_whole_fleet(monkeypatch) -> None:
-    """The list chip sizes against every card together, as the planner may split a model."""
-    _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
-    assert available_memory_for_fit() == 32 * _GB
-
-
 def test_fit_budget_keeps_the_fleet_and_the_largest_card(monkeypatch) -> None:
     _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
     assert fit_budget() == FitBudget(fleet_bytes=32 * _GB, card_bytes=8 * _GB)
@@ -159,16 +160,6 @@ def test_fit_budget_is_none_when_the_probe_raises(monkeypatch) -> None:
 
     monkeypatch.setattr(mc, "get_card_memory", boom)
     assert fit_budget() is None
-
-
-def test_available_memory_for_fit_returns_none_when_probe_raises(monkeypatch) -> None:
-    import lilbee.providers.model_cache as mc
-
-    def boom(_fraction: float) -> None:
-        raise RuntimeError("psutil missing")
-
-    monkeypatch.setattr(mc, "get_card_memory", boom)
-    assert available_memory_for_fit() is None
 
 
 def _variant(repo: str, params: str, quant: str, size_mb: int) -> ModelVariant:
@@ -249,8 +240,8 @@ def _count_probes(monkeypatch) -> dict[str, int]:
     return calls
 
 
-def test_available_memory_for_fit_caches_within_ttl(monkeypatch) -> None:
-    """Repeated calls within the TTL share one probe and add the headroom every time."""
+def test_fit_budget_caches_within_ttl(monkeypatch) -> None:
+    """Repeated calls within the TTL share one probe and carry the headroom every time."""
     from lilbee.core.config import cfg
     from lilbee.runtime import hardware
 
@@ -258,28 +249,28 @@ def test_available_memory_for_fit_caches_within_ttl(monkeypatch) -> None:
     monkeypatch.setattr(hardware, "_expert_offload_headroom", lambda: 3 * _GB)
     calls = _count_probes(monkeypatch)
 
-    first = available_memory_for_fit()
-    second = available_memory_for_fit()
+    first = fit_budget()
+    second = fit_budget()
 
-    assert first == second == 32 * _GB + 3 * _GB
+    assert first == second == FitBudget(32 * _GB, 32 * _GB, offload_headroom_bytes=3 * _GB)
     assert calls["n"] == 1
 
 
-def test_available_memory_for_fit_invalidates_on_fraction_change(monkeypatch) -> None:
+def test_fit_budget_invalidates_on_fraction_change(monkeypatch) -> None:
     """A config change invalidates the cache and re-probes."""
     from lilbee.core.config import cfg
 
     monkeypatch.setattr(cfg, "gpu_memory_fraction", 0.5)
     calls = _count_probes(monkeypatch)
 
-    available_memory_for_fit()
+    fit_budget()
     monkeypatch.setattr(cfg, "gpu_memory_fraction", 0.8)
-    available_memory_for_fit()
+    fit_budget()
 
     assert calls["n"] == 2
 
 
-def test_available_memory_for_fit_does_not_cache_a_failed_probe(monkeypatch) -> None:
+def test_fit_budget_does_not_cache_a_failed_probe(monkeypatch) -> None:
     """A probe failure reports None and the next call probes again."""
     import lilbee.providers.model_cache as mc
 
@@ -291,15 +282,122 @@ def test_available_memory_for_fit_does_not_cache_a_failed_probe(monkeypatch) -> 
 
     monkeypatch.setattr(mc, "get_card_memory", failing)
 
-    assert available_memory_for_fit() is None
-    assert available_memory_for_fit() is None
+    assert fit_budget() is None
+    assert fit_budget() is None
     assert calls["n"] == 2
 
 
-def test_fit_budget_adds_the_expert_offload_headroom_to_both_figures(monkeypatch) -> None:
-    """The headroom raises the card figure as it raises the fleet figure."""
+def test_fit_budget_keeps_the_offload_headroom_out_of_both_figures(monkeypatch) -> None:
+    """The headroom is its own field: the fleet and the card figure stay plain memory."""
     from lilbee.runtime import hardware
 
     _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
     monkeypatch.setattr(hardware, "_expert_offload_headroom", lambda: 3 * _GB)
-    assert fit_budget() == FitBudget(fleet_bytes=35 * _GB, card_bytes=11 * _GB)
+    assert fit_budget() == FitBudget(32 * _GB, 8 * _GB, offload_headroom_bytes=3 * _GB)
+
+
+# A host with one 8 GiB card at 0.75 (6 GiB usable) and 24 GiB of RAM headroom for offload.
+_CARD = 6 * _GB
+_ROOM = 24 * _GB
+_OFFLOAD = FitBudget(fleet_bytes=_CARD, card_bytes=_CARD, offload_headroom_bytes=_ROOM)
+
+
+def test_pool_gives_a_one_card_engine_the_card_and_never_the_headroom() -> None:
+    for layout in ExpertLayout:
+        assert _OFFLOAD.pool(True, layout) == _CARD
+
+
+def test_pool_adds_the_headroom_for_a_sparse_header() -> None:
+    assert _OFFLOAD.pool(False, ExpertLayout.SPARSE) == _CARD + _ROOM
+
+
+def test_pool_withholds_the_headroom_from_a_dense_or_unknown_header() -> None:
+    assert _OFFLOAD.pool(False, ExpertLayout.DENSE) == _CARD
+    assert _OFFLOAD.pool(False, ExpertLayout.UNKNOWN) == _CARD
+
+
+def test_pool_without_offload_is_the_plain_figure_for_every_layout() -> None:
+    plain = FitBudget(fleet_bytes=_CARD, card_bytes=_CARD)
+    for layout in ExpertLayout:
+        assert plain.pool(False, layout) == _CARD
+
+
+def _reads_header(monkeypatch, layout: ExpertLayout) -> list[tuple[str, str]]:
+    """Make every header read answer *layout*; the list records each (repo, file) asked."""
+    asked: list[tuple[str, str]] = []
+
+    def fake(repo: str, filename: str, *, fetch: bool = True) -> ExpertLayout:
+        asked.append((repo, filename))
+        return layout
+
+    monkeypatch.setattr("lilbee.catalog.compat.file_layout", fake)
+    return asked
+
+
+def _bytes_for(filename: str = "m.gguf", **kw: bool) -> int:
+    return _OFFLOAD.bytes_for_file("acme/m", filename, **kw)
+
+
+def test_a_model_with_a_dense_header_gets_no_headroom_whatever_it_does(monkeypatch) -> None:
+    """Chat, embedding, rerank and vision alike: the header decides, never the kind."""
+    _reads_header(monkeypatch, ExpertLayout.DENSE)
+    assert _bytes_for() == _CARD
+
+
+def test_a_model_with_experts_gets_the_headroom(monkeypatch) -> None:
+    _reads_header(monkeypatch, ExpertLayout.SPARSE)
+    assert _bytes_for() == _CARD + _ROOM
+
+
+def test_a_one_card_encoder_gets_no_headroom_even_with_experts(monkeypatch) -> None:
+    asked = _reads_header(monkeypatch, ExpertLayout.SPARSE)
+    assert _bytes_for(one_card=True) == _CARD
+    assert asked == []
+
+
+def test_a_model_without_a_file_name_reads_as_dense(monkeypatch) -> None:
+    asked = _reads_header(monkeypatch, ExpertLayout.SPARSE)
+    assert _bytes_for(filename="") == _CARD
+    assert asked == []
+
+
+def test_a_host_without_offload_never_reads_a_header(monkeypatch) -> None:
+    asked = _reads_header(monkeypatch, ExpertLayout.SPARSE)
+    plain = FitBudget(fleet_bytes=_CARD, card_bytes=_CARD)
+    assert plain.bytes_for_file("acme/m", "m.gguf") == _CARD
+    assert asked == []
+
+
+def test_fetch_off_reaches_the_header_read(monkeypatch) -> None:
+    seen: list[bool] = []
+
+    def fake(repo: str, filename: str, *, fetch: bool = True) -> ExpertLayout:
+        seen.append(fetch)
+        return ExpertLayout.UNKNOWN
+
+    monkeypatch.setattr("lilbee.catalog.compat.file_layout", fake)
+    assert _bytes_for(fetch=False) == _CARD
+    assert seen == [False]
+
+
+def test_available_for_row_is_unknown_without_a_budget_or_a_size() -> None:
+    assert available_for_row(None, "acme/m", "m.gguf", 4.0) is None
+    assert available_for_row(_OFFLOAD, "acme/m", "m.gguf", 0.0) is None
+
+
+def test_available_for_row_sizes_the_row_in_whole_bytes(monkeypatch) -> None:
+    _reads_header(monkeypatch, ExpertLayout.DENSE)
+    assert available_for_row(_OFFLOAD, "acme/m", "m.gguf", 8.5) == _CARD
+    _reads_header(monkeypatch, ExpertLayout.SPARSE)
+    assert available_for_row(_OFFLOAD, "acme/m", "m.gguf", 8.5) == _CARD + _ROOM
+
+
+def test_the_fit_filter_drops_a_dense_model_the_headroom_would_have_kept(monkeypatch) -> None:
+    keep = make_fit_filter(FitLevel.FITS, _OFFLOAD)
+    assert keep is not None
+    for task in (ModelTask.CHAT, ModelTask.EMBEDDING):
+        model = make_test_catalog_model(size_gb=8.5, task=task)
+        _reads_header(monkeypatch, ExpertLayout.DENSE)
+        assert keep(model) is False
+        _reads_header(monkeypatch, ExpertLayout.SPARSE)
+        assert keep(model) is True
