@@ -3,6 +3,9 @@
 This is a measured value. The planner charge stays an estimate in its own field. A reading
 that the tool prints as N/A, a tool that is missing or exits non-zero, and a pid the tool does
 not list all give no value: a row is dropped, never read as zero.
+
+Two readers: ``held_memory`` parses nvidia-smi, ``fdinfo_held_memory`` reads the DRM fdinfo
+files of the processes (AMD, Intel).
 """
 
 from __future__ import annotations
@@ -12,9 +15,11 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
 from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.gpu_backends.base import run_tool
+from lilbee.providers.fleet.gpu_backends.fdinfo import _PROC, ClientKey, client_key, fdinfo_texts
 
 _TOOL = "nvidia-smi"
 # The call always passes nounits, so a row with a units suffix (482 MiB) is dropped, not scaled.
@@ -29,11 +34,20 @@ _DIGITS = re.compile(r"[0-9]+")
 # nvidia-smi prints an eight-digit domain (00000000:03:00.0); the kernel prints four digits.
 _BUS_ID = re.compile(r"([0-9a-f]+):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])", re.IGNORECASE)
 
+# A memory line of a DRM fdinfo file. Only a device-local region counts: vram (amdgpu), vram0 and
+# vram1 (xe), local0 (i915). System, gtt, cpu and stolen are host memory. "memory" is the old name
+# of "resident" and only amdgpu prints it.
+_REGION_KEY = re.compile(r"drm-(resident|memory)-((?:vram|local)[0-9]*)")
+# A size is a bare number of bytes, or a number with a unit.
+_AMOUNT = re.compile(r"([0-9]+)(?: ?(KiB|MiB|GiB))?")
+_UNIT_BYTES = {None: 1, "KiB": 1024, "MiB": MIB, "GiB": 1024 * MIB}
+
 
 class MemorySource(StrEnum):
     """The tool a reading came from; the text of a surface shows it beside the figure."""
 
     NVIDIA_SMI = "nvidia-smi"
+    DRM_FDINFO = "drm-fdinfo"
 
 
 @dataclass(frozen=True)
@@ -82,6 +96,47 @@ def held_memory(pids: Iterable[int], smi_output: str | None) -> HeldMemory | Non
         for address, used in apps.get(pid, {}).items():
             held[address] += used
     return HeldMemory(dict(held), MemorySource.NVIDIA_SMI) if held else None
+
+
+def fdinfo_held_memory(pids: Iterable[int], proc: Path = _PROC) -> HeldMemory | None:
+    """The sum over *pids* of the device memory their DRM clients hold, or ``None``.
+
+    Each client counts once, however many descriptors or processes name it. A client with no
+    device-local region (an iGPU shows only ``system``), no readable size or no ``drm-pdev`` gives
+    nothing, and so does a process whose fdinfo cannot be read. No client at all is ``None``.
+    """
+    seen: set[ClientKey] = set()
+    held: dict[str, int] = defaultdict(int)
+    for pid in pids:
+        for fd, text in fdinfo_texts(proc / str(pid)):
+            key = client_key(text, str(pid), fd)
+            address = None if key.pdev is None else _pci_address(key.pdev)
+            used = _device_bytes(text)
+            if address is None or used is None or key in seen:
+                continue
+            seen.add(key)
+            held[address] += used
+    return HeldMemory(dict(held), MemorySource.DRM_FDINFO) if held else None
+
+
+def _device_bytes(text: str) -> int | None:
+    """Bytes in the device-local regions of one fdinfo text, or ``None`` when it shows none.
+
+    ``drm-resident-<region>`` wins over the old ``drm-memory-<region>`` for the same region.
+    A line whose size does not parse is skipped.
+    """
+    resident: dict[str, int] = {}
+    memory: dict[str, int] = {}
+    for line in text.splitlines():
+        name, _, value = line.partition(":")
+        region = _REGION_KEY.fullmatch(name)
+        amount = _AMOUNT.fullmatch(value.strip())
+        if region is None or amount is None:
+            continue
+        sizes = resident if region[1] == "resident" else memory
+        sizes[region[2]] = int(amount[1]) * _UNIT_BYTES[amount[2]]
+    regions = memory | resident
+    return sum(regions.values()) if regions else None
 
 
 def _pci_address(bus_id: str) -> str | None:

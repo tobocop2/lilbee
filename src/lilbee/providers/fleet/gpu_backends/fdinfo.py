@@ -28,6 +28,7 @@ A kernel that omits ``drm-client-id`` gets one client for each descriptor.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -42,12 +43,29 @@ _DEFAULT_INTERVAL_S = 0.2
 _Devices = dict[str | None, dict[str, int]]
 
 
-class _Client(NamedTuple):
-    """One DRM fdinfo entry: its device, client identity and engine counters."""
+class ClientKey(NamedTuple):
+    """The identity of one DRM client: its device and its client id (or its descriptor)."""
 
     pdev: str | None
     ident: str
+
+
+class _Client(NamedTuple):
+    """One DRM fdinfo entry: its identity and engine counters."""
+
+    key: ClientKey
     engines: dict[str, int]
+
+
+def client_key(text: str, pid: str, fd: str) -> ClientKey:
+    """The client behind one fdinfo file of descriptor *fd* of process *pid*.
+
+    Two descriptors of one client, in one process or in a child that inherited them, give the
+    same key. A kernel that prints no ``drm-client-id`` gives one key for each descriptor.
+    """
+    client_id = _value(text, _CLIENT_ID_KEY)
+    ident = f"fd:{pid}/{fd}" if client_id is None else f"id:{client_id}"
+    return ClientKey(_value(text, _PDEV_KEY), ident)
 
 
 def read_drm_util(
@@ -102,7 +120,7 @@ def _snapshot(driver: str, proc: Path) -> tuple[_Devices, int] | None:
     Each client counts once. Returns (totals_by_device, monotonic_ns), or None
     when no client publishes engine counters for this driver.
     """
-    seen: set[tuple[str | None, str]] = set()
+    seen: set[ClientKey] = set()
     devices: _Devices = {}
     try:
         pids = [entry for entry in proc.iterdir() if entry.name.isdigit()]
@@ -110,11 +128,10 @@ def _snapshot(driver: str, proc: Path) -> tuple[_Devices, int] | None:
         return None
     for pid in pids:
         for client in _pid_clients(pid, driver):
-            key = (client.pdev, client.ident)
-            if key in seen:
+            if client.key in seen:
                 continue
-            seen.add(key)
-            totals = devices.setdefault(client.pdev, {})
+            seen.add(client.key)
+            totals = devices.setdefault(client.key.pdev, {})
             for engine, ns in client.engines.items():
                 totals[engine] = totals.get(engine, 0) + ns
     if not devices:
@@ -122,25 +139,34 @@ def _snapshot(driver: str, proc: Path) -> tuple[_Devices, int] | None:
     return devices, time.monotonic_ns()
 
 
+def fdinfo_texts(pid: Path) -> Iterator[tuple[str, str]]:
+    """The descriptor name and text of each readable fdinfo file of the process folder *pid*.
+
+    A process with no fdinfo folder, or an entry that cannot be read, gives nothing for it.
+    The entries come in name order. A byte that is not UTF-8 (a client name set by the process)
+    becomes a replacement character, so one odd file never stops the read.
+    """
+    try:
+        entries = sorted((pid / "fdinfo").iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            text = entry.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        yield entry.name, text
+
+
 def _pid_clients(pid: Path, driver: str) -> list[_Client]:
     """The client of every *driver* DRM fd under this pid that has engine counters."""
     clients: list[_Client] = []
-    try:
-        entries = list((pid / "fdinfo").iterdir())
-    except OSError:
-        return clients
-    for entry in entries:
-        try:
-            text = entry.read_text(encoding="utf-8")
-        except OSError:
-            continue
+    for fd, text in fdinfo_texts(pid):
         if not _driver_matches(text, driver):
             continue
         engines = _engine_ns(text)
         if engines:
-            client_id = _value(text, _CLIENT_ID_KEY)
-            ident = f"fd:{pid.name}/{entry.name}" if client_id is None else f"id:{client_id}"
-            clients.append(_Client(_value(text, _PDEV_KEY), ident, engines))
+            clients.append(_Client(client_key(text, pid.name, fd), engines))
     return clients
 
 
