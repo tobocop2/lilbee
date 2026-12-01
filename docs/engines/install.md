@@ -74,12 +74,14 @@ An engine that is not bundled needs a pack. These packs are published:
 
 | Engine | Packs |
 |---|---|
-| `llama.cpp` | Linux x86_64 (CPU, CUDA, ROCm, Vulkan), Windows x86_64 (CPU, CUDA, Vulkan), macOS 14 on Apple Silicon (Metal) |
+| `llama.cpp` | Linux x86_64 (CPU, CUDA, ROCm, Vulkan, OpenVINO), Windows x86_64 (CPU, CUDA, Vulkan), macOS 14 on Apple Silicon (Metal) |
 | `ik_llama.cpp` | Linux x86_64 (CPU, CUDA) |
 | `mistral.rs` | Linux x86_64 (CPU, CUDA on Ampere to Blackwell cards), Windows x86_64 (CPU), macOS 15 on Apple Silicon (Metal) |
 | `tei` | Linux x86_64 (CPU, and CUDA for each card generation from compute capability 7.5), macOS 14 on Apple Silicon (Metal) |
 
-No pack of `mlx`, `openvino`, `lemonade` or `ovms` is published yet, so those engines
+The `openvino` engine installs the OpenVINO pack of llama.cpp.
+
+No pack of `mlx`, `lemonade` or `ovms` is published yet, so those engines
 refuse to install and print the no-pack text. A computer with no pack for its
 platform gets the same text. Nothing is installed, and llama.cpp stays in use.
 
@@ -101,7 +103,7 @@ end and show no progress.
 After a launch, lilbee compares the memory that the engine used with its own
 estimate. An engine that serves `GET /memory` answers this directly. Upstream
 llama.cpp has no `GET /memory` (upstream pull request 26130 is open). Every
-llama.cpp pack is built from an upstream release, so today all 8 pack cells
+llama.cpp pack is built from an upstream release, so today all 9 pack cells
 read the memory from the startup log of the engine. No pack serves
 `GET /memory`. A `llama-server` that you build from the lilbee source pin
 serves `GET /memory`.
@@ -117,6 +119,7 @@ serves `GET /memory`.
 | `windows-x86_64-vulkan` | startup log |
 | `linux-x86_64-vulkan` | startup log |
 | `linux-x86_64-rocm` | startup log |
+| `linux-x86_64-openvino` | startup log |
 <!-- readback-cells:end -->
 
 ### A llama-server that you supply
