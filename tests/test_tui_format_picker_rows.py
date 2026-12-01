@@ -430,7 +430,7 @@ async def test_the_fit_is_worked_out_from_the_memory_the_screen_read(
     asked: list[tuple[object, ...]] = []
     monkeypatch.setattr(
         "lilbee.cli.tui.screens.catalog.format_rows",
-        lambda model, budget: asked.append((model, budget)) or [],
+        lambda model, budget, _probes: asked.append((model, budget)) or [],
     )
     monkeypatch.setattr("lilbee.cli.tui.screens.catalog.call_from_thread", lambda *_a, **_kw: None)
     async with _App().run_test(size=(140, 40)) as pilot:
@@ -665,8 +665,8 @@ def test_a_tei_encoder_gets_no_offload_headroom_on_its_one_card(
     """Experts are never offloaded on TEI, so 8 GiB of weights do not fit a 6 GiB card."""
     engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
     _tei_host(monkeypatch, (8, 0), {"F16": 4 * _GIB})
-    asked = _headers(monkeypatch, ExpertLayout.SPARSE)
-    row = format_rows(_encoder(), _OFFLOAD_CARD, _probes())[0]
+    probes, asked = _headers(ExpertLayout.SPARSE)
+    row = format_rows(_encoder(), _OFFLOAD_CARD, probes)[0]
     assert (row.engine, row.fit) == ("tei", FitLevel.WONT_RUN)
     assert asked == []
 
@@ -684,38 +684,34 @@ def _gguf_encoder(task: ModelTask) -> CatalogModel:
     "task", [ModelTask.CHAT, ModelTask.EMBEDDING, ModelTask.RERANK, ModelTask.VISION]
 )
 def test_a_gguf_model_without_experts_gets_no_offload_headroom(
-    engines: Callable[[dict[str, list[EngineOption]]], None],
-    monkeypatch: pytest.MonkeyPatch,
-    task: ModelTask,
+    engines: Callable[[dict[str, list[EngineOption]]], None], task: ModelTask
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
-    asked = _headers(monkeypatch, ExpertLayout.DENSE)
-    row = format_rows(_gguf_encoder(task), _OFFLOAD_CARD, _probes())[0]
+    probes, asked = _headers(ExpertLayout.DENSE)
+    row = format_rows(_gguf_encoder(task), _OFFLOAD_CARD, probes)[0]
     assert (row.engine, row.fit) == ("llama.cpp", FitLevel.WONT_RUN)
-    assert asked == [("acme/two", "*.gguf")]
+    assert asked == [("acme/two", "m.gguf")]
 
 
 @pytest.mark.parametrize(
     "task", [ModelTask.CHAT, ModelTask.EMBEDDING, ModelTask.RERANK, ModelTask.VISION]
 )
 def test_a_gguf_model_with_experts_gets_the_offload_headroom(
-    engines: Callable[[dict[str, list[EngineOption]]], None],
-    monkeypatch: pytest.MonkeyPatch,
-    task: ModelTask,
+    engines: Callable[[dict[str, list[EngineOption]]], None], task: ModelTask
 ) -> None:
     engines({"gguf": _LLAMA_NOW, "safetensors": _TEI_NOW})
-    _headers(monkeypatch, ExpertLayout.SPARSE)
-    row = format_rows(_gguf_encoder(task), _OFFLOAD_CARD, _probes())[0]
+    probes, _asked = _headers(ExpertLayout.SPARSE)
+    row = format_rows(_gguf_encoder(task), _OFFLOAD_CARD, probes)[0]
     assert (row.engine, row.fit) == ("llama.cpp", FitLevel.FITS)
 
 
 def test_a_non_default_format_row_reads_no_header(
-    engines: Callable[[dict[str, list[EngineOption]]], None], monkeypatch: pytest.MonkeyPatch
+    engines: Callable[[dict[str, list[EngineOption]]], None],
 ) -> None:
     """Only the default GGUF row names a file; a row for another format reads as dense."""
     engines({"gguf": _LLAMA_NOW, "safetensors": _LLAMA_NOW})
-    asked = _headers(monkeypatch, ExpertLayout.SPARSE)
+    probes, asked = _headers(ExpertLayout.SPARSE)
     model = replace(_encoder(task=ModelTask.VISION, default=ModelFormat.SAFETENSORS), size_gb=8.5)
-    rows = format_rows(model, _OFFLOAD_CARD, _probes())
+    rows = format_rows(model, _OFFLOAD_CARD, probes)
     assert [row.fmt for row in rows] == [ModelFormat.SAFETENSORS, ModelFormat.GGUF]
     assert asked == []

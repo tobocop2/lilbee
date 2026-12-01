@@ -3646,6 +3646,7 @@ class TestModelsCatalog:
             installed=True,
             featured=True,
             fit_filter=None,
+            warm_fit=None,
             sort=CatalogSort.DOWNLOADS,
             limit=10,
             offset=5,

@@ -78,6 +78,8 @@ _EMPTY_HF_PAGE = HfPage(models=[])
 
 def _no_layout(*_: object) -> ExpertLayout:
     raise AssertionError("a layout was read for a budget with no offload headroom")
+
+
 _EIGHT_GIB = FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3)
 
 

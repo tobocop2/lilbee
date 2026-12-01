@@ -6,7 +6,6 @@ from __future__ import annotations
 import random
 import sys
 from contextlib import AbstractContextManager
-from dataclasses import replace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
@@ -18,7 +17,7 @@ from textual.widgets import Input, TabbedContent
 from conftest import make_test_catalog_model
 from lilbee.catalog.header_probe import ExpertLayout, GgufHeader
 from lilbee.catalog.models import CatalogModel, CatalogResult, ModelFamily, ModelVariant
-from lilbee.catalog.types import ModelCompat, ModelFormat, ModelTask
+from lilbee.catalog.types import ModelCompat, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_grouping import (
     for_you_by_role,
