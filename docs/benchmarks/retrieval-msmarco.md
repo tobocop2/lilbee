@@ -203,3 +203,5 @@ trec_eval -c -M 10 -m recip_rank -m ndcg_cut.10 -m recall.100 dev.qrels run.rera
 
 The same commands on `run.vec.trec.gz` reproduce the dense floor (MRR@10 0.3474).
 Both are unmodified official tools run on the emitted run files.
+
+To stage the corpus and repeat the run, see [Stage a corpus and run a benchmark](staging-and-hosts.md).

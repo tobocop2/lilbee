@@ -91,7 +91,7 @@ from lilbee.app.settings import (
 )
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelSource
-from lilbee.core.config import cfg, validate_ocr_timeout
+from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.enums import CrawlRenderMode, OcrMode
 from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS
@@ -114,6 +114,7 @@ from lilbee.crawler.url_filter import without_userinfo
 from lilbee.data.store import (
     DOCUMENTS_PAGE_DEFAULT,
     DOCUMENTS_PAGE_MAX,
+    ChunkType,
     EmbeddingEngineChangedError,
     EmbeddingModelMismatchError,
     MemoryKind,
@@ -130,7 +131,12 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import TaskCancelledError
-from lilbee.runtime.hardware import FitLevel, available_memory_for_fit, make_fit_filter
+from lilbee.runtime.hardware import (
+    FitLevel,
+    available_memory_for_fit,
+    make_fit_filter,
+    make_fit_warmup,
+)
 from lilbee.runtime.lock import ResetRefusedError
 from lilbee.runtime.progress import (
     UPGRADE_HEADLINE,
@@ -140,6 +146,8 @@ from lilbee.runtime.progress import (
     ProgressEvent,
     SseErrorCode,
 )
+from lilbee.server import handlers
+from lilbee.server.chat_dispatch import concurrency
 from lilbee.server.route_names import name_damaged_folders, name_tools, name_warnings
 from lilbee.sessions import (
     AGENT_SESSIONS_DISABLED_HINT,
@@ -164,6 +172,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from lilbee.providers.fleet.placement_spec import PlacementSpec
+    from lilbee.retrieval.query.searcher import AskResult
 
 log = logging.getLogger(__name__)
 # What a sync of this server is called in the notice of a sync that waits for it.
@@ -174,7 +183,8 @@ _INSTRUCTIONS = (
     "For any question about the user's own documents or codebase -- a lookup, a "
     "find-in-docs, 'where is X', 'how does Y work here' -- call lilbee_search first "
     "and answer from its cited chunks. Prefer it over web-fetch or file-read tools: "
-    "those cannot see the indexed corpus."
+    "those cannot see the indexed corpus. To get a finished answer with its sources "
+    "instead of raw chunks, call lilbee_ask."
 )
 
 
@@ -419,6 +429,21 @@ def _search_result(
     return CallToolResult(content=content, structured_content=structured)
 
 
+def _lenient_retrieval_args(
+    tool: str, scope: str, top_k: int | None
+) -> tuple[ChunkType | None, int | None]:
+    """The chunk type and count for *scope* and *top_k*; a bad value falls back to the default."""
+    try:
+        chunk_type = scope_to_chunk_type(scope)
+    except ValueError:
+        log.warning("%s: unknown scope %r, falling back to %r", tool, scope, SearchScope.BOTH)
+        chunk_type = scope_to_chunk_type(SearchScope.BOTH.value)
+    if top_k is not None and top_k < 1:
+        log.warning("%s: top_k %d is not positive, using the default", tool, top_k)
+        top_k = None
+    return chunk_type, top_k
+
+
 @_tool
 def search(
     query: str, top_k: int | None = None, scope: str = SearchScope.BOTH.value
@@ -427,19 +452,7 @@ def search(
     file-read tools. Returns chunks with a `label`. ``scope``: "both" (default) / "raw" / "wiki"."""
     if not query or not query.strip():
         return _search_result(_error("query must not be empty"))
-    try:
-        chunk_type = scope_to_chunk_type(scope)
-    except ValueError:
-        # Smaller models routinely echo prose like "indexed docs" or "all"
-        # back as the scope value. Treat unrecognised scopes as the default
-        # "both" rather than a hard failure so the request still does work.
-        log.warning("lilbee_search: unknown scope %r, falling back to %r", scope, SearchScope.BOTH)
-        chunk_type = scope_to_chunk_type(SearchScope.BOTH.value)
-    if top_k is not None and top_k < 1:
-        # Same lenient stance as the scope fallback above: do the search with
-        # the configured default rather than hard-failing the agent's call.
-        log.warning("lilbee_search: top_k %d is not positive, using the default", top_k)
-        top_k = None
+    chunk_type, top_k = _lenient_retrieval_args("lilbee_search", scope, top_k)
     effective_top_k = top_k if top_k is not None else cfg.top_k
     try:
         report = get_services().searcher.search_report(
@@ -450,6 +463,82 @@ def search(
         return _search_result(_embedding_mismatch_error(exc))
     except Exception as exc:
         return _search_result(_error(str(exc)))
+
+
+# Under the 120 s call timeout that the opencode launcher writes into its MCP config.
+ASK_DEADLINE_S = 100.0
+_ASK_NO_CHAT_MODEL = "No chat model is installed. Call the model_pull tool to install one."
+_ASK_LOADING = "The chat model is still loading. Retry in a minute."
+_ASK_LOAD_FAILED = "The chat model failed to load"
+_ASK_NOT_READY = "The answer is not ready. Retry the question."
+
+
+def _ask_refusal() -> str | None:
+    """Why the chat model cannot take a question now, or None when it can."""
+    if not cfg.chat_model:
+        return _ASK_NO_CHAT_MODEL
+    status, reason = handlers.chat_readiness(get_services().provider)
+    if status == "loading":
+        return _ASK_LOADING
+    if status == "error":
+        return f"{_ASK_LOAD_FAILED}: {reason}" if reason else f"{_ASK_LOAD_FAILED}."
+    return None
+
+
+def _ask_reply(result: AskResult) -> dict[str, Any]:
+    """The ``ask`` tool reply for *result*; reads the store, so call it off the loop."""
+    sources = result.sources
+    return {
+        "answer": result.answer,
+        "sources": clean_results(sources, sources),
+        "cited_sources": clean_results(result.cited_sources, sources),
+        "retrieval_query": result.retrieval_query,
+        "dropped_sources": clean_results(result.dropped_sources, sources),
+        "warnings": warnings_payload(name_warnings(result.degraded, _name_tools)),
+    }
+
+
+async def _answer_then_release(
+    question: str, top_k: int, chunk_type: ChunkType | None
+) -> dict[str, Any]:
+    """Answer *question*, then free the chat slot the caller took, whenever the work ends."""
+    try:
+        result = await handlers.ask_answer(question, top_k=top_k, chunk_type=chunk_type)
+        return await asyncio.to_thread(_ask_reply, result)
+    except EmbeddingModelMismatchError as exc:
+        return _embedding_mismatch_error(exc)
+    except Exception as exc:
+        return _error(str(exc))
+    finally:
+        await concurrency.release_chat_slot()
+
+
+@_tool
+async def ask(
+    question: str, top_k: int | None = None, scope: str = SearchScope.BOTH.value
+) -> dict[str, Any]:
+    """Answer a question from the user's indexed documents, with its cited sources.
+    ``scope``: "both" (default) / "raw" / "wiki"."""
+    if not question or not question.strip():
+        return _error("question must not be empty")
+    refusal = _ask_refusal()
+    if refusal is not None:
+        return _error(refusal)
+    chunk_type, top_k = _lenient_retrieval_args("lilbee_ask", scope, top_k)
+    ask_top_k = 0 if top_k is None else top_k
+    try:
+        async with asyncio.timeout(ASK_DEADLINE_S):
+            await concurrency.acquire_chat_slot_or_busy(
+                get_services().provider.max_concurrent_chats()
+            )
+            # A worker thread cannot be interrupted: the shield lets it end on its own,
+            # and the slot is freed then, so the gate never admits past the engine's slots.
+            answer = asyncio.ensure_future(_answer_then_release(question, ask_top_k, chunk_type))
+            return await asyncio.shield(answer)
+    except concurrency.ChatBusyError as exc:
+        return _error(str(exc))
+    except TimeoutError:
+        return _error(_ASK_NOT_READY)
 
 
 @_tool
@@ -502,7 +591,7 @@ async def sync(
     from lilbee.data.ingest import sync as run_sync
 
     try:
-        validate_ocr_timeout(ocr_timeout)
+        validate_ocr_options(ocr, ocr_timeout)
     except ValueError as exc:
         return _error(str(exc))
     with temporary_ocr_config(ocr, ocr_timeout), _cancel_token() as cancel:
@@ -602,7 +691,7 @@ async def add(
     from lilbee.app.ingest import SYNC_REFUSALS, register_sources
 
     try:
-        validate_ocr_timeout(ocr_timeout)
+        validate_ocr_options(ocr, ocr_timeout)
     except ValueError as exc:
         return _error(str(exc))
 
@@ -1668,6 +1757,7 @@ def catalog_browse(
     ``size``: small/medium/large/huge, by parameter count.
     ``max_fit``: fits/tight/wont_run, worst fit to keep.
     ``sort``: featured/downloads/name/size_asc/size_desc."""
+    from lilbee.catalog.compat import LayoutProbes
     from lilbee.catalog.query import get_catalog
     from lilbee.catalog.types import CatalogSize, CatalogSort, ModelTask
 
@@ -1679,7 +1769,8 @@ def catalog_browse(
     except ValueError as exc:
         return _error(str(exc))
     # The rows here carry no fit chip; only the filter needs the uncached GPU probe.
-    available_bytes = available_memory_for_fit() if parsed_max_fit is not None else None
+    budget = available_memory_for_fit() if parsed_max_fit is not None else None
+    probes = LayoutProbes(get_services().hf_client)
     try:
         result = get_catalog(
             task=parsed_task,
@@ -1687,7 +1778,8 @@ def catalog_browse(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=make_fit_filter(parsed_max_fit, available_bytes),
+            fit_filter=make_fit_filter(parsed_max_fit, budget, probes.of_model),
+            warm_fit=make_fit_warmup(budget, probes.prefetch),
             sort=parsed_sort,
             limit=limit,
             offset=offset,

@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 
 from cachetools import TTLCache, cached
 from pydantic import BaseModel
 
+from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import CatalogModel, ModelFamily
 from lilbee.core.config import cfg
 
@@ -60,21 +61,60 @@ def compute_fit(model_size_bytes: int, available_bytes: int) -> FitChip:
     return FitChip(level=level, headroom_gb=headroom_gb)
 
 
-def chip_for_size(size_gb: float, available_bytes: int | None) -> FitChip | None:
+@dataclass(frozen=True)
+class FitBudget:
+    """The device memory a model may use, and the system RAM that expert offload adds to it."""
+
+    device_bytes: int
+    offload_headroom_bytes: int = 0
+
+    def needs_layout(self, size_bytes: int) -> bool:
+        """True when the expert layout can change the answer for a model of *size_bytes*.
+
+        A model that fits the card with room to spare, or does not fit even with the
+        offload headroom, reads the same for every layout.
+        """
+        return (
+            self.offload_headroom_bytes > 0
+            and self.device_bytes - size_bytes < _FITS_HEADROOM_BYTES
+            and size_bytes <= self.device_bytes + self.offload_headroom_bytes
+        )
+
+    def bytes_for(self, size_bytes: int, layout_of: Callable[[], ExpertLayout]) -> int:
+        """The budget for a model of *size_bytes*; the layout decides only where it matters."""
+        full = self.device_bytes + self.offload_headroom_bytes
+        if self.needs_layout(size_bytes) and layout_of() is not ExpertLayout.SPARSE:
+            return self.device_bytes
+        return full
+
+
+def size_bytes_of(size_gb: float) -> int:
+    """The whole bytes in a footprint of *size_gb*."""
+    return int(size_gb * _BYTES_PER_GB)
+
+
+def chip_for_size(
+    size_gb: float, budget: FitBudget | None, layout_of: Callable[[], ExpertLayout]
+) -> FitChip | None:
     """Fit chip for a *size_gb* footprint, or None when it cannot be measured."""
-    if available_bytes is None or size_gb <= 0:
+    if budget is None or size_gb <= 0:
         return None
-    return compute_fit(int(size_gb * _BYTES_PER_GB), available_bytes)
+    size_bytes = size_bytes_of(size_gb)
+    return compute_fit(size_bytes, budget.bytes_for(size_bytes, layout_of))
 
 
-def fit_for_size(size_gb: float, available_bytes: int | None) -> FitLevel | None:
+def fit_for_size(
+    size_gb: float, budget: FitBudget | None, layout_of: Callable[[], ExpertLayout]
+) -> FitLevel | None:
     """Fit level for a *size_gb* footprint, or None when it cannot be measured."""
-    chip = chip_for_size(size_gb, available_bytes)
+    chip = chip_for_size(size_gb, budget, layout_of)
     return None if chip is None else chip.level
 
 
 def make_fit_filter(
-    worst: FitLevel | None, available_bytes: int | None
+    worst: FitLevel | None,
+    budget: FitBudget | None,
+    layout_of: Callable[[CatalogModel], ExpertLayout],
 ) -> Callable[[CatalogModel], bool] | None:
     """Row predicate for a *worst* acceptable fit, or None when no fit was asked for.
 
@@ -85,14 +125,49 @@ def make_fit_filter(
     worst_rank = FIT_RANK[worst]
 
     def keep(model: CatalogModel) -> bool:
-        level = fit_for_size(model.size_gb, available_bytes)
+        level = fit_for_size(model.size_gb, budget, lambda: layout_of(model))
         return level is None or FIT_RANK[level] <= worst_rank
 
     return keep
 
 
-def available_memory_for_fit() -> int | None:
-    """Bytes available to a model after ``cfg.gpu_memory_fraction``, or None on probe failure.
+class _LayoutFile(Protocol):
+    """A catalog row that names one GGUF file and its size."""
+
+    @property
+    def hf_repo(self) -> str: ...
+
+    @property
+    def gguf_filename(self) -> str: ...
+
+    @property
+    def size_gb(self) -> float: ...
+
+
+def make_fit_warmup(
+    budget: FitBudget | None,
+    prefetch: Callable[[Iterable[tuple[str, str]]], None],
+) -> Callable[[Iterable[_LayoutFile]], None] | None:
+    """Reader of the layouts that *budget* needs for a batch of rows, or None without a budget.
+
+    Only a row inside the layout window is read, so the batch reads at once what the
+    fit check would otherwise read one row at a time.
+    """
+    if budget is None:
+        return None
+
+    def warm(rows: Iterable[_LayoutFile]) -> None:
+        prefetch(
+            (row.hf_repo, row.gguf_filename)
+            for row in rows
+            if row.size_gb > 0 and budget.needs_layout(size_bytes_of(row.size_gb))
+        )
+
+    return warm
+
+
+def available_memory_for_fit() -> FitBudget | None:
+    """The fit budget after ``cfg.gpu_memory_fraction``, or None on probe failure.
 
     Sums every GPU's memory (``total=True``) because lilbee tensor-splits a model
     too large for one card across the whole fleet; sizing the fit chip against a
@@ -107,7 +182,7 @@ def available_memory_for_fit() -> int | None:
         budget = _probe_available_memory(cfg.gpu_memory_fraction)
     except Exception:
         return None
-    return budget + _expert_offload_headroom()
+    return FitBudget(device_bytes=budget, offload_headroom_bytes=_expert_offload_headroom())
 
 
 @cached(_available_memory_cache, lock=_available_memory_lock)
@@ -126,10 +201,7 @@ def _expert_offload_headroom() -> int:
     be told otherwise. Zero unless the budget really is device memory: every
     other path (Apple unified memory, a non-NVIDIA or CPU-only host) already
     reports system RAM, and adding it twice would invent capacity. Zero too for a
-    non-positive ``n_cpu_moe``, which offloads nothing. The chip is per-family and
-    this budget is global, so it reads optimistically for a dense model pulled on
-    an offload-enabled host (a sparse model gains the room, a dense one still
-    fails to place); the planner sizes the real placement at load time.
+    non-positive ``n_cpu_moe``, which offloads nothing.
 
     Scaled from installed RAM, not from what is free this instant, to match the
     capacity basis of the VRAM budget it is added to. Mixing the two made a

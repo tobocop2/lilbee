@@ -20,12 +20,14 @@ NEEDS: dict[str, tuple[str, ...]] = {
     "colorama": (),
     "delocate": ("macholib", "packaging", "typing_extensions"),
     "macholib": ("altgraph",),
+    "lz4": (),
     "ninja": (),
     "packaging": (),
     "pyproject_hooks": (),
     "setuptools": (),
     "typing_extensions": (),
     "wheel": ("packaging",),
+    "zstandard": (),
 }
 # The stand-in builds only with the tools that are installed, so an isolated build fails.
 BUILD = """import os, shutil, subprocess, sys

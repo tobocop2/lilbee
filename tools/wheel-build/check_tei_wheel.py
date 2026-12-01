@@ -1,18 +1,25 @@
 """Check that a text-embeddings-router wheel carries its binary and every licence file it needs.
 
-Usage: check_tei_wheel.py <wheel> <backend> <licence-expression-file>
+Usage: check_tei_wheel.py <wheel> <backend> <licence-expression-file> [<cuda-version>]
 
 The wheel must hold an executable router, LICENSE-tei, a non-empty THIRD-PARTY/tei folder and the
 licence expression that the build wrote. A CUDA backend also needs a non-empty NOTICE-NVIDIA-CUDA
 and the NVIDIA licence term, and the cutlass licence under THIRD-PARTY/tei-notices; no other backend
 may carry the NVIDIA notice. A Linux wheel also holds LICENSE-openssl.
 An expression with MPL-2.0 needs a non-empty SOURCE-MPL-2.0. A router that holds ONNX Runtime is refused.
+A CUDA backend also needs the pinned CUDA version. The check reads the PTX ISA version of each PTX module in
+the router, and refuses an ISA newer than that toolkit writes: a driver loads PTX only if it knows the ISA. It
+decompresses each compressed (zstd or LZ4) PTX entry of a fatbin first, with the zstandard and lz4 packages of
+tei-check-tools.constraints; a compressed entry with no decoder installed is a problem. The nvcc and ptxas
+strings inside cubins are not PTX and are not read.
 Prints one line for each problem and exits 1, or prints OK.
 """
 
 from __future__ import annotations
 
 import email
+import re
+import struct
 import stat
 import sys
 import zipfile
@@ -22,9 +29,88 @@ NVIDIA_TERM = "LicenseRef-NVIDIA-CUDA-EULA"
 NVIDIA_NOTICE = "NOTICE-NVIDIA-CUDA"
 ROUTER = "lilbee_engine_tei/bin/text-embeddings-router"
 ORT_MARK = b"onnxruntime"
+PTX_MODULE = re.compile(rb"\.version (\d+)\.(\d+)\r?\n\.target sm_\d+")
+TOOLKIT_PTX_ISA = {"12.8": (8, 7), "12.9": (8, 8)}
+"""The newest PTX ISA that nvcc of a CUDA release writes (NVIDIA PTX ISA release table)."""
+FATBIN_MAGIC = b"\x50\xed\x55\xba"
+FATBIN_HEADER = struct.Struct("<4sHHQ")
+"""A fatbin container: magic, version, header size, and the size of the entries after the header."""
+FATBIN_ENTRY = struct.Struct("<HHIIIIIIIIIQQQ")
+"""A fatbin entry header of 64 bytes: kind, header and padded sizes, payload size, flags, plain size."""
+FATBIN_KIND_PTX = 1
+FATBIN_CUT = "a fatbin of the router has a header that cannot be read"
+FATBIN_COMPRESSED = 0x3000
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
-def problems(wheel: Path, backend: str, expected: str) -> list[str]:
+def _decompress(payload: bytes, size: int) -> bytes:
+    """The *size* bytes that a zstd or LZ4 block *payload* holds."""
+    if payload.startswith(ZSTD_MAGIC):
+        import zstandard
+
+        return zstandard.ZstdDecompressor().decompress(payload, max_output_size=size)
+    import lz4.block
+
+    return lz4.block.decompress(payload, uncompressed_size=size)
+
+
+def fatbin_ptx(router: bytes) -> tuple[bytes, list[str]]:
+    """The PTX text that the compressed fatbin entries of *router* hold, and each entry that cannot be read."""
+    texts: list[bytes] = []
+    found: list[str] = []
+    at = router.find(FATBIN_MAGIC)
+    while at != -1:
+        if at + FATBIN_HEADER.size > len(router):
+            found.append(FATBIN_CUT)
+            break
+        _, _, header_size, files_size = FATBIN_HEADER.unpack_from(router, at)
+        cursor, end = at + header_size, min(at + header_size + files_size, len(router))
+        while cursor + FATBIN_ENTRY.size <= end:
+            kind, _, entry_header, padded, _, size, _, _, _, _, _, flags, _, uncompressed = (
+                FATBIN_ENTRY.unpack_from(router, cursor)
+            )
+            if entry_header < FATBIN_ENTRY.size:
+                found.append(FATBIN_CUT)
+                break
+            start = cursor + entry_header
+            cursor = start + padded
+            if kind != FATBIN_KIND_PTX or not flags & FATBIN_COMPRESSED:
+                continue
+            try:
+                texts.append(_decompress(router[start : start + size], uncompressed))
+            except ImportError as error:
+                found.append(
+                    f"a compressed PTX entry needs the {error.name} package of tei-check-tools.constraints"
+                )
+            except Exception as error:  # the decoders of zstandard and lz4 raise their own types
+                found.append(f"a compressed PTX entry of the router cannot be read: {error}")
+        at = router.find(FATBIN_MAGIC, max(end, at + len(FATBIN_MAGIC)))
+    return b"\n".join(texts), found
+
+
+def ptx_problems(router: bytes, cuda_version: str) -> list[str]:
+    """Each way in which the PTX modules of *router* need a newer driver than toolkit *cuda_version*."""
+    if not cuda_version:
+        return ["no CUDA version to check the PTX of the router against"]
+    release = ".".join(cuda_version.split(".")[:2])
+    limit = TOOLKIT_PTX_ISA.get(release)
+    if limit is None:
+        return [f"no PTX ISA is known for CUDA {release}; add it to TOOLKIT_PTX_ISA"]
+    compressed, unread = fatbin_ptx(router)
+    found = {(int(major), int(minor)) for major, minor in PTX_MODULE.findall(router + b"\n" + compressed)}
+    if not found:
+        return [*unread, "the router holds no PTX module"]
+    newest = max(found)
+    if newest > limit:
+        return [
+            *unread,
+            f"the router holds PTX of ISA {newest[0]}.{newest[1]}, "
+            f"above ISA {limit[0]}.{limit[1]} of CUDA {release}",
+        ]
+    return unread
+
+
+def problems(wheel: Path, backend: str, expected: str, cuda_version: str = "") -> list[str]:
     """Each way in which *wheel* lacks what a pack of *backend* needs."""
     found: list[str] = []
     with zipfile.ZipFile(wheel) as archive:
@@ -34,7 +120,8 @@ def problems(wheel: Path, backend: str, expected: str) -> list[str]:
             return [f"{wheel.name}: expected one METADATA file, found {len(metadata)}"]
         dist = metadata[0].removesuffix("/METADATA")
         declared = email.message_from_bytes(archive.read(metadata[0])).get("License-Expression")
-        has_ort = ROUTER in infos and ORT_MARK in archive.read(ROUTER)
+        router_bytes = archive.read(ROUTER) if ROUTER in infos else b""
+    has_ort = ORT_MARK in router_bytes
     if has_ort:
         found.append("the router holds ONNX Runtime, whose notices this wheel does not carry")
     router = infos.get(ROUTER)
@@ -60,6 +147,8 @@ def problems(wheel: Path, backend: str, expected: str) -> list[str]:
         found.append("no non-empty file under licenses/THIRD-PARTY/tei/")
     notice = infos.get(f"{dist}/licenses/{NVIDIA_NOTICE}")
     cuda = backend.startswith("cuda")
+    if cuda and router is not None:
+        found.extend(ptx_problems(router_bytes, cuda_version))
     if cuda and (notice is None or notice.file_size == 0):
         found.append(f"no non-empty licenses/{NVIDIA_NOTICE}")
     cutlass = [
@@ -88,11 +177,11 @@ def problems(wheel: Path, backend: str, expected: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 4:
+    if len(argv) not in (4, 5):
         print(__doc__)
         return 2
     expected = Path(argv[3]).read_text(encoding="utf-8").strip()
-    found = problems(Path(argv[1]), argv[2], expected)
+    found = problems(Path(argv[1]), argv[2], expected, argv[4] if len(argv) == 5 else "")
     for line in found:
         print(line)
     if not found:

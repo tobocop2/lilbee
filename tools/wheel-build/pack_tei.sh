@@ -159,7 +159,9 @@ main() {
   cp out/license-expression.txt wheel/
   wheel="$(ls wheel/*.whl)"
   check_tag "${wheel}"
-  python tools/wheel-build/check_tei_wheel.py "${wheel}" "${BACKEND}" wheel/license-expression.txt
+  # The check decompresses the PTX of a CUDA router, which needs the decoders.
+  case "${BACKEND}" in cuda*) install_build_tools python tools/wheel-build/tei-check-tools.constraints ;; esac
+  python tools/wheel-build/check_tei_wheel.py "${wheel}" "${BACKEND}" wheel/license-expression.txt "${CUDA_VERSION:-}"
   start_router "${wheel}"
   # Only a wheel that passed its checks reaches the output folder.
   mkdir -p "${OUT}"
