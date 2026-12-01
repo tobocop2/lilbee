@@ -43,7 +43,7 @@ from lilbee.providers.local_servers import (
     openai_models_url,
 )
 from lilbee.providers.model_ref import ProviderModelRef
-from lilbee.providers.reasoning import ThinkTagSplitter, split_think_tags
+from lilbee.providers.reasoning import ThinkTagSplitter, message_parts
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import (
     CompletionRequest,
@@ -86,8 +86,7 @@ def _message_parts(message: Any) -> tuple[tuple[str, ...], str]:
     if message is None:
         return (), ""
     extracted = _reasoning(message)
-    inline_parts, answer = split_think_tags(_text(message.content))
-    return ((extracted,) if extracted else ()) + inline_parts, answer
+    return message_parts(extracted, _text(message.content))
 
 
 class LiterLlmBackend:
@@ -158,7 +157,10 @@ class LiterLlmBackend:
             raise _provider_error(_CHAT_FAILED, exc, model, preset=preset) from exc
         choice = response.choices[0] if response.choices else None
         message = choice.message if choice is not None else None
-        reasoning, content = _message_parts(message)
+        if request.role is WorkerRole.CHAT:
+            reasoning, content = _message_parts(message)
+        else:
+            reasoning, content = (), _text(message.content) if message is not None else ""
         return CompletionResult(
             content=content,
             reasoning=reasoning,
@@ -191,11 +193,11 @@ class LiterLlmBackend:
             first = asyncio_loop.run(_next_chunk(stream))
         except Exception as exc:
             raise _provider_error(_CHAT_FAILED, exc, model, preset=preset) from exc
-        return self._stream_chunks(stream, first, model, preset)
+        return self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
 
     @staticmethod
     def _stream_chunks(
-        stream: Any, first: Any, model: str, preset: PresetCall | None
+        stream: Any, first: Any, model: str, preset: PresetCall | None, lift: bool
     ) -> Iterator[StreamChunk]:
         """Yield ``StreamChunk`` values from a liter-llm chunk stream.
 
@@ -213,7 +215,11 @@ class LiterLlmBackend:
                 tool_call_deltas: tuple[SdkToolCallDelta, ...] = ()
                 if choice is not None:
                     delta = choice.delta
-                    items = splitter.feed_fields(_reasoning(delta), delta.content or "")
+                    items = (
+                        splitter.feed_fields(_reasoning(delta), delta.content or "")
+                        if lift
+                        else ([delta.content] if delta.content else [])
+                    )
                     finish_reason = _finish_reason(choice.finish_reason)
                     tool_call_deltas = tuple(_tool_call_delta(c) for c in delta.tool_calls or [])
                 usage = _usage(chunk.usage) if chunk.usage is not None else None

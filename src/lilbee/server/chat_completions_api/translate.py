@@ -133,10 +133,11 @@ def canonical_to_completions_response(
     answer = text_of(resp.content)
     if mode is ReasoningMode.INLINE:
         if thinking:
-            answer = "\n\n".join([*thinking, answer] if answer else thinking)
+            joined = "".join(thinking)
+            answer = f"{joined}\n\n{answer}" if answer else joined
         reasoning = ""
     else:
-        reasoning = "\n\n".join(thinking)
+        reasoning = "".join(thinking)
     content: str | None = answer if answer or not tool_calls else None
 
     total = resp.usage.input_tokens + resp.usage.output_tokens

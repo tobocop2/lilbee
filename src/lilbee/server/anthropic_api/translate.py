@@ -46,6 +46,7 @@ from lilbee.server.chat_dispatch.canonical import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
     ThinkingDelta,
     ToolResultBlock,
     ToolUseBlock,
@@ -297,7 +298,8 @@ def canonical_to_messages_response(
     if mode is ReasoningMode.OFF:
         _, answer = split_think_tags(answer, pseudo=True)
     if mode is ReasoningMode.INLINE and reasoning:
-        answer = "\n\n".join([*reasoning, answer] if answer else reasoning)
+        joined = "".join(reasoning)
+        answer = f"{joined}\n\n{answer}" if answer else joined
     if mode is not ReasoningMode.SEPARATE:
         reasoning = []
     content: list[dict[str, Any]] = [{"type": "thinking", "thinking": part} for part in reasoning]
@@ -342,6 +344,7 @@ class _AnthropicStreamMapper:
         self._inline = mode is ReasoningMode.INLINE
         self._next_index = 0
         self._open: _BlockKind | None = None
+        self._in_thinking = False
 
     def _close_open(self) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
         if self._open is None:
@@ -447,6 +450,7 @@ class _AnthropicStreamMapper:
             return events
         # Text blocks open lazily on the first delta so an empty block never
         # emits a start/stop pair.
+        self._in_thinking = isinstance(event.block, ThinkingBlock)
         return []
 
     def block_delta(
@@ -479,7 +483,15 @@ class _AnthropicStreamMapper:
             )
         ]
 
+    def close(self) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
+        """Close the block still open at the end of the message."""
+        return self._close_open()
+
     def block_stop(self) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
+        if self._inline and self._in_thinking:
+            # INLINE shows the thinking as text: the answer continues the same block.
+            self._in_thinking = False
+            return []
         events = self._answer_events(self._pseudo.finish()) if self._pseudo is not None else []
         events.extend(self._close_open())
         return events
@@ -519,6 +531,9 @@ async def canonical_stream_to_anthropic_events(
         },
     )
     async for event in events:
+        if isinstance(event, MessageDelta):
+            for out in mapper.close():
+                yield out
         if isinstance(event, ContentBlockStart):
             for out in mapper.block_start(event):
                 yield out
@@ -549,4 +564,6 @@ async def canonical_stream_to_anthropic_events(
         # MessageStart and MessageStop match no branch. The Anthropic message_start is
         # emitted eagerly above (it needs no canonical data), and message_stop follows
         # the loop so it stays last even if the provider never sends one.
+    for out in mapper.close():
+        yield out
     yield (AnthropicEventType.MESSAGE_STOP, {"type": "message_stop"})
