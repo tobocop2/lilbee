@@ -55,6 +55,21 @@ def test_string_system_and_sampling_map_through():
     assert req.stream is True
 
 
+@pytest.mark.parametrize(
+    ("thinking", "expected"),
+    [
+        ({"type": "enabled", "budget_tokens": 2048}, 2048),
+        ({"type": "enabled"}, None),
+        ({"type": "disabled", "budget_tokens": 4096}, None),
+        (None, None),
+    ],
+)
+def test_thinking_budget_tokens_fill_the_canonical_reasoning_budget(thinking, expected):
+    overrides = {} if thinking is None else {"thinking": thinking}
+    req = messages_to_canonical_request(_request(**overrides))
+    assert req.reasoning_budget_tokens == expected
+
+
 def test_block_system_concatenates():
     req = messages_to_canonical_request(
         _request(system=[{"type": "text", "text": "a"}, {"type": "text", "text": "b"}])
@@ -425,6 +440,7 @@ _NON_PROMPT_FIELDS = frozenset(
         "presence_penalty",
         "stop",
         "stream",
+        "reasoning_budget_tokens",
     }
 )
 

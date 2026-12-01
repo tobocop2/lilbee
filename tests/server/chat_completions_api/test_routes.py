@@ -2052,10 +2052,10 @@ class TestReasoningModeOnRoute:
 class TestReasoningCapOnRoute:
     """The reasoning cap bounds thinking on /v1/chat/completions, both paths."""
 
-    def _cap(self, monkeypatch, chars: int) -> None:
+    def _cap(self, monkeypatch, tokens: int) -> None:
         from lilbee.core.config import cfg
 
-        monkeypatch.setattr(cfg, "max_reasoning_chars", chars)
+        monkeypatch.setattr(cfg, "max_reasoning_tokens", tokens)
 
     def _stream_deltas(self, body: bytes):
         chunks = _sse_to_chunks(body)
@@ -2084,7 +2084,7 @@ class TestReasoningCapOnRoute:
         deltas = self._stream_deltas(resp.content)
         reasoning = "".join(d.get("reasoning_content") or "" for d in deltas)
         content = "".join(d.get("content") or "" for d in deltas)
-        assert "reasoning capped at 10 chars" in reasoning
+        assert "reasoning capped at 10 tokens" in reasoning
         assert content == "forced answer"
         assert "ignored" not in content
 
@@ -2109,7 +2109,7 @@ class TestReasoningCapOnRoute:
             )
         message = resp.json()["choices"][0]["message"]
         assert message["content"] == "forced answer"
-        assert "reasoning capped at 10 chars" in message["reasoning_content"]
+        assert "reasoning capped at 10 tokens" in message["reasoning_content"]
         assert services_with_chat_model.provider.chat.call_count == 2
 
     async def test_uncapped_setting_leaves_long_reasoning_alone(

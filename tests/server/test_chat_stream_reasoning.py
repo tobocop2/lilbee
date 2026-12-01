@@ -144,9 +144,9 @@ class TestChatStreamReasoningCap:
     async def test_cap_fires_emits_notice_then_continuation(self, mock_svc, monkeypatch) -> None:
         """A long thinking block triggers CapNotice + a second dispatch call for the answer."""
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
-        snapshot_cap = cfg.max_reasoning_chars
+        snapshot_cap = cfg.max_reasoning_tokens
         snapshot_show = cfg.show_reasoning
-        cfg.max_reasoning_chars = 64
+        cfg.max_reasoning_tokens = 20
         cfg.show_reasoning = True
 
         long_reasoning = "x" * 200
@@ -162,11 +162,11 @@ class TestChatStreamReasoningCap:
         try:
             frames = [e async for e in _rag.chat_stream("q", [])]
         finally:
-            cfg.max_reasoning_chars = snapshot_cap
+            cfg.max_reasoning_tokens = snapshot_cap
             cfg.show_reasoning = snapshot_show
 
         parsed = _parse(frames)
-        notice_marker = CAP_NOTICE_TEMPLATE.format(chars=64).strip()
+        notice_marker = CAP_NOTICE_TEMPLATE.format(tokens=20).strip()
         reasoning_data = [d for name, d in parsed if name == "reasoning"]
         token_data = [d for name, d in parsed if name == "token"]
         assert any(notice_marker in d for d in reasoning_data), parsed
@@ -198,9 +198,9 @@ class TestChatStreamReasoningCap:
     async def test_stream_without_aclose_is_handled_silently(self, mock_svc, monkeypatch) -> None:
         """An async iterator that lacks ``aclose`` still survives cap-fire."""
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
-        snapshot_cap = cfg.max_reasoning_chars
+        snapshot_cap = cfg.max_reasoning_tokens
         snapshot_show = cfg.show_reasoning
-        cfg.max_reasoning_chars = 32
+        cfg.max_reasoning_tokens = 10
         cfg.show_reasoning = True
 
         class _NoCloseStream:
@@ -228,7 +228,7 @@ class TestChatStreamReasoningCap:
         try:
             frames = [e async for e in _rag.chat_stream("q", [])]
         finally:
-            cfg.max_reasoning_chars = snapshot_cap
+            cfg.max_reasoning_tokens = snapshot_cap
             cfg.show_reasoning = snapshot_show
 
         parsed = _parse(frames)
@@ -239,9 +239,9 @@ class TestChatStreamReasoningCap:
     async def test_cap_disabled_skips_continuation(self, mock_svc, monkeypatch) -> None:
         """Short reasoning under the cap does not re-issue."""
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
-        snapshot_cap = cfg.max_reasoning_chars
+        snapshot_cap = cfg.max_reasoning_tokens
         snapshot_show = cfg.show_reasoning
-        cfg.max_reasoning_chars = 64_000
+        cfg.max_reasoning_tokens = 20_000
         cfg.show_reasoning = True
 
         call_count = {"n": 0}
@@ -254,11 +254,11 @@ class TestChatStreamReasoningCap:
         try:
             frames = [e async for e in _rag.chat_stream("q", [])]
         finally:
-            cfg.max_reasoning_chars = snapshot_cap
+            cfg.max_reasoning_tokens = snapshot_cap
             cfg.show_reasoning = snapshot_show
 
         parsed = _parse(frames)
-        notice_marker = CAP_NOTICE_TEMPLATE.format(chars=64_000).strip()
+        notice_marker = CAP_NOTICE_TEMPLATE.format(tokens=20_000).strip()
         assert not any(notice_marker in d for _, d in parsed)
         assert call_count["n"] == 1
 

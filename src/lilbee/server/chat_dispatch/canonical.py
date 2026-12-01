@@ -117,6 +117,8 @@ class CanonicalChatRequest:
     # Thinking-template control (chat_template_kwargs.enable_thinking); None
     # leaves the model's template default in place.
     think: bool | None = None
+    # Tokens the caller allows for reasoning; it tightens the configured limit, never loosens it.
+    reasoning_budget_tokens: int | None = None
     # The caller's response_format, forwarded to the engine as sent.
     response_format: Any = None
     # Image parts the wire request carried and the translator dropped.

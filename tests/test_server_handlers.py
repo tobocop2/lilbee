@@ -5955,13 +5955,14 @@ class TestReasoningCapHandling:
 
         from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
 
-        notice_marker = CAP_NOTICE_TEMPLATE.format(chars=512).strip()
+        notice_marker = CAP_NOTICE_TEMPLATE.format(tokens=100).strip()
 
-        snapshot_cap = cfg.max_reasoning_chars
+        snapshot_cap = cfg.max_reasoning_tokens
         try:
-            cfg.max_reasoning_chars = 512
+            cfg.max_reasoning_tokens = 100
 
             mock_provider = MagicMock()
+            mock_provider.count_chat_text_tokens.side_effect = NotImplementedError
             long_reasoning = ReasoningDelta("x " * 400)
             mock_provider.chat.side_effect = [iter([long_reasoning]), iter(["final ", "answer."])]
 
@@ -5987,7 +5988,7 @@ class TestReasoningCapHandling:
             assert any("answer." in e for e in events)
             assert mock_provider.chat.call_count == 2
         finally:
-            cfg.max_reasoning_chars = snapshot_cap
+            cfg.max_reasoning_tokens = snapshot_cap
 
     def test_cap_does_not_fire_under_threshold(self):
         """Short reasoning skips the re-issue path entirely."""
@@ -5995,11 +5996,12 @@ class TestReasoningCapHandling:
 
         from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
 
-        snapshot_cap = cfg.max_reasoning_chars
+        snapshot_cap = cfg.max_reasoning_tokens
         try:
-            cfg.max_reasoning_chars = 64_000
+            cfg.max_reasoning_tokens = 20_000
 
             mock_provider = MagicMock()
+            mock_provider.count_chat_text_tokens.side_effect = NotImplementedError
             mock_provider.chat.return_value = iter([ReasoningDelta("brief"), "the ", "answer"])
 
             queue: asyncio.Queue[str | None] = asyncio.Queue()
@@ -6020,20 +6022,21 @@ class TestReasoningCapHandling:
 
             assert mock_provider.chat.call_count == 1
             events = self._drain(queue)
-            notice_marker = CAP_NOTICE_TEMPLATE.format(chars=64_000).strip()
+            notice_marker = CAP_NOTICE_TEMPLATE.format(tokens=20_000).strip()
             assert not any(notice_marker in e for e in events)
         finally:
-            cfg.max_reasoning_chars = snapshot_cap
+            cfg.max_reasoning_tokens = snapshot_cap
 
     def test_cap_fire_with_cancel_skips_continuation(self):
         """If the user cancels mid-stream, the continuation re-issue does not run."""
         import threading
 
-        snapshot_cap = cfg.max_reasoning_chars
+        snapshot_cap = cfg.max_reasoning_tokens
         try:
-            cfg.max_reasoning_chars = 512
+            cfg.max_reasoning_tokens = 100
 
             mock_provider = MagicMock()
+            mock_provider.count_chat_text_tokens.side_effect = NotImplementedError
 
             def first_pass():
                 for _ in range(400):
@@ -6060,17 +6063,18 @@ class TestReasoningCapHandling:
 
             assert mock_provider.chat.call_count == 1
         finally:
-            cfg.max_reasoning_chars = snapshot_cap
+            cfg.max_reasoning_tokens = snapshot_cap
 
     def test_cancel_during_continuation_stops_emitting(self):
         """Cancel set mid-second-wave breaks the continuation loop without crashing."""
         import threading
 
-        snapshot_cap = cfg.max_reasoning_chars
+        snapshot_cap = cfg.max_reasoning_tokens
         try:
-            cfg.max_reasoning_chars = 512
+            cfg.max_reasoning_tokens = 100
             cancel = threading.Event()
             mock_provider = MagicMock()
+            mock_provider.count_chat_text_tokens.side_effect = NotImplementedError
             long_reasoning = ReasoningDelta("x " * 400)
 
             def second_pass():
@@ -6098,7 +6102,7 @@ class TestReasoningCapHandling:
             assert any("first chunk" in e for e in events)
             assert not any("second chunk" in e for e in events)
         finally:
-            cfg.max_reasoning_chars = snapshot_cap
+            cfg.max_reasoning_tokens = snapshot_cap
 
 
 class TestParseOcrParams:

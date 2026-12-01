@@ -2867,7 +2867,7 @@ class TestSettingsMcp:
         assert settings_get("reranker_type")["setting"]["advanced"] is True
         result = settings_list()
         by_key = {entry["key"]: entry["advanced"] for entry in result["settings"]}
-        assert by_key["max_reasoning_chars"] is True
+        assert by_key["max_reasoning_tokens"] is True
         assert by_key["chunk_size"] is False
 
     def test_settings_get_unknown_key_returns_error(self, isolated_env):

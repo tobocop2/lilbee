@@ -1857,19 +1857,20 @@ class TestAskStreamCapNotice:
         from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
 
         mock_svc.store.search.return_value = [_make_result()]
+        mock_svc.provider.count_chat_text_tokens.side_effect = NotImplementedError
         long_reasoning = ReasoningDelta("x " * 400)
         mock_svc.provider.chat.side_effect = [
             iter([long_reasoning]),
             iter(["final ", "answer"]),
         ]
-        snapshot_cap = cfg.max_reasoning_chars
+        snapshot_cap = cfg.max_reasoning_tokens
         try:
-            cfg.max_reasoning_chars = 512
+            cfg.max_reasoning_tokens = 100
             stream_tokens = list(get_services().searcher.ask_stream("q"))
         finally:
-            cfg.max_reasoning_chars = snapshot_cap
+            cfg.max_reasoning_tokens = snapshot_cap
         body = _shown(stream_tokens)
-        assert CAP_NOTICE_TEMPLATE.format(chars=512) in body
+        assert CAP_NOTICE_TEMPLATE.format(tokens=100) in body
         assert "final answer" in body
         assert mock_svc.provider.chat.call_count == 2
 
@@ -1881,22 +1882,23 @@ class TestAskStreamCapNotice:
         from lilbee.retrieval.reasoning import CAP_NOTICE_TEMPLATE
 
         mock_svc.store.search.return_value = []
+        mock_svc.provider.count_chat_text_tokens.side_effect = NotImplementedError
         long_reasoning = ReasoningDelta("x " * 400)
         mock_svc.provider.chat.side_effect = [
             iter([long_reasoning]),
             iter(["direct ", "answer"]),
         ]
-        snapshot_cap = cfg.max_reasoning_chars
+        snapshot_cap = cfg.max_reasoning_tokens
         snapshot_mode = cfg.chat_mode
         try:
-            cfg.max_reasoning_chars = 512
+            cfg.max_reasoning_tokens = 100
             cfg.chat_mode = ChatMode.CHAT.value
             stream_tokens = list(get_services().searcher.ask_stream("q"))
         finally:
-            cfg.max_reasoning_chars = snapshot_cap
+            cfg.max_reasoning_tokens = snapshot_cap
             cfg.chat_mode = snapshot_mode
         body = "".join(st.content for st in stream_tokens)
-        assert CAP_NOTICE_TEMPLATE.format(chars=512) in body
+        assert CAP_NOTICE_TEMPLATE.format(tokens=100) in body
         assert "direct answer" in body
         assert mock_svc.provider.chat.call_count == 2
 

@@ -817,10 +817,10 @@ class Config(BaseSettings):
     # request's ``thinking`` parameter overrides this per call.
     messages_reasoning: ReasoningMode = ConfigField(default=ReasoningMode.SEPARATE, writable=True)
 
-    # Maximum reasoning characters before lilbee forces the model to answer.
-    # Per-model overrides apply on top of this default. Approx N/4 tokens.
+    # Maximum reasoning tokens before lilbee forces the model to answer.
+    # Per-model overrides apply on top of this default.
     # 0 disables the cap (unlimited reasoning; accept the runaway-loop risk).
-    max_reasoning_chars: int = ConfigField(default=64_000, ge=0, writable=True)
+    max_reasoning_tokens: int = ConfigField(default=20_000, ge=0, writable=True)
 
     # Web crawling.
 

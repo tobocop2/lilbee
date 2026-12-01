@@ -41,8 +41,8 @@ from lilbee.retrieval.reasoning import (
     CAP_NOTICE_TEMPLATE,
     REASONING_EXHAUSTED_NOTICE,
     CapNotice,
+    ReasoningBudget,
     StreamToken,
-    effective_reasoning_cap,
     stream_chat_with_cap,
 )
 from lilbee.runtime.progress import SseErrorCode, SseEvent
@@ -281,7 +281,7 @@ def _run_llm_stream(
             options=opts,
             model=cfg.chat_model,
             show_reasoning=cfg.show_reasoning,
-            cap_chars=effective_reasoning_cap(),
+            budget=ReasoningBudget.per_request(provider=get_services().provider),
         )
         for event in events:
             if cancel.is_set():
@@ -291,7 +291,7 @@ def _run_llm_stream(
                 put(
                     sse_event(
                         SseEvent.REASONING,
-                        {"token": CAP_NOTICE_TEMPLATE.format(chars=event.cap_chars)},
+                        {"token": CAP_NOTICE_TEMPLATE.format(tokens=event.tokens)},
                     )
                 )
             elif event.is_reasoning:
@@ -868,47 +868,36 @@ async def _cap_aware_chat_events(
     runs but no final answer follows, a closing ``StreamToken`` carrying
     ``REASONING_EXHAUSTED_NOTICE`` is yielded so the run isn't silent (bb-cpu).
     """
-    cap_chars = effective_reasoning_cap()
     show = cfg.show_reasoning
     answered = False
 
-    first = _ReasoningTally()
-    async for tok in _drive_stream(dispatch_chat_stream(req), first, show, cap_chars):
+    first = ReasoningBudget.per_request(req.reasoning_budget_tokens)
+    async for tok in _drive_stream(dispatch_chat_stream(req), first, show):
         answered = answered or (not tok.is_reasoning and bool(tok.content))
         yield tok
 
-    if cap_chars > 0 and first.chars > cap_chars:
-        yield CapNotice(cap_chars=cap_chars)
+    if first.fired:
+        yield CapNotice(tokens=first.tokens)
         nudged = nudged_request(req)
-        async for tok in _drive_stream(
-            dispatch_chat_stream(nudged), _ReasoningTally(), show, cap_chars=0
-        ):
+        async for tok in _drive_stream(dispatch_chat_stream(nudged), ReasoningBudget(0), show):
             answered = answered or bool(tok.content)
             # Continuation tokens are always treated as final-answer text.
             yield StreamToken(content=tok.content, is_reasoning=False)
 
-    if first.chars > 0 and not answered:
+    if first.spent > 0 and not answered:
         # The model spent its budget reasoning and produced no final answer;
         # a distinct notice tells a reasoning-only run apart from a completed one.
         yield StreamToken(content=REASONING_EXHAUSTED_NOTICE, is_reasoning=False)
 
 
-@dataclass
-class _ReasoningTally:
-    """Characters of reasoning one stream has carried, hidden or shown."""
-
-    chars: int = 0
-
-
 async def _drive_stream(
     stream: AsyncIterator[Any],
-    tally: _ReasoningTally,
+    budget: ReasoningBudget,
     show: bool,
-    cap_chars: int,
 ) -> AsyncIterator[StreamToken]:
     """Classify the text and thinking deltas of *stream*; stop on cap-fire.
 
-    Reasoning counts toward *tally* whether or not *show* lets it through.
+    Reasoning counts toward *budget* whether or not *show* lets it through.
     """
     cap_fired = False
     try:
@@ -916,10 +905,10 @@ async def _drive_stream(
             if not isinstance(event, ContentBlockDelta):
                 continue
             if isinstance(event.delta, ThinkingDelta):
-                tally.chars += len(event.delta.text)
+                budget.spend(event.delta.text)
                 if show and event.delta.text:
                     yield StreamToken(content=event.delta.text, is_reasoning=True)
-                if cap_chars > 0 and tally.chars > cap_chars:
+                if budget.due and await asyncio.to_thread(budget.confirm):
                     cap_fired = True
                     break
             elif isinstance(event.delta, TextDelta) and event.delta.text:
@@ -942,7 +931,7 @@ def _sse_for_chat_event(event: StreamToken | CapNotice) -> str:
     if isinstance(event, CapNotice):
         return sse_event(
             SseEvent.REASONING,
-            {"token": CAP_NOTICE_TEMPLATE.format(chars=event.cap_chars)},
+            {"token": CAP_NOTICE_TEMPLATE.format(tokens=event.tokens)},
         )
     kind = SseEvent.REASONING if event.is_reasoning else SseEvent.TOKEN
     return sse_event(kind, {"token": event.content})

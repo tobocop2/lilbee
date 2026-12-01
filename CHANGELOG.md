@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The reasoning limit now counts tokens, not characters. The setting `max_reasoning_chars` is gone. Use `max_reasoning_tokens` (env var `LILBEE_MAX_REASONING_TOKENS`). The default is 20000 tokens. The old default was 64000 characters. A value set in `config.toml` or the environment for the old name is ignored: set the new name. A `thinking.budget_tokens` value on `/v1/messages` now counts in the same unit and only tightens the setting.
+
 A REST client can now cancel an add. Give `POST /api/add` or `POST /api/add/upload` an `add_id`, then send `POST /api/add/cancel` with that id. As with Ctrl+C on `lilbee add`, the cancel removes what the add did not finish: a source with no file indexed is no longer added, and an uploaded file that the server did not index is deleted. The stream of the add ends with a `done` event that carries `cancelled` and `not_added`. A stream that only closes still keeps every source.
 
 `DELETE /api/models/{model}` now removes a model whose ref holds slashes, such as `org/repo/model.gguf`. Before, the route matched one path segment, so the server answered with an error for these refs and a REST client could not remove the model.
