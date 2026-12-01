@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import selectors
 import signal
 import socket
@@ -1556,20 +1557,38 @@ def test_a_terminate_after_the_add_sync_finished_exits_with_its_status(monkeypat
     provider.shutdown.assert_called_once()
 
 
+_ASYNCIO_RUN_TEXT = re.compile(r"asyncio\s*\.\s*run")
+
+
+def _asyncio_run_calls(src: Path) -> list[str]:
+    """List each ``asyncio.run`` call under ``src``, outside asyncio_loop.py, as path:line."""
+    calls = []
+    for path in sorted(src.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        # Parsing every module is slow in a mutation copy; parse only a module that names the call.
+        if path.name == "asyncio_loop.py" or not _ASYNCIO_RUN_TEXT.search(text):
+            continue
+        calls += [
+            f"{path.relative_to(src)}:{node.lineno}"
+            for node in ast.walk(ast.parse(text))
+            if isinstance(node, ast.Attribute)
+            and node.attr == "run"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "asyncio"
+        ]
+    return calls
+
+
 def test_no_module_runs_a_loop_past_the_exit_hold():
     """Every loop run on the main thread goes through run_main, so a late exit keeps its status."""
-    src = Path(services_mod.__file__).resolve().parents[1]
-    calls = [
-        f"{path.relative_to(src)}:{node.lineno}"
-        for path in sorted(src.rglob("*.py"))
-        if path.name != "asyncio_loop.py"
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Attribute)
-        and node.attr == "run"
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "asyncio"
-    ]
-    assert calls == []
+    assert _asyncio_run_calls(Path(services_mod.__file__).resolve().parents[1]) == []
+
+
+def test_the_loop_census_names_a_call_and_skips_the_loop_module(tmp_path: Path):
+    (tmp_path / "late.py").write_text("import asyncio\n\nasyncio.run(main())\n", encoding="utf-8")
+    (tmp_path / "asyncio_loop.py").write_text("import asyncio\nasyncio.run(x)\n", encoding="utf-8")
+    (tmp_path / "quiet.py").write_text("x = 1\n", encoding="utf-8")
+    assert _asyncio_run_calls(tmp_path) == ["late.py:3"]
 
 
 def _signal_once_the_loop_runs(ready: threading.Event) -> None:
