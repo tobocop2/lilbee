@@ -59,16 +59,6 @@ RERUN_SECONDS = 900
 # The words of the mutmut output that tell the stats run from the mutant runs.
 STATS_PHASE = "Running stats"
 MUTANT_PHASE = "mutations/second"
-# Tests that fail on the plain mutants tree, because they read the product source or the tree.
-DESELECT = (
-    "tests/test_settings_reference.py::TestReferenceIsCurrent"
-    "::test_committed_file_matches_the_generator",
-    "tests/test_settings_reference.py::TestGeneratedFileIsMachineIndependent",
-    "tests/test_settings_reference.py::TestEnvironmentOnlyVariables",
-    "tests/test_placement_properties.py",
-    "tests/test_config_startup_gap.py"
-    "::test_the_default_path_takes_a_write_made_before_the_product_started",
-)
 USAGE_ARGS = 2
 TARGETS_ARGS = 3
 
@@ -379,8 +369,6 @@ def write_settings(tests: list[str]) -> None:
     rows = ["[mutmut]", "source_paths=", f"    {SOURCE}/", "also_copy="]
     rows += [f"    {p}" for p in tracked_roots()]
     rows += ["pytest_add_cli_args=", "    -p", "    no:cacheprovider", "    -q"]
-    for node in DESELECT:
-        rows += ["    --deselect", f"    {node}"]
     rows += ["pytest_add_cli_args_test_selection="]
     rows += [f"    {t}" for t in tests]
     rows += ["mutate_only_covered_lines=false"]

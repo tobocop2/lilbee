@@ -812,7 +812,6 @@ class TestWriteSettings:
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(mp, "tracked_roots", lambda: ["Makefile", "docs/"])
         mp.write_settings(["tests/test_a.py", "tests/test_b.py"])
-        reference = "tests/test_settings_reference.py"
         expected = [
             "[mutmut]",
             "source_paths=",
@@ -824,17 +823,6 @@ class TestWriteSettings:
             "    -p",
             "    no:cacheprovider",
             "    -q",
-            "    --deselect",
-            f"    {reference}::TestReferenceIsCurrent::test_committed_file_matches_the_generator",
-            "    --deselect",
-            f"    {reference}::TestGeneratedFileIsMachineIndependent",
-            "    --deselect",
-            f"    {reference}::TestEnvironmentOnlyVariables",
-            "    --deselect",
-            "    tests/test_placement_properties.py",
-            "    --deselect",
-            "    tests/test_config_startup_gap.py"
-            "::test_the_default_path_takes_a_write_made_before_the_product_started",
             "pytest_add_cli_args_test_selection=",
             "    tests/test_a.py",
             "    tests/test_b.py",
