@@ -335,7 +335,6 @@ async def test_every_long_wiki_tool_passes_the_stop_token(monkeypatch, tool_name
     assert seen["token"] is not None, f"{tool_name} called the wiki with no stop token"
 
 
-
 def _build_events() -> list[tuple[EventType, WikiPhaseEvent | WikiPageEvent]]:
     return [
         (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.EXTRACT)),
