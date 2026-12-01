@@ -322,24 +322,50 @@ def test_kernel_arbitrates_locks_is_true_on_a_normal_filesystem(tmp_path: Path) 
     assert kernel_arbitrates_locks(tmp_path / "engine") is True
 
 
-def test_kernel_arbitrates_locks_detects_the_soft_lock_fallback(monkeypatch, tmp_path) -> None:
-    """filelock rewrites itself to SoftFileLock on ENOSYS with only a warning.
+def _flock_failing_with(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    import fcntl
+
+    def _flock(_fd: int, _op: int) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(fcntl, "flock", _flock)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX-only")
+def test_kernel_arbitrates_locks_is_false_when_the_filesystem_has_no_flock(
+    monkeypatch, tmp_path
+) -> None:
+    """flock answering ENOSYS means filelock's soft fallback would run on the probe.
 
     That fallback's acquire path truncates and unlinks the lock file, so a
     process probing a live member's lock would destroy it and the slot would
     look free while another setup is serving from it.
     """
-    import filelock
+    import errno
 
     from lilbee.runtime import engine_lock as el
 
-    class _Degraded(filelock.SoftFileLock):
-        pass
-
-    monkeypatch.setattr(el, "FileLock", _Degraded)
+    _flock_failing_with(monkeypatch, errno.ENOSYS)
     el.kernel_arbitrates_locks.cache_clear()
     try:
         assert el.kernel_arbitrates_locks(tmp_path / "engine") is False
+    finally:
+        el.kernel_arbitrates_locks.cache_clear()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX-only")
+def test_kernel_arbitrates_locks_stays_true_for_a_flock_error_other_than_enosys(
+    monkeypatch, tmp_path
+) -> None:
+    """Only ENOSYS says flock is missing; an I/O error on the probe says nothing."""
+    import errno
+
+    from lilbee.runtime import engine_lock as el
+
+    _flock_failing_with(monkeypatch, errno.EIO)
+    el.kernel_arbitrates_locks.cache_clear()
+    try:
+        assert el.kernel_arbitrates_locks(tmp_path / "engine") is True
     finally:
         el.kernel_arbitrates_locks.cache_clear()
 

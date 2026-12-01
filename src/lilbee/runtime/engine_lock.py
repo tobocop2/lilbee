@@ -8,6 +8,7 @@ The mechanics are agnostic to what they front.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
 import math
@@ -18,7 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from filelock import FileLock, SoftFileLock
+from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
 from lilbee.runtime.shard_process import shard_process
@@ -127,30 +128,34 @@ def kernel_arbitrates_locks(engine_dir: Path) -> bool:
 
     The whole membership scheme rests on the kernel releasing a lock on any
     death, so no pid bookkeeping can go stale. On a filesystem where flock
-    returns ENOSYS (FUSE, some NFS mounts) filelock silently rewrites itself to
-    SoftFileLock with only a Python warning, and the guarantee is gone: that
+    returns ENOSYS (FUSE, some NFS mounts) filelock by default falls back to a
+    soft lock with only a Python warning, and the guarantee is gone: that
     fallback path opens the lock file with O_TRUNC and unlinks it before
     re-acquiring, so a process merely *probing* a live member's lock destroys
     it. live_users_exist would then report an empty slot while members are
     serving, and the last-out stop would kill an engine in use.
 
-    Probed by acquiring a throwaway lock in the dir and checking what filelock
-    turned it into; cached, since the answer is a property of the mount.
+    Probed by acquiring a throwaway lock in the dir with the soft fallback off,
+    so ENOSYS surfaces as an OSError; cached, since the answer is a property of
+    the mount.
     """
     engine_dir.mkdir(parents=True, exist_ok=True)
     # Named per process: the probe asks what the filesystem supports, which needs
     # no mutual exclusion. A shared probe file would make every lilbee queue on
     # one lock, and this runs while the in-process build lock is held.
     probe_path = engine_dir / f"{_FLOCK_PROBE_PREFIX}{os.getpid()}"
-    lock = FileLock(probe_path, thread_local=False)
+    lock = FileLock(probe_path, thread_local=False, fallback_to_soft=False)
     try:
         lock.acquire(timeout=_HOLD_TIMEOUT_S)
-    except (FileLockTimeout, OSError):
-        # An unusable probe file says nothing about flock support; assume the
-        # filesystem is fine rather than refuse the shared slot over it.
+    except FileLockTimeout:
         return True
+    except OSError as exc:
+        # Only ENOSYS says the filesystem has no flock. Any other unusable probe
+        # file says nothing about flock support; assume the filesystem is fine
+        # rather than refuse the shared slot over it.
+        return exc.errno != errno.ENOSYS
     try:
-        return not isinstance(lock, SoftFileLock)
+        return True
     finally:
         lock.release()
         probe_path.unlink(missing_ok=True)
