@@ -24,6 +24,8 @@ ENGINE_TUNING_KEYS: frozenset[str] = frozenset(
         "n_cpu_moe",
         "flash_attention",
         "gpu_memory_fraction",
+        "usable_vram_fraction",
+        "system_memory_reserve_gb",
     }
 )
 """The fleet reload keys that change how a server runs, not what a role answers with.
