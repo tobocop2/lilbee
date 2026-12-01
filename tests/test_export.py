@@ -307,6 +307,41 @@ class TestStreamedBuild:
         assert sum(batch.num_rows for batch in stream.reader()) == 12
         assert (stream.pages, stream.sources) == (12, 6)
 
+    @staticmethod
+    def _rebuilt_store(store, sources, pages):
+        """*store* holding *sources* sources of *pages* chunk-only pages each."""
+        for i in range(sources):
+            name = f"r{i}.pdf"
+            store.add_chunks([_chunk(name, p, 0, f"{name} p{p}") for p in range(1, pages + 1)])
+            store.upsert_source(name, "h", pages)
+        return store
+
+    def test_a_rebuild_flushes_a_table_once_it_holds_a_batch(self, store, monkeypatch):
+        monkeypatch.setattr(export_mod, "_WRITE_BATCH_ROWS", 2)
+        stream = build_page_dataset(self._rebuilt_store(store, sources=3, pages=2))
+        assert not stream.is_empty
+        # The first table is out as soon as it holds a batch, not after every source is rebuilt.
+        assert stream.pages == 2
+        assert sum(batch.num_rows for batch in stream.reader()) == 6
+
+    def test_a_source_with_page_text_and_chunks_is_exported_from_its_page_text(self, store):
+        store.add_page_texts([_page("both.pdf", 1, "captured text")])
+        store.add_chunks([_chunk("both.pdf", 1, 0, "chunk text")])
+        store.upsert_source("both.pdf", "h", 1)
+        rows = _dataset(store).to_pylist()
+        assert [(r["source"], r["page"], r["text"]) for r in rows] == [
+            ("both.pdf", 1, "captured text")
+        ]
+
+    def test_a_rebuilt_source_larger_than_a_batch_is_cut_to_the_batch_size(
+        self, store, monkeypatch
+    ):
+        monkeypatch.setattr(export_mod, "_WRITE_BATCH_ROWS", 3)
+        stream = build_page_dataset(self._rebuilt_store(store, sources=1, pages=7))
+        sizes = [batch.num_rows for batch in stream.reader()]
+        assert sum(sizes) == 7
+        assert max(sizes) <= 3
+
     def test_a_second_reader_call_raises_instead_of_returning_stale_rows(self, many):
         stream = build_page_dataset(many)
         assert sum(batch.num_rows for batch in stream.reader()) == 12
