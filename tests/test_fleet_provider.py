@@ -3646,6 +3646,23 @@ def test_supports_tools_reads_a_rewrite_inside_one_modification_tick(
     assert provider.supports_tools("org/repo/chat.gguf") is True
 
 
+def test_supports_tools_reads_a_same_length_rewrite_with_a_new_modification_time(
+    monkeypatch, tmp_path, _clear_tools_cache
+):
+    gguf = tmp_path / "chat.gguf"
+    gguf.write_bytes(b"gguf")
+    stamp = gguf.stat().st_mtime_ns
+    templates = {"chat_template": _PLAIN_TEMPLATE}
+    monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
+    monkeypatch.setattr("lilbee.providers.gguf_meta.read_gguf_metadata", lambda _p: templates)
+    provider = FleetProvider()
+    assert provider.supports_tools("org/repo/chat.gguf") is False
+    templates["chat_template"] = _TOOL_AWARE_TEMPLATE
+    gguf.write_bytes(b"GGUF")
+    os.utime(gguf, ns=(stamp + 1_000_000_000, stamp + 1_000_000_000))
+    assert provider.supports_tools("org/repo/chat.gguf") is True
+
+
 def test_supports_tools_false_for_plain_template(monkeypatch, tmp_path, _clear_tools_cache):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")

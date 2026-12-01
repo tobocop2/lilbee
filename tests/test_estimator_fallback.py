@@ -170,6 +170,31 @@ class TestAFileRewrittenInsideOneModificationTickIsPricedAgain:
         assert path.stat().st_mtime_ns == stamp
 
     @staticmethod
+    def _rewrite_same_length(path) -> None:
+        stamp = path.stat().st_mtime_ns
+        path.write_bytes(b"X" * path.stat().st_size)
+        os.utime(path, ns=(stamp + 1_000_000_000, stamp + 1_000_000_000))
+
+    def test_the_model_file_by_its_modification_time_alone(self, runs, tmp_path) -> None:
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF")
+        self._price(model)
+        self._rewrite_same_length(model)
+        self._price(model)
+        assert len(runs) == 2
+
+    def test_the_projector_file_by_its_modification_time_alone(self, runs, tmp_path) -> None:
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF")
+        mmproj = tmp_path / "mmproj.gguf"
+        mmproj.write_bytes(b"GGUF")
+        self._price(model, mmproj_path=mmproj)
+        assert len(runs) == 2
+        self._rewrite_same_length(mmproj)
+        self._price(model, mmproj_path=mmproj)
+        assert len(runs) == 3
+
+    @staticmethod
     def _price(model, **extra):
         from lilbee.core.config.enums import KvCacheType
         from lilbee.providers.fleet import vram as vram_mod

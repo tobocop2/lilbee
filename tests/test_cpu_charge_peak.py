@@ -427,6 +427,17 @@ class TestTheAttentionShape:
         assert path.stat().st_mtime_ns == written
         assert vram_mod.attention_shape(path) == vram_mod.AttentionShape(1, 1, 1)
 
+    def test_a_rewrite_of_the_same_length_with_a_new_modification_time_is_read_again(
+        self, parser_for: ParserFor, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path, _ = parser_for("qwen-7b-q4km")
+        assert vram_mod.attention_shape(path) == vram_mod.AttentionShape(28, 4, 152_064)
+        monkeypatch.setattr(vram_mod, "_run_parser", lambda _a, _p: json.dumps(_header(OTHER)))
+        written = path.stat().st_mtime_ns
+        path.write_bytes(b"X" * path.stat().st_size)
+        os.utime(path, ns=(written + 1_000_000_000, written + 1_000_000_000))
+        assert vram_mod.attention_shape(path) == vram_mod.AttentionShape(1, 1, 1)
+
     def test_another_engine_build_is_read_again(
         self, parser_for: ParserFor, monkeypatch: pytest.MonkeyPatch
     ) -> None:

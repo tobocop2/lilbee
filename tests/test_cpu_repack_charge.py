@@ -594,6 +594,16 @@ class TestTheRepackedBytesMemo:
         assert model.stat().st_mtime_ns == stamp
         assert vram_mod.repacked_weight_bytes(model) == 0
 
+    def test_a_rewrite_of_the_same_length_with_a_new_modification_time_is_sized_again(
+        self, model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stamp = model.stat().st_mtime_ns
+        assert vram_mod.repacked_weight_bytes(model) == REPACKED
+        monkeypatch.setattr(vram_mod, "_run_parser", lambda _a, _p: json.dumps({"tensorInfos": []}))
+        model.write_bytes(b"GGUX")
+        os.utime(model, ns=(stamp + 1_000_000_000, stamp + 1_000_000_000))
+        assert vram_mod.repacked_weight_bytes(model) == 0
+
     def test_another_engine_build_is_sized_again(
         self, model: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
