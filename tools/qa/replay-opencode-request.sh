@@ -11,7 +11,7 @@ PORT=6001
 pkill -f "lilbee serve" 2>/dev/null || true
 sleep 2
 
-cd "$WORKSPACE"
+cd "$WORKSPACE" || exit 1
 LILBEE_LOG_LEVEL=DEBUG uv --project /root/lilbee run lilbee serve --port "$PORT" >/tmp/lilbee-trace.log 2>&1 &
 SERVE_PID=$!
 sleep 6
@@ -23,7 +23,7 @@ echo "==> serve up; replaying opencode request bodies"
 # Find latest opencode log files containing requestBodyValues; extract the
 # JSON body of each request as raw bytes.
 LOGDIR=/root/.local/share/opencode/log
-LATEST=$(ls -t "$LOGDIR" | head -10)
+LATEST=$(find "$LOGDIR" -maxdepth 1 -type f -printf '%T@ %f\n' | sort -rn | head -10 | cut -d' ' -f2-)
 
 i=0
 for f in $LATEST; do
