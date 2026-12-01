@@ -210,7 +210,7 @@ resolve_pull_refs() {
 
 vram_table() {
   # vram_table.py calls a bare gguf-parser: put the one lilbee resolves (the pack's, or the fallback) first on PATH.
-  parser=$(/root/venv/bin/python3 -c 'from lilbee.providers.fleet.binary import resolve_gguf_parser as r; print(r())')
+  parser=$(LILBEE_MODELS_DIR=/root/models PATH=/root/engine:/root/venv/bin:$PATH /root/venv/bin/python3 -c 'from lilbee.providers.fleet.binary import resolve_gguf_parser as r; print(r())')
   PATH=$(dirname "$parser"):/root/venv/bin:/root/engine:$PATH LILBEE_MODELS_DIR=/root/models python3 /workspace/v2/kit/vram_table.py \
     /workspace/v2/reels.yaml /workspace/v2/kit/vram_table.json
 }
@@ -282,7 +282,7 @@ step "refresh_checkout_${LILBEE_TAG}" refresh_checkout
 step stage_golden stage_golden
 step install_render_stack install_render_stack
 step "rebuild_venv_${LILBEE_TAG}" rebuild_venv
-step install_engine install_engine
+step "install_engine_${LILBEE_TAG}" install_engine
 step reextract_kbs reextract_kbs
 step bundle_agents bundle_agents
 step resolve_pull_refs resolve_pull_refs
