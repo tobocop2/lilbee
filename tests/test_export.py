@@ -307,6 +307,12 @@ class TestStreamedBuild:
         assert sum(batch.num_rows for batch in stream.reader()) == 12
         assert (stream.pages, stream.sources) == (12, 6)
 
+    def test_a_second_reader_call_raises_instead_of_returning_stale_rows(self, many):
+        stream = build_page_dataset(many)
+        assert sum(batch.num_rows for batch in stream.reader()) == 12
+        with pytest.raises(RuntimeError, match="already read"):
+            stream.reader()
+
     def test_an_empty_store_is_an_empty_stream(self, store):
         stream = build_page_dataset(store)
         assert stream.is_empty

@@ -71,10 +71,13 @@ def resolve_format(value: str, path: Path) -> DatasetFormat:
 
 
 class PageStream:
-    """One pass over the per-page rows as Arrow tables of bounded size.
+    """One pass over the per-page rows, read once through ``reader()``.
 
-    Iterating yields tables of at most ``_WRITE_BATCH_ROWS`` rows in storage
-    order, so memory stays at one batch whatever the corpus size. Sources
+    The reader yields record batches of at most ``_WRITE_BATCH_ROWS`` rows in
+    storage order, and a writer that pulls one batch at a time holds one batch
+    of rows. The tables rebuilt from chunks are not bounded to that size: a
+    table has the pages of the sources that fill a batch, and a source with
+    more pages than the batch size puts them all in one table. Sources
     captured at ingest are read from the page-text scan. Sources without
     captured text (older indexes, code) follow, rebuilt from their chunks; that
     rebuild concatenates chunk text per page, so chunk overlap may repeat a
@@ -94,6 +97,7 @@ class PageStream:
         self.schema = self._attach(self._page_schema).schema
         self._batches = self._generate()
         self._first = next(self._batches, None)
+        self._reader_taken = False
 
     @property
     def is_empty(self) -> bool:
@@ -114,9 +118,15 @@ class PageStream:
         return int(pc.count_distinct(pa.chunked_array(self._seen, pa.large_string())).as_py())
 
     def reader(self) -> pa.RecordBatchReader:
-        """A one-pass reader of the rows; reading it to the end fills in the totals."""
+        """The one-pass reader of the rows; reading it to the end fills in the totals.
+
+        Raises ``RuntimeError`` on a second call, because the rows are gone once read.
+        """
         import pyarrow as pa
 
+        if self._reader_taken:
+            raise RuntimeError("The page stream was already read; build a new one to read it again")
+        self._reader_taken = True
         return pa.RecordBatchReader.from_batches(self.schema, self._record_batches())
 
     def _record_batches(self) -> Iterator[pa.RecordBatch]:
