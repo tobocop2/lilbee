@@ -792,6 +792,63 @@ def test_a_wakeup_that_is_still_open_is_put_back() -> None:
         assert signal.set_wakeup_fd(-1) == writer.fileno()
 
 
+@posix_only
+def test_a_saved_wakeup_that_dies_in_the_signal_wake_context_leaves_none_set() -> None:
+    loop = asyncio.new_event_loop()
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    try:
+        with _wakeup_given_back():
+            signal.set_wakeup_fd(writer.fileno())
+
+            def close_the_saved_wakeup_inside_the_context() -> None:
+                with asyncio_loop._signals_wake(loop):
+                    writer.close()  # the owner closes the saved wakeup while the loop holds its own
+                    reader.close()
+
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                close_the_saved_wakeup_inside_the_context()
+            # The loop's socket is closed by now: it must not stay as the wakeup.
+            assert signal.set_wakeup_fd(-1) == -1
+    finally:
+        loop.close()
+
+
+@posix_only
+def test_a_saved_wakeup_that_dies_in_a_wait_leaves_none_set() -> None:
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    done: concurrent.futures.Future[int] = concurrent.futures.Future()
+
+    def close_the_saved_wakeup_then_finish() -> None:
+        writer.close()
+        reader.close()
+        done.set_result(1)
+
+    with _wakeup_given_back():
+        signal.set_wakeup_fd(writer.fileno())
+        timer = threading.Timer(0.1, close_the_saved_wakeup_then_finish)
+        timer.start()
+        try:
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                asyncio_loop._wait_for(done, SignalFlag())
+        finally:
+            timer.join()
+        assert signal.set_wakeup_fd(-1) == -1
+
+
+@posix_only
+def test_a_saved_wakeup_that_stays_open_is_put_back_after_a_wait() -> None:
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    done: concurrent.futures.Future[int] = concurrent.futures.Future()
+    done.set_result(1)
+    with reader, writer, _wakeup_given_back():
+        signal.set_wakeup_fd(writer.fileno())
+        asyncio_loop._wait_for(done, SignalFlag())
+        assert signal.set_wakeup_fd(-1) == writer.fileno()
+
+
 class _NoLoopPolicy(asyncio.DefaultEventLoopPolicy):
     def new_event_loop(self) -> asyncio.AbstractEventLoop:
         raise OSError("no loop")
