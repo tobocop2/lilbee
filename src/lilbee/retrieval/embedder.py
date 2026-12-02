@@ -6,11 +6,11 @@ import numpy as np
 
 from lilbee.core.config import Config, cfg
 from lilbee.core.vectors import Vector
-from lilbee.data.extract.chunk import CHARS_PER_TOKEN
 from lilbee.modelhub.install_state import InstallState, install_state
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import EmbeddingOverflowError, LLMProvider, ProviderError
 from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
+from lilbee.providers.tokens import fallback_chars
 from lilbee.providers.truncation import note_char_cut
 from lilbee.retrieval.embedding_profiles import EmbeddingProfile, resolve_embedding_profile
 from lilbee.runtime.progress import DetailedProgressCallback, EmbedEvent, EventType, noop_callback
@@ -61,10 +61,10 @@ def embed_char_budget(config: Config) -> int:
     """Effective char limit for an embedder with no token cap, never below the chunk size.
 
     ``max_embed_chars`` guards the embed model's context; clamping it up to
-    ``chunk_size * CHARS_PER_TOKEN`` stops a finished full-budget chunk from
+    ``fallback_chars(chunk_size)`` stops a finished full-budget chunk from
     silently losing its tail to a limit set below what the chunker emits.
     """
-    return max(config.max_embed_chars, config.chunk_size * CHARS_PER_TOKEN)
+    return max(config.max_embed_chars, fallback_chars(config.chunk_size))
 
 
 class Embedder:
@@ -87,7 +87,7 @@ class Embedder:
         keep a multi-GPU fleet's batching slots full); the engine still re-splits
         to its physical batch, so it is an upper bound, not a guarantee.
         """
-        return self._config.embed_batch_sequences * self._config.chunk_size * CHARS_PER_TOKEN
+        return self._config.embed_batch_sequences * fallback_chars(self._config.chunk_size)
 
     def truncate(self, text: str, reserved: int = 0) -> str:
         """Truncate text to the embed char budget, counting any truncation.

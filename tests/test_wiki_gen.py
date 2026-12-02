@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from lilbee.app.services import services_scope
 from lilbee.core.config import cfg
 from lilbee.core.text import make_slug
 from lilbee.data.store import ChunkType, CitationRecord, SearchChunk, SourceType, Store
@@ -61,7 +62,7 @@ from lilbee.wiki.shared import (
 )
 from lilbee.wiki.stats import BuildStats
 from lilbee.wiki.synthesis import generate_synthesis_page, group_entities_by_primary_source
-from tests.conftest import make_citation
+from tests.conftest import make_citation, make_mock_services
 
 pytestmark = pytest.mark.usefixtures("counting_provider")
 
@@ -222,12 +223,22 @@ class TestTruncateChunksToBudget:
         budget_chars = (cfg.num_ctx - cfg.wiki_summary_max_tokens - prompt_overhead_tokens(cfg)) * 4
         assert len(chunks_to_text(kept)) <= budget_chars
 
+    def test_the_chat_engine_count_sets_how_many_chunks_fit(self, counting_engine):
+        """The engine is asked once for the whole chunk text, and its count scales the estimate."""
+        cfg.num_ctx = 4096
+        cfg.wiki_summary_max_tokens = 8192
+        chunks = [_make_chunk("x" * 200, chunk_index=i) for i in range(60)]
+        counting_engine.count_chat_text_tokens.return_value = 60 * 71 // 2
+        kept = truncate_chunks_to_budget(chunks, cfg)
+        assert counting_engine.count_chat_text_tokens.call_count == 1
+        assert len(kept) == 28
+
     def test_budget_floors_at_a_quarter_of_the_window(self):
         """An output cap larger than the whole window still leaves chunks room.
 
-        Nineteen is what a quarter of a 4096-token window holds, and the count
-        moves with the fraction: a deleted floor keeps 1, an eighth keeps 9, a
-        half keeps 38. Enough chunks are offered that the budget is what binds,
+        Fourteen is what a quarter of a 4096-token window holds, and the count
+        moves with the fraction: a deleted floor keeps 1, an eighth keeps 7, a
+        half keeps 28. Enough chunks are offered that the budget is what binds,
         so the number pins the quarter itself rather than the weaker claim that
         some floor exists. An inflated floor is the failure that matters, since
         this branch runs only when the window has no room left, and a floor of
@@ -236,7 +247,7 @@ class TestTruncateChunksToBudget:
         cfg.num_ctx = 4096
         cfg.wiki_summary_max_tokens = 8192
         chunks = [_make_chunk("x" * 200, chunk_index=i) for i in range(60)]
-        assert len(truncate_chunks_to_budget(chunks, cfg)) == 19
+        assert len(truncate_chunks_to_budget(chunks, cfg)) == 14
 
     def test_the_floor_never_raises_a_positive_budget(self):
         """A budget between zero and a quarter of the window is honest and small.
@@ -262,10 +273,59 @@ class TestTruncateChunksToBudget:
         cfg.wiki_summary_max_tokens = 2048
         chunks = [_make_chunk("x" * 500, chunk_index=i) for i in range(40)]
         from_template = truncate_chunks_to_budget(chunks, cfg)
-        rendered_chars = len(cfg.wiki_entity_batch_prompt) + 8000
-        from_rendered = truncate_chunks_to_budget(chunks, cfg, rendered_chars)
-        assert prompt_overhead_tokens(cfg, rendered_chars) > prompt_overhead_tokens(cfg)
+        rendered = cfg.wiki_entity_batch_prompt + "é" * 4000
+        from_rendered = truncate_chunks_to_budget(chunks, cfg, rendered)
+        assert prompt_overhead_tokens(cfg, rendered) > prompt_overhead_tokens(cfg)
         assert len(from_rendered) < len(from_template)
+
+
+class TestPromptOverheadCountsBytes:
+    def test_multibyte_prompt_text_costs_its_bytes(self):
+        text = "é" * 300
+        assert prompt_overhead_tokens(cfg, text) >= 200
+
+    def test_the_overhead_is_the_fallback_count_of_the_text_and_directive(self):
+        from lilbee.providers.tokens import fallback_tokens
+        from lilbee.wiki.page import _NO_THINK_DIRECTIVE
+
+        text = "日本語" * 50
+        assert prompt_overhead_tokens(cfg, text) == fallback_tokens(text + _NO_THINK_DIRECTIVE)
+
+
+class TestPromptOverheadPicksTheLongestPrompt:
+    @pytest.mark.parametrize("longer", ["wiki_synthesis_prompt", "wiki_entity_batch_prompt"])
+    def test_the_longest_template_stands_in(self, monkeypatch, longer: str):
+        """The longest by length, not by sort order: the long one sorts first."""
+        from lilbee.providers.tokens import fallback_tokens
+        from lilbee.wiki.page import _NO_THINK_DIRECTIVE
+
+        names = {"wiki_synthesis_prompt", "wiki_entity_batch_prompt"}
+        (shorter,) = names - {longer}
+        long_text = "a" * 3000
+        monkeypatch.setattr(cfg, longer, long_text)
+        monkeypatch.setattr(cfg, shorter, "z" * 30)
+        assert prompt_overhead_tokens(cfg) == fallback_tokens(long_text + _NO_THINK_DIRECTIVE)
+
+
+class TestTruncateChunksBoundary:
+    """Four blocks of 18 bytes; the engine answers 25 tokens for the whole joined text."""
+
+    @staticmethod
+    def _kept(budget_tokens: int) -> int:
+        provider = MagicMock()
+        provider.count_chat_text_tokens.return_value = 25
+        cfg.wiki_summary_max_tokens = 256
+        cfg.num_ctx = budget_tokens + 256 + prompt_overhead_tokens(cfg, "p")
+        chunks = [_make_chunk("abcde", chunk_index=i) for i in range(4)]
+        with services_scope(make_mock_services(provider=provider)):
+            return len(truncate_chunks_to_budget(chunks, cfg, "p"))
+
+    def test_chunks_that_exactly_fill_the_budget_all_stay(self):
+        """The joined 72 bytes are 24 estimated tokens; 25 engine tokens make each block 7."""
+        assert self._kept(28) == 4
+
+    def test_one_token_less_drops_the_last_chunk(self):
+        assert self._kept(27) == 3
 
 
 class TestWikiGenerationOptions:

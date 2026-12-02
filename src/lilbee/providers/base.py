@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -41,10 +40,6 @@ CONTEXT_WINDOW_MARGIN_TOKENS = 128
 # retrieval assembles fits the check the provider runs.
 CHAT_MESSAGE_OVERHEAD_TOKENS = 8
 
-# Chars-per-token assumed when BUDGETING context, deliberately harsher than the
-# display estimator's 4: dense OCR/legal text tokenizes at ~2.5-3 chars per token.
-BUDGET_CHARS_PER_TOKEN = 3
-
 
 def is_header_safe(secret: str) -> bool:
     """True when *secret* can travel in an HTTP header: printable ASCII only."""
@@ -54,16 +49,6 @@ def is_header_safe(secret: str) -> bool:
 def prompt_token_budget(ctx: int, num_predict: int | None = None) -> int:
     """Tokens a prompt may occupy in a *ctx*-token window, reserve and margin removed."""
     return ctx - (num_predict or GENERATION_RESERVE_TOKENS) - CONTEXT_WINDOW_MARGIN_TOKENS
-
-
-def byte_token_estimate(text: str) -> int:
-    """UTF-8 bytes of *text*: no token encodes fewer than one byte, so this never reads low."""
-    return len(text.encode("utf-8"))
-
-
-def estimate_budget_tokens(text: str) -> int:
-    """Conservative token cost of *text* for budgeting (see BUDGET_CHARS_PER_TOKEN)."""
-    return max(1, math.ceil(len(text) / BUDGET_CHARS_PER_TOKEN))
 
 
 THINK_OPEN_TAG = "<think>"
@@ -392,7 +377,7 @@ class LLMProvider(Protocol):
         """Tokens in *text* under the chat model's tokenizer, or None with no tokenize route.
 
         Retrieval budgets the prompt with this count. None sends it back to
-        the character rule.
+        the shared fallback estimate.
         """
         return None
 
@@ -419,17 +404,17 @@ class LLMProvider(Protocol):
         ...
 
     def estimate_chat_tokens(self, text: str, *, model: str | None = None) -> int:
-        """Tokens *text* takes for the chat model *model*, never fewer than the real count.
+        """Tokens *text* takes for the chat model *model*.
 
         Called when :meth:`count_chat_prompt_tokens` raised ``NotImplementedError``,
         for the request text without the chat template. *model* defaults to the
-        configured chat model. A backend that has no tokenizer of the model's own,
-        or whose tokenizer reports a load or count error, answers with the default,
-        the UTF-8 byte count. Any other exception from the tokenizer is raised. A
-        backend's first call for a model may load that model's tokenizer, so it can
-        block.
+        configured chat model. The default asks :meth:`count_chat_text_tokens`; a
+        backend with no tokenize route answers with the shared fallback estimate.
+        A call may reach the engine, so it can block.
         """
-        return byte_token_estimate(text)
+        from lilbee.providers.tokens import count_text
+
+        return count_text(text, provider=self, model=model).tokens
 
     @overload
     def chat(

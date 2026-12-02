@@ -1,6 +1,7 @@
 """The retrieval prompt is measured with the chat engine's tokenizer when it has one."""
 
 import math
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -40,8 +41,8 @@ def _build(chunk: str = _DENSE_CHUNK, count: int = _CHUNKS):
 
 
 def _mixed_tokens(text: str) -> int:
-    """A tokenizer that spends one token per CJK character and one per four other characters."""
-    wide = sum(1 for c in text if ord(c) > 0x2E80)
+    """A tokenizer that spends one token per digit and one per four other characters."""
+    wide = sum(1 for c in text if c.isdigit())
     return wide + math.ceil((len(text) - wide) / 4)
 
 
@@ -90,6 +91,31 @@ class TestEngineTokenizerBudget:
         _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 6
         assert len(_build(count=30).results) == fallback_kept
 
+    def test_a_searcher_measures_with_its_own_provider_not_the_active_one(self, _services):
+        """The active provider has no answer; the searcher's own provider counts."""
+        own = MagicMock()
+        own.count_chat_text_tokens.return_value = 5
+        searcher = make_mock_services(provider=own).searcher
+        measured = searcher._measure([{"role": "user", "content": "a"}])
+        assert measured is not None
+        assert measured.tokens == 5 + CHAT_MESSAGE_OVERHEAD_TOKENS
+        assert measured.ratio == 5.0
+        own.count_chat_text_tokens.assert_called_once_with("a")
+        _services.provider.count_chat_text_tokens.assert_not_called()
+
+    def test_an_engine_with_no_tokenizer_keeps_the_estimate(self, _services):
+        _services.provider.count_chat_text_tokens.side_effect = NotImplementedError("no route")
+        fallback_kept = len(_build(count=30).results)
+        _services.provider.count_chat_text_tokens.side_effect = None
+        _services.provider.count_chat_text_tokens.return_value = None
+        assert len(_build(count=30).results) == fallback_kept
+
+    def test_the_same_prompt_is_measured_once_across_two_builds(self, _services):
+        _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 6
+        _build()
+        _build()
+        assert len(_counted(_services)) == 1
+
     def test_a_prompt_that_fits_is_measured_once_as_it_is_sent(self, _services):
         _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 6
         rag = _build()
@@ -111,7 +137,7 @@ class TestEngineTokenizerBudget:
         One average over the list costs a dense chunk at a third of its tokens, so
         the list overflows the window the engine count says is full.
         """
-        dense = "一二三四" * 250
+        dense = "4471" * 250
         sparse = "plain english words " * 60
         _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
         results = [
@@ -130,7 +156,7 @@ class TestEngineTokenizerBudget:
         A refit packed to the brim by the ratio alone overflows again on this
         list, so it takes a third measurement.
         """
-        dense = "一二三四" * 400
+        dense = "4471" * 400
         sparse = "plain english words " * 120
         _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
         results = [

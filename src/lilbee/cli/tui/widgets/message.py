@@ -17,6 +17,7 @@ from typing_extensions import override
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.widgets.thinking_header import ThinkingHeader
 from lilbee.core.config import cfg
+from lilbee.providers.tokens import fallback_tokens
 
 if TYPE_CHECKING:
     from lilbee.retrieval.query.formatting import SourceRef
@@ -238,7 +239,7 @@ class AssistantMessage(Vertical):
         if self._reasoning_widget is not None and self._reasoning_parts:
             if self._reasoning_static is not None:
                 self._reasoning_static.update(Content("".join(self._reasoning_parts)))
-            token_count = len("".join(self._reasoning_parts).split())
+            token_count = fallback_tokens("".join(self._reasoning_parts))
             self._reasoning_widget.remove_class(_REASONING_STREAMING_CLASS)
             self._reasoning_widget.title = msg.CHAT_REASONING_FINISHED.format(tokens=token_count)
             self._reasoning_widget.collapsed = True

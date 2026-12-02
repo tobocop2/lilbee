@@ -8,7 +8,7 @@ from lilbee.data.store import (
     SearchChunk,
     memory_source,
 )
-from lilbee.retrieval.query.history_window import estimate_text_tokens
+from lilbee.providers.tokens import fallback_tokens
 
 # The block is framed as untrusted data so a poisoned or agent-authored memory
 # cannot steer the model with system authority.
@@ -32,11 +32,11 @@ def format_memory_block(
     rather than ending the fill, so one oversized preference cannot strand
     every fact behind it. Returns an empty string when nothing fits.
     """
-    used = estimate_text_tokens(MEMORY_BLOCK_HEADER) + estimate_text_tokens(MEMORY_BLOCK_FOOTER)
+    used = fallback_tokens(MEMORY_BLOCK_HEADER) + fallback_tokens(MEMORY_BLOCK_FOOTER)
     lines: list[str] = []
     for memory in [*preferences, *facts]:
         line = f"- {memory.text}"
-        cost = estimate_text_tokens(line)
+        cost = fallback_tokens(line)
         if used + cost > token_budget:
             continue
         lines.append(line)

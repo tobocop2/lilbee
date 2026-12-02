@@ -2527,8 +2527,8 @@ class ChatScreen(Screen[None]):
             summary = self._summary
         budget = self._history_budget()
         if not cfg.chat_compaction:
-            # Default path, deliberately free: prune exactly to the limit, no
-            # model call. The summary is charged against the same budget so a
+            # Default path: prune exactly to the limit, with no summary call.
+            # The summary is charged against the same budget so a
             # session compacted on earlier hardware still carries its notes.
             reserved = sum(estimate_tokens(m) for m in summary_messages(summary))
             dropped = overflow(history, max_tokens=max(1, budget - reserved))
@@ -2581,7 +2581,7 @@ class ChatScreen(Screen[None]):
     def _refresh_context_usage(self) -> None:
         """Push current history pressure to the chip. Main thread only.
 
-        Cheap: the same char/4 estimate the windower already uses, over messages
+        Cheap: the fallback token estimate, with no engine call, over messages
         that are in memory anyway. Recomputed per turn rather than per keystroke.
         """
         with self._history_lock:

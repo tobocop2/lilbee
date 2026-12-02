@@ -557,8 +557,9 @@ async def _context_management_frames(
     closing ``compaction`` frame (str items), persisting a fresh summary along
     the way; the ``(history, info)`` tuple arrives exactly once, last.
     """
-    if not _compaction_pending(history, summary):
-        # Windowing only: pure arithmetic over the messages, no model call to wait on.
+    # With compaction on, the check counts tokens with the chat engine (a blocking call).
+    if not await asyncio.to_thread(_compaction_pending, history, summary):
+        # Windowing only: no summary call, so no progress frames to relay.
         yield await asyncio.to_thread(_manage_history, history, summary)
         return
 
@@ -588,7 +589,7 @@ async def _context_management_frames(
         # summary costs context; failing the turn costs the user their answer.
         log.warning("Compaction failed; falling back to windowing", exc_info=True)
         budget = history_budget(cfg.chat_n_ctx_target)
-        yield (prompt_history(history, summary, max_tokens=budget), None)
+        yield (await asyncio.to_thread(prompt_history, history, summary, max_tokens=budget), None)
         return
     if compaction is not None:
         await asyncio.to_thread(_persist_summary, session_id, compaction)

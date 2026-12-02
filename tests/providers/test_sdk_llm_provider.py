@@ -30,6 +30,7 @@ from lilbee.providers.sdk_backend import (
     StreamChunk,
 )
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
+from lilbee.providers.tokens import fallback_tokens
 
 
 @dataclass
@@ -554,14 +555,16 @@ class TestEstimateChatTokens:
             pytest.param(ProviderError("tokenizer did not load"), id="tokenizer-failed"),
         ],
     )
-    def test_falls_back_to_utf8_bytes_when_the_backend_cannot_count(self, error: Exception) -> None:
-        """A failed or missing tokenizer must not fail the count route, nor read low."""
+    def test_falls_back_to_the_shared_estimate_when_the_backend_cannot_count(
+        self, error: Exception
+    ) -> None:
+        """A failed or missing tokenizer must not fail the count route."""
         backend = FakeBackend(raise_count=error)
         provider = SdkLLMProvider(backend)
         text = "héllo there"
-        assert provider.estimate_chat_tokens(text, model="anthropic/claude-sonnet-4-5") == len(
-            text.encode()
-        )
+        assert provider.estimate_chat_tokens(
+            text, model="anthropic/claude-sonnet-4-5"
+        ) == fallback_tokens(text)
 
 
 class TestEmbed:

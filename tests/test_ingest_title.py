@@ -194,13 +194,13 @@ class TestEmbedInputsKeepTheChunk:
 
     @pytest.mark.parametrize("title_chars", [368, 1000])
     def test_a_long_english_title_leaves_the_estimated_chunk_whole(self, title_chars):
-        from lilbee.data.extract.backends.tokenizer import _estimate_tokens
+        from lilbee.providers.tokens import fallback_tokens
 
         title = ("Annual report of the river authority " * 40)[:title_chars]
         [sent] = self._inputs(_no_tokenizer, [_FULL_CHUNK_ESTIMATED], title)
         assert sent.endswith(f"\n{_FULL_CHUNK_ESTIMATED}")
         assert sent.startswith("Annual report")
-        assert _estimate_tokens(_NOMIC_PREFIX + sent) <= _INPUT_LIMIT
+        assert fallback_tokens(_NOMIC_PREFIX + sent) <= _INPUT_LIMIT
 
     def test_a_long_cjk_title_leaves_the_counted_chunk_whole(self):
         title = "河川管理局年次報告書" * 40
