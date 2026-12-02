@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 import httpx
 import httpx2
 from cachetools import TTLCache
-from huggingface_hub import CardData, HfApi, ModelInfo, hf_hub_url
+from huggingface_hub import HfApi, ModelInfo, hf_hub_url
 from huggingface_hub.hf_api import RepoSibling
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
@@ -353,23 +353,6 @@ def _resolve_sibling_file(fmt: ModelFormat, siblings: list[RepoSibling]) -> str:
     return selected[0] if selected else ""
 
 
-def _decode_row(raw: Any) -> tuple[ModelInfo, HfGgufMeta] | None:
-    """The model info and GGUF metadata of a listing row, or None for no id or a wrong shape."""
-    # isinstance: the row is untyped JSON from the network
-    if not isinstance(raw, dict) or not raw.get("id"):
-        return None
-    try:
-        item = ModelInfo(**raw)
-        card_ok = isinstance(item.card_data or {}, (CardData, dict))
-        if not card_ok or not isinstance(item.tags or [], list):
-            raise ValueError("The row has a card or tags of the wrong shape.")
-        gguf_meta = HfGgufMeta(**(item.gguf or {}))
-    except (KeyError, TypeError, AttributeError, ValueError) as exc:
-        log.debug("Skipping a listing row of the wrong shape: %s", exc)
-        return None
-    return item, gguf_meta
-
-
 class HfClient:
     """HuggingFace catalog API client with a per-instance TTL cache.
 
@@ -539,21 +522,21 @@ class HfClient:
         return rows
 
     def _catalog_row(
-        self, raw: Any, fmt: ModelFormat, engine: EngineAdapter | None
+        self, raw: dict[str, Any], fmt: ModelFormat, engine: EngineAdapter | None
     ) -> CatalogModel | None:
         """One catalog row for a Hub repo, or None when it has no id or no file of *fmt*."""
         # Local import to avoid a cycle: query imports hf_client (this
         # module), and hf_client uses pipeline_to_task from query.
         from lilbee.catalog.query import pipeline_to_task
 
-        decoded = _decode_row(raw)
-        if decoded is None:
+        if not raw.get("id"):
             return None
-        item, gguf_meta = decoded
+        item = ModelInfo(**raw)
         filename = _resolve_sibling_file(fmt, item.siblings or [])
         if not filename:
             return None
         card_desc = item.card_data.get("description", "") if item.card_data else ""
+        gguf_meta = HfGgufMeta(**(item.gguf or {}))
         size_gb = (
             _weights_gb(item.safetensors.parameters if item.safetensors else {})
             if fmt in _WEIGHT_FORMATS

@@ -387,67 +387,6 @@ class TestFetchHfModels:
         assert models[0].featured is False
         assert models[0].task == "chat"
 
-    @pytest.mark.parametrize(
-        "payload",
-        [
-            {"id": "user/model"},
-            "not a list",
-            ["user/model"],
-            [{"id": "u/m", "siblings": ["model.gguf"]}],
-            [{"id": "u/m", "siblings": [{"rfilename": "m.gguf"}], "gguf": "llama"}],
-            [{"id": "u/m", "siblings": [{"rfilename": "m.gguf"}], "cardData": "text"}],
-            [{"id": "u/m", "siblings": [{"rfilename": "m.gguf"}], "tags": 7}],
-        ],
-        ids=["dict", "string", "row", "sibling", "gguf", "card", "tags"],
-    )
-    def test_a_listing_of_the_wrong_shape_gives_no_rows(
-        self, monkeypatch: pytest.MonkeyPatch, payload: object
-    ) -> None:
-        mock_resp = httpx.Response(200, json=payload)
-        monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock_resp)
-        assert get_services().hf_client.fetch_models().models == []
-
-    def test_a_row_with_card_data_keeps_the_card_description(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The library turns cardData into its own card object; the row still reads from it."""
-        mock_resp = httpx.Response(200, json=self._mock_hf_response())
-        monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock_resp)
-        models = get_services().hf_client.fetch_models().models
-        assert models[0].description == "A test model"
-
-    def test_one_row_of_the_wrong_shape_leaves_the_others(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        data = [{"id": "u/bad", "siblings": ["x"]}, *self._mock_hf_response()]
-        mock_resp = httpx.Response(200, json=data)
-        monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock_resp)
-        models = get_services().hf_client.fetch_models().models
-        assert [m.hf_repo for m in models] == ["user/model-7b-gguf", "user/model-13b-gguf"]
-
-    def test_picks_from_a_listing_of_the_wrong_shape_are_empty_and_back_off(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from lilbee.catalog.picks import get_picks, reset_picks
-
-        calls: list[object] = []
-
-        def mock_get(*a: object, **kw: object) -> httpx.Response:
-            calls.append(a)
-            return httpx.Response(200, json={"models": "not a list"})
-
-        monkeypatch.setattr(httpx, "get", mock_get)
-        reset_picks()
-        try:
-            client = get_services().hf_client
-            assert get_picks(hf_client=client) == ()
-            settled = len(calls)
-            assert get_picks(hf_client=client) == ()
-        finally:
-            reset_picks()
-        assert settled > 0
-        assert len(calls) == settled
-
     def test_resolves_concrete_gguf_filename_from_siblings(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -539,6 +478,15 @@ class TestFetchHfModels:
         page = get_services().hf_client.fetch_models()
         models = page.models
         assert models == []
+
+    def test_a_listing_body_that_is_not_a_list_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A wrong-shape listing reaches the caller, as a wrong-shape model info does."""
+        mock_resp = httpx.Response(200, json={"id": "user/model"})
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock_resp)
+        with pytest.raises(AttributeError, match="'str' object has no attribute 'get'"):
+            get_services().hf_client.fetch_models()
 
     def test_http_status_error_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_resp = httpx.Response(500)
