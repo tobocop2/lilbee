@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from lilbee.app.services import set_services
@@ -11,6 +12,7 @@ from lilbee.app.settings import reindex_values
 from lilbee.core.config import cfg
 from lilbee.data.ingest import sync
 from lilbee.data.store import Store
+from lilbee.data.store.lance_helpers import table_names
 from lilbee.providers.base import ProviderError
 from tests.conftest import make_mock_services
 
@@ -194,3 +196,54 @@ async def test_rebuild_with_a_failed_file_leaves_the_schema_stamp_alone():
     embedder.embed_batch.side_effect = ProviderError("down")
     await sync(force_rebuild=True, quiet=True)
     stamped.assert_not_called()
+
+
+async def test_a_table_drop_that_fails_part_way_reaches_the_caller_as_the_drop_error(monkeypatch):
+    embedder = _embedder()
+    store = await _indexed(embedder)
+    cfg.embedding_model = "other/embedder-GGUF"
+    cfg.embedding_dim = DIM + 4
+    embedder.embed_batch.side_effect = lambda texts, **kw: [[0.2] * (DIM + 4) for _ in texts]
+    db = store.get_db()
+    real_drop = db.drop_table
+
+    def drop(name, *args, **kwargs):
+        if name != "_sources":
+            raise OSError("disk gone")
+        return real_drop(name, *args, **kwargs)
+
+    monkeypatch.setattr(db, "drop_table", drop)
+    with pytest.raises(OSError, match="disk gone") as raised:
+        await sync(force_rebuild=True, quiet=True)
+    assert "unchanged" not in str(raised.value)
+    assert "_sources" not in table_names(db)
+
+
+async def test_an_embedder_that_miscounts_the_memories_stops_the_rebuild_as_a_refusal():
+    from datetime import UTC, datetime
+
+    from lilbee.data.store import LOCAL_OWNER, MemoryKind, MemoryRow, MemorySource
+    from lilbee.runtime.lock import LibraryUnlockableError
+
+    embedder = _embedder()
+    store = await _indexed(embedder)
+    now = datetime.now(UTC).isoformat()
+    for axis, memory_id in enumerate(("m1", "m2")):
+        store.add_memory(
+            MemoryRow(
+                id=memory_id,
+                owner=LOCAL_OWNER,
+                shared=False,
+                kind=MemoryKind.FACT,
+                source=MemorySource.MANUAL,
+                text=f"memory {memory_id}",
+                vector=[1.0 if i == axis else 0.0 for i in range(DIM)],
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    embedder.embed_batch.side_effect = lambda texts, **kw: [np.full(DIM, 0.1, dtype=np.float32)]
+
+    assert len(store.get_memories(owner_predicate="owner = 'local'")) == 2, "setup: two memories"
+    with pytest.raises(LibraryUnlockableError, match="1 vectors for 2 memories"):
+        await sync(force_rebuild=True, quiet=True)

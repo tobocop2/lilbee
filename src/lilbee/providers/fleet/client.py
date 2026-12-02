@@ -35,6 +35,7 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
     StreamFinish,
+    StructuredOutputRefusedError,
     TokenUsage,
     ToolCall,
     ToolCallDelta,
@@ -106,6 +107,9 @@ _UPSTREAM_DIED_MARKER = "exited prematurely"
 # llama-swap's error body when a launch did not pass its health wait, and the wait in
 # Go's duration form ("2m0s").
 _WARM_TIMEOUT_MARKER = "health check timed out"
+# What an engine's 400 says when it cannot build a grammar from the requested schema.
+_SCHEMA_REFUSAL_PATTERN = re.compile(r"schema|grammar", re.IGNORECASE)
+_HTTP_BAD_REQUEST = 400
 _WARM_WAIT_PATTERN = re.compile(r"health check timed out after (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 _WARM_TIMEOUT_MESSAGE = "The engine for {model} did not finish starting in time."
 # llama-server's exit line when the port lilbee picked was taken by the time
@@ -483,6 +487,16 @@ def _classify_error(status_code: int, body: str, profile: RequestProfile) -> Pro
     if status_code in _TRANSIENT_GATEWAY_STATUSES:
         return ProviderErrorKind.SERVER
     return ProviderErrorKind.UNKNOWN
+
+
+def _request_asked_for_schema(resp: httpx.Response) -> bool:
+    """Whether the request that got *resp* carried a ``json_schema`` response format."""
+    try:
+        payload = json.loads(resp.request.content)
+    except (RuntimeError, json.JSONDecodeError):  # RuntimeError: the response has no request
+        return False
+    reply_format = payload.get("response_format") if isinstance(payload, dict) else None
+    return isinstance(reply_format, dict) and reply_format.get("type") == "json_schema"
 
 
 def _health_wait_s(body: str) -> float | None:
@@ -912,6 +926,14 @@ class LlamaServerClient:
                 f"{self._profile.label} refused the request for holding too many inputs. "
                 "Send fewer inputs in one request.",
                 kind=ProviderErrorKind.BAD_REQUEST,
+            )
+        if (
+            resp.status_code == _HTTP_BAD_REQUEST
+            and _SCHEMA_REFUSAL_PATTERN.search(body)
+            and _request_asked_for_schema(resp)
+        ):
+            raise StructuredOutputRefusedError(
+                f"{self._profile.label} refused the JSON schema: {body[:600]}"
             )
         kind = _classify_error(resp.status_code, body, self._profile)
         if kind is ProviderErrorKind.WARM_TIMEOUT:
@@ -1488,7 +1510,9 @@ class LlamaServerClient:
             raise self._refused_reply_format(reply_format, reply_type)
         return wire
 
-    def _refused_reply_format(self, reply_format: object, reply_type: object) -> ProviderError:
+    def _refused_reply_format(
+        self, reply_format: object, reply_type: object
+    ) -> StructuredOutputRefusedError:
         """The 400 for a ``response_format`` this server's engine ignores."""
         label = self._profile.label
         if reply_type == "json_schema":
@@ -1498,7 +1522,7 @@ class LlamaServerClient:
             )
         else:
             message = f"{label} does not support response_format {reply_format!r}. Use type text."
-        return ProviderError(message, kind=ProviderErrorKind.BAD_REQUEST)
+        return StructuredOutputRefusedError(message)
 
     def _prepare_chat_messages(
         self, messages: Sequence[Mapping[str, Any]]

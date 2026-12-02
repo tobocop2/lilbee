@@ -211,6 +211,13 @@ class ProviderError(Exception):
         return self.kind is ProviderErrorKind.CONTEXT_OVERFLOW
 
 
+class StructuredOutputRefusedError(ProviderError):
+    """The engine refused the request over its ``response_format`` (a BAD_REQUEST)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, kind=ProviderErrorKind.BAD_REQUEST)
+
+
 class EmbeddingOverflowError(ProviderError):
     """A context overflow raised by the embedding call."""
 

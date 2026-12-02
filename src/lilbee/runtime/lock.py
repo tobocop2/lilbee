@@ -128,7 +128,7 @@ class ResetRefusedError(RuntimeError):
 
 
 class LibraryUnlockableError(RuntimeError):
-    """Raised when a sync, an add or a wiki write cannot lock the data root."""
+    """Raised when the data root cannot be locked or a rebuild cannot reset or redo the memories."""
 
 
 class _NoHardLinksError(OSError):

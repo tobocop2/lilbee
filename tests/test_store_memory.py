@@ -22,6 +22,7 @@ from lilbee.data.store import (
     is_agent_owner,
     lance_helpers,
 )
+from lilbee.runtime.lock import LibraryUnlockableError
 
 LOCAL_PREDICATE = f"owner = '{LOCAL_OWNER}'"
 
@@ -348,6 +349,74 @@ class TestDropAllPreservesMemory:
         store.drop_all()
         assert store.has_chunks() is False
         assert [m.text for m in store.get_memories(owner_predicate=LOCAL_PREDICATE)] == ["kept"]
+
+
+class TestDropAllWithMemories:
+    def _vectors(self, store):
+        return [m.vector for m in store.get_memories(owner_predicate=LOCAL_PREDICATE)]
+
+    def _embedder(self, store, axis):
+        dim = store._config.embedding_dim
+        return lambda texts: [_unit_array(dim, axis) for _ in texts]
+
+    def test_drops_the_index_and_re_embeds_the_memories(self, store):
+        store.add_memory(_memory(store, text="kept", axis=0))
+        store.add_chunks(_chunk_records(store))
+
+        store.drop_all(self._embedder(store, 5))
+
+        assert store.has_chunks() is False
+        assert self._vectors(store) == [_unit_vector(store._config.embedding_dim, 5)]
+
+    def test_an_embedder_that_fails_changes_nothing(self, store):
+        store.add_memory(_memory(store, text="kept", axis=0))
+        store.add_chunks(_chunk_records(store))
+        before = self._vectors(store)
+
+        def down(texts):
+            raise RuntimeError("down")
+
+        with pytest.raises(RuntimeError, match="down"):
+            store.drop_all(down)
+
+        assert store.has_chunks() is True
+        assert self._vectors(store) == before
+        assert not (store._config.lancedb_dir / ".wiki_mentions_cleared").exists()
+
+    def test_a_token_that_cannot_be_written_leaves_the_memories_as_they_are(
+        self, store, monkeypatch
+    ):
+        store.add_memory(_memory(store, text="kept", axis=0))
+        store.add_chunks(_chunk_records(store))
+        before = self._vectors(store)
+
+        def refuse(path, text):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("lilbee.data.store.core.write_private_text", refuse)
+
+        with pytest.raises(LibraryUnlockableError, match="Cannot record the table reset"):
+            store.drop_all(self._embedder(store, 5))
+
+        assert store.has_chunks() is True
+        assert self._vectors(store) == before
+
+
+def _chunk_records(store):
+    return [
+        {
+            "source": "doc.md",
+            "content_type": "text",
+            "chunk_type": "raw",
+            "page_start": 0,
+            "page_end": 0,
+            "line_start": 0,
+            "line_end": 0,
+            "chunk": "doc text",
+            "chunk_index": 0,
+            "vector": _unit_vector(store._config.embedding_dim, 2),
+        }
+    ]
 
 
 class TestRebuildEmbeddings:
@@ -689,7 +758,9 @@ class TestRebuildKeepsMemories:
         return _vectors_by_text(store)
 
     def test_wrong_dimension_keeps_old_vectors(self, store, kept):
-        with pytest.raises(ValueError, match="dimension 5, but the embedding_dim setting is"):
+        with pytest.raises(
+            LibraryUnlockableError, match="dimension 5, but the embedding_dim setting is"
+        ):
             store.rebuild_memory_embeddings(
                 lambda texts: [np.ones(5, dtype=np.float32)] * len(texts)
             )
@@ -697,8 +768,18 @@ class TestRebuildKeepsMemories:
 
     def test_wrong_count_keeps_old_vectors(self, store, kept):
         dim = store._config.embedding_dim
-        with pytest.raises(ValueError, match="1 vectors for 3 memories"):
+        with pytest.raises(LibraryUnlockableError, match="1 vectors for 3 memories"):
             store.rebuild_memory_embeddings(lambda texts: [_unit_array(dim, 1)])
+        assert _vectors_by_text(store) == kept
+
+    def test_unreadable_memory_table_is_a_refusal(self, store, kept, monkeypatch):
+        def unreadable(self, *args, **kwargs):
+            raise OSError("table unreadable")
+
+        monkeypatch.setattr(type(store.open_table(MEMORIES_TABLE)), "search", unreadable)
+        with pytest.raises(LibraryUnlockableError, match="Cannot read the memory table"):
+            store.rebuild_memory_embeddings(lambda texts: [])
+        monkeypatch.undo()
         assert _vectors_by_text(store) == kept
 
     def test_embedder_failure_keeps_old_vectors(self, store, kept):

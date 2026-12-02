@@ -14,6 +14,7 @@ import threading
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from lilbee.core.text import collapse_whitespace, is_valid_label, make_slug, strip_possessive
+from lilbee.runtime.cpu import cpu_quota
 from lilbee.wiki.entity_extractor.base import (
     ChunkRef,
     EntityKind,
@@ -26,6 +27,13 @@ if TYPE_CHECKING:
     from lilbee.providers.base import LLMProvider
 
 log = logging.getLogger(__name__)
+
+# One extra spaCy worker process per this many chunks, up to the CPU quota. A
+# worker process loads its own copy of the model, so a small corpus stays serial.
+_CHUNKS_PER_PROCESS = 250
+# Chunks in one batch handed to a worker process; small enough that every worker
+# gets a batch before the corpus runs out.
+_PARALLEL_BATCH_SIZE = 64
 
 
 # Pre-spaCy markdown-noise strippers. Compiled once at module scope so
@@ -96,7 +104,8 @@ class NerConceptsExtractor:
         # instance; a spaCy Language is not safe for concurrent processing, so
         # serialize the whole lazy nlp.pipe iteration behind the module lock.
         with _NLP_LOCK:
-            for chunk, doc in zip(chunks, nlp.pipe(cleaned_texts), strict=True):
+            docs = nlp.pipe(cleaned_texts, **_pipe_options(len(chunks)))
+            for chunk, doc in zip(chunks, docs, strict=True):
                 ref = ChunkRef(source=chunk.source, chunk_index=chunk.chunk_index)
                 _accumulate_doc_entities(
                     doc, ref, entity_records, allowed_ent_types, funnel, debug_enabled
@@ -121,6 +130,14 @@ class NerConceptsExtractor:
                 results.append(record)
         results.sort(key=lambda e: (e.kind.value, e.slug))
         return results
+
+
+def _pipe_options(chunk_count: int) -> dict[str, int]:
+    """Keyword arguments for ``nlp.pipe``: worker processes once the corpus is large."""
+    processes = min(cpu_quota(), chunk_count // _CHUNKS_PER_PROCESS)
+    if processes <= 1:
+        return {}
+    return {"n_process": processes, "batch_size": _PARALLEL_BATCH_SIZE}
 
 
 def _accumulate_doc_entities(
