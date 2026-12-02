@@ -297,9 +297,7 @@ def test_an_adapter_without_the_pins_is_refused(tmp_path: Path) -> None:
         check.expression(adapter)
 
 
-def test_main_prints_ok_or_the_problems(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_main_prints_ok_or_the_problems(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     good = _wheel(tmp_path)
     args = ["x", "wheel", str(good), VERSION, "1.openvino", "manylinux_2_35_x86_64", str(ADAPTER)]
     assert check.main(args) == 0
