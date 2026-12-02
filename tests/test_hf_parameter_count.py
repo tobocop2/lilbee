@@ -39,7 +39,14 @@ class TestReadParameterCount:
 
         monkeypatch.setattr(hf_client, "HfApi", _Api)
         assert read_parameter_count("org/model", token="t") == {"BF16": 4}
-        assert seen == [{"repo": "org/model", "expand": ["safetensors"], "token": "t"}]
+        assert seen == [
+            {
+                "repo": "org/model",
+                "expand": ["safetensors"],
+                "token": "t",
+                "timeout": hf_client.DEFAULT_TIMEOUT,
+            }
+        ]
 
     def test_a_repo_with_no_safetensors_figures_gives_an_empty_count(self, monkeypatch) -> None:
         monkeypatch.setattr(hf_client, "HfApi", _api_returning(None))
