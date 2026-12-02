@@ -26,7 +26,7 @@ record.
 | Behaviour check of a multi-GPU ingest | 20,000 passages | Qwen3-Embedding-0.6B, Q8_0, 1,024 dimensions | 2 GPUs of 24 GB each, 96 cores | 121 s for the first sync, 8 s for a second sync with no change |
 | Throughput check of a multi-GPU ingest | 250,000 passages | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 8 GPUs of 80 GB each, 224 cores | 639 s to 647 s per sync |
 | Full ingest | 8,841,823 passages | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 8 GPUs of 80 GB each, 160 vCPU, 1.5 TB RAM | 7 h 17 m for the sync, 7 h 27 m with the setup. `rows.csv` gives 6 h 10 m to embed, 48 min to merge and 17 min to the end. The merge is from before the merge change. See [Multi-GPU ingest](multi-gpu-ingest.md#what-the-full-88m-ingest-needs) |
-| Retrieval quality | 8,841,823 passages, 6,980 queries | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 1 GPU of 80 GB | About 2.5 s for a query. The record pairs it with the ANN scan at probe fraction 0.05, about 350 ms. The scan takes about 660 ms at 0.15. The RAM of this host is not recorded. See [Retrieval benchmark](retrieval-msmarco.md#size-and-query-time) |
+| Retrieval quality | 8,841,823 passages, 6,980 queries | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 1 GPU of 80 GB | About 2.5 s for a query. The record pairs it with the ANN scan at probe fraction 0.05, about 350 ms. The scan takes about 660 ms at 0.15. The RAM of the machine that ran the queries is not recorded. See [Retrieval benchmark](retrieval-msmarco.md#size-and-query-time) |
 
 Use the smallest host that answers your question. A change to the ingest path
 needs the 20,000-passage run first. A change to ranking needs a corpus large
