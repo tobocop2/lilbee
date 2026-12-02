@@ -787,10 +787,16 @@ def _report_failed_sources(
         raise SystemExit(1)
 
 
-def _report_add_error(exc: RuntimeError | ProviderError, failed: list[_FailedSource]) -> NoReturn:
+def _report_add_error(
+    exc: RuntimeError | ProviderError,
+    failed: list[_FailedSource],
+    page_failures: list[_FailedSource],
+) -> NoReturn:
     """Report the failed sources, then the error that stopped the add; exit 1."""
     if cfg.json_mode:
         payload: dict = {"error": str(exc)}
+        if page_failures:
+            payload["failed_pages"] = _failed_json(page_failures)
         if failed:
             payload["failed"] = _failed_json(failed)
         json_output(payload)
@@ -931,7 +937,7 @@ def add(
             if cancel_event.is_set() and not rollback.at_sync:
                 raise asyncio.CancelledError
     except (RuntimeError, ProviderError) as exc:
-        _report_add_error(exc, outcome.failed)
+        _report_add_error(exc, outcome.failed, outcome.page_failures)
     _report_failed_sources(payload, outcome.failed, outcome.page_failures)
     for result in sync_results:
         _exit_if_failed(result)
