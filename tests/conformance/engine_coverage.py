@@ -29,8 +29,6 @@ class Route(StrEnum):
     """The pack table has a pack; `engine install` fetches it."""
     USER_INSTALLED = "user-installed"
     """The user installs the engine; lilbee finds its binary. `engine install` refuses."""
-    UNPUBLISHED = "unpublished"
-    """The adapter records no pack digest; `engine install` refuses."""
     PRESET = "preset"
     """A preset serves it; the fleet has no such engine."""
 
