@@ -12,6 +12,7 @@ from lilbee.providers.fleet.placement import (
     ModelPlacementInput,
     PeakEstimator,
     Placement,
+    _place_spilling,
     _SwapGroup,
     plan_placement,
 )
@@ -1034,3 +1035,161 @@ class TestAnIntegratedGpuIsOnePoolNotAGpuToPackAgainst:
         )
 
         assert plan.instances == (InstancePlan(WorkerRole.CHAT, (0,)),)
+
+
+class TestAFitMovedChatIsPlacedPastItsCard:
+    """A chat whose engine fit moves layers off the card is placed, not refused, past the card."""
+
+    SEVENTY_B = 44 * _GB
+
+    @staticmethod
+    def _chat(footprint: int, *, engine_fits: bool) -> ModelPlacementInput:
+        return ModelPlacementInput(WorkerRole.CHAT, footprint, engine_fits=engine_fits)
+
+    def test_a_70b_chat_on_one_24_gib_card_is_placed_when_the_engine_fit_moves_layers(self) -> None:
+        plan = plan_placement(
+            [self._chat(self.SEVENTY_B, engine_fits=True)],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == ()
+        assert plan.instances == (InstancePlan(WorkerRole.CHAT, (0,)),)
+
+    def test_the_same_chat_is_refused_when_no_engine_fit_moves_its_layers(self) -> None:
+        plan = plan_placement(
+            [self._chat(self.SEVENTY_B, engine_fits=False)],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == (WorkerRole.CHAT,)
+        assert plan.instances == ()
+
+    def test_the_chat_takes_the_card_with_the_most_room_left_after_the_embedder(self) -> None:
+        models = [
+            self._chat(self.SEVENTY_B, engine_fits=True),
+            ModelPlacementInput(WorkerRole.EMBED, 10 * _GB),
+        ]
+        plan = plan_placement(
+            models,
+            [(0, 24 * _GB), (1, 16 * _GB)],
+            estimate_peak=lambda _role, _ratio: (40 * _GB, 40 * _GB),
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == ()
+        by_role = {inst.role: inst.devices for inst in plan.instances}
+        assert by_role == {WorkerRole.EMBED: (0,), WorkerRole.CHAT: (1,)}
+
+    def test_a_chat_that_fits_a_card_is_charged_its_footprint_not_the_whole_card(self) -> None:
+        remaining = {0: 20.0 * _GB, 1: 5.0 * _GB}
+        placed = _place_spilling(self._chat(8 * _GB, engine_fits=True), remaining)
+
+        assert placed is not None
+        assert placed.charges == {0: float(8 * _GB)}
+        assert remaining == {0: 12.0 * _GB, 1: 5.0 * _GB}
+
+    def test_a_chat_past_the_roomiest_card_takes_the_room_that_card_has(self) -> None:
+        remaining = {0: 6.0 * _GB, 1: 9.0 * _GB}
+        placed = _place_spilling(self._chat(self.SEVENTY_B, engine_fits=True), remaining)
+
+        assert placed is not None
+        assert placed.plan.devices == (1,)
+        assert placed.charges == {1: 9.0 * _GB}
+        assert remaining == {0: 6.0 * _GB, 1: 0.0}
+
+    def test_a_card_with_no_room_left_places_nothing(self) -> None:
+        remaining = {0: 0.0}
+
+        assert _place_spilling(self._chat(self.SEVENTY_B, engine_fits=True), remaining) is None
+        assert remaining == {0: 0.0}
+
+    def test_the_non_refusing_plan_still_places_the_chat_tight(self) -> None:
+        plan = plan_placement(
+            [self._chat(self.SEVENTY_B, engine_fits=True)],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+        )
+
+        assert plan.tight_roles == {WorkerRole.CHAT: ceil(self.SEVENTY_B - 24 * _GB * 0.9)}
+
+
+class TestTheRefusingPackerReportsTheRoomItLeft:
+    """``room_left`` is each card's usable bytes after the packer charged every placed role."""
+
+    USABLE = 0.9
+
+    def test_a_spilled_chat_leaves_no_room_on_its_card(self) -> None:
+        plan = plan_placement(
+            [
+                ModelPlacementInput(WorkerRole.CHAT, 44 * _GB, engine_fits=True),
+                ModelPlacementInput(WorkerRole.EMBED, 10 * _GB),
+                ModelPlacementInput(WorkerRole.VISION, 15 * _GB),
+            ],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == (WorkerRole.VISION,)
+        assert plan.room_left == {0: 0.0}
+
+    def test_roles_on_one_card_are_charged_their_sum(self) -> None:
+        plan = plan_placement(
+            [
+                ModelPlacementInput(WorkerRole.CHAT, 40 * _GB),
+                ModelPlacementInput(WorkerRole.EMBED, 5 * _GB),
+                ModelPlacementInput(WorkerRole.VISION, 3 * _GB),
+            ],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == (WorkerRole.CHAT,)
+        assert plan.room_left == {0: pytest.approx(24 * _GB * self.USABLE - 8 * _GB)}
+
+    def test_every_replica_of_a_role_is_charged(self) -> None:
+        plan = plan_placement(
+            [
+                ModelPlacementInput(WorkerRole.CHAT, 60 * _GB),
+                ModelPlacementInput(WorkerRole.EMBED, 5 * _GB, replicas=2),
+            ],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=lambda _role, ratio: tuple(60 * _GB for _ in ratio),
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == (WorkerRole.CHAT,)
+        assert sorted(inst.devices for inst in plan.instances) == [(0,), (1,)]
+        assert plan.room_left == {
+            0: pytest.approx(24 * _GB * self.USABLE - 5 * _GB),
+            1: pytest.approx(24 * _GB * self.USABLE - 5 * _GB),
+        }
+
+    def test_a_split_role_is_charged_its_share_on_each_card(self) -> None:
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        plan = plan_placement(
+            [chat],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == ()
+        assert plan.room_left == {
+            0: pytest.approx(24 * _GB * self.USABLE - 15 * _GB),
+            1: pytest.approx(24 * _GB * self.USABLE - 15 * _GB),
+        }
+
+    def test_the_packer_that_never_refuses_reports_its_room_too(self) -> None:
+        plan = plan_placement(
+            [ModelPlacementInput(WorkerRole.EMBED, 10 * _GB)],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+        )
+
+        assert plan.room_left == {0: pytest.approx(24 * _GB * self.USABLE - 10 * _GB)}

@@ -82,6 +82,8 @@ class ModelPlacementInput:
     """False when the figures are the unknown-size reserve, not a measured size."""
     equal_split_only: bool = False
     """True when the engine launches a split only as an equal share on each card."""
+    engine_fits: bool = False
+    """True when the engine's own fit moves the layers that do not fit off the card at load."""
 
 
 @dataclass(frozen=True)
@@ -154,6 +156,8 @@ class Placement:
     low_free_memory: dict[WorkerRole, LowFreeMemory] = field(default_factory=dict)
     split_misses: dict[WorkerRole, SplitMiss] = field(default_factory=dict, compare=False)
     """Per role, the nearest split the planner tried, from the first pack that tried one."""
+    room_left: dict[int, float] = field(default_factory=dict, compare=False)
+    """Per card, the usable bytes the packer left after it charged every placed role."""
 
     @property
     def co_tenants(self) -> frozenset[WorkerRole]:
@@ -218,6 +222,7 @@ def plan_placement(
                 chat_ctx_target=chat_ctx_target,
                 free_headroom=free_headroom,
                 misses=misses,
+                spill_ok=refuse_oversize,
             )
 
         return place
@@ -246,6 +251,7 @@ def plan_placement(
         unplaceable_roles=(),
         swap_classes=swap_classes,
         tight_roles=tight,
+        room_left=dict(remaining),
     )
 
 
@@ -297,6 +303,7 @@ def _place_refusing(
         instances=(*packed.instances, *elastic, *unpinned.instances),
         unplaceable_roles=tuple(packed.refused),
         swap_classes=classes,
+        room_left=dict(packed.remaining),
     )
 
 
@@ -666,6 +673,7 @@ def _persistent_single(model: ModelPlacementInput) -> ModelPlacementInput:
         est_vram_bytes=model.est_vram_bytes,
         replicas=1,
         equal_split_only=model.equal_split_only,
+        engine_fits=model.engine_fits,
     )
 
 
@@ -686,8 +694,13 @@ def _place_single(
     chat_ctx_target: int = 0,
     free_headroom: dict[int, int] | None = None,
     misses: dict[WorkerRole, SplitMiss],
+    spill_ok: bool,
 ) -> _Placed | None:
-    """Place one instance: a single GPU when it fits, else a tensor-split, else None."""
+    """Place one instance: a single GPU when it fits, else a tensor-split, else None.
+
+    With *spill_ok*, a model whose engine fit moves layers off the card is placed on the
+    roomiest card when no split fits, instead of None.
+    """
     single = _best_single_device(model.est_vram_bytes, remaining)
     if single is not None:
         remaining[single] -= model.est_vram_bytes
@@ -695,7 +708,7 @@ def _place_single(
             plan=InstancePlan(role=model.role, devices=(single,)),
             charges={single: float(model.est_vram_bytes)},
         )
-    return _place_split(
+    split = _place_split(
         model,
         remaining,
         estimate_peak,
@@ -704,6 +717,24 @@ def _place_single(
         free_headroom=free_headroom,
         misses=misses,
     )
+    if split is None and spill_ok and model.engine_fits:
+        return _place_spilling(model, remaining)
+    return split
+
+
+def _place_spilling(model: ModelPlacementInput, remaining: dict[int, float]) -> _Placed | None:
+    """Place *model* on the roomiest card, charging the room it has, or None on a full card.
+
+    The engine's fit keeps on the card the layers that fit and runs the rest from system
+    memory, so the full-offload footprint is not what the card holds.
+    """
+    device = max(remaining, key=lambda idx: remaining[idx])
+    room = remaining[device]
+    if room <= 0:
+        return None
+    charged = min(float(model.est_vram_bytes), room)
+    remaining[device] -= charged
+    return _Placed(plan=InstancePlan(role=model.role, devices=(device,)), charges={device: charged})
 
 
 def _place_split(

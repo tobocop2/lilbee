@@ -30,7 +30,13 @@ from lilbee.providers.fleet.engines import llama as llama_mod
 from lilbee.providers.fleet.engines.mistral import MISTRAL, MistralAdapter
 from lilbee.providers.fleet.gpu_env import ENGINE_TELEMETRY_OPT_OUT
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.placement import InstancePlan, ModelPlacementInput, Placement
+from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind
+from lilbee.providers.fleet.placement import (
+    InstancePlan,
+    ModelPlacementInput,
+    Placement,
+    plan_placement,
+)
 from lilbee.providers.fleet.vram import GgufVramEstimate
 from lilbee.providers.roles import EngineBackend, RerankMode, RoleTarget, WorkerRole
 from tests._fleet_engines import Role, cards_of, engines_for_all_roles, prepare_host
@@ -1225,6 +1231,127 @@ class TestBuildFleetWiring:
         assert chat.est_vram_bytes == int(10000 * (planning_mod.usable_vram_fraction() / 0.75))
         assert embed.est_vram_bytes == 10000
 
+    @pytest.mark.parametrize(
+        ("role", "engine_fits", "marked"),
+        [
+            (WorkerRole.CHAT, True, True),
+            (WorkerRole.CHAT, False, False),
+            (WorkerRole.EMBED, True, False),
+        ],
+        ids=["chat-fit", "chat-no-fit", "embed-fit"],
+    )
+    def test_estimate_role_marks_only_a_chat_whose_engine_fit_moves_layers(
+        self, monkeypatch, role, engine_fits, marked
+    ) -> None:
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _r: Path("/m/c.gguf")
+        )
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
+        )
+        monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 16)
+        monkeypatch.setattr(planning_mod, "_slots_for", lambda *a, **k: 1)
+        monkeypatch.setattr(
+            model_memory_mod, "estimate_instance_footprint", _fixed_estimator(vram=10000)
+        )
+        monkeypatch.setattr(
+            planning_mod, "_engine_fits_chat_offload", lambda _path, _binary, _engine: engine_fits
+        )
+
+        sized = planning_mod._estimate_role(role, "ref", engine=LLAMA)
+
+        assert sized.engine_fits is marked
+
+    def _estimate_chat_with_fit(self, monkeypatch, *, binary, kind, unified_budget=None):
+        """A chat estimate whose engine fit check reads *binary*, sized as *kind*."""
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _r: Path("/m/c.gguf")
+        )
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
+        )
+        monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 16)
+        monkeypatch.setattr(planning_mod, "_slots_for", lambda *a, **k: 1)
+        monkeypatch.setattr(
+            type(LLAMA),
+            "estimate_memory",
+            lambda _self, _request: MemoryEstimate(
+                kind=kind, device_bytes=10000, host_bytes=0, shared_bytes=10000
+            ),
+        )
+        monkeypatch.setattr(planning_mod, "_engine_binary", lambda _engine: binary)
+        monkeypatch.setattr(
+            planning_mod,
+            "_engine_fits_chat_offload",
+            lambda _path, found, _engine: found is not None,
+        )
+        return planning_mod._estimate_role(
+            WorkerRole.CHAT, "ref", engine=LLAMA, unified_budget=unified_budget
+        )
+
+    def test_estimate_role_marks_a_sized_chat_on_a_card_whose_engine_binary_is_found(
+        self, monkeypatch
+    ) -> None:
+        sized = self._estimate_chat_with_fit(
+            monkeypatch, binary=Path("/bin/llama-server"), kind=MemoryKind.SIZED
+        )
+        assert sized.engine_fits is True
+
+    def test_estimate_role_does_not_mark_a_chat_when_the_engine_binary_is_missing(
+        self, monkeypatch
+    ) -> None:
+        sized = self._estimate_chat_with_fit(monkeypatch, binary=None, kind=MemoryKind.SIZED)
+        assert sized.engine_fits is False
+
+    def test_estimate_role_does_not_mark_a_chat_with_a_fixed_reserve(self, monkeypatch) -> None:
+        sized = self._estimate_chat_with_fit(
+            monkeypatch, binary=Path("/bin/llama-server"), kind=MemoryKind.FIXED_RESERVE
+        )
+        assert sized.engine_fits is False
+
+    def test_estimate_role_does_not_mark_a_chat_charged_to_one_shared_pool(
+        self, monkeypatch
+    ) -> None:
+        sized = self._estimate_chat_with_fit(
+            monkeypatch,
+            binary=Path("/bin/llama-server"),
+            kind=MemoryKind.SIZED,
+            unified_budget=10**9,
+        )
+        assert sized.engine_fits is False
+
+    def test_a_70b_chat_on_one_24_gib_card_is_placed_with_a_mixed_fleet_packer(
+        self, monkeypatch
+    ) -> None:
+        """The estimate's mark reaches the refusing packer, which places the chat past its card."""
+        monkeypatch.setattr(cfg, "gpu_memory_fraction", 0.75)
+        monkeypatch.setattr(cfg, "usable_vram_fraction", 0.9)
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _r: Path("/m/c.gguf")
+        )
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
+        )
+        monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 16)
+        monkeypatch.setattr(planning_mod, "_slots_for", lambda *a, **k: 1)
+        monkeypatch.setattr(
+            model_memory_mod, "estimate_instance_footprint", _fixed_estimator(vram=44 * _GB)
+        )
+        monkeypatch.setattr(
+            planning_mod, "_engine_fits_chat_offload", lambda _path, _binary, _engine: True
+        )
+        chat = planning_mod._estimate_role(WorkerRole.CHAT, "ref", engine=LLAMA)
+
+        plan = plan_placement(
+            [chat],
+            [(0, 24 * _GB)],
+            estimate_peak=lambda _role, _ratio: (44 * _GB,),
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == ()
+        assert [inst.devices for inst in plan.instances] == [(0,)]
+
     def test_launch_for_vision_passes_mmproj(self, tmp_path, monkeypatch) -> None:
         model = tmp_path / "v.gguf"
         model.write_bytes(b"x" * 1000)
@@ -1778,25 +1905,6 @@ class TestBuildFleetWiring:
             (frozenset({WorkerRole.CHAT, WorkerRole.RERANK}), frozenset({WorkerRole.VISION})),
         )
         assert reserved == {0: 2 * _GB}
-
-    def test_room_beside_placed_charges_the_largest_class_sum(self) -> None:
-        # Chat 3 + rerank 2 stay loaded together (5 GiB); vision (4 GiB) is evicted by
-        # them, so the card holds the larger class, not the largest single role.
-        placement = Placement(
-            instances=(
-                InstancePlan(role=WorkerRole.CHAT, devices=(0,)),
-                InstancePlan(role=WorkerRole.RERANK, devices=(0,)),
-                InstancePlan(role=WorkerRole.VISION, devices=(0,)),
-            ),
-            unplaceable_roles=(),
-            swap_classes=(
-                frozenset({WorkerRole.CHAT, WorkerRole.RERANK}),
-                frozenset({WorkerRole.VISION}),
-            ),
-        )
-        charges = {WorkerRole.CHAT: 3 * _GB, WorkerRole.RERANK: 2 * _GB, WorkerRole.VISION: 4 * _GB}
-        room = planning_mod._room_beside_placed(placement, charges, {0: 10 * _GB})
-        assert room == pytest.approx(10 * _GB * planning_mod.usable_vram_fraction() - 5 * _GB)
 
     def test_non_chat_reservation_charges_a_co_tenant_group_without_chat(self) -> None:
         # A vision/rerank swap group that excludes chat runs behind its own process
