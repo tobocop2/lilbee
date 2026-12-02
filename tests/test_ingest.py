@@ -8007,7 +8007,6 @@ class TestFailedOcrPagesFromXberg:
     ):
         """xberg fails an extraction whose every page failed, as for a page timeout."""
         from lilbee.data.ingest import sync
-        from lilbee.providers.base import VISION_PAGE_CUT_ERROR
 
         mock_svc.provider.vision_slot_capacity.return_value = 1
         scan = Path(__file__).parent / "integration" / "fixtures" / "scanned_maintenance.pdf"
@@ -8017,12 +8016,13 @@ class TestFailedOcrPagesFromXberg:
             result = await sync(quiet=True)
 
         assert sent, "no page reached the vision model"
+        cut = "Vision OCR stopped at the output token limit before the page ended."
         assert (result.added, result.failed, result.partial, result.skipped, result.reasons) == (
             [],
             ["scan.pdf"],
             [],
             [],
-            {"scan.pdf": f"ProviderError: {VISION_PAGE_CUT_ERROR}"},
+            {"scan.pdf": f"ProviderError: {cut}"},
         )
 
 
