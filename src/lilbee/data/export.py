@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import itertools
 import json
 import os
 import shutil
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -19,6 +21,7 @@ from lilbee.data.extract.document import _title_scope, chunk_and_embed_pages
 from lilbee.data.store import ChunkWrite, PageTextRecord, SourceMeta, SourceType
 from lilbee.data.title import derive_title
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
+from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.progress import DetailedProgressCallback, noop_callback
 
 if TYPE_CHECKING:
@@ -68,55 +71,137 @@ def resolve_format(value: str, path: Path) -> DatasetFormat:
         ) from None
 
 
-def build_page_dataset(store: Store, source: str | None = None) -> pa.Table:
-    """Collect per-page text rows as an Arrow table for every source (or *source*).
+class PageStream:
+    """One pass over the per-page rows, read once through ``reader()``.
 
-    Sources captured at ingest are read verbatim from the page-text table in a
-    single columnar scan. Sources without captured text (older indexes, code) are
-    reconstructed from the chunks table; that reconstruction concatenates chunk
-    text per page, so chunk overlap may repeat a little text across page
-    boundaries. The whole set stays in Arrow so the writers avoid per-row Python
-    objects, and the per-source query loop that hung a large export is gone
-    (bb-bqg).
+    The reader yields record batches of at most ``_WRITE_BATCH_ROWS`` rows in
+    storage order, and a writer that pulls one batch at a time holds one batch
+    of rows. The tables rebuilt from chunks are not bounded to that size: a
+    table has the pages of the sources that fill a batch, and a source with
+    more pages than the batch size puts them all in one table. Sources
+    captured at ingest are read from the page-text scan. Sources without
+    captured text (older indexes, code) follow, rebuilt from their chunks; that
+    rebuild concatenates chunk text per page, so chunk overlap may repeat a
+    little text across page boundaries. Each source's title, authors and
+    created_at are joined onto its page rows, so an export/import cycle keeps
+    them instead of falling back to the filename stem. ``pages`` and ``sources``
+    are totals once the stream has been read to its end.
     """
-    import pyarrow as pa
 
-    tracked = _with_wide_offsets(store.sources_arrow())
-    if source is not None:
-        table = _with_wide_offsets(store.page_texts_arrow(source))
-        if table.num_rows == 0:
-            table = _reconstructed_arrow(store, [source], table.schema)
-    else:
-        # One scan for every captured page instead of a filtered query per source:
-        # the per-source loop was O(sources) and its fixed per-query overhead, not
-        # data size, hung the export on a large store. The semi-join restricts it
-        # to tracked sources, so an orphaned page-text row (source record gone)
-        # stays out, matching the old get_sources()-scoped universe.
-        keys = tracked.select(["source"])
-        table = _with_wide_offsets(store.page_texts_arrow()).join(
-            keys, keys="source", join_type="left semi"
+    def __init__(self, store: Store, source: str | None = None) -> None:
+        self._store = store
+        self._source = source
+        self._tracked = _with_wide_offsets(store.sources_arrow())
+        self._page_schema = _with_wide_offsets(store.page_texts_schema().empty_table())
+        self._seen: list[pa.Array] = []
+        self._pages = 0
+        self.schema = self._attach(self._page_schema).schema
+        self._batches = self._generate()
+        self._first = next(self._batches, None)
+        self._reader_taken = False
+
+    @property
+    def is_empty(self) -> bool:
+        """True when the stream holds no rows."""
+        return self._first is None
+
+    @property
+    def pages(self) -> int:
+        """The rows yielded so far."""
+        return self._pages
+
+    @property
+    def sources(self) -> int:
+        """The distinct sources among the rows yielded so far."""
+        import pyarrow as pa
+        import pyarrow.compute as pc
+
+        return int(pc.count_distinct(pa.chunked_array(self._seen, pa.large_string())).as_py())
+
+    def reader(self) -> pa.RecordBatchReader:
+        """The one-pass reader of the rows; reading it to the end fills in the totals.
+
+        Raises ``RuntimeError`` on a second call, because the rows are gone once read.
+        """
+        import pyarrow as pa
+
+        if self._reader_taken:
+            raise RuntimeError("The page stream was already read; build a new one to read it again")
+        self._reader_taken = True
+        return pa.RecordBatchReader.from_batches(self.schema, self._record_batches())
+
+    def _record_batches(self) -> Iterator[pa.RecordBatch]:
+        if self._first is None:
+            return
+        for table in itertools.chain([self._first], self._batches):
+            yield from table.to_batches(max_chunksize=_WRITE_BATCH_ROWS)
+
+    def _attach(self, pages: pa.Table) -> pa.Table:
+        """*pages* with each source's metadata joined on, in the order of *pages*.
+
+        An all-sources export drops a page whose source record is gone (an
+        orphan), matching the universe of the tracked sources. A named source has
+        its record already, so a missing one keeps its pages, with nulls.
+        """
+        join_type = "inner" if self._source is None else "left outer"
+        return pages.join(self._tracked, keys="source", join_type=join_type, use_threads=False)
+
+    def _emit(self, table: pa.Table) -> pa.Table:
+        import pyarrow.compute as pc
+
+        self._pages += table.num_rows
+        self._seen.append(pc.unique(table.column("source")))
+        return table
+
+    def _generate(self) -> Iterator[pa.Table]:
+        import pyarrow as pa
+        import pyarrow.compute as pc
+
+        scanned: list[pa.Array] = []
+        for batch in self._store.page_texts_batches(self._source, _WRITE_BATCH_ROWS):
+            joined = self._attach(_with_wide_offsets(batch))
+            if joined.num_rows:
+                scanned.append(pc.unique(joined.column("source")))
+                yield self._emit(joined)
+        wanted = (
+            self._tracked.select(["source"])
+            if self._source is None
+            else pa.table({"source": pa.array([self._source], pa.large_string())})
         )
-        # Tracked sources the scan found no page text for: older indexes and code,
-        # rebuilt from their chunks. Normally empty, and an anti-join keeps the
-        # comparison in Arrow rather than differencing two sets of every filename.
-        missing = keys.join(table.select(["source"]), keys="source", join_type="left anti")
-        extra = _reconstructed_arrow(
-            store, sorted(missing.column("source").to_pylist()), table.schema
-        )
-        if extra.num_rows:
-            table = pa.concat_tables([table, extra])
-    # Denormalize each source's title/authors/created_at onto its page rows, so an
-    # export/import cycle keeps them instead of falling back to the filename stem.
-    # Left outer: a source with no metadata keeps its pages, with nulls.
-    table = table.join(tracked, keys="source", join_type="left outer")
-    return table.sort_by([("source", "ascending"), ("page", "ascending")])
+        seen = pa.table({"source": pa.chunked_array(scanned, pa.large_string())})
+        # Sources the scan found no page text for, rebuilt from their chunks. An
+        # anti-join keeps the comparison in Arrow rather than differencing two sets
+        # of every filename.
+        missing = wanted.join(seen, keys="source", join_type="left anti")
+        yield from self._rebuilt(sorted(missing.column("source").to_pylist()))
+
+    def _rebuilt(self, names: list[str]) -> Iterator[pa.Table]:
+        """Chunk-rebuilt pages of *names*, in batches of at most ``_WRITE_BATCH_ROWS`` rows."""
+        records: list[PageTextRecord] = []
+        for name in names:
+            records.extend(_reconstruct_from_chunks(self._store, name))
+            if len(records) >= _WRITE_BATCH_ROWS:
+                yield self._emit(self._attach(self._table_of(records)))
+                records = []
+        if records:
+            yield self._emit(self._attach(self._table_of(records)))
+
+    def _table_of(self, records: list[PageTextRecord]) -> pa.Table:
+        import pyarrow as pa
+
+        return pa.Table.from_pylist([dict(r) for r in records], schema=self._page_schema.schema)
+
+
+def build_page_dataset(store: Store, source: str | None = None) -> PageStream:
+    """Stream per-page text rows for every source (or *source*) from *store*."""
+    return PageStream(store, source)
 
 
 def _with_wide_offsets(table: pa.Table) -> pa.Table:
     """*table* with its string columns retyped to 64-bit offsets.
 
     pyarrow's ``string`` addresses a column's data with int32 offsets, capping it
-    at 2GB, and every step below this one (filter, concat, metadata append, sort)
+    at 2GB, and every step below this one (the join and the metadata append)
     materializes one array per column. A corpus whose page text passes 2GB
     overflows there, so the export widens on the way out of the scan; the store's
     own schema is untouched. Both writers take the wider type, and parquet records
@@ -133,14 +218,6 @@ def _with_wide_offsets(table: pa.Table) -> pa.Table:
             ]
         )
     )
-
-
-def _reconstructed_arrow(store: Store, sources: list[str], schema: pa.Schema) -> pa.Table:
-    """Chunk-reconstructed pages for *sources* as an Arrow table in *schema*."""
-    import pyarrow as pa
-
-    records = [dict(r) for name in sources for r in _reconstruct_from_chunks(store, name)]
-    return pa.Table.from_pylist(records, schema=schema)
 
 
 def _reconstruct_from_chunks(store: Store, source: str) -> list[PageTextRecord]:
@@ -166,28 +243,29 @@ def _reconstruct_from_chunks(store: Store, source: str) -> list[PageTextRecord]:
 _WRITE_BATCH_ROWS = 10_000
 
 
-def _write_parquet(table: pa.Table, sink: IO[bytes], cancel: CancelSignal | None = None) -> None:
-    """Encode *table* into *sink* as parquet, one row group per batch.
+def _write_parquet(
+    reader: pa.RecordBatchReader, sink: IO[bytes], cancel: CancelSignal | None
+) -> None:
+    """Encode *reader* into *sink* as parquet, one row group per batch.
 
-    Driving a ParquetWriter row group by row group rather than calling
-    write_table is what gives the export a boundary to stop on. For a table with
-    rows the two produce byte-identical output, so the only cost is the loop. A
-    table with no rows writes no row groups and its footer differs, which the
-    export path cannot reach because the build refuses an empty dataset before
-    it gets here; the file still reads back as zero rows either way.
+    Driving a ParquetWriter batch by batch gives the export a boundary to stop on
+    and keeps one batch in memory. A stream with no rows writes no row groups and
+    its footer differs; the export path cannot reach that because it refuses an
+    empty dataset first, and the file still reads back as zero rows.
     """
-    import pyarrow as pa
     import pyarrow.parquet as pq
 
-    with pq.ParquetWriter(sink, table.schema) as writer:
-        for batch in table.to_batches(max_chunksize=_WRITE_BATCH_ROWS):
+    with pq.ParquetWriter(sink, reader.schema) as writer:
+        for batch in reader:
             if cancel is not None and cancel.is_set():
                 raise TaskCancelledError
-            writer.write_table(pa.Table.from_batches([batch], table.schema))
+            writer.write_batch(batch)
 
 
-def _write_jsonl(table: pa.Table, sink: IO[bytes], cancel: CancelSignal | None = None) -> None:
-    """Encode *table* into *sink* as jsonl, one write per batch.
+def _write_jsonl(
+    reader: pa.RecordBatchReader, sink: IO[bytes], cancel: CancelSignal | None
+) -> None:
+    """Encode *reader* into *sink* as jsonl, one write per batch.
 
     One JSON object per row, keyed by the table's columns, so jsonl stays in step
     with the schema (and with parquet) rather than a hardcoded field list. Only a
@@ -196,7 +274,7 @@ def _write_jsonl(table: pa.Table, sink: IO[bytes], cancel: CancelSignal | None =
     export of an 8.8M-row corpus), because the row dicts, the joined string and
     its encoded bytes were all live at once.
     """
-    for batch in table.to_batches(max_chunksize=_WRITE_BATCH_ROWS):
+    for batch in reader:
         if cancel is not None and cancel.is_set():
             raise TaskCancelledError
         sink.write("".join(json.dumps(row) + "\n" for row in batch.to_pylist()).encode("utf-8"))
@@ -226,8 +304,8 @@ def _replace_when_free(partial: Path, target: Path) -> None:
     os.replace(partial, target)
 
 
-def serialize_dataset(table: pa.Table, fmt: DatasetFormat) -> bytes:
-    """Encode the dataset *table* to bytes in the given format.
+def serialize_dataset(reader: pa.RecordBatchReader, fmt: DatasetFormat) -> bytes:
+    """Encode the dataset *reader* to bytes in the given format.
 
     For callers that must hand back one buffer (the HTTP download). A file
     export uses :func:`write_dataset`, which never holds the encoded dataset.
@@ -235,20 +313,21 @@ def serialize_dataset(table: pa.Table, fmt: DatasetFormat) -> bytes:
     import io
 
     buffer = io.BytesIO()
-    _WRITERS[fmt](table, buffer, None)
+    _WRITERS[fmt](reader, buffer, None)
     return buffer.getvalue()
 
 
 def write_dataset(
-    table: pa.Table, path: Path, fmt: DatasetFormat, cancel: CancelSignal | None = None
+    reader: pa.RecordBatchReader, path: Path, fmt: DatasetFormat, cancel: CancelSignal | None = None
 ) -> None:
-    """Write the dataset *table* to *path* in the given format, a batch at a time.
+    """Write the dataset *reader* to *path* in the given format, a batch at a time.
 
     The batches go to a temporary file beside *path*, and ``os.replace`` moves it
     onto *path* only when the write completes. Half a dataset is not a smaller
     dataset, and a reader cannot tell one from a complete export, so no stop (a
     cancel, a second Ctrl-C, a full disk) may leave one under the final name.
-    Any exception removes the temporary file; a kill leaves it under its
+    Any exception removes the temporary file, and so does a force quit
+    (the file is registered with the exit); a kill leaves it under its
     temporary name. Each call gets its own temporary name, so two exports to one
     path (the MCP server runs tools in threads) cannot share one; the last to
     finish wins whole. On Windows, a rename that another handle on *path* blocks
@@ -270,11 +349,12 @@ def write_dataset(
         # Not created, so nothing to remove: the name may be another writer's.
         raise _naming_the_output(exc, path) from None
     try:
-        with sink:
-            _WRITERS[fmt](table, sink, cancel)
-        if target.is_file():
-            shutil.copymode(target, partial)
-        _replace_when_free(partial, target)
+        with exit_removals.hold(partial):
+            with sink:
+                _WRITERS[fmt](reader, sink, cancel)
+            if target.is_file():
+                shutil.copymode(target, partial)
+            _replace_when_free(partial, target)
     except BaseException as exc:
         partial.unlink(missing_ok=True)
         # open() and os.replace() store the path they were given, a Path here.

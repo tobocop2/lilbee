@@ -147,6 +147,8 @@ _ROLE_AGNOSTIC_LOAD_WRITES: dict[str, object] = {
     "reranker_type": "llm",
     "chunk_size": 1024,
     "gpu_memory_fraction": 0.5,
+    "usable_vram_fraction": 0.7,
+    "system_memory_reserve_gb": 2.0,
 }
 
 

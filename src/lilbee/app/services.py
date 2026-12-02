@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 from lilbee.runtime.add_registry import AddRegistry
 from lilbee.runtime.asyncio_loop import hold_exit
 from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
+from lilbee.runtime.exit_removals import exit_removals
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -986,6 +987,7 @@ def _exit_now(status: int, note: str) -> None:
     It skips atexit, so it also skips multiprocessing's end of the daemonic workers.
     """
     _kill_worker_processes()
+    exit_removals.remove_all()
     _write_exit_note(note)
     _flush_logs()
     os._exit(status)
@@ -1005,6 +1007,7 @@ def _kill_worker_processes() -> None:
 def _force_quit_from_handler(status: int) -> None:
     """End the process with *status* from a signal handler: a bare write of the note to fd 2."""
     _kill_worker_processes()
+    exit_removals.remove_all()
     with suppress(OSError):
         os.write(2, _FORCE_QUIT_NOTE_BYTES)
     os._exit(status)

@@ -18,7 +18,7 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Coroutine, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
@@ -288,6 +288,22 @@ def run_interruptible(coro: Awaitable[T], cancel: SignalFlag) -> T:
     runner.join()
     loop.close()
     return done.result()
+
+
+def run_blocking_interruptible(
+    func: Callable[..., T], cancel: SignalFlag, /, *args: Any, **kwargs: Any
+) -> T:
+    """Run the plain function *func* as the bound run of *cancel*, and return its result.
+
+    *func* holds the run's loop thread, so the first Ctrl-C only sets *cancel* and *func*
+    stops at its own poll point. A later Ctrl-C raises in the wait on this thread, also
+    while *func* sits in a native call that no signal ends.
+    """
+
+    async def in_run() -> T:
+        return func(*args, **kwargs)
+
+    return run_interruptible(in_run(), cancel)
 
 
 def run_without_join(coro: Awaitable[T]) -> T:

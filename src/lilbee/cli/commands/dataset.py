@@ -12,7 +12,7 @@ from lilbee.cli.app import apply_overrides, console, data_dir_option, global_opt
 from lilbee.cli.commands._shared import fail
 from lilbee.cli.helpers import json_output
 from lilbee.core.config import cfg
-from lilbee.runtime.asyncio_loop import run_main
+from lilbee.runtime.asyncio_loop import run_blocking_interruptible, run_main
 from lilbee.runtime.cancellation import TaskCancelledError, sigint_cancel
 from lilbee.runtime.console import styled
 
@@ -49,7 +49,9 @@ def export_cmd(
 
     try:
         with sigint_cancel() as cancel:
-            summary = export_to_path(output, fmt, source, cancel=cancel)
+            summary = run_blocking_interruptible(
+                export_to_path, cancel, output, fmt, source, cancel=cancel
+            )
     except TaskCancelledError:
         fail("Export cancelled; the partial file was removed.")
     except (DatasetError, OSError) as exc:  # OSError: output path unwritable or library unreadable

@@ -21,6 +21,7 @@ from lilbee.app.dataset import (
     import_from_path,
 )
 from lilbee.core.config import cfg
+from lilbee.data import export as export_mod
 from lilbee.data.export import DatasetFormat, ImportResult
 from lilbee.data.store import SourceType, Store
 from tests.conftest import make_mock_services
@@ -65,6 +66,15 @@ class TestExportToPath:
             "pages": 2,
             "sources": 1,
         }
+
+    def test_the_summary_counts_every_batch_of_a_multi_batch_export(
+        self, store, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(export_mod, "_WRITE_BATCH_ROWS", 2)
+        for name in ("a.pdf", "b.pdf", "c.pdf"):
+            _seed(store, name)
+        summary = export_to_path(tmp_path / "pages.parquet", "", None)
+        assert (summary.pages, summary.sources) == (6, 3)
 
     def test_named_source_only(self, store, tmp_path):
         _seed(store, "a.pdf")

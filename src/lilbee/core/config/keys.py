@@ -38,6 +38,10 @@ LOAD_AFFECTING_KEYS: frozenset[str] = frozenset(
         "chunk_size",
         # The chat window and the fleet plan are sized against it.
         "gpu_memory_fraction",
+        # The placement budget: the share of a card a plan may fill, and the RAM
+        # held back for the OS when it places against system memory.
+        "usable_vram_fraction",
+        "system_memory_reserve_gb",
     }
 )
 
