@@ -14,6 +14,7 @@ import pytest
 from lilbee.providers.fleet import gpu_stats as stats_mod
 from lilbee.providers.fleet.devices import MIB, FleetDevice
 from lilbee.providers.fleet.gpu_backends import util_backend_name
+from lilbee.providers.fleet.gpu_backends.amd import AmdCard
 from lilbee.providers.fleet.gpu_backends.base import UtilSample
 from lilbee.providers.fleet.gpu_backends.intel import IntelHintKind, IntelUtilHint
 from lilbee.providers.fleet.gpu_stats import (
@@ -22,6 +23,7 @@ from lilbee.providers.fleet.gpu_stats import (
     probe_gpu_stats,
     probe_intel_util_hint,
 )
+from lilbee.providers.fleet.pci import PciAddress
 
 _CUDA = (
     FleetDevice("CUDA", 0, "NVIDIA A40", 48 * 1024 * MIB, 47 * 1024 * MIB),
@@ -46,6 +48,11 @@ def _sample(
         free_bytes=free,
         total_bytes=total,
     )
+
+
+def _card(name: str, bus: int, util: int | None = 50, temp: int | None = None) -> AmdCard:
+    sample = UtilSample(bus, util, temp, 0, 0, PciAddress(0, bus, 0, 0))
+    return AmdCard(name, sample)
 
 
 # ---------------------------------------------------------------------------
@@ -82,9 +89,8 @@ def test_backend_returning_empty_uses_structural_fallback() -> None:
 
 
 def test_live_util_and_temp_merged() -> None:
-    live = {0: _sample(0, util=72, temp=61)}
-    with patch("lilbee.providers.fleet.gpu_stats.resolve_backend") as mock_resolve:
-        mock_resolve.return_value.sample.return_value = live
+    with patch("lilbee.providers.fleet.gpu_stats.cards") as mock_cards:
+        mock_cards.return_value = [_card("AMD RX 7900", 3, util=72, temp=61)]
         result = probe_gpu_stats(_ROCM)
     assert result[0].utilization_pct == 72
     assert result[0].temperature_c == 61
@@ -103,9 +109,8 @@ def test_live_vram_preferred_when_backend_provides_it() -> None:
 
 def test_structural_vram_kept_when_backend_returns_zero_zero() -> None:
     """amd-smi metric mode returns free=0, total=0; keep structural VRAM."""
-    live = {0: _sample(0, util=40, free=0, total=0)}
-    with patch("lilbee.providers.fleet.gpu_stats.resolve_backend") as mock_resolve:
-        mock_resolve.return_value.sample.return_value = live
+    with patch("lilbee.providers.fleet.gpu_stats.cards") as mock_cards:
+        mock_cards.return_value = [_card("AMD RX 7900", 3, util=40)]
         result = probe_gpu_stats(_ROCM)
     assert result[0].utilization_pct == 40
     assert result[0].free_bytes == 14 * 1024 * MIB
@@ -126,26 +131,24 @@ def test_result_sorted_by_index() -> None:
 
 
 def test_dispatch_once_per_backend() -> None:
-    """Two ROCm devices dispatch one sample() call, not two."""
-    live = {0: _sample(0, util=30), 1: _sample(1, util=50)}
-    with patch("lilbee.providers.fleet.gpu_stats.resolve_backend") as mock_resolve:
-        mock_resolve.return_value.sample.return_value = live
+    """Two ROCm devices read the AMD tool once, not twice."""
+    with patch("lilbee.providers.fleet.gpu_stats.cards") as mock_cards:
+        mock_cards.return_value = [_card("AMD RX 7900", 3), _card("AMD RX 6600", 7)]
         probe_gpu_stats(
             (
                 FleetDevice("ROCm", 0, "AMD RX 7900", 16 * 1024 * MIB, 14 * 1024 * MIB),
-                FleetDevice("ROCm", 1, "AMD RX 7900", 16 * 1024 * MIB, 14 * 1024 * MIB),
+                FleetDevice("ROCm", 1, "AMD RX 6600", 8 * 1024 * MIB, 7 * 1024 * MIB),
             )
         )
-        assert mock_resolve.return_value.sample.call_count == 1
+        assert mock_cards.call_count == 1
 
 
-def test_index_from_backend_not_in_devices_is_ignored() -> None:
-    """A live sample for index 99 (not in the device list) is silently dropped."""
-    live = {0: _sample(0), 99: _sample(99)}
-    with patch("lilbee.providers.fleet.gpu_stats.resolve_backend") as mock_resolve:
-        mock_resolve.return_value.sample.return_value = live
+def test_a_card_no_device_names_is_ignored() -> None:
+    """A listed card that the engine does not offer (an iGPU) joins no device."""
+    with patch("lilbee.providers.fleet.gpu_stats.cards") as mock_cards:
+        mock_cards.return_value = [_card("Raphael", 12, util=5), _card("AMD RX 7900", 3, util=50)]
         result = probe_gpu_stats(_ROCM)
-    assert 99 not in result
+    assert list(result) == [0]
     assert result[0].utilization_pct == 50
 
 

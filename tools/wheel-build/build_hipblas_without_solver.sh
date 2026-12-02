@@ -45,11 +45,14 @@ if [ "${commit}" != "${ENGINE_ROCM_LIBRARIES_COMMIT:?}" ]; then
   exit 1
 fi
 
+# hipBLAS fetches rocm-cmake from GitHub when the SDK has none. The disconnected flag turns
+# that download into a configure error, so the build uses the installed package or stops.
 # The library lands in ${work}/lib. Without the output directory it goes to the build
 # folder of library/src, a layout of the hipBLAS tree that this script does not own.
 # shellcheck disable=SC2086  # HIPBLAS_CXX_FLAGS is a flag string on purpose
 cmake -S "${work}/src/${project}" -B "${work}/build" \
   -DCMAKE_BUILD_TYPE=Release \
+  -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
   -DBUILD_WITH_SOLVER=OFF \
   -DBUILD_CLIENTS_TESTS=OFF -DBUILD_CLIENTS_BENCHMARKS=OFF -DBUILD_CLIENTS_SAMPLES=OFF \
   -DROCM_PATH="${rocm_root}" \

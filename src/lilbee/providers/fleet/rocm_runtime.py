@@ -10,14 +10,11 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from lilbee.providers.base import ProviderError
+from lilbee.providers.fleet.devices import AMD_BACKENDS, FleetDevice
 from lilbee.providers.fleet.engine_diagnostics import device_probe_diagnostic, links_any
 from lilbee.providers.fleet.gpu_select import PCIVendorID, discrete_gpu_from_vendor
-
-if TYPE_CHECKING:
-    from lilbee.providers.fleet.devices import FleetDevice
 
 log = logging.getLogger(__name__)
 
@@ -25,8 +22,6 @@ log = logging.getLogger(__name__)
 _HIP_SONAMES: tuple[str, ...] = ("libamdhip64.so", "librocblas.so", "libhipblas.so")
 # PCI vendor id for AMD, as sysfs reports it.
 _AMD_PCI_VENDOR_ID = "0x1002"
-# Backends whose devices run rocBLAS; ggml prints either name depending on version.
-_AMD_BACKENDS = ("ROCm", "HIP")
 # AMD's escape hatch: the runtime treats every device as the given gfx version.
 _HSA_OVERRIDE_VAR = "HSA_OVERRIDE_GFX_VERSION"
 
@@ -151,7 +146,7 @@ def _assert_rocblas_covers_enumerated_devices(binary: Path, devices: list[FleetD
     An enumerated device is no proof of support: a card with engine device code
     but no rocBLAS kernels initializes fine and aborts at the first batched GEMM.
     """
-    if not any(d.backend in _AMD_BACKENDS for d in devices):
+    if not any(d.backend in AMD_BACKENDS for d in devices):
         return
     shipped = _bundled_rocblas_gfx_targets(binary)
     if shipped is None:
