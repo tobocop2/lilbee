@@ -1388,7 +1388,8 @@ directory:
 A model you pull once is available to every data directory. To isolate a
 run fully, set `LILBEE_DATA`, `LILBEE_MODELS_DIR` and `LILBEE_ENGINE_DIR`
 to new folders. On Linux, also set `XDG_DATA_HOME`, `XDG_STATE_HOME` and
-`XDG_CACHE_HOME`. On macOS, set `HOME`.
+`XDG_CACHE_HOME`. On macOS, set `HOME`. On Linux, lilbee ignores a relative
+or empty value for these three variables and uses the default folder.
 
 Run `lilbee init` to create a `.lilbee/` directory in your project. It
 contains `documents/` (your indexed files), `data/` (the search index), a

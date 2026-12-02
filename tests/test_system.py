@@ -786,3 +786,24 @@ class TestDiskPath:
             mock.patch.object(os, "lstat", _lstat_ignoring_case),
         ):
             assert _Folder(str(shelf / "Notes")).listed_name("COPY.MD") == "plan.md"
+
+
+class TestRelativeXdgValuesAreIgnored:
+    """The XDG spec calls a relative or empty value invalid and says to ignore it."""
+
+    @pytest.mark.parametrize(("helper", "var", "tail", "home_tail"), _LINUX_DIR_CASES)
+    def test_an_absolute_value_is_used(self, helper, var, tail, home_tail, monkeypatch, tmp_path):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setenv(var, str(tmp_path))
+
+        assert helper() == tmp_path.joinpath(*tail)
+
+    @pytest.mark.parametrize(("helper", "var", "tail", "home_tail"), _LINUX_DIR_CASES)
+    @pytest.mark.parametrize("value", ["relative/dir", "./dir", "~/dir", "  ", ""])
+    def test_a_relative_or_empty_value_gives_the_home_default(
+        self, helper, var, tail, home_tail, value, monkeypatch
+    ):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setenv(var, value)
+
+        assert helper() == Path.home().joinpath(*home_tail)
