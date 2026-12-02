@@ -16,10 +16,10 @@ import pytest
 from lilbee.core.config import cfg
 from lilbee.core.text import clean_label_for_display
 from lilbee.data.store import SearchChunk
+from lilbee.providers.tokens import fallback_tokens
 from lilbee.wiki import lazy as wiki_lazy
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.lazy import generate_stub_page
-from lilbee.providers.tokens import fallback_tokens
 from lilbee.wiki.page import prompt_overhead_text
 from lilbee.wiki.synthesis import generate_source_batch, generate_synthesis_page
 

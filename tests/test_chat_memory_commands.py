@@ -185,6 +185,25 @@ async def test_maybe_extract_runs_when_idle(mock_svc):
         assert mock_notify.call_args[0][0] == msg.MEMORY_AUTO_EXTRACTED.format(count=1)
 
 
+async def test_an_extraction_that_finds_nothing_notifies_nothing(mock_svc):
+    cfg.memory_enabled = True
+    cfg.memory_auto_extract = True
+    mock_svc.provider.chat.return_value = ChatResult(
+        text="[]", tool_calls=(), finish_reason=FinishReason.STOP
+    )
+    app = ChatTestApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        set_services(mock_svc)
+        with patch.object(app.screen, "notify") as mock_notify:
+            app.screen._maybe_extract_memories("hello", "Hi there.")
+            await app.screen.workers.wait_for_complete()
+            await pilot.pause()
+        asked = [str(call.args[0]) for call in mock_svc.provider.chat.call_args_list]
+        assert any("Hi there." in messages for messages in asked), "the extraction never ran"
+        mock_svc.store.add_memory.assert_not_called()
+        mock_notify.assert_not_called()
+
+
 async def test_indexing_active_reflects_queue(mock_svc, monkeypatch):
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:

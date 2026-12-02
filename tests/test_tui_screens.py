@@ -1416,6 +1416,22 @@ async def test_chat_slash_delete_not_found(mock_svc):
             assert "Not found" in mock_notify.call_args[0][0]
 
 
+async def test_chat_slash_delete_not_found_with_nothing_close_offers_no_guess(mock_svc):
+    from lilbee.cli.tui import messages as msg
+
+    _delete_library(mock_svc, ["notes.md"], missing={"zzzz"})
+    app = ChatTestApp()
+    async with app.run_test(size=(120, 40)) as _pilot:
+        set_services(mock_svc)
+        with patch.object(app.screen, "notify") as mock_notify:
+            app.screen._cmd_delete("zzzz")
+            await app.screen.workers.wait_for_complete()
+            await wait_until(_pilot, lambda: mock_notify.called)
+            mock_notify.assert_called_once_with(
+                msg.CMD_DELETE_NOT_FOUND.format(name="zzzz"), severity="error"
+            )
+
+
 async def test_chat_slash_delete_not_found_suggests_near_match(mock_svc):
     """A miss that is a substring of exactly one indexed name offers it back."""
     _delete_library(

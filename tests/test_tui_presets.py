@@ -420,6 +420,20 @@ class TestChatHandler:
                 assert await wait_until(pilot, lambda: notify.called)
         assert notify.call_args.args[0] == "Updated server preset 'omlx'."
 
+    async def test_a_cancelled_edit_dialog_notifies_nothing(self):
+        _seed()
+        app = _ChatApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            chat = await await_chat(app, pilot)
+            with mock.patch.object(chat, "notify") as notify:
+                chat._cmd_preset("edit omlx")
+                assert await await_dialog(pilot, app)
+                _press(app, "#preset-cancel")
+                assert await wait_until(pilot, lambda: not isinstance(app.screen, PresetDialog))
+                await pilot.pause()
+        notify.assert_not_called()
+        assert len(_stored()) == 1
+
     async def test_a_lookup_failure_notifies_the_service_text(self):
         app = _ChatApp()
         async with app.run_test(size=(120, 40)) as pilot:

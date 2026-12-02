@@ -64,8 +64,11 @@ class TestStreamResponseDispatch:
         screen = _bare_screen()
         screen._history = [{"role": "user", "content": "q"}]
         # __new__ skips __init__, so state the stream body reads must be supplied
-        # here: _compact_history reads the rolling summary before building a prompt.
+        # here: _compact_history reads the rolling summary before building a prompt,
+        # and stores its count for the context chip only while the turn's
+        # conversation (generation 0, as every _Turn below) is the one on screen.
         screen._summary = ""
+        screen._conversation_generation = 0
         screen._history_lock = MagicMock()
         screen._history_lock.__enter__ = MagicMock(return_value=None)
         screen._history_lock.__exit__ = MagicMock(return_value=False)
@@ -165,6 +168,29 @@ class TestStreamResponseDispatch:
             screen._do_stream_response(_Turn("q", widget, 0, None), None)
         screen._on_embedding_mismatch.assert_not_called()
         assert any("kaboom" in str(c.args) for c in widget.append_content.call_args_list)
+
+    def test_an_error_after_a_stop_adds_no_error_text(self):
+        """A stop severs the transport; the error that follows is the stop, not a failure."""
+        screen = self._screen()
+        widget = MagicMock()
+        turn = _Turn("q", widget, 0, None)
+
+        def stop_then_sever(*_args, **_kwargs):
+            turn.stop.set()
+            raise ConnectionResetError("severed by the stop")
+
+        services = MagicMock()
+        services.searcher.ask_stream.side_effect = stop_then_sever
+        with (
+            patch("lilbee.cli.tui.screens.chat.get_services", return_value=services),
+            patch(
+                "lilbee.cli.tui.screens.chat.call_from_thread",
+                side_effect=lambda _node, fn, *a, **k: fn(*a, **k),
+            ),
+        ):
+            screen._do_stream_response(turn, None)
+        widget.append_content.assert_not_called()
+        screen._save_turn.assert_called_once_with(turn)
 
 
 class TestOnEmbeddingMismatch:

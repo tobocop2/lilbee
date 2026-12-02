@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import json
-import math
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -243,29 +242,6 @@ class TestTruncateChunksToBudget:
         kept = truncate_chunks_to_budget(chunks, cfg, "p")
         assert counting_engine.count_chat_text_tokens.call_count == 1
         assert len(kept) == 28
-
-    @pytest.mark.parametrize("ratio", [0.6, 1.6])
-    def test_the_prompt_overhead_is_charged_in_the_chunks_unit(self, counting_engine, ratio):
-        """Chunks fill what the engine leaves beside the prompt: a fallback-priced overhead
-        keeps too few at 0.6 and too many at 1.6."""
-        cfg.num_ctx = 4096
-        cfg.wiki_summary_max_tokens = 512
-        prompt = "p" * 6000
-        chunks = [_make_chunk("w" * 600, chunk_index=i) for i in range(30)]
-        counting_engine.count_chat_text_tokens.side_effect = lambda text: math.ceil(
-            fallback_tokens(text) * ratio
-        )
-        kept = len(truncate_chunks_to_budget(chunks, cfg, prompt))
-        overhead = prompt_overhead_text(cfg, prompt)
-        blocks = [f"[Chunk {i + 1}]:\n{'w' * 600}\n\n" for i in range(30)]
-        room = cfg.num_ctx - cfg.wiki_summary_max_tokens
-
-        def fits(count: int, pad: int) -> bool:
-            charged = [overhead, *blocks[:count]]
-            return sum(math.ceil(fallback_tokens(t) * ratio) + pad for t in charged) <= room
-
-        assert fits(kept, 0), "the kept chunks and the prompt overflow the engine's window"
-        assert not fits(kept + 1, 1), "a chunk that fits beside the prompt was dropped"
 
     def test_budget_floors_at_a_quarter_of_the_window(self):
         """An output cap larger than the whole window still leaves chunks room.
