@@ -174,14 +174,16 @@ class OvmsAdapter:
         )
 
         host = session_host()
+        record = self.pin_record()
         try:
-            tool = store_tool(self.pin_record(), _TOOL, host)
+            tool = store_tool(record, _TOOL, host)
         except (PinError, UnsupportedPlatformError, UnsupportedOsError):
             tool = None  # no pack for this computer: the user's own install is the other source
         tool = tool or self.user_binary()
         if tool is None:
+            advice = install_advice(self, host) if record["sha256"] else _INSTALL_HINT
             raise ProviderError(
-                f"The OpenVINO Model Server engine is not installed. {install_advice(self, host)}",
+                f"The OpenVINO Model Server engine is not installed. {advice}",
                 kind=ProviderErrorKind.NOT_FOUND,
             )
         return tool

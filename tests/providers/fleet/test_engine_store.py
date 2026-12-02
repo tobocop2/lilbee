@@ -2813,3 +2813,16 @@ def test_the_intel_ipp_term_passes_with_its_notice_and_fails_with_another_text(
     )
     with pytest.raises(LicenceRefusedError, match=re.escape(term)):
         store.install_from_wheel(pin(sha, version="2"), bad)
+
+
+@pytest.mark.parametrize(("term", "notice", "text"), _COPYLEFT_NOTICES)
+def test_the_right_gpl_text_is_refused_when_the_wheel_does_not_declare_its_term(
+    store: EngineStore, tmp_path: Path, term: str, notice: str, text: str
+) -> None:
+    path = tmp_path / "k.whl"
+    sha = _cuda_wheel(
+        path, notice=True, licence="MIT", notice_path=_DIST_LICENSES + notice, notice_text=text
+    )
+    with pytest.raises(LicenceRefusedError, match=rf"GPL.*{re.escape(notice)}"):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []

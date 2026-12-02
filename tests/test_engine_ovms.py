@@ -286,6 +286,19 @@ def test_a_missing_install_says_where_to_get_the_server(monkeypatch: pytest.Monk
     assert "lilbee engine install" not in text
 
 
+def test_a_missing_install_with_a_published_pack_says_to_run_the_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"url": "https://example.test/o.whl", "sha256": "ab" * 32, "size": 5, "min_os": "2.35"}
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
+    monkeypatch.setattr(ovms, "pack_digest", lambda *a: "ab" * 32)
+    monkeypatch.setattr(ovms, "pack_platforms", lambda *a: {"linux-x86_64-openvino": row})
+    monkeypatch.setattr(choice, "store_tool", lambda record, tool, host: None)
+    with pytest.raises(ProviderError, match="lilbee engine install ovms"):
+        OVMS.binary()
+
+
 def test_a_missing_install_is_not_found_for_the_callers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
     with pytest.raises(ProviderError) as exc:

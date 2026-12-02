@@ -459,6 +459,7 @@ def _check_wheel(lock: PinLock, wheel: Path) -> None:
                 for info in archive.infolist()
                 if not info.is_dir()
             ),
+            _declared_terms(text),
         )
         _check_declared_licence(lock, text, notices)
         _refuse_unusable_server(lock, archive)
@@ -508,21 +509,23 @@ def _licence_texts(data: bytes) -> list[str]:
     return texts
 
 
-def _is_accepted_copyleft_notice(base: str, read: Callable[[], bytes]) -> bool:
-    """True for a notice file that a rule names as a copyleft text to keep, with the text it needs."""
+def _is_accepted_copyleft_notice(
+    name: str, read: Callable[[], bytes], declared: frozenset[str]
+) -> bool:
+    """True for a copyleft text that a rule keeps: the wheel declares its term and holds it as a notice."""
     return any(
         rule.carries_copyleft
-        and base == rule.file
+        and term in declared
+        and name.split("/")[1:] == ["licenses", rule.file]
+        and name.split("/")[0].endswith(".dist-info")
         and rule.accepts(read().decode("utf-8", errors="replace"))
-        for rule in NOTICE_RULES.values()
+        for term, rule in NOTICE_RULES.items()
     )
 
 
 def _is_copyleft_file(name: str, read: Callable[[], bytes]) -> bool:
     """True when the file *name* is a GPL, AGPL or LGPL licence, or a library under one."""
     *folders, base = PurePosixPath(name).parts
-    if _is_accepted_copyleft_notice(base, read):
-        return False
     lower = base.lower()
     if _COPYLEFT_LIBRARIES.fullmatch(base) and (
         lower.endswith(_STATIC_ARCHIVE_SUFFIX) or any(s in lower for s in _LIBRARY_SUFFIXES)
@@ -538,9 +541,18 @@ def _is_copyleft_file(name: str, read: Callable[[], bytes]) -> bool:
     )
 
 
-def _refuse_copyleft_files(lock: PinLock, files: Iterable[tuple[str, Callable[[], bytes]]]) -> None:
-    """Refuse a build that carries a GPL, AGPL or LGPL file, whatever its METADATA declares."""
+def _refuse_copyleft_files(
+    lock: PinLock,
+    files: Iterable[tuple[str, Callable[[], bytes]]],
+    declared: frozenset[str] = frozenset(),
+) -> None:
+    """Refuse a build that carries a GPL, AGPL or LGPL file, whatever its METADATA declares.
+
+    The one exception is a notice that a rule keeps, when the declared terms name it.
+    """
     for name, read in files:
+        if _is_accepted_copyleft_notice(name, read, declared):
+            continue
         if _is_copyleft_file(name, read):
             raise LicenceRefusedError(
                 f"The build of engine {lock.engine} {lock.version} carries a GPL, AGPL or "
@@ -555,6 +567,13 @@ def _notice_name(info: zipfile.ZipInfo) -> str | None:
             return name if any(name == rule.file for rule in NOTICE_RULES.values()) else None
         case _:
             return None
+
+
+def _declared_terms(metadata_text: str | None) -> frozenset[str]:
+    """The terms of the ``License-Expression`` of a METADATA text."""
+    metadata = message_from_string(metadata_text) if metadata_text else None
+    expression = (metadata.get("License-Expression") if metadata else None) or ""
+    return frozenset(term for term in _LICENCE_JOINER.split(expression.strip()) if term)
 
 
 def _check_declared_licence(
