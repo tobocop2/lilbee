@@ -7,6 +7,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -248,18 +249,52 @@ def test_the_child_run_limit_ends_before_the_suite_timeout(pytestconfig: pytest.
     assert 0 < _RUN_LIMIT_S < float(pytestconfig.getini("timeout"))
 
 
-def test_a_child_run_past_its_limit_fails_the_test_and_ends_every_process_it_started(
-    tmp_path: Path,
-) -> None:
-    before = {p.pid for p in psutil.Process().children(recursive=True)}
+_DETACHED_GRANDCHILD = """
+import subprocess
+import sys
+import time
 
+grandchild = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True
+)
+print(grandchild.pid, flush=True)
+time.sleep(120)
+"""
+
+
+def test_ending_a_child_run_ends_a_detached_process_that_it_started() -> None:
+    with subprocess.Popen(
+        [sys.executable, "-c", _DETACHED_GRANDCHILD], stdout=subprocess.PIPE, text=True
+    ) as child:
+        assert child.stdout is not None
+        grandchild = psutil.Process(int(child.stdout.readline()))
+
+        try:
+            _kill_tree(child)
+            child.wait()
+            deadline = time.monotonic() + 10
+            while _is_running(grandchild) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not _is_running(grandchild)
+        finally:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                grandchild.kill()
+
+
+def test_a_child_run_past_its_limit_fails_the_test(tmp_path: Path) -> None:
     with pytest.raises(pytest.fail.Exception, match="did not end within 3s"):
         _run_pytest(tmp_path, _HUNG_TEST, "-n", "1", "--timeout=0", limit_s=3)
 
-    started = [p for p in psutil.Process().children(recursive=True) if p.pid not in before]
-    # A killed process that nothing has reaped yet is a zombie; it runs no code.
-    alive = [p.pid for p in started if _is_running(p)]
-    assert not alive, alive
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no signal to make a worker dump")
+def test_a_stalled_run_past_its_limit_fails_the_stall_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stall run needs about 9 s to end itself, so a 3 s limit expires first.
+    monkeypatch.setattr(sys.modules[__name__], "_RUN_LIMIT_S", 3)
+
+    with pytest.raises(pytest.fail.Exception, match="did not end within 3s"):
+        test_a_stall_outside_any_test_ends_the_run_with_every_stack(tmp_path)
 
 
 def test_a_test_with_a_longer_timeout_of_its_own_outlives_the_backstop(tmp_path: Path) -> None:
