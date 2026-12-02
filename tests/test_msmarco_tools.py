@@ -9,6 +9,7 @@ import subprocess
 from collections import namedtuple
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -278,11 +279,16 @@ class TestCustomQueries:
         capsys: pytest.CaptureFixture[str],
         flag: str,
     ) -> None:
-        monkeypatch.setattr(
-            run_tool, "load_dataset", lambda name: pytest.fail("the dataset is not used")
-        )
+        present = tmp_path / "present.tsv"
+        present.write_text("q1\tfind it\n", encoding="utf-8")
+
+        def not_reached(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("a run started with only one of the two files")
+
+        monkeypatch.setattr(run_tool, "load_dataset", not_reached)
+        monkeypatch.setattr(run_tool, "lilbee_search", not_reached)
         with pytest.raises(SystemExit) as excinfo:
-            run_tool.main([str(tmp_path / "runs"), flag, str(tmp_path / "x")])
+            run_tool.main([str(tmp_path / "runs"), flag, str(present)])
         assert excinfo.value.code == 2
         assert "--queries and --qrels go together" in capsys.readouterr().err
         assert not (tmp_path / "runs").exists()

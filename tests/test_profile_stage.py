@@ -168,7 +168,13 @@ def _git(cwd: Path, *args: str) -> str:
         "GIT_CONFIG_NOSYSTEM": "1",
     }
     done = subprocess.run(
-        ["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
+        ["git", *args],
+        cwd=cwd,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     return done.stdout.strip()
 
@@ -225,7 +231,13 @@ class TestCode:
         assert _lines(tmp_path / "out", "qrels.tsv") == ["i1 0 owner__name-1.0/pkg/mod.py 1"]
         assert _lines(tmp_path / "out", "strata.tsv") == ["i1\towner/name"]
 
-    def test_a_commit_that_is_not_a_full_id_is_refused(self, tmp_path: Path) -> None:
+    def test_a_commit_that_is_not_a_full_id_is_refused_before_git_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_git(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("git ran with an unchecked commit")
+
+        monkeypatch.setattr(tool.subprocess, "run", no_git)
         with pytest.raises(ValueError, match="not a full commit id: '--output=x'"):
             list(tool.archive_files(tmp_path, "--output=x"))
 
