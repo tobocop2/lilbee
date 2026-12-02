@@ -1,0 +1,20 @@
+engine: llama-windows-cuda
+version: llama.cpp 1.12032.1 windows-x86_64-cuda
+host: Windows-2022Server-10.0.20348-SP0
+backend: cuda
+reported-backend: cuda
+devices: CUDA0
+devices-from: engine-log
+models: chat=Qwen3-1.7B-Q8_0,embed=Qwen3-Embedding-0.6B-Q8_0,rerank=bge-reranker-v2-m3-Q8_0,vision=SmolVLM-256M-Instruct-Q8_0
+server-flags: chat: C:\Windows\system32\config\systemprofile\AppData\Local\lilbee\engines\llama.cpp\1.12032.1-cuda\lilbee_engine_llama_cpp\bin\llama-server.exe --model C:\w\models\chat17\Qwen3-1.7B-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 16384 --no-context-shift --jinja --reasoning-format deepseek --no-prefill-assistant --sse-ping-interval 30 --port 8501 --alias Qwen3-1.7B-Q8_0; embed: C:\Windows\system32\config\systemprofile\AppData\Local\lilbee\engines\llama.cpp\1.12032.1-cuda\lilbee_engine_llama_cpp\bin\llama-server.exe --model C:\w\models\qwen3-embedding-0.6b-gguf\Qwen3-Embedding-0.6B-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 16384 --no-context-shift --embeddings --sse-ping-interval 30 --port 8502 --alias Qwen3-Embedding-0.6B-Q8_0; rerank: C:\Windows\system32\config\systemprofile\AppData\Local\lilbee\engines\llama.cpp\1.12032.1-cuda\lilbee_engine_llama_cpp\bin\llama-server.exe --model C:\w\models\bge-reranker-v2-m3-gguf\bge-reranker-v2-m3-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 16384 --no-context-shift --embeddings --pooling rank --sse-ping-interval 30 --port 8503 --alias bge-reranker-v2-m3-Q8_0; vision: C:\Windows\system32\config\systemprofile\AppData\Local\lilbee\engines\llama.cpp\1.12032.1-cuda\lilbee_engine_llama_cpp\bin\llama-server.exe --model C:\w\models\smolvlm-256m-instruct-gguf\SmolVLM-256M-Instruct-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 8192 --mmproj C:\w\models\smolvlm-256m-instruct-gguf\mmproj-SmolVLM-256M-Instruct-Q8_0.gguf --no-context-shift --sse-ping-interval 30 --port 8504 --alias SmolVLM-256M-Instruct-Q8_0
+gpu: Tesla T4
+STEP llama-windows-cuda template ok=True finish=stop
+STEP llama-windows-cuda tool ok=True tool_calls=['get_weather']
+STEP llama-windows-cuda overflow ok=True kind=context_overflow
+STEP llama-windows-cuda json_object ok=True finish=stop
+STEP llama-windows-cuda json_schema ok=True finish=stop
+STEP llama-windows-cuda reasoning ok=True finish=stop
+STEP llama-windows-cuda embed ok=True dims=[1024]
+STEP llama-windows-cuda rerank ok=True best=1
+STEP llama-windows-cuda vision ok=True red_named=True blue_called_red=False
+STEP llama-windows-cuda named ok=True log=['served by engine=llama-windows-cuda version=preset build=none role=chat model=llama-windows-cuda/Qwen3-1.7B-Q8_0'] status={<WorkerRole.CHAT: 'chat'>: 'llama-windows-cuda', <WorkerRole.EMBED: 'embed'>: 'llama-windows-cuda', <WorkerRole.RERANK: 'rerank'>: 'llama-windows-cuda'}
