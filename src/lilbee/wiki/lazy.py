@@ -29,7 +29,7 @@ from lilbee.runtime.progress import (
 )
 
 from .batch import hash_existing_sources
-from .citations import resolve_multi_source_citations
+from .citations import resolve_multi_source_citations, wiki_pages_in
 from .generation import rewrite_links_across_wiki
 from .page import (
     chunks_to_text,
@@ -160,6 +160,7 @@ def generate_stub_page(
         render = functools.partial(
             config.wiki_entity_page_prompt.format, topic=display, source_list=source_list
         )
+        wiki_pages = wiki_pages_in(all_chunks)
         all_chunks = truncate_chunks_to_budget(all_chunks, config, len(render(chunks_text="")))
         prompt = render(chunks_text=chunks_to_text(all_chunks))
         source_hashes = hash_existing_sources(source_names)
@@ -180,6 +181,7 @@ def generate_stub_page(
             provider=provider,
             store=store,
             config=config,
+            wiki_pages=wiki_pages,
             stats=stats,
             # These documents mention the subject; the page does not replace
             # them. Pruning here would delete every document that named it.
