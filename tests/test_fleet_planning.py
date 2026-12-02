@@ -6359,3 +6359,135 @@ class TestAFolderFitsByTheUsableShareOfItsCard:
             "needs 30.0 GiB but device 0 has 21.6 GiB usable"
             in (plan.refused_roles[WorkerRole.CHAT])
         )
+
+
+class TestChatMicroBatchInTheSizingPaths:
+    """The sizing paths send the chat ``--ubatch-size`` only when layers sit on a discrete card."""
+
+    _MICRO_BATCH = 1024
+
+    @staticmethod
+    def _capture(monkeypatch) -> list[int | None]:
+        sent: list[int | None] = []
+
+        def _est(_path, **kw) -> GgufVramEstimate:
+            sent.append(kw.get("ubatch_size"))
+            return GgufVramEstimate(
+                vram_bytes=1, ram_bytes=0, unified_bytes=1, per_device_vram=(1,)
+            )
+
+        monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _est)
+        return sent
+
+    @staticmethod
+    def _stub_model(monkeypatch) -> None:
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _r: Path("/m/c.gguf")
+        )
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
+        )
+        monkeypatch.setattr(
+            planning_mod, "_placement_estimate_ctx", lambda _r, _p, _m, *, engine: 1000
+        )
+
+    def test_the_role_estimate_keeps_the_engine_micro_batch_with_no_layer_on_the_card(
+        self, monkeypatch
+    ) -> None:
+        sent = self._capture(monkeypatch)
+        self._stub_model(monkeypatch)
+        monkeypatch.setattr(cfg, "n_gpu_layers", 0)
+        planning_mod._estimate_role(WorkerRole.CHAT, "ref", slots=1, engine=LLAMA)
+        assert sent == [None]
+
+    def test_the_role_estimate_sends_the_micro_batch_for_chat_layers_on_a_discrete_card(
+        self, monkeypatch
+    ) -> None:
+        sent = self._capture(monkeypatch)
+        self._stub_model(monkeypatch)
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        planning_mod._estimate_role(WorkerRole.CHAT, "ref", slots=1, engine=LLAMA)
+        assert sent == [self._MICRO_BATCH]
+
+    def test_the_role_estimate_keeps_the_engine_micro_batch_on_a_shared_memory_card(
+        self, monkeypatch
+    ) -> None:
+        sent = self._capture(monkeypatch)
+        self._stub_model(monkeypatch)
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        planning_mod._estimate_role(
+            WorkerRole.CHAT, "ref", slots=1, unified_budget=10**9, engine=LLAMA
+        )
+        assert sent == [None]
+
+    def test_the_peak_estimate_keeps_the_engine_micro_batch_with_no_layer_on_the_card(
+        self, monkeypatch
+    ) -> None:
+        sent = self._capture(monkeypatch)
+        self._stub_model(monkeypatch)
+        monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m: 1)
+        monkeypatch.setattr(cfg, "n_gpu_layers", 0)
+        planning_mod._peak_estimator(
+            {WorkerRole.CHAT: "ref"}, engines=engines_for_all_roles(LLAMA)
+        )(WorkerRole.CHAT, (1, 1))
+        assert sent == [None]
+
+    def test_the_slot_fit_keeps_the_engine_micro_batch_for_a_cpu_target(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        sent = self._capture(monkeypatch)
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        planning_mod._fit_slots(
+            2,
+            WorkerRole.CHAT,
+            tmp_path / "m.gguf",
+            2048,
+            mmproj_path=None,
+            unified=False,
+            budget=8 * _GB,
+            engine=LLAMA,
+            cpu_target=True,
+        )
+        assert sent == [None]
+
+    def test_the_slot_fit_keeps_the_engine_micro_batch_on_a_shared_memory_card(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        sent = self._capture(monkeypatch)
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        planning_mod._fit_slots(
+            2,
+            WorkerRole.CHAT,
+            tmp_path / "m.gguf",
+            2048,
+            mmproj_path=None,
+            unified=True,
+            budget=8 * _GB,
+            engine=LLAMA,
+        )
+        assert sent == [None]
+
+    def test_the_slot_fit_sends_the_micro_batch_for_chat_layers_on_a_discrete_card(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        sent = self._capture(monkeypatch)
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        planning_mod._fit_slots(
+            2,
+            WorkerRole.CHAT,
+            tmp_path / "m.gguf",
+            2048,
+            mmproj_path=None,
+            unified=False,
+            budget=8 * _GB,
+            engine=LLAMA,
+        )
+        assert sent == [self._MICRO_BATCH]
+
+
+def test_the_moe_cache_is_set_when_exactly_one_mebibyte_is_spare(monkeypatch) -> None:
+    monkeypatch.setattr(planning_mod, "usable_vram_fraction", lambda: 1.0)
+    card = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 20 * _GB)
+    # 20 GiB less 19 GiB less the 1 GiB margin, plus the 1 MiB back.
+    estimate = 19 * _GB - 1024 * 1024
+    assert planning_mod._moe_cache_mib(_moe_request(n_cpu_moe=3), card, estimate, 0) == 1
