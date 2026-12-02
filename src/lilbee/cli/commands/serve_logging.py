@@ -16,6 +16,7 @@ from types import TracebackType
 from typing import IO
 
 from lilbee.core.config import cfg, load_warnings
+from lilbee.runtime.exit_removals import exit_removals
 
 logger = logging.getLogger(__name__)
 
@@ -109,13 +110,18 @@ def enable_fault_log() -> Path:
 
 
 def _exit_at_the_deadline(seconds: float) -> None:
-    """Dump every thread to the fault log while this one holds the GIL, then exit."""
+    """Dump every thread to the fault log, remove the running exports' temporary files, then exit.
+
+    The dump runs on this thread while it holds the GIL. ``os._exit`` skips the ``finally`` of
+    an export on another thread, so the exit removes its file.
+    """
     try:
         with _fault_log_path().open("a", encoding="utf-8") as fault_log:
             fault_log.write(f"Timeout ({seconds:g} s)!\n")
             fault_log.flush()
             faulthandler.dump_traceback(file=fault_log, all_threads=True)
     finally:
+        exit_removals.remove_all()
         os._exit(_DEADLINE_EXIT_STATUS)
 
 

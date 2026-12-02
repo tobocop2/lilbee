@@ -675,6 +675,33 @@ def test_a_closed_stderr_and_a_closed_fault_descriptor_still_exit_at_the_deadlin
     assert result.returncode == _DEADLINE_EXIT_STATUS
 
 
+def test_the_deadline_removes_the_temp_file_of_a_running_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from lilbee.cli.commands import serve_logging
+    from lilbee.core.config import cfg
+    from lilbee.runtime.exit_removals import exit_removals
+
+    class _Exited(Exception):
+        pass
+
+    held = tmp_path / ".pages.parquet.0123456789abcdef.tmp"
+    held.write_text("half a dataset", encoding="utf-8")
+    seen: list[bool] = []
+
+    def record_exit(_status: int) -> None:
+        seen.append(held.exists())
+        raise _Exited
+
+    monkeypatch.setattr(cfg, "data_root", tmp_path)
+    monkeypatch.setattr(serve_logging.os, "_exit", record_exit)
+
+    with exit_removals.hold(held), pytest.raises(_Exited):
+        serve_logging._exit_at_the_deadline(1.0)
+
+    assert seen == [False]
+
+
 def _provider_with(work: DaemonCall[object] | None) -> FleetProvider:
     provider = FleetProvider.__new__(FleetProvider)
     provider._lock = threading.Lock()
