@@ -65,8 +65,9 @@ from lilbee.providers.fleet.contract import (
     decoded_launches,
     vision_slots_cover,
 )
-from lilbee.providers.fleet.engines.base import EngineAdapter
+from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile
 from lilbee.providers.fleet.engines.choice import shipped_adapter
+from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.gpu_env import (
     CUDA_VISIBLE_VAR,
     HIP_VISIBLE_VAR,
@@ -256,6 +257,20 @@ def _launches_by_group(
     for launch in plan.launches:
         grouped.setdefault(group_for(launch.role, plan.co_tenants), []).append(launch)
     return {group: tuple(group_launches) for group, group_launches in grouped.items()}
+
+
+def _sum_held(first: HeldMemory | None, second: HeldMemory | None) -> HeldMemory | None:
+    """The readings of two replicas of one role added per card.
+
+    A replica without a reading makes the total unknown: a sum that leaves out a running
+    replica reads as the whole hold, which it is not.
+    """
+    if first is None or second is None:
+        return None
+    cards = dict(first.bytes_by_pci)
+    for address, used in second.bytes_by_pci.items():
+        cards[address] = cards.get(address, 0) + used
+    return HeldMemory(cards, first.source)
 
 
 def _by_role(launches: list[InstanceLaunch]) -> dict[WorkerRole, list[InstanceLaunch]]:
@@ -736,6 +751,24 @@ def _retry_on_other_replica(
         retry.release()
 
 
+def _file_sampling_of(
+    profile: RequestProfile, role: WorkerRole, launch: InstanceLaunch
+) -> dict[str, float | int]:
+    """The model file's sampling values, for a chat engine that does not apply them itself.
+
+    Read once when the client is built, so a request never reads the header.
+    """
+    if role is not WorkerRole.CHAT or profile.applies_file_sampling:
+        return {}
+    from lilbee.providers.engine_params import resolve_model_path
+    from lilbee.providers.gguf_meta import file_sampling_options, read_gguf_metadata
+
+    try:
+        return file_sampling_options(read_gguf_metadata(resolve_model_path(launch.model)))
+    except ProviderError:
+        return {}
+
+
 def _output_log_of(engine: EngineAdapter, launch: InstanceLaunch, swap_log: Path) -> Path:
     """The file with *launch*'s engine output: its own log, else the group's llama-swap log.
 
@@ -940,11 +973,11 @@ def _tell_listeners(listeners: tuple[Callable[[WorkerRole], None], ...], role: W
 
 
 @functools.lru_cache(maxsize=32)
-def _supports_tools_cached(path_str: str, _mtime_ns: int) -> bool:
-    """Memoised tool-template probe keyed on the GGUF's path + mtime.
+def _supports_tools_cached(path_str: str, _mtime_ns: int, _size: int) -> bool:
+    """Memoised tool-template probe keyed on the GGUF's path, mtime and size.
 
-    The mtime arg participates in the cache key only; a re-quantised file at the
-    same path invalidates automatically because its mtime changes.
+    The mtime and size args participate in the cache key only; a re-quantised file at
+    the same path invalidates automatically because its mtime or size changes.
     """
     from lilbee.providers.gguf_meta import read_gguf_metadata
 
@@ -2316,6 +2349,7 @@ class FleetProvider:
                     engine_log=_output_log_of(engine, launch, swap.log_path),
                     model_ref=launch.model,
                     profile=profile,
+                    file_sampling=_file_sampling_of(profile, role, launch),
                     load=functools.partial(load_role, role),
                 )
                 for launch in role_launches
@@ -2744,6 +2778,26 @@ class FleetProvider:
         for swap in swaps:
             warnings.extend(swap.health_warnings())
         return warnings
+
+    def held_by_role(self) -> dict[WorkerRole, HeldMemory | None]:
+        """What the OS says each running role's engines hold, summed over its replicas.
+
+        A role with no launch has no entry. A role none of whose engines gave a
+        reading maps to ``None``, never to zero.
+        """
+        with self._lock:
+            groups = [(swap, self._launches.get(group, ())) for group, swap in self._swaps.items()]
+        held: dict[WorkerRole, HeldMemory | None] = {}
+        for swap, launches in groups:
+            by_model = swap.held()
+            for launch in launches:
+                if launch.model_id not in by_model:
+                    continue
+                reading = by_model[launch.model_id]
+                held[launch.role] = (
+                    _sum_held(held[launch.role], reading) if launch.role in held else reading
+                )
+        return held
 
     def chat_prefill_progress(self) -> tuple[int, int] | None:
         """``(processed, total)`` of a chat prefill in flight, or None when idle."""
@@ -3354,9 +3408,9 @@ class FleetProvider:
 
         The server parses native tool calls via ``--jinja``; a template that
         declares tools is the signal that the model was trained to emit them.
-        Cached on ``(path, mtime)`` so a tool-bearing chat doesn't re-read the
+        Cached on ``(path, mtime, size)`` so a tool-bearing chat doesn't re-read the
         GGUF header each request; a re-quantised file at the same path
-        invalidates because its mtime changes. A model folder has no GGUF
+        invalidates because its mtime or size changes. A model folder has no GGUF
         header, so it passes to its engine, and raises ``NoEngineError`` when
         no installed engine loads it.
         """
@@ -3371,10 +3425,11 @@ class FleetProvider:
             self._adopt_engine(WorkerRole.CHAT)
             return True
         try:
-            mtime_ns = path.stat().st_mtime_ns
+            stat = path.stat()
+            mtime_ns, size = stat.st_mtime_ns, stat.st_size
         except OSError:
-            mtime_ns = 0
-        return _supports_tools_cached(str(path), mtime_ns)
+            mtime_ns = size = 0
+        return _supports_tools_cached(str(path), mtime_ns, size)
 
     def warm_up_pool(self) -> None:
         """Pre-load every configured role off the caller's thread (idempotent).

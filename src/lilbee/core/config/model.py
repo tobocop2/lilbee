@@ -485,9 +485,9 @@ class Config(BaseSettings):
     temperature: float | None = ConfigField(default=None, ge=0.0, writable=True)
     top_p: float | None = ConfigField(default=None, ge=0.0, le=1.0, writable=True)
     top_k_sampling: int | None = ConfigField(default=None, ge=1, writable=True)
-    # 1.1 is llama.cpp's default. Leaving this at None caused n-gram loops
-    # ("tire tire tire...") on some open-weights models.
-    repeat_penalty: float | None = ConfigField(default=1.1, ge=0.0, writable=True)
+    # None sends no value: the model's penalty when its file carries one, else the
+    # engine's default (1.0 on llama.cpp).
+    repeat_penalty: float | None = ConfigField(default=None, ge=0.0, writable=True)
     num_ctx: int | None = ConfigField(default=None, ge=1, writable=True, derived=True)
     # None sends no cap: the engine stops at the served context, which the fleet
     # already fits the prompt to, so a long reasoning answer is not cut at a fixed number.

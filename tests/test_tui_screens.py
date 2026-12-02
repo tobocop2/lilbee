@@ -936,10 +936,6 @@ def test_status_read_chat_arch_success():
             "lilbee.providers.fleet.engines.llama.read_gguf_metadata",
             return_value={"architecture": "llama"},
         ),
-        patch(
-            "lilbee.providers.fleet.engines.llama.starts_with_gguf_magic",
-            return_value=True,
-        ),
     ):
         result = _read_chat_arch(info)
     assert result.chat_arch == "llama"
@@ -958,10 +954,6 @@ def test_status_read_embed_arch_success():
         patch(
             "lilbee.providers.gguf_meta.read_gguf_metadata",
             return_value={"architecture": "bert"},
-        ),
-        patch(
-            "lilbee.providers.fleet.engines.llama.starts_with_gguf_magic",
-            return_value=True,
         ),
     ):
         result = _read_embed_arch(info)
@@ -987,7 +979,7 @@ def test_status_read_vision_arch_success():
             return_value="resampler",
         ),
         patch(
-            "lilbee.providers.fleet.engines.llama.starts_with_gguf_magic",
+            "lilbee.providers.gguf_meta.starts_with_gguf_magic",
             return_value=True,
         ),
     ):

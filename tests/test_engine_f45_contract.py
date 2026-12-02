@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from lilbee.providers.roles import WorkerRole
 
 ADAPTERS = [OPENVINO, LEMONADE]
 BINARY = Path("/engines/bin/tool")
+# The pack cell of the fixed Linux x86-64 test host that each adapter publishes; None means no pack.
+PUBLISHED_CELL = {"openvino": "linux-x86_64-openvino", "lemonade": None}
 
 
 def _unread() -> HostCaps:
@@ -44,14 +47,10 @@ def test_binary_comes_from_the_store_or_says_what_to_do_about_the_pack(
     assert adapter.binary() == BINARY
     monkeypatch.setattr(choice, "store_tool", lambda *_a: None)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
-    published = bool(adapter.pin_record()["platforms"])
-    name = adapter.name.value
     if hasattr(adapter, "user_binary"):
         expected = "lemonade-server.ai"
-    elif published:
-        expected = f"Run lilbee engine install {name}"
     else:
-        expected = f"No pack of {name} is published yet, so there is nothing to install"
+        expected = f"Run lilbee engine install {adapter.name.value}"
     with pytest.raises(ProviderError, match=expected):
         adapter.binary()
 
@@ -63,10 +62,17 @@ def test_the_identity_names_the_engine_and_the_binary(adapter) -> None:
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS, ids=lambda a: a.name.value)
-def test_the_pin_names_a_licence_and_no_pack_is_published(adapter) -> None:
+def test_the_pin_names_a_licence_and_a_pack_only_where_a_row_is_recorded(adapter) -> None:
     pin = adapter.pin_record()
     assert pin["licenses"]
-    assert (pin["engine"], pin["sha256"], pin["platforms"]) == (adapter.name.value, None, {})
+    cell = PUBLISHED_CELL[adapter.name.value]
+    if cell is None:
+        assert (pin["engine"], pin["sha256"], pin["platforms"]) == (adapter.name.value, None, {})
+        return
+    assert pin["engine"] == adapter.name.value
+    assert list(pin["platforms"]) == [cell]
+    assert re.fullmatch(r"[0-9a-f]{64}", pin["sha256"])
+    assert pin["sha256"] == pin["platforms"][cell]["sha256"]
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS, ids=lambda a: a.name.value)
@@ -77,7 +83,7 @@ def test_the_fixed_answers_of_the_contract(adapter) -> None:
     assert adapter.supports_fit_target(BINARY) is False
     assert adapter.supports_shared_kv(BINARY) is False
     assert adapter.assert_loadable("repo", "file.gguf", None) is None
-    assert adapter.runtime_env() == {}
+    assert adapter.runtime_env(BINARY) == {}
     assert adapter.request_profile(WorkerRole.CHAT).label
 
 

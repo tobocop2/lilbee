@@ -76,6 +76,7 @@ from lilbee.mcp_server import (
 )
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.retrieval.query.searcher import SearchReport
+from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import (
     CrawlPageFailedEvent,
     EmbedEvent,
@@ -3580,16 +3581,182 @@ class TestCatalogBrowseMcp:
 
     def test_browse_max_fit_pages_only_rows_that_run_here(self, isolated_env, mock_svc):
         """The agent surface filters by host fit before the page window, like the route."""
-        with mock.patch("lilbee.mcp_server.available_memory_for_fit", return_value=8 * 1024**3):
+        budget = FitBudget(8 * 1024**3, 8 * 1024**3)
+        with mock.patch("lilbee.mcp_server.fit_budget", return_value=budget):
             result = catalog_browse(
                 task="chat", featured=True, sort="size_desc", max_fit="fits", limit=3
             )
         assert [m["size_gb"] for m in result["models"]] == [4.6, 1.8, 0.6]
         assert result["total"] == 3
 
+    @staticmethod
+    def _browse_kwargs(monkeypatch, header):
+        """The keyword arguments catalog_browse hands to get_catalog on an offload host."""
+        from lilbee.catalog import compat
+        from lilbee.catalog.models import CatalogResult
+
+        monkeypatch.setattr(compat, "probe_header", lambda _url: header)
+        empty = CatalogResult(total=0, limit=20, offset=0, models=[])
+        with (
+            mock.patch(
+                "lilbee.mcp_server.fit_budget",
+                return_value=FitBudget(
+                    fleet_bytes=8 * 1024**3,
+                    card_bytes=8 * 1024**3,
+                    offload_headroom_bytes=16 * 1024**3,
+                ),
+            ),
+            mock.patch("lilbee.catalog.query.get_catalog", return_value=empty) as get_catalog,
+        ):
+            catalog_browse(max_fit="fits")
+        return get_catalog.call_args.kwargs
+
+    @classmethod
+    def _browse_filter(cls, monkeypatch, header):
+        """The fit filter catalog_browse hands to get_catalog on an offload host."""
+        return cls._browse_kwargs(monkeypatch, header)["fit_filter"]
+
+    @staticmethod
+    def _count_browse_reads(kwargs, rows) -> None:
+        """Run the filter over *rows* in batches of 8, as get_catalog does."""
+        for start in range(0, len(rows), 8):
+            batch = rows[start : start + 8]
+            kwargs["warm_fit"](batch)
+            for row in batch:
+                kwargs["fit_filter"](row)
+
+    @staticmethod
+    def _band_models(count):
+        from tests.conftest import make_test_catalog_model
+
+        return [
+            make_test_catalog_model(
+                hf_repo=f"acme/m{i}-GGUF", gguf_filename=f"m{i}-Q4_K_M.gguf", size_gb=20.0
+            )
+            for i in range(count)
+        ]
+
+    def test_browse_hidden_list_follows_the_max_fit_filter(
+        self, isolated_env, mock_svc, monkeypatch
+    ):
+        from dataclasses import replace
+
+        from lilbee.catalog import query
+        from lilbee.catalog.types import ModelFormat, ModelTask
+        from tests.conftest import make_test_catalog_model
+
+        mlx = replace(
+            make_test_catalog_model(name="MlxPick", featured=True, size_gb=20.0),
+            formats=frozenset({ModelFormat.MLX}),
+        )
+        gguf = make_test_catalog_model(
+            name="GgufPick", featured=True, size_gb=2.0, task=ModelTask.CHAT
+        )
+        with mock.patch(
+            "lilbee.mcp_server.fit_budget",
+            return_value=FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3),
+        ):
+            monkeypatch.setattr(query, "get_picks", lambda **_: [mlx, gguf])
+            dropped = catalog_browse(task="chat", featured=True, max_fit="fits")
+            monkeypatch.setattr(query, "get_picks", lambda **_: [replace(mlx, size_gb=2.0), gguf])
+            kept = catalog_browse(task="chat", featured=True, max_fit="fits")
+        assert (dropped["hidden"], dropped["hidden_summary"]) == ([], "")
+        assert [h["hf_repo"] for h in kept["hidden"]] == ["test/MlxPick"]
+        assert kept["hidden_summary"].startswith("1 hidden")
+
+    def test_a_browse_request_reads_at_most_24_headers(self, isolated_env, mock_svc, monkeypatch):
+        from lilbee.catalog import compat
+        from lilbee.catalog.header_probe import GgufHeader
+
+        reads: list[str] = []
+        header = GgufHeader("qwen3", "model")
+        kwargs = self._browse_kwargs(monkeypatch, header)
+        monkeypatch.setattr(compat, "probe_header", lambda url: reads.append(url) or header)
+        self._count_browse_reads(kwargs, self._band_models(30))
+        assert len(reads) == 24
+
+    def test_no_browse_header_read_starts_after_10_seconds(
+        self, isolated_env, mock_svc, monkeypatch
+    ):
+        import itertools
+        from types import SimpleNamespace
+
+        from lilbee.catalog import compat
+        from lilbee.catalog.header_probe import GgufHeader
+
+        reads: list[str] = []
+        header = GgufHeader("qwen3", "model")
+        ticks = itertools.count(0, 4)
+        monkeypatch.setattr(compat, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+        kwargs = self._browse_kwargs(monkeypatch, header)
+        monkeypatch.setattr(compat, "probe_header", lambda url: reads.append(url) or header)
+        self._count_browse_reads(kwargs, self._band_models(5))
+        assert len(reads) == 2
+
+    def test_mcp_dense_gets_no_offload_credit(self, isolated_env, mock_svc, monkeypatch):
+        from lilbee.catalog.header_probe import GgufHeader
+        from tests.conftest import make_test_catalog_model
+
+        keep = self._browse_filter(monkeypatch, GgufHeader("qwen3", "model"))
+        row = make_test_catalog_model(gguf_filename="m-Q4_K_M.gguf", size_gb=20.0)
+        assert keep(row) is False
+
+    def test_mcp_sparse_keeps_offload_credit(self, isolated_env, mock_svc, monkeypatch):
+        from lilbee.catalog.header_probe import GgufHeader
+        from tests.conftest import make_test_catalog_model
+
+        keep = self._browse_filter(monkeypatch, GgufHeader("qwen3moe", "model", 128))
+        row = make_test_catalog_model(gguf_filename="m-Q4_K_M.gguf", size_gb=20.0)
+        assert keep(row) is True
+
+    def test_browse_max_fit_drops_a_dense_encoder_the_offload_headroom_would_keep(
+        self, isolated_env, mock_svc, monkeypatch
+    ):
+        """On a 6 GiB card with offload room, a dense embedding model past 6 GiB does not fit."""
+        from conftest import make_test_catalog_model
+        from lilbee.catalog.header_probe import ExpertLayout
+        from lilbee.catalog.models import CatalogResult
+        from lilbee.catalog.types import ModelTask
+
+        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
+        monkeypatch.setattr("lilbee.mcp_server.fit_budget", lambda: offload)
+        monkeypatch.setattr(
+            "lilbee.catalog.compat.LayoutProbes.layout",
+            lambda _self, _repo, _file: ExpertLayout.DENSE,
+        )
+        seen: list[bool] = []
+
+        def fake_get_catalog(**kwargs):
+            keep = kwargs["fit_filter"]
+            model = make_test_catalog_model(task=ModelTask.EMBEDDING, size_gb=8.5)
+            seen.append(keep(model))
+            return CatalogResult(total=0, limit=0, offset=0, models=[])
+
+        monkeypatch.setattr("lilbee.catalog.query.get_catalog", fake_get_catalog)
+        catalog_browse(task="embedding", featured=True, max_fit="fits")
+        assert seen == [False]
+
+    def test_a_max_fit_browse_hands_the_catalog_a_filter_and_its_warm_step(
+        self, isolated_env, mock_svc, monkeypatch
+    ):
+        from lilbee.catalog.models import CatalogResult
+
+        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
+        monkeypatch.setattr("lilbee.mcp_server.fit_budget", lambda: offload)
+        seen: list[dict] = []
+
+        def fake_get_catalog(**kwargs):
+            seen.append(kwargs)
+            return CatalogResult(total=0, limit=0, offset=0, models=[])
+
+        monkeypatch.setattr("lilbee.catalog.query.get_catalog", fake_get_catalog)
+        catalog_browse(task="chat", featured=True, max_fit="fits")
+        assert callable(seen[0]["fit_filter"])
+        assert callable(seen[0]["warm_fit"])
+
     def test_browse_skips_host_probe_without_max_fit(self, isolated_env, mock_svc):
         """The agent surface reads host memory only when a fit was asked for."""
-        with mock.patch("lilbee.mcp_server.available_memory_for_fit") as probe:
+        with mock.patch("lilbee.mcp_server.fit_budget") as probe:
             result = catalog_browse(task="chat", featured=True)
         probe.assert_not_called()
         assert result["total"] > 0
@@ -3621,6 +3788,7 @@ _AMBIENT_TOOL_PREFIXES = ("wiki_", "memory_", "session", "crawl")
 _DEFAULT_TOOL_NAMES = frozenset(
     {
         "add",
+        "ask",
         "catalog_browse",
         "clear_placement",
         "export_dataset",
@@ -3823,8 +3991,8 @@ class TestToolsSchemaSize:
         # mcp_sessions_enabled (off by default) takes them off the default wire
         # and drops it to 6_996. 7_500 leaves room for a tool or two. Each
         # tool's docstring becomes its schema description, so trim verbose Args
-        # sections before raising this.
-        ceiling = 7_500
+        # sections before raising this. The ask tool added 333 bytes (7_497 before).
+        ceiling = 7_833
         assert total_bytes <= ceiling, (
             f"Default OpenAI tools schema is {total_bytes} bytes, exceeds {ceiling}."
         )

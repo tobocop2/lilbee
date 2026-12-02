@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 
+import pytest
+
 from lilbee.providers.fleet import gpu_select
+from lilbee.providers.fleet.pci import PciAddress
 
 
 class TestTheLoaderRunsOutOfProcess:
@@ -31,14 +34,48 @@ class TestTheLoaderRunsOutOfProcess:
         payload = (
             '[{"index": 0, "device_type": 2, "device_name": "RTX 4090", "vendor_id": 4318,'
             ' "vram_bytes": 100, "device_uuid": "abcd", "storage_buffer_16bit": true,'
-            ' "free_bytes": 90}]'
+            ' "free_bytes": 90, "pci_address": "0000:01:00.0"}]'
         )
         monkeypatch.setattr(gpu_select, "_run_probe_child", lambda: (payload, 0, ""))
         devices = gpu_select._enumerate_vulkan_devices()
         assert devices is not None
         assert [(d.index, d.device_name, d.vram_bytes) for d in devices] == [(0, "RTX 4090", 100)]
+        assert (devices[0].device_type, devices[0].vendor_id) == (2, 4318)
+        assert (devices[0].storage_buffer_16bit, devices[0].free_bytes) == (True, 90)
         # The UUID is bytes on this side of the boundary and travels as hex.
         assert devices[0].device_uuid == bytes.fromhex("abcd")
+        # The address is a value on this side of the boundary and travels as text.
+        assert devices[0].pci_address == PciAddress(0, 1, 0, 0)
+
+    def test_an_adapter_with_no_address_is_parsed_back_with_none(self, monkeypatch) -> None:
+        payload = (
+            '[{"index": 0, "device_type": 2, "device_name": "gpu", "vendor_id": 4318,'
+            ' "vram_bytes": 100, "device_uuid": "", "storage_buffer_16bit": null,'
+            ' "free_bytes": null, "pci_address": null}]'
+        )
+        monkeypatch.setattr(gpu_select, "_run_probe_child", lambda: (payload, 0, ""))
+        devices = gpu_select._enumerate_vulkan_devices()
+        assert devices is not None
+        assert devices[0].pci_address is None
+
+    @pytest.mark.parametrize("text", ['"not an address"', '"0000:01:00.9"'])
+    def test_an_address_that_is_not_one_is_no_opinion(self, monkeypatch, text) -> None:
+        payload = (
+            '[{"index": 0, "device_type": 2, "device_name": "gpu", "vendor_id": 4318,'
+            ' "vram_bytes": 100, "device_uuid": "", "storage_buffer_16bit": null,'
+            f' "free_bytes": null, "pci_address": {text}}}]'
+        )
+        monkeypatch.setattr(gpu_select, "_run_probe_child", lambda: (payload, 0, ""))
+        assert gpu_select._enumerate_vulkan_devices() is None
+
+    def test_a_payload_without_the_address_field_is_no_opinion(self, monkeypatch) -> None:
+        payload = (
+            '[{"index": 0, "device_type": 2, "device_name": "gpu", "vendor_id": 4318,'
+            ' "vram_bytes": 100, "device_uuid": "", "storage_buffer_16bit": null,'
+            ' "free_bytes": null}]'
+        )
+        monkeypatch.setattr(gpu_select, "_run_probe_child", lambda: (payload, 0, ""))
+        assert gpu_select._enumerate_vulkan_devices() is None
 
     def test_unparseable_output_is_no_opinion(self, monkeypatch) -> None:
         monkeypatch.setattr(gpu_select, "_run_probe_child", lambda: ("not json", 0, ""))
@@ -66,22 +103,25 @@ class TestTheChildEntryPoint:
                     device_uuid=b"\xab",
                     storage_buffer_16bit=True,
                     free_bytes=4,
-                )
+                    pci_address=PciAddress(0, 0x0A, 0, 0),
+                ),
+                gpu_select.VulkanDevice(index=2, device_type=1, device_name="igpu", vendor_id=1),
             ],
         )
         vulkan_probe.main()
-        assert json.loads(capsys.readouterr().out) == [
-            {
-                "index": 1,
-                "device_type": 1,
-                "device_name": "gpu",
-                "vendor_id": 4318,
-                "vram_bytes": 8,
-                "device_uuid": "ab",
-                "storage_buffer_16bit": True,
-                "free_bytes": 4,
-            }
-        ]
+        printed = json.loads(capsys.readouterr().out)
+        assert printed[0] == {
+            "index": 1,
+            "device_type": 1,
+            "device_name": "gpu",
+            "vendor_id": 4318,
+            "vram_bytes": 8,
+            "device_uuid": "ab",
+            "storage_buffer_16bit": True,
+            "free_bytes": 4,
+            "pci_address": "0000:0a:00.0",
+        }
+        assert printed[1]["pci_address"] is None
 
     def test_main_exits_non_zero_when_the_loader_has_no_opinion(self, monkeypatch) -> None:
         import pytest

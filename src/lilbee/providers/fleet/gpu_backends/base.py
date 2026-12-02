@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from lilbee.providers.fleet.gpu_select import PCIVendorID
+from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.proc import run_bounded
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,8 @@ class UtilSample:
     # 0 is used as sentinel (no data), not "0 bytes used".
     free_bytes: int
     total_bytes: int
+    # The card's bus address when the reader printed it in the same row as the figures.
+    pci: PciAddress | None = None
 
 
 class UtilBackend(Protocol):

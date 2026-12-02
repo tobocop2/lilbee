@@ -256,8 +256,8 @@ class TestFileTypeGate:
         """An empty header is not a verdict, so the candidate stays eligible."""
         assert header_probe.GgufHeader().is_model is True
 
-    def test_stops_once_both_keys_are_read(self) -> None:
-        """The walk ends at the second wanted key. A later re-declaration is never read."""
+    def test_first_declaration_of_a_key_wins(self) -> None:
+        """A later re-declaration of a wanted key does not replace the first."""
         entries = [
             _kv(b"general.architecture", 8, _gstr(b"qwen35")),
             _kv(b"general.type", 8, _gstr(b"model")),
@@ -275,3 +275,108 @@ class TestFileTypeGate:
         ]
         header = header_probe._parse_header(_hdr(entries))
         assert (header.architecture, header.file_type) == ("qwen35", "")
+
+
+_GGUF_UINT32 = 4
+_GGUF_INT32 = 5
+_GGUF_UINT64 = 10
+_GGUF_INT64 = 11
+
+
+def _arch(name: bytes) -> bytes:
+    return _kv(b"general.architecture", 8, _gstr(name))
+
+
+def _experts(arch: bytes, count: int, vtype: int = _GGUF_UINT32) -> bytes:
+    fmt = {_GGUF_UINT32: "<I", _GGUF_INT32: "<i", _GGUF_UINT64: "<Q", _GGUF_INT64: "<q"}[vtype]
+    return _kv(arch + b".expert_count", vtype, struct.pack(fmt, count))
+
+
+def _floats(count: int) -> bytes:
+    """A float32 array entry of *count* values: ``4 * count`` bytes of padding."""
+    return _kv(b"x.floats", 9, struct.pack("<I", 6) + struct.pack("<Q", count) + bytes(4 * count))
+
+
+class TestExpertCount:
+    """The expert count that tells a sparse model from a dense one."""
+
+    def test_header_reads_expert_count_for_moe_arch(self) -> None:
+        blob = _hdr([_arch(b"qwen3moe"), _experts(b"qwen3moe", 128)])
+        header = header_probe._parse_header(blob)
+        assert (header.architecture, header.expert_count) == ("qwen3moe", 128)
+        assert header_probe.header_layout(header) is header_probe.ExpertLayout.SPARSE
+
+    def test_header_without_expert_key_is_dense(self) -> None:
+        header = header_probe._parse_header(_hdr([_arch(b"qwen3")]))
+        assert header.expert_count == 0
+        assert header_probe.header_layout(header) is header_probe.ExpertLayout.DENSE
+
+    def test_a_zero_expert_count_is_dense(self) -> None:
+        header = header_probe._parse_header(_hdr([_arch(b"llama"), _experts(b"llama", 0)]))
+        assert header_probe.header_layout(header) is header_probe.ExpertLayout.DENSE
+
+    @pytest.mark.parametrize("vtype", [_GGUF_UINT32, _GGUF_INT32, _GGUF_UINT64, _GGUF_INT64])
+    def test_expert_count_is_read_from_every_integer_width(self, vtype: int) -> None:
+        header = header_probe._parse_header(_hdr([_arch(b"llama"), _experts(b"llama", 8, vtype)]))
+        assert header.expert_count == 8
+
+    def test_expert_count_key_of_another_arch_ignored(self) -> None:
+        blob = _hdr([_arch(b"qwen3"), _experts(b"mixtral", 8)])
+        assert header_probe._parse_header(blob).expert_count == 0
+
+    def test_expert_count_before_the_architecture_is_read(self) -> None:
+        blob = _hdr([_experts(b"gpt-oss", 32), _arch(b"gpt-oss")])
+        assert header_probe._parse_header(blob).expert_count == 32
+
+    def test_a_text_valued_expert_count_is_skipped(self) -> None:
+        blob = _hdr([_arch(b"llama"), _kv(b"llama.expert_count", 8, _gstr(b"8"))])
+        assert header_probe._parse_header(blob).expert_count == 0
+
+    def test_header_walk_continues_past_arch_and_type_to_expert_key(self) -> None:
+        blob = _hdr(
+            [
+                _arch(b"qwen3moe"),
+                _kv(b"general.type", 8, _gstr(b"model")),
+                _kv(b"qwen3moe.block_count", 4, struct.pack("<I", 48)),
+                _experts(b"qwen3moe", 128),
+            ]
+        )
+        header = header_probe._parse_header(blob)
+        assert (header.file_type, header.expert_count) == ("model", 128)
+
+    def test_moe_header_with_expert_key_late_but_inside_window_reads_sparse(self) -> None:
+        blob = _hdr([_arch(b"qwen3moe"), _floats(12000), _experts(b"qwen3moe", 128)])
+        assert len(blob) < GGUF_HEADER_PROBE_BYTES
+        assert header_probe._parse_header(blob).expert_count == 128
+
+    def test_moe_header_with_expert_key_past_probe_window_reads_dense_when_arch_known(
+        self,
+    ) -> None:
+        """The named gap: a window that ends before the key reads as no experts."""
+        full = _hdr([_arch(b"qwen3moe"), _floats(30000), _experts(b"qwen3moe", 128)])
+        header = header_probe._parse_header(full[:GGUF_HEADER_PROBE_BYTES])
+        assert (header.architecture, header.expert_count) == ("qwen3moe", 0)
+        assert header_probe.header_layout(header) is header_probe.ExpertLayout.DENSE
+
+    def test_header_without_arch_in_window_is_unknown(self) -> None:
+        blob = _hdr([_kv(b"general.name", 8, _gstr(b"m"))], kv_count=5)
+        header = header_probe._parse_header(blob)
+        assert header_probe.header_layout(header) is header_probe.ExpertLayout.UNKNOWN
+
+    def test_truncated_header_before_expert_key_is_unknown_not_dense(self) -> None:
+        """A header cut before the architecture reads UNKNOWN, never DENSE."""
+        assert (
+            header_probe.header_layout(header_probe._parse_header(b"GGUF"))
+            is header_probe.ExpertLayout.UNKNOWN
+        )
+
+    def test_gguf_header_positional_fields_unchanged(self) -> None:
+        header = header_probe.GgufHeader("llama", "model")
+        assert (header.architecture, header.file_type, header.expert_count) == ("llama", "model", 0)
+
+    def test_probe_header_reads_the_expert_count_from_a_range_get(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        blob = _hdr([_arch(b"gpt-oss"), _experts(b"gpt-oss", 32)])
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, content=blob))
+        assert probe_header("https://example.test/m.gguf").expert_count == 32

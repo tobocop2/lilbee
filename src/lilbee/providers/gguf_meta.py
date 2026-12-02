@@ -11,13 +11,14 @@ import enum
 import hashlib
 import json
 import logging
+import math
 import os
 import subprocess
 import threading
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from lilbee.catalog.header_probe import GGUF_ARCH_KEY
+from lilbee.catalog.header_probe import GGUF_ARCH_KEY, GGUF_MAGIC
 from lilbee.providers.base import ProviderError
 from lilbee.providers.folder_embed_width import read_folder_config
 
@@ -43,6 +44,24 @@ _TOKENIZER_FIELDS: dict[str, str] = {
     "tokenizer.ggml.add_bos_token": "add_bos_token",
     "tokenizer.ggml.add_eos_token": "add_eos_token",
     "tokenizer.ggml.add_sep_token": "add_sep_token",
+}
+
+# The sampling values a model file recommends (llama.cpp's general.sampling.* keys)
+# -> the name this reader reports them under.
+_SAMPLING_FIELDS: dict[str, str] = {
+    "general.sampling.temp": "sampling_temperature",
+    "general.sampling.top_p": "sampling_top_p",
+    "general.sampling.top_k": "sampling_top_k",
+    "general.sampling.min_p": "sampling_min_p",
+    "general.sampling.penalty_repeat": "sampling_repeat_penalty",
+}
+# The chat option each reported sampling field fills, with its Python type.
+SAMPLING_OPTION_TYPES: dict[str, tuple[str, type]] = {
+    "sampling_temperature": ("temperature", float),
+    "sampling_top_p": ("top_p", float),
+    "sampling_top_k": ("top_k", int),
+    "sampling_min_p": ("min_p", float),
+    "sampling_repeat_penalty": ("repeat_penalty", float),
 }
 
 # Arch-prefixed metadata key suffix -> the lilbee field name it maps to. The
@@ -115,7 +134,8 @@ _UNANSWERED: set[tuple[str, int, int]] = set()
 # Version 3: reads made with no parser, or where the parser did not run, were
 # cached as "no metadata" and indistinguishable from the parser's own answer.
 # Version 4: the tokenizer fields of the rerank pair layout.
-_DISK_CACHE_VERSION = 4
+# Version 5: the general.sampling.* values.
+_DISK_CACHE_VERSION = 5
 _DISK_CACHE_DIRNAME = "gguf-meta"
 # Distinguishes "no entry on disk" from a cached "this file has no metadata".
 _DISK_MISS = object()
@@ -212,6 +232,26 @@ def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:
     return dict(result) if result is not None else None
 
 
+def file_sampling_options(meta: dict[str, str] | None) -> dict[str, float | int]:
+    """The chat options a model file's ``general.sampling.*`` keys set, by lilbee's option names.
+
+    A value the file wrote that does not read as its type is left out.
+    """
+    options: dict[str, float | int] = {}
+    for field_name, (option, kind) in SAMPLING_OPTION_TYPES.items():
+        raw = (meta or {}).get(field_name)
+        if raw is None:
+            continue
+        try:
+            number = float(raw)
+            if not math.isfinite(number):
+                raise ValueError(raw)
+            options[option] = number if kind is float else int(number)
+        except ValueError:
+            log.debug("Ignoring unreadable GGUF sampling value %s=%r", field_name, raw)
+    return options
+
+
 def forget_unanswered_reads() -> None:
     """Drop the reads no parser answered, so the next read asks the parser again."""
     with _METADATA_CACHE_LOCK:
@@ -246,11 +286,24 @@ class _Unasked(enum.Enum):
     NO_PARSER_ANSWER = enum.auto()
 
 
+def starts_with_gguf_magic(path: Path) -> bool:
+    """Whether the file opens with the GGUF magic; the registry stores blobs with no suffix."""
+    try:
+        with path.open("rb") as handle:
+            return handle.read(len(GGUF_MAGIC)) == GGUF_MAGIC
+    except OSError:
+        return False
+
+
 def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
     """Every scalar metadata key in *model_path*, read by the engine's own parser.
 
     Returns ``None`` when there is no parser to ask or the parser did not run, and
-    ``{}`` when it ran and rejected the file.
+    ``{}`` when it ran and rejected the file, or when the file does not open with
+    the GGUF magic and the parser is not asked. The metadata reads in lilbee come
+    through here, and the estimator's spawns in ``fleet/vram.py`` check the same
+    magic, so a file that is not a GGUF (a saved login page, a truncated
+    download) never reaches a parser.
 
     gguf-parser is built from the pin that builds llama-server, so the tensor
     types it accepts are the ones the engine can decode. gguf-py carries its own
@@ -261,6 +314,9 @@ def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
     from lilbee.providers.fleet.binary import resolve_gguf_parser
     from lilbee.providers.fleet.proc import run_bounded
 
+    if not starts_with_gguf_magic(model_path):
+        log.warning("Not reading %s: it does not start with the GGUF magic bytes", model_path)
+        return {}
     try:
         parser = resolve_gguf_parser()
     except Exception as exc:
@@ -326,6 +382,7 @@ def _read_gguf_metadata_uncached(model_path: Path) -> dict[str, str] | None | _U
         (_FILE_TYPE_KEY, "file_type"),
         (_NAME_KEY, "name"),
         *_TOKENIZER_FIELDS.items(),
+        *_SAMPLING_FIELDS.items(),
     ):
         value = kv.get(raw_key)
         if value is not None:

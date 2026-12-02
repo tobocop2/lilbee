@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 from lilbee.catalog import hf_client
 from lilbee.catalog.hf_client import HfToken
+from lilbee.providers.fleet.engines.base import EncoderPullSized
+from lilbee.providers.fleet.memory_types import MemoryEstimate
 from lilbee.providers.fleet.model_memory import (
     kv_per_token_from_config,
     safetensors_chat_estimate,
@@ -81,3 +83,19 @@ def chat_pull_fit(
         size_known=estimate.size_known,
         upper_bound=kv.upper_bound if kv is not None else False,
     )
+
+
+def encoder_pull_fit(
+    repo: str, engine: EngineAdapter, *, token: HfToken = None
+) -> MemoryEstimate | None:
+    """The memory a launch of the encoder *repo* takes on *engine*, or None when it has no figure.
+
+    Reads the Hub twice: the tensor counts and ``config.json``. A read that fails gives an
+    estimate with ``size_known`` false, never an error. An engine that has no pull estimate
+    gives None and no Hub read.
+    """
+    if not isinstance(engine, EncoderPullSized):
+        return None
+    config = hf_client.read_model_config(repo, token=token)
+    counts = hf_client.read_parameter_count(repo, token=token)
+    return engine.estimate_pull_memory(counts, config)

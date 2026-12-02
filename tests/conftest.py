@@ -75,7 +75,7 @@ SDK_DIST = "liter-llm"
 _PRISTINE_EXTRACT_DOCUMENT = _xberg_extract.extract_document
 _PRISTINE_AEXTRACT_DOCUMENT = _xberg_extract.aextract_document
 # Stack-dump watchdog for wedged tests (opt-in via LILBEE_TEST_HANG_DUMP_S).
-pytest_plugins = ["tests._hang_watchdog", "pytester"]
+pytest_plugins = ["tests._hang_watchdog", "tests._adapters_order", "pytester"]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -267,9 +267,11 @@ def _fresh_nvidia_probes() -> Generator[None]:
     probes = (nvidia._cache, nvidia._cards_probe, nvidia._compute_probe, nvidia._cuda_probe)
     for probe in probes:
         probe.reset()
+    nvidia.address_map.reset()
     yield
     for probe in probes:
         probe.reset()
+    nvidia.address_map.reset()
 
 
 @pytest.fixture(autouse=True)

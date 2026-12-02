@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Stand-in for docker when assert_rocm_host_libs.sh runs the dynamic loader of a clean container over one file.
+# The loader exits 0 when it reports missing libraries; only a failed run exits non-zero.
+#
+# Reads:
+#   LOADER_MISSING       the libraries the loader reports as not found, one per line
+#   LOADER_MISSING_FILE  when set, only the file with this base name reports LOADER_MISSING; the others report none
+#   LOADER_FAIL_FILE     the base name of a file whose run fails before the loader reports anything (no docker, no image, a non-ELF file)
+#   LOADER_FAIL_RC       the exit status of that failed run (default 125)
+#   LOADER_FAIL_MSG      the text the failed run writes to stderr (default: a message without "not found")
+
+set -euo pipefail
+
+file="$(basename "${!#}")"
+if [ "${file}" = "${LOADER_FAIL_FILE-}" ]; then
+  echo "${LOADER_FAIL_MSG:-docker: the loader cannot run ${file}}" >&2
+  exit "${LOADER_FAIL_RC:-125}"
+fi
+missing="${LOADER_MISSING-}"
+if [ -n "${LOADER_MISSING_FILE-}" ] && [ "${file}" != "${LOADER_MISSING_FILE}" ]; then
+  missing=""
+fi
+echo "	linux-vdso.so.1 (0x00007ffd)"
+while IFS= read -r lib; do
+  [ -z "${lib}" ] || echo "	${lib} => not found"
+done <<< "${missing}"
+echo "	libc.so.6 => /lib64/libc.so.6 (0x00007f00)"

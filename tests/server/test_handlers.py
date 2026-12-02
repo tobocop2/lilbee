@@ -778,6 +778,68 @@ class TestSseStreamDrain:
         assert any("embed" in r for r in received)
 
 
+class TestRestChatOptions:
+    """A per-request option reaches the canonical request the REST chat paths send."""
+
+    def test_request_min_p_reaches_the_canonical_request(self):
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        req = _build_canonical_request(
+            [{"role": "user", "content": "hi"}], {"min_p": 0.5, "api_key": "x"}
+        )
+        assert req.min_p == 0.5
+
+    def test_request_min_p_of_zero_is_kept(self):
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        req = _build_canonical_request([{"role": "user", "content": "hi"}], {"min_p": 0.0})
+        assert req.min_p == 0.0
+
+    def test_request_sampling_values_reach_the_canonical_request(self):
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        req = _build_canonical_request(
+            [{"role": "user", "content": "hi"}],
+            {"repeat_penalty": 1.7, "seed": 3, "frequency_penalty": 0.5, "presence_penalty": 0.25},
+        )
+        assert (req.repeat_penalty, req.seed) == (1.7, 3)
+        assert (req.frequency_penalty, req.presence_penalty) == (0.5, 0.25)
+
+    def test_system_roles_top_p_top_k_and_stop_reach_the_canonical_request(self):
+        from lilbee.server.chat_dispatch.canonical import CanonicalMessage
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        req = _build_canonical_request(
+            [
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+            ],
+            {"top_p": 0.42, "top_k": 7, "stop": ["END", "STOP"]},
+        )
+        assert req.system == "be brief"
+        assert req.messages == [
+            CanonicalMessage.from_string(role="user", text="hi"),
+            CanonicalMessage.from_string(role="assistant", text="hello"),
+        ]
+        assert (req.top_p, req.top_k) == (0.42, 7)
+        assert req.stop == ["END", "STOP"]
+
+    def test_the_canonical_request_holds_no_user_setting(self, monkeypatch):
+        from lilbee.core.config import cfg
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        monkeypatch.setattr(cfg, "repeat_penalty", 1.3)
+        req = _build_canonical_request([{"role": "user", "content": "hi"}], None)
+        assert req.repeat_penalty is None
+
+    def test_no_min_p_means_none(self):
+        from lilbee.server.handlers.rag import _build_canonical_request
+
+        req = _build_canonical_request([{"role": "user", "content": "hi"}], {"seed": 1})
+        assert req.min_p is None
+
+
 class TestOptionsPassthrough:
     """Verify generation options are extracted from request body and passed through."""
 
@@ -803,12 +865,9 @@ class TestOptionsPassthrough:
 
     async def test_chat_passes_options(self, isolated_env):
         from lilbee.server.app import create_app
-        from lilbee.server.handlers.sse import _resolve_generation_options
+        from lilbee.server.handlers.rag import dispatch_chat
 
-        with mock.patch(
-            "lilbee.server.handlers.rag._resolve_generation_options",
-            wraps=_resolve_generation_options,
-        ) as spy:
+        with mock.patch("lilbee.server.handlers.rag.dispatch_chat", wraps=dispatch_chat) as spy:
             async with AsyncTestClient(create_app()) as client:
                 # top_k 0 takes the deliberate pure-LLM path; with retrieval
                 # on, an empty isolated library now answers EMPTY_LIBRARY
@@ -825,7 +884,7 @@ class TestOptionsPassthrough:
                 )
         assert resp.status_code == 200
         assert "answer" in resp.json()
-        spy.assert_any_call({"seed": 42})
+        assert spy.call_args.args[0].seed == 42
 
     async def test_ask_without_options(self, isolated_env):
         """Request without options field still works."""

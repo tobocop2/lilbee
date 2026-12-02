@@ -42,6 +42,8 @@ def test_stripped_flag_flows_from_catalog_row_to_every_surface() -> None:
     from unittest.mock import patch
 
     from lilbee.app.models import CatalogEntryData
+    from lilbee.app.services import get_services
+    from lilbee.catalog.compat import LayoutProbes
     from lilbee.catalog.families import _catalog_to_variant
     from lilbee.catalog.formatting import enrich_catalog
     from lilbee.catalog.models import CatalogModel, CatalogResult, ModelFamily
@@ -78,7 +80,12 @@ def test_stripped_flag_flows_from_catalog_row_to_every_surface() -> None:
         CatalogResult(total=1, limit=20, offset=0, models=[model], has_more=False), set()
     )
     assert enriched.safety_stripped is True
-    entry = _build_catalog_entry(enriched, available_bytes=None, families_by_repo={})
+    entry = _build_catalog_entry(
+        enriched,
+        budget=None,
+        probes=LayoutProbes(get_services().hf_client),
+        families_by_repo={},
+    )
     assert entry.safety_stripped is True
     assert CatalogEntryData.from_catalog_model(model).safety_stripped is True
 

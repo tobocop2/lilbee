@@ -24,6 +24,10 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   (libnuma, libelf, libdrm, libdrm_amdgpu, zlib, zstd; the script bundles none
   of them). Called by `build_llama_server.sh` for the rocm backend; tested on its
   own.
+- `build_hipblas_without_solver.sh` — builds libhipblas from the rocm-libraries tag
+  that matches the SDK, with `BUILD_WITH_SOLVER=OFF`. The SDK copy calls rocSOLVER,
+  which the pack does not ship, so ggml could not load the HIP backend with it. The
+  bundler runs this script and packs its output in place of the SDK copy.
 - `llama_gpu_manylinux.sh` — builds the Linux CPU, Vulkan or ROCm engine pack in the
   manylinux_2_34 image for the build workflow of the engine-packs repository.
 - `pack_mistralrs.sh` — builds and checks the mistral.rs engine pack of one cell. The
@@ -57,6 +61,7 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   build of the text-embeddings-inference pack needs.
   `ik-tools.constraints` pins the ones that build the ik_llama.cpp server.
   `mlx-tools-macos.constraints` pins uv and delocate for the mlx pack.
+  `tei-check-tools.constraints` pins the zstd and LZ4 decoders that the TEI wheel check uses on CUDA wheels.
   `llama-tools-linux.constraints`, `llama-tools-macos.constraints` and
   `llama-tools-windows.constraints` do the same for the llama.cpp pack.
   `windows-bundle-tools.constraints` pins pefile, which the Windows packs of mistral.rs and

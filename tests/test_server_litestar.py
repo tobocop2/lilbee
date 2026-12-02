@@ -11,7 +11,12 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
-from litestar.exceptions import NotAuthorizedException
+from litestar.exceptions import (
+    ClientException,
+    HTTPException,
+    NotAuthorizedException,
+    NotFoundException,
+)
 from litestar.testing import TestClient
 
 from lilbee.catalog.types import ModelTask
@@ -122,6 +127,9 @@ class TestGpuStatsStreamRoute:
         assert '"utilization_pct": 71' in resp.text
 
 
+COMPAT_ROUTES = ["/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"]
+
+
 class TestNonUtf8JsonBody:
     @pytest.mark.parametrize("route", ["/api/chat", "/api/ask", "/api/config"])
     def test_a_body_that_is_not_utf8_gets_400(self, route, client):
@@ -133,18 +141,81 @@ class TestNonUtf8JsonBody:
             headers={"content-type": "application/json"},
         )
         assert resp.status_code == 400, resp.text
-        assert resp.json()["detail"] == "The request body is not valid UTF-8"
+        assert resp.json()["detail"] == "Invalid UTF-8 encoded string"
 
-    @pytest.mark.parametrize(
-        ("route", "envelope_key"),
-        [("/v1/chat/completions", "error"), ("/v1/messages", "error")],
-    )
-    def test_a_compat_route_answers_in_its_own_envelope(self, route, envelope_key, client):
+    @pytest.mark.parametrize("route", COMPAT_ROUTES)
+    def test_a_compat_route_answers_in_its_own_envelope(self, route, client):
         resp = client.post(
             route, content=b'{"model": "\xff"}', headers={"content-type": "application/json"}
         )
         assert resp.status_code == 400, resp.text
-        assert resp.json()[envelope_key]["message"] == "The request body is not valid UTF-8"
+        assert resp.json()["error"]["message"] == "Invalid UTF-8 encoded string"
+        assert resp.json()["error"]["type"] == "invalid_request_error"
+
+    @pytest.mark.parametrize("route", COMPAT_ROUTES)
+    def test_malformed_json_on_a_compat_route_answers_in_its_own_envelope(self, route, client):
+        resp = client.post(
+            route, content=b'{"model": ', headers={"content-type": "application/json"}
+        )
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["message"] == "Input data was truncated"
+        assert resp.json()["error"]["type"] == "invalid_request_error"
+
+    @pytest.mark.parametrize("route", COMPAT_ROUTES)
+    def test_a_client_error_with_another_status_is_not_rewritten_as_400(self, route, client):
+        from litestar import Request
+
+        error = ClientException(
+            "conflict", status_code=409, headers={"x-reason": "busy"}, extra={"key": "value"}
+        )
+        with mock.patch.object(Request, "json", new_callable=AsyncMock, side_effect=error):
+            resp = client.post(route, json={"model": "m"})
+        assert resp.status_code == 409, resp.text
+        assert resp.headers["x-reason"] == "busy"
+        assert resp.json()["detail"] == "conflict"
+        assert resp.json()["extra"] == {"key": "value"}
+
+    @pytest.mark.parametrize("route", COMPAT_ROUTES)
+    def test_a_client_error_subclass_is_not_rewritten_as_400(self, route, client):
+        from litestar import Request
+
+        error = NotFoundException("gone")
+        with mock.patch.object(Request, "json", new_callable=AsyncMock, side_effect=error):
+            resp = client.post(route, json={"model": "m"})
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["detail"] == "gone"
+
+    @pytest.mark.parametrize("body", [b'{"model": "\xff"}', b'{"model": '])
+    def test_the_openai_envelope_carries_the_invalid_request_code(self, body, client):
+        resp = client.post(
+            "/v1/chat/completions", content=body, headers={"content-type": "application/json"}
+        )
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "invalid_request"
+
+    def test_an_error_that_is_not_a_body_read_400_goes_to_the_app_handler_with_its_request(self):
+        from lilbee.server.validation_format import body_read_handler
+
+        seen: list[tuple[object, object]] = []
+
+        def app_handler(request, exc):
+            seen.append((request, exc))
+            return "app answer"
+
+        request = mock.Mock()
+        request.app.exception_handlers = {HTTPException: app_handler}
+        error = ClientException("conflict", status_code=409)
+        handler = body_read_handler(lambda message: "envelope " + message)
+        assert handler(request, error) == "app answer"
+        assert seen == [(request, error)]
+        assert handler(request, ClientException("bad body")) == "envelope bad body"
+
+    def test_malformed_json_that_is_valid_utf8_keeps_its_400(self, client):
+        resp = client.post(
+            "/api/chat", content=b'{"question": ', headers={"content-type": "application/json"}
+        )
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == "Input data was truncated"
 
 
 class TestSearchRoute:
@@ -2554,6 +2625,20 @@ class TestSetupCrawlerRoutes:
         assert body["component"] == "chromium"
         assert "browsers_path" in body
 
+    def test_status_reports_the_folder_the_resolver_names(self, tmp_path, monkeypatch, client):
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "chosen-browsers"))
+        body = client.get("/setup/crawler/status").json()
+        assert body["browsers_path"] == str(tmp_path / "chosen-browsers")
+
+    def test_status_reports_the_expanded_folder_not_the_raw_variable(
+        self, tmp_path, monkeypatch, client
+    ):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "~/browsers")
+        body = client.get("/setup/crawler/status").json()
+        assert body["browsers_path"] == str(tmp_path / "browsers")
+
     @mock.patch("lilbee.server.routes.setup.chromium_installed", return_value=False)
     def test_status_when_missing(self, _mock, client):
         resp = client.get("/setup/crawler/status")
@@ -3573,33 +3658,8 @@ class TestUnhandledErrorsReachTheLog:
         assert "engine exploded" in caplog.text
 
 
-class TestOnlyADecodeErrorInTheBodyReadIsA400:
-    """Only a UnicodeDecodeError raised by the body read is a 400; any other error stays a 500."""
-
-    @pytest.mark.parametrize(
-        "error",
-        [
-            ValueError("not a decode error"),
-            UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed"),
-            UnicodeError("not a decode error"),
-        ],
-        ids=["ValueError", "UnicodeEncodeError", "UnicodeError"],
-    )
-    def test_another_error_in_the_body_read_is_a_500(self, error, client):
-        from litestar import Request
-
-        with mock.patch.object(Request, "json", new_callable=AsyncMock, side_effect=error):
-            resp = client.post("/api/chat", json={"question": "q", "history": []})
-        assert resp.status_code == 500, resp.text
-
-    def test_a_decode_error_in_the_body_read_is_a_400(self, client):
-        resp = client.post(
-            "/api/chat",
-            content=b'{"question": "\xff"}',
-            headers={"content-type": "application/json"},
-        )
-        assert resp.status_code == 400, resp.text
-        assert resp.json()["detail"] == "The request body is not valid UTF-8"
+class TestADecodeErrorAfterTheBodyIsParsed:
+    """A UnicodeDecodeError raised after the body is parsed is a logged 500, not a 400."""
 
     @mock.patch(
         "lilbee.server.handlers.health",

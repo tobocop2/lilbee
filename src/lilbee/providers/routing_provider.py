@@ -33,6 +33,7 @@ from lilbee.providers.serving import (
 from lilbee.runtime.cancellation import CancelSignal
 
 if TYPE_CHECKING:
+    from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
     from lilbee.providers.sdk_llm_provider import SdkLLMProvider
     from lilbee.providers.warm_progress import WarmProgress
 
@@ -482,6 +483,12 @@ class RoutingProvider(LLMProvider):
             for w in self._local.health_warnings()
             if w.code != WarningCode.EMBED_WINDOW_BELOW_CHUNK
         ]
+
+    def held_by_role(self) -> dict[WorkerRole, HeldMemory | None]:
+        """What the OS says each local engine role holds; empty before the engine exists."""
+        if self._local is None:
+            return {}
+        return self._local.held_by_role()
 
     def chat_prefill_progress(self) -> tuple[int, int] | None:
         """Chat prefill progress of the local engine, or None when none exists."""

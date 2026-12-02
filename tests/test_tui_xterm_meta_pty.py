@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import fcntl
 import os
-import pty
 import re
 import signal
 import struct
 import subprocess
 import sys
-import termios
 import threading
 import time
 from pathlib import Path
@@ -20,7 +17,9 @@ import pytest
 from conftest import clean_env
 from tests._signals import child_preexec
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pty")
+fcntl = pytest.importorskip("fcntl", reason="Windows has no pty")
+pty = pytest.importorskip("pty", reason="Windows has no pty")
+termios = pytest.importorskip("termios", reason="Windows has no pty")
 
 _MODE_SEQUENCE = re.compile(rb"\x1b\[\?1036([hlsr])")
 _ANSI = re.compile(

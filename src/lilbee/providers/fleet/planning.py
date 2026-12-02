@@ -2177,12 +2177,12 @@ def _charge_by_device(
 
 
 def _launch_env(
-    engine: EngineAdapter, chosen: tuple[FleetDevice, ...], target: RoleTarget
+    engine: EngineAdapter, binary: Path, chosen: tuple[FleetDevice, ...], target: RoleTarget
 ) -> dict[str, str]:
     """The env a launch carries; the telemetry opt-outs come last so no adapter drops them."""
     return {
         **visible_env(chosen),
-        **engine.runtime_env(),
+        **engine.runtime_env(binary),
         **engine.target_env(target, len(chosen)),
         **ENGINE_TELEMETRY_OPT_OUT,
     }
@@ -2567,7 +2567,7 @@ def _draft_launch(
     launch = InstanceLaunch(
         role=plan.role,
         argv=engine.launch_argv(spec, request),
-        env_overrides=_launch_env(engine, pinned, plan.target),
+        env_overrides=_launch_env(engine, binary, pinned, plan.target),
         model=model_ref,
         # token_cap drives cross-encoder/embed input truncation; the LLM rerank path
         # doesn't truncate (it relies on the per-slot ctx headroom), so leave it None.
@@ -2961,16 +2961,18 @@ _read_device_cache = _ReadDeviceCache(_DEVICE_PROBE_TTL_S, _DEVICE_PROBE_FAILURE
 def clear_read_device_cache() -> None:
     """Drop the read-path device probe cache (e.g. after the fleet is reconfigured).
 
-    Also drops what the host's Vulkan loader told us about device types, which is
+    Also drops what the host's Vulkan loader told us about device types and bus addresses, which is
     otherwise held for the process lifetime and would survive a driver reload or
     an eGPU being plugged in.
     """
     from lilbee.providers.fleet.gpu_select import (
         integrated_vulkan_indices,
+        vulkan_addresses_by_name,
         vulkan_device_types_by_name,
     )
 
     _read_device_cache.clear()
+    vulkan_addresses_by_name.cache_clear()
     vulkan_device_types_by_name.cache_clear()
     integrated_vulkan_indices.cache_clear()
 
