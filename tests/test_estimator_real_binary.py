@@ -73,7 +73,7 @@ def tiny_gguf(tmp_path_factory) -> object:
     return path
 
 
-def _estimate(model, *, ctx: int, slots: int):
+def _estimate(model, *, ctx: int, slots: int, ubatch_size: int | None = None):
     return estimate_instance_footprint(
         model,
         ctx=ctx,
@@ -81,6 +81,7 @@ def _estimate(model, *, ctx: int, slots: int):
         gpu_layers=-1,
         flash_attn=False,
         kv_cache_type=KvCacheType.F16,
+        ubatch_size=ubatch_size,
     )
 
 
@@ -104,11 +105,18 @@ def test_slots_are_folded_into_the_context_not_passed_through(tiny_gguf) -> None
 
 def test_the_single_device_fit_lands_on_the_last_window_that_fits(tiny_gguf) -> None:
     # The bisection against the real parser, not a stub of it: the window it
-    # returns fits the budget and the next step up does not.
+    # returns fits the budget and the next step up does not. The fit prices a
+    # chat on a discrete card with the raised micro-batch, so the budget and
+    # both probes carry the same micro-batch, or the compute buffer differs
+    # and the fit lands on the floor.
     from lilbee.providers.fleet.ctx import fit_single_ctx
+    from lilbee.providers.fleet.memory_types import chat_ubatch_size
     from lilbee.providers.model_cache import _DYNAMIC_CTX_FLOOR, _DYNAMIC_CTX_QUANTUM
 
-    budget = _estimate(tiny_gguf, ctx=2048, slots=1).vram_bytes
+    ubatch = chat_ubatch_size(gpu_layers=-1, one_pool=False)
+    assert ubatch is not None
+    budget_ctx = 2048
+    budget = _estimate(tiny_gguf, ctx=budget_ctx, slots=1, ubatch_size=ubatch).vram_bytes
     fitted = fit_single_ctx(
         tiny_gguf,
         meta=None,
@@ -124,8 +132,10 @@ def test_the_single_device_fit_lands_on_the_last_window_that_fits(tiny_gguf) -> 
         engine=LLAMA,
     )
     assert (fitted - _DYNAMIC_CTX_FLOOR) % _DYNAMIC_CTX_QUANTUM == 0
-    assert _estimate(tiny_gguf, ctx=fitted, slots=1).vram_bytes <= budget
-    assert _estimate(tiny_gguf, ctx=fitted + _DYNAMIC_CTX_QUANTUM, slots=1).vram_bytes > budget
+    assert fitted >= budget_ctx
+    assert _estimate(tiny_gguf, ctx=fitted, slots=1, ubatch_size=ubatch).vram_bytes <= budget
+    over = _estimate(tiny_gguf, ctx=fitted + _DYNAMIC_CTX_QUANTUM, slots=1, ubatch_size=ubatch)
+    assert over.vram_bytes > budget
 
 
 @pytest.fixture(scope="module")
