@@ -28,7 +28,7 @@ require_inputs() {
   local os name
   os="$(host_os)"
   [ "${os}" = Linux ] || { echo "pack_ovms: no cell builds on ${os}" >&2; return 2; }
-  # shellcheck source=engines/ovms.env
+  # shellcheck source=/dev/null
   . engines/ovms.env
   for name in BACKEND PLATFORM BUILD_NUMBER OUT; do
     [ -n "${!name:-}" ] || { echo "pack_ovms: ${name} is not set" >&2; return 2; }
@@ -76,7 +76,7 @@ build_wheel() (
   ls dist
 )
 
-# Install the wheel and start its server. ldd reads the libraries through the run path of the server, as a launch does.
+# Install the wheel and start its server with the library folder on LD_LIBRARY_PATH, as the adapter launches it.
 start_server() {  # wheel
   local server version
   python -m venv check-venv
@@ -84,6 +84,8 @@ start_server() {  # wheel
   check-venv/bin/python -m pip install -q "$1"
   server="$(check-venv/bin/python -c "import lilbee_engine_ovms as m, pathlib; print(pathlib.Path(m.__file__).parent / 'bin' / 'ovms')")"
   echo "server: ${server}"
+  # The run path of the server does not reach libtbb, which a library loads: the adapter sets this variable too.
+  export LD_LIBRARY_PATH="${server%/bin/ovms}/lib"
   assert_libraries_resolve "${server}"
   version="$("${server}" --version)"
   echo "${version}"
