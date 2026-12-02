@@ -129,8 +129,8 @@ class _Run:
         monkeypatch.setattr(runnable, "session_host", lambda: _host(_L4))
         monkeypatch.setattr(engine_service, "install", self._install)
         for adapter in ADAPTERS.values():
-            monkeypatch.setattr(adapter, "binary", lambda: binary, raising=False)
-        monkeypatch.setattr(ADAPTERS[EngineName.OVMS], "user_binary", lambda: binary)
+            monkeypatch.setattr(type(adapter), "binary", lambda _self: binary, raising=False)
+        monkeypatch.setattr(type(ADAPTERS[EngineName.OVMS]), "user_binary", lambda _self: binary)
         monkeypatch.setattr(record_hw, "fetch_model", self._fetch)
         monkeypatch.setattr(record_hw.subprocess, "call", self._record)
 
@@ -348,9 +348,11 @@ class TestRun:
     def test_the_engine_starts_with_the_environment_of_its_adapter_on_the_gpu(
         self, run: _Run, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        tei = ADAPTERS[EngineName.TEI]
-        monkeypatch.setattr(tei, "runtime_env", lambda: {"HW_RUNTIME": "libs"})
-        monkeypatch.setattr(tei, "target_env", lambda target, cards: {"HW_TARGET": target.value})
+        tei = type(ADAPTERS[EngineName.TEI])
+        monkeypatch.setattr(tei, "runtime_env", lambda _self: {"HW_RUNTIME": "libs"})
+        monkeypatch.setattr(
+            tei, "target_env", lambda _self, target, cards: {"HW_TARGET": target.value}
+        )
         assert run.main("tei") == 0
         (log,) = (run.tmp / "logs").glob("tei-embed-*.log")
         assert "env libs gpu" in log.read_text(encoding="utf-8")
@@ -527,9 +529,11 @@ class TestOvmsOnTheCpu:
     def test_the_servers_of_a_cpu_run_get_the_cpu_target_in_their_environment(
         self, run: _Run, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        tei = ADAPTERS[EngineName.TEI]
-        monkeypatch.setattr(tei, "runtime_env", lambda: {"HW_RUNTIME": "libs"})
-        monkeypatch.setattr(tei, "target_env", lambda target, cards: {"HW_TARGET": target.value})
+        tei = type(ADAPTERS[EngineName.TEI])
+        monkeypatch.setattr(tei, "runtime_env", lambda _self: {"HW_RUNTIME": "libs"})
+        monkeypatch.setattr(
+            tei, "target_env", lambda _self, target, cards: {"HW_TARGET": target.value}
+        )
         monkeypatch.setenv("FAKE_HW_DEVICE", "cpu")
         assert run.main("tei", backend="cpu") == 0
         (log,) = (run.tmp / "logs").glob("tei-embed-*.log")
@@ -548,7 +552,7 @@ class TestOvmsOnTheCpu:
     def test_an_engine_with_no_pack_and_no_binary_stops_with_the_install_hint(
         self, run: _Run, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(ADAPTERS[EngineName.OVMS], "user_binary", lambda: None)
+        monkeypatch.setattr(type(ADAPTERS[EngineName.OVMS]), "user_binary", lambda _self: None)
         with pytest.raises(SystemExit) as refused:
             self._main(run)
         assert str(refused.value) == ADAPTERS[EngineName.OVMS].install_hint
