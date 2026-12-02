@@ -378,7 +378,7 @@ jobs:
       # io.github.tobocop2 namespace is verified by GitHub login), through
       # cosign, which checks the registry publisher's signature.
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.2
+        uses: sigstore/cosign-installer@v4.1.4
 
       # One script checks the tag, publishes and lists, so the order is not
       # in this file. See the script for the rules.

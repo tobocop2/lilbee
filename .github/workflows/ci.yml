@@ -178,7 +178,7 @@ jobs:
       # The registry's own validator, at the release the publish script pins
       # and verifies: an invalid server.json is red here, before a release
       # tries to list it.
-      - uses: sigstore/cosign-installer@v4.1.2
+      - uses: sigstore/cosign-installer@v4.1.4
 
       - name: Validate the MCP Registry listing
         run: bash scripts/publish_mcp_registry.sh --validate server.json
