@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineOption, EngineReads
 from lilbee.catalog import CatalogResult, enrich_catalog, runnable
+from lilbee.catalog.compat import LayoutProbes
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.cli.tui.format_rows import format_rows
@@ -24,6 +25,11 @@ from lilbee.server.routes.models import models_catalog_route
 from tests._litestar_test_client import create_test_client
 from tests.conftest import make_mock_services
 from tests.test_engine_surfaces import _isolated  # noqa: F401
+
+def _probes() -> LayoutProbes:
+    """Layout probes for rows built without a fit budget, which never read a header."""
+    return MagicMock(spec=LayoutProbes)
+
 
 ALL_FORMATS = frozenset({ModelFormat.GGUF, ModelFormat.MLX, ModelFormat.SAFETENSORS})
 
@@ -104,7 +110,7 @@ def test_the_catalog_rows_equal_the_rows_the_tui_picker_builds(
     model = _model()
     (row,) = _catalog([model])["models"]
     route_rows = {e["format"]: e for e in row["format_engines"]}
-    tui_rows = {r.fmt.value: r for r in format_rows(model, None)}
+    tui_rows = {r.fmt.value: r for r in format_rows(model, None, _probes())}
     assert route_rows.keys() == tui_rows.keys() == {"gguf", "mlx", "safetensors"}
     for fmt, tui in tui_rows.items():
         assert route_rows[fmt]["engine"] == tui.engine
@@ -143,7 +149,7 @@ def test_the_tui_picker_reads_the_engines_on_disk_once(monkeypatch: pytest.Monke
         return real_builds(*args, **kwargs)
 
     monkeypatch.setattr(engine_service, "builds", builds)
-    assert len(format_rows(_model(), None)) == 3
+    assert len(format_rows(_model(), None, _probes())) == 3
     assert calls == {"builds": 1}
 
 
@@ -188,7 +194,7 @@ def test_the_tui_picker_never_names_an_installed_engine_the_host_refuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _host_refuses_the_installed_ik_llama(monkeypatch)
-    (row,) = format_rows(_model(formats=frozenset({ModelFormat.GGUF})), None)
+    (row,) = format_rows(_model(formats=frozenset({ModelFormat.GGUF})), None, _probes())
     assert row.engine != "ik_llama.cpp"
 
 
@@ -202,7 +208,9 @@ def test_a_hosted_row_carries_no_format_engines() -> None:
 def test_a_row_built_without_engines_carries_an_empty_list() -> None:
     result = CatalogResult(total=1, limit=20, offset=0, models=[_model()], has_more=False)
     (enriched,) = enrich_catalog(result, set())
-    entry = handlers._build_catalog_entry(enriched, available_bytes=None, families_by_repo={})
+    entry = handlers._build_catalog_entry(
+        enriched, budget=None, probes=_probes(), families_by_repo={}
+    )
     assert entry.format_engines == []
 
 
