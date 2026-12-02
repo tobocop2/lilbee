@@ -13,16 +13,21 @@ import logging
 import re
 import signal
 import subprocess
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.gpu_select import USABLE_VULKAN_TYPES, VkDeviceType
+from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.roles import EngineBackend
 from lilbee.runtime.vc_runtime import STATUS_DLL_NOT_FOUND, VC_REDIST_URL
+
+if TYPE_CHECKING:
+    from lilbee.providers.fleet.gpu_backends.nvidia import NvidiaCard
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +122,9 @@ class FleetDevice:
     # The card's UUID where the reader has one (the driver query does; the
     # engine's listing does not). Empty when unknown.
     uuid: str = ""
+    # The card's PCI bus address, the one identity every reader of the card shares. ``None``
+    # when no reader printed it for this card; no guess stands in for it.
+    pci: PciAddress | None = None
 
 
 @dataclass(frozen=True)
@@ -321,7 +329,7 @@ def probe_devices(binary: Path, *, timeout_s: float = _LIST_DEVICES_TIMEOUT_S) -
             "LILBEE_ENGINE_DIR",
         )
     return DeviceProbe(
-        selected,
+        attach_pci(selected),
         output,
         spoke_protocol=spoke,
         refused_all=bool(offered) and not selected,
@@ -667,19 +675,73 @@ def visible_nvidia_cards() -> list[FleetDevice]:
     """
     # circular: nvidia -> devices via MIB
     from lilbee.providers.fleet.gpu_backends.nvidia import cards as read_cards
+
+    return _visible_devices(read_cards())
+
+
+def _visible_devices(cards: Sequence[NvidiaCard]) -> list[FleetDevice]:
+    """The devices a child would see of *cards*, under the CUDA mask when one is set."""
     from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR, cuda_visible_cards, gpu_environ
 
-    cards = read_cards()
     if gpu_environ().get(CUDA_VISIBLE_VAR) is None:
         return [
-            FleetDevice("CUDA", c.index, c.name, c.total_bytes, c.free_bytes, uuid=c.uuid)
+            FleetDevice(
+                "CUDA", c.index, c.name, c.total_bytes, c.free_bytes, uuid=c.uuid, pci=c.pci
+            )
             for c in cards
         ]
     # Under a mask the child's index is the card's place in the mask list.
     return [
-        FleetDevice("CUDA", place, card.name, card.total_bytes, card.free_bytes, uuid=card.uuid)
+        FleetDevice(
+            "CUDA",
+            place,
+            card.name,
+            card.total_bytes,
+            card.free_bytes,
+            uuid=card.uuid,
+            pci=card.pci,
+        )
         for place, card in enumerate(cuda_visible_cards(cards))
     ]
+
+
+def cuda_addresses() -> dict[int, PciAddress]:
+    """The bus address of each CUDA card a child sees, by the index the child numbers it with.
+
+    A card that does not read is left out alone, so its neighbours keep their addresses. The
+    card query runs again only when the addresses in the shared stats probe or the mask
+    change, so a stats tick starts one nvidia-smi child and not two.
+    """
+    # circular: nvidia -> devices via MIB
+    from lilbee.providers.fleet.gpu_backends.nvidia import (
+        address_map,
+        readable_cards,
+        samples_by_address,
+    )
+    from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR, gpu_environ
+
+    key = (frozenset(samples_by_address()), gpu_environ().get(CUDA_VISIBLE_VAR))
+    return address_map.get(
+        key,
+        lambda: {
+            card.index: card.pci
+            for card in _visible_devices(readable_cards())
+            if card.pci is not None
+        },
+    )
+
+
+def attach_pci(devices: Sequence[FleetDevice]) -> list[FleetDevice]:
+    """*devices* with the bus address filled in wherever a reader printed one for the card.
+
+    The one producer of ``FleetDevice.pci`` for engine listings. A CUDA device takes the
+    address of the nvidia-smi card at its place in the visible list, the list
+    ``visible_nvidia_cards`` builds with the mask applied. Other backends are not changed.
+    """
+    if not any(d.backend == "CUDA" for d in devices):
+        return list(devices)
+    addresses = cuda_addresses()
+    return [replace(d, pci=addresses.get(d.index)) if d.backend == "CUDA" else d for d in devices]
 
 
 def visible_env(devices: tuple[FleetDevice, ...]) -> dict[str, str]:
@@ -728,22 +790,19 @@ def amd_visible_var(env: Mapping[str, str]) -> str:
     ``ROCR_VISIBLE_DEVICES`` and ``HIP_VISIBLE_DEVICES`` are applied sequentially:
     ROCr filters first, then HIP re-indexes within the survivors. Writing the same
     indices to both double-filters and selects the wrong cards, or none at all.
-    ``GPU_DEVICE_ORDINAL`` is the third and filters the same way, so writing HIP
-    over an ordinal mask both overrides it and re-exposes cards it had hidden.
 
     So exactly one is ever written: whichever the environment already restricts,
-    in the runtime's precedence (HIP, then the ordinal, then ROCr), or HIP when
+    in the runtime's precedence (HIP, then ROCr), or HIP when
     nothing restricts. An empty value means "no devices" rather than "this is the
     variable in use", so it does not claim precedence. Every caller writing an AMD
     pin asks here; two callers each picking their own would put the pair back.
     """
     from lilbee.providers.fleet.gpu_env import (
-        GPU_DEVICE_ORDINAL_VAR,
         HIP_VISIBLE_VAR,
         ROCR_VISIBLE_VAR,
     )
 
-    for name in (HIP_VISIBLE_VAR, GPU_DEVICE_ORDINAL_VAR, ROCR_VISIBLE_VAR):
+    for name in (HIP_VISIBLE_VAR, ROCR_VISIBLE_VAR):
         if env.get(name, "").strip():
             return name
     return HIP_VISIBLE_VAR

@@ -267,9 +267,11 @@ def _fresh_nvidia_probes() -> Generator[None]:
     probes = (nvidia._cache, nvidia._cards_probe, nvidia._compute_probe, nvidia._cuda_probe)
     for probe in probes:
         probe.reset()
+    nvidia.address_map.reset()
     yield
     for probe in probes:
         probe.reset()
+    nvidia.address_map.reset()
 
 
 @pytest.fixture(autouse=True)
