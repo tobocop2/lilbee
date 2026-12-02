@@ -218,15 +218,19 @@ Lemonade or FastFlowLM, so you accept these terms yourself. The AMD `ryzenai-ser
 end user licence agreement (EULA) that bars distribution of the software (section 3).
 lilbee does not ship it for that reason.
 
-OpenVINO Model Server (`ovms`) has no pack, so you install it yourself. Follow the
+No pack of OpenVINO Model Server (`ovms`) is published yet, so you install it yourself.
+When a pack is published, lilbee installs it for you and uses it before the `ovms` on `PATH`.
+The pack holds the 2026.4.1 server with its libraries and its NPU plugin. It needs glibc 2.35 or newer and these system
+libraries: libcurl, libxml2, OpenSSL 3, libuuid, zlib and, for the NPU, the Level Zero loader.
+Ubuntu 22.04 and 24.04 have them.
+
+To install `ovms` yourself, put `ovms/bin` on `PATH`. Follow the
 [OpenVINO Model Server install guide](https://docs.openvino.ai/2026/model-server/ovms_docs_deploying_server_baremetal.html)
-for version 2026.4.1 on Linux x86_64. The guide downloads the 2026.4.0 archive. Download
-`ovms_ubuntu24_2026.4.1_python_off.tar.gz` from the
-[2026.4.1 release](https://github.com/openvinotoolkit/model_server/releases/tag/v2026.4.1)
-instead, then put `ovms/bin` on `PATH`. lilbee finds `ovms` there, and `lilbee engine list`
-no longer lists ovms as not installed. When `ovms/lib` sits next to `ovms/bin`, lilbee adds it to
-`LD_LIBRARY_PATH` for the server it starts. Without that folder on the variable, `ovms` fails
-to load `libtbb`. If your `ovms` has another layout, set `LD_LIBRARY_PATH` yourself.
+and take the 2026.4.1 archive from the
+[2026.4.1 release](https://github.com/openvinotoolkit/model_server/releases/tag/v2026.4.1).
+lilbee uses an installed pack first and the `ovms` on `PATH` second. When `ovms/lib` sits next
+to `ovms/bin`, lilbee adds it to `LD_LIBRARY_PATH` for the server it starts. If your `ovms` has
+another layout, set `LD_LIBRARY_PATH` yourself.
 
 lilbee records the engine version as 2026.4.1, the version it was tested with, whatever
 version `ovms` is.

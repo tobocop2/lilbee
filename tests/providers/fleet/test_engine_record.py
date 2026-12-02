@@ -98,6 +98,7 @@ def test_the_platform_tag_gives_the_cell_and_the_floor(
         ("ik_llama_cpp", "ik_llama.cpp"),
         ("llama_cpp", "llama.cpp"),
         ("mlx", "mlx"),
+        ("ovms", "ovms"),
     ],
 )
 def test_the_project_slug_gives_the_engine_name(slug: str, engine: str) -> None:

@@ -593,19 +593,20 @@ def _missing_option(name: EngineName, adapter: EngineAdapter) -> EngineOption:
     """The row of an engine with no installed build: how to get it, its backend, its pack size.
 
     llama.cpp reads the pin of its pack, as its install does: its own record names no backend.
+    An engine that the user installs by hand takes that route when no pack is published.
     """
-    if isinstance(adapter, UserInstalled):
-        return EngineOption(
-            str(name),
-            installed=False,
-            route=InstallRoute.BY_HAND,
-            docs_url=adapter.install_docs_url,
-        )
     host = runnable.session_host()
     pin = LLAMA.pack_pin() if name is EngineName.LLAMA else adapter.pin_record()
     try:
         lock = choice.pin_lock(pin)
     except choice.NoPublishedPackError:
+        if isinstance(adapter, UserInstalled):
+            return EngineOption(
+                str(name),
+                installed=False,
+                route=InstallRoute.BY_HAND,
+                docs_url=adapter.install_docs_url,
+            )
         return EngineOption(str(name), installed=False, route=InstallRoute.NO_PACK)
     except (choice.PinError, OSError):
         return EngineOption(str(name), installed=False)
