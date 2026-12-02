@@ -45,6 +45,8 @@ CHAT_MESSAGE_OVERHEAD_TOKENS = 8
 # display estimator's 4: dense OCR/legal text tokenizes at ~2.5-3 chars per token.
 BUDGET_CHARS_PER_TOKEN = 3
 
+VISION_PAGE_CUT_ERROR = "Vision OCR stopped at the output token limit before the page ended."
+
 
 def is_header_safe(secret: str) -> bool:
     """True when *secret* can travel in an HTTP header: printable ASCII only."""
@@ -332,7 +334,7 @@ class TokenUsage:
 
 @dataclass(frozen=True)
 class ChatResult:
-    """Structured result from a non-streaming chat call.
+    """Structured result from a chat call read to its end.
 
     ``tool_calls`` is empty for an ordinary text answer; ``text`` is empty when
     the model returned only tool calls. ``usage`` carries the backend's token
@@ -344,6 +346,13 @@ class ChatResult:
     tool_calls: tuple[ToolCall, ...]
     finish_reason: FinishReason
     usage: TokenUsage = TokenUsage()
+
+
+def ocr_page_text(result: ChatResult) -> str:
+    """The text of a vision OCR reply; a reply cut at the token limit is a failed page."""
+    if result.finish_reason is FinishReason.LENGTH:
+        raise ProviderError(VISION_PAGE_CUT_ERROR)
+    return result.text
 
 
 @dataclass(frozen=True)

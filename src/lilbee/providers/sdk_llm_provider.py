@@ -35,6 +35,7 @@ from lilbee.providers.base import (
     ToolCall,
     ToolCallDelta,
     byte_token_estimate,
+    ocr_page_text,
     require_role_ref,
 )
 from lilbee.providers.key_check import provider_api_key_in_use
@@ -339,7 +340,7 @@ class SdkLLMProvider(LLMProvider):
             raise ProviderError(
                 f"Vision OCR returned non-text response ({type(result).__name__}).",
             )
-        return result.text
+        return ocr_page_text(result)
 
     def vision_slot_capacity(self) -> int | None:
         """Hosted backends have no local OCR slots; the caller estimates."""

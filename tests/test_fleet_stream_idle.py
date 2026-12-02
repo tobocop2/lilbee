@@ -194,7 +194,7 @@ def _serve(
 _SITES: dict[str, Callable[[LlamaServerClient], Collection[object]]] = {
     "items": lambda client: list(client.chat_stream_items(_MESSAGES)),
     "text": lambda client: list(client.chat(_MESSAGES, stream=True)),
-    "abortable": lambda client: client.chat_abortable(_MESSAGES),
+    "abortable": lambda client: client.chat_abortable(_MESSAGES).text,
 }
 
 

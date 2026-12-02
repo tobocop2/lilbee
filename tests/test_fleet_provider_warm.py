@@ -661,7 +661,7 @@ def _two_replicas(
 def test_a_refused_unchecked_replica_hands_the_request_to_its_sibling() -> None:
     pool, (bad, good) = _two_replicas(CHAT_ON_CPU, CHAT_ON_NPU)
     assert bad.needs_device_check
-    assert provider_mod._call_reserved(pool, lambda c: c.chat_abortable(MESSAGES)) == "hi"
+    assert provider_mod._call_reserved(pool, lambda c: c.chat_abortable(MESSAGES).text) == "hi"
     assert bad.healthy is False
     assert good.needs_device_check is False
     assert bad.in_flight == good.in_flight == 0
@@ -699,7 +699,7 @@ def test_a_lone_refused_replica_gives_the_device_error(streamed: bool) -> None:
 def test_a_refused_replica_hands_a_failover_call_to_its_sibling() -> None:
     """The embed, count and rerank calls retry on a sibling for a refusal as for a dead replica."""
     pool, (bad, good) = _two_replicas(CHAT_ON_CPU, CHAT_ON_NPU)
-    assert provider_mod._call_with_failover(pool, lambda c: c.chat_abortable(MESSAGES)) == "hi"
+    assert provider_mod._call_with_failover(pool, lambda c: c.chat_abortable(MESSAGES).text) == "hi"
     assert bad.healthy is False
     assert good.needs_device_check is False
     pool, _ = _two_replicas(CHAT_ON_CPU, CHAT_ON_CPU)
@@ -713,7 +713,7 @@ def test_a_refused_chat_replica_gives_its_slot_back_before_the_sibling_runs() ->
     seen: list[int] = []
 
     def call(client: LlamaServerClient) -> str:
-        text = client.chat_abortable(MESSAGES)
+        text = client.chat_abortable(MESSAGES).text
         seen.append(bad.in_flight)
         return text
 
@@ -757,7 +757,7 @@ def _vision_pool(clients: list[LlamaServerClient]) -> provider_mod._LivePool:
 def test_a_refused_vision_replica_hands_the_request_to_its_sibling() -> None:
     _, (bad, good) = _two_replicas(CHAT_ON_CPU, CHAT_ON_NPU)
     pool = _vision_pool([bad, good])
-    assert provider_mod._dispatch_vision(pool, lambda c: c.chat_abortable(MESSAGES)) == "hi"
+    assert provider_mod._dispatch_vision(pool, lambda c: c.chat_abortable(MESSAGES).text) == "hi"
     assert bad.healthy is False
     _, refused = _two_replicas(CHAT_ON_CPU, CHAT_ON_CPU)
     with pytest.raises(ProviderError, match="not the NPU"):
