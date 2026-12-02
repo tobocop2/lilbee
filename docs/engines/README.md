@@ -22,7 +22,7 @@ These pages explain the engines:
 | `tei` | `safetensors` | embed, rerank | Linux x86_64: CPU, and NVIDIA (CUDA); macOS on Apple Silicon: Metal | pack | no, opt-in |
 | `mlx` | `mlx` | chat, embed, rerank | Apple Silicon, macOS 14 or newer | pack | yes, on Apple Silicon |
 | `openvino` | `gguf` | chat | Linux x86_64 with an Intel GPU or an Intel NPU | pack | no, opt-in |
-| `ovms` | `openvino` | chat, embed, rerank | Linux x86_64: CPU, Intel GPU, Intel NPU | you install it | no, opt-in |
+| `ovms` | `openvino` | chat, embed, rerank | Linux x86_64: CPU, Intel GPU, Intel NPU | pack | no, opt-in |
 | `lemonade` | `xdna` | chat, embed | AMD XDNA2 NPU, Linux or Windows x86_64 | you install it | no, opt-in |
 
 `auto` chooses only `llama.cpp` and `mlx`. Every other engine is opt-in: it runs only
@@ -76,8 +76,8 @@ OpenVINO Model Server (`ovms`) serves chat, embed and rerank of OpenVINO IR mode
 (`org/repo#openvino`) on the CPU, an Intel GPU or an Intel NPU. It is the one engine
 that offers embed and rerank on the Intel NPU. lilbee offers the NPU target only on a
 computer with an Intel NPU. lilbee has no recorded run of OpenVINO Model Server on any
-device. To install it, see [Install, list and remove engine
-builds](install.md#engines-you-install-yourself).
+device. To install it, run `lilbee engine install ovms`. See [Install an
+engine](install.md#install-an-engine).
 
 Lemonade serves chat and embed models on an AMD XDNA2 NPU, through its `flm` recipe. It
 does not serve rerank, and it does not run GGUF models. On Windows lilbee cannot read the

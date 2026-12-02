@@ -410,7 +410,7 @@ def test_the_install_path_refuses_each_row_that_has_no_pack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     refused = [r for r in COVERAGE_ROWS if r.route is Route.USER_INSTALLED]
-    assert {r.engine for r in refused} == {"ovms", "lemonade"}
+    assert {r.engine for r in refused} == {"lemonade"}
     assert {install_refusal(r, monkeypatch) for r in refused} == {"NoPublishedPackError"}
 
 
@@ -426,6 +426,14 @@ def test_the_install_path_accepts_each_openvino_pack_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rows = [r for r in COVERAGE_ROWS if r.engine == "openvino"]
+    assert {r.route for r in rows} == {Route.PACK}
+    assert {install_refusal(r, monkeypatch) for r in rows} == {""}
+
+
+def test_the_install_path_accepts_each_ovms_pack_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [r for r in COVERAGE_ROWS if r.engine == "ovms"]
     assert {r.route for r in rows} == {Route.PACK}
     assert {install_refusal(r, monkeypatch) for r in rows} == {""}
 
