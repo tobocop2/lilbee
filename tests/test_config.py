@@ -679,13 +679,13 @@ class TestTomlConfigFile:
             c = Config()
             assert c.repeat_penalty == 1.2
 
-    def test_repeat_penalty_defaults_to_one_point_one(self, tmp_path):
-        """Fresh Config defaults repeat_penalty to 1.1 so chat doesn't loop."""
+    def test_repeat_penalty_defaults_to_unset(self, tmp_path):
+        """Fresh Config sends no repeat_penalty, so the model file or the engine decides."""
         env = clean_env()
         env["LILBEE_DATA"] = str(tmp_path)
         with mock.patch.dict(os.environ, env, clear=True):
             c = Config()
-            assert c.repeat_penalty == 1.1
+            assert c.repeat_penalty is None
 
     def test_theme_defaults_to_rose_pine(self, tmp_path):
         """Fresh Config opens in rose-pine; the muted palette is the agreed default.

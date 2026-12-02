@@ -539,7 +539,7 @@ REST `/api/memories` routes operate on the same memories from outside the TUI.
 lilbee is also the retrieval backend for AI coding agents. Wire it into any
 agent that speaks MCP (Claude Code, opencode, Cursor, anything else) and the
 agent calls `lilbee_search` / `lilbee_add` and gets back cited snippets it can
-quote back. Your files, the embeddings, and the index stay on your computer.
+quote back. `lilbee_ask` returns a finished answer with its cited sources in one call. Your files, the embeddings, and the index stay on your computer.
 See the [`lilbee-mcp` skill](../plugins/lilbee/skills/lilbee-mcp/SKILL.md) for the search
 and citation workflow. It teaches an agent to use the MCP tools when connected and the
 [JSON CLI fallback](#json-cli-fallback) below when not.
@@ -941,8 +941,8 @@ key. There are two ways to use cloud models when you want to:
   warning whenever a cloud role is active.
 - **Pair lilbee with a cloud agent over MCP.** lilbee stays the local part:
   your files, the embeddings, the search index. The agent (Claude Code,
-  opencode, anything that speaks MCP) calls `lilbee_search` / `lilbee_add` and
-  gets back cited snippets. See [Agent integration](#agent-integration).
+  opencode, anything that speaks MCP) calls `lilbee_search` / `lilbee_add` / `lilbee_ask` and
+  gets back cited snippets or an answer. See [Agent integration](#agent-integration).
 
 Either way your files and the index never leave the machine; only the queries
 and the snippets the model needs to answer cross the wire when you opt in.

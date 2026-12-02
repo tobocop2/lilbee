@@ -403,6 +403,16 @@ class TestTranslateOptions:
         opts = {"temperature": 0.7, "num_ctx": 4096, "top_k": 40, "repeat_penalty": 1.1}
         assert translate_options(opts, parse_model_ref(raw)) == {"temperature": 0.7}
 
+    @pytest.mark.parametrize("raw", ["openai/gpt-4o", "anthropic/claude-sonnet-4-20250514"])
+    def test_api_ref_drops_min_p(self, raw: str) -> None:
+        """A hosted body has no min_p field, so a per-request min_p never travels."""
+        opts = {"temperature": 0.7, "min_p": 0.5}
+        assert translate_options(opts, parse_model_ref(raw)) == {"temperature": 0.7}
+
+    def test_local_ref_keeps_min_p(self) -> None:
+        opts = {"min_p": 0.5}
+        assert translate_options(opts, parse_model_ref("ollama/llama3.2:1b")) == opts
+
     def test_local_ref_keeps_all_three_local_only_options(self) -> None:
         opts = {"num_ctx": 4096, "top_k": 40, "repeat_penalty": 1.1}
         assert translate_options(opts, parse_model_ref("ollama/llama3.2:1b")) == opts

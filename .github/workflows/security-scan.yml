@@ -80,16 +80,12 @@ jobs:
           # Keep this list mirrored with osv-scanner.toml. Per-ID rationale:
           # - CVE-2025-69872: diskcache pickle serialization; exploiting it needs
           #   write access to the user's own cache dir. No upstream fix yet.
-          # - PYSEC-2022-42969: ReDoS in the unmaintained `py` package 1.11.0
-          #   (py.path.svnwc). Pulled in transitively by pytest-forked>=1.6.0.
-          #   Not reachable from lilbee or pytest-forked. No upstream fix.
           # - PYSEC-2025-183: DISPUTED weak-encryption finding in pyjwt
           #   (CVE-2025-45768). Upstream rejects: HMAC key length is the
           #   application's choice, not the library's; no fixed version. pyjwt
           #   is transitive via mcp; lilbee never imports it.
           ignore-vulns: |
             CVE-2025-69872
-            PYSEC-2022-42969
             PYSEC-2025-183
 
   osv-scan:

@@ -4275,7 +4275,7 @@ class TestRegisterDownloadedModel:
 
 
 class TestRepoHasMmproj:
-    """The mmproj sibling probe: authoritative vision signal, fail-open on errors."""
+    """The mmproj sibling probe: authoritative vision signal; a failed read raises."""
 
     def _patch_model_info(self, monkeypatch: pytest.MonkeyPatch, siblings: list[str]) -> None:
         from types import SimpleNamespace
@@ -4318,7 +4318,7 @@ class TestRepoHasMmproj:
         hf_client.repo_has_mmproj.cache_clear()
         assert hf_client.repo_has_mmproj("org/chat-repo") is False
 
-    def test_fails_open_to_false_on_network_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_network_error_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from lilbee.catalog import hf_client
 
         class _Api:
@@ -4330,7 +4330,65 @@ class TestRepoHasMmproj:
 
         monkeypatch.setattr("huggingface_hub.HfApi", _Api)
         hf_client.repo_has_mmproj.cache_clear()
-        assert hf_client.repo_has_mmproj("org/unreachable") is False
+        with pytest.raises(OSError, match="offline"):
+            hf_client.repo_has_mmproj("org/unreachable")
+
+    def _count_calls(self, monkeypatch: pytest.MonkeyPatch, outcomes: list[object]) -> list[str]:
+        """Patch the Hub client; each call takes the next outcome (an exception is raised)."""
+        calls: list[str] = []
+
+        class _Api:
+            def __init__(self, token: str | None = None) -> None:
+                pass
+
+            def model_info(self, repo: str, timeout: float | None = None) -> object:
+                calls.append(repo)
+                outcome = outcomes.pop(0)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+
+        monkeypatch.setattr("huggingface_hub.HfApi", _Api)
+        return calls
+
+    def test_failed_read_then_good_read_reports_the_projector(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        from lilbee.catalog import hf_client
+
+        vision = SimpleNamespace(siblings=[SimpleNamespace(rfilename="mmproj-model-f16.gguf")])
+        calls = self._count_calls(monkeypatch, [OSError("offline"), vision])
+        hf_client.repo_has_mmproj.cache_clear()
+        with pytest.raises(OSError, match="offline"):
+            hf_client.repo_has_mmproj("org/vl-repo")
+        assert hf_client.repo_has_mmproj("org/vl-repo") is True
+        assert calls == ["org/vl-repo", "org/vl-repo"]
+
+    def test_good_read_with_projector_is_cached(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from lilbee.catalog import hf_client
+
+        vision = SimpleNamespace(siblings=[SimpleNamespace(rfilename="mmproj-model-f16.gguf")])
+        calls = self._count_calls(monkeypatch, [vision, OSError("must not be read")])
+        hf_client.repo_has_mmproj.cache_clear()
+        assert hf_client.repo_has_mmproj("org/vl-repo") is True
+        assert hf_client.repo_has_mmproj("org/vl-repo") is True
+        assert calls == ["org/vl-repo"]
+
+    def test_good_read_without_projector_is_cached(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from lilbee.catalog import hf_client
+
+        text_only = SimpleNamespace(siblings=[SimpleNamespace(rfilename="model-Q4_K_M.gguf")])
+        calls = self._count_calls(monkeypatch, [text_only, OSError("must not be read")])
+        hf_client.repo_has_mmproj.cache_clear()
+        assert hf_client.repo_has_mmproj("org/chat-repo") is False
+        assert hf_client.repo_has_mmproj("org/chat-repo") is False
+        assert calls == ["org/chat-repo"]
 
 
 def _ggml_type_rates() -> dict[str, tuple[int, float]]:

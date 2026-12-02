@@ -22,6 +22,10 @@ PUBLISHED = {
         "96d7a448b522bde5c970767094cb4d8c0e6add596e9ed5f9bb681dfde97e734c",
         14951773,
     ),
+    "lilbee_engine_llama_cpp-1.12032.1-1.openvino-py3-none-manylinux_2_34_x86_64.whl": (
+        "99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c",
+        94297147,
+    ),
     "lilbee_engine_llama_cpp-1.12032.1-3.cpu-py3-none-manylinux_2_34_x86_64.whl": (
         "4c5dfa351e8baa59e99df0b08cf0ec097f97a5c9cdfdf80ebcb5665cfb90770b",
         45856888,
@@ -149,7 +153,12 @@ def test_each_row_has_the_published_sha256_and_size(row: dict[str, object]) -> N
 
 def test_every_llama_row_names_the_release_built_with_the_bumped_helpers() -> None:
     """The release before this one ships gguf-parser v0.27.0 and llama-swap v267."""
-    rows = [r for r in RECORD if str(r["file"]).startswith("lilbee_engine_llama_cpp-")]
+    rows = [
+        r
+        for r in RECORD
+        if str(r["file"]).startswith("lilbee_engine_llama_cpp-")
+        and ".openvino-" not in str(r["file"])
+    ]
     assert len(rows) == 8
     assert {str(r["url"]).rsplit("/", 2)[1] for r in rows} == {"engine-packs-20261121-llama"}
 
@@ -160,3 +169,9 @@ def test_the_mlx_row_is_the_apple_silicon_wheel_of_its_release() -> None:
         "lilbee_engine_mlx-0.32.2-1.metal-py3-none-macosx_14_0_arm64.whl"
     ]
     assert str(rows[0]["url"]).rsplit("/", 2)[1] == "engine-packs-20261127"
+
+
+def test_the_openvino_row_names_the_release_that_holds_its_wheel() -> None:
+    rows = [r for r in RECORD if ".openvino-" in str(r["file"])]
+    assert len(rows) == 1
+    assert str(rows[0]["url"]).rsplit("/", 2)[1] == "engine-packs-20261130-openvino"

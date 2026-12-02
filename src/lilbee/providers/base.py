@@ -91,6 +91,7 @@ class LLMOptions(BaseModel):
     temperature: float | None = None
     top_p: float | None = None
     top_k: int | None = None
+    min_p: float | None = None
     seed: int | None = None
     num_predict: int | None = None
     repeat_penalty: float | None = None

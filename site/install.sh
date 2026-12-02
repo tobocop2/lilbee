@@ -214,7 +214,7 @@ detect_gfx() {
   for dg_props in "${FS_ROOT}"/sys/class/kfd/kfd/topology/nodes/*/properties; do
     [ -r "${dg_props}" ] || continue
     dg_version=$(sed -n 's/^gfx_target_version[[:space:]]*\([0-9][0-9]*\)$/\1/p' "${dg_props}" 2>/dev/null || true)
-    [ -n "${dg_version}" ] && [ "${dg_version}" -gt 0 ] || continue
+    if ! { [ -n "${dg_version}" ] && [ "${dg_version}" -gt 0 ]; }; then continue; fi
     dg_names="${dg_names}$(printf 'gfx%d%x%x' $(( dg_version / 10000 )) $(( dg_version / 100 % 100 )) $(( dg_version % 100 ))) "
   done
   if [ -z "${dg_names}" ]; then echo "-"; else echo "${dg_names}" | tr ' ' '\n' | grep . | sort -u | paste -sd, -; fi
