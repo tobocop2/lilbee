@@ -1093,6 +1093,18 @@ wheels = [
 ]
 
 [[package]]
+name = "ir-measures"
+version = "0.4.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytrec-eval-terrier" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/81/b4/d931aa71a73353cf0b8446b3d7ce9ed789e7fe595778d7e061e86faea28d/ir_measures-0.4.3.tar.gz", hash = "sha256:869a6019efefb02dda8b77ca0f68d6d57b01fe34998a46c76425b9fbb396e827", size = 51224, upload-time = "2025-11-25T17:36:52.06Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/76/62/15199767ad9f1e3f793dec253ba6f662cb36e7197fc647bc844a6ecb99bf/ir_measures-0.4.3-py3-none-any.whl", hash = "sha256:3d8b3b5283e4a77df85f9f6c8a1c2c99a7421b78fa014ef97f2ddab3037d3dcf", size = 61311, upload-time = "2025-11-25T17:36:51.183Z" },
+]
+
+[[package]]
 name = "jinja2"
 version = "3.1.6"
 source = { registry = "https://pypi.org/simple" }
@@ -1394,6 +1406,7 @@ dev = [
     { name = "dumb-pypi" },
     { name = "httpx" },
     { name = "hypothesis" },
+    { name = "ir-measures" },
     { name = "lilbee-engine-llama-cpp" },
     { name = "lz4" },
     { name = "mypy" },
@@ -1472,6 +1485,7 @@ dev = [
     { name = "dumb-pypi", specifier = "==1.15.0" },
     { name = "httpx", specifier = ">=0.27,<1.0" },
     { name = "hypothesis", specifier = ">=6.100" },
+    { name = "ir-measures", specifier = ">=0.4.3" },
     { name = "lilbee-engine-llama-cpp", directory = "packaging/engine-wheel" },
     { name = "lz4", specifier = ">=4.4.5" },
     { name = "mypy", specifier = ">=1.19.1" },
@@ -2901,6 +2915,43 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/5b/42/55c32bb9b12693c092ad250a0e82edb5b31ddeda6eb772de5f308b3804ad/python_multipart-0.0.32.tar.gz", hash = "sha256:be54b7f3fa167bb83e4fcd936b887b708f4e57fe75911c02aebf53efaf8d938e", size = 46881, upload-time = "2026-06-04T16:18:58.647Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e1/04/e8135ebd1ad02c56ec633277529b2602ff99ff634be76cdba5744cf554fd/python_multipart-0.0.32-py3-none-any.whl", hash = "sha256:ff6d3f776f16878c894e52e107296ffc890e913c611b1a4ec6c44e2821fe2e23", size = 30042, upload-time = "2026-06-04T16:18:57.319Z" },
+]
+
+[[package]]
+name = "pytrec-eval-terrier"
+version = "0.5.11"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2b/ea/83ddbb17763272db4322f6d2287cc0183bbf91b9dece6c321758c41136cc/pytrec_eval_terrier-0.5.11.tar.gz", hash = "sha256:37258242d8bc1f8ed47a819c5b176198b1b4871f3c3a5f34349e534f74811924", size = 18665, upload-time = "2026-10-16T13:12:58.708Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/90/f8/cb5f2e29301a036348fb7d8752e6e47f434ade9d967f940aa3618df47a57/pytrec_eval_terrier-0.5.11-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:04cac9e3edecd5b2796ce82bd76e6208c1a24ef6ecc736510637d7a66e9d89c5", size = 140086, upload-time = "2026-10-16T13:14:26.314Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/22/a8f32ffafd82579fd96e9cb59e7beb15524866bdf8692a3ac00f0fbc7596/pytrec_eval_terrier-0.5.11-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c0c122b9a54e2b5466a494e7719c43b6be082b8a34ce4f928e238835d496c277", size = 304048, upload-time = "2026-10-16T13:17:34.87Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/fc/6ceb53dc44c5e5d711541f5b88779a229b8faf0476fbf6e72fea03a3f6d1/pytrec_eval_terrier-0.5.11-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:a3aae99fa92e413fcc60bd0c41581bbd16a3406ac60df74064d10c75dd22ce27", size = 1329610, upload-time = "2026-10-16T13:17:36.244Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/d6/f486a2b0efeada3fbb3ec12deebdb11e4f4c733ab1b3b11cd191a2460e8a/pytrec_eval_terrier-0.5.11-cp311-cp311-win_amd64.whl", hash = "sha256:bb0389ae1ea956adbf9072b5f6429cb1431bca03320c386104827466e20d9f9b", size = 56122, upload-time = "2026-10-16T13:13:59.066Z" },
+    { url = "https://files.pythonhosted.org/packages/04/1c/2bee393f2937cddebd2047c5ee761d3c3e1aeb90f3741f14748d4e03b10b/pytrec_eval_terrier-0.5.11-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:c6f84ed3e2434ae0f6919daba7448f4b3b4f5f2716599321ee15a971c89372aa", size = 140251, upload-time = "2026-10-16T13:13:40.216Z" },
+    { url = "https://files.pythonhosted.org/packages/60/d2/af56ea9f0533b85ebae858014b5d330be689bf6e783f60c2db6aabacb1c0/pytrec_eval_terrier-0.5.11-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:49d471ea922ee0b86b8c4413b0f3669ef193b7df21652acca711b4f325bfa2e5", size = 304737, upload-time = "2026-10-16T13:17:37.741Z" },
+    { url = "https://files.pythonhosted.org/packages/31/35/55048896187fc3c68592eb3e530b5bdc51255209ec0924fb011e4c586ea8/pytrec_eval_terrier-0.5.11-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:f716fab32712efe6cfe5cf61c32fcd98acbac6633388928dc4be9c5aa485cee4", size = 1330188, upload-time = "2026-10-16T13:17:38.881Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/b7/49b73e76cee0035ecda036e3171fe4323b676158e301a08fda022279da2d/pytrec_eval_terrier-0.5.11-cp312-cp312-win_amd64.whl", hash = "sha256:4c89c0eb1cdc5e373d629d5914fff1944aff8158439ab58ad1bf8f7fb2e1eb6f", size = 56189, upload-time = "2026-10-16T13:13:37.961Z" },
+    { url = "https://files.pythonhosted.org/packages/48/dd/48565c62ab446da0244bfda45ccc421ef4463bad84c42d01da6f2f3a332a/pytrec_eval_terrier-0.5.11-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:6d0a7da20656e09c70415a6938d7d00165913c8aca50a3c22658ab1d305f56fa", size = 140261, upload-time = "2026-10-16T13:14:26.413Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/5e/7ac59052eda4909f541aac4500030b305f1c38d2b0ec89bcf93cbbbceec9/pytrec_eval_terrier-0.5.11-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e9954aba9d9fdf5cf6539be511248b10525b3adbfd98bbcfba90b993e5cce7b3", size = 304859, upload-time = "2026-10-16T13:17:40.352Z" },
+    { url = "https://files.pythonhosted.org/packages/68/a2/c3cfb88bdbf56173838be36d8fb5eb274c350e31adf8e51e4ecda33c45fa/pytrec_eval_terrier-0.5.11-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:7587cffb3e88e76ec182c5057cfec0bd1cb7a0add31f3cc72e96aa99c1db218f", size = 1330203, upload-time = "2026-10-16T13:17:41.528Z" },
+    { url = "https://files.pythonhosted.org/packages/10/b2/fa707bd5a6cb9fe1554f258cfa1dd75dc28b242a4aa69cdaea2d4ceb8e4e/pytrec_eval_terrier-0.5.11-cp313-cp313-win_amd64.whl", hash = "sha256:2d16185e64812fed50dd9d69d2bc7c0842c5d96157d64858344007c3ef608366", size = 56185, upload-time = "2026-10-16T13:13:34.299Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/47/8fc8fcdf6e5a821029e5ea7da0f975b757d29141b738ff17a39c36ccba21/pytrec_eval_terrier-0.5.11-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:5fc894b6925667300a9a65d83d8d45bbfb9c3647649a738c4c4d0efff6764d51", size = 140322, upload-time = "2026-10-16T13:14:39.582Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/ba/ae272eacdf43096448ca740fad401c55aee58629e47e5dab65b77f505546/pytrec_eval_terrier-0.5.11-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a5d249bdda4fad4779510cc6a0ad40df4981f8c98fec83a098de71168ab78772", size = 304834, upload-time = "2026-10-16T13:17:42.928Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/26/95f7188fd4a824126cb3944ced3da6790a7911dca78a5b04f6e4909b70c0/pytrec_eval_terrier-0.5.11-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:983373ea37f3b63dba8c463b9bf2e5be1ce2ea423febca5e128b78457017be1d", size = 1330207, upload-time = "2026-10-16T13:17:44.271Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/d2/19345f22bee957d2b59d3e1cb633c820cf5ba6ff1b3f0a045018df2da063/pytrec_eval_terrier-0.5.11-cp314-cp314-win_amd64.whl", hash = "sha256:10a8f74b7e047e13b73ae8ce00c869689be575fc9b2361ae143ddb5cde0ce611", size = 57633, upload-time = "2026-10-16T13:13:25.701Z" },
+    { url = "https://files.pythonhosted.org/packages/20/1f/3f9ff42945371c61231200166c4697d89e6df54b8cb1007d2e84d8b3cd9b/pytrec_eval_terrier-0.5.11-cp314-cp314t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6b67c4e2b3285c92d6223387a7518a235ef5e433b474d483dde054c4dd0fe088", size = 307930, upload-time = "2026-10-16T13:17:45.436Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/bc/617ff12355cfc43b4e6a26a9fd4ca3ccfb4acf5d620820b26e00dd4cd4a8/pytrec_eval_terrier-0.5.11-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:df547e0f313df968f8eb80b898bba3af8d8fe345fff78ef7aadc947ddd64140a", size = 1332663, upload-time = "2026-10-16T13:17:46.822Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/64/9b565de9a129918eac4b943cd8fd2b560a6395f10de3575e72bbf7dc5fbc/pytrec_eval_terrier-0.5.11-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:ecf83c451b56ed5d6ebcb3b186801cc5bacba801e0b28b0de0bc2379865d6445", size = 140377, upload-time = "2026-10-16T13:13:43.101Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/fc/b4268592a30a8db230658bfa61cf644cf774d8c959b3979bfe2c5f901960/pytrec_eval_terrier-0.5.11-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3ccde49137fc16717ca784b1d6d177b21a40f5b4f165dc5325a2d5ef1e00ce5c", size = 306597, upload-time = "2026-10-16T13:17:47.983Z" },
+    { url = "https://files.pythonhosted.org/packages/23/a6/1998ec76a52de65bf50fa2a3c67d23297f3c3314fac04561aee9a4b75c79/pytrec_eval_terrier-0.5.11-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:65c0df9802d4eb30e7b7a928472b11308f22aaca660bcffb7ee49fecb1586cf2", size = 1331521, upload-time = "2026-10-16T13:17:49.099Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/06/4749702d2f7051fce36e9cd2d6d2def3f5f6b8a16aa9b785ff36f127a438/pytrec_eval_terrier-0.5.11-cp315-cp315-win_amd64.whl", hash = "sha256:2de60fe04c2d3afdd69fa8a8e45445c863e27d7ad6dca389bb6d3e10e3319b80", size = 57654, upload-time = "2026-10-16T13:14:13.834Z" },
+    { url = "https://files.pythonhosted.org/packages/94/df/1464a7053a6eca19fcadd6de682c214bbe7c1b181a33b56aab78aa6fcf4e/pytrec_eval_terrier-0.5.11-cp315-cp315t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7e1759bf57acea08b89b1a1b52ec93ac6dc542bed7cf43d21876dd38317f5552", size = 309347, upload-time = "2026-10-16T13:17:50.166Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/42/acd8d7b9128305634174c3b9fc6ff4cacea0f436bbf1f23b38f07cd86928/pytrec_eval_terrier-0.5.11-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:27953e1054868489295cad57bd01a15a7baffd0082e747be7487df403807c5d0", size = 1333489, upload-time = "2026-10-16T13:17:51.264Z" },
 ]
 
 [[package]]

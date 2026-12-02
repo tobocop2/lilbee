@@ -75,6 +75,7 @@ HIDDEN_MARGIN = 20
 HIDDEN_LINE_CHARS = 100
 FLOAT_MARK = "FLOAT SELECTED"
 SPACE = re.compile(r"\s+")
+COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 GOLD_FILE = re.compile(r"^diff --git a/(\S+) b/", re.MULTILINE)
 
 
@@ -272,6 +273,8 @@ def clone_repo(ctx: Context, repo: str) -> Path:
 
 def archive_files(clone: Path, commit: str) -> Iterator[tuple[str, bytes]]:
     """Every regular file of *clone* at *commit* as a path and its bytes."""
+    if not COMMIT_ID.fullmatch(commit):
+        raise ValueError(f"not a full commit id: {commit!r}")
     proc = subprocess.run(
         ["git", "-C", str(clone), "archive", "--format=tar", commit],
         check=True,
@@ -578,6 +581,11 @@ def stage(corpus: Corpus, root: Path, opts: Options) -> Judgments:
     print(
         f"{corpus}: {len(written)} files, {len(judgments.queries)} queries, "
         f"{len(judgments.qrels)} qrels in {root}"
+    )
+    print(
+        f"Copy the contents of {staged}/ into the documents folder of the knowledge base, "
+        "then run `lilbee sync`. Do not `lilbee add` the staged folder: it prefixes every "
+        "source with the folder name and no qrels document matches."
     )
     return judgments
 

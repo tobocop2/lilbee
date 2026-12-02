@@ -158,7 +158,6 @@ class TestWriteRun:
 
 class TestScore:
     def test_mrr10_by_ir_measures(self, tmp_path: Path) -> None:
-        pytest.importorskip("ir_measures")
         queries = [Query("1", "a"), Query("2", "b")]
         # Query 1 finds its passage at rank 1; query 2 at rank 2: MRR@10 is 0.75.
         ranked = {"a": ["7", "999"], "b": ["999", "1000"]}
@@ -246,7 +245,6 @@ class TestCustomQueries:
     def test_main_with_query_and_qrels_files(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        pytest.importorskip("ir_measures")
         queries = tmp_path / "queries.tsv"
         queries.write_text("q1\tfind it\nq2\tother\n", encoding="utf-8")
         qrels = tmp_path / "qrels.tsv"
@@ -273,7 +271,47 @@ class TestCustomQueries:
         assert "rerank MRR@10 1.0000" in capsys.readouterr().out
 
     @pytest.mark.parametrize("flag", ["--queries", "--qrels"])
-    def test_main_refuses_one_file_without_the_other(self, tmp_path: Path, flag: str) -> None:
+    def test_main_refuses_one_file_without_the_other(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        flag: str,
+    ) -> None:
+        monkeypatch.setattr(
+            run_tool, "load_dataset", lambda name: pytest.fail("the dataset is not used")
+        )
         with pytest.raises(SystemExit) as excinfo:
             run_tool.main([str(tmp_path / "runs"), flag, str(tmp_path / "x")])
         assert excinfo.value.code == 2
+        assert "--queries and --qrels go together" in capsys.readouterr().err
+        assert not (tmp_path / "runs").exists()
+
+    def test_check_join_passes_when_one_judged_document_is_found(self, tmp_path: Path) -> None:
+        path = run_tool.write_run(
+            [Query("1", "a")],
+            VEC,
+            lambda q: [_row("pkg/a.py", score=1.0), _row("pkg/b.py", score=0.5)],
+            tmp_path,
+            run_tool.path_id,
+        )
+        run_tool.check_join(path, [Qrel("1", "pkg/b.py", 1, "0"), Qrel("1", "gone.py", 1, "0")])
+
+    def test_main_refuses_a_run_where_no_judged_document_is_found(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        queries = tmp_path / "queries.tsv"
+        queries.write_text("q1\tfind it\n", encoding="utf-8")
+        qrels = tmp_path / "qrels.tsv"
+        qrels.write_text("q1 0 pkg/a.py 1\n", encoding="utf-8")
+        # `lilbee add` of the staged folder prefixes every source with the folder name.
+        monkeypatch.setattr(
+            run_tool, "lilbee_search", lambda q: [_row("staged/pkg/a.py", score=1.0)]
+        )
+        argv = [str(tmp_path / "runs"), "--queries", str(queries), "--qrels", str(qrels)]
+        with pytest.raises(SystemExit) as excinfo:
+            run_tool.main(argv)
+        assert excinfo.value.code == 1
+        error = capsys.readouterr().err
+        assert "none of the 1 judged documents is among the search results" in error
+        assert "`lilbee sync`" in error

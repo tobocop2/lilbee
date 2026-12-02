@@ -141,6 +141,20 @@ def read_qrels(path: Path) -> list[Any]:
     return list(ir_measures.read_trec_qrels(str(path)))
 
 
+def check_join(run_path: Path, qrels: Iterable[Any]) -> None:
+    """Refuse a run in which no judged document is among the found documents."""
+    with gzip.open(run_path, "rt", encoding="utf-8") as fh:
+        found = {line.split()[2] for line in fh}
+    judged = {rel.doc_id for rel in qrels}
+    if judged and not judged & found:
+        raise ValueError(
+            f"none of the {len(judged)} judged documents is among the search results. "
+            "The documents folder must hold the staged files at the same paths: copy the "
+            "contents of staged/ into it and run `lilbee sync`. Do not `lilbee add` the "
+            "staged folder, which prefixes every source with its name."
+        )
+
+
 def score_mrr10(run_path: Path, qrels: Iterable[Any]) -> float:
     """MRR@10 of the gzip run file, scored by ir_measures."""
     import ir_measures
@@ -174,17 +188,24 @@ def main(argv: list[str] | None = None) -> int:
         all_queries: list[Any] = list(dataset.queries_iter())
         all_qrels: Callable[[], Iterable[Any]] = dataset.qrels_iter
         doc_id_of = passage_id
+        join_check = False
     else:
         all_queries = read_queries(args.queries)
         all_qrels = partial(read_qrels, args.qrels)
         doc_id_of = path_id
+        join_check = True
     queries = all_queries[: args.limit]
     args.out_dir.mkdir(parents=True, exist_ok=True)
     for arm in ARMS:
         path = write_run(queries, arm, lilbee_search, args.out_dir, doc_id_of)
         print(f"{path}")
+        ids = {q.query_id for q in queries}
+        if join_check:
+            try:
+                check_join(path, [r for r in all_qrels() if r.query_id in ids])
+            except ValueError as exc:
+                parser.exit(1, f"error: {exc}\n")
         if args.score:
-            ids = {q.query_id for q in queries}
             qrels = [r for r in all_qrels() if r.query_id in ids]
             print(f"{arm.name} MRR@10 {score_mrr10(path, qrels):.4f}")
     return 0

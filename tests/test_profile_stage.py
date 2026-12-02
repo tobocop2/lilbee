@@ -98,7 +98,7 @@ class TestStage:
             ctx.write("x.py", b"2")
 
         monkeypatch.setitem(tool.LOADERS, tool.Corpus.NOTES, loader)
-        with pytest.raises(ValueError, match="appears twice: 'x.py'"):
+        with pytest.raises(ValueError, match=r"appears twice: 'x\.py'"):
             tool.stage(tool.Corpus.NOTES, tmp_path, _options())
 
     @pytest.mark.parametrize("name", ["has space.md", "../out.md", "/abs.md", ""])
@@ -224,6 +224,10 @@ class TestCode:
         assert _lines(tmp_path / "out", "queries.tsv") == ["i1\tThe bug report text"]
         assert _lines(tmp_path / "out", "qrels.tsv") == ["i1 0 owner__name-1.0/pkg/mod.py 1"]
         assert _lines(tmp_path / "out", "strata.tsv") == ["i1\towner/name"]
+
+    def test_a_commit_that_is_not_a_full_id_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="not a full commit id: '--output=x'"):
+            list(tool.archive_files(tmp_path, "--output=x"))
 
     def test_gold_files_in_order_without_repeats(self) -> None:
         patch = "".join(f"diff --git a/{n} b/{n}\n+x\n" for n in ("b.py", "a.py", "b.py"))
@@ -486,7 +490,10 @@ class TestNotes:
             "3 0 D4.md 1",
         ]
         assert _lines(tmp_path, "strata.tsv") == ["1\tdl2019", "2\tdl2020", "3\tdev"]
-        assert f"notes: 6 files, 3 queries, 4 qrels in {tmp_path}" in capsys.readouterr().out
+        printed = capsys.readouterr().out
+        assert f"notes: 6 files, 3 queries, 4 qrels in {tmp_path}" in printed
+        assert f"Copy the contents of {tmp_path / 'staged'}/ into the documents folder" in printed
+        assert "then run `lilbee sync`" in printed
 
     def test_a_query_id_in_two_sets_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
