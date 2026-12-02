@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical
 from textual.content import Content
@@ -14,7 +14,7 @@ from textual.widgets.option_list import Option
 from lilbee.app.engine_service import EngineOption, InstallRoute, saved_engine
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_mark, format_size
-from lilbee.cli.tui.widgets.dialog import Dialog
+from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
 from lilbee.providers.fleet.engines.choice import AUTO
 
 _DETAIL_SEP = " · "
@@ -40,6 +40,11 @@ def state_text(option: EngineOption) -> str:
     if option.download_bytes is None:
         return msg.ENGINE_STATE_NOT_INSTALLED
     return msg.ENGINE_STATE_DOWNLOAD.format(size=format_size(option.download_bytes))
+
+
+def engine_picker_open(app: App[Any]) -> bool:
+    """True while an engine picker is on the screen stack."""
+    return any(isinstance(screen, EnginePickerModal) for screen in app.screen_stack)
 
 
 class EnginePickerModal(Dialog[EngineOption | None]):
@@ -103,7 +108,9 @@ class EnginePickerModal(Dialog[EngineOption | None]):
             yield Static(self._subtitle, id="engine-picker-model", markup=False)
             yield Static(msg.ENGINE_PICKER_NOTE, id="engine-picker-note")
             yield option_list
-            yield Static(msg.ENGINE_PICKER_HINT, id="engine-picker-hint")
+            with DialogFooter(id="engine-picker-footer"):
+                yield Static(msg.ENGINE_PICKER_HINT, id="engine-picker-hint")
+                yield CancelButton()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()

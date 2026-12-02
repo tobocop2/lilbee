@@ -657,7 +657,7 @@ def test_a_pack_install_makes_the_next_read_in_the_process_ask_the_new_parser(
     gguf_meta._METADATA_CACHE.clear()
     gguf_meta._UNANSWERED.clear()
     model = tmp_path / "m.gguf"
-    model.write_bytes(b"x" * 32)
+    model.write_bytes(b"GGUF" + b"x" * 28)
     # Nothing is published, so the first read finds no pack to install.
     assert gguf_meta.read_gguf_metadata(model) is None
     wheel = tmp_path / "given.whl"

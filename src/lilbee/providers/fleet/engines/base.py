@@ -83,9 +83,12 @@ class LaunchRequest:
     flash_attn: str | None = None
     cache_type: str | None = None
     batch_size: int | None = None
+    ubatch_size: int | None = None
     no_mmap: bool = False
     cpu_moe: bool = False
     n_cpu_moe: int | None = None
+    moe_cache_mib: int | None = None
+    cache_reuse: int | None = None
     memory_endpoint: bool = False
     fit_target_mib: tuple[int, ...] = ()
     kv_unified_per_slot: int | None = None
@@ -161,6 +164,11 @@ class RequestProfile:
     """True when the engine reads the ``cache_prompt`` field of a chat body; others never get it."""
     option_names: Mapping[str, str] = field(default_factory=dict)
     """The name this engine reads for a chat option, by lilbee's name; others keep theirs."""
+    applies_file_sampling: bool = True
+    """True when the engine fills a sampling field a request leaves out from the model file.
+
+    When False, the client reads the file's ``general.sampling.*`` values and sends them.
+    """
     takes_seed: bool = False
     """True when the engine reads ``seed``; others never get a seed that lilbee chose."""
     rerank_fields: Mapping[str, Any] = field(default_factory=dict)
@@ -322,8 +330,8 @@ class EngineAdapter(Protocol, Hashable):
         """
         ...
 
-    def runtime_env(self) -> Mapping[str, str]:
-        """Extra environment variables for a spawned engine process."""
+    def runtime_env(self, binary: Path) -> Mapping[str, str]:
+        """Extra environment variables for a spawned engine process running *binary*."""
         ...
 
     def target_env(self, target: RoleTarget, cards: int) -> Mapping[str, str]:
@@ -354,6 +362,26 @@ class SplitChecked(Protocol):
     def check_split(self, model_path: Path, ratio: tuple[int, ...]) -> None:
         """Raise ``SplitRefusedError`` naming why *ratio* cannot launch over its cards."""
         ...
+
+
+@runtime_checkable
+class EncoderPullSized(Protocol):
+    """An engine that sizes an encoder from the Hub's tensor counts, before the model downloads."""
+
+    def estimate_pull_memory(
+        self, parameter_count: Mapping[str, int], config: Mapping[str, Any] | None
+    ) -> MemoryEstimate:
+        """The memory a launch of the repo takes, by the rule ``estimate_memory`` applies."""
+        ...
+
+
+def runs_on_one_card(engine: EngineAdapter) -> bool:
+    """Whether *engine* places a model on one card and never splits it over several.
+
+    An encoder engine sizes a model as one figure with no per-device share, and
+    placement accepts a split only when the estimate gives one share per card.
+    """
+    return isinstance(engine, EncoderPullSized)
 
 
 @runtime_checkable

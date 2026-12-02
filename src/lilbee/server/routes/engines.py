@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import asdict
 from typing import TypeVar
 
 from litestar import delete, get, post, put
@@ -11,25 +12,42 @@ from litestar.connection import ASGIConnection
 from litestar.exceptions import HTTPException
 from litestar.handlers.base import BaseRouteHandler
 from litestar.params import FromPath, FromQuery
+from litestar.response import Stream
 
 import lilbee.app.engine_service as service
+from lilbee.catalog.refs import canonical_ref
 from lilbee.core.config import cfg
 from lilbee.runtime.progress import SseErrorCode
+from lilbee.server.handlers.engines import (
+    EngineInstallRunningError,
+    cancel_engine_install,
+    engine_install_stream,
+    installed_response,
+)
+from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
 from lilbee.server.models import (
     EngineBuildsResponse,
+    EngineChoicesResponse,
     EngineChosenResponse,
     EngineInstallBody,
+    EngineInstallCancelBody,
+    EngineInstallCancelResponse,
     EngineInstalledResponse,
+    EngineOptionResponse,
+    EngineOptionsResponse,
     EnginePreferBody,
     EngineRemovedResponse,
     EngineRoleResponse,
     EngineRolesResponse,
+    EngineRowResponse,
+    EngineRowsResponse,
     EngineUseBody,
 )
 from lilbee.server.route_names import name_damaged_folders, name_routes
 
 _T = TypeVar("_T")
 _HTTP_BAD_REQUEST = 400
+_HTTP_NOT_FOUND = 404
 _HTTP_CONFLICT = 409
 _HTTP_UNPROCESSABLE = 422
 _HTTP_UNAVAILABLE = 503
@@ -82,6 +100,19 @@ async def engine_builds_route() -> EngineBuildsResponse:
     """The engine builds installed beside the models."""
     view = await _call(service.engine_list)
     return EngineBuildsResponse.model_validate(name_damaged_folders(view.payload(), name_routes))
+
+
+@get("/api/engines/options", opt={NO_LIBRARY_KEY: True})
+async def engine_options_route(model: FromQuery[str]) -> EngineOptionsResponse:
+    """The engines a model can run on, for the engine picker. The model is a query parameter."""
+    view = await _call(lambda: service.model_engines(model))
+    return EngineOptionsResponse(
+        model=view.model,
+        format=view.format,
+        saved=view.saved,
+        auto_now=view.auto_now,
+        options=[EngineOptionResponse.model_validate(asdict(row)) for row in view.options],
+    )
 
 
 @delete(
@@ -138,18 +169,73 @@ async def engine_use_route(role: FromPath[str], data: EngineUseBody) -> EngineCh
     return EngineChosenResponse(engine=chosen)
 
 
+@get("/api/engines/choices", opt={NO_LIBRARY_KEY: True})
+async def engine_choices_route() -> EngineChoicesResponse:
+    """The preferred engine and the engine saved for each model."""
+    preferred, models = await _call(service.engine_choices)
+    return EngineChoicesResponse(preferred_engine=preferred, models=models)
+
+
+@get("/api/engines/rows", opt={NO_LIBRARY_KEY: True})
+async def engine_rows_route() -> EngineRowsResponse:
+    """The rows of the engine table: each build, the bundled engine and each missing engine."""
+    rows = await _call(service.engine_rows)
+    return EngineRowsResponse(rows=[EngineRowResponse.model_validate(asdict(row)) for row in rows])
+
+
+@put("/api/engines/models", status_code=200, guards=[_require_engines_enabled])
+async def engine_use_model_route(data: EngineUseBody) -> EngineChosenResponse:
+    """Choose the engine for any model, with no role named.
+
+    Refused unless allow_http_engines is enabled. The engine ``auto`` removes the choice.
+    """
+    chosen = await _call(
+        lambda: service.use(canonical_ref(data.model), data.engine, data.confirm_embed_change)
+    )
+    return EngineChosenResponse(engine=chosen)
+
+
 @post("/api/engines/install", status_code=200, guards=[_require_engines_enabled])
 async def engine_install_route(data: EngineInstallBody) -> EngineInstalledResponse:
     """Install an engine build from its pack. Refused unless allow_http_engines is enabled."""
     built = await _call(lambda: service.install(data.engine))
-    return EngineInstalledResponse(
-        engine=built.engine,
-        version=built.version,
-        backend=built.backend,
-        note=built.note,
-        not_run_on=list(built.not_run_on),
-        engines_folder=str(service.engines_folder()),
-    )
+    return installed_response(built)
+
+
+@post(
+    "/api/engines/install/stream",
+    media_type=SSE_MEDIA_TYPE,
+    status_code=200,
+    guards=[_require_engines_enabled],
+)
+async def engine_install_stream_route(data: EngineInstallBody) -> Stream:
+    """Install an engine build and stream its progress. Refused unless allow_http_engines is on.
+
+    The events are ``progress``, ``retry``, then ``done`` or ``error``. A refusal inside the
+    install arrives as an ``error`` event. Answers 409 while an install of the engine runs.
+    """
+    try:
+        stream = engine_install_stream(data.engine)
+    except EngineInstallRunningError as exc:
+        raise HTTPException(status_code=_HTTP_CONFLICT, detail=str(exc)) from exc
+    return Stream(stream, status_code=200)
+
+
+@post("/api/engines/install/cancel", status_code=200, guards=[_require_engines_enabled])
+async def engine_install_cancel_route(
+    data: EngineInstallCancelBody,
+) -> EngineInstallCancelResponse:
+    """Stop the install of an engine. Refused unless allow_http_engines is enabled.
+
+    The stream of the install ends with a ``done`` event that carries ``cancelled``.
+    Answers 404 when no install of the engine runs.
+    """
+    if not cancel_engine_install(data.engine):
+        raise HTTPException(
+            status_code=_HTTP_NOT_FOUND,
+            detail=f"No install of the engine '{data.engine}' is running",
+        )
+    return EngineInstallCancelResponse(engine=data.engine, cancelling=True)
 
 
 @put("/api/engines/preferred", status_code=200, guards=[_require_engines_enabled])

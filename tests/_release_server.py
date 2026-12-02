@@ -8,8 +8,22 @@ import struct
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import BinaryIO
 
 REDIRECT_PATH = "/old"
+_PACE_PIECE = 64 * 1024
+
+
+def _send_body(out: BinaryIO, body: bytes, pace: float, stop: threading.Event) -> None:
+    """Write *body* at once, or in pieces with *pace* seconds between them."""
+    if not pace:
+        out.write(body)
+        return
+    for at in range(0, len(body), _PACE_PIECE):
+        out.write(body[at : at + _PACE_PIECE])
+        out.flush()
+        if stop.wait(pace):
+            return
 
 
 class ReleaseServer:
@@ -21,6 +35,7 @@ class ReleaseServer:
     sends the first half of the body and then goes quiet on the open socket, so a resume past
     the half gets nothing. Both hold the socket until
     the server stops. ``ignore_range`` answers every request with the whole file and 200.
+    ``pace`` sends the body in 64 KiB pieces and waits that many seconds after each piece.
     """
 
     def __init__(self) -> None:
@@ -33,6 +48,7 @@ class ReleaseServer:
         self.silent_next = 0
         self.stall_next = 0
         self.ignore_range = False
+        self.pace = 0.0
         self.stop = threading.Event()
         self.url = ""
 
@@ -89,7 +105,7 @@ class ReleaseServer:
                     else:
                         owner.stop.wait()
                     return
-                self.wfile.write(body[start:])
+                _send_body(self.wfile, body[start:], owner.pace, owner.stop)
 
         return Handler
 

@@ -35,7 +35,7 @@ classifiers = [
 
 dependencies = [
     "lancedb>=0.40",
-    "xberg>=1.3.8",
+    "xberg>=1.5.4",
     # The engine user-lock protocol leans on release(), is_singleton reentrancy
     # and the SoftFileLock fallback; the ceiling is the line verified against it.
     "filelock>=4.2.9,<4.3",
@@ -49,6 +49,10 @@ dependencies = [
     # 2.24 caches routing on the router class, so each finished app stays alive
     # (litestar-org/litestar#4876); 2.25.0 keeps the cache per router.
     "litestar>=2.25.0",
+    # 0.23.0 is the first release that raises a catchable decode error for a body that is not
+    # UTF-8; older releases raise UnicodeDecodeError, which the framework does not map to a 400
+    # (msgspec/msgspec#714, fixed in msgspec/msgspec#1331).
+    "msgspec>=0.23.0",
     # 0.50.0 is the first release whose startup() exits on a failed lifespan;
     # older releases return, and the serve loop then reads a server never bound.
     "uvicorn>=0.50.0",
@@ -79,8 +83,10 @@ dependencies = [
     "gguf>=0.19",
     # PEP 440 comparison for a profile's min_lilbee; stdlib has none.
     "packaging>=24",
-    # The read side is stdlib tomllib; this is its write half.
+    # The read side is stdlib tomllib. tomli-w writes state.toml and the profile export.
+    # tomlkit writes config.toml and keeps its comments.
     "tomli-w>=1.0",
+    "tomlkit>=0.15.3",
     "cachetools>=7.1.4",
     # gitignore-syntax matching for .lilbeeignore. Already present transitively;
     # the floor is where the non-deprecated "gitignore" pattern factory lands.
@@ -166,6 +172,8 @@ dev = [
     # The crawl tests sign a certificate for a local HTTPS site.
     "cryptography>=44",
     "hypothesis>=6.100",
+    # The TEI wheel check tests decode a real LZ4 block and a real zstd frame.
+    "lz4>=4.4.5",
     "mypy>=1.19.1",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
@@ -174,11 +182,11 @@ dev = [
     "py-spy>=0.4",
     "reportlab>=5.0.0",
     "ruff>=0.15.4",
+    "zstandard>=0.25.0",
     "httpx>=0.27,<1.0",
     "pytest-httpserver>=1.1.5",
     "types-pyyaml>=6.0.12.20250915",
     "pytest-xdist>=3.8.0",
-    "pytest-forked>=1.6.0",
     "pytest-timeout>=2.3",
     # tools/qa/assert_engine_bundle.py reads the import tables of a Windows bundle.
     # Its tests and the `uv run --no-sync` bundle checks in CI run in this group.
@@ -227,6 +235,7 @@ markers = [
     "download_child: opt out of the in-process download stub (drives the real child-process relay)",
     "real_nvidia_smi: opt out of the nvidia-smi seal (the test drives the tool runner itself)",
     "real_windows_registry: opt out of the Windows adapter seal (the test injects its own registry)",
+    "no_mutation_copy: skip under a mutation run, where the tests run in a copy of the tree that lacks the files, signals or time the test needs",
     "fleet_warm_up: the test runs a real fleet warm-up thread and joins it itself",
 ]
 
@@ -333,6 +342,8 @@ extend-immutable-calls = ["litestar.params.Body"]
 "tools/wheel-build/repack_llama_archives.py" = ["S603", "S607"]
 # Invokes the trusted `gh` CLI with fixed args to list the engine pack releases.
 "tools/build_pack_index.py" = ["S603", "S607"]
+# Invokes the trusted `lilbee` CLI with a fixed argv, one call for each query.
+"tools/msmarco_run.py" = ["S603", "S607"]
 "conftest.py" = ["S101"]
 
 [tool.mypy]

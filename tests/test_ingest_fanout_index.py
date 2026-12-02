@@ -1883,9 +1883,10 @@ class TestTheWikiIndex:
         """A sync that rewrites the source row of an unchanged file builds and asks nothing.
 
         The spaCy model is a stand-in pipeline that names one person. A file whose
-        time changed with the same content is rewritten once; a file dated ahead
-        of the clock at every sync. Each rewrite moves the version of the source
-        table, and the pass finds no row stamped since its record.
+        time changed with the same content is rewritten once, and so is a file
+        dated ahead of the clock when its time moves; a sync after that rewrites
+        nothing. Each rewrite moves the version of the source table, and the pass
+        finds no row stamped since its record.
         """
         built = self._counting_factory(monkeypatch)
         monkeypatch.setattr("lilbee.retrieval.concepts.load_spacy_pipeline", lambda: _OneName())
@@ -1918,8 +1919,12 @@ class TestTheWikiIndex:
                     result = await library.sync()
                     assert not (result.added or result.updated or result.removed), step
                     assert result.unchanged == 4, step
-                    # The row was rewritten, so the pass read the rows stamped since its record.
-                    assert Store(cfg).sources_version() != version, step
+                    if step == "nothing":
+                        # A file dated ahead of the clock has its row written once.
+                        assert Store(cfg).sources_version() == version, step
+                    else:
+                        # The row was rewritten, so the pass read the rows stamped since its record.
+                        assert Store(cfg).sources_version() != version, step
                     assert self._record(library).version == Store(cfg).sources_version(), step
                     assert _warnings_of_every_logger(caplog) == fanned, step
                     assert self._asked(built) == asked, step

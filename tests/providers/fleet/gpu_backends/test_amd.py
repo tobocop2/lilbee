@@ -342,3 +342,20 @@ def test_amd_smi_scalar_json_gives_no_rows(raw: str) -> None:
 def test_parse_rocm_smi_skips_non_dict_card_value() -> None:
     """A card whose value is not a dict is skipped."""
     assert _parse_rocm_smi('{"card0": "x"}', frozenset({0})) == {}
+
+
+def test_parse_rocm_smi_skips_cards_not_requested() -> None:
+    raw = '{"card0": {"GPU use (%)": "10"}, "card5": {"GPU use (%)": "99"}}'
+    result = _parse_rocm_smi(raw, frozenset({0}))
+    assert list(result) == [0]
+    assert result[0].utilization_pct == 10
+
+
+def test_parse_rocm_smi_reads_every_card_when_no_indices_are_asked() -> None:
+    raw = '{"card0": {"GPU use (%)": "10"}, "card5": {"GPU use (%)": "99"}}'
+    assert list(_parse_rocm_smi(raw, None)) == [0, 5]
+
+
+def test_parse_amd_smi_reads_every_card_when_no_indices_are_asked() -> None:
+    raw = '[{"gpu": 0, "gfx_activity": 10}, {"gpu": 5, "gfx_activity": 99}]'
+    assert list(_parse_amd_smi(raw, None)) == [0, 5]

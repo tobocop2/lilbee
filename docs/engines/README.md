@@ -20,8 +20,8 @@ These pages explain the engines:
 | `ik_llama.cpp` | `gguf` | chat, embed | Linux x86_64: CPU, and NVIDIA (CUDA) | pack | no, opt-in |
 | `mistral.rs` | `gguf`, `safetensors` | chat, embed, vision | Linux x86_64: CPU, and NVIDIA (CUDA); Windows x86_64: CPU; macOS 15 on Apple Silicon: Metal | pack | no, opt-in |
 | `tei` | `safetensors` | embed, rerank | Linux x86_64: CPU, and NVIDIA (CUDA); macOS on Apple Silicon: Metal | pack | no, opt-in |
-| `mlx` | `mlx` | chat, embed, rerank | Apple Silicon, macOS 14 or newer | no pack is published yet | yes, on Apple Silicon |
-| `openvino` | `gguf` | chat | Linux x86_64 with an Intel GPU or an Intel NPU | no pack is published yet | no, opt-in |
+| `mlx` | `mlx` | chat, embed, rerank | Apple Silicon, macOS 14 or newer | pack | yes, on Apple Silicon |
+| `openvino` | `gguf` | chat | Linux x86_64 with an Intel GPU or an Intel NPU | pack | no, opt-in |
 | `ovms` | `openvino` | chat, embed, rerank | Linux x86_64: CPU, Intel GPU, Intel NPU | you install it | no, opt-in |
 | `lemonade` | `xdna` | chat, embed | AMD XDNA2 NPU, Linux or Windows x86_64 | you install it | no, opt-in |
 
@@ -52,23 +52,25 @@ OpenSSL Toolkit (http://www.openssl.org/) and cryptographic software written by 
 (eay@cryptsoft.com).
 
 TEI (text-embeddings-inference) serves embed and rerank only. On Linux x86_64 it
-uses CUDA on a card of compute capability 7.5 or newer, and the CPU on other hosts.
+uses CUDA on a card of compute capability 7.5 or newer with a driver that offers CUDA 12.8,
+and the CPU on other hosts.
+On a Turing card (compute capability 7.5, for example a T4) TEI runs in float32. It holds
+a float32 model in full, not as float16.
 TEI does not run on Windows.
 
 mlx (mlx-lm) needs Apple Silicon and macOS 14 or newer. It serves chat, embed and rerank.
 Chat runs on mlx-lm's server. Embed and rerank run on lilbee's own server in the same pack,
 for Qwen3-Embedding and Qwen3-Reranker models only. lilbee refuses any other `#mlx` model for
 the embedding or the reranker role, and names the supported family. lilbee loads `#mlx` models
-with it and does not offer it on an older macOS. No pack of mlx is published yet.
+with it and does not offer it on an older macOS.
 
 OpenVINO serves chat on the CPU, an Intel GPU or an Intel NPU. lilbee offers it only on
 Linux x86_64, on a computer with an Intel GPU or an Intel NPU. On the NPU, a role runs
 with one slot and a context of at most 512 tokens. The OpenVINO pack carries the
 OpenVINO runtime, but not the Intel GPU compute runtime or the Intel NPU driver.
 Install those from your distribution or from Intel. The OpenVINO runtime in the pack
-is under Apache-2.0, so no licence step is needed. lilbee does not publish the
-OpenVINO pack yet, so `lilbee engine install openvino` reports that no pack is
-published.
+is under Apache-2.0, so no licence step is needed. To install the pack, run
+`lilbee engine install openvino`. See [Install an engine](install.md#install-an-engine).
 
 OpenVINO Model Server (`ovms`) serves chat, embed and rerank of OpenVINO IR models
 (`org/repo#openvino`) on the CPU, an Intel GPU or an Intel NPU. It is the one engine

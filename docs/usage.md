@@ -197,7 +197,8 @@ tab-complete; `/help` opens the same catalog live.
 |---------|---------|-------------|
 | `/model [name]` | | Switch chat model. No args opens the catalog picker; with a name, switches directly or prompts to download |
 | `/models` | `/m`, `/catalog` | Browse the full model catalog |
-| `/add <path>` | | Add a file or directory to the index (tab-completes paths) |
+| `/add [--ocr MODE] [--ocr-timeout SECONDS] <path>` | | Add a file or directory to the index (tab-completes paths). The options set the OCR mode and the per-page OCR timeout for this add |
+| `/sync [--ocr MODE] [--ocr-timeout SECONDS]` | | Sync the documents directory into the index. The options set the OCR mode and the per-page OCR timeout for this sync |
 | `/crawl [url]` | | Crawl a URL. No args opens a dialog |
 | `/engine [subcommand]` | | Show the engine of each role (`roles`), list the installed builds (`list`), remove one (`remove NAME VERSION BACKEND`), or choose it (`use ROLE MODEL ENGINE`, `prefer ENGINE`); add `--yes` to confirm a change that can make the index vectors unusable |
 | `/preset <subcommand>` | | List, add, edit or remove server presets (edit opens a dialog) |
@@ -538,7 +539,7 @@ REST `/api/memories` routes operate on the same memories from outside the TUI.
 lilbee is also the retrieval backend for AI coding agents. Wire it into any
 agent that speaks MCP (Claude Code, opencode, Cursor, anything else) and the
 agent calls `lilbee_search` / `lilbee_add` and gets back cited snippets it can
-quote back. Your files, the embeddings, and the index stay on your computer.
+quote back. `lilbee_ask` returns a finished answer with its cited sources in one call. Your files, the embeddings, and the index stay on your computer.
 See the [`lilbee-mcp` skill](../plugins/lilbee/skills/lilbee-mcp/SKILL.md) for the search
 and citation workflow. It teaches an agent to use the MCP tools when connected and the
 [JSON CLI fallback](#json-cli-fallback) below when not.
@@ -946,8 +947,8 @@ key. There are two ways to use cloud models when you want to:
   warning whenever a cloud role is active.
 - **Pair lilbee with a cloud agent over MCP.** lilbee stays the local part:
   your files, the embeddings, the search index. The agent (Claude Code,
-  opencode, anything that speaks MCP) calls `lilbee_search` / `lilbee_add` and
-  gets back cited snippets. See [Agent integration](#agent-integration).
+  opencode, anything that speaks MCP) calls `lilbee_search` / `lilbee_add` / `lilbee_ask` and
+  gets back cited snippets or an answer. See [Agent integration](#agent-integration).
 
 Either way your files and the index never leave the machine; only the queries
 and the snippets the model needs to answer cross the wire when you opt in.
@@ -1856,7 +1857,7 @@ cmake --build build -j --target llama-server
 LILBEE_LLAMA_SERVER_PATH=$PWD/build/bin/llama-server lilbee
 ```
 
-lilbee reads the `--help` text of the binary once. It writes an optional flag (`--flash-attn`, `--cache-type-k`, `--cache-type-v`, `--batch-size`, `--ubatch-size`, `--mmproj`, `--n-cpu-moe`, `--cpu-moe`, `--threads`, `--jinja`, `--reasoning-format`, `--no-prefill-assistant`, `--pooling`, `--kv-unified`, `--device`, `--tensor-split`, `--no-context-shift`, `--sse-ping-interval`, `--ctx-checkpoints`, `--cache-ram`) only if the help lists it. For each flag the build lacks, lilbee logs one warning that names the flag and the effect, and the launch continues. The one exception is `--pooling` for a cross-encoder reranker, described below.
+lilbee reads the `--help` text of the binary once. It writes an optional flag (`--flash-attn`, `--cache-type-k`, `--cache-type-v`, `--batch-size`, `--ubatch-size`, `--mmproj`, `--n-cpu-moe`, `--cpu-moe`, `--threads`, `--jinja`, `--reasoning-format`, `--no-prefill-assistant`, `--pooling`, `--kv-unified`, `--device`, `--tensor-split`, `--no-context-shift`, `--sse-ping-interval`, `--ctx-checkpoints`, `--cache-ram`, `--moe-cache-mib`, `--cache-reuse`, `--no-webui`) only if the help lists it. For each flag the build lacks, lilbee logs one warning that names the flag and the effect, and the launch continues. The one exception is `--pooling` for a cross-encoder reranker, described below.
 
 These rules keep the launch safe:
 
@@ -1866,6 +1867,9 @@ These rules keep the launch safe:
 - A build whose help text does not list `--device` or `--tensor-split` gets neither flag. Placement across several GPUs then does not apply to that build.
 - A build whose help text lists `--no-context-shift` starts with context shift off. llama.cpp already starts that way. ik_llama.cpp starts with context shift on, and then cuts a prompt that is longer than the context and can abort in its sampler. With the flag, the server refuses such a prompt with HTTP 400 and stays up.
 - lilbee writes `--sse-ping-interval 30`, so the server sends a keep-alive comment every 30 seconds while it reads a long prompt. The chat client ends a stream that is silent for 120 seconds after the headers. A `LLAMA_ARG_SSE_PING_INTERVAL=-1` in the environment does not turn the comment off, because the flag wins. If the help text does not list the flag, the launch goes without it, and a prompt that takes more than 120 seconds to read ends the stream on that build.
+- Every launch starts with `--no-webui`, so the engine serves no web page on its loopback port. A chat launch also sends `--cache-reuse 256`: when a client resends a long prompt with an edit in the middle, the engine moves the unchanged chunks in its cache and does not process them again. The engine turns this off for a model that cannot shift its cache and for a vision launch.
+- A chat launch on a discrete card with at least one layer on it sends `--ubatch-size 1024`, up from the engine default of 512, so long prompts prefill faster. The memory estimate uses the same value. A chat launch on shared memory keeps the default.
+- When the launch keeps experts in system memory (`cpu_moe` or `n_cpu_moe`) and chat sits on one discrete card with a layer on it, lilbee sends `--moe-cache-mib` with the card memory that the estimate, the other models on the card and the engine fit margin leave free. The engine keeps the most used experts there. The plan counts the cache as memory the chat model holds on the card. No flag is sent when nothing is left, or when the launch has no memory estimate, such as the self-check.
 - The engine keeps idle prompts and context checkpoints in system memory: up to 8 GiB of prompts, and 32 checkpoints a slot, by default. lilbee bounds both. A chat, vision or LLM reranker launch keeps at most 4 checkpoints a slot (`--ctx-checkpoints`), and a prompt cache (`--cache-ram`) of half the system memory that the plan leaves free, shared among those launches, at most 8 GiB each. The room is installed memory less the system reserve and what the loaded models hold, so the same plan writes the same flags every time. An embedding model and a cross-encoder reranker get `--cache-ram 0`. If the plan leaves no room, the model still loads with `--cache-ram 0`, and lilbee logs one warning: a conversation that returns after another one then reprocesses its whole prompt. If the room holds no checkpoint for a model that makes them, lilbee logs one warning that each turn reprocesses the whole conversation, also when the prompt cache stays.
 
 An ik_llama.cpp build does not list `--list-devices`. lilbee then reads the GPU list from the Vulkan loader of the computer. The ik_llama.cpp README lists ROCm, Vulkan and Metal as unsupported, so use a CPU or CUDA build. The CPU build of the commit below answered chat and embed requests from lilbee.
@@ -1980,7 +1984,11 @@ To change it for one run, pass `--ocr auto|all|off` to `lilbee add`,
 `lilbee sync` or `lilbee rebuild`. The `ocr` field on `POST /api/add` and
 `POST /api/sync`, the `ocr` query parameter on `POST /api/add/upload`, and the
 `ocr` argument of the MCP `add` and `sync` tools do the same for one request.
-`LILBEE_OCR` sets it for a process.
+In the chat, `/add` and `/sync` take `--ocr MODE` and `--ocr-timeout SECONDS`
+in front of the path. In Python, `Lilbee.add`, `Lilbee.sync` and
+`Lilbee.rebuild` take the `ocr` and `ocr_timeout` arguments. Each of these
+changes one run and leaves the setting as it was. `LILBEE_OCR` sets it for a
+process.
 
 When `vision_model` is set, the vision model reads the pages. When it is
 empty, Tesseract reads them. There is no Tesseract fallback when the vision

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -117,6 +119,26 @@ class _ByHand(BundledFakeAdapter):
 
     def user_binary(self) -> None:
         return None
+
+    def pin_record(self) -> Mapping[str, Any]:
+        return {**super().pin_record(), "sha256": None}
+
+
+class _ByHandWithPack(_ByHand):
+    """An engine the user can install, for which lilbee also publishes a pack."""
+
+    def pin_record(self) -> Mapping[str, Any]:
+        return BundledFakeAdapter.pin_record(self)
+
+
+def test_an_engine_the_user_installs_that_has_a_pack_is_a_download_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter: Any = _ByHandWithPack()
+    monkeypatch.setitem(choice.ADAPTERS, EngineName.LEMONADE, adapter)
+    row = _rows(GGUF)["lemonade"]
+    assert row.route is engine_service.InstallRoute.DOWNLOAD
+    assert row.offers_download is True
 
 
 def test_an_engine_the_user_installs_is_a_row_with_its_docs_link_and_no_download(

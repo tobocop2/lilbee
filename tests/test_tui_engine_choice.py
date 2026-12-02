@@ -46,7 +46,7 @@ from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval import canary_probe
-from tests._async_wait import wait_until
+from tests._async_wait import subtree_mounted, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat
 from tests._toasts import posted_toasts
 from tests.conformance.fake_adapter import BundledFakeAdapter
@@ -232,6 +232,19 @@ async def test_the_key_e_opens_the_picker_and_saves_the_pick(size: tuple[int, in
         assert await wait_until(
             pilot, lambda: any(t.endswith("uses engine openvino.") for t in _toasts())
         )
+
+
+async def test_the_engine_key_twice_on_the_model_bar_opens_one_picker() -> None:
+    app = _BarApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        button = app.query_one("#model-pick-chat", ModelPickerButton)
+        button.action_pick_engine()
+        button.action_pick_engine()
+        assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+        for _ in range(10):
+            await pilot.pause()
+        assert sum(isinstance(s, EnginePickerModal) for s in app.screen_stack) == 1
 
 
 async def test_a_refused_save_shows_the_refusal_and_keeps_the_live_choice() -> None:
@@ -1243,8 +1256,21 @@ def _default_fleet_view(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: view)
 
 
+def _fleet_rows_are_final(app: LilbeeAppHost) -> bool:
+    """Whether the load that the mount starts has rendered and no later render can follow.
+
+    Every render rebuilds the role rows, so a row that a test focuses before the last render
+    can leave the tree under it.
+    """
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+
+    body = app.query_one(FleetBody)
+    loading = any(worker.node is body and not worker.is_finished for worker in app.workers)
+    return not loading and bool(app.query("#eng-chat")) and subtree_mounted(body)
+
+
 async def _fleet_ready(app: LilbeeAppHost, pilot) -> None:
-    assert await wait_until(pilot, lambda: bool(app.query("#eng-chat")))
+    assert await wait_until(pilot, lambda: _fleet_rows_are_final(app))
 
 
 def _pill_text(app: LilbeeAppHost, selector: str) -> str:
@@ -1260,18 +1286,11 @@ async def test_the_fleet_editor_puts_an_engine_cell_with_the_mark_in_each_role_r
     view = _fleet_view(embed_engine="")
     monkeypatch.setattr("lilbee.cli.tui.widgets.fleet_body.get_placement", lambda: view)
 
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
     from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
 
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement",
-            return_value=_fleet_view(embed_engine=""),
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
+        await _fleet_ready(app, pilot)
         assert _pill_text(app, "#eng-chat") == "■ llama.cpp"
         assert _pill_text(app, "#eng-embed") == msg.ENGINE_NEEDS == "▲ needs an engine"
         assert _pill_text(app, "#eng-vision") == "-"
@@ -1287,17 +1306,9 @@ async def test_the_fleet_editor_puts_an_engine_cell_with_the_mark_in_each_role_r
 
 @pytest.mark.usefixtures("_default_fleet_view")
 async def test_key_e_on_a_role_row_saves_the_pick_and_the_cell_follows() -> None:
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
-
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement", return_value=_fleet_view()
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
-        await pilot.pause()
+        await _fleet_ready(app, pilot)
         app.query_one("#dev-chat-0").focus()
         await pilot.press("e")
         assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
@@ -1310,17 +1321,9 @@ async def test_key_e_on_a_role_row_saves_the_pick_and_the_cell_follows() -> None
 
 @pytest.mark.usefixtures("_default_fleet_view")
 async def test_key_e_on_the_embed_row_saves_the_pick_for_the_embed_model() -> None:
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
-
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement", return_value=_fleet_view()
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
-        await pilot.pause()
+        await _fleet_ready(app, pilot)
         app.query_one("#dev-embed-0").focus()
         await pilot.press("e")
         assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
@@ -1334,8 +1337,6 @@ async def test_key_e_on_the_embed_row_saves_the_pick_for_the_embed_model() -> No
 
 @pytest.mark.usefixtures("_default_fleet_view")
 async def test_a_fleet_row_engine_not_installed_is_saved_after_the_confirm_and_install() -> None:
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
-
     installed: list[str] = []
 
     def install(name: str, _wheel: object = None, **_kw: Any) -> engine_service.InstalledBuild:
@@ -1350,13 +1351,7 @@ async def test_a_fleet_row_engine_not_installed_is_saved_after_the_confirm_and_i
     ]
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement", return_value=_fleet_view()
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
-        await pilot.pause()
+        await _fleet_ready(app, pilot)
         app.query_one("#dev-chat-0").focus()
         with (
             mock.patch.object(engine_service, "engine_options", return_value=options),
@@ -1375,17 +1370,9 @@ async def test_a_fleet_row_engine_not_installed_is_saved_after_the_confirm_and_i
 
 @pytest.mark.usefixtures("_default_fleet_view")
 async def test_key_e_opens_the_picker_of_the_focused_role_row() -> None:
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
-
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement", return_value=_fleet_view()
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
-        await pilot.pause()
+        await _fleet_ready(app, pilot)
         app.query_one("#dev-embed-0").focus()
         await pilot.press("e")
         assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
@@ -1398,13 +1385,7 @@ async def test_preview_shows_the_result_of_an_engine_change() -> None:
 
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement", return_value=_fleet_view()
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
-        await pilot.pause()
+        await _fleet_ready(app, pilot)
         app.query_one("#dev-chat-0").focus()
         await pilot.press("e", "down", "down", "enter")
         assert await wait_until(pilot, lambda: _stored() == {GGUF_REF: "openvino"})
@@ -1422,12 +1403,7 @@ async def test_key_e_off_a_role_row_opens_nothing() -> None:
 
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement", return_value=_fleet_view()
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
+        await _fleet_ready(app, pilot)
         app.query_one("#cmd-preview").focus()
         await pilot.press("e")
         await pilot.pause()
@@ -1440,16 +1416,11 @@ async def test_key_e_off_a_role_row_opens_nothing() -> None:
 
 @pytest.mark.usefixtures("_default_fleet_view")
 async def test_a_press_on_the_engine_cell_opens_the_picker_of_its_role() -> None:
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody, FleetPill
+    from lilbee.cli.tui.widgets.fleet_body import FleetPill
 
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement", return_value=_fleet_view()
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
+        await _fleet_ready(app, pilot)
         app.query_one("#eng-embed", FleetPill).press()
         assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
         assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
@@ -1458,16 +1429,11 @@ async def test_a_press_on_the_engine_cell_opens_the_picker_of_its_role() -> None
 
 @pytest.mark.usefixtures("_default_fleet_view")
 async def test_a_role_with_no_model_says_so_instead_of_opening_the_fleet_picker() -> None:
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody, FleetPill
+    from lilbee.cli.tui.widgets.fleet_body import FleetPill
 
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement", return_value=_fleet_view()
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
+        await _fleet_ready(app, pilot)
         app.query_one("#eng-vision", FleetPill).press()
         assert await wait_until(
             pilot, lambda: msg.ENGINE_NO_MODEL.format(role=WorkerRole.VISION) in _toasts()
@@ -1529,17 +1495,12 @@ async def test_enter_enter_from_model_info_keeps_a_saved_engine() -> None:
 
 @pytest.mark.usefixtures("_default_fleet_view")
 async def test_enter_enter_from_the_fleet_keeps_a_saved_engine() -> None:
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody, FleetPill
+    from lilbee.cli.tui.widgets.fleet_body import FleetPill
 
     cfg.engine_choices = json.dumps({GGUF_REF: "openvino"})
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.fleet_body.get_placement", return_value=_fleet_view()
-        ):
-            await pilot.pause()
-            app.query_one(FleetBody)._load_worker()
-            await _fleet_ready(app, pilot)
+        await _fleet_ready(app, pilot)
         app.query_one("#eng-chat", FleetPill).press()
         await _enter_keeps_the_saved_engine(app, pilot)
 

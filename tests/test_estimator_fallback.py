@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+
+import pytest
+
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.roles import WorkerRole
 
@@ -135,6 +139,94 @@ class TestTheEstimateIsKeyedToTheEngineThatPricesIt:
         monkeypatch.setattr(vram_mod, "engine_build_identity", lambda: "custom:/opt/other")
         vram_mod.estimate_instance_footprint(model, **kwargs)
         assert len(runs) == 2, "a different engine must re-price"
+
+
+class TestAFileRewrittenInsideOneModificationTickIsPricedAgain:
+    @pytest.fixture
+    def runs(self, monkeypatch, tmp_path) -> list[str]:
+        from lilbee.providers.fleet import vram as vram_mod
+
+        vram_mod._cached_footprint.cache_clear()
+        calls: list[str] = []
+
+        def _fake_parser(argv, _path):
+            calls.append("run")
+            return (
+                '{"metadata": {"fileSize": 0},'
+                ' "estimate": {"items": [{"ram": {"uma": 0, "nonuma": 0},'
+                ' "vrams": [{"uma": 1, "nonuma": 1}]}]}}'
+            )
+
+        monkeypatch.setattr(vram_mod, "_run_parser", _fake_parser)
+        monkeypatch.setattr(vram_mod, "resolve_gguf_parser", lambda: tmp_path / "gguf-parser")
+        monkeypatch.setattr(vram_mod, "engine_build_identity", lambda: "wheel:1")
+        return calls
+
+    @staticmethod
+    def _rewrite(path) -> None:
+        stamp = path.stat().st_mtime_ns
+        path.write_bytes(path.read_bytes() + b"-LONGER")
+        os.utime(path, ns=(stamp, stamp))
+        assert path.stat().st_mtime_ns == stamp
+
+    @staticmethod
+    def _rewrite_same_length(path) -> None:
+        stamp = path.stat().st_mtime_ns
+        path.write_bytes(b"X" * path.stat().st_size)
+        os.utime(path, ns=(stamp + 1_000_000_000, stamp + 1_000_000_000))
+
+    def test_the_model_file_by_its_modification_time_alone(self, runs, tmp_path) -> None:
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF")
+        self._price(model)
+        self._rewrite_same_length(model)
+        self._price(model)
+        assert len(runs) == 2
+
+    def test_the_projector_file_by_its_modification_time_alone(self, runs, tmp_path) -> None:
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF")
+        mmproj = tmp_path / "mmproj.gguf"
+        mmproj.write_bytes(b"GGUF")
+        self._price(model, mmproj_path=mmproj)
+        assert len(runs) == 2
+        self._rewrite_same_length(mmproj)
+        self._price(model, mmproj_path=mmproj)
+        assert len(runs) == 3
+
+    @staticmethod
+    def _price(model, **extra):
+        from lilbee.core.config.enums import KvCacheType
+        from lilbee.providers.fleet import vram as vram_mod
+
+        return vram_mod.estimate_instance_footprint(
+            model,
+            ctx=4096,
+            slots=1,
+            gpu_layers=-1,
+            flash_attn=True,
+            kv_cache_type=KvCacheType.F16,
+            **extra,
+        )
+
+    def test_the_model_file(self, runs, tmp_path) -> None:
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF")
+        self._price(model)
+        self._rewrite(model)
+        self._price(model)
+        assert len(runs) == 2
+
+    def test_the_projector_file(self, runs, tmp_path) -> None:
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF")
+        mmproj = tmp_path / "mmproj.gguf"
+        mmproj.write_bytes(b"GGUF")
+        self._price(model, mmproj_path=mmproj)
+        assert len(runs) == 2
+        self._rewrite(mmproj)
+        self._price(model, mmproj_path=mmproj)
+        assert len(runs) == 3
 
 
 class TestTheFloorWhenTheModelFileIsGone:

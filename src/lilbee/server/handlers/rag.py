@@ -19,7 +19,7 @@ from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_pay
 from lilbee.core.results import DocumentResult, group
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.store import ChunkType, EmbeddingEngineChangedError, EmbeddingModelMismatchError
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import ProviderError, ProviderErrorKind, filter_options
 from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval.query.compaction import (
     compaction_due,
@@ -170,6 +170,18 @@ async def ask(
     chunk_type: ChunkType | None = None,
 ) -> AskResponse:
     """One-shot RAG answer. Returns answer and sources."""
+    result = await ask_answer(question, top_k, options, chunk_type)
+    # Cleaning reads the stored web titles, so it runs on a worker too.
+    return await asyncio.to_thread(_ask_response, result)
+
+
+async def ask_answer(
+    question: str,
+    top_k: int = 0,
+    options: dict[str, Any] | None = None,
+    chunk_type: ChunkType | None = None,
+) -> AskResult:
+    """One-shot RAG answer as the searcher returns it, after memory extraction."""
     if not question or not question.strip():
         raise ValueError("question must not be empty")
     opts = _resolve_generation_options(options)
@@ -187,8 +199,7 @@ async def ask(
     # but never from the search-needs-embedder refusal ask_raw returns.
     if not await asyncio.to_thread(searcher.search_unavailable):
         await _store_extracted_memories(question, result.answer)
-    # Cleaning reads the stored web titles, so it runs on a worker too.
-    return await asyncio.to_thread(_ask_response, result)
+    return result
 
 
 def _ask_response(result: AskResult) -> AskResponse:
@@ -1098,7 +1109,7 @@ def _build_canonical_request(
     messages: list[ChatMessage], options: dict[str, Any] | None
 ) -> CanonicalChatRequest:
     """Convert a wire-shaped message list to a no-tools ``CanonicalChatRequest``."""
-    opts = _resolve_generation_options(options) or cfg.generation_options() or {}
+    opts = filter_options(options or {})
     system, chat_msgs = _split_system(messages)
     return CanonicalChatRequest(
         model=cfg.chat_model,
@@ -1110,7 +1121,12 @@ def _build_canonical_request(
         temperature=opts.get("temperature"),
         top_p=opts.get("top_p"),
         top_k=opts.get("top_k"),
+        min_p=opts.get("min_p"),
+        repeat_penalty=opts.get("repeat_penalty"),
         max_tokens=opts.get("num_predict"),
+        seed=opts.get("seed"),
+        frequency_penalty=opts.get("frequency_penalty"),
+        presence_penalty=opts.get("presence_penalty"),
         stop=opts.get("stop"),
     )
 

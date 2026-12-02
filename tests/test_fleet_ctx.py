@@ -353,3 +353,28 @@ class TestTheFitChargesWhatTheLaunchRuns:
         _fit(Path("/m.gguf"), expert_offload=("blk.*ffn.*exps.*=CPU",))
         assert seen, "the fit never called the estimator"
         assert all(kw["expert_offload"] == ("blk.*ffn.*exps.*=CPU",) for kw in seen)
+
+
+class TestSplitFitMicroBatch:
+    @staticmethod
+    def _sent(monkeypatch, gpu_layers: int) -> set[int | None]:
+        sent: set[int | None] = set()
+
+        def fake(_model_path: Path, **kw: object) -> GgufVramEstimate:
+            sent.add(kw.get("ubatch_size"))  # type: ignore[arg-type]
+            return GgufVramEstimate(
+                vram_bytes=1, ram_bytes=0, unified_bytes=0, per_device_vram=(1, 1, 1)
+            )
+
+        monkeypatch.setattr(ctx_mod, "chat_ctx_ceiling", lambda _m, _p: 8192)
+        monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", fake)
+        _fit(Path("/m.gguf"), gpu_layers=gpu_layers)
+        return sent
+
+    def test_the_fit_sends_the_micro_batch_for_layers_on_the_cards(self, monkeypatch) -> None:
+        assert self._sent(monkeypatch, -1) == {1024}
+
+    def test_the_fit_keeps_the_engine_micro_batch_with_no_layer_on_the_cards(
+        self, monkeypatch
+    ) -> None:
+        assert self._sent(monkeypatch, 0) == {None}

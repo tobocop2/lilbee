@@ -28,7 +28,7 @@ from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.warm_progress import WarmPhase
 from lilbee.runtime.cancellation import TaskCancelledError
-from lilbee.server.handlers import _chat_status
+from lilbee.server.handlers import chat_readiness
 
 REPLIES = Path(__file__).parent / "fixtures" / "lemonade"
 MODEL_ID = "chat-0"
@@ -417,7 +417,7 @@ def test_d1_a_cpu_device_unloads_the_upstream_and_the_role_serves_nothing(
     provider._warm_chat_role([client])
     assert UNLOAD in asked
     assert provider.role_ready(WorkerRole.CHAT) is False
-    status, error = _chat_status(provider)
+    status, error = chat_readiness(provider)
     assert status == "error"
     assert error is not None
     assert CPU_REFUSAL in error
@@ -781,4 +781,4 @@ def test_d1_a_later_good_warm_clears_the_error_of_an_unreadable_health_reply(
     assert second is not None
     assert second.phase is WarmPhase.READY
     assert provider._warm_errors == {}
-    assert _chat_status(provider) == ("ready", None)
+    assert chat_readiness(provider) == ("ready", None)

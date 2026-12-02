@@ -23,10 +23,8 @@ _GRANDCHILD_EXIT_WAIT_S = 5.0
 _GRANDCHILD_POLL_S = 0.05
 _GRANDCHILD_SLEEP_S = 600
 _CHILD_START_LIMIT_S = 5.0
-# Coverage flags and the suite's own test paths are irrelevant to the toy suite. --forked moves
-# the test into a child process, so the child dies and the xdist worker does not; the worker is
-# what is under test.
-_DROPPED_WORD_PREFIXES = ("--cov", "--forked", "tests/")
+# Coverage flags and the suite's own test paths are irrelevant to the toy suite.
+_DROPPED_WORD_PREFIXES = ("--cov", "tests/")
 _RULE_LINE = re.compile(r"^([A-Za-z][\w.-]*):(?!=)")
 _CHILD_ENV_PREFIXES = ("PYTEST_", "COV_CORE_")
 _PYTEST_WORD = "pytest"
@@ -192,9 +190,7 @@ _XDIST_TARGETS = _xdist_targets()
 
 
 def test_the_makefile_has_xdist_targets_to_check() -> None:
-    assert {"test", "test-ci", "test-ci-forked", "test-ci-split", "test-ci-split#2"} <= set(
-        _XDIST_TARGETS
-    )
+    assert {"test", "test-ci", "test-ci-split", "test-ci-split#2"} <= set(_XDIST_TARGETS)
     assert "test-ci-serial" not in _XDIST_TARGETS
 
 

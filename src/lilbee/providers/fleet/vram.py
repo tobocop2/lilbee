@@ -18,6 +18,7 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import FLAG_BATCH_SIZE, FLAG_UBATCH_SIZE
 from lilbee.providers.fleet.binary import resolve_gguf_parser
 from lilbee.providers.fleet.proc import run_bounded
+from lilbee.providers.gguf_meta import starts_with_gguf_magic
 
 # gguf-parser CLI flags (the batch flags are shared with the llama-server argv builder).
 _FLAG_PATH = "--path"
@@ -171,6 +172,7 @@ def estimate_instance_footprint(
     mmproj_path: Path | None = None,
     tensor_split: tuple[int, ...] = (),
     batch_size: int | None = None,
+    ubatch_size: int | None = None,
     expert_offload: tuple[str, ...] = (),
 ) -> GgufVramEstimate:
     """gguf-parser's UMA-aware footprint for one llama-server instance.
@@ -179,7 +181,8 @@ def estimate_instance_footprint(
     with) so gguf-parser reports the real per-device breakdown; without it the
     estimate is single-device and the per-GPU peak that actually OOMs is invisible.
     Pass *batch_size* when the launch raises ``--batch-size``/``--ubatch-size``
-    (pooled embed/rerank), so the compute-buffer estimate matches the launch.
+    (pooled embed/rerank), so the compute-buffer estimate matches the launch. Pass
+    *ubatch_size* when the launch raises only ``--ubatch-size`` (chat on a discrete card).
 
     With an *mmproj_path* the discrete-GPU number is corrected: gguf-parser's
     nonuma merge overcharges a multimodal projector by roughly 10 GiB of compute
@@ -189,19 +192,24 @@ def estimate_instance_footprint(
     """
 
     def run(mmproj: Path | None) -> GgufVramEstimate:
+        model_stat = model_path.stat()
+        mmproj_stat = mmproj.stat() if mmproj is not None else None
         return _cached_footprint(
             engine_build_identity(),
             str(model_path),
-            model_path.stat().st_mtime_ns,
+            model_stat.st_mtime_ns,
+            model_stat.st_size,
             ctx,
             slots,
             gpu_layers,
             flash_attn,
             kv_cache_type.value,
             str(mmproj) if mmproj is not None else None,
-            mmproj.stat().st_mtime_ns if mmproj is not None else 0,
+            mmproj_stat.st_mtime_ns if mmproj_stat is not None else 0,
+            mmproj_stat.st_size if mmproj_stat is not None else 0,
             tensor_split,
             batch_size,
+            ubatch_size,
             expert_offload,
         )
 
@@ -253,6 +261,7 @@ def _cached_footprint(
     _engine_id: str,
     path_str: str,
     _mtime_ns: int,
+    _size: int,
     ctx: int,
     slots: int,
     gpu_layers: int,
@@ -260,14 +269,16 @@ def _cached_footprint(
     kv_cache_type: str,
     mmproj: str | None,
     _mmproj_mtime_ns: int,
+    _mmproj_size: int,
     tensor_split: tuple[int, ...],
     batch_size: int | None,
+    ubatch_size: int | None,
     expert_offload: tuple[str, ...],
 ) -> GgufVramEstimate:
-    """Memoised gguf-parser run keyed on engine + path + mtime + sizing.
+    """Memoised gguf-parser run keyed on engine + path + mtime + file size + sizing.
 
-    The mtime and engine args participate in the cache key only; a re-pulled file
-    at the same path invalidates automatically because its mtime changes, and a
+    The mtime, size and engine args participate in the cache key only; a re-pulled file
+    at the same path invalidates automatically because its mtime or size changes, and a
     swapped engine invalidates because its build identity does.
     """
     argv = estimator_argv(
@@ -280,6 +291,7 @@ def _cached_footprint(
         mmproj=mmproj,
         tensor_split=tensor_split,
         batch_size=batch_size,
+        ubatch_size=ubatch_size,
         expert_offload=expert_offload,
     )
     return _parse_estimate(
@@ -300,6 +312,7 @@ def estimator_argv(
     mmproj: str | None,
     tensor_split: tuple[int, ...],
     batch_size: int | None,
+    ubatch_size: int | None = None,
     expert_offload: tuple[str, ...] = (),
 ) -> list[str]:
     """The gguf-parser command line for one instance's sizing parameters.
@@ -337,6 +350,8 @@ def estimator_argv(
         # Pooled embed/rerank launch with --batch-size/--ubatch-size raised to the
         # context; the default ubatch (512) would under-estimate their compute buffer.
         argv += [FLAG_BATCH_SIZE, str(batch_size), FLAG_UBATCH_SIZE, str(batch_size)]
+    elif ubatch_size is not None:
+        argv += [FLAG_UBATCH_SIZE, str(ubatch_size)]
     if tensor_split:
         # The split proportions are gguf-parser's only signal for the device count,
         # so it returns one ``vrams[]`` entry per GPU instead of a single total.
@@ -360,7 +375,16 @@ def estimator_argv(
 
 
 def _run_parser(argv: list[str], path_str: str) -> str:
-    """Run gguf-parser, returning its JSON stdout or a user-facing error."""
+    """Run gguf-parser, returning its JSON stdout or a user-facing error.
+
+    Every spawn in this module comes through here, so a file that is not a GGUF (a saved
+    login page, a truncated download) is named as such and no parser runs.
+    """
+    if not starts_with_gguf_magic(Path(path_str)):
+        raise ProviderError(
+            f"Could not size the model '{path_str}': it is not a GGUF file.",
+            kind=ProviderErrorKind.BAD_REQUEST,
+        )
     failed = ProviderError(
         f"Could not size the model '{path_str}': the memory estimator failed to run.",
         kind=ProviderErrorKind.SERVER,
@@ -378,13 +402,14 @@ def _run_parser(argv: list[str], path_str: str) -> str:
 
 def repacked_weight_bytes(model_path: Path) -> int:
     """Bytes of the weights the llama.cpp CPU build copies into its repacked layout."""
+    stat = model_path.stat()
     return _cached_repacked_bytes(
-        engine_build_identity(), str(model_path), model_path.stat().st_mtime_ns
+        engine_build_identity(), str(model_path), stat.st_mtime_ns, stat.st_size
     )
 
 
 @lru_cache(maxsize=_CACHE_SIZE)
-def _cached_repacked_bytes(_engine_id: str, path_str: str, _mtime_ns: int) -> int:
+def _cached_repacked_bytes(_engine_id: str, path_str: str, _mtime_ns: int, _size: int) -> int:
     """Memoised sum of the matrix tensors that have a repacked CPU layout."""
     from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
 
@@ -424,8 +449,9 @@ class AttentionShape:
 
 def attention_shape(model_path: Path) -> AttentionShape | None:
     """Head counts and vocabulary size of a GGUF file; None when the header lacks either."""
+    stat = model_path.stat()
     return _cached_attention_shape(
-        engine_build_identity(), str(model_path), model_path.stat().st_mtime_ns
+        engine_build_identity(), str(model_path), stat.st_mtime_ns, stat.st_size
     )
 
 
@@ -461,7 +487,7 @@ def _layer_maximum(value: object) -> tuple[int, bool] | None:
 
 @lru_cache(maxsize=_CACHE_SIZE)
 def _cached_attention_shape(
-    _engine_id: str, path_str: str, _mtime_ns: int
+    _engine_id: str, path_str: str, _mtime_ns: int, _size: int
 ) -> AttentionShape | None:
     """Memoised head counts and vocabulary length from the raw header."""
     argv = [str(resolve_gguf_parser()), _FLAG_PATH, path_str, _FLAG_RAW]

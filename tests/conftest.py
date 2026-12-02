@@ -13,6 +13,7 @@ import time
 import warnings
 from collections.abc import Callable, Generator, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from unittest import mock
@@ -26,6 +27,7 @@ from PIL import Image, ImageDraw
 
 import tests._suite_data_root  # noqa: F401  # must run before lilbee and huggingface_hub load
 from tests import _stated_sizes as stated_sizes_module
+from tests._clock import FrozenClock
 
 # Opt tests out of the per-role catalog-task validator at import time so
 # the many ``cfg.chat_model = "test-model"``-style fixtures don't trip
@@ -73,7 +75,7 @@ SDK_DIST = "liter-llm"
 _PRISTINE_EXTRACT_DOCUMENT = _xberg_extract.extract_document
 _PRISTINE_AEXTRACT_DOCUMENT = _xberg_extract.aextract_document
 # Stack-dump watchdog for wedged tests (opt-in via LILBEE_TEST_HANG_DUMP_S).
-pytest_plugins = ["tests._hang_watchdog", "pytester"]
+pytest_plugins = ["tests._hang_watchdog", "tests._adapters_order", "pytester"]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -162,6 +164,16 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip each ``no_mutation_copy`` test when the run belongs to a mutation tool."""
+    if "MUTANT_UNDER_TEST" not in os.environ:
+        return
+    skip = pytest.mark.skip(reason="cannot run inside the copy of the tree a mutation run tests")
+    for item in items:
+        if item.get_closest_marker("no_mutation_copy"):
+            item.add_marker(skip)
+
+
 def pytest_collection_finish() -> None:
     """Freeze the objects of import and collection, which live until the session ends."""
     gc.collect()
@@ -174,6 +186,31 @@ def stated_sizes(monkeypatch) -> Generator[None]:
     stated_sizes_module.install(monkeypatch)
     yield
     stated_sizes_module.uninstall()
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch) -> Callable[[datetime], None]:
+    """Fix the clock the date ranges read at the instant given."""
+    from lilbee.runtime import temporal
+
+    def freeze(instant: datetime) -> None:
+        monkeypatch.setattr(FrozenClock, "frozen", instant)
+        monkeypatch.setattr(temporal, "datetime", FrozenClock)
+
+    return freeze
+
+
+@pytest.fixture
+def process_zone(monkeypatch) -> Generator[Callable[[str], None]]:
+    """Set the process zone from a POSIX TZ string; restore it afterwards."""
+
+    def use(spec: str) -> None:
+        monkeypatch.setenv("TZ", spec)
+        time.tzset()
+
+    yield use
+    monkeypatch.undo()
+    time.tzset()
 
 
 CALLER_THREAD = "work-order-caller"
@@ -240,9 +277,11 @@ def _fresh_nvidia_probes() -> Generator[None]:
     probes = (nvidia._cache, nvidia._cards_probe, nvidia._compute_probe, nvidia._cuda_probe)
     for probe in probes:
         probe.reset()
+    nvidia.address_map.reset()
     yield
     for probe in probes:
         probe.reset()
+    nvidia.address_map.reset()
 
 
 @pytest.fixture(autouse=True)

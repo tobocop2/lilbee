@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar, cast
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
 
 from lilbee.app.agent_configs.document import AgentClient, AgentSurface, ConfigFormat
+from lilbee.app.engine_service import EngineState, InstallRoute
 from lilbee.app.models import ModelEntry
 from lilbee.app.placement import PlacementRefusal
 from lilbee.app.profiles import (
@@ -210,6 +211,8 @@ class CleanedChunk(BaseModel):
     # the source isn't resolvable as a vault file. Clients use this to open
     # the source in a native editor instead of fetching ``/api/source``.
     vault_path: str | None = None
+    title: str | None = None
+    """The document title stored with the chunk; null when none was stored."""
     # Set only on recalled-memory sources (``source`` is ``memory:<id>``), so
     # clients can mark them as memory and link them to ``GET /api/memories``.
     memory_id: str | None = None
@@ -372,6 +375,10 @@ class HealthResponse(BaseModel):
     chat_prefill_total: int | None = None
     """Prompt tokens the in-flight chat prefill will process in total. None when
     no prefill is running."""
+    embed_engine: str | None = None
+    """The engine that serves the embedding model; null when no embedding model is set."""
+    embed_ready: bool = False
+    """True once the embedding engine is loaded; independent of ``chat_ready``."""
     embed_token_cap: int | None = None
     """Tokens the embedding engine truncates one input to. The chunker bounds its
     budget to this, so it is the largest chunk that reaches the index whole. None
@@ -605,6 +612,30 @@ class ModelsShowResponse(BaseModel):
     model_config = {"extra": "allow"}
 
 
+class EngineOptionResponse(BaseModel):
+    """One engine a model can run on, or ``auto``, and how to get it when it has no build."""
+
+    name: str
+    installed: bool
+    bundled: bool
+    backend: str
+    download_bytes: int | None
+    route: InstallRoute
+    docs_url: str
+
+
+class FormatEngineResponse(BaseModel):
+    """The engine of one format of a catalog row.
+
+    ``engine`` runs the format now, or is null when no engine loads it. ``missing`` is the
+    engine to install first, or null when the engine is installed or none loads the format.
+    """
+
+    format: str
+    engine: str | None
+    missing: EngineOptionResponse | None
+
+
 class CatalogEntryResponse(BaseModel):
     """A single model in the catalog browser.
 
@@ -635,6 +666,8 @@ class CatalogEntryResponse(BaseModel):
     safety_stripped: bool = False
     formats: list[str] = Field(default_factory=lambda: [ModelFormat.GGUF.value])
     """The weight formats this host can run for the row; a pull takes one of them."""
+    format_engines: list[FormatEngineResponse] = Field(default_factory=list)
+    """The engine of each of ``formats``; empty for a hosted row, which has no format."""
     provider: str = ""
     key_status: KeyStatus | None = None
 
@@ -1240,6 +1273,41 @@ class EngineChosenResponse(BaseModel):
     engine: str
 
 
+class EngineRowResponse(BaseModel):
+    """One row of the engine table: a build, the bundled engine, a user install or a download."""
+
+    engine: str
+    state: EngineState
+    version: str
+    backend: str
+    download_bytes: int | None
+    size_bytes: int | None
+    roles: list[str]
+
+
+class EngineRowsResponse(BaseModel):
+    """Response for the rows of the engine table."""
+
+    rows: list[EngineRowResponse]
+
+
+class EngineChoicesResponse(BaseModel):
+    """Response for the stored engine choices: the preferred engine and the engine per model."""
+
+    preferred_engine: str
+    models: dict[str, str]
+
+
+class EngineOptionsResponse(BaseModel):
+    """Response for the engines a model can run on."""
+
+    model: str
+    format: str
+    saved: str | None
+    auto_now: str | None
+    options: list[EngineOptionResponse]
+
+
 WHEEL_CLI_ONLY = "The wheel option works only with the lilbee engine install command."
 
 
@@ -1288,6 +1356,19 @@ class EngineInstalledResponse(BaseModel):
     note: str = ""
     not_run_on: list[str] = []
     engines_folder: str
+
+
+class EngineInstallCancelBody(BaseModel):
+    """Request body for stopping the install of one engine."""
+
+    engine: str
+
+
+class EngineInstallCancelResponse(BaseModel):
+    """Answer of the install cancel: the install stops, and its stream ends with ``done``."""
+
+    engine: str
+    cancelling: bool
 
 
 class PresetAddBody(BaseModel):

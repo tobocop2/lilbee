@@ -3849,6 +3849,94 @@ class TestStatShortCircuit:
         assert plan.stat_backfills[0].record["filename"] == "touched.txt"
         assert plan.stat_backfills[0].stat.mtime_ns == f.stat().st_mtime_ns
 
+    _ONE_DAY_NS = 86_400 * 1_000_000_000
+
+    def _future_dated(self, directory: Path, name: str, content: str) -> tuple[Path, dict]:
+        """A tracked file dated a day ahead of the clock, with the record a prior sync wrote."""
+        import os
+        import time
+
+        from lilbee.data.ingest import file_hash
+
+        f = directory / name
+        f.write_text(content, encoding="utf-8")
+        future_ns = time.time_ns() + self._ONE_DAY_NS
+        os.utime(f, ns=(future_ns, future_ns))
+        record = self._record(name, file_hash(f), f)
+        record["stat_captured_ns"] = time.time_ns()  # the prior sync ran before the mtime
+        return f, record
+
+    def test_unchanged_future_dated_file_is_not_rewritten(self, isolated_env, monkeypatch):
+        from lilbee.data.ingest import file_hash, pipeline
+
+        f, record = self._future_dated(isolated_env, "future.txt", "future content")
+
+        hash_calls: list[Path] = []
+
+        def _counting_hash(path: Path) -> str:
+            hash_calls.append(path)
+            return file_hash(path)
+
+        monkeypatch.setattr(pipeline, "file_hash", _counting_hash)
+        plan = pipeline._plan_file_changes({"future.txt": f}, {"future.txt": record}, cancel=None)
+        # The hash still runs: a stat match cannot clear a mtime ahead of the clock.
+        assert hash_calls == [f]
+        assert plan.unchanged == 1
+        assert plan.files_to_process == []
+        # A fresh capture still predates the mtime, so a write could not arm the skip.
+        assert plan.stat_backfills == []
+
+    def test_edited_future_dated_file_is_still_processed(self, isolated_env):
+        import os
+
+        from lilbee.data.ingest import pipeline
+
+        f, record = self._future_dated(isolated_env, "future.txt", "future content")
+        st = f.stat()
+        f.write_text("edited content", encoding="utf-8")  # same size, same restored mtime
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        assert f.stat().st_size == record["size_bytes"]
+
+        plan = pipeline._plan_file_changes({"future.txt": f}, {"future.txt": record}, cancel=None)
+        assert [item.name for item in plan.files_to_process] == ["future.txt"]
+        assert plan.updated == {"future.txt": None}
+        assert plan.unchanged == 0
+
+    def test_future_dated_file_is_written_once_the_clock_passes_its_mtime(
+        self, isolated_env, monkeypatch
+    ):
+        import time
+
+        from lilbee.data.ingest import pipeline
+
+        f, record = self._future_dated(isolated_env, "future.txt", "future content")
+        mtime_ns = f.stat().st_mtime_ns
+
+        def _plan_at(clock_ns: int):
+            monkeypatch.setattr(time, "time_ns", lambda: clock_ns)
+            return pipeline._plan_file_changes(
+                {"future.txt": f}, {"future.txt": record}, cancel=None
+            )
+
+        # Before the clock reaches the mtime, and at the very tick, no write can arm the skip.
+        assert _plan_at(mtime_ns - 1).stat_backfills == []
+        assert _plan_at(mtime_ns).stat_backfills == []
+        # One tick later the capture is newer than the mtime: write once.
+        plan = _plan_at(mtime_ns + 1)
+        assert plan.unchanged == 1
+        assert [b.stat.captured_ns for b in plan.stat_backfills] == [mtime_ns + 1]
+        # The written row then skips the hash and queues nothing.
+        stat = plan.stat_backfills[0].stat
+        record.update(
+            size_bytes=stat.size_bytes,
+            mtime_ns=stat.mtime_ns,
+            stat_captured_ns=stat.captured_ns,
+        )
+        monkeypatch.setattr(pipeline, "file_hash", lambda path: pytest.fail("hashed"))
+        plan = _plan_at(mtime_ns + 5)
+        assert plan.unchanged == 1
+        assert plan.stat_backfills == []
+
     def test_missing_stat_fields_backfill(self, isolated_env):
         from lilbee.data.ingest import file_hash, pipeline
 
@@ -3943,6 +4031,40 @@ class TestStatShortCircuit:
         backfills = mock_svc.store.update_source_stats.call_args.args[0]
         assert backfills[0].record["filename"] == "legacy.txt"
         assert backfills[0].stat.size_bytes == f.stat().st_size
+
+    async def test_second_sync_of_a_future_dated_file_writes_no_stat(self, isolated_env, mock_svc):
+        import os
+        import time
+
+        from lilbee.data.ingest import file_hash, sync
+
+        f = isolated_env / "future.txt"
+        f.write_text("future content", encoding="utf-8")
+        future_ns = time.time_ns() + 86_400 * 1_000_000_000
+        os.utime(f, ns=(future_ns, future_ns))
+        st = f.stat()
+        # The row a first sync wrote: right hash, right stat, captured before the mtime.
+        row = {
+            "filename": "future.txt",
+            "file_hash": file_hash(f),
+            "ingested_at": "",
+            "chunk_count": 1,
+            "source_type": "document",
+            "size_bytes": st.st_size,
+            "mtime_ns": st.st_mtime_ns,
+            "stat_captured_ns": time.time_ns(),
+        }
+        mock_svc.store.get_sources.side_effect = lambda: [row]
+        mock_svc.store.iter_source_heads.side_effect = lambda: iter([{"filename": "future.txt"}])
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document",
+            new_callable=mock.AsyncMock,
+            return_value=_make_xberg_result(),
+        ):
+            result = await sync(quiet=True)
+        assert result.unchanged == 1
+        mock_svc.store.update_source_stats.assert_not_called()
 
     async def test_sync_refuses_without_an_embedding_model(self, isolated_env, mock_svc):
         """Ingest cannot degrade the way search can: warning and continuing pays the
@@ -5270,6 +5392,50 @@ class TestTaskWindow:
         assert high_water <= window
         assert created == total
 
+    async def test_a_planned_batch_is_admitted_while_a_file_still_runs(self):
+        """The plan prefetch landing wakes the collect loop, which starts the new file."""
+        from lilbee.data.ingest.pipeline import _collect_results, _ResultFeed
+        from lilbee.data.types import _IngestResult
+
+        a_started = asyncio.Event()
+        release_a = asyncio.Event()
+        plan_ready = asyncio.Event()
+        b_started = asyncio.Event()
+
+        async def _file_a() -> _IngestResult:
+            a_started.set()
+            await release_a.wait()
+            return _IngestResult("a.txt", Path("a.txt"), chunk_count=0, error=None)
+
+        async def _file_b() -> _IngestResult:
+            b_started.set()
+            return _IngestResult("b.txt", Path("b.txt"), chunk_count=0, error=None)
+
+        async def _plan():
+            yield [_file_a()]
+            await plan_ready.wait()
+            yield [_file_b()]
+
+        bound = 5  # only a failing run waits this long; a passing run never waits on it
+        skipped: dict[str, None] = {}
+        collect = asyncio.ensure_future(
+            _collect_results(_ResultFeed(_plan()), {}, {}, {}, skipped, window=2)
+        )
+        try:
+            await asyncio.wait_for(a_started.wait(), bound)
+            plan_ready.set()  # the prefetch resolves while a.txt is still running
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(b_started.wait(), bound)
+            assert b_started.is_set(), "b.txt was not started until a.txt finished"
+            assert not release_a.is_set()
+            release_a.set()
+            await asyncio.wait_for(collect, bound)
+            assert sorted(skipped) == ["a.txt", "b.txt"]
+        finally:
+            release_a.set()
+            collect.cancel()
+            await asyncio.gather(collect, return_exceptions=True)
+
     async def test_cancel_mid_stream_flushes_buffer_and_stops(self, mock_svc):
         # Files completed before the cancel are flushed in the finally; files
         # never pulled from the iterator are never started.
@@ -6468,13 +6634,18 @@ class TestIngestMarkdownEdgeCases:
         _, meta = await ingest_markdown(md, "_web/en.wikipedia.org/wiki/" + md.name)
         assert meta.title == "Cannabis"
 
-    async def test_frontmatter_only_produces_chunks(self, isolated_env):
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [("", []), ("\n# Heading\n\nBody text here.\n", ["# Heading\n\nHeading\nBody text here."])],
+    )
+    async def test_frontmatter_stays_out_of_the_chunks(self, isolated_env, body, expected):
+        """xberg keeps a note's frontmatter in its metadata, not in its text."""
         from lilbee.data.ingest import ingest_markdown
 
-        md = isolated_env / "fm_only.md"
-        md.write_text("---\ntitle: Just Frontmatter\ntags: [test]\n---\n")
-        result, _ = await ingest_markdown(md, "fm_only.md")
-        assert len(result) > 0, "Frontmatter content should be indexed"
+        md = isolated_env / "fm.md"
+        md.write_text(f"---\ntitle: Just Frontmatter\ntags: [test]\n---\n{body}", encoding="utf-8")
+        result, _ = await ingest_markdown(md, "fm.md")
+        assert [record["chunk"] for record in result] == expected
 
 
 class TestPageTextAccumulator:
@@ -7635,12 +7806,15 @@ class TestTesseractUnderRealXberg:
         assert self._ocr_pages(_mixed_pdf(), OcrMode.AUTO) == [2]
         assert list(Path.home().glob("**/tessdata/*.traineddata")) == []
 
-    def test_ocr_text_replaces_a_text_layer_too_short_to_be_usable(self):
+    def test_a_short_text_layer_stays_when_its_ocr_read_finds_nothing(self):
+        """Page 2's layer is too short, so OCR reads the page; its white text gives OCR nothing."""
         line = "x" * (_USABLE_TEXT_CHARS - 1 - _non_blank(_page_line(2, "")))
         usable = "y" * (_USABLE_TEXT_CHARS - _non_blank(_page_line(3, "")))
         doc = self._extract(_layout_pdf("SHT", (line,)), OcrMode.AUTO)
         kept = self._extract(_layout_pdf("SHT", (usable,)), OcrMode.AUTO)
-        assert _page_line(2, line) not in doc.pages[1].content
+        assert doc.pages[1].ocr_confidence is not None
+        assert doc.pages[1].content == _page_line(2, line)
+        assert kept.pages[1].ocr_confidence is None
         assert _page_line(2, usable) in kept.pages[1].content
         assert _page_line(3, usable) in kept.pages[2].content
 
@@ -7698,6 +7872,7 @@ class TestFailedOcrPagesFromXberg:
     """The adapter reads the records real xberg writes when a page's OCR raises."""
 
     def test_each_page_whose_ocr_raised_becomes_a_failed_page(self, isolated_env):
+        """Each page keeps its text layer, so xberg marks the failure as recovered."""
         from xberg import register_ocr_backend, unregister_ocr_backend
 
         from lilbee.data.extract.xberg import extract_document, failed_ocr_pages
@@ -7720,11 +7895,12 @@ class TestFailedOcrPagesFromXberg:
         read = [page.page_number for page in doc.pages if "OCR-TEXT" in page.content]
         assert len(read) == 1
         error = (
-            "Plugin 'lilbee-vision' method 'process_image' failed: RuntimeError: the model is gone"
+            "OCR error: Plugin 'lilbee-vision' method 'process_image' failed: "
+            "RuntimeError: the model is gone [cause chain: PyErr]"
         )
         assert [record.error for record in records] == [error] * 2
         assert failed_ocr_pages(doc, "born.pdf") == tuple(
-            FailedPage.ocr(number, recovered=False) for number in (1, 2, 3) if number not in read
+            FailedPage.ocr(number, recovered=True) for number in (1, 2, 3) if number not in read
         )
 
 
@@ -7780,14 +7956,17 @@ class TestVisionOcrStopsOnCancel:
         assert len(calls) == self._PAGES
 
     async def test_a_set_cancel_sends_no_page_to_the_model(self, tmp_path):
+        """xberg hands the backend's own cancel error back to the caller."""
+        from lilbee.runtime.cancellation import TaskCancelledError
+
         cancel = threading.Event()
         cancel.set()
         calls: list[bytes] = []
         with pytest.raises(asyncio.CancelledError) as raised:
             await self._extract(tmp_path, cancel, calls)
         assert calls == []
-        # xberg's error for the refused pages stays as the cause, for the DEBUG trace.
-        assert "TaskCancelledError" in str(raised.value.__cause__)
+        # The backend's own error for the refused pages stays as the cause, for the DEBUG trace.
+        assert isinstance(raised.value.__cause__, TaskCancelledError)
 
     @pytest.mark.parametrize("when", ["file_start", "first_page"])
     async def test_a_user_cancel_during_vision_ocr_logs_no_failure(
@@ -9443,7 +9622,7 @@ class TestTuiSurface:
             if config.disable_ocr:
                 raise RuntimeError("probe")  # the page-count probe; its failure is ignored
             cancelled.set()
-            raise RuntimeError("process_image failed: TaskCancelledError")
+            raise TaskCancelledError
 
         screen = ChatScreen.__new__(ChatScreen)
         with (

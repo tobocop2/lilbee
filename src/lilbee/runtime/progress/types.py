@@ -58,6 +58,7 @@ class SseEvent(StrEnum):
     COMPACTION = "compaction"
     MEMORY_EXTRACTED = "memory_extracted"
     GPU_STATS = "gpu_stats"
+    RETRY = "retry"
 
 
 class SseErrorCode(StrEnum):

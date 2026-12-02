@@ -51,6 +51,7 @@ def test_the_table_is_built_from_the_shipped_record_once() -> None:
         "lilbee_engine_llama_cpp",
         "lilbee_engine_ik_llama_cpp",
         "lilbee_engine_mistral_rs",
+        "lilbee_engine_mlx",
         "lilbee_engine_tei",
     }
 
@@ -98,6 +99,7 @@ def test_the_platform_tag_gives_the_cell_and_the_floor(
         ("ik_llama_cpp", "ik_llama.cpp"),
         ("llama_cpp", "llama.cpp"),
         ("mlx", "mlx"),
+        ("ovms", "ovms"),
     ],
 )
 def test_the_project_slug_gives_the_engine_name(slug: str, engine: str) -> None:

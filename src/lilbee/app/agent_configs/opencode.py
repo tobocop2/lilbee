@@ -10,9 +10,9 @@ from lilbee.catalog import agent_model_id, display_label_for_ref
 _OUTPUT_TOKEN_LIMIT = 8192
 """Per-response output cap reported to opencode (it reserves this from the context)."""
 
-_MCP_TIMEOUT_MS = 120_000
-"""Remote-MCP request timeout. opencode defaults to 5000 ms, which the first
-``lilbee_search`` can exceed while the embedding model cold-loads."""
+_MCP_TIMEOUT_MS = 600_000
+"""Remote-MCP request timeout, equal to the launcher's cold-load floor. opencode defaults
+to 5000 ms; the first ``lilbee_search`` waits on the embedding and reranker cold loads."""
 
 
 def _model_entry(ref: str, chat_ctx: int | None) -> dict[str, Any]:

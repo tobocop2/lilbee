@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from ctypes import c_void_p
 from dataclasses import replace
 
 import pytest
+
+from lilbee.providers.fleet.pci import PciAddress
+
+_BUDGET = b"VK_EXT_memory_budget"
+_BUS_INFO = b"VK_EXT_pci_bus_info"
 
 
 def test_vulkan_properties_struct_matches_the_driver_abi() -> None:
@@ -335,7 +341,7 @@ def test_a_device_without_the_budget_extension_reports_unknown(monkeypatch) -> N
     """Reporting the heap size as free is how a loaded desktop looked empty."""
     from lilbee.providers.fleet import gpu_select
 
-    monkeypatch.setattr(gpu_select, "_supports_memory_budget", lambda *_a: False)
+    monkeypatch.setattr(gpu_select, "_supports_extension", lambda *_a: False)
 
     assert gpu_select._free_device_local_bytes(None, (lambda *_a: None, lambda *_a: None)) is None
 
@@ -470,27 +476,27 @@ class TestTheMemoryBudgetExtensionIsAskedFor:
     def test_the_extension_being_present_is_detected(self) -> None:
         gpu_select, enum_extensions = self._enum()
 
-        assert gpu_select._supports_memory_budget(None, enum_extensions) is True
+        assert gpu_select._supports_extension(None, enum_extensions, _BUDGET) is True
 
     def test_a_device_listing_other_extensions_only(self) -> None:
         gpu_select, enum_extensions = self._enum(name=b"VK_KHR_swapchain")
 
-        assert gpu_select._supports_memory_budget(None, enum_extensions) is False
+        assert gpu_select._supports_extension(None, enum_extensions, _BUDGET) is False
 
     def test_a_device_listing_no_extensions(self) -> None:
         gpu_select, enum_extensions = self._enum(count=0)
 
-        assert gpu_select._supports_memory_budget(None, enum_extensions) is False
+        assert gpu_select._supports_extension(None, enum_extensions, _BUDGET) is False
 
     def test_a_failed_count_query(self) -> None:
         gpu_select, enum_extensions = self._enum(first_rc=1)
 
-        assert gpu_select._supports_memory_budget(None, enum_extensions) is False
+        assert gpu_select._supports_extension(None, enum_extensions, _BUDGET) is False
 
     def test_a_failed_second_query(self) -> None:
         gpu_select, enum_extensions = self._enum(second_rc=1)
 
-        assert gpu_select._supports_memory_budget(None, enum_extensions) is False
+        assert gpu_select._supports_extension(None, enum_extensions, _BUDGET) is False
 
 
 class _FakeSymbol:
@@ -615,3 +621,267 @@ class TestProbesWithoutDevices:
             assert gpu_select.integrated_vulkan_indices() == frozenset()
         finally:
             gpu_select.integrated_vulkan_indices.cache_clear()
+
+
+def _bus_info_enum(extension: bytes = _BUS_INFO):
+    """A loader whose one device advertises *extension* only."""
+    from lilbee.providers.fleet import gpu_select
+
+    def _enum_extensions(_handle, _layer, count_ref, props_ref) -> int:
+        if props_ref is None:
+            count_ref._obj.value = 1
+        else:
+            props_ref[0].extensionName = extension
+        return gpu_select._VK_SUCCESS
+
+    return _enum_extensions
+
+
+def _write_bus_info(domain: int, bus: int, device: int, function: int):
+    """A ``vkGetPhysicalDeviceProperties2`` that fills the chained bus info struct."""
+    import ctypes
+
+    seen: list[int] = []
+
+    def _get_properties2(_handle, props2_ref) -> None:
+        # Write by position, in the order the Vulkan header lays the struct out:
+        # sType, pNext, pciDomain, pciBus, pciDevice, pciFunction.
+        words = ctypes.cast(props2_ref._obj.pNext, ctypes.POINTER(ctypes.c_uint32))
+        seen.append(words[0])
+        words[4], words[5], words[6], words[7] = domain, bus, device, function
+
+    return _get_properties2, seen
+
+
+class TestThePciAddressOfAnAdapter:
+    """VK_EXT_pci_bus_info names the PCI function, and only a device that offers it is asked."""
+
+    def test_the_address_is_read_back_through_the_pnext_chain(self) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        get_properties2, seen = _write_bus_info(0, 0x0A, 0x1F, 3)
+
+        found = gpu_select._pci_address(None, get_properties2, _bus_info_enum())
+
+        assert found == PciAddress(0, 0x0A, 0x1F, 3)
+        assert seen == [1000212000]  # VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT
+
+    def test_a_device_without_the_extension_is_not_asked(self) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        get_properties2, seen = _write_bus_info(0, 2, 0, 0)
+
+        assert gpu_select._pci_address(None, get_properties2, _bus_info_enum(_BUDGET)) is None
+        assert seen == []
+
+    def test_an_all_zero_answer_is_a_driver_that_ignored_the_struct(self) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        get_properties2, _seen = _write_bus_info(0, 0, 0, 0)
+
+        assert gpu_select._pci_address(None, get_properties2, _bus_info_enum()) is None
+
+    def test_a_field_no_address_can_hold_is_no_address(self) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        get_properties2, _seen = _write_bus_info(0, 2, 0, 9)
+
+        assert gpu_select._pci_address(None, get_properties2, _bus_info_enum()) is None
+
+    def test_a_loader_that_cannot_be_asked_gives_no_address(self) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        get_properties2, _seen = _write_bus_info(0, 2, 0, 0)
+
+        assert gpu_select._pci_address(None, None, _bus_info_enum()) is None
+        assert gpu_select._pci_address(None, get_properties2, None) is None
+
+    def test_the_enumerator_is_stamped_and_may_be_absent(self) -> None:
+        from lilbee.providers.fleet.gpu_select import _resolve_enum_extensions
+
+        stamped = _resolve_enum_extensions(_LoaderWith())
+        assert stamped is not None
+        assert stamped.argtypes is not None
+        assert stamped.restype is not None
+        assert (
+            _resolve_enum_extensions(TestTheProbeDegradesOnAnIncompleteLoader._LoaderWithout())
+            is None
+        )
+
+    def test_every_listed_adapter_carries_the_address_its_handle_reads(self, monkeypatch) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        def _create_instance(_info_ref, _alloc, instance_ref) -> int:
+            instance_ref._obj.value = 0xDEADBEEF
+            return 0
+
+        def _enum_physical(_instance, count_ref, handles_arr) -> int:
+            if handles_arr is None:
+                count_ref._obj.value = 2
+            else:
+                handles_arr[0], handles_arr[1] = 0xCAFE, 0xCAFF
+            return 0
+
+        monkeypatch.setattr(
+            gpu_select,
+            "_resolve_vk_symbols",
+            lambda _lib: (
+                _create_instance,
+                lambda *_: None,
+                _enum_physical,
+                lambda *_: None,
+                lambda *_: None,
+            ),
+        )
+        monkeypatch.setattr(
+            gpu_select,
+            "_create_probe_instance",
+            lambda create: (c_void_p(1), gpu_select._VK_API_VERSION_1_1),
+        )
+        for resolver in ("_resolve_properties2", "_resolve_features2", "_resolve_memory_budget"):
+            monkeypatch.setattr(gpu_select, resolver, lambda _lib: None)
+        monkeypatch.setattr(gpu_select, "_resolve_enum_extensions", lambda _lib: "enum")
+        monkeypatch.setattr(
+            gpu_select,
+            "_pci_address",
+            lambda handle, _props2, _enum: PciAddress(0, handle.value - 0xCAFE + 1, 0, 0),
+        )
+
+        found = gpu_select._list_devices_with_instance(None)
+
+        assert [d.pci_address for d in found] == [PciAddress(0, 1, 0, 0), PciAddress(0, 2, 0, 0)]
+
+
+class TestTheAddressIsOnlyAskedOfALoaderThatCanBeAsked:
+    def test_a_loader_at_vulkan_1_0_is_not_asked_for_an_address(self, monkeypatch) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        def _create_instance(_info_ref, _alloc, instance_ref) -> int:
+            instance_ref._obj.value = 0xDEADBEEF
+            return 0
+
+        def _enum_physical(_instance, count_ref, handles_arr) -> int:
+            if handles_arr is None:
+                count_ref._obj.value = 1
+            else:
+                handles_arr[0] = 0xCAFE
+            return 0
+
+        monkeypatch.setattr(
+            gpu_select,
+            "_resolve_vk_symbols",
+            lambda _lib: (
+                _create_instance,
+                lambda *_: None,
+                _enum_physical,
+                lambda *_: None,
+                lambda *_: None,
+            ),
+        )
+        monkeypatch.setattr(gpu_select, "_create_probe_instance", lambda create: (c_void_p(1), 0))
+        asked: list[object] = []
+        monkeypatch.setattr(
+            gpu_select, "_resolve_enum_extensions", lambda _lib: asked.append("resolved") or "enum"
+        )
+        seen: list[object] = []
+        monkeypatch.setattr(
+            gpu_select, "_pci_address", lambda _handle, _props2, enum: seen.append(enum) or None
+        )
+
+        gpu_select._list_devices_with_instance(None)
+
+        assert asked == []
+        assert seen == [None]
+
+
+class TestTheAddressOfEachAdapterByName:
+    @pytest.fixture(autouse=True)
+    def _fresh(self):
+        from lilbee.providers.fleet import gpu_select
+
+        gpu_select.vulkan_addresses_by_name.cache_clear()
+        yield
+        gpu_select.vulkan_addresses_by_name.cache_clear()
+
+    def _loader(self, monkeypatch, reading) -> list[int]:
+        from lilbee.providers.fleet import gpu_select
+
+        calls: list[int] = []
+
+        def _enumerate():
+            calls.append(1)
+            return reading
+
+        monkeypatch.setattr(gpu_select, "_enumerate_vulkan_devices", _enumerate)
+        return calls
+
+    def _adapter(self, index: int, name: str, address: PciAddress | None):
+        return replace(_device(index, b"", name), pci_address=address)
+
+    def test_a_name_the_loader_gives_once_maps_to_its_address(self, monkeypatch) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        self._loader(
+            monkeypatch,
+            [
+                self._adapter(0, "RTX 3060", PciAddress(0, 2, 0, 0)),
+                self._adapter(1, "RTX 3090", PciAddress(0, 1, 0, 0)),
+            ],
+        )
+
+        assert gpu_select.vulkan_addresses_by_name() == {
+            "RTX 3060": PciAddress(0, 2, 0, 0),
+            "RTX 3090": PciAddress(0, 1, 0, 0),
+        }
+
+    def test_two_adapters_of_one_name_have_no_address_to_tell_them_apart(self, monkeypatch) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        self._loader(
+            monkeypatch,
+            [
+                self._adapter(0, "RTX 3090", PciAddress(0, 1, 0, 0)),
+                self._adapter(1, "RTX 3090", PciAddress(0, 2, 0, 0)),
+                self._adapter(2, "RTX 3060", PciAddress(0, 3, 0, 0)),
+            ],
+        )
+
+        assert gpu_select.vulkan_addresses_by_name() == {"RTX 3060": PciAddress(0, 3, 0, 0)}
+
+    def test_an_adapter_the_loader_printed_no_address_for_is_left_out(self, monkeypatch) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        self._loader(monkeypatch, [self._adapter(0, "RTX 3060", None)])
+
+        assert gpu_select.vulkan_addresses_by_name() == {}
+
+    @pytest.mark.parametrize("reading", [None, []], ids=["loader-unreachable", "no-adapters"])
+    def test_a_loader_with_nothing_to_say_gives_an_empty_map(self, monkeypatch, reading) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        self._loader(monkeypatch, reading)
+
+        assert gpu_select.vulkan_addresses_by_name() == {}
+
+    def test_clearing_the_read_device_cache_makes_the_next_read_ask_the_loader_again(
+        self, monkeypatch
+    ) -> None:
+        from lilbee.providers.fleet import gpu_select, planning
+
+        calls = self._loader(monkeypatch, [self._adapter(0, "RTX 3060", PciAddress(0, 2, 0, 0))])
+        gpu_select.vulkan_addresses_by_name()
+
+        planning.clear_read_device_cache()
+        gpu_select.vulkan_addresses_by_name()
+
+        assert len(calls) == 2
+
+    def test_the_loader_is_asked_once_however_often_the_stats_tick(self, monkeypatch) -> None:
+        from lilbee.providers.fleet import gpu_select
+
+        calls = self._loader(monkeypatch, [self._adapter(0, "RTX 3060", PciAddress(0, 2, 0, 0))])
+
+        for _ in range(4):
+            gpu_select.vulkan_addresses_by_name()
+
+        assert len(calls) == 1

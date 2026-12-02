@@ -605,6 +605,8 @@ def _every_optional_flag_argv(
         kv_unified_per_slot=4096,
         cache_ram_mib=1024,
         ctx_checkpoints=4,
+        moe_cache_mib=512,
+        cache_reuse=256,
     )
 
 
@@ -817,17 +819,33 @@ _ARGV_WITHOUT = {
     ),
 }
 
-# The stream heartbeat is the last flag of every argv. A build that does not list it gets the
-# argv the rows above spell out; a build that lists it gets the same tokens and the two below.
+# The stream heartbeat comes before the three flags that end every argv. A build that does not
+# list it gets the argv the rows above spell out; a build that lists it gets the same tokens
+# and the two below.
 _PING = ["--sse-ping-interval", "30"]
-_ARGV_WITHOUT = {flag: argv + _PING for flag, argv in _ARGV_WITHOUT.items()}
-_ARGV_WITHOUT["--sse-ping-interval"] = _FULL_ARGV
-_FULL_ARGV = _FULL_ARGV + _PING
-_FULL_ARGV_CPU_MOE = _FULL_ARGV_CPU_MOE + _PING
+# The expert cache, the prompt reuse chunk and the web page switch follow the heartbeat, in
+# this order. Each row that omits one of them leaves out its tokens and keeps the rest.
+_TAILS = {
+    "--moe-cache-mib": ["--moe-cache-mib", "512"],
+    "--cache-reuse": ["--cache-reuse", "256"],
+    "--no-webui": ["--no-webui"],
+}
 
 
-def test_the_optional_flag_table_is_not_empty() -> None:
-    assert len(_OPTIONAL) == 20
+def _tail(without: str | None = None) -> list[str]:
+    return [token for flag, tokens in _TAILS.items() if flag != without for token in tokens]
+
+
+_ARGV_WITHOUT = {flag: argv + _PING + _tail() for flag, argv in _ARGV_WITHOUT.items()}
+_ARGV_WITHOUT["--sse-ping-interval"] = _FULL_ARGV + _tail()
+for _flag in _TAILS:
+    _ARGV_WITHOUT[_flag] = _FULL_ARGV + _PING + _tail(_flag)
+_FULL_ARGV = _FULL_ARGV + _PING + _tail()
+_FULL_ARGV_CPU_MOE = _FULL_ARGV_CPU_MOE + _PING + _tail()
+
+
+def test_the_optional_flag_table_holds_23_flags() -> None:
+    assert len(_OPTIONAL) == 23
 
 
 def test_the_stream_heartbeat_is_written_every_thirty_seconds_when_the_help_lists_it(
@@ -835,7 +853,8 @@ def test_the_stream_heartbeat_is_written_every_thirty_seconds_when_the_help_list
 ) -> None:
     """Without the flag, a user's LLAMA_ARG_SSE_PING_INTERVAL=-1 silences a long prefill."""
     argv = _every_optional_flag_argv(monkeypatch, _help_listing(_OPTIONAL + _ALWAYS_WRITTEN))
-    assert argv[-2:] == ["--sse-ping-interval", "30"]
+    start = argv.index("--sse-ping-interval")
+    assert argv[start : start + 2] == ["--sse-ping-interval", "30"]
     assert argv.count("--sse-ping-interval") == 1
 
 
@@ -994,7 +1013,7 @@ def test_a_reranker_starts_on_a_build_that_lists_the_pooling_flag(monkeypatch) -
 
 def test_a_reranker_on_a_build_with_no_help_text_is_not_judged(monkeypatch) -> None:
     argv = _role_argv(monkeypatch, "", ROLE_SPECS[WorkerRole.RERANK])
-    assert argv[-4:] == ["--pooling", "rank", "--sse-ping-interval", "30"]
+    assert argv[-5:] == ["--pooling", "rank", "--sse-ping-interval", "30", "--no-webui"]
 
 
 @pytest.mark.parametrize(
@@ -1011,3 +1030,42 @@ def test_other_loads_still_start_on_a_build_that_lists_no_pooling_flag(monkeypat
     argv = _role_argv(monkeypatch, _NO_POOLING_HELP, spec)
     assert "--pooling" not in argv
     assert "--model" in argv
+
+
+def test_build_argv_sends_the_expert_cache_only_with_an_expert_offload() -> None:
+    offloaded = _chat_argv(n_cpu_moe=24, moe_cache_mib=2048)
+    assert offloaded[offloaded.index("--moe-cache-mib") + 1] == "2048"
+    blanket = _chat_argv(cpu_moe=True, moe_cache_mib=512)
+    assert blanket[blanket.index("--moe-cache-mib") + 1] == "512"
+    assert "--moe-cache-mib" not in _chat_argv(moe_cache_mib=2048)
+    assert "--moe-cache-mib" not in _chat_argv(n_cpu_moe=24)
+
+
+def test_build_argv_sends_the_prompt_reuse_chunk_when_given() -> None:
+    argv = _chat_argv(cache_reuse=256)
+    assert argv[argv.index("--cache-reuse") + 1] == "256"
+    assert "--cache-reuse" not in _chat_argv()
+
+
+def test_build_argv_sends_a_micro_batch_alone_and_a_batch_with_its_micro_batch() -> None:
+    alone = _chat_argv(ubatch_size=1024)
+    assert alone[alone.index("--ubatch-size") + 1] == "1024"
+    assert "--batch-size" not in alone
+    pooled = _chat_argv(batch_size=8192, ubatch_size=1024)
+    assert pooled[pooled.index("--batch-size") + 1] == "8192"
+    assert pooled[pooled.index("--ubatch-size") + 1] == "8192"
+    assert "--ubatch-size" not in _chat_argv()
+
+
+def test_build_argv_turns_the_web_page_off_for_every_role() -> None:
+    for role in WorkerRole:
+        argv = build_server_argv(
+            binary=Path("/bin/llama-server"),
+            spec=ROLE_SPECS[role],
+            model_path=Path("/models/m.gguf"),
+            devices=(0,),
+            n_gpu_layers=-1,
+            slots=1,
+            ctx_per_slot=4096,
+        )
+        assert argv.count("--no-webui") == 1, role

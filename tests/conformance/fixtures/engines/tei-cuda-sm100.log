@@ -1,0 +1,13 @@
+engine: tei-cuda-sm100
+version: tei 1.9.4 linux-x86_64-cuda-sm100
+host: Linux-6.8.0-149-generic-x86_64-with-glibc2.35
+backend: cuda
+reported-backend: cuda
+devices: Cuda1
+devices-from: engine-log
+models: embed=st_embed,rerank=bge-reranker-v2-m3
+server-flags: embed: /root/.local/share/lilbee/engines/tei/1.9.4-cuda-sm100/lilbee_engine_tei/bin/text-embeddings-router --model-id /var/tmp/a-cov-rp2/models/st_embed --hostname 127.0.0.1 --max-client-batch-size 64 --max-batch-tokens 640 --tokenization-workers 2 --port 8501; rerank: /root/.local/share/lilbee/engines/tei/1.9.4-cuda-sm100/lilbee_engine_tei/bin/text-embeddings-router --model-id /var/tmp/a-cov-rp2/models/bge-reranker-v2-m3 --hostname 127.0.0.1 --max-client-batch-size 64 --max-batch-tokens 640 --tokenization-workers 2 --port 8502
+gpu: NVIDIA B200
+STEP tei-cuda-sm100 embed ok=True dims=[1024]
+STEP tei-cuda-sm100 rerank ok=True best=1
+STEP tei-cuda-sm100 named ok=True log=['served by engine=tei-cuda-sm100 version=preset build=none role=embed model=tei-cuda-sm100/st_embed'] status={<WorkerRole.EMBED: 'embed'>: 'tei-cuda-sm100', <WorkerRole.RERANK: 'rerank'>: 'tei-cuda-sm100'}

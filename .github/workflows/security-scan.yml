@@ -25,7 +25,7 @@ jobs:
           fetch-depth: 0
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4.39.1
+        uses: github/codeql-action/init@v4.39.5
         with:
           languages: python
           # security-extended, not security-and-quality: the +quality queries are
@@ -34,7 +34,7 @@ jobs:
           config-file: ./.github/codeql-config.yml
 
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@v4.39.1
+        uses: github/codeql-action/analyze@v4.39.5
         with:
           category: /language:python
 
@@ -80,16 +80,12 @@ jobs:
           # Keep this list mirrored with osv-scanner.toml. Per-ID rationale:
           # - CVE-2025-69872: diskcache pickle serialization; exploiting it needs
           #   write access to the user's own cache dir. No upstream fix yet.
-          # - PYSEC-2022-42969: ReDoS in the unmaintained `py` package 1.11.0
-          #   (py.path.svnwc). Pulled in transitively by pytest-forked>=1.6.0.
-          #   Not reachable from lilbee or pytest-forked. No upstream fix.
           # - PYSEC-2025-183: DISPUTED weak-encryption finding in pyjwt
           #   (CVE-2025-45768). Upstream rejects: HMAC key length is the
           #   application's choice, not the library's; no fixed version. pyjwt
           #   is transitive via mcp; lilbee never imports it.
           ignore-vulns: |
             CVE-2025-69872
-            PYSEC-2022-42969
             PYSEC-2025-183
 
   osv-scan:
@@ -97,7 +93,7 @@ jobs:
     # Complements pip-audit: OSV.dev aggregates advisories from GHSA, OSV,
     # Alpine SecDB, and others, catching CVEs that PyPI's advisory feed may
     # lag on. Suppressions live in osv-scanner.toml at the repo root.
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.7.0
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.7.1
     permissions:
       contents: read
       security-events: write

@@ -7,8 +7,10 @@ set -eu
 
 REPO="tobocop2/lilbee"
 RELEASES_URL="https://github.com/${REPO}/releases"
-MACOS_FLOOR_ARM64="14.0"
-MACOS_FLOOR_X86_64="12.0"
+MACOS_FLOOR_ARM64="15.0"
+MACOS_FLOOR_X86_64="15.0"
+MACOS_FLOOR_COMPAT_X86_64="12.0"
+MACOS_FLOOR_COMPAT_ARM64="12.3"
 GLIBC_FLOOR="2.34"
 MIN_FREE_KB=2097152
 # Tests point this at a fake root holding /proc, /sys, /dev and /opt.
@@ -106,13 +108,11 @@ asset_name() {
     compat | compat-*) an_prefix=lilbee-compat; an_gpu="${an_variant#compat}"; an_gpu="${an_gpu#-}" ;;
   esac
   case "$1/$2" in
-    darwin/arm64)
-      [ -z "${an_variant}" ] || { echo "macOS arm64 ships a single build; unset LILBEE_VARIANT." >&2; return 1; }
-      echo lilbee-macos-arm64
-      ;;
-    darwin/x64)
+    darwin/arm64 | darwin/x64)
       [ -z "${an_gpu}" ] || { echo "macOS has no GPU-variant builds; unset LILBEE_VARIANT." >&2; return 1; }
-      echo "${an_prefix}-macos-x86_64"
+      an_arch=x86_64
+      [ "$2" != arm64 ] || an_arch=arm64
+      echo "${an_prefix}-macos-${an_arch}"
       ;;
     linux/x64) echo "${an_prefix}-linux-x86_64${an_gpu:+-${an_gpu}}" ;;
     win32/x64)
@@ -214,19 +214,29 @@ detect_gfx() {
   for dg_props in "${FS_ROOT}"/sys/class/kfd/kfd/topology/nodes/*/properties; do
     [ -r "${dg_props}" ] || continue
     dg_version=$(sed -n 's/^gfx_target_version[[:space:]]*\([0-9][0-9]*\)$/\1/p' "${dg_props}" 2>/dev/null || true)
-    [ -n "${dg_version}" ] && [ "${dg_version}" -gt 0 ] || continue
+    if ! { [ -n "${dg_version}" ] && [ "${dg_version}" -gt 0 ]; }; then continue; fi
     dg_names="${dg_names}$(printf 'gfx%d%x%x' $(( dg_version / 10000 )) $(( dg_version / 100 % 100 )) $(( dg_version % 100 ))) "
   done
   if [ -z "${dg_names}" ]; then echo "-"; else echo "${dg_names}" | tr ' ' '\n' | grep . | sort -u | paste -sd, -; fi
 }
 
+# The floor check for os arch asset: each Mac asset has its own macOS floor.
 check_platform_floor() {
   case "$1" in
     darwin)
-      cf_floor="${MACOS_FLOOR_X86_64}"
-      [ "$2" != arm64 ] || cf_floor="${MACOS_FLOOR_ARM64}"
+      cf_hint=""
+      case "$3" in
+        lilbee-compat-macos-arm64) cf_floor="${MACOS_FLOOR_COMPAT_ARM64}" ;;
+        lilbee-compat-macos-x86_64) cf_floor="${MACOS_FLOOR_COMPAT_X86_64}" ;;
+        *)
+          cf_floor="${MACOS_FLOOR_X86_64}"
+          [ "$3" != lilbee-macos-arm64 ] || cf_floor="${MACOS_FLOOR_ARM64}"
+          cf_hint=" For an older macOS, use the compat build: LILBEE_VARIANT=compat."
+          ;;
+      esac
       cf_macos=$(sw_vers -productVersion 2>/dev/null || echo "${cf_floor}")
-      version_ge "${cf_macos}" "${cf_floor}" || die "this build needs macOS ${cf_floor} or newer. This Mac runs ${cf_macos}."
+      version_ge "${cf_macos}" "${cf_floor}" \
+        || die "this build needs macOS ${cf_floor} or newer. This Mac runs ${cf_macos}.${cf_hint}"
       ;;
     linux)
       if ldd --version 2>&1 | grep -qi musl; then
@@ -342,7 +352,7 @@ main() {
   asset=$(select_asset "${os}" "${arch}" "${avx2}" "${cuda}" "${kfd}" "${gfx}" "${userland}" "${forced}") \
     || die "no lilbee build for this machine in this release. ${NPM_HINT}"
   expected=$(sum_of "${SUMS_FILE}" "${asset}")
-  check_platform_floor "${os}" "${arch}"
+  check_platform_floor "${os}" "${arch}" "${asset}"
   install_dir="${LILBEE_INSTALL_DIR:-${XDG_BIN_HOME:-${HOME}/.local/bin}}"
   dest="${install_dir}/lilbee"
   mkdir -p "${install_dir}"

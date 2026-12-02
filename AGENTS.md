@@ -458,6 +458,14 @@ closure. These rules exist because each one shipped a broken artifact once.
   that can build ROCm has ROCm, so a loader check on the runner passes a bundle that
   would fail for a user. `assert_rocm_bundle_loads.sh` runs it through a real `ld.so`
   in `ubuntu:22.04` with no ROCm. Its `host_packages` is the wheel's host contract.
+  It binds every symbol at once (`ldd -r`, then `dlopen` with `RTLD_NOW` of each
+  library), because ggml loads its backends that way and plain `ldd` binds lazily.
+- **The ROCm pack carries a hipBLAS built without rocSOLVER.** The SDK's `libhipblas`
+  calls `rocsolver_*` functions, and the pack ships no `librocsolver`. Do not remove
+  the `DT_NEEDED` entry: the calls stay and the HIP backend fails to load.
+  `build_hipblas_without_solver.sh` builds hipBLAS from the `rocm-libraries` tag
+  with `BUILD_WITH_SOLVER=OFF`, and `bundle_rocm_runtime.sh` fails if any bundled
+  `libhipblas` has an undefined `rocsolver_` symbol.
 - **A wheel carries the backend its flavor claims.** `assert_engine_bundle.py` checks
   every cell, not just CUDA: cmake caches an unknown `-D` instead of failing, which is
   how the published rocm wheel shipped as a CPU build. A new flavor needs its library
@@ -599,13 +607,14 @@ An MCP server is configured in `.claude/settings.json` for this project. Tools a
 | Tool | Description |
 |------|-------------|
 | `search(query, top_k)` | Search for relevant chunks |
+| `ask(question, top_k, scope)` | Answer a question from the indexed documents, with cited sources |
 | `status()` | Show indexed docs and config |
 | `sync()` | Sync documents to vector store |
 | `add(paths, force, vision_model)` | Add files/dirs and sync |
 | `init(path)` | Initialize a local `.lilbee/` knowledge base |
 | `reset(confirm)` | Delete all documents and data (factory reset, requires confirm=true) |
 
-Prefer `search` -- it returns pre-embedded chunks without calling the LLM at query time.
+Prefer `search` -- it returns pre-embedded chunks without calling the LLM at query time. Use `ask` when the agent wants a finished answer: it runs the same retrieval and prompt as `lilbee ask` and `/api/ask`, and waits at most 100 seconds.
 
 ### JSON CLI (fallback)
 

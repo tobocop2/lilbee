@@ -82,7 +82,7 @@ class TestMetadataDiskCache:
     ) -> None:
         gguf_meta = self._isolate(monkeypatch, tmp_path)
         model = tmp_path / "m.gguf"
-        model.write_bytes(b"x" * 32)
+        model.write_bytes(b"GGUF" + b"x" * 28)
         calls: list[str] = []
 
         def fake_parse(path):
@@ -101,7 +101,7 @@ class TestMetadataDiskCache:
     def test_a_changed_file_is_re_read(self, monkeypatch, tmp_path) -> None:
         gguf_meta = self._isolate(monkeypatch, tmp_path)
         model = tmp_path / "m.gguf"
-        model.write_bytes(b"x" * 32)
+        model.write_bytes(b"GGUF" + b"x" * 28)
         calls: list[str] = []
         monkeypatch.setattr(
             gguf_meta,
@@ -110,14 +110,14 @@ class TestMetadataDiskCache:
         )
         gguf_meta.read_gguf_metadata(model)
         gguf_meta._METADATA_CACHE.clear()
-        model.write_bytes(b"y" * 64)  # different size + mtime -> different key
+        model.write_bytes(b"GGUF" + b"y" * 60)  # different size + mtime -> different key
         gguf_meta.read_gguf_metadata(model)
         assert len(calls) == 2
 
     def test_a_corrupt_cache_entry_falls_back_to_parsing(self, monkeypatch, tmp_path) -> None:
         gguf_meta = self._isolate(monkeypatch, tmp_path)
         model = tmp_path / "m.gguf"
-        model.write_bytes(b"x" * 32)
+        model.write_bytes(b"GGUF" + b"x" * 28)
         calls: list[str] = []
         monkeypatch.setattr(
             gguf_meta,
@@ -134,7 +134,7 @@ class TestMetadataDiskCache:
     def test_a_file_with_no_metadata_is_cached_too(self, monkeypatch, tmp_path) -> None:
         gguf_meta = self._isolate(monkeypatch, tmp_path)
         model = tmp_path / "m.gguf"
-        model.write_bytes(b"x" * 32)
+        model.write_bytes(b"GGUF" + b"x" * 28)
         calls: list[str] = []
         monkeypatch.setattr(
             gguf_meta, "_read_gguf_metadata_uncached", lambda p: (calls.append(str(p)), None)[1]
@@ -148,7 +148,7 @@ class TestMetadataDiskCache:
         """Valid JSON of the wrong shape must not be served as metadata."""
         gguf_meta = self._isolate(monkeypatch, tmp_path)
         model = tmp_path / "m.gguf"
-        model.write_bytes(b"x" * 32)
+        model.write_bytes(b"GGUF" + b"x" * 28)
         calls: list[str] = []
         monkeypatch.setattr(
             gguf_meta,
@@ -165,7 +165,7 @@ class TestMetadataDiskCache:
     def test_a_payload_without_the_metadata_key_is_ignored(self, monkeypatch, tmp_path) -> None:
         gguf_meta = self._isolate(monkeypatch, tmp_path)
         model = tmp_path / "m.gguf"
-        model.write_bytes(b"x" * 32)
+        model.write_bytes(b"GGUF" + b"x" * 28)
         calls: list[str] = []
         monkeypatch.setattr(
             gguf_meta,
@@ -184,7 +184,7 @@ class TestMetadataDiskCache:
         gguf_meta = self._isolate(monkeypatch, tmp_path)
         monkeypatch.setattr(gguf_meta, "_disk_cache_file", lambda _key: None)
         model = tmp_path / "m.gguf"
-        model.write_bytes(b"x" * 32)
+        model.write_bytes(b"GGUF" + b"x" * 28)
         calls: list[str] = []
         monkeypatch.setattr(
             gguf_meta,
@@ -217,7 +217,7 @@ class TestParserAbsenceIsNotCached:
         monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
         self._new_process(gguf_meta)
         model = tmp_path / "m.gguf"
-        model.write_bytes(b"x" * 32)
+        model.write_bytes(b"GGUF" + b"x" * 28)
         return gguf_meta, model
 
     @staticmethod
@@ -281,7 +281,7 @@ class TestParserAbsenceIsNotCached:
     ) -> None:
         gguf_meta, model = self._model(monkeypatch, tmp_path)
         other = tmp_path / "other.gguf"
-        other.write_bytes(b"y" * 32)
+        other.write_bytes(b"GGUF" + b"y" * 28)
         spawns = self._parser(monkeypatch, lambda: ("", 1))
         assert gguf_meta.read_gguf_metadata(model) is None  # the parser's own answer
         self._no_parser(monkeypatch)
@@ -339,6 +339,35 @@ class TestParserAbsenceIsNotCached:
         (stale.parent / f"{digest}.json").write_text(old, encoding="utf-8")
         self._parser(monkeypatch, lambda: (self._PAYLOAD, 0))
         assert gguf_meta.read_gguf_metadata(model)["architecture"] == "bert"
+
+    def test_a_version_4_entry_without_the_sampling_fields_is_read_again(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gguf_meta, model = self._model(monkeypatch, tmp_path)
+        stat = model.stat()
+        key = (str(model), stat.st_mtime_ns, stat.st_size)
+        stale = gguf_meta._disk_cache_file(key)
+        assert stale is not None
+        # Version 4 is the last reader that did not record general.sampling.*.
+        digest = hashlib.sha256("\0".join(str(p) for p in (4, *key)).encode()).hexdigest()
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        old = '{"metadata": {"architecture": "bert"}}'
+        (stale.parent / f"{digest}.json").write_text(old, encoding="utf-8")
+        payload = json.dumps(
+            {
+                "header": {
+                    "metadataKV": [
+                        {"key": "general.architecture", "valueType": 8, "value": "bert"},
+                        {"key": "general.sampling.temp", "valueType": 6, "value": 0.05},
+                    ]
+                }
+            }
+        )
+        spawns = self._parser(monkeypatch, lambda: (payload, 0))
+        meta = gguf_meta.read_gguf_metadata(model)
+        assert meta is not None
+        assert meta["sampling_temperature"] == "0.05"
+        assert len(spawns) == 1
 
     def test_disk_entries_from_an_older_reader_are_ignored(self, monkeypatch, tmp_path) -> None:
         gguf_meta, model = self._model(monkeypatch, tmp_path)

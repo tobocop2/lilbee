@@ -70,6 +70,9 @@ PERMISSIVE_LICENCES = frozenset(
         "X11",
         "blessing",
         "Python-2.0",
+        "curl",
+        "libpng-2.0",
+        "IJG",
     }
 )
 
@@ -80,6 +83,8 @@ class NoticeRule:
 
     file: str
     accepts: Callable[[str], bool]
+    carries_copyleft: bool = False
+    """True when the notice is a GPL or LGPL text that the licence of the shipped code asks for."""
 
 
 def _holds(pattern: str) -> Callable[[str], bool]:
@@ -140,6 +145,26 @@ NOTICE_RULES: Mapping[str, NoticeRule] = {
     # One line per crate or Python package: the crates.io download URL of the crate or the PyPI
     # URL of the source archive, then its sha256.
     "MPL-2.0": NoticeRule("SOURCE-MPL-2.0", _mpl_pointer),
+    "LicenseRef-Intel-Simplified-Software-License": NoticeRule(
+        "NOTICE-INTEL-IPP",
+        _holds(r"(?s)(?=.*Intel Simplified Software License)(?=.*Redistributions must reproduce)"),
+    ),
+    # libgit2 is GPL-2.0 with a linking exception that lets any program link it and be shared.
+    "LicenseRef-libgit2-linking-exception": NoticeRule(
+        "NOTICE-libgit2",
+        _holds(
+            r"(?s)(?=.*libgit2 is Copyright)(?=.*LINKING EXCEPTION)"
+            r"(?=.*unlimited permission to link the compiled\s+version of this library)"
+        ),
+        carries_copyleft=True,
+    ),
+    # The ittnotify code is BSD-3-Clause or GPL-2.0-only, at the choice of the user: the wheel
+    # takes the BSD-3-Clause terms and keeps the GPL-2.0 text that Intel ships beside them.
+    "LicenseRef-ittnotify-GPL-2.0-option": NoticeRule(
+        "NOTICE-ittnotify-GPL-2.0",
+        _holds(r"\A\s*GNU GENERAL PUBLIC LICENSE\s+Version 2, June 1991"),
+        carries_copyleft=True,
+    ),
 }
 
 # A GPL, AGPL or LGPL text, by a whole word in its file name or by its title line.
@@ -175,6 +200,8 @@ _STAYS = "lilbee cannot delete %s. Correct its permissions; the next start remov
 _READ_ONLY = "The folder %s is read-only, so %s stays. Make it writable; the next start removes it."
 _LICENCE_JOINER = re.compile(r"\s+(?:OR|AND)\s+")
 PACK_DIR = "packs"
+# One entry per build folder; a stage folder is a dot folder, so an install in progress adds none.
+BuildStamp = tuple[tuple[str, int, int], ...]
 
 
 class ChecksumError(Exception):
@@ -431,6 +458,7 @@ def _check_wheel(lock: PinLock, wheel: Path) -> None:
                 for info in archive.infolist()
                 if not info.is_dir()
             ),
+            _declared_terms(text),
         )
         _check_declared_licence(lock, text, notices)
         _refuse_unusable_server(lock, archive)
@@ -501,6 +529,20 @@ def _licence_texts(data: bytes) -> list[str]:
     return texts
 
 
+def _is_accepted_copyleft_notice(name: str, declared: frozenset[str]) -> bool:
+    """True for a copyleft notice that a rule keeps: its term is declared and its path is right.
+
+    The declared-licence check reads the text of the notice with the same rule.
+    """
+    return any(
+        rule.carries_copyleft
+        and term in declared
+        and name.split("/")[1:] == ["licenses", rule.file]
+        and name.split("/")[0].endswith(".dist-info")
+        for term, rule in NOTICE_RULES.items()
+    )
+
+
 def _is_copyleft_file(name: str, read: Callable[[], bytes]) -> bool:
     """True when the file *name* is a GPL, AGPL or LGPL licence, or a library under one."""
     *folders, base = PurePosixPath(name).parts
@@ -519,9 +561,18 @@ def _is_copyleft_file(name: str, read: Callable[[], bytes]) -> bool:
     )
 
 
-def _refuse_copyleft_files(lock: PinLock, files: Iterable[tuple[str, Callable[[], bytes]]]) -> None:
-    """Refuse a build that carries a GPL, AGPL or LGPL file, whatever its METADATA declares."""
+def _refuse_copyleft_files(
+    lock: PinLock,
+    files: Iterable[tuple[str, Callable[[], bytes]]],
+    declared: frozenset[str] = frozenset(),
+) -> None:
+    """Refuse a build that carries a GPL, AGPL or LGPL file, whatever its METADATA declares.
+
+    The one exception is a notice that a rule keeps, when the declared terms name it.
+    """
     for name, read in files:
+        if _is_accepted_copyleft_notice(name, declared):
+            continue
         if _is_copyleft_file(name, read):
             raise LicenceRefusedError(
                 f"The build of engine {lock.engine} {lock.version} carries a GPL, AGPL or "
@@ -536,6 +587,13 @@ def _notice_name(info: zipfile.ZipInfo) -> str | None:
             return name if any(name == rule.file for rule in NOTICE_RULES.values()) else None
         case _:
             return None
+
+
+def _declared_terms(metadata_text: str | None) -> frozenset[str]:
+    """The terms of the ``License-Expression`` of a METADATA text."""
+    metadata = message_from_string(metadata_text) if metadata_text else None
+    expression = (metadata.get("License-Expression") if metadata else None) or ""
+    return frozenset(term for term in _LICENCE_JOINER.split(expression.strip()) if term)
 
 
 def _check_declared_licence(
@@ -660,6 +718,27 @@ def _entries(folder: Path, engine: str) -> list[os.DirEntry[str]]:
         return []
     except OSError as exc:
         raise EngineFolderError(folder, engine, exc) from exc
+
+
+def _build_stamps(root: Path, engine: os.DirEntry[str]) -> list[tuple[str, int, int]]:
+    """The stamp entries of the builds of *engine*; none when its folder cannot be read."""
+    found: list[tuple[str, int, int]] = []
+    try:
+        if not engine.is_dir(follow_symlinks=False):
+            return found
+        builds = _entries(root / engine.name, engine.name)
+    except OSError:
+        return found
+    for build in builds:
+        if build.name.startswith("."):
+            continue
+        try:
+            # A listing entry's own stat is cached from the listing on Windows and has no inode.
+            info = os.lstat(root / engine.name / build.name)
+        except OSError:
+            continue
+        found.append((f"{engine.name}/{build.name}", info.st_ino, info.st_mtime_ns))
+    return found
 
 
 _Slot = tuple[Path, InstalledEngine | EngineFolderError | None]
@@ -880,6 +959,22 @@ class EngineStore:
         if not entry.is_dir(follow_symlinks=False):
             raise EngineFolderError(self.root / engine, engine)
         return dict(_builds(self.root / engine))
+
+    def stamp(self) -> BuildStamp:
+        """The name, inode and change time of each build folder that can be read.
+
+        An engine folder or a build that cannot be read is left out, so the others still
+        count. The stamp is empty when the engines folder itself cannot be read.
+        """
+        try:
+            engines = _entries(self.root, "")
+        except OSError:
+            return ()
+        found: list[tuple[str, int, int]] = []
+        for engine in engines:
+            if engine.name != PACK_DIR and not engine.name.startswith("."):
+                found.extend(_build_stamps(self.root, engine))
+        return tuple(found)
 
     def pack_path(self, lock: PinLock) -> Path:
         """Where a hand-copied wheel of *lock* is looked up."""

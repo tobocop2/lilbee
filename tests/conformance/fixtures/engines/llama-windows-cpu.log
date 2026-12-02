@@ -1,0 +1,20 @@
+engine: llama-windows-cpu
+version: llama.cpp 1.12032.1 windows-x86_64-cpu
+host: Windows-2022Server-10.0.20348-SP0
+backend: cpu
+reported-backend: none
+devices: none
+devices-from: none
+models: chat=Qwen3-1.7B-Q8_0,embed=Qwen3-Embedding-0.6B-Q8_0,rerank=bge-reranker-v2-m3-Q8_0,vision=SmolVLM-256M-Instruct-Q8_0
+server-flags: chat: C:\Windows\system32\config\systemprofile\AppData\Local\lilbee\engines\llama.cpp\1.12032.1-cpu\lilbee_engine_llama_cpp\bin\llama-server.exe --model C:\w\models\chat17\Qwen3-1.7B-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers 0 --parallel 1 --cont-batching --ctx-size 16384 --device none --no-context-shift --jinja --reasoning-format deepseek --no-prefill-assistant --sse-ping-interval 30 --port 8501 --alias Qwen3-1.7B-Q8_0; embed: C:\Windows\system32\config\systemprofile\AppData\Local\lilbee\engines\llama.cpp\1.12032.1-cpu\lilbee_engine_llama_cpp\bin\llama-server.exe --model C:\w\models\qwen3-embedding-0.6b-gguf\Qwen3-Embedding-0.6B-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers 0 --parallel 1 --cont-batching --ctx-size 16384 --device none --no-context-shift --embeddings --sse-ping-interval 30 --port 8502 --alias Qwen3-Embedding-0.6B-Q8_0; rerank: C:\Windows\system32\config\systemprofile\AppData\Local\lilbee\engines\llama.cpp\1.12032.1-cpu\lilbee_engine_llama_cpp\bin\llama-server.exe --model C:\w\models\bge-reranker-v2-m3-gguf\bge-reranker-v2-m3-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers 0 --parallel 1 --cont-batching --ctx-size 16384 --device none --no-context-shift --embeddings --pooling rank --sse-ping-interval 30 --port 8503 --alias bge-reranker-v2-m3-Q8_0; vision: C:\Windows\system32\config\systemprofile\AppData\Local\lilbee\engines\llama.cpp\1.12032.1-cpu\lilbee_engine_llama_cpp\bin\llama-server.exe --model C:\w\models\smolvlm-256m-instruct-gguf\SmolVLM-256M-Instruct-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers 0 --parallel 1 --cont-batching --ctx-size 8192 --mmproj C:\w\models\smolvlm-256m-instruct-gguf\mmproj-SmolVLM-256M-Instruct-Q8_0.gguf --device none --no-context-shift --sse-ping-interval 30 --port 8504 --alias SmolVLM-256M-Instruct-Q8_0
+cpu: Intel(R) Xeon(R) CPU @ 2.30GHz
+STEP llama-windows-cpu template ok=True finish=stop
+STEP llama-windows-cpu tool ok=True tool_calls=['get_weather']
+STEP llama-windows-cpu overflow ok=True kind=context_overflow
+STEP llama-windows-cpu json_object ok=True finish=stop
+STEP llama-windows-cpu json_schema ok=True finish=stop
+STEP llama-windows-cpu reasoning ok=True finish=stop
+STEP llama-windows-cpu embed ok=True dims=[1024]
+STEP llama-windows-cpu rerank ok=True best=1
+STEP llama-windows-cpu vision ok=True red_named=True blue_called_red=False
+STEP llama-windows-cpu named ok=True log=['served by engine=llama-windows-cpu version=preset build=none role=chat model=llama-windows-cpu/Qwen3-1.7B-Q8_0'] status={<WorkerRole.CHAT: 'chat'>: 'llama-windows-cpu', <WorkerRole.EMBED: 'embed'>: 'llama-windows-cpu', <WorkerRole.RERANK: 'rerank'>: 'llama-windows-cpu'}

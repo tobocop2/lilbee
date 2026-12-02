@@ -100,6 +100,8 @@ class CanonicalChatRequest:
     temperature: float | None = None
     top_p: float | None = None
     top_k: int | None = None
+    min_p: float | None = None
+    repeat_penalty: float | None = None
     max_tokens: int | None = None
     seed: int | None = None
     frequency_penalty: float | None = None
