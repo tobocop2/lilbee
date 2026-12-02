@@ -326,8 +326,9 @@ def write_dataset(
     onto *path* only when the write completes. Half a dataset is not a smaller
     dataset, and a reader cannot tell one from a complete export, so no stop (a
     cancel, a second Ctrl-C, a full disk) may leave one under the final name.
-    Any exception removes the temporary file, and so does a force quit
-    (the file is registered with the exit); a kill leaves it under its
+    Any exception removes the temporary file, and so does a force quit or the
+    exit of an MCP server whose parent died (the file is registered with the
+    exit); a kill leaves it under its
     temporary name. Each call gets its own temporary name, so two exports to one
     path (the MCP server runs tools in threads) cannot share one; the last to
     finish wins whole. On Windows, a rename that another handle on *path* blocks
