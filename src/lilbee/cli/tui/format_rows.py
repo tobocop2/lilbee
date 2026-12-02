@@ -49,17 +49,6 @@ class FormatRow:
     missing: EngineOption | None = None
 
 
-def _engine_for(ref: str) -> tuple[str | None, EngineOption | None]:
-    """The engine that runs *ref*, and the option to install when that engine is missing."""
-    auto, *options = engine_service.engine_options(ref)
-    if auto.auto_now is not None:
-        return auto.auto_now, None
-    pick = next((o for o in options if o.installed), options[0] if options else None)
-    if pick is None:
-        return None, None
-    return pick.name, None if pick.installed else pick
-
-
 def _size_bytes(model: CatalogModel, fmt: ModelFormat, engine: str | None) -> int | None:
     """The memory *fmt* of *model* needs, or ``None`` when no figure is known."""
     if fmt in _SIZED_FROM_HUB and model.task is ModelTask.CHAT and engine is not None:
@@ -93,8 +82,9 @@ def format_rows(
     """
     ordered = [model.format, *sorted(model.formats - {model.format})]
     rows: list[FormatRow] = []
+    reads = engine_service.read_engines()
     for fmt in ordered:
-        engine, missing = _engine_for(replace(model, format=fmt).pull_ref)
+        engine, missing = engine_service.format_engine(replace(model, format=fmt).pull_ref, reads)
         size = _size_bytes(model, fmt, engine)
         fit = None
         if size is not None and budget is not None:

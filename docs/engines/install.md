@@ -15,6 +15,15 @@ See [the engine table](README.md) for the engines.
 The body of `POST /api/engines/install` holds `engine`. The REST route and the MCP
 tool take only an engine name. They do not take a pack file.
 
+`GET /api/engines/rows` answers the rows of the engine table in the TUI settings, as
+`{"rows": [...]}`. The route has no CLI, chat command or MCP tool. Each row holds `engine`,
+`state`, `version`, `backend`, `download_bytes`, `size_bytes` and `roles`. `state` is
+`installed`, `bundled`, `user_installed`, `not_installed` or `differs_from_pin`.
+`download_bytes` is set only for an engine with no build and a pack for this computer.
+`size_bytes` is the size of a build on disk. `roles` names the roles that use the engine.
+`GET /api/engines` keeps its own shape, which is the same on the CLI, REST and MCP. The
+rows route needs no setting.
+
 On the HTTP server, the install and the removal need the setting
 `allow_http_engines`. The MCP engine tools need the setting `mcp_engines_enabled`.
 See [Choose the engine of a model](choose.md#every-surface).
@@ -95,8 +104,31 @@ carry `engines_folder`, the same field as the list.
 
 During the download, the command line shows a progress bar on stderr, and the
 chat screen shows the bytes in the task bar. Each failed attempt prints its
-cause and its number. The MCP tool and the REST route return one result at the
-end and show no progress.
+cause and its number. The MCP tool and `POST /api/engines/install` return one result
+at the end and show no progress.
+
+### Install with progress over REST
+
+`POST /api/engines/install/stream` takes the body of `POST /api/engines/install` and answers
+with server-sent events. It needs `allow_http_engines`. The events are:
+
+| Event | Data |
+|---|---|
+| `progress` | `percent` and `detail` |
+| `retry` | `message`, the cause and number of a failed attempt |
+| `done` | the fields of the blocking route, or `{"cancelled": true}` after a cancel |
+| `error` | `message`, and `code` set to `engine_install_refused` for a refusal |
+
+A refusal arrives as an `error` event, because the install runs after the stream opens. The
+route answers 409 while an install of the same engine runs. Other engines install in parallel.
+A client that closes the stream stops the download. The engine stays reserved until the
+download ends. The engine routes answer 200. The pull and add streams answer 201.
+
+`POST /api/engines/install/cancel` takes `{"engine": "ENGINE"}`, stops the install of that
+engine and answers `{"engine": "ENGINE", "cancelling": true}`. The stream then ends with
+`done` and `cancelled`. A cancel that lands after the build is installed ends with `done`
+and a note: the build stays, and the router that starts it is missing. The route answers 404 when no install of the engine runs. It needs
+`allow_http_engines`.
 
 ### How each llama.cpp pack reports memory
 
