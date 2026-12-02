@@ -771,21 +771,21 @@ def _windows_files(**pe_files: bytes) -> dict[str, bytes]:
 
 
 def test_the_import_table_of_a_synthetic_pe_is_read() -> None:
-    assert acb._pe_imports(_pe(("KERNEL32.dll", "VCOMP140.DLL"))) == [
+    assert acb._pe_imports(_pe(("KERNEL32.dll", "VCOMP140.DLL")), "a.dll") == [
         "kernel32.dll",
         "vcomp140.dll",
     ]
 
 
 def test_the_delay_load_table_of_a_synthetic_pe_is_read() -> None:
-    assert acb._pe_imports(_pe(("kernel32.dll",), ("nvcuda.dll",))) == [
+    assert acb._pe_imports(_pe(("kernel32.dll",), ("nvcuda.dll",)), "a.dll") == [
         "kernel32.dll",
         "nvcuda.dll",
     ]
 
 
 def test_a_file_that_is_not_a_pe_imports_nothing() -> None:
-    assert acb._pe_imports(b"x") == []
+    assert acb._pe_imports(b"x", "a.dll") == []
 
 
 def test_a_dll_imported_but_not_bundled_is_rejected(tmp_path: Path) -> None:
@@ -1073,8 +1073,10 @@ _TRUNCATED = {
 def test_a_truncated_import_table_is_an_error_and_not_an_empty_list(
     table: str, directory: str
 ) -> None:
-    with pytest.raises(ValueError, match=f"{directory} table of a file is truncated or corrupt"):
-        acb._pe_imports(_TRUNCATED[table])
+    with pytest.raises(
+        ValueError, match=rf"{directory} table of llama-server\.exe is truncated or corrupt"
+    ):
+        acb._pe_imports(_TRUNCATED[table], "llama-server.exe")
 
 
 @pytest.mark.parametrize("table", _TRUNCATED)
@@ -1084,7 +1086,7 @@ def test_the_prune_stops_and_deletes_nothing_for_a_truncated_import_table(
     root = _runtime_bundle(
         tmp_path, {"mistralrs.exe": _TRUNCATED[table], "vcruntime140.dll": _KERNEL}
     )
-    with pytest.raises(ValueError, match="truncated or corrupt"):
+    with pytest.raises(ValueError, match=r"table of mistralrs\.exe is truncated or corrupt"):
         acb.main(["--prune-runtime", str(root)])
     assert _names(root) == ["mistralrs.exe", "vcruntime140.dll"]
 
@@ -1092,8 +1094,41 @@ def test_the_prune_stops_and_deletes_nothing_for_a_truncated_import_table(
 def test_the_wheel_check_fails_for_a_truncated_import_table(tmp_path: Path) -> None:
     files = _windows_files()
     files["llama-server.exe"] = _TRUNCATED["import"]
-    with pytest.raises(ValueError, match="truncated or corrupt"):
+    with pytest.raises(ValueError, match=r"table of llama-server\.exe is truncated or corrupt"):
         acb.check(_windows_wheel(tmp_path, files))
+
+
+def test_a_truncated_pyd_import_table_names_the_pyd(tmp_path: Path) -> None:
+    files = _windows_files()
+    files["engine.pyd"] = _TRUNCATED["import"]
+    with pytest.raises(ValueError, match=r"table of engine\.pyd is truncated or corrupt"):
+        acb.check(_windows_wheel(tmp_path, files))
+
+
+def test_a_pyd_that_imports_a_missing_dll_is_rejected(tmp_path: Path) -> None:
+    files = _windows_files()
+    files["engine.pyd"] = _pe(("kernel32.dll", "missing-dep.dll"))
+    problems = acb.check(_windows_wheel(tmp_path, files))
+    assert len(problems) == 1
+    assert "engine.pyd imports missing-dep.dll" in problems[0]
+
+
+def test_a_pyd_that_imports_only_bundled_and_system_dlls_passes(tmp_path: Path) -> None:
+    files = _windows_files()
+    files["engine.pyd"] = _pe(("kernel32.dll", "vcruntime140.dll"))
+    assert acb.check(_windows_wheel(tmp_path, files)) == []
+
+
+def test_a_wheel_with_two_entries_of_the_same_name_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "lilbee_engine_llama_cpp-1.0-1.cpu-py3-none-manylinux_2_17_x86_64.whl"
+    with zipfile.ZipFile(path, "w") as zf:
+        for entry in ("llama-server", *_LINUX_VARIANTS):
+            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"x")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            zf.writestr("lilbee_engine_llama_cpp/bin/llama-server", b"y")
+    problems = acb.check(path)
+    assert len(problems) == 1
+    assert "two entries named lilbee_engine_llama_cpp/bin/llama-server" in problems[0]
 
 
 def test_a_pe_file_with_another_suffix_is_a_root(tmp_path: Path) -> None:
