@@ -233,6 +233,10 @@ https://github.com/user-attachments/assets/0c7fbed2-9b40-4976-9856-1720c4f9ffb0
 
 Search returns pieces that make sense on their own, not fragments cut through an argument or a function signature.
 
+### Several engines
+
+lilbee runs on eight engines. It used to run only on llama.cpp. llama.cpp is still the default, and Apple Silicon uses `mlx` when it is installed. The other engines are opt-in: `ik_llama.cpp`, `mistral.rs`, `tei`, `openvino`, `ovms` and `lemonade`. Run `lilbee engine list` to see the engines that your computer can run. Run `lilbee engine install <engine>` to add one, and `lilbee engine use` to choose one for a model. [The engine table](docs/engines/README.md) gives the hardware, the roles, the install mode and the reason to choose each engine.
+
 ### Tested GPUs and backends
 
 Every backend reports hardware differently, so lilbee checks each one on real silicon: CUDA from an RTX 3090 up to an H200 and eight A100s at once, Vulkan on NVIDIA and Intel, ROCm on an AMD Instinct MI300X, Metal on Apple silicon, and a CPU-only host. [Tested GPUs](docs/tested-gpus.md) lists every machine and what each run settled. Send captures from hardware the table does not list.
