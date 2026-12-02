@@ -424,6 +424,23 @@ def test_mcp_parent_death_releases_services_before_hard_exit(monkeypatch):
     assert order == ["reset", "exit:0"]
 
 
+def test_mcp_parent_death_removes_the_temp_file_of_a_running_export(monkeypatch, tmp_path):
+    """os._exit skips the finally of an export on another thread, so the exit removes its file."""
+    import lilbee.mcp_server as mcp_mod
+    from lilbee.runtime.exit_removals import exit_removals
+
+    held = tmp_path / ".pages.parquet.0123456789abcdef.tmp"
+    held.write_text("half a dataset", encoding="utf-8")
+    seen: list[bool] = []
+    monkeypatch.setattr("lilbee.app.services.reset_services", lambda: None)
+    monkeypatch.setattr(mcp_mod.os, "_exit", lambda code: seen.append(held.exists()))
+
+    with exit_removals.hold(held):
+        mcp_mod._exit_on_parent_death()
+
+    assert seen == [False]
+
+
 def test_mcp_parent_death_time_boxes_a_wedged_cleanup(monkeypatch):
     """A peer holding an engine build lock must not keep the orphan alive.
 

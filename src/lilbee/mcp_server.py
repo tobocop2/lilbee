@@ -131,6 +131,7 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import TaskCancelledError
+from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.hardware import FitLevel, fit_budget, make_fit_filter, make_fit_warmup
 from lilbee.runtime.lock import ResetRefusedError
 from lilbee.runtime.progress import (
@@ -2670,13 +2671,15 @@ def _exit_on_parent_death() -> None:
     thread joined with a short deadline: a peer holding an engine build lock can
     never keep the orphaned process alive with its models resident. The kernel
     releases this process's user lock on exit regardless, so a skipped release only
-    defers the engine stop to the peers' reap and the idle TTL.
+    defers the engine stop to the peers' reap and the idle TTL. The exit also removes
+    the temporary files of the exports still running, as the force quit does.
     """
     cleanup = threading.Thread(
         target=app_services.reset_services, name="parent-death-cleanup", daemon=True
     )
     cleanup.start()
     cleanup.join(timeout=_PARENT_DEATH_CLEANUP_S)
+    exit_removals.remove_all()
     os._exit(0)
 
 
