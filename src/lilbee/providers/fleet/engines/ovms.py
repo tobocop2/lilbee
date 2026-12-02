@@ -130,8 +130,8 @@ class OvmsAdapter:
     text-generation model whose IR folder holds a vision encoder; it takes an image as a data
     URI in the chat request.
 
-    An installed pack comes first and an ``ovms`` that the user put on PATH second. The record
-    holds no pack row yet, so today the engine row says the user installs it.
+    An installed pack comes first and an ``ovms`` that the user put on PATH second. No pack is
+    published yet, so today the engine row says the user installs it.
     """
 
     name = EngineName.OVMS

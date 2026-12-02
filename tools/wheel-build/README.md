@@ -37,8 +37,7 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   cell that `engines/ovms.env` pins. It repacks the Ubuntu 22 release archive
   (`repack_ovms.py`: links become files, the headers and the speech library are left
   out), stamps the project and runs `check_ovms_wheel.py` and the server (`ovms --version`).
-  The engine-packs repository does not run it yet; the pack is published when that repository
-  and the record of published packs add the cell.
+  The engine-packs repository does not run it yet, so no ovms pack is published.
 - `check_mistralrs_wheel.sh` — checks a built mistral.rs pack: the tag, the macOS floor of
   the Metal libraries (`metal_floor.py`), the licences, that each DLL and exe of a Windows
   wheel imports only a DLL that the wheel holds or Windows provides

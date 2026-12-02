@@ -219,9 +219,8 @@ end user licence agreement (EULA) that bars distribution of the software (sectio
 lilbee does not ship it for that reason.
 
 No pack of OpenVINO Model Server (`ovms`) is published yet, so you install it yourself.
-The build of the pack exists, and lilbee reads an installed pack before the `ovms` on `PATH`.
-The pack comes when its row joins the record of published packs. The pack holds the 2026.4.1
-server with its libraries and its NPU plugin. It needs glibc 2.35 or newer and these system
+When a pack is published, lilbee installs it for you and uses it before the `ovms` on `PATH`.
+The pack holds the 2026.4.1 server with its libraries and its NPU plugin. It needs glibc 2.35 or newer and these system
 libraries: libcurl, libxml2, OpenSSL 3, libuuid, zlib and, for the NPU, the Level Zero loader.
 Ubuntu 22.04 and 24.04 have them.
 
