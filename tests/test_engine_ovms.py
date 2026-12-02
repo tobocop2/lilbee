@@ -240,10 +240,21 @@ def test_a_pack_in_the_store_is_the_binary_before_one_on_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     packed = Path("/store/p/bin/ovms")
-    monkeypatch.setattr(runnable, "session_host", lambda: _host())
-    monkeypatch.setattr(choice, "store_tool", lambda record, tool, host: packed)
+    host = _host()
+    asked: list[tuple[str, str, object]] = []
+
+    def find(record: dict[str, object], tool: str, at: object) -> Path:
+        asked.append((str(record["engine"]), tool, at))
+        return packed
+
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(choice, "store_tool", find)
     monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
     assert OVMS.binary() == packed
+    assert len(asked) == 1
+    engine, tool, at = asked[0]
+    assert (engine, tool) == ("ovms", "ovms")
+    assert at is host
 
 
 def test_a_host_with_no_pack_falls_back_to_the_binary_on_path(
