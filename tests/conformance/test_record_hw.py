@@ -364,7 +364,8 @@ class TestRun:
         assert run.main("tei") == 0
         (log,) = (run.tmp / "logs").glob("tei-embed-*.log")
         assert "env libs gpu" in log.read_text(encoding="utf-8")
-        assert started_with == [run.binary]
+        # TEI runs two servers (embed and rerank); each start passes the same binary.
+        assert started_with == [run.binary, run.binary]
 
     def test_runtime_env_receives_the_binary_the_engine_runs(self, run: _Run) -> None:
         seen: list[Path] = []
