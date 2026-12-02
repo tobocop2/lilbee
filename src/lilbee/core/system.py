@@ -56,6 +56,17 @@ def _dir_from_env(key: str, *home_relative: str) -> Path:
     return Path(value) if value is not None else Path.home().joinpath(*home_relative)
 
 
+def _xdg_dir(key: str, *home_relative: str) -> Path:
+    """Absolute path named by XDG variable *key*, else *home_relative* under the home directory.
+
+    The XDG spec treats an empty or relative value as invalid and says to ignore it.
+    """
+    value = os.environ.get(key, "")
+    if value and Path(value).is_absolute():
+        return Path(value)
+    return Path.home().joinpath(*home_relative)
+
+
 def default_data_dir() -> Path:
     """Return platform-appropriate data directory.
     - macOS:   ~/Library/Application Support/lilbee
@@ -67,7 +78,7 @@ def default_data_dir() -> Path:
     elif sys.platform == "win32":
         base = _dir_from_env("LOCALAPPDATA", "AppData", "Local").expanduser()
     else:
-        base = _dir_from_env("XDG_DATA_HOME", ".local", "share")
+        base = _xdg_dir("XDG_DATA_HOME", ".local", "share")
     return base / "lilbee"
 
 
@@ -90,7 +101,7 @@ def default_state_dir() -> Path:
     elif sys.platform == "win32":
         base = _dir_from_env("LOCALAPPDATA", "AppData", "Local").expanduser()
     else:
-        base = _dir_from_env("XDG_STATE_HOME", ".local", "state")
+        base = _xdg_dir("XDG_STATE_HOME", ".local", "state")
     return base / "lilbee"
 
 
@@ -111,7 +122,7 @@ def default_cache_dir() -> Path:
     if sys.platform == "win32":
         base = _dir_from_env("LOCALAPPDATA", "AppData", "Local").expanduser()
         return base / "lilbee" / "cache"
-    return _dir_from_env("XDG_CACHE_HOME", ".cache") / "lilbee"
+    return _xdg_dir("XDG_CACHE_HOME", ".cache") / "lilbee"
 
 
 def find_local_root(start: Path | None = None) -> Path | None:
