@@ -47,7 +47,7 @@ With `--json`, the CLI, the MCP tool and the REST route return the same five fie
 - `engines_folder`: the path that the `Engines folder:` line shows.
 
 Each build in `builds` has a `not_run_on` field with the devices of its own cell.
-It also has a `differs_from_pin` field. The field is `true` for a build that is not the build the pin names for this computer. lilbee runs only the pin build, so a build that differs stays on disk and runs nothing. `engine list` ends the line of that build with `, differs from the pin`. The Engines tab shows the same words, and keeps Remove on that row.
+It also has a `differs_from_pin` field. The field is `true` for a build that is not the build the pin names for this computer. lilbee runs only the pin build, so a build that differs stays on disk and runs nothing. If the pin build of the engine is installed too, `engine list` ends the line of the other build with `, differs from the pin`. If the pin build is missing, see below. The Engines tab shows the same words, and keeps Remove on that row.
 
 If lilbee has no record of an engine on a device, the engine is experimental
 there and the line ends with `, experimental: not run on <device>`. The list then
@@ -235,6 +235,23 @@ another layout, set `LD_LIBRARY_PATH` yourself.
 
 lilbee records the engine version as 2026.4.1, the version it was tested with, whatever
 version `ovms` is.
+
+## Update an engine
+
+Each lilbee release names one build of each engine for each computer. This is the pin.
+lilbee has no separate update command. To update an engine after you upgrade lilbee, do
+these steps:
+
+1. Run `lilbee engine list`. The pin build is missing, so the list shows `<engine> not
+   installed`. If an older build still runs, the line adds `: the installed build
+   <version> (<backend>) differs from the pin`.
+2. Run `lilbee engine install <engine>`. The command installs the pin build.
+
+lilbee runs only the pin build.
+
+At start, lilbee removes the builds of an older version of an engine, unless a running
+engine uses them. It keeps the builds of the pin version in other backends, and every
+build of llama.cpp. To remove a build at once, see [Remove a build](#remove-a-build).
 
 ## Remove a build
 
