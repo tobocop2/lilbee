@@ -395,6 +395,18 @@ def test_vulkan_linux_wheel_without_its_backend_is_still_rejected(tmp_path: Path
     assert "libggml-vulkan.so" in problems[0]
 
 
+def test_vulkan_linux_wheel_with_one_cpu_variant_is_rejected(tmp_path: Path) -> None:
+    # The host-loader exemption must not skip the runtime CPU dispatch rule.
+    wheel = _wheel(
+        tmp_path,
+        "lilbee_engine_llama_cpp-1.0-1.vulkan-py3-none-manylinux_2_17_x86_64.whl",
+        ("llama-server", "libggml-vulkan.so", "libggml-cpu-haswell.so"),
+    )
+    problems = acb.check(wheel)
+    assert len(problems) == 1
+    assert "libggml-cpu-<variant>.so" in problems[0]
+
+
 def test_vulkan_windows_wheel_is_not_asked_for_variants_or_loader(tmp_path: Path) -> None:
     wheel = _wheel(
         tmp_path,

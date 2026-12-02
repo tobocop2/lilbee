@@ -154,7 +154,7 @@ A Mac on macOS 15 or newer never needs these pins.
 
 ## Linux runtime requirements
 
-The Linux wheel and binary bundle the Vulkan loader, so they start on any distro. GPU detection still reads adapters through the system loader: without `libvulkan1`, lilbee treats the machine as CPU-only. Most desktop distros (Ubuntu 22.04+, Pop!\_OS, Mint) ship it. On a bare image, install it once:
+The Linux executable bundles the Vulkan loader, so it starts on any distro. The Vulkan engine pack does not: the loader comes from the driver install on the host. GPU detection reads adapters through the system loader. Without `libvulkan1`, lilbee treats the machine as CPU-only. Most desktop distros (Ubuntu 22.04+, Pop!\_OS, Mint) ship it. On a bare image, install it once:
 
 - Arch, Manjaro: `sudo pacman -S vulkan-icd-loader`
 - Fedora, RHEL: `sudo dnf install vulkan-loader`
