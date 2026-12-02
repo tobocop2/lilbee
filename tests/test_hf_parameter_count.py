@@ -77,14 +77,18 @@ class TestReadParameterCount:
         )
         assert read_parameter_count("org/model") == {}
 
-    @pytest.mark.parametrize(
-        "error", [TypeError("bad shape"), ValueError("bad int"), KeyError("dtype")]
-    )
+    @pytest.mark.parametrize("error", [ValueError("bad int"), KeyError("dtype")])
     def test_a_parse_failure_inside_the_hub_read_gives_an_empty_count(
         self, monkeypatch, error
     ) -> None:
         monkeypatch.setattr(hf_client, "HfApi", _api_raising(error))
         assert read_parameter_count("org/model") == {}
+
+    @pytest.mark.parametrize("error", [TypeError("no timeout keyword"), AttributeError("x")])
+    def test_a_programming_error_in_the_hub_read_propagates(self, monkeypatch, error) -> None:
+        monkeypatch.setattr(hf_client, "HfApi", _api_raising(error))
+        with pytest.raises(type(error), match=str(error)):
+            read_parameter_count("org/model")
 
 
 class _Session:
@@ -136,6 +140,14 @@ class TestReadModelConfig:
             hf_client, "get_session", lambda: _Session(httpx2.ConnectError("offline"))
         )
         assert read_model_config("org/model") is None
+
+
+class TestReadModelConfigProgrammingError:
+    @pytest.mark.parametrize("error", [TypeError("no timeout keyword"), AttributeError("x")])
+    def test_a_programming_error_in_the_read_propagates(self, monkeypatch, error) -> None:
+        monkeypatch.setattr(hf_client, "get_session", lambda: _Session(error))
+        with pytest.raises(type(error), match=str(error)):
+            read_model_config("org/model")
 
 
 class TestAHubThatNeverAnswers:

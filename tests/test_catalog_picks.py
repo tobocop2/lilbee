@@ -327,6 +327,20 @@ class TestUnreadableProjector:
         assert third == second
         assert len(calls) == settled  # a fully read set is final
 
+    def test_a_programming_error_in_the_projector_read_propagates(self, monkeypatch) -> None:
+        from lilbee.catalog import hf_client
+        from lilbee.catalog.picks import _has_projector, _ProjectorReads
+
+        self._hub(monkeypatch, {"v/First-VL-GGUF": [TypeError("no timeout keyword")]})
+        reads = _ProjectorReads(answers={})
+        hf_client.repo_has_mmproj.cache_clear()
+        try:
+            with pytest.raises(TypeError, match="no timeout keyword"):
+                _has_projector("v/First-VL-GGUF", reads)
+        finally:
+            hf_client.repo_has_mmproj.cache_clear()
+        assert reads.unreadable == []
+
     def test_a_retry_asks_the_hub_again_only_for_the_repos_that_failed(self, monkeypatch) -> None:
         """One repo that never reads must not make every retry rescan the whole window."""
         import itertools
