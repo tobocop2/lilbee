@@ -784,7 +784,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.WIKI,
         help_text=(
             "Prompt for the per-source batched call. "
-            "Must keep {source}, {entity_list}, {chunks_text}, and {concept_instruction}."
+            "Must keep {source}, {entity_list}, {chunks_text}, and {concept_instruction}. "
+            "Keep {format_instruction} to let the call ask for structured output; "
+            "without it the call asks for markdown."
         ),
     ),
     "wiki_extract_concepts": SettingDef(

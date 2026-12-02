@@ -12,7 +12,7 @@ import os
 import re
 import threading
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -139,6 +139,8 @@ from lilbee.runtime.progress import (
     EventType,
     ProgressEvent,
     SseErrorCode,
+    WikiPhase,
+    WikiPhaseEvent,
 )
 from lilbee.server.route_names import name_damaged_folders, name_tools, name_warnings
 from lilbee.sessions import (
@@ -153,6 +155,7 @@ from lilbee.sessions import (
     TitleSource,
     agent_sessions_enabled,
 )
+from lilbee.wiki.progress import wiki_progress_line
 from lilbee.wiki.shared import (
     INVALID_DRAFT_SLUG_ERROR,
     WIKI_DISABLED_ERROR,
@@ -367,6 +370,14 @@ def _error(msg: str) -> dict[str, Any]:
     return {"error": _name_tools(msg)}
 
 
+def _wiki_run_errors() -> tuple[type[Exception], ...]:
+    """The refusals and failures a wiki tool reports as its error."""
+    from lilbee.app.ingest import LIBRARY_REFUSALS
+    from lilbee.wiki.stats import WikiBuildError
+
+    return (*LIBRARY_REFUSALS, ProviderError, WikiBuildError)
+
+
 def _wiki_tool(fn: _F) -> _F:
     """Register a wiki MCP tool: gated at build time, re-checked per call.
 
@@ -375,17 +386,30 @@ def _wiki_tool(fn: _F) -> _F:
     A write that cannot lock the library returns the refusal as its error.
     """
 
-    @functools.wraps(fn)
-    def guarded(*args: Any, **kwargs: Any) -> Any:
-        from lilbee.app.ingest import LIBRARY_REFUSALS
-        from lilbee.wiki.stats import WikiBuildError
+    if inspect.iscoroutinefunction(fn):
 
-        if not cfg.wiki:
-            return _error(WIKI_DISABLED_ERROR)
-        try:
-            return fn(*args, **kwargs)
-        except (*LIBRARY_REFUSALS, ProviderError, WikiBuildError) as exc:
-            return _error(str(exc))
+        @functools.wraps(fn)
+        async def guarded_async(*args: Any, **kwargs: Any) -> Any:
+            if not cfg.wiki:
+                return _error(WIKI_DISABLED_ERROR)
+            try:
+                return await fn(*args, **kwargs)
+            except _wiki_run_errors() as exc:
+                return _error(str(exc))
+
+        guarded: Callable[..., Any] = guarded_async
+    else:
+
+        @functools.wraps(fn)
+        def guarded_sync(*args: Any, **kwargs: Any) -> Any:
+            if not cfg.wiki:
+                return _error(WIKI_DISABLED_ERROR)
+            try:
+                return fn(*args, **kwargs)
+            except _wiki_run_errors() as exc:
+                return _error(str(exc))
+
+        guarded = guarded_sync
 
     checked = cast("_F", guarded)
     _tool_if(_wiki_enabled)(checked)
@@ -1155,8 +1179,40 @@ def wiki_read(slug: str) -> dict[str, Any]:
     return {"command": "wiki_read", **asdict(result)}
 
 
+async def _run_wiki_job(
+    command: str,
+    run: Callable[..., Mapping[str, Any]],
+    ctx: Context | None,
+    trailing_steps: int,
+) -> dict[str, Any]:
+    """Run a wiki job off the loop, sending its phase and page events as MCP progress."""
+    loop = asyncio.get_running_loop()
+    sent = 0
+    total: float | None = None
+
+    with _cancel_token() as cancel:
+
+        def on_progress(event_type: EventType, data: ProgressEvent) -> None:
+            nonlocal sent, total
+            line = wiki_progress_line(event_type, data)
+            if ctx is None or line is None:
+                return
+            # MCP needs progress to rise on every notification, so it counts
+            # notifications; the total is known once the generate phase names its units.
+            if isinstance(data, WikiPhaseEvent) and data.phase is WikiPhase.GENERATE:
+                total = float(sent + data.total + trailing_steps)
+            future = asyncio.run_coroutine_threadsafe(
+                ctx.report_progress(progress=float(sent), total=total, message=line), loop
+            )
+            future.add_done_callback(_log_progress_failure)
+            sent += 1
+
+        summary = await asyncio.to_thread(run, cfg, on_progress=on_progress, cancel=cancel)
+    return {"command": command, **summary}
+
+
 @_wiki_tool
-def wiki_build(dry_run: bool = False) -> dict[str, Any]:
+async def wiki_build(dry_run: bool = False, ctx: Context | None = None) -> dict[str, Any]:
     """Build the concept and entity wiki across all ingested sources. Blocks until done.
 
     ``dry_run=True`` returns the NER entity candidates a build would cover and
@@ -1166,7 +1222,7 @@ def wiki_build(dry_run: bool = False) -> dict[str, Any]:
     from lilbee.wiki.generation import DRY_RUN_CONCEPT_NOTE, preview_build_entities
 
     if dry_run:
-        rows = preview_build_entities(cfg)
+        rows = await asyncio.to_thread(preview_build_entities, cfg)
         return {
             "command": "wiki_build",
             "dry_run": True,
@@ -1174,23 +1230,23 @@ def wiki_build(dry_run: bool = False) -> dict[str, Any]:
             "count": len(rows),
             "note": DRY_RUN_CONCEPT_NOTE,
         }
-    return {"command": "wiki_build", **run_full_build(cfg, cancel=_caller_cancelled())}
+    return await _run_wiki_job("wiki_build", run_full_build, ctx, trailing_steps=1)
 
 
 @_wiki_tool
-def wiki_update() -> dict[str, Any]:
+async def wiki_update(ctx: Context | None = None) -> dict[str, Any]:
     """Refresh the concept and entity wiki after an ingest. A full rebuild; blocks until done."""
     from lilbee.wiki import run_full_build
 
-    return {"command": "wiki_update", **run_full_build(cfg, cancel=_caller_cancelled())}
+    return await _run_wiki_job("wiki_update", run_full_build, ctx, trailing_steps=1)
 
 
 @_wiki_tool
-def wiki_synthesize() -> dict[str, Any]:
+async def wiki_synthesize(ctx: Context | None = None) -> dict[str, Any]:
     """Generate synthesis pages for concept clusters with three or more sources."""
     from lilbee.wiki import run_full_synthesize
 
-    return {"command": "wiki_synthesize", **run_full_synthesize(cfg, cancel=_caller_cancelled())}
+    return await _run_wiki_job("wiki_synthesize", run_full_synthesize, ctx, trailing_steps=0)
 
 
 @_wiki_tool

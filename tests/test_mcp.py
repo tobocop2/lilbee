@@ -3,12 +3,14 @@
 import asyncio
 import contextlib
 import errno
+import inspect
 import json
 import logging
 import os
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -2300,12 +2302,18 @@ class TestWikiStatus:
         assert result["pages"] == 3
 
 
-class TestWikiBuildTool:
-    def test_wiki_disabled_returns_error(self, mock_svc, tmp_path):
-        cfg.wiki = False
-        assert wiki_build() == {"error": WIKI_DISABLED_ERROR}
+async def _called(handler, *args):
+    """The result of a tool handler, awaited when the handler is async."""
+    result = handler(*args)
+    return await result if inspect.isawaitable(result) else result
 
-    def test_returns_build_summary(self, mock_svc, tmp_path, monkeypatch):
+
+class TestWikiBuildTool:
+    async def test_wiki_disabled_returns_error(self, mock_svc, tmp_path):
+        cfg.wiki = False
+        assert await wiki_build() == {"error": WIKI_DISABLED_ERROR}
+
+    async def test_returns_build_summary(self, mock_svc, tmp_path, monkeypatch):
         from lilbee.wiki.stats import BuildStats
 
         cfg.wiki = True
@@ -2318,7 +2326,7 @@ class TestWikiBuildTool:
             "stats": stats.as_dict(),
         }
         monkeypatch.setattr("lilbee.wiki.run_full_build", lambda *a, **kw: result_dict)
-        result = wiki_build()
+        result = await wiki_build()
         assert result["command"] == "wiki_build"
         assert result["count"] == 1
         assert result["entities"] == 7
@@ -2332,7 +2340,7 @@ class TestWikiBuildTool:
             (wiki_synthesize, "lilbee.wiki.run_full_synthesize"),
         ],
     )
-    def test_a_run_that_lost_some_pages_returns_the_count(
+    async def test_a_run_that_lost_some_pages_returns_the_count(
         self, mock_svc, tmp_path, monkeypatch, tool, target
     ):
         from lilbee.wiki.stats import BuildStats
@@ -2345,14 +2353,14 @@ class TestWikiBuildTool:
         stats.record_concept_call(failed=True)
         summary = {"paths": [str(tmp_path / "p.md")], "count": 1, "stats": stats.as_dict()}
         monkeypatch.setattr(target, lambda *a, **kw: summary)
-        result = tool()
+        result = await tool()
         assert "error" not in result
         assert result["count"] == 1
         assert result["stats"]["pages_failed"] == 2
         assert result["stats"]["concept_sources_failed"] == 1
         assert result["stats"]["last_model_failure"] == "engine down"
 
-    def test_dry_run_returns_candidates_without_building(self, mock_svc, monkeypatch):
+    async def test_dry_run_returns_candidates_without_building(self, mock_svc, monkeypatch):
         cfg.wiki = True
 
         def build_boom(*a, **kw):
@@ -2363,15 +2371,30 @@ class TestWikiBuildTool:
             "lilbee.wiki.generation.preview_build_entities",
             lambda *a, **kw: [{"slug": "ford", "label": "Ford", "mentions": 2}],
         )
-        result = wiki_build(dry_run=True)
+        result = await wiki_build(dry_run=True)
         assert result["dry_run"] is True
         assert result["count"] == 1
         assert result["entities"][0]["slug"] == "ford"
         assert result["note"]
 
 
+class TestWikiDryRunOffLoop:
+    async def test_the_preview_runs_off_the_event_loop_thread(self, mock_svc, monkeypatch):
+        cfg.wiki = True
+        threads: list[int] = []
+
+        def preview(*a, **kw):
+            threads.append(threading.get_ident())
+            return []
+
+        monkeypatch.setattr("lilbee.wiki.generation.preview_build_entities", preview)
+        await wiki_build(dry_run=True)
+        assert threads
+        assert threads != [threading.get_ident()]
+
+
 class TestWikiProviderFailure:
-    def test_a_provider_failure_in_a_build_returns_a_tool_error(self, mock_svc, monkeypatch):
+    async def test_a_provider_failure_in_a_build_returns_a_tool_error(self, mock_svc, monkeypatch):
         cfg.wiki = True
         failure = ProviderError("The chat model is not running.", kind=ProviderErrorKind.CONNECTION)
 
@@ -2380,12 +2403,12 @@ class TestWikiProviderFailure:
 
         monkeypatch.setattr("lilbee.wiki.run_full_build", _fail)
 
-        assert wiki_build() == {"error": str(failure)}
+        assert await wiki_build() == {"error": str(failure)}
 
 
 class TestWikiBuildWithNoPages:
     @pytest.mark.parametrize("tool", [wiki_build, wiki_update])
-    def test_a_build_with_no_pages_returns_a_tool_error(self, mock_svc, monkeypatch, tool):
+    async def test_a_build_with_no_pages_returns_a_tool_error(self, mock_svc, monkeypatch, tool):
         from lilbee.wiki.stats import WikiBuildError
 
         cfg.wiki = True
@@ -2396,9 +2419,9 @@ class TestWikiBuildWithNoPages:
 
         monkeypatch.setattr("lilbee.wiki.run_full_build", _fail)
 
-        assert tool() == {"error": message}
+        assert await tool() == {"error": message}
 
-    def test_synthesize_with_no_pages_returns_a_tool_error(self, mock_svc, monkeypatch):
+    async def test_synthesize_with_no_pages_returns_a_tool_error(self, mock_svc, monkeypatch):
         from lilbee.wiki.stats import WikiBuildError
 
         cfg.wiki = True
@@ -2408,7 +2431,7 @@ class TestWikiBuildWithNoPages:
 
         monkeypatch.setattr("lilbee.wiki.run_full_synthesize", _fail)
 
-        assert wiki_synthesize() == {"error": "every model call failed"}
+        assert await wiki_synthesize() == {"error": "every model call failed"}
 
     def test_generate_with_no_page_returns_a_tool_error(self, mock_svc, monkeypatch):
         from lilbee.wiki.stats import WikiBuildError
@@ -2424,42 +2447,213 @@ class TestWikiBuildWithNoPages:
 
 
 class TestWikiUpdateTool:
-    def test_wiki_disabled_returns_error(self, mock_svc, tmp_path):
+    async def test_wiki_disabled_returns_error(self, mock_svc, tmp_path):
         cfg.wiki = False
-        assert wiki_update() == {"error": WIKI_DISABLED_ERROR}
+        assert await wiki_update() == {"error": WIKI_DISABLED_ERROR}
 
-    def test_returns_build_summary(self, mock_svc, tmp_path, monkeypatch):
+    async def test_returns_build_summary(self, mock_svc, tmp_path, monkeypatch):
         cfg.wiki = True
         result_dict = {"paths": [], "entities": 0, "count": 0}
         monkeypatch.setattr("lilbee.wiki.run_full_build", lambda *a, **kw: result_dict)
-        result = wiki_update()
+        result = await wiki_update()
         assert result["command"] == "wiki_update"
         assert result["count"] == 0
 
 
 class TestWikiSynthesizeTool:
-    def test_wiki_disabled_returns_error(self, mock_svc, tmp_path):
+    async def test_wiki_disabled_returns_error(self, mock_svc, tmp_path):
         cfg.wiki = False
-        assert wiki_synthesize() == {"error": WIKI_DISABLED_ERROR}
+        assert await wiki_synthesize() == {"error": WIKI_DISABLED_ERROR}
 
-    def test_returns_synthesis_paths(self, mock_svc, tmp_path, monkeypatch):
+    async def test_returns_synthesis_paths(self, mock_svc, tmp_path, monkeypatch):
         cfg.wiki = True
         paths = [tmp_path / "wiki" / "synthesis" / "typing.md"]
         monkeypatch.setattr(
             "lilbee.wiki.generation.generate_synthesis_pages", lambda *a, **kw: paths
         )
-        result = wiki_synthesize()
+        result = await wiki_synthesize()
         assert result["command"] == "wiki_synthesize"
         assert result["count"] == 1
         assert result["paths"] == [str(paths[0])]
         assert result["stats"]["pages_generated"] == 0
 
-    def test_no_clusters_returns_empty(self, mock_svc, tmp_path, monkeypatch):
+    async def test_no_clusters_returns_empty(self, mock_svc, tmp_path, monkeypatch):
         cfg.wiki = True
         monkeypatch.setattr("lilbee.wiki.generation.generate_synthesis_pages", lambda *a, **kw: [])
-        result = wiki_synthesize()
+        result = await wiki_synthesize()
         assert result["count"] == 0
         assert result["paths"] == []
+
+
+class TestWikiProgressOverMcp:
+    """The wiki tools send each run event to the caller as an MCP progress notification."""
+
+    @staticmethod
+    def _emit(events):
+        def run(config, on_progress=noop_callback, cancel=None):
+            for event_type, data in events:
+                on_progress(event_type, data)
+            return {"paths": [], "count": 0}
+
+        return run
+
+    @staticmethod
+    def _ctx():
+        ctx = MagicMock()
+        ctx.report_progress = AsyncMock()
+        return ctx
+
+    @staticmethod
+    async def _notifications(ctx, count):
+        """The progress calls once *count* have arrived; fails if they never do."""
+        for _ in range(500):
+            if ctx.report_progress.await_count >= count:
+                break
+            await asyncio.sleep(0.01)
+        assert ctx.report_progress.await_count == count
+        return [c.kwargs for c in ctx.report_progress.await_args_list]
+
+    async def test_a_build_sends_a_rising_count_with_a_total_known_at_generate(
+        self, mock_svc, monkeypatch
+    ):
+        from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
+
+        cfg.wiki = True
+        events = [
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.EXTRACT)),
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.GENERATE, total=2)),
+            (EventType.WIKI_PAGE, WikiPageEvent(label="a.md", pages=1, current=1, total=2)),
+            (EventType.WIKI_PAGE, WikiPageEvent(label="b.md", pages=1, current=2, total=2)),
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.INDEX)),
+        ]
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emit(events))
+        ctx = self._ctx()
+
+        await wiki_build(ctx=ctx)
+
+        sent = await self._notifications(ctx, 5)
+        assert [(k["progress"], k["total"], k["message"]) for k in sent] == [
+            (0.0, None, "extract..."),
+            (1.0, 4.0, "generate... (0/2)"),
+            (2.0, 4.0, "a.md (1/2)"),
+            (3.0, 4.0, "b.md (2/2)"),
+            (4.0, 4.0, "index..."),
+        ]
+
+    async def test_a_synthesis_has_no_index_step_in_its_total(self, mock_svc, monkeypatch):
+        from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
+
+        cfg.wiki = True
+        events = [
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.GENERATE, total=1)),
+            (EventType.WIKI_PAGE, WikiPageEvent(label="c1", pages=1, current=1, total=1)),
+        ]
+        monkeypatch.setattr("lilbee.wiki.run_full_synthesize", self._emit(events))
+        ctx = self._ctx()
+
+        await wiki_synthesize(ctx=ctx)
+
+        sent = await self._notifications(ctx, 2)
+        assert [(k["progress"], k["total"]) for k in sent] == [(0.0, 1.0), (1.0, 1.0)]
+
+    async def test_an_update_reports_under_its_own_name(self, mock_svc, monkeypatch):
+        cfg.wiki = True
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emit([]))
+        result = await wiki_update(ctx=self._ctx())
+        assert result == {"command": "wiki_update", "paths": [], "count": 0}
+
+    async def test_an_update_sends_a_rising_count_with_a_total_known_at_generate(
+        self, mock_svc, monkeypatch
+    ):
+        from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
+
+        cfg.wiki = True
+        events = [
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.EXTRACT)),
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.GENERATE, total=2)),
+            (EventType.WIKI_PAGE, WikiPageEvent(label="a.md", pages=1, current=1, total=2)),
+            (EventType.WIKI_PAGE, WikiPageEvent(label="b.md", pages=1, current=2, total=2)),
+            (EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.INDEX)),
+        ]
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emit(events))
+        ctx = self._ctx()
+
+        await wiki_update(ctx=ctx)
+
+        sent = await self._notifications(ctx, 5)
+        assert [(k["progress"], k["total"], k["message"]) for k in sent] == [
+            (0.0, None, "extract..."),
+            (1.0, 4.0, "generate... (0/2)"),
+            (2.0, 4.0, "a.md (1/2)"),
+            (3.0, 4.0, "b.md (2/2)"),
+            (4.0, 4.0, "index..."),
+        ]
+
+    async def test_a_failed_progress_notification_is_logged_and_the_build_returns(
+        self, mock_svc, monkeypatch, caplog
+    ):
+        from lilbee.runtime.progress import EventType, WikiPhase, WikiPhaseEvent
+
+        cfg.wiki = True
+        events = [(EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.EXTRACT))]
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emit(events))
+        ctx = self._ctx()
+        ctx.report_progress = AsyncMock(side_effect=RuntimeError("client went away"))
+
+        with caplog.at_level(logging.WARNING, logger="lilbee.mcp_server"):
+            result = await wiki_build(ctx=ctx)
+            for _ in range(500):
+                if any("MCP report_progress failed" in r.message for r in caplog.records):
+                    break
+                await asyncio.sleep(0.01)
+
+        assert result == {"command": "wiki_build", "paths": [], "count": 0}
+        failures = [r for r in caplog.records if r.message == "MCP report_progress failed"]
+        assert len(failures) == 1
+        assert failures[0].levelno == logging.WARNING
+        assert failures[0].exc_info is not None
+        assert str(failures[0].exc_info[1]) == "client went away"
+
+    async def test_events_without_text_send_nothing(self, mock_svc, monkeypatch):
+        from lilbee.runtime.progress import CrawlDoneEvent, EventType
+
+        cfg.wiki = True
+        events = [(EventType.CRAWL_DONE, CrawlDoneEvent(pages_crawled=1, files_written=1))]
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emit(events))
+        ctx = self._ctx()
+
+        await wiki_build(ctx=ctx)
+
+        ctx.report_progress.assert_not_awaited()
+
+    async def test_a_call_without_a_progress_context_still_returns_the_result(
+        self, mock_svc, monkeypatch
+    ):
+        from lilbee.runtime.progress import EventType, WikiPhase, WikiPhaseEvent
+
+        cfg.wiki = True
+        events = [(EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.EXTRACT))]
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emit(events))
+        assert (await wiki_build())["count"] == 0
+
+    async def test_a_cancelled_call_sets_the_stop_token_the_run_polls(self, mock_svc, monkeypatch):
+        cfg.wiki = True
+        started = threading.Event()
+        seen: dict[str, threading.Event] = {}
+
+        def run(config, on_progress=noop_callback, cancel=None):
+            seen["cancel"] = cancel
+            started.set()
+            cancel.wait(5)
+            return {"paths": [], "count": 0}
+
+        monkeypatch.setattr("lilbee.wiki.run_full_build", run)
+        task = asyncio.create_task(wiki_build())
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert seen["cancel"].is_set()
 
 
 class TestWikiPrune:
@@ -2750,12 +2944,12 @@ class TestWikiRuntimeGate:
             (wiki_drafts_diff, ("x",)),
         ],
     )
-    def test_handler_refuses_once_the_wiki_is_turned_off(
+    async def test_handler_refuses_once_the_wiki_is_turned_off(
         self, mock_svc, isolated_env, handler, args
     ):
         cfg.wiki = False
         cfg.data_root = isolated_env
-        assert handler(*args) == {"error": WIKI_DISABLED_ERROR}
+        assert await _called(handler, *args) == {"error": WIKI_DISABLED_ERROR}
 
     @pytest.mark.parametrize(
         ("handler", "args"),
@@ -2766,7 +2960,7 @@ class TestWikiRuntimeGate:
             (wiki_generate, ("some-page",)),
         ],
     )
-    def test_a_write_that_cannot_take_the_sync_lock_returns_an_error(
+    async def test_a_write_that_cannot_take_the_sync_lock_returns_an_error(
         self, mock_svc, isolated_env, handler, args
     ):
         cfg.wiki = True
@@ -2775,7 +2969,7 @@ class TestWikiRuntimeGate:
         lock.write_bytes(b"not a lock database")
         before = sorted(isolated_env.rglob("*"))
 
-        result = handler(*args)
+        result = await _called(handler, *args)
 
         assert result == {
             "error": (

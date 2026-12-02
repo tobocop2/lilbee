@@ -56,6 +56,8 @@ class BuildStats:
     ``citations_dropped_unverified`` counts parsed footnotes that reached no
     page: excerpt not found in the source chunks, or no source to attribute
     them to. Footnotes skipped for citing a wiki page are in neither count.
+    ``structured_output_refused`` is set once the engine rejects a structured
+    batch request, so later sources of the same run ask for markdown directly.
     ``verified_by_page`` maps a published page's ``wiki_source`` to the number
     of citations it rendered.
     """
@@ -73,6 +75,7 @@ class BuildStats:
     model_calls: int = 0
     model_calls_failed: int = 0
     last_model_failure: str = ""
+    structured_output_refused: bool = False
 
     @property
     def every_model_call_failed(self) -> bool:
