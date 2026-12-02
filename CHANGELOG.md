@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+You can now set the OCR mode and the OCR timeout for one run from the Python API and from the chat. `Lilbee.add`, `Lilbee.sync` and `Lilbee.rebuild` take `ocr` and `ocr_timeout`. The chat has a new `/sync` command, and `/add` and `/sync` take `--ocr MODE` and `--ocr-timeout SECONDS`. A mode or timeout that is not valid is refused with an error that names it. The run does not change the setting. `/add` refuses the options for a URL, because OCR does not apply to a crawled page.
+
 A REST client can now cancel an add. Give `POST /api/add` or `POST /api/add/upload` an `add_id`, then send `POST /api/add/cancel` with that id. As with Ctrl+C on `lilbee add`, the cancel removes what the add did not finish: a source with no file indexed is no longer added, and an uploaded file that the server did not index is deleted. The stream of the add ends with a `done` event that carries `cancelled` and `not_added`. A stream that only closes still keeps every source.
 
 `DELETE /api/models/{model}` now removes a model whose ref holds slashes, such as `org/repo/model.gguf`. Before, the route matched one path segment, so the server answered with an error for these refs and a REST client could not remove the model.
@@ -21,6 +23,8 @@ No pack exists yet for AMD (ROCm), Vulkan, Linux on ARM, Windows on ARM, or Inte
 On a computer with an AMD or Intel GPU, lilbee installs the CPU pack and logs a warning that names the GPU vendor. For a GPU build, use a bundled build or your own `llama-server`.
 
 When every file fails to ingest because the model engine failed, `lilbee ask` now says that nothing is indexed and names the engine error, not "Your library is empty". The library records each such file with a new held state, `retry`, and the next sync tries the file again. An older lilbee cannot read a library that holds a `retry` record. To go back to an older lilbee, run `lilbee sync` with a working engine first, or run `lilbee reset`.
+
+A POST route now answers 201 only when it adds one item and returns its id. The routes that add a memory, a session, a forked session or a preset keep 201. Twenty other POST routes answered 201 by default and now answer 200: the streams (`/api/add`, `/api/add/upload`, `/api/ask/stream`, `/api/chat/stream`, `/api/crawl`, `/api/import`, `/api/models/pull`, `/api/sync`, `/setup/crawler`, `/api/wiki/generate/{slug}` and `/api/wiki/synthesize`), the queries and actions (`/api/ask`, `/api/chat`, `/api/models/show`, `/api/documents/remove`, `/api/sessions/{id}/claim`), and the wiki routes `accept`, `index`, `lint` and `prune`. A client that tests for success with `res.ok` needs no change. The response bodies are the same.
 
 ## 0.6.66b481
 

@@ -16,7 +16,7 @@ from textual.widgets.option_list import Option
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.command_registry import COMMANDS, SlashCommand
 from lilbee.cli.tui.widgets.clamped_option_list import ClampedOptionList
-from lilbee.cli.tui.widgets.dialog import Dialog
+from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,7 @@ CATALOG_GROUPS: tuple[CatalogGroup, ...] = (
         "KNOWLEDGE",
         (
             "/add",
+            "/sync",
             "/crawl",
             "/wiki",
             "/delete",
@@ -123,7 +124,9 @@ class SlashCommandCatalog(Dialog[str | None]):
             yield Static(msg.SLASH_CATALOG_TITLE, id="catalog-title")
             yield Input(placeholder=msg.SLASH_CATALOG_FILTER_PLACEHOLDER, id="catalog-filter")
             yield ClampedOptionList(id="catalog-list")
-            yield Static(msg.SLASH_CATALOG_FOOTER_HINT, id="catalog-hint")
+            with DialogFooter(id="catalog-footer"):
+                yield Static(msg.SLASH_CATALOG_FOOTER_HINT, id="catalog-hint")
+                yield CancelButton(msg.DIALOG_CLOSE_LABEL)
 
     def on_mount(self) -> None:
         self._rebuild("")
@@ -229,9 +232,13 @@ def _render_row(cmd: SlashCommand, width: int) -> Content:
     lead = f"  {cmd.name}"
     args = f" {cmd.args_hint}" if cmd.args_hint else ""
     help_col = max(_ROW_NAME_COLUMN_WIDTH, len(lead) + len(args) + _ROW_HELP_GUTTER_MIN)
+    first_pad = " " * (help_col - len(lead) - len(args))
+    if help_col + _ROW_HELP_MIN_WIDTH > width:
+        # A long args hint leaves no room beside it: the help starts on the next line.
+        help_col = _ROW_NAME_COLUMN_WIDTH
+        first_pad = "\n" + " " * help_col
     help_width = max(_ROW_HELP_MIN_WIDTH, width - help_col)
     wrapped = textwrap.wrap(cmd.help_text, help_width) or [""]
-    first_pad = " " * (help_col - len(lead) - len(args))
     help_block = first_pad + ("\n" + " " * help_col).join(wrapped)
     name_part = Content.styled(lead, "$success bold")
     args_part = Content.styled(args, "$text-muted") if args else Content("")
