@@ -244,6 +244,20 @@ class TestWindowingAfterAFailedCompactionStaysOffTheLoop:
         _assert_off_the_loop(threads, 1)
 
 
+class TestCompactionCheckStaysOffTheLoop:
+    """With compaction on, deciding whether to compact asks the engine for a count."""
+
+    async def test_the_compaction_check_counts_off_the_loop(self, services, monkeypatch):
+        monkeypatch.setattr(cfg, "chat_compaction", True)
+        threads: list[int] = []
+        services.provider.count_chat_text_tokens.side_effect = _recording(threads, returns=3)
+        history = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]
+        frames = [f async for f in rag_handlers._context_management_frames(history, "", "s1")]
+        assert frames == [(history, None)]
+        assert threads
+        assert threading.get_ident() not in threads
+
+
 class TestChatSummaryPersistStaysOffTheLoop:
     """A fresh compaction summary is saved to the session store on a worker thread."""
 

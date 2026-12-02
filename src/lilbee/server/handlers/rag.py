@@ -546,8 +546,9 @@ async def _context_management_frames(
     closing ``compaction`` frame (str items), persisting a fresh summary along
     the way; the ``(history, info)`` tuple arrives exactly once, last.
     """
-    if not _compaction_pending(history, summary):
-        # Windowing only: pure arithmetic over the messages, no model call to wait on.
+    # With compaction on, the check counts tokens with the chat engine (a blocking call).
+    if not await asyncio.to_thread(_compaction_pending, history, summary):
+        # Windowing only: no summary call, so no progress frames to relay.
         yield await asyncio.to_thread(_manage_history, history, summary)
         return
 
