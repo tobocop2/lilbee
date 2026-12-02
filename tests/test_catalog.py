@@ -4341,7 +4341,7 @@ class TestRepoHasMmproj:
             def __init__(self, token: str | None = None) -> None:
                 pass
 
-            def model_info(self, repo: str) -> object:
+            def model_info(self, repo: str, timeout: float | None = None) -> object:
                 calls.append(repo)
                 outcome = outcomes.pop(0)
                 if isinstance(outcome, Exception):

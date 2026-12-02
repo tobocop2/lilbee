@@ -286,7 +286,7 @@ class TestUnreadableProjector:
             def __init__(self, token: object = None) -> None:
                 pass
 
-            def model_info(self, repo: str) -> object:
+            def model_info(self, repo: str, timeout: float | None = None) -> object:
                 calls.append(repo)
                 outcome = outcomes[repo].pop(0)
                 if isinstance(outcome, Exception):
@@ -348,7 +348,7 @@ class TestUnreadableProjector:
             def __init__(self, token: object = None) -> None:
                 pass
 
-            def model_info(self, repo: str) -> object:
+            def model_info(self, repo: str, timeout: float | None = None) -> object:
                 calls.append(repo)
                 if repo == bad:
                     raise OSError("never reads")

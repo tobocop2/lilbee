@@ -410,6 +410,9 @@ def test_either_permission_message_alone_asks_for_the_grant(
     hint = intel_mod.intel_util_hint()
     assert hint is not None
     assert hint.kind is IntelHintKind.GRANT
+
+
+# ---------------------------------------------------------------------------
 # Fallback sources fill util only for devices that have none
 # ---------------------------------------------------------------------------
 

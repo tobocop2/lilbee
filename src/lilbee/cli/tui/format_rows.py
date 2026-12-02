@@ -102,8 +102,7 @@ def format_rows(
             is_default_gguf = fmt is model.format and fmt is ModelFormat.GGUF
             filename = model.gguf_filename if is_default_gguf else ""
             layout_of = partial(probes.layout, model.hf_repo, filename)
-            pool = budget.card_bytes if one_card else budget.bytes_for(size, layout_of)
-            fit = compute_fit(size, pool).level
+            fit = compute_fit(size, budget.pool_for(one_card, layout_of)).level
         rows.append(FormatRow(fmt, fmt is model.format, engine, size, fit, missing))
     return rows
 

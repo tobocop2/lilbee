@@ -3653,7 +3653,8 @@ class TestCatalogBrowseMcp:
             name="GgufPick", featured=True, size_gb=2.0, task=ModelTask.CHAT
         )
         with mock.patch(
-            "lilbee.mcp_server.fit_budget", return_value=FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3)
+            "lilbee.mcp_server.fit_budget",
+            return_value=FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3),
         ):
             monkeypatch.setattr(query, "get_picks", lambda **_: [mlx, gguf])
             dropped = catalog_browse(task="chat", featured=True, max_fit="fits")
