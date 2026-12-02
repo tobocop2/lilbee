@@ -127,9 +127,10 @@ linux_install_rocm() {
     linux_add_rocm_repo "${series}" "${codename}"
     # Versioned names: an unversioned rocm-hip-sdk resolves its compiler
     # dependency against any other ROCm on the image and installs no clang.
-    # patchelf repoints the bundled libraries' runpaths at the wheel.
+    # patchelf repoints the bundled libraries' runpaths at the wheel. rocm-cmake is what
+    # the hipBLAS build of the bundle step needs; named here so it is never fetched.
     sudo apt-get install -y \
-      "rocm-hip-sdk${version}" "rocm-llvm${version}" "hipcc${version}" patchelf
+      "rocm-hip-sdk${version}" "rocm-llvm${version}" "hipcc${version}" "rocm-cmake${version}" patchelf
   fi
 
   # ROCm 7 moved the toolchain to lib/llvm; $ROCM_PATH/llvm/bin no longer exists.

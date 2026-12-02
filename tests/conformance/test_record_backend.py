@@ -287,8 +287,22 @@ def _log(tmp_path: Path, text: str, *, held: bool = True) -> str:
 class TestLoggedDevices:
     def test_the_startup_line_of_a_gpu_engine_names_the_device(self, tmp_path: Path) -> None:
         devices = record_presets.logged_devices(Path(_log(tmp_path, _TEI_CUDA_LOG)))
-        assert devices == ["Cuda1"]
+        assert devices == ["Cuda"]
         assert record_presets.reported_backend(devices) == "cuda"
+
+    def test_the_candle_counter_is_not_read_as_a_gpu_index(self, tmp_path: Path) -> None:
+        text = (
+            "Starting FlashBert model on Cuda(CudaDevice(DeviceId(2)))\n"
+            "Starting FlashBert model on Cuda(CudaDevice(DeviceId(1)))\n"
+        )
+        devices = record_presets.logged_devices(Path(_log(tmp_path, text)))
+        assert devices == ["Cuda"]
+
+    def test_the_candle_line_of_a_metal_engine_names_the_kind_alone(self, tmp_path: Path) -> None:
+        text = "Starting Bert model on Metal(MetalDevice(DeviceId(1)))\n"
+        devices = record_presets.logged_devices(Path(_log(tmp_path, text)))
+        assert devices == ["Metal"]
+        assert record_presets.reported_backend(devices) == "metal"
 
     def test_the_device_line_of_the_llama_engine_names_the_label(self, tmp_path: Path) -> None:
         devices = record_presets.logged_devices(Path(_log(tmp_path, _LLAMA_CUDA_LOG)))
@@ -344,7 +358,7 @@ class TestRecorderWithAnEngineLog:
             )
         assert rc == 0
         lines = out.with_suffix(".log").read_text(encoding="utf-8").splitlines()
-        assert "devices: Cuda1" in lines
+        assert "devices: Cuda" in lines
         assert "devices-from: engine-log" in lines
         assert "reported-backend: cuda" in lines
 

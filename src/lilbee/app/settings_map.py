@@ -348,7 +348,7 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         float,
         nullable=True,
         group=SettingGroup.GENERATION,
-        help_text="Penalty for repeating tokens",
+        help_text=f"Penalty for repeating tokens. {_UNSET_SAMPLING}",
     ),
     "num_ctx": SettingDef(
         int,

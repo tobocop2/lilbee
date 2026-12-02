@@ -590,6 +590,10 @@ def _sampler_options(req: CanonicalChatRequest) -> dict[str, Any]:
         out["top_p"] = req.top_p
     if req.top_k is not None:
         out["top_k"] = req.top_k
+    if req.min_p is not None:
+        out["min_p"] = req.min_p
+    if req.repeat_penalty is not None:
+        out["repeat_penalty"] = req.repeat_penalty
     if req.max_tokens is not None:
         out["num_predict"] = req.max_tokens
     if req.seed is not None:
@@ -602,7 +606,7 @@ def _sampler_options(req: CanonicalChatRequest) -> dict[str, Any]:
 
 
 def _provider_options(req: CanonicalChatRequest) -> dict[str, Any] | None:
-    out = _sampler_options(req)
+    out = cfg.generation_options(**_sampler_options(req))
     if req.stop is not None:
         out["stop"] = req.stop
     if req.think is not None:

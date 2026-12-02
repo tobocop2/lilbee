@@ -6,7 +6,10 @@ set -euo pipefail
 
 installed="${1:-}"
 smoked="${2:-}"
-[ -f "${installed}" ] && [ -f "${smoked}" ] || { echo "usage: $0 <installed file> <smoked asset>" >&2; exit 1; }
+if ! { [ -f "${installed}" ] && [ -f "${smoked}" ]; }; then
+  echo "usage: $0 <installed file> <smoked asset>" >&2
+  exit 1
+fi
 
 sha256_of() {
   if command -v sha256sum >/dev/null; then sha256sum < "$1" | cut -d' ' -f1; else shasum -a 256 < "$1" | cut -d' ' -f1; fi

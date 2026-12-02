@@ -72,6 +72,18 @@ The default Vulkan build works on AMD cards and stays the fallback when ROCm is 
 
 Supported cards: MI100, MI200, MI300, MI350, RDNA2, RDNA3, RDNA3.5 APUs and RDNA4. ROCm 7 has no GEMM kernels for the MI50, so the MI50 needs the Vulkan build. The ROCm userspace and the kernels for each card ship inside the build.
 
+## Intel (OpenVINO)
+
+The default Vulkan build works on Intel graphics. The OpenVINO engine pack serves chat on an Intel GPU or an Intel NPU. It is opt-in: `auto` never chooses it. Linux x86_64 only.
+
+|             | Command |
+| ----------- | ------- |
+| **Install** | `lilbee engine install openvino` |
+| **Use**     | `lilbee engine prefer openvino`, or `lilbee engine use chat <model> openvino` for one model |
+| **Check**   | `lilbee engine list` |
+
+Any install channel can run these commands. The install checks that this computer has an Intel GPU or an Intel NPU. If it has neither, the command names what is missing and installs nothing. The pack is 94 MB. It carries the OpenVINO runtime, but not the Intel GPU compute runtime or the Intel NPU driver. Install those from your distribution or from Intel. See [the engine table](engines/README.md) for more on the engine.
+
 ## Older CPUs (pre-AVX2)
 
 Intel CPUs before 2013 and AMD CPUs before Zen lack [AVX2](https://en.wikipedia.org/wiki/Advanced_Vector_Extensions#Advanced_Vector_Extensions_2), and the normal build crashes on them at start. The `lilbee-compat` build runs on any x86-64 CPU back to about 2008.

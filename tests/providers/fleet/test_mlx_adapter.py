@@ -84,6 +84,30 @@ def test_a_host_whose_platform_cannot_be_read_neither_passes_nor_refuses() -> No
     assert (gate.ok, gate.known) == (True, False)
 
 
+@pytest.mark.parametrize(
+    "caps",
+    [host("", "arm64", "14.0"), host("Darwin", "", "14.0"), host("", "x86_64"), host("Linux", "")],
+    ids=["os-unread", "arch-unread", "os-unread-x86", "arch-unread-linux"],
+)
+def test_a_host_with_only_one_of_os_or_arch_unreadable_is_unknown_not_refused(
+    caps: host_caps.HostCaps,
+) -> None:
+    assert (caps.os is None) != (caps.arch is None)
+    gate = MLX.host_gate(caps)
+    assert (gate.ok, gate.known) == (True, False)
+    assert gate.reason == "The OS or CPU architecture of this computer could not be read."
+    assert gate.auto_selectable is False
+
+
+def test_an_intel_mac_is_told_to_run_lilbee_natively_not_under_rosetta() -> None:
+    gate = MLX.host_gate(host("Darwin", "x86_64", "14.0"))
+    assert gate.ok is False
+    assert gate.reason == (
+        "mlx needs Apple Silicon. This process reports x86_64. "
+        "If this Mac has Apple Silicon, run lilbee natively, not under Rosetta."
+    )
+
+
 def test_the_adapter_is_found_by_module_and_serves_chat_embed_and_rerank() -> None:
     assert choice.ADAPTERS[EngineName.MLX] is MLX
     assert (MLX.bundled, MLX.formats) == (False, frozenset({"mlx"}))
