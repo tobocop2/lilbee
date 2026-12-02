@@ -1,27 +1,31 @@
 """The rows of the install format picker: size, fit and engine for each format of a model.
 
-Building the rows reads the Hub for a safetensors model, so run it off the UI thread.
+Building the rows reads the Hub for a safetensors model and the GGUF header for a fit, so run
+it off the UI thread.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 
 from textual.content import Content
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineOption
+from lilbee.catalog.compat import LayoutProbes
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_mark, format_size
 from lilbee.providers.fleet.engines import choice
-from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.runtime.hardware import FitLevel, compute_fit
+from lilbee.providers.fleet.engines.base import EngineName, runs_on_one_card
+from lilbee.runtime.hardware import FitBudget, FitLevel, compute_fit
 
 _BYTES_PER_GB = 1024**3
 # Formats whose memory need is worked out from the Hub header, for a chat model.
 _SIZED_FROM_HUB = frozenset({ModelFormat.SAFETENSORS, ModelFormat.MLX})
+_ENCODER_TASKS = frozenset({ModelTask.EMBEDDING, ModelTask.RERANK})
 _FIT_TEXT: dict[FitLevel, tuple[str, str]] = {
     FitLevel.FITS: (msg.FORMAT_FIT_FITS, "$success"),
     FitLevel.TIGHT: (msg.FORMAT_FIT_TIGHT, "$warning"),
@@ -54,13 +58,28 @@ def _size_bytes(model: CatalogModel, fmt: ModelFormat, engine: str | None) -> in
 
         fit = chat_pull_fit(model.hf_repo, choice.ADAPTERS[EngineName(engine)], token=hf_token())
         return fit.device_bytes if fit.size_known else None
+    if fmt is ModelFormat.SAFETENSORS and model.task in _ENCODER_TASKS and engine is not None:
+        # heavy: lilbee.catalog and lilbee.providers.fleet (>50ms)
+        from lilbee.catalog.hf_client import hf_token
+        from lilbee.catalog.pull_fit import encoder_pull_fit
+
+        estimate = encoder_pull_fit(
+            model.hf_repo, choice.ADAPTERS[EngineName(engine)], token=hf_token()
+        )
+        if estimate is not None:
+            return estimate.device_bytes if estimate.size_known else None
     if fmt is model.format and model.size_gb > 0:
         return int(model.size_gb * _BYTES_PER_GB)
     return None
 
 
-def format_rows(model: CatalogModel, available_bytes: int | None) -> list[FormatRow]:
-    """The rows for every format of *model*, the default format first, the rest in order."""
+def format_rows(
+    model: CatalogModel, budget: FitBudget | None, probes: LayoutProbes
+) -> list[FormatRow]:
+    """The rows for every format of *model*, the default format first, the rest in order.
+
+    Reads GGUF headers through *probes*, so run it off the UI thread.
+    """
     ordered = [model.format, *sorted(model.formats - {model.format})]
     rows: list[FormatRow] = []
     reads = engine_service.read_engines()
@@ -68,8 +87,12 @@ def format_rows(model: CatalogModel, available_bytes: int | None) -> list[Format
         engine, missing = engine_service.format_engine(replace(model, format=fmt).pull_ref, reads)
         size = _size_bytes(model, fmt, engine)
         fit = None
-        if size is not None and available_bytes is not None:
-            fit = compute_fit(size, available_bytes).level
+        if size is not None and budget is not None:
+            one_card = engine is not None and runs_on_one_card(choice.ADAPTERS[EngineName(engine)])
+            is_default_gguf = fmt is model.format and fmt is ModelFormat.GGUF
+            filename = model.gguf_filename if is_default_gguf else ""
+            layout_of = partial(probes.layout, model.hf_repo, filename)
+            fit = compute_fit(size, budget.pool_for(one_card, layout_of)).level
         rows.append(FormatRow(fmt, fmt is model.format, engine, size, fit, missing))
     return rows
 

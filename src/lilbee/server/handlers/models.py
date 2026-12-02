@@ -30,6 +30,7 @@ from lilbee.catalog import (
     page_window,
     picks_for,
 )
+from lilbee.catalog.compat import LayoutProbes
 from lilbee.catalog.refs import canonical_ref, hf_repo_from_ref, is_bare_hf_repo, model_format
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import (
@@ -51,12 +52,14 @@ from lilbee.providers.model_ref import format_remote_ref, parse_model_ref
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.hardware import (
+    FitBudget,
     FitLevel,
     SizeVariantInfo,
-    available_memory_for_fit,
     family_size_variants,
+    fit_budget,
     fit_for_size,
     make_fit_filter,
+    make_fit_warmup,
 )
 from lilbee.runtime.progress import SseEvent
 from lilbee.server.handlers.sse import SseStream, sse_done, sse_error, sse_event
@@ -342,11 +345,17 @@ def _parse_source(source: str) -> ModelSource:
     return ModelSource(source)
 
 
-def _row_fit(enriched: EnrichedModel, available_bytes: int | None) -> FitLevel | None:
+def _row_fit(
+    enriched: EnrichedModel, budget: FitBudget | None, probes: LayoutProbes
+) -> FitLevel | None:
     """Fit level for *enriched*, or None when host memory or row size can't be measured."""
     if enriched.source != ModelSource.NATIVE.value:
         return None
-    return fit_for_size(enriched.size_gb, available_bytes)
+    return fit_for_size(
+        enriched.size_gb,
+        budget,
+        lambda: probes.layout(enriched.hf_repo, enriched.gguf_filename),
+    )
 
 
 def _families_by_repo() -> dict[str, ModelFamily]:
@@ -394,7 +403,8 @@ def _format_engine_rows(entries: list[EnrichedModel]) -> list[list[FormatEngineR
 def _build_catalog_entry(
     enriched: EnrichedModel,
     *,
-    available_bytes: int | None,
+    budget: FitBudget | None,
+    probes: LayoutProbes,
     families_by_repo: dict[str, ModelFamily],
     format_engines: list[FormatEngineResponse] | None = None,
 ) -> CatalogEntryResponse:
@@ -413,7 +423,7 @@ def _build_catalog_entry(
         downloads=enriched.downloads,
         installed=enriched.installed,
         source=enriched.source,
-        fit=_row_fit(enriched, available_bytes),
+        fit=_row_fit(enriched, budget, probes),
         size_variants=_row_size_variants(enriched, families_by_repo),
         architecture=enriched.architecture,
         compat=enriched.compat,
@@ -421,6 +431,30 @@ def _build_catalog_entry(
         formats=sorted(f.value for f in enriched.formats),
         format_engines=format_engines or [],
     )
+
+
+def _build_native_entries(
+    enriched: list[EnrichedModel],
+    *,
+    budget: FitBudget | None,
+    probes: LayoutProbes,
+    families_by_repo: dict[str, ModelFamily],
+) -> list[CatalogEntryResponse]:
+    """The response rows for *enriched*; reads GGUF headers and engines, so run it off-loop."""
+    warm = make_fit_warmup(budget, probes.prefetch)
+    if warm is not None:
+        warm(enriched)
+    engines_by_row = _format_engine_rows(enriched)
+    return [
+        _build_catalog_entry(
+            e,
+            budget=budget,
+            probes=probes,
+            families_by_repo=families_by_repo,
+            format_engines=engines,
+        )
+        for e, engines in zip(enriched, engines_by_row, strict=True)
+    ]
 
 
 def _hosted_entry(rm: RemoteModel, source: ModelSource) -> CatalogEntryResponse:
@@ -533,7 +567,8 @@ async def models_catalog(
         )
     window = page_window(len(hosted), offset, limit)
 
-    available_bytes = available_memory_for_fit()
+    budget = fit_budget()
+    probes = LayoutProbes(get_services().hf_client)
     # A listing filtered to one hosted source has no native part.
     result = CatalogResult(total=0, limit=0, offset=0, models=[])
     if parsed_source in (None, ModelSource.NATIVE):
@@ -546,7 +581,8 @@ async def models_catalog(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=make_fit_filter(parsed_max_fit, available_bytes),
+            fit_filter=make_fit_filter(parsed_max_fit, budget, probes.of_model),
+            warm_fit=make_fit_warmup(budget, probes.prefetch),
             sort=parsed_sort,
             limit=window.rest_limit,
             offset=window.rest_offset,
@@ -559,16 +595,13 @@ async def models_catalog(
 
     families_by_repo = _families_by_repo()
 
-    engines_by_row = await asyncio.to_thread(_format_engine_rows, enriched)
-    native_rows = [
-        _build_catalog_entry(
-            e,
-            available_bytes=available_bytes,
-            families_by_repo=families_by_repo,
-            format_engines=engines,
-        )
-        for e, engines in zip(enriched, engines_by_row, strict=True)
-    ]
+    native_rows = await asyncio.to_thread(
+        _build_native_entries,
+        enriched,
+        budget=budget,
+        probes=probes,
+        families_by_repo=families_by_repo,
+    )
     has_more = len(hosted) > offset + limit or result.has_more
     return ModelsCatalogResponse(
         total=None if result.total is None else len(hosted) + result.total,

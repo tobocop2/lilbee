@@ -22,6 +22,7 @@ import os
 import re
 import struct
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import lru_cache
 from http import HTTPStatus
 from pathlib import Path
@@ -44,17 +45,33 @@ NON_MODEL_GGUF_TYPES = frozenset({"mmproj", "adapter"})
 _PROBE_TIMEOUT_S = 10.0
 
 
+class ExpertLayout(StrEnum):
+    """Whether a model routes tokens through experts, as its GGUF header says."""
+
+    DENSE = "dense"
+    SPARSE = "sparse"
+    UNKNOWN = "unknown"
+
+
 @dataclass(frozen=True)
 class GgufHeader:
     """What a GGUF file says it is. Empty fields mean the header was unreadable."""
 
     architecture: str = ""
     file_type: str = ""
+    expert_count: int = 0
 
     @property
     def is_model(self) -> bool:
         """True unless the header identifies the file as a projector or adapter."""
         return self.file_type not in NON_MODEL_GGUF_TYPES
+
+
+def header_layout(header: GgufHeader) -> ExpertLayout:
+    """UNKNOWN without an architecture, SPARSE with experts, else DENSE."""
+    if not header.architecture:
+        return ExpertLayout.UNKNOWN
+    return ExpertLayout.SPARSE if header.expert_count > 0 else ExpertLayout.DENSE
 
 
 def probe_header(blob_url: str) -> GgufHeader:
@@ -89,6 +106,8 @@ def probe_header(blob_url: str) -> GgufHeader:
 _GGUF_TYPE_STRING = 8
 _GGUF_TYPE_ARRAY = 9
 _GGUF_SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+# The integer value types an expert count may use, as struct formats.
+_GGUF_INT_FORMATS = {4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
 # magic(4) + version(4) + tensor_count(8) + kv_count(8)
 _GGUF_HEADER_FIXED = 24
 
@@ -179,46 +198,68 @@ def _skip_value(cur: _HeaderCursor, value_type: int) -> None:
     raise _UnsupportedLayoutError  # unknown value type: stop parsing
 
 
+_ARCHITECTURE_FIELD = "architecture"
 _WANTED_STRING_KEYS: dict[bytes, str] = {
-    GGUF_ARCH_KEY.encode("utf-8"): "architecture",
+    GGUF_ARCH_KEY.encode("utf-8"): _ARCHITECTURE_FIELD,
     GGUF_TYPE_KEY.encode("utf-8"): "file_type",
 }
+_EXPERT_COUNT_NAME = "expert_count"
+_EXPERT_COUNT_SUFFIX = f".{_EXPERT_COUNT_NAME}".encode()
 _GGUF_MAGIC_LEN = 4
 
 
-def _collect_string_fields(cur: _HeaderCursor, kv_count: int) -> dict[str, str]:
-    """Walk the KV table and return the ``_WANTED_STRING_KEYS`` values it carries.
+def _expert_count_key(architecture: str) -> str:
+    """The metadata key that holds the expert count of *architecture*."""
+    return f"{architecture}.{_EXPERT_COUNT_NAME}"
+
+
+def _read_integer(cur: _HeaderCursor, value_type: int) -> int:
+    """Read one integer metadata value of *value_type* (a key of ``_GGUF_INT_FORMATS``)."""
+    fmt = _GGUF_INT_FORMATS[value_type]
+    return int(struct.unpack_from(fmt, cur.take(struct.calcsize(fmt)))[0])
+
+
+def _collect_fields(cur: _HeaderCursor, kv_count: int) -> tuple[dict[str, str], dict[str, int]]:
+    """Walk the KV table; return the ``_WANTED_STRING_KEYS`` values and every ``*.expert_count``.
 
     Keeps what it read when the probe window ends mid-table, so a header whose
-    wanted keys precede a huge tokenizer array still resolves.
+    wanted keys precede a huge tokenizer array still resolves. Stops early once
+    the architecture and its own expert count are read. The first declaration of
+    a wanted key wins.
     """
     found: dict[str, str] = {}
+    expert_counts: dict[str, int] = {}
     try:
         for _ in range(kv_count):
             key = cur.gguf_string()
             value_type = cur.u32()
             field = _WANTED_STRING_KEYS.get(key)
             if field is not None and value_type == _GGUF_TYPE_STRING:
-                found[field] = cur.gguf_string().decode("utf-8", errors="replace")
-                if len(found) == len(_WANTED_STRING_KEYS):
-                    break
+                found.setdefault(field, cur.gguf_string().decode("utf-8", errors="replace"))
+            elif key.endswith(_EXPERT_COUNT_SUFFIX) and value_type in _GGUF_INT_FORMATS:
+                expert_counts[key.decode("utf-8", errors="replace")] = _read_integer(
+                    cur, value_type
+                )
             else:
                 _skip_value(cur, value_type)
+            architecture = found.get(_ARCHITECTURE_FIELD)
+            if architecture is not None and _expert_count_key(architecture) in expert_counts:
+                break
     except _TruncatedHeaderError:
         pass
-    return found
+    return found, expert_counts
 
 
 def _parse_header(blob: bytes) -> GgufHeader:
     """Extract the identifying fields from a (possibly truncated) GGUF header.
 
-    Walks the metadata KV table directly and stops once every wanted key is read;
-    GGUF writers emit ``general.architecture`` and ``general.type`` among the
-    first entries. This deliberately avoids gguf-py's ``GGUFReader``, which parses
-    the entire KV table up front: a real model's multi-megabyte tokenizer arrays
-    run past the Range-GET probe window, so ``GGUFReader`` raises on the
-    truncation before any field can be read. A malformed or too-short header
-    yields whatever was read before the truncation.
+    Walks the metadata KV table directly, to the architecture's expert count or
+    the end of the table or probe window. This deliberately avoids gguf-py's
+    ``GGUFReader``, which parses the entire KV table up front: a real model's
+    multi-megabyte tokenizer arrays run past the Range-GET probe window, so
+    ``GGUFReader`` raises on the truncation before any field can be read. A
+    malformed or too-short header yields whatever was read before the truncation.
+    A header cut before its expert count reads as having none.
     """
     if len(blob) < _GGUF_HEADER_FIXED or blob[:_GGUF_MAGIC_LEN] != GGUF_MAGIC:
         return GgufHeader()
@@ -228,7 +269,9 @@ def _parse_header(blob: bytes) -> GgufHeader:
     cur.skip(_GGUF_MAGIC_LEN)
     cur.u32()  # version
     cur.u64()  # tensor_count (the tensor-info table is never read)
-    return GgufHeader(**_collect_string_fields(cur, cur.u64()))
+    strings, expert_counts = _collect_fields(cur, cur.u64())
+    architecture = strings.get(_ARCHITECTURE_FIELD, "")
+    return GgufHeader(**strings, expert_count=expert_counts.get(_expert_count_key(architecture), 0))
 
 
 _GGUF_ALIGNMENT_KEY = b"general.alignment"

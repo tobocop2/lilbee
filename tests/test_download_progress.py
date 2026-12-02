@@ -781,14 +781,13 @@ class TestFetchRemoteFile:
         """The entity tag is the cache blob name, so it must come from the same call."""
         from lilbee.catalog import download as download_mod
 
-        monkeypatch.setattr(download_mod, "hf_token", lambda: None)
         monkeypatch.setattr("huggingface_hub.hf_hub_url", lambda repo, name: "https://x/y")
         monkeypatch.setattr(
             "huggingface_hub.get_hf_file_metadata",
             lambda url, token=None: SimpleNamespace(size=4096, etag="abc123"),
         )
 
-        assert download_mod._hf_file_metadata("org/repo", "m.gguf") == (4096, "abc123")
+        assert download_mod._hf_file_metadata("org/repo", "m.gguf", None) == (4096, "abc123")
 
 
 class TestPlanBytes:
