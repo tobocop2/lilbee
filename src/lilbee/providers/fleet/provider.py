@@ -3581,7 +3581,10 @@ class FleetProvider:
 
         calls = [
             DaemonCall(
-                functools.partial(self._warm_chain, chain, pools, listeners),
+                # One context copy per chain: a context runs on one thread at a time.
+                functools.partial(
+                    contextvars.copy_context().run, self._warm_chain, chain, pools, listeners
+                ),
                 name=f"fleet-preload-{'+'.join(role.value for role in chain)}",
             )
             for chain in _warm_chains(list(pools), device_sets)
@@ -4257,9 +4260,10 @@ class FleetProvider:
         with self._lock:
             if self._shut_down:
                 return
+            # The warm reads the reloader's context: a library call's Config names its models.
             thread = threading.Thread(
-                target=self._preload_after,
-                args=(self._reload_warm, frozenset(restarted)),
+                target=contextvars.copy_context().run,
+                args=(self._preload_after, self._reload_warm, frozenset(restarted)),
                 name="fleet-reload-warm",
                 daemon=True,
             )

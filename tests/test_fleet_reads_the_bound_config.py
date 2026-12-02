@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import pytest
 
-from lilbee.core.config import Config, cfg, config_scope
+from lilbee.core.config import Config, active_config, cfg, config_scope
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import planning
+from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 
@@ -64,3 +65,30 @@ def test_the_routing_provider_refuses_an_instance_with_no_embedding_model(
         pytest.raises(ProviderError, match="No embedding model is configured"),
     ):
         RoutingProvider().embed(["a sentence"])
+
+
+@pytest.mark.usefixtures("process_models")
+def test_the_reload_warm_reads_the_config_of_the_call_that_reloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FleetProvider()
+    provider._clients = {WorkerRole.CHAT: [object()]}  # type: ignore[dict-item]
+    labels: list[str | None] = []
+    prewarmed: list[str] = []
+    monkeypatch.setattr(provider._warm_tracker, "begin", labels.append)
+
+    def prewarm() -> None:
+        prewarmed.append(str(active_config().chat_model))
+
+    monkeypatch.setattr(provider, "_prewarm_chat_weights", prewarm)
+    monkeypatch.setattr(provider, "_warm_role_clients", lambda _role, _clients: False)
+
+    with config_scope(_instance_config()):
+        provider._preload_restarted([WorkerRole.CHAT])
+    warm = provider._reload_warm
+    assert warm is not None
+    warm.join(timeout=5.0)
+
+    assert not warm.is_alive()
+    assert labels == [_INSTANCE_CHAT]
+    assert prewarmed == [_INSTANCE_CHAT]
