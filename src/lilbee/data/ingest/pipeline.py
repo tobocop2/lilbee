@@ -1472,6 +1472,8 @@ def _scan_corpus(
 
     Blocking: a sync calls it on the ingest pool so the loop keeps answering requests.
     """
+    if shard is None:
+        store.finish_removals()
     scan = discover_corpus(shard, rules)
     sources = _sources_in_scope(store, shard)
     # A rebuild plans every file as new: nothing is unchanged, held out or moved, so each
@@ -1542,7 +1544,8 @@ async def _run_post_ingest_passes(
 ) -> None:
     """Index maintenance, concept clusters, the wiki hook, and the entity lifecycle.
 
-    The index pass only runs when this sync indexed something. The concept
+    The index pass runs when this sync indexed something or the store reports chunk
+    rows its indexes do not cover, so a stopped sync's files get them next. The concept
     clusters are recomputed only when a source was added, updated or removed,
     or the stored concept rows owe a recluster: a relocation changes no
     co-occurrence. The concept backfill runs every sync and costs nothing once
@@ -1554,7 +1557,7 @@ async def _run_post_ingest_passes(
     no refresh read, and turning the entity setting on takes effect without a
     separate operation.
     """
-    if indexed_anything:
+    if indexed_anything or not store.indexes_current():
         store.ensure_fts_index()
         store.ensure_scalar_indexes()
         store.ensure_vector_index()
@@ -1632,6 +1635,7 @@ async def _sync_across_workers(
     cancel: CancelSignal | None,
 ) -> SyncResult:
     """Ingest on one worker per GPU, each writing the one index, then run the corpus-wide passes."""
+    await to_ingest_thread(store.finish_removals)
     try:
         verdicts = await run_workers(
             specs, options=options, quiet=quiet, on_progress=on_progress, cancel=cancel

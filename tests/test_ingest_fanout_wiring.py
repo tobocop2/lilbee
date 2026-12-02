@@ -65,6 +65,9 @@ class _EmptyStore:
     def get_sources(self):
         return []
 
+    def finish_removals(self):
+        return None
+
 
 class _SourcesStore:
     """A store over a fixed set of document sources, with a working remove."""
@@ -83,6 +86,9 @@ class _SourcesStore:
 
     def get_sources(self):
         return list(self._sources.values())
+
+    def finish_removals(self):
+        return None
 
     def remove_documents(self, names, **_kw):
         removed = [name for name in names if self._sources.pop(name, None) is not None]
