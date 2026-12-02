@@ -264,7 +264,9 @@ class TestLaunch:
         monkeypatch.delenv("LLAMA_ARG_LOG_VERBOSITY", raising=False)
         monkeypatch.delenv("LLAMA_LOG_VERBOSITY", raising=False)
         adapter = ADAPTERS[EngineName.LLAMA]
-        env = record_hw.engine_env(adapter, Path("/engine/bin"), ["engine", "--memory", "--port", "8123"])
+        env = record_hw.engine_env(
+            adapter, Path("/engine/bin"), ["engine", "--memory", "--port", "8123"]
+        )
         assert "LLAMA_ARG_LOG_VERBOSITY" not in env
 
     def test_llama_vision_carries_the_projector(self, run: _Run) -> None:
@@ -349,15 +351,20 @@ class TestRun:
         self, run: _Run, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         tei = type(ADAPTERS[EngineName.TEI])
-        monkeypatch.setattr(
-            tei, "runtime_env", lambda _self, binary: {"HW_RUNTIME": "libs", "HW_BINARY": str(binary)}
-        )
+        started_with: list[Path] = []
+
+        def runtime_env(_self: object, binary: Path) -> dict[str, str]:
+            started_with.append(binary)
+            return {"HW_RUNTIME": "libs"}
+
+        monkeypatch.setattr(tei, "runtime_env", runtime_env)
         monkeypatch.setattr(
             tei, "target_env", lambda _self, target, cards: {"HW_TARGET": target.value}
         )
         assert run.main("tei") == 0
         (log,) = (run.tmp / "logs").glob("tei-embed-*.log")
         assert "env libs gpu" in log.read_text(encoding="utf-8")
+        assert started_with == [run.binary]
 
     def test_runtime_env_receives_the_binary_the_engine_runs(self, run: _Run) -> None:
         seen: list[Path] = []
@@ -549,7 +556,9 @@ class TestOvmsOnTheCpu:
     ) -> None:
         tei = type(ADAPTERS[EngineName.TEI])
         monkeypatch.setattr(
-            tei, "runtime_env", lambda _self, binary: {"HW_RUNTIME": "libs", "HW_BINARY": str(binary)}
+            tei,
+            "runtime_env",
+            lambda _self, binary: {"HW_RUNTIME": "libs", "HW_BINARY": str(binary)},
         )
         monkeypatch.setattr(
             tei, "target_env", lambda _self, target, cards: {"HW_TARGET": target.value}
