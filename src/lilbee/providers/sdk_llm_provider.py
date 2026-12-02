@@ -19,7 +19,7 @@ from typing import Any, Literal, overload
 
 import numpy as np
 
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.core.vectors import Vector
 from lilbee.providers.base import (
     VISION_CAPABILITY,
@@ -93,7 +93,7 @@ def _api_key_for(ref: ProviderModelRef, route: ServerRoute | None = None) -> str
     spec = local_server_for_key(ref.provider)
     if spec is not None:
         return local_server_api_key(spec)
-    return cfg.llm_api_key or None
+    return active_config().llm_api_key or None
 
 
 class SdkLLMProvider(LLMProvider):
@@ -108,7 +108,7 @@ class SdkLLMProvider(LLMProvider):
         if self._initialized:
             return
         try:
-            self._backend.configure_logging(suppress_debug=cfg.json_mode)
+            self._backend.configure_logging(suppress_debug=active_config().json_mode)
         except (ImportError, AttributeError):
             log.debug("backend.configure_logging failed", exc_info=True)
         self._initialized = True
@@ -116,7 +116,7 @@ class SdkLLMProvider(LLMProvider):
     def embed(self, texts: list[str]) -> list[Vector]:
         """Embed texts in requests of at most EMBED_MAX_INPUTS, returning vectors in input order."""
         self._ensure_initialized()
-        ref = parse_model_ref(require_role_ref(cfg.embedding_model, WorkerRole.EMBED))
+        ref = parse_model_ref(require_role_ref(active_config().embedding_model, WorkerRole.EMBED))
         route = _checked_route(ref, WorkerRole.EMBED)
         vectors: list[Vector] = []
         for start in range(0, len(texts), EMBED_MAX_INPUTS):
@@ -154,7 +154,8 @@ class SdkLLMProvider(LLMProvider):
 
     def estimate_chat_tokens(self, text: str, *, model: str | None = None) -> int:
         """Count *text* with the model's own tokenizer where the SDK has one, else in bytes."""
-        ref = parse_model_ref(require_role_ref(model or cfg.chat_model, WorkerRole.CHAT))
+        chat_model = model or active_config().chat_model
+        ref = parse_model_ref(require_role_ref(chat_model, WorkerRole.CHAT))
         try:
             return self._backend.count_chat_tokens(ref, text)
         except (NotImplementedError, ProviderError):
@@ -206,10 +207,10 @@ class SdkLLMProvider(LLMProvider):
         tool-call deltas). *role* is the role a server preset must serve: vision for OCR.
         """
         self._ensure_initialized()
-        ref = parse_model_ref(require_role_ref(model or cfg.chat_model, role))
+        ref = parse_model_ref(require_role_ref(model or active_config().chat_model, role))
         route = _checked_route(ref, role)
-        if tools and not self.supports_tools(model or cfg.chat_model):
-            chosen = model or cfg.chat_model
+        if tools and not self.supports_tools(model or active_config().chat_model):
+            chosen = model or active_config().chat_model
             raise ProviderError(
                 f"Model '{chosen}' does not support tool calls. Pick a different "
                 f"chat model that advertises tool support, or remove tools from "
@@ -353,8 +354,9 @@ class SdkLLMProvider(LLMProvider):
         names: list[str] = []
         for spec, base_url in configured_local_servers():
             try:
+                api_key = active_config().llm_api_key
                 names.extend(
-                    self._backend.list_models(spec=spec, base_url=base_url, api_key=cfg.llm_api_key)
+                    self._backend.list_models(spec=spec, base_url=base_url, api_key=api_key)
                 )
             except NotImplementedError:
                 continue
@@ -422,7 +424,7 @@ class SdkLLMProvider(LLMProvider):
         if not candidates:
             return []
         self._ensure_initialized()
-        ref = parse_model_ref(require_role_ref(cfg.reranker_model, WorkerRole.RERANK))
+        ref = parse_model_ref(require_role_ref(active_config().reranker_model, WorkerRole.RERANK))
         route = _checked_route(ref, WorkerRole.RERANK)
         request = RerankRequest(
             ref=ref,

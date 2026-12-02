@@ -138,9 +138,9 @@ def stored_entries() -> list[Entry]:
     """Every stored entry, read from config.toml now; a value that is no list is refused."""
     # Deferred: the config imports model_ref, which imports this module, before cfg exists.
     from lilbee.core import settings
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
-    return decode_entries(settings.load(cfg.data_root).get(PRESETS_KEY))
+    return decode_entries(settings.load(active_config().data_root).get(PRESETS_KEY))
 
 
 def _readable_entries() -> list[Entry]:

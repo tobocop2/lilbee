@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
 from lilbee.catalog.xdna import read_checkpoint, read_context_length
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
@@ -133,7 +133,7 @@ def no_npu_refusal(info: Any) -> str | None:
 
 def data_root() -> Path:
     """The folder that holds every Lemonade role folder, apart from any Lemonade of the user."""
-    return engines_root(cfg.models_dir) / _DATA_DIRNAME
+    return engines_root(active_config().models_dir) / _DATA_DIRNAME
 
 
 def role_dir(role: WorkerRole, replica: int) -> Path:

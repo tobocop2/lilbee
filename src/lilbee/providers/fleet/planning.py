@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeAlias
 
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.core.system import is_network_path
 from lilbee.providers import engine_params, model_cache
@@ -494,7 +494,7 @@ def _resolve_vision_slots(
 ) -> int:
     """Largest OCR batching slot count (<= ``cfg.vision_ocr_concurrency``) that fits
     the memory budget; 1 when the ceiling is 1 or nothing larger fits."""
-    ceiling = max(1, cfg.vision_ocr_concurrency)
+    ceiling = max(1, active_config().vision_ocr_concurrency)
     if ceiling == 1:
         return 1
     return _fit_slots(
@@ -738,7 +738,7 @@ def _role_ctx(
     """
     if role is not WorkerRole.CHAT:
         return _aux_role_ctx(role, model_path, meta)
-    if cfg.num_ctx is not None:
+    if active_config().num_ctx is not None:
         return _served_pinned_ctx(model_path, meta)
     return engine_params.resolve_chat_ctx(
         model_path, meta, engine=engine, available_bytes=plan_sizing_budget(engine, device)
@@ -754,7 +754,8 @@ def _placed_role_ctx(
     engine: EngineAdapter,
 ) -> int:
     """Per-slot context of a placed role; a chat on the cpu target reads system memory."""
-    if plan.target is RoleTarget.CPU and plan.role is WorkerRole.CHAT and cfg.num_ctx is None:
+    pinned_ctx = active_config().num_ctx
+    if plan.target is RoleTarget.CPU and plan.role is WorkerRole.CHAT and pinned_ctx is None:
         return engine_params.resolve_chat_ctx(
             model_path, meta, engine=engine, available_bytes=_cpu_sizing_budget()
         )
@@ -793,7 +794,7 @@ def _pinned_chat_ctx(model_path: Path, meta: dict[str, str] | None) -> int:
     pin with a guess would break the hosts where the header is the thing that is
     broken.
     """
-    pinned = cfg.num_ctx
+    pinned = active_config().num_ctx
     assert pinned is not None  # noqa: S101 - callers check; this documents the contract
     ceiling = _known_chat_ceiling(model_path, meta)
     if ceiling is None or pinned <= ceiling:
@@ -843,13 +844,14 @@ def _first_warning(*key: object) -> bool:
 def _served_pinned_ctx(model_path: Path, meta: dict[str, str] | None) -> int:
     """:func:`_pinned_chat_ctx`, warning once per plan when the pin is past the trained window."""
     served = _pinned_chat_ctx(model_path, meta)
-    if served != cfg.num_ctx and _first_warning(
-        _LaunchWarning.PINNED_WINDOW, model_path.name, cfg.num_ctx, served
+    pinned = active_config().num_ctx
+    if served != pinned and _first_warning(
+        _LaunchWarning.PINNED_WINDOW, model_path.name, pinned, served
     ):
         log.warning(
             "num_ctx is set to %d but %s was trained for %d, so %d is what will be served. "
             "Lower num_ctx to stop planning against a window this model does not have.",
-            cfg.num_ctx,
+            pinned,
             model_path.name,
             served,
             served,
@@ -864,7 +866,8 @@ def _known_chat_ceiling(model_path: Path, meta: dict[str, str] | None) -> int | 
     no ``cfg.num_ctx_max``: there is then no measured ceiling, only a default.
     """
     trained = _trained_chat_window(model_path, meta)
-    known = [value for value in (trained, cfg.num_ctx_max) if value is not None and value > 0]
+    ceiling = active_config().num_ctx_max
+    known = [value for value in (trained, ceiling) if value is not None and value > 0]
     return min(known) if known else None
 
 
@@ -880,7 +883,7 @@ def _trained_chat_window(model_path: Path, meta: dict[str, str] | None) -> int |
 def _rerank_mode_for(meta: dict[str, str] | None) -> RerankMode:
     """Resolve the RERANK serving mode from cfg + the reranker GGUF arch."""
     arch = meta.get("architecture") if meta else None
-    return resolve_rerank_mode(cfg.reranker_type, arch)
+    return resolve_rerank_mode(active_config().reranker_type, arch)
 
 
 def _role_rerank_mode(role: WorkerRole, meta: dict[str, str] | None) -> RerankMode | None:
@@ -911,7 +914,7 @@ def _role_gpu_layers(role: WorkerRole) -> int:
 
 def _flash_enabled() -> bool:
     """Flash attention is on unless ``cfg.flash_attention`` is explicitly ``False``."""
-    return cfg.flash_attention is not False
+    return active_config().flash_attention is not False
 
 
 def probed_devices(engine: EngineAdapter) -> tuple[FleetDevice, ...]:
@@ -1018,7 +1021,7 @@ def _role_kv_cache_type(role: WorkerRole, *, engine: EngineAdapter) -> KvCacheTy
     ``auto``, and refuses a quantized V under ``off``.
     """
     if role is WorkerRole.CHAT and flash_attn_flag(engine) == _FLASH_ON:
-        return cfg.kv_cache_type
+        return active_config().kv_cache_type
     return KvCacheType.F16
 
 
@@ -1041,17 +1044,20 @@ def launch_settings(
     (see contract.chat_ctx_covers). The model is not here: the bind matches
     (role, model) pairs.
     """
-    spec = PlacementSpec.from_json(cfg.placement) if cfg.placement else None
+    placement_json = active_config().placement
+    spec = PlacementSpec.from_json(placement_json) if placement_json else None
     with_flash = _role_launches_with_flash(role, rerank_mode, engine=engine)
     flash = _flash_enabled() if with_flash else None
     values: dict[str, object] = {
-        "gpu_devices": cfg.gpu_devices,
+        "gpu_devices": active_config().gpu_devices,
         "placement": spec.roles.get(role) if spec else None,
         "n_gpu_layers": _role_gpu_layers(role),
         "cpu_moe": expert_offload_all(meta),
         "n_cpu_moe": expert_offload_layers(meta),
         "flash_attention": flash,
-        "kv_cache_type": cfg.kv_cache_type if role is WorkerRole.CHAT and flash else None,
+        "kv_cache_type": (
+            active_config().kv_cache_type if role is WorkerRole.CHAT and flash else None
+        ),
         "rerank_mode": rerank_mode,
         "embed_window": _aux_role_ctx(role, model_path, meta) if role in _EMBED_ROLES else None,
     }
@@ -1214,14 +1220,21 @@ def _chat_serve_budget_footprint(footprint: int) -> int:
     # smaller of the two; a gpu_memory_fraction raised past the usable fraction
     # inverts it, and the same line that exists to charge chat more starts
     # charging it less than the model takes.
-    return int(footprint * max(1.0, usable_vram_fraction() / cfg.gpu_memory_fraction))
+    return int(footprint * max(1.0, usable_vram_fraction() / active_config().gpu_memory_fraction))
+
+
+def pinned_or_target_chat_ctx() -> int:
+    """The chat window a plan is built for: the ``num_ctx`` pin, else ``chat_n_ctx_target``."""
+    current = active_config()
+    return current.num_ctx if current.num_ctx is not None else current.chat_n_ctx_target
 
 
 def configured_chat_ctx() -> int:
     """The chat window the settings ask for: the ``num_ctx`` pin, else the target above a floor."""
-    if cfg.num_ctx is not None:
-        return cfg.num_ctx
-    return max(cfg.chat_n_ctx_target, _MIN_USABLE_CHAT_CTX)
+    current = active_config()
+    if current.num_ctx is not None:
+        return current.num_ctx
+    return max(current.chat_n_ctx_target, _MIN_USABLE_CHAT_CTX)
 
 
 def _placement_estimate_ctx(
@@ -1238,7 +1251,7 @@ def _placement_estimate_ctx(
     """
     if role is not WorkerRole.CHAT:
         return apply_ctx_downshift(role, _aux_role_ctx(role, model_path, meta))
-    if cfg.num_ctx is None and engine.memory_kind is not MemoryKind.FIXED_RESERVE:
+    if active_config().num_ctx is None and engine.memory_kind is not MemoryKind.FIXED_RESERVE:
         ctx = min(engine_params.chat_ctx_ceiling(meta, model_path), configured_chat_ctx())
     else:
         ctx = planned_chat_ctx(model_path, meta)
@@ -1247,7 +1260,7 @@ def _placement_estimate_ctx(
 
 def planned_chat_ctx(model_path: Path, meta: dict[str, str] | None) -> int:
     """The per-slot chat context of a launch: the pin, else the target within the ceiling."""
-    if cfg.num_ctx is not None:
+    if active_config().num_ctx is not None:
         return _pinned_chat_ctx(model_path, meta)
     return engine_params.chat_ctx_bound(meta, model_path)
 
@@ -1263,7 +1276,7 @@ def _placement_estimate_slots(role: WorkerRole, meta: dict[str, str] | None) -> 
     if role is WorkerRole.CHAT:
         return _SPLIT_CHAT_SLOTS
     if role is WorkerRole.VISION:
-        return max(1, cfg.vision_ocr_concurrency)
+        return max(1, active_config().vision_ocr_concurrency)
     if role is WorkerRole.RERANK and _rerank_mode_for(meta) is RerankMode.LLM:
         return LLM_RERANK_CONCURRENCY
     return _AUX_SLOTS
@@ -1382,7 +1395,7 @@ def _is_moe(meta: dict[str, str] | None) -> bool:
 
 def expert_offload_all(meta: dict[str, str] | None) -> bool:
     """Whether to keep every layer's experts in system memory; MoE models only."""
-    return bool(cfg.cpu_moe) and _is_moe(meta)
+    return bool(active_config().cpu_moe) and _is_moe(meta)
 
 
 def expert_offload_layers(meta: dict[str, str] | None) -> int | None:
@@ -1391,9 +1404,10 @@ def expert_offload_layers(meta: dict[str, str] | None) -> int | None:
     A non-positive ``n_cpu_moe`` offloads nothing (it would emit a no-op
     ``--n-cpu-moe 0``), so it reads as unset.
     """
-    if cfg.n_cpu_moe is None or cfg.n_cpu_moe < 1 or not _is_moe(meta):
+    layers = active_config().n_cpu_moe
+    if layers is None or layers < 1 or not _is_moe(meta):
         return None
-    return cfg.n_cpu_moe
+    return layers
 
 
 def _role_expert_offload(model_path: Path, *, engine: EngineAdapter) -> tuple[str, ...]:
@@ -1415,7 +1429,8 @@ def _expert_offload_configured() -> bool:
 
     A non-positive ``n_cpu_moe`` offloads nothing, so it does not count.
     """
-    return bool(cfg.cpu_moe) or (cfg.n_cpu_moe is not None and cfg.n_cpu_moe >= 1)
+    current = active_config()
+    return bool(current.cpu_moe) or (current.n_cpu_moe is not None and current.n_cpu_moe >= 1)
 
 
 def _weights_exceed_everything(size: int, *, total_vram: int, total_ram: int) -> bool:
@@ -1444,7 +1459,7 @@ def _weights_exceed_hardware(size: int, total_vram: int, *, is_moe: bool) -> boo
     standing the bound down entirely, since the user has said where the weights
     should go.
     """
-    if cfg.n_gpu_layers is not None:
+    if active_config().n_gpu_layers is not None:
         return False
     if is_moe and _expert_offload_configured():
         return False
@@ -1773,7 +1788,7 @@ def _cpu_offload_in_play() -> bool:
     everything on the card and the estimator's host figure describes memory
     nobody will allocate.
     """
-    return _expert_offload_configured() or cfg.n_gpu_layers is not None
+    return _expert_offload_configured() or active_config().n_gpu_layers is not None
 
 
 def _host_bytes_must_be_resident(role: WorkerRole, ref: str) -> bool:
@@ -2476,7 +2491,7 @@ def _draft_launch(
     # A tensor-split chat serves one full-context sequence sized against the busiest
     # card's headroom. A cfg.num_ctx pin overrides the fit (handled by _role_ctx).
     multi_card_chat = is_chat and len(chosen) > 1
-    split_chat = multi_card_chat and cfg.num_ctx is None
+    split_chat = multi_card_chat and active_config().num_ctx is None
     if (
         multi_card_chat
         and host_lacks_nvlink()
@@ -2634,11 +2649,9 @@ def _draft_launch(
         slots=slots,
         ctx=ctx,
         trained_ctx=(_trained_chat_window(model_path, meta) or 0) if is_chat else 0,
-        built_ctx_target=(
-            (cfg.num_ctx if cfg.num_ctx is not None else cfg.chat_n_ctx_target) if is_chat else 0
-        ),
+        built_ctx_target=pinned_or_target_chat_ctx() if is_chat else 0,
         built_slots_target=(
-            max(1, cfg.vision_ocr_concurrency) if plan.role is WorkerRole.VISION else 0
+            max(1, active_config().vision_ocr_concurrency) if plan.role is WorkerRole.VISION else 0
         ),
         replica=plan.replica,
         rerank_mode=rerank_mode,
@@ -2706,7 +2719,8 @@ def build_single_role_launch(
     auto entry, gets the target that serving plans for it. A role with no entry in a
     placement that serving drops it for is refused with serving's error.
     """
-    spec = PlacementSpec.from_json(cfg.placement) if cfg.placement else None
+    placement_json = active_config().placement
+    spec = PlacementSpec.from_json(placement_json) if placement_json else None
     if spec is not None:
         refuse_role_without_entry(spec, role)
     entry = spec.roles.get(role) if spec is not None else None
@@ -3254,7 +3268,7 @@ def downshifted_ctx(role: WorkerRole, ctx: int) -> int:
 
 def _downshift_exempt(role: WorkerRole) -> bool:
     """True for a chat under a ``cfg.num_ctx`` pin, which no downshift touches."""
-    return role is WorkerRole.CHAT and cfg.num_ctx is not None
+    return role is WorkerRole.CHAT and active_config().num_ctx is not None
 
 
 def _shifted(ctx: int, steps: int) -> int:
@@ -3710,7 +3724,7 @@ def _plan_devices(binary: Path, engine: EngineAdapter) -> list[FleetDevice]:
 def plan_sizing_budget(engine: EngineAdapter, device: FleetDevice | None = None) -> int:
     """Usable memory for ctx/slot sizing: *device*'s own, else the snapshot, else live."""
     if device is not None:
-        return int(device.total_bytes * cfg.gpu_memory_fraction)
+        return int(device.total_bytes * active_config().gpu_memory_fraction)
     probe = _current_plan_probe(engine)
     if probe is not None:
         return probe.sizing_budget
@@ -3747,8 +3761,8 @@ def _device_sizing_budget(devices: Sequence[FleetDevice]) -> int:
     runs on the CPU and system memory is the budget.
     """
     if devices:
-        return int(min(d.total_bytes for d in devices) * cfg.gpu_memory_fraction)
-    return int(model_cache.total_system_memory() * cfg.gpu_memory_fraction)
+        return int(min(d.total_bytes for d in devices) * active_config().gpu_memory_fraction)
+    return int(model_cache.total_system_memory() * active_config().gpu_memory_fraction)
 
 
 def _live_sizing_devices(engine: EngineAdapter) -> list[FleetDevice]:
@@ -3877,7 +3891,8 @@ def _system_memory_floor() -> int:
     tiny models, so the proportional cap holds however the reserve is set.
     """
     total = model_cache.total_system_memory()
-    return min(int(cfg.system_memory_reserve_gb * 1024**3), total // _SYSTEM_MEMORY_FLOOR_DIVISOR)
+    reserve = int(active_config().system_memory_reserve_gb * 1024**3)
+    return min(reserve, total // _SYSTEM_MEMORY_FLOOR_DIVISOR)
 
 
 def _capped_by_device_memory(budget: int, devices: Sequence[FleetDevice]) -> int:
@@ -5087,12 +5102,13 @@ def _unusable_chat_ctx_reason(launch: InstanceLaunch, devices: list[FleetDevice]
     cards the launch runs on; they let the reason name memory that other
     processes hold.
     """
-    if launch.role is not WorkerRole.CHAT or cfg.num_ctx is not None:
+    if launch.role is not WorkerRole.CHAT or active_config().num_ctx is not None:
         return None
     needed = engine_params.min_usable_chat_ctx()
     # User knobs capping the window below the minimum are honored (the num_ctx
     # pin bypasses above).
-    asked = min(cfg.chat_n_ctx_target, cfg.num_ctx_max or cfg.chat_n_ctx_target)
+    current = active_config()
+    asked = min(current.chat_n_ctx_target, current.num_ctx_max or current.chat_n_ctx_target)
     if asked < needed:
         return None
     if launch.ctx >= needed:
@@ -5183,7 +5199,8 @@ def _planned_launches(
     # Only the clean-box snapshot's free bytes mean "what other tenants hold";
     # a live probe is also missing the fleet's own residency.
     clean_box = _current_plan_probe(snapshot_engine) is not None
-    spec = PlacementSpec.from_json(cfg.placement) if cfg.placement else None
+    placement_json = active_config().placement
+    spec = PlacementSpec.from_json(placement_json) if placement_json else None
     inputs, model_refs, reservation, skipped_not_installed = _model_inputs_for_devices(
         roles, devices, engines=engines, unified_budget=unified_budget, spec=spec
     )
@@ -5361,7 +5378,7 @@ def revoke_vision_on_request() -> None:
 
 def vision_role_wanted(ref: str) -> bool:
     """Whether a plan serves vision on *ref*: the OCR setting uses it, or a request asked."""
-    chosen = OcrBackendUsed.chosen(cfg.ocr, ref)
+    chosen = OcrBackendUsed.chosen(active_config().ocr, ref)
     return chosen is OcrBackendUsed.VISION or _vision_request_grant.granted
 
 
@@ -5375,13 +5392,13 @@ def _launched_roles(engines: Mapping[WorkerRole, EngineAdapter]) -> tuple[Worker
         role
         for role in ROLE_REGISTRY
         if (role not in engines or role in engines[role].served_roles)
-        and (role is not WorkerRole.VISION or vision_role_wanted(str(cfg.vision_model)))
+        and (role is not WorkerRole.VISION or vision_role_wanted(str(active_config().vision_model)))
     )
 
 
 def _local_model_ref(role: WorkerRole) -> str | None:
     """The model *role* is set to, or ``None`` when it has none or is served by a remote SDK."""
-    ref = str(getattr(cfg, ROLE_REGISTRY[role].config_field))
+    ref = str(getattr(active_config(), ROLE_REGISTRY[role].config_field))
     return None if not ref or parse_model_ref(ref).is_remote else ref
 
 

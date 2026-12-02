@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from lilbee.modelhub.registry import ModelRegistry
     from lilbee.providers.fleet.engines import EngineAdapter
-from lilbee.core.config import DEFAULT_NUM_CTX, cfg
+from lilbee.core.config import DEFAULT_NUM_CTX, active_config
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.providers.base import (
@@ -57,7 +57,7 @@ def resolve_embed_ctx(meta: dict[str, str] | None, model_path: Path) -> int:
     caps the window: the title then gets only the room the window leaves after a full chunk,
     and ingest refuses a window smaller than one chunk (see :func:`embed_window_warning`)."""
     train_ctx = train_ctx_from_meta(meta, fallback=EMBED_FALLBACK_CTX, model_path=model_path)
-    return min(train_ctx, cfg.chunk_size + INPUT_HEADROOM_TOKENS + _EMBED_CTX_MARGIN)
+    return min(train_ctx, active_config().chunk_size + INPUT_HEADROOM_TOKENS + _EMBED_CTX_MARGIN)
 
 
 def embed_token_cap(ctx: int) -> int:
@@ -71,7 +71,7 @@ def embed_input_reserve() -> int:
     Counted at one token a character, which no tokenizer exceeds on the ASCII prefixes, so
     the count needs no engine and the health route and ingest reach the same answer.
     """
-    return len(resolve_embedding_profile(cfg.embedding_model).doc_prefix) + 1
+    return len(resolve_embedding_profile(active_config().embedding_model).doc_prefix) + 1
 
 
 def embed_window_warning(cap: int) -> HealthWarning | None:
@@ -80,13 +80,13 @@ def embed_window_warning(cap: int) -> HealthWarning | None:
     Ingest refuses on the same warning, so the health route shows it whenever ingest refuses.
     The remedy names the chunk size that leaves the full headroom.
     """
-    if cap >= cfg.chunk_size + embed_input_reserve():
+    if cap >= active_config().chunk_size + embed_input_reserve():
         return None
     return HealthWarning(
         code=WarningCode.EMBED_WINDOW_BELOW_CHUNK,
         message=(
             f"The embedding model accepts {cap} tokens per input; "
-            f"chunk_size {cfg.chunk_size} does not fit."
+            f"chunk_size {active_config().chunk_size} does not fit."
         ),
         remedy=f"Set chunk_size to {max(1, cap - INPUT_HEADROOM_TOKENS)} or lower.",
     )
@@ -99,7 +99,7 @@ _LLM_RERANK_HEADROOM = 512
 def resolve_llm_rerank_ctx(meta: dict[str, str] | None, model_path: Path) -> int:
     """LLM-reranker context: a query+candidate pair, capped by the model's trained context."""
     train_ctx = train_ctx_from_meta(meta, fallback=EMBED_FALLBACK_CTX, model_path=model_path)
-    return min(train_ctx, cfg.chunk_size + _LLM_RERANK_HEADROOM)
+    return min(train_ctx, active_config().chunk_size + _LLM_RERANK_HEADROOM)
 
 
 _VISION_FALLBACK_N_CTX = 4096
@@ -191,14 +191,15 @@ def chat_kv_elem_bytes(engine: EngineAdapter) -> float:
 def chat_ctx_ceiling(meta: dict[str, str] | None, model_path: Path) -> int:
     """Hard upper bound on a chat per-slot n_ctx: trained context, capped by ``cfg.num_ctx_max``."""
     training_ctx = train_ctx_from_meta(meta, fallback=DEFAULT_NUM_CTX, model_path=model_path)
-    if cfg.num_ctx_max is not None:
-        return min(training_ctx, cfg.num_ctx_max)
+    ceiling = active_config().num_ctx_max
+    if ceiling is not None:
+        return min(training_ctx, ceiling)
     return training_ctx
 
 
 def chat_ctx_bound(meta: dict[str, str] | None, model_path: Path) -> int:
     """The unpinned chat context of a launch: the trained window and cap, within the target."""
-    return min(chat_ctx_ceiling(meta, model_path), cfg.chat_n_ctx_target)
+    return min(chat_ctx_ceiling(meta, model_path), active_config().chat_n_ctx_target)
 
 
 def resolve_chat_ctx(
@@ -238,7 +239,7 @@ def resolve_chat_ctx(
     if engine.memory_kind is MemoryKind.FIXED_RESERVE:
         return upper
     if available_bytes is None:
-        available_bytes = get_available_memory(cfg.gpu_memory_fraction)
+        available_bytes = get_available_memory(active_config().gpu_memory_fraction)
 
     try:
         return fit_chat_ctx(
@@ -276,7 +277,7 @@ def _header_math_chat_ctx(
             training_ctx=training_ctx,
             kv_bytes_per_tok=kv_per_tok,
             ceiling=ceiling,
-            target=cfg.chat_n_ctx_target,
+            target=active_config().chat_n_ctx_target,
         )
     except (OSError, ValueError):
         log.debug("dynamic ctx sizing failed for %s, using static cap", model_path, exc_info=True)
@@ -292,8 +293,8 @@ def min_usable_chat_ctx() -> int:
     """Smallest chat window that serves one grounded answer: the system prompt,
     one retrieved source, the question, and the generation reserve plus margin."""
     return (
-        estimate_budget_tokens(cfg.rag_system_prompt)
-        + cfg.chunk_size
+        estimate_budget_tokens(active_config().rag_system_prompt)
+        + active_config().chunk_size
         + _GROUNDED_QUESTION_TOKENS
         + GENERATION_RESERVE_TOKENS
         + CONTEXT_WINDOW_MARGIN_TOKENS
@@ -311,11 +312,12 @@ def resolve_n_gpu_layers(*, embedding: bool) -> int:
     Any other value is a chat-shaped budget and says nothing useful about a small
     embedding model, which still offloads fully.
     """
-    if cfg.n_gpu_layers == _N_GPU_LAYERS_NONE:
+    layers = active_config().n_gpu_layers
+    if layers == _N_GPU_LAYERS_NONE:
         return _N_GPU_LAYERS_NONE
-    if embedding or cfg.n_gpu_layers is None:
+    if embedding or layers is None:
         return N_GPU_LAYERS_AUTO
-    return cfg.n_gpu_layers
+    return layers
 
 
 def resolve_vision_ctx(model_path: Path) -> int:

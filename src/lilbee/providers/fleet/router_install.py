@@ -17,7 +17,7 @@ from pathlib import Path
 from lilbee.catalog import runnable
 from lilbee.catalog.download import RetryCallback, disk_shortfall, download_url, url_filename
 from lilbee.catalog.download_progress import ProgressCallback
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.fleet.build_use import make_in_use_file
 from lilbee.providers.fleet.engine_store import (
@@ -138,7 +138,7 @@ _refusals = RefusedInstalls()
 
 
 def _root() -> Path:
-    return engines_root(cfg.models_dir)
+    return engines_root(active_config().models_dir)
 
 
 def router_dir() -> Path:

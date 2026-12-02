@@ -9,7 +9,7 @@ from pathlib import Path
 from lilbee.catalog import runnable
 from lilbee.catalog.download import RetryCallback
 from lilbee.catalog.download_progress import ProgressCallback
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
@@ -123,7 +123,7 @@ def take_install_warnings() -> list[HealthWarning]:
 
 
 def _store() -> EngineStore:
-    return EngineStore(engines_root(cfg.models_dir))
+    return EngineStore(engines_root(active_config().models_dir))
 
 
 def pack_lock() -> tuple[PinLock, str]:

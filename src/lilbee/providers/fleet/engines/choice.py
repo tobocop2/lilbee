@@ -13,7 +13,7 @@ from typing import Any
 
 from lilbee.catalog.refs import model_format
 from lilbee.catalog.types import ModelFormat
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engines as engines_package
 from lilbee.providers.fleet.engine_manifest import (
@@ -394,7 +394,7 @@ def choose_engine(
 
 def installed_engines() -> InstalledEngines:
     """The formats of each adapter that ships in the package or has a complete store build."""
-    store = EngineStore(engines_root(cfg.models_dir))
+    store = EngineStore(engines_root(active_config().models_dir))
     return {
         name: adapter.formats
         for name, adapter in ADAPTERS.items()
@@ -495,7 +495,7 @@ def store_tool(pin: Mapping[str, Any], tool: str, host: HostCaps) -> Path | None
 
     Raises ``ProviderError`` when the store holds two builds for the pin.
     """
-    store = EngineStore(engines_root(cfg.models_dir))
+    store = EngineStore(engines_root(active_config().models_dir))
     try:
         build = store.complete_build(host_lock(pin, host))
     except EngineConflictError as exc:

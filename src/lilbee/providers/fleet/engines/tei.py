@@ -10,7 +10,7 @@ from typing import Any
 
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import INPUT_HEADROOM_TOKENS
 from lilbee.providers.fleet.adapters import RoleServerSpec
@@ -143,7 +143,7 @@ def _longest_input_tokens() -> int:
     rerank query absorbs the difference. The router warms up with one batch of this length, so
     it must not grow with the context.
     """
-    return cfg.chunk_size + INPUT_HEADROOM_TOKENS
+    return active_config().chunk_size + INPUT_HEADROOM_TOKENS
 
 
 def _runs_float32(backend: str | None) -> bool:
@@ -213,7 +213,7 @@ class TeiAdapter:
 
     def _record(self) -> InstalledEngine | None:
         pin = self.pin_record()
-        store = EngineStore(engines_root(cfg.models_dir))
+        store = EngineStore(engines_root(active_config().models_dir))
         for build in store.installed():
             if (build.engine, build.version, build.backend) == (
                 pin["engine"],

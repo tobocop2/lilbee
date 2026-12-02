@@ -1,5 +1,6 @@
 """Tests for the Lilbee programmatic API."""
 
+import contextlib
 from pathlib import Path
 from unittest import mock
 
@@ -7,7 +8,7 @@ import numpy as np
 import pytest
 
 from lilbee.app.status import STATUS_RECENT_LIMIT
-from lilbee.core.config import cfg
+from lilbee.core.config import Config, cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, DOCUMENTS_PAGE_MAX, ChunkType, SearchScope
 from lilbee.retrieval.query.searcher import SearchReport
@@ -153,6 +154,87 @@ class TestCreate:
         # through the user's provider, not via the factory-built one.
         bee.search("anything")
         assert custom_provider.embed.called
+
+
+def _library_config(root: Path, **update: object) -> Config:
+    """A library instance Config rooted at *root*, with its own data folders."""
+    return cfg.model_copy(
+        update={
+            "data_root": root,
+            "documents_dir": root / "documents",
+            "data_dir": root / "data",
+            "lancedb_dir": root / "data" / "lancedb",
+            **update,
+        }
+    )
+
+
+class TestFleetFollowsTheInstanceConfig:
+    def test_close_withdraws_the_keep_warm_mark_of_the_instance_root(self, tmp_path, monkeypatch):
+        from lilbee import Lilbee
+        from lilbee.providers.fleet import provider as fleet_provider
+        from lilbee.providers.fleet.provider import FleetProvider
+        from lilbee.runtime.engine_lock import _keep_warm_path, request_keep_warm
+
+        process_root = tmp_path / "process"
+        instance_root = tmp_path / "instance"
+        engine_dir = tmp_path / "engine"
+        monkeypatch.setattr(cfg, "data_root", process_root)
+        monkeypatch.setattr(fleet_provider, "stop_engine", lambda _dir: None)
+        monkeypatch.setattr(fleet_provider, "_watch_bound_engine", lambda _dir: None)
+        request_keep_warm(engine_dir, process_root, 5)
+        request_keep_warm(engine_dir, instance_root, 5)
+        hold = mock.MagicMock()
+        hold.release_and_check_last.return_value = False
+        fleet = FleetProvider()
+        fleet._engine_holds = {engine_dir: hold}
+        bee = Lilbee(
+            config=_library_config(instance_root, keep_engine_warm=False),
+            provider=mock.MagicMock(shutdown=fleet.shutdown),
+        )
+
+        bee.close()
+
+        assert not _keep_warm_path(engine_dir, instance_root).exists()
+        assert _keep_warm_path(engine_dir, process_root).exists()
+
+    def test_a_search_plans_the_fleet_for_the_models_of_the_instance(self, tmp_path, monkeypatch):
+        from lilbee import Lilbee
+        from lilbee.providers.base import ProviderError
+        from lilbee.providers.fleet import planning
+        from lilbee.providers.fleet.provider import FleetProvider
+        from lilbee.providers.roles import WorkerRole
+
+        process_chat = "org/process-chat/chat.gguf"
+        instance_chat = "org/instance-chat/chat.gguf"
+        instance_embed = "org/instance-embed/embed.gguf"
+        monkeypatch.setattr(cfg, "chat_model", process_chat)
+        planned: list[tuple[str | None, str | None]] = []
+
+        def plan_all_launches(*, engines):
+            planned.append(
+                (
+                    planning._local_model_ref(WorkerRole.CHAT),
+                    planning._local_model_ref(WorkerRole.EMBED),
+                )
+            )
+            return planning.FleetPlan(launches=())
+
+        monkeypatch.setattr(planning, "plan_all_launches", plan_all_launches)
+        monkeypatch.setattr(planning, "capture_plan_probe", lambda _engines: None)
+        fleet = FleetProvider()
+        bee = Lilbee(
+            config=_library_config(
+                tmp_path / "instance", chat_model=instance_chat, embedding_model=instance_embed
+            ),
+            provider=fleet,
+        )
+
+        with contextlib.suppress(ProviderError):
+            bee.search("anything")
+
+        assert planned
+        assert set(planned) == {(instance_chat, instance_embed)}
 
 
 class TestSync:

@@ -15,7 +15,7 @@ from lilbee.catalog.formats import ir_parts, ir_weights_file
 from lilbee.catalog.header_probe import gguf_bytes_on_disk, gguf_is_incomplete
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.catalog.xdna import read_footprint, read_task
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
 from lilbee.providers.fleet.vram import (
     GgufVramEstimate,
@@ -627,10 +627,11 @@ def _estimate_openvino(request: MemoryRequest) -> MemoryEstimate:
         return _unknown_estimate(None)
     config = installed_config(request.model_path)
     if request.role is WorkerRole.EMBED:
-        tokens = cfg.embed_batch_sequences * min(request.ctx, cfg.chunk_size)
+        current = active_config()
+        tokens = current.embed_batch_sequences * min(request.ctx, current.chunk_size)
         return _ovms_encoder_estimate(weights, config, tokens, _OVMS_EMBED_BYTES_PER_TOKEN_WIDTH)
     if request.role is WorkerRole.RERANK:
-        tokens = OVMS_RERANK_BATCH * min(request.ctx, cfg.chunk_size)
+        tokens = OVMS_RERANK_BATCH * min(request.ctx, active_config().chunk_size)
         return _ovms_encoder_estimate(weights, config, tokens, _OVMS_RERANK_BYTES_PER_TOKEN_WIDTH)
     element_bytes = _OVMS_CPU_KV_ELEMENT_BYTES if request.on_cpu else _OVMS_KV_ELEMENT_BYTES
     kv = (

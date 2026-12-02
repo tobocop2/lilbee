@@ -24,7 +24,7 @@ import httpx
 import numpy as np
 import numpy.typing as npt
 
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.core.vectors import Vector
 from lilbee.providers.base import (
     ChatResult,
@@ -1943,7 +1943,7 @@ class LlamaServerClient:
 
         Raises ``ProviderError`` when no candidate yields a verdict.
         """
-        template = cfg.reranker_prompt or _LLM_RERANK_PROMPT
+        template = active_config().reranker_prompt or _LLM_RERANK_PROMPT
         workers = min(LLM_RERANK_CONCURRENCY, len(candidates))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             scores = list(pool.map(lambda c: self._llm_rerank_one(template, query, c), candidates))

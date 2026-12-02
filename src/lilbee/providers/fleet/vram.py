@@ -118,9 +118,9 @@ def usable_vram_fraction() -> float:
     the default, a host whose chat model lands just over the line is refused chat
     with no way for its owner to say the card has the room.
     """
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
-    return cfg.usable_vram_fraction
+    return active_config().usable_vram_fraction
 
 
 @dataclass(frozen=True)

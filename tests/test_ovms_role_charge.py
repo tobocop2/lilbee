@@ -12,9 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from lilbee.core.config import cfg
+from lilbee.core.config import cfg, config_scope
 from lilbee.core.config.enums import KvCacheType
-from lilbee.providers.fleet import model_memory
 from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.memory_types import MemoryRequest
 from lilbee.providers.fleet.model_memory import UNKNOWN_SIZE_RESERVE_BYTES
@@ -99,8 +98,14 @@ def test_the_cache_bytes_do_not_change_the_charge_of_an_encoder(tmp_path: Path) 
     assert _charge(path, WorkerRole.EMBED, on_cpu=False) == _charge(path, WorkerRole.EMBED)
 
 
-def test_the_charge_reads_the_config_at_module_level() -> None:
-    assert model_memory.cfg is cfg
+def test_an_encoder_charge_follows_the_config_a_library_call_binds(tmp_path: Path) -> None:
+    path = _folder(tmp_path, config=_FULL_CONFIG)
+    global_charge = _charge(path, WorkerRole.EMBED)
+
+    with config_scope(cfg.model_copy(update={"embed_batch_sequences": 2 * BATCH})):
+        scoped_charge = _charge(path, WorkerRole.EMBED)
+
+    assert scoped_charge > global_charge
 
 
 def test_a_request_with_no_role_is_charged_as_chat(tmp_path: Path) -> None:

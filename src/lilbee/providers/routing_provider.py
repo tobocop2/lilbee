@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from lilbee.app.engine_choice import resolve_engines
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.vectors import Vector
 from lilbee.providers.base import (
@@ -127,7 +127,7 @@ class RoutingProvider(LLMProvider):
 
     def _warn_once(self, role: WorkerRole) -> None:
         """Log why *role* did not get the engine asked for, once for each notice text."""
-        notice = resolve_engines(cfg).choices[role].notice
+        notice = resolve_engines(active_config()).choices[role].notice
         if notice is not None and self._noticed.get(role) != notice:
             shown = notice in self._noticed.values()
             self._noticed[role] = notice
@@ -139,20 +139,20 @@ class RoutingProvider(LLMProvider):
         self._warn_once(role)
         self._log_served(role, ref.raw, role_serving(role, ref.raw))
         if not ref.is_remote:
-            resolve_engines(cfg).for_role(role)
+            resolve_engines(active_config()).for_role(role)
 
     def embed(self, texts: list[str]) -> list[Vector]:
-        ref = parse_model_ref(require_role_ref(cfg.embedding_model, WorkerRole.EMBED))
+        ref = parse_model_ref(require_role_ref(active_config().embedding_model, WorkerRole.EMBED))
         self._announce(WorkerRole.EMBED, ref)
         return self._pick_backend(ref).embed(texts)
 
     def count_tokens(self, text: str) -> int:
-        ref = parse_model_ref(require_role_ref(cfg.embedding_model, WorkerRole.EMBED))
+        ref = parse_model_ref(require_role_ref(active_config().embedding_model, WorkerRole.EMBED))
         return self._pick_backend(ref).count_tokens(text)
 
     def count_chat_text_tokens(self, text: str) -> int | None:
         """Count on the backend the chat ref routes to; a remote backend has no tokenizer."""
-        ref = parse_model_ref(require_role_ref(cfg.chat_model, WorkerRole.CHAT))
+        ref = parse_model_ref(require_role_ref(active_config().chat_model, WorkerRole.CHAT))
         return self._pick_backend(ref).count_chat_text_tokens(text)
 
     def count_chat_prompt_tokens(
@@ -165,14 +165,16 @@ class RoutingProvider(LLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
     ) -> int:
         """Count on the backend the chat ref routes to, same rules as :meth:`chat`."""
-        ref = parse_model_ref(require_role_ref(model or cfg.chat_model, WorkerRole.CHAT))
+        chat_model = model or active_config().chat_model
+        ref = parse_model_ref(require_role_ref(chat_model, WorkerRole.CHAT))
         return self._pick_backend(ref).count_chat_prompt_tokens(
             messages, options=options, model=model, tools=tools, tool_choice=tool_choice
         )
 
     def estimate_chat_tokens(self, text: str, *, model: str | None = None) -> int:
         """Estimate on the backend the chat ref routes to, same rules as :meth:`chat`."""
-        ref = parse_model_ref(require_role_ref(model or cfg.chat_model, WorkerRole.CHAT))
+        chat_model = model or active_config().chat_model
+        ref = parse_model_ref(require_role_ref(chat_model, WorkerRole.CHAT))
         return self._pick_backend(ref).estimate_chat_tokens(text, model=model)
 
     @overload
@@ -209,7 +211,8 @@ class RoutingProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
-        ref = parse_model_ref(require_role_ref(model or cfg.chat_model, WorkerRole.CHAT))
+        chat_model = model or active_config().chat_model
+        ref = parse_model_ref(require_role_ref(chat_model, WorkerRole.CHAT))
         self._announce(WorkerRole.CHAT, ref)
         backend = self._pick_backend(ref)
         # Split on stream so each call resolves to a specific overload; the
@@ -235,7 +238,7 @@ class RoutingProvider(LLMProvider):
 
     def supports_tools(self, model_ref: str) -> bool:
         """Delegate the tool-capability probe to the backend the ref routes to."""
-        resolved = model_ref or cfg.chat_model
+        resolved = model_ref or active_config().chat_model
         if not resolved:
             return False  # no model configured: nothing to advertise tools
         return self._pick_backend(parse_model_ref(resolved)).supports_tools(resolved)
@@ -250,7 +253,8 @@ class RoutingProvider(LLMProvider):
         model: str | None = None,
     ) -> ChatToolResult:
         """Dispatch a tool-enabled chat turn to the backend the ref routes to."""
-        ref = parse_model_ref(require_role_ref(model or cfg.chat_model, WorkerRole.CHAT))
+        chat_model = model or active_config().chat_model
+        ref = parse_model_ref(require_role_ref(chat_model, WorkerRole.CHAT))
         self._announce(WorkerRole.CHAT, ref)
         backend = self._pick_backend(ref)
         return backend.chat_with_tools(
@@ -325,16 +329,16 @@ class RoutingProvider(LLMProvider):
         ``cfg.reranker_model`` is empty or the selected backend does not
         support reranking.
         """
-        if not cfg.reranker_model:
+        if not active_config().reranker_model:
             raise ProviderError("No reranker configured. Set cfg.reranker_model first.")
-        ref = parse_model_ref(cfg.reranker_model)
+        ref = parse_model_ref(active_config().reranker_model)
         self._announce(WorkerRole.RERANK, ref)
         if not ref.is_remote:
             return self._get_local().rerank(query, candidates)
         sdk = self._get_sdk_provider()
         if not sdk.supports_rerank():
             raise ProviderError(
-                f"Cannot rerank with '{cfg.reranker_model}': "
+                f"Cannot rerank with '{active_config().reranker_model}': "
                 "hosted rerank backend not available. "
                 "Install the 'providers' extra to enable hosted reranking."
             )
@@ -350,7 +354,7 @@ class RoutingProvider(LLMProvider):
         separately. Delegates to the backend that would handle the
         configured model when one is set.
         """
-        model = cfg.reranker_model
+        model = active_config().reranker_model
         if not model:
             return True
         if not parse_model_ref(model).is_remote:
@@ -416,7 +420,7 @@ class RoutingProvider(LLMProvider):
     @staticmethod
     def _role_routes_remote(role: WorkerRole) -> bool:
         """Whether *role*'s configured model ref dispatches to the SDK backend."""
-        ref = str(getattr(cfg, ROLE_REGISTRY[role].config_field))
+        ref = str(getattr(active_config(), ROLE_REGISTRY[role].config_field))
         return bool(ref) and parse_model_ref(ref).is_remote
 
     def max_concurrent_chats(self) -> int:
@@ -439,7 +443,7 @@ class RoutingProvider(LLMProvider):
 
     def _local_embedder(self) -> LLMProvider | None:
         """The local engine when it serves the configured embedder, else None."""
-        ref = cfg.embedding_model
+        ref = active_config().embedding_model
         if not ref or parse_model_ref(ref).is_remote:
             return None
         return self._get_local()
@@ -465,7 +469,7 @@ class RoutingProvider(LLMProvider):
         warnings.extend(
             dict.fromkeys(
                 choice.notice
-                for choice in resolve_engines(cfg).choices.values()
+                for choice in resolve_engines(active_config()).choices.values()
                 if choice.notice is not None
             )
         )
