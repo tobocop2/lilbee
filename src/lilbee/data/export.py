@@ -21,6 +21,7 @@ from lilbee.data.extract.document import _title_scope, chunk_and_embed_pages
 from lilbee.data.store import ChunkWrite, PageTextRecord, SourceMeta, SourceType
 from lilbee.data.title import derive_title
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
+from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.progress import DetailedProgressCallback, noop_callback
 
 if TYPE_CHECKING:
@@ -200,7 +201,7 @@ def _with_wide_offsets(table: pa.Table) -> pa.Table:
     """*table* with its string columns retyped to 64-bit offsets.
 
     pyarrow's ``string`` addresses a column's data with int32 offsets, capping it
-    at 2GB, and every step below this one (filter, concat, metadata append, sort)
+    at 2GB, and every step below this one (the join and the metadata append)
     materializes one array per column. A corpus whose page text passes 2GB
     overflows there, so the export widens on the way out of the scan; the store's
     own schema is untouched. Both writers take the wider type, and parquet records
@@ -325,7 +326,8 @@ def write_dataset(
     onto *path* only when the write completes. Half a dataset is not a smaller
     dataset, and a reader cannot tell one from a complete export, so no stop (a
     cancel, a second Ctrl-C, a full disk) may leave one under the final name.
-    Any exception removes the temporary file; a kill leaves it under its
+    Any exception removes the temporary file, and so does a force quit
+    (the file is registered with the exit); a kill leaves it under its
     temporary name. Each call gets its own temporary name, so two exports to one
     path (the MCP server runs tools in threads) cannot share one; the last to
     finish wins whole. On Windows, a rename that another handle on *path* blocks
@@ -347,11 +349,12 @@ def write_dataset(
         # Not created, so nothing to remove: the name may be another writer's.
         raise _naming_the_output(exc, path) from None
     try:
-        with sink:
-            _WRITERS[fmt](reader, sink, cancel)
-        if target.is_file():
-            shutil.copymode(target, partial)
-        _replace_when_free(partial, target)
+        with exit_removals.hold(partial):
+            with sink:
+                _WRITERS[fmt](reader, sink, cancel)
+            if target.is_file():
+                shutil.copymode(target, partial)
+            _replace_when_free(partial, target)
     except BaseException as exc:
         partial.unlink(missing_ok=True)
         # open() and os.replace() store the path they were given, a Path here.

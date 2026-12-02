@@ -738,6 +738,48 @@ class TestWriteCancellation:
         assert not path.exists(), "an interrupted export left a partial file under its name"
         assert list(tmp_path.iterdir()) == [], "an interrupted export left its temporary file"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot delete an open file")
+    @pytest.mark.parametrize("fmt", [DatasetFormat.PARQUET, DatasetFormat.JSONL])
+    def test_a_force_quit_mid_write_removes_the_temporary_file(self, tmp_path, fmt):
+        from lilbee.runtime.exit_removals import exit_removals
+
+        path = tmp_path / f"pages.{fmt}"
+        seen: dict[str, list[str]] = {}
+
+        def batches():
+            table = self._big_table(10)
+            yield from table.to_batches()
+            seen["before"] = [p.name for p in tmp_path.iterdir()]
+            exit_removals.remove_all()  # what the force quit runs before os._exit
+            seen["after"] = [p.name for p in tmp_path.iterdir()]
+            raise KeyboardInterrupt
+
+        reader = pa.RecordBatchReader.from_batches(self._big_table(1).schema, batches())
+        with pytest.raises(KeyboardInterrupt):
+            write_dataset(reader, path, fmt)
+
+        assert len(seen["before"]) == 1 and seen["before"][0].endswith(".tmp")
+        assert seen["after"] == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot delete an open file")
+    @pytest.mark.parametrize("fmt", [DatasetFormat.PARQUET, DatasetFormat.JSONL])
+    def test_a_force_quit_mid_write_leaves_an_existing_output_alone(self, tmp_path, fmt):
+        from lilbee.runtime.exit_removals import exit_removals
+
+        path = tmp_path / f"pages.{fmt}"
+        path.write_text("the earlier export", encoding="utf-8")
+
+        def batches():
+            yield from self._big_table(10).to_batches()
+            exit_removals.remove_all()  # what the force quit runs before os._exit
+            raise KeyboardInterrupt
+
+        reader = pa.RecordBatchReader.from_batches(self._big_table(1).schema, batches())
+        with pytest.raises(KeyboardInterrupt):
+            write_dataset(reader, path, fmt)
+
+        assert path.read_text(encoding="utf-8") == "the earlier export"
+
     @pytest.mark.parametrize("fmt", [DatasetFormat.PARQUET, DatasetFormat.JSONL])
     def test_two_concurrent_exports_to_one_path_leave_one_whole_export(self, tmp_path, fmt):
         # The MCP server runs sync tools in threads, so two exports can target one

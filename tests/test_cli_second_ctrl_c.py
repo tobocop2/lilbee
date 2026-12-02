@@ -158,7 +158,25 @@ def fake_lint(store, cancel, record_log=True):
     return LintReport()
 
 
+def write_then_stick(output, cancel):
+    # The real writer: it opens its temporary file, takes one batch, then the scan
+    # sticks in a native call.
+    import pyarrow as pa
+    from lilbee.data.export import DatasetFormat, write_dataset
+
+    first = pa.record_batch([pa.array(["a.md"])], names=["source"])
+
+    def batches():
+        yield first
+        native_stuck()
+
+    reader = pa.RecordBatchReader.from_batches(first.schema, batches())
+    write_dataset(reader, output, DatasetFormat.PARQUET, cancel)
+
+
 def fake_export(output, fmt, source, cancel):
+    if os.environ["X_HOLD"] == "write":
+        write_then_stick(output, cancel)
     held_blocking(cancel)
     raise TaskCancelledError
 
@@ -343,3 +361,19 @@ def test_the_first_ctrl_c_stops_a_command_at_its_poll_point(tmp_path: Path, comm
     # An export ends cancelled; a wiki command reports what it finished and exits 0.
     assert status == (1 if command == "export" else 0), run.output
     assert any(line.strip() == "STORE CLOSED" for line in run.lines), run.output
+
+
+@posix_only
+def test_a_second_ctrl_c_during_an_export_write_leaves_no_temporary_file(tmp_path: Path) -> None:
+    run = _Command(tmp_path, "export", "write")
+    try:
+        run.read_until("READY")
+        # Control: the writer's temporary file is there while the export is stuck.
+        assert len(list(tmp_path.glob(".pages.parquet.*.tmp"))) == 1, run.output
+        run.press_ctrl_c()
+        run.process.send_signal(signal.SIGINT)
+        status = run.status()
+    finally:
+        run.end()
+    assert status == _INTERRUPTED, run.output
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["data"], run.output

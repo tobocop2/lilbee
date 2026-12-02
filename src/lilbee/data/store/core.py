@@ -3149,9 +3149,10 @@ class Store:
     def page_texts_arrow(self, source: str | None = None) -> pa.Table:
         """Return per-page text rows as an Arrow table in a single scan.
 
-        The columnar sibling of :meth:`get_page_texts`: the export path keeps the
-        whole set in Arrow (no per-row Python objects) from read through file
-        write. Empty with the canonical schema when the table or *source* is empty.
+        The columnar sibling of :meth:`get_page_texts`: the whole set stays in
+        Arrow, with no per-row Python objects. The export reads it a batch at a
+        time through :meth:`page_texts_batches` instead. Empty with the canonical
+        schema when the table or *source* is empty.
         """
         table = self.open_table(PAGE_TEXTS_TABLE)
         if table is None:

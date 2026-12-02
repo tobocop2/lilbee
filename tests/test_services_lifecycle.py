@@ -330,6 +330,29 @@ def test_the_ctrl_c_force_quit_from_a_handler_kills_the_workers_first(monkeypatc
     assert steps == ["kill", "kill", note, services_mod.INTERRUPTED_EXIT_STATUS]
 
 
+@pytest.mark.parametrize(
+    "quit_exit",
+    [services_mod.force_quit, services_mod.force_quit_from_handler],
+    ids=["force_quit", "force_quit_from_handler"],
+)
+def test_a_force_quit_deletes_the_files_held_for_the_exit(monkeypatch, tmp_path, quit_exit):
+    """os._exit skips the finally of a write on another thread, so the exit removes its file."""
+    from lilbee.runtime.exit_removals import exit_removals
+
+    held = tmp_path / ".pages.parquet.0123456789abcdef.tmp"
+    held.write_text("half a dataset", encoding="utf-8")
+    seen: list[bool] = []
+    monkeypatch.setattr(services_mod.multiprocessing, "active_children", lambda: [])
+    monkeypatch.setattr(services_mod, "_write_exit_note", lambda note: None)
+    monkeypatch.setattr(services_mod.os, "write", lambda fd, data: len(data))
+    monkeypatch.setattr(services_mod.os, "_exit", lambda status: seen.append(held.exists()))
+
+    with exit_removals.hold(held):
+        quit_exit()
+
+    assert seen == [False]
+
+
 @pytest.mark.parametrize("error", [ValueError("process object is closed"), PermissionError()])
 def test_a_worker_that_cannot_be_killed_does_not_stop_the_force_quit(monkeypatch, error):
     """Another thread can close or reap a worker between the listing and the kill."""
