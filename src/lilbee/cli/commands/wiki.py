@@ -23,6 +23,7 @@ from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
 from lilbee.core.security import PathTraversalError
 from lilbee.core.text import strip_control_characters
+from lilbee.runtime.asyncio_loop import run_blocking_interruptible
 from lilbee.runtime.cancellation import sigint_cancel
 from lilbee.runtime.console import PlainConsole, live_progress, styled
 from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhaseEvent
@@ -169,9 +170,12 @@ def wiki_lint(
     from lilbee.wiki.lint import lint_all as _lint_all
 
     store = get_services().store
-    report = (
-        LintReport(issues=lint_wiki_page(wiki_source, store)) if wiki_source else _lint_all(store)
-    )
+    with sigint_cancel() as cancel:
+        report = (
+            LintReport(issues=lint_wiki_page(wiki_source, store))
+            if wiki_source
+            else run_blocking_interruptible(_lint_all, cancel, store, cancel=cancel)
+        )
     issues = report.issues
 
     if cfg.json_mode:
@@ -406,7 +410,9 @@ def wiki_status(
 
     # Read-only status: lint for counts without appending to the audit log.
     with sigint_cancel() as cancel:
-        report = _lint_all(get_services().store, record_log=False, cancel=cancel)
+        report = run_blocking_interruptible(
+            _lint_all, cancel, get_services().store, record_log=False, cancel=cancel
+        )
 
     if cfg.json_mode:
         json_output(
@@ -449,7 +455,7 @@ def wiki_synthesize(
     from lilbee.wiki import run_full_synthesize
 
     with sigint_cancel() as cancel, _library_refusal_exits(), _wiki_progress() as on_progress:
-        result = run_full_synthesize(cfg, on_progress, cancel)
+        result = run_blocking_interruptible(run_full_synthesize, cancel, cfg, on_progress, cancel)
 
     if cfg.json_mode:
         json_output({"command": "wiki_synthesize", **result})
@@ -484,7 +490,7 @@ def wiki_prune(
     from lilbee.wiki.prune import prune_wiki
 
     with sigint_cancel() as cancel:
-        report = prune_wiki(get_services().store, cancel=cancel)
+        report = run_blocking_interruptible(prune_wiki, cancel, get_services().store, cancel=cancel)
 
     if cfg.json_mode:
         json_output(
@@ -651,7 +657,7 @@ def _run_wiki_build(command_name: str) -> None:
     from lilbee.wiki import run_full_build
 
     with sigint_cancel() as cancel, _library_refusal_exits(), _wiki_progress() as on_progress:
-        result = run_full_build(cfg, on_progress, cancel)
+        result = run_blocking_interruptible(run_full_build, cancel, cfg, on_progress, cancel)
 
     if cfg.json_mode:
         json_output({"command": command_name, **result})

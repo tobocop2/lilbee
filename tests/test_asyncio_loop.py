@@ -651,6 +651,46 @@ def test_a_ctrl_c_that_stops_the_run_cancels_its_task() -> None:
     assert flag.winding_down
 
 
+def test_run_blocking_interruptible_runs_the_function_as_the_bound_run() -> None:
+    flag = SignalFlag()
+    main = threading.current_thread()
+    seen: list[threading.Thread] = []
+
+    def work(left: int, right: int, *, scale: int) -> int:
+        seen.append(threading.current_thread())
+        return (left + right) * scale
+
+    assert asyncio_loop.run_blocking_interruptible(work, flag, 1, 2, scale=10) == 30
+    assert seen[0] is not main
+    assert seen[0].name == "lilbee-run"
+    assert flag.winding_down
+
+
+def test_a_second_ctrl_c_ends_the_wait_for_a_blocking_function_stuck_in_a_native_call() -> None:
+    flag = SignalFlag()
+    release = threading.Event()
+    seen: list[str] = []
+
+    def stuck() -> None:
+        seen.append(threading.current_thread().name)
+        press_ctrl_c_in_a_run()
+        release.wait(10)
+
+    def interrupt(_signum: int, _frame: object) -> None:
+        flag.interrupt()
+
+    try:
+        with _sigint_handler(interrupt), pytest.raises(KeyboardInterrupt):
+            asyncio_loop.run_blocking_interruptible(stuck, flag)
+        # The wait ended while the function still held the run's thread.
+        assert not release.is_set()
+        assert seen == ["lilbee-run"]
+        assert flag.winding_down
+    finally:
+        release.set()
+    _join_the_run_thread()
+
+
 def test_a_raising_handler_ends_the_wait_for_a_run_stuck_in_a_sync_step() -> None:
     """The main thread never waits on the stuck loop; the run's tasks get the cancel.
 

@@ -13,6 +13,7 @@ import shutil
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock
@@ -6101,6 +6102,22 @@ class TestWikiBuild:
         assert data["stats"]["pages_failed"] == 2
         assert data["stats"]["last_model_failure"] == "The chat model is not running"
 
+    @pytest.mark.parametrize("command", ["build", "update"])
+    def test_the_build_runs_with_the_config_the_command_loaded(
+        self, mock_svc, isolated_env, monkeypatch, command
+    ):
+        received: list[tuple] = []
+
+        def record(*args, **kwargs):
+            received.append(args)
+            return _stub_build_summary([], 0)
+
+        monkeypatch.setattr("lilbee.wiki.run_full_build", record)
+        result = runner.invoke(app, ["wiki", command])
+        assert result.exit_code == 0
+        assert len(received) == 1
+        assert received[0][0] is cfg
+
     def test_a_synthesize_that_lost_some_pages_exits_1_with_the_count(
         self, mock_svc, isolated_env, monkeypatch
     ):
@@ -6790,8 +6807,14 @@ class TestWikiRunProgress:
             steps.append("spinner closed")
 
         def run(config=None, on_progress=noop_callback, cancel=None):
-            signal.raise_signal(signal.SIGINT)
-            signal.raise_signal(signal.SIGINT)
+            # Two signals that arrive together are one handler call, so the presses wait.
+            press_ctrl_c_in_a_run(cancel)
+            press_ctrl_c_in_a_run()
+            # The run is still going when the second Ctrl+C lands, as a stuck run is.
+            deadline = time.monotonic() + 10
+            while not cancel.interrupted:
+                assert time.monotonic() < deadline, "the second Ctrl+C never interrupted the run"
+                time.sleep(0.01)
 
         monkeypatch.setattr(Progress, "stop", stop)
         monkeypatch.setattr(svc_mod, "force_quit", lambda: steps.append("force quit"))
