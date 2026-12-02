@@ -2,7 +2,7 @@
 
 lilbee's placement planner and engine are exercised against real models on real GPUs, one representative per architecture family, covering every role a model can hold: chat, embedding, vision, and rerank. Every family below was pulled with `lilbee model pull` and run through the full pipeline on consumer hardware, with nothing staged by hand. For chat families verified against coding agents and tool calling, see [agent-models](agent-models.md).
 
-This is not a compatibility list. lilbee's engine is llama.cpp, so lilbee runs what llama.cpp runs: any GGUF model whose architecture is in the bundled engine's [supported list](../README.md#supported-models). The tables below record what has been exercised end to end on real hardware.
+This is not a compatibility list. lilbee runs GGUF models on llama.cpp, its default engine, so it runs what llama.cpp runs: any GGUF model whose architecture is in the bundled engine's [supported list](../README.md#supported-models). The tables below record what has been exercised end to end on real hardware.
 
 The vision families ran on a single 12 GB RTX 3080 Ti with the chat and embed defaults resident beside them: the model indexed an image-only scanned PDF through OCR and answered a question whose answer exists only in the scanned text. The text families ran the same pipeline (index a document, search it, answer from it) with each candidate swapped into its role next to the other defaults.
 
