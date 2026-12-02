@@ -35,13 +35,15 @@ def _searcher(*, concepts: bool = False):
 
 
 def _variant_searches(store):
-    return [(call.args[0], call.kwargs["query_text"]) for call in store.search.call_args_list]
+    # The variant searches run at the same time, so their call order is not fixed.
+    calls = [(call.args[0], call.kwargs["query_text"]) for call in store.search.call_args_list]
+    return sorted(calls, key=lambda call: call[1])
 
 
 def test_each_chat_model_variant_searches_with_its_own_vector():
     searcher, store = _searcher()
 
-    searcher._merge_variant_results("question", QUESTION_VEC, [], set(), 5, None, [])
+    searcher._search_widened(list, "question", QUESTION_VEC, 5, None, [])
 
     assert _variant_searches(store) == [
         (LLM_VECS["alpha"], "alpha"),
@@ -49,10 +51,10 @@ def test_each_chat_model_variant_searches_with_its_own_vector():
     ]
 
 
-def test_a_concept_variant_searches_with_its_own_vector_after_the_chat_variants():
+def test_a_concept_variant_searches_with_its_own_vector():
     searcher, store = _searcher(concepts=True)
 
-    searcher._merge_variant_results("question", QUESTION_VEC, [], set(), 5, None, [])
+    searcher._search_widened(list, "question", QUESTION_VEC, 5, None, [])
 
     assert _variant_searches(store) == [
         (LLM_VECS["alpha"], "alpha"),

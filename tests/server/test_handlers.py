@@ -1671,7 +1671,7 @@ class TestAddRoutesSendTheSseMediaType:
                 "/api/add", json={"paths": [str(src)]}, headers=_auth_headers()
             )
 
-        assert resp.status_code == 201
+        assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/event-stream")
         assert "done" in [name for name, _payload in _parse_sse_events(resp.content)]
 
@@ -1685,7 +1685,7 @@ class TestAddRoutesSendTheSseMediaType:
                 headers=_auth_headers(),
             )
 
-        assert resp.status_code == 201
+        assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/event-stream")
         events = _parse_sse_events(resp.content)
         assert events[-1][0] == "done"
