@@ -28,6 +28,7 @@ from lilbee.cli.commands.serve_logging import (
     setup_server_logging,
 )
 from lilbee.core.config import cfg
+from lilbee.runtime.exit_removals import exit_removals
 from tests._async_wait import poll_until
 
 
@@ -567,3 +568,36 @@ def test_the_deadline_sets_the_kernel_timer_just_after_the_deadline(
     serve_logging.arm_exit_deadline(60.0)
     assert timers == [(signal.ITIMER_REAL, 60.0 + serve_logging._BACKSTOP_LEAD_S)]
     assert serve_logging._BACKSTOP_LEAD_S == 0.5
+
+
+def test_the_deadline_removes_the_temp_file_of_a_running_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    held = tmp_path / ".pages.parquet.0123456789abcdef.tmp"
+    held.write_text("half a dataset", encoding="utf-8")
+    seen: list[bool] = []
+    monkeypatch.setattr(serve_logging.cfg, "data_root", tmp_path)
+    monkeypatch.setattr(serve_logging.os, "_exit", lambda status: seen.append(held.exists()))
+
+    with exit_removals.hold(held):
+        serve_logging._exit_at_the_deadline(0)
+
+    assert seen == [False]
+
+
+def test_a_failed_removal_at_the_deadline_still_ends_the_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    statuses: list[int] = []
+
+    def failing_remove_all() -> None:
+        raise RuntimeError("removal broke")
+
+    monkeypatch.setattr(serve_logging.cfg, "data_root", tmp_path)
+    monkeypatch.setattr(serve_logging.os, "_exit", statuses.append)
+    monkeypatch.setattr(serve_logging.exit_removals, "remove_all", failing_remove_all)
+
+    with pytest.raises(RuntimeError, match="removal broke"):
+        serve_logging._exit_at_the_deadline(0)
+
+    assert statuses == [1]
