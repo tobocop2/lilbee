@@ -14,6 +14,7 @@ from types import ModuleType
 import pytest
 
 from lilbee.providers.fleet.engines import ovms
+from tests._pack_workflow import cells_below_the_record, pack_cells, pack_pins
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools" / "wheel-build"
 ADAPTER = Path(ovms.__file__)
@@ -315,3 +316,26 @@ def test_main_prints_the_expression_for_the_build(capsys: pytest.CaptureFixture[
 def test_main_refuses_a_wrong_call() -> None:
     with pytest.raises(SystemExit, match="Usage"):
         check.main(["x", "wheel"])
+
+
+def _pin(key: str) -> str:
+    (line,) = (line for line in PIN.splitlines() if line.startswith(f"{key}="))
+    return line.split("=", 1)[1]
+
+
+def test_the_ovms_cell_builds_the_version_the_backend_and_the_platform_of_the_pin_file() -> None:
+    (cell,) = pack_cells("ovms")
+    assert pack_pins("ovms")["WHEEL_VERSION"] == _pin("OVMS_VERSION") == VERSION
+    assert (cell["backend"], cell["platform"]) == (_pin("OVMS_BACKEND"), _pin("OVMS_PLATFORM"))
+
+
+def test_the_ovms_cell_declares_the_licence_expression_of_the_adapter() -> None:
+    (cell,) = pack_cells("ovms")
+    assert [cell["license"]] == ovms._LICENCES
+
+
+def test_the_ovms_cell_builds_no_number_below_a_published_wheel_of_its_name() -> None:
+    """A cell with no row in the shipped record fails here: the publish makes the row."""
+    (cell,) = pack_cells("ovms")
+    builds = [(cell["cell"], cell["backend"], cell["platform"], cell["build_number"])]
+    assert cells_below_the_record("lilbee_engine_ovms", VERSION, builds) == []

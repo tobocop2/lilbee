@@ -14,6 +14,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import host_caps, planning
+from lilbee.providers.fleet.engine_record import PACKAGES_URL
 from lilbee.providers.fleet.engines import choice, ovms, proof
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
@@ -194,7 +195,43 @@ def test_the_other_roles_have_no_rerank_route() -> None:
     assert OVMS.request_profile(WorkerRole.CHAT).rerank_path is None
 
 
-def test_the_pin_record_without_a_table_row_has_no_digest_but_names_its_licences() -> None:
+@pytest.fixture
+def no_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record holds no ovms row for the host."""
+    monkeypatch.setattr(ovms, "pack_digest", lambda *a: None)
+    monkeypatch.setattr(ovms, "pack_platforms", lambda *a: {})
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "cells"),
+    [
+        ("Linux", "x86_64", ["linux-x86_64-openvino"]),
+        ("Linux", "aarch64", []),
+        ("Darwin", "arm64", []),
+        ("Windows", "AMD64", []),
+    ],
+)
+def test_the_shipped_record_names_the_ovms_pack_for_a_linux_x86_64_host_only(
+    monkeypatch: pytest.MonkeyPatch, system: str, machine: str, cells: list[str]
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host(system, machine))
+    record = OVMS.pin_record()
+    assert list(record["platforms"]) == cells
+    if not cells:
+        assert record["sha256"] is None
+        return
+    (row,) = record["platforms"].values()
+    assert row["url"].rsplit("/", 1)[1] == (
+        "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl"
+    )
+    assert row["url"].startswith(PACKAGES_URL)
+    assert record["sha256"] == row["sha256"]
+    assert row["min_os"] == "2.35"
+
+
+def test_the_pin_record_without_a_table_row_has_no_digest_but_names_its_licences(
+    no_pack: None,
+) -> None:
     record = OVMS.pin_record()
     assert (record["sha256"], record["platforms"]) == (None, {})
     assert record["licenses"] == ovms._LICENCES
@@ -257,10 +294,10 @@ def test_a_pack_in_the_store_is_the_binary_before_one_on_path(
     assert at is host
 
 
-def test_a_host_with_no_pack_falls_back_to_the_binary_on_path(
+def test_a_host_with_no_installed_pack_falls_back_to_the_binary_on_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The real store lookup finds no pack, so the server on PATH answers."""
+    """The real store lookup finds no installed pack, so the server on PATH answers."""
     monkeypatch.setattr(cfg, "models_dir", tmp_path)
     monkeypatch.setattr(runnable, "session_host", lambda: _host())
     monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
@@ -274,7 +311,10 @@ def test_the_lookup_asks_for_ovms(monkeypatch: pytest.MonkeyPatch) -> None:
     assert asked == ["ovms"]
 
 
-def test_a_missing_install_says_where_to_get_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_missing_install_says_where_to_get_the_server(
+    monkeypatch: pytest.MonkeyPatch, no_pack: None
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
     monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
     with pytest.raises(ProviderError) as exc:
         OVMS.binary()
@@ -313,7 +353,9 @@ def test_an_ovms_on_path_counts_as_installed(monkeypatch: pytest.MonkeyPatch) ->
     assert EngineName.OVMS not in choice.installed_engines()
 
 
-def test_install_refuses_with_the_user_install_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_install_refuses_with_the_user_install_steps(
+    monkeypatch: pytest.MonkeyPatch, no_pack: None
+) -> None:
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: _host())
     with pytest.raises(engine_service.EngineRefusedError) as exc:
         engine_service.install("ovms")
@@ -323,7 +365,7 @@ def test_install_refuses_with_the_user_install_steps(monkeypatch: pytest.MonkeyP
 
 
 def test_the_engine_row_says_install_it_yourself_with_its_docs_link(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, no_pack: None
 ) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: _host())
     monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
