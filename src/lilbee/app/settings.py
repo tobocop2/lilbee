@@ -53,6 +53,7 @@ from lilbee.core.config.resolve import (
 )
 from lilbee.core.config.schema import field_type_name
 from lilbee.core.crawl_patterns import exclude_patterns_refusal
+from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.project_state import dismiss_tip
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.base import is_header_safe
@@ -404,9 +405,6 @@ def _validate(updates: dict[str, Any]) -> None:
     hf_token = updates.get("hf_token")
     if isinstance(hf_token, str) and not is_hf_token_sendable(hf_token):
         raise ValueError("hf_token holds a character that cannot be sent. Copy it again.")
-    new_ttl = _as_int_setting(updates.get("engine_idle_ttl_minutes"))
-    if new_ttl is not None and new_ttl < 0:
-        raise ValueError("engine_idle_ttl_minutes must be >= 0 (0 keeps weights loaded)")
     new_chunk_size = _as_int_setting(updates.get("chunk_size"))
     if new_chunk_size is not None and new_chunk_size < _MIN_CHUNK_SIZE:
         raise ValueError(f"chunk_size must be >= {_MIN_CHUNK_SIZE}")
@@ -1034,6 +1032,21 @@ def chunk_drift(config: Config | None = None) -> list[str]:
 
     live = REINDEX_FIELDS - inert_reindex_keys()
     return [key for key in chunk_drift_in_store(reindex_values(config)) if key in live]
+
+
+def index_drift_warning() -> HealthWarning | None:
+    """The rebuild notice for settings that drifted from the index, or None when none did."""
+    drifted = chunk_drift()
+    if not drifted:
+        return None
+    return HealthWarning(
+        code=WarningCode.INDEX_SETTINGS_DRIFT,
+        message=(
+            f"The index was built with other values of {', '.join(drifted)} than the ones "
+            "now in force, so its chunks differ from the ones a sync would write."
+        ),
+        remedy="Run `lilbee rebuild`.",
+    )
 
 
 def chunk_limit_loosened(before: Mapping[str, Any]) -> bool:

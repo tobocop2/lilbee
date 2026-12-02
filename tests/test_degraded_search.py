@@ -14,6 +14,7 @@ from lilbee.retrieval.query.searcher import Searcher
 from lilbee.retrieval.reasoning import RetrievalNotice
 from tests.server.conftest import parse_sse_events
 from tests.test_query import (
+    _expand_query,
     _make_result,
     _text_result,
     mock_svc,  # noqa: F401
@@ -121,7 +122,7 @@ def _rest(surface):
         return json.loads(res.headers.get("x-lilbee-warnings", "[]"))
     if surface == "rest_ask":
         res = client.post("/api/ask", json={"question": QUESTION})
-        assert res.status_code == 201, res.text
+        assert res.status_code == 200, res.text
         return res.json()["warnings"]
     res = client.post("/api/ask/stream", json={"question": QUESTION})
     found = [d for name, d in parse_sse_events(res.content) if name == "search_degraded"]
@@ -243,7 +244,7 @@ def test_failed_llm_expansion_keeps_the_concept_variants(mock_svc):  # noqa: F81
         mock_svc.embedder.embed_query_batch.side_effect = lambda texts: [[0.1] * 4 for _ in texts]
         degraded: list = []
         with mock.patch.object(cfg, "concept_graph", True):
-            variants = mock_svc.searcher._expand_query("q", [0.1] * 4, degraded)
+            variants = _expand_query(mock_svc.searcher, "q", [0.1] * 4, degraded)
     finally:
         _stop(patches)
     assert [text for text, _ in variants] == ["python tutorial"]
