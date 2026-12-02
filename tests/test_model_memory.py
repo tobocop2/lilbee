@@ -757,7 +757,12 @@ class TestGgufEstimate:
                     per_device_vram=(4, 6),
                     per_device_unified=(14, 16),
                 ),
-                {"tensor_split": (1, 1), "batch_size": 512, "expert_offload": ("exps",)},
+                {
+                    "tensor_split": (1, 1),
+                    "batch_size": 512,
+                    "ubatch_size": 1024,
+                    "expert_offload": ("exps",),
+                },
             ),
         ],
     )
@@ -791,6 +796,7 @@ class TestGgufEstimate:
             "mmproj_path": mmproj,
             "tensor_split": extra.get("tensor_split", ()),
             "batch_size": extra.get("batch_size"),
+            "ubatch_size": extra.get("ubatch_size"),
             "expert_offload": extra.get("expert_offload", ()),
         }
 

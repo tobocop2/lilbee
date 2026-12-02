@@ -17,6 +17,19 @@ class MemoryKind(StrEnum):
     FIXED_RESERVE = "fixed_reserve"
 
 
+CHAT_UBATCH_SIZE = 1024
+"""The micro-batch of a chat launch on a discrete card, up from the engine's 512."""
+
+
+def chat_ubatch_size(*, gpu_layers: int, one_pool: bool) -> int | None:
+    """The chat ``--ubatch-size`` when layers sit on a discrete card, else ``None``.
+
+    A card that shares the host's memory, or a launch with no layer on a card, keeps the
+    engine's default: the larger compute buffer is only free on dedicated memory.
+    """
+    return None if one_pool or gpu_layers == 0 else CHAT_UBATCH_SIZE
+
+
 @dataclass(frozen=True)
 class MemoryRequest:
     """What the memory estimate needs to know about one instance."""
@@ -30,6 +43,8 @@ class MemoryRequest:
     mmproj_path: Path | None = None
     tensor_split: tuple[int, ...] = ()
     batch_size: int | None = None
+    ubatch_size: int | None = None
+    """The ``--ubatch-size`` of a launch that raises only the micro-batch (discrete chat)."""
     expert_offload: tuple[str, ...] = ()
     on_cpu: bool = False
     """True when the weights load into the CPU backend, not onto a card."""

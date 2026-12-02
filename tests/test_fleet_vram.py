@@ -419,6 +419,29 @@ class TestBatchSizeFlags:
         assert argv[argv.index("--batch-size") + 1] == "2048"
         assert argv[argv.index("--ubatch-size") + 1] == "2048"
 
+    def test_ubatch_size_alone_adds_only_the_ubatch_flag(
+        self, model_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recorder: list[list[str]] = []
+        _patch_parser(
+            monkeypatch,
+            stdout=_sample_json(ram_uma=1, ram_nonuma=1, vrams=[(1, 1)]),
+            recorder=recorder,
+        )
+        common = {
+            "ctx": 2048,
+            "slots": 1,
+            "gpu_layers": -1,
+            "flash_attn": False,
+            "kv_cache_type": KvCacheType.F16,
+        }
+        estimate_instance_footprint(model_file, **common, ubatch_size=1024)
+        estimate_instance_footprint(model_file, **common)
+        (with_ubatch, without) = recorder
+        assert with_ubatch[with_ubatch.index("--ubatch-size") + 1] == "1024"
+        assert "--batch-size" not in with_ubatch
+        assert "--ubatch-size" not in without
+
     def test_no_batch_flags_by_default(
         self, model_file: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

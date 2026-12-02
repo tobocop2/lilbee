@@ -15,7 +15,7 @@ from pathlib import Path
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.engine_params import chat_ctx_ceiling
 from lilbee.providers.fleet.engines import EngineAdapter
-from lilbee.providers.fleet.memory_types import MemoryRequest
+from lilbee.providers.fleet.memory_types import MemoryRequest, chat_ubatch_size
 from lilbee.providers.fleet.placement import _vram_proportional_split
 from lilbee.providers.fleet.vram import usable_vram_fraction
 from lilbee.providers.model_cache import _DYNAMIC_CTX_FLOOR, _DYNAMIC_CTX_QUANTUM
@@ -84,6 +84,7 @@ def fit_single_ctx(
                 gpu_layers=gpu_layers,
                 flash_attn=flash_attn,
                 kv_cache_type=kv_cache_type,
+                ubatch_size=chat_ubatch_size(gpu_layers=gpu_layers, one_pool=unified),
                 expert_offload=expert_offload,
                 on_cpu=on_cpu,
                 role=WorkerRole.CHAT,
@@ -152,6 +153,7 @@ def fit_split_ctx(
                 flash_attn=flash_attn,
                 kv_cache_type=kv_cache_type,
                 tensor_split=ratio,
+                ubatch_size=chat_ubatch_size(gpu_layers=gpu_layers, one_pool=False),
                 expert_offload=expert_offload,
                 role=WorkerRole.CHAT,
             )
