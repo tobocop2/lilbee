@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from .core import Store
-from .crawl_pages import CrawlPage, CrawlPages
-from .lance_helpers import (
+from .cpu_gate import require_supported_cpu
+
+# Before any submodule: lancedb dies with SIGILL at import on a CPU it was not built for.
+require_supported_cpu()
+
+from .core import Store  # noqa: E402
+from .crawl_pages import CrawlPage, CrawlPages  # noqa: E402
+from .lance_helpers import (  # noqa: E402
     agent_recall_predicate,
     ensure_table,
     escape_sql_string,
@@ -14,8 +19,8 @@ from .lance_helpers import (
     prune_old_versions,
     safe_delete,
 )
-from .ranking import cosine_sim, mmr_rerank
-from .types import (
+from .ranking import cosine_sim, mmr_rerank  # noqa: E402
+from .types import (  # noqa: E402
     DOCUMENTS_PAGE_DEFAULT,
     DOCUMENTS_PAGE_MAX,
     INGEST_FAILURES,
