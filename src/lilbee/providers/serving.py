@@ -7,7 +7,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
 from lilbee.app.engine_choice import EngineBook
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.local_servers import local_server_for_key
 from lilbee.providers.model_ref import parse_model_ref
@@ -96,7 +96,7 @@ def routes_native(model: str) -> bool:
 def role_engine(role: WorkerRole) -> EngineAdapter | None:
     """The adapter that runs *role* now; None when no engine loads its model."""
     try:
-        return EngineBook(cfg).for_role(role).adapter
+        return EngineBook(active_config()).for_role(role).adapter
     except NoEngineError:
         return None
 

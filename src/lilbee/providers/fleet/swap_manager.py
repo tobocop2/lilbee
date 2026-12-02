@@ -473,11 +473,11 @@ class SwapManager:
         _raise_open_file_limit()
         # The router outlives this process under a shared lifetime, and the servers it starts
         # die with it, so the router holds the in-use file of every store build the fleet runs.
-        from lilbee.core.config import cfg
+        from lilbee.core.config import active_config
 
         holds = BuildHolds(
             builds_run_by(
-                engines_root(cfg.models_dir),
+                engines_root(active_config().models_dir),
                 [self._swap_binary, *(launch.server_binary for launch in launches)],
             )
         )

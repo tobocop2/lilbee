@@ -30,7 +30,7 @@ import httpx
 
 from lilbee.catalog import clean_display_name
 from lilbee.catalog.refs import canonical_ref
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.settings import read_persisted
 from lilbee.core.vectors import Vector
@@ -412,8 +412,9 @@ def _reload_view(values: Mapping[str, object], held: frozenset[str]) -> str:
     Only the keys whose change makes the fleet owner rebuild count, so a write of any
     other key never makes a fleet look older than the file.
     """
+    current = active_config()
     picked = {
-        key: getattr(cfg, key) if key in held and value != getattr(cfg, key) else value
+        key: getattr(current, key) if key in held and value != getattr(current, key) else value
         for key, value in values.items()
         if key in FLEET_RELOAD_KEYS
     }
@@ -427,11 +428,11 @@ def _plan_origin(followed: frozenset[str]) -> PlanOrigin:
     the value this process runs on for each reload key it does not follow (a flag, or
     a start value it holds). A torn or unreadable file gives no view.
     """
-    _stamp, values = read_persisted(cfg.data_root)
+    _stamp, values = read_persisted(active_config().data_root)
     if values is None:
-        return PlanOrigin(str(cfg.data_root), None)
+        return PlanOrigin(str(active_config().data_root), None)
     return PlanOrigin(
-        str(cfg.data_root),
+        str(active_config().data_root),
         _reload_view(values, frozenset()),
         _reload_view(values, FLEET_RELOAD_KEYS - followed),
         followed,
@@ -440,9 +441,9 @@ def _plan_origin(followed: frozenset[str]) -> PlanOrigin:
 
 def _file_origin() -> PlanOrigin:
     """The origin a fleet planned on config.toml as it is now would carry."""
-    _stamp, values = read_persisted(cfg.data_root)
+    _stamp, values = read_persisted(active_config().data_root)
     view = None if values is None else _reload_view(values, frozenset())
-    return PlanOrigin(str(cfg.data_root), view)
+    return PlanOrigin(str(active_config().data_root), view)
 
 
 def _owner_owes_the_file(states: dict[SwapGroup, SwapState]) -> bool:
@@ -1151,7 +1152,7 @@ def _vision_call(
     A set *cancel* aborts the request at once, before or after its first token.
     """
     options = {
-        "max_tokens": cfg.vision_ocr_max_tokens,
+        "max_tokens": active_config().vision_ocr_max_tokens,
         "repeat_penalty": _VISION_REPEAT_PENALTY,
         "repeat_last_n": _VISION_REPEAT_LAST_N,
     }
@@ -1209,11 +1210,11 @@ def _pdf_drain_budget(total_pages: int, per_page_timeout_s: float | None) -> flo
     per-page cap, so a slow page borrows from fast ones and the vision model's cold
     first-inference is absorbed by the grace instead of tripping a fixed page limit.
     """
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
     if not per_page_timeout_s or per_page_timeout_s <= 0:
         return None
-    return total_pages * per_page_timeout_s + cfg.vision_load_budget_s
+    return total_pages * per_page_timeout_s + active_config().vision_load_budget_s
 
 
 def _ocr_deadline(per_page_timeout_s: float | None) -> float | None:
@@ -1233,7 +1234,7 @@ _ROLE_TO_MODEL_FIELD = {role: field for field, role in MODEL_FIELD_TO_ROLE.items
 def _configured_model_for(role: WorkerRole) -> str:
     """The cfg model ref for *role*, empty when the role is unset."""
     field = _ROLE_TO_MODEL_FIELD.get(role)
-    return getattr(cfg, field) or "" if field else ""
+    return getattr(active_config(), field) or "" if field else ""
 
 
 def _chat_needs_local_engine() -> bool:
@@ -1357,7 +1358,7 @@ def _demanded_vision_slots(pairs: set[tuple[WorkerRole, str]]) -> int:
     """Vision slots this process needs an engine to serve at once; 0 for none."""
     if not any(role is WorkerRole.VISION for role, _ in pairs):
         return 0
-    return max(1, cfg.vision_ocr_concurrency)
+    return max(1, active_config().vision_ocr_concurrency)
 
 
 def _demanded_chat_ctx(
@@ -1383,7 +1384,7 @@ def _demanded_chat_ctx(
     if planned <= 0:
         return 0
     # Always positive: num_ctx validates ge=1 and chat_n_ctx_target ge=512.
-    target = cfg.num_ctx if cfg.num_ctx is not None else cfg.chat_n_ctx_target
+    target = planning.pinned_or_target_chat_ctx()
     split = any(len(launch.est_vram_by_device) > 1 for launch in chat_launches)
     return target if split else min(target, planned)
 
@@ -1426,7 +1427,7 @@ def _engine_lifetime(engine_dir: Path) -> EngineLifetime:
     Otherwise shared ownership needs kernel-arbitrated user locks; without them
     the engine dies with its builder.
     """
-    if cfg.keep_engine_warm:
+    if active_config().keep_engine_warm:
         return EngineLifetime.DETACHED
     if kernel_arbitrates_locks(engine_dir):
         return EngineLifetime.USERS
@@ -1487,12 +1488,12 @@ def _warm_ttl_seconds(
         return 0
     if _reaper_unloads_weights(engine_dir) and ensure_engine_reaper(engine_dir):
         return 0
-    return cfg.engine_idle_ttl_minutes * 60
+    return active_config().engine_idle_ttl_minutes * 60
 
 
 def _reaper_unloads_weights(engine_dir: Path) -> bool:
     """Whether a reaper, not llama-swap's timer, unloads the weights of *engine_dir*'s engine."""
-    kept_warm = cfg.keep_engine_warm or keep_warm_requested(engine_dir)
+    kept_warm = active_config().keep_engine_warm or keep_warm_requested(engine_dir)
     return kept_warm and kernel_arbitrates_locks(engine_dir)
 
 
@@ -1654,7 +1655,7 @@ class FleetProvider:
         """The adapter of each role now, read from the engine book at this call."""
         from lilbee.app.engine_choice import EngineBook
 
-        return EngineBook(cfg).adapters()
+        return EngineBook(active_config()).adapters()
 
     def _engine_of(self, launch: InstanceLaunch) -> EngineAdapter:
         """The engine *launch* was planned with; the book answers only for a record with none.
@@ -1672,7 +1673,7 @@ class FleetProvider:
         engines = self._engines()
         if role in engines:
             return engines[role]
-        return EngineBook(cfg).for_role(role).adapter
+        return EngineBook(active_config()).for_role(role).adapter
 
     def _unusable_engine_reason(self) -> str | None:
         """Why no server can start on this host, or None once the engine resolves.
@@ -1778,7 +1779,7 @@ class FleetProvider:
             with self._lock:
                 if self._swaps or self._shut_down:
                     return
-            self._acquire_engine(cfg.data_root)
+            self._acquire_engine(active_config().data_root)
         finally:
             with self._lock:
                 self._build_wanted = False
@@ -2137,11 +2138,12 @@ class FleetProvider:
         setting mean what it says on a shared slot: a user who asked for a warm
         engine keeps it warm even when a default-config sibling is last out.
         """
-        from lilbee.core.config import cfg
+        from lilbee.core.config import active_config
 
         self._take_user_lock(engine_dir)
-        if cfg.keep_engine_warm:
-            request_keep_warm(engine_dir, cfg.data_root, cfg.engine_idle_ttl_minutes)
+        current = active_config()
+        if current.keep_engine_warm:
+            request_keep_warm(engine_dir, current.data_root, current.engine_idle_ttl_minutes)
 
     def _take_user_lock(self, engine_dir: Path) -> None:
         """Hold *engine_dir*'s user lock, unless this process holds it already."""
@@ -2539,7 +2541,7 @@ class FleetProvider:
                 if deadline is None:
                     deadline = page_deadline
                     if deadline is None:
-                        deadline = now + cfg.vision_load_budget_s
+                        deadline = now + active_config().vision_load_budget_s
                 if now >= deadline:
                     raise ProviderError(
                         "The vision model did not come back from its reload in time.",
@@ -2754,7 +2756,7 @@ class FleetProvider:
             return None
         if engine.request_profile(WorkerRole.EMBED).input_limit_path is not None:
             return None
-        return planning.planned_embed_token_cap(cfg.embedding_model, engine=engine)
+        return planning.planned_embed_token_cap(active_config().embedding_model, engine=engine)
 
     def reload_notice(self) -> str | None:
         """What is true of the engines while a write is applied or after work failed, else None."""
@@ -2887,7 +2889,7 @@ class FleetProvider:
         mid-use, and the stale flock would keep live_users_exist true so the
         foreign engine's real last user could never reap it.
         """
-        from lilbee.core.config import cfg
+        from lilbee.core.config import active_config
 
         # Taken in one lock hold, so a signal's shutdown and the lifespan's release once.
         # A pending start keeps its hold: it holds the build lock this release would
@@ -2905,10 +2907,13 @@ class FleetProvider:
                 # A flip after binding never re-acquires, so reconcile our own mark
                 # here. A withdrawn opt-in turns a detached engine into one its
                 # remaining users share, so a reaper must watch it as after a bind.
-                if cfg.keep_engine_warm:
-                    request_keep_warm(engine_dir, cfg.data_root, cfg.engine_idle_ttl_minutes)
+                current = active_config()
+                if current.keep_engine_warm:
+                    request_keep_warm(
+                        engine_dir, current.data_root, current.engine_idle_ttl_minutes
+                    )
                 else:
-                    withdraw_keep_warm(engine_dir, cfg.data_root)
+                    withdraw_keep_warm(engine_dir, current.data_root)
                     if not last:
                         _watch_bound_engine(engine_dir)
                 # Any remaining opt-in keeps the engine, including a peer's.
@@ -3036,11 +3041,11 @@ class FleetProvider:
         """
         from lilbee.providers.engine_params import chat_options_to_kwargs
 
-        self._require_configured_model(model, str(cfg.chat_model), WorkerRole.CHAT)
+        self._require_configured_model(model, str(active_config().chat_model), WorkerRole.CHAT)
         with self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
             messages = self._fit_chat_context(
-                messages, tools, options, model or str(cfg.chat_model), tool_choice
+                messages, tools, options, model or str(active_config().chat_model), tool_choice
             )
             # Translate options exactly as the in-process path did (validate via
             # LLMOptions, num_predict -> max_tokens, drop num_ctx) so the server
@@ -3082,11 +3087,11 @@ class FleetProvider:
         """Route a tool-enabled chat turn to the least-busy chat server."""
         from lilbee.providers.engine_params import chat_options_to_kwargs
 
-        self._require_configured_model(model, str(cfg.chat_model), WorkerRole.CHAT)
+        self._require_configured_model(model, str(active_config().chat_model), WorkerRole.CHAT)
         with self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
             messages = self._fit_chat_context(
-                messages, tools, options, model or str(cfg.chat_model), tool_choice
+                messages, tools, options, model or str(active_config().chat_model), tool_choice
             )
             server_options = chat_options_to_kwargs(options) or None
             return self._with_rediscover(
@@ -3228,7 +3233,7 @@ class FleetProvider:
         conversation is not fitted to the served window first, so the count
         covers the whole prompt the caller asked about.
         """
-        self._require_configured_model(model, str(cfg.chat_model), WorkerRole.CHAT)
+        self._require_configured_model(model, str(active_config().chat_model), WorkerRole.CHAT)
         with self._lazy_warm_scope():
             return self._render_count(messages, tools, tool_choice, options)
 
@@ -3247,13 +3252,13 @@ class FleetProvider:
     ) -> str:
         from lilbee.vision import build_vision_messages, resolve_ocr_prompt
 
-        self._require_configured_model(model, str(cfg.vision_model), WorkerRole.VISION)
+        self._require_configured_model(model, str(active_config().vision_model), WorkerRole.VISION)
         self._serve_vision_on_request()
         # The one fleet check of the call: a failing build surfaces here, never retried.
         self._require_clients(WorkerRole.VISION)
         deadline = _ocr_deadline(timeout)
         pool = self._live_vision_pool(deadline, cancel)
-        effective = model or str(cfg.vision_model)
+        effective = model or str(active_config().vision_model)
         messages = build_vision_messages(prompt or resolve_ocr_prompt(effective), png_bytes)
         try:
             return _ocr_dispatch(pool, messages, deadline, cancel)
@@ -3309,7 +3314,7 @@ class FleetProvider:
                 _VisionReplica(client, max(1, launch.slots))
                 for client, launch in zip(clients, launches, strict=True)
             ]
-        fallback_slots = max(1, cfg.vision_ocr_concurrency)
+        fallback_slots = max(1, active_config().vision_ocr_concurrency)
         return [_VisionReplica(client, fallback_slots) for client in clients]
 
     def _serve_vision_on_request(self) -> None:
@@ -3321,7 +3326,7 @@ class FleetProvider:
         which includes chat where chat and vision share one group. A failed
         re-plan drops the grant, so the next page tries again.
         """
-        ref = str(cfg.vision_model)
+        ref = str(active_config().vision_model)
         if not ref:
             return
         with self._vision_request_lock:
@@ -3482,7 +3487,7 @@ class FleetProvider:
         proper begins.
         """
         try:
-            self._warm_tracker.begin(str(cfg.chat_model))
+            self._warm_tracker.begin(str(active_config().chat_model))
             self._ensure_fleet(bounded=False)
             self._preload_roles()
             self._finalize_warm_if_chat_never_ran()
@@ -3690,7 +3695,7 @@ class FleetProvider:
         successful load). The terminal phase is stamped in ``finally`` so an
         unexpected error mid-warm still ends the launcher's progress stream.
         """
-        self._warm_tracker.begin(str(cfg.chat_model))
+        self._warm_tracker.begin(str(active_config().chat_model))
         warmed = False
         try:
             self._prewarm_chat_weights()
@@ -3738,7 +3743,7 @@ class FleetProvider:
             if self._lazy_warming:
                 return False
             self._lazy_warming = True
-        self._warm_tracker.begin(str(cfg.chat_model))
+        self._warm_tracker.begin(str(active_config().chat_model))
         return True
 
     def _end_lazy_warm(self, error: str | None, answered: list[LlamaServerClient]) -> None:
@@ -3774,7 +3779,8 @@ class FleetProvider:
         skipped, and the model still loads on the warm request.
         """
         try:
-            shards = ModelRegistry(cfg.models_dir).shard_paths(str(cfg.chat_model))
+            current = active_config()
+            shards = ModelRegistry(current.models_dir).shard_paths(str(current.chat_model))
             total = sum(shard.stat().st_size for shard in shards)
         except Exception:
             log.debug("Prewarm skipped; could not resolve chat shards.", exc_info=True)
@@ -3875,7 +3881,7 @@ class FleetProvider:
         fresh in the machine slot if we were its last user, or overflows to a private
         engine sized against a fresh probe. Returns the roles now served (to preload).
         """
-        from lilbee.core.config import cfg
+        from lilbee.core.config import active_config
 
         with self._lock:
             groups = list(self._swaps)
@@ -3888,7 +3894,7 @@ class FleetProvider:
                 if swap is not None:
                     swap.shutdown()  # bound: detaches; the shared engine keeps running
             self._release_engines()  # a shared engine's builder keeps it live; no stop here
-        if not self._acquire_engine(cfg.data_root):
+        if not self._acquire_engine(active_config().data_root):
             return []
         with self._lock:
             return list(self._role_group)

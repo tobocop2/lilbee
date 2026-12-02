@@ -1161,13 +1161,13 @@ def _icd_pin_is_ours_to_make() -> bool:
     gpu_devices pin has already named the hardware to use. Each is somebody
     else's decision arriving first.
     """
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
     if not _platform_supports_icd_pin():
         return False
     if any(os.environ.get(env_var) for env_var in VulkanIcdEnvVar):
         return False
-    return not cfg.gpu_devices
+    return not active_config().gpu_devices
 
 
 @dataclass(frozen=True)

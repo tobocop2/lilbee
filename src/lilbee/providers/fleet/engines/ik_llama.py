@@ -11,7 +11,7 @@ from typing import Any
 
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import FLAG_NO_CONTEXT_SHIFT, RoleServerSpec
 from lilbee.providers.fleet.binary import EngineTool
@@ -129,7 +129,7 @@ class IkLlamaAdapter:
 
         host = session_host()
         backend = self.pick_build(host).backend
-        store = EngineStore(engines_root(cfg.models_dir))
+        store = EngineStore(engines_root(active_config().models_dir))
         for build in store.installed():
             of_pin = (build.engine, build.version, build.backend) == (self.name, VERSION, backend)
             if of_pin and build.binary is not None:

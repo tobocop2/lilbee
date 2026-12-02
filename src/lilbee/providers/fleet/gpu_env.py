@@ -121,15 +121,16 @@ def _apply_gpu_devices_pin(env: MutableMapping[str, str]) -> bool:
     configuration, where an empty mask is usually inherited from whatever
     launched the process.
     """
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
     from lilbee.providers.fleet.devices import amd_visible_var
 
-    if not cfg.gpu_devices:
+    devices = active_config().gpu_devices
+    if not devices:
         return False
     for name in (*_NON_AMD_VISIBLE_ENV_VARS, amd_visible_var(env)):
         if env.get(name, "").strip():
             continue
-        env[name] = cfg.gpu_devices
+        env[name] = devices
     return True
 
 

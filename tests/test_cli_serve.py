@@ -135,6 +135,31 @@ class TestServeCommand:
     @mock.patch("lilbee.cli.commands.servers.setup_server_logging")
     @mock.patch("lilbee.cli.commands.servers.run_main", side_effect=_close_coro)
     @mock.patch("lilbee.server.create_app")
+    def test_the_server_builds_its_app_with_the_models_of_config_toml(
+        self, mock_create_app, mock_run_main, mock_setup_logging, tmp_path, monkeypatch
+    ):
+        root = tmp_path / "served"
+        root.mkdir()
+        (root / "config.toml").write_text(
+            'chat_model = "ollama/phi3:latest"\n'
+            'embedding_model = "ollama/nomic-embed-text:latest"\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("LILBEE_DATA", str(root))
+        seen: list[tuple[str, str]] = []
+
+        def build_app():
+            seen.append((str(cfg.chat_model), str(cfg.embedding_model)))
+            return "fake_app"
+
+        mock_create_app.side_effect = build_app
+        result = runner.invoke(app, ["serve", "--data-dir", str(root)])
+        assert result.exit_code == 0
+        assert seen == [("ollama/phi3:latest", "ollama/nomic-embed-text:latest")]
+
+    @mock.patch("lilbee.cli.commands.servers.setup_server_logging")
+    @mock.patch("lilbee.cli.commands.servers.run_main", side_effect=_close_coro)
+    @mock.patch("lilbee.server.create_app")
     def test_custom_host_port(self, mock_create_app, mock_run_main, mock_setup_logging):
         mock_create_app.return_value = "fake_app"
         result = runner.invoke(app, ["serve", "--host", "0.0.0.0", "--port", "8080"])

@@ -417,9 +417,9 @@ def _absorbable_overrun() -> float:
     of the margin rather than a constant. At the stock 0.9 usable fraction the
     room is 11%, well inside the flat 25% this replaces.
     """
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
-    committed = max(cfg.gpu_memory_fraction, usable_vram_fraction())
+    committed = max(active_config().gpu_memory_fraction, usable_vram_fraction())
     return max(0.0, 1.0 / committed - 1.0) * _MARGIN_WARN_FRACTION
 
 

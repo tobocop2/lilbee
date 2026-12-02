@@ -6832,7 +6832,7 @@ def test_ladder_never_kills_a_live_engine_on_a_probe_failure(monkeypatch, tmp_pa
 
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     holder = hold_user_lock(machine, pid=999_888)  # the engine is in live use
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     assert machine not in stopped and machine not in reaped  # the live engine is untouched
@@ -7222,7 +7222,7 @@ def test_ladder_overflows_to_private_dir_on_pin_mismatch(monkeypatch, tmp_path: 
     )
     _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     holder = hold_user_lock(machine, pid=999_888)  # the incumbent is in live use
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     assert swap.binds == []  # incompatible: never bound
@@ -7242,7 +7242,7 @@ def test_ladder_warns_when_it_overflows_to_the_private_dir(
     )
     _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     holder = hold_user_lock(machine, pid=999_888)
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     with caplog.at_level(logging.WARNING, logger=prov_mod.__name__):
         assert FleetProvider()._ensure_fleet() is True
     holder.release_and_check_last()
@@ -7261,7 +7261,7 @@ def test_ladder_private_path_stops_short_when_it_cannot_build(monkeypatch, tmp_p
     monkeypatch.setattr(prov_mod, "_can_build_engine", lambda _wanted, engine: False)
     _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     holder = hold_user_lock(machine, pid=999_888)  # live foreign incumbent forces overflow
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is False  # can't build, so the private path serves nothing
     assert swap.started == []
@@ -7282,7 +7282,7 @@ def test_ladder_replaces_an_unused_incompatible_machine_engine(monkeypatch, tmp_
         prov_mod, "_configured_model_for", lambda role: "m-chat" if role is WorkerRole.CHAT else ""
     )
     _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     assert swap.binds == []  # incompatible: never bound
@@ -7300,7 +7300,7 @@ def _failed_record_ladder(monkeypatch, tmp_path: Path, *, pin: str):
         prov_mod, "_configured_model_for", lambda role: "m-chat" if role is WorkerRole.CHAT else ""
     )
     _engine_state_file(machine, "chat", pin=pin, model="m-chat", role="chat")
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     return swap, machine, built, stopped
 
 
@@ -7460,7 +7460,7 @@ def test_last_out_stops_the_engine(monkeypatch, tmp_path: Path) -> None:
     _swap, machine, _built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
     stopped: list[Path] = []
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     p.shutdown()
@@ -7474,7 +7474,7 @@ def test_not_last_leaves_the_engine(monkeypatch, tmp_path: Path) -> None:
     _swap, machine, _built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
     stopped: list[Path] = []
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     peer = hold_user_lock(machine, pid=555_555)
@@ -7505,7 +7505,7 @@ def test_a_default_config_peer_leaving_last_keeps_a_warm_users_engine(
 
     # The warm user is a sibling installation, seeded under its own config root.
     request_keep_warm(_machine, tmp_path / "peer-install", 5)
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     plain = FleetProvider()
     assert plain._ensure_fleet() is True
     assert swap.started == []  # bound the one machine engine
@@ -7522,7 +7522,7 @@ def test_a_warm_peer_leaving_first_still_keeps_the_engine(monkeypatch, tmp_path:
     stopped: list[Path] = []
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
 
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     plain = FleetProvider()
     assert plain._ensure_fleet() is True
     # A sibling installation opted in and has already left: only its mark
@@ -7538,11 +7538,11 @@ def test_opting_in_after_binding_still_keeps_the_engine(monkeypatch, tmp_path: P
     _swap, _machine = _bindable_machine(monkeypatch, tmp_path)
     stopped: list[Path] = []
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
 
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", True, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", True, raising=False)
     p.shutdown()
     assert stopped == []
 
@@ -7562,7 +7562,7 @@ def test_warm_leaves_the_engine_even_when_last(monkeypatch, tmp_path: Path) -> N
     _swap, _machine, _built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
     stopped: list[Path] = []
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", True, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", True, raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     p.shutdown()
@@ -7579,10 +7579,10 @@ def test_turning_warm_off_mid_session_stops_the_engine(monkeypatch, tmp_path: Pa
     _swap, machine, _built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
     stopped: list[Path] = []
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", True, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", True, raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     p.shutdown()
     assert stopped == [machine]
 
@@ -7599,9 +7599,9 @@ def test_a_prior_runs_keep_warm_is_reclaimed_when_the_setting_goes_off(
     _swap, machine, _built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
     stopped: list[Path] = []
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     # An earlier run of this same installation opted in, then exited.
-    request_keep_warm_in_prior_run(machine, prov_mod.cfg.data_root, 5)
+    request_keep_warm_in_prior_run(machine, cfg.data_root, 5)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     p.shutdown()
@@ -7633,8 +7633,8 @@ def test_withdrawing_keep_warm_makes_sure_the_remaining_users_have_a_reaper(
 
     monkeypatch.setattr(prov_mod, "kernel_arbitrates_locks", lambda _d: True)
     monkeypatch.setattr(prov_mod, "stop_engine", lambda _d: None)
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
-    request_keep_warm(tmp_path, prov_mod.cfg.data_root, 5)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
+    request_keep_warm(tmp_path, cfg.data_root, 5)
     if peer_keeps_warm:
         request_keep_warm(tmp_path, tmp_path / "peer-install", 5)
     p = FleetProvider()
@@ -7652,7 +7652,7 @@ def test_the_last_user_out_of_a_keep_warm_engine_leaves_a_reaper_to_unload_it(
     stopped: list[Path] = []
     monkeypatch.setattr(prov_mod, "kernel_arbitrates_locks", lambda _d: True)
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", True, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", True, raising=False)
     p = FleetProvider()
     p._engine_holds = {tmp_path: _hold_reporting(True)}
 
@@ -7662,15 +7662,35 @@ def test_the_last_user_out_of_a_keep_warm_engine_leaves_a_reaper_to_unload_it(
     assert reaper_ensures == [tmp_path]
 
 
+def test_a_bind_records_the_keep_warm_mark_under_the_bound_config_root(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """An instance that opts in marks its own root, whatever the process setting."""
+    from lilbee.core.config import config_scope
+    from lilbee.runtime.engine_lock import _keep_warm_path
+
+    monkeypatch.setattr(FleetProvider, "_take_user_lock", lambda _self, _dir: None)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
+    instance_root = tmp_path / "instance"
+    instance = cfg.model_copy(update={"data_root": instance_root, "keep_engine_warm": True})
+    engine_dir = tmp_path / "engine"
+
+    with config_scope(instance):
+        FleetProvider()._hold_membership(engine_dir)
+
+    assert _keep_warm_path(engine_dir, instance_root).exists()
+    assert not _keep_warm_path(engine_dir, cfg.data_root).exists()
+
+
 def test_ttl_applies_with_warm_off(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
-    monkeypatch.setattr(prov_mod.cfg, "engine_idle_ttl_minutes", 7, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "engine_idle_ttl_minutes", 7, raising=False)
     assert prov_mod._warm_ttl_seconds(EngineLifetime.BUILDER, tmp_path) == 420
 
 
 def test_shutdown_latches_regardless_of_warm(monkeypatch, tmp_path: Path) -> None:
     _swap, _machine, _built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", True, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", True, raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     p.shutdown()
@@ -7688,7 +7708,7 @@ def test_ladder_binds_in_the_private_dir_when_machine_is_incompatible(
     )
     _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     holder = hold_user_lock(machine, pid=999_888)  # the incumbent is in live use
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     private = tmp_path / "root" / "data" / "engine"
     _engine_state_file(private, "chat", pin="pin-a", model="m-chat", role="chat")
     p = FleetProvider()
@@ -7711,7 +7731,7 @@ def test_ladder_replaces_an_unused_incompatible_private_engine(monkeypatch, tmp_
     )
     _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     holder = hold_user_lock(machine, pid=999_888)  # machine incumbent is in live use
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     private = tmp_path / "root" / "data" / "engine"
     _engine_state_file(private, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     p = FleetProvider()
@@ -7740,7 +7760,7 @@ def test_ladder_does_not_kill_a_live_incompatible_overflow_engine(
     )
     _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     machine_holder = hold_user_lock(machine, pid=999_888)  # machine incumbent in live use
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     private = tmp_path / "root" / "data" / "engine"
     _engine_state_file(private, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     private_holder = hold_user_lock(private, pid=999_777)  # overflow incumbent in live use too
@@ -7765,7 +7785,7 @@ def test_ladder_returns_false_when_overflow_has_nothing_to_serve(
     )
     _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     holder = hold_user_lock(machine, pid=999_888)  # the incumbent is in live use
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is False
     assert swap.binds == [] and swap.started == []
@@ -7826,7 +7846,7 @@ def test_ladder_rolls_back_earlier_binds_when_a_later_one_fails(
     )
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     _engine_state_file(machine, "embed", pin="pin-a", model="m-embed", role="embed")
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     p._ensure_fleet()
     assert len(swap.binds) == 2  # first bound, second refused
@@ -7852,7 +7872,7 @@ def test_ladder_overflows_around_a_partially_dead_machine_slot_with_a_live_user(
     # Only the chat group survives; the wanted embed group has no live state.
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     holder = hold_user_lock(machine, pid=999_888)  # a member (e.g. serve) is still live
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     assert stopped == []
@@ -7897,7 +7917,7 @@ def test_ladder_overflows_around_a_live_peer_engine_that_lacks_the_vision_role(
     # The OCR-off peer built chat alone; it is still live.
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     peer = hold_user_lock(machine, pid=999_777)
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     try:
         assert p._ensure_fleet() is True
@@ -8183,7 +8203,7 @@ def test_ladder_overflows_when_a_live_used_pin_equal_group_serves_unwanted_model
     )
     _engine_state_file(machine, "embed", pin="pin-a", model="m-unrelated", role="embed")
     holder = hold_user_lock(machine, pid=999_888)  # that foreign fleet is in live use
-    monkeypatch.setattr(prov_mod.cfg, "data_root", tmp_path / "root", raising=False)
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     assert p._ensure_fleet() is True
     assert built and built[0] == tmp_path / "root" / "data" / "engine"  # overflowed
@@ -9020,7 +9040,7 @@ def test_two_concurrent_shutdowns_release_each_engine_once(monkeypatch, tmp_path
     hold = _hold_reporting(True)
     p._engine_holds = {tmp_path: hold}
     monkeypatch.setattr(prov_mod, "kernel_arbitrates_locks", lambda _d: True)
-    monkeypatch.setattr(prov_mod.cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     in_stop = threading.Event()
     second_is_done = threading.Event()
     stopped: list[Path] = []

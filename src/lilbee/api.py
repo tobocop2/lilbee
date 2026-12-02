@@ -320,5 +320,6 @@ class Lilbee:
         if self._closed:
             return
         self._closed = True
-        self._services.provider.shutdown()
+        with config_scope(self._config):
+            self._services.provider.shutdown()
         self._services.store.close()

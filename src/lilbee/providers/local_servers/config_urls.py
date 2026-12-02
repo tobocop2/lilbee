@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from lilbee.core.config.model import cfg
+from lilbee.core.config.context import active_config
 from lilbee.providers.local_servers.lm_studio import LM_STUDIO
 from lilbee.providers.local_servers.ollama import OLLAMA
 from lilbee.providers.local_servers.registry import LOCAL_SERVERS, local_server_for_key
 from lilbee.providers.local_servers.spec import LocalServerSpec
 
 _URL_ACCESSOR_BY_KEY: dict[str, Callable[[], str]] = {
-    OLLAMA.key: lambda: cfg.ollama_base_url,
-    LM_STUDIO.key: lambda: cfg.lm_studio_base_url,
+    OLLAMA.key: lambda: active_config().ollama_base_url,
+    LM_STUDIO.key: lambda: active_config().lm_studio_base_url,
 }
 
 
@@ -32,7 +32,7 @@ def local_server_api_key(spec: LocalServerSpec) -> str | None:
     """The key to send to a local server: none for Ollama, else ``llm_api_key`` when set."""
     if spec is OLLAMA:
         return None
-    return cfg.llm_api_key or None
+    return active_config().llm_api_key or None
 
 
 def configured_local_servers() -> list[tuple[LocalServerSpec, str]]:

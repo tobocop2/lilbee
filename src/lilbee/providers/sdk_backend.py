@@ -58,12 +58,12 @@ def get_provider_api_key(provider: str) -> str | None:
     :data:`PROVIDER_API_KEY_FIELD`. Reads only the lilbee config field; the
     SDK's own env var is honored by :mod:`lilbee.providers.key_check`.
     """
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
     field = PROVIDER_API_KEY_FIELD.get(provider.lower())
     if field is None:
         return None
-    value = getattr(cfg, field)
+    value = getattr(active_config(), field)
     return value or None
 
 

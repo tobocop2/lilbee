@@ -101,10 +101,11 @@ def engine_build_id() -> str:
     process to an engine spawned from the old build. The bundled wheel needs no
     fingerprint: its pin already encodes the build.
     """
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
-    if cfg.llama_server_path:
-        return f"custom:{cfg.llama_server_path}@{_binary_signature(Path(cfg.llama_server_path))}"
+    custom_path = active_config().llama_server_path
+    if custom_path:
+        return f"custom:{custom_path}@{_binary_signature(Path(custom_path))}"
     if _bundled_tool(EngineTool.LLAMA_SERVER) is not None:
         import lilbee_engine_llama_cpp
 
@@ -242,10 +243,10 @@ def resolve_engine_tool(tool: EngineTool, *, install: bool = True) -> Path:
 
 def _has_server() -> bool:
     """True when a llama-server is at hand: a configured path, the bundled wheel, or PATH."""
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
     return (
-        bool(cfg.llama_server_path)
+        bool(active_config().llama_server_path)
         or _bundled_tool(EngineTool.LLAMA_SERVER) is not None
         or shutil.which(EngineTool.LLAMA_SERVER.value) is not None
     )
@@ -270,10 +271,10 @@ def _find_llama_server(pack: Callable[[EngineTool], Path | None]) -> Path | None
 
     A configured path that is not a file raises ``ProviderError``.
     """
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
-    if cfg.llama_server_path:
-        configured = Path(cfg.llama_server_path)
+    if active_config().llama_server_path:
+        configured = Path(active_config().llama_server_path)
         if not configured.is_file():
             raise ProviderError(f"LILBEE_LLAMA_SERVER_PATH is not a file: {configured}")
         return configured

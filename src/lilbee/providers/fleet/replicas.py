@@ -29,12 +29,12 @@ def resolve_replica_count(role: WorkerRole, device_count: int) -> int:
     0 means one replica per GPU (falling to one when GPU-less). Other roles run
     one instance. Capping to residual VRAM happens in placement.
     """
-    from lilbee.core.config import cfg
+    from lilbee.core.config import active_config
 
     knob = ROLE_REGISTRY[role].replica_knob
     if knob is None:
         return _MIN_REPLICAS
-    return getattr(cfg, knob) or max(_MIN_REPLICAS, device_count)
+    return getattr(active_config(), knob) or max(_MIN_REPLICAS, device_count)
 
 
 def sizing_device_count(engine: EngineAdapter) -> int:
