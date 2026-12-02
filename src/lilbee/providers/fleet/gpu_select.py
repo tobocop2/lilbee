@@ -31,6 +31,7 @@ from enum import IntEnum, StrEnum
 from functools import lru_cache
 
 from lilbee.providers.fleet.gpu_hardware import installed_gpu_vendor_ids
+from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.vulkan_icd_discovery import (
     iter_vulkan_manifest_paths,
 )
@@ -62,9 +63,13 @@ _VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES = 1000071004
 _VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES = 1000083000
 _VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 = 1000059006
 _VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT = 1000237000
+_VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT = 1000212000
 # The device extension that turns heap sizes into a live budget. Without it the
 # only figure available is the heap's capacity, which never moves.
 _VK_EXT_MEMORY_BUDGET = b"VK_EXT_memory_budget"
+# The device extension that names the PCI function a device sits on. Without it the
+# chained struct stays zeroed, which is not an address.
+_VK_EXT_PCI_BUS_INFO = b"VK_EXT_pci_bus_info"
 _VK_MAX_EXTENSION_NAME_SIZE = 256
 
 
@@ -121,6 +126,9 @@ class VulkanDevice:
     # ``None`` when the device does not expose that extension, which is the
     # difference between "nothing else is using this card" and "cannot tell".
     free_bytes: int | None = None
+    # The PCI function the device sits on, from VK_EXT_pci_bus_info. ``None`` when the
+    # loader does not offer the extension or prints no address, and no guess stands in.
+    pci_address: PciAddress | None = None
 
 
 class PCIVendorID(IntEnum):
@@ -317,6 +325,19 @@ class _VkPhysicalDeviceIDProperties(ctypes.Structure):
     ]
 
 
+class _VkPhysicalDevicePCIBusInfoPropertiesEXT(ctypes.Structure):
+    # Chained onto VkPhysicalDeviceProperties2 via pNext; the driver fills the four
+    # fields that make up the PCI address of the device.
+    _fields_ = [
+        ("sType", c_uint32),
+        ("pNext", c_void_p),
+        ("pciDomain", c_uint32),
+        ("pciBus", c_uint32),
+        ("pciDevice", c_uint32),
+        ("pciFunction", c_uint32),
+    ]
+
+
 class _VkPhysicalDeviceProperties2(ctypes.Structure):
     _fields_ = [
         ("sType", c_uint32),
@@ -428,6 +449,30 @@ def vulkan_free_bytes_by_name() -> dict[str, int]:
         d.device_name: d.free_bytes
         for d in devices
         if d.free_bytes is not None and seen[d.device_name] == 1
+    }
+
+
+@lru_cache(maxsize=1)
+def vulkan_addresses_by_name() -> dict[str, PciAddress]:
+    """The PCI address of each adapter, keyed by the name the loader reports.
+
+    The engine's ``--list-devices`` text prints a name and no address, so the name
+    is the only key the two views share. A name two adapters share is absent: two
+    identical cards have two addresses, and nothing in the engine's text says which
+    line is which. Guessing would give one card the other's address. Only adapters
+    whose loader offers ``VK_EXT_pci_bus_info`` appear.
+
+    Cached because the address of an adapter is a property of the machine, and the
+    live stats read it on every tick. ``clear_read_device_cache`` drops it.
+    """
+    devices = _enumerate_vulkan_devices()
+    if not devices:
+        return {}
+    seen = Counter(d.device_name for d in devices)
+    return {
+        d.device_name: d.pci_address
+        for d in devices
+        if d.pci_address is not None and seen[d.device_name] == 1
     }
 
 
@@ -736,11 +781,22 @@ def _resolve_memory_budget(
     """``(vkGetPhysicalDeviceMemoryProperties2, vkEnumerateDeviceExtensionProperties)``."""
     try:
         get_memory2 = lib.vkGetPhysicalDeviceMemoryProperties2
-        enum_extensions = lib.vkEnumerateDeviceExtensionProperties
     except AttributeError:
+        return None
+    enum_extensions = _resolve_enum_extensions(lib)
+    if enum_extensions is None:
         return None
     get_memory2.argtypes = [c_void_p, POINTER(_VkPhysicalDeviceMemoryProperties2)]
     get_memory2.restype = None
+    return get_memory2, enum_extensions
+
+
+def _resolve_enum_extensions(lib: ctypes.CDLL) -> ctypes._FuncPointer | None:
+    """``vkEnumerateDeviceExtensionProperties`` with argtypes stamped, ``None`` if absent."""
+    try:
+        enum_extensions = lib.vkEnumerateDeviceExtensionProperties
+    except AttributeError:
+        return None
     enum_extensions.argtypes = [
         c_void_p,
         c_char_p,
@@ -748,15 +804,17 @@ def _resolve_memory_budget(
         POINTER(_VkExtensionProperties),
     ]
     enum_extensions.restype = c_uint32
-    return get_memory2, enum_extensions
+    return enum_extensions
 
 
-def _supports_memory_budget(handle: c_void_p, enum_extensions: ctypes._FuncPointer) -> bool:
-    """Whether the device advertises ``VK_EXT_memory_budget``.
+def _supports_extension(
+    handle: c_void_p, enum_extensions: ctypes._FuncPointer, extension: bytes
+) -> bool:
+    """Whether the device advertises the device extension named *extension*.
 
-    Asked rather than assumed: chaining the budget struct onto a device that
-    does not support it leaves it zeroed, and zero budget is indistinguishable
-    from a full card.
+    Asked rather than assumed: chaining a struct onto a device that does not
+    support its extension leaves it zeroed. A zero budget is indistinguishable
+    from a full card, and a zero bus address is not an address.
     """
     count = c_uint32(0)
     if enum_extensions(handle, None, byref(count), None) != _VK_SUCCESS or count.value == 0:
@@ -764,7 +822,7 @@ def _supports_memory_budget(handle: c_void_p, enum_extensions: ctypes._FuncPoint
     props = (_VkExtensionProperties * count.value)()
     if enum_extensions(handle, None, byref(count), props) != _VK_SUCCESS:
         return False
-    return any(props[i].extensionName == _VK_EXT_MEMORY_BUDGET for i in range(count.value))
+    return any(props[i].extensionName == extension for i in range(count.value))
 
 
 def _free_device_local_bytes(
@@ -779,7 +837,7 @@ def _free_device_local_bytes(
     if memory_budget is None:
         return None
     get_memory2, enum_extensions = memory_budget
-    if not _supports_memory_budget(handle, enum_extensions):
+    if not _supports_extension(handle, enum_extensions, _VK_EXT_MEMORY_BUDGET):
         return None
     budget = _VkPhysicalDeviceMemoryBudgetPropertiesEXT(
         sType=_VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT, pNext=None
@@ -852,6 +910,39 @@ def _device_uuid(handle: c_void_p, get_properties2: ctypes._FuncPointer | None) 
     return b"" if not any(uuid) else uuid
 
 
+def _pci_address(
+    handle: c_void_p,
+    get_properties2: ctypes._FuncPointer | None,
+    enum_extensions: ctypes._FuncPointer | None,
+) -> PciAddress | None:
+    """The PCI function the adapter sits on, ``None`` when the loader cannot say.
+
+    Only a device that advertises ``VK_EXT_pci_bus_info`` is asked. An all-zero
+    answer is dropped as well: it is what a driver leaves behind when it ignores the
+    chained struct, and no display adapter sits at 0000:00:00.0. A field the PCI
+    address cannot hold is a driver fault, which is no answer either.
+    """
+    if get_properties2 is None or enum_extensions is None:
+        return None
+    if not _supports_extension(handle, enum_extensions, _VK_EXT_PCI_BUS_INFO):
+        return None
+    bus_info = _VkPhysicalDevicePCIBusInfoPropertiesEXT(
+        sType=_VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT, pNext=None
+    )
+    props2 = _VkPhysicalDeviceProperties2(
+        sType=_VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        pNext=ctypes.cast(ctypes.pointer(bus_info), c_void_p),
+    )
+    get_properties2(handle, byref(props2))
+    fields = (bus_info.pciDomain, bus_info.pciBus, bus_info.pciDevice, bus_info.pciFunction)
+    if not any(fields):
+        return None
+    try:
+        return PciAddress(*fields)
+    except ValueError:
+        return None
+
+
 def _list_devices_with_instance(lib: ctypes.CDLL) -> list[VulkanDevice]:
     """Create a temporary VkInstance, enumerate physical devices, destroy.
 
@@ -874,6 +965,7 @@ def _list_devices_with_instance(lib: ctypes.CDLL) -> list[VulkanDevice]:
     get_properties2 = _resolve_properties2(lib) if core_1_1 else None
     get_features2 = _resolve_features2(lib) if core_1_1 else None
     memory_budget = _resolve_memory_budget(lib) if core_1_1 else None
+    enum_extensions = _resolve_enum_extensions(lib) if core_1_1 else None
 
     try:
         count = c_uint32(0)
@@ -903,6 +995,7 @@ def _list_devices_with_instance(lib: ctypes.CDLL) -> list[VulkanDevice]:
                     device_uuid=_device_uuid(handle, get_properties2),
                     storage_buffer_16bit=_storage_buffer_16bit(handle, get_features2),
                     free_bytes=_free_device_local_bytes(handle, memory_budget),
+                    pci_address=_pci_address(handle, get_properties2, enum_extensions),
                 )
             )
         return devices
