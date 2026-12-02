@@ -80,6 +80,9 @@ def _no_layout(*_: object) -> ExpertLayout:
     raise AssertionError("a layout was read for a budget with no offload headroom")
 
 
+_EIGHT_GIB = FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3)
+
+
 @pytest.fixture(autouse=True)
 def _clear_hf_cache():
     """Clear the HfClient TTL cache between tests."""
@@ -1069,9 +1072,9 @@ class TestGetCatalog:
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [68.6, 40.0, 19.4]
-        budget = FitBudget(8 * 1024**3)
         assert all(
-            fit_for_size(m.size_gb, budget, _no_layout) is FitLevel.WONT_RUN for m in result.models
+            fit_for_size(m.size_gb, _EIGHT_GIB, _no_layout) is FitLevel.WONT_RUN
+            for m in result.models
         )
 
     def test_fit_filter_applies_before_the_page_window(self) -> None:
@@ -1081,7 +1084,7 @@ class TestGetCatalog:
             featured=True,
             sort=CatalogSort.SIZE_DESC,
             limit=3,
-            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
+            fit_filter=make_fit_filter(FitLevel.FITS, _EIGHT_GIB, _no_layout),
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [4.6, 1.8, 0.6]
@@ -1093,7 +1096,7 @@ class TestGetCatalog:
             featured=True,
             sort=CatalogSort.SIZE_DESC,
             limit=2,
-            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
+            fit_filter=make_fit_filter(FitLevel.FITS, _EIGHT_GIB, _no_layout),
             hf_client=get_services().hf_client,
         )
         assert [m.size_gb for m in result.models] == [4.6, 1.8]
@@ -1111,7 +1114,7 @@ class TestGetCatalog:
             task=ModelTask.CHAT,
             featured=False,
             limit=2,
-            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
+            fit_filter=make_fit_filter(FitLevel.FITS, _EIGHT_GIB, _no_layout),
             hf_client=get_services().hf_client,
         )
         assert [m.hf_repo for m in result.models] == ["test/Small0", "test/Small1"]
@@ -1138,7 +1141,7 @@ class TestGetCatalog:
             task=ModelTask.CHAT,
             featured=False,
             limit=50,
-            fit_filter=make_fit_filter(FitLevel.FITS, FitBudget(8 * 1024**3), _no_layout),
+            fit_filter=make_fit_filter(FitLevel.FITS, _EIGHT_GIB, _no_layout),
             hf_client=get_services().hf_client,
         )
         assert sorted(m.hf_repo for m in result.models) == ["test/Small", "test/Unmeasured"]
@@ -1241,7 +1244,7 @@ class TestGetCatalog:
         )
         gguf_pick = make_test_catalog_model(name="GgufPick", featured=True, size_gb=2.0)
         monkeypatch.setattr(_query, "get_picks", lambda **_: [mlx_pick, gguf_pick])
-        budget = FitBudget(8 * 1024**3)
+        budget = _EIGHT_GIB
         dropped = get_catalog(
             task=ModelTask.CHAT,
             featured=True,
@@ -4283,9 +4286,12 @@ class TestRepoHasMmproj:
             def __init__(self, token: str | None = None) -> None:
                 pass
 
-            def model_info(self, _repo: str) -> object:
+            def model_info(self, _repo: str, timeout: float | None = None) -> object:
+                seen_timeouts.append(timeout)
                 return info
 
+        seen_timeouts: list[float | None] = []
+        self.seen_timeouts = seen_timeouts
         monkeypatch.setattr("huggingface_hub.HfApi", _Api)
 
     def test_true_when_repo_ships_an_mmproj(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4294,6 +4300,16 @@ class TestRepoHasMmproj:
         self._patch_model_info(monkeypatch, ["model-Q4_K_M.gguf", "mmproj-model-f16.gguf"])
         hf_client.repo_has_mmproj.cache_clear()
         assert hf_client.repo_has_mmproj("org/vl-repo") is True
+
+    def test_the_probe_passes_the_hub_default_timeout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from lilbee.catalog import hf_client
+
+        self._patch_model_info(monkeypatch, ["mmproj-model-f16.gguf"])
+        hf_client.repo_has_mmproj.cache_clear()
+        hf_client.repo_has_mmproj("org/timeout-repo")
+        assert self.seen_timeouts == [hf_client.DEFAULT_TIMEOUT]
 
     def test_false_when_no_mmproj_sibling(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from lilbee.catalog import hf_client
@@ -4309,7 +4325,7 @@ class TestRepoHasMmproj:
             def __init__(self, token: str | None = None) -> None:
                 pass
 
-            def model_info(self, _repo: str) -> object:
+            def model_info(self, _repo: str, timeout: float | None = None) -> object:
                 raise OSError("offline")
 
         monkeypatch.setattr("huggingface_hub.HfApi", _Api)
@@ -4672,7 +4688,7 @@ class TestUnsendableHfToken:
             def __init__(self, token: object = None) -> None:
                 seen["token"] = token
 
-            def model_info(self, _repo: str) -> object:
+            def model_info(self, _repo: str, timeout: float | None = None) -> object:
                 return SimpleNamespace(siblings=[])
 
         monkeypatch.setattr("huggingface_hub.HfApi", _Api)
@@ -4688,7 +4704,7 @@ class TestUnsendableHfToken:
         monkeypatch.setenv("HF_TOKEN", "hf_fake\nsecret")
         fake = MagicMock(return_value=SimpleNamespace(size=1, etag="e"))
         monkeypatch.setattr("huggingface_hub.get_hf_file_metadata", fake)
-        download._hf_file_metadata("org/repo", "m.gguf")
+        download.fetch_remote_file("org/repo", "m.gguf")
         assert fake.call_args.kwargs["token"] is False
 
     def test_download_config_token_reaches_hf_hub_download(

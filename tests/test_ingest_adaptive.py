@@ -29,6 +29,7 @@ from lilbee.data.ingest.adaptive import (
 )
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.fleet.pci import PciAddress
 
 MIN, MAX = 1, 100
 
@@ -372,11 +373,15 @@ async def test_gate_context_manager_admits_and_releases() -> None:
 def test_sampler_reports_mean_util_and_max_temp(monkeypatch: pytest.MonkeyPatch) -> None:
     from lilbee.providers.fleet import gpu_stats
 
+    addresses = {i: PciAddress(0, i + 1, 0, 0) for i in (0, 1)}
     stats = {
         0: gpu_stats.GpuStat(0, utilization_pct=40, free_bytes=1, total_bytes=2, temperature_c=70),
         1: gpu_stats.GpuStat(1, utilization_pct=80, free_bytes=1, total_bytes=2, temperature_c=85),
     }
-    monkeypatch.setattr(gpu_stats, "_safe_sample", lambda _backend, _wanted: stats)
+    monkeypatch.setattr(gpu_stats, "cuda_addresses", lambda: addresses)
+    monkeypatch.setattr(
+        gpu_stats, "_safe_samples_by_address", lambda: {addresses[i]: s for i, s in stats.items()}
+    )
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     devices = [FleetDevice("CUDA", i, "card", 2, 1) for i in stats]
     signals = make_signal_sampler(devices)(throughput=12.0)

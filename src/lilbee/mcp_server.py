@@ -131,12 +131,7 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import TaskCancelledError
-from lilbee.runtime.hardware import (
-    FitLevel,
-    available_memory_for_fit,
-    make_fit_filter,
-    make_fit_warmup,
-)
+from lilbee.runtime.hardware import FitLevel, fit_budget, make_fit_filter, make_fit_warmup
 from lilbee.runtime.lock import ResetRefusedError
 from lilbee.runtime.progress import (
     UPGRADE_HEADLINE,
@@ -1769,7 +1764,7 @@ def catalog_browse(
     except ValueError as exc:
         return _error(str(exc))
     # The rows here carry no fit chip; only the filter needs the uncached GPU probe.
-    budget = available_memory_for_fit() if parsed_max_fit is not None else None
+    budget = fit_budget() if parsed_max_fit is not None else None
     probes = LayoutProbes(get_services().hf_client)
     try:
         result = get_catalog(

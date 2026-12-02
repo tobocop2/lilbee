@@ -15,6 +15,7 @@ from lilbee.core.config import cfg
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.engines.base import EngineAdapter
+from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import class_roles
 from lilbee.providers.fleet.model_memory import tight_memory_text, unknown_size_text
 from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec
@@ -91,6 +92,9 @@ class RolePlacementView:
     target: RoleTarget = RoleTarget.GPU
     # What the planner charged one instance of the role, in bytes; None when it charged none.
     charge_bytes: int | None = None
+    # What the OS says the role's running engines hold; None when the role has no
+    # engine process or the OS gave no reading. It never replaces ``charge_bytes``.
+    held: HeldMemory | None = None
 
 
 @dataclass(frozen=True)
@@ -345,7 +349,17 @@ def get_placement() -> PlacementView:
     reading = _planning_engines()
     if not reading.adapters:
         return _no_engine_view(reading)
-    return _logged_placement(reading)
+    return _with_held(_logged_placement(reading))
+
+
+def _with_held(view: PlacementView) -> PlacementView:
+    """*view* with what the OS says each running role holds beside its charge."""
+    services = peek_services()
+    if services is None or not view.roles:
+        return view
+    held = services.provider.held_by_role()
+    roles = tuple(replace(role_view, held=held.get(role_view.role)) for role_view in view.roles)
+    return replace(view, roles=roles)
 
 
 def get_planned_placement() -> PlacementView:

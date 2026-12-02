@@ -14,6 +14,7 @@ import lilbee.app.services as svc_mod
 from conftest import PICKS_CHAT, PICKS_EMBEDDING, PICKS_RERANK
 from lilbee.app.ingest import RegisterResult
 from lilbee.app.services import set_services
+from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode, OcrMode
 from lilbee.data.ingest import SyncResult
@@ -48,6 +49,18 @@ _SAMPLE_CHUNK = SearchChunk(
     chunk_index=0,
     vector=[0.1],
 )
+
+
+def _budget(gib: int) -> FitBudget:
+    """A host whose every card together and whose largest card are both *gib* GiB."""
+    return FitBudget(fleet_bytes=gib * 1024**3, card_bytes=gib * 1024**3)
+
+
+def _offload_budget() -> FitBudget:
+    """An 8 GiB card with 16 GiB of room that expert offload adds."""
+    return FitBudget(
+        fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3, offload_headroom_bytes=16 * 1024**3
+    )
 
 
 def _rag_return(chunks: list[SearchChunk] | None = None):
@@ -3844,10 +3857,7 @@ class TestModelsCatalog:
         assert by_repo["Qwen/Qwen3-8B-GGUF"].installed is True
         assert by_repo["TheBloke/Mistral-7B-GGUF"].installed is False
 
-    @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(16 * 1024**3),
-    )
+    @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(16))
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_fit_set_for_native_installed_row(self, mock_get_catalog, _mock_mem, mock_svc):
         """A native row with a known footprint gets a server-computed fit level."""
@@ -3877,10 +3887,7 @@ class TestModelsCatalog:
         result = await handlers.models_catalog()
         assert result.models[0].fit is FitLevel.FITS
 
-    @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(4 * 1024**3),
-    )
+    @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(4))
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_fit_set_for_native_not_installed_row(
         self, mock_get_catalog, _mock_mem, mock_svc
@@ -3934,8 +3941,8 @@ class TestModelsCatalog:
         )
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_offload_budget(),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_server_dense_gets_no_offload_credit(
@@ -3953,8 +3960,8 @@ class TestModelsCatalog:
         assert result.models[0].fit is FitLevel.WONT_RUN
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_offload_budget(),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_server_sparse_keeps_offload_credit(
@@ -3972,8 +3979,8 @@ class TestModelsCatalog:
         assert result.models[0].fit is FitLevel.FITS
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_offload_budget(),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_server_reads_headers_off_the_event_loop(
@@ -4012,8 +4019,8 @@ class TestModelsCatalog:
         assert on_loop == {"listing": False, "build": False}
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_offload_budget(),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_server_row_without_a_concrete_file_reads_no_header(
@@ -4055,8 +4062,8 @@ class TestModelsCatalog:
         return CatalogResult(total=count, limit=count, offset=0, models=models)
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_budget(8),
     )
     async def test_hidden_list_follows_the_max_fit_filter(self, _mock_mem, mock_svc, monkeypatch):
         """A hidden row that the fit filter drops is not reported; one that passes it is."""
@@ -4081,8 +4088,8 @@ class TestModelsCatalog:
         assert kept.hidden_summary.startswith("1 hidden")
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_offload_budget(),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_a_request_reads_at_most_24_headers(
@@ -4101,8 +4108,8 @@ class TestModelsCatalog:
         assert len(reads) == 24
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_offload_budget(),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_no_header_read_starts_after_10_seconds(
@@ -4127,8 +4134,8 @@ class TestModelsCatalog:
         assert len(reads) == 2
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_offload_budget(),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_server_prefetches_the_layout_of_each_row_that_needs_it(
@@ -4146,8 +4153,8 @@ class TestModelsCatalog:
         assert asked == [[("acme/Big-GGUF", "Big-Q4_K_M.gguf")]]
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_offload_budget(),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_max_fit_filter_reads_the_layout_of_each_row(
@@ -4175,8 +4182,8 @@ class TestModelsCatalog:
         assert (keep(moe), keep(dense)) == (True, False)
 
     @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3, 16 * 1024**3),
+        "lilbee.server.handlers.models.fit_budget",
+        return_value=_offload_budget(),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_max_fit_filter_gets_a_warmup_that_reads_the_batch_at_once(
@@ -4195,7 +4202,7 @@ class TestModelsCatalog:
         mock_get_catalog.call_args.kwargs["warm_fit"](self._band_rows(5).models)
         assert len(reads) == 5
 
-    @patch("lilbee.server.handlers.models.available_memory_for_fit", return_value=None)
+    @patch("lilbee.server.handlers.models.fit_budget", return_value=None)
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_fit_none_when_memory_probe_unavailable(
         self, mock_get_catalog, _mock_mem, mock_svc
@@ -4224,10 +4231,136 @@ class TestModelsCatalog:
         result = await handlers.models_catalog()
         assert result.models[0].fit is None
 
-    @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3),
+    @pytest.mark.parametrize("task", ["chat", "embedding"])
+    @pytest.mark.parametrize(
+        ("layout", "fit"),
+        [(ExpertLayout.DENSE, "wont_run"), (ExpertLayout.SPARSE, "fits")],
     )
+    @patch("lilbee.server.handlers.models.get_catalog")
+    async def test_an_encoder_row_gets_offload_headroom_only_with_experts(
+        self, mock_get_catalog, mock_svc, monkeypatch, layout, fit, task
+    ):
+        """An 8.5 GiB model on a 6 GiB card: the GGUF header decides the headroom."""
+        from lilbee.catalog import CatalogModel, CatalogResult
+
+        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
+        monkeypatch.setattr("lilbee.server.handlers.models.fit_budget", lambda: offload)
+        asked: list[tuple[str, str]] = []
+
+        def read(_self, repo: str, filename: str) -> ExpertLayout:
+            asked.append((repo, filename))
+            return layout
+
+        monkeypatch.setattr("lilbee.catalog.compat.LayoutProbes.layout", read)
+        mock_get_catalog.return_value = CatalogResult(
+            total=1,
+            limit=20,
+            offset=0,
+            models=[
+                CatalogModel(
+                    hf_repo="acme/embed-GGUF",
+                    gguf_filename="embed-Q8_0.gguf",
+                    size_gb=8.5,
+                    min_ram_gb=8.0,
+                    description="",
+                    featured=True,
+                    downloads=0,
+                    task=task,
+                )
+            ],
+        )
+        mock_svc.registry.list_installed.return_value = []
+        result = await handlers.models_catalog()
+        assert result.models[0].fit == fit
+        assert set(asked) == {("acme/embed-GGUF", "embed-Q8_0.gguf")}
+
+    @patch("lilbee.server.handlers.models.get_catalog")
+    async def test_the_rows_are_built_off_the_event_loop(
+        self, mock_get_catalog, mock_svc, monkeypatch
+    ):
+        """Building a row can read a GGUF header, so it must not run on the loop thread."""
+        from lilbee.catalog import CatalogModel, CatalogResult
+
+        on_loop: list[bool] = []
+
+        def build(*_args, **_kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop.append(False)
+            else:
+                on_loop.append(True)
+            return []
+
+        monkeypatch.setattr("lilbee.server.handlers.models._build_native_entries", build)
+        mock_get_catalog.return_value = CatalogResult(
+            total=1,
+            limit=20,
+            offset=0,
+            models=[
+                CatalogModel(
+                    hf_repo="acme/m-GGUF",
+                    gguf_filename="m-Q8_0.gguf",
+                    size_gb=1.0,
+                    min_ram_gb=1.0,
+                    description="",
+                    featured=True,
+                    downloads=0,
+                    task="chat",
+                )
+            ],
+        )
+        mock_svc.registry.list_installed.return_value = []
+        await handlers.models_catalog()
+        assert on_loop == [False]
+
+    def test_the_native_rows_are_warmed_in_one_batch_before_they_are_built(self):
+        """The headers a page needs are read together by the warm step, not one row at a time."""
+        from lilbee.catalog import CatalogModel, CatalogResult, enrich_catalog
+        from lilbee.catalog.compat import LayoutProbes
+        from lilbee.server.handlers.models import _build_native_entries
+
+        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
+        sizes = {"in-window": 8.5, "small": 0.5, "huge": 60.0}
+        models = [
+            CatalogModel(
+                hf_repo=f"acme/{name}",
+                gguf_filename=f"{name}.gguf",
+                size_gb=size,
+                min_ram_gb=1.0,
+                description="",
+                featured=True,
+                downloads=0,
+                task="chat",
+            )
+            for name, size in sizes.items()
+        ]
+        enriched = enrich_catalog(
+            CatalogResult(total=3, limit=20, offset=0, models=models, has_more=False), set()
+        )
+        warmed: list[tuple[str, str]] = []
+        probes = MagicMock(spec=LayoutProbes)
+        probes.prefetch.side_effect = lambda files: warmed.extend(files)
+        probes.layout.return_value = ExpertLayout.SPARSE
+        _build_native_entries(enriched, budget=offload, probes=probes, families_by_repo={})
+        assert warmed == [("acme/in-window", "in-window.gguf")]
+
+    @patch("lilbee.server.handlers.models.get_catalog")
+    async def test_a_max_fit_request_hands_the_catalog_a_filter_and_its_warm_step(
+        self, mock_get_catalog, mock_svc, monkeypatch
+    ):
+        from lilbee.catalog import CatalogResult
+
+        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
+        monkeypatch.setattr("lilbee.server.handlers.models.fit_budget", lambda: offload)
+        mock_get_catalog.return_value = CatalogResult(total=0, limit=20, offset=0, models=[])
+        mock_svc.registry.list_installed.return_value = []
+        await handlers.models_catalog(max_fit="fits")
+        kwargs = mock_get_catalog.call_args.kwargs
+        assert callable(kwargs["fit_filter"])
+        assert callable(kwargs["warm_fit"])
+
+    @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(8))
     async def test_max_fit_returns_a_full_page_of_rows_that_run_here(self, _mock_mem, mock_svc):
         """The filter runs before the page window, so a limited request is not short."""
         from lilbee.runtime.hardware import FitLevel
@@ -4240,10 +4373,7 @@ class TestModelsCatalog:
         assert result.total == 3
         assert all(m.fit is FitLevel.FITS for m in result.models)
 
-    @patch(
-        "lilbee.server.handlers.models.available_memory_for_fit",
-        return_value=FitBudget(8 * 1024**3),
-    )
+    @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(8))
     async def test_max_fit_tight_keeps_the_rows_that_only_just_fit(self, _mock_mem, mock_svc):
         mock_svc.registry.list_installed.return_value = []
         result = await handlers.models_catalog(
@@ -7129,6 +7259,27 @@ class TestPlacementHandlers:
             ]
         }
         assert probe.call_count == 2
+
+    async def test_gpu_stats_stream_does_not_send_the_bus_address(self):
+        from lilbee.app.placement import GpuInfo
+        from lilbee.providers.fleet.gpu_stats import GpuStat
+        from lilbee.providers.fleet.pci import PciAddress
+
+        gpu = GpuInfo(
+            index=0, backend="CUDA", label="CUDA0", name="A40", total_bytes=200, free_bytes=200
+        )
+        stat = {0: GpuStat(0, 64, 150, 200, pci=PciAddress(0, 1, 0, 0))}
+        with patch("lilbee.providers.fleet.gpu_stats.probe_gpu_stats_shared", return_value=stat):
+            chunks = [c async for c in handlers.gpu_stats_stream((gpu,), interval_s=0, max_ticks=1)]
+        events = [
+            json.loads(line[len("data:") :].strip())
+            for chunk in chunks
+            for line in chunk.splitlines()
+            if line.startswith("data:")
+        ]
+        assert [set(g) for g in events[0]["gpus"]] == [
+            {"index", "utilization_pct", "free_bytes", "total_bytes", "temperature_c"}
+        ]
 
     async def test_concurrent_viewers_share_one_probe(self):
         """The probe shells out to a vendor SMI tool with a five-second timeout.

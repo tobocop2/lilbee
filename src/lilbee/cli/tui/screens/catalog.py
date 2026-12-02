@@ -101,12 +101,7 @@ from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
-from lilbee.runtime.hardware import (
-    FitBudget,
-    available_memory_for_fit,
-    chip_for_size,
-    size_bytes_of,
-)
+from lilbee.runtime.hardware import FitBudget, chip_for_size, fit_budget
 
 log = logging.getLogger(__name__)
 
@@ -438,7 +433,7 @@ class CatalogScreen(Screen[None]):
         # Hardware-fit baseline. Captured once at construction so the
         # cached row-build path can stamp each row's fit chip without
         # re-probing on every refresh.
-        self._fit_budget: FitBudget | None = available_memory_for_fit()
+        self._fit_budget: FitBudget | None = fit_budget()
         # GGUF files whose header the layout worker already read or tried to read.
         self._layout_probed: set[tuple[str, str]] = set()
 
@@ -1308,15 +1303,11 @@ class CatalogScreen(Screen[None]):
         self._probe_layouts_in_background(rows)
 
     def _probe_layouts_in_background(self, rows: list[LocalCatalogRow]) -> None:
-        """Start a worker that reads the GGUF header of each row whose fit depends on it."""
+        """Start a worker that reads the GGUF header of each row the offload room can help."""
         budget = self._fit_budget
-        if budget is None:
+        if budget is None or not budget.offload_headroom_bytes:
             return
-        files = {
-            _row_entry_file(row)
-            for row in rows
-            if row.sort_size > 0 and budget.needs_layout(size_bytes_of(row.sort_size))
-        }
+        files = {_row_entry_file(row) for row in rows if row.sort_size > 0}
         files = {f for f in files if is_probeable_file(f[1]) and f not in self._layout_probed}
         if not files:
             return

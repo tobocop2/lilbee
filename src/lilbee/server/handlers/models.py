@@ -54,8 +54,8 @@ from lilbee.runtime.hardware import (
     FitBudget,
     FitLevel,
     SizeVariantInfo,
-    available_memory_for_fit,
     family_size_variants,
+    fit_budget,
     fit_for_size,
     make_fit_filter,
     make_fit_warmup,
@@ -532,7 +532,7 @@ async def models_catalog(
         )
     window = page_window(len(hosted), offset, limit)
 
-    budget = available_memory_for_fit()
+    budget = fit_budget()
     probes = LayoutProbes(get_services().hf_client)
     # A listing filtered to one hosted source has no native part.
     result = CatalogResult(total=0, limit=0, offset=0, models=[])

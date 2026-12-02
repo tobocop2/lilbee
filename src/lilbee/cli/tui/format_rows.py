@@ -19,12 +19,13 @@ from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_mark, format_size
 from lilbee.providers.fleet.engines import choice
-from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.base import EngineName, runs_on_one_card
 from lilbee.runtime.hardware import FitBudget, FitLevel, compute_fit
 
 _BYTES_PER_GB = 1024**3
 # Formats whose memory need is worked out from the Hub header, for a chat model.
 _SIZED_FROM_HUB = frozenset({ModelFormat.SAFETENSORS, ModelFormat.MLX})
+_ENCODER_TASKS = frozenset({ModelTask.EMBEDDING, ModelTask.RERANK})
 _FIT_TEXT: dict[FitLevel, tuple[str, str]] = {
     FitLevel.FITS: (msg.FORMAT_FIT_FITS, "$success"),
     FitLevel.TIGHT: (msg.FORMAT_FIT_TIGHT, "$warning"),
@@ -68,6 +69,16 @@ def _size_bytes(model: CatalogModel, fmt: ModelFormat, engine: str | None) -> in
 
         fit = chat_pull_fit(model.hf_repo, choice.ADAPTERS[EngineName(engine)], token=hf_token())
         return fit.device_bytes if fit.size_known else None
+    if fmt is ModelFormat.SAFETENSORS and model.task in _ENCODER_TASKS and engine is not None:
+        # heavy: lilbee.catalog and lilbee.providers.fleet (>50ms)
+        from lilbee.catalog.hf_client import hf_token
+        from lilbee.catalog.pull_fit import encoder_pull_fit
+
+        estimate = encoder_pull_fit(
+            model.hf_repo, choice.ADAPTERS[EngineName(engine)], token=hf_token()
+        )
+        if estimate is not None:
+            return estimate.device_bytes if estimate.size_known else None
     if fmt is model.format and model.size_gb > 0:
         return int(model.size_gb * _BYTES_PER_GB)
     return None
@@ -87,9 +98,12 @@ def format_rows(
         size = _size_bytes(model, fmt, engine)
         fit = None
         if size is not None and budget is not None:
-            filename = model.gguf_filename if fmt is model.format else ""
+            one_card = engine is not None and runs_on_one_card(choice.ADAPTERS[EngineName(engine)])
+            is_default_gguf = fmt is model.format and fmt is ModelFormat.GGUF
+            filename = model.gguf_filename if is_default_gguf else ""
             layout_of = partial(probes.layout, model.hf_repo, filename)
-            fit = compute_fit(size, budget.bytes_for(size, layout_of)).level
+            pool = budget.card_bytes if one_card else budget.bytes_for(size, layout_of)
+            fit = compute_fit(size, pool).level
         rows.append(FormatRow(fmt, fmt is model.format, engine, size, fit, missing))
     return rows
 

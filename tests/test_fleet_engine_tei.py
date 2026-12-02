@@ -39,14 +39,17 @@ from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.host_caps import HostCaps, collect
 from lilbee.providers.fleet.memory_types import MemoryKind, MemoryRequest
 from lilbee.providers.fleet.model_memory import ENCODER_RUNTIME_BYTES, UNKNOWN_SIZE_RESERVE_BYTES
+from lilbee.providers.fleet.placement import ModelPlacementInput, Placement, plan_placement
 from lilbee.providers.roles import RoleTarget, WorkerRole
 from lilbee.providers.truncation import note_truncated, truncation_scope
-from tests._safetensors import safetensors_bytes
+from tests._safetensors import safetensors_bytes, safetensors_mixed_bytes
 from tests._stated_sizes import state_size
 
 FIXTURES = Path(__file__).parent / "conformance" / "fixtures" / "engines"
 L4 = ("NVIDIA L4", (8, 9))
 GTX = ("NVIDIA GeForce GTX 1070 Ti", (6, 1))
+T4 = ("Tesla T4", (7, 5))
+A100 = ("A100", (8, 0))
 
 
 def _caps(
@@ -339,13 +342,29 @@ def test_a_cuda_build_keeps_the_weights_plus_allowance_charge_for_a_large_vocabu
     )
 
 
-def test_a_cuda_build_holds_float32_weights_as_float16(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("gpu", [L4, A100], ids=["sm89", "sm80"])
+@pytest.mark.parametrize(
+    ("data_bytes", "config", "halved"),
+    [
+        ({"F32": 3_000}, {}, 1_500),
+        ({"F32": 3_000}, {"torch_dtype": "float16"}, 1_500),
+        ({"F16": 3_000}, {"torch_dtype": "float32"}, 0),
+        ({"F32": 2_000, "F16": 1_000}, {}, 1_000),
+    ],
+    ids=["f32-no-dtype", "f32-float16-config", "f16-float32-config", "mixed"],
+)
+def test_a_newer_cuda_build_holds_the_float32_bytes_of_the_header_as_float16(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    gpu: tuple[str, tuple[int, int]],
+    data_bytes: dict[str, int],
+    config: dict[str, Any],
+    halved: int,
 ) -> None:
-    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=L4))
-    folder = _encoder_folder(tmp_path, 4_000, "float32")
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    folder, size = _mixed_encoder_folder(tmp_path, data_bytes, config)
     assert TEI.estimate_memory(_encoder_request(folder)).device_bytes == (
-        2_000 + ENCODER_RUNTIME_BYTES
+        size - halved + ENCODER_RUNTIME_BYTES
     )
 
 
@@ -357,6 +376,185 @@ def test_a_cuda_build_leaves_bfloat16_weights_whole(
     assert TEI.estimate_memory(_encoder_request(folder)).device_bytes == (
         4_000 + ENCODER_RUNTIME_BYTES
     )
+
+
+def _mixed_encoder_folder(
+    root: Path, data_bytes: dict[str, int], config: dict[str, Any] | None
+) -> tuple[Path, int]:
+    """A folder whose one weight file holds a tensor per dtype; also the file's size."""
+    folder = root / "mixed-encoder"
+    folder.mkdir()
+    blob = safetensors_mixed_bytes(data_bytes)
+    (folder / "model.safetensors").write_bytes(blob)
+    (folder / "config.json").write_text(json.dumps(config or {}), encoding="utf-8")
+    return folder, len(blob)
+
+
+@pytest.mark.parametrize(
+    ("data_bytes", "config", "doubled"),
+    [
+        ({"F16": 3_000}, {}, 3_000),
+        ({"BF16": 3_000}, {}, 3_000),
+        ({"F32": 3_000}, {}, 0),
+        ({"F16": 3_000}, {"torch_dtype": "float32"}, 3_000),
+        ({"BF16": 3_000}, {"dtype": "float32"}, 3_000),
+        ({"F32": 3_000}, {"torch_dtype": "float16"}, 0),
+        ({"F16": 1_000, "BF16": 500, "F32": 2_000, "I64": 100}, {}, 1_500),
+        ({"F16": 1_000, "F32": 2_000}, {"torch_dtype": "float32"}, 1_000),
+    ],
+    ids=[
+        "f16-no-dtype",
+        "bf16-no-dtype",
+        "f32-no-dtype",
+        "f16-under-a-float32-config",
+        "bf16-under-a-float32-config",
+        "f32-under-a-float16-config",
+        "mixed-no-dtype",
+        "mixed-float32-config",
+    ],
+)
+def test_a_turing_build_doubles_the_half_precision_bytes_in_the_header(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    data_bytes: dict[str, int],
+    config: dict[str, Any],
+    doubled: int,
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=T4))
+    folder, size = _mixed_encoder_folder(tmp_path, data_bytes, config)
+    assert TEI.estimate_memory(_encoder_request(folder)).device_bytes == (
+        size + doubled + ENCODER_RUNTIME_BYTES
+    )
+
+
+def _vocabulary_charge(file_bytes: int) -> int:
+    return file_bytes * 5 // 4 + 1280 * _MIB
+
+
+@pytest.mark.parametrize(
+    "gpu", [T4, L4, A100], ids=["sm75-float32", "sm89-float16", "sm80-float16"]
+)
+@pytest.mark.parametrize("dtype", ["F16", "BF16", "F32"])
+def test_a_cpu_role_on_a_cuda_build_is_charged_as_a_cpu_launch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    gpu: tuple[str, tuple[int, int]],
+    dtype: str,
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    folder, size = _mixed_encoder_folder(tmp_path, {dtype: 3_000}, {})
+    request = dataclasses.replace(_encoder_request(folder), on_cpu=True)
+    estimate = TEI.estimate_memory(request)
+    assert estimate.device_bytes == estimate.shared_bytes == _vocabulary_charge(size)
+
+
+@pytest.mark.parametrize("gpu", [T4, L4], ids=["sm75", "sm89"])
+def test_a_gpu_role_on_a_cuda_build_keeps_its_cuda_charge_beside_a_cpu_role(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gpu: tuple[str, tuple[int, int]]
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    folder, size = _mixed_encoder_folder(tmp_path, {"F16": 3_000}, {})
+    on_gpu = TEI.estimate_memory(_encoder_request(folder)).device_bytes
+    on_cpu = TEI.estimate_memory(
+        dataclasses.replace(_encoder_request(folder), on_cpu=True)
+    ).device_bytes
+    doubled = 3_000 if gpu is T4 else 0
+    assert on_gpu == size + doubled + ENCODER_RUNTIME_BYTES
+    assert on_cpu == _vocabulary_charge(size)
+    assert on_gpu != on_cpu
+
+
+@pytest.mark.parametrize("gpu", [L4, A100], ids=["sm89", "sm80"])
+def test_a_newer_cuda_build_keeps_the_stored_size_of_a_half_precision_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gpu: tuple[str, tuple[int, int]]
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    folder, size = _mixed_encoder_folder(tmp_path, {"F16": 3_000, "BF16": 500}, {})
+    assert TEI.estimate_memory(_encoder_request(folder)).device_bytes == (
+        size + ENCODER_RUNTIME_BYTES
+    )
+
+
+@pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
+@pytest.mark.parametrize(
+    ("gpu", "flags"),
+    [(T4, ["float32"]), (("GeForce RTX 2080", (7, 5)), ["float32"]), (A100, []), (None, [])],
+    ids=["t4", "rtx2080", "a100", "no-gpu"],
+)
+def test_the_planner_launch_for_a_role_carries_the_dtype_of_the_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, role: WorkerRole, gpu, flags: list[str]
+) -> None:
+    from lilbee.providers.fleet import planning
+
+    caps = _caps(gpu=gpu) if gpu else _caps()
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: caps)
+    monkeypatch.setattr(
+        type(TEI), "binary", lambda _self: Path("/engines/bin/text-embeddings-router")
+    )
+    folder = _encoder_folder(tmp_path, 64, None)
+    argv = planning.build_single_role_launch(role, folder, engine=TEI).argv
+    assert [argv[i + 1] for i, word in enumerate(argv[:-1]) if word == "--dtype"] == flags
+
+
+@pytest.mark.parametrize(
+    ("target", "cuda_charge"),
+    [(RoleTarget.GPU, True), (RoleTarget.CPU, False)],
+    ids=["gpu-role", "cpu-role"],
+)
+def test_the_planner_charges_a_cpu_role_on_a_turing_host_as_a_cpu_launch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: RoleTarget, cuda_charge: bool
+) -> None:
+    from lilbee.providers.fleet import planning
+
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=T4))
+    monkeypatch.setattr(
+        type(TEI), "binary", lambda _self: Path("/engines/bin/text-embeddings-router")
+    )
+    monkeypatch.setattr(planning, "_runnable_target", lambda _engine, _wanted: target)
+    folder, size = _mixed_encoder_folder(tmp_path, {"F16": 3_000}, {})
+    launch = planning.build_single_role_launch(WorkerRole.EMBED, folder, engine=TEI)
+    expected = size + 3_000 + ENCODER_RUNTIME_BYTES if cuda_charge else _vocabulary_charge(size)
+    assert launch.est_vram_bytes == expected
+
+
+def _small_card_roles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, refuse_oversize: bool
+) -> Placement:
+    """The planner's answer for a float32 embedder and reranker on one 4 GiB Turing card."""
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=T4))
+    folder = _sparse_encoder_folder(tmp_path, 2300, 250_002, "float32")
+    charge = TEI.estimate_memory(_encoder_request(folder)).device_bytes
+    models = [
+        ModelPlacementInput(role, charge, kind=MemoryKind.FIXED_RESERVE)
+        for role in (WorkerRole.EMBED, WorkerRole.RERANK)
+    ]
+
+    def no_split(role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+        raise AssertionError("a fixed reserve is never split")
+
+    return plan_placement(
+        models, [(0, 4096 * _MIB)], estimate_peak=no_split, refuse_oversize=refuse_oversize
+    )
+
+
+@pytest.mark.usefixtures("stated_sizes")
+def test_two_float32_encoders_that_do_not_share_a_4_gib_card_load_one_tight(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    plan = _small_card_roles(monkeypatch, tmp_path, refuse_oversize=False)
+    assert {inst.role for inst in plan.instances} == {WorkerRole.EMBED, WorkerRole.RERANK}
+    assert len(plan.tight_roles) == 1
+    assert plan.unplaceable_roles == ()
+
+
+@pytest.mark.usefixtures("stated_sizes")
+def test_two_float32_encoders_beyond_a_4_gib_card_leave_one_unplaced_when_oversize_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    plan = _small_card_roles(monkeypatch, tmp_path, refuse_oversize=True)
+    assert len(plan.instances) == 1
+    assert len(plan.unplaceable_roles) == 1
+    assert plan.instances[0].role not in plan.unplaceable_roles
 
 
 def test_a_metal_build_is_charged_by_vocabulary_like_a_cpu_build(
@@ -478,7 +676,7 @@ def test_other_probes_of_the_adapter_answer_without_a_server(tmp_path: Path) -> 
     assert TEI.supports_architecture("bert")
     assert TEI.model_meta(tmp_path) is None
     assert TEI.assert_loadable("org/repo", "file", None) is None
-    assert TEI.runtime_env() == {}
+    assert TEI.runtime_env(Path("/b/server")) == {}
     assert not TEI.check_readback(tmp_path)
     assert not TEI.supports_fit_target(tmp_path)
     assert not TEI.supports_shared_kv(tmp_path)
@@ -680,6 +878,52 @@ def test_the_launch_argv_keeps_the_default_truncation_for_long_inputs(tmp_path: 
     argv = TEI.launch_argv(TEI.role_spec(WorkerRole.EMBED, None, None), request)
     assert "--auto-truncate" not in argv
     assert not any(a.startswith("--auto-truncate=") for a in argv)
+
+
+def _dtype_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gpu, role: WorkerRole, target: RoleTarget
+) -> list[str]:
+    """The values that follow each `--dtype` in the launch command."""
+    monkeypatch.setattr(
+        "lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu) if gpu else _caps()
+    )
+    request = LaunchRequest(
+        binary=tmp_path / "router",
+        model_path=tmp_path / "model",
+        devices=(0,),
+        n_gpu_layers=0,
+        slots=1,
+        ctx_per_slot=512,
+        target=target,
+    )
+    argv = TEI.launch_argv(TEI.role_spec(role, None, None), request)
+    return [argv[i + 1] for i, word in enumerate(argv[:-1]) if word == "--dtype"]
+
+
+@pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
+def test_a_turing_build_launches_with_float32_for_embed_and_rerank(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, role: WorkerRole
+) -> None:
+    assert _dtype_flags(tmp_path, monkeypatch, T4, role, RoleTarget.GPU) == ["float32"]
+
+
+@pytest.mark.parametrize("compute", [(8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)])
+def test_a_build_for_compute_8_or_newer_launches_with_no_dtype(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, compute: tuple[int, int]
+) -> None:
+    flags = _dtype_flags(tmp_path, monkeypatch, ("GPU", compute), WorkerRole.RERANK, RoleTarget.GPU)
+    assert flags == []
+
+
+@pytest.mark.parametrize(
+    ("gpu", "target"),
+    [(None, RoleTarget.CPU), (GTX, RoleTarget.GPU), (T4, RoleTarget.CPU)],
+    ids=["no-gpu", "pascal-cpu-build", "turing-host-cpu-target"],
+)
+def test_a_cpu_build_and_a_cpu_target_launch_with_no_dtype(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gpu, target: RoleTarget
+) -> None:
+    assert _dtype_flags(tmp_path, monkeypatch, gpu, WorkerRole.RERANK, target) == []
 
 
 def test_an_unreadable_platform_stands_and_is_never_auto_selected() -> None:
@@ -2135,3 +2379,71 @@ def test_a_finished_request_clears_its_slot() -> None:
     assert client._single_flight(("k",), lambda: 1) == 1
     assert client._single_flight(("k",), lambda: 2) == 2
     assert client._flights == {}
+
+
+def _pull_cases() -> list[Any]:
+    """Each build with the charge of a 3000-byte repo: one F16 tensor, one F32 tensor."""
+    runtime = ENCODER_RUNTIME_BYTES
+    vocabulary = _vocabulary_charge(3_000)
+    return [
+        pytest.param(T4, "F16", 1_500, 6_000 + runtime, id="sm75-f16"),
+        pytest.param(T4, "F32", 750, 3_000 + runtime, id="sm75-f32"),
+        pytest.param(A100, "F16", 1_500, 3_000 + runtime, id="sm80-f16"),
+        pytest.param(L4, "F32", 750, 1_500 + runtime, id="sm89-f32"),
+        pytest.param(None, "F16", 1_500, vocabulary, id="cpu-build-f16"),
+        pytest.param(None, "F32", 750, vocabulary, id="cpu-build-f32"),
+    ]
+
+
+@pytest.mark.parametrize(("gpu", "dtype", "count", "charge"), _pull_cases())
+def test_the_pull_time_estimate_is_the_gpu_launch_charge_of_the_hub_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    gpu: tuple[str, tuple[int, int]] | None,
+    dtype: str,
+    count: int,
+    charge: int,
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    estimate = TEI.estimate_pull_memory({dtype: count}, {})
+    assert (estimate.device_bytes, estimate.size_known) == (charge, True)
+
+
+@pytest.mark.parametrize("gpu", [T4, L4, None], ids=["sm75", "sm89", "cpu-build"])
+@pytest.mark.parametrize("dtype", ["F16", "BF16", "F32"])
+def test_the_pull_time_estimate_matches_the_launch_of_the_same_weights(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    gpu: tuple[str, tuple[int, int]] | None,
+    dtype: str,
+) -> None:
+    """The Hub counts and the installed header describe the same weights: one charge."""
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=gpu))
+    folder, size = _mixed_encoder_folder(tmp_path, {dtype: 4_000}, {})
+    header_bytes = size - 4_000
+    launch = TEI.estimate_memory(_encoder_request(folder)).device_bytes
+    width = 4 if dtype == "F32" else 2
+    pull = TEI.estimate_pull_memory({dtype: 4_000 // width}, {}).device_bytes
+    if gpu is None:
+        assert pull == _vocabulary_charge(4_000)
+        assert launch == _vocabulary_charge(size)
+    else:
+        assert launch - pull == header_bytes
+
+
+def test_the_pull_time_estimate_reads_the_vocabulary_of_the_config_on_a_cpu_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps())
+    small = TEI.estimate_pull_memory({"F16": 1_500}, {"vocab_size": 30_000})
+    large = TEI.estimate_pull_memory({"F16": 1_500}, {"vocab_size": 250_000})
+    assert small.device_bytes == 3_000 * 3 // 2 + 64 * _MIB
+    assert large.device_bytes == _vocabulary_charge(3_000)
+
+
+@pytest.mark.parametrize("counts", [{}, {"F16": -1}, {"F16": 0}], ids=["empty", "negative", "zero"])
+def test_the_pull_time_estimate_is_the_unknown_size_reserve_without_tensor_counts(
+    monkeypatch: pytest.MonkeyPatch, counts: dict[str, int]
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=T4))
+    estimate = TEI.estimate_pull_memory(counts, {})
+    assert (estimate.device_bytes, estimate.size_known) == (UNKNOWN_SIZE_RESERVE_BYTES, False)

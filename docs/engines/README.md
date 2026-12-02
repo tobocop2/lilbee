@@ -53,7 +53,10 @@ OpenSSL Toolkit (http://www.openssl.org/) and cryptographic software written by 
 
 TEI (text-embeddings-inference) serves embed and rerank only. On Linux x86_64 it
 uses CUDA on a card of compute capability 7.5 or newer with a driver that offers CUDA 12.8,
-and the CPU on other hosts. TEI does not run on Windows.
+and the CPU on other hosts.
+On a Turing card (compute capability 7.5, for example a T4) TEI runs in float32. It holds
+a float32 model in full, not as float16.
+TEI does not run on Windows.
 
 mlx (mlx-lm) needs Apple Silicon and macOS 14 or newer. It serves chat, embed and rerank.
 Chat runs on mlx-lm's server. Embed and rerank run on lilbee's own server in the same pack,

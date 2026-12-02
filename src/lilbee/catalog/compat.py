@@ -86,7 +86,8 @@ class LayoutProbes:
     """Expert layouts of GGUF files, from the client cache or at most *cap* header probes.
 
     No probe starts after *deadline_s*. A file that is not read, or is not a concrete
-    GGUF file name, reads UNKNOWN. A readable layout is cached per repo and file name.
+    GGUF file name, reads UNKNOWN. Every layout read, an unreadable one too, is cached per
+    repo and file name.
     """
 
     def __init__(
@@ -111,8 +112,7 @@ class LayoutProbes:
         if not self._take_probe():
             return ExpertLayout.UNKNOWN
         layout = header_layout(file_header(repo, filename))
-        if layout is not ExpertLayout.UNKNOWN:
-            self._hf_client.cache_layout(repo, filename, layout)
+        self._hf_client.cache_layout(repo, filename, layout)
         return layout
 
     def of_model(self, model: CatalogModel) -> ExpertLayout:

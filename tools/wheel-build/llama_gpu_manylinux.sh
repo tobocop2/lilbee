@@ -81,6 +81,8 @@ REPO
     backend_args=(-DGGML_HIP=ON -DGGML_VULKAN=OFF "-DGPU_TARGETS=${rocm_targets}"
       "-DCMAKE_HIP_COMPILER=${ROCM_PATH}/lib/llvm/bin/clang++"
       "-DCMAKE_HIP_FLAGS=--gcc-install-dir=${gcc13_dir}")
+    # The hipBLAS that the bundle step builds from source reads the same headers.
+    export HIPBLAS_CXX_FLAGS="--gcc-install-dir=${gcc13_dir}"
     ;;
   openvino)
     # shellcheck source=/dev/null

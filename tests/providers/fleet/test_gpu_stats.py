@@ -85,7 +85,7 @@ def test_live_util_and_temp_merged() -> None:
     live = {0: _sample(0, util=72, temp=61)}
     with patch("lilbee.providers.fleet.gpu_stats.resolve_backend") as mock_resolve:
         mock_resolve.return_value.sample.return_value = live
-        result = probe_gpu_stats(_CUDA[:1])
+        result = probe_gpu_stats(_ROCM)
     assert result[0].utilization_pct == 72
     assert result[0].temperature_c == 61
 
@@ -126,11 +126,16 @@ def test_result_sorted_by_index() -> None:
 
 
 def test_dispatch_once_per_backend() -> None:
-    """Two CUDA devices dispatch one sample() call, not two."""
+    """Two ROCm devices dispatch one sample() call, not two."""
     live = {0: _sample(0, util=30), 1: _sample(1, util=50)}
     with patch("lilbee.providers.fleet.gpu_stats.resolve_backend") as mock_resolve:
         mock_resolve.return_value.sample.return_value = live
-        probe_gpu_stats(_CUDA)
+        probe_gpu_stats(
+            (
+                FleetDevice("ROCm", 0, "AMD RX 7900", 16 * 1024 * MIB, 14 * 1024 * MIB),
+                FleetDevice("ROCm", 1, "AMD RX 7900", 16 * 1024 * MIB, 14 * 1024 * MIB),
+            )
+        )
         assert mock_resolve.return_value.sample.call_count == 1
 
 
@@ -139,7 +144,7 @@ def test_index_from_backend_not_in_devices_is_ignored() -> None:
     live = {0: _sample(0), 99: _sample(99)}
     with patch("lilbee.providers.fleet.gpu_stats.resolve_backend") as mock_resolve:
         mock_resolve.return_value.sample.return_value = live
-        result = probe_gpu_stats(_CUDA[:1])
+        result = probe_gpu_stats(_ROCM)
     assert 99 not in result
     assert result[0].utilization_pct == 50
 

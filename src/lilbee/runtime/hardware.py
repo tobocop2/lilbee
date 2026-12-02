@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from cachetools import TTLCache, cached
 from pydantic import BaseModel
@@ -15,13 +15,16 @@ from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import CatalogModel, ModelFamily
 from lilbee.core.config import cfg
 
+if TYPE_CHECKING:
+    from lilbee.providers.model_cache import CardMemory
+
 _BYTES_PER_GB = 1024**3
 _FITS_HEADROOM_BYTES = 1 * _BYTES_PER_GB
 _MEMORY_PROBE_TTL_S = 60.0
 
 # The probe is an nvidia-smi subprocess; the catalog stamps a fit
 # chip on every page, so repeated requests share one probe per fraction.
-_available_memory_cache: TTLCache[Any, int] = TTLCache(maxsize=8, ttl=_MEMORY_PROBE_TTL_S)
+_available_memory_cache: TTLCache[Any, CardMemory] = TTLCache(maxsize=8, ttl=_MEMORY_PROBE_TTL_S)
 _available_memory_lock = threading.Lock()
 
 
@@ -61,33 +64,6 @@ def compute_fit(model_size_bytes: int, available_bytes: int) -> FitChip:
     return FitChip(level=level, headroom_gb=headroom_gb)
 
 
-@dataclass(frozen=True)
-class FitBudget:
-    """The device memory a model may use, and the system RAM that expert offload adds to it."""
-
-    device_bytes: int
-    offload_headroom_bytes: int = 0
-
-    def needs_layout(self, size_bytes: int) -> bool:
-        """True when the expert layout can change the answer for a model of *size_bytes*.
-
-        A model that fits the card with room to spare, or does not fit even with the
-        offload headroom, reads the same for every layout.
-        """
-        return (
-            self.offload_headroom_bytes > 0
-            and self.device_bytes - size_bytes < _FITS_HEADROOM_BYTES
-            and size_bytes <= self.device_bytes + self.offload_headroom_bytes
-        )
-
-    def bytes_for(self, size_bytes: int, layout_of: Callable[[], ExpertLayout]) -> int:
-        """The budget for a model of *size_bytes*; the layout decides only where it matters."""
-        full = self.device_bytes + self.offload_headroom_bytes
-        if self.needs_layout(size_bytes) and layout_of() is not ExpertLayout.SPARSE:
-            return self.device_bytes
-        return full
-
-
 def size_bytes_of(size_gb: float) -> int:
     """The whole bytes in a footprint of *size_gb*."""
     return int(size_gb * _BYTES_PER_GB)
@@ -96,19 +72,26 @@ def size_bytes_of(size_gb: float) -> int:
 def chip_for_size(
     size_gb: float, budget: FitBudget | None, layout_of: Callable[[], ExpertLayout]
 ) -> FitChip | None:
-    """Fit chip for a *size_gb* footprint, or None when it cannot be measured."""
+    """Fit chip for a *size_gb* footprint, or None when it cannot be measured.
+
+    The chip shows the room left, so it reads the layout at every size.
+    """
     if budget is None or size_gb <= 0:
         return None
-    size_bytes = size_bytes_of(size_gb)
-    return compute_fit(size_bytes, budget.bytes_for(size_bytes, layout_of))
+    return compute_fit(size_bytes_of(size_gb), budget.pool_for(False, layout_of))
 
 
 def fit_for_size(
     size_gb: float, budget: FitBudget | None, layout_of: Callable[[], ExpertLayout]
 ) -> FitLevel | None:
-    """Fit level for a *size_gb* footprint, or None when it cannot be measured."""
-    chip = chip_for_size(size_gb, budget, layout_of)
-    return None if chip is None else chip.level
+    """Fit level for a *size_gb* footprint, or None when it cannot be measured.
+
+    The layout is read only where it can change the level.
+    """
+    if budget is None or size_gb <= 0:
+        return None
+    size_bytes = size_bytes_of(size_gb)
+    return compute_fit(size_bytes, budget.bytes_for(size_bytes, layout_of)).level
 
 
 def make_fit_filter(
@@ -166,31 +149,86 @@ def make_fit_warmup(
     return warm
 
 
-def available_memory_for_fit() -> FitBudget | None:
-    """The fit budget after ``cfg.gpu_memory_fraction``, or None on probe failure.
+@dataclass(frozen=True)
+class FitBudget:
+    """The memory a model may use: every card, the largest card, and the RAM expert offload adds.
 
-    Sums every GPU's memory (``total=True``) because lilbee tensor-splits a model
-    too large for one card across the whole fleet; sizing the fit chip against a
-    single card would wrongly mark a runnable split model "won't run". The actual
-    per-card placement is decided precisely by the fleet planner at load time.
+    Neither card figure holds the offload headroom. ``pool`` is the only place that adds it.
+    """
 
-    Single entry point so the TUI and the HTTP catalog handler classify fit
-    against the same number; otherwise the same model would chip differently in
-    each surface.
+    fleet_bytes: int
+    card_bytes: int
+    offload_headroom_bytes: int = 0
+
+    def pool(self, one_card: bool, layout: ExpertLayout) -> int:
+        """The bytes a model may use.
+
+        An engine that runs a model on one card never offloads experts, so it gets the card
+        alone. Any other engine gets every card, plus the offload headroom only when the GGUF
+        header names experts. A model whose layout is unknown reads as dense.
+        """
+        if one_card:
+            return self.card_bytes
+        if layout is ExpertLayout.SPARSE:
+            return self.fleet_bytes + self.offload_headroom_bytes
+        return self.fleet_bytes
+
+    def pool_for(self, one_card: bool, layout_of: Callable[[], ExpertLayout]) -> int:
+        """The bytes a model may use, asking *layout_of* only when the headroom can count."""
+        if one_card or not self.offload_headroom_bytes:
+            return self.pool(one_card, ExpertLayout.UNKNOWN)
+        return self.pool(False, layout_of())
+
+    def needs_layout(self, size_bytes: int) -> bool:
+        """True when the expert layout can change the fit level of a model of *size_bytes*.
+
+        A model that fits the cards with room to spare, or does not fit even with the
+        offload headroom, reads the same level for every layout.
+        """
+        return (
+            self.offload_headroom_bytes > 0
+            and self.fleet_bytes - size_bytes < _FITS_HEADROOM_BYTES
+            and size_bytes <= self.fleet_bytes + self.offload_headroom_bytes
+        )
+
+    def bytes_for(self, size_bytes: int, layout_of: Callable[[], ExpertLayout]) -> int:
+        """The bytes that give a model of *size_bytes* its fit level.
+
+        The layout is read only where it can change that level.
+        """
+        if self.needs_layout(size_bytes):
+            return self.pool_for(False, layout_of)
+        return self.fleet_bytes + self.offload_headroom_bytes
+
+
+def fit_budget() -> FitBudget | None:
+    """Memory available to a model after ``cfg.gpu_memory_fraction``, or None on probe failure.
+
+    A model that an engine splits across cards is sized against every card together; a
+    model that an engine runs on one card is sized against the largest card. The engine
+    of the model picks the figure, and the fleet planner decides the exact placement at
+    load time.
+
+    Single entry point so the TUI, the HTTP catalog handler and MCP classify fit against the
+    same numbers; otherwise the same model would chip differently in each surface.
     """
     try:
-        budget = _probe_available_memory(cfg.gpu_memory_fraction)
+        memory = _probe_available_memory(cfg.gpu_memory_fraction)
     except Exception:
         return None
-    return FitBudget(device_bytes=budget, offload_headroom_bytes=_expert_offload_headroom())
+    return FitBudget(
+        fleet_bytes=memory.fleet,
+        card_bytes=memory.largest_card,
+        offload_headroom_bytes=_expert_offload_headroom(),
+    )
 
 
 @cached(_available_memory_cache, lock=_available_memory_lock)
-def _probe_available_memory(fraction: float) -> int:
-    """Whole-fleet memory budget after *fraction*, one probe per fraction per TTL."""
-    from lilbee.providers.model_cache import get_available_memory
+def _probe_available_memory(fraction: float) -> CardMemory:
+    """Fleet and largest-card memory after *fraction*, one probe per fraction per TTL."""
+    from lilbee.providers.model_cache import get_card_memory
 
-    return get_available_memory(fraction, total=True)
+    return get_card_memory(fraction)
 
 
 def _expert_offload_headroom() -> int:
@@ -201,7 +239,8 @@ def _expert_offload_headroom() -> int:
     be told otherwise. Zero unless the budget really is device memory: every
     other path (Apple unified memory, a non-NVIDIA or CPU-only host) already
     reports system RAM, and adding it twice would invent capacity. Zero too for a
-    non-positive ``n_cpu_moe``, which offloads nothing.
+    non-positive ``n_cpu_moe``, which offloads nothing. A row counts this room only when
+    its GGUF header names experts; the planner sizes the real placement at load time.
 
     Scaled from installed RAM, not from what is free this instant, to match the
     capacity basis of the VRAM budget it is added to. Mixing the two made a

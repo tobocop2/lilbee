@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import httpx
 import httpx2
+from cachetools import TTLCache
 from huggingface_hub import HfApi, ModelInfo, hf_hub_url
 from huggingface_hub.hf_api import RepoSibling
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
@@ -51,6 +52,9 @@ _HF_TOKEN_ENV = ("LILBEE_HF_TOKEN", "HF_TOKEN")
 # the final download failure with a clear message, so per-attempt warnings
 # are noise.
 _HUB_RESUME_TEXT = "Trying to resume download"
+# Seconds an expert layout read from a GGUF header stays cached, unreadable answers too.
+_LAYOUT_TTL_S = 600
+_LAYOUT_CACHE_SIZE = 512
 
 _HF_SUPPRESS_SUBSTRINGS = (
     "unauthenticated requests to the HF Hub",
@@ -269,7 +273,9 @@ def repo_has_mmproj(hf_repo: str) -> bool:
 
     from lilbee.catalog.refs import DEFAULT_MMPROJ_PATTERN
 
-    siblings = HfApi(token=hf_token()).model_info(hf_repo).siblings or []
+    siblings = (
+        HfApi(token=hf_token()).model_info(hf_repo, timeout=DEFAULT_TIMEOUT).siblings or []
+    )
     return any(fnmatch.fnmatch(s.rfilename, DEFAULT_MMPROJ_PATTERN) for s in siblings)
 
 
@@ -290,7 +296,9 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
     caller reaches the unknown-size reserve instead of an error.
     """
     try:
-        info = HfApi().model_info(repo, expand=["safetensors"], token=token)
+        info = HfApi().model_info(
+            repo, expand=["safetensors"], token=token, timeout=DEFAULT_TIMEOUT
+        )
         counts = info.safetensors.parameters if info.safetensors else {}
         return {str(dtype): count for dtype, count in counts.items()}
     except HUB_READ_ERRORS as exc:
@@ -375,7 +383,9 @@ class HfClient:
         self._cache: dict[str, tuple[float, HfPage]] = {}
         self._cache_lock = threading.Lock()
         self._arch_cache: dict[str, str] = {}
-        self._layout_cache: dict[tuple[str, str], ExpertLayout] = {}
+        self._layout_cache: TTLCache[tuple[str, str], ExpertLayout] = TTLCache(
+            maxsize=_LAYOUT_CACHE_SIZE, ttl=_LAYOUT_TTL_S
+        )
         self._engine_cache: dict[str, tuple[float, list[CatalogModel]]] = {}
         # A source that never warned reads as -inf, not 0.0: on a freshly booted machine
         # ``time.monotonic()`` can be smaller than the window, which would push the first
@@ -392,11 +402,13 @@ class HfClient:
 
     def get_cached_layout(self, repo: str, filename: str) -> ExpertLayout | None:
         """The cached expert layout of *filename* in *repo*, or None if not cached."""
-        return self._layout_cache.get((repo, filename))
+        with self._cache_lock:
+            return self._layout_cache.get((repo, filename))
 
     def cache_layout(self, repo: str, filename: str, layout: ExpertLayout) -> None:
-        """Record the expert *layout* of *filename* in *repo*."""
-        self._layout_cache[(repo, filename)] = layout
+        """Record the expert *layout* of *filename* in *repo* for ten minutes."""
+        with self._cache_lock:
+            self._layout_cache[(repo, filename)] = layout
 
     def _page_engine(self, fmt: ModelFormat) -> EngineAdapter | None:
         """The engine for the verdict on a page: only GGUF rows get one.
