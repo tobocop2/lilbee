@@ -65,7 +65,7 @@ from lilbee.providers.fleet.contract import (
     decoded_launches,
     vision_slots_cover,
 )
-from lilbee.providers.fleet.engines.base import EngineAdapter
+from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile
 from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.gpu_env import (
@@ -751,6 +751,24 @@ def _retry_on_other_replica(
         retry.release()
 
 
+def _file_sampling_of(
+    profile: RequestProfile, role: WorkerRole, launch: InstanceLaunch
+) -> dict[str, float | int]:
+    """The model file's sampling values, for a chat engine that does not apply them itself.
+
+    Read once when the client is built, so a request never reads the header.
+    """
+    if role is not WorkerRole.CHAT or profile.applies_file_sampling:
+        return {}
+    from lilbee.providers.engine_params import resolve_model_path
+    from lilbee.providers.gguf_meta import file_sampling_options, read_gguf_metadata
+
+    try:
+        return file_sampling_options(read_gguf_metadata(resolve_model_path(launch.model)))
+    except ProviderError:
+        return {}
+
+
 def _output_log_of(engine: EngineAdapter, launch: InstanceLaunch, swap_log: Path) -> Path:
     """The file with *launch*'s engine output: its own log, else the group's llama-swap log.
 
@@ -955,11 +973,11 @@ def _tell_listeners(listeners: tuple[Callable[[WorkerRole], None], ...], role: W
 
 
 @functools.lru_cache(maxsize=32)
-def _supports_tools_cached(path_str: str, _mtime_ns: int) -> bool:
-    """Memoised tool-template probe keyed on the GGUF's path + mtime.
+def _supports_tools_cached(path_str: str, _mtime_ns: int, _size: int) -> bool:
+    """Memoised tool-template probe keyed on the GGUF's path, mtime and size.
 
-    The mtime arg participates in the cache key only; a re-quantised file at the
-    same path invalidates automatically because its mtime changes.
+    The mtime and size args participate in the cache key only; a re-quantised file at
+    the same path invalidates automatically because its mtime or size changes.
     """
     from lilbee.providers.gguf_meta import read_gguf_metadata
 
@@ -2331,6 +2349,7 @@ class FleetProvider:
                     engine_log=_output_log_of(engine, launch, swap.log_path),
                     model_ref=launch.model,
                     profile=profile,
+                    file_sampling=_file_sampling_of(profile, role, launch),
                     load=functools.partial(load_role, role),
                 )
                 for launch in role_launches
@@ -3389,9 +3408,9 @@ class FleetProvider:
 
         The server parses native tool calls via ``--jinja``; a template that
         declares tools is the signal that the model was trained to emit them.
-        Cached on ``(path, mtime)`` so a tool-bearing chat doesn't re-read the
+        Cached on ``(path, mtime, size)`` so a tool-bearing chat doesn't re-read the
         GGUF header each request; a re-quantised file at the same path
-        invalidates because its mtime changes. A model folder has no GGUF
+        invalidates because its mtime or size changes. A model folder has no GGUF
         header, so it passes to its engine, and raises ``NoEngineError`` when
         no installed engine loads it.
         """
@@ -3406,10 +3425,11 @@ class FleetProvider:
             self._adopt_engine(WorkerRole.CHAT)
             return True
         try:
-            mtime_ns = path.stat().st_mtime_ns
+            stat = path.stat()
+            mtime_ns, size = stat.st_mtime_ns, stat.st_size
         except OSError:
-            mtime_ns = 0
-        return _supports_tools_cached(str(path), mtime_ns)
+            mtime_ns = size = 0
+        return _supports_tools_cached(str(path), mtime_ns, size)
 
     def warm_up_pool(self) -> None:
         """Pre-load every configured role off the caller's thread (idempotent).

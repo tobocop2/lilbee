@@ -657,7 +657,8 @@ def _build_stamps(root: Path, engine: os.DirEntry[str]) -> list[tuple[str, int, 
         if build.name.startswith("."):
             continue
         try:
-            info = build.stat(follow_symlinks=False)
+            # A listing entry's own stat is cached from the listing on Windows and has no inode.
+            info = os.lstat(root / engine.name / build.name)
         except OSError:
             continue
         found.append((f"{engine.name}/{build.name}", info.st_ino, info.st_mtime_ns))

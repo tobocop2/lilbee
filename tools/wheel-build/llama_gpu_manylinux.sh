@@ -10,7 +10,7 @@
 #   OWNER                         uid:gid that owns the files left behind
 #   LICENSE_DIR                   rocm and openvino: where the runtime licence texts go
 # Writes BIN_DIR/* and, for rocm, LICENSE_DIR/LICENSE-ROCm-*; for openvino,
-# LICENSE_DIR/LICENSE-OpenVINO-Apache-2.0, LICENSE-oneTBB, LICENSE-ocl-icd and THIRD-PARTY/openvino/.
+# LICENSE_DIR/LICENSE-OpenVINO-Apache-2.0, LICENSE-oneTBB, LICENSE-hwloc, LICENSE-ocl-icd and THIRD-PARTY/openvino/.
 #
 # Every build uses GGML_BACKEND_DL and CPU_ALL_VARIANTS with OpenMP off, as the CPU pack does.
 # The Vulkan loader and the six ROCm host libraries (see assert_rocm_host_libs.sh) stay with
@@ -110,6 +110,8 @@ REPO
     ov_tbb_licence=/tmp/onetbb-LICENSE.txt
     fetch_checked "${ONETBB_NOTICE_URL}" "${ONETBB_NOTICE_SHA256}" "${ov_tbb_notice}"
     fetch_checked "${ONETBB_LICENSE_URL}" "${ONETBB_LICENSE_SHA256}" "${ov_tbb_licence}"
+    ov_hwloc_licence=/tmp/hwloc-COPYING.txt
+    fetch_checked "${HWLOC_LICENSE_URL}" "${HWLOC_LICENSE_SHA256}" "${ov_hwloc_licence}"
     export OpenVINO_DIR="${ov_root}/cmake"
     export TBB_DIR="${ov_root}/cmake"
     backend_args=(-DGGML_OPENVINO=ON -DGGML_VULKAN=OFF -DGGML_HIP=OFF)
@@ -186,6 +188,7 @@ case "${BACKEND}" in
     lic="${ov_dist}/licensing"
     cp "${ov_dist}/LICENSE" "${LICENSE_DIR}/LICENSE-OpenVINO-Apache-2.0"
     cp "${ov_tbb_licence}" "${LICENSE_DIR}/LICENSE-oneTBB"
+    cp "${ov_hwloc_licence}" "${LICENSE_DIR}/LICENSE-hwloc"
     cp /usr/share/licenses/ocl-icd/COPYING "${LICENSE_DIR}/LICENSE-ocl-icd"
     rpm -q --qf 'ocl-icd: %{LICENSE}\n' ocl-icd
     mkdir -p "${LICENSE_DIR}/THIRD-PARTY/openvino"
@@ -194,7 +197,7 @@ case "${BACKEND}" in
     done
     cp "${ov_tbb_notice}" "${LICENSE_DIR}/THIRD-PARTY/openvino/onetbb_third-party-programs.txt"
     chown -R "${OWNER}" "${LICENSE_DIR}"/LICENSE-OpenVINO-* "${LICENSE_DIR}/LICENSE-oneTBB" \
-      "${LICENSE_DIR}/LICENSE-ocl-icd" "${LICENSE_DIR}/THIRD-PARTY/openvino"
+      "${LICENSE_DIR}/LICENSE-hwloc" "${LICENSE_DIR}/LICENSE-ocl-icd" "${LICENSE_DIR}/THIRD-PARTY/openvino"
     ;;
   rocm)
     test -f "${BIN_DIR}/libggml-hip.so"

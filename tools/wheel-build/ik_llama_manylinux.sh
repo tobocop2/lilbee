@@ -126,14 +126,8 @@ if [ "${BACKEND}" = cuda ]; then
   python "$(dirname "${BASH_SOURCE[0]}")/write_cuda_notice.py" "${NOTICE_FILE}" "${cuda_full}" "${SHA_FILE}"
 fi
 
-# glibc the wheel needs: 2.34 is the floor of the manylinux_2_34 tag.
-worst=0
-for f in "${BIN_DIR}"/*; do
-  max="$(objdump -T "${f}" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1 || true)"
-  [ -z "${max}" ] || echo "${f##*/} glibc ${max}"
-  if [ -n "${max}" ] && [ "$(printf '%s\n2.34\n' "${max}" | sort -V | tail -1)" != "2.34" ]; then worst=1; fi
-done
-[ "${worst}" -eq 0 ] || { echo "a file needs glibc newer than 2.34" >&2; exit 1; }
+# The shared check owns the floor rule: glibc 2.34 is the floor of the manylinux_2_34 tag.
+"$(dirname "${BASH_SOURCE[0]}")/check_glibc_floor.sh" "${BIN_DIR}"
 first_party=("${BIN_DIR}"/llama-server)
 for f in "${BIN_DIR}"/libggml* "${BIN_DIR}"/libllama*; do [ -e "${f}" ] && first_party+=("${f}"); done
 for f in "${first_party[@]}"; do

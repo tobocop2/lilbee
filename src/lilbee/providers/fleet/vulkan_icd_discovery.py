@@ -211,8 +211,9 @@ def _linux_vulkan_icd_directories() -> Iterator[Path]:
 def _xdg_dirs(env_var: str, default: str, subpath: str) -> Iterator[Path]:
     """Split *env_var* (or *default*) on ``:``, append *subpath* to each.
 
-    Empty components are dropped (the "extra slash in XDG_DATA_DIRS" loader
-    quirk, Vulkan-Loader#2331). Relative components of the env var are dropped
+    Empty components are dropped, as the loader does (Vulkan-Loader v1.4.369,
+    loader/loader.c lines 2765-2773, copy_data_file_info; the "extra slash in
+    XDG_DATA_DIRS" quirk, Vulkan-Loader#2331). Relative components of the env var are dropped
     too, as the XDG basedir spec says; this is the one deliberate difference
     from the loader. Falls back to *default* when the env var is unset or
     holds only relative components.

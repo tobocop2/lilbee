@@ -427,7 +427,7 @@ async def test_search_submit_does_not_refire_the_hub_search() -> None:
 
         empty_container = MagicMock()
         empty_container.query.return_value = []
-        screen._grid_for_tab = lambda *_args, **_kw: empty_container  # type: ignore[method-assign]
+        screen._grid_for_tab = lambda *_args, **_kw: empty_container
         inp = screen.query_one("#catalog-search", _Input)
         inp.value = "qwen3-nonexistent"
         with (
@@ -681,7 +681,7 @@ async def test_capture_focused_section_returns_none_when_no_focused_grid() -> No
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
-        screen._focused_grid = lambda: None  # type: ignore[method-assign]
+        screen._focused_grid = lambda: None
         assert screen._capture_focused_section() is None
 
 
@@ -716,7 +716,7 @@ async def test_maybe_prefetch_on_grid_nav_no_op_when_focused_not_modelgrid() -> 
         from textual.widgets import Static
 
         non_grid = Static("not a model grid")
-        screen._focused_grid = lambda: non_grid  # type: ignore[method-assign]
+        screen._focused_grid = lambda: non_grid
         screen._maybe_prefetch_on_grid_nav()
         assert screen._loading_more is False
 
@@ -851,9 +851,9 @@ async def test_populate_library_list_with_only_frontier_rows() -> None:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
-        screen._all_family_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: []
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         frontier = [
             FrontierCatalogRow(
                 name="gpt-4o",
@@ -871,7 +871,7 @@ async def test_populate_library_list_with_only_frontier_rows() -> None:
         # empty. Stub the accessor the renderer reads so the row is the
         # deterministic source, matching how the attr-missing sibling test
         # isolates this path.
-        screen._build_frontier_rows = lambda _search: list(frontier)  # type: ignore[method-assign]
+        screen._build_frontier_rows = lambda _search: list(frontier)
         screen._populate_library_list()
         await pilot.pause()
         from lilbee.cli.tui.widgets.model_list import ModelList
@@ -924,7 +924,7 @@ async def test_capture_focused_section_returns_tuple_for_named_grid() -> None:
         grid._rows = [_row("Llama")]
         grid.highlighted = 0
         # Mock _focused_grid to return our synthetic grid.
-        screen._focused_grid = lambda: grid  # type: ignore[method-assign]
+        screen._focused_grid = lambda: grid
         anchor = screen._capture_focused_section()
         assert anchor == ("Chat", 0)
 
@@ -945,7 +945,7 @@ async def test_maybe_prefetch_on_grid_nav_no_op_when_grid_empty() -> None:
         # total <= 0 branch.
         grid = ModelGrid()
         grid.highlighted = 0
-        screen._focused_grid = lambda: grid  # type: ignore[method-assign]
+        screen._focused_grid = lambda: grid
         screen._maybe_prefetch_on_grid_nav()
         assert screen._loading_more is False
 
@@ -971,13 +971,13 @@ async def test_populate_library_list_with_search_filter() -> None:
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
         # Force a search string + both row sources.
-        screen._get_search_text = lambda: "llama"  # type: ignore[method-assign]
+        screen._get_search_text = lambda: "llama"
         screen._all_family_rows = lambda: [
             _row("Llama 3", installed=True),
             _row("Mistral", installed=True),
-        ]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        ]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._frontier_rows = []
         screen._populate_library_list()
         await pilot.pause()
@@ -996,9 +996,9 @@ async def test_refresh_grid_library_tab_uses_legacy_grouping() -> None:
         screen._activation_settled = True
         screen._active_tab_id_cache = "library"
         # Seed family rows so _group_rows_for_grid produces sections.
-        screen._all_family_rows = lambda: [_row("Llama", installed=True)]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: [_row("Llama", installed=True)]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._refresh_grid()
 
 
@@ -1022,7 +1022,7 @@ async def test_maybe_prefetch_on_grid_nav_skips_when_grids_empty(monkeypatch) ->
 
         focused = ModelGrid()
         focused.highlighted = 0
-        screen._focused_grid = lambda: focused  # type: ignore[method-assign]
+        screen._focused_grid = lambda: focused
 
         # Ensure the "grids" query returns at least one and total == 0.
         screen._maybe_prefetch_on_grid_nav()
@@ -1088,7 +1088,7 @@ async def test_maybe_prefetch_on_grid_nav_skips_with_only_empty_grids() -> None:
         focused = ModelGrid()
         focused._rows = [_row("X")]
         focused.highlighted = 0
-        screen._focused_grid = lambda: focused  # type: ignore[method-assign]
+        screen._focused_grid = lambda: focused
         screen._maybe_prefetch_on_grid_nav()
         assert screen._loading_more is False
 
@@ -1118,9 +1118,9 @@ async def test_refresh_grid_else_branch_covers_legacy_grouping() -> None:
         # Seed at least one row so _group_rows_for_grid emits a section
         # (the if-not-sections early-return would otherwise skip).
         installed_row = _row("Llama", installed=True)
-        screen._all_family_rows = lambda: [installed_row]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: [installed_row]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         # Bust the per-tab cache so the rebuild path runs.
         screen._grid_cache_keys.pop("library", None)
         screen._refresh_grid()
@@ -1138,9 +1138,9 @@ async def test_refresh_grid_appends_cloud_section_when_source_mode_includes_clou
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._source_modes["chat"] = SourceMode.BOTH
-        screen._all_family_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: []
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._frontier_rows = [
             FrontierCatalogRow(
                 name="gpt-4o",
@@ -1185,7 +1185,7 @@ async def test_maybe_prefetch_on_grid_nav_skips_empty_total() -> None:
                 return [empty]
 
         with patch.object(screen, "_grid_for_tab", return_value=_GridContainerShim()):
-            screen._focused_grid = lambda: empty  # type: ignore[method-assign]
+            screen._focused_grid = lambda: empty
             screen._maybe_prefetch_on_grid_nav()
             assert screen._loading_more is False
 
@@ -1209,9 +1209,9 @@ async def test_populate_library_list_renders_combined_rows() -> None:
         ]
         # Force at least one installed row by mocking _all_family_rows.
         installed_row = _row("Llama 3 8B", installed=True)
-        screen._all_family_rows = lambda: [installed_row]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: [installed_row]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._populate_library_list()
         await pilot.pause()
         from lilbee.cli.tui.widgets.model_list import ModelList
@@ -1231,9 +1231,9 @@ async def test_library_grid_renders_installed_rows() -> None:
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
         installed = _row("Llama 3 8B", installed=True)
-        screen._all_family_rows = lambda: [installed]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: [installed]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._frontier_rows = []
         screen._populate_library_list()
         await pilot.pause()
@@ -1304,7 +1304,7 @@ async def test_apply_worker_result_repaints_discover_rails() -> None:
         def fake_populate() -> None:
             called["n"] += 1
 
-        screen._populate_discover_rails = fake_populate  # type: ignore[method-assign]
+        screen._populate_discover_rails = fake_populate
 
         from lilbee.cli.tui.screens.catalog import _WORKER_FETCH_HF
 
@@ -1892,7 +1892,7 @@ async def test_grid_search_cta_shows_a_bracketed_query_as_written() -> None:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
-        screen._get_search_text = lambda: "qwen[/x]"  # type: ignore[method-assign]
+        screen._get_search_text = lambda: "qwen[/x]"
         screen._mount_grid_ctas(hf_count=0)
         await pilot.pause()
         ctas = [str(w.render()) for w in screen._grid_container.query(".search-hf-cta")]

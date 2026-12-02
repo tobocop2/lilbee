@@ -115,6 +115,69 @@ def test_gpu_older_than_turing_gets_the_cpu_build_with_the_floor_in_the_reason()
     assert "6.1" in pick.reason
 
 
+_CELL_CARDS = [(7, 5), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)]
+
+
+@pytest.mark.parametrize("compute", _CELL_CARDS)
+@pytest.mark.parametrize(("cuda", "offered"), [(12040, "12.4"), (12060, "12.6")])
+def test_driver_below_the_floor_gets_the_cpu_build_naming_both_versions(
+    compute: tuple[int, int], cuda: int, offered: str
+) -> None:
+    pick = TEI.pick_build(_caps(gpu=("NVIDIA Test Card", compute), cuda=cuda))
+    assert pick.backend == "cpu"
+    assert pick.reason == (
+        f"The NVIDIA driver for NVIDIA Test Card offers CUDA {offered}, and the "
+        "TEI CUDA build needs CUDA 12.8. Update the driver. lilbee installs the CPU build."
+    )
+
+
+@pytest.mark.parametrize("compute", _CELL_CARDS)
+@pytest.mark.parametrize("cuda", [12080, 12090, 13020])
+def test_driver_at_the_floor_keeps_every_cuda_build(compute: tuple[int, int], cuda: int) -> None:
+    pick = TEI.pick_build(_caps(gpu=("GPU", compute), cuda=cuda))
+    assert pick.backend == f"cuda-sm{compute[0] * 10 + compute[1]}"
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_driver_below_the_floor_names_the_newest_card_in_either_order(order: int) -> None:
+    cards = [{"name": "NVIDIA T4", "cc": [7, 5]}, {"name": L4[0], "cc": list(L4[1])}][::order]
+    host = collect(
+        system="Linux",
+        machine="x86_64",
+        cpu_info={"flags": ["avx", "avx2"], "brand_raw": "Test CPU"},
+        nvidia={"driver": "550.0", "cuda_driver": 12070, "gpus": cards},
+    )
+    pick = TEI.pick_build(host)
+    assert pick.backend == "cpu"
+    assert pick.reason.startswith("The NVIDIA driver for NVIDIA L4 offers CUDA 12.7, and the ")
+
+
+def test_unreadable_driver_gets_the_cpu_build() -> None:
+    host = collect(
+        system="Linux",
+        machine="x86_64",
+        cpu_info={"flags": ["avx", "avx2"], "brand_raw": "Test CPU"},
+        nvidia={
+            "driver": "570.0",
+            "cuda_driver": None,
+            "gpus": [{"name": L4[0], "cc": list(L4[1])}],
+        },
+    )
+    pick = TEI.pick_build(host)
+    assert pick.backend == "cpu"
+    assert pick.reason == (
+        "lilbee could not read the CUDA version of the NVIDIA driver for NVIDIA L4, and the "
+        "TEI CUDA build needs CUDA 12.8. Update the driver. lilbee installs the CPU build."
+    )
+
+
+def test_compute_floor_reason_wins_over_the_driver_floor() -> None:
+    pick = TEI.pick_build(_caps(gpu=GTX, cuda=12040))
+    assert "7.5" in pick.reason
+    assert "6.1" in pick.reason
+    assert "driver" not in pick.reason
+
+
 def test_gpu_with_no_build_for_its_major_version_gets_the_cpu_build() -> None:
     pick = TEI.pick_build(_caps(gpu=("GPU", (11, 0))))
     assert pick.backend == "cpu"
