@@ -10,6 +10,7 @@ from huggingface_hub.errors import HfHubHTTPError
 
 from lilbee.catalog import hf_client
 from lilbee.catalog.hf_client import read_model_config, read_parameter_count
+from tests._hub_stall import stalled_hub
 
 
 def _api_returning(safetensors: object) -> type:
@@ -39,7 +40,14 @@ class TestReadParameterCount:
 
         monkeypatch.setattr(hf_client, "HfApi", _Api)
         assert read_parameter_count("org/model", token="t") == {"BF16": 4}
-        assert seen == [{"repo": "org/model", "expand": ["safetensors"], "token": "t"}]
+        assert seen == [
+            {
+                "repo": "org/model",
+                "expand": ["safetensors"],
+                "token": "t",
+                "timeout": hf_client.DEFAULT_TIMEOUT,
+            }
+        ]
 
     def test_a_repo_with_no_safetensors_figures_gives_an_empty_count(self, monkeypatch) -> None:
         monkeypatch.setattr(hf_client, "HfApi", _api_returning(None))
@@ -128,3 +136,17 @@ class TestReadModelConfig:
             hf_client, "get_session", lambda: _Session(httpx2.ConnectError("offline"))
         )
         assert read_model_config("org/model") is None
+
+
+class TestAHubThatNeverAnswers:
+    def test_the_figures_read_is_bounded_by_the_client_timeout_and_gives_nothing(self) -> None:
+        with stalled_hub() as timeouts:
+            assert read_parameter_count("org/model") == {}
+        assert timeouts == [hf_client.DEFAULT_TIMEOUT]
+
+    def test_the_projector_read_is_bounded_by_the_client_timeout_and_finds_none(self) -> None:
+        hf_client.repo_has_mmproj.cache_clear()
+        with stalled_hub() as timeouts:
+            assert hf_client.repo_has_mmproj("org/stalled-vl") is False
+        hf_client.repo_has_mmproj.cache_clear()
+        assert timeouts == [hf_client.DEFAULT_TIMEOUT]

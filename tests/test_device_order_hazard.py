@@ -27,7 +27,8 @@ from lilbee.data.ingest.adaptive import (
 )
 from lilbee.providers.fleet import devices, gpu_hardware, gpu_stats, planning
 from lilbee.providers.fleet.devices import FleetDevice, visible_env
-from lilbee.providers.fleet.gpu_stats import GpuStat, _physical_index, probe_gpu_stats
+from lilbee.providers.fleet.gpu_stats import GpuStat, probe_gpu_stats
+from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.roles import WorkerRole
 from lilbee.server.handlers import gpu_stats_stream
 
@@ -49,14 +50,28 @@ def _card_free(index: int) -> int:
     return (index + 2) * GIB
 
 
+def _address(driver_index: int) -> PciAddress:
+    return PciAddress(0, driver_index, 0, 0)
+
+
+def _readings() -> dict[PciAddress, GpuStat]:
+    """What the driver prints for each of its eight cards, keyed by the card's bus address."""
+    return {
+        _address(i): GpuStat(i, 10, _card_free(i), 100 * GIB, pci=_address(i)) for i in range(8)
+    }
+
+
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
-    """A host with no order or mask variable, and a sampler that answers by driver index."""
+    """A host with no order or mask variable, a sampler that answers by driver index
+    and an NVIDIA driver that answers by bus address, its card ``i`` at address ``i``."""
 
     def sample(_backend: str, wanted: frozenset[int]) -> dict[int, GpuStat]:
         return {p: GpuStat(p, 10, _card_free(p), 100 * GIB) for p in wanted}
 
     monkeypatch.setattr(gpu_stats, "_safe_sample", sample)
+    monkeypatch.setattr(gpu_stats, "_safe_samples_by_address", _readings)
+    monkeypatch.setattr(gpu_stats, "cuda_addresses", lambda: {i: _address(i) for i in range(8)})
     for var in ("CUDA_DEVICE_ORDER", "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(gpu_stats, "card_count", lambda: 0)
@@ -147,16 +162,21 @@ def test_memory_cuda_preset_order_reads_the_card_by_bus(host) -> None:
     assert [s.free_bytes for s in stats.values()] == [_card_free(0), _card_free(1)]
 
 
-def test_a_cuda_mask_still_walks_to_the_driver_index(host) -> None:
+def test_a_cuda_mask_reads_the_card_at_the_address_of_its_place(host) -> None:
+    """Fleet CUDA1 is the card the mask lists second; its address names the reading."""
     host.setenv("CUDA_VISIBLE_DEVICES", "2,3")
-    assert _physical_index("CUDA", 1) == 3
+    host.setattr(gpu_stats, "cuda_addresses", lambda: {0: _address(2), 1: _address(3)})
+    stats = probe_gpu_stats(_fleet(_NVIDIA, _NVIDIA, backend="CUDA"))
+    assert [s.free_bytes for s in stats.values()] == [_card_free(2), _card_free(3)]
+    assert [s.pci for s in stats.values()] == [_address(2), _address(3)]
 
 
 def test_another_backend_is_unaffected(host) -> None:
     host.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
     for var in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
         host.delenv(var, raising=False)
-    assert _physical_index("ROCm", 0) == 0
+    stats = probe_gpu_stats(_fleet(_AMD, backend="ROCm"))
+    assert stats[0].free_bytes == _card_free(0)
 
 
 @pytest.fixture

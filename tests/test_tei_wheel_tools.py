@@ -474,7 +474,7 @@ def test_vendored_scan_runs_without_a_git_checkout(tmp_path: Path) -> None:
         encoding="utf-8",
         env={**os.environ, "CARGO_HOME": str(tmp_path / "cargo")},
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     assert _copied(out) == ["kernels-0.1.0/NOTICE"]
 
 
@@ -513,7 +513,7 @@ def test_rust_licences_writes_to_relative_output_paths(tmp_path: Path) -> None:
         cwd=tmp_path,
         env={**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"},
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "out/third/LICENSES.txt").read_text(encoding="utf-8") == "licence text\n"
     assert (tmp_path / "out/terms.txt").read_text(encoding="utf-8").split() == ["Apache-2.0", "MIT"]
     assert (tmp_path / "out/terms.json").is_file()
@@ -786,7 +786,7 @@ def _run_wheel_script(
 @_WHEEL_SCRIPT
 def test_the_wheel_script_builds_into_an_absolute_output_directory(tmp_path: Path) -> None:
     result, _, record = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     outdir = Path((record / "build-outdir").read_text(encoding="utf-8").strip())
     assert outdir.is_absolute()
     assert outdir.resolve() == (tmp_path / "out/dist").resolve()
@@ -795,7 +795,7 @@ def test_the_wheel_script_builds_into_an_absolute_output_directory(tmp_path: Pat
 @_WHEEL_SCRIPT
 def test_the_wheel_build_makes_no_environment_of_its_own(tmp_path: Path) -> None:
     result, _, record = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     args = (record / "build-args").read_text(encoding="utf-8")
     option = "-C--build-option=--build-number=2.cpu"
     assert args.startswith(f"-m build --wheel --no-isolation {option} --outdir ")
@@ -812,14 +812,14 @@ def test_the_wheel_script_requires_the_build_number_of_the_cell(tmp_path: Path) 
 @_WHEEL_SCRIPT
 def test_the_wheel_build_runs_with_the_commit_time_of_the_source(tmp_path: Path) -> None:
     result, _, record = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     assert (record / "build-epoch").read_text(encoding="utf-8").strip() == str(_COMMIT_TIME)
 
 
 @_WHEEL_SCRIPT
 def test_the_wheel_retag_runs_with_the_commit_time_of_the_source(tmp_path: Path) -> None:
     result, _, record = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     retag = (record / "retag").read_text(encoding="utf-8").strip()
     wheels = tmp_path / "out/dist/*.whl"
     assert retag == f"{_COMMIT_TIME} -m wheel tags --remove --platform-tag linux_x86_64 {wheels}"
@@ -828,7 +828,7 @@ def test_the_wheel_retag_runs_with_the_commit_time_of_the_source(tmp_path: Path)
 @_WHEEL_SCRIPT
 def test_the_wheel_script_writes_the_mpl_source_file_into_the_project(tmp_path: Path) -> None:
     result, project, _ = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     lines = (project / "SOURCE-MPL-2.0").read_text(encoding="utf-8").splitlines()
     assert lines == [
         f"https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate  {_CHECKSUM}"
@@ -838,7 +838,7 @@ def test_the_wheel_script_writes_the_mpl_source_file_into_the_project(tmp_path: 
 @_WHEEL_SCRIPT
 def test_the_wheel_script_copies_the_vendored_notices_into_the_project(tmp_path: Path) -> None:
     result, project, _ = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     copied = project / "THIRD-PARTY/tei-notices/kernels-0.1.0/NOTICE"
     assert copied.read_text(encoding="utf-8") == "kernels notice"
 
@@ -974,7 +974,7 @@ def _run_build(
 def _build_env(tmp_path: Path, cuda_cc: str, recorded: str) -> str:
     """Run tei_manylinux.sh on stub tools; return a variable as the cargo build sees it."""
     result = _run_build(tmp_path, cuda_cc)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     return (tmp_path / "record" / recorded).read_text(encoding="utf-8").strip()
 
 
@@ -1009,7 +1009,7 @@ def test_the_linux_build_installs_its_pinned_tools_into_a_new_venv(
     tmp_path: Path, cuda_cc: str
 ) -> None:
     result = _run_build(tmp_path, cuda_cc)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     venv = tmp_path / "tmp/build-venv"
     names = [
         name

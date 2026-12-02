@@ -242,7 +242,13 @@ async def gpu_stats_stream(
     tick = 0
     while max_ticks is None or tick < max_ticks:
         stats = await asyncio.to_thread(probe_gpu_stats_shared, devices)
-        payload: dict[str, object] = {"gpus": [dataclasses.asdict(s) for s in stats.values()]}
+        # The bus address is not part of the stream's contract: a client reads the index.
+        payload: dict[str, object] = {
+            "gpus": [
+                {k: v for k, v in dataclasses.asdict(s).items() if k != "pci"}
+                for s in stats.values()
+            ]
+        }
         hint = await asyncio.to_thread(intel_util_hint, devices, stats)
         if hint:
             payload["notice"] = msg.intel_util_hint_text(hint)

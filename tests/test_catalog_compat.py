@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import pytest
+from cachetools import TTLCache
 
+from conftest import make_hf_client, make_test_catalog_model
+from lilbee.catalog import compat
 from lilbee.catalog.compat import (
+    LAYOUT_PROBE_WORKERS,
+    LayoutProbes,
     UnsupportedArchError,
     classify,
 )
+from lilbee.catalog.header_probe import ExpertLayout, GgufHeader
 from lilbee.catalog.types import ModelCompat
 from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.model_cache import CardMemory
 
 SUPPORTED_ARCHS = LLAMA.architectures
 
@@ -49,6 +56,137 @@ def test_unsupported_arch_error_carries_fields() -> None:
 def test_unsupported_arch_error_is_exception() -> None:
     with pytest.raises(UnsupportedArchError):
         raise UnsupportedArchError("a", "b")
+
+
+_MOE = GgufHeader(architecture="qwen3moe", file_type="model", expert_count=128)
+_DENSE = GgufHeader(architecture="qwen3", file_type="model")
+
+
+def _count_header_reads(monkeypatch, header: GgufHeader) -> list[str]:
+    urls: list[str] = []
+
+    def probe(url: str) -> GgufHeader:
+        urls.append(url)
+        return header
+
+    monkeypatch.setattr(compat, "probe_header", probe)
+    return urls
+
+
+class TestLayoutProbes:
+    """The expert layout of a GGUF file, read once per repo and file name."""
+
+    def test_sparse_header_reads_sparse(self, monkeypatch) -> None:
+        _count_header_reads(monkeypatch, _MOE)
+        probes = LayoutProbes(make_hf_client())
+        assert probes.layout("acme/moe", "moe-Q4_K_M.gguf") is ExpertLayout.SPARSE
+
+    def test_dense_header_reads_dense(self, monkeypatch) -> None:
+        _count_header_reads(monkeypatch, _DENSE)
+        probes = LayoutProbes(make_hf_client())
+        assert probes.layout("acme/dense", "dense-Q4_K_M.gguf") is ExpertLayout.DENSE
+
+    def test_layout_cached_per_ref(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        client = make_hf_client()
+        first = LayoutProbes(client).layout("acme/moe", "moe-Q4_K_M.gguf")
+        second = LayoutProbes(client).layout("acme/moe", "moe-Q4_K_M.gguf")
+        assert (first, second, len(urls)) == (ExpertLayout.SPARSE, ExpertLayout.SPARSE, 1)
+
+    def test_layout_is_keyed_by_repo_and_file_name(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        probes = LayoutProbes(make_hf_client())
+        probes.layout("acme/moe", "moe-Q4_K_M.gguf")
+        probes.layout("acme/moe", "moe-Q8_0.gguf")
+        probes.layout("other/moe", "moe-Q4_K_M.gguf")
+        assert len(urls) == 3
+
+    @pytest.mark.parametrize("filename", ["model.safetensors", "*.gguf", "", "model-*.gguf"])
+    def test_a_file_without_a_concrete_gguf_name_is_unknown_without_a_read(
+        self, monkeypatch, filename: str
+    ) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        assert LayoutProbes(make_hf_client()).layout("acme/m", filename) is ExpertLayout.UNKNOWN
+        assert urls == []
+
+    def test_a_glob_name_does_not_spend_a_probe(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        probes = LayoutProbes(make_hf_client(), cap=1)
+        probes.layout("acme/moe", "*.gguf")
+        assert probes.layout("acme/moe", "moe-Q4_K_M.gguf") is ExpertLayout.SPARSE
+        assert len(urls) == 1
+
+    def test_an_unreadable_header_is_unknown_and_kept_like_a_readable_one(
+        self, monkeypatch
+    ) -> None:
+        urls = _count_header_reads(monkeypatch, GgufHeader())
+        client = make_hf_client()
+        first = LayoutProbes(client).layout("acme/m", "m.gguf")
+        second = LayoutProbes(client).layout("acme/m", "m.gguf")
+        assert (first, second, len(urls)) == (ExpertLayout.UNKNOWN, ExpertLayout.UNKNOWN, 1)
+
+    def test_an_answer_is_read_again_after_ten_minutes(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        now = [0.0]
+        client = make_hf_client()
+        client._layout_cache = TTLCache(maxsize=8, ttl=600, timer=lambda: now[0])
+        LayoutProbes(client).layout("acme/m", "m.gguf")
+        now[0] = 599.0
+        LayoutProbes(client).layout("acme/m", "m.gguf")
+        assert len(urls) == 1
+        now[0] = 601.0
+        LayoutProbes(client).layout("acme/m", "m.gguf")
+        assert len(urls) == 2
+
+    def test_a_cap_of_zero_reads_the_cache_only(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        client = make_hf_client()
+        cache_only = LayoutProbes(client, cap=0)
+        before = cache_only.layout("acme/m", "m.gguf")
+        LayoutProbes(client).layout("acme/m", "m.gguf")
+        after = cache_only.layout("acme/m", "m.gguf")
+        assert (before, after, len(urls)) == (ExpertLayout.UNKNOWN, ExpertLayout.SPARSE, 1)
+
+    def test_filter_stops_probing_after_the_cap(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        probes = LayoutProbes(make_hf_client(), cap=2)
+        layouts = [probes.layout("acme/m", f"m-{i}.gguf") for i in range(4)]
+        assert layouts == [ExpertLayout.SPARSE] * 2 + [ExpertLayout.UNKNOWN] * 2
+        assert len(urls) == 2
+
+    def test_no_probe_starts_after_the_deadline(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        probes = LayoutProbes(make_hf_client(), deadline_s=-1.0)
+        assert probes.layout("acme/m", "m.gguf") is ExpertLayout.UNKNOWN
+        assert urls == []
+
+    def test_prefetch_reads_each_file_once_and_fills_the_cache(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        client = make_hf_client()
+        files = [("acme/m", f"m-{i}.gguf") for i in range(5)]
+        LayoutProbes(client).prefetch(files + files)
+        cache_only = LayoutProbes(client, cap=0)
+        assert len(urls) == 5
+        assert {cache_only.layout(*f) for f in files} == {ExpertLayout.SPARSE}
+
+    def test_prefetch_reads_in_parallel_up_to_the_worker_count(self, monkeypatch) -> None:
+        import threading
+
+        barrier = threading.Barrier(LAYOUT_PROBE_WORKERS, timeout=5)
+
+        def probe(_url: str) -> GgufHeader:
+            barrier.wait()
+            return _MOE
+
+        monkeypatch.setattr(compat, "probe_header", probe)
+        files = [("acme/m", f"m-{i}.gguf") for i in range(LAYOUT_PROBE_WORKERS)]
+        LayoutProbes(make_hf_client(), cap=len(files)).prefetch(files)
+
+    def test_of_model_reads_the_entry_file_of_the_row(self, monkeypatch) -> None:
+        urls = _count_header_reads(monkeypatch, _MOE)
+        model = make_test_catalog_model(hf_repo="acme/moe", gguf_filename="moe-Q4_K_M.gguf")
+        assert LayoutProbes(make_hf_client()).of_model(model) is ExpertLayout.SPARSE
+        assert urls == [compat.hf_hub_url("acme/moe", "moe-Q4_K_M.gguf")]
 
 
 class TestExpertOffloadFitBudget:
@@ -118,18 +256,23 @@ class TestExpertOffloadFitBudget:
         # The case that matters: a 49GB sparse coder on a 24GB card.
         from lilbee.core.config import cfg
         from lilbee.runtime import hardware
-        from lilbee.runtime.hardware import FitLevel, compute_fit
+        from lilbee.runtime.hardware import FitLevel, fit_for_size
 
         monkeypatch.setattr(cfg, "cpu_moe", True)
         monkeypatch.setattr(cfg, "gpu_memory_fraction", 1.0)
         self._nvidia(monkeypatch, present=True)
         self._ram(monkeypatch, gib=64)
+        card = 24 * 1024**3
         monkeypatch.setattr(
-            "lilbee.providers.model_cache.get_available_memory", lambda *_a, **_k: 24 * 1024**3
+            "lilbee.providers.model_cache.get_card_memory",
+            lambda fraction: CardMemory(fleet=card, largest_card=card),
         )
-        budget = hardware.available_memory_for_fit()
+        budget = hardware.fit_budget()
         assert budget is not None
-        assert compute_fit(49 * 1024**3, budget).level is FitLevel.FITS
+        sparse = fit_for_size(49.0, budget, lambda: ExpertLayout.SPARSE)
+        # The same model with a dense header gets no headroom and does not fit.
+        dense = fit_for_size(49.0, budget, lambda: ExpertLayout.DENSE)
+        assert (sparse, dense) == (FitLevel.FITS, FitLevel.WONT_RUN)
 
     def test_headroom_survives_a_probe_failure(self, monkeypatch) -> None:
         from lilbee.core.config import cfg

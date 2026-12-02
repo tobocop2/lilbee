@@ -251,6 +251,9 @@ class _FakeProviderServices:
         def replan_fleet(self, *, wait: bool = False) -> None:
             self.reloads.append(wait)
 
+        def held_by_role(self) -> dict:
+            return {}
+
     def __init__(self) -> None:
         self.provider = self._Provider()
 
