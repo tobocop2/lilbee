@@ -10,6 +10,7 @@ import sys
 import types
 from pathlib import Path
 
+import psutil
 import pytest
 
 from tests.conftest import child_pythonpath
@@ -17,7 +18,8 @@ from tests.conftest import child_pythonpath
 _TESTS_DIR = Path(__file__).parent
 _TEST_TIMEOUT_S = 4
 _BACKSTOP_S = 90
-_RUN_LIMIT_S = 60
+# Below the suite's 60 s pytest-timeout, which ends the whole xdist worker (thread method).
+_RUN_LIMIT_S = 50
 # The parent run's pytest and coverage state must not leak into the child run.
 _PARENT_ENV_PREFIXES = ("PYTEST_", "COV_CORE_")
 _DUMP_DIR_ENV = "LILBEE_TEST_HANG_DUMP_DIR"
@@ -174,6 +176,25 @@ def _child_run(
     return command, env, dump_dir
 
 
+def _kill_tree(child: subprocess.Popen[str]) -> None:
+    """End a child run and every process it started."""
+    try:
+        victims = psutil.Process(child.pid).children(recursive=True)
+    except psutil.NoSuchProcess:
+        victims = []
+    for victim in victims:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            victim.kill()
+    child.kill()
+
+
+def _is_running(proc: psutil.Process) -> bool:
+    try:
+        return proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
 def _run_pytest(
     tmp_path: Path,
     source: str,
@@ -181,6 +202,7 @@ def _run_pytest(
     backstop_s: int = _BACKSTOP_S,
     teardown_s: int | None = None,
     inside_test: bool = False,
+    limit_s: float = _RUN_LIMIT_S,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     command, env, dump_dir = _child_run(
         tmp_path,
@@ -190,15 +212,22 @@ def _run_pytest(
         teardown_s=teardown_s,
         inside_test=inside_test,
     )
-    result = subprocess.run(
+    with subprocess.Popen(
         command,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         env=env,
         cwd=tmp_path,
-        timeout=_RUN_LIMIT_S,
-    )
+    ) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=limit_s)
+        except subprocess.TimeoutExpired:
+            _kill_tree(child)
+            child.communicate()
+            pytest.fail(f"the child run did not end within {limit_s}s")
+    result = subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
     return result, dump_dir
 
 
@@ -213,6 +242,24 @@ def test_slow_but_within_its_own_timeout():
     time.sleep(4)
 """
 _SHORT_BACKSTOP_S = 2
+
+
+def test_the_child_run_limit_ends_before_the_suite_timeout(pytestconfig: pytest.Config) -> None:
+    assert 0 < _RUN_LIMIT_S < float(pytestconfig.getini("timeout"))
+
+
+def test_a_child_run_past_its_limit_fails_the_test_and_ends_every_process_it_started(
+    tmp_path: Path,
+) -> None:
+    before = {p.pid for p in psutil.Process().children(recursive=True)}
+
+    with pytest.raises(pytest.fail.Exception, match="did not end within 3s"):
+        _run_pytest(tmp_path, _HUNG_TEST, "-n", "1", "--timeout=0", limit_s=3)
+
+    started = [p for p in psutil.Process().children(recursive=True) if p.pid not in before]
+    # A killed process that nothing has reaped yet is a zombie; it runs no code.
+    alive = [p.pid for p in started if _is_running(p)]
+    assert not alive, alive
 
 
 def test_a_test_with_a_longer_timeout_of_its_own_outlives_the_backstop(tmp_path: Path) -> None:
@@ -342,8 +389,11 @@ def test_a_stall_outside_any_test_ends_the_run_with_every_stack(tmp_path: Path) 
         try:
             # The worker is still blocked, so the run ends only if the controller exits itself.
             # pytest-timeout ends a controller that never exits.
-            returncode = child.wait()
+            returncode = child.wait(timeout=_RUN_LIMIT_S)
             entered = (tmp_path / "entered").exists()
+        except subprocess.TimeoutExpired:
+            _kill_tree(child)
+            pytest.fail(f"the child run did not end within {_RUN_LIMIT_S}s")
         finally:
             _release_stalled_worker(tmp_path / "release")
             child.wait()
