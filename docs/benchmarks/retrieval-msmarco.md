@@ -131,6 +131,32 @@ very top is everything. Two effects compound:
 - **Dataset:** `msmarco-passage/dev/small`, the official small dev set: 6,980 queries, 7,437 relevance judgments (~1.1 judged passages per query).
 - **Depth:** top 100 passages recorded per query.
 
+## Size and query time
+
+These figures come from the same 2026-08-01 grading on one H100 80GB SXM
+(RunPod, EUR-IS-3), against the 8,841,823-passage index.
+
+| | Figure | Source |
+|---|---|---|
+| Index on disk (`data/`) | 146 GiB (the dataset card lists 156 GB, the same size in decimal units) | `du` on the network volume |
+| Embedder file | 8 GB (Qwen3-Embedding-8B Q8_0) | dataset card |
+| ANN scan, median, probe fraction 0.05 (149 partitions) | about 350 ms | isolated run, 2026-08-01 |
+| ANN scan, median, probe fraction 0.15 (446 partitions, the setting of this report) | about 660 ms | isolated run, 2026-08-01 |
+| End-to-end query | about 2.5 s | same record |
+
+The ANN scan was timed against the LanceDB table with a random query vector, so
+the embedder and the engine took no part. The end-to-end figure is a note in the
+record, not a timed run. The record does not name the probe setting of the 2.5 s
+query. It sits beside the 350 ms scan at 0.05. About 85% of the query time is
+the embedding of the query by the 8B model. The ANN scan is the rest.
+
+The query host's RAM is not recorded. The grading harness has no timers, and it
+starts one `lilbee` process for each query. The host that built this index had
+1.5 TB of RAM and used about 318 GiB of it. See
+[Multi-GPU ingest](multi-gpu-ingest.md#what-the-full-88m-ingest-needs). Sizing for
+the query side, memory and time per query, is tracked in
+[#1601](https://github.com/tobocop2/lilbee/issues/1601).
+
 ## Methodology
 
 Every query in the dev set was run through lilbee and the ranked results written

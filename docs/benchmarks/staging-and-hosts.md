@@ -12,8 +12,8 @@ page gives the steps that produced them.
 The repository has two scripts: `tools/msmarco_stage.py` builds the corpus, and
 `tools/msmarco_run.py` sends the queries and writes the run files. Both use
 [ir_datasets](https://ir-datasets.com/) for the collection, the queries and the
-judgments, and `uv run` installs it for you. The host memory, the index disk
-size and the missing run times are tracked in
+judgments, and `uv run` installs it for you. The query time and the query host
+memory are not recorded. They are tracked in
 [#1601](https://github.com/tobocop2/lilbee/issues/1601).
 
 ## Step 1: Choose the host
@@ -25,15 +25,25 @@ record.
 |---|---|---|---|---|
 | Behaviour check of a multi-GPU ingest | 20,000 passages | Qwen3-Embedding-0.6B, Q8_0, 1,024 dimensions | 2 GPUs of 24 GB each, 96 cores | 121 s for the first sync, 8 s for a second sync with no change |
 | Throughput check of a multi-GPU ingest | 250,000 passages | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 8 GPUs of 80 GB each, 224 cores | 639 s to 647 s per sync |
-| Retrieval quality | 8,841,823 passages, 6,980 queries | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 1 GPU of 80 GB | Not recorded ([#1601](https://github.com/tobocop2/lilbee/issues/1601)) |
+| Full ingest | 8,841,823 passages | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 8 GPUs of 80 GB each, 160 vCPU, 1.5 TB RAM | 7 h 17 m (6 h 05 m to embed, 59 min to merge, 9 min to build the indexes). The merge is from before the merge change. See [Multi-GPU ingest](multi-gpu-ingest.md#what-the-full-88m-ingest-needs) |
+| Retrieval quality | 8,841,823 passages, 6,980 queries | Qwen3-Embedding-8B, Q8_0, 4,096 dimensions | 1 GPU of 80 GB | About 2.5 s for a query, of which the ANN scan is about 350 ms to 660 ms. The RAM of this host is not recorded. See [Retrieval benchmark](retrieval-msmarco.md#size-and-query-time) |
 
 Use the smallest host that answers your question. A change to the ingest path
 needs the 20,000-passage run first. A change to ranking needs a corpus large
 enough to build the vector index.
 
-The reports do not record the memory size of the host or the disk space of the
-index ([#1601](https://github.com/tobocop2/lilbee/issues/1601)). Measure both on
-your first run and add them to the report.
+To size a host for the full 8.8M corpus, use the figures of the full ingest run
+(2026-07-31, 8x H100 SXM):
+
+| Need | Figure on record |
+|---|---|
+| RAM | The run used about 318 GiB at its peak, while embedding, on a pod with 1.5 TB. The peak per worker is not recorded. |
+| Disk for the index | 146 GiB. |
+| Disk for the shard stores | About 147 GiB more, before the merge change. The current design writes one index. |
+| Ingest time | 7 h 17 m, of which 59 min is the merge from before the merge change. |
+
+No run has measured the current design at this size. Measure the host memory and
+the disk space on your first run, and add them to the report.
 
 A corpus below `ann_index_threshold` chunks (50,000 by default) uses an exact
 scan, with no approximate index. A ranking change measured on 20,000 passages

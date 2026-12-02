@@ -142,6 +142,64 @@ Native additionally pays a 28 s merge at this corpus size, taking it from 386.4
 to 370.4 docs/sec end to end. The harness arm does not pay that inside the run
 because the operator pays it afterwards by hand.
 
+## What the full 8.8M ingest needs
+
+One run ingested the whole MS MARCO passage corpus. Use it to size a host.
+
+- **Date:** 2026-07-31 20:56 UTC to 2026-08-01 04:13 UTC
+- **Hardware:** RunPod EUR-IS-3, 8x NVIDIA H100 SXM 80 GB, 160 vCPU, 1.5 TB RAM, index on a network volume
+- **Software:** lilbee 0.6.90b420.dev728 at `feat/native-multi-gpu-ingest`, one bare `lilbee sync`
+- **Embedder:** Qwen3-Embedding-8B Q8_0, 4096 dims
+- **Corpus:** 8,841,823 passages, one file each, 1,000 files per directory
+
+This run used the first design, in which the parent merged the worker shards by
+copying every row. Each figure marked "before the merge change" comes from that
+design. The current design has no merge, and no run has measured it at this size.
+
+| | Figure | Source |
+|---|---|---|
+| Sync wall clock | 26,244 s (7 h 17 m) | `counts` in the run telemetry |
+| Setup before the sync (stage, count, pull the 8 GB embedder) | 9 min 25 s | dataset card |
+| Embed, 8 workers | 6 h 05 min, 406 docs/s | dataset card |
+| Merge, before the merge change | 59 min | dataset card |
+| Vector and full-text index build | 9 min | dataset card |
+| Whole sync | 337 docs/s | `SUMMARY.txt` |
+| Index on disk (`data/`) | 146 GiB (the dataset card lists 156 GB, the same size in decimal units) | `du` on the volume |
+| Shard stores left on the volume, before the merge change | about 147 GiB | `du` on the volume |
+| Lowest `MemAvailable` | 1,125 GiB, at 5 h 31 min, while embedding | `host.csv` |
+| `MemAvailable` at the first sample | 1,443 GiB | `host.csv` |
+| `MemAvailable` from the start of the merge to the end | never below 1,423 GiB | `host.csv` |
+
+The four phase times add up to about 5 minutes more than the 7 h 17 m total. Read
+each phase as approximate. Every phase time and size above comes from the run
+records. This page adds no estimate for the current design.
+
+### Host memory
+
+`host.csv` samples `MemAvailable` on the whole pod every 10 seconds. The pod had
+1.5 TB of RAM. The exact `MemTotal` is not recorded.
+
+- `MemAvailable` fell by about 318 GiB, from 1,443 GiB to 1,125 GiB. The fall
+  happened during the embed phase, and the low point is 5 h 31 min into the sync.
+  This is the host figure for 8 workers, 8 embedding servers and the parent.
+- The merge and the index build stayed above 1,423 GiB. The memory peak is not in
+  the merge, so the merge change does not alter it.
+- The peak memory of each worker process is not recorded.
+
+### Disk
+
+The index is 146 GiB. The run kept the 8 shard stores, about 147 GiB, beside it.
+Both copies existed at the end, so the disk need before the merge change was
+about 293 GiB. The current design writes one index and keeps no second copy. It
+has not been measured at this size. The disk use during the merge is not
+recorded.
+
+### What is not recorded
+
+The run did not record the memory of each worker, the disk use during the merge,
+or an ingest on the current design. See
+[#1601](https://github.com/tobocop2/lilbee/issues/1601).
+
 ## Reading the numbers
 
 **The two rigs answer different questions.** The 2x4090 runs above test behaviour
