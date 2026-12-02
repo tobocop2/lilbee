@@ -7873,7 +7873,11 @@ _CUT_PAGE_TEXT = "CUT-PAGE-TEXT"
 
 @contextlib.contextmanager
 def _vision_cut_at_the_token_cap():
-    """Register a 'lilbee-vision' backend whose every page streams to the token cap."""
+    """Register a 'lilbee-vision' backend whose every page streams to the token cap.
+
+    It sets ``cfg.ocr`` first, so build an extraction config inside the block. It
+    yields the list of pages sent to the model, so a test proves that OCR ran.
+    """
     import httpx
     from xberg import register_ocr_backend, unregister_ocr_backend
 
@@ -7897,7 +7901,10 @@ def _vision_cut_at_the_token_cap():
         profile=LLAMA.request_profile(WorkerRole.VISION),
     )
 
-    def _ocr(_image_bytes, _model, prompt, *, timeout, cancel):
+    sent: list[bytes] = []
+
+    def _ocr(image_bytes, _model, prompt, *, timeout, cancel):
+        sent.append(image_bytes)
         messages = [{"role": "user", "content": prompt}]
         return prov_mod._vision_call(client, messages, timeout, cancel)
 
@@ -7905,7 +7912,7 @@ def _vision_cut_at_the_token_cap():
     cfg.vision_model = "org/Test-Vision-GGUF/test-vision-Q4_K_M.gguf"
     register_ocr_backend(VisionOcrBackend(ocr_fn=_ocr, model_ref_fn=lambda: cfg.vision_model))
     try:
-        yield
+        yield sent
     finally:
         unregister_ocr_backend(OcrBackendName.LILBEE_VISION)
         client.close()
@@ -7953,12 +7960,13 @@ class TestFailedOcrPagesFromXberg:
         from lilbee.data.extract.xberg import extract_document, failed_ocr_pages
         from lilbee.data.ingest import ExtractMode, extraction_config
 
-        config = extraction_config(ExtractMode.PAGINATED)
-        with _vision_cut_at_the_token_cap():
+        with _vision_cut_at_the_token_cap() as sent:
+            config = extraction_config(ExtractMode.PAGINATED)
             doc = extract_document(
                 make_pdf(pages=2), "application/pdf", filename="born.pdf", config=config
             )
 
+        assert sent, "no page reached the vision model"
         assert failed_ocr_pages(doc, "born.pdf") == (
             FailedPage.ocr(1, recovered=True),
             FailedPage.ocr(2, recovered=True),
@@ -7977,13 +7985,17 @@ class TestFailedOcrPagesFromXberg:
         scan = Path(__file__).parent / "integration" / "fixtures" / "scanned_maintenance.pdf"
         (isolated_env / "scan.pdf").write_bytes(scan.read_bytes())
 
-        with _vision_cut_at_the_token_cap():
+        with _vision_cut_at_the_token_cap() as sent:
             result = await sync(quiet=True)
 
-        assert result.skipped == ["scan.pdf"]
-        assert (result.added, result.partial) == ([], [])
-        assert result.reasons["scan.pdf"].startswith(
-            "no text extracted (0 chunks); Could not read page 1 of scan.pdf: "
+        assert sent, "no page reached the vision model"
+        reason = "no text extracted (0 chunks); Could not read page 1 of scan.pdf: OCR failed."
+        assert (result.added, result.failed, result.partial, result.skipped, result.reasons) == (
+            [],
+            [],
+            [],
+            ["scan.pdf"],
+            {"scan.pdf": reason},
         )
 
 

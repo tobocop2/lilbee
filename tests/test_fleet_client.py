@@ -5453,11 +5453,10 @@ def _wire_client(base_url: str, **kwargs: float) -> LlamaServerClient:
     return client
 
 
+_HI = [{"role": "user", "content": "hi"}]
 _WIRE_CALLS = {
-    "chat": lambda client: client.chat([{"role": "user", "content": "hi"}]),
-    "chat_abortable": lambda client: client.chat_abortable(
-        [{"role": "user", "content": "hi"}]
-    ).text,
+    "chat": lambda client: client.chat(_HI),
+    "chat_abortable": lambda client: client.chat_abortable(_HI).text,
 }
 
 
