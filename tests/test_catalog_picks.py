@@ -479,7 +479,11 @@ class TestPickFlagAndCaching:
         monkeypatch.setattr(get_services().hf_client, "fetch_models", boom)
         with caplog.at_level("WARNING", logger="lilbee.catalog.picks"):
             assert get_picks(hf_client=get_services().hf_client) == ()
-        assert "Could not fetch model picks from HuggingFace" in caplog.text
+        [record] = [r for r in caplog.records if r.name == "lilbee.catalog.picks"]
+        assert record.levelname == "WARNING"
+        assert record.getMessage() == "Could not fetch model picks from HuggingFace"
+        assert record.exc_info is not None
+        assert record.exc_info[0] is OSError
 
     def test_a_programming_error_in_the_fetch_reaches_the_caller(self, monkeypatch) -> None:
         from lilbee.app.services import get_services

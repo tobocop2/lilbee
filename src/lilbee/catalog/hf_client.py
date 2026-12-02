@@ -353,6 +353,22 @@ def _resolve_sibling_file(fmt: ModelFormat, siblings: list[RepoSibling]) -> str:
     return selected[0] if selected else ""
 
 
+def _decode_row(raw: Any) -> tuple[ModelInfo, HfGgufMeta] | None:
+    """The model info and GGUF metadata of a listing row, or None for no id or a wrong shape."""
+    # isinstance: the row is untyped JSON from the network
+    if not isinstance(raw, dict) or not raw.get("id"):
+        return None
+    try:
+        item = ModelInfo(**raw)
+        if not isinstance(item.card_data or {}, dict) or not isinstance(item.tags or [], list):
+            raise ValueError("The row has a card or tags of the wrong shape.")
+        gguf_meta = HfGgufMeta(**(item.gguf or {}))
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        log.debug("Skipping a listing row of the wrong shape: %s", exc)
+        return None
+    return item, gguf_meta
+
+
 class HfClient:
     """HuggingFace catalog API client with a per-instance TTL cache.
 
@@ -480,7 +496,10 @@ class HfClient:
             if resp.status_code >= HTTPStatus.BAD_REQUEST:
                 log.warning("HuggingFace API returned HTTP %d", resp.status_code)
                 return None
-            return resp, resp.json()
+            rows = resp.json()
+            if not isinstance(rows, list):
+                raise ValueError("The model listing is not a list of models.")
+            return resp, rows
         except (httpx.HTTPError, ValueError) as exc:
             self._log_fetch_failure(exc)
             return None
@@ -522,21 +541,21 @@ class HfClient:
         return rows
 
     def _catalog_row(
-        self, raw: dict[str, Any], fmt: ModelFormat, engine: EngineAdapter | None
+        self, raw: Any, fmt: ModelFormat, engine: EngineAdapter | None
     ) -> CatalogModel | None:
         """One catalog row for a Hub repo, or None when it has no id or no file of *fmt*."""
         # Local import to avoid a cycle: query imports hf_client (this
         # module), and hf_client uses pipeline_to_task from query.
         from lilbee.catalog.query import pipeline_to_task
 
-        if not raw.get("id"):
+        decoded = _decode_row(raw)
+        if decoded is None:
             return None
-        item = ModelInfo(**raw)
+        item, gguf_meta = decoded
         filename = _resolve_sibling_file(fmt, item.siblings or [])
         if not filename:
             return None
         card_desc = item.card_data.get("description", "") if item.card_data else ""
-        gguf_meta = HfGgufMeta(**(item.gguf or {}))
         size_gb = (
             _weights_gb(item.safetensors.parameters if item.safetensors else {})
             if fmt in _WEIGHT_FORMATS
