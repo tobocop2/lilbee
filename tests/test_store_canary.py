@@ -707,6 +707,22 @@ class TestRebuildKeepsMemoriesStopped:
             max_distance=1.0,
         )
 
+    def test_a_token_that_cannot_be_written_stops_the_rebuild_as_a_library_refusal(
+        self, store, rebuilt_with, monkeypatch
+    ):
+        from lilbee.app.ingest import SYNC_REFUSALS
+
+        def refuse(path, text):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("lilbee.data.store.core.write_private_text", refuse)
+
+        with pytest.raises(SYNC_REFUSALS, match=r"Cannot record the table reset.*disk full"):
+            rebuilt_with()
+
+        assert store.has_chunks()
+        assert store.get_meta() is not None
+
     def test_an_embedder_that_is_down_stops_the_rebuild_before_it_drops_anything(
         self, store, rebuilt_with
     ):
@@ -752,6 +768,22 @@ class TestRebuildKeepsMemoriesStopped:
         )
         assert [m.text for m in recalled] == ["fact"]
         assert store.search([0.1] * store._config.embedding_dim)
+
+    def test_an_in_place_rebuild_re_embeds_the_memories_and_keeps_the_index(
+        self, store, engine, rebuilt_with
+    ):
+        engine.trigger_name = None
+
+        rebuilt_with()
+
+        assert store.has_chunks()
+        recalled = store.search_memories(
+            np.eye(store._config.embedding_dim)[1].tolist(),
+            owner_predicate="owner = 'local'",
+            top_k=3,
+            max_distance=0.1,
+        )
+        assert [m.text for m in recalled] == ["fact"]
 
     def test_a_rebuild_with_no_memories_needs_no_embedder(self, store, engine, rebuilt_with):
         store.delete_memory("m0", owner="local")

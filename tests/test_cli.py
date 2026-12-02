@@ -654,6 +654,30 @@ class TestRebuild:
             "error": "The embedding model is not available. Nothing was rebuilt."
         }
 
+    @pytest.mark.parametrize(
+        "raised",
+        [
+            ValueError("The embedder returned 1 vectors for 2 memories"),
+            ValueError("The embedder returned a vector of dimension 3, but the embedding_dim is 8"),
+            OSError("memory table unreadable"),
+        ],
+        ids=["too-few-vectors", "wrong-width", "unreadable-memory-table"],
+    )
+    @pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
+    def test_rebuild_store_error_prints_the_message_not_a_traceback(self, raised, json_mode):
+        args = ["--json", "rebuild"] if json_mode else ["rebuild"]
+        with mock.patch(
+            "lilbee.cli.commands.ingest_sync.run_sync_with_signal_cancel", side_effect=raised
+        ):
+            result = runner.invoke(app, args)
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "Traceback" not in result.output
+        if json_mode:
+            assert json.loads(result.output) == {"error": str(raised)}
+        else:
+            assert f"Error: {raised}" in result.output.replace("\n", " ")
+
     @mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, return_value=_SYNC_NOOP)
     def test_rebuild_processes_sets_ingest_processes(self, mock_sync, isolated_env):
         result = runner.invoke(app, ["rebuild", "--processes", "2"])

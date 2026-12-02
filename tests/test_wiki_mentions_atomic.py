@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 from lilbee.core.config import CHUNKS_TABLE, CITATIONS_TABLE, WIKI_MENTIONS_TABLE, cfg
 from lilbee.data.store import SourceType, Store, core
 from lilbee.data.store.schema import _wiki_mentions_schema
+from lilbee.runtime.lock import LibraryUnlockableError
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.stubs import _rebuild
 from tests.test_store import _make_records, _mention
@@ -393,6 +395,92 @@ class TestClearWikiMentions:
         monkeypatch.setattr("lilbee.data.store.core._safe_delete_unlocked", lambda *_: False)
 
         assert seeded.clear_wiki_mentions() is False
+
+
+class _DropDb:
+    """The store's connection with each table drop recorded."""
+
+    def __init__(self, db, events: list[str]):
+        self._db = db
+        self._events = events
+
+    def drop_table(self, name):
+        self._events.append(f"drop {name}")
+        return self._db.drop_table(name)
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
+def _reingest(store: Store, count: int = 3) -> None:
+    """Add the sources of a fresh ingest after a reset, with no mention rows."""
+    store.add_chunks(_make_records(count))
+    for n in range(count):
+        store.upsert_source(f"doc{n}.md", f"hash {n}", 1, SourceType.DOCUMENT)
+
+
+class TestResetIsOrderedAgainstARebuild:
+    def test_a_reset_and_a_re_ingest_during_a_rebuild_on_a_cold_table_stop_the_rebuild(self, store):
+        store.add_chunks(_make_records(3))
+        for n in range(3):
+            store.upsert_source(f"doc{n}.md", f"hash {n}", 1, SourceType.DOCUMENT)
+
+        def reset_and_re_ingest():
+            store.drop_all()
+            _reingest(store)
+
+        _rebuild(store, cfg, _Extractor(probe=reset_and_re_ingest), None)  # type: ignore[arg-type]
+
+        assert _slugs(store) == set()
+
+    def test_a_reset_and_a_re_ingest_during_a_rebuild_on_a_warm_table_leave_no_rows(self, seeded):
+        def reset_and_re_ingest():
+            seeded.drop_all()
+            _reingest(seeded)
+
+        _rebuild(seeded, cfg, _Extractor(probe=reset_and_re_ingest), None)  # type: ignore[arg-type]
+
+        assert _slugs(seeded) == set()
+
+    def test_a_rebuild_that_starts_after_the_reset_keeps_its_rows(self, seeded):
+        seeded.drop_all()
+        _reingest(seeded)
+
+        _rebuild(seeded, cfg, _Extractor(), None)  # type: ignore[arg-type]
+
+        assert _slugs(seeded) == {"new0", "new1", "new2"}
+
+    def test_the_reset_writes_its_token_first_and_drops_every_table_under_one_lock(
+        self, seeded, monkeypatch
+    ):
+        events = _record_lock_events(monkeypatch)
+        real = seeded.get_db()
+        monkeypatch.setattr(seeded, "get_db", lambda: _DropDb(real, events))
+
+        seeded.drop_all()
+
+        assert events[:2] == ["lock", "token"]
+        assert events[-1] == "unlock"
+        dropped = [event for event in events if event.startswith("drop ")]
+        assert f"drop {WIKI_MENTIONS_TABLE}" in dropped
+        assert events[2:-1] == dropped
+
+    def test_a_reset_that_cannot_record_itself_drops_nothing(self, seeded, monkeypatch):
+        def refuse(path, text):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("lilbee.data.store.core.write_private_text", refuse)
+
+        token = seeded._config.lancedb_dir / ".wiki_mentions_cleared"
+        with pytest.raises(
+            LibraryUnlockableError,
+            match=rf"Cannot record the table reset in {re.escape(str(token))}, "
+            r"so nothing was dropped: disk full",
+        ):
+            seeded.drop_all()
+
+        assert _slugs(seeded) == {"old0", "old1", "old2"}
+        assert seeded.count_chunks() == 3
 
 
 class _OneWideEntity:

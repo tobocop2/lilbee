@@ -1264,20 +1264,21 @@ def _forced_rebuild_at_served_width(store: Any) -> bool:
         _require_embedding_model()
 
     def embed(texts: list[str]) -> list[Vector]:
-        if not embedder.embedding_available():
-            raise ProviderError(
-                "The embedding model is not available, so the memories cannot be re-embedded.",
-                kind=ProviderErrorKind.NOT_FOUND,
-            )
-        return embedder.embed_batch(texts)
+        try:
+            if not embedder.embedding_available():
+                raise ProviderError(
+                    "The embedding model is not available, so the memories cannot be re-embedded.",
+                    kind=ProviderErrorKind.NOT_FOUND,
+                )
+            return embedder.embed_batch(texts)
+        except Exception as error:
+            raise _rebuild_stopped(error) from error
 
-    try:
-        if not in_place or embedder.embedding_available():
+    if in_place:
+        if embedder.embedding_available():
             store.rebuild_memory_embeddings(embed)
-    except Exception as error:
-        raise _rebuild_stopped(error) from error
-    if not in_place:
-        store.drop_all()
+    else:
+        store.drop_all(embed)
     return in_place
 
 
