@@ -1813,10 +1813,27 @@ def test_a_vision_page_cut_at_the_token_cap_fails_on_its_replica(monkeypatch) ->
         text="half a page", tool_calls=(), finish_reason=FinishReason.LENGTH
     )
     p = _provider_with_clients({WorkerRole.VISION: [client]})
-    with pytest.raises(ProviderError, match=re.escape(VISION_PAGE_CUT_ERROR)):
+    with pytest.raises(ProviderError, match=re.escape(VISION_PAGE_CUT_ERROR)) as raised:
         p.vision_ocr(b"png", "org/repo/v.gguf")
+    assert str(raised.value) == (
+        "Vision OCR stopped at the output token limit before the page ended."
+    )
     assert client.chat_abortable.call_count == 1
     client.mark_unhealthy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reason", [FinishReason.STOP, FinishReason.TOOL_CALLS, FinishReason.CONTENT_FILTER], ids=str
+)
+def test_a_vision_page_that_ended_for_any_other_reason_keeps_its_text(
+    reason: FinishReason,
+) -> None:
+    """Only a stop at the token limit fails a page."""
+    client = _fake_client()
+    client.chat_abortable.return_value = ChatResult(
+        text="page text", tool_calls=(), finish_reason=reason
+    )
+    assert prov_mod._vision_call(client, [{"role": "user", "content": "x"}], None) == "page text"
 
 
 def _page_cut_after_a_frame(cause: httpx.TransportError) -> Exception:
