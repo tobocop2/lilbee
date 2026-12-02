@@ -29,7 +29,7 @@ _KEPT = 3
 _BLOCK_TOKENS = 6
 _CHUNK_TEXT = "abcde"
 _CHUNKS = 6
-_LONG_NAME = "n" * 600
+_LONG_NAME = "n" * 200
 
 
 @pytest.fixture(autouse=True)

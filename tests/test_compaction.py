@@ -238,8 +238,7 @@ class TestFoldableAlignment:
 def _turns(count: int, size: int = 300) -> list[dict[str, str]]:
     """*count* alternating turns of *size* bytes: size / 3 tokens each under the byte rule."""
     return [
-        {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * size}
-        for i in range(count)
+        {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * size} for i in range(count)
     ]
 
 
