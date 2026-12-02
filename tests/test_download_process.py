@@ -429,6 +429,7 @@ def test_download_model_routes_to_a_child_when_cancellable(
     assert completed == [tmp_path / "x.gguf"]
 
 
+@pytest.mark.no_mutation_copy
 def test_silence_output_swallows_writes(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
     """The child's console output must never reach the parent's terminal."""
     import os

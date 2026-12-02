@@ -808,6 +808,7 @@ def _two_presses_as_the_start_wakes() -> Iterator[list[str]]:
         yield pressed
 
 
+@pytest.mark.no_mutation_copy
 def test_two_ctrl_cs_in_the_start_of_a_run_interrupt_it_from_its_wait(
     run_platform, quits, monkeypatch
 ) -> None:

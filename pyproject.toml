@@ -235,6 +235,7 @@ markers = [
     "download_child: opt out of the in-process download stub (drives the real child-process relay)",
     "real_nvidia_smi: opt out of the nvidia-smi seal (the test drives the tool runner itself)",
     "real_windows_registry: opt out of the Windows adapter seal (the test injects its own registry)",
+    "no_mutation_copy: skip under a mutation run, where the tests run in a copy of the tree that lacks the files, signals or time the test needs",
     "fleet_warm_up: the test runs a real fleet warm-up thread and joins it itself",
 ]
 

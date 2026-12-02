@@ -164,6 +164,16 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip each ``no_mutation_copy`` test when the run belongs to a mutation tool."""
+    if "MUTANT_UNDER_TEST" not in os.environ:
+        return
+    skip = pytest.mark.skip(reason="cannot run inside the copy of the tree a mutation run tests")
+    for item in items:
+        if item.get_closest_marker("no_mutation_copy"):
+            item.add_marker(skip)
+
+
 def pytest_collection_finish() -> None:
     """Freeze the objects of import and collection, which live until the session ends."""
     gc.collect()

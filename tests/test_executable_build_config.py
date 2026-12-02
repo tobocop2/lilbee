@@ -248,6 +248,7 @@ def _executable_package_data(script: str, files: set[str]) -> set[str]:
     return {name for name in files if any(name.startswith(f"{folder}/") for folder in folders)}
 
 
+@pytest.mark.no_mutation_copy
 def test_the_executable_ships_every_data_file_the_wheel_ships() -> None:
     script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
     shipped = _wheel_package_data()

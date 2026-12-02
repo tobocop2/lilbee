@@ -239,6 +239,7 @@ def test_each_engine_cell_and_device_appears_once() -> None:
     assert len(keys) == len(set(keys))
 
 
+@pytest.mark.no_mutation_copy
 def test_every_row_is_complete_for_its_status() -> None:
     faults = [(r.engine, r.cell, r.device, f) for r in COVERAGE_ROWS for f in row_faults(r)]
     assert COVERAGE_ROWS
@@ -475,6 +476,7 @@ def test_a_row_without_a_device_label_is_a_fault() -> None:
     assert row_faults(_row(device_label="")) == ["no device label"]
 
 
+@pytest.mark.no_mutation_copy
 def test_a_recorded_row_needs_a_recording_under_the_engines_folder() -> None:
     compare = "tests/conformance/fixtures/compare/llama.cpp-linux-x86_64-cpu/1.12032.1.json"
     assert row_faults(_row(status=Coverage.RECORDED, record="")) == ["no record"]

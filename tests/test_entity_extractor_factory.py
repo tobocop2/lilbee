@@ -54,6 +54,7 @@ class TestExtractedEntityRecord:
 class TestFactoryDispatch:
     """Each mode routes to the matching extractor class."""
 
+    @pytest.mark.no_mutation_copy
     def test_implemented_mode_returns_its_class(self) -> None:
         provider = MagicMock()
         extractor = get_entity_extractor(WikiEntityMode.NER_ENTITIES, provider, cfg)
