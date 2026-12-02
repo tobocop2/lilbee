@@ -215,7 +215,7 @@ class ModelPicks:
         reads = _ProjectorReads(self._answers)
         try:
             resolved = _resolve_picks(hf_client=hf_client, reads=reads)
-        except Exception:
+        except HUB_READ_ERRORS:
             log.warning("Could not fetch model picks from HuggingFace", exc_info=True)
             resolved = ()
 

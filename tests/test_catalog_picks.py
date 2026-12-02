@@ -469,15 +469,28 @@ class TestPickFlagAndCaching:
         get_picks(hf_client=get_services().hf_client)
         assert len(calls) == settled
 
-    def test_a_fetch_failure_yields_no_picks(self, monkeypatch) -> None:
+    def test_a_fetch_failure_yields_no_picks_and_a_warning(self, monkeypatch, caplog) -> None:
         from lilbee.app.services import get_services
         from lilbee.catalog.picks import get_picks
 
         def boom(**kw):
-            raise RuntimeError("HuggingFace unreachable")
+            raise OSError("HuggingFace unreachable")
 
         monkeypatch.setattr(get_services().hf_client, "fetch_models", boom)
-        assert get_picks(hf_client=get_services().hf_client) == ()
+        with caplog.at_level("WARNING", logger="lilbee.catalog.picks"):
+            assert get_picks(hf_client=get_services().hf_client) == ()
+        assert "Could not fetch model picks from HuggingFace" in caplog.text
+
+    def test_a_programming_error_in_the_fetch_reaches_the_caller(self, monkeypatch) -> None:
+        from lilbee.app.services import get_services
+        from lilbee.catalog.picks import picks_for
+
+        def broken(**kw):
+            raise TypeError("fetch_models() got an unexpected keyword")
+
+        monkeypatch.setattr(get_services().hf_client, "fetch_models", broken)
+        with pytest.raises(TypeError, match="unexpected keyword"):
+            picks_for(ModelTask.CHAT, hf_client=get_services().hf_client)
 
     def test_reset_drops_the_memo(self, monkeypatch) -> None:
         from lilbee.catalog.picks import get_picks, reset_picks
