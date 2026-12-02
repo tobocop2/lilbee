@@ -817,6 +817,15 @@ def _planned_cards(engines: Mapping[WorkerRole, EngineAdapter]) -> list[FleetDev
     return list(cards.values())
 
 
+def _await_release(
+    engines: Mapping[WorkerRole, EngineAdapter], starting: list[tuple[InstanceLaunch, ...]]
+) -> None:
+    """Wait for the cards to show the memory a stopped server held, before *starting* loads."""
+    await_cards_free(
+        [launch for group in starting for launch in group], lambda: _planned_cards(engines)
+    )
+
+
 def _restart_message(role: WorkerRole) -> str:
     """User-facing reason a request ended because *role*'s stuck server was restarted."""
     return (
@@ -4052,44 +4061,56 @@ class FleetProvider:
                     # Start phase: spawn the changed groups present in the new plan.
                     to_start = sorted(changed & set(new), key=lambda g: g.value)
                     if changed & running:
-                        # A stopped server's exit is not its card's release: wait for the
-                        # live reading before the replacements load into that memory.
-                        await_cards_free(
-                            [launch for group in to_start for launch in new[group]],
-                            lambda: _planned_cards(engines),
-                        )
+                        _await_release(engines, [new[group] for group in to_start])
                     for index, group in enumerate(to_start):
                         with self._lock:
                             if self._shut_down:
                                 # A shutdown during the drain: a server started now has no owner.
                                 return []
-                        group_launches = list(new[group])
-                        swap = SwapManager(reload_dir, group)
-                        lifetime = _engine_lifetime(reload_dir)
-                        try:
-                            swap.start(
-                                group_launches,
-                                engines=engines,
-                                ttl_seconds=_warm_ttl_seconds(
-                                    lifetime,
-                                    reload_dir,
-                                    hold_warm_for_session=self._hold_warm_for_session,
-                                ),
-                                lifetime=lifetime,
-                                origin=origin,
+                        restarted.extend(
+                            self._start_group(
+                                reload_dir, group, new, to_start[index:], engines, origin
                             )
-                        except Exception as exc:
-                            self._record_failed_starts(to_start[index:], new, exc)
-                            raise
-                        with self._lock:
-                            self._adopt_group(group, swap, group_launches)
-                            self._set_group_dir(group, reload_dir)
-                        restarted.extend(_by_role(group_launches))
+                        )
                     self._restamp_kept(running - changed, origin)
                     return restarted
                 finally:
                     for use in stopped:
                         use.end()
+
+    def _start_group(
+        self,
+        reload_dir: Path,
+        group: SwapGroup,
+        new: dict[SwapGroup, tuple[InstanceLaunch, ...]],
+        unstarted: list[SwapGroup],
+        engines: Mapping[WorkerRole, EngineAdapter],
+        origin: PlanOrigin,
+    ) -> list[WorkerRole]:
+        """Start *group*'s swap from the new plan and adopt it; the roles it restarts.
+
+        A failed start records every group of *unstarted* as failed, then raises.
+        """
+        group_launches = list(new[group])
+        swap = SwapManager(reload_dir, group)
+        lifetime = _engine_lifetime(reload_dir)
+        try:
+            swap.start(
+                group_launches,
+                engines=engines,
+                ttl_seconds=_warm_ttl_seconds(
+                    lifetime, reload_dir, hold_warm_for_session=self._hold_warm_for_session
+                ),
+                lifetime=lifetime,
+                origin=origin,
+            )
+        except Exception as exc:
+            self._record_failed_starts(unstarted, new, exc)
+            raise
+        with self._lock:
+            self._adopt_group(group, swap, group_launches)
+            self._set_group_dir(group, reload_dir)
+        return _by_role(group_launches)
 
     def _stop_groups(
         self,

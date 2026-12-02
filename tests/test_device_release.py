@@ -120,7 +120,7 @@ def test_charges_of_launches_on_one_card_add_up() -> None:
 def test_a_reload_loads_the_replacement_only_after_the_wait_that_follows_the_stop(
     engine_fleet: tuple[object, list[_EngineSwap]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provider, swaps = engine_fleet
+    provider, _swaps = engine_fleet
     events: list[str] = []
     old_shutdown = _EngineSwap.shutdown
     old_start = _EngineSwap.start
@@ -133,13 +133,12 @@ def test_a_reload_loads_the_replacement_only_after_the_wait_that_follows_the_sto
         events.append("start")
         old_start(self, launches, **kwargs)
 
-    def wait(launches: list, devices: object) -> bool:
+    def wait(engines: object, starting: list) -> None:
         events.append("wait")
-        return True
 
     monkeypatch.setattr(_EngineSwap, "shutdown", shutdown)
     monkeypatch.setattr(_EngineSwap, "start", start)
-    monkeypatch.setattr(prov_mod, "await_cards_free", wait)
+    monkeypatch.setattr(prov_mod, "_await_release", wait)
     cfg.chat_model = _OTHER_CHAT_REF
     provider.reload_role(WorkerRole.CHAT)
     _join_fleet_threads()
