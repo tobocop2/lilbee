@@ -7682,6 +7682,36 @@ def test_a_bind_records_the_keep_warm_mark_under_the_bound_config_root(
     assert not _keep_warm_path(engine_dir, cfg.data_root).exists()
 
 
+def test_a_release_renews_the_keep_warm_mark_under_the_bound_config_root(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A release re-requests the instance's own mark with the instance's idle minutes."""
+    from lilbee.core.config import config_scope
+    from lilbee.runtime.engine_lock import _KEEP_WARM_SUFFIX, _keep_warm_path, _users_dir
+
+    monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
+    monkeypatch.setattr(cfg, "engine_idle_ttl_minutes", 5, raising=False)
+    instance_root = tmp_path / "instance"
+    instance = cfg.model_copy(
+        update={
+            "data_root": instance_root,
+            "keep_engine_warm": True,
+            "engine_idle_ttl_minutes": 17,
+        }
+    )
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir()
+    p = FleetProvider()
+    p._engine_holds = {engine_dir: _hold_reporting(False)}
+
+    with config_scope(instance):
+        p.shutdown()
+
+    mark = _keep_warm_path(engine_dir, instance_root)
+    assert mark.read_text(encoding="utf-8") == "17"
+    assert list(_users_dir(engine_dir).glob(f"*{_KEEP_WARM_SUFFIX}")) == [mark]
+
+
 def test_ttl_applies_with_warm_off(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     monkeypatch.setattr(cfg, "engine_idle_ttl_minutes", 7, raising=False)
