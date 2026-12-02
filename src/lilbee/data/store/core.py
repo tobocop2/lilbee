@@ -1233,6 +1233,12 @@ def _refresh_key_index_unlocked(table: LanceTable, column: str, flush_rows: int)
         table.create_index(column, config=BTree(), replace=True)
 
 
+def _unindexed_rows(table: LanceTable, index_name: str) -> int:
+    """The rows of *table* the index *index_name* does not cover yet."""
+    stats = table.index_stats(index_name)
+    return 0 if stats is None else stats.num_unindexed_rows
+
+
 def _holds_rows(table: LanceTable) -> bool:
     """Whether *table* holds a row; a table that cannot be counted is taken to hold one."""
     try:
@@ -2472,7 +2478,6 @@ class Store:
         index whose files are gone is rebuilt instead of optimized. Returns
         True when an index was created, refreshed, or rebuilt.
         """
-        threshold = self._config.ann_index_threshold
         with self._write_lock():
             table = self.open_table(CHUNKS_TABLE)
             if table is None:
@@ -2491,7 +2496,7 @@ class Store:
                     # Repair in the same step when the prune dropped FTS files.
                     self._repair_fts_registry(table)
                 return True
-            if not force and (threshold <= 0 or table.count_rows() < threshold):
+            if not force and not self._vector_index_due(table.count_rows()):
                 return False
             return self._build_vector_index(table)
 
@@ -3558,6 +3563,24 @@ class Store:
         """Delete the record: the concept graph covers no source row."""
         (self._config.lancedb_dir / _CONCEPTS_COVERED_NAME).unlink(missing_ok=True)
 
+    def indexes_current(self) -> bool:
+        """Whether the chunk table has its text index, its vector index when due, all up to date."""
+        table = self.open_table(CHUNKS_TABLE)
+        rows = 0 if table is None else table.count_rows()
+        if table is None or not rows:
+            return True
+        indices = _index_registry(table, self._config.lancedb_dir)
+        if indices is None or not _has_fts_index(indices):
+            return False
+        if not _has_vector_index(indices) and self._vector_index_due(rows):
+            return False
+        return not any(_unindexed_rows(table, idx.name) for idx in indices)
+
+    def _vector_index_due(self, rows: int) -> bool:
+        """Whether a chunk table of *rows* rows gets a vector index without a forced build."""
+        threshold = self._config.ann_index_threshold
+        return threshold > 0 and rows >= threshold
+
     def _read_checkpoint(self, name: str, unreadable: str) -> SourcesCheckpoint | None:
         """The checkpoint the record *name* beside the tables holds, or None.
 
@@ -3940,9 +3963,7 @@ class Store:
         if cited:
             where = f"{_SOURCE_ID} IN ({_in_list(cited)})"
             table.update(where=where, values_sql=_CITED_ONLY_SQL)
-        dropped = [source_id for source_id in source_ids if source_id not in cited]
-        if dropped:
-            _safe_delete_unlocked(table, f"{_SOURCE_ID} IN ({_in_list(dropped)})")
+        self._drop_uncited_unlocked(table, source_ids, cited)
 
     def _cited_ids(self, source_ids: list[str]) -> set[str]:
         """The *source_ids* a citation row names."""
@@ -3964,15 +3985,74 @@ class Store:
     ) -> None:
         """Delete the documents' rows and source records together; hold out each path in *held*.
 
-        All deletes run under the caller's single ``write_lock()`` so no
-        reader can observe chunks whose source record is already gone; one
-        ``IN`` delete per table covers the whole set.
+        All deletes run under the caller's single ``write_lock()``; one
+        ``IN`` delete per table covers the whole set. Each source row leaves every
+        listing before any of its rows go, so a stop part way leaves a removal that
+        the next sync finishes.
         """
         held = held or {}
         ids = self.source_ids(names, SourceType.DOCUMENT)
-        self._delete_rows_of_unlocked(list(ids.values()))
-        self._drop_source_rows_unlocked([ids[name] for name in ids if name not in held])
+        kept = [ids[name] for name in ids if name not in held]
+        # Held paths unlist in one write and the others in a second, both before any
+        # row goes: a stop leaves no listed source with rows gone.
         self._hold_out_unlocked(held)
+        self._unlist_unlocked(kept)
+        self._delete_rows_of_unlocked(list(ids.values()))
+        self._drop_source_rows_unlocked(kept)
+
+    def _unlist_unlocked(self, source_ids: list[str]) -> None:
+        """Take the source rows *source_ids* out of every listing, keeping the rows."""
+        if source_ids:
+            where = f"{_SOURCE_ID} IN ({_in_list(source_ids)})"
+            self._sources_table().update(where=where, values_sql=_CITED_ONLY_SQL)
+
+    def finish_removals(self) -> None:
+        """Delete the rows a removed source still holds and drop each bare row no citation names.
+
+        Each call reads every removed document row, counts per per-source table for
+        each batch of them, and runs one citation query over the rows with no hold.
+        """
+        with self._write_lock():
+            table = self.open_table(SOURCES_TABLE)
+            if table is None:
+                return
+            removed = f"{_HELD_OUT} = '{HeldOut.REMOVED}' AND {_DOCUMENT}"
+            rows = table.search().where(removed).select([_SOURCE_ID, _HELD_HASH]).limit(None)
+            rows_list = rows.to_list()
+            emptied = self._empty_removed_unlocked([row[_SOURCE_ID] for row in rows_list])
+            bare = [row[_SOURCE_ID] for row in rows_list if row[_HELD_HASH] is None]
+            cited = self._cited_ids(bare) if bare else set()
+            dropped = self._drop_uncited_unlocked(table, bare, cited)
+        if emptied or dropped:
+            self._invalidate_source_cache()
+
+    def _empty_removed_unlocked(self, source_ids: list[str]) -> bool:
+        """Delete the per-source rows of *source_ids* that remain; whether any did."""
+        emptied = False
+        for start in range(0, len(source_ids), _SOURCE_STAT_BATCH_ROWS):
+            batch = source_ids[start : start + _SOURCE_STAT_BATCH_ROWS]
+            if self._rows_remain(batch):
+                self._delete_rows_of_unlocked(batch)
+                emptied = True
+        return emptied
+
+    def _drop_uncited_unlocked(
+        self, sources: LanceTable, source_ids: list[str], cited: set[str]
+    ) -> bool:
+        """Delete the source rows of *source_ids* not in *cited*; whether any went."""
+        dropped = [source_id for source_id in source_ids if source_id not in cited]
+        if dropped:
+            _safe_delete_unlocked(sources, f"{_SOURCE_ID} IN ({_in_list(dropped)})")
+        return bool(dropped)
+
+    def _rows_remain(self, source_ids: list[str]) -> bool:
+        """Whether any per-source table holds a row of *source_ids*."""
+        quoted = _in_list(source_ids)
+        for name in _PER_SOURCE_TABLES:
+            table = self.open_table(name)
+            if table is not None and table.count_rows(f"{_SOURCE_ID} IN ({quoted})"):
+                return True
+        return False
 
     def held_records(self) -> dict[str, HeldRecord]:
         """The record of every path a sync holds out, by path."""
