@@ -407,6 +407,15 @@ class TestFetchHfModels:
         monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock_resp)
         assert get_services().hf_client.fetch_models().models == []
 
+    def test_a_row_with_card_data_keeps_the_card_description(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The library turns cardData into its own card object; the row still reads from it."""
+        mock_resp = httpx.Response(200, json=self._mock_hf_response())
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock_resp)
+        models = get_services().hf_client.fetch_models().models
+        assert models[0].description == "A test model"
+
     def test_one_row_of_the_wrong_shape_leaves_the_others(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

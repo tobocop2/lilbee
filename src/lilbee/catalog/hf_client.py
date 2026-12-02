@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 import httpx
 import httpx2
 from cachetools import TTLCache
-from huggingface_hub import HfApi, ModelInfo, hf_hub_url
+from huggingface_hub import CardData, HfApi, ModelInfo, hf_hub_url
 from huggingface_hub.hf_api import RepoSibling
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
@@ -360,7 +360,8 @@ def _decode_row(raw: Any) -> tuple[ModelInfo, HfGgufMeta] | None:
         return None
     try:
         item = ModelInfo(**raw)
-        if not isinstance(item.card_data or {}, dict) or not isinstance(item.tags or [], list):
+        card_ok = isinstance(item.card_data or {}, (CardData, dict))
+        if not card_ok or not isinstance(item.tags or [], list):
             raise ValueError("The row has a card or tags of the wrong shape.")
         gguf_meta = HfGgufMeta(**(item.gguf or {}))
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
@@ -496,10 +497,7 @@ class HfClient:
             if resp.status_code >= HTTPStatus.BAD_REQUEST:
                 log.warning("HuggingFace API returned HTTP %d", resp.status_code)
                 return None
-            rows = resp.json()
-            if not isinstance(rows, list):
-                raise ValueError("The model listing is not a list of models.")
-            return resp, rows
+            return resp, resp.json()
         except (httpx.HTTPError, ValueError) as exc:
             self._log_fetch_failure(exc)
             return None
