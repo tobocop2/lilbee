@@ -65,6 +65,8 @@ from lilbee.providers.fleet.contract import (
     decoded_launches,
     vision_slots_cover,
 )
+from lilbee.providers.fleet.device_release import await_cards_free
+from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile
 from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
@@ -78,7 +80,7 @@ from lilbee.providers.fleet.gpu_env import (
 from lilbee.providers.fleet.groups import SwapGroup, group_for
 from lilbee.providers.fleet.ingest_warmth import ingest_keep_warm
 from lilbee.providers.fleet.launch import MEASURED_STATE_KEYS, InstanceLaunch
-from lilbee.providers.fleet.readback import engine_log_of
+from lilbee.providers.fleet.readback import device_label, engine_log_of
 from lilbee.providers.fleet.swap_config import cold_load_timeout_s
 from lilbee.providers.fleet.swap_manager import (
     EngineLifetime,
@@ -803,6 +805,16 @@ def _raise_no_healthy_replica(cause: Exception) -> NoReturn:
         raise cause
     message = str(cause) if isinstance(cause, StreamSilentError) else _NOT_RESPONDING_MESSAGE
     raise ProviderError(message, kind=ProviderErrorKind.CONNECTION) from cause
+
+
+def _planned_cards(engines: Mapping[WorkerRole, EngineAdapter]) -> list[FleetDevice]:
+    """The cards the planned engines enumerate, one entry for each card label."""
+    cards = {
+        device_label(card): card
+        for engine in planning.distinct_engines(engines)
+        for card in planning.probed_devices(engine)
+    }
+    return list(cards.values())
 
 
 def _restart_message(role: WorkerRole) -> str:
@@ -4039,6 +4051,13 @@ class FleetProvider:
                     stopped.append(self._hold_and_use(reload_dir))
                     # Start phase: spawn the changed groups present in the new plan.
                     to_start = sorted(changed & set(new), key=lambda g: g.value)
+                    if changed & running:
+                        # A stopped server's exit is not its card's release: wait for the
+                        # live reading before the replacements load into that memory.
+                        await_cards_free(
+                            [launch for group in to_start for launch in new[group]],
+                            lambda: _planned_cards(engines),
+                        )
                     for index, group in enumerate(to_start):
                         with self._lock:
                             if self._shut_down:
