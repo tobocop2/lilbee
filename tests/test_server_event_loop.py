@@ -250,7 +250,12 @@ class TestChatSummaryPersistStaysOffTheLoop:
             patch.object(rag_handlers, "_manage_history", return_value=([], self._INFO)),
             patch.object(rag_handlers, "_persist_summary", side_effect=_recording(threads)),
         ):
-            frames = [f async for f in rag_handlers._context_management_frames([], "", "s1")]
+            frames = [
+                f
+                async for f in rag_handlers._context_management_frames(
+                    [], "", "s1", rag_handlers._TurnRecord()
+                )
+            ]
         assert any(isinstance(f, str) and "event: compaction" in f for f in frames)
         _assert_off_the_loop(threads, 1)
 
@@ -269,7 +274,12 @@ class TestChatSummaryPersistStaysOffTheLoop:
             patch.object(rag_handlers, "_compaction_pending", return_value=True),
             patch.object(rag_handlers, "_manage_history", return_value=([], self._INFO)),
         ):
-            [f async for f in rag_handlers._context_management_frames([], "", "s1")]
+            [
+                f
+                async for f in rag_handlers._context_management_frames(
+                    [], "", "s1", rag_handlers._TurnRecord()
+                )
+            ]
         services.session_store.set_summary.assert_called_once_with("s1", "notes")
 
     async def test_the_stream_without_a_fresh_summary_saves_and_announces_nothing(self, services):
@@ -279,7 +289,12 @@ class TestChatSummaryPersistStaysOffTheLoop:
             patch.object(rag_handlers, "_manage_history", return_value=(["kept"], None)),
             patch.object(rag_handlers, "_persist_summary", persist),
         ):
-            frames = [f async for f in rag_handlers._context_management_frames([], "", "s1")]
+            frames = [
+                f
+                async for f in rag_handlers._context_management_frames(
+                    [], "", "s1", rag_handlers._TurnRecord()
+                )
+            ]
         assert frames[-1] == (["kept"], None)
         assert not any(isinstance(f, str) and "event: compaction" in f for f in frames)
         persist.assert_not_called()

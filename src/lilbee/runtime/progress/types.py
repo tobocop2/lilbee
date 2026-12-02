@@ -69,6 +69,8 @@ class SseErrorCode(StrEnum):
     INDEX_EMBEDDER_MISMATCH = "index_embedder_mismatch"
     EMBEDDING_MISMATCH = "embedding_mismatch"
     ENGINE_INSTALL_REFUSED = "engine_install_refused"
+    NOTES_NOT_SAVED = "notes_not_saved"
+    """Sent after done: the answer stands, but the session did not save the chat notes."""
 
 
 class FileStartEvent(BaseModel):

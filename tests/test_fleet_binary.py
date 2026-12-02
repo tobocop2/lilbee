@@ -560,7 +560,7 @@ def test_engine_pin_survives_an_engine_wheel_without_metadata(monkeypatch, tmp_p
 
 
 def test_install_hint_commands_are_documented(monkeypatch) -> None:
-    """Every lilbee command the error message names must also appear in the install docs.
+    """Every command the error message names must also appear in the install docs.
 
     The bug this guards was the two disagreeing: the docs shipped install commands
     that produced no engine while the message that fired blamed the model. A reader
@@ -574,8 +574,10 @@ def test_install_hint_commands_are_documented(monkeypatch) -> None:
 
     # A published pack, so the hint carries the download command on every host.
     monkeypatch.setattr(first_use, "pack_lock", lambda: (None, "cell"))
-    hint_commands = set(re.findall(r"'(lilbee [a-z ]+)'", engine_install_hint(bundled=False)))
-    assert hint_commands, "the hint must name at least one lilbee command"
+    # The hint quotes each command in single quotes, whatever program it runs.
+    hint_commands = set(re.findall(r"'([^']+)'", engine_install_hint(bundled=False)))
+    named = {"lilbee engine install", "brew reinstall lilbee", "npm install -g lilbee"}
+    assert named <= hint_commands
 
     root = Path(__file__).resolve().parents[1]
     for doc in ("docs/install.md", "docs/usage.md"):

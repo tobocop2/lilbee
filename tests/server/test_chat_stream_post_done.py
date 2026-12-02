@@ -1,7 +1,14 @@
-"""A post-``done`` auto-extraction failure must not cost a client its answer."""
+"""The frames after ``done`` on ``/api/chat/stream``.
+
+After ``done`` come the trailer frames. A failed notes save adds one ``error``
+frame, always the last, so a client that stops at the first frame it does not
+know still reads every trailer frame. A trailer that raises adds no frame.
+"""
 
 from __future__ import annotations
 
+import dataclasses
+import errno
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import MagicMock
@@ -11,7 +18,9 @@ from litestar.testing import AsyncTestClient
 
 from lilbee.app.services import set_services
 from lilbee.core.config import cfg
+from lilbee.retrieval.query.compaction import CompactionResult
 from lilbee.retrieval.query.searcher import RagContext
+from lilbee.runtime.progress import SseErrorCode, SseEvent
 from lilbee.server import auth as _auth_mod
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
@@ -24,6 +33,7 @@ from lilbee.server.chat_dispatch.canonical import (
     TextDelta,
 )
 from lilbee.server.handlers import rag
+from lilbee.server.handlers.sse import sse_event
 from tests.server.conftest import parse_sse_events
 
 
@@ -87,8 +97,50 @@ def _answer_stream(req: CanonicalChatRequest) -> _FakeCanonicalStream:
     )
 
 
-class TestPostDoneExtractionFailure:
-    """``/api/chat/stream`` ends at ``done`` even when auto-extraction raises."""
+class TestPostDoneFrames:
+    """The frames after ``done``: trailer frames first, a failed save's error last."""
+
+    async def test_a_failed_notes_save_sends_its_error_after_the_trailer_frames(
+        self, grounded_services, monkeypatch
+    ) -> None:
+        """The error is the last frame of the real stream, after every trailer frame."""
+        from lilbee.server import app as app_module
+
+        store = MagicMock()
+        store.set_summary.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        set_services(dataclasses.replace(grounded_services, session_store=store))
+        monkeypatch.setattr(
+            grounded_services.searcher,
+            "summarize_history",
+            MagicMock(return_value=CompactionResult(summary="the notes", condensed=6, stranded=0)),
+        )
+        monkeypatch.setattr(cfg, "chat_compaction", True)
+        monkeypatch.setattr(cfg, "chat_n_ctx_target", 2048)
+        monkeypatch.setattr(cfg, "sessions_enabled", True)
+
+        async def _trailer(_turn: object) -> list[str]:
+            return [sse_event(SseEvent.MEMORY_EXTRACTED, {"count": 1, "items": []})]
+
+        monkeypatch.setattr(rag, "dispatch_chat_stream", _answer_stream)
+        monkeypatch.setattr(rag, "_memory_trailer", _trailer)
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 400} for i in range(40)
+        ]
+
+        async with AsyncTestClient(app_module.create_app()) as client:
+            resp = await client.post(
+                "/api/chat/stream",
+                json={"question": "q", "history": history, "session_id": "s1"},
+                headers=_auth_headers(),
+            )
+
+        assert resp.status_code == 200
+        events = parse_sse_events(resp.content)
+        kinds = [kind for kind, _ in events]
+        tokens = [data["token"] for kind, data in events if kind == "token"]
+        assert "".join(tokens) == "hello"
+        assert kinds[kinds.index("done") :] == ["done", "memory_extracted", "error"], kinds
+        assert events[-1][1]["code"] == SseErrorCode.NOTES_NOT_SAVED
 
     async def test_drained_stream_keeps_the_answer(
         self, grounded_services, monkeypatch, caplog

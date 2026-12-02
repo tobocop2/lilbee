@@ -51,6 +51,8 @@ class WarningCode(StrEnum):
     """A setting that shapes chunks changed after the index was built; a rebuild applies it."""
     ROUTER_OUTDATED = "router_outdated"
     """The llama-swap router is too old to copy the output of an engine that writes no log."""
+    NOTES_NOT_SAVED = "notes_not_saved"
+    """A chat turn folded its history into notes, but the session could not save them."""
 
 
 def warnings_payload(warnings: Iterable[HealthWarning]) -> list[dict[str, Any]]:

@@ -447,8 +447,7 @@ def _check_wheel(lock: PinLock, wheel: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         _refuse_escaping_entries(lock, archive)
         _refuse_linked_binary(lock, archive)
-        names = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
-        text = archive.read(names[0]).decode("utf-8") if names else None
+        text = _pack_metadata(lock, archive)
         found = [(name, info) for info in archive.infolist() if (name := _notice_name(info))]
         _refuse_repeated_notices(lock, [info.filename for _, info in found])
         notices = _verified_notices((name, _read_entry(archive, info)) for name, info in found)
@@ -463,6 +462,27 @@ def _check_wheel(lock: PinLock, wheel: Path) -> None:
         )
         _check_declared_licence(lock, text, notices)
         _refuse_unusable_server(lock, archive)
+
+
+def _is_pack_metadata(name: str) -> bool:
+    """True for ``METADATA`` directly in a top-level ``*.dist-info`` folder."""
+    match name.split("/"):
+        case [folder, "METADATA"] if folder.endswith(".dist-info"):
+            return True
+        case _:
+            return False
+
+
+def _pack_metadata(lock: PinLock, archive: zipfile.ZipFile) -> str | None:
+    """The METADATA text of the top-level ``*.dist-info``; nested ones belong to bundled code."""
+    infos = [info for info in archive.infolist() if _is_pack_metadata(info.filename)]
+    if len(infos) > 1:
+        raise LicenceRefusedError(
+            f"The wheel for engine {lock.engine} {lock.version} holds two METADATA files, "
+            f"{infos[0].filename!r} and {infos[1].filename!r}, so lilbee cannot tell which "
+            "one declares its licence."
+        )
+    return archive.read(infos[0]).decode("utf-8") if infos else None
 
 
 def _read_entry(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> str:

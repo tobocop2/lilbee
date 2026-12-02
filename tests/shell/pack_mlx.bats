@@ -58,14 +58,67 @@ setup() {
   [ ! -e "${MLX_BUILD_LOG}" ]
 }
 
-@test "a Mac without zstd is refused before the build" {
-  PATH="${BIN}:/usr/bin:/bin"
-  mv "${BIN}/zstd" "${BIN}/zstd-gone"
-  if command -v zstd > /dev/null; then skip "this computer has zstd in /usr/bin or /bin"; fi
-  run bash "${SCRIPT}"
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"zstd is not installed"* ]]
+@test "a Mac without curl or zstd is refused before the build" {
+  local bare name missing
+  for missing in curl zstd; do
+    bare="${BATS_TEST_TMPDIR}/bare-${missing}"
+    mkdir -p "${bare}"
+    for name in bash dirname curl zstd; do
+      [ "${name}" = "${missing}" ] || ln -s "$(command -v "${name}")" "${bare}/${name}"
+    done
+    PATH="${bare}" run "${bare}/bash" "${SCRIPT}"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"${missing} is not installed"* ]]
+  done
   [ ! -e "${MLX_BUILD_LOG}" ]
+}
+
+# A real wheel holds files at 644, the chat server at 755 and the RECORD of the wheel at 664. The command prints each
+# file with another mode, and RECORD when its mode is not 664.
+unexpected_modes() {
+  find "$1" -type f ! -path "$1/lilbee_engine_mlx-*.dist-info/RECORD" ! -perm 644 ! -perm 755
+  find "$1" -type f -path "$1/lilbee_engine_mlx-*.dist-info/RECORD" ! -perm 664
+}
+
+@test "the files of the unpacked wheel keep the modes of a real build under a restrictive umask" {
+  umask 077
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [ -n "$(find "${ROOT}/check" -type f -name mlx-lm-server -perm 755)" ]
+  [ -n "$(find "${ROOT}/check" -type f -name METADATA -perm 644)" ]
+  [ -n "$(find "${ROOT}/check" -type f -name RECORD -perm 664)" ]
+  [ -z "$(unexpected_modes "${ROOT}/check")" ]
+}
+
+@test "the mode check refuses a file with a mode that a real build does not give" {
+  local mode
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  for mode in 666 600 775; do
+    chmod "${mode}" "${ROOT}/check/lilbee_engine_mlx/__init__.py"
+    [ -n "$(unexpected_modes "${ROOT}/check")" ]
+    chmod 644 "${ROOT}/check/lilbee_engine_mlx/__init__.py"
+    chmod "${mode}" "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
+    [ -n "$(unexpected_modes "${ROOT}/check")" ]
+    chmod 664 "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
+  done
+  chmod 664 "${ROOT}/check/lilbee_engine_mlx/__init__.py"
+  [ -n "$(unexpected_modes "${ROOT}/check")" ]
+  chmod 644 "${ROOT}/check/lilbee_engine_mlx/__init__.py"
+  chmod 644 "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
+  [ -n "$(unexpected_modes "${ROOT}/check")" ]
+  chmod 664 "${ROOT}/check/lilbee_engine_mlx-0.32.2.dist-info/RECORD"
+  [ -z "$(unexpected_modes "${ROOT}/check")" ]
+}
+
+@test "the chat server starts in a folder that holds no pack files" {
+  local cwd
+  MLX_SERVER_CWD="${BATS_TEST_TMPDIR}/server-cwd" run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  cwd="$(cat "${BATS_TEST_TMPDIR}/server-cwd")"
+  [ -n "${cwd}" ]
+  [ ! -e "${cwd}/tools/wheel-build/pack_mlx.sh" ]
+  [ ! -e "${cwd}/check" ]
 }
 
 @test "a backend that the pin file does not name is refused before the build" {

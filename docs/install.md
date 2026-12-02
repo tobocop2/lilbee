@@ -174,7 +174,7 @@ Use this route to work on lilbee, or to import it as a library. Python 3.11 to 3
 | **uv**          | `uv tool install --prerelease=allow lilbee` | Same package as pip; fetches a Python for you if you need one. |
 | **From source** | `git clone https://github.com/tobocop2/lilbee && cd lilbee && uv sync && uv run lilbee` | Needs `git` and `uv`. |
 
-The package holds no engine. A source checkout has no engine binaries either: run `lilbee engine install`, or set `LILBEE_LLAMA_SERVER_PATH` to your own `llama-server`. The bundled builds carry their own engine.
+The package holds no engine. A source checkout has no engine binaries either: run `lilbee engine install`, or set `LILBEE_LLAMA_SERVER_PATH` to your own `llama-server`. The bundled builds carry their own engine. If a bundled build reports a missing engine, install it again: `brew reinstall lilbee` on Homebrew, `npm install -g lilbee` on npm, or a fresh download of the standalone binary.
 
 ### The engine
 

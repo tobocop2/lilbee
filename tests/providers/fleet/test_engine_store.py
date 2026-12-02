@@ -1049,6 +1049,95 @@ def test_a_wheel_with_two_entries_of_a_file_that_is_no_notice_still_installs(
     assert len(store.installed()) == 1
 
 
+_BUNDLED_METADATA = "p/python/lib/site-packages/q-2.dist-info/METADATA"
+
+
+def _wheel_with_metadata(path: Path, entries: tuple[tuple[str, str], ...]) -> str:
+    """A wheel with a usable server and the METADATA *entries*, written in their order."""
+    with zipfile.ZipFile(path, "w") as archive:
+        server = zipfile.ZipInfo("p/bin/server")
+        server.external_attr = (stat.S_IFREG | 0o755) << 16
+        archive.writestr(server, "#!/bin/sh\n")
+        for name, licence in entries:
+            archive.writestr(name, f"Name: p\nLicense-Expression: {licence}\n")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_licence_of_a_bundled_package_does_not_stand_for_the_pack(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    """A nested METADATA comes first, as wheel pack writes it; the top-level one decides."""
+    path = tmp_path / "b.whl"
+    sha = _wheel_with_metadata(
+        path, ((_BUNDLED_METADATA, "MIT"), ("p-1.dist-info/METADATA", "GPL-3.0-only"))
+    )
+    with pytest.raises(LicenceRefusedError, match=r"'GPL-3\.0-only'"):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+def test_a_bundled_package_under_a_refused_licence_leaves_the_pack_licence_to_decide(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    path = tmp_path / "b.whl"
+    sha = _wheel_with_metadata(
+        path, ((_BUNDLED_METADATA, "GPL-3.0-only"), ("p-1.dist-info/METADATA", "MIT"))
+    )
+    store.install_from_wheel(pin(sha), path)
+    assert len(store.installed()) == 1
+
+
+def test_a_wheel_with_two_top_level_metadata_files_is_refused(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    path = tmp_path / "t.whl"
+    sha = _wheel_with_metadata(
+        path, (("p-1.dist-info/METADATA", "MIT"), ("q-1.dist-info/METADATA", "MIT"))
+    )
+    with pytest.raises(
+        LicenceRefusedError,
+        match=r"two METADATA files, 'p-1\.dist-info/METADATA' and 'q-1\.dist-info/METADATA', so",
+    ):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+def test_a_metadata_file_outside_a_dist_info_folder_is_not_the_pack_metadata(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    """A ``p/METADATA`` beside the real one is neither read nor counted as a second file."""
+    path = tmp_path / "t.whl"
+    sha = _wheel_with_metadata(
+        path, (("p/METADATA", "GPL-3.0-only"), ("p-1.dist-info/METADATA", "MIT"))
+    )
+    store.install_from_wheel(pin(sha), path)
+    assert len(store.installed()) == 1
+
+
+def test_a_metadata_file_outside_a_dist_info_folder_declares_no_licence(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    """With no dist-info folder, a ``p/METADATA`` with a licence does not stand in for it."""
+    path = tmp_path / "t.whl"
+    sha = _wheel_with_metadata(path, (("p/METADATA", "MIT"),))
+    with pytest.raises(LicenceRefusedError, match="declares the licence ''"):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+def test_a_wheel_that_holds_its_metadata_entry_twice_is_refused(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    path = tmp_path / "t.whl"
+    _wheel_with_metadata(path, (("p-1.dist-info/METADATA", "MIT"),))
+    with zipfile.ZipFile(path, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
+        archive.writestr("p-1.dist-info/METADATA", "Name: p\nLicense-Expression: GPL-3.0-only\n")
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(LicenceRefusedError, match="two METADATA"):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
 @pytest.mark.parametrize(
     "term",
     [

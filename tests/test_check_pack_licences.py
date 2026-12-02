@@ -42,12 +42,13 @@ def _wheel(
     *,
     licence: str = "MIT",
     extras: tuple[tuple[str, str], ...] = (),
+    tool: str = "llama-server",
 ) -> Path:
-    """A wheel named *name* whose package holds an executable llama-server."""
+    """A wheel named *name* whose package holds an executable *tool*."""
     path = folder / name
     package = name.split("-", 1)[0]
     with zipfile.ZipFile(path, "w") as archive:
-        server = zipfile.ZipInfo(f"{package}/bin/llama-server")
+        server = zipfile.ZipInfo(f"{package}/bin/{tool}")
         server.external_attr = (stat.S_IFREG | 0o755) << 16
         archive.writestr(server, "#!/bin/sh\n")
         archive.writestr(f"{package}-1.dist-info/METADATA", f"License-Expression: {licence}\n")
@@ -155,6 +156,29 @@ def test_a_wheel_without_a_library_that_the_adapter_names_is_refused(tmp_path: P
     assert cpl.refused_wheels(full) == []
 
 
+@pytest.mark.parametrize(
+    ("project", "engine"),
+    [("mistral_rs", EngineName.MISTRAL), ("tei", EngineName.TEI)],
+)
+def test_a_wheel_of_an_engine_without_llama_server_passes_with_its_own_tool(
+    tmp_path: Path, project: str, engine: EngineName
+) -> None:
+    pin = ADAPTERS[engine].pin_record()
+    assert pin["tool"] != "llama-server"
+    _wheel(tmp_path, f"lilbee_engine_{project}-{pin['version']}-1.cpu-{_LINUX}", tool=pin["tool"])
+    assert cpl.refused_wheels(tmp_path) == []
+
+
+def test_a_bad_wheel_after_a_good_one_in_the_folder_is_refused(tmp_path: Path) -> None:
+    _wheel(tmp_path, f"lilbee_engine_ik_llama_cpp-{_IK_VERSION}-4.cpu-{_LINUX}")
+    bad = _wheel(
+        tmp_path, f"lilbee_engine_ik_llama_cpp-{_IK_VERSION}-5.cpu-{_LINUX}", licence="GPL-3.0-only"
+    )
+    assert sorted(tmp_path.glob(cpl.WHEEL_GLOB))[-1] == bad
+    (line,) = cpl.refused_wheels(tmp_path)
+    assert line.startswith(f"{bad.name}: ")
+
+
 def test_the_version_of_the_lock_is_the_version_of_the_wheel_name(tmp_path: Path) -> None:
     """A pack of a new upstream version passes before lilbee pins that version."""
     name = f"lilbee_engine_ik_llama_cpp-0+git000000000000-4.cpu-{_LINUX}"
@@ -188,8 +212,9 @@ def test_main_terms_exits_1_and_prints_an_error_line(
 ) -> None:
     plan = _plan(tmp_path, {"ik": [{"cell": "linux-cpu", "license": "GPL-3.0-only"}]})
     assert cpl.main(["terms", str(plan)]) == 1
-    err = capsys.readouterr().err
+    out, err = capsys.readouterr()
     assert err.startswith("::error::ik cell linux-cpu: ")
+    assert out == ""
 
 
 def test_main_terms_exits_0_when_every_cell_passes(
@@ -203,9 +228,12 @@ def test_main_terms_exits_0_when_every_cell_passes(
 def test_main_wheels_checks_the_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _ik(tmp_path)
     assert cpl.main(["wheels", str(tmp_path)]) == 0
+    assert "lilbee accepts every pack" in capsys.readouterr().out
     _ik(tmp_path, licence="AGPL-3.0-only")
     assert cpl.main(["wheels", str(tmp_path)]) == 1
-    assert "'AGPL-3.0-only'" in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert "'AGPL-3.0-only'" in err
+    assert out == ""
 
 
 def test_main_needs_a_check() -> None:
