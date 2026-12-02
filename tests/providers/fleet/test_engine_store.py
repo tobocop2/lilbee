@@ -467,6 +467,9 @@ def test_the_nvidia_cuda_term_passes_only_with_its_notice(
         "blessing",
         "Python-2.0",
         "BSD-2-Clause",
+        "curl",
+        "libpng-2.0",
+        "IJG",
     ],
 )
 def test_each_term_of_the_licence_plan_passes(term: str) -> None:
@@ -1046,7 +1049,17 @@ def test_a_wheel_with_two_entries_of_a_file_that_is_no_notice_still_installs(
     assert len(store.installed()) == 1
 
 
-@pytest.mark.parametrize("term", ["MPL-2.0", "OpenSSL", "LicenseRef-Microsoft-VC-Runtime"])
+@pytest.mark.parametrize(
+    "term",
+    [
+        "MPL-2.0",
+        "OpenSSL",
+        "LicenseRef-Microsoft-VC-Runtime",
+        "LicenseRef-Intel-Simplified-Software-License",
+        "LicenseRef-libgit2-linking-exception",
+        "LicenseRef-ittnotify-GPL-2.0-option",
+    ],
+)
 def test_a_pin_names_a_notice_term_and_the_archive_is_the_gate(
     store: EngineStore, tmp_path: Path, term: str
 ) -> None:
@@ -2716,3 +2729,87 @@ def test_the_public_wheel_check_refuses_what_the_install_refuses(tmp_path: Path)
     make_wheel(bad, licence="GPL-3.0-only")
     with pytest.raises(LicenceRefusedError, match=re.escape("GPL-3.0-only")):
         engine_store.check_wheel(lock, bad)
+
+
+_GPL2_TEXT = "GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n"
+_LIBGIT2_TEXT = (
+    " libgit2 is Copyright (C) the libgit2 contributors,\n unless otherwise stated.\n"
+    "\t\t\tLINKING EXCEPTION\n the authors give you unlimited permission to link the compiled\n"
+    " version of this library into combinations with other programs.\n" + _GPL2_TEXT
+)
+_IPP_TEXT = (
+    "Intel Simplified Software License (Version October 2022)\n"
+    "* Redistributions must reproduce the above copyright notice and these terms of use.\n"
+)
+_COPYLEFT_NOTICES = [
+    ("LicenseRef-libgit2-linking-exception", "NOTICE-libgit2", _LIBGIT2_TEXT),
+    ("LicenseRef-ittnotify-GPL-2.0-option", "NOTICE-ittnotify-GPL-2.0", _GPL2_TEXT),
+]
+
+
+@pytest.mark.parametrize(("term", "notice", "text"), _COPYLEFT_NOTICES)
+def test_a_gpl_text_that_a_notice_rule_names_installs_with_its_term(
+    store: EngineStore, tmp_path: Path, term: str, notice: str, text: str
+) -> None:
+    path = tmp_path / "k.whl"
+    sha = _cuda_wheel(
+        path, notice=True, licence=f"MIT AND {term}", notice_path=_DIST_LICENSES + notice,
+        notice_text=text,
+    )  # fmt: skip
+    store.install_from_wheel(pin(sha, licences=(f"MIT AND {term}",)), path)
+    assert len(store.installed()) == 1
+
+
+@pytest.mark.parametrize(("term", "notice", "text"), _COPYLEFT_NOTICES)
+def test_the_same_gpl_text_under_another_name_is_refused(
+    store: EngineStore, tmp_path: Path, term: str, notice: str, text: str
+) -> None:
+    path = tmp_path / "k.whl"
+    other = _DIST_LICENSES + "THIRD-PARTY/" + notice
+    sha = _cuda_wheel(
+        path, notice=True, licence=f"MIT AND {term}", notice_path=_DIST_LICENSES + notice,
+        notice_text=text, extras=((other, text),),
+    )  # fmt: skip
+    with pytest.raises(LicenceRefusedError, match=re.escape(notice)):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+@pytest.mark.parametrize(
+    ("notice", "text"),
+    [
+        ("NOTICE-libgit2", _GPL2_TEXT),
+        ("NOTICE-libgit2", _LIBGIT2_TEXT.replace("LINKING EXCEPTION", "")),
+        ("NOTICE-ittnotify-GPL-2.0", _GPL_TEXT),
+        ("NOTICE-ittnotify-GPL-2.0", "MIT License\n" + _GPL2_TEXT),
+    ],
+)
+def test_a_notice_name_with_the_wrong_gpl_text_is_refused(
+    store: EngineStore, tmp_path: Path, notice: str, text: str
+) -> None:
+    path = tmp_path / "k.whl"
+    sha = _cuda_wheel(
+        path, notice=True, licence="MIT", notice_path=_DIST_LICENSES + notice, notice_text=text
+    )
+    with pytest.raises(LicenceRefusedError, match=rf"GPL.*{re.escape(notice)}"):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+def test_the_intel_ipp_term_passes_with_its_notice_and_fails_with_another_text(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    term = "LicenseRef-Intel-Simplified-Software-License"
+    notice = _DIST_LICENSES + "NOTICE-INTEL-IPP"
+    good = tmp_path / "good.whl"
+    sha = _cuda_wheel(
+        good, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text=_IPP_TEXT
+    )
+    store.install_from_wheel(pin(sha), good)
+    assert len(store.installed()) == 1
+    bad = tmp_path / "bad.whl"
+    sha = _cuda_wheel(
+        bad, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text="MIT"
+    )
+    with pytest.raises(LicenceRefusedError, match=re.escape(term)):
+        store.install_from_wheel(pin(sha, version="2"), bad)

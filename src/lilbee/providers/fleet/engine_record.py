@@ -17,6 +17,7 @@ _ENGINES = {
     "ik_llama_cpp": "ik_llama.cpp",
     "llama_cpp": "llama.cpp",
     "mlx": "mlx",
+    "ovms": "ovms",
 }
 _PART = r"[A-Za-z0-9._+]+"
 _WHEEL = re.compile(

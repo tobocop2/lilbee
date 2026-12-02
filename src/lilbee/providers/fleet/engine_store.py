@@ -70,6 +70,9 @@ PERMISSIVE_LICENCES = frozenset(
         "X11",
         "blessing",
         "Python-2.0",
+        "curl",
+        "libpng-2.0",
+        "IJG",
     }
 )
 
@@ -80,6 +83,8 @@ class NoticeRule:
 
     file: str
     accepts: Callable[[str], bool]
+    carries_copyleft: bool = False
+    """True when the notice is a GPL or LGPL text that the licence of the shipped code asks for."""
 
 
 def _holds(pattern: str) -> Callable[[str], bool]:
@@ -140,6 +145,26 @@ NOTICE_RULES: Mapping[str, NoticeRule] = {
     # One line per crate or Python package: the crates.io download URL of the crate or the PyPI
     # URL of the source archive, then its sha256.
     "MPL-2.0": NoticeRule("SOURCE-MPL-2.0", _mpl_pointer),
+    "LicenseRef-Intel-Simplified-Software-License": NoticeRule(
+        "NOTICE-INTEL-IPP",
+        _holds(r"(?s)(?=.*Intel Simplified Software License)(?=.*Redistributions must reproduce)"),
+    ),
+    # libgit2 is GPL-2.0 with a linking exception that lets any program link it and be shared.
+    "LicenseRef-libgit2-linking-exception": NoticeRule(
+        "NOTICE-libgit2",
+        _holds(
+            r"(?s)(?=.*libgit2 is Copyright)(?=.*LINKING EXCEPTION)"
+            r"(?=.*unlimited permission to link the compiled\s+version of this library)"
+        ),
+        carries_copyleft=True,
+    ),
+    # The ittnotify code is BSD-3-Clause or GPL-2.0-only, at the choice of the user: the wheel
+    # takes the BSD-3-Clause terms and keeps the GPL-2.0 text that Intel ships beside them.
+    "LicenseRef-ittnotify-GPL-2.0-option": NoticeRule(
+        "NOTICE-ittnotify-GPL-2.0",
+        _holds(r"\A\s*GNU GENERAL PUBLIC LICENSE\s+Version 2, June 1991"),
+        carries_copyleft=True,
+    ),
 }
 
 # A GPL, AGPL or LGPL text, by a whole word in its file name or by its title line.
@@ -483,9 +508,21 @@ def _licence_texts(data: bytes) -> list[str]:
     return texts
 
 
+def _is_accepted_copyleft_notice(base: str, read: Callable[[], bytes]) -> bool:
+    """True for a notice file that a rule names as a copyleft text to keep, with the text it needs."""
+    return any(
+        rule.carries_copyleft
+        and base == rule.file
+        and rule.accepts(read().decode("utf-8", errors="replace"))
+        for rule in NOTICE_RULES.values()
+    )
+
+
 def _is_copyleft_file(name: str, read: Callable[[], bytes]) -> bool:
     """True when the file *name* is a GPL, AGPL or LGPL licence, or a library under one."""
     *folders, base = PurePosixPath(name).parts
+    if _is_accepted_copyleft_notice(base, read):
+        return False
     lower = base.lower()
     if _COPYLEFT_LIBRARIES.fullmatch(base) and (
         lower.endswith(_STATIC_ARCHIVE_SUFFIX) or any(s in lower for s in _LIBRARY_SUFFIXES)

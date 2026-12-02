@@ -21,6 +21,8 @@ from lilbee.providers.fleet.engines.base import (
     RerankShape,
     UserInstalled,
 )
+from lilbee.providers.fleet.engine_manifest import UnsupportedOsError
+from lilbee.providers.fleet.engine_store import UnsupportedPlatformError
 from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.fleet.memory_types import MemoryRequest
@@ -193,10 +195,34 @@ def test_the_other_roles_have_no_rerank_route() -> None:
     assert OVMS.request_profile(WorkerRole.CHAT).rerank_path is None
 
 
-def test_the_pin_record_has_no_pack_and_names_no_licence() -> None:
-    """lilbee ships no OVMS pack, so the record carries no digest, no platform and no licence."""
+def test_the_pin_record_without_a_table_row_has_no_digest_but_names_its_licences() -> None:
     record = OVMS.pin_record()
-    assert (record["sha256"], record["platforms"], record["licenses"]) == (None, {}, [])
+    assert (record["sha256"], record["platforms"]) == (None, {})
+    assert record["licenses"] == ovms._LICENCES
+    assert record["libraries"] == ["openvino", "ovms_shared"]
+
+
+def test_the_pin_record_of_a_published_pack_carries_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"url": "https://example.test/o.whl", "sha256": "ab" * 32, "size": 1, "min_os": "2.35"}
+    cell = "linux-x86_64-openvino"
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    monkeypatch.setattr(ovms, "pack_digest", lambda *a: "ab" * 32)
+    monkeypatch.setattr(ovms, "pack_platforms", lambda *a: {cell: row})
+    record = OVMS.pin_record()
+    assert record["sha256"] == "ab" * 32
+    assert record["platforms"] == {cell: row}
+    assert choice.pin_lock(record).libraries == ("openvino", "ovms_shared")
+
+
+def test_the_pinned_licences_are_one_expression_the_install_check_permits() -> None:
+    from lilbee.providers.fleet.engine_store import NOTICE_RULES, licence_permitted
+
+    (expression,) = ovms._LICENCES
+    notices = frozenset(rule.file for rule in NOTICE_RULES.values())
+    assert licence_permitted(expression, notices)
+    assert not licence_permitted(expression)
 
 
 def test_the_engine_is_one_the_user_installs() -> None:
@@ -209,6 +235,36 @@ def test_an_ovms_on_path_is_the_binary(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
     assert OVMS.binary() == BINARY
     assert OVMS.identity(BINARY) == f"ovms 2026.4.1 {BINARY}"
+
+
+def test_a_pack_in_the_store_is_the_binary_before_one_on_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    packed = Path("/store/p/bin/ovms")
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    monkeypatch.setattr(choice, "store_tool", lambda record, tool, host: packed)
+    monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
+    assert OVMS.binary() == packed
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        choice.NoPublishedPackError("none"),
+        UnsupportedPlatformError("no build"),
+        UnsupportedOsError("too old"),
+    ],
+)
+def test_a_host_with_no_pack_falls_back_to_the_binary_on_path(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def refuse(record: object, tool: str, host: object) -> Path:
+        raise error
+
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    monkeypatch.setattr(choice, "store_tool", refuse)
+    monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
+    assert OVMS.binary() == BINARY
 
 
 def test_the_lookup_asks_for_ovms(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -265,6 +321,18 @@ def test_the_engine_row_says_install_it_yourself_with_its_docs_link(
         engine_service.InstallRoute.BY_HAND,
         INSTALL_DOCS,
     )
+
+
+def test_the_engine_row_of_a_published_pack_is_a_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"url": "https://example.test/o.whl", "sha256": "ab" * 32, "size": 5, "min_os": "2.35"}
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
+    monkeypatch.setattr(ovms, "pack_digest", lambda *a: "ab" * 32)
+    monkeypatch.setattr(ovms, "pack_platforms", lambda *a: {"linux-x86_64-openvino": row})
+    rows = {o.name: o for o in engine_service.engine_options(f"{IR_REPO}#openvino")}
+    assert rows["ovms"].route is engine_service.InstallRoute.DOWNLOAD
 
 
 def _archive(root: Path, *, lib: bool = True) -> Path:
