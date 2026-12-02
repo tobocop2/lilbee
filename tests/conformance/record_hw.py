@@ -271,7 +271,7 @@ def _user_binary(adapter: EngineAdapter, version: str) -> Path:
     binary = user.user_binary()
     if binary is None:
         raise SystemExit(user.install_hint)
-    env = {**os.environ, **adapter.runtime_env()}
+    env = {**os.environ, **adapter.runtime_env(binary)}
     shown = subprocess.run(
         [str(binary), "--version"],
         capture_output=True,
@@ -338,14 +338,14 @@ def _parts(engine: EngineName, models: Path) -> list[Part]:
 
 
 def engine_env(
-    adapter: EngineAdapter, argv: list[str], target: RoleTarget = RoleTarget.GPU
+    adapter: EngineAdapter, binary: Path, argv: list[str], target: RoleTarget = RoleTarget.GPU
 ) -> dict[str, str]:
     """The environment of one engine server.
 
     An engine launched without ``--memory`` has no ``/memory`` route, so the recorder reads its
     device from the engine log. That log names the device only at the load-report verbosity.
     """
-    env = {**os.environ, **adapter.runtime_env(), **adapter.target_env(target, 1)}
+    env = {**os.environ, **adapter.runtime_env(binary), **adapter.target_env(target, 1)}
     if MEMORY_FLAG not in argv:
         env.update(load_report_env())
     return env
@@ -362,7 +362,7 @@ def _start(
 ) -> Running:
     argv = launch_argv(adapter, part, binary, mmproj, port, target)
     log = logs / f"{adapter.name}-{part.role.value}-{port}.log"
-    env = engine_env(adapter, argv, target)
+    env = engine_env(adapter, binary, argv, target)
     print("start", " ".join(argv), flush=True)
     handle: IO[bytes] = log.open("wb")
     try:

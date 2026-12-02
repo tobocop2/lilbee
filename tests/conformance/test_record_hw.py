@@ -254,7 +254,7 @@ class TestLaunch:
         monkeypatch.delenv("LLAMA_ARG_LOG_VERBOSITY", raising=False)
         monkeypatch.delenv("LLAMA_LOG_VERBOSITY", raising=False)
         adapter = ADAPTERS[EngineName.LLAMA]
-        env = record_hw.engine_env(adapter, ["engine", "--port", "8123"])
+        env = record_hw.engine_env(adapter, Path("/engine/bin"), ["engine", "--port", "8123"])
         assert env["LLAMA_ARG_LOG_VERBOSITY"] == "4"
         assert env["LLAMA_LOG_VERBOSITY"] == "4"
 
@@ -264,7 +264,7 @@ class TestLaunch:
         monkeypatch.delenv("LLAMA_ARG_LOG_VERBOSITY", raising=False)
         monkeypatch.delenv("LLAMA_LOG_VERBOSITY", raising=False)
         adapter = ADAPTERS[EngineName.LLAMA]
-        env = record_hw.engine_env(adapter, ["engine", "--memory", "--port", "8123"])
+        env = record_hw.engine_env(adapter, Path("/engine/bin"), ["engine", "--memory", "--port", "8123"])
         assert "LLAMA_ARG_LOG_VERBOSITY" not in env
 
     def test_llama_vision_carries_the_projector(self, run: _Run) -> None:
@@ -349,13 +349,31 @@ class TestRun:
         self, run: _Run, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         tei = type(ADAPTERS[EngineName.TEI])
-        monkeypatch.setattr(tei, "runtime_env", lambda _self: {"HW_RUNTIME": "libs"})
+        monkeypatch.setattr(
+            tei, "runtime_env", lambda _self, binary: {"HW_RUNTIME": "libs", "HW_BINARY": str(binary)}
+        )
         monkeypatch.setattr(
             tei, "target_env", lambda _self, target, cards: {"HW_TARGET": target.value}
         )
         assert run.main("tei") == 0
         (log,) = (run.tmp / "logs").glob("tei-embed-*.log")
         assert "env libs gpu" in log.read_text(encoding="utf-8")
+
+    def test_runtime_env_receives_the_binary_the_engine_runs(self, run: _Run) -> None:
+        seen: list[Path] = []
+
+        class _Adapter:
+            name = "x"
+
+            def runtime_env(self, binary: Path) -> dict[str, str]:
+                seen.append(binary)
+                return {}
+
+            def target_env(self, target: object, cards: int) -> dict[str, str]:
+                return {}
+
+        record_hw.engine_env(_Adapter(), Path("/engine/bin"), ["--memory"])  # type: ignore[arg-type]
+        assert seen == [Path("/engine/bin")]
 
     def test_the_return_code_is_the_recorders(self, run: _Run) -> None:
         run.recorder_code = 1
@@ -530,7 +548,9 @@ class TestOvmsOnTheCpu:
         self, run: _Run, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         tei = type(ADAPTERS[EngineName.TEI])
-        monkeypatch.setattr(tei, "runtime_env", lambda _self: {"HW_RUNTIME": "libs"})
+        monkeypatch.setattr(
+            tei, "runtime_env", lambda _self, binary: {"HW_RUNTIME": "libs", "HW_BINARY": str(binary)}
+        )
         monkeypatch.setattr(
             tei, "target_env", lambda _self, target, cards: {"HW_TARGET": target.value}
         )
