@@ -3461,8 +3461,10 @@ class FleetProvider:
             if self._warming:
                 return
             self._warming = True
+        # The warm-up reads the caller's context: a library call's Config names its models.
         threading.Thread(
-            target=self._warm_up_blocking,
+            target=contextvars.copy_context().run,
+            args=(self._warm_up_blocking,),
             name="fleet-warm-up",
             daemon=True,
         ).start()
@@ -4260,7 +4262,7 @@ class FleetProvider:
         with self._lock:
             if self._shut_down:
                 return
-            # The warm reads the reloader's context: a library call's Config names its models.
+            # The warm reads the context of the call that started the fleet work.
             thread = threading.Thread(
                 target=contextvars.copy_context().run,
                 args=(self._preload_after, self._reload_warm, frozenset(restarted)),
