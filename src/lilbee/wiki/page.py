@@ -27,7 +27,7 @@ from lilbee.data.store import (
     Store,
 )
 from lilbee.providers.base import ChosenSeed, LLMProvider
-from lilbee.providers.tokens import calibrated_cost, fallback_tokens
+from lilbee.providers.tokens import calibrated_cost
 from lilbee.retrieval.reasoning import strip_reasoning
 from lilbee.wiki.citations import (
     ParsedCitation,
@@ -109,8 +109,8 @@ def wiki_generation_options(config: Config) -> dict[str, Any]:
     )
 
 
-def prompt_overhead_tokens(config: Config, prompt_text: str | None = None) -> int:
-    """Token cost of the non-chunk prompt text plus the ``/no_think`` prefix.
+def prompt_overhead_text(config: Config, prompt_text: str | None = None) -> str:
+    """The non-chunk prompt text plus the ``/no_think`` prefix.
 
     ``prompt_text`` is the rendered text of everything the prompt carries
     besides the chunks, so per-call substitutions (concept instruction, entity
@@ -121,7 +121,7 @@ def prompt_overhead_tokens(config: Config, prompt_text: str | None = None) -> in
     text = prompt_text
     if text is None:
         text = max(config.wiki_synthesis_prompt, config.wiki_entity_batch_prompt, key=len)
-    return fallback_tokens(text + _NO_THINK_DIRECTIVE)
+    return text + _NO_THINK_DIRECTIVE
 
 
 def truncate_chunks_to_budget(
@@ -136,16 +136,17 @@ def truncate_chunks_to_budget(
     leaves nothing: a positive budget is used as-is, so the floor can never
     raise the budget past what the window actually has room for. Chunks are
     measured as :func:`chunks_to_text` formats them, numbering and separators
-    included. The chat engine counts the chunk text once; the fallback scales to that count.
+    included. The chat engine counts the overhead and the chunk text once, and
+    both are charged with the cost scaled to that count.
     """
     context_window = config.num_ctx or DEFAULT_NUM_CTX
-    overhead = prompt_overhead_tokens(config, prompt_text)
-    available = context_window - config.wiki_summary_max_tokens - overhead
+    overhead_text = prompt_overhead_text(config, prompt_text)
+    blocks = [_format_chunk(chunk, index) + _CHUNK_SEPARATOR for index, chunk in enumerate(chunks)]
+    cost = calibrated_cost(overhead_text + "".join(blocks))
+    available = context_window - config.wiki_summary_max_tokens - cost(overhead_text)
     budget_tokens = (
         available if available > 0 else int(context_window * _MIN_CONTEXT_BUDGET_FRACTION)
     )
-    blocks = [_format_chunk(chunk, index) + _CHUNK_SEPARATOR for index, chunk in enumerate(chunks)]
-    cost = calibrated_cost("".join(blocks))
 
     total_tokens = 0
     kept: list[SearchChunk] = []

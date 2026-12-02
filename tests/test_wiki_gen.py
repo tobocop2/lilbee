@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from lilbee.core.config import cfg
 from lilbee.core.text import make_slug
 from lilbee.data.store import ChunkType, CitationRecord, SearchChunk, SourceType, Store
 from lilbee.data.store.core import _check_vector_dims
+from lilbee.providers.tokens import fallback_tokens
 from lilbee.wiki.batch import (
     _unwrap_archived_links,
     archive_legacy_concept_pages,
@@ -37,7 +39,7 @@ from lilbee.wiki.page import (
     WIKI_DEFAULT_SEED,
     chunks_to_text,
     index_wiki_page,
-    prompt_overhead_tokens,
+    prompt_overhead_text,
     truncate_chunks_to_budget,
     wiki_generation_options,
     write_page,
@@ -87,6 +89,11 @@ def _stub_wiki_index_services(monkeypatch):
     monkeypatch.setattr("lilbee.wiki.page.get_services", lambda: svc)
     monkeypatch.setattr("lilbee.wiki.quality.get_services", lambda: svc)
     return svc
+
+
+def _overhead(prompt_text: str | None = None) -> int:
+    """The prompt overhead's cost when the engine gives no answer: the fallback count."""
+    return fallback_tokens(prompt_overhead_text(cfg, prompt_text))
 
 
 def _make_chunk(text: str, source: str = "doc.md", **kwargs) -> SearchChunk:
@@ -201,7 +208,7 @@ class TestTruncateChunksToBudget:
         chunks = [_make_chunk("x" * 4000, chunk_index=i) for i in range(20)]
         kept = truncate_chunks_to_budget(chunks, cfg)
         prompt_tokens = len(chunks_to_text(kept)) // 4
-        total = prompt_tokens + cfg.wiki_summary_max_tokens + prompt_overhead_tokens(cfg)
+        total = prompt_tokens + cfg.wiki_summary_max_tokens + _overhead()
         assert 0 < len(kept) < len(chunks)
         assert total <= cfg.num_ctx
 
@@ -220,18 +227,45 @@ class TestTruncateChunksToBudget:
         cfg.wiki_summary_max_tokens = 256
         chunks = [_make_chunk("x" * 100, chunk_index=i, page_start=i + 1) for i in range(40)]
         kept = truncate_chunks_to_budget(chunks, cfg)
-        budget_chars = (cfg.num_ctx - cfg.wiki_summary_max_tokens - prompt_overhead_tokens(cfg)) * 4
+        budget_chars = (cfg.num_ctx - cfg.wiki_summary_max_tokens - _overhead()) * 4
         assert len(chunks_to_text(kept)) <= budget_chars
 
     def test_the_chat_engine_count_sets_how_many_chunks_fit(self, counting_engine):
-        """The engine is asked once for the whole chunk text, and its count scales the estimate."""
+        """The engine is asked once for the prompt and chunk text, and its count scales both.
+
+        The joined 12841 bytes are 4281 estimated tokens; 2130 engine tokens make
+        each block 36, so 28 blocks fill the 1024-token floor.
+        """
         cfg.num_ctx = 4096
         cfg.wiki_summary_max_tokens = 8192
         chunks = [_make_chunk("x" * 200, chunk_index=i) for i in range(60)]
-        counting_engine.count_chat_text_tokens.return_value = 60 * 71 // 2
-        kept = truncate_chunks_to_budget(chunks, cfg)
+        counting_engine.count_chat_text_tokens.return_value = 2130
+        kept = truncate_chunks_to_budget(chunks, cfg, "p")
         assert counting_engine.count_chat_text_tokens.call_count == 1
         assert len(kept) == 28
+
+    @pytest.mark.parametrize("ratio", [0.6, 1.6])
+    def test_the_prompt_overhead_is_charged_in_the_chunks_unit(self, counting_engine, ratio):
+        """Chunks fill what the engine leaves beside the prompt: a fallback-priced overhead
+        keeps too few at 0.6 and too many at 1.6."""
+        cfg.num_ctx = 4096
+        cfg.wiki_summary_max_tokens = 512
+        prompt = "p" * 6000
+        chunks = [_make_chunk("w" * 600, chunk_index=i) for i in range(30)]
+        counting_engine.count_chat_text_tokens.side_effect = lambda text: math.ceil(
+            fallback_tokens(text) * ratio
+        )
+        kept = len(truncate_chunks_to_budget(chunks, cfg, prompt))
+        overhead = prompt_overhead_text(cfg, prompt)
+        blocks = [f"[Chunk {i + 1}]:\n{'w' * 600}\n\n" for i in range(30)]
+        room = cfg.num_ctx - cfg.wiki_summary_max_tokens
+
+        def fits(count: int, pad: int) -> bool:
+            charged = [overhead, *blocks[:count]]
+            return sum(math.ceil(fallback_tokens(t) * ratio) + pad for t in charged) <= room
+
+        assert fits(kept, 0), "the kept chunks and the prompt overflow the engine's window"
+        assert not fits(kept + 1, 1), "a chunk that fits beside the prompt was dropped"
 
     def test_budget_floors_at_a_quarter_of_the_window(self):
         """An output cap larger than the whole window still leaves chunks room.
@@ -254,15 +288,11 @@ class TestTruncateChunksToBudget:
         Lifting it to the floor would overflow a window the real budget fits."""
         cfg.num_ctx = 4096
         cfg.wiki_summary_max_tokens = 3000
-        available = cfg.num_ctx - cfg.wiki_summary_max_tokens - prompt_overhead_tokens(cfg)
+        available = cfg.num_ctx - cfg.wiki_summary_max_tokens - _overhead()
         assert 0 < available < cfg.num_ctx * 0.25
         chunks = [_make_chunk("x" * 400, chunk_index=i) for i in range(20)]
         kept = truncate_chunks_to_budget(chunks, cfg)
-        total = (
-            len(chunks_to_text(kept)) // 4
-            + cfg.wiki_summary_max_tokens
-            + prompt_overhead_tokens(cfg)
-        )
+        total = len(chunks_to_text(kept)) // 4 + cfg.wiki_summary_max_tokens + _overhead()
         assert 0 < len(kept) < len(chunks)
         assert total <= cfg.num_ctx
 
@@ -275,28 +305,26 @@ class TestTruncateChunksToBudget:
         from_template = truncate_chunks_to_budget(chunks, cfg)
         rendered = cfg.wiki_entity_batch_prompt + "é" * 4000
         from_rendered = truncate_chunks_to_budget(chunks, cfg, rendered)
-        assert prompt_overhead_tokens(cfg, rendered) > prompt_overhead_tokens(cfg)
+        assert _overhead(rendered) > _overhead()
         assert len(from_rendered) < len(from_template)
 
 
 class TestPromptOverheadCountsBytes:
     def test_multibyte_prompt_text_costs_its_bytes(self):
         text = "é" * 300
-        assert prompt_overhead_tokens(cfg, text) >= 200
+        assert _overhead(text) >= 200
 
-    def test_the_overhead_is_the_fallback_count_of_the_text_and_directive(self):
-        from lilbee.providers.tokens import fallback_tokens
+    def test_the_overhead_is_the_text_and_directive(self):
         from lilbee.wiki.page import _NO_THINK_DIRECTIVE
 
         text = "日本語" * 50
-        assert prompt_overhead_tokens(cfg, text) == fallback_tokens(text + _NO_THINK_DIRECTIVE)
+        assert prompt_overhead_text(cfg, text) == text + _NO_THINK_DIRECTIVE
 
 
 class TestPromptOverheadPicksTheLongestPrompt:
     @pytest.mark.parametrize("longer", ["wiki_synthesis_prompt", "wiki_entity_batch_prompt"])
     def test_the_longest_template_stands_in(self, monkeypatch, longer: str):
         """The longest by length, not by sort order: the long one sorts first."""
-        from lilbee.providers.tokens import fallback_tokens
         from lilbee.wiki.page import _NO_THINK_DIRECTIVE
 
         names = {"wiki_synthesis_prompt", "wiki_entity_batch_prompt"}
@@ -304,24 +332,25 @@ class TestPromptOverheadPicksTheLongestPrompt:
         long_text = "a" * 3000
         monkeypatch.setattr(cfg, longer, long_text)
         monkeypatch.setattr(cfg, shorter, "z" * 30)
-        assert prompt_overhead_tokens(cfg) == fallback_tokens(long_text + _NO_THINK_DIRECTIVE)
+        assert prompt_overhead_text(cfg) == long_text + _NO_THINK_DIRECTIVE
 
 
 class TestTruncateChunksBoundary:
-    """Four blocks of 18 bytes; the engine answers 25 tokens for the whole joined text."""
+    """Four blocks of 18 bytes beside a 10-byte prompt; the engine answers 30 tokens for all."""
 
     @staticmethod
     def _kept(budget_tokens: int) -> int:
         provider = MagicMock()
-        provider.count_chat_text_tokens.return_value = 25
+        provider.count_chat_text_tokens.return_value = 30
         cfg.wiki_summary_max_tokens = 256
-        cfg.num_ctx = budget_tokens + 256 + prompt_overhead_tokens(cfg, "p")
+        # The prompt's 4 estimated tokens cost 5 at the engine's ratio.
+        cfg.num_ctx = budget_tokens + 256 + 5
         chunks = [_make_chunk("abcde", chunk_index=i) for i in range(4)]
         with services_scope(make_mock_services(provider=provider)):
             return len(truncate_chunks_to_budget(chunks, cfg, "p"))
 
     def test_chunks_that_exactly_fill_the_budget_all_stay(self):
-        """The joined 72 bytes are 24 estimated tokens; 25 engine tokens make each block 7."""
+        """The joined 82 bytes are 28 estimated tokens; 30 engine tokens make each block 7."""
         assert self._kept(28) == 4
 
     def test_one_token_less_drops_the_last_chunk(self):

@@ -19,7 +19,8 @@ from lilbee.data.store import SearchChunk
 from lilbee.wiki import lazy as wiki_lazy
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.lazy import generate_stub_page
-from lilbee.wiki.page import prompt_overhead_tokens
+from lilbee.providers.tokens import fallback_tokens
+from lilbee.wiki.page import prompt_overhead_text
 from lilbee.wiki.synthesis import generate_source_batch, generate_synthesis_page
 
 pytestmark = pytest.mark.usefixtures("counting_provider")
@@ -55,7 +56,7 @@ def _chunk(source: str, index: int) -> SearchChunk:
 def _size_window_for(rendered_prompt: str) -> None:
     """Set the window so that the rendered prompt leaves room for exactly _KEPT chunks."""
     cfg.num_ctx = (
-        prompt_overhead_tokens(cfg, rendered_prompt)
+        fallback_tokens(prompt_overhead_text(cfg, rendered_prompt))
         + cfg.wiki_summary_max_tokens
         + _KEPT * _BLOCK_TOKENS
     )

@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import math
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from lilbee.app.services import set_services
+from lilbee.app.services import get_services, set_services
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
+from lilbee.cli.tui.screens.chat import _Turn
 from lilbee.cli.tui.widgets.context_chip import ContextChip
 from lilbee.core.config import cfg
+from lilbee.providers.tokens import fallback_tokens
+from lilbee.retrieval.query.compaction import prompt_history, summary_messages
+from lilbee.sessions import MessageRole, SessionMessage
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat
 from tests.conftest import make_mock_services
 
@@ -104,7 +111,9 @@ async def test_the_chip_tracks_a_real_conversation_filling_the_window() -> None:
         screen._refresh_context_usage()
         assert chip.usage == pytest.approx(0.0), "an empty chat shows an empty window"
 
-        screen._history = [{"role": "user", "content": "x" * 2000}]  # ~500 tokens
+        screen._history = [{"role": "user", "content": "x" * 2000}]  # 667 tokens
+        # Compaction off: the trim counts the history and makes no model call.
+        screen._compact_history(None, screen._conversation_generation)
         screen._refresh_context_usage()
         filling = chip.usage
         assert filling > 0.4, "the chip sees the window filling"
@@ -112,10 +121,70 @@ async def test_the_chip_tracks_a_real_conversation_filling_the_window() -> None:
         screen._history = [
             {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * 2000} for i in range(6)
         ]
-        # Compaction off: the fold trims and makes no model call.
         screen._compact_history(None, screen._conversation_generation)
-        await pilot.pause()
-        assert chip.usage < filling * 6, "the chip falls back after turns leave the prompt"
+        screen._refresh_context_usage()
+        assert len(screen._history) == 2
+        assert chip.usage == pytest.approx(filling * 2), "the chip falls back after turns leave"
+
+
+def _engine_at(ratio: float, main_thread_calls: list[str]):
+    """A chat engine that counts ``ratio`` tokens per fallback token and notes main-thread asks."""
+
+    def count(text: str) -> int:
+        if threading.current_thread() is threading.main_thread():
+            main_thread_calls.append(text)
+        return math.ceil(fallback_tokens(text) * ratio)
+
+    return count
+
+
+def _charged(messages: list[dict[str, str]], ratio: float, pad: int) -> int:
+    """The engine's count of each message, plus *pad* tokens of calibration round-up per message."""
+    return sum(math.ceil(fallback_tokens(m["content"]) * ratio) + pad for m in messages)
+
+
+@pytest.mark.parametrize(("ratio", "left"), [(0.6, 4), (1.6, 14)])
+async def test_the_trim_its_marker_and_the_chip_charge_the_summary_in_the_engine_unit(
+    ratio: float, left: int
+) -> None:
+    """Notes and turns are charged with one engine count: the trim keeps what fits beside
+    the notes, the marker counts what left, and the chip shows that count."""
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    cfg.chat_compaction = False
+    main_thread_calls: list[str] = []
+    summary = "n" * 900
+    history = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " + "x" * 300}
+        for i in range(16)
+    ]
+    pair = summary_messages(summary)
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        get_services().provider.count_chat_text_tokens.side_effect = _engine_at(
+            ratio, main_thread_calls
+        )
+        screen._history = list(history)
+        screen._summary = summary
+        worker = threading.Thread(
+            target=screen._compact_history, args=(None, screen._conversation_generation)
+        )
+        worker.start()
+        assert await wait_until(pilot, lambda: not worker.is_alive())
+        used = round(chip.usage * 1000)
+        assert main_thread_calls == [], "the chip asked the engine on the main thread"
+        kept = list(screen._history)
+        assert len(history) - len(kept) == left
+        assert _charged([*pair, *kept], ratio, 0) <= 1000, "the prompt overflows the budget"
+        assert _charged([*pair, *history[left - 2 :]], ratio, 1) > 1000, "a pair that fits left"
+        assert _charged([*pair, *kept], ratio, 0) <= used <= _charged([*pair, *kept], ratio, 1)
+        assert await wait_until(pilot, lambda: bool(screen.query(".compaction-marker")))
+        marker = str(screen.query(".compaction-marker").first().render())
+        assert msg.CHAT_TRIMMED.format(count=left) in marker
+        assert prompt_history(kept, summary, max_tokens=1000) == [*pair, *kept], (
+            "the prompt drops more than the marker counts"
+        )
 
 
 async def test_the_chip_is_actually_visible_on_screen() -> None:
@@ -164,3 +233,48 @@ async def test_the_screen_flips_the_chip_while_compacting() -> None:
         assert chip.compacting is True
         screen._set_compacting(False)
         assert chip.compacting is False
+
+
+async def test_a_resumed_conversation_is_counted_for_the_chip_off_the_main_thread() -> None:
+    """At twice the fallback, the chip shows twice the fallback of the notes and turns."""
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    store = get_services().session_store
+    session_id = store.create(model_ref=cfg.chat_model, scope="both")
+    store.add_message(session_id, SessionMessage(role=MessageRole.USER, content="q" * 300))
+    store.add_message(session_id, SessionMessage(role=MessageRole.ASSISTANT, content="a" * 600))
+    store.set_summary(session_id, "n" * 900)
+    main_thread_calls: list[str] = []
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        get_services().provider.count_chat_text_tokens.side_effect = _engine_at(
+            2.0, main_thread_calls
+        )
+        screen.resume_session(session_id)
+        texts = [m["content"] for m in summary_messages("n" * 900)] + ["q" * 300, "a" * 600]
+        expected = 2 * sum(fallback_tokens(text) for text in texts) / 1000
+        assert await wait_until(pilot, lambda: chip.usage == pytest.approx(expected))
+        assert main_thread_calls == [], "the resume asked the engine on the main thread"
+
+
+async def test_an_answer_is_counted_for_the_chip_when_it_is_saved() -> None:
+    """The chip at a turn's end includes the answer, at the engine's count."""
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    main_thread_calls: list[str] = []
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        get_services().provider.count_chat_text_tokens.side_effect = _engine_at(
+            2.0, main_thread_calls
+        )
+        screen._history = [{"role": "user", "content": "q" * 300}]
+        generation = screen._conversation_generation
+        turn = _Turn("q" * 300, MagicMock(), generation, None, answer="a" * 600)
+        worker = threading.Thread(target=screen._save_turn, args=(turn,))
+        worker.start()
+        assert await wait_until(pilot, lambda: not worker.is_alive())
+        screen._refresh_context_usage()
+        assert chip.usage == pytest.approx(2 * (100 + 200) / 1000)
+        assert main_thread_calls == []

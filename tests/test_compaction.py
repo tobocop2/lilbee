@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from unittest.mock import MagicMock
+
+import pytest
 
 from lilbee.providers.tokens import fallback_tokens, token_cache
 from lilbee.retrieval.query.compaction import (
@@ -12,6 +15,7 @@ from lilbee.retrieval.query.compaction import (
     batch_overflow,
     compaction_due,
     foldable,
+    history_tokens,
     overflow,
     prompt_history,
     summary_cap,
@@ -178,6 +182,40 @@ def test_the_engine_count_decides_what_overflows(counting_engine: MagicMock) -> 
     token_cache.clear()
     counting_engine.count_chat_text_tokens.return_value = 5000
     assert overflow(history, max_tokens=1000)
+
+
+def _charged(messages: list[dict[str, str]], ratio: float, pad: int) -> int:
+    """The engine's count of each message at *ratio*, plus *pad* tokens of round-up each."""
+    return sum(math.ceil(fallback_tokens(m["content"]) * ratio) + pad for m in messages)
+
+
+@pytest.mark.parametrize(("ratio", "dropped"), [(0.6, 4), (1.6, 14)])
+def test_overflow_reserves_the_summary_with_the_history_cost(
+    counting_engine: MagicMock, ratio: float, dropped: int
+) -> None:
+    """Beside the notes, the trim keeps every pair that fits by the engine's count, and no more."""
+    counting_engine.count_chat_text_tokens.side_effect = lambda text: math.ceil(
+        fallback_tokens(text) * ratio
+    )
+    history = _msgs(16, size=300)
+    pair = summary_messages("n" * 900)
+    out = overflow(history, summary="n" * 900, max_tokens=1000)
+    assert out == history[:dropped]
+    assert _charged([*pair, *history[dropped:]], ratio, 0) <= 1000
+    assert _charged([*pair, *history[dropped - 2 :]], ratio, 1) > 1000
+    assert counting_engine.count_chat_text_tokens.call_count == 1
+
+
+def test_history_tokens_counts_the_notes_and_the_turns_with_one_engine_call(
+    counting_engine: MagicMock,
+) -> None:
+    counting_engine.count_chat_text_tokens.side_effect = lambda text: 2 * fallback_tokens(text)
+    history = _msgs(4, size=300)
+    pair = summary_messages("n" * 900)
+    assert history_tokens(history, "n" * 900) == 2 * sum(
+        fallback_tokens(m["content"]) for m in [*pair, *history]
+    )
+    assert counting_engine.count_chat_text_tokens.call_count == 1
 
 
 def test_a_summary_that_cannot_fit_is_dropped_not_stacked() -> None:

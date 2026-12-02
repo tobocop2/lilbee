@@ -167,11 +167,27 @@ def prompt_history(
     return pair + recent
 
 
-def overflow(history: list[ChatMessage], *, max_tokens: int) -> list[ChatMessage]:
-    """The oldest turns that do not fit *max_tokens*, i.e. what compaction folds away."""
-    kept = windowed_history(history, max_tokens=max_tokens, estimator=engine_estimator(history))
+def overflow(
+    history: list[ChatMessage], *, max_tokens: int, summary: str = ""
+) -> list[ChatMessage]:
+    """The oldest turns that do not fit *max_tokens* beside *summary*'s pair.
+
+    The pair is reserved with the cost the history is charged with: one engine
+    count over both, so the two never mix units.
+    """
+    pair = summary_messages(summary)
+    cost = engine_estimator([*pair, *history])
+    reserved = sum(cost(m) for m in pair)
+    kept = windowed_history(history, max_tokens=max(1, max_tokens - reserved), estimator=cost)
     dropped = len(history) - len(kept)
     return history[:dropped] if dropped > 0 else []
+
+
+def history_tokens(history: list[ChatMessage], summary: str) -> int:
+    """What *history* and *summary*'s pair cost in the chat engine's unit, from one count."""
+    messages = [*summary_messages(summary), *history]
+    cost = engine_estimator(messages)
+    return sum(cost(m) for m in messages)
 
 
 def compaction_due(history: list[ChatMessage], summary: str, *, max_tokens: int) -> bool:
@@ -181,10 +197,7 @@ def compaction_due(history: list[ChatMessage], summary: str, *, max_tokens: int)
     compacting on every subsequent turn, because folding just the overflow leaves
     it full again. See COMPACT_TRIGGER_FRACTION.
     """
-    pair = summary_messages(summary)
-    cost = engine_estimator([*pair, *history])
-    used = sum(cost(m) for m in history) + sum(cost(m) for m in pair)
-    return used > max_tokens * COMPACT_TRIGGER_FRACTION
+    return history_tokens(history, summary) > max_tokens * COMPACT_TRIGGER_FRACTION
 
 
 def foldable(history: list[ChatMessage]) -> list[ChatMessage]:
