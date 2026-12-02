@@ -4623,25 +4623,29 @@ class Store:
     ) -> tuple[list[MemoryRow], int] | None:
         """The memories with new vectors and the table version they came from; None if none.
 
-        Changes nothing on disk. Caller holds the write lock.
+        Changes nothing on disk. Caller holds the write lock. A memory table that cannot be
+        read, or vectors of the wrong count or width, raise ``LibraryUnlockableError``.
         """
-        table = self.open_table(MEMORIES_TABLE)
-        if table is None:
-            return None
-        rows = table.search().limit(None).to_list()
+        try:
+            table = self.open_table(MEMORIES_TABLE)
+            if table is None:
+                return None
+            rows = table.search().limit(None).to_list()
+            replaced_version = table.version
+        except OSError as exc:
+            raise LibraryUnlockableError(f"Cannot read the memory table: {exc}") from exc
         if not rows:
             return None
-        replaced_version = table.version
         memories = [MemoryRow(**r) for r in rows]
         vectors = embed([m.text for m in memories])
         dim = self._config.embedding_dim
         if len(vectors) != len(memories):
-            raise ValueError(
+            raise LibraryUnlockableError(
                 f"The embedder returned {len(vectors)} vectors for {len(memories)} memories"
             )
         for memory, vector in zip(memories, vectors, strict=True):
             if len(vector) != dim:
-                raise ValueError(
+                raise LibraryUnlockableError(
                     f"The embedder returned a vector of dimension {len(vector)}, "
                     f"but the embedding_dim setting is {dim}"
                 )
