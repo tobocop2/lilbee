@@ -7869,14 +7869,24 @@ class _FirstPageOnlyVisionBackend(_CountingVisionBackend):
 
 
 _CUT_PAGE_TEXT = "CUT-PAGE-TEXT"
+_READ_PAGE_TEXT = "READ-PAGE-TEXT"
+
+
+def _vision_stream(text: str, finish: str) -> str:
+    return (
+        f'data: {{"choices":[{{"delta":{{"content":"{text}"}}}}]}}\n\n'
+        f'data: {{"choices":[{{"delta":{{}},"finish_reason":"{finish}"}}]}}\n\n'
+        "data: [DONE]\n\n"
+    )
 
 
 @contextlib.contextmanager
-def _vision_cut_at_the_token_cap():
-    """Register a 'lilbee-vision' backend whose every page streams to the token cap.
+def _vision_cut_at_the_token_cap(*, read_first: bool = False):
+    """Register a 'lilbee-vision' backend whose pages stream to the token cap.
 
-    It sets ``cfg.ocr`` first, so build an extraction config inside the block. It
-    yields the list of pages sent to the model, so a test proves that OCR ran.
+    With *read_first*, the first page sent ends normally and every later page is
+    cut. It sets ``cfg.ocr`` first, so build an extraction config inside the
+    block. It yields the pages sent to the model, so a test proves that OCR ran.
     """
     import httpx
     from xberg import register_ocr_backend, unregister_ocr_backend
@@ -7887,12 +7897,16 @@ def _vision_cut_at_the_token_cap():
     from lilbee.providers.fleet.engines import LLAMA
     from lilbee.providers.roles import WorkerRole
 
-    body = (
-        f'data: {{"choices":[{{"delta":{{"content":"{_CUT_PAGE_TEXT} looping"}}}}]}}\n\n'
-        'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
-        "data: [DONE]\n\n"
-    )
-    transport = httpx.MockTransport(lambda _request: httpx.Response(200, text=body))
+    replies = [_vision_stream(_READ_PAGE_TEXT, "stop")] if read_first else []
+    order = threading.Lock()
+
+    def _reply(_request: httpx.Request) -> httpx.Response:
+        with order:
+            body = replies.pop(0) if replies else None
+        cut = _vision_stream(f"{_CUT_PAGE_TEXT} looping", "length")
+        return httpx.Response(200, text=body or cut)
+
+    transport = httpx.MockTransport(_reply)
     client = LlamaServerClient(
         "http://gpu0",
         "vision-model",
@@ -7900,7 +7914,6 @@ def _vision_cut_at_the_token_cap():
         async_transport=transport,
         profile=LLAMA.request_profile(WorkerRole.VISION),
     )
-
     sent: list[bytes] = []
 
     def _ocr(image_bytes, _model, prompt, *, timeout, cancel):
@@ -7953,33 +7966,48 @@ class TestFailedOcrPagesFromXberg:
             FailedPage.ocr(number, recovered=True) for number in (1, 2, 3) if number not in read
         )
 
-    def test_a_vision_stream_cut_at_the_token_cap_fails_the_page_and_stores_no_text(
-        self, isolated_env
-    ):
-        """Each page keeps its text layer, so the cut pages are failed and recovered."""
+    def test_a_vision_page_cut_at_the_token_cap_fails_and_keeps_no_cut_text(self, isolated_env):
+        """The other page is read, so the cut page fails alone and keeps its text layer."""
         from lilbee.data.extract.xberg import extract_document, failed_ocr_pages
         from lilbee.data.ingest import ExtractMode, extraction_config
 
-        with _vision_cut_at_the_token_cap() as sent:
+        with _vision_cut_at_the_token_cap(read_first=True) as sent:
             config = extraction_config(ExtractMode.PAGINATED)
             doc = extract_document(
                 make_pdf(pages=2), "application/pdf", filename="born.pdf", config=config
             )
 
-        assert sent, "no page reached the vision model"
-        assert failed_ocr_pages(doc, "born.pdf") == (
-            FailedPage.ocr(1, recovered=True),
-            FailedPage.ocr(2, recovered=True),
+        assert len(sent) == 2
+        read = [page.page_number for page in doc.pages if _READ_PAGE_TEXT in page.content]
+        assert len(read) == 1
+        assert failed_ocr_pages(doc, "born.pdf") == tuple(
+            FailedPage.ocr(number, recovered=True) for number in (1, 2) if number not in read
         )
-        assert "perfectly clean native text layer" in doc.content
+        cut = next(page for page in doc.pages if page.page_number not in read)
+        assert f"Page {cut.page_number} with a perfectly clean native text layer." in cut.content
         assert _CUT_PAGE_TEXT not in doc.content
         assert not any(_CUT_PAGE_TEXT in page.content for page in doc.pages)
 
-    async def test_a_scan_whose_every_page_is_cut_is_skipped_with_its_failed_pages(
+    async def test_a_file_with_a_cut_page_is_partly_read(self, isolated_env, mock_svc):
+        from lilbee.data.ingest import sync
+
+        mock_svc.provider.vision_slot_capacity.return_value = 1
+        (isolated_env / "born.pdf").write_bytes(make_pdf(pages=2))
+
+        with _vision_cut_at_the_token_cap(read_first=True) as sent:
+            result = await sync(quiet=True)
+
+        assert len(sent) == 2
+        assert (result.failed, result.skipped) == ([], [])
+        partly = [(partial.name, len(partial.pages)) for partial in result.partial]
+        assert partly == [("born.pdf", 1)]
+
+    async def test_a_scan_whose_every_page_is_cut_fails_with_the_cut_message(
         self, isolated_env, mock_svc
     ):
-        """No page has text, so the file is skipped as zero chunks and names its failed page."""
+        """xberg fails an extraction whose every page failed, as for a page timeout."""
         from lilbee.data.ingest import sync
+        from lilbee.providers.base import VISION_PAGE_CUT_ERROR
 
         mock_svc.provider.vision_slot_capacity.return_value = 1
         scan = Path(__file__).parent / "integration" / "fixtures" / "scanned_maintenance.pdf"
@@ -7989,13 +8017,12 @@ class TestFailedOcrPagesFromXberg:
             result = await sync(quiet=True)
 
         assert sent, "no page reached the vision model"
-        reason = "no text extracted (0 chunks); Could not read page 1 of scan.pdf: OCR failed."
         assert (result.added, result.failed, result.partial, result.skipped, result.reasons) == (
             [],
-            [],
-            [],
             ["scan.pdf"],
-            {"scan.pdf": reason},
+            [],
+            [],
+            {"scan.pdf": f"ProviderError: {VISION_PAGE_CUT_ERROR}"},
         )
 
 
