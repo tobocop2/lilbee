@@ -87,11 +87,10 @@ An engine that is not bundled needs a pack. These packs are published:
 | `ik_llama.cpp` | Linux x86_64 (CPU, CUDA) |
 | `mistral.rs` | Linux x86_64 (CPU, CUDA on Ampere to Blackwell cards), Windows x86_64 (CPU), macOS 15 on Apple Silicon (Metal) |
 | `tei` | Linux x86_64 (CPU, and CUDA for each card generation from compute capability 7.5), macOS 14 on Apple Silicon (Metal) |
-| `ovms` | Linux x86_64 with glibc 2.35 or newer (OpenVINO) |
 
 The `openvino` engine installs the OpenVINO pack of llama.cpp.
 
-No pack of `mlx` or `lemonade` is published yet, so those engines
+No pack of `mlx`, `lemonade` or `ovms` is published yet, so those engines
 refuse to install and print the no-pack text. A computer with no pack for its
 platform gets the same text. Nothing is installed, and llama.cpp stays in use.
 
@@ -219,11 +218,14 @@ Lemonade or FastFlowLM, so you accept these terms yourself. The AMD `ryzenai-ser
 end user licence agreement (EULA) that bars distribution of the software (section 3).
 lilbee does not ship it for that reason.
 
-OpenVINO Model Server (`ovms`) installs from a pack like the other engines. Run
-`lilbee engine install ovms`. The pack holds the 2026.4.1 server with its libraries and its
-NPU plugin. It needs glibc 2.35 or newer, so it runs on Ubuntu 22.04 and 24.04.
+No pack of OpenVINO Model Server (`ovms`) is published yet, so you install it yourself.
+The build of the pack exists, and lilbee reads an installed pack before the `ovms` on `PATH`.
+The pack comes when its row joins the record of published packs. The pack holds the 2026.4.1
+server with its libraries and its NPU plugin. It needs glibc 2.35 or newer and these system
+libraries: libcurl, libxml2, OpenSSL 3, libuuid, zlib and, for the NPU, the Level Zero loader.
+Ubuntu 22.04 and 24.04 have them.
 
-If you install `ovms` yourself, put `ovms/bin` on `PATH`. Follow the
+To install `ovms` yourself, put `ovms/bin` on `PATH`. Follow the
 [OpenVINO Model Server install guide](https://docs.openvino.ai/2026/model-server/ovms_docs_deploying_server_baremetal.html)
 and take the 2026.4.1 archive from the
 [2026.4.1 release](https://github.com/openvinotoolkit/model_server/releases/tag/v2026.4.1).

@@ -2796,6 +2796,27 @@ def test_a_notice_name_with_the_wrong_gpl_text_is_refused(
     assert store.installed() == []
 
 
+@pytest.mark.parametrize(
+    ("term", "notice", "text"),
+    [
+        ("LicenseRef-libgit2-linking-exception", "NOTICE-libgit2", _GPL2_TEXT),
+        ("LicenseRef-ittnotify-GPL-2.0-option", "NOTICE-ittnotify-GPL-2.0", _GPL_TEXT),
+        ("LicenseRef-ittnotify-GPL-2.0-option", "NOTICE-ittnotify-GPL-2.0", "MIT License\n"),
+    ],
+)
+def test_a_declared_term_with_the_wrong_notice_text_is_refused(
+    store: EngineStore, tmp_path: Path, term: str, notice: str, text: str
+) -> None:
+    path = tmp_path / "k.whl"
+    sha = _cuda_wheel(
+        path, notice=True, licence=f"MIT AND {term}", notice_path=_DIST_LICENSES + notice,
+        notice_text=text,
+    )  # fmt: skip
+    with pytest.raises(LicenceRefusedError, match="not on the permissive list"):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
 def test_the_intel_ipp_term_passes_with_its_notice_and_fails_with_another_text(
     store: EngineStore, tmp_path: Path
 ) -> None:

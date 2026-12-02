@@ -22,7 +22,7 @@ These pages explain the engines:
 | `tei` | `safetensors` | embed, rerank | Linux x86_64: CPU, and NVIDIA (CUDA); macOS on Apple Silicon: Metal | pack | no, opt-in |
 | `mlx` | `mlx` | chat, embed, rerank | Apple Silicon, macOS 14 or newer | no pack is published yet | yes, on Apple Silicon |
 | `openvino` | `gguf` | chat | Linux x86_64 with an Intel GPU or an Intel NPU | pack | no, opt-in |
-| `ovms` | `openvino` | chat, embed, rerank | Linux x86_64: CPU, Intel GPU, Intel NPU | pack, or you install it | no, opt-in |
+| `ovms` | `openvino` | chat, embed, rerank | Linux x86_64: CPU, Intel GPU, Intel NPU | you install it | no, opt-in |
 | `lemonade` | `xdna` | chat, embed | AMD XDNA2 NPU, Linux or Windows x86_64 | you install it | no, opt-in |
 
 `auto` chooses only `llama.cpp` and `mlx`. Every other engine is opt-in: it runs only

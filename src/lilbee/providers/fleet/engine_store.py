@@ -509,16 +509,16 @@ def _licence_texts(data: bytes) -> list[str]:
     return texts
 
 
-def _is_accepted_copyleft_notice(
-    name: str, read: Callable[[], bytes], declared: frozenset[str]
-) -> bool:
-    """True for a copyleft text that a rule keeps: its term is declared and it is a notice."""
+def _is_accepted_copyleft_notice(name: str, declared: frozenset[str]) -> bool:
+    """True for a copyleft notice that a rule keeps: its term is declared and its path is right.
+
+    The declared-licence check reads the text of the notice with the same rule.
+    """
     return any(
         rule.carries_copyleft
         and term in declared
         and name.split("/")[1:] == ["licenses", rule.file]
         and name.split("/")[0].endswith(".dist-info")
-        and rule.accepts(read().decode("utf-8", errors="replace"))
         for term, rule in NOTICE_RULES.items()
     )
 
@@ -551,7 +551,7 @@ def _refuse_copyleft_files(
     The one exception is a notice that a rule keeps, when the declared terms name it.
     """
     for name, read in files:
-        if _is_accepted_copyleft_notice(name, read, declared):
+        if _is_accepted_copyleft_notice(name, declared):
             continue
         if _is_copyleft_file(name, read):
             raise LicenceRefusedError(

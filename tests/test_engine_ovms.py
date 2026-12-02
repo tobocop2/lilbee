@@ -10,11 +10,10 @@ import pytest
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
 from lilbee.catalog.types import ModelFormat
+from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import host_caps, planning
-from lilbee.providers.fleet.engine_manifest import UnsupportedOsError
-from lilbee.providers.fleet.engine_store import UnsupportedPlatformError
 from lilbee.providers.fleet.engines import choice, ovms, proof
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
@@ -247,22 +246,12 @@ def test_a_pack_in_the_store_is_the_binary_before_one_on_path(
     assert OVMS.binary() == packed
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        choice.NoPublishedPackError("none"),
-        UnsupportedPlatformError("no build"),
-        UnsupportedOsError("too old"),
-    ],
-)
 def test_a_host_with_no_pack_falls_back_to_the_binary_on_path(
-    monkeypatch: pytest.MonkeyPatch, error: Exception
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def refuse(record: object, tool: str, host: object) -> Path:
-        raise error
-
+    """The real store lookup finds no pack, so the server on PATH answers."""
+    monkeypatch.setattr(cfg, "models_dir", tmp_path)
     monkeypatch.setattr(runnable, "session_host", lambda: _host())
-    monkeypatch.setattr(choice, "store_tool", refuse)
     monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
     assert OVMS.binary() == BINARY
 

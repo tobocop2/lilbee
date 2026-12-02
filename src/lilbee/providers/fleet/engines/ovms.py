@@ -16,12 +16,7 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
-from lilbee.providers.fleet.engine_manifest import (
-    UnsupportedOsError,
-    pack_digest,
-    pack_platforms,
-)
-from lilbee.providers.fleet.engine_store import UnsupportedPlatformError
+from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
     EngineName,
@@ -135,8 +130,8 @@ class OvmsAdapter:
     text-generation model whose IR folder holds a vision encoder; it takes an image as a data
     URI in the chat request.
 
-    The pack installs on demand. An ``ovms`` that the user put on PATH also works; the
-    installed pack comes first.
+    An installed pack comes first and an ``ovms`` that the user put on PATH second. The record
+    holds no pack row yet, so today the engine row says the user installs it.
     """
 
     name = EngineName.OVMS
@@ -167,19 +162,11 @@ class OvmsAdapter:
 
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host
-        from lilbee.providers.fleet.engines.choice import (
-            PinError,
-            install_advice,
-            store_tool,
-        )
+        from lilbee.providers.fleet.engines.choice import install_advice, store_tool
 
         host = session_host()
         record = self.pin_record()
-        try:
-            tool = store_tool(record, _TOOL, host)
-        except (PinError, UnsupportedPlatformError, UnsupportedOsError):
-            tool = None  # no pack for this computer: the user's own install is the other source
-        tool = tool or self.user_binary()
+        tool = store_tool(record, _TOOL, host) or self.user_binary()
         if tool is None:
             advice = install_advice(self, host) if record["sha256"] else _INSTALL_HINT
             raise ProviderError(
