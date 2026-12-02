@@ -65,6 +65,8 @@ _ENV_CURRENT_TEST = "PYTEST_CURRENT_TEST"
 # The early dump fires at this share of the test's own timeout.
 _EARLY_SHARE = 0.75
 _FD_SCAN_LIMIT = 1024
+# Seconds the backstop waits past a test's own timeout, so that pytest-timeout fires first.
+_BACKSTOP_MARGIN_S = 30.0
 # The controller stall limit, as a multiple of the per-test backstop.
 _STALL_FACTOR = 4
 # The workers dump before the controller exits, so their stacks are on disk.
@@ -105,6 +107,17 @@ def _test_timeout_s(item: pytest.Item) -> float:
         return float(raw or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _backstop_s(own_timeout: float) -> float:
+    """The backstop for a test: the env limit, or its own timeout plus the margin if longer.
+
+    The margin keeps the backstop behind pytest-timeout, which then reports the stuck test
+    before the worker exits. Without a timeout of its own, a test gets the env limit.
+    """
+    if own_timeout <= 0:
+        return _timeout_s
+    return max(_timeout_s, own_timeout + _BACKSTOP_MARGIN_S)
 
 
 def _fd_lines() -> list[str]:
@@ -328,8 +341,7 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     _dump_handle.flush()
     _early_fired.clear()
     own_timeout = _test_timeout_s(item)
-    # A test that sets a longer timeout of its own gets a backstop that waits for it.
-    backstop = max(_timeout_s, own_timeout)
+    backstop = _backstop_s(own_timeout)
     early = own_timeout * _EARLY_SHARE
     if 0 < early < backstop:
         _early_timer = threading.Timer(early, _early_dump, (item.config, item.nodeid, early))
