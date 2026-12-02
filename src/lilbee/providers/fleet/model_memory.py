@@ -673,6 +673,7 @@ def _parse(request: MemoryRequest, *, gpu_layers: int, with_projector: bool) -> 
         mmproj_path=request.mmproj_path if with_projector else None,
         tensor_split=request.tensor_split,
         batch_size=request.batch_size,
+        ubatch_size=request.ubatch_size,
         expert_offload=request.expert_offload,
     )
 

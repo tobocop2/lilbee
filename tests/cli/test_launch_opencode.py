@@ -1003,12 +1003,14 @@ def test_launch_opencode_refuses_to_overwrite_corrupt_config(tmp_path):
 
 
 def test_opencode_config_sets_generous_mcp_timeout():
-    from lilbee.app.agent_configs.opencode import _MCP_TIMEOUT_MS, opencode_config
+    from lilbee.app.agent_configs.opencode import opencode_config
+    from lilbee.cli.launchers.server import _WARM_TIMEOUT_S
 
     block = opencode_config(base_url="http://127.0.0.1:9", api_key="k", model_refs=["a/M/m.gguf"])
-    # opencode defaults remote-MCP requests to 5000 ms, which the first
-    # lilbee_search can exceed while the embedding model cold-loads.
-    assert block["mcp"]["lilbee"]["timeout"] == _MCP_TIMEOUT_MS
+    # The first lilbee_search waits on cold embedding and reranker loads; the client
+    # timeout must outlast the launcher's own cold-load floor.
+    assert block["mcp"]["lilbee"]["timeout"] == 600_000
+    assert block["mcp"]["lilbee"]["timeout"] >= _WARM_TIMEOUT_S * 1000
 
 
 def test_chat_warm_budget_falls_back_to_floor_when_model_unresolvable():
@@ -1250,7 +1252,7 @@ def test_opencode_prepare_writes_the_exact_config(tmp_path, monkeypatch):
                 "url": f"{base}/mcp",
                 "enabled": True,
                 "headers": {"Authorization": "Bearer {env:LILBEE_TOKEN}"},
-                "timeout": 120_000,
+                "timeout": 600_000,
             }
         },
         "model": f"lilbee/{agent_model_id(_PINNED_REF)}",
@@ -1277,3 +1279,36 @@ def test_opencode_prepare_names_the_config_in_the_parse_error(tmp_path, capsys):
         "Your opencode config (opencode.json) did not parse, so lilbee will not overwrite it. "
         "Fix or remove it, then retry.\n"
     )
+
+
+def test_opencode_prepare_drops_stale_lilbee_keys_and_keeps_user_keys(tmp_path, monkeypatch):
+    from lilbee.cli.launchers.opencode import OpencodeLauncher
+
+    _serve_ctx_on_port(monkeypatch, _SERVED_CTX)
+    monkeypatch.setattr(cfg, "chat_model", _PINNED_REF)
+    config_dir = tmp_path / ".config" / "opencode"
+    config_dir.mkdir(parents=True)
+    (config_dir / "opencode.json").write_text(
+        json.dumps(
+            {
+                "provider": {
+                    "lilbee": {"options": {"baseURL": "http://old-host:1/v1", "base_url": "old"}},
+                    "other": {"name": "other"},
+                },
+                "mcp": {"lilbee": {"url": "http://old-host:1/mcp"}, "mine": {"url": "u"}},
+                "theme": "dark",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    OpencodeLauncher(assume_yes=True, include_mcp=True).prepare(
+        token=_TOKEN, port=_PORT, model_refs=[_PINNED_REF]
+    )
+
+    config = json.loads((config_dir / "opencode.json").read_text(encoding="utf-8"))
+    assert "old-host" not in json.dumps(config)
+    assert "base_url" not in config["provider"]["lilbee"]["options"]
+    assert config["provider"]["other"] == {"name": "other"}
+    assert config["mcp"]["mine"] == {"url": "u"}
+    assert config["theme"] == "dark"

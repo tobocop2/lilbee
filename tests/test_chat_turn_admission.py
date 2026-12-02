@@ -245,7 +245,7 @@ async def test_a_turn_of_a_replaced_conversation_is_not_admitted():
     app = LilbeeApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = await await_chat(app, pilot)
-        stale = _Turn("old", MagicMock(), screen._conversation_generation - 1, None)
+        stale = _Turn("old", MagicMock(), screen._conversation_generation - 1, None, "both")
         assert screen._admit_turn(stale) is False
         assert screen._history == []
         assert stale.session_id is None
@@ -255,7 +255,7 @@ async def test_a_stopped_turn_is_not_admitted(sessions):
     app = LilbeeApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = await await_chat(app, pilot)
-        stopped = _Turn("stopped", MagicMock(), screen._conversation_generation, None)
+        stopped = _Turn("stopped", MagicMock(), screen._conversation_generation, None, "both")
         stopped.stop.set()
         assert screen._admit_turn(stopped) is False
         assert screen._history == []
@@ -268,7 +268,7 @@ def test_admission_refused_when_the_call_to_the_app_fails(error):
     app = MagicMock()
     app.call_from_thread.side_effect = error
     with patch.object(ChatScreen, "app", new_callable=PropertyMock, return_value=app):
-        assert screen._admit_turn_from_thread(_Turn("q", MagicMock(), 0, None)) is False
+        assert screen._admit_turn_from_thread(_Turn("q", MagicMock(), 0, None, "both")) is False
     app.call_from_thread.assert_called_once()
 
 
@@ -276,7 +276,7 @@ def test_admission_is_not_asked_of_a_stopped_app():
     screen = ChatScreen.__new__(ChatScreen)
     app = MagicMock(is_running=False)
     with patch.object(ChatScreen, "app", new_callable=PropertyMock, return_value=app):
-        assert screen._admit_turn_from_thread(_Turn("q", MagicMock(), 0, None)) is False
+        assert screen._admit_turn_from_thread(_Turn("q", MagicMock(), 0, None, "both")) is False
     app.call_from_thread.assert_not_called()
 
 
@@ -284,4 +284,4 @@ def test_admission_is_not_asked_of_a_stopped_app():
 def test_admission_refused_when_the_screen_has_no_app(error):
     screen = ChatScreen.__new__(ChatScreen)
     with patch.object(ChatScreen, "app", new_callable=PropertyMock, side_effect=error):
-        assert screen._admit_turn_from_thread(_Turn("q", MagicMock(), 0, None)) is False
+        assert screen._admit_turn_from_thread(_Turn("q", MagicMock(), 0, None, "both")) is False

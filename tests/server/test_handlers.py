@@ -1650,3 +1650,43 @@ class TestValidateAddPathsRejectsNamelessPaths:
 
         paths, _force, _ocr, _timeout = validate_add_paths({"paths": ["/tmp/report.pdf"]})
         assert paths == ["/tmp/report.pdf"]
+
+
+@mock.patch(
+    "lilbee.data.extract.xberg.aextract_document",
+    new_callable=mock.AsyncMock,
+    return_value=_make_xberg_result(),
+)
+class TestAddRoutesSendTheSseMediaType:
+    """A client tells an SSE answer from a JSON body by the content type on the wire."""
+
+    async def test_add_streams_event_stream(self, mock_extract_file, isolated_env, tmp_path):
+        from lilbee.server.app import create_app
+
+        src = tmp_path / "wire.txt"
+        src.write_text("Content for the add wire test.", encoding="utf-8")
+
+        async with AsyncTestClient(create_app()) as client:
+            resp = await client.post(
+                "/api/add", json={"paths": [str(src)]}, headers=_auth_headers()
+            )
+
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        assert "done" in [name for name, _payload in _parse_sse_events(resp.content)]
+
+    async def test_add_upload_streams_event_stream(self, mock_extract_file, isolated_env):
+        from lilbee.server.app import create_app
+
+        async with AsyncTestClient(create_app()) as client:
+            resp = await client.post(
+                "/api/add/upload",
+                files=[("data", ("wire.txt", b"Content for the upload wire test.", "text/plain"))],
+                headers=_auth_headers(),
+            )
+
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        events = _parse_sse_events(resp.content)
+        assert events[-1][0] == "done"
+        assert events[-1][1]["copied"] == ["wire.txt"]

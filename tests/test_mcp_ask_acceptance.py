@@ -241,10 +241,10 @@ def test_control_search_still_returns_cleaned_rows(svc):
     svc.searcher.search_report.assert_called_once()
 
 
-def test_control_opencode_timeout_unchanged():
+def test_control_opencode_timeout_is_the_cold_load_floor():
     from lilbee.app.agent_configs import opencode
 
-    assert opencode._MCP_TIMEOUT_MS == 120_000
+    assert opencode._MCP_TIMEOUT_MS == 600_000
 
 
 def test_control_ask_path_signature_unchanged():

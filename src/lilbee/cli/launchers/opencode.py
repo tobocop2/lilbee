@@ -10,7 +10,7 @@ from pathlib import Path
 
 import typer
 
-from lilbee.app.agent_configs.merge import deep_merge, prune_lilbee
+from lilbee.app.agent_configs.merge import prune_lilbee, replace_lilbee_keys
 from lilbee.app.agent_configs.opencode import opencode_config
 from lilbee.cli.launchers import config_file
 from lilbee.cli.launchers.launcher import LILBEE_TOKEN_ENV_VAR, run_launcher
@@ -23,6 +23,7 @@ _OPENCODE_INSTALL_HINT = "opencode binary not found on PATH. Install it from htt
 _TOKEN_REF = "{env:" + LILBEE_TOKEN_ENV_VAR + "}"
 _SETUP_MARKER_NAME = "opencode-setup.json"
 _MCP_CONTAINER_KEY = "mcp"
+_PROVIDER_CONTAINER_KEY = "provider"
 
 
 def _opencode_config_dir() -> Path:
@@ -105,7 +106,7 @@ class OpencodeLauncher:
             parse_error=json.JSONDecodeError,
             label="opencode config (opencode.json)",
         )
-        deep_merge(config, block)
+        replace_lilbee_keys(config, block, shared=(_PROVIDER_CONTAINER_KEY, _MCP_CONTAINER_KEY))
         if not self._include_mcp:
             prune_lilbee(config, _MCP_CONTAINER_KEY)
         config_file.atomic_write_text(_opencode_config_path(), json.dumps(config, indent=2))

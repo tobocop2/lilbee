@@ -12,6 +12,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from filelock import FileLock
@@ -35,14 +36,20 @@ _CLAIM_TIMEOUT_S = 2.0
 
 @dataclass
 class _IdleCount:
-    """When the last user of a kept-warm engine left, and whether its weights were unloaded."""
+    """When the last user of a kept-warm engine left."""
 
     since: float | None = None
-    unloaded: bool = False
 
     def reset(self) -> None:
         self.since = None
-        self.unloaded = False
+
+
+class _IdleOutcome(StrEnum):
+    """What one idle check of a kept-warm engine found."""
+
+    WAITING = "waiting"
+    UNLOADED = "unloaded"
+    GONE = "gone"
 
 
 def _watch_is_over(
@@ -63,9 +70,10 @@ def _watch_is_over(
             return False
         recorded = engine_record_exists(engine_dir)
         kept_warm = recorded and keep_warm_requested(engine_dir)
-        if kept_warm and not _unload_when_idle(engine_dir, idle, clock()):
+        outcome = _unload_when_idle(engine_dir, idle, clock()) if kept_warm else None
+        if outcome is _IdleOutcome.WAITING:
             return False
-        if recorded:
+        if recorded and outcome is not _IdleOutcome.UNLOADED:
             stop_engine(engine_dir)
             log.info(
                 "Engine stopped at %s (%s)",
@@ -76,11 +84,12 @@ def _watch_is_over(
         return True
 
 
-def _unload_when_idle(engine_dir: Path, idle: _IdleCount, now: float) -> bool:
+def _unload_when_idle(engine_dir: Path, idle: _IdleCount, now: float) -> _IdleOutcome:
     """Unload a kept-warm engine's weights after its idle time with no user.
 
     A refused unload starts a new idle window, so the next try waits one window.
-    Returns True when no recorded engine answers: it is gone and nothing is left to watch.
+    UNLOADED ends the watch with the engine left up: the next user to bind starts a new
+    reaper. GONE means no recorded engine answers.
     """
     # Loaded with the heavy swap_manager import above, once no user is left.
     from lilbee.core.config.defaults import ENGINE_IDLE_TTL_MINUTES_DEFAULT
@@ -89,14 +98,13 @@ def _unload_when_idle(engine_dir: Path, idle: _IdleCount, now: float) -> bool:
     if idle.since is None:
         idle.since = now
     idle_s = keep_warm_idle_s(engine_dir, unset_minutes=ENGINE_IDLE_TTL_MINUTES_DEFAULT)
-    if idle.unloaded or now - idle.since < idle_s:
-        return False
+    if now - idle.since < idle_s:
+        return _IdleOutcome.WAITING
     if unload_engine_models(engine_dir):
-        idle.unloaded = True
         log.info("Engine weights unloaded at %s (idle with no user)", engine_dir)
-        return False
+        return _IdleOutcome.UNLOADED
     idle.since = now
-    return not engine_answers(engine_dir)
+    return _IdleOutcome.WAITING if engine_answers(engine_dir) else _IdleOutcome.GONE
 
 
 def watch(

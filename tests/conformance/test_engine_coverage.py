@@ -326,13 +326,15 @@ def test_the_intel_igpu_record_does_not_clear_arc() -> None:
 def route_of(
     row: CoverageRow, manifests: Manifests, adapters: Mapping[EngineName, EngineAdapter]
 ) -> Route:
-    """The route the code gives a row's engine: a preset, a pack, a user install or neither."""
+    """The route the code gives a row's engine: a preset, a pack or a user install."""
     if row.cell == PRESET_CELL:
         return Route.PRESET
     if (PACK_ENGINE_OF.get(row.engine, row.engine), row.cell) in pack_cells(manifests):
         return Route.PACK
     adapter = adapters[EngineName(row.engine)]
-    return Route.USER_INSTALLED if isinstance(adapter, UserInstalled) else Route.UNPUBLISHED
+    if isinstance(adapter, UserInstalled):
+        return Route.USER_INSTALLED
+    raise LookupError(f"{row.engine} on {row.cell} has no pack and is not installed by the user")
 
 
 def route_faults(
@@ -390,23 +392,13 @@ def test_the_wheel_engine_of_each_mapped_engine_holds_the_cell_its_pin_names(
 
 
 def test_a_pack_route_on_a_cell_outside_the_pack_table_is_named() -> None:
-    rows = [_row(engine="mlx", cell="macos-arm64-metal", route=Route.PACK)]
-    assert route_faults(rows) == [("mlx", "macos-arm64-metal", Route.PACK)]
+    rows = [_row(engine="lemonade", cell="linux-x86_64-npu", route=Route.PACK)]
+    assert route_faults(rows) == [("lemonade", "linux-x86_64-npu", Route.PACK)]
 
 
-def test_a_pack_cell_with_another_route_is_named() -> None:
-    rows = [_row(engine="tei", cell="linux-x86_64-cpu", route=Route.UNPUBLISHED)]
-    assert route_faults(rows) == [("tei", "linux-x86_64-cpu", Route.UNPUBLISHED)]
-
-
-def test_an_engine_that_lilbee_finds_is_not_an_unpublished_one() -> None:
+def test_an_engine_with_a_pack_is_not_a_user_installed_one() -> None:
     row = _row(engine="openvino", cell="linux-x86_64-openvino", route=Route.USER_INSTALLED)
     assert route_faults([row]) == [("openvino", "linux-x86_64-openvino", Route.USER_INSTALLED)]
-
-
-def test_an_engine_that_has_no_pack_yet_is_not_a_user_installed_one() -> None:
-    row = _row(engine="lemonade", cell="linux-x86_64-npu", route=Route.UNPUBLISHED)
-    assert route_faults([row]) == [("lemonade", "linux-x86_64-npu", Route.UNPUBLISHED)]
 
 
 def test_the_preset_route_is_only_for_preset_rows() -> None:
@@ -417,8 +409,8 @@ def test_the_preset_route_is_only_for_preset_rows() -> None:
 def test_the_install_path_refuses_each_row_that_has_no_pack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    refused = [r for r in COVERAGE_ROWS if r.route in (Route.UNPUBLISHED, Route.USER_INSTALLED)]
-    assert {r.engine for r in refused} == {"mlx", "ovms", "lemonade"}
+    refused = [r for r in COVERAGE_ROWS if r.route is Route.USER_INSTALLED]
+    assert {r.engine for r in refused} == {"ovms", "lemonade"}
     assert {install_refusal(r, monkeypatch) for r in refused} == {"NoPublishedPackError"}
 
 
@@ -441,7 +433,7 @@ def test_the_install_path_accepts_each_openvino_pack_row(
 def test_a_row_that_claims_a_pack_for_an_engine_with_none_is_refused_by_the_install_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    row = _row(engine="mlx", cell="macos-arm64-metal", route=Route.PACK)
+    row = _row(engine="lemonade", cell="linux-x86_64-npu", route=Route.PACK)
     assert install_refusal(row, monkeypatch) == "NoPublishedPackError"
 
 

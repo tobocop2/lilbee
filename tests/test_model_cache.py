@@ -60,6 +60,65 @@ class TestKvBytesPerToken:
     def test_returns_default_on_missing_keys(self) -> None:
         assert kv_bytes_per_token({"block_count": "abc"}) == _KV_BYTES_PER_CTX_TOKEN
 
+    @pytest.mark.parametrize(
+        "meta",
+        [
+            {"block_count": "0", "head_count": "8", "embedding_length": "4096"},
+            {"block_count": "-4", "head_count": "8", "embedding_length": "4096"},
+            {
+                "block_count": "32",
+                "head_count": "32",
+                "head_count_kv": "0",
+                "embedding_length": "4096",
+            },
+            {
+                "block_count": "32",
+                "head_count": "32",
+                "head_count_kv": "-8",
+                "embedding_length": "4096",
+            },
+            {"block_count": "32", "head_count": "8", "embedding_length": "0"},
+            {"block_count": "32", "head_count": "8", "embedding_length": "-4096"},
+            {"block_count": "32", "head_count": "8", "key_length": "0", "value_length": "128"},
+            {"block_count": "32", "head_count": "8", "key_length": "128", "value_length": "0"},
+            {"block_count": "32", "head_count": "8", "key_length": "-128", "value_length": "128"},
+            {"block_count": "32", "head_count": "4096", "embedding_length": "8"},
+        ],
+    )
+    def test_returns_default_on_non_positive_field(self, meta: dict[str, str]) -> None:
+        assert kv_bytes_per_token(meta) == _KV_BYTES_PER_CTX_TOKEN
+
+    @pytest.mark.parametrize(
+        ("meta", "expected"),
+        [
+            (
+                {
+                    "block_count": "32",
+                    "head_count": "32",
+                    "head_count_kv": "1",
+                    "key_length": "128",
+                    "value_length": "128",
+                },
+                32 * 1 * 256 * 2,
+            ),
+            (
+                {
+                    "block_count": "1",
+                    "head_count": "1",
+                    "head_count_kv": "1",
+                    "key_length": "1",
+                    "value_length": "1",
+                },
+                4,
+            ),
+        ],
+    )
+    def test_smallest_positive_field_is_computed_not_defaulted(
+        self, meta: dict[str, str], expected: int
+    ) -> None:
+        """A field of exactly 1 (multi-query attention) is valid metadata."""
+        assert kv_bytes_per_token(meta) == expected
+
     def test_quantized_kv_charges_the_real_block_bytes(self) -> None:
         """q4_0 stores 32 elements in an 18-byte block (0.5625 bytes/element).
 
@@ -98,6 +157,19 @@ class TestComputeDynamicCtx:
             kv_bytes_per_tok=0,
             ceiling=4096,
         )
+        assert ctx == 4096
+
+    def test_zero_block_count_metadata_still_clamps_to_memory(self) -> None:
+        """A zero in the GGUF header gives the fallback cost, so the RAM clamp applies."""
+        meta = {"block_count": "0", "head_count": "8", "embedding_length": "4096"}
+        ctx = compute_dynamic_ctx(
+            model_bytes=1_000_000,
+            available_bytes=10_000_000,
+            training_ctx=131072,
+            kv_bytes_per_tok=kv_bytes_per_token(meta),
+            ceiling=131072,
+        )
+        # budget 10_000_000 - 1_000_000 - 100_000 = 8_900_000; // 2048 = 4345; quantum 256 -> 4096
         assert ctx == 4096
 
     def test_returns_target_when_kv_per_token_is_zero_and_target_set(self) -> None:

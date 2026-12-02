@@ -83,9 +83,12 @@ class LaunchRequest:
     flash_attn: str | None = None
     cache_type: str | None = None
     batch_size: int | None = None
+    ubatch_size: int | None = None
     no_mmap: bool = False
     cpu_moe: bool = False
     n_cpu_moe: int | None = None
+    moe_cache_mib: int | None = None
+    cache_reuse: int | None = None
     memory_endpoint: bool = False
     fit_target_mib: tuple[int, ...] = ()
     kv_unified_per_slot: int | None = None
