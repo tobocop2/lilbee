@@ -372,6 +372,27 @@ def test_kernel_arbitrates_locks_stays_true_for_a_flock_error_other_than_enosys(
         el.kernel_arbitrates_locks.cache_clear()
 
 
+def test_kernel_arbitrates_locks_releases_the_probe_lock(monkeypatch, tmp_path) -> None:
+    """The probe lock is free once the probe returns; the unlinked file hides a leak."""
+    from lilbee.runtime import engine_lock as el
+
+    probes = []
+
+    class _Spy(el.FileLock):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            probes.append(self)
+
+    monkeypatch.setattr(el, "FileLock", _Spy)
+    el.kernel_arbitrates_locks.cache_clear()
+    try:
+        assert el.kernel_arbitrates_locks(tmp_path / "engine") is True
+    finally:
+        el.kernel_arbitrates_locks.cache_clear()
+    assert len(probes) == 1
+    assert probes[0].is_locked is False
+
+
 def test_kernel_arbitrates_locks_leaves_no_probe_file(tmp_path: Path) -> None:
     from lilbee.runtime.engine_lock import kernel_arbitrates_locks
 
@@ -397,6 +418,7 @@ def test_kernel_arbitrates_locks_assumes_support_when_the_probe_is_unusable(
     el.kernel_arbitrates_locks.cache_clear()
     try:
         assert el.kernel_arbitrates_locks(tmp_path / "engine") is True
+        assert not list((tmp_path / "engine").glob(".flock-probe*"))
     finally:
         el.kernel_arbitrates_locks.cache_clear()
 
