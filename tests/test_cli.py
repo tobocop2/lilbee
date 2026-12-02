@@ -32,6 +32,7 @@ import lilbee.app.services as svc_mod
 from lilbee.app.search import clean_result
 from lilbee.app.version import get_version
 from lilbee.cli import app
+from lilbee.cli.commands._shared import MAX_FAILURES_SHOWN
 from lilbee.cli.commands.ingest_sync import _CrawlOutcome, _FailedSource
 from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
@@ -5082,6 +5083,68 @@ class TestAddWithUrls:
             assert data["crawled"] == 0
         else:
             assert f"{seed}: {reason}" in result.output
+
+    @pytest.mark.parametrize("json_mode", [True, False])
+    def test_a_crawl_that_saves_one_page_and_fails_another_names_the_failed_page(
+        self, json_mode, tmp_path
+    ):
+        seed = "https://example.com/"
+        saved = tmp_path / "page.md"
+        saved.write_text("saved", encoding="utf-8")
+
+        async def partial(url, *, on_progress, **_kwargs):
+            on_progress(
+                EventType.CRAWL_PAGE_FAILED,
+                CrawlPageFailedEvent(url=f"{url}gone", reason="not_found: HTTP 404"),
+            )
+            on_progress(EventType.CRAWL_DONE, CrawlDoneEvent(pages_crawled=2, files_written=1))
+            return [saved]
+
+        flags = ["--json"] if json_mode else []
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch("lilbee.crawler.crawl_and_save", side_effect=partial),
+            mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, return_value=_SYNC_NOOP),
+        ):
+            result = runner.invoke(app, [*flags, "add", seed, "--crawl"])
+        assert result.exit_code == 0, result.output
+        if json_mode:
+            data = json.loads(result.stdout)
+            assert data["crawled"] == 1
+            assert data["failed_pages"] == [{"url": f"{seed}gone", "reason": "not_found: HTTP 404"}]
+            assert "error" not in data
+        else:
+            assert "1 page(s) were not saved:" in result.output
+            assert f"{seed}gone: not_found: HTTP 404" in result.output
+
+    def test_a_crawl_with_many_failed_pages_lists_five_and_counts_the_rest(self, tmp_path):
+        saved = tmp_path / "page.md"
+        saved.write_text("saved", encoding="utf-8")
+        failed_count = MAX_FAILURES_SHOWN + 3
+
+        async def partial(url, *, on_progress, **_kwargs):
+            for n in range(failed_count):
+                on_progress(
+                    EventType.CRAWL_PAGE_FAILED,
+                    CrawlPageFailedEvent(url=f"{url}p{n}", reason="forbidden"),
+                )
+            on_progress(
+                EventType.CRAWL_DONE,
+                CrawlDoneEvent(pages_crawled=failed_count + 1, files_written=1),
+            )
+            return [saved]
+
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch("lilbee.crawler.crawl_and_save", side_effect=partial),
+            mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, return_value=_SYNC_NOOP),
+        ):
+            result = runner.invoke(app, ["add", "https://example.com/", "--crawl"])
+        assert result.exit_code == 0, result.output
+        assert f"{failed_count} page(s) were not saved:" in result.output
+        assert f"https://example.com/p{MAX_FAILURES_SHOWN - 1}: forbidden" in result.output
+        assert f"https://example.com/p{MAX_FAILURES_SHOWN}: forbidden" not in result.output
+        assert "and 3 more; --json lists them all" in result.output
 
     @pytest.mark.parametrize("json_mode", [True, False])
     def test_a_file_named_beside_a_dead_url_is_added_and_the_command_exits_1(
