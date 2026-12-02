@@ -264,7 +264,10 @@ time.sleep(120)
 
 def test_ending_a_child_run_ends_a_detached_process_that_it_started() -> None:
     with subprocess.Popen(
-        [sys.executable, "-c", _DETACHED_GRANDCHILD], stdout=subprocess.PIPE, text=True
+        [sys.executable, "-c", _DETACHED_GRANDCHILD],
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
     ) as child:
         assert child.stdout is not None
         grandchild = psutil.Process(int(child.stdout.readline()))
