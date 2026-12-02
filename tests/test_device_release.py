@@ -144,3 +144,27 @@ def test_a_reload_loads_the_replacement_only_after_the_wait_that_follows_the_sto
     _join_fleet_threads()
 
     assert events[events.index("stop") :][:3] == ["stop", "wait", "start"]
+
+
+def test_the_restart_wait_reads_the_cards_of_the_planned_engines_once_each(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    class _Engine:
+        name = "llama"
+
+    asked: list[object] = []
+
+    def probed(engine: object) -> tuple[FleetDevice, ...]:
+        asked.append(engine)
+        return (CARD,)
+
+    engine = _Engine()
+    monkeypatch.setattr(prov_mod.planning, "probed_devices", probed)
+    monkeypatch.setattr(prov_mod.planning, "_planned_engines", lambda engines: dict(engines))
+    reads = _readings(monkeypatch, [2 * GIB, 20 * GIB])
+    engines = {WorkerRole.CHAT: engine, WorkerRole.EMBED: engine}
+
+    prov_mod._await_release(engines, [(_launch({"CUDA0": 10 * GIB}),)])
+
+    assert asked == [engine]
+    assert reads == [2 * GIB, 20 * GIB]

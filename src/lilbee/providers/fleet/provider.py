@@ -4110,7 +4110,7 @@ class FleetProvider:
         with self._lock:
             self._adopt_group(group, swap, group_launches)
             self._set_group_dir(group, reload_dir)
-        return _by_role(group_launches)
+        return list(_by_role(group_launches))
 
     def _stop_groups(
         self,
