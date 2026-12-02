@@ -48,6 +48,8 @@ from lilbee.providers.fleet.engines.choice import loadable_refs
 from lilbee.providers.roles import WorkerRole
 
 if TYPE_CHECKING:
+    from typing import BinaryIO
+
     from lilbee.catalog.models import CatalogModel
 
 log = logging.getLogger(__name__)
@@ -163,21 +165,44 @@ class ModelManifest:
         return self.total_size_bytes if self.total_size_bytes is not None else self.size_bytes
 
 
-def _copy_atomic(source_path: Path, blob_path: Path) -> None:
-    """Copy *source_path* to *blob_path* via a temp file + atomic rename.
+class _HashingWriter:
+    """A write-only file wrapper that feeds every chunk written to a SHA-256."""
 
-    A crash mid-copy leaves only the temp file, never a partial blob at
-    the final digest path that callers would treat as complete.
+    def __init__(self, handle: BinaryIO) -> None:
+        self._handle = handle
+        self.digest = hashlib.sha256()
+
+    def write(self, chunk: bytes) -> int:
+        self.digest.update(chunk)
+        return self._handle.write(chunk)
+
+
+def _copy_atomic(source_path: Path, blobs_dir: Path) -> str:
+    """Copy *source_path* into *blobs_dir* under the SHA-256 of the bytes copied.
+
+    The bytes are hashed as they are written, so the blob name always matches
+    the blob content, even when the source changes during the copy. The copy goes
+    to a temp file first and is renamed, so a crash mid-copy leaves only the temp
+    file, never a partial blob at the final digest path that callers would treat
+    as complete. A blob that already has the digest stays as it is and the temp file
+    is dropped, so a running engine that holds the blob open is not disturbed.
+    Returns the digest.
     """
-    fd, tmp_name = tempfile.mkstemp(dir=str(blob_path.parent), suffix=".part")
+    fd, tmp_name = tempfile.mkstemp(dir=str(blobs_dir), suffix=".part")
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as dst, source_path.open("rb") as src:
-            shutil.copyfileobj(src, dst)
-        os.replace(tmp_path, blob_path)
+            hashing = _HashingWriter(dst)
+            shutil.copyfileobj(src, hashing)
+        digest = hashing.digest.hexdigest()
+        if (blobs_dir / digest).exists():
+            tmp_path.unlink()
+        else:
+            os.replace(tmp_path, blobs_dir / digest)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+    return digest
 
 
 def _blob_size_matches(blob_file: Path, expected_size: int) -> bool:
@@ -240,19 +265,23 @@ def repo_blob_entry(path: Path) -> Path:
     return path
 
 
-def _blob_digest(source_path: Path) -> str:
-    """Digest for *source_path*, reusing the HF-cache blob name when possible.
+def _named_digest(source_path: Path) -> str | None:
+    """The digest an HF-cache blob link already carries, or None for a plain file.
 
     huggingface_hub names a repo's cache blobs by their sha256, so a snapshot
     path that links into a ``blobs/`` dir already carries its digest. Re-hashing
     a multi-GB GGUF only to recompute that name is slow and, on network volumes,
-    I/O-fragile enough to fail registration outright. Plain files still hash.
+    I/O-fragile enough to fail registration outright.
     """
-    entry = repo_blob_entry(source_path)
-    name = _cache_blob_name(entry)
+    name = _cache_blob_name(repo_blob_entry(source_path))
     if name is not None and _SHA256_HEX.fullmatch(name):
         return name
-    return _sha256_file(source_path)
+    return None
+
+
+def _blob_digest(source_path: Path) -> str:
+    """Digest for *source_path*, reusing the HF-cache blob name when possible."""
+    return _named_digest(source_path) or _sha256_file(source_path)
 
 
 def _cache_blob_name(entry: Path) -> str | None:
@@ -631,20 +660,20 @@ class ModelRegistry:
         manifest: ModelManifest,
     ) -> Path:
         """Write a manifest, copying *source_path* into the HF cache if needed."""
-        digest = _blob_digest(source_path)
-        cache_path = self._repo_cache_dir(hf_repo)
-        blobs_dir = cache_path / "blobs"
+        blobs_dir = self._repo_cache_dir(hf_repo) / "blobs"
+        digest = _named_digest(source_path)
+        if digest is None or not (blobs_dir / digest).exists():
+            blobs_dir.mkdir(parents=True, exist_ok=True)
+            # The name comes from the bytes copied, not from a separate read.
+            digest = _copy_atomic(source_path, blobs_dir)
         blob_path = blobs_dir / digest
-        if not blob_path.exists():
-            blob_path.parent.mkdir(parents=True, exist_ok=True)
-            _copy_atomic(source_path, blob_path)
 
         updated = ModelManifest(
             hf_repo=hf_repo,
             gguf_filename=gguf_filename,
             # Record the size install actually wrote, not the caller's claim,
             # so the on-disk size check has a trustworthy reference.
-            size_bytes=source_path.stat().st_size,
+            size_bytes=blob_path.stat().st_size,
             task=manifest.task,
             downloaded_at=manifest.downloaded_at,
             blob=digest,

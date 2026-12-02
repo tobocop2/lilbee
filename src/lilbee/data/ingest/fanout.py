@@ -25,7 +25,7 @@ from lilbee.core.config import active_config
 from lilbee.data.ingest.errors import error_reason
 from lilbee.data.types import ShardId, SyncResult
 from lilbee.runtime.asyncio_loop import run_main
-from lilbee.runtime.console import PlainConsole, ProgressDisplay, stdout_progress
+from lilbee.runtime.console import PlainConsole, ProgressDisplay, live_progress
 from lilbee.runtime.cpu import available_cpu_count, cpu_quota
 from lilbee.runtime.progress import (
     BatchProgressEvent,
@@ -147,12 +147,17 @@ def plan_fanout() -> list[ShardSpec]:
     """The workers for this sync, empty when it runs in this process."""
     from lilbee.app.services import get_services
     from lilbee.data.ingest.discovery import corpus_has_at_least
+    from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet.replicas import gpu_device_count
     from lilbee.providers.roles import WorkerRole
 
     # The count runs the device probe under the pin, so a gpu_devices pin is the
     # space the workers are dealt in: they are never dealt a card the pin excludes.
-    devices = gpu_device_count(get_services().engines.for_role(WorkerRole.EMBED).adapter)
+    try:
+        devices = gpu_device_count(get_services().engines.for_role(WorkerRole.EMBED).adapter)
+    except ProviderError as exc:
+        log.debug("device probe failed (%s); syncing in this process", exc)
+        return []
     processes = resolve_process_count(devices)
     if processes < _MIN_FANOUT_WORKERS or not corpus_has_at_least(_MIN_FILES_FOR_FANOUT):
         return []
@@ -319,7 +324,7 @@ def _drain(messages: Queue[ShardMessage]) -> list[ShardMessage]:
 
 def _shard_progress_bar(quiet: bool) -> ProgressDisplay:
     """The one bar a fan-out reports on, disabled when the caller wants no output."""
-    return stdout_progress(
+    return live_progress(
         SpinnerColumn(),
         literal_text_column("{task.description}", style="progress.description"),
         BarColumn(),

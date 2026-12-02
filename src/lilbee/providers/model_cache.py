@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import platform
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 
 from lilbee.providers.fleet.gpu_backends.nvidia import CardTotal, card_totals
@@ -115,15 +116,13 @@ def compute_dynamic_ctx(
     return max(floor, quantized)
 
 
-def get_available_memory(fraction: float, *, total: bool = False) -> int:
+def get_available_memory(fraction: float) -> int:
     """Return usable GPU/unified memory in bytes, scaled by *fraction*.
     - macOS (Apple Silicon): unified memory via psutil
     - Linux with NVIDIA GPU: nvidia-smi -> psutil fallback
     - Other: psutil system memory
 
-    With multiple NVIDIA GPUs, *total* sums every card's memory (whole-fleet
-    capacity, for deciding whether a model can run tensor-split across all of
-    them); the default sizes against the smallest single card.
+    With multiple NVIDIA GPUs this sizes against the smallest single card.
 
     A coarse figure for callers with no device list to hand. The fleet has one
     and sizes against it instead
@@ -137,11 +136,32 @@ def get_available_memory(fraction: float, *, total: bool = False) -> int:
         return int(total_system_memory() * fraction)
 
     if system in ("Linux", "Windows"):
-        nvidia_mem = _try_nvidia_memory(sum if total else min)
+        nvidia_mem = _try_nvidia_memory(min)
         if nvidia_mem is not None:
             return int(nvidia_mem * fraction)
 
     return int(total_system_memory() * fraction)
+
+
+@dataclass(frozen=True)
+class CardMemory:
+    """Usable memory in bytes of the whole fleet and of its largest single card."""
+
+    fleet: int
+    largest_card: int
+
+
+def get_card_memory(fraction: float) -> CardMemory:
+    """Usable memory of the whole fleet and of its largest card, scaled by *fraction*.
+
+    The two are equal on every host without several NVIDIA cards: system memory is one pool.
+    """
+    if platform.system() in ("Linux", "Windows"):
+        totals = _visible_totals()
+        if totals is not None:
+            return CardMemory(int(sum(totals) * fraction), int(max(totals) * fraction))
+    system_bytes = int(total_system_memory() * fraction)
+    return CardMemory(system_bytes, system_bytes)
 
 
 def free_system_memory() -> int:
@@ -185,13 +205,8 @@ def has_nvidia_gpu() -> bool:
     return _nvidia_device_totals() is not None
 
 
-def _try_nvidia_memory(reducer: Callable[[list[int]], int] = min) -> int | None:
-    """NVIDIA GPU total memory the CUDA runtime can actually reach, or ``None``.
-
-    *reducer* combines the per-device totals. ``min`` (the default) sizes against
-    the smallest card, the safe budget for a single server that has not been told
-    which card it will run on. ``sum`` gives whole-fleet capacity, used only by
-    the catalog fit chip to decide whether a model can run split across every card.
+def _visible_totals() -> list[int] | None:
+    """Per-card NVIDIA memory totals the CUDA runtime can actually reach, or ``None``.
 
     Restricted to the devices ``CUDA_VISIBLE_DEVICES`` exposes. nvidia-smi does not
     apply that mask: the CUDA runtime reads it, and the tool reports every card the
@@ -206,7 +221,17 @@ def _try_nvidia_memory(reducer: Callable[[list[int]], int] = min) -> int | None:
     visible = _apply_cuda_visible_mask(totals)
     if not visible or any(card.total_bytes is None for card in visible):
         return None
-    return reducer([card.total_bytes for card in visible if card.total_bytes is not None])
+    return [card.total_bytes for card in visible if card.total_bytes is not None]
+
+
+def _try_nvidia_memory(reducer: Callable[[list[int]], int] = min) -> int | None:
+    """NVIDIA GPU memory the CUDA runtime can reach, combined by *reducer*, or ``None``.
+
+    ``min`` (the default) sizes against the smallest card, the safe budget for a single
+    server that has not been told which card it will run on.
+    """
+    totals = _visible_totals()
+    return None if totals is None else reducer(totals)
 
 
 def _nvidia_device_totals() -> list[CardTotal] | None:

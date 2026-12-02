@@ -1743,7 +1743,7 @@ def _app_without_type_ahead():
         ChatScreen,
         "app",
         new_callable=mock.PropertyMock,
-        return_value=mock.MagicMock(**{"take_type_ahead.return_value": ""}),
+        return_value=mock.MagicMock(**{"take_type_ahead.return_value": []}),
     )
 
 
@@ -2674,10 +2674,6 @@ class TestModelInfoExceptionBranches:
             mock.patch(
                 "lilbee.providers.gguf_meta.read_gguf_metadata",
                 side_effect=OSError("disk read failed"),
-            ),
-            mock.patch(
-                "lilbee.providers.fleet.engines.llama.starts_with_gguf_magic",
-                return_value=True,
             ),
         ):
             result = _read_embed_arch(info)

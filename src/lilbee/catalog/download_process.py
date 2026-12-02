@@ -368,8 +368,8 @@ def _start_worker(
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     worker = context.Process(
-        target=_run_download_child,
-        args=(sender, entry, str(models_dir), token, engine),
+        target=_run_bound_download_child,
+        args=(os.getpid(), sender, entry, str(models_dir), token, engine),
         name=f"lilbee-download-{entry.hf_repo}",
         daemon=True,
     )
@@ -457,6 +457,26 @@ def _stop_worker(worker: _Worker) -> None:
     if worker.is_alive():
         worker.kill()
         worker.join(_EXIT_GRACE_S)
+
+
+def _run_bound_download_child(
+    parent_pid: int,
+    conn: Connection,
+    entry: CatalogModel,
+    models_dir: str,
+    token: HfToken,
+    engine: EngineAdapter | None,
+) -> None:
+    """Child-process entry: tie this process to *parent_pid*, then download.
+
+    Daemonic children stop at a clean parent exit. This binding covers the exits
+    that run no cleanup (SIGKILL, a crash, a closed terminal), the same way an
+    ingest shard worker stops.
+    """
+    from lilbee.providers.fleet.child_guard import bind_lifetime_to_parent
+
+    bind_lifetime_to_parent(parent_pid)
+    _run_download_child(conn, entry, models_dir, token, engine)
 
 
 def _run_download_child(

@@ -12,7 +12,7 @@ import lilbee.app.engine_choice as engine_choice
 from lilbee.cli.tui.screens.status import _build_arch_content
 from lilbee.core.config import cfg
 from lilbee.modelhub import model_info
-from lilbee.providers import engine_params
+from lilbee.providers import engine_params, gguf_meta
 from lilbee.providers.fleet.engines import llama as llama_engine
 from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile
 from lilbee.providers.fleet.engines.llama import LLAMA
@@ -105,6 +105,21 @@ def _serve_gguf_with(
     _serve_chat_with(monkeypatch, adapter, model)
 
 
+def _forbid_the_parser(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Fail any test that gives a file to the GGUF parser; the real header reader runs."""
+
+    def spawn(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("the parser was given a file")
+
+    monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
+    gguf_meta._METADATA_CACHE.clear()
+    gguf_meta._UNANSWERED.clear()
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.binary.resolve_gguf_parser", lambda: Path("/fake/gguf-parser")
+    )
+    monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", spawn)
+
+
 def _gguf_file(tmp_path: Path) -> Path:
     model = tmp_path / "chat.gguf"
     model.write_bytes(b"GGUF")
@@ -148,8 +163,8 @@ def test_a_file_without_the_gguf_magic_is_not_parsed_and_reports_the_engine(
 ) -> None:
     model = tmp_path / "chat.bin"
     model.write_bytes(b"not a model file")
-    _serve_gguf_with(monkeypatch, LLAMA, model, {"architecture": "qwen3"})
-    monkeypatch.setattr(llama_engine, "read_gguf_metadata", lambda _path: pytest.fail("parsed"))
+    _forbid_the_parser(monkeypatch, tmp_path)
+    _serve_chat_with(monkeypatch, LLAMA, model)
     info = model_info.get_model_architecture()
     assert (info.chat_arch, info.active_handler) == ("unknown", "llama-server")
 
@@ -178,7 +193,7 @@ def test_a_chat_path_that_is_not_a_gguf_reports_no_architecture_and_the_engine(
     kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = _not_a_model(tmp_path, kind)
-    monkeypatch.setattr(llama_engine, "read_gguf_metadata", lambda _path: pytest.fail("parsed"))
+    _forbid_the_parser(monkeypatch, tmp_path)
     _serve_chat_with(monkeypatch, LLAMA, model)
     info = model_info.get_model_architecture()
     assert (info.chat_arch, info.active_handler) == ("unknown", "llama-server")
@@ -188,7 +203,7 @@ def test_a_chat_path_that_is_not_a_gguf_reports_no_architecture_and_the_engine(
 def test_the_engine_reads_no_metadata_from_a_path_that_is_not_a_gguf(
     kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(llama_engine, "read_gguf_metadata", lambda _path: pytest.fail("parsed"))
+    _forbid_the_parser(monkeypatch, tmp_path)
     assert LLAMA.model_meta(_not_a_model(tmp_path, kind)) is None
 
 
@@ -204,13 +219,13 @@ def test_the_engine_reads_metadata_from_a_file_with_the_gguf_magic(
 def test_the_magic_check_answers_false_for_a_path_that_is_not_a_gguf(
     kind: str, tmp_path: Path
 ) -> None:
-    assert llama_engine.starts_with_gguf_magic(_not_a_model(tmp_path, kind)) is False
+    assert gguf_meta.starts_with_gguf_magic(_not_a_model(tmp_path, kind)) is False
 
 
 def test_the_magic_check_answers_true_for_a_file_that_opens_with_the_magic(
     tmp_path: Path,
 ) -> None:
-    assert llama_engine.starts_with_gguf_magic(_gguf_file(tmp_path)) is True
+    assert gguf_meta.starts_with_gguf_magic(_gguf_file(tmp_path)) is True
 
 
 def test_the_handler_follows_an_engine_change_with_no_model_change(

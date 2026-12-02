@@ -126,7 +126,7 @@ from lilbee.data.types import (
     SkippedSource,
     SyncResult,
     _IngestResult,
-    failed_page_lines,
+    failed_page_messages,
 )
 from lilbee.providers.base import ProviderError, ProviderErrorKind, WarmTimeoutError
 from lilbee.providers.fleet.gpu_stats import DeviceLike
@@ -134,7 +134,7 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.providers.truncation import cut_inputs_in_scope, one_truncation_warning
 from lilbee.runtime.asyncio_loop import is_executor_shutdown
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
-from lilbee.runtime.console import PlainConsole, ProgressDisplay, stdout_progress
+from lilbee.runtime.console import PlainConsole, ProgressDisplay, live_progress
 from lilbee.runtime.cpu import available_cpu_count, cpu_quota
 from lilbee.runtime.lock import (
     LockTimeoutError,
@@ -177,7 +177,7 @@ def _max_concurrent() -> int:
     the OCR queue shallow instead of piling pages behind the dispatcher with their deadlines
     ticking, and still keeps every slot fed.
     """
-    from lilbee.providers.fleet.replicas import gpu_device_count, resolve_replica_count
+    from lilbee.providers.fleet.replicas import resolve_replica_count, sizing_device_count
 
     config = active_config()
     if ocr_backend() is OcrBackendUsed.VISION:
@@ -186,7 +186,7 @@ def _max_concurrent() -> int:
             return fitted
         replicas = resolve_replica_count(
             WorkerRole.VISION,
-            gpu_device_count(get_services().engines.for_role(WorkerRole.VISION).adapter),
+            sizing_device_count(get_services().engines.for_role(WorkerRole.VISION).adapter),
         )
         return max(1, replicas * config.vision_ocr_concurrency)
     if config.ingest_max_inflight > 0:
@@ -1999,7 +1999,7 @@ def _phase_progress_callback(
 
 def _ingest_progress_bar(quiet: bool) -> ProgressDisplay:
     """The transient bar an in-process ingest reports on, disabled when *quiet*."""
-    return stdout_progress(
+    return live_progress(
         SpinnerColumn(),
         literal_text_column("{task.description}"),
         BarColumn(),
@@ -2704,7 +2704,7 @@ def _zero_chunk_reason(result: _IngestResult) -> str:
         reason = "no text extracted, OCR is off (0 chunks)"
     else:
         reason = "no text extracted (0 chunks)"
-    return "; ".join([reason, *failed_page_lines(result.failed_pages)])
+    return "; ".join([reason, *failed_page_messages(result.failed_pages, name=result.name)])
 
 
 def _log_failure(name: str, error: BaseException) -> None:

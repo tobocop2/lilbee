@@ -91,7 +91,7 @@ from lilbee.app.settings import (
 )
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelSource
-from lilbee.core.config import cfg, validate_ocr_timeout
+from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.enums import CrawlRenderMode, OcrMode
 from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS
@@ -130,7 +130,7 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import TaskCancelledError
-from lilbee.runtime.hardware import FitLevel, available_memory_for_fit, make_fit_filter
+from lilbee.runtime.hardware import FitLevel, fit_budget, make_fit_filter, make_fit_warmup
 from lilbee.runtime.lock import ResetRefusedError
 from lilbee.runtime.progress import (
     UPGRADE_HEADLINE,
@@ -502,7 +502,7 @@ async def sync(
     from lilbee.data.ingest import sync as run_sync
 
     try:
-        validate_ocr_timeout(ocr_timeout)
+        validate_ocr_options(ocr, ocr_timeout)
     except ValueError as exc:
         return _error(str(exc))
     with temporary_ocr_config(ocr, ocr_timeout), _cancel_token() as cancel:
@@ -602,7 +602,7 @@ async def add(
     from lilbee.app.ingest import SYNC_REFUSALS, register_sources
 
     try:
-        validate_ocr_timeout(ocr_timeout)
+        validate_ocr_options(ocr, ocr_timeout)
     except ValueError as exc:
         return _error(str(exc))
 
@@ -1668,6 +1668,7 @@ def catalog_browse(
     ``size``: small/medium/large/huge, by parameter count.
     ``max_fit``: fits/tight/wont_run, worst fit to keep.
     ``sort``: featured/downloads/name/size_asc/size_desc."""
+    from lilbee.catalog.compat import LayoutProbes
     from lilbee.catalog.query import get_catalog
     from lilbee.catalog.types import CatalogSize, CatalogSort, ModelTask
 
@@ -1679,7 +1680,8 @@ def catalog_browse(
     except ValueError as exc:
         return _error(str(exc))
     # The rows here carry no fit chip; only the filter needs the uncached GPU probe.
-    available_bytes = available_memory_for_fit() if parsed_max_fit is not None else None
+    budget = fit_budget() if parsed_max_fit is not None else None
+    probes = LayoutProbes(get_services().hf_client)
     try:
         result = get_catalog(
             task=parsed_task,
@@ -1687,7 +1689,8 @@ def catalog_browse(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=make_fit_filter(parsed_max_fit, available_bytes),
+            fit_filter=make_fit_filter(parsed_max_fit, budget, probes.of_model),
+            warm_fit=make_fit_warmup(budget, probes.prefetch),
             sort=parsed_sort,
             limit=limit,
             offset=offset,
