@@ -11,7 +11,7 @@ import pytest
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineOption, EngineReads
-from lilbee.catalog import CatalogResult, enrich_catalog, runnable
+from lilbee.catalog import CatalogResult, enrich_catalog, hf_client, runnable
 from lilbee.catalog.compat import LayoutProbes
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
@@ -26,9 +26,16 @@ from tests._litestar_test_client import create_test_client
 from tests.conftest import make_mock_services
 from tests.test_engine_surfaces import _isolated  # noqa: F401
 
+
 def _probes() -> LayoutProbes:
     """Layout probes for rows built without a fit budget, which never read a header."""
     return MagicMock(spec=LayoutProbes)
+
+
+def _no_hub_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the two Hub reads that sizing a safetensors encoder row makes."""
+    monkeypatch.setattr(hf_client, "read_parameter_count", lambda *_a, **_kw: {"F16": 1 << 30})
+    monkeypatch.setattr(hf_client, "read_model_config", lambda *_a, **_kw: {})
 
 
 ALL_FORMATS = frozenset({ModelFormat.GGUF, ModelFormat.MLX, ModelFormat.SAFETENSORS})
@@ -107,6 +114,7 @@ def test_the_catalog_rows_equal_the_rows_the_tui_picker_builds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _linux_cpu_host(monkeypatch)
+    _no_hub_reads(monkeypatch)
     model = _model()
     (row,) = _catalog([model])["models"]
     route_rows = {e["format"]: e for e in row["format_engines"]}
@@ -149,6 +157,7 @@ def test_the_tui_picker_reads_the_engines_on_disk_once(monkeypatch: pytest.Monke
         return real_builds(*args, **kwargs)
 
     monkeypatch.setattr(engine_service, "builds", builds)
+    _no_hub_reads(monkeypatch)
     assert len(format_rows(_model(), None, _probes())) == 3
     assert calls == {"builds": 1}
 
