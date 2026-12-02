@@ -43,6 +43,7 @@ import importlib.util
 import re
 import sys
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 _RULE = Path(__file__).resolve().parents[2] / "src/lilbee/providers/fleet/wheel_server.py"
@@ -74,6 +75,8 @@ REQUIRED = {
         ("libcublasLt.so.<major>", r"libcublasLt\.so\.\d+"),
     ),
 }
+# A .pyd is a PE DLL: the loader reads its imports like those of a .dll.
+PE_SUFFIXES = (".dll", ".exe", ".pyd")
 # The MSVC runtime every Windows build links, with the OpenMP runtime ggml imports.
 # A fresh Windows image ships an older msvcp140 and no vcomp140, so the engine
 # faults or fails to load before listing a device.
@@ -252,6 +255,15 @@ def _oversized(wheel: Path) -> str | None:
     )
 
 
+def _duplicate_entries(bundle: Path) -> list[str]:
+    """The entry names that a wheel holds more than once; a directory has none."""
+    if bundle.is_dir():
+        return []
+    with zipfile.ZipFile(bundle) as zf:
+        counts = Counter(zf.namelist())
+    return sorted(name for name, count in counts.items() if count > 1)
+
+
 def _bin_entries(bundle: Path) -> list[str]:
     """The files under ``lilbee_engine_llama_cpp/bin`` of a wheel, or under a bin directory."""
     if bundle.is_dir():
@@ -261,15 +273,15 @@ def _bin_entries(bundle: Path) -> list[str]:
     return [n[len(BIN_DIR) :] for n in names if n.startswith(BIN_DIR) and not n.endswith("/")]
 
 
-def _pe_imports(data: bytes) -> list[str]:
+def _pe_imports(data: bytes, file: str) -> list[str]:
     """The DLL names the PE file *data* imports, lower case; empty for a file that is not a PE.
 
     Both the load-time and the delay-load tables count: a delay-loaded DLL that is
     absent fails on the first call into it, which is as late and as bad as it sounds.
 
-    Raises ValueError when a table has an address and pefile parsed no entry from it. pefile
-    only warns about a truncated or corrupt table, and an empty answer would read as
-    "imports nothing".
+    *file* is the bundle file that holds *data*. Raises ValueError, naming it, when a table
+    has an address and pefile parsed no entry from it. pefile only warns about a truncated
+    or corrupt table, and an empty answer would read as "imports nothing".
     """
     if data[:2] != b"MZ":
         return []
@@ -288,7 +300,7 @@ def _pe_imports(data: bytes) -> list[str]:
         for index, (directory, attribute) in zip(indexes, tables, strict=True):
             entries = getattr(pe, attribute, ())
             if not entries and pe.OPTIONAL_HEADER.DATA_DIRECTORY[index].VirtualAddress:
-                raise ValueError(f"the {directory} table of a file is truncated or corrupt")
+                raise ValueError(f"the {directory} table of {file} is truncated or corrupt")
             names.update(t.dll.decode("ascii", "replace").lower() for t in entries)
         return sorted(names)
     finally:
@@ -319,14 +331,14 @@ def _import_problems(bundle: Path, name: str, entries: list[str], kind: str) -> 
     archive = None if bundle.is_dir() else zipfile.ZipFile(bundle)
     try:
         for entry in entries:
-            if not entry.lower().endswith((".dll", ".exe")):
+            if not entry.lower().endswith(PE_SUFFIXES):
                 continue
             data = (
                 (bundle / entry).read_bytes()
                 if archive is None
                 else archive.read(f"{BIN_DIR}{entry}")
             )
-            imports[entry] = _pe_imports(data)
+            imports[entry] = _pe_imports(data, entry)
     finally:
         if archive is not None:
             archive.close()
@@ -371,6 +383,11 @@ def check(
         oversized = _oversized(bundle)
         problems = [oversized] if oversized else []
         platform = _platform_of(name)
+    problems.extend(
+        f"{name}: two entries named {entry} (a wheel with a repeated name is broken: "
+        "readers disagree on which copy to take)"
+        for entry in _duplicate_entries(bundle)
+    )
     entries = _bin_entries(bundle)
     if not entries:
         return [*problems, f"{name}: no {BIN_DIR} payload at all"]
@@ -463,7 +480,9 @@ def _unused_runtime(folder: Path) -> list[Path]:
     stops the prune with an error before it deletes anything.
     """
     paths = [folder / entry for entry in _bin_entries(folder)]
-    imports = {path: _pe_imports(path.read_bytes()) for path in paths}
+    imports = {
+        path: _pe_imports(path.read_bytes(), path.relative_to(folder).as_posix()) for path in paths
+    }
     runtime = {p.name.lower(): p for p in paths if p.name.lower() in WINDOWS_CRT}
     pending = [n for p, names in imports.items() if p.name.lower() not in runtime for n in names]
     reached: set[str] = set()
