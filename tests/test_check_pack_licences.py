@@ -100,7 +100,7 @@ def test_the_screen_runs_with_every_notice_present() -> None:
 
 
 def test_every_licence_that_the_cells_file_declares_passes_the_screen() -> None:
-    engines = ("llama", "mistralrs", "tei", "ik")
+    engines = ("llama", "mistralrs", "tei", "ik", "ovms")
     plan = {engine: pack_cells(engine) for engine in engines}
     assert any("license" in cell for cells in plan.values() for cell in cells)
     assert cpl.refused_terms(plan) == []
