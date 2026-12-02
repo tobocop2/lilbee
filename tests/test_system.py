@@ -799,7 +799,7 @@ class TestRelativeXdgValuesAreIgnored:
         assert helper() == tmp_path.joinpath(*tail)
 
     @pytest.mark.parametrize(("helper", "var", "tail", "home_tail"), _LINUX_DIR_CASES)
-    @pytest.mark.parametrize("value", ["relative/dir", "./dir", "~/dir", ""])
+    @pytest.mark.parametrize("value", ["relative/dir", "./dir", "~/dir", "  ", ""])
     def test_a_relative_or_empty_value_gives_the_home_default(
         self, helper, var, tail, home_tail, value, monkeypatch
     ):

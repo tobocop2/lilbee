@@ -62,7 +62,7 @@ def _xdg_dir(key: str, *home_relative: str) -> Path:
     The XDG spec treats an empty or relative value as invalid and says to ignore it.
     """
     value = os.environ.get(key, "")
-    if value and Path(value).is_absolute():
+    if Path(value).is_absolute():
         return Path(value)
     return Path.home().joinpath(*home_relative)
 
