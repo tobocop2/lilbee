@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from lilbee.core.config import cfg
+from lilbee.core.config import Config, cfg
 from lilbee.data.store import SearchChunk
 from lilbee.wiki.batch import match_label
 from lilbee.wiki.entity_extractor import (
@@ -39,6 +39,8 @@ from lilbee.wiki.synthesis import (
     _split_batched_output,
     generate_source_batch,
 )
+
+_DEFAULT_BATCH_PROMPT = Config.model_fields["wiki_entity_batch_prompt"].default
 
 
 def _chunk(source: str, idx: int, text: str) -> SearchChunk:
@@ -70,6 +72,9 @@ def _entity(slug: str, label: str, sources: list[str]) -> ExtractedEntity:
 def isolated(wiki_isolated_env: Path):
     cfg.wiki = True
     cfg.wiki_batch_min_chunks = 1
+    # A prompt without the format placeholder asks for markdown, which the
+    # mock providers here answer; the structured tests restore the default.
+    cfg.wiki_entity_batch_prompt = _DEFAULT_BATCH_PROMPT.replace("{format_instruction}", "")
     yield wiki_isolated_env
 
 
@@ -762,7 +767,8 @@ class TestBuildStatsForABatch:
         assert pages == []
         assert stats.pages_generated == 0
         assert stats.citations_rendered == 0
-        assert stats.citations_dropped_unverified == 1
+        # The batch call and the lost entity's single retry each drop the footnote.
+        assert stats.citations_dropped_unverified == 2
         assert stats.citation_verify_rate == 0.0
         assert stats.pending_markers == 1
 
@@ -1426,7 +1432,8 @@ class TestModelCallOutcomes:
             written_concept_slugs={},
             stats=stats,
         )
-        assert (stats.model_calls, stats.model_calls_failed) == (1, 0)
+        # The batch call plus the retry of the entity its text lost: both returned text.
+        assert (stats.model_calls, stats.model_calls_failed) == (2, 0)
         assert not stats.every_model_call_failed
 
     def test_a_run_with_no_calls_did_not_fail(self):

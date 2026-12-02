@@ -33,6 +33,7 @@ from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.core.config import cfg
 from lilbee.core.text import strip_control_characters
 from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhaseEvent
+from lilbee.wiki.progress import wiki_progress_line
 from lilbee.wiki.stubs import WikiStub, load_stub_index, shown_sources, ungenerated_stubs
 
 log = logging.getLogger(__name__)
@@ -499,22 +500,17 @@ class WikiScreen(Screen[None]):
 
 
 def _build_progress(reporter: ProgressReporter) -> DetailedProgressCallback:
-    """Map wiki build events onto task-bar progress updates."""
+    """Map wiki build events onto task-bar progress updates, silent once cancelled."""
 
     def _on_progress(event_type: EventType, data: ProgressEvent) -> None:
-        if event_type is EventType.WIKI_PHASE and isinstance(data, WikiPhaseEvent):
-            reporter.update(
-                0, msg.WIKI_BUILD_PHASE.format(phase=data.phase.value), indeterminate=True
-            )
-        elif event_type is EventType.WIKI_PAGE and isinstance(data, WikiPageEvent):
-            percent = int(data.current * 100 / data.total) if data.total else 0
-            reporter.update(
-                percent,
-                msg.WIKI_BUILD_PAGE.format(
-                    label=data.label, current=data.current, total=data.total
-                ),
-                indeterminate=False,
-            )
+        line = wiki_progress_line(event_type, data)
+        if line is None or reporter.is_set():
+            return
+        percent = 0
+        indeterminate = isinstance(data, WikiPhaseEvent) and data.total == 0
+        if isinstance(data, WikiPageEvent) and data.total:
+            percent = int(data.current * 100 / data.total)
+        reporter.update(percent, line, indeterminate=indeterminate)
 
     return _on_progress
 
@@ -541,7 +537,7 @@ def start_wikify(app: LilbeeApp) -> None:
         from lilbee.wiki.stats import model_failures_message
 
         try:
-            summary = run_full_build(on_progress=_build_progress(reporter))
+            summary = run_full_build(on_progress=_build_progress(reporter), cancel=reporter)
             reporter.check_cancelled()
         except Exception:
             # Pages already written must show; the done hook only fires on success.

@@ -6836,26 +6836,21 @@ class TestWikiRunProgress:
         assert result.exit_code == 0
         assert json.loads(result.output)["command"] == "wiki_build"
 
-    @pytest.mark.parametrize(
-        ("event_type", "data", "expected"),
-        [
-            (
-                EventType.WIKI_PHASE,
-                WikiPhaseEvent(phase=WikiPhase.EXTRACT),
-                msg.WIKI_BUILD_PHASE.format(phase="extract"),
-            ),
-            (
-                EventType.WIKI_PAGE,
-                WikiPageEvent(label="a.md", pages=1, current=3, total=9),
-                msg.WIKI_BUILD_PAGE.format(label="a.md", current=3, total=9),
-            ),
-            (EventType.CRAWL_DONE, CrawlDoneEvent(pages_crawled=2, files_written=1), None),
-        ],
-    )
-    def test_progress_line_per_event(self, event_type, data, expected):
-        from lilbee.cli.commands.wiki import _wiki_progress_line
+    @pytest.mark.usefixtures("wiki_enabled")
+    def test_the_spinner_line_follows_the_run_events(self, mock_svc, isolated_env, monkeypatch):
+        lines: list[str] = []
+        real_update = Progress.update
 
-        assert _wiki_progress_line(event_type, data) == expected
+        def update(progress: Progress, task_id, *args, **kwargs):
+            if "description" in kwargs:
+                lines.append(kwargs["description"])
+            return real_update(progress, task_id, *args, **kwargs)
+
+        monkeypatch.setattr(Progress, "update", update)
+        monkeypatch.setattr("lilbee.wiki.run_full_build", self._emitting_run([]))
+        result = runner.invoke(app, ["wiki", "build"])
+        assert result.exit_code == 0
+        assert lines == ["generate... (0/2)", "a.md (1/2)"]
 
 
 class TestWikiBrowseCommands:

@@ -10091,6 +10091,11 @@ class TestWikify:
                 (0, "extract...", True),
             ),
             (
+                EventType.WIKI_PHASE,
+                WikiPhaseEvent(phase=WikiPhase.GENERATE, total=4),
+                (0, "generate... (0/4)", False),
+            ),
+            (
                 EventType.WIKI_PAGE,
                 WikiPageEvent(label="doc.pdf", pages=1, current=1, total=4),
                 (25, "doc.pdf (1/4)", False),
@@ -10106,6 +10111,7 @@ class TestWikify:
         from lilbee.cli.tui.screens.wiki import _build_progress
 
         reporter = MagicMock()
+        reporter.is_set.return_value = False
         _build_progress(reporter)(event_type, event)
         percent, detail, indeterminate = expected
         reporter.update.assert_called_once_with(percent, detail, indeterminate=indeterminate)
@@ -10115,11 +10121,39 @@ class TestWikify:
         from lilbee.runtime.progress import SetupProgressEvent
 
         reporter = MagicMock()
+        reporter.is_set.return_value = False
         _build_progress(reporter)(
             EventType.SETUP_PROGRESS,
             SetupProgressEvent(component="chromium", downloaded_bytes=1, total_bytes=2),
         )
         reporter.update.assert_not_called()
+
+    def test_a_cancelled_task_gets_no_further_updates(self):
+        """update raises on a cancelled row; the run must end by its own cancel path."""
+        from lilbee.cli.tui.screens.wiki import _build_progress
+
+        reporter = MagicMock()
+        reporter.is_set.return_value = True
+        _build_progress(reporter)(
+            EventType.WIKI_PAGE, WikiPageEvent(label="doc.pdf", pages=1, current=1, total=4)
+        )
+        reporter.update.assert_not_called()
+
+    async def test_the_build_stops_on_the_row_cancel_signal(self, tmp_path):
+        cfg.wiki = True
+        cfg.data_root = tmp_path
+        summary = {"paths": [], "entities": 0, "count": 0, "stats": BuildStats().as_dict()}
+
+        app = WikiTestApp()
+        async with app.run_test(size=(120, 40)) as _pilot:
+            target = self._wikify_target(app)
+            reporter = MagicMock()
+            with (
+                patch("lilbee.wiki.generation.run_full_build", return_value=summary) as build,
+                patch("lilbee.cli.tui.screens.wiki.call_from_thread"),
+            ):
+                target(reporter)
+            assert build.call_args.kwargs["cancel"] is reporter
 
 
 class TestWikiScreenReloadHook:
