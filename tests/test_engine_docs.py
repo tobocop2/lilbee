@@ -6,9 +6,9 @@ import json
 import re
 from pathlib import Path
 
-import click
 import pytest
 import typer.main
+from typer.core import TyperGroup
 
 from lilbee.cli import app
 from lilbee.providers.fleet.engines.base import EngineName
@@ -31,6 +31,7 @@ def _column(name: str) -> dict[str, str]:
     lines = (ENGINE_DOCS / "README.md").read_text(encoding="utf-8").split("\n")
     start = next(n for n, line in enumerate(lines) if line.startswith("| Engine |"))
     header = [cell.strip() for cell in lines[start].strip().strip("|").split("|")]
+    assert name in header, f"the engine table has no {name!r} column"
     column: dict[str, str] = {}
     for line in lines[start + 2 :]:
         if not line.startswith("|"):
@@ -114,9 +115,9 @@ def _commands_of(text: str) -> list[str]:
 
 def _runs(words: list[str]) -> bool:
     """Whether the words name a command of the CLI, with only arguments after the command."""
-    command: click.Command = typer.main.get_command(app)
+    command = typer.main.get_command(app)
     for word in words:
-        if not isinstance(command, click.Group):
+        if not isinstance(command, TyperGroup):
             return True
         if word not in command.commands:
             return False
@@ -124,18 +125,25 @@ def _runs(words: list[str]) -> bool:
     return True
 
 
-def _doc_texts() -> dict[str, str]:
-    texts = {
-        path.name: path.read_text(encoding="utf-8") for path in sorted(ENGINE_DOCS.glob("*.md"))
-    }
-    readme = README.read_text(encoding="utf-8")
+README_SECTION_NAME = "README.md section"
+
+
+def _doc_text(name: str) -> str:
+    """The text of one engine page, or of the new section of the top-level README."""
+    if name != README_SECTION_NAME:
+        return (ENGINE_DOCS / name).read_text(encoding="utf-8")
     first, last = README_SECTION
-    texts["README.md section"] = readme.split(first)[1].split(last)[0]
-    return texts
+    readme = README.read_text(encoding="utf-8")
+    assert first in readme, f"README.md has no section {first!r}"
+    assert last in readme.split(first)[1], f"README.md has no heading {last!r} after it"
+    return readme.split(first)[1].split(last)[0]
+
+
+PAGES = [path.name for path in sorted(ENGINE_DOCS.glob("*.md"))] + [README_SECTION_NAME]
 
 
 def test_the_command_check_sees_the_commands_of_the_pages() -> None:
-    commands = [command for text in _doc_texts().values() for command in _commands_of(text)]
+    commands = [command for name in PAGES for command in _commands_of(_doc_text(name))]
     assert len(commands) > 20
     assert " engine install" in commands
     assert " placement set" in commands
@@ -147,8 +155,8 @@ def test_the_command_check_refuses_a_command_that_does_not_exist() -> None:
     assert not _runs(["bogus"])
 
 
-@pytest.mark.parametrize("name", sorted(_doc_texts()))
+@pytest.mark.parametrize("name", PAGES)
 def test_every_command_of_a_page_is_a_command_of_the_cli(name: str) -> None:
-    commands = _commands_of(_doc_texts()[name])
+    commands = _commands_of(_doc_text(name))
     unknown = [command for command in commands if not _runs(command.split())]
     assert not unknown, f"{name} names commands that the CLI does not have: {unknown}"
