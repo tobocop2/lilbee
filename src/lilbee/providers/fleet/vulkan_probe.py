@@ -24,6 +24,7 @@ import sys
 from typing import Any
 
 from lilbee.providers.fleet.gpu_select import VulkanDevice, enumerate_in_process
+from lilbee.providers.fleet.pci import PciAddress
 
 # Exit code for "the loader could not be reached or failed", as distinct from a
 # clean run that found no adapters, which exits 0 with an empty list.
@@ -41,6 +42,7 @@ def _as_json(device: VulkanDevice) -> dict[str, object]:
         "device_uuid": device.device_uuid.hex(),
         "storage_buffer_16bit": device.storage_buffer_16bit,
         "free_bytes": device.free_bytes,
+        "pci_address": None if device.pci_address is None else str(device.pci_address),
     }
 
 
@@ -60,6 +62,9 @@ def from_json(payload: list[dict[str, Any]]) -> list[VulkanDevice]:
             device_uuid=bytes.fromhex(str(entry["device_uuid"])),
             storage_buffer_16bit=entry["storage_buffer_16bit"],
             free_bytes=entry["free_bytes"],
+            pci_address=(
+                None if entry["pci_address"] is None else PciAddress.parse(entry["pci_address"])
+            ),
         )
         for entry in payload
     ]
