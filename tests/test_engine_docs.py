@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -13,17 +12,18 @@ from typer.core import TyperGroup
 from lilbee.cli import app
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
+from lilbee.providers.fleet.engines.proof import coverage, experimental_devices, is_proven
 
 REPO = Path(__file__).resolve().parents[1]
 ENGINE_DOCS = REPO / "docs" / "engines"
 README = REPO / "README.md"
-COVERAGE = REPO / "src" / "lilbee" / "providers" / "fleet" / "engines" / "coverage.json"
 NUMBER_WORDS = {7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve"}
 README_SECTION = ("### Several engines", "### Tested GPUs and backends")
+README_SECTION_NAME = "README.md section"
+PAGES = [*(path.name for path in sorted(ENGINE_DOCS.glob("*.md"))), README_SECTION_NAME]
 FENCE = re.compile(r"```.*?```", re.DOTALL)
 SPAN = re.compile(r"`([^`\n]+)`")
 COMMAND = re.compile(r"\blilbee((?: [a-z][a-z-]*)+)")
-NOT_RECORDED_STATUSES = {"deferred", "excluded"}
 
 
 def _column(name: str) -> dict[str, str]:
@@ -44,20 +44,10 @@ def _column(name: str) -> dict[str, str]:
 
 def _routes() -> dict[str, set[str]]:
     """The install route of each engine in the coverage record."""
-    rows = json.loads(COVERAGE.read_text(encoding="utf-8"))["rows"]
     routes: dict[str, set[str]] = {}
-    for row in rows:
+    for row in coverage():
         routes.setdefault(row["engine"], set()).add(row["route"])
     return routes
-
-
-def _statuses() -> dict[str, set[str]]:
-    """The status of each row of an engine in the coverage record."""
-    rows = json.loads(COVERAGE.read_text(encoding="utf-8"))["rows"]
-    statuses: dict[str, set[str]] = {}
-    for row in rows:
-        statuses.setdefault(row["engine"], set()).add(row["status"])
-    return statuses
 
 
 def test_the_table_lists_every_engine_of_the_code() -> None:
@@ -98,13 +88,32 @@ def test_the_install_mode_of_each_row_is_the_route_of_the_coverage_record() -> N
             assert "pack" in mode, engine
 
 
-def test_a_reason_says_not_recorded_when_a_row_of_the_record_is_not_recorded() -> None:
+def test_a_reason_names_each_device_that_has_no_record() -> None:
     reasons = _column("Why choose it")
-    statuses = _statuses()
     assert reasons
     for engine, reason in reasons.items():
-        unrecorded = bool(statuses[engine] & NOT_RECORDED_STATUSES)
-        assert ("not recorded" in reason.lower()) is unrecorded, engine
+        devices = experimental_devices(engine)
+        assert ("not recorded" in reason.lower()) is bool(devices), engine
+        missing = [device for device in devices if device not in reason]
+        assert not missing, f"{engine}: the reason does not name {missing}"
+
+
+def test_the_formats_of_each_row_are_the_formats_the_adapter_loads() -> None:
+    formats = _column("Formats")
+    assert formats
+    for name, adapter in ADAPTERS.items():
+        listed = set(re.findall(r"`([^`]+)`", formats[name.value]))
+        assert listed == {fmt.value for fmt in adapter.formats}, name.value
+
+
+def test_an_engine_that_auto_chooses_is_llama_cpp_or_has_a_record_on_every_device() -> None:
+    """The product owns only this half of the rule; the order of the default engines is code."""
+    chosen = _column("Chosen by `auto`")
+    assert chosen
+    yes = [engine for engine, cell in chosen.items() if cell.startswith("yes")]
+    assert EngineName.LLAMA.value in yes
+    for engine in yes:
+        assert engine == EngineName.LLAMA.value or is_proven(engine), engine
 
 
 def _commands_of(text: str) -> list[str]:
@@ -123,9 +132,6 @@ def _runs(words: list[str]) -> bool:
             return False
         command = command.commands[word]
     return True
-
-
-README_SECTION_NAME = "README.md section"
 
 
 def _doc_text(name: str) -> str:

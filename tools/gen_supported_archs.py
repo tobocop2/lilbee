@@ -105,9 +105,9 @@ def render_readme_block(archs: frozenset[str]) -> str:
     names = header + "\n" + "\n".join(rows)
     return (
         f"{_README_START}\n"
-        "lilbee's engine is llama.cpp, so lilbee runs what llama.cpp runs: any GGUF "
-        "model built on one of the architectures below. The list comes from the bundled "
-        "engine itself and grows with every engine update.\n"
+        "lilbee runs GGUF models on llama.cpp, its default engine, so it runs what "
+        "llama.cpp runs: any GGUF model built on one of the architectures below. "
+        "The list comes from the bundled engine itself and grows with every engine update.\n"
         "\n"
         "<details>\n"
         f"<summary><b>All {len(archs)} supported model architectures. Click to expand.</b></summary>\n"
