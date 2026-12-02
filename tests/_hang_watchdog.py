@@ -65,6 +65,8 @@ _ENV_CURRENT_TEST = "PYTEST_CURRENT_TEST"
 # The early dump fires at this share of the test's own timeout.
 _EARLY_SHARE = 0.75
 _FD_SCAN_LIMIT = 1024
+# Seconds the backstop waits past a test's own timeout, so that pytest-timeout fires first.
+_BACKSTOP_MARGIN_S = 30.0
 # The controller stall limit, as a multiple of the per-test backstop.
 _STALL_FACTOR = 4
 # The workers dump before the controller exits, so their stacks are on disk.
@@ -105,6 +107,17 @@ def _test_timeout_s(item: pytest.Item) -> float:
         return float(raw or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _backstop_s(own_timeout: float) -> float:
+    """The backstop for a test: the env limit, or its own timeout plus the margin if longer.
+
+    The margin keeps the backstop behind pytest-timeout, which then reports the stuck test
+    before the worker exits. Without a timeout of its own, a test gets the env limit.
+    """
+    if own_timeout <= 0:
+        return _timeout_s
+    return max(_timeout_s, own_timeout + _BACKSTOP_MARGIN_S)
 
 
 def _fd_lines() -> list[str]:
@@ -327,14 +340,16 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     _dump_handle.write(f"hang watchdog armed for {item.nodeid} ({_timeout_s}s)\n")
     _dump_handle.flush()
     _early_fired.clear()
-    early = _test_timeout_s(item) * _EARLY_SHARE
-    if 0 < early < _timeout_s:
+    own_timeout = _test_timeout_s(item)
+    backstop = _backstop_s(own_timeout)
+    early = own_timeout * _EARLY_SHARE
+    if 0 < early < backstop:
         _early_timer = threading.Timer(early, _early_dump, (item.config, item.nodeid, early))
         _early_timer.daemon = True
         _early_timer.start()
     # Re-arms (resets) the single C-thread timer for this test. dump_traceback_later
     # dumps every thread by default, which is what we want on a wedged worker.
-    faulthandler.dump_traceback_later(_timeout_s, file=_dump_handle, exit=True)
+    faulthandler.dump_traceback_later(backstop, file=_dump_handle, exit=True)
 
 
 def _disarm_test(handle: TextIO) -> None:

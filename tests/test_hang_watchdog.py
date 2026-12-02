@@ -202,6 +202,44 @@ def _run_pytest(
     return result, dump_dir
 
 
+_SLOW_TEST_WITH_OWN_TIMEOUT = """
+import time
+
+import pytest
+
+
+@pytest.mark.timeout(30)
+def test_slow_but_within_its_own_timeout():
+    time.sleep(4)
+"""
+_SHORT_BACKSTOP_S = 2
+
+
+def test_a_test_with_a_longer_timeout_of_its_own_outlives_the_backstop(tmp_path: Path) -> None:
+    result, _dump_dir = _run_pytest(
+        tmp_path, _SLOW_TEST_WITH_OWN_TIMEOUT, backstop_s=_SHORT_BACKSTOP_S
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("own_timeout", "expected"),
+    [(0, 90), (60, 90), (120, 150), (600, 630)],
+    ids=["no-timeout", "default-timeout", "longer-than-env", "census-timeout"],
+)
+def test_the_backstop_waits_a_margin_past_the_tests_own_timeout(
+    watchdog: types.ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    own_timeout: float,
+    expected: float,
+) -> None:
+    monkeypatch.setattr(watchdog, "_timeout_s", 90.0)
+
+    assert watchdog._backstop_s(own_timeout) == expected
+
+
 @pytest.mark.parametrize("extra", [(), ("-n", "1")], ids=["single-process", "xdist-worker"])
 def test_hung_test_dumps_stacks_to_the_job_log_before_its_timeout(
     tmp_path: Path, extra: tuple[str, ...]
