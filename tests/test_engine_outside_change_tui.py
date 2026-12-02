@@ -432,6 +432,42 @@ def test_a_build_that_goes_away_during_the_scan_is_left_out(
     assert [name for name, _inode, _time in stamp] == ["tei/1.0-cpu"]
 
 
+class _ListedEntry:
+    """A directory entry that answers from the listing, as a Windows entry does."""
+
+    def __init__(self, entry: os.DirEntry[str]) -> None:
+        self.name = entry.name
+        self._is_dir = entry.is_dir(follow_symlinks=False)
+        self._listed = entry.stat(follow_symlinks=False)
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        return self._is_dir
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        return self._listed
+
+
+def test_a_build_removed_after_the_listing_is_left_out_when_the_listing_holds_the_stat(
+    world: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lilbee.providers.fleet import engine_store
+
+    real = engine_store._entries
+    root = engines_root(world)
+    (root / "tei" / "0.9-cpu").mkdir(parents=True)
+    (root / "tei" / "1.0-cpu").mkdir()
+
+    def list_then_remove(folder: Path, engine: str) -> list[Any]:
+        found = [_ListedEntry(entry) for entry in real(folder, engine)]
+        if engine == "tei":
+            (folder / "0.9-cpu").rmdir()
+        return found
+
+    monkeypatch.setattr("lilbee.providers.fleet.engine_store._entries", list_then_remove)
+    stamp = engine_service.build_folders_stamp()
+    assert [name for name, _inode, _time in stamp] == ["tei/1.0-cpu"]
+
+
 async def test_the_app_stamps_the_engines_off_the_ui_thread(
     world: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

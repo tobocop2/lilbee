@@ -133,7 +133,7 @@ def test_unreadable_tensor_output_shows_the_path_as_typed(monkeypatch) -> None:
     monkeypatch.setattr(vram_mod, "resolve_gguf_parser", lambda: "gguf-parser")
     monkeypatch.setattr(vram_mod, "_run_parser", lambda argv, path_str: "{}")
     with pytest.raises(ProviderError) as excinfo:
-        vram_mod._cached_repacked_bytes("engine", WINDOWS_REF, 0)
+        vram_mod._cached_repacked_bytes("engine", WINDOWS_REF, 0, 0)
     _assert_verbatim(str(excinfo.value))
 
 
@@ -141,7 +141,7 @@ def test_unreadable_header_output_shows_the_path_as_typed(monkeypatch) -> None:
     monkeypatch.setattr(vram_mod, "resolve_gguf_parser", lambda: "gguf-parser")
     monkeypatch.setattr(vram_mod, "_run_parser", lambda argv, path_str: "{}")
     with pytest.raises(ProviderError) as excinfo:
-        vram_mod._cached_attention_shape("engine", WINDOWS_REF, 0)
+        vram_mod._cached_attention_shape("engine", WINDOWS_REF, 0, 0)
     _assert_verbatim(str(excinfo.value))
 
 

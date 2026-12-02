@@ -21,8 +21,6 @@ source "${script_dir}/../../engine-versions.env"
 rocm_root="${ROCM_PATH:-/opt/rocm-${ENGINE_ROCM_VERSION}}"
 # SONAMEs copied out of the ROCm tree, set by copy_rocm_closure.
 bundled=""
-# The subset of those nothing links, so no pass may treat them as dead.
-dlopened_sonames=""
 # ROCm 7 splits what the engine links: hip, rocblas and hipblas under lib, clang's
 # OpenMP runtime under lib/llvm/lib. The rocm cell compiles with AMD's clang, so
 # ggml's OpenMP is libomp from the second rather than the host's libgomp.
@@ -35,8 +33,8 @@ hipblas_dir=""
 #
 # libamd_comgr is here because nothing links it: libamdhip64 dlopens it by SONAME, on
 # the ahead-of-time path, so the DT_NEEDED walk cannot see it and neither can an ldd
-# gate. It survives today only because librocroller happens to declare it. Seeded
-# explicitly so pruning an unrelated edge cannot take the code-object manager with it.
+# gate. It is also seeded explicitly (copy_dlopened_libs), so the bundle never depends on
+# another library happening to declare it.
 required_libs="libamdhip64 librocblas libhipblas libamd_comgr"
 # Stems loaded by name at runtime. Only the SONAME form is taken: ROCm ships
 # libamd_comgr.so, .so.3 and .so.3.0.0, and cp -L would turn each into its own
@@ -57,7 +55,6 @@ copy_dlopened_libs() {
     cp -L "${rocm_root}/lib/${soname}" "${pkg_bin_dir}/"
     bundled="${bundled} ${soname}"
     pending="${pending} ${pkg_bin_dir}/${soname}"
-    dlopened_sonames="${dlopened_sonames} ${soname}"
     echo "bundled dlopened library: ${soname}"
   done
 }
@@ -217,45 +214,6 @@ repoint_runpaths() {
   done
 }
 
-# Delete bundled libraries the engine can no longer reach. Recomputed from DT_NEEDED
-# rather than listed, so removing one edge collects its private dependencies too.
-drop_orphans() {
-  local seeds="" reachable="" pending next lib soname obj name stem
-  for obj in "${pkg_bin_dir}"/*; do
-    [ -f "${obj}" ] || continue
-    name="$(basename "${obj}")"
-    # Seeds are what the build produced; everything else was copied from ROCm.
-    case " ${bundled} " in *" ${name} "*) continue ;; esac
-    seeds="${seeds} ${obj}"
-  done
-
-  pending="${seeds}"
-  while [ -n "${pending}" ]; do
-    next=""
-    for lib in ${pending}; do
-      for soname in $(needed_by "${lib}"); do
-        case " ${reachable} " in *" ${soname} "*) continue ;; esac
-        [ -e "${pkg_bin_dir}/${soname}" ] || continue
-        reachable="${reachable} ${soname}"
-        next="${next} ${pkg_bin_dir}/${soname}"
-      done
-    done
-    pending="${next}"
-  done
-
-  local kept=""
-  # A dlopened library is unreachable by construction; that is why it is listed.
-  reachable="${reachable} ${dlopened_sonames}"
-
-  for soname in ${bundled}; do
-    case " ${reachable} " in
-      *" ${soname} "*) kept="${kept} ${soname}" ;;
-      *) rm -f "${pkg_bin_dir}/${soname}"; echo "dropped orphaned library: ${soname}" ;;
-    esac
-  done
-  bundled="${kept}"
-}
-
 # rocBLAS loads its Tensile kernels as data rather than linking them, and looks beside
 # its own .so for them. Omitting them yields a library that loads and then fails on
 # the first matrix multiply. Sized by the gfx targets built, so this tracks
@@ -342,7 +300,6 @@ assert_rocm_dirs_exist
 assert_backend_was_built
 build_hipblas_without_solver
 copy_rocm_closure
-drop_orphans
 drop_redundant_copies
 repoint_runpaths "${bundled}"
 copy_rocblas_kernels

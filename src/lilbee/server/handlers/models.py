@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Literal
 from cachetools import TTLCache
 from pydantic import BaseModel
 
+from lilbee.app import engine_service
 from lilbee.app.models import (
     ensure_vision_projector,
     join_warnings,
@@ -64,7 +65,9 @@ from lilbee.runtime.progress import SseEvent
 from lilbee.server.handlers.sse import SseStream, sse_done, sse_error, sse_event
 from lilbee.server.models import (
     CatalogEntryResponse,
+    EngineOptionResponse,
     ExternalModelsResponse,
+    FormatEngineResponse,
     HiddenEntryResponse,
     ModelsCatalogResponse,
     ModelsDeleteResponse,
@@ -374,12 +377,36 @@ def _row_size_variants(
     return family_size_variants(family)
 
 
+def _format_engine_rows(entries: list[EnrichedModel]) -> list[list[FormatEngineResponse]]:
+    """The engine of each format of each native row, from one read of the engines on disk.
+
+    Blocking; call via to_thread.
+    """
+    reads = engine_service.read_engines()
+    return [
+        [
+            FormatEngineResponse(
+                format=found.format.value,
+                engine=found.engine,
+                missing=(
+                    EngineOptionResponse.model_validate(asdict(found.missing))
+                    if found.missing is not None
+                    else None
+                ),
+            )
+            for found in engine_service.format_engines(entry.hf_repo, entry.formats, reads)
+        ]
+        for entry in entries
+    ]
+
+
 def _build_catalog_entry(
     enriched: EnrichedModel,
     *,
     budget: FitBudget | None,
     probes: LayoutProbes,
     families_by_repo: dict[str, ModelFamily],
+    format_engines: list[FormatEngineResponse] | None = None,
 ) -> CatalogEntryResponse:
     """Translate one enriched catalog model into its HTTP response row."""
     return CatalogEntryResponse(
@@ -402,6 +429,7 @@ def _build_catalog_entry(
         compat=enriched.compat,
         safety_stripped=enriched.safety_stripped,
         formats=sorted(f.value for f in enriched.formats),
+        format_engines=format_engines or [],
     )
 
 
@@ -412,13 +440,20 @@ def _build_native_entries(
     probes: LayoutProbes,
     families_by_repo: dict[str, ModelFamily],
 ) -> list[CatalogEntryResponse]:
-    """The response rows for *enriched*; reads GGUF headers, so run it off the event loop."""
+    """The response rows for *enriched*; reads GGUF headers and engines, so run it off-loop."""
     warm = make_fit_warmup(budget, probes.prefetch)
     if warm is not None:
         warm(enriched)
+    engines_by_row = _format_engine_rows(enriched)
     return [
-        _build_catalog_entry(e, budget=budget, probes=probes, families_by_repo=families_by_repo)
-        for e in enriched
+        _build_catalog_entry(
+            e,
+            budget=budget,
+            probes=probes,
+            families_by_repo=families_by_repo,
+            format_engines=engines,
+        )
+        for e, engines in zip(enriched, engines_by_row, strict=True)
     ]
 
 

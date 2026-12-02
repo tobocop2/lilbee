@@ -340,6 +340,35 @@ class TestParserAbsenceIsNotCached:
         self._parser(monkeypatch, lambda: (self._PAYLOAD, 0))
         assert gguf_meta.read_gguf_metadata(model)["architecture"] == "bert"
 
+    def test_a_version_4_entry_without_the_sampling_fields_is_read_again(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gguf_meta, model = self._model(monkeypatch, tmp_path)
+        stat = model.stat()
+        key = (str(model), stat.st_mtime_ns, stat.st_size)
+        stale = gguf_meta._disk_cache_file(key)
+        assert stale is not None
+        # Version 4 is the last reader that did not record general.sampling.*.
+        digest = hashlib.sha256("\0".join(str(p) for p in (4, *key)).encode()).hexdigest()
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        old = '{"metadata": {"architecture": "bert"}}'
+        (stale.parent / f"{digest}.json").write_text(old, encoding="utf-8")
+        payload = json.dumps(
+            {
+                "header": {
+                    "metadataKV": [
+                        {"key": "general.architecture", "valueType": 8, "value": "bert"},
+                        {"key": "general.sampling.temp", "valueType": 6, "value": 0.05},
+                    ]
+                }
+            }
+        )
+        spawns = self._parser(monkeypatch, lambda: (payload, 0))
+        meta = gguf_meta.read_gguf_metadata(model)
+        assert meta is not None
+        assert meta["sampling_temperature"] == "0.05"
+        assert len(spawns) == 1
+
     def test_disk_entries_from_an_older_reader_are_ignored(self, monkeypatch, tmp_path) -> None:
         gguf_meta, model = self._model(monkeypatch, tmp_path)
         stat = model.stat()

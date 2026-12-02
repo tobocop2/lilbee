@@ -75,7 +75,7 @@ SDK_DIST = "liter-llm"
 _PRISTINE_EXTRACT_DOCUMENT = _xberg_extract.extract_document
 _PRISTINE_AEXTRACT_DOCUMENT = _xberg_extract.aextract_document
 # Stack-dump watchdog for wedged tests (opt-in via LILBEE_TEST_HANG_DUMP_S).
-pytest_plugins = ["tests._hang_watchdog", "pytester"]
+pytest_plugins = ["tests._hang_watchdog", "tests._adapters_order", "pytester"]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -162,6 +162,16 @@ def pytest_configure(config: pytest.Config) -> None:
         "filterwarnings",
         "ignore::pytest.PytestUnraisableExceptionWarning",
     )
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip each ``no_mutation_copy`` test when the run belongs to a mutation tool."""
+    if "MUTANT_UNDER_TEST" not in os.environ:
+        return
+    skip = pytest.mark.skip(reason="cannot run inside the copy of the tree a mutation run tests")
+    for item in items:
+        if item.get_closest_marker("no_mutation_copy"):
+            item.add_marker(skip)
 
 
 def pytest_collection_finish() -> None:

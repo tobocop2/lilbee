@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.gpu_backends.base import UtilSample, run_tool
 from lilbee.providers.fleet.gpu_select import PCIVendorID
-from lilbee.providers.fleet.pci import PciAddress
+from lilbee.providers.fleet.pci import PciAddress, read_pci
 
 log = logging.getLogger(__name__)
 
@@ -420,7 +420,7 @@ def _listed_row(index: int, parts: list[str]) -> _Listed:
         row["name"],
         _as_int(row["memory.total"]),
         _as_int(row["memory.free"]),
-        _as_pci(row["pci.bus_id"]),
+        read_pci(row["pci.bus_id"]),
     )
 
 
@@ -428,14 +428,6 @@ def _as_int(field: str) -> int | None:
     """A CSV field as an int, or ``None`` for nvidia-smi's [N/A]."""
     try:
         return int(field)
-    except ValueError:
-        return None
-
-
-def _as_pci(field: str) -> PciAddress | None:
-    """A CSV field as a bus address, or ``None`` for [N/A] or any text that is not one."""
-    try:
-        return PciAddress.parse(field)
     except ValueError:
         return None
 
@@ -486,7 +478,7 @@ def _parse_smi_output(out: str) -> dict[int, UtilSample]:
             temperature_c=temperature,
             free_bytes=max(total - used_mib * MIB, 0),
             total_bytes=total,
-            pci=_as_pci(parts[5]),
+            pci=read_pci(parts[5]),
         )
     repeated = _repeated(s.pci for s in samples.values())
     return {i: replace(s, pci=None) if s.pci in repeated else s for i, s in samples.items()}

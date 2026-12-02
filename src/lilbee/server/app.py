@@ -418,19 +418,6 @@ def _validation_error_response(request: Request, exc: ValidationException) -> Re
     return _json_error_response(request, plain_validation(exc))
 
 
-class Utf8Request(Request[Any, Any, Any]):
-    """A request that refuses a body which is not UTF-8 with a validation error."""
-
-    # msgspec raises UnicodeDecodeError, not its DecodeError, so Litestar cannot catch it
-    # (https://github.com/msgspec/msgspec/issues/714). Delete this class when msgspec fixes it.
-
-    async def json(self) -> Any:
-        try:
-            return await super().json()
-        except UnicodeDecodeError as exc:
-            raise ValidationException("The request body is not valid UTF-8") from exc
-
-
 def _unhandled_error_response(request: Request, exc: Exception) -> Response:
     """Log an unmapped failure, then answer it as the same JSON 500.
 
@@ -513,7 +500,6 @@ def create_app() -> Litestar:
     return Litestar(
         lifespan=[_lifespan, mcp_session_lifespan],
         logging_config=None,
-        request_class=Utf8Request,
         middleware=[DefineMiddleware(AuthMiddleware), _LibraryOpenWait(), _ConfigFileReload()],
         exception_handlers={
             HTTPException: _json_error_response,
@@ -587,11 +573,17 @@ def create_app() -> Litestar:
             gpus_route,
             gpu_stats_stream_route,
             engine_routes.engine_builds_route,
+            engine_routes.engine_options_route,
             engine_routes.engine_remove_route,
             engine_routes.engine_roles_route,
             engine_routes.engine_use_route,
+            engine_routes.engine_use_model_route,
+            engine_routes.engine_choices_route,
+            engine_routes.engine_rows_route,
             engine_routes.engine_prefer_route,
             engine_routes.engine_install_route,
+            engine_routes.engine_install_stream_route,
+            engine_routes.engine_install_cancel_route,
             preset_routes.presets_list_route,
             preset_routes.presets_add_route,
             preset_routes.presets_edit_route,

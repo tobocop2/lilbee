@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import pty
 import select
 import subprocess
 import sys
@@ -12,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pty")
+pty = pytest.importorskip("pty", reason="needs a POSIX pty")
 
 STAGES = ["lilbee.app.services", "lilbee.runtime.splash", "lilbee.cli"]
 _DEADLINE_SECONDS = 90.0

@@ -2139,7 +2139,12 @@ class TestXdgDirs:
         assert out == [Path("/share") / "sub", Path("/opt") / "sub"]
 
     def test_empty_components_are_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Vulkan-Loader#2331: ``"a::b"`` and trailing colons must not yield ``Path("")``."""
+        """``"a::b"`` and trailing colons must not yield ``Path("")``.
+
+        Vulkan-Loader v1.4.369, loader/loader.c lines 2765-2773 (copy_data_file_info)
+        skips empty components:
+        ``while (cur_path[start] == PATH_SEPARATOR ...)`` then ``if (s) {``.
+        """
         from lilbee.providers.fleet import vulkan_icd_discovery
 
         monkeypatch.setenv("X_EXTRA_COLON_TEST", "::/share:")
@@ -2678,6 +2683,17 @@ class TestLLMOptions:
 
 
 class TestFilterOptions:
+    def test_a_request_min_p_is_kept(self) -> None:
+        from lilbee.providers.base import filter_options
+
+        assert filter_options({"min_p": 0.5}) == {"min_p": 0.5}
+
+    def test_a_request_min_p_of_zero_is_kept(self) -> None:
+        """Zero switches the min_p filter off; it is a value, not a missing one."""
+        from lilbee.providers.base import filter_options
+
+        assert filter_options({"min_p": 0.0}) == {"min_p": 0.0}
+
     def test_a_chosen_seed_keeps_its_type_and_a_user_seed_stays_plain(self) -> None:
         from lilbee.providers.base import ChosenSeed, filter_options
 

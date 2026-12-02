@@ -59,3 +59,13 @@ class PciAddress:
 
     def __str__(self) -> str:
         return f"{self.domain:04x}:{self.bus:02x}:{self.device:02x}.{self.function:x}"
+
+
+def read_pci(field: object) -> PciAddress | None:
+    """A tool's field as a bus address, or ``None`` for [N/A], a missing key or any other text."""
+    if not isinstance(field, str):
+        return None
+    try:
+        return PciAddress.parse(field)
+    except ValueError:
+        return None

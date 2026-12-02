@@ -28,12 +28,50 @@ Give `auto` to `engine use` or `engine prefer` to remove the choice.
 | Choose the engine of a model | `lilbee engine use ROLE MODEL ENGINE` | `/engine use ROLE MODEL ENGINE` | `PUT /api/engines/roles/{role}` | `engine_use` |
 | Set the preferred engine | `lilbee engine prefer ENGINE` | `/engine prefer ENGINE` | `PUT /api/engines/preferred` | `engine_prefer` |
 
+These routes have no CLI, chat command or MCP tool. The TUI shows the same data in its
+engine picker.
+
+| Action | REST |
+|---|---|
+| Show the engines a model can run on | `GET /api/engines/options?model=REF` |
+| Choose the engine of any model | `PUT /api/engines/models` |
+| Show the stored choices | `GET /api/engines/choices` |
+
+`GET /api/engines/options` takes the model as the query parameter `model`, because a
+model ref holds slashes. It answers `model`, `format`, `saved`, `auto_now` and
+`options`. `saved` is the engine stored for the model, or null. `auto_now` is the engine
+that `auto` picks now, or null when no engine loads the model. Each option holds `name`,
+`installed`, `bundled`, `backend`, `download_bytes`, `route` and `docs_url`. The first
+option is `auto`. `route` is `download`, `no_pack` or `by_hand`. A blank or malformed ref
+answers 422.
+
+The body of `PUT /api/engines/models` holds `model`, `engine` and `confirm_embed_change`.
+The route needs no role, so it sets the engine of any model. It makes the same checks as
+the role route: the engine is installed, runs on this computer and loads the format of the
+model. `auto` removes the choice. A change that can make the index unusable answers 409
+until `confirm_embed_change` is true.
+
+`GET /api/engines/choices` answers `preferred_engine` and `models`. `models` maps each
+model ref to the engine stored for it. This route is the only way to read both values
+over HTTP: `GET /api/config` does not show them, and `PATCH /api/config` does not write
+them. Text that cannot be read as choices answers an empty `models`.
+
+Each native row of `GET /api/models/catalog` holds `format_engines`, one entry for each
+format in `formats`. An entry holds `format`, `engine` and `missing`. `engine` is the
+engine that runs the format now, or null when no engine loads it. `missing` is the engine to
+install first, in the shape of an option of `GET /api/engines/options`, or null when the
+engine is installed or none loads the format. The TUI install picker reads the same data.
+A hosted row has no format, so its `format_engines` is empty. The list holds no size or
+fit for a format, because that needs a read of the Hub for each row.
+
 The body of `PUT /api/engines/roles/{role}` holds `model`, `engine` and
 `confirm_embed_change`. The body of `PUT /api/engines/preferred` holds `engine` and
 `confirm_embed_change`. A role name that is not valid answers 400.
 
 On the HTTP server, the writes need the setting `allow_http_engines`. It is off by
 default. With it off, a write answers 409. `GET /api/engines` and `GET /api/engines/roles` need no setting.
+`PUT /api/engines/models` is a write, so it needs the setting too. The three new
+reads need no setting.
 
 The MCP engine tools need the setting `mcp_engines_enabled`. It is off by default.
 An MCP server registers the engine tools when it starts, only if the setting is on. If

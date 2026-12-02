@@ -66,6 +66,8 @@ _DEVICE_RE = re.compile(
 # on it: a Vulkan device's type has to be asked of the loader, and its util
 # source is chosen by the vendor in its device name rather than by the backend.
 VULKAN_BACKEND = "Vulkan"
+# The two names the engine listing gives a ROCm build.
+AMD_BACKENDS = ("ROCm", "HIP")
 # One row per backend string the engine prints: its pin priority, and the name a
 # client reports for it. Several engine names mean one backend (HIP is ROCm, MTL
 # is Metal), so a surface that printed the raw name told two hosts apart that are
@@ -731,17 +733,44 @@ def cuda_addresses() -> dict[int, PciAddress]:
     )
 
 
+def vulkan_addresses() -> dict[str, PciAddress]:
+    """The bus address of each Vulkan adapter the loader names once, by its name."""
+    from lilbee.providers.fleet.gpu_select import vulkan_addresses_by_name
+
+    return vulkan_addresses_by_name()
+
+
+def amd_addresses(devices: Sequence[FleetDevice]) -> dict[int, PciAddress]:
+    """The bus address of each AMD device of the engine listing, by the engine's device index."""
+    from lilbee.providers.fleet.gpu_backends.amd import cards, match_cards
+
+    return {i: c.sample.pci for i, c in match_cards(devices, cards()).items() if c.sample.pci}
+
+
 def attach_pci(devices: Sequence[FleetDevice]) -> list[FleetDevice]:
     """*devices* with the bus address filled in wherever a reader printed one for the card.
 
     The one producer of ``FleetDevice.pci`` for engine listings. A CUDA device takes the
     address of the nvidia-smi card at its place in the visible list, the list
-    ``visible_nvidia_cards`` builds with the mask applied. Other backends are not changed.
+    ``visible_nvidia_cards`` builds with the mask applied. A Vulkan device takes the address
+    of the loader adapter that has its name, and no address when two adapters share the name
+    or the loader prints none. An AMD device takes the address of the card the vendor tool
+    lists under its name. Other backends are not changed.
     """
-    if not any(d.backend == "CUDA" for d in devices):
-        return list(devices)
-    addresses = cuda_addresses()
-    return [replace(d, pci=addresses.get(d.index)) if d.backend == "CUDA" else d for d in devices]
+    by_index = cuda_addresses() if any(d.backend == "CUDA" for d in devices) else {}
+    by_name = vulkan_addresses() if any(d.backend == VULKAN_BACKEND for d in devices) else {}
+    amd = [d for d in devices if d.backend in AMD_BACKENDS]
+    by_card = amd_addresses(amd) if amd else {}
+    attached: list[FleetDevice] = []
+    for d in devices:
+        if d.backend == "CUDA":
+            d = replace(d, pci=by_index.get(d.index))
+        elif d.backend == VULKAN_BACKEND:
+            d = replace(d, pci=by_name.get(d.name))
+        elif d.backend in AMD_BACKENDS:
+            d = replace(d, pci=by_card.get(d.index))
+        attached.append(d)
+    return attached
 
 
 def visible_env(devices: tuple[FleetDevice, ...]) -> dict[str, str]:
@@ -763,7 +792,7 @@ def visible_env(devices: tuple[FleetDevice, ...]) -> dict[str, str]:
             CUDA_VISIBLE_VAR: _compose_visible(indices, env.get(CUDA_VISIBLE_VAR)),
             _CUDA_ORDER_VAR: _bus_order(env),
         }
-    if backend in ("ROCm", "HIP"):
+    if backend in AMD_BACKENDS:
         return _amd_visible_env(indices, env)
     if backend == VULKAN_BACKEND:
         # Deliberately not GGML_VK_VISIBLE_DEVICES. That variable indexes the raw

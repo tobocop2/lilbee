@@ -208,6 +208,7 @@ else:
 _PROBE_BUDGET_S = 120.0
 
 
+@pytest.mark.no_mutation_copy
 @pytest.mark.parametrize("mode", ["serve", "mcp", "tui"])
 @pytest.mark.parametrize("data_env", [None, ""], ids=["unset", "blank"])
 def test_the_default_path_takes_a_write_made_before_the_product_started(

@@ -29,6 +29,7 @@ from lilbee.providers.fleet.engines.base import (
 )
 from lilbee.providers.fleet.engines.cuda_cells import cuda_cell
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate
+from lilbee.providers.fleet.engines.llama import has_usable_cuda
 from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
@@ -45,6 +46,8 @@ _CPU = "cpu"
 _METAL = "metal"
 _CUDA_PREFIX = "cuda-sm"
 _MIN_COMPUTE = (7, 5)
+_CUDA_DRIVER_FLOOR = (12, 8)
+"""The CUDA version that a driver offers at least: the PTX of the CUDA packs needs CUDA 12.8."""
 _CUDA_CELLS = (75, 80, 86, 89, 90, 100, 120)
 """The compute capabilities (major * 10 + minor) a CUDA build exists for."""
 _FLOAT32_BELOW_CELL = 80
@@ -95,6 +98,23 @@ class BuildPick:
     reason: str = ""
 
 
+def _driver_reason(host: HostCaps) -> str:
+    """Why the NVIDIA driver of *host* cannot run the CUDA build, in words for the user."""
+    card = max(host.gpus, key=lambda gpu: gpu.compute)
+    needed = ".".join(map(str, _CUDA_DRIVER_FLOOR))
+    if host.nvidia_driver_cuda is None:
+        offered = "lilbee could not read the CUDA version of the NVIDIA driver for"
+        return (
+            f"{offered} {card.name}, and the TEI CUDA build needs CUDA {needed}. "
+            "Update the driver. lilbee installs the CPU build."
+        )
+    found = ".".join(map(str, host.nvidia_driver_cuda))
+    return (
+        f"The NVIDIA driver for {card.name} offers CUDA {found}, and the "
+        f"TEI CUDA build needs CUDA {needed}. Update the driver. lilbee installs the CPU build."
+    )
+
+
 def _gpu_pick(host: HostCaps) -> BuildPick:
     """The CUDA build for the newest GPU, else the CPU build with the reason."""
     if not host.gpus:
@@ -106,6 +126,8 @@ def _gpu_pick(host: HostCaps) -> BuildPick:
         return BuildPick(
             _CPU, f"CUDA builds need compute capability {needed} or newer; found {found}"
         )
+    if not has_usable_cuda(host, _CUDA_DRIVER_FLOOR, _MIN_COMPUTE):
+        return BuildPick(_CPU, _driver_reason(host))
     cell = cuda_cell(_CUDA_CELLS, best)
     if cell is None:
         found = ".".join(map(str, best))

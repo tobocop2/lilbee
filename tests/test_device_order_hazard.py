@@ -27,6 +27,8 @@ from lilbee.data.ingest.adaptive import (
 )
 from lilbee.providers.fleet import devices, gpu_hardware, gpu_stats, planning
 from lilbee.providers.fleet.devices import FleetDevice, visible_env
+from lilbee.providers.fleet.gpu_backends import UtilSample
+from lilbee.providers.fleet.gpu_backends.amd import AmdCard
 from lilbee.providers.fleet.gpu_stats import GpuStat, probe_gpu_stats
 from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.roles import WorkerRole
@@ -69,12 +71,16 @@ def host(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     def sample(_backend: str, wanted: frozenset[int]) -> dict[int, GpuStat]:
         return {p: GpuStat(p, 10, _card_free(p), 100 * GIB) for p in wanted}
 
+    def amd_cards() -> list[AmdCard]:
+        return [AmdCard("", UtilSample(0, 10, None, _card_free(0), 100 * GIB, _address(0)))]
+
     monkeypatch.setattr(gpu_stats, "_safe_sample", sample)
+    monkeypatch.setattr(gpu_stats, "_safe_amd_cards", amd_cards)
     monkeypatch.setattr(gpu_stats, "_safe_samples_by_address", _readings)
     monkeypatch.setattr(gpu_stats, "cuda_addresses", lambda: {i: _address(i) for i in range(8)})
     for var in ("CUDA_DEVICE_ORDER", "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(gpu_stats, "card_count", lambda: 0)
+    monkeypatch.setattr(gpu_stats, "vulkan_addresses", dict)
     monkeypatch.setattr(planning, "nvidia_card_rows", lambda: 0)
     monkeypatch.setattr(gpu_hardware, "installed_gpu_counts", Counter)
     for field, ref in _MODELS.items():
@@ -87,70 +93,71 @@ def _fleet(*names: str, backend: str = "Vulkan") -> list[FleetDevice]:
     return [FleetDevice(backend, i, n, 100 * GIB, _VULKAN_FREE) for i, n in enumerate(names)]
 
 
-def test_memory_vulkan_nvidia_order_1_0_keeps_each_vulkan_figure(host) -> None:
-    """Vulkan 0 is driver card 1 here, so sampling index 0 would be another card's figure."""
-    host.setattr(gpu_stats, "card_count", lambda: 2)
+_RTX_3060 = "NVIDIA GeForce RTX 3060"
+
+
+def test_memory_vulkan_cards_that_share_a_name_keep_each_vulkan_figure(host) -> None:
+    """Two cards of one name have no address to tell them apart, so neither reads a sample."""
     stats = probe_gpu_stats(_fleet(_NVIDIA, _NVIDIA))
     assert [s.free_bytes for s in stats.values()] == [_VULKAN_FREE, _VULKAN_FREE]
     assert [s.utilization_pct for s in stats.values()] == [None, None]
 
 
-def test_memory_second_vendor_in_the_vulkan_list_keeps_each_vulkan_figure(host) -> None:
-    host.setattr(gpu_stats, "card_count", lambda: 1)
+def test_a_vulkan_card_reads_the_card_at_its_own_address_whatever_the_loader_order(host) -> None:
+    """Vulkan0 is the card at bus 2 and Vulkan1 the card at bus 1; no index names either."""
+    host.setattr(
+        gpu_stats, "vulkan_addresses", lambda: {_RTX_3060: _address(2), _NVIDIA: _address(1)}
+    )
+    stats = probe_gpu_stats(_fleet(_RTX_3060, _NVIDIA))
+    assert [s.free_bytes for s in stats.values()] == [_card_free(2), _card_free(1)]
+    assert [s.pci for s in stats.values()] == [_address(2), _address(1)]
+
+
+def test_the_nvidia_card_reads_beside_a_vulkan_device_of_another_vendor(host) -> None:
+    host.setattr(gpu_stats, "vulkan_addresses", lambda: {_AMD: _address(3), _NVIDIA: _address(1)})
     stats = probe_gpu_stats(_fleet(_AMD, _NVIDIA))
-    assert [s.free_bytes for s in stats.values()] == [_VULKAN_FREE, _VULKAN_FREE]
+    assert stats[1].free_bytes == _card_free(1)
+    assert stats[1].utilization_pct == 10
+    assert stats[0].free_bytes == _VULKAN_FREE
+    assert stats[0].utilization_pct is None
+
+
+def test_a_vulkan_card_the_driver_printed_no_row_for_reads_nothing(host) -> None:
+    host.setattr(gpu_stats, "vulkan_addresses", lambda: {_NVIDIA: _address(9)})
+    stats = probe_gpu_stats(_fleet(_NVIDIA))
+    assert stats[0].free_bytes == _VULKAN_FREE
+    assert stats[0].utilization_pct is None
 
 
 def test_memory_cuda_mask_does_not_apply_to_a_vulkan_number(host) -> None:
     host.setenv("CUDA_VISIBLE_DEVICES", "1,0")
-    host.setattr(gpu_stats, "card_count", lambda: 2)
     stats = probe_gpu_stats(_fleet(_NVIDIA, _NVIDIA))
     assert [s.free_bytes for s in stats.values()] == [_VULKAN_FREE, _VULKAN_FREE]
 
 
-def test_memory_lone_vulkan_device_on_a_two_card_host_keeps_its_vulkan_figure(host) -> None:
-    """One Vulkan device with two cards on the driver does not say which card it is."""
-    host.setattr(gpu_stats, "card_count", lambda: 2)
+def test_memory_lone_vulkan_device_with_no_address_keeps_its_vulkan_figure(host) -> None:
+    """One device with no address does not say which card it is, so no card is named."""
     stats = probe_gpu_stats(_fleet(_NVIDIA))
     assert stats[0].free_bytes == _VULKAN_FREE
     assert stats[0].utilization_pct is None
 
 
-def test_memory_lone_vulkan_device_with_an_unknown_card_count_keeps_its_vulkan_figure(host) -> None:
-    """An empty driver card list leaves the count unknown, so no card is named."""
-    host.setattr(gpu_stats, "card_count", lambda: 0)
-    stats = probe_gpu_stats(_fleet(_NVIDIA))
-    assert stats[0].free_bytes == _VULKAN_FREE
-    assert stats[0].utilization_pct is None
-
-
-def test_memory_lone_vulkan_device_on_a_one_card_host_keeps_the_sample(host) -> None:
-    host.setattr(gpu_stats, "card_count", lambda: 1)
-    stats = probe_gpu_stats(_fleet(_NVIDIA))
-    assert stats[0].free_bytes == _card_free(0)
-    assert stats[0].utilization_pct == 10
-
-
-@pytest.mark.parametrize(
-    ("names", "hint"),
-    [((_INTEL, _INTEL), None), ((_INTEL,), _INSTALL_HINT)],
-    ids=["two-vulkan-devices-take-no-sample", "lone-vulkan-device-can-take-one"],
-)
-def test_the_intel_hint_fires_only_when_a_tool_could_give_the_sample(host, names, hint) -> None:
-    """Installing a tool does not help a device whose number no tool can name."""
+def test_the_intel_hint_is_silent_for_a_vulkan_device_no_tool_can_name(host) -> None:
+    """No Intel reader prints an address, so installing a tool does not give the sample."""
     host.setattr(gpu_stats, "_detect_intel_util_hint", lambda: _INSTALL_HINT)
-    fleet = _fleet(*names)
-    missing = {d.index: GpuStat(d.index, None, _VULKAN_FREE, 100 * GIB) for d in fleet}
-    assert gpu_stats.intel_util_hint(fleet, missing) == hint
+    for names in ((_INTEL, _INTEL), (_INTEL,)):
+        fleet = _fleet(*names)
+        missing = {d.index: GpuStat(d.index, None, _VULKAN_FREE, 100 * GIB) for d in fleet}
+        assert gpu_stats.intel_util_hint(fleet, missing) is None
 
 
-def test_memory_cuda_devices_never_read_the_driver_count(host) -> None:
-    """The join refusal is about Vulkan numbers; a CUDA tick starts no second driver read."""
+def test_memory_cuda_devices_never_ask_the_loader(host) -> None:
+    """A CUDA tick starts no Vulkan child."""
 
-    def read_cards() -> int:
-        raise AssertionError("a CUDA fleet does not need the driver count")
+    def ask_loader() -> dict[str, PciAddress]:
+        raise AssertionError("a CUDA fleet does not need the loader")
 
-    host.setattr(gpu_stats, "card_count", read_cards)
+    host.setattr(gpu_stats, "vulkan_addresses", ask_loader)
     stats = probe_gpu_stats(_fleet(_NVIDIA, _NVIDIA, backend="CUDA"))
     assert [s.free_bytes for s in stats.values()] == [_card_free(0), _card_free(1)]
 
@@ -344,8 +351,19 @@ def _hot_cards(host, fleet: list[FleetDevice]) -> Signals:
     def sample(_backend: str, wanted: frozenset[int]) -> dict[int, GpuStat]:
         return {p: GpuStat(p, 99, _card_free(p), 100 * GIB, temperature_c=90) for p in wanted}
 
+    hot = {
+        _address(i): GpuStat(i, 99, _card_free(i), 100 * GIB, temperature_c=90, pci=_address(i))
+        for i in range(8)
+    }
+    named = {d.name: _address(d.index) for d in fleet}
+
+    def amd_cards() -> list[AmdCard]:
+        return [AmdCard("", UtilSample(0, 99, 90, _card_free(0), 100 * GIB, _address(0)))]
+
     host.setattr(gpu_stats, "_safe_sample", sample)
-    host.setattr(gpu_stats, "card_count", lambda: len(fleet))
+    host.setattr(gpu_stats, "_safe_amd_cards", amd_cards)
+    host.setattr(gpu_stats, "_safe_samples_by_address", lambda: hot)
+    host.setattr(gpu_stats, "vulkan_addresses", lambda: named)
     host.setattr(psutil, "cpu_percent", lambda interval: 10.0)
     host.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=8, total=10))
     return make_signal_sampler(fleet)(throughput=10.0)
@@ -353,7 +371,11 @@ def _hot_cards(host, fleet: list[FleetDevice]) -> Signals:
 
 @pytest.mark.parametrize(
     "fleet",
-    [_fleet(_NVIDIA, _NVIDIA), _fleet(_NVIDIA, _NVIDIA, _NVIDIA), _fleet(_AMD, _NVIDIA)],
+    [
+        _fleet(_NVIDIA, _RTX_3060),
+        _fleet(_NVIDIA, _RTX_3060, "NVIDIA GeForce RTX 3050"),
+        _fleet(_AMD, _NVIDIA),
+    ],
     ids=["two-cards", "three-cards", "second-vendor"],
 )
 def test_hot_cards_on_a_multi_card_vulkan_host_halve_the_permits(host, fleet) -> None:
@@ -364,31 +386,27 @@ def test_hot_cards_on_a_multi_card_vulkan_host_halve_the_permits(host, fleet) ->
 
 
 def test_the_throttle_signal_leaves_the_figures_of_each_card_alone(host) -> None:
+    """Two cards of one name have no address, so neither takes the other's heat."""
     fleet = _fleet(_NVIDIA, _NVIDIA)
     _hot_cards(host, fleet)
+    host.setattr(gpu_stats, "vulkan_addresses", dict)
     stats = probe_gpu_stats(fleet)
     assert [s.free_bytes for s in stats.values()] == [_VULKAN_FREE, _VULKAN_FREE]
     assert [s.utilization_pct for s in stats.values()] == [None, None]
     assert [s.temperature_c for s in stats.values()] == [None, None]
 
 
-def _no_driver_read() -> int:
-    raise AssertionError("this device does not need the driver count")
+def test_a_vulkan_intel_device_reads_nothing_by_its_vulkan_number(host) -> None:
+    """The vendor tool's index is not the Vulkan number, and no address joins the two yet."""
 
+    def by_index(_backend: str, _wanted: frozenset[int]) -> dict[int, GpuStat]:
+        raise AssertionError("a Vulkan number must not name a vendor tool's card")
 
-@pytest.mark.parametrize("name", [_INTEL, _AMD], ids=["intel", "amd"])
-def test_a_lone_vulkan_device_of_another_vendor_opens_no_driver(host, name: str) -> None:
-    """The driver count numbers NVIDIA cards, so it says nothing about this device."""
-    host.setattr(gpu_stats, "card_count", _no_driver_read)
-    assert probe_gpu_stats(_fleet(name))[0].utilization_pct == 10
-
-
-def test_the_intel_hint_opens_no_driver(host) -> None:
-    host.setattr(gpu_stats, "card_count", _no_driver_read)
-    host.setattr(gpu_stats, "_detect_intel_util_hint", lambda: _INSTALL_HINT)
-    fleet = _fleet(_INTEL)
-    missing = {0: GpuStat(0, None, _VULKAN_FREE, 100 * GIB)}
-    assert gpu_stats.intel_util_hint(fleet, missing) is _INSTALL_HINT
+    host.setattr(gpu_stats, "_safe_sample", by_index)
+    host.setattr(gpu_stats, "vulkan_addresses", lambda: {_INTEL: _address(0)})
+    stats = probe_gpu_stats(_fleet(_INTEL))
+    assert stats[0].utilization_pct is None
+    assert stats[0].free_bytes == _VULKAN_FREE
 
 
 @pytest.mark.parametrize(
@@ -399,11 +417,11 @@ def test_the_stats_stream_never_reads_the_driver_on_its_event_loop(
 ) -> None:
     readers: list[int] = []
 
-    def read_cards() -> int:
+    def read_cards() -> dict[str, PciAddress]:
         readers.append(threading.get_ident())
-        return 0
+        return {}
 
-    host.setattr(gpu_stats, "card_count", read_cards)
+    host.setattr(gpu_stats, "vulkan_addresses", read_cards)
     host.setattr(gpu_stats, "_shared_sample", {})
     host.setattr(gpu_stats, "_detect_intel_util_hint", lambda: None)
     host.setattr(gpu_stats, "_safe_sample", lambda _backend, _wanted: {})
