@@ -374,17 +374,25 @@ def test_a_lone_variant_module_is_rejected(tmp_path: Path) -> None:
     assert "libggml-cpu-<variant>.so" in problems[0]
 
 
-def test_vulkan_linux_wheel_without_the_loader_is_rejected(tmp_path: Path) -> None:
-    # Under GGML_BACKEND_DL a missing loader is a silent CPU fallback, not a
-    # startup failure, so only the payload can prove the loader ships.
+def test_vulkan_linux_wheel_is_not_asked_for_the_host_loader(tmp_path: Path) -> None:
+    # The host driver install supplies the loader; the pack build refuses to ship it.
     wheel = _wheel(
         tmp_path,
         "lilbee_engine_llama_cpp-1.0-1.vulkan-py3-none-manylinux_2_17_x86_64.whl",
         ("llama-server", "libggml-vulkan.so", *_LINUX_VARIANTS),
     )
+    assert acb.check(wheel) == []
+
+
+def test_vulkan_linux_wheel_without_its_backend_is_still_rejected(tmp_path: Path) -> None:
+    wheel = _wheel(
+        tmp_path,
+        "lilbee_engine_llama_cpp-1.0-1.vulkan-py3-none-manylinux_2_17_x86_64.whl",
+        ("llama-server", *_LINUX_VARIANTS),
+    )
     problems = acb.check(wheel)
     assert len(problems) == 1
-    assert "libvulkan.so.1" in problems[0]
+    assert "libggml-vulkan.so" in problems[0]
 
 
 def test_vulkan_windows_wheel_is_not_asked_for_variants_or_loader(tmp_path: Path) -> None:

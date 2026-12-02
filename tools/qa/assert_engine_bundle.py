@@ -163,8 +163,9 @@ _VARIANT_FORMS = {
     "linux": ("libggml-cpu-<variant>.so", r"libggml-cpu-.+\.so(\.[\d.]+)?"),
     "win_amd64": ("ggml-cpu-<variant>.dll", r"ggml-cpu-.+\.dll"),
 }
-# The loader the vulkan module dlopens under GGML_BACKEND_DL. Nothing links it,
-# so a missing loader is a silent CPU fallback, visible only in the payload.
+# The loader the vulkan module dlopens under GGML_BACKEND_DL. An executable folder
+# bundles it. A wheel pack never does: the host driver install supplies it, and the
+# pack build refuses a pack that carries it.
 _VULKAN_LOADER = ("libvulkan.so.1", r"libvulkan\.so\.[\d.]+")
 # How each platform spells a shared library, and how a version lands in the name:
 # ``libggml-hip.so.0.15.1`` on Linux, ``libggml-metal.0.15.1.dylib`` on macOS.
@@ -233,7 +234,7 @@ def _missing_dispatch_modules(
             f"(runtime CPU dispatch needs at least two; a single module carries only "
             f"the build host's instruction set)"
         )
-    if backend == "vulkan" and platform == "linux":
+    if backend == "vulkan" and platform == "linux" and kind == "executable":
         loader_display, loader_pattern = _VULKAN_LOADER
         if not any(re.fullmatch(loader_pattern, e) for e in entries):
             problems.append(
