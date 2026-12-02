@@ -148,11 +148,11 @@ The ANN scan was timed against the LanceDB table with a random query vector, so
 the embedder and the engine took no part. The end-to-end figure is a note in the
 record, not a timed run. The record does not name the probe setting of the 2.5 s
 query. It sits beside the 350 ms scan at 0.05. About 85% of the query time is
-the embedding of the query by the 8B model. The ANN scan is the rest.
+the embedding of the query by the 8B model.
 
 The query host's RAM is not recorded. The grading harness has no timers, and it
 starts one `lilbee` process for each query. The host that built this index had
-1.5 TB of RAM and used about 318 GiB of it. See
+1.5 TB of RAM. Its `MemAvailable` fell by about 318 GiB during the ingest. See
 [Multi-GPU ingest](multi-gpu-ingest.md#what-the-full-88m-ingest-needs). Sizing for
 the query side, memory and time per query, is tracked in
 [#1601](https://github.com/tobocop2/lilbee/issues/1601).

@@ -158,25 +158,28 @@ design. The current design has no merge, and no run has measured it at this size
 
 | | Figure | Source |
 |---|---|---|
-| Sync wall clock | 26,244 s (7 h 17 m) | `counts` in the run telemetry |
-| Setup before the sync (stage, count, pull the 8 GB embedder) | 9 min 25 s | dataset card |
-| Embed, 8 workers | 6 h 05 min, 406 docs/s | dataset card |
-| Merge, before the merge change | 59 min | dataset card |
-| Vector and full-text index build | 9 min | dataset card |
+| Setup, before the sync window (stage, count, pull the 8 GB embedder) | 9 min 25 s, 20:46:41 to 20:56:06 UTC | `ingest.log` |
+| Sync wall clock, setup excluded | 26,244 s (7 h 17 m) | `counts` in the run telemetry |
+| Host busy, setup included | 7 h 27 m, 20:45:58 to 04:13:34 UTC | `ingest.log` |
+| Embed, 8 workers: card, then `rows.csv` | 6 h 05 min, 406 docs/s; all shards full at 6 h 10 m 31 s | dataset card; `rows.csv` |
+| Merge, before the merge change: card, then `rows.csv` | 59 min; 6 h 12 m 32 s to 7 h 00 m 32 s, 48 min | dataset card; `rows.csv` |
+| Vector and full-text index build: card, then `rows.csv` | 9 min; 17 min from the end of the merge to the end of the sync | dataset card; `rows.csv` |
 | Whole sync | 337 docs/s | `SUMMARY.txt` |
 | Index on disk (`data/`) | 146 GiB (the dataset card lists 156 GB, the same size in decimal units) | `du` on the volume |
-| Shard stores left on the volume, before the merge change | about 147 GiB | `du` on the volume |
+| Shard stores left on the volume, before the merge change | about 147 GiB (the dataset card says 147 GB) | `du` on the volume |
 | Lowest `MemAvailable` | 1,125 GiB, at 5 h 31 min, while embedding | `host.csv` |
 | `MemAvailable` at the first sample | 1,443 GiB | `host.csv` |
 | `MemAvailable` from the start of the merge to the end | never below 1,423 GiB | `host.csv` |
 
-The four phase times add up to about 5 minutes more than the 7 h 17 m total. Read
-each phase as approximate. Every phase time and size above comes from the run
-records. This page adds no estimate for the current design.
+The 26,244 s window starts after the setup. The card phases and the `rows.csv`
+times differ, so the page gives both. The card phases add up to 7 h 13 m. Every
+phase time and size above comes from the run records. This page adds no estimate
+for the current design.
 
 ### Host memory
 
-`host.csv` samples `MemAvailable` on the whole pod every 10 seconds. The pod had
+`host.csv` samples `MemAvailable` every 10 seconds. The values are in MiB, because
+`SUMMARY.txt` divides by 1,024 to print its 1,125 figure. This page writes GiB. The pod had
 1.5 TB of RAM. The exact `MemTotal` is not recorded.
 
 - `MemAvailable` fell by about 318 GiB, from 1,443 GiB to 1,125 GiB. The fall
