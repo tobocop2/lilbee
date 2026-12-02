@@ -7,11 +7,17 @@ and serves those models.
 
 from __future__ import annotations
 
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
-from lilbee.core.config import Config, cfg, config_scope
+from lilbee.core.config import Config, active_config, cfg, config_scope
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import planning
+from lilbee.providers.fleet.provider import FleetProvider
+from lilbee.providers.fleet.swap_manager import SwapGroup
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 
@@ -64,3 +70,70 @@ def test_the_routing_provider_refuses_an_instance_with_no_embedding_model(
         pytest.raises(ProviderError, match="No embedding model is configured"),
     ):
         RoutingProvider().embed(["a sentence"])
+
+
+def _record_chat_warm(provider: FleetProvider, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stand in for the engine calls of the chat warm; return the models it saw, in order."""
+    seen: list[str] = []
+    monkeypatch.setattr(
+        provider._warm_tracker, "begin", lambda label: seen.append(f"label:{label}")
+    )
+    monkeypatch.setattr(
+        provider,
+        "_prewarm_chat_weights",
+        lambda: seen.append(f"prewarm:{active_config().chat_model}"),
+    )
+    monkeypatch.setattr(provider, "_warm_role_clients", lambda _role, _clients: False)
+    return seen
+
+
+@pytest.mark.usefixtures("process_models")
+def test_the_reload_warm_reads_the_config_of_the_call_that_starts_the_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    provider = FleetProvider()
+    provider._clients = {WorkerRole.CHAT: [object()]}  # type: ignore[dict-item]
+    provider._swaps = {SwapGroup.CHAT: SimpleNamespace(bound=False)}  # type: ignore[dict-item]
+    seen = _record_chat_warm(provider, monkeypatch)
+    monkeypatch.setattr(planning, "refresh_plan_devices", lambda _engines: None)
+    monkeypatch.setattr(provider, "_engines", lambda: [])
+    monkeypatch.setattr(provider, "_drain_stuck_groups", lambda _force, _owned: {})
+    monkeypatch.setattr(provider, "_reload_dir", lambda: tmp_path)
+    monkeypatch.setattr(provider, "_restart_changed", lambda *_args: [WorkerRole.CHAT])
+
+    with config_scope(_instance_config()):
+        provider.replan_fleet(wait=True)
+    warm = provider._reload_warm
+    assert warm is not None
+    warm.join(timeout=5.0)
+
+    assert not warm.is_alive()
+    assert seen == [f"label:{_INSTANCE_CHAT}", f"prewarm:{_INSTANCE_CHAT}"]
+
+
+@pytest.mark.fleet_warm_up
+@pytest.mark.usefixtures("process_models")
+def test_the_warm_up_reads_the_config_of_the_call_that_starts_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FleetProvider()
+    provider._clients = {WorkerRole.CHAT: [object()]}  # type: ignore[dict-item]
+    seen = _record_chat_warm(provider, monkeypatch)
+    monkeypatch.setattr(
+        provider,
+        "_run_fleet_work",
+        lambda: seen.append(f"plan:{planning._local_model_ref(WorkerRole.CHAT)}"),
+    )
+    finished = threading.Event()
+    monkeypatch.setattr(provider, "_finalize_warm_if_chat_never_ran", finished.set)
+
+    with config_scope(_instance_config()):
+        provider.warm_up_pool()
+
+    assert finished.wait(timeout=5.0)
+    assert seen == [
+        f"label:{_INSTANCE_CHAT}",
+        f"plan:{_INSTANCE_CHAT}",
+        f"label:{_INSTANCE_CHAT}",
+        f"prewarm:{_INSTANCE_CHAT}",
+    ]
