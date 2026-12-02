@@ -37,7 +37,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 
 from lilbee.runtime.add_registry import AddRegistry
-from lilbee.runtime.asyncio_loop import hold_exit
+from lilbee.runtime.asyncio_loop import hold_exit, restore_wakeup_fd, saved_wakeup_fd
 from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
 from lilbee.runtime.exit_removals import exit_removals
 
@@ -1239,8 +1239,7 @@ def loop_takes_signals(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
     woken_by = -1
     try:
         if routed:
-            woken_by = signal.set_wakeup_fd(-1)
-            signal.set_wakeup_fd(woken_by)
+            woken_by = saved_wakeup_fd()
         for sig in routed:
             try:
                 loop.add_signal_handler(sig, _lifecycle.on_loop_signal, sig)
@@ -1259,7 +1258,7 @@ def loop_takes_signals(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
         for sig in (*added, *queued):
             signal.signal(sig, previous[sig])
         if added:  # pragma: posix only - empty on Windows
-            signal.set_wakeup_fd(woken_by)
+            restore_wakeup_fd(woken_by)
 
 
 def _queue_for(loop: asyncio.AbstractEventLoop) -> Callable[[int, object], None]:

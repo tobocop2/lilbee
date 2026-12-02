@@ -143,27 +143,35 @@ def _signals_wake(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
 @contextlib.contextmanager
 def _wakeup_set(writer: socket.socket) -> Iterator[None]:
     """Make *writer* the signal wakeup; at the end put back the one found, or none if it is dead."""
-    previous = _wakeup_fd()
+    previous = saved_wakeup_fd()
     try:
         signal.set_wakeup_fd(writer.fileno())
         yield
     finally:
-        try:
-            signal.set_wakeup_fd(previous)
-        except (OSError, ValueError):
-            signal.set_wakeup_fd(-1)
-            raise
+        restore_wakeup_fd(previous)
 
 
-def _wakeup_fd() -> int:
-    """The signal wakeup descriptor now set, left in place.
+def saved_wakeup_fd() -> int:
+    """The signal wakeup descriptor now set, left in place; none (-1) if Python refuses it.
 
     A caller reads it before its ``try`` and sets its own socket inside it, so a signal
     that raises just after the set still meets the ``finally`` that puts this one back.
+    A descriptor that was closed or made blocking stays cleared, and counts as none.
     """
     fd = signal.set_wakeup_fd(-1)
-    signal.set_wakeup_fd(fd)
+    try:
+        signal.set_wakeup_fd(fd)
+    except (OSError, ValueError):
+        return -1
     return fd
+
+
+def restore_wakeup_fd(fd: int) -> None:
+    """Make *fd* the signal wakeup again; if Python refuses it, set none."""
+    try:
+        signal.set_wakeup_fd(fd)
+    except (OSError, ValueError):
+        signal.set_wakeup_fd(-1)
 
 
 def _read_wakeups(reader: socket.socket) -> None:
