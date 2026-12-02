@@ -109,6 +109,21 @@ class TestChunkText:
         assert chunks
         assert "Plain text" in " ".join(chunks)
 
+    @pytest.mark.parametrize(
+        ("overlap", "expected_overlap"),
+        [(20, 60), (150, 300)],
+        ids=["overlap under half the budget", "overlap capped at half the budget"],
+    )
+    def test_char_budget_is_bytes_per_token_with_overlap_capped_at_half(
+        self, monkeypatch, overlap, expected_overlap
+    ):
+        from lilbee.core.config import cfg
+        from lilbee.data.extract.chunk import _char_budget
+
+        monkeypatch.setattr(cfg, "chunk_size", 200)
+        monkeypatch.setattr(cfg, "chunk_overlap", overlap)
+        assert _char_budget() == (600, expected_overlap)
+
     def test_use_semantic_false_bypasses_semantic(self, monkeypatch):
         """Caller can opt out of semantic chunking even when cfg has it enabled."""
         from lilbee.core.config import cfg
@@ -430,7 +445,7 @@ class TestTokenSizing:
         from lilbee.core.config import cfg
         from lilbee.data.extract.chunk import _size_params
 
-        monkeypatch.setattr(cfg, "chunk_size", 100)
+        monkeypatch.setattr(cfg, "chunk_size", 200)
         monkeypatch.setattr(cfg, "chunk_overlap", 90)
         _max_size, overlap, _sizing = _size_params()
         assert overlap == 50
@@ -1062,7 +1077,7 @@ class Greeter:
     ):
         from lilbee.core.config import cfg
 
-        monkeypatch.setattr(cfg, "chunk_size", 100)
+        monkeypatch.setattr(cfg, "chunk_size", 200)
         mock_services.provider.count_tokens.side_effect = _wordpiece_like
         body = "".join(f"value_{i:03d} = compute({i}, {i + 1})\n" for i in range(60))
         result = _FakeResult([_FakeTSChunk(body, start_line=0, end_line=60, symbols=["compute"])])
@@ -1082,7 +1097,7 @@ class Greeter:
     def test_one_long_line_over_the_budget_is_split_mid_line(self, monkeypatch, mock_services):
         from lilbee.core.config import cfg
 
-        monkeypatch.setattr(cfg, "chunk_size", 100)
+        monkeypatch.setattr(cfg, "chunk_size", 200)
         mock_services.provider.count_tokens.side_effect = _wordpiece_like
         line = "data = [" + ", ".join(str(i) for i in range(300)) + "]\n"
         result = _FakeResult([_FakeTSChunk(line, start_line=4, end_line=5, symbols=[])])

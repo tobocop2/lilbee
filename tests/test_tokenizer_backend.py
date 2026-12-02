@@ -140,6 +140,20 @@ def test_zero_count_for_non_empty_text_falls_back_to_estimate():
     assert backend.count_tokens(text) == fallback_tokens(text)
 
 
+def test_a_count_of_one_is_a_real_count_not_a_missing_one():
+    """The smallest positive count is kept; only zero and below fall back."""
+    backend = LilbeeTokenizerBackend(count_fn=lambda _t: 1)
+    text = "x" * 9
+    assert fallback_tokens(text) != 1
+    assert backend.count_tokens(text) == 1
+
+
+def test_a_negative_count_falls_back_to_the_estimate():
+    backend = LilbeeTokenizerBackend(count_fn=lambda _t: -4)
+    text = "x" * 9
+    assert backend.count_tokens(text) == fallback_tokens(text)
+
+
 class _Provider:
     """A provider with no embed cap that counts one token per word."""
 

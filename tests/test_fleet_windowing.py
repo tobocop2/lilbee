@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 
+from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS
 from lilbee.providers.fleet.windowing import (
     _message_tokens,
     _tools_tokens,
     window_messages,
 )
+from lilbee.providers.tokens import fallback_tokens
 
 _SYS = {"role": "system", "content": "you are a helpful assistant"}
 _USER = {"role": "user", "content": "final question"}
@@ -42,6 +44,34 @@ def test_message_tokens_handles_non_string_content() -> None:
     # vision multipart content (a list) is counted via its JSON, not skipped
     tokens = _message_tokens({"role": "user", "content": [{"type": "text", "text": "hello"}]})
     assert tokens > 0
+
+
+def test_message_tokens_sums_overhead_content_and_tool_calls() -> None:
+    calls = [{"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
+    message = {"role": "assistant", "content": "abcdefghi", "tool_calls": calls}
+    expected = (
+        CHAT_MESSAGE_OVERHEAD_TOKENS
+        + fallback_tokens("abcdefghi")
+        + fallback_tokens(json.dumps(calls))
+    )
+    assert _message_tokens(message) == expected
+
+
+def test_message_tokens_of_a_plain_message_is_overhead_plus_content() -> None:
+    message = {"role": "user", "content": "abcdefghi"}
+    assert _message_tokens(message) == CHAT_MESSAGE_OVERHEAD_TOKENS + 3
+
+
+def test_message_tokens_counts_a_content_list_through_its_json() -> None:
+    content = [{"type": "text", "text": "hello"}]
+    message = {"role": "user", "content": content}
+    assert _message_tokens(message) == CHAT_MESSAGE_OVERHEAD_TOKENS + fallback_tokens(
+        json.dumps(content)
+    )
+
+
+def test_message_tokens_of_a_message_without_content_is_its_overhead() -> None:
+    assert _message_tokens({"role": "assistant"}) == CHAT_MESSAGE_OVERHEAD_TOKENS
 
 
 def test_tools_tokens_zero_when_absent() -> None:

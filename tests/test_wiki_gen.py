@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from lilbee.app.services import services_scope
 from lilbee.core.config import cfg
 from lilbee.core.text import make_slug
 from lilbee.data.store import ChunkType, CitationRecord, SearchChunk, SourceType, Store
@@ -61,7 +62,7 @@ from lilbee.wiki.shared import (
 )
 from lilbee.wiki.stats import BuildStats
 from lilbee.wiki.synthesis import generate_synthesis_page, group_entities_by_primary_source
-from tests.conftest import make_citation
+from tests.conftest import make_citation, make_mock_services
 
 pytestmark = pytest.mark.usefixtures("counting_provider")
 
@@ -289,6 +290,42 @@ class TestPromptOverheadCountsBytes:
 
         text = "日本語" * 50
         assert prompt_overhead_tokens(cfg, text) == fallback_tokens(text + _NO_THINK_DIRECTIVE)
+
+
+class TestPromptOverheadPicksTheLongestPrompt:
+    @pytest.mark.parametrize("longer", ["wiki_synthesis_prompt", "wiki_entity_batch_prompt"])
+    def test_the_longest_template_stands_in(self, monkeypatch, longer: str):
+        """The longest by length, not by sort order: the long one sorts first."""
+        from lilbee.providers.tokens import fallback_tokens
+        from lilbee.wiki.page import _NO_THINK_DIRECTIVE
+
+        names = {"wiki_synthesis_prompt", "wiki_entity_batch_prompt"}
+        (shorter,) = names - {longer}
+        long_text = "a" * 3000
+        monkeypatch.setattr(cfg, longer, long_text)
+        monkeypatch.setattr(cfg, shorter, "z" * 30)
+        assert prompt_overhead_tokens(cfg) == fallback_tokens(long_text + _NO_THINK_DIRECTIVE)
+
+
+class TestTruncateChunksBoundary:
+    """Four blocks of 18 bytes; the engine answers 25 tokens for the whole joined text."""
+
+    @staticmethod
+    def _kept(budget_tokens: int) -> int:
+        provider = MagicMock()
+        provider.count_chat_text_tokens.return_value = 25
+        cfg.wiki_summary_max_tokens = 256
+        cfg.num_ctx = budget_tokens + 256 + prompt_overhead_tokens(cfg, "p")
+        chunks = [_make_chunk("abcde", chunk_index=i) for i in range(4)]
+        with services_scope(make_mock_services(provider=provider)):
+            return len(truncate_chunks_to_budget(chunks, cfg, "p"))
+
+    def test_chunks_that_exactly_fill_the_budget_all_stay(self):
+        """The joined 72 bytes are 24 estimated tokens; 25 engine tokens make each block 7."""
+        assert self._kept(28) == 4
+
+    def test_one_token_less_drops_the_last_chunk(self):
+        assert self._kept(27) == 3
 
 
 class TestWikiGenerationOptions:

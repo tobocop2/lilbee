@@ -10,7 +10,7 @@ import pytest
 
 from lilbee.app.services import services_scope
 from lilbee.core.config import cfg
-from lilbee.providers.base import ProviderError
+from lilbee.providers.base import LLMProvider, ProviderError
 from lilbee.providers.tokens import (
     TokenCount,
     _TokenCache,
@@ -34,6 +34,16 @@ class _Engine:
         if isinstance(self.chat, Exception):
             raise self.chat
         return self.chat
+
+
+class _BaseEstimate(LLMProvider):
+    """A provider that keeps the base estimate and counts through a stand-in engine."""
+
+    def __init__(self, engine: _Engine) -> None:
+        self._engine = engine
+
+    def count_chat_text_tokens(self, text: str) -> int | None:
+        return self._engine.count_chat_text_tokens(text)
 
 
 class TestFallback:
@@ -113,6 +123,15 @@ class TestCountText:
         count_text("t", provider=engine)  # type: ignore[arg-type]
         assert len(engine.calls) == 2
 
+    def test_the_base_estimate_keys_the_cache_by_model(self) -> None:
+        """The default estimate passes its model through, so two models ask the engine twice."""
+        engine = _Engine()
+        provider = _BaseEstimate(engine)
+        provider.estimate_chat_tokens("t", model="vendor/a")
+        provider.estimate_chat_tokens("t", model="vendor/b")
+        provider.estimate_chat_tokens("t", model="vendor/a")
+        assert len(engine.calls) == 2
+
     def test_default_provider_is_the_active_one(self) -> None:
         provider = MagicMock()
         provider.count_chat_text_tokens.return_value = 7
@@ -132,6 +151,10 @@ class TestFallbackCut:
 
     def test_a_short_text_is_unchanged(self) -> None:
         assert fallback_cut("abc", 5) == "abc"
+
+    def test_a_cut_inside_a_multibyte_character_drops_the_partial_character(self) -> None:
+        """Three bytes cut the second two-byte character in half; the half is dropped."""
+        assert fallback_cut("éééé", 1) == "é"
 
 
 class TestCache:

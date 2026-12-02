@@ -38,6 +38,13 @@ class TestEngineEstimator:
         assert len(windowed_history(msgs, max_tokens=100)) < len(msgs)
         assert windowed_history(msgs, max_tokens=100, estimator=engine_estimator(msgs)) == msgs
 
+    def test_the_engine_counts_the_contents_joined_by_newlines(
+        self, counting_engine: MagicMock
+    ) -> None:
+        counting_engine.count_chat_text_tokens.return_value = 10
+        engine_estimator([_msg("user", 3, "a"), _msg("assistant", 3, "b")])
+        counting_engine.count_chat_text_tokens.assert_called_once_with("axx\nbxx")
+
     def test_without_an_engine_answer_it_is_the_fallback(self, counting_engine: MagicMock) -> None:
         counting_engine.count_chat_text_tokens.return_value = None
         cost = engine_estimator([_msg("user", 30)])

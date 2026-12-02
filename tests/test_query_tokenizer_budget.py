@@ -1,6 +1,7 @@
 """The retrieval prompt is measured with the chat engine's tokenizer when it has one."""
 
 import math
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -89,6 +90,18 @@ class TestEngineTokenizerBudget:
         assert 0 < fallback_kept < 30
         _services.provider.count_chat_text_tokens.side_effect = lambda text: len(text) // 6
         assert len(_build(count=30).results) == fallback_kept
+
+    def test_a_searcher_measures_with_its_own_provider_not_the_active_one(self, _services):
+        """The active provider has no answer; the searcher's own provider counts."""
+        own = MagicMock()
+        own.count_chat_text_tokens.return_value = 5
+        searcher = make_mock_services(provider=own).searcher
+        measured = searcher._measure([{"role": "user", "content": "a"}])
+        assert measured is not None
+        assert measured.tokens == 5 + CHAT_MESSAGE_OVERHEAD_TOKENS
+        assert measured.ratio == 5.0
+        own.count_chat_text_tokens.assert_called_once_with("a")
+        _services.provider.count_chat_text_tokens.assert_not_called()
 
     def test_an_engine_with_no_tokenizer_keeps_the_estimate(self, _services):
         _services.provider.count_chat_text_tokens.side_effect = NotImplementedError("no route")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from lilbee.providers.tokens import token_cache
+from lilbee.providers.tokens import fallback_tokens, token_cache
 from lilbee.retrieval.query.compaction import (
     COMPACT_KEEP_RECENT,
     COMPACT_MAX_TOKENS,
@@ -233,3 +233,78 @@ class TestFoldableAlignment:
         ]
         dropped = foldable(history)
         assert len(dropped) == len(history) - COMPACT_KEEP_RECENT
+
+
+def _turns(count: int, size: int = 300) -> list[dict[str, str]]:
+    """*count* alternating turns of *size* bytes: size / 3 tokens each under the byte rule."""
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": "x" * size}
+        for i in range(count)
+    ]
+
+
+def _twice_the_estimate(text: str) -> int:
+    return 2 * fallback_tokens(text)
+
+
+def test_the_summary_pair_counts_toward_when_compaction_is_due(
+    counting_engine: MagicMock,
+) -> None:
+    counting_engine.count_chat_text_tokens.return_value = None
+    history = _turns(2, size=900)  # 600 tokens, under the trigger of 800
+    assert not compaction_due(history, "", max_tokens=1000)
+    assert compaction_due(history, "s" * 900, max_tokens=1000)
+
+
+def test_the_engine_ratio_costs_every_turn_of_the_window(counting_engine: MagicMock) -> None:
+    """Turns that cost twice the estimate leave room for only the newest pair."""
+    counting_engine.count_chat_text_tokens.side_effect = _twice_the_estimate
+    history = _turns(4)  # 100 tokens by the estimate, 200 by the engine
+    assert prompt_history(history, "", max_tokens=450) == history[2:]
+
+
+def test_the_engine_ratio_sizes_what_the_summary_leaves_to_recent_turns(
+    counting_engine: MagicMock,
+) -> None:
+    counting_engine.count_chat_text_tokens.side_effect = _twice_the_estimate
+    history = _turns(4)
+    summary = "s" * 300
+    reserved = 2 * (fallback_tokens(SUMMARY_REQUEST) + fallback_tokens(summary))
+    out = prompt_history(history, summary, max_tokens=reserved + 450)
+    assert out == [*summary_messages(summary), *history[2:]]
+
+
+def test_the_engine_ratio_decides_when_the_summary_is_dropped(
+    counting_engine: MagicMock,
+) -> None:
+    counting_engine.count_chat_text_tokens.side_effect = _twice_the_estimate
+    history = _turns(4)
+    out = prompt_history(history, "s" * 300, max_tokens=450)
+    assert out == history[2:]
+
+
+def test_a_prompt_that_exactly_fills_the_budget_keeps_its_summary(
+    counting_engine: MagicMock,
+) -> None:
+    counting_engine.count_chat_text_tokens.return_value = None
+    history = _turns(2, size=30)  # 10 tokens each
+    summary = "s" * 30
+    pair_cost = fallback_tokens(SUMMARY_REQUEST) + fallback_tokens(summary)
+    out = prompt_history(history, summary, max_tokens=pair_cost + 20)
+    assert out == [*summary_messages(summary), *history]
+
+
+def test_one_spare_token_buys_the_summary_by_dropping_the_turns_that_cost(
+    counting_engine: MagicMock,
+) -> None:
+    """The turns that cost one token each go, so the empty ones and the summary fit."""
+    counting_engine.count_chat_text_tokens.return_value = None
+    history = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+        *({"role": "user" if i % 2 == 0 else "assistant", "content": ""} for i in range(4)),
+    ]
+    summary = "s" * 30
+    pair_cost = fallback_tokens(SUMMARY_REQUEST) + fallback_tokens(summary)
+    out = prompt_history(history, summary, max_tokens=pair_cost + 1)
+    assert out == [*summary_messages(summary), *history[2:]]

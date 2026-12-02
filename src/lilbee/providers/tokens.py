@@ -7,10 +7,11 @@ import logging
 import math
 import threading
 import weakref
-from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from cachetools import LRUCache
 
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
@@ -71,26 +72,21 @@ class _TokenCache:
     """
 
     def __init__(self, size: int = _CACHE_SIZE) -> None:
-        self._size = size
-        self._entries: OrderedDict[tuple[str, str], tuple[weakref.ref[LLMProvider], int]] = (
-            OrderedDict()
+        self._entries: LRUCache[tuple[str, str], tuple[weakref.ref[LLMProvider], int]] = LRUCache(
+            maxsize=size
         )
         self._lock = threading.Lock()
 
     def get(self, key: tuple[str, str], provider: LLMProvider) -> int | None:
         with self._lock:
             entry = self._entries.get(key)
-            if entry is None or entry[0]() is not provider:
-                return None
-            self._entries.move_to_end(key)
-            return entry[1]
+        if entry is None or entry[0]() is not provider:
+            return None
+        return entry[1]
 
     def put(self, key: tuple[str, str], provider: LLMProvider, tokens: int) -> None:
         with self._lock:
             self._entries[key] = (weakref.ref(provider), tokens)
-            self._entries.move_to_end(key)
-            while len(self._entries) > self._size:
-                self._entries.popitem(last=False)
 
     def clear(self) -> None:
         with self._lock:

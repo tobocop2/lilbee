@@ -264,6 +264,24 @@ def test_an_empty_reply_keeps_the_previous_notes() -> None:
     assert result.summary == "earlier: the oil spec"
 
 
+def test_notes_that_exactly_fill_the_cap_are_not_compressed() -> None:
+    cfg.chat_n_ctx_target = 2048
+    cap = summary_cap(2048)
+    provider = _provider("compressed")
+    result = _searcher(provider).summarize_history([], "x" * (cap * 3))
+    provider.chat.assert_not_called()
+    assert result.summary == "x" * (cap * 3)
+
+
+def test_notes_one_token_over_the_cap_are_compressed_once() -> None:
+    cfg.chat_n_ctx_target = 2048
+    cap = summary_cap(2048)
+    provider = _provider("compressed")
+    result = _searcher(provider).summarize_history([], "x" * (cap * 3 + 1))
+    assert provider.chat.call_count == 1
+    assert result.summary == "compressed"
+
+
 def test_nothing_to_summarize_makes_no_call() -> None:
     provider = _provider()
     cfg.chat_n_ctx_target = 8192

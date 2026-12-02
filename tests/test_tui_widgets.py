@@ -320,6 +320,22 @@ class TestAssistantMessageAsync:
                 last_call_text = mock_update.call_args_list[-1].args[0]
                 assert last_call_text.plain == "a b c "
 
+    async def test_finish_titles_the_reasoning_with_the_count_of_its_joined_parts(self) -> None:
+        """Six parts of two bytes join to twelve bytes, which is four tokens."""
+        from lilbee.cli.tui import messages as tui_messages
+
+        app = _MsgApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            am = app._am
+            for _ in range(6):
+                am.append_reasoning("xx")
+            am.finish()
+            assert am._reasoning_widget is not None
+            assert am._reasoning_widget.title == tui_messages.CHAT_REASONING_FINISHED.format(
+                tokens=4
+            )
+
     async def test_reasoning_with_markup_chars_does_not_crash(self) -> None:
         """Reasoning that quotes code with console-markup chars (e.g. ``[/]`` or an
         unbalanced ``[bold]``) must render literally; passing the raw string to a
