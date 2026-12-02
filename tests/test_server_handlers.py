@@ -19,7 +19,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode, OcrMode
 from lilbee.data.ingest import SyncResult
 from lilbee.data.store import FailedPage, SearchChunk
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import ProviderError, ProviderErrorKind, ReasoningDelta
 from lilbee.retrieval.query.searcher import RagContext, SearchReport
 from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import OcrBackendUsed, SseErrorCode
@@ -1054,7 +1054,7 @@ class TestAskStream:
         monkeypatch.setattr(cfg, "show_reasoning", True)
         cited = _SAMPLE_CHUNK.model_copy(update={"source": "real.md", "chunk_index": 0})
         mock_svc.searcher.build_rag_context.return_value = RagContext([cited], [])
-        mock_svc.provider.chat.return_value = iter(["<think>pondering</think>", "answer [1]"])
+        mock_svc.provider.chat.return_value = iter([ReasoningDelta("pondering"), "answer [1]"])
         events = [e async for e in handlers.ask_stream("question")]
         reasoning_text = "".join(
             json.loads(e.split("data: ")[1].strip())["token"]
@@ -1219,6 +1219,33 @@ class TestAskStream:
         token_events = [e for e in non_empty if e.startswith("event: token")]
         assert len(token_events) == 1
         assert "answer" in token_events[0]
+
+
+def _canonical_thinking_stream(thoughts):
+    """Return an async iterator of one thinking block and no answer text."""
+    from lilbee.server.chat_dispatch.canonical import (
+        ContentBlockDelta,
+        ContentBlockStart,
+        ContentBlockStop,
+        MessageStart,
+        MessageStop,
+        ThinkingBlock,
+        ThinkingDelta,
+    )
+
+    events = [
+        MessageStart(id="msg_test", model=cfg.chat_model),
+        ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+        *(ContentBlockDelta(index=0, delta=ThinkingDelta(text=t)) for t in thoughts),
+        ContentBlockStop(index=0),
+        MessageStop(),
+    ]
+
+    async def _gen():
+        for ev in events:
+            yield ev
+
+    return _gen()
 
 
 def _canonical_text_stream(texts):
@@ -1564,7 +1591,7 @@ class TestChat:
             CanonicalResponse,
             CanonicalUsage,
             StopReason,
-            TextBlock,
+            ThinkingBlock,
         )
 
         monkeypatch.setattr(
@@ -1573,7 +1600,7 @@ class TestChat:
             lambda req: CanonicalResponse(
                 id="msg_test",
                 model=req.model,
-                content=[TextBlock(text="<think>a long chain of thought</think>")],
+                content=[ThinkingBlock(thinking="a long chain of thought")],
                 stop_reason=StopReason.MAX_TOKENS,
                 usage=CanonicalUsage(input_tokens=0, output_tokens=0),
             ),
@@ -1610,19 +1637,21 @@ class TestChatTurnFields:
         monkeypatch.setattr(_rag_h, "_persist_summary", lambda *args: None)
 
     @staticmethod
-    def _answering(monkeypatch, text):
+    def _answering(monkeypatch, text, thinking=""):
         from lilbee.server.chat_dispatch.canonical import (
             CanonicalResponse,
             CanonicalUsage,
             StopReason,
             TextBlock,
+            ThinkingBlock,
         )
 
         def _dispatch(req):
+            thought = [ThinkingBlock(thinking=thinking)] if thinking else []
             return CanonicalResponse(
                 id="msg_test",
                 model=req.model,
-                content=[TextBlock(text=text)],
+                content=[*thought, TextBlock(text=text)],
                 stop_reason=StopReason.END_TURN,
                 usage=CanonicalUsage(input_tokens=0, output_tokens=0),
             )
@@ -1652,13 +1681,19 @@ class TestChatTurnFields:
         await handlers.chat("q", history, top_k=0)
         assert mock_svc.searcher.direct_messages.call_args.args == ("q", history)
 
-    async def test_shown_reasoning_stays_in_the_answer(self, mock_svc, monkeypatch):
-        text = "<think>plan</think>done"
-        self._answering(monkeypatch, text)
+    async def test_shown_reasoning_leads_the_answer_as_plain_text(self, mock_svc, monkeypatch):
+        self._answering(monkeypatch, "done", thinking="plan")
         monkeypatch.setattr(cfg, "show_reasoning", True)
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
         result = await handlers.chat("q", [])
-        assert result.answer == text
+        assert result.answer == "plan\n\ndone"
+
+    async def test_hidden_reasoning_stays_out_of_the_answer(self, mock_svc, monkeypatch):
+        self._answering(monkeypatch, "done", thinking="plan")
+        monkeypatch.setattr(cfg, "show_reasoning", False)
+        mock_svc.searcher.build_rag_context.return_value = _rag_return()
+        result = await handlers.chat("q", [])
+        assert result.answer == "done"
 
     async def test_memory_extraction_gets_the_question_and_the_answer(self, mock_svc, monkeypatch):
         self._answering(monkeypatch, "ok")
@@ -1752,7 +1787,7 @@ class TestChatStream:
         monkeypatch.setattr(
             _rag_h,
             "dispatch_chat_stream",
-            lambda req: _canonical_text_stream(["<think>", "endless reasoning", "</think>"]),
+            lambda req: _canonical_thinking_stream(["endless reasoning"]),
         )
         events = [e async for e in handlers.chat_stream("q", [])]
         token_events = [e for e in events if e and e.startswith("event: token")]
@@ -6420,7 +6455,7 @@ class TestReasoningCapHandling:
             cfg.max_reasoning_chars = 512
 
             mock_provider = MagicMock()
-            long_reasoning = "<think>" + ("x " * 400) + "</think>not reached"
+            long_reasoning = ReasoningDelta("x " * 400)
             mock_provider.chat.side_effect = [iter([long_reasoning]), iter(["final ", "answer."])]
 
             queue: asyncio.Queue[str | None] = asyncio.Queue()
@@ -6458,7 +6493,7 @@ class TestReasoningCapHandling:
             cfg.max_reasoning_chars = 64_000
 
             mock_provider = MagicMock()
-            mock_provider.chat.return_value = iter(["<think>brief</think>", "the ", "answer"])
+            mock_provider.chat.return_value = iter([ReasoningDelta("brief"), "the ", "answer"])
 
             queue: asyncio.Queue[str | None] = asyncio.Queue()
             cancel = threading.Event()
@@ -6494,10 +6529,8 @@ class TestReasoningCapHandling:
             mock_provider = MagicMock()
 
             def first_pass():
-                yield "<think>"
                 for _ in range(400):
-                    yield "x "
-                yield "</think>"
+                    yield ReasoningDelta("x ")
 
             mock_provider.chat.return_value = first_pass()
 
@@ -6531,7 +6564,7 @@ class TestReasoningCapHandling:
             cfg.max_reasoning_chars = 512
             cancel = threading.Event()
             mock_provider = MagicMock()
-            long_reasoning = "<think>" + ("x " * 400) + "</think>"
+            long_reasoning = ReasoningDelta("x " * 400)
 
             def second_pass():
                 yield "first chunk "

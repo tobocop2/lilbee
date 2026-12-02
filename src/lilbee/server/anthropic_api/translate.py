@@ -9,13 +9,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from lilbee.core.config.enums import ReasoningMode
-from lilbee.retrieval.reasoning import (
-    PseudoThinkingNormalizer,
-    StreamToken,
-    TagParser,
-    normalize_pseudo_thinking,
-    split_reasoning,
-)
+from lilbee.providers.reasoning import SplitItem, ThinkTagSplitter, split_think_tags
 from lilbee.server.anthropic_api.models import (
     _THINKING_DISABLED,
     AnthropicEventType,
@@ -52,9 +46,13 @@ from lilbee.server.chat_dispatch.canonical import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     ToolResultBlock,
     ToolUseBlock,
     require_content_beside_images,
+    text_of,
+    thinking_parts_of,
 )
 
 _TOOL_CHOICE_NAME_REQUIRED = 'tool_choice type "tool" requires a name.'
@@ -287,25 +285,24 @@ def canonical_to_messages_response(
 ) -> MessagesResponse:
     """Translate a canonical chat response to the Anthropic message shape.
 
-    lilbee carries a reasoning model's thinking inline as ``<think>...</think>``;
-    SEPARATE reports it as a leading ``thinking`` block so clients render a
-    clean answer. INLINE folds it into the answer text with the markers
-    stripped, for clients that never render thinking blocks. OFF drops it: the
-    caller asked for no thinking, and a template that ignores the request still
-    thinks, so the block would contradict the answer the caller asked for. OFF
-    also drops a reply-initial pseudo-thinking block a model emits as plain text.
+    The canonical response keeps a reasoning model's thinking as blocks;
+    SEPARATE reports each as a leading ``thinking`` block so clients render a
+    clean answer. INLINE folds them into the answer text, for clients that never
+    render thinking blocks. OFF drops them: the caller asked for no thinking, and
+    a template that ignores the request still thinks, so the block would
+    contradict the answer the caller asked for. OFF also drops a reply-initial
+    pseudo-thinking block a model emits as plain text.
     """
-    text = "".join(b.text for b in resp.content if isinstance(b, TextBlock))
+    reasoning = thinking_parts_of(resp.content)
+    answer = text_of(resp.content)
     if mode is ReasoningMode.OFF:
-        text = normalize_pseudo_thinking(text)
-    reasoning, answer = split_reasoning(text)
+        _, answer = split_think_tags(answer, pseudo=True)
     if mode is ReasoningMode.INLINE and reasoning:
-        answer = f"{reasoning}\n\n{answer}" if answer else reasoning
+        joined = "".join(reasoning)
+        answer = f"{joined}\n\n{answer}" if answer else joined
     if mode is not ReasoningMode.SEPARATE:
-        reasoning = ""
-    content: list[dict[str, Any]] = []
-    if reasoning:
-        content.append({"type": "thinking", "thinking": reasoning})
+        reasoning = []
+    content: list[dict[str, Any]] = [{"type": "thinking", "thinking": part} for part in reasoning]
     tool_uses = [b for b in resp.content if isinstance(b, ToolUseBlock)]
     if answer or not (reasoning or tool_uses):
         content.append({"type": "text", "text": answer})
@@ -328,26 +325,26 @@ def canonical_to_messages_response(
 class _AnthropicStreamMapper:
     """Per-stream state for the canonical-to-Anthropic event converter.
 
-    lilbee streams reasoning inline as ``<think>`` text, and Anthropic's wire
-    format wants thinking and answer text in separate indexed blocks; the
-    mapper re-blocks the stream, closing the open block whenever the token
-    kind (thinking / text / tool_use) changes.
+    The canonical stream carries thinking and answer text in separate blocks, and
+    Anthropic's wire format wants them in separate indexed blocks; the mapper
+    closes the open block whenever the token kind (thinking / text / tool_use)
+    changes.
 
-    INLINE routes reasoning into the text block instead, and OFF drops it: a
-    parser built with ``show=False`` reports reasoning tokens with empty
-    content, which never opens a block or emits a delta. OFF also rewrites a
-    reply-initial pseudo-thinking tag to the ``<think>`` tags before parsing,
-    so a planning block a model emits as plain text is dropped too.
+    INLINE routes reasoning into the text block instead, and OFF drops it, so a
+    dropped delta never opens a block. OFF also drops a reply-initial
+    pseudo-thinking tag a model emits as plain text, through the same splitter
+    the engine boundary uses.
     """
 
     def __init__(self, *, mode: ReasoningMode = ReasoningMode.SEPARATE) -> None:
-        self._reasoning = TagParser(show=mode is not ReasoningMode.OFF)
-        self._pseudo: PseudoThinkingNormalizer | None = (
-            PseudoThinkingNormalizer() if mode is ReasoningMode.OFF else None
+        self._mode = mode
+        self._pseudo: ThinkTagSplitter | None = (
+            ThinkTagSplitter(pseudo=True) if mode is ReasoningMode.OFF else None
         )
         self._inline = mode is ReasoningMode.INLINE
         self._next_index = 0
         self._open: _BlockKind | None = None
+        self._in_thinking = False
 
     def _close_open(self) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
         if self._open is None:
@@ -381,28 +378,33 @@ class _AnthropicStreamMapper:
         self._next_index += 1
         return events
 
-    def _text_events(
-        self, tokens: list[StreamToken]
+    def _delta_events(
+        self, kind: _BlockKind, text: str
     ) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
+        if not text:
+            return []
+        events = self._ensure_block(kind)
+        delta = (
+            {"type": "thinking_delta", "thinking": text}
+            if kind is _BlockKind.THINKING
+            else {"type": "text_delta", "text": text}
+        )
+        events.append(
+            (
+                AnthropicEventType.CONTENT_BLOCK_DELTA,
+                {"type": "content_block_delta", "index": self._next_index - 1, "delta": delta},
+            )
+        )
+        return events
+
+    def _answer_events(
+        self, items: list[SplitItem]
+    ) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
+        """Events for the answer text among *items*; the reasoning among them is dropped."""
         events: list[tuple[AnthropicEventType, dict[str, Any]]] = []
-        for token in tokens:
-            if not token.content:
-                continue
-            thinking = token.is_reasoning and not self._inline
-            kind = _BlockKind.THINKING if thinking else _BlockKind.TEXT
-            events.extend(self._ensure_block(kind))
-            index = self._next_index - 1
-            delta = (
-                {"type": "thinking_delta", "thinking": token.content}
-                if thinking
-                else {"type": "text_delta", "text": token.content}
-            )
-            events.append(
-                (
-                    AnthropicEventType.CONTENT_BLOCK_DELTA,
-                    {"type": "content_block_delta", "index": index, "delta": delta},
-                )
-            )
+        for item in items:
+            if isinstance(item, str):
+                events.extend(self._delta_events(_BlockKind.TEXT, item))
         return events
 
     def block_start(
@@ -448,16 +450,21 @@ class _AnthropicStreamMapper:
             return events
         # Text blocks open lazily on the first delta so an empty block never
         # emits a start/stop pair.
+        self._in_thinking = isinstance(event.block, ThinkingBlock)
         return []
 
     def block_delta(
         self, event: ContentBlockDelta
     ) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
+        if isinstance(event.delta, ThinkingDelta):
+            if self._mode is ReasoningMode.OFF:
+                return []
+            kind = _BlockKind.THINKING if self._mode is ReasoningMode.SEPARATE else _BlockKind.TEXT
+            return self._delta_events(kind, event.delta.text)
         if isinstance(event.delta, TextDelta):
-            text = event.delta.text
-            if self._pseudo is not None:
-                text = self._pseudo.feed(text)
-            return self._text_events(self._reasoning.feed(text))
+            if self._pseudo is None:
+                return self._delta_events(_BlockKind.TEXT, event.delta.text)
+            return self._answer_events(self._pseudo.feed(event.delta.text))
         if self._open is not _BlockKind.TOOL:
             # A tool delta for a block that never started is a provider quirk,
             # not a stream error; dropping beats crashing the stream.
@@ -476,14 +483,52 @@ class _AnthropicStreamMapper:
             )
         ]
 
+    def events_for(
+        self, event: CanonicalStreamEvent
+    ) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
+        """The block events one canonical event adds; a message delta closes the open block."""
+        if isinstance(event, ContentBlockStart):
+            return self.block_start(event)
+        if isinstance(event, ContentBlockDelta):
+            return self.block_delta(event)
+        if isinstance(event, ContentBlockStop):
+            return self.block_stop()
+        if isinstance(event, MessageDelta):
+            return self.close()
+        return []
+
+    def close(self) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
+        """Close the block still open at the end of the message."""
+        return self._close_open()
+
     def block_stop(self) -> list[tuple[AnthropicEventType, dict[str, Any]]]:
-        tokens = self._reasoning.feed(self._pseudo.flush()) if self._pseudo is not None else []
-        remaining = self._reasoning.flush()
-        if remaining is not None:
-            tokens.append(remaining)
-        events = self._text_events(tokens)
+        if self._inline and self._in_thinking:
+            # INLINE shows the thinking as text: the answer continues the same block.
+            self._in_thinking = False
+            return []
+        events = self._answer_events(self._pseudo.finish()) if self._pseudo is not None else []
         events.extend(self._close_open())
         return events
+
+
+def _message_delta_event(event: MessageDelta) -> tuple[AnthropicEventType, dict[str, Any]]:
+    usage = event.usage or CanonicalUsage(input_tokens=0, output_tokens=0)
+    return (
+        AnthropicEventType.MESSAGE_DELTA,
+        {
+            "type": "message_delta",
+            "delta": {
+                "stop_reason": str(event.stop_reason or StopReason.END_TURN),
+                "stop_sequence": None,
+            },
+            "usage": {
+                "input_tokens": usage.uncached_input_tokens,
+                "output_tokens": usage.output_tokens,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": usage.cached_input_tokens,
+            },
+        },
+    )
 
 
 async def canonical_stream_to_anthropic_events(
@@ -520,34 +565,13 @@ async def canonical_stream_to_anthropic_events(
         },
     )
     async for event in events:
-        if isinstance(event, ContentBlockStart):
-            for out in mapper.block_start(event):
-                yield out
-        elif isinstance(event, ContentBlockDelta):
-            for out in mapper.block_delta(event):
-                yield out
-        elif isinstance(event, ContentBlockStop):
-            for out in mapper.block_stop():
-                yield out
-        elif isinstance(event, MessageDelta):
-            usage = event.usage or CanonicalUsage(input_tokens=0, output_tokens=0)
-            yield (
-                AnthropicEventType.MESSAGE_DELTA,
-                {
-                    "type": "message_delta",
-                    "delta": {
-                        "stop_reason": str(event.stop_reason or StopReason.END_TURN),
-                        "stop_sequence": None,
-                    },
-                    "usage": {
-                        "input_tokens": usage.uncached_input_tokens,
-                        "output_tokens": usage.output_tokens,
-                        "cache_creation_input_tokens": 0,
-                        "cache_read_input_tokens": usage.cached_input_tokens,
-                    },
-                },
-            )
-        # MessageStart and MessageStop match no branch. The Anthropic message_start is
+        for out in mapper.events_for(event):
+            yield out
+        if isinstance(event, MessageDelta):
+            yield _message_delta_event(event)
+        # MessageStart and MessageStop add no event. The Anthropic message_start is
         # emitted eagerly above (it needs no canonical data), and message_stop follows
         # the loop so it stays last even if the provider never sends one.
+    for out in mapper.close():
+        yield out
     yield (AnthropicEventType.MESSAGE_STOP, {"type": "message_stop"})

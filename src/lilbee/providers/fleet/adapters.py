@@ -68,8 +68,8 @@ ROLE_SPECS: dict[WorkerRole, RoleServerSpec] = {
         # tool-call syntax into structured message.tool_calls.
         # --reasoning-format deepseek makes the server parse every model's native
         # reasoning dialect (<think>, gpt-oss harmony, ...) into reasoning_content;
-        # the chat client re-inlines it as <think> so downstream parsing stays
-        # format-agnostic and control tokens never leak into answers.
+        # the chat client keeps it as reasoning parts, apart from the answer, so
+        # control tokens never leak into answers.
         # --no-prefill-assistant keeps a trailing assistant message a finished turn:
         # by default the server continues its text instead of answering, and rejects
         # two trailing assistant messages with a 400. Agents compacting their history

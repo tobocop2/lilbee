@@ -13,6 +13,7 @@ from lilbee.app.services import set_services
 from lilbee.providers.base import (
     ChatResult,
     FinishReason,
+    ReasoningDelta,
     StreamFinish,
     TokenUsage,
     ToolCall,
@@ -35,6 +36,8 @@ from lilbee.server.chat_dispatch.canonical import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     TokenCountAccuracy,
     ToolResultBlock,
     ToolUseBlock,
@@ -117,6 +120,33 @@ class TestDispatchChat:
         assert resp.content == [TextBlock(text="hello")]
         assert resp.stop_reason == StopReason.END_TURN
         assert resp.id.startswith("msg_")
+
+    def test_reasoning_parts_become_thinking_blocks_ahead_of_the_text(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.chat.return_value = ChatResult(
+            text="hello",
+            tool_calls=(),
+            finish_reason=FinishReason.STOP,
+            reasoning=("first", "", "second"),
+        )
+        resp = dispatch_chat(_req())
+        assert resp.content == [
+            ThinkingBlock(thinking="first"),
+            ThinkingBlock(thinking="second"),
+            TextBlock(text="hello"),
+        ]
+
+    def test_usage_carries_the_reasoning_token_count(self, services_with_model) -> None:
+        services_with_model.provider.chat.return_value = ChatResult(
+            text="hello",
+            tool_calls=(),
+            finish_reason=FinishReason.STOP,
+            usage=TokenUsage(prompt_tokens=8, completion_tokens=20, reasoning_tokens=12),
+        )
+        resp = dispatch_chat(_req())
+        assert resp.usage.reasoning_tokens == 12
+        assert resp.usage.output_tokens == 20
 
     def test_tool_calls_force_tool_use_even_when_the_provider_says_stop(
         self, services_with_model
@@ -664,6 +694,47 @@ class TestDispatchChatStream:
         assert events[5].stop_reason == StopReason.END_TURN
         assert isinstance(events[-1], MessageStop)
         assert stream.closed is True
+
+    async def test_reasoning_deltas_open_a_thinking_block_before_the_text_block(
+        self, services_with_model
+    ) -> None:
+        stream = _FakeStream([ReasoningDelta("pl"), ReasoningDelta("an"), "answer"])
+        services_with_model.provider.chat.return_value = stream
+        events = await self._drain(dispatch_chat_stream(_req()))
+        starts = [e for e in events if isinstance(e, ContentBlockStart)]
+        assert [(e.index, type(e.block)) for e in starts] == [(0, ThinkingBlock), (1, TextBlock)]
+        deltas = [e for e in events if isinstance(e, ContentBlockDelta)]
+        assert [(e.index, e.delta) for e in deltas] == [
+            (0, ThinkingDelta(text="pl")),
+            (0, ThinkingDelta(text="an")),
+            (1, TextDelta(text="answer")),
+        ]
+        stops = [e.index for e in events if isinstance(e, ContentBlockStop)]
+        assert stops == [0, 1]
+
+    async def test_text_then_reasoning_then_text_opens_three_blocks(
+        self, services_with_model
+    ) -> None:
+        stream = _FakeStream(["a", ReasoningDelta("b"), "c"])
+        services_with_model.provider.chat.return_value = stream
+        events = await self._drain(dispatch_chat_stream(_req()))
+        starts = [e for e in events if isinstance(e, ContentBlockStart)]
+        assert [(e.index, type(e.block)) for e in starts] == [
+            (0, TextBlock),
+            (1, ThinkingBlock),
+            (2, TextBlock),
+        ]
+
+    async def test_stream_usage_frame_carries_reasoning_tokens(self, services_with_model) -> None:
+        stream = _FakeStream(
+            ["hi", TokenUsage(prompt_tokens=8, completion_tokens=20, reasoning_tokens=12)]
+        )
+        services_with_model.provider.chat.return_value = stream
+        events = await self._drain(dispatch_chat_stream(_req()))
+        msg_delta = next(e for e in events if isinstance(e, MessageDelta))
+        assert msg_delta.usage == CanonicalUsage(
+            input_tokens=8, output_tokens=20, reasoning_tokens=12
+        )
 
     async def test_stream_usage_frame_attaches_to_message_delta(self, services_with_model) -> None:
         """A trailing TokenUsage frame becomes the closing MessageDelta usage. (F4)"""
@@ -1368,3 +1439,26 @@ class TestCountRequestTokens:
             "read it",
         ):
             assert piece in counted
+
+
+class TestThinkingBlocksInTheEstimate:
+    """A thinking block carries no text of its own into the counted prompt."""
+
+    def test_a_thinking_block_adds_an_empty_piece_to_the_counted_text(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError
+        req = _req(
+            messages=[
+                CanonicalMessage(role="user", content=[TextBlock(text="hi")]),
+                CanonicalMessage(
+                    role="assistant",
+                    content=[ThinkingBlock(thinking="secret " * 50), TextBlock(text="ok")],
+                ),
+            ]
+        )
+
+        count_request_tokens(req, canonical_model="vendor/model::Q4")
+
+        counted = services_with_model.provider.estimate_chat_tokens.call_args.args[0]
+        assert counted == "\nhi\n\nok"

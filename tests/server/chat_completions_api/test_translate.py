@@ -36,6 +36,8 @@ from lilbee.server.chat_dispatch.canonical import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     ToolResultBlock,
     ToolUseBlock,
     ToolUseDelta,
@@ -768,20 +770,20 @@ async def _async_iter(items: list[CanonicalStreamEvent]) -> AsyncIterator[Canoni
 
 
 class TestReasoningLeavesContentClean:
-    """Reasoning models wrap thinking in <think>; agents on /v1 must never see it."""
+    """Reasoning models keep thinking in its own blocks; agents on /v1 never see it as content."""
 
-    def _resp(self, text: str) -> CanonicalResponse:
+    def _resp(self, text: str, *thinking: str) -> CanonicalResponse:
         return CanonicalResponse(
             id="msg_abc",
             model="m",
-            content=[TextBlock(text=text)],
+            content=[*(ThinkingBlock(thinking=t) for t in thinking), TextBlock(text=text)],
             stop_reason=StopReason.END_TURN,
             usage=CanonicalUsage(input_tokens=0, output_tokens=0),
         )
 
-    def test_think_block_moves_to_reasoning_content(self) -> None:
+    def test_thinking_block_moves_to_reasoning_content(self) -> None:
         body = canonical_to_completions_response(
-            self._resp("<think>weighing options</think>The answer is 4."),
+            self._resp("The answer is 4.", "weighing options"),
             response_id=_RESPONSE_ID,
         )
         message = body.choices[0].message
@@ -796,23 +798,39 @@ class TestReasoningLeavesContentClean:
         assert message.content == "just an answer"
         assert message.reasoning_content is None
 
-    def test_unterminated_think_block_is_all_reasoning(self) -> None:
-        # A model that spends its whole budget thinking must not dump the raw tag.
+    def test_a_turn_with_only_thinking_has_no_content(self) -> None:
+        # A model that spends its whole budget thinking has reasoning and no answer.
         body = canonical_to_completions_response(
-            self._resp("<think>still thinking"), response_id=_RESPONSE_ID
+            self._resp("", "still thinking"), response_id=_RESPONSE_ID
         )
         message = body.choices[0].message
         assert message.reasoning_content == "still thinking"
         assert not message.content
 
+    def test_two_thinking_parts_join_with_no_separator_as_the_stream_does(self) -> None:
+        body = canonical_to_completions_response(
+            self._resp("done", "first", "second"), response_id=_RESPONSE_ID
+        )
+        assert body.choices[0].message.reasoning_content == "firstsecond"
+
 
 class TestReasoningStreamSplitsDeltas:
-    async def _deltas(self, texts: list[str]) -> list[CompletionsStreamDelta]:
-        events: list[CanonicalStreamEvent] = [
-            MessageStart(id="msg_x", model="m"),
-            ContentBlockStart(index=0, block=TextBlock(text="")),
-            *[ContentBlockDelta(index=0, delta=TextDelta(text=t)) for t in texts],
-            ContentBlockStop(index=0),
+    async def _deltas(
+        self, texts: list[str], thoughts: list[str] | None = None
+    ) -> list[CompletionsStreamDelta]:
+        events: list[CanonicalStreamEvent] = [MessageStart(id="msg_x", model="m")]
+        index = 0
+        if thoughts:
+            events += [
+                ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+                *[ContentBlockDelta(index=0, delta=ThinkingDelta(text=t)) for t in thoughts],
+                ContentBlockStop(index=0),
+            ]
+            index = 1
+        events += [
+            ContentBlockStart(index=index, block=TextBlock(text="")),
+            *[ContentBlockDelta(index=index, delta=TextDelta(text=t)) for t in texts],
+            ContentBlockStop(index=index),
             MessageDelta(stop_reason=StopReason.END_TURN),
             MessageStop(),
         ]
@@ -823,21 +841,24 @@ class TestReasoningStreamSplitsDeltas:
         )
         return [c.choices[0].delta for c in chunks if c.choices]
 
-    async def test_streamed_think_tokens_go_to_reasoning_content(self) -> None:
-        deltas = await self._deltas(["<think>", "why", "</think>", "hi"])
+    async def test_streamed_thinking_goes_to_reasoning_content(self) -> None:
+        deltas = await self._deltas(["hi"], ["why"])
         content = "".join(d.content or "" for d in deltas)
         reasoning = "".join(d.reasoning_content or "" for d in deltas)
         assert content == "hi"
         assert reasoning == "why"
 
-    async def test_think_tag_split_across_deltas_is_not_leaked(self) -> None:
-        # The open tag arrives in pieces; a naive per-delta check would emit "<thi".
-        deltas = await self._deltas(["<thi", "nk>", "hm", "</th", "ink>", "done"])
+    async def test_thinking_deltas_split_anywhere_join_back_whole(self) -> None:
+        deltas = await self._deltas(["done"], ["h", "m"])
         content = "".join(d.content or "" for d in deltas)
         reasoning = "".join(d.reasoning_content or "" for d in deltas)
         assert content == "done"
         assert reasoning == "hm"
-        assert "<think" not in content
+
+    async def test_empty_text_and_thinking_deltas_send_nothing(self) -> None:
+        deltas = await self._deltas(["", "x"], [""])
+        assert [d.content for d in deltas if d.content is not None] == ["x"]
+        assert all(d.reasoning_content is None for d in deltas)
 
     async def test_stream_without_reasoning_is_unchanged(self) -> None:
         deltas = await self._deltas(["he", "llo"])
@@ -1271,23 +1292,22 @@ class TestStreamCreatedIsConstant:
 
 
 class TestReasoningModePresentation:
-    """``inline`` streams thinking as content so tag-blind clients see motion --
-    with the tag markers stripped, because a client that ignores
-    reasoning_content renders raw <think> text literally (it did, on camera);
-    ``off`` falls back to the separate split for templates that think anyway."""
+    """``inline`` streams thinking as content so clients that ignore
+    reasoning_content see motion; ``off`` falls back to the separate field
+    for templates that think anyway."""
 
-    def _resp(self, text: str) -> CanonicalResponse:
+    def _resp(self, text: str, *thinking: str) -> CanonicalResponse:
         return CanonicalResponse(
             id="msg_abc",
             model="m",
-            content=[TextBlock(text=text)],
+            content=[*(ThinkingBlock(thinking=t) for t in thinking), TextBlock(text=text)],
             stop_reason=StopReason.END_TURN,
             usage=CanonicalUsage(input_tokens=0, output_tokens=0),
         )
 
-    def test_inline_response_keeps_think_text_in_content_without_tags(self) -> None:
+    def test_inline_response_puts_the_thinking_in_content(self) -> None:
         body = canonical_to_completions_response(
-            self._resp("<think>weighing</think>Answer."),
+            self._resp("Answer.", "weighing"),
             response_id=_RESPONSE_ID,
             mode=ReasoningMode.INLINE,
         )
@@ -1297,7 +1317,7 @@ class TestReasoningModePresentation:
 
     def test_inline_response_with_only_thinking_keeps_the_thinking(self) -> None:
         body = canonical_to_completions_response(
-            self._resp("<think>all thought, no answer</think>"),
+            self._resp("", "all thought, no answer"),
             response_id=_RESPONSE_ID,
             mode=ReasoningMode.INLINE,
         )
@@ -1313,11 +1333,11 @@ class TestReasoningModePresentation:
         assert message.content == "Just the answer."
         assert message.reasoning_content is None
 
-    def test_off_response_still_splits_leaked_thinking(self) -> None:
+    def test_off_response_still_reports_leaked_thinking_separately(self) -> None:
         # A template that ignores enable_thinking still thinks; presentation
         # falls back to the separate split so content stays clean.
         body = canonical_to_completions_response(
-            self._resp("<think>anyway</think>ok"),
+            self._resp("ok", "anyway"),
             response_id=_RESPONSE_ID,
             mode=ReasoningMode.OFF,
         )
@@ -1325,12 +1345,22 @@ class TestReasoningModePresentation:
         assert message.content == "ok"
         assert message.reasoning_content == "anyway"
 
-    async def _inline_deltas(self, texts: list[str]) -> list[CompletionsStreamDelta]:
-        events: list[CanonicalStreamEvent] = [
-            MessageStart(id="msg_x", model="m"),
-            ContentBlockStart(index=0, block=TextBlock(text="")),
-            *[ContentBlockDelta(index=0, delta=TextDelta(text=t)) for t in texts],
-            ContentBlockStop(index=0),
+    async def _inline_deltas(
+        self, texts: list[str], thoughts: list[str] | None = None
+    ) -> list[CompletionsStreamDelta]:
+        events: list[CanonicalStreamEvent] = [MessageStart(id="msg_x", model="m")]
+        index = 0
+        if thoughts:
+            events += [
+                ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+                *[ContentBlockDelta(index=0, delta=ThinkingDelta(text=t)) for t in thoughts],
+                ContentBlockStop(index=0),
+            ]
+            index = 1
+        events += [
+            ContentBlockStart(index=index, block=TextBlock(text="")),
+            *[ContentBlockDelta(index=index, delta=TextDelta(text=t)) for t in texts],
+            ContentBlockStop(index=index),
             MessageDelta(stop_reason=StopReason.END_TURN),
             MessageStop(),
         ]
@@ -1344,22 +1374,19 @@ class TestReasoningModePresentation:
         )
         return [c.choices[0].delta for c in chunks if c.choices]
 
-    async def test_inline_stream_carries_think_text_as_content_without_tags(self) -> None:
-        deltas = await self._inline_deltas(["<think>", "why", "</think>", "hi"])
+    async def test_inline_stream_carries_the_thinking_as_content(self) -> None:
+        deltas = await self._inline_deltas(["hi"], ["why"])
         content = "".join(d.content or "" for d in deltas)
         assert content == "whyhi"
         assert all(d.reasoning_content is None for d in deltas)
 
-    async def test_inline_stream_strips_a_tag_split_across_deltas(self) -> None:
-        # A tag can arrive in pieces; the stateful parse must still drop it
-        # whole rather than leak a fragment like "nk>" into the content.
-        deltas = await self._inline_deltas(["<thi", "nk>", "hm", "</th", "ink>", "ok"])
-        content = "".join(d.content or "" for d in deltas)
-        assert content == "hmok"
+    async def test_inline_stream_keeps_thinking_deltas_in_arrival_order(self) -> None:
+        deltas = await self._inline_deltas(["ok"], ["h", "m"])
+        assert "".join(d.content or "" for d in deltas) == "hmok"
 
-    async def test_inline_stream_flushes_an_unclosed_think_block(self) -> None:
+    async def test_inline_stream_with_only_thinking_delivers_it(self) -> None:
         # A stream cut mid-thought still delivers the thinking it carried.
-        deltas = await self._inline_deltas(["<think>", "partial thought"])
+        deltas = await self._inline_deltas([], ["partial thought"])
         content = "".join(d.content or "" for d in deltas)
         assert content == "partial thought"
 
@@ -1435,3 +1462,48 @@ class TestReasoningRequestField:
                     "reasoning": "loud",
                 }
             )
+
+
+class TestThinkingPartsAndRole:
+    """Two thinking parts join with no separator inline; a thinking-first stream has a role."""
+
+    def test_inline_response_joins_two_thinking_parts_with_no_separator(self) -> None:
+        resp = CanonicalResponse(
+            id="msg_abc",
+            model="m",
+            content=[
+                ThinkingBlock(thinking="a"),
+                ThinkingBlock(thinking="b"),
+                TextBlock(text="answer"),
+            ],
+            stop_reason=StopReason.END_TURN,
+            usage=CanonicalUsage(input_tokens=0, output_tokens=0),
+        )
+        body = canonical_to_completions_response(
+            resp, response_id=_RESPONSE_ID, mode=ReasoningMode.INLINE
+        )
+        assert body.choices[0].message.content == "ab\n\nanswer"
+
+    async def test_a_stream_that_starts_with_thinking_opens_with_the_assistant_role(self) -> None:
+        events: list[CanonicalStreamEvent] = [
+            MessageStart(id="msg_x", model="m"),
+            ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+            ContentBlockDelta(index=0, delta=ThinkingDelta(text="why")),
+            ContentBlockStop(index=0),
+            ContentBlockStart(index=1, block=TextBlock(text="")),
+            ContentBlockDelta(index=1, delta=TextDelta(text="hi")),
+            ContentBlockStop(index=1),
+            MessageDelta(stop_reason=StopReason.END_TURN),
+            MessageStop(),
+        ]
+        chunks = await _drain(
+            canonical_stream_to_completions_chunks(
+                _async_iter(events), model="m", response_id="msg_x"
+            )
+        )
+        deltas = [c.choices[0].delta for c in chunks if c.choices]
+        assert deltas[0].role == "assistant"
+        assert deltas[0].reasoning_content is None
+        assert [d.role for d in deltas if d.role is not None] == ["assistant"]
+        assert [d.reasoning_content for d in deltas if d.reasoning_content] == ["why"]
+        assert [d.content for d in deltas if d.content] == ["hi"]

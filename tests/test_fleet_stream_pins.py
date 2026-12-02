@@ -26,13 +26,12 @@ _MESSAGES = [{"role": "user", "content": "hi"}]
 _PROFILE = LLAMA.request_profile(WorkerRole.CHAT)
 
 
-def _build(handler, *, inline_reasoning: bool = False, on_prefill=None) -> LlamaServerClient:
+def _build(handler, *, on_prefill=None) -> LlamaServerClient:
     client = LlamaServerClient(
         "http://gpu0",
         "m",
         http=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0"),
         async_transport=httpx.MockTransport(handler),
-        inline_reasoning=inline_reasoning,
         on_prefill=on_prefill,
         profile=_PROFILE,
     )
@@ -57,12 +56,10 @@ _REASONING_BODY = _sse(
 )
 
 
-def test_the_abortable_chat_inlines_the_reasoning_of_a_chat_client() -> None:
-    """The abortable site reads the profile's reasoning field and the client's inline flag."""
-    client = _build(
-        lambda request: httpx.Response(200, text=_REASONING_BODY), inline_reasoning=True
-    )
-    assert client.chat_abortable(_MESSAGES) == "<think>hmm </think>4"
+def test_the_abortable_chat_returns_the_content_without_the_reasoning() -> None:
+    """The abortable site reads the profile's reasoning field and returns content only."""
+    client = _build(lambda request: httpx.Response(200, text=_REASONING_BODY))
+    assert client.chat_abortable(_MESSAGES) == "4"
 
 
 def test_the_text_stream_asks_with_a_post() -> None:

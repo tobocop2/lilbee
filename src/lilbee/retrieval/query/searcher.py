@@ -99,11 +99,10 @@ from lilbee.retrieval.query.tokenize import _idf_weights, _tokenize
 from lilbee.retrieval.reasoning import (
     RetrievalNotice,
     StreamToken,
+    answer_text,
     cap_events_as_stream_tokens,
     effective_reasoning_cap,
-    split_reasoning,
     stream_chat_with_cap,
-    strip_reasoning,
 )
 from lilbee.retrieval.rerank_failure import rerank_failure
 
@@ -536,7 +535,7 @@ class Searcher:
         response = self._provider.chat(
             messages, stream=False, options=self._repeatable_options(EXPANSION_MAX_TOKENS)
         )
-        text = strip_reasoning(response.text).strip()
+        text = response.text.strip()
         variants = [_strip_list_marker(line.strip()) for line in text.split("\n") if line.strip()]
         kept = [v for v in variants if v][:count]
         log.info("Query expansion produced %d variants", len(kept))
@@ -633,7 +632,7 @@ class Searcher:
         )
         # Reasoning models front-load deliberation; embedding it instead
         # of the passage would search for the model's thought process.
-        text = strip_reasoning(response.text).strip()
+        text = response.text.strip()
         if not text:
             raise ProviderError(
                 f"The chat model {self._config.chat_model} returned no passage for the "
@@ -977,7 +976,7 @@ class Searcher:
                 stream=False,
                 options=self._repeatable_options(CONDENSE_MAX_TOKENS),
             )
-            rewritten = strip_reasoning(response.text).strip().splitlines()
+            rewritten = response.text.strip().splitlines()
             first_line = rewritten[0].strip() if rewritten else ""
             if first_line:
                 log.info("Condensed follow-up %r -> %r", question, first_line)
@@ -1064,14 +1063,14 @@ class Searcher:
                     temperature=0,
                 ),
             )
-            summary = strip_reasoning(response.text).strip()
+            summary = response.text.strip()
             if summary:
                 return summary
             # The llama-server and Ollama paths honor think=False; elsewhere a
             # reasoning model can leave nothing after the strip. Its reasoning
             # is itself a summary of these turns, so recover it rather than
             # strand them. Non-reasoning models never reach here.
-            reasoning = split_reasoning(response.text).reasoning.strip()
+            reasoning = "\n\n".join(response.reasoning).strip()
             if reasoning:
                 return reasoning
             log.warning("History compaction returned nothing for this batch")
@@ -1719,7 +1718,7 @@ class Searcher:
         except Exception:
             log.debug("LLM intent classification failed; using pattern result", exc_info=True)
             return None
-        parsed = parse_llm_aggregate(strip_reasoning(response.text))
+        parsed = parse_llm_aggregate(response.text)
         if parsed is not None:
             log.info("LLM intent route: %s for %r", parsed.kind.value, question)
         return parsed
@@ -1777,8 +1776,7 @@ class Searcher:
         provider_messages = self._messages_for_provider(messages)
         opts = options if options is not None else self._config.generation_options()
         result = self._provider.chat(provider_messages, options=opts or None)
-        raw = result.text
-        return raw if self._config.show_reasoning else strip_reasoning(raw)
+        return answer_text(result, show_reasoning=self._config.show_reasoning)
 
     def pre_retrieval_answer(self, question: str) -> str | None:
         """The canned answer a grounded turn gives before retrieval runs:
@@ -1851,8 +1849,7 @@ class Searcher:
             result = self._provider.chat(
                 self._messages_for_provider(messages), options=opts or None
             )
-        raw = result.text
-        clean = raw if self._config.show_reasoning else strip_reasoning(raw)
+        clean = answer_text(result, show_reasoning=self._config.show_reasoning)
         # Citations are read off the prose only: a model that echoes its own
         # Sources list would otherwise mark every retrieved file cited.
         return AskResult(

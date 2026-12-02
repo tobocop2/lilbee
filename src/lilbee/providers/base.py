@@ -120,8 +120,8 @@ def filter_options(options: dict[str, Any]) -> dict[str, Any]:
 def aux_options(num_predict: int, **extra: Any) -> dict[str, Any]:
     """Options for an internal call: a cap sized for its answer, with thinking off.
 
-    A thinking model spends a small cap inside <think>, which ``strip_reasoning``
-    then deletes whole, so the call returns nothing.
+    A thinking model spends a small cap on reasoning, which the answer text
+    leaves out, so the call returns nothing.
     """
     return {"num_predict": num_predict, "think": False, **extra}
 
@@ -306,6 +306,8 @@ class TokenUsage:
     completion_tokens: int = 0
     # Prompt tokens the engine served from cache, a subset of prompt_tokens.
     cached_prompt_tokens: int = 0
+    # Completion tokens the engine spent on reasoning, a subset of completion_tokens.
+    reasoning_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -313,15 +315,17 @@ class ChatResult:
     """Structured result from a non-streaming chat call.
 
     ``tool_calls`` is empty for an ordinary text answer; ``text`` is empty when
-    the model returned only tool calls. ``usage`` carries the backend's token
-    counts (zero when unreported). The canonical chat dispatch reads these to
-    build its OpenAI/Anthropic-shaped response.
+    the model returned only tool calls. ``text`` holds the answer only: each
+    reasoning block the model produced is one entry of ``reasoning``, in order.
+    ``usage`` carries the backend's token counts (zero when unreported). The
+    canonical chat dispatch reads these to build its OpenAI/Anthropic-shaped response.
     """
 
     text: str
     tool_calls: tuple[ToolCall, ...]
     finish_reason: FinishReason
     usage: TokenUsage = TokenUsage()
+    reasoning: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -339,6 +343,13 @@ class ToolCallDelta:
 
 
 @dataclass(frozen=True)
+class ReasoningDelta:
+    """One piece of the model's reasoning in a streaming chat call, apart from the answer text."""
+
+    text: str
+
+
+@dataclass(frozen=True)
 class StreamFinish:
     """Terminal frame carrying why a streaming chat call stopped.
 
@@ -351,10 +362,10 @@ class StreamFinish:
     reason: FinishReason
 
 
-ChatStreamItem = str | ToolCallDelta | TokenUsage | StreamFinish
-"""One frame yielded by a streaming chat call: text token, tool-call delta, the
-final token-usage summary, or the finish-reason terminator (each emitted once,
-last, when the backend reports them)."""
+ChatStreamItem = str | ReasoningDelta | ToolCallDelta | TokenUsage | StreamFinish
+"""One frame yielded by a streaming chat call: answer text token, reasoning delta,
+tool-call delta, the final token-usage summary, or the finish-reason terminator
+(each of the last two emitted once, last, when the backend reports them)."""
 
 
 class LLMProvider(Protocol):
@@ -455,7 +466,9 @@ class LLMProvider(Protocol):
         Non-streaming returns a :class:`ChatResult` (assistant text, any
         tool-call frames, and a finish reason). Streaming returns a
         :class:`ClosableIterator` of :data:`ChatStreamItem` (text tokens
-        interleaved with :class:`ToolCallDelta` frames). ``tools`` is the
+        interleaved with :class:`ReasoningDelta` and :class:`ToolCallDelta` frames;
+        reasoning arrives before the answer text it precedes, and the usage frame,
+        with its ``reasoning_tokens``, arrives last). ``tools`` is the
         OpenAI function-tool list; ``tool_choice`` is ``"auto"`` / ``"none"`` /
         ``"required"`` or a ``{"type": "function", ...}`` selector. A model
         that lacks tool support returns an empty ``tool_calls`` / yields no

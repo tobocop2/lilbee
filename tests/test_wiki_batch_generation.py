@@ -402,7 +402,7 @@ class TestGenerateSourceBatchEdgeCases:
 
     def test_empty_response_marks_every_entity_pending(self, stub_embedder, caplog):
         chunks = [_chunk("s.txt", 0, "body")]
-        # strip_reasoning + .strip() produces an empty string.
+        # A whitespace-only reply strips to an empty string.
         provider = _mock_batch_provider("   \n  \n")
         caplog.set_level("WARNING", logger="lilbee.wiki.synthesis")
         pages = generate_source_batch(

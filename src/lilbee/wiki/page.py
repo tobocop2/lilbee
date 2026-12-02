@@ -28,7 +28,6 @@ from lilbee.data.store import (
 )
 from lilbee.providers.base import ChosenSeed, LLMProvider
 from lilbee.providers.tokens import calibrated_cost, fallback_tokens
-from lilbee.retrieval.reasoning import strip_reasoning
 from lilbee.wiki.citations import (
     ParsedCitation,
     extract_body,
@@ -403,7 +402,7 @@ def request_wiki_text(
         log.warning("Model call failed for %s: %s", label, exc)
         stats.record_model_call(str(exc), error_type=type(exc).__name__)
         return None
-    text = strip_reasoning(response.text).strip()
+    text = response.text.strip()
     if not text:
         log.warning("Model call returned an empty response for %s", label)
         stats.record_model_call(EMPTY_RESPONSE)

@@ -240,7 +240,7 @@ def test_chat_server_spec_extracts_reasoning_server_side() -> None:
 
     # The server parses every model's native reasoning dialect (<think>, gpt-oss
     # harmony) into reasoning_content; 'none' would leak raw dialect tokens into
-    # answers. The chat client re-inlines the extracted reasoning as <think>.
+    # answers. The chat client keeps the extracted reasoning as separate parts.
     extra_args = ROLE_SPECS[WorkerRole.CHAT].extra_args
     idx = extra_args.index("--reasoning-format")
     assert extra_args[idx + 1] == "deepseek"
