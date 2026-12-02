@@ -166,6 +166,7 @@ uv run --no-sync python -m nuitka \
     --include-distribution-metadata=spacy \
     --include-distribution-metadata=en_core_web_sm \
     --include-distribution-metadata=catalogue \
+    --include-distribution-metadata=lancedb \
     --include-package-data=lilbee \
     --include-data-dir=plugins/lilbee/skills/lilbee-mcp=lilbee/skills/lilbee_mcp \
     --include-data-dir=packages/lilbee/plugin=lilbee/agent_plugin \

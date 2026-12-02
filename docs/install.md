@@ -86,7 +86,7 @@ Any install channel can run these commands. The install checks that this compute
 
 ## Older CPUs (pre-AVX2)
 
-Intel CPUs before 2013 and AMD CPUs before Zen lack [AVX2](https://en.wikipedia.org/wiki/Advanced_Vector_Extensions#Advanced_Vector_Extensions_2), and the normal build crashes on them at start. The `lilbee-compat` build runs on any x86-64 CPU back to about 2008.
+Intel CPUs before 2013 and AMD CPUs before Zen lack [AVX2](https://en.wikipedia.org/wiki/Advanced_Vector_Extensions#Advanced_Vector_Extensions_2), and the normal build stops on them at start with a message that names AVX2. The `lilbee-compat` build runs on any x86-64 CPU back to about 2008.
 
 |              | Command |
 | ------------ | ------- |
@@ -115,7 +115,7 @@ For an older CPU with an NVIDIA GPU (AVX, 2011+), `lilbee-compat-cuda` is the co
 | **Docker**   | `docker run --rm --gpus all ghcr.io/tobocop2/lilbee:compat-cuda --help` |
 | **Binary**   | [`lilbee-compat-linux-x86_64-cu124`](https://github.com/tobocop2/lilbee/releases/latest) or [`lilbee-compat-windows-x86_64-cu124.exe`](https://github.com/tobocop2/lilbee/releases/latest) |
 
-The crash comes from [lancedb](https://lancedb.github.io/lancedb/)'s AVX2 wheels. The compat build uses a [lancedb fork](https://github.com/tobocop2/lance) that picks instructions at run time. A 👍 on the upstream [lance PR](https://github.com/lance-format/lance/pull/6630) helps it land.
+The limit comes from [lancedb](https://lancedb.github.io/lancedb/)'s AVX2 wheels. The compat build uses a [lancedb fork](https://github.com/tobocop2/lance) that picks instructions at run time. A 👍 on the upstream [lance PR](https://github.com/lance-format/lance/pull/6630) helps it land.
 
 ## On older macOS
 
