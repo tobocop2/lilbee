@@ -11,6 +11,7 @@ from textual.widgets import Label
 from lilbee.cli.tui.task_queue import TaskType
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 
@@ -341,3 +342,55 @@ async def test_taskbar_unmount_stops_idle_interval() -> None:
         assert bar._idle_mode is True
         bar.on_unmount()
         assert bar._interval is None
+
+
+class _BusyAtMountHarness(_Harness):
+    """A harness whose queue already holds an active task when the bar mounts."""
+
+    def compose(self) -> ComposeResult:
+        self.task_bar.queue.enqueue(lambda: None, "busy", TaskType.SYNC.value)
+        self.task_bar.queue.advance(TaskType.SYNC.value)
+        yield TaskBar(id="tbar")
+
+
+def _live_poll_intervals(bar: TaskBar) -> list[float]:
+    return sorted(t._interval for t in bar._timers if t._task is not None)
+
+
+@pytest.mark.asyncio
+async def test_taskbar_busy_at_mount_keeps_one_poll_timer_through_idle() -> None:
+    """Work active at mount leaves one live timer that follows the cadence to idle."""
+    from lilbee.cli.tui.widgets.task_bar import _POLL_INTERVAL_ACTIVE_S, _POLL_INTERVAL_IDLE_S
+
+    app = _BusyAtMountHarness()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        bar = app.query_one(TaskBar)
+        assert _live_poll_intervals(bar) == [_POLL_INTERVAL_ACTIVE_S]
+        assert bar._interval is not None
+        for tid in [t.task_id for t in app.task_bar.queue.active_tasks]:
+            app.task_bar.queue.complete_task(tid)
+        assert await wait_until(pilot, lambda: bar._idle_mode, max_pauses=50, timeout=6.0)
+        assert _live_poll_intervals(bar) == [_POLL_INTERVAL_IDLE_S]
+
+
+@pytest.mark.asyncio
+async def test_taskbar_idle_at_mount_notices_new_work_through_its_own_timer() -> None:
+    """A bar mounted idle picks up new work on its own timer and keeps one timer."""
+    from lilbee.cli.tui.widgets.task_bar import _POLL_INTERVAL_ACTIVE_S, _POLL_INTERVAL_IDLE_S
+
+    app = _Harness()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        bar = app.query_one(TaskBar)
+        assert _live_poll_intervals(bar) == [_POLL_INTERVAL_IDLE_S]
+        ticks_before = bar._tick_count
+        app.task_bar.queue.enqueue(lambda: None, "late", TaskType.SYNC.value)
+        app.task_bar.queue.advance(TaskType.SYNC.value)
+        assert await wait_until(
+            pilot,
+            lambda: _live_poll_intervals(bar) == [_POLL_INTERVAL_ACTIVE_S],
+            max_pauses=50,
+            timeout=6.0,
+        )
+        assert bar._tick_count > ticks_before

@@ -50,6 +50,7 @@ from lilbee.app.ingest import (
     removable_among,
     removable_names,
     remove_documents_durably,
+    temporary_ocr_config,
 )
 from lilbee.app.services import get_services, reset_store
 from lilbee.app.session_export import write_session_markdown
@@ -59,7 +60,7 @@ from lilbee.app.settings_map import SETTINGS_MAP, SettingDef
 from lilbee.app.themes import DARK_THEMES
 from lilbee.app.version import get_version
 from lilbee.cli.tui import messages as msg
-from lilbee.cli.tui.app import LilbeeApp, apply_active_model
+from lilbee.cli.tui.app import LilbeeApp, TypeAheadKey, apply_active_model
 from lilbee.cli.tui.command_registry import (
     ANALYZE_OFF_ARG,
     ANALYZE_REPORT_ARG,
@@ -84,6 +85,7 @@ from lilbee.cli.tui.secret_lines import carries_secret
 from lilbee.cli.tui.thread_safe import call_from_thread, post_from_thread
 from lilbee.cli.tui.widgets.arg_hint import ArgHintLine
 from lilbee.cli.tui.widgets.autocomplete import (
+    OCR_OPTION_COMMANDS,
     PATH_ARG_COMMANDS,
     CompletionOverlay,
     get_completions,
@@ -93,6 +95,7 @@ from lilbee.cli.tui.widgets.autocomplete import (
     path_completion_prefix,
     reads_a_folder,
     reads_models,
+    split_ocr_options,
 )
 from lilbee.cli.tui.widgets.chat_input import ChatInput
 from lilbee.cli.tui.widgets.context_chip import ContextChip
@@ -107,8 +110,8 @@ from lilbee.cli.tui.widgets.slash_command_catalog import SlashCommandCatalog
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.cli.tui.widgets.task_bar_controller import ProgressReporter
-from lilbee.core.config import cfg
-from lilbee.core.config.enums import ChatMode, CrawlRenderMode
+from lilbee.core.config import cfg, validate_ocr_options
+from lilbee.core.config.enums import ChatMode, CrawlRenderMode, OcrMode
 from lilbee.core.config.model import CLEARABLE_MODEL_FIELDS
 from lilbee.core.text import strip_control_characters
 from lilbee.crawler import (
@@ -195,6 +198,8 @@ class _Turn:
     widget: AssistantMessage
     generation: int
     session_id: str | None
+    # The scope chip's value when the question was sent, for a session the answer opens.
+    scope: str
     stop: threading.Event = field(default_factory=threading.Event)
     answer: str = ""
     # The answer's Sources list, kept out of ``answer``.
@@ -314,6 +319,30 @@ def _closest_source(name: str) -> str | None:
 def _whole_path(args: str) -> Path:
     """The whole argument as one path, with surrounding quotes removed and ``~`` expanded."""
     return Path(args.strip().strip('"').strip("'")).expanduser()
+
+
+def _split_ocr_flags(args: str) -> tuple[OcrMode | None, float | None, str]:
+    """Take the leading OCR options off *args*; raise ValueError naming a bad one."""
+    ocr: OcrMode | None = None
+    timeout: float | None = None
+    rest = args.strip()
+    while rest.startswith("--"):
+        flag, _, tail = rest.partition(" ")
+        if flag not in ("--ocr", "--ocr-timeout"):
+            raise ValueError(msg.CMD_OCR_UNKNOWN_OPTION.format(flag=flag))
+        value, _, rest = tail.strip().partition(" ")
+        if not value:
+            raise ValueError(msg.CMD_OCR_NEEDS_VALUE.format(flag=flag))
+        try:
+            if flag == "--ocr":
+                ocr = validate_ocr_options(value, None)
+            else:
+                timeout = float(value)
+                validate_ocr_options(None, timeout)
+        except ValueError as exc:
+            raise ValueError(f"{flag} {value}: {exc}") from exc
+        rest = rest.strip()
+    return ocr, timeout, rest
 
 
 def _parse_add_paths(args: str) -> list[Path]:
@@ -620,7 +649,17 @@ class ChatScreen(Screen[None]):
         typed = self.app.take_type_ahead()
         if typed:
             self._enter_insert_mode()
-            self._chat_input.insert(typed)
+            self._replay_type_ahead(typed)
+
+    def _replay_type_ahead(self, typed: list[str | TypeAheadKey]) -> None:
+        """Apply the keys kept at the gate through the prompt's own edit and submit paths."""
+        for piece in typed:
+            if piece is TypeAheadKey.BACKSPACE:
+                self._chat_input.action_delete_left()
+            elif piece is TypeAheadKey.ENTER:
+                self._submit_draft(self._chat_input, self._chat_input.text)
+            else:
+                self._chat_input.insert(piece)
 
     def _embedding_ready(self) -> bool:
         """Quick check if the embedding model resolves (no network calls)."""
@@ -912,12 +951,31 @@ class ChatScreen(Screen[None]):
             self._model_switch_queued = False
             self.apply_model_change()
 
+    def _read_add_args(self, args: str) -> tuple[OcrMode | None, float | None, str] | None:
+        """Split the OCR options off ``/add`` arguments; notify and return None when unusable."""
+        try:
+            ocr, ocr_timeout, rest = _split_ocr_flags(args)
+        except ValueError as exc:
+            self.notify(str(exc), severity="error")
+            return None
+        if not rest:
+            self.notify(msg.CMD_ADD_USAGE, severity="error")
+            return None
+        if is_url(rest) and (ocr is not None or ocr_timeout is not None):
+            self.notify(msg.CMD_OCR_ON_URL, severity="error")
+            return None
+        return ocr, ocr_timeout, rest
+
     def _cmd_add(self, args: str) -> None:
         from lilbee.app.ingest import source_label_taken
         from lilbee.core.system import disk_path
 
         if not args:
             return
+        parsed = self._read_add_args(args)
+        if parsed is None:
+            return
+        ocr, ocr_timeout, args = parsed
         if self._sync_work_live():
             self._notify_sync_refused()
             return
@@ -939,11 +997,17 @@ class ChatScreen(Screen[None]):
         # own skipped notices rather than a duplicate-file prompt.
         duplicates = [p for p in paths if p.is_file() and source_label_taken(disk_path(p).name, p)]
         if duplicates:
-            self._prompt_overwrite(paths, duplicates)
+            self._prompt_overwrite(paths, duplicates, ocr, ocr_timeout)
             return
-        self._submit_add(paths, force=False)
+        self._submit_add(paths, force=False, ocr=ocr, ocr_timeout=ocr_timeout)
 
-    def _prompt_overwrite(self, paths: list[Path], duplicates: list[Path]) -> None:
+    def _prompt_overwrite(
+        self,
+        paths: list[Path],
+        duplicates: list[Path],
+        ocr: OcrMode | None,
+        ocr_timeout: float | None,
+    ) -> None:
         """Ask to overwrite existing copies before re-syncing."""
         from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 
@@ -953,7 +1017,7 @@ class ChatScreen(Screen[None]):
             if not confirmed:
                 self.notify(msg.CMD_ADD_SKIPPED_DUPLICATE.format(name=names))
                 return
-            self._submit_add(paths, force=True)
+            self._submit_add(paths, force=True, ocr=ocr, ocr_timeout=ocr_timeout)
 
         self.app.push_screen(
             ConfirmDialog(
@@ -963,19 +1027,32 @@ class ChatScreen(Screen[None]):
             _on_confirm,
         )
 
-    def _submit_add(self, paths: list[Path], *, force: bool) -> None:
+    def _submit_add(
+        self,
+        paths: list[Path],
+        *,
+        force: bool,
+        ocr: OcrMode | None = None,
+        ocr_timeout: float | None = None,
+    ) -> None:
         """Spawn the add worker. Separated so overwrite confirm can reuse it."""
         from lilbee.cli.tui.task_queue import TaskType
 
         label = paths[0].name if len(paths) == 1 else f"{len(paths)} files"
 
         def _target(reporter: ProgressReporter) -> None:
-            self._do_add(paths, reporter, force=force)
+            self._do_add(paths, reporter, force=force, ocr=ocr, ocr_timeout=ocr_timeout)
 
         self._task_bar.start_task(f"Add {label}", TaskType.ADD, _target, indeterminate=True)
 
     def _do_add(
-        self, paths: list[Path], reporter: ProgressReporter, *, force: bool = False
+        self,
+        paths: list[Path],
+        reporter: ProgressReporter,
+        *,
+        force: bool = False,
+        ocr: OcrMode | None = None,
+        ocr_timeout: float | None = None,
     ) -> None:
         """Register source roots and run sync. Called on worker thread with a reporter."""
         from lilbee.app.ingest import register_sources
@@ -995,7 +1072,7 @@ class ChatScreen(Screen[None]):
             with forget_unfinished_on_cancel(
                 paths, reg_result, reporter, reporter.cancelled_by_user
             ) as rollback:
-                self._sync_added(reg_result.registered, reporter)
+                self._sync_added(reg_result.registered, reporter, ocr, ocr_timeout)
         except asyncio.CancelledError as exc:
             raise TaskCancelledError(rollback.message(msg.SYNC_CANCELLED_RESUME)) from exc
         except BaseException:
@@ -1033,19 +1110,26 @@ class ChatScreen(Screen[None]):
                 severity="warning",
             )
 
-    def _sync_added(self, registered: list[str], reporter: ProgressReporter) -> None:
+    def _sync_added(
+        self,
+        registered: list[str],
+        reporter: ProgressReporter,
+        ocr: OcrMode | None = None,
+        ocr_timeout: float | None = None,
+    ) -> None:
         """Sync after /add and report the result; raises when the add's own roots failed."""
         from lilbee.data.ingest import sync
 
         reporter.update(0, f"Added {len(registered)} source(s), syncing...", indeterminate=True)
-        sync_result = asyncio_loop.run(
-            sync(
-                quiet=True,
-                on_progress=build_add_progress_callback(reporter),
-                cancel=reporter,
-                started_by="the lilbee TUI",
+        with temporary_ocr_config(ocr, ocr_timeout):
+            sync_result = asyncio_loop.run(
+                sync(
+                    quiet=True,
+                    on_progress=build_add_progress_callback(reporter),
+                    cancel=reporter,
+                    started_by="the lilbee TUI",
+                )
             )
-        )
         self._notify_unreadable_folders(sync_result)
         report_ingest(reporter, sync_result)
         self._report_partly_read(sync_result)
@@ -1334,6 +1418,18 @@ class ChatScreen(Screen[None]):
         # switch_view already installs and navigates to the managed Catalog view;
         # a push_screen on top would stack a second, orphaned CatalogScreen.
         self.app.switch_view(msg.CATALOG_VIEW)
+
+    def _cmd_sync(self, args: str) -> None:
+        """Sync the documents, with an optional OCR mode and timeout for this run."""
+        try:
+            ocr, ocr_timeout, rest = _split_ocr_flags(args)
+        except ValueError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        if rest:
+            self.notify(msg.CMD_SYNC_UNKNOWN_ARGUMENT.format(rest=rest), severity="error")
+            return
+        self.run_sync(ocr=ocr, ocr_timeout=ocr_timeout)
 
     def _cmd_prune_ignored(self, args: str) -> None:
         """Sync with pruning on, dropping indexed documents the patterns now exclude."""
@@ -1912,10 +2008,13 @@ class ChatScreen(Screen[None]):
         # scrolled up during the previous response and released the anchor.
         log.anchor()
 
-        with self._history_lock:
-            self._history.append({"role": "user", "content": text})
-        self._persist_user_turn(text)
-        turn = _Turn(text, assistant_msg, self._conversation_generation, self._session_id)
+        turn = _Turn(
+            text,
+            assistant_msg,
+            self._conversation_generation,
+            self._session_id,
+            scope=self._current_scope_value(),
+        )
         self._turn = turn
         self.streaming = True
         self._stream_response(turn, self._current_chunk_type())
@@ -1940,29 +2039,55 @@ class ChatScreen(Screen[None]):
         """
         return scope_to_chunk_type(self._current_scope_value())
 
-    def _open_session(self, store: SessionStore, first_text: str) -> str:
-        """Create the active session, auto-title it, and return its id."""
-        session_id = store.create(model_ref=cfg.chat_model, scope=self._current_scope_value())
+    @staticmethod
+    def _open_session(store: SessionStore, first_text: str, scope: str) -> str:
+        """Create a session, auto-title it, and return its id."""
+        session_id = store.create(model_ref=cfg.chat_model, scope=scope)
         store.set_title(session_id, derive_title(first_text), TitleSource.AUTO)
-        self._session_id = session_id
         return session_id
 
-    def _persist_user_turn(self, text: str) -> None:
-        """Open a session on the first turn (auto-titled), then append the message."""
+    def _persist_user_turn(self, text: str, session_id: str | None, scope: str) -> str | None:
+        """Append the message to *session_id*, opening a session (auto-titled) if none holds it.
+
+        Returns the id of the session that holds the message, or None when sessions
+        are off: the conversation stays live in memory but is never written to disk.
+        """
         if not cfg.sessions_enabled:
-            # Sessions turned off: the conversation stays live in memory but is
-            # never written to disk. _session_id stays None, so the assistant
-            # turn's persist is a no-op too.
-            return
+            return None
         store = get_services().session_store
-        session_id = self._session_id or self._open_session(store, text)
         message = SessionMessage(role=MessageRole.USER, content=text)
+        if session_id is not None:
+            try:
+                store.add_message(session_id, message, surface=SessionOrigin.TUI)
+                return session_id
+            except SessionNotFoundError:
+                # The session was deleted mid-chat (e.g. from the drawer);
+                # open a fresh one so auto-save keeps working instead of crashing.
+                log.debug("Session %s is gone; opening a new one", session_id)
+        session_id = self._open_session(store, text, scope)
+        store.add_message(session_id, message, surface=SessionOrigin.TUI)
+        return session_id
+
+    def _save_user_turn(self, turn: _Turn, session_id: str | None) -> str | None:
+        """Save *turn*'s question beside its answer and return the session that holds it.
+
+        *session_id* is the session the turn belongs to, None before its first save.
+        The session becomes the active one only while the turn's conversation is
+        still on screen. Worker thread; call it without the history lock held.
+        """
         try:
-            store.add_message(session_id, message, surface=SessionOrigin.TUI)
-        except SessionNotFoundError:
-            # The active session was deleted mid-chat (e.g. from the drawer);
-            # open a fresh one so auto-save keeps working instead of crashing.
-            store.add_message(self._open_session(store, text), message, surface=SessionOrigin.TUI)
+            saved = self._persist_user_turn(turn.question, session_id, turn.scope)
+        except (OSError, SessionOwnershipError) as exc:
+            log.warning("Could not save the user turn", exc_info=True)
+            call_from_thread(
+                self, self.notify, msg.SESSIONS_SAVE_FAILED.format(error=exc), severity="error"
+            )
+            return None
+        if saved is not None:
+            with self._history_lock:
+                if turn.generation == self._conversation_generation:
+                    self._session_id = saved
+        return saved
 
     def _save_assistant_turn(
         self, session_id: str | None, content: str, sources: list[SourceRef]
@@ -1982,9 +2107,8 @@ class ChatScreen(Screen[None]):
         """Append the assistant turn and its Sources list to *session_id*, the session
         its turn started in."""
         if session_id is None or not cfg.sessions_enabled:
-            # Sessions switched off mid-conversation: the id outlives the
-            # setting, so the toggle has to be re-checked here rather than
-            # relying on _persist_user_turn having left the id unset.
+            # Sessions switched off mid-conversation: the open session's id
+            # outlives the setting, so the toggle is checked here as well.
             return
         # A concurrent delete of the active session must not crash the worker.
         with contextlib.suppress(SessionNotFoundError):
@@ -2087,6 +2211,8 @@ class ChatScreen(Screen[None]):
         try:
             if not self._await_chat_engine(turn) or self._turn_stopped(turn):
                 return
+            if not self._admit_turn_from_thread(turn):
+                return
             self._compact_history(turn.session_id, turn.generation)
             if self._turn_stopped(turn):
                 return
@@ -2113,6 +2239,18 @@ class ChatScreen(Screen[None]):
             close_stream(stream)
             turn.answer = "".join(response_parts)
             self._save_turn(turn)
+
+    def _admit_turn_from_thread(self, turn: _Turn) -> bool:
+        """Ask the UI thread to admit *turn*; False when it refuses or the app is gone."""
+        return bool(call_from_thread(self, self._admit_turn, turn))
+
+    def _admit_turn(self, turn: _Turn) -> bool:
+        """Add *turn*'s question to the history. UI thread."""
+        if turn.stop.is_set() or turn.generation != self._conversation_generation:
+            return False
+        with self._history_lock:
+            self._history.append({"role": "user", "content": turn.question})
+        return True
 
     @staticmethod
     def _turn_stopped(turn: _Turn) -> bool:
@@ -2354,19 +2492,37 @@ class ChatScreen(Screen[None]):
     def _save_turn(self, turn: _Turn) -> None:
         """Add *turn*'s answer to the history and its session. Worker thread.
 
-        The answer joins the history only while the turn's conversation is still
-        on screen; it is saved to the turn's session either way.
+        The question and the answer are saved together, so a turn that ends with no
+        answer leaves nothing in the history or the session. The turn joins the
+        history only while its conversation is still on screen; it is saved to the
+        turn's session either way.
         """
-        if not turn.answer:
-            return
         with self._history_lock:
+            current = turn.generation == self._conversation_generation
+            if not turn.answer:
+                if current:
+                    self._withdraw_question(turn)
+                return
             # A resume or /clear mid-answer replaced the conversation; the
             # answer belongs to the one that is gone.
-            if turn.generation == self._conversation_generation:
+            if current:
                 self._history.append({"role": "assistant", "content": turn.answer})
+            session_id = turn.session_id
+            summary = self._summary if current else ""
+        opened = session_id is None
+        session_id = self._save_user_turn(turn, session_id)
+        if opened and session_id and summary:
+            # Sessions went on mid-chat: the fold of this turn had no session to
+            # save its notes to, so they join the session this turn opened.
+            self._save_notes(session_id, summary)
         # No trim here: the next turn compacts before it builds its prompt, so
         # trimming now would drop turns without folding them in.
-        self._save_assistant_turn(turn.session_id, turn.answer, turn.source_refs)
+        self._save_assistant_turn(session_id, turn.answer, turn.source_refs)
+
+    def _withdraw_question(self, turn: _Turn) -> None:
+        """Take *turn*'s unanswered question back out of the history. History lock held."""
+        if self._history and self._history[-1] == {"role": "user", "content": turn.question}:
+            self._history.pop()
 
     @on(_TurnEnded)
     def _on_turn_ended(self, event: _TurnEnded) -> None:
@@ -2462,9 +2618,23 @@ class ChatScreen(Screen[None]):
             # next user turn reopens one and re-summarizes from there. The
             # toggle is re-checked because the fold keeps working in memory
             # after sessions go off, but must not reach the disk.
-            with contextlib.suppress(SessionNotFoundError):
-                get_services().session_store.set_summary(session_id, result.summary)
+            self._save_notes(session_id, result.summary)
         call_from_thread(self, self._on_history_compacted, result.condensed, result.stranded)
+
+    def _save_notes(self, session_id: str, summary: str) -> None:
+        """Save *summary* as *session_id*'s notes, telling the user when the save fails.
+
+        A session deleted mid-chat is ignored. A failed write (a full disk)
+        keeps the notes in memory only. Worker thread.
+        """
+        try:
+            with contextlib.suppress(SessionNotFoundError):
+                get_services().session_store.set_summary(session_id, summary)
+        except OSError as exc:
+            log.warning("Could not save the notes of the earlier turns", exc_info=True)
+            call_from_thread(
+                self, self.notify, msg.SESSIONS_SAVE_FAILED.format(error=exc), severity="error"
+            )
 
     def _set_compacting(self, compacting: bool) -> None:
         """Flip the chip into (or out of) its condensing state. Main thread only."""
@@ -2655,7 +2825,7 @@ class ChatScreen(Screen[None]):
         self.app.notify(msg.MODEL_SWAP_APPLYING)
         self._reload_chat_model_worker()
 
-    def _apply_input_busy_state(self) -> None:
+    def _apply_input_busy_state(self, *, refocus: bool = True) -> None:
         """Disable the chat input while a swap or placement reload is loading, and
         say why in the placeholder so a person is never left facing a dead input
         with no explanation.
@@ -2683,7 +2853,7 @@ class ChatScreen(Screen[None]):
                 inp.placeholder = msg.CHAT_INPUT_RELOADING
             else:
                 inp.placeholder = msg.CHAT_INPUT_PLACEHOLDER_DEFAULT
-            if not busy and self._insert_mode:
+            if refocus and not busy and self._insert_mode:
                 self.set_focus(inp)
 
     def watch_swapping_model(self, swapping: bool) -> None:
@@ -2693,8 +2863,13 @@ class ChatScreen(Screen[None]):
         self._apply_input_busy_state()
 
     def on_fleet_body_placement_reloading(self, event: FleetBody.PlacementReloading) -> None:
-        """Hold chat submissions while the Fleet drawer reloads the fleet."""
-        self.reloading_placement = event.active
+        """Hold chat submissions while the Fleet drawer reloads the fleet.
+
+        When the drawer gives the focus back to its own control at the end, the
+        input does not take it first.
+        """
+        self.set_reactive(ChatScreen.reloading_placement, event.active)
+        self._apply_input_busy_state(refocus=not event.restores_focus)
 
     @work(thread=True, name=_MODEL_SWAP_WORKER, exit_on_error=False)
     def _reload_chat_model_worker(self) -> None:
@@ -2805,6 +2980,8 @@ class ChatScreen(Screen[None]):
         force_rebuild: bool = False,
         prune_ignored: bool = False,
         retry_skipped: bool = False,
+        ocr: OcrMode | None = None,
+        ocr_timeout: float | None = None,
     ) -> None:
         """Enqueue a document sync (or full rebuild) in the task bar.
 
@@ -2832,6 +3009,8 @@ class ChatScreen(Screen[None]):
                     force_rebuild=force_rebuild,
                     prune_ignored=prune_ignored,
                     retry_skipped=retry_skipped,
+                    ocr=ocr,
+                    ocr_timeout=ocr_timeout,
                 )
             finally:
                 # Re-detect after every sync attempt: success drives the
@@ -2856,6 +3035,8 @@ class ChatScreen(Screen[None]):
         force_rebuild: bool = False,
         prune_ignored: bool = False,
         retry_skipped: bool = False,
+        ocr: OcrMode | None = None,
+        ocr_timeout: float | None = None,
     ) -> None:
         """Sync body. Runs on worker thread."""
         from lilbee.data.ingest import sync
@@ -2863,17 +3044,18 @@ class ChatScreen(Screen[None]):
         reporter.update(0, msg.SYNC_STATUS_SYNCING, indeterminate=True)
         on_progress = build_sync_progress_callback(reporter)
         try:
-            result = asyncio_loop.run(
-                sync(
-                    quiet=True,
-                    on_progress=on_progress,
-                    cancel=reporter,
-                    force_rebuild=force_rebuild,
-                    prune_ignored=prune_ignored,
-                    retry_skipped=retry_skipped,
-                    started_by="the lilbee TUI",
+            with temporary_ocr_config(ocr, ocr_timeout):
+                result = asyncio_loop.run(
+                    sync(
+                        quiet=True,
+                        on_progress=on_progress,
+                        cancel=reporter,
+                        force_rebuild=force_rebuild,
+                        prune_ignored=prune_ignored,
+                        retry_skipped=retry_skipped,
+                        started_by="the lilbee TUI",
+                    )
                 )
-            )
         except asyncio.CancelledError as exc:
             raise TaskCancelledError(msg.SYNC_CANCELLED_RESUME) from exc
         if prune_ignored:
@@ -3117,8 +3299,10 @@ class ChatScreen(Screen[None]):
             return display
         cmd, _, partial = text.partition(" ")
         if cmd.lower() in PATH_ARG_COMMANDS:
-            head = path_completion_prefix(partial)
-            return f"{cmd} {head}{display}"
+            lead, path = (
+                split_ocr_options(partial) if cmd.lower() in OCR_OPTION_COMMANDS else ("", partial)
+            )
+            return f"{cmd} {lead}{path_completion_prefix(path)}{display}"
         return f"{cmd} {display}"
 
     def _set_input(self, value: str) -> None:

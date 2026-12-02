@@ -29,11 +29,16 @@ from lilbee.providers.fleet.engines.base import (
 )
 from lilbee.providers.fleet.engines.cuda_cells import cuda_cell
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate
+from lilbee.providers.fleet.engines.llama import has_usable_cuda
 from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
-from lilbee.providers.fleet.model_memory import estimate_installed_encoder
+from lilbee.providers.fleet.model_memory import (
+    EncoderCharge,
+    estimate_hub_encoder,
+    estimate_installed_encoder,
+)
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 _VERSION = "1.9.4"
@@ -41,8 +46,14 @@ _CPU = "cpu"
 _METAL = "metal"
 _CUDA_PREFIX = "cuda-sm"
 _MIN_COMPUTE = (7, 5)
+_CUDA_DRIVER_FLOOR = (12, 8)
+"""The CUDA version that a driver offers at least: the PTX of the CUDA packs needs CUDA 12.8."""
 _CUDA_CELLS = (75, 80, 86, 89, 90, 100, 120)
 """The compute capabilities (major * 10 + minor) a CUDA build exists for."""
+_FLOAT32_BELOW_CELL = 80
+"""The CUDA builds under this cell (Turing) run in float32."""
+_DTYPE_FLAG = "--dtype"
+_FLOAT32 = "float32"
 _BATCH_LIMIT = 64
 """The inputs per request: the launch argv sets it on the server, the client splits at it."""
 _TOKENIZATION_WORKERS = 2
@@ -87,6 +98,23 @@ class BuildPick:
     reason: str = ""
 
 
+def _driver_reason(host: HostCaps) -> str:
+    """Why the NVIDIA driver of *host* cannot run the CUDA build, in words for the user."""
+    card = max(host.gpus, key=lambda gpu: gpu.compute)
+    needed = ".".join(map(str, _CUDA_DRIVER_FLOOR))
+    if host.nvidia_driver_cuda is None:
+        offered = "lilbee could not read the CUDA version of the NVIDIA driver for"
+        return (
+            f"{offered} {card.name}, and the TEI CUDA build needs CUDA {needed}. "
+            "Update the driver. lilbee installs the CPU build."
+        )
+    found = ".".join(map(str, host.nvidia_driver_cuda))
+    return (
+        f"The NVIDIA driver for {card.name} offers CUDA {found}, and the "
+        f"TEI CUDA build needs CUDA {needed}. Update the driver. lilbee installs the CPU build."
+    )
+
+
 def _gpu_pick(host: HostCaps) -> BuildPick:
     """The CUDA build for the newest GPU, else the CPU build with the reason."""
     if not host.gpus:
@@ -98,6 +126,8 @@ def _gpu_pick(host: HostCaps) -> BuildPick:
         return BuildPick(
             _CPU, f"CUDA builds need compute capability {needed} or newer; found {found}"
         )
+    if not has_usable_cuda(host, _CUDA_DRIVER_FLOOR, _MIN_COMPUTE):
+        return BuildPick(_CPU, _driver_reason(host))
     cell = cuda_cell(_CUDA_CELLS, best)
     if cell is None:
         found = ".".join(map(str, best))
@@ -114,6 +144,24 @@ def _longest_input_tokens() -> int:
     it must not grow with the context.
     """
     return cfg.chunk_size + INPUT_HEADROOM_TOKENS
+
+
+def _runs_float32(backend: str | None) -> bool:
+    """Whether TEI runs this build in float32; a Turing CUDA build does."""
+    if backend is None or not backend.startswith(_CUDA_PREFIX):
+        return False
+    return int(backend.removeprefix(_CUDA_PREFIX)) < _FLOAT32_BELOW_CELL
+
+
+def _encoder_charge(backend: str | None, *, on_cpu: bool) -> EncoderCharge:
+    """How a launch holds the weights: a CPU role is a CPU launch whatever the build."""
+    if on_cpu:
+        return EncoderCharge.VOCABULARY
+    if _runs_float32(backend):
+        return EncoderCharge.CUDA_FLOAT32
+    if backend is not None and backend.startswith(_CUDA_PREFIX):
+        return EncoderCharge.CUDA_FLOAT16
+    return EncoderCharge.VOCABULARY
 
 
 class TeiAdapter:
@@ -206,6 +254,12 @@ class TeiAdapter:
         )
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
+        from lilbee.catalog.runnable import session_host
+
+        # Works around a TEI defect; drop it when float16 on sm75 scores a mixed-length batch.
+        on_turing = request.target is RoleTarget.GPU and _runs_float32(
+            self.pick_build(session_host()).backend
+        )
         return [
             str(request.binary),
             "--model-id",
@@ -218,6 +272,7 @@ class TeiAdapter:
             str(_longest_input_tokens()),
             "--tokenization-workers",
             str(_TOKENIZATION_WORKERS),
+            *((_DTYPE_FLAG, _FLOAT32) if on_turing else ()),
             *spec.extra_args,
         ]
 
@@ -237,13 +292,23 @@ class TeiAdapter:
             return frozenset({RoleTarget.CPU})
         return frozenset({RoleTarget.GPU, RoleTarget.CPU})
 
-    def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
-        """The load peak: by vocabulary on a CPU build, weights plus an allowance on CUDA."""
+    def _charge(self, *, on_cpu: bool) -> EncoderCharge:
+        """The charge of a launch on the build this host gets."""
         from lilbee.catalog.runnable import session_host
 
-        backend = self.pick_build(session_host()).backend
-        narrow_f32 = backend is not None and backend.startswith(_CUDA_PREFIX)
-        return estimate_installed_encoder(request.model_path, narrow_f32=narrow_f32)
+        return _encoder_charge(self.pick_build(session_host()).backend, on_cpu=on_cpu)
+
+    def estimate_memory(self, request: MemoryRequest) -> MemoryEstimate:
+        """The load peak: by vocabulary for a CPU launch, weights plus an allowance on CUDA."""
+        return estimate_installed_encoder(
+            request.model_path, charge=self._charge(on_cpu=request.on_cpu)
+        )
+
+    def estimate_pull_memory(
+        self, parameter_count: Mapping[str, int], config: Mapping[str, Any] | None
+    ) -> MemoryEstimate:
+        """The load peak of a repo that is not downloaded yet, as a launch on a card takes it."""
+        return estimate_hub_encoder(parameter_count, config, charge=self._charge(on_cpu=False))
 
     def check_readback(self, binary: Path) -> bool:
         return False
@@ -260,7 +325,7 @@ class TeiAdapter:
     def assert_loadable(self, repo: str, filename: str, token: HfToken) -> None:
         return None
 
-    def runtime_env(self) -> Mapping[str, str]:
+    def runtime_env(self, binary: Path) -> Mapping[str, str]:
         return {}
 
     def target_env(self, target: RoleTarget, cards: int) -> Mapping[str, str]:

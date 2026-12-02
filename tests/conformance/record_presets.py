@@ -76,6 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["", *(name.value for name in EngineName)],
         help="Managed engine behind --url, whose request rules the JSON steps apply.",
     )
+    parser.add_argument(
+        "--reasoning-tokens",
+        type=int,
+        default=0,
+        help="Most tokens the reasoning step lets the model write, for a slow engine.",
+    )
     parser.add_argument("--backend", default="cpu", help="Backend of the run: cpu, cuda, metal.")
     parser.add_argument(
         "--device-url",
@@ -108,6 +114,7 @@ def setup_from(args: argparse.Namespace) -> Setup:
         args.server,
         args.window,
         args.engine,
+        args.reasoning_tokens,
     )
 
 
@@ -128,10 +135,13 @@ _LABEL_BACKENDS = {
 }
 
 
-# "Starting FlashBert model on Cuda(CudaDevice(DeviceId(1)))" names the device by kind and index.
-_LOG_DEVICE_ID = re.compile(r"\bmodel on (?P<kind>[A-Za-z]+)\(\w+\(DeviceId\((?P<index>\d+)\)\)\)")
+# "Starting FlashBert model on Cuda(CudaDevice(DeviceId(1)))" names the device kind; the number is
+# a counter of candle, not the index of the GPU, so only the kind is recorded.
+_LOG_DEVICE_KIND = re.compile(r"\bmodel on (?P<kind>[A-Za-z]+)\(\w+\(DeviceId\(\d+\)\)\)")
 # "llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 3090)" names the label.
 _LOG_DEVICE_LABEL = re.compile(r"\busing device (?P<label>\S+)")
+# "Layers 0-27: cuda[0] (23 GB)" is the placement line of mistral.rs; it names kind and index.
+_LOG_DEVICE_LAYERS = re.compile(r"\bLayers \d+-\d+: (?P<kind>[A-Za-z]+)\[(?P<index>\d+)\]")
 # "mlx device: Device(gpu, 0) (Apple M3 Pro)" is the MLX server's own line; MLX names its Apple
 # GPU "gpu", and the mlx pack builds only for Metal, so the label of its gpu is Metal0.
 _LOG_DEVICE_MLX = re.compile(r"\bmlx device: Device\((?P<kind>gpu|cpu), (?P<index>\d+)\)")
@@ -221,8 +231,9 @@ def logged_devices(path: Path) -> list[str]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         raise SystemExit(f"--engine-log {path}: {exc.strerror}") from exc
-    labels = {f"{m['kind']}{m['index']}" for m in _LOG_DEVICE_ID.finditer(text)}
+    labels = {m["kind"] for m in _LOG_DEVICE_KIND.finditer(text)}
     labels.update(m["label"] for m in _LOG_DEVICE_LABEL.finditer(text))
+    labels.update(f"{m['kind']}{m['index']}" for m in _LOG_DEVICE_LAYERS.finditer(text))
     labels.update(f"{_MLX_LABELS[m['kind']]}{m['index']}" for m in _LOG_DEVICE_MLX.finditer(text))
     return sorted(labels)
 

@@ -9,7 +9,11 @@ from collections.abc import AsyncGenerator
 
 from litestar import Request, Router, post
 from litestar.background_tasks import BackgroundTask
-from litestar.exceptions import NotAuthorizedException, ValidationException
+from litestar.exceptions import (
+    ClientException,
+    NotAuthorizedException,
+    ValidationException,
+)
 from litestar.response import Response, Stream
 
 from lilbee.app.services import get_services
@@ -59,7 +63,7 @@ from lilbee.server.chat_dispatch.reasoning_cap import (
     cap_aware_chat_stream,
 )
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
-from lilbee.server.validation_format import format_validation
+from lilbee.server.validation_format import body_read_handler, format_validation
 
 log = logging.getLogger(__name__)
 
@@ -296,6 +300,14 @@ def _validation_exception_handler(_: Request, exc: ValidationException) -> Respo
     return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, format_validation(exc))
 
 
+def _body_read_error(message: str) -> Response:
+    """Wrap a body-read 400 message in the Anthropic error envelope."""
+    return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, message)
+
+
+_client_exception_handler = body_read_handler(_body_read_error)
+
+
 def _response_id() -> str:
     """Anthropic-style ``msg_*`` id."""
     return f"msg_{uuid.uuid4().hex[:24]}"
@@ -304,5 +316,8 @@ def _response_id() -> str:
 anthropic_router = Router(
     path="/",
     route_handlers=[messages_endpoint, count_tokens_endpoint],
-    exception_handlers={ValidationException: _validation_exception_handler},
+    exception_handlers={
+        ValidationException: _validation_exception_handler,
+        ClientException: _client_exception_handler,
+    },
 )

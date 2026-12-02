@@ -44,6 +44,7 @@ def generator():
 
 
 class TestReferenceIsCurrent:
+    @pytest.mark.no_mutation_copy
     def test_committed_file_matches_the_generator(self, generator):
         assert REFERENCE.read_text(encoding="utf-8") == generator.render(), (
             "docs/settings.md is stale. Run `make docs-settings`."
@@ -84,6 +85,7 @@ class TestGeneratedFileIsMachineIndependent:
         with patch("lilbee.core.system._read_total_memory_bytes", return_value=total_gb * 1024**3):
             return generator.render()
 
+    @pytest.mark.no_mutation_copy
     def test_output_is_identical_on_a_small_and_a_large_host(self, generator):
         small = self._render_for_host(generator, 8)
         large = self._render_for_host(generator, 256)
@@ -102,6 +104,7 @@ class TestGeneratedFileIsMachineIndependent:
 class TestEnvironmentOnlyVariables:
     """Variables read from os.environ are invisible to Config-driven generation."""
 
+    @pytest.mark.no_mutation_copy
     def test_every_env_var_read_in_src_is_documented_or_registered(self, generator):
         # Drive the generator's own scan rather than restating it, so the test
         # cannot pass while the check the build relies on is broken.
@@ -338,6 +341,7 @@ class TestSurfaceColumns:
     def test_cli_column_says_no_for_a_key_the_cli_cannot_write(self, generator):
         assert generator._cli_cell("server_port") == "no"
 
+    @pytest.mark.no_mutation_copy
     def test_the_prose_names_the_settings_commands_and_no_missing_set_command(self, generator):
         text = generator.render()
         assert "no general `lilbee set` command" not in text
@@ -345,6 +349,7 @@ class TestSurfaceColumns:
         for command in ("lilbee settings list", "lilbee settings unset"):
             assert command in text
 
+    @pytest.mark.no_mutation_copy
     def test_a_setting_on_a_dedicated_tab_names_that_tab_in_the_tui_column(self, generator):
         from lilbee.app.settings_map import SETTINGS_MAP
         from lilbee.cli.tui import messages as msg

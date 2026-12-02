@@ -7,6 +7,7 @@ import posixpath
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ _MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024
 _SAFETENSORS_METADATA_KEY = "__metadata__"
 _SAFETENSORS_OFFSETS_KEY = "data_offsets"
 _SAFETENSORS_OFFSET_COUNT = 2
+_SAFETENSORS_DTYPE_KEY = "dtype"
 _IR_MODEL_STEM = "openvino_model"
 _IR_WEIGHTS_SUFFIX = ".bin"
 _IR_WEIGHT_SPAN = re.compile(r'<data\b[^>]*?\boffset="(\d+)"[^>]*?\bsize="(\d+)"')
@@ -61,12 +63,10 @@ _WIDEST_DTYPE_BYTES = 8
 _MAX_PARAMETER_COUNT = 10**13
 """A tensor count past this is a bad header, not a model."""
 
-_NARROWED_F32_BYTES = 2
-"""A float32 tensor counts at this width when the engine runs it as float16."""
 _F32 = "F32"
 _CONFIG_TEXT_KEY = "text_config"
-_CONFIG_DTYPE_KEYS = ("dtype", "torch_dtype")
-_CONFIG_FLOAT32 = "float32"
+_HALF_DTYPES = ("F16", "BF16")
+"""The header dtypes a float32 launch holds at twice their stored width."""
 _CONFIG_VOCAB_KEY = "vocab_size"
 _KV_ELEMENT_BYTES = 2
 """The chat engines for safetensors hold each cache element at the model's 2 byte dtype."""
@@ -177,23 +177,25 @@ def _whole_number(value: object) -> int | None:
     return None
 
 
-def weights_from_header(
-    parameter_count: Mapping[str, int], *, narrow_f32: bool = False
-) -> int | None:
-    """Weight bytes from a safetensors header: the tensor count of each dtype times its width.
-
-    *narrow_f32* counts float32 tensors at 2 bytes, for an engine that runs them as float16.
-    An empty header, or a count that is negative, not a whole number, or larger than any
-    real model, gives None: the size is unknown.
-    """
-    total = 0
+def _header_dtype_bytes(parameter_count: Mapping[str, int]) -> dict[str, int] | None:
+    """The bytes of each dtype in a safetensors header; None when any count is malformed."""
+    sizes: dict[str, int] = {}
     for dtype, raw in parameter_count.items():
         count = _whole_number(raw)
         if count is None or not 0 <= count <= _MAX_PARAMETER_COUNT:
             return None
-        narrowed = narrow_f32 and dtype == _F32
-        width = _NARROWED_F32_BYTES if narrowed else _DTYPE_BYTES.get(dtype, _WIDEST_DTYPE_BYTES)
-        total += count * width
+        sizes[dtype] = count * _DTYPE_BYTES.get(dtype, _WIDEST_DTYPE_BYTES)
+    return sizes
+
+
+def weights_from_header(parameter_count: Mapping[str, int]) -> int | None:
+    """Weight bytes from a safetensors header: the tensor count of each dtype times its width.
+
+    An empty header, or a count that is negative, not a whole number, or larger than any
+    real model, gives None: the size is unknown.
+    """
+    sizes = _header_dtype_bytes(parameter_count)
+    total = sum(sizes.values()) if sizes is not None else 0
     return total if total > 0 else None
 
 
@@ -417,36 +419,65 @@ def installed_folder_weight_bytes(model_path: Path) -> int:
     return _sum_suffix(sizes, _SAFETENSORS_SUFFIX) or _ir_pair_bytes(sizes)
 
 
-def _is_whole_safetensors(path: Path, size: int) -> bool:
-    """Whether the file of *size* bytes is a whole safetensors file, not cut short.
-
-    The file is a u64 header length, the JSON header, then the data the header's
-    ``data_offsets`` span; the sizes add up to the file size exactly.
-    """
+def _read_safetensors_header(path: Path, size: int) -> bytes | None:
+    """The JSON header text of the file of *size* bytes, or None when it cannot be read."""
     try:
         with path.open("rb") as stream:
             prefix = stream.read(_SAFETENSORS_PREFIX_BYTES)
             if len(prefix) < _SAFETENSORS_PREFIX_BYTES:
-                return False
+                return None
             header_bytes = int.from_bytes(prefix, "little")
             if header_bytes > min(size - _SAFETENSORS_PREFIX_BYTES, _MAX_SAFETENSORS_HEADER_BYTES):
-                return False
-            raw_header = stream.read(header_bytes)
+                return None
+            return stream.read(header_bytes)
     except OSError:
-        return False
+        return None
+
+
+def _safetensors_dtype_bytes(path: Path, size: int) -> dict[str, int] | None:
+    """The data bytes of each dtype in the file of *size* bytes; None unless the file is whole.
+
+    The file is a u64 header length, the JSON header, then the data the header's
+    ``data_offsets`` span; the sizes add up to the file size exactly.
+    """
+    raw_header = _read_safetensors_header(path, size)
+    if raw_header is None:
+        return None
     try:
         header = json.loads(raw_header)
     except (ValueError, RecursionError):
-        return False
-    data_end = _header_data_end(header)
-    return data_end is not None and size == _SAFETENSORS_PREFIX_BYTES + len(raw_header) + data_end
+        return None
+    layout = _header_layout(header)
+    if layout is None:
+        return None
+    data_end, dtype_bytes = layout
+    if size != _SAFETENSORS_PREFIX_BYTES + len(raw_header) + data_end:
+        return None
+    return dtype_bytes
 
 
-def _header_data_end(header: object) -> int | None:
-    """The largest ``data_offsets`` end in a safetensors header, or None when it is malformed."""
+def _spans_overlap(spans: list[tuple[int, int]]) -> bool:
+    """Whether any tensor range starts before the range that comes before it ends."""
+    reach = 0
+    for start, end in sorted(spans):
+        if start < reach:
+            return True
+        reach = end
+    return False
+
+
+def _header_layout(header: object) -> tuple[int, dict[str, int]] | None:
+    """The data end and the bytes of each dtype in a safetensors header, or None when malformed.
+
+    The data end is the largest ``data_offsets`` end. A header whose tensor ranges overlap is
+    malformed: a whole file holds each byte once. A tensor that names no dtype counts under
+    the empty name.
+    """
     if not isinstance(header, Mapping):
         return None
     data_end = 0
+    dtype_bytes: dict[str, int] = {}
+    spans: list[tuple[int, int]] = []
     for name, entry in header.items():
         if name == _SAFETENSORS_METADATA_KEY:
             continue
@@ -457,7 +488,31 @@ def _header_data_end(header: object) -> int | None:
         if start is None or end is None or not 0 <= start <= end:
             return None
         data_end = max(data_end, end)
-    return data_end
+        spans.append((start, end))
+        dtype = entry.get(_SAFETENSORS_DTYPE_KEY)
+        name_of_dtype = dtype if isinstance(dtype, str) else ""
+        dtype_bytes[name_of_dtype] = dtype_bytes.get(name_of_dtype, 0) + end - start
+    return None if _spans_overlap(spans) else (data_end, dtype_bytes)
+
+
+def _whole_safetensors(model_path: Path) -> tuple[int, dict[str, int]]:
+    """The file bytes and the data bytes of each dtype of the installed ``.safetensors`` files.
+
+    Both are empty when any file is cut short.
+    """
+    sizes = _installed_sizes(model_path)
+    folder = model_path.parent if model_path.is_file() else model_path
+    shards = {
+        folder / name: size for name, size in sizes.items() if name.endswith(_SAFETENSORS_SUFFIX)
+    }
+    dtype_bytes: dict[str, int] = {}
+    for path, size in shards.items():
+        found = _safetensors_dtype_bytes(path, size)
+        if found is None:
+            return 0, {}
+        for dtype, count in found.items():
+            dtype_bytes[dtype] = dtype_bytes.get(dtype, 0) + count
+    return sum(shards.values()), dtype_bytes
 
 
 def whole_safetensors_bytes(model_path: Path) -> int:
@@ -465,14 +520,7 @@ def whole_safetensors_bytes(model_path: Path) -> int:
 
     A cut-off file makes the sum of the sizes smaller than the weights, so the size is unknown.
     """
-    sizes = _installed_sizes(model_path)
-    folder = model_path.parent if model_path.is_file() else model_path
-    shards = {
-        folder / name: size for name, size in sizes.items() if name.endswith(_SAFETENSORS_SUFFIX)
-    }
-    if not all(_is_whole_safetensors(path, size) for path, size in shards.items()):
-        return 0
-    return sum(shards.values())
+    return _whole_safetensors(model_path)[0]
 
 
 def installed_config(model_path: Path) -> dict[str, Any] | None:
@@ -481,32 +529,58 @@ def installed_config(model_path: Path) -> dict[str, Any] | None:
     return read_folder_config(folder) or None
 
 
-def _is_float32(config: Mapping[str, Any] | None) -> bool:
-    """Whether a config declares float32 weights, at its top level or in ``text_config``."""
-    if config is None:
-        return False
-    return any(
-        section.get(key) == _CONFIG_FLOAT32
-        for section in (config, _config_section(config))
-        for key in _CONFIG_DTYPE_KEYS
-    )
+class EncoderCharge(StrEnum):
+    """How an engine build holds the weights of an encoder, which sets its memory charge."""
+
+    CUDA_FLOAT16 = "cuda-float16"
+    """A CUDA build that loads float32 weights as float16."""
+    CUDA_FLOAT32 = "cuda-float32"
+    """A CUDA build that loads every weight as float32."""
+    VOCABULARY = "vocabulary"
+    """Any other build: the charge follows the vocabulary in ``config.json``."""
 
 
-def estimate_installed_encoder(model_path: Path, *, narrow_f32: bool) -> MemoryEstimate:
-    """The encoder figure of an installed folder.
-
-    *narrow_f32* is true for a CUDA build, which holds float32 weights as float16 and is charged
-    the weights plus the runtime allowance. Any other build is charged by the vocabulary in
-    ``config.json``.
-    """
-    weights = whole_safetensors_bytes(model_path)
-    if not weights:
-        return _unknown_estimate(installed_safetensors_bytes(model_path))
-    config = installed_config(model_path)
-    if narrow_f32:
-        return encoder_estimate(weights // 2 if _is_float32(config) else weights)
+def _charged_encoder(
+    weights: int,
+    dtype_bytes: Mapping[str, int],
+    config: Mapping[str, Any] | None,
+    charge: EncoderCharge,
+) -> MemoryEstimate:
+    """The encoder figure of *weights* held as *charge* says, given the bytes of each dtype."""
+    if charge is EncoderCharge.CUDA_FLOAT16:
+        return encoder_estimate(weights - dtype_bytes.get(_F32, 0) // 2)
+    if charge is EncoderCharge.CUDA_FLOAT32:
+        return encoder_estimate(weights + sum(dtype_bytes.get(d, 0) for d in _HALF_DTYPES))
     vocab_size = _whole_number((config or {}).get(_CONFIG_VOCAB_KEY))
     return cpu_encoder_estimate(weights, vocab_size)
+
+
+def estimate_installed_encoder(model_path: Path, *, charge: EncoderCharge) -> MemoryEstimate:
+    """The encoder figure of an installed folder.
+
+    A CUDA build is charged the weights it holds plus the runtime allowance. A build that
+    loads float32 weights holds each F16 and BF16 tensor at twice its stored size. A build
+    that loads float16 holds each F32 tensor at half its stored size. The file header names
+    the dtypes, and the config is not read for either.
+    """
+    weights, dtype_bytes = _whole_safetensors(model_path)
+    if not weights:
+        return _unknown_estimate(installed_safetensors_bytes(model_path))
+    return _charged_encoder(weights, dtype_bytes, installed_config(model_path), charge)
+
+
+def estimate_hub_encoder(
+    parameter_count: Mapping[str, int], config: Mapping[str, Any] | None, *, charge: EncoderCharge
+) -> MemoryEstimate:
+    """The encoder figure of a Hub repo from its tensor counts and ``config.json``.
+
+    It is the figure of an installed folder with the same weights: both end in one charge rule.
+    """
+    dtype_bytes = _header_dtype_bytes(parameter_count)
+    weights = sum(dtype_bytes.values()) if dtype_bytes is not None else 0
+    if dtype_bytes is None or weights <= 0:
+        return _unknown_estimate(None)
+    return _charged_encoder(weights, dtype_bytes, config, charge)
 
 
 def _estimate_installed_chat(request: MemoryRequest) -> MemoryEstimate:
@@ -599,6 +673,7 @@ def _parse(request: MemoryRequest, *, gpu_layers: int, with_projector: bool) -> 
         mmproj_path=request.mmproj_path if with_projector else None,
         tensor_split=request.tensor_split,
         batch_size=request.batch_size,
+        ubatch_size=request.ubatch_size,
         expert_offload=request.expert_offload,
     )
 

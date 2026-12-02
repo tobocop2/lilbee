@@ -53,6 +53,7 @@ PLAN.md
 .DS_Store
 scripts/*
 !scripts/check_style_rules.py
+!scripts/mutation_pr.py
 !scripts/porkbun-dns-setup.sh
 !scripts/demo.sh
 !scripts/release.sh
@@ -112,3 +113,7 @@ packaging/engine-wheel/lilbee_engine_llama_cpp/bin/
 # Benchmark/soak run output is not version-controlled: it is machine- and
 # run-specific data, not documentation.
 docs/benchmarks/*-results/
+
+# `make mutation-pr` writes the mutmut settings and the mutants tree at the repository root.
+/setup.cfg
+/mutants/

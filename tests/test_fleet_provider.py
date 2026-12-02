@@ -85,6 +85,7 @@ def _fake_launch(
     slots: int = 1,
     ctx: int = 0,
     weights_bytes: int = 0,
+    read_bytes_per_s: int = 0,
     replica: int = 0,
     built_ctx_target: int = 0,
 ) -> MagicMock:
@@ -95,6 +96,7 @@ def _fake_launch(
     launch.slots = slots
     launch.ctx = ctx
     launch.weights_bytes = weights_bytes
+    launch.read_bytes_per_s = read_bytes_per_s
     launch.replica = replica
     launch.built_ctx_target = built_ctx_target
     launch.token_cap = None
@@ -1226,6 +1228,59 @@ def test_adopt_group_gives_each_client_its_engine_request_profile(monkeypatch) -
     monkeypatch.setattr(type(LLAMA), "request_profile", lambda _self, _role: sentinel)
     FleetProvider()._ensure_fleet()
     assert captured["profile"] is sentinel
+
+
+def test_adopt_group_gives_a_chat_client_the_model_files_sampling(monkeypatch) -> None:
+    launch = _fake_launch(WorkerRole.CHAT)
+    captured: dict[str, object] = {}
+
+    def _capture(_endpoint, _model, **kw):
+        captured["file_sampling"] = kw.get("file_sampling")
+        return _fake_client()
+
+    monkeypatch.setattr(prov_mod, "SwapManager", lambda _data_dir, _group: _FakeSwap())
+    monkeypatch.setattr(prov_mod, "LlamaServerClient", _capture)
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda role: "m" if role is WorkerRole.CHAT else ""
+    )
+    monkeypatch.setattr(
+        planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
+    )
+    monkeypatch.setattr(
+        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+    )
+    monkeypatch.setattr(
+        prov_mod, "_file_sampling_of", lambda _profile, _role, _launch: {"temperature": 0.05}
+    )
+    FleetProvider()._ensure_fleet()
+    assert captured["file_sampling"] == {"temperature": 0.05}
+
+
+def test_adopt_group_passes_the_launch_role_to_the_file_sampling_read(monkeypatch) -> None:
+    launch = _fake_launch(WorkerRole.CHAT)
+    seen: list[WorkerRole | None] = []
+    real = prov_mod._file_sampling_of
+
+    def _spy(profile, role, the_launch):
+        seen.append(role)
+        return real(profile, role, the_launch)
+
+    monkeypatch.setattr(prov_mod, "SwapManager", lambda _data_dir, _group: _FakeSwap())
+    monkeypatch.setattr(
+        prov_mod, "LlamaServerClient", lambda _endpoint, _model, **kw: _fake_client()
+    )
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda role: "m" if role is WorkerRole.CHAT else ""
+    )
+    monkeypatch.setattr(
+        planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
+    )
+    monkeypatch.setattr(
+        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+    )
+    monkeypatch.setattr(prov_mod, "_file_sampling_of", _spy)
+    FleetProvider()._ensure_fleet()
+    assert seen == [WorkerRole.CHAT]
 
 
 def test_adopt_group_logs_the_embed_window_warning(monkeypatch) -> None:
@@ -3626,6 +3681,41 @@ def test_supports_tools_true_for_tool_aware_template(monkeypatch, tmp_path, _cle
     assert FleetProvider().supports_tools("org/repo/chat.gguf") is True
 
 
+def test_supports_tools_reads_a_rewrite_inside_one_modification_tick(
+    monkeypatch, tmp_path, _clear_tools_cache
+):
+    gguf = tmp_path / "chat.gguf"
+    gguf.write_bytes(b"gguf")
+    stamp = gguf.stat().st_mtime_ns
+    templates = {"chat_template": _PLAIN_TEMPLATE}
+    monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
+    monkeypatch.setattr("lilbee.providers.gguf_meta.read_gguf_metadata", lambda _p: templates)
+    provider = FleetProvider()
+    assert provider.supports_tools("org/repo/chat.gguf") is False
+    templates["chat_template"] = _TOOL_AWARE_TEMPLATE
+    gguf.write_bytes(b"gguf-longer")
+    os.utime(gguf, ns=(stamp, stamp))
+    assert gguf.stat().st_mtime_ns == stamp
+    assert provider.supports_tools("org/repo/chat.gguf") is True
+
+
+def test_supports_tools_reads_a_same_length_rewrite_with_a_new_modification_time(
+    monkeypatch, tmp_path, _clear_tools_cache
+):
+    gguf = tmp_path / "chat.gguf"
+    gguf.write_bytes(b"gguf")
+    stamp = gguf.stat().st_mtime_ns
+    templates = {"chat_template": _PLAIN_TEMPLATE}
+    monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _m: gguf)
+    monkeypatch.setattr("lilbee.providers.gguf_meta.read_gguf_metadata", lambda _p: templates)
+    provider = FleetProvider()
+    assert provider.supports_tools("org/repo/chat.gguf") is False
+    templates["chat_template"] = _TOOL_AWARE_TEMPLATE
+    gguf.write_bytes(b"GGUF")
+    os.utime(gguf, ns=(stamp + 1_000_000_000, stamp + 1_000_000_000))
+    assert provider.supports_tools("org/repo/chat.gguf") is True
+
+
 def test_supports_tools_false_for_plain_template(monkeypatch, tmp_path, _clear_tools_cache):
     gguf = tmp_path / "chat.gguf"
     gguf.write_bytes(b"gguf")
@@ -3939,6 +4029,25 @@ def test_giant_model_client_timeout_covers_its_cold_load(monkeypatch) -> None:
     assert health_timeout > prov_mod._REQUEST_TIMEOUT_FLOOR_S
     assert kwargs["timeout"] >= health_timeout
     assert kwargs["timeout"] == health_timeout + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
+
+
+def test_a_slow_volume_client_timeout_covers_the_stretched_cold_load(monkeypatch) -> None:
+    # 20 GB on a 25 MiB/s volume: llama-swap waits past its 600 s floor, so the
+    # client must wait as long, or it gives up on a load llama-swap still allows.
+    from lilbee.providers.fleet import swap_config as swap_config_mod
+
+    launch = _fake_launch(WorkerRole.CHAT, weights_bytes=20 * _GB, read_bytes_per_s=25 * 1024**2)
+    kwargs = _captured_client_kwargs(monkeypatch, launch)
+    health_timeout = swap_config_mod.health_check_timeout_s([launch])
+    assert health_timeout > 600
+    assert kwargs["timeout"] == health_timeout + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
+
+
+def test_a_stalled_reading_caps_the_client_timeout(monkeypatch) -> None:
+    # A rate of 1 B/s would set a wait of centuries; the client waits the cap plus margin.
+    launch = _fake_launch(WorkerRole.CHAT, weights_bytes=60 * _GB, read_bytes_per_s=1)
+    kwargs = _captured_client_kwargs(monkeypatch, launch)
+    assert kwargs["timeout"] == 3600 + prov_mod._REQUEST_TIMEOUT_GENERATION_MARGIN_S
 
 
 def test_chat_starts_swap_on_first_use(monkeypatch) -> None:

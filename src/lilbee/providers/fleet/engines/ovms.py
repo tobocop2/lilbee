@@ -16,6 +16,7 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
+from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
     EngineName,
@@ -39,10 +40,19 @@ _INSTALL_DOCS_URL = (
 )
 _LIBRARY_PATH_VAR = "LD_LIBRARY_PATH"
 _INSTALL_HINT = (
-    "lilbee has no OpenVINO Model Server pack. "
+    "lilbee has no OpenVINO Model Server pack for this computer. "
     f"Install OpenVINO Model Server {_VERSION} as {_INSTALL_DOCS_URL} tells, "
     f"then put the folder with {_TOOL} on PATH and set {_LIBRARY_PATH_VAR} to its lib folder."
 )
+_PACK_LIBRARIES = ["openvino", "ovms_shared"]
+"""Libraries that the pack must hold, by name without prefix or suffix."""
+_LICENCES = [
+    "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND BSL-1.0 "
+    "AND Unicode-3.0 AND curl AND libpng-2.0 AND IJG AND OpenSSL "
+    "AND LicenseRef-Intel-Simplified-Software-License "
+    "AND LicenseRef-libgit2-linking-exception AND LicenseRef-ittnotify-GPL-2.0-option"
+]
+"""The licence expression of the pack; the wheel of the pack states the same one."""
 _HOST = "127.0.0.1"
 _INTEL_PCI_VENDOR = 0x8086
 _SERVED_NAME = "default_model"
@@ -79,7 +89,7 @@ _PROFILE = RequestProfile(
     detokenize_path=None,
     apply_template_path="/apply-template",
     label="OpenVINO Model Server",
-    context_overflow=re.compile(r"(?!)"),
+    context_overflow=re.compile("exceeds model max length", re.IGNORECASE),
     batch_overflow=None,
     unreadable_embedding_hint="OpenVINO Model Server returned vectors that could not be decoded.",
     reasoning_field="reasoning_content",
@@ -120,8 +130,8 @@ class OvmsAdapter:
     text-generation model whose IR folder holds a vision encoder; it takes an image as a data
     URI in the chat request.
 
-    lilbee has no pack of it: the user installs the server, and lilbee runs the
-    ``ovms`` on PATH.
+    An installed pack comes first and an ``ovms`` that the user put on PATH second. No pack is
+    published yet, so today the engine row says the user installs it.
     """
 
     name = EngineName.OVMS
@@ -151,10 +161,16 @@ class OvmsAdapter:
         return PASS
 
     def binary(self) -> Path:
-        tool = self.user_binary()
+        from lilbee.catalog.runnable import session_host
+        from lilbee.providers.fleet.engines.choice import install_advice, store_tool
+
+        host = session_host()
+        record = self.pin_record()
+        tool = store_tool(record, _TOOL, host) or self.user_binary()
         if tool is None:
+            advice = install_advice(self, host) if record["sha256"] else _INSTALL_HINT
             raise ProviderError(
-                f"The OpenVINO Model Server engine is not installed. {_INSTALL_HINT}",
+                f"The OpenVINO Model Server engine is not installed. {advice}",
                 kind=ProviderErrorKind.NOT_FOUND,
             )
         return tool
@@ -168,17 +184,20 @@ class OvmsAdapter:
         return f"{self.name.value} {_VERSION} {binary}"
 
     def pin_record(self) -> Mapping[str, Any]:
-        """The record of an engine with no pack: no digest, no platforms and no licences."""
+        from lilbee.catalog.runnable import session_host
+
+        host = session_host()
         return {
             "engine": self.name.value,
             "version": _VERSION,
             "backend": _BACKEND,
-            "sha256": None,
+            "sha256": pack_digest(self.name.value, _VERSION, host, _BACKEND),
             "tool": _TOOL,
             "launch": _PIN_LAUNCH,
-            "platforms": {},
+            "platforms": pack_platforms(self.name.value, _VERSION, host, _BACKEND),
             "memory": {"sizing": None, "rule": None},
-            "licenses": [],
+            "licenses": _LICENCES,
+            "libraries": _PACK_LIBRARIES,
         }
 
     def role_spec(
@@ -253,16 +272,13 @@ class OvmsAdapter:
     def assert_loadable(self, repo: str, filename: str, token: HfToken) -> None:
         return None
 
-    def runtime_env(self) -> Mapping[str, str]:
+    def runtime_env(self, binary: Path) -> Mapping[str, str]:
         """``ovms/lib`` on ``LD_LIBRARY_PATH``: the binary finds ``libtbb`` only through it.
 
-        The release archive holds ``ovms/bin/ovms`` beside ``ovms/lib``. A value already set
+        The pack and the release archive hold ``bin/ovms`` beside ``lib``. A value already set
         stays after the new folder. Nothing is added when there is no ``lib`` folder.
         """
-        tool = self.user_binary()
-        if tool is None:
-            return {}
-        lib = tool.resolve().parent.parent / "lib"
+        lib = binary.resolve().parent.parent / "lib"
         if not lib.is_dir():
             return {}
         existing = os.environ.get(_LIBRARY_PATH_VAR, "")

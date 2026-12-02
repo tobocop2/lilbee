@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import selectors
 import signal
 import socket
@@ -188,7 +189,7 @@ def test_the_first_ctrl_c_stops_the_server_and_the_second_forces_the_exit(monkey
     finally:
         signal.signal(signal.SIGINT, previous)
         set_server_exit_hook(None)
-    assert exits == [services_mod._FORCE_QUIT_EXIT_CODE]
+    assert exits == [services_mod.INTERRUPTED_EXIT_STATUS]
     assert statuses == [128 + signal.SIGINT]
     provider.shutdown.assert_called_once()
 
@@ -283,7 +284,7 @@ def test_the_handler_force_quit_writes_to_fd_2_and_takes_no_lock(monkeypatch):
     services_mod._lifecycle._on_hard_exit(signal.SIGINT, None)
 
     assert writes == [(2, services_mod._FORCE_QUIT_NOTE.encode())]
-    assert exits == [services_mod._FORCE_QUIT_EXIT_CODE]
+    assert exits == [services_mod.INTERRUPTED_EXIT_STATUS]
 
 
 def test_the_exit_flush_uses_the_standard_logging_shutdown_then_flushes_stdio(monkeypatch):
@@ -312,7 +313,7 @@ def test_the_force_quit_kills_the_ingest_workers_then_ends_the_process(monkeypat
 
     services_mod.force_quit()
 
-    exit_code = services_mod._FORCE_QUIT_EXIT_CODE
+    exit_code = services_mod.INTERRUPTED_EXIT_STATUS
     assert steps == ["kill", "kill", services_mod._FORCE_QUIT_NOTE, exit_code]
 
 
@@ -327,7 +328,7 @@ def test_the_ctrl_c_force_quit_from_a_handler_kills_the_workers_first(monkeypatc
     services_mod.force_quit_from_handler()
 
     note = (2, services_mod._FORCE_QUIT_NOTE.encode())
-    assert steps == ["kill", "kill", note, services_mod._FORCE_QUIT_EXIT_CODE]
+    assert steps == ["kill", "kill", note, services_mod.INTERRUPTED_EXIT_STATUS]
 
 
 @pytest.mark.parametrize("error", [ValueError("process object is closed"), PermissionError()])
@@ -570,7 +571,7 @@ def test_a_ctrl_c_during_a_teardown_in_place_force_quits(monkeypatch):
 
     reset_services_on_exit()
 
-    assert exits == [services_mod._FORCE_QUIT_EXIT_CODE]
+    assert exits == [services_mod.INTERRUPTED_EXIT_STATUS]
 
 
 def test_a_second_interrupt_force_quits_instead_of_waiting(monkeypatch):
@@ -587,7 +588,7 @@ def test_a_second_interrupt_force_quits_instead_of_waiting(monkeypatch):
 
     services_mod.wait_for_hard_exit_teardown()
 
-    assert exits == [services_mod._FORCE_QUIT_EXIT_CODE]
+    assert exits == [services_mod.INTERRUPTED_EXIT_STATUS]
 
 
 def test_the_signal_handler_starts_no_thread(monkeypatch):
@@ -1176,7 +1177,7 @@ def test_a_ctrl_c_in_the_exit_wait_leaves_no_worker_process_running(tmp_path, si
         with contextlib.suppress(psutil.NoSuchProcess):
             worker.kill()
 
-    assert status == services_mod._FORCE_QUIT_EXIT_CODE, stderr
+    assert status == services_mod.INTERRUPTED_EXIT_STATUS, stderr
     assert alive == []
 
 
@@ -1202,7 +1203,7 @@ def test_a_ctrl_c_in_the_exit_wait_kills_the_workers_before_the_exit(monkeypatch
 
     services_mod.wait_for_hard_exit_teardown()
 
-    assert events == ["kill", services_mod._FORCE_QUIT_EXIT_CODE]
+    assert events == ["kill", services_mod.INTERRUPTED_EXIT_STATUS]
 
 
 def test_the_exit_while_an_open_runs_kills_the_workers_before_the_exit(monkeypatch):
@@ -1447,7 +1448,7 @@ class TestStragglerExit:
         services_mod.exit_when_stragglers_would_hang(1)
         del threads[1:]
 
-        status = services_mod._FORCE_QUIT_EXIT_CODE if join_raises else 1
+        status = services_mod.INTERRUPTED_EXIT_STATUS if join_raises else 1
         assert events == ["kill", status]
 
     def test_a_clean_shutdown_exits_normally(self, monkeypatch, capsys) -> None:
@@ -1473,7 +1474,7 @@ class TestStragglerExit:
         services_mod.exit_when_stragglers_would_hang(0)
         del threads[1:]
 
-        assert exits == [services_mod._FORCE_QUIT_EXIT_CODE]
+        assert exits == [services_mod.INTERRUPTED_EXIT_STATUS]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows delivers no SIGTERM to a handler")
@@ -1556,20 +1557,38 @@ def test_a_terminate_after_the_add_sync_finished_exits_with_its_status(monkeypat
     provider.shutdown.assert_called_once()
 
 
+_ASYNCIO_RUN_TEXT = re.compile(r"asyncio\s*\.\s*run")
+
+
+def _asyncio_run_calls(src: Path) -> list[str]:
+    """List each ``asyncio.run`` call under ``src``, outside asyncio_loop.py, as path:line."""
+    calls = []
+    for path in sorted(src.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        # Parsing every module is slow in a mutation copy; parse only a module that names the call.
+        if path.name == "asyncio_loop.py" or not _ASYNCIO_RUN_TEXT.search(text):
+            continue
+        calls += [
+            f"{path.relative_to(src)}:{node.lineno}"
+            for node in ast.walk(ast.parse(text))
+            if isinstance(node, ast.Attribute)
+            and node.attr == "run"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "asyncio"
+        ]
+    return calls
+
+
 def test_no_module_runs_a_loop_past_the_exit_hold():
     """Every loop run on the main thread goes through run_main, so a late exit keeps its status."""
-    src = Path(services_mod.__file__).resolve().parents[1]
-    calls = [
-        f"{path.relative_to(src)}:{node.lineno}"
-        for path in sorted(src.rglob("*.py"))
-        if path.name != "asyncio_loop.py"
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Attribute)
-        and node.attr == "run"
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "asyncio"
-    ]
-    assert calls == []
+    assert _asyncio_run_calls(Path(services_mod.__file__).resolve().parents[1]) == []
+
+
+def test_the_loop_census_names_a_call_and_skips_the_loop_module(tmp_path: Path):
+    (tmp_path / "late.py").write_text("import asyncio\n\nasyncio.run(main())\n", encoding="utf-8")
+    (tmp_path / "asyncio_loop.py").write_text("import asyncio\nasyncio.run(x)\n", encoding="utf-8")
+    (tmp_path / "quiet.py").write_text("x = 1\n", encoding="utf-8")
+    assert _asyncio_run_calls(tmp_path) == ["late.py:3"]
 
 
 def _signal_once_the_loop_runs(ready: threading.Event) -> None:
@@ -1943,7 +1962,7 @@ class TestExitAfterSignal:
 
         services_mod.exit_after_signal(0)
 
-        assert exits == [services_mod._FORCE_QUIT_EXIT_CODE]
+        assert exits == [services_mod.INTERRUPTED_EXIT_STATUS]
 
 
 @pytest.mark.parametrize(("code", "status"), [(None, 0), (3, 3), ("a message", 1)])

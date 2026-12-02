@@ -11,23 +11,26 @@ import math
 import re
 import threading
 import time
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import Any, NamedTuple
 
 from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.gpu_backends.base import UtilSample, run_tool
 from lilbee.providers.fleet.gpu_select import PCIVendorID
+from lilbee.providers.fleet.pci import PciAddress, read_pci
 
 log = logging.getLogger(__name__)
 
 _TOOL = "nvidia-smi"
-_QUERY = "index,utilization.gpu,temperature.gpu,memory.used,memory.total"
-_FIELDS = 5
+# The bus id is a column of the same row as the figures, so a reading names its own card.
+_QUERY = "index,utilization.gpu,temperature.gpu,memory.used,memory.total,pci.bus_id"
+_FIELDS = 6
 # The query and the parser both read this tuple. The name is the last column: it is the only
 # field that can hold a comma, and the row splits at the commas before it only.
-_CARD_COLUMNS = ("index", "uuid", "memory.total", "memory.free", "name")
+_CARD_COLUMNS = ("index", "uuid", "pci.bus_id", "memory.total", "memory.free", "name")
 _CARD_QUERY = ",".join(_CARD_COLUMNS)
 _COMPUTE_QUERY = "index,compute_cap"
 _COMPUTE_FIELDS = 2
@@ -184,7 +187,44 @@ class SmiCache:
             self._parsed_from = None
 
 
+class _KeyedMemo:
+    """The last complete address map built for a key; a new key builds again.
+
+    A map is kept only when the key and the map are not empty and, with no mask, the map names
+    every address of the key.
+    A failed or short card query is built again on the next call. A card whose memory prints
+    unread in the card query alone is left out of the map, so with no mask the map stays
+    incomplete and the card query repeats each tick until that card reads. Under a mask the
+    map is kept once it is not empty, and such a card stays out until the card list or the
+    mask changes.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held: tuple[object, dict[int, PciAddress]] | None = None
+
+    def get(
+        self,
+        key: tuple[frozenset[PciAddress], str | None],
+        build: Callable[[], dict[int, PciAddress]],
+    ) -> dict[int, PciAddress]:
+        with self._lock:
+            if self._held is not None and self._held[0] == key:
+                return self._held[1]
+            built = build()
+            covers = key[1] is not None or key[0] <= set(built.values())
+            complete = bool(key[0]) and bool(built) and covers
+            self._held = (key, built) if complete else None
+            return built
+
+    def reset(self) -> None:
+        with self._lock:
+            self._held = None
+
+
 _cache = SmiCache()
+# The address map of the cards a child sees, built from the card query when the card list changes.
+address_map = _KeyedMemo()
 _cards_probe = _Probe(_CARD_ARGS, _CACHE_TTL_S, len(_CARD_COLUMNS))
 # The compute capability and the driver CUDA version do not change while the process runs;
 # an answer stays for the process and a failure is read again.
@@ -201,15 +241,17 @@ class NvidiaCard:
     name: str
     total_bytes: int
     free_bytes: int
+    pci: PciAddress | None = None
 
 
 @dataclass(frozen=True)
 class CardTotal:
-    """A card's printed index and uuid, and its total memory in bytes (``None`` if unread)."""
+    """A card's printed index, uuid and bus address, and its total bytes (``None`` if unread)."""
 
     index: int
     uuid: str
     total_bytes: int | None
+    pci: PciAddress | None = None
 
 
 @dataclass(frozen=True)
@@ -221,12 +263,13 @@ class _Listed:
     name: str
     total_mib: int | None
     free_mib: int | None
+    pci: PciAddress | None
 
     def card(self) -> NvidiaCard | None:
         if self.total_mib is None or self.free_mib is None or _NA in (self.uuid, self.name):
             return None
         return NvidiaCard(
-            self.index, self.uuid, self.name, self.total_mib * MIB, self.free_mib * MIB
+            self.index, self.uuid, self.name, self.total_mib * MIB, self.free_mib * MIB, self.pci
         )
 
 
@@ -237,6 +280,11 @@ class NvidiaBackend:
 
     def sample(self, indices: frozenset[int]) -> dict[int, UtilSample]:
         return {i: s for i, s in _cache.stats().items() if i in indices}
+
+
+def samples_by_address() -> dict[PciAddress, UtilSample]:
+    """Each reading the shared probe printed with a bus address, keyed by that address."""
+    return {s.pci: s for s in _cache.stats().values() if s.pci is not None}
 
 
 def card_count() -> int:
@@ -256,6 +304,19 @@ def cards() -> list[NvidiaCard]:
     return readable if len(readable) == len(listed) else []
 
 
+def readable_cards() -> list[NvidiaCard]:
+    """Each card that reads, in driver order; a card that does not read is left out alone.
+
+    The printed index of every other card stands, so this list names each of them correctly.
+    Use ``cards`` when the whole host must be known.
+    """
+    return [card for row in _listed(_cards_probe.read().out) if (card := _card_of(row))]
+
+
+def _card_of(row: _Listed | None) -> NvidiaCard | None:
+    return None if row is None else row.card()
+
+
 def card_rows() -> int:
     """Rows the driver prints, one per card even when it does not parse; 0 when it cannot run."""
     return len(_listed(_cards_probe.read().out))
@@ -270,7 +331,12 @@ def card_totals() -> list[CardTotal]:
     return [
         CardTotal(position, "", None)
         if row is None
-        else CardTotal(row.index, row.uuid, None if row.total_mib is None else row.total_mib * MIB)
+        else CardTotal(
+            row.index,
+            row.uuid,
+            None if row.total_mib is None else row.total_mib * MIB,
+            row.pci,
+        )
         for position, row in enumerate(listed)
     ]
 
@@ -324,18 +390,37 @@ def _compute_caps(out: str) -> dict[int, list[int]]:
 
 
 def _listed(out: str) -> list[_Listed | None]:
-    """Every row of the card query, ``None`` for a row that does not parse."""
-    return [
+    """Every row of the card query, ``None`` for a row that does not parse.
+
+    An address that more than one row prints names no card, so it is taken from every row
+    that prints it.
+    """
+    rows = [
         None if parts is None else _listed_row(index, parts)
         for index, parts in _numbered(out, len(_CARD_COLUMNS))
     ]
+    repeated = _repeated(row.pci for row in rows if row is not None)
+    return [
+        replace(row, pci=None) if row is not None and row.pci in repeated else row for row in rows
+    ]
+
+
+def _repeated(addresses: Iterable[PciAddress | None]) -> frozenset[PciAddress]:
+    """The addresses that more than one row prints."""
+    counts = Counter(a for a in addresses if a is not None)
+    return frozenset(a for a, n in counts.items() if n > 1)
 
 
 def _listed_row(index: int, parts: list[str]) -> _Listed:
     """One card row, each field read by its column name in the card query."""
     row = dict(zip(_CARD_COLUMNS, parts, strict=True))
     return _Listed(
-        index, row["uuid"], row["name"], _as_int(row["memory.total"]), _as_int(row["memory.free"])
+        index,
+        row["uuid"],
+        row["name"],
+        _as_int(row["memory.total"]),
+        _as_int(row["memory.free"]),
+        read_pci(row["pci.bus_id"]),
     )
 
 
@@ -373,7 +458,7 @@ def _rows(out: str, fields: int) -> Iterator[tuple[int, list[str]]]:
 
 
 def _parse_smi_output(out: str) -> dict[int, UtilSample]:
-    """Parse five-column nvidia-smi CSV into UtilSample per index."""
+    """Parse six-column nvidia-smi CSV into UtilSample per index."""
     samples: dict[int, UtilSample] = {}
     for index, parts in _rows(out, _FIELDS):
         # Each column degrades on its own. nvidia-smi prints [N/A] for
@@ -393,5 +478,7 @@ def _parse_smi_output(out: str) -> dict[int, UtilSample]:
             temperature_c=temperature,
             free_bytes=max(total - used_mib * MIB, 0),
             total_bytes=total,
+            pci=read_pci(parts[5]),
         )
-    return samples
+    repeated = _repeated(s.pci for s in samples.values())
+    return {i: replace(s, pci=None) if s.pci in repeated else s for i, s in samples.items()}

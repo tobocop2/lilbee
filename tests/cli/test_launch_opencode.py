@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1002,12 +1003,14 @@ def test_launch_opencode_refuses_to_overwrite_corrupt_config(tmp_path):
 
 
 def test_opencode_config_sets_generous_mcp_timeout():
-    from lilbee.app.agent_configs.opencode import _MCP_TIMEOUT_MS, opencode_config
+    from lilbee.app.agent_configs.opencode import opencode_config
+    from lilbee.cli.launchers.server import _WARM_TIMEOUT_S
 
     block = opencode_config(base_url="http://127.0.0.1:9", api_key="k", model_refs=["a/M/m.gguf"])
-    # opencode defaults remote-MCP requests to 5000 ms, which the first
-    # lilbee_search can exceed while the embedding model cold-loads.
-    assert block["mcp"]["lilbee"]["timeout"] == _MCP_TIMEOUT_MS
+    # The first lilbee_search waits on cold embedding and reranker loads; the client
+    # timeout must outlast the launcher's own cold-load floor.
+    assert block["mcp"]["lilbee"]["timeout"] == 600_000
+    assert block["mcp"]["lilbee"]["timeout"] >= _WARM_TIMEOUT_S * 1000
 
 
 def test_chat_warm_budget_falls_back_to_floor_when_model_unresolvable():
@@ -1052,8 +1055,71 @@ def test_chat_warm_budget_scales_with_split_giant_weights(tmp_path):
 
     budget = launch_mod.chat_warm_budget_s()
     assert budget == max(
-        launch_mod._WARM_TIMEOUT_S, float(cold_load_timeout_s(total, WorkerRole.CHAT))
+        launch_mod._WARM_TIMEOUT_S, float(cold_load_timeout_s(total, WorkerRole.CHAT, 0))
     )
+
+
+class _SizedShard:
+    """A model file that reports *size* bytes without holding them on disk."""
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+
+    def stat(self) -> SimpleNamespace:
+        return SimpleNamespace(st_size=self._size)
+
+
+def _registry_of(first: object, shards: list) -> type:
+    """A model registry that resolves any ref to *first* and lists *shards*."""
+
+    class _Registry:
+        def __init__(self, _models_dir) -> None:
+            pass
+
+        def resolve(self, _ref: str):
+            return first
+
+        def shard_paths(self, _ref: str) -> list:
+            return shards
+
+    return _Registry
+
+
+def test_chat_warm_budget_follows_the_measured_read_rate(monkeypatch):
+    """On a slow volume the launcher waits as long as the engine's own cold-load wait."""
+    from lilbee.cli.launchers import server as launch_mod
+
+    shards = [_SizedShard(10 * 1024**3), _SizedShard(10 * 1024**3)]
+    measured: list = []
+
+    def _rate(path) -> int:
+        measured.append(path)
+        return 25 * 1024**2  # scaled at half: the 20 GiB take 1638 s
+
+    monkeypatch.setattr(launch_mod, "ModelRegistry", _registry_of(shards[0], shards))
+    monkeypatch.setattr(launch_mod, "measured_read_rate", _rate)
+    assert launch_mod.chat_warm_budget_s() == 1638.0
+    assert measured == [shards[0]]
+
+
+def test_chat_warm_budget_stops_at_the_cap_on_a_stalled_reading(monkeypatch):
+    """A rate of 1 B/s is floored and capped: the launcher waits one hour, not centuries."""
+    from lilbee.cli.launchers import server as launch_mod
+
+    blob = _SizedShard(60 * 1024**3)
+    monkeypatch.setattr(launch_mod, "ModelRegistry", _registry_of(blob, [blob]))
+    monkeypatch.setattr(launch_mod, "measured_read_rate", lambda _path: 1)
+    assert launch_mod.chat_warm_budget_s() == 3600.0
+
+
+def test_chat_warm_budget_sizes_a_single_file_model_by_its_blob(monkeypatch):
+    """A single file has no shard beside its blob; its own size still scales the wait."""
+    from lilbee.cli.launchers import server as launch_mod
+
+    blob = _SizedShard(20 * 1024**3)
+    monkeypatch.setattr(launch_mod, "ModelRegistry", _registry_of(blob, []))
+    monkeypatch.setattr(launch_mod, "measured_read_rate", lambda _path: 25 * 1024**2)
+    assert launch_mod.chat_warm_budget_s() == 1638.0
 
 
 class TestOpencodeConfigDir:
@@ -1186,7 +1252,7 @@ def test_opencode_prepare_writes_the_exact_config(tmp_path, monkeypatch):
                 "url": f"{base}/mcp",
                 "enabled": True,
                 "headers": {"Authorization": "Bearer {env:LILBEE_TOKEN}"},
-                "timeout": 120_000,
+                "timeout": 600_000,
             }
         },
         "model": f"lilbee/{agent_model_id(_PINNED_REF)}",
@@ -1213,3 +1279,36 @@ def test_opencode_prepare_names_the_config_in_the_parse_error(tmp_path, capsys):
         "Your opencode config (opencode.json) did not parse, so lilbee will not overwrite it. "
         "Fix or remove it, then retry.\n"
     )
+
+
+def test_opencode_prepare_drops_stale_lilbee_keys_and_keeps_user_keys(tmp_path, monkeypatch):
+    from lilbee.cli.launchers.opencode import OpencodeLauncher
+
+    _serve_ctx_on_port(monkeypatch, _SERVED_CTX)
+    monkeypatch.setattr(cfg, "chat_model", _PINNED_REF)
+    config_dir = tmp_path / ".config" / "opencode"
+    config_dir.mkdir(parents=True)
+    (config_dir / "opencode.json").write_text(
+        json.dumps(
+            {
+                "provider": {
+                    "lilbee": {"options": {"baseURL": "http://old-host:1/v1", "base_url": "old"}},
+                    "other": {"name": "other"},
+                },
+                "mcp": {"lilbee": {"url": "http://old-host:1/mcp"}, "mine": {"url": "u"}},
+                "theme": "dark",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    OpencodeLauncher(assume_yes=True, include_mcp=True).prepare(
+        token=_TOKEN, port=_PORT, model_refs=[_PINNED_REF]
+    )
+
+    config = json.loads((config_dir / "opencode.json").read_text(encoding="utf-8"))
+    assert "old-host" not in json.dumps(config)
+    assert "base_url" not in config["provider"]["lilbee"]["options"]
+    assert config["provider"]["other"] == {"name": "other"}
+    assert config["mcp"]["mine"] == {"url": "u"}
+    assert config["theme"] == "dark"

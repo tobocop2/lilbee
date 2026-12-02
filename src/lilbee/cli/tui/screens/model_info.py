@@ -16,8 +16,12 @@ from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_install_flow import choose_for_model
 from lilbee.cli.tui.engine_mark import engine_mark
 from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
-from lilbee.cli.tui.screens.engine_picker import EnginePickerModal, option_detail
-from lilbee.cli.tui.widgets.dialog import Dialog
+from lilbee.cli.tui.screens.engine_picker import (
+    EnginePickerModal,
+    engine_picker_open,
+    option_detail,
+)
+from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
 
@@ -87,7 +91,9 @@ class ModelInfoModal(Dialog[None]):
                 yield Markdown(head, id="info-md")
                 yield Static(engine_section(self._row.ref), id="info-engine")
                 yield Markdown(tail, id="info-md-tail")
-            yield Static(msg.MODEL_INFO_HINT, id="info-hint")
+            with DialogFooter():
+                yield Static(msg.MODEL_INFO_HINT, id="info-hint")
+                yield CancelButton(msg.DIALOG_CLOSE_LABEL)
 
     def _markdown_parts(self) -> tuple[str, str]:
         """The fields before the Engine section (up to Status) and the fields after it."""
@@ -123,6 +129,8 @@ class ModelInfoModal(Dialog[None]):
 
     def action_pick_engine(self) -> None:
         """Open the engine picker for this model."""
+        if engine_picker_open(self.app):
+            return
         ref = self._row.ref
         options = engine_service.engine_options(ref)
         if len(options) <= 1:

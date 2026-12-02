@@ -30,7 +30,7 @@ def _make(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-UNIT_RECIPES = ("test", "test-ci", "test-ci-split", "test-ci-serial", "test-ci-forked")
+UNIT_RECIPES = ("test", "test-ci", "test-ci-split", "test-ci-serial")
 # The watchdog ignores a test's own timeout, so these must not run under it.
 LONG_RECIPES = ("test-integration", "test-presets")
 
@@ -54,11 +54,26 @@ def _seen_by(recipe: str, tmp_path: Path) -> str:
 
 @needs_make
 @pytest.mark.parametrize("recipe", UNIT_RECIPES)
-def test_every_recipe_inherits_the_watchdog_variables(recipe: str, tmp_path: Path) -> None:
-    """A unit recipe sees the variables the way pytest does: through its environment."""
-    seconds, folder = _seen_by(recipe, tmp_path).split("/", 1)
-    assert seconds == "90"
-    assert folder
+def test_every_recipe_inherits_the_seconds_and_no_shared_folder(
+    recipe: str, tmp_path: Path
+) -> None:
+    """A unit recipe sees the variables the way pytest does: through its environment.
+
+    No folder is set, so each run writes its dumps under its own temp folder.
+    """
+    assert _seen_by(recipe, tmp_path) == "90/"
+
+
+@needs_make
+def test_a_folder_given_to_make_reaches_the_recipe(tmp_path: Path) -> None:
+    folder = tmp_path / "dumps"
+    probe = tmp_path / "probe.mk"
+    probe.write_text(
+        f"probe-test:\n\t+@echo PROBE $${FOLDER}\ntest: probe-test\n", encoding="utf-8"
+    )
+    shown = _make("-n", "-f", "Makefile", "-f", str(probe), "test", f"{FOLDER}={folder}")
+    assert shown.returncode == 0, shown.stderr
+    assert f"PROBE {folder}" in shown.stdout.splitlines()
 
 
 @needs_make

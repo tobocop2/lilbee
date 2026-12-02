@@ -13,6 +13,7 @@ import time
 import warnings
 from collections.abc import Callable, Generator, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from unittest import mock
@@ -26,6 +27,7 @@ from PIL import Image, ImageDraw
 
 import tests._suite_data_root  # noqa: F401  # must run before lilbee and huggingface_hub load
 from tests import _stated_sizes as stated_sizes_module
+from tests._clock import FrozenClock
 
 # Opt tests out of the per-role catalog-task validator at import time so
 # the many ``cfg.chat_model = "test-model"``-style fixtures don't trip
@@ -73,7 +75,7 @@ SDK_DIST = "liter-llm"
 _PRISTINE_EXTRACT_DOCUMENT = _xberg_extract.extract_document
 _PRISTINE_AEXTRACT_DOCUMENT = _xberg_extract.aextract_document
 # Stack-dump watchdog for wedged tests (opt-in via LILBEE_TEST_HANG_DUMP_S).
-pytest_plugins = ["tests._hang_watchdog", "pytester"]
+pytest_plugins = ["tests._hang_watchdog", "tests._adapters_order", "pytester"]
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -162,6 +164,16 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip each ``no_mutation_copy`` test when the run belongs to a mutation tool."""
+    if "MUTANT_UNDER_TEST" not in os.environ:
+        return
+    skip = pytest.mark.skip(reason="cannot run inside the copy of the tree a mutation run tests")
+    for item in items:
+        if item.get_closest_marker("no_mutation_copy"):
+            item.add_marker(skip)
+
+
 def pytest_collection_finish() -> None:
     """Freeze the objects of import and collection, which live until the session ends."""
     gc.collect()
@@ -174,6 +186,31 @@ def stated_sizes(monkeypatch) -> Generator[None]:
     stated_sizes_module.install(monkeypatch)
     yield
     stated_sizes_module.uninstall()
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch) -> Callable[[datetime], None]:
+    """Fix the clock the date ranges read at the instant given."""
+    from lilbee.runtime import temporal
+
+    def freeze(instant: datetime) -> None:
+        monkeypatch.setattr(FrozenClock, "frozen", instant)
+        monkeypatch.setattr(temporal, "datetime", FrozenClock)
+
+    return freeze
+
+
+@pytest.fixture
+def process_zone(monkeypatch) -> Generator[Callable[[str], None]]:
+    """Set the process zone from a POSIX TZ string; restore it afterwards."""
+
+    def use(spec: str) -> None:
+        monkeypatch.setenv("TZ", spec)
+        time.tzset()
+
+    yield use
+    monkeypatch.undo()
+    time.tzset()
 
 
 CALLER_THREAD = "work-order-caller"
@@ -240,9 +277,11 @@ def _fresh_nvidia_probes() -> Generator[None]:
     probes = (nvidia._cache, nvidia._cards_probe, nvidia._compute_probe, nvidia._cuda_probe)
     for probe in probes:
         probe.reset()
+    nvidia.address_map.reset()
     yield
     for probe in probes:
         probe.reset()
+    nvidia.address_map.reset()
 
 
 @pytest.fixture(autouse=True)
@@ -342,6 +381,21 @@ def _restore_signal_handlers():
     yield
     for sig, handler in saved.items():
         signal.signal(sig, handler)
+
+
+@pytest.fixture(autouse=True)
+def _test_leaves_the_signal_wakeup_fd_as_it_found_it():
+    """Fail a test that ends with a signal wakeup descriptor other than the one it found.
+
+    A test that sets a descriptor and then closes it leaves a number that names no open
+    file, and a later restore of that number fails in some other test. The teardown puts
+    the descriptor found at the start back first, so the next test starts clean.
+    """
+    found = signal.set_wakeup_fd(-1)
+    signal.set_wakeup_fd(found)
+    yield
+    left = signal.set_wakeup_fd(found)
+    assert left == found, f"the test left signal wakeup fd {left}, it found {found}"
 
 
 @pytest.fixture(autouse=True)
@@ -854,7 +908,9 @@ def pytest_sessionstart(session: pytest.Session) -> Iterator[None]:
     Stops when a profile folder escapes the redirected global root.
 
     Runs after xdist starts its workers, so each worker reads the real root at import.
+    Before that, it makes the run's shared cache folder.
     """
+    make_run_cache(session.config)
     yield
     scratch = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
     session.config.stash[_SESSION_SCRATCH] = scratch
@@ -1019,6 +1075,29 @@ def slow_worker_final_call() -> Iterator[list[str]]:
     assert delayed, "no task-bar worker reached its final call, so the delay proved nothing"
 
 
+RUN_CACHE_DIRNAME = "run-cache"
+
+
+def make_run_cache(config: pytest.Config) -> None:
+    """Make the run's shared cache folder before any test of the run starts.
+
+    The folder sits beside the workers' temp folders. A test that watches the
+    names there sees this folder from its start, so a cache that another worker
+    fills while the test runs adds no name at that level. Under xdist the
+    controller makes the folder before it starts the workers.
+    """
+    if hasattr(config, "workerinput"):
+        return
+    basetemp = config._tmp_path_factory.getbasetemp()  # type: ignore[attr-defined]
+    shared = basetemp if config.pluginmanager.has_plugin("dsession") else basetemp.parent
+    (shared / RUN_CACHE_DIRNAME).mkdir(exist_ok=True)
+
+
+def run_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The run's shared cache folder, which every worker of the run sees."""
+    return tmp_path_factory.getbasetemp().parent / RUN_CACHE_DIRNAME
+
+
 @pytest.fixture(scope="session")
 def tessdata_ready(tmp_path_factory) -> Iterator[None]:
     """Fetch Tesseract's language data once per run, and point every OCR call at it.
@@ -1026,21 +1105,21 @@ def tessdata_ready(tmp_path_factory) -> Iterator[None]:
     xberg downloads a missing language file on first use through one fixed temp
     name and no lock, so OCR calls that run at once on a cold cache can each fail
     the download, and a page comes back without its OCR text. Each test has its
-    own HOME, so xberg's default cache is cold in every test. The run's folder
-    sits beside the workers' temp folders, is filled under a lock every worker
-    shares, and is named by TESSDATA_PREFIX, which xberg searches before its cache.
+    own HOME, so xberg's default cache is cold in every test. The cache sits in
+    the run's shared cache folder, is filled under a lock every worker shares,
+    and is named by TESSDATA_PREFIX, which xberg searches before its cache.
     """
     from xberg import ExtractionConfig, OcrConfig
 
-    run_root = tmp_path_factory.getbasetemp().parent
-    cache = run_root / "xberg-cache"
+    shared = run_cache(tmp_path_factory)
+    cache = shared / "xberg-cache"
     tessdata = cache / "tessdata"
     image = Image.new("RGB", (400, 100), "white")
     ImageDraw.Draw(image).text((10, 40), "tessdata ready", fill="black")
     png = io.BytesIO()
     image.save(png, format="PNG")
     config = ExtractionConfig(ocr=OcrConfig(backend="tesseract", language=["eng"]), force_ocr=True)
-    with FileLock(run_root / "tessdata.lock"), pytest.MonkeyPatch.context() as env:
+    with FileLock(shared / "tessdata.lock"), pytest.MonkeyPatch.context() as env:
         # xberg writes a download under XBERG_CACHE_DIR/tessdata.
         env.setenv("XBERG_CACHE_DIR", str(cache))
         _PRISTINE_EXTRACT_DOCUMENT(png.getvalue(), "image/png", filename="ready.png", config=config)
@@ -1060,18 +1139,18 @@ def code_parsers_ready(tmp_path_factory) -> Iterator[None]:
     own HOME, so that cache is cold in every test, and each test that parses code
     downloads its parser from the network inside the test timeout. On a gate run
     a stalled download timed out three sync tests, and on a loaded host it took
-    the worker down. The run's folder sits beside the workers' temp folders, is
-    filled under a lock every worker shares, and is the cache the pack reads.
+    the worker down. The cache sits in the run's shared cache folder, is filled
+    under a lock every worker shares, and is the cache the pack reads.
     """
     from importlib.metadata import version
 
     from tree_sitter_language_pack import PackConfig, ProcessConfig, configure, process
 
-    run_root = tmp_path_factory.getbasetemp().parent
+    shared = run_cache(tmp_path_factory)
     # The pack version is in the name: a run without xdist keeps this folder across runs.
-    cache = run_root / f"parser-cache-{version('tree-sitter-language-pack')}"
+    cache = shared / f"parser-cache-{version('tree-sitter-language-pack')}"
     configure(PackConfig(cache_dir=str(cache)))
-    with FileLock(run_root / "parser-cache.lock"):
+    with FileLock(shared / "parser-cache.lock"):
         for language in CODE_PARSER_LANGUAGES:
             # The pack fetches a parser on its first parse, not in has_language or init.
             try:

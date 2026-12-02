@@ -12,7 +12,11 @@ from datetime import datetime
 
 from litestar import Request, Router, get, post
 from litestar.background_tasks import BackgroundTask
-from litestar.exceptions import NotAuthorizedException, ValidationException
+from litestar.exceptions import (
+    ClientException,
+    NotAuthorizedException,
+    ValidationException,
+)
 from litestar.response import Response, Stream
 
 from lilbee.app.models import with_configured_chat
@@ -58,7 +62,7 @@ from lilbee.server.chat_dispatch.dispatch import (
 from lilbee.server.chat_dispatch.reasoning_cap import cap_aware_chat, cap_aware_chat_stream
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
 from lilbee.server.routes.engines import NO_LIBRARY_KEY
-from lilbee.server.validation_format import format_validation
+from lilbee.server.validation_format import body_read_handler, format_validation
 
 log = logging.getLogger(__name__)
 
@@ -392,6 +396,14 @@ def _validation_exception_handler(_: Request, exc: ValidationException) -> Respo
     return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, format_validation(exc))
 
 
+def _body_read_error(message: str) -> Response:
+    """Wrap a body-read 400 message in the OpenAI error envelope."""
+    return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, message)
+
+
+_client_exception_handler = body_read_handler(_body_read_error)
+
+
 def _parse_created(downloaded_at: str | None) -> int:
     """Best-effort ISO-8601 to Unix-timestamp conversion; zero on failure."""
     if not downloaded_at:
@@ -410,5 +422,8 @@ def _response_id() -> str:
 completions_router = Router(
     path="/",
     route_handlers=[list_models_endpoint, chat_completions_endpoint],
-    exception_handlers={ValidationException: _validation_exception_handler},
+    exception_handlers={
+        ValidationException: _validation_exception_handler,
+        ClientException: _client_exception_handler,
+    },
 )

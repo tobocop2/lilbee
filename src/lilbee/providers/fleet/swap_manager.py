@@ -39,6 +39,11 @@ from lilbee.providers.fleet.binary import (
 from lilbee.providers.fleet.build_use import BuildHolds, builds_run_by
 from lilbee.providers.fleet.child_guard import release_death_pipe, spawn_bound_child
 from lilbee.providers.fleet.engine_store import engines_root
+from lilbee.providers.fleet.gpu_backends.process_memory import (
+    HeldMemory,
+    held_memory,
+    probe_compute_apps,
+)
 from lilbee.providers.fleet.gpu_env import engine_environ
 from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.providers.fleet.launch import InstanceLaunch, role_model_prefix
@@ -792,6 +797,21 @@ class SwapManager:
             self._estimate_checked.clear()
             self._placement_warnings.clear()
             self._spill_warnings.clear()
+
+    def held(self) -> dict[str, HeldMemory | None]:
+        """What the OS says each launched engine holds on the GPUs, by model id.
+
+        A model this manager did not launch has no entry. A launched model that holds
+        nothing the OS can read (not loaded, no tool, a pid the tool does not list)
+        maps to ``None``, never to zero. The tool runs once, and only when some
+        engine has a process.
+        """
+        pids_by_port = _engine_pids(self._member_port_by_model.values())
+        pids_by_model = {
+            model_id: pids_by_port[port] for model_id, port in self._member_port_by_model.items()
+        }
+        smi_output = probe_compute_apps() if any(pids_by_model.values()) else None
+        return {model_id: held_memory(pids, smi_output) for model_id, pids in pids_by_model.items()}
 
     def health_warnings(self) -> list[HealthWarning]:
         """Placement divergences and host spills of ready engines, and an outdated router."""
@@ -1722,19 +1742,54 @@ def _orphans_of(server: ServerProcess, targets: set[str]) -> list[psutil.Process
     """Live *server* processes on a *targets* port or in its folder, with no swap above."""
     root = None if server.folder is None else Path(server.folder())
     orphans: list[psutil.Process] = []
+    for proc, cmdline in _running_servers(server):
+        in_folder = root is not None and any(_is_under(arg, root) for arg in cmdline)
+        if (_on_port(cmdline, targets) or in_folder) and not _has_live_swap_ancestor(proc):
+            orphans.append(proc)
+    return orphans
+
+
+def _running_servers(server: ServerProcess) -> Iterator[tuple[psutil.Process, list[str]]]:
+    """Live processes that run *server*, each with its command line."""
     for proc in _server_candidates(server):
         try:
             cmdline = proc.cmdline()
             name = proc.name()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-        if not _runs_server(name, cmdline, server):
-            continue
-        on_port = _port_argument(cmdline) in targets
-        in_folder = root is not None and any(_is_under(arg, root) for arg in cmdline)
-        if (on_port or in_folder) and not _has_live_swap_ancestor(proc):
-            orphans.append(proc)
-    return orphans
+        if _runs_server(name, cmdline, server):
+            yield proc, cmdline
+
+
+def _on_port(cmdline: list[str], targets: set[str]) -> bool:
+    """True when *cmdline* names one of the *targets* as its port."""
+    return _port_argument(cmdline) in targets
+
+
+def _engine_pids(ports: Iterable[int]) -> dict[int, set[int]]:
+    """The pids of the engine server on each of *ports* and of every process below it.
+
+    The server is found by the port match the orphan sweep uses, but a swap above it is
+    expected here. A port with no server maps to no pids. A process that exits while it
+    is read is left out. One scan of the process table serves every port.
+    """
+    pids: dict[int, set[int]] = {port: set() for port in ports}
+    by_text = {str(port): port for port in pids}
+    for server in _server_processes():
+        for proc, cmdline in _running_servers(server):
+            if _on_port(cmdline, set(by_text)):
+                port = by_text[str(_port_argument(cmdline))]
+                pids[port].add(proc.pid)
+                pids[port].update(_descendant_pids(proc))
+    return pids
+
+
+def _descendant_pids(proc: psutil.Process) -> set[int]:
+    """The pids below *proc*, or none when it exited or cannot be read."""
+    try:
+        return {child.pid for child in proc.children(recursive=True)}
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return set()
 
 
 def _server_candidates(server: ServerProcess) -> Iterator[psutil.Process]:

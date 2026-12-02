@@ -124,7 +124,11 @@ _PROFILE = RequestProfile(
     context_overflow=re.compile("Prompt sequence length is greater than", re.IGNORECASE),
     batch_overflow=re.compile(r"(?!)"),
     unreadable_embedding_hint="mistral.rs answers embeddings as lists of floats.",
+    # mistral.rs v0.9.5 reads the penalty as "repetition_penalty" (mistralrs-server-core
+    # openai.rs ChatCompletionRequest); it has no alias for "repeat_penalty" and drops it.
+    option_names={"repeat_penalty": "repetition_penalty"},
     reasoning_field="reasoning_content",
+    applies_file_sampling=False,
 )
 
 
@@ -495,7 +499,7 @@ class MistralAdapter:
     def assert_loadable(self, repo: str, filename: str, token: HfToken) -> None:
         return None
 
-    def runtime_env(self) -> Mapping[str, str]:
+    def runtime_env(self, binary: Path) -> Mapping[str, str]:
         return {}
 
     def target_env(self, target: RoleTarget, cards: int) -> Mapping[str, str]:

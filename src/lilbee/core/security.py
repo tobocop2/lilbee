@@ -99,7 +99,7 @@ def validate_path_within(path: str | Path, root: Path) -> Path:
     return resolved
 
 
-def write_private_text(path: Path, text: str) -> None:
+def write_private_text(path: Path, text: str, *, newline: str = "\n") -> None:
     """Write *text* to *path* so it is owner-only for its entire existence.
 
     Writing under the umask and chmod'ing afterwards leaves a window where any
@@ -108,13 +108,15 @@ def write_private_text(path: Path, text: str) -> None:
 
     Windows has no POSIX mode bits; there these rely on the inherited
     ``%LOCALAPPDATA%`` DACL.
+
+    Each ``\\n`` in *text* is written as *newline*.
     """
-    _write_atomically(path, text, private_opener)
+    _write_atomically(path, text, private_opener, newline)
 
 
 def write_text_atomically(path: Path, text: str) -> None:
     """Write *text* to *path* atomically, with the mode the umask gives a new file."""
-    _write_atomically(path, text, None)
+    _write_atomically(path, text, None, "\n")
 
 
 def sibling_temp_path(path: Path) -> Path:
@@ -126,26 +128,34 @@ def sibling_temp_path(path: Path) -> Path:
     return path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
 
 
-def _write_atomically(path: Path, text: str, opener: _Opener | None) -> None:
+def _write_atomically(path: Path, text: str, opener: _Opener | None, newline: str) -> None:
     """Write a temp file beside *path*, fsync it, then ``os.replace`` it onto *path*.
 
     The data is fsynced before the rename, so a crash cannot leave the target empty.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = sibling_temp_path(path)
+    created = False
     try:
-        with open(tmp, "x", encoding="utf-8", newline="\n", opener=opener) as handle:
+        with open(tmp, "x", encoding="utf-8", newline=newline, opener=opener) as handle:
+            created = True
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException as exc:
-        with suppress(OSError):
-            tmp.unlink(missing_ok=True)
+        # A failed exclusive open created nothing: a taken name is another writer's file.
+        if created:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
         if isinstance(exc, OSError):
-            # The error names the file the user asked to write, not the hidden temp file.
-            raise OSError(exc.errno, exc.strerror, str(path)) from exc
+            raise _naming_the_target(exc, path) from exc
         raise
+
+
+def _naming_the_target(exc: OSError, path: Path) -> OSError:
+    """*exc* restated about *path*, the file the user asked to write, not the hidden temp file."""
+    return OSError(exc.errno, exc.strerror, str(path))
 
 
 def private_opener(path: str, flags: int) -> int:

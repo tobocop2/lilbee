@@ -12,12 +12,18 @@ import pytest
 from huggingface_hub import constants as hub_constants
 
 from lilbee.catalog import hf_client
-from lilbee.catalog.pull_fit import PullFit, chat_pull_fit
+from lilbee.catalog.pull_fit import PullFit, chat_pull_fit, encoder_pull_fit
 from lilbee.core.config import cfg
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.engines.mistral import MISTRAL
 from lilbee.providers.fleet.engines.mlx import MLX
-from lilbee.providers.fleet.model_memory import CHAT_RUNTIME_BYTES, UNKNOWN_SIZE_RESERVE_BYTES
+from lilbee.providers.fleet.engines.tei import TEI
+from lilbee.providers.fleet.host_caps import collect
+from lilbee.providers.fleet.model_memory import (
+    CHAT_RUNTIME_BYTES,
+    ENCODER_RUNTIME_BYTES,
+    UNKNOWN_SIZE_RESERVE_BYTES,
+)
 from lilbee.providers.roles import WorkerRole
 from tests._safetensors import safetensors_bytes
 
@@ -257,3 +263,71 @@ class TestARefusedConnection:
     def test_the_pull_fit_reserves_the_unknown_size(self, closed_port_hub: None) -> None:
         fit = chat_pull_fit("org/model", MISTRAL)
         assert fit.size_known is False
+
+
+def _host(monkeypatch: pytest.MonkeyPatch, cc: tuple[int, int] | None) -> None:
+    """Stand in for the host: a card of compute capability *cc*, or no card."""
+    nvidia = (
+        {"driver": "570.0", "cuda_driver": 12080, "gpus": [{"name": "card", "cc": list(cc)}]}
+        if cc is not None
+        else None
+    )
+    caps = collect(
+        system="Linux",
+        machine="x86_64",
+        cpu_info={"flags": ["avx", "avx2"], "brand_raw": "Test CPU"},
+        nvidia=nvidia,
+    )
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: caps)
+
+
+class TestEncoderPullFit:
+    @pytest.mark.parametrize(
+        ("cc", "charge"),
+        [
+            ((7, 5), 4 * GIB + ENCODER_RUNTIME_BYTES),
+            ((8, 0), 2 * GIB + ENCODER_RUNTIME_BYTES),
+        ],
+        ids=["sm75-holds-float16-as-float32", "sm80-keeps-float16"],
+    )
+    def test_charges_the_launch_of_the_hub_weights_on_the_host_build(
+        self, monkeypatch: pytest.MonkeyPatch, cc: tuple[int, int], charge: int
+    ) -> None:
+        _host(monkeypatch, cc)
+        calls = _hub(monkeypatch, {}, {"F16": GIB})
+        estimate = encoder_pull_fit("org/encoder", TEI, token="t")
+        assert estimate is not None
+        assert (estimate.device_bytes, estimate.size_known) == (charge, True)
+        assert sorted(calls) == [("config", "t"), ("counts", "t")]
+
+    def test_reads_the_vocabulary_from_the_hub_config(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _host(monkeypatch, None)
+        _hub(monkeypatch, {"vocab_size": 30_000}, {"F16": GIB})
+        estimate = encoder_pull_fit("org/encoder", TEI)
+        assert estimate is not None
+        assert estimate.device_bytes == 2 * GIB * 3 // 2 + 64 * 1024**2
+
+    def test_a_missing_config_is_a_large_vocabulary(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _host(monkeypatch, None)
+        _hub(monkeypatch, None, {"F16": GIB})
+        estimate = encoder_pull_fit("org/encoder", TEI)
+        assert estimate is not None
+        assert estimate.device_bytes == 2 * GIB * 5 // 4 + 1280 * 1024**2
+
+    def test_a_hub_with_no_figures_is_the_unknown_size_reserve(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _host(monkeypatch, (7, 5))
+        _hub(monkeypatch, {}, {})
+        estimate = encoder_pull_fit("org/encoder", TEI)
+        assert estimate is not None
+        assert (estimate.device_bytes, estimate.size_known) == (UNKNOWN_SIZE_RESERVE_BYTES, False)
+
+    def test_an_engine_with_no_pull_estimate_gets_none_and_no_hub_read(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = _hub(monkeypatch, {}, {"F16": GIB})
+        assert encoder_pull_fit("org/encoder", MLX) is None
+        assert calls == []

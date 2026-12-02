@@ -24,11 +24,20 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   (libnuma, libelf, libdrm, libdrm_amdgpu, zlib, zstd; the script bundles none
   of them). Called by `build_llama_server.sh` for the rocm backend; tested on its
   own.
+- `build_hipblas_without_solver.sh` — builds libhipblas from the rocm-libraries tag
+  that matches the SDK, with `BUILD_WITH_SOLVER=OFF`. The SDK copy calls rocSOLVER,
+  which the pack does not ship, so ggml could not load the HIP backend with it. The
+  bundler runs this script and packs its output in place of the SDK copy.
 - `llama_gpu_manylinux.sh` — builds the Linux CPU, Vulkan or ROCm engine pack in the
   manylinux_2_34 image for the build workflow of the engine-packs repository.
 - `pack_mistralrs.sh` — builds and checks the mistral.rs engine pack of one cell. The
   engine-packs repository runs it through its `scripts/pack.sh`, which sets the variables
   the script names at its top.
+- `pack_ovms.sh` — builds and checks the OpenVINO Model Server engine pack of the one Linux
+  cell that `engines/ovms.env` pins. It repacks the Ubuntu 22 release archive
+  (`repack_ovms.py`: links become files, the headers and the speech library are left
+  out), stamps the project and runs `check_ovms_wheel.py` and the server (`ovms --version`).
+  The engine-packs repository does not run it yet, so no ovms pack is published.
 - `check_mistralrs_wheel.sh` — checks a built mistral.rs pack: the tag, the macOS floor of
   the Metal libraries (`metal_floor.py`), the licences, that each DLL and exe of a Windows
   wheel imports only a DLL that the wheel holds or Windows provides
@@ -48,11 +57,16 @@ the same behavior, so a developer can reproduce a CI build off-runner.
 - `check_llama_wheel.sh` — installs a built llama.cpp pack, checks its files, licences and
   libraries for the backend and the host, and starts the server. `pack_llama.sh` runs it
   before the pack leaves the build.
+- `pack_mlx.sh` — builds and checks the mlx engine pack of its one macOS cell, in the same
+  way. `mlx_wheel.sh` builds the wheel from the pins of `engines/mlx.env`. The script checks
+  the tag and the licence expression of the wheel, and starts its chat server.
 - `pack_common.sh` — the functions that the pack scripts share.
 - `build-tools.constraints` — the pinned Python build tools of the packs.
   `tei-tools-linux.constraints` and `tei-tools-macos.constraints` add the ones that only one
   build of the text-embeddings-inference pack needs.
   `ik-tools.constraints` pins the ones that build the ik_llama.cpp server.
+  `mlx-tools-macos.constraints` pins uv and delocate for the mlx pack.
+  `tei-check-tools.constraints` pins the zstd and LZ4 decoders that the TEI wheel check uses on CUDA wheels.
   `llama-tools-linux.constraints`, `llama-tools-macos.constraints` and
   `llama-tools-windows.constraints` do the same for the llama.cpp pack.
   `windows-bundle-tools.constraints` pins pefile, which the Windows packs of mistral.rs and

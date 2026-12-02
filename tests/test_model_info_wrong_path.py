@@ -46,15 +46,21 @@ NOT_GGUF: dict[str, Callable[[Path], Path]] = {
 
 
 @pytest.fixture
-def parse_calls(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
-    """Record each header read; the parser answers nothing, as it does for a cut file."""
+def parse_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Path]:
+    """Record each file the parser is given; it rejects them all, as it does a cut file."""
     calls: list[Path] = []
 
-    def read_header(path: Path) -> None:
-        calls.append(path)
+    def run(command: list[str], **_kwargs: object) -> tuple[str, int]:
+        calls.append(Path(command[command.index("--path") + 1]))
+        return "", 1
 
-    monkeypatch.setattr(gguf_meta, "read_gguf_metadata", read_header)
-    monkeypatch.setattr(gguf_meta, "read_mmproj_projector_type", lambda path: read_header(path))
+    monkeypatch.setattr("lilbee.core.system.default_cache_dir", lambda: tmp_path / "cache")
+    gguf_meta._METADATA_CACHE.clear()
+    gguf_meta._UNANSWERED.clear()
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.binary.resolve_gguf_parser", lambda: Path("/fake/gguf-parser")
+    )
+    monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", run)
     return calls
 
 

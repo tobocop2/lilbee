@@ -1,0 +1,52 @@
+#!/usr/bin/env bats
+# tools/wheel-build/pack_ovms.sh in a copy of the tree: the input contract and the refusals before any download.
+# The repack and the wheel check have tests of their own in tests/test_ovms_pack_tools.py.
+
+setup() {
+  REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
+  ROOT="${BATS_TEST_TMPDIR}/lilbee"
+  BIN="${BATS_TEST_TMPDIR}/bin"
+  mkdir -p "${ROOT}/tools" "${ROOT}/engines" "${ROOT}/packaging" "${BIN}"
+  cp -R "${REPO_ROOT}/tools/wheel-build" "${ROOT}/tools/"
+  cp "${REPO_ROOT}/engines/ovms.env" "${ROOT}/engines/"
+  cp -R "${REPO_ROOT}/packaging/engine-wheel-ovms" "${ROOT}/packaging/"
+  SCRIPT="${ROOT}/tools/wheel-build/pack_ovms.sh"
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "${BIN}/ldd"
+  printf '%s\n' '#!/bin/sh' 'echo "gh must not run" >&2' 'exit 1' > "${BIN}/gh"
+  chmod +x "${BIN}"/*
+  PATH="${BIN}:${PATH}"
+  export BACKEND=openvino PLATFORM=manylinux_2_35_x86_64 BUILD_NUMBER=1 RUNNER_OS=Linux
+  export OUT="${BATS_TEST_TMPDIR}/packs-out"
+  cd "${BATS_TEST_TMPDIR}"
+}
+
+@test "every variable of the contract is required" {
+  local name
+  for name in BACKEND PLATFORM BUILD_NUMBER OUT; do
+    run env -u "${name}" bash "${SCRIPT}"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"${name} is not set"* ]]
+  done
+}
+
+@test "a computer that is not Linux builds no cell" {
+  RUNNER_OS=Windows run bash "${SCRIPT}"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"no cell builds on Windows"* ]]
+}
+
+@test "a backend or a platform that the pin does not build is refused" {
+  BACKEND=cpu run bash "${SCRIPT}"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"the pin builds openvino, not cpu"* ]]
+  PLATFORM=manylinux_2_34_x86_64 run bash "${SCRIPT}"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"the pin builds manylinux_2_35_x86_64, not manylinux_2_34_x86_64"* ]]
+}
+
+@test "a checkout that an earlier build used is refused" {
+  mkdir -p "${ROOT}/packaging/engine-wheel-ovms/dist"
+  run bash "${SCRIPT}"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"an earlier build used this checkout"* ]]
+}

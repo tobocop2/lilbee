@@ -464,9 +464,10 @@ class TestInstall:
         monkeypatch.setattr(engine_service, "install_router", install_router)
         folder = install_router().parent
         (folder / "llama-swap").unlink()
+        built = engine_service.InstalledBuild("fx", "1", "cpu")
         with closing(BuildHolds([folder])):
             with pytest.raises(engine_service.EngineRefusedError, match="router v272 is in use"):
-                engine_service._install_router("fx", None, None, None)
+                engine_service._install_router("fx", built, None, None, None)
             with pytest.raises(ProviderError, match="router v272 is in use"):
                 resolve_llama_swap()
 

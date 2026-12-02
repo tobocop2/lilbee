@@ -68,6 +68,25 @@ def _machine(log: str) -> str:
     return _field(log, "gpu").split(",")[0]
 
 
+def _cloud_host(host: str) -> bool:
+    """Whether a `host:` line names a rented machine: a gcp kernel, or a Windows Server edition."""
+    return "gcp" in host or ("Windows-" in host and "Server" in host)
+
+
+@pytest.mark.parametrize(
+    ("host", "cloud"),
+    [
+        ("Linux-6.8.0-1021-gcp-x86_64-with-glibc2.39", True),
+        ("Windows-2022Server-10.0.20348-SP0", True),
+        ("Windows-11-10.0.26100-SP0", False),
+        ("Linux-6.8.0-45-generic-x86_64-with-glibc2.39", False),
+        ("macOS-15.1-arm64-arm-64bit", False),
+    ],
+)
+def test_a_cloud_host_is_told_by_its_kernel_or_its_windows_edition(host: str, cloud: bool) -> None:
+    assert _cloud_host(host) is cloud
+
+
 def _device_lines(log: str, device: str) -> int:
     return sum(1 for line in log.split("\n") if f"GGML_OPENVINO_DEVICE={device}" in line)
 
@@ -114,7 +133,7 @@ def test_a_harness_row_matches_its_recorded_steps(row: Row) -> None:
     log = _log_text(row.fixture)
     assert row.machine == _machine(log)
     if row.machine == "CPU host":
-        assert "gcp" in _field(log, "host"), f"{row.recording} did not run on a cloud host"
+        assert _cloud_host(_field(log, "host")), f"{row.recording} did not run on a cloud host"
     assert row.recording == doc["server"]
 
 
@@ -171,7 +190,7 @@ def test_the_device_list_row_matches_its_log() -> None:
 def test_an_unrecorded_row_has_no_fixture(row: Row) -> None:
     assert row.result.startswith(NOT_RECORDED)
     assert not row.version
-    assert not list(FIXTURES.glob(f"{row.recording}*"))
+    assert not list(FIXTURES.glob(f"{row.recording}.*"))
 
 
 def test_every_fixture_has_a_row() -> None:

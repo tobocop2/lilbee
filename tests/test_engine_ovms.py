@@ -10,6 +10,7 @@ import pytest
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
 from lilbee.catalog.types import ModelFormat
+from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import host_caps, planning
@@ -193,10 +194,34 @@ def test_the_other_roles_have_no_rerank_route() -> None:
     assert OVMS.request_profile(WorkerRole.CHAT).rerank_path is None
 
 
-def test_the_pin_record_has_no_pack_and_names_no_licence() -> None:
-    """lilbee ships no OVMS pack, so the record carries no digest, no platform and no licence."""
+def test_the_pin_record_without_a_table_row_has_no_digest_but_names_its_licences() -> None:
     record = OVMS.pin_record()
-    assert (record["sha256"], record["platforms"], record["licenses"]) == (None, {}, [])
+    assert (record["sha256"], record["platforms"]) == (None, {})
+    assert record["licenses"] == ovms._LICENCES
+    assert record["libraries"] == ["openvino", "ovms_shared"]
+
+
+def test_the_pin_record_of_a_published_pack_carries_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"url": "https://example.test/o.whl", "sha256": "ab" * 32, "size": 1, "min_os": "2.35"}
+    cell = "linux-x86_64-openvino"
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    monkeypatch.setattr(ovms, "pack_digest", lambda *a: "ab" * 32)
+    monkeypatch.setattr(ovms, "pack_platforms", lambda *a: {cell: row})
+    record = OVMS.pin_record()
+    assert record["sha256"] == "ab" * 32
+    assert record["platforms"] == {cell: row}
+    assert choice.pin_lock(record).libraries == ("openvino", "ovms_shared")
+
+
+def test_the_pinned_licences_are_one_expression_the_install_check_permits() -> None:
+    from lilbee.providers.fleet.engine_store import NOTICE_RULES, licence_permitted
+
+    (expression,) = ovms._LICENCES
+    notices = frozenset(rule.file for rule in NOTICE_RULES.values())
+    assert licence_permitted(expression, notices)
+    assert not licence_permitted(expression)
 
 
 def test_the_engine_is_one_the_user_installs() -> None:
@@ -209,6 +234,37 @@ def test_an_ovms_on_path_is_the_binary(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
     assert OVMS.binary() == BINARY
     assert OVMS.identity(BINARY) == f"ovms 2026.4.1 {BINARY}"
+
+
+def test_a_pack_in_the_store_is_the_binary_before_one_on_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    packed = Path("/store/p/bin/ovms")
+    host = _host()
+    asked: list[tuple[str, str, object]] = []
+
+    def find(record: dict[str, object], tool: str, at: object) -> Path:
+        asked.append((str(record["engine"]), tool, at))
+        return packed
+
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(choice, "store_tool", find)
+    monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
+    assert OVMS.binary() == packed
+    assert len(asked) == 1
+    engine, tool, at = asked[0]
+    assert (engine, tool) == ("ovms", "ovms")
+    assert at is host
+
+
+def test_a_host_with_no_pack_falls_back_to_the_binary_on_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The real store lookup finds no pack, so the server on PATH answers."""
+    monkeypatch.setattr(cfg, "models_dir", tmp_path)
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
+    assert OVMS.binary() == BINARY
 
 
 def test_the_lookup_asks_for_ovms(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -228,6 +284,19 @@ def test_a_missing_install_says_where_to_get_the_server(monkeypatch: pytest.Monk
     assert "PATH" in text
     assert "LD_LIBRARY_PATH" in text
     assert "lilbee engine install" not in text
+
+
+def test_a_missing_install_with_a_published_pack_says_to_run_the_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"url": "https://example.test/o.whl", "sha256": "ab" * 32, "size": 5, "min_os": "2.35"}
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
+    monkeypatch.setattr(ovms, "pack_digest", lambda *a: "ab" * 32)
+    monkeypatch.setattr(ovms, "pack_platforms", lambda *a: {"linux-x86_64-openvino": row})
+    monkeypatch.setattr(choice, "store_tool", lambda record, tool, host: None)
+    with pytest.raises(ProviderError, match="lilbee engine install ovms"):
+        OVMS.binary()
 
 
 def test_a_missing_install_is_not_found_for_the_callers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -267,6 +336,18 @@ def test_the_engine_row_says_install_it_yourself_with_its_docs_link(
     )
 
 
+def test_the_engine_row_of_a_published_pack_is_a_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"url": "https://example.test/o.whl", "sha256": "ab" * 32, "size": 5, "min_os": "2.35"}
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
+    monkeypatch.setattr(ovms, "pack_digest", lambda *a: "ab" * 32)
+    monkeypatch.setattr(ovms, "pack_platforms", lambda *a: {"linux-x86_64-openvino": row})
+    rows = {o.name: o for o in engine_service.engine_options(f"{IR_REPO}#openvino")}
+    assert rows["ovms"].route is engine_service.InstallRoute.DOWNLOAD
+
+
 def _archive(root: Path, *, lib: bool = True) -> Path:
     """An unpacked release archive: ``ovms/bin/ovms`` and, when asked, ``ovms/lib``."""
     (root / "ovms" / "bin").mkdir(parents=True)
@@ -281,19 +362,27 @@ def test_the_launch_env_puts_the_archive_lib_folder_on_the_library_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     binary = _archive(tmp_path)
-    monkeypatch.setattr(ovms.shutil, "which", lambda name: str(binary))
     monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
-    assert OVMS.runtime_env() == {"LD_LIBRARY_PATH": str(tmp_path / "ovms" / "lib")}
+    assert OVMS.runtime_env(binary) == {"LD_LIBRARY_PATH": str(tmp_path / "ovms" / "lib")}
+
+
+def test_the_launch_env_follows_the_binary_it_is_given_not_the_one_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given = _archive(tmp_path / "given")
+    on_path = _archive(tmp_path / "on-path")
+    monkeypatch.setattr(ovms.shutil, "which", lambda name: str(on_path))
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    assert OVMS.runtime_env(given) == {"LD_LIBRARY_PATH": str(tmp_path / "given" / "ovms" / "lib")}
 
 
 def test_the_launch_env_keeps_a_library_path_already_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     binary = _archive(tmp_path)
-    monkeypatch.setattr(ovms.shutil, "which", lambda name: str(binary))
     monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/other")
     expected = os.pathsep.join([str(tmp_path / "ovms" / "lib"), "/opt/other"])
-    assert OVMS.runtime_env() == {"LD_LIBRARY_PATH": expected}
+    assert OVMS.runtime_env(binary) == {"LD_LIBRARY_PATH": expected}
 
 
 def test_the_launch_env_follows_a_link_to_the_binary(
@@ -304,24 +393,15 @@ def test_the_launch_env_follows_a_link_to_the_binary(
     link_dir.mkdir()
     link = link_dir / "ovms"
     link.symlink_to(binary)
-    monkeypatch.setattr(ovms.shutil, "which", lambda name: str(link))
     monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
-    assert OVMS.runtime_env() == {"LD_LIBRARY_PATH": str(tmp_path / "unpacked" / "ovms" / "lib")}
+    assert OVMS.runtime_env(link) == {
+        "LD_LIBRARY_PATH": str(tmp_path / "unpacked" / "ovms" / "lib")
+    }
 
 
-def test_the_launch_env_is_empty_when_the_binary_has_no_lib_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_launch_env_is_empty_when_the_binary_has_no_lib_folder(tmp_path: Path) -> None:
     binary = _archive(tmp_path, lib=False)
-    monkeypatch.setattr(ovms.shutil, "which", lambda name: str(binary))
-    assert OVMS.runtime_env() == {}
-
-
-def test_the_launch_env_is_empty_when_ovms_is_not_installed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
-    assert OVMS.runtime_env() == {}
+    assert OVMS.runtime_env(binary) == {}
 
 
 def test_the_engine_has_no_optional_features_to_probe() -> None:
@@ -380,8 +460,8 @@ def test_the_memory_estimate_of_a_vision_ir_folder_sums_its_parts_not_the_reserv
     assert 2 * 3 * 4096 <= estimate.device_bytes < UNKNOWN_SIZE_RESERVE_BYTES
 
 
-def test_the_proof_table_lists_every_device_as_not_run() -> None:
-    devices = ("Intel CPU", "Intel integrated graphics", "Intel Arc graphics", "Intel NPU")
+def test_the_proof_table_lists_every_device_but_the_cpu_as_not_run() -> None:
+    devices = ("Intel integrated graphics", "Intel Arc graphics", "Intel NPU")
     assert proof.experimental_devices("ovms") == devices
     assert not proof.is_proven("ovms")
 

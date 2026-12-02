@@ -24,6 +24,7 @@ from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import ctx as fleet_ctx
 from lilbee.providers.fleet import gpu_hardware
 from lilbee.providers.fleet.adapters import (
+    CACHE_REUSE_TOKENS,
     FLAG_CACHE_RAM,
     FLAG_CTX_CHECKPOINTS,
     LLM_RERANK_CONCURRENCY,
@@ -58,7 +59,7 @@ from lilbee.providers.fleet.gpu_env import (
 from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.groups import class_label, class_roles, swap_summary
 from lilbee.providers.fleet.launch import InstanceLaunch
-from lilbee.providers.fleet.memory_types import MemoryKind, MemoryRequest
+from lilbee.providers.fleet.memory_types import MemoryKind, MemoryRequest, chat_ubatch_size
 from lilbee.providers.fleet.model_memory import (
     UNKNOWN_SIZE_RESERVE_BYTES,
     installed_folder_weight_bytes,
@@ -88,6 +89,7 @@ from lilbee.providers.fleet.placement_spec import (
     PlacementSpec,
     TargetRefusedError,
 )
+from lilbee.providers.fleet.read_rate import measured_read_rate
 from lilbee.providers.fleet.replicas import resolve_replica_count
 from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
 from lilbee.providers.fleet.vram import usable_vram_fraction
@@ -601,6 +603,7 @@ def _fit_slots(
                     flash_attn=_role_flash(role, rerank_mode, engine=engine, on_cpu=on_cpu),
                     kv_cache_type=_role_kv_cache_type(role, engine=engine),
                     mmproj_path=mmproj_path,
+                    ubatch_size=_role_ubatch(role, gpu_layers=layers, one_pool=unified),
                     expert_offload=_role_expert_offload(model_path, engine=engine),
                     role=role,
                 )
@@ -893,6 +896,13 @@ def _pooled_batch_size(role: WorkerRole, rerank_mode: RerankMode | None, ctx: in
     return None
 
 
+def _role_ubatch(role: WorkerRole, *, gpu_layers: int, one_pool: bool) -> int | None:
+    """The ``--ubatch-size`` the launch raises for chat on a discrete card, else ``None``."""
+    if role is not WorkerRole.CHAT:
+        return None
+    return chat_ubatch_size(gpu_layers=gpu_layers, one_pool=one_pool)
+
+
 def _role_gpu_layers(role: WorkerRole) -> int:
     """GPU-layer offload: chat honors ``cfg.n_gpu_layers``, others offload all layers."""
 
@@ -1163,6 +1173,7 @@ def _estimate_role(
             kv_cache_type=_role_kv_cache_type(role, engine=engine),
             mmproj_path=mmproj,
             batch_size=_pooled_batch_size(role, rerank_mode, ctx),
+            ubatch_size=_role_ubatch(role, gpu_layers=layers, one_pool=one_pool),
             expert_offload=_role_expert_offload(path, engine=engine),
             on_cpu=on_cpu,
             role=role,
@@ -1288,6 +1299,7 @@ def _peak_estimator(
                 mmproj_path=mmproj,
                 tensor_split=ratio,
                 batch_size=_pooled_batch_size(role, rerank_mode, ctx),
+                ubatch_size=_role_ubatch(role, gpu_layers=_role_gpu_layers(role), one_pool=False),
                 expert_offload=_role_expert_offload(path, engine=engine),
                 role=role,
             )
@@ -2176,12 +2188,12 @@ def _charge_by_device(
 
 
 def _launch_env(
-    engine: EngineAdapter, chosen: tuple[FleetDevice, ...], target: RoleTarget
+    engine: EngineAdapter, binary: Path, chosen: tuple[FleetDevice, ...], target: RoleTarget
 ) -> dict[str, str]:
     """The env a launch carries; the telemetry opt-outs come last so no adapter drops them."""
     return {
         **visible_env(chosen),
-        **engine.runtime_env(),
+        **engine.runtime_env(binary),
         **engine.target_env(target, len(chosen)),
         **ENGINE_TELEMETRY_OPT_OUT,
     }
@@ -2205,6 +2217,31 @@ def _chat_fit_target_mib(
     return tuple(
         ENGINE_FIT_MARGIN_MIB + -(-reserved.get(device.index, 0) // MIB) for device in chosen
     )
+
+
+def _moe_cache_mib(
+    request: LaunchRequest,
+    device: FleetDevice | None,
+    est_vram_bytes: int | None,
+    held_bytes: int,
+) -> int | None:
+    """MiB of spare card memory for the experts that chat keeps in system memory.
+
+    Set only with a real estimate, an expert offload, a layer on the card and a discrete card.
+    The spare is the usable card memory less the estimate, the held memory and the fit margin.
+    """
+    offloads = request.cpu_moe or request.n_cpu_moe is not None
+    if not est_vram_bytes or not offloads or request.n_gpu_layers == 0:
+        return None
+    if device is None or device.unified or request.target is not RoleTarget.GPU:
+        return None
+    spare = (
+        int(device.free_bytes * usable_vram_fraction())
+        - est_vram_bytes
+        - held_bytes
+        - ENGINE_FIT_MARGIN_MIB * MIB
+    )
+    return spare // MIB if spare >= MIB else None
 
 
 def _engine_shares_kv(binary: Path, *, engine: EngineAdapter) -> bool:
@@ -2517,6 +2554,11 @@ def _draft_launch(
     # Cross-encoder embed/rerank pools the whole input in one batch; an LLM reranker
     # is generative and uses the default batching plus flash attention.
     cross_encoder_pooled = plan.role in _EMBED_ROLES and not is_llm_rerank
+    one_pool = unified_budget is not None or plan.target is RoleTarget.CPU
+    layers = 0 if plan.target is RoleTarget.CPU else _role_gpu_layers(plan.role)
+    ubatch = _role_ubatch(
+        plan.role, gpu_layers=layers, one_pool=one_pool or any(d.unified for d in chosen)
+    )
     request = LaunchRequest(
         binary=binary,
         model_path=model_path,
@@ -2531,9 +2573,11 @@ def _draft_launch(
         else None,
         cache_type=chat_cache_type_flag(engine) if is_chat else None,
         batch_size=_pooled_batch_size(plan.role, rerank_mode, ctx),
+        ubatch_size=ubatch,
         no_mmap=is_chat and _chat_no_mmap(weights_bytes, on_network_fs=chat_on_network_fs),
         cpu_moe=expert_offload_all(meta),
         n_cpu_moe=expert_offload_layers(meta),
+        cache_reuse=CACHE_REUSE_TOKENS if is_chat else None,
         device_names=_device_names(pinned) or _no_device_pin(engine),
         target=plan.target,
         replica=plan.replica,
@@ -2546,6 +2590,7 @@ def _draft_launch(
         cache_ram_mib=0,
         ctx_checkpoints=0 if keeps_prompts else None,
     )
+    placed_estimate = est_vram_bytes
     if est_vram_bytes is None:
         est_vram_bytes = _declared_reserve(
             engine,
@@ -2557,16 +2602,28 @@ def _draft_launch(
                 flash_attn=_role_flash(plan.role, rerank_mode, engine=engine),
                 kv_cache_type=_role_kv_cache_type(plan.role, engine=engine),
                 mmproj_path=mmproj,
+                ubatch_size=ubatch,
                 expert_offload=_role_expert_offload(model_path, engine=engine),
                 on_cpu=plan.target is RoleTarget.CPU,
                 role=plan.role,
             ),
             unified=unified_budget is not None,
         )
+    moe_cache_mib = _moe_cache_mib(
+        request,
+        placed_device if is_chat else None,
+        placed_estimate,
+        reserved.get(placed_device.index, 0) + reserved_after.get(placed_device.index, 0)
+        if placed_device is not None
+        else 0,
+    )
+    if moe_cache_mib is not None:
+        request = replace(request, moe_cache_mib=moe_cache_mib)
+        est_vram_bytes += moe_cache_mib * MIB
     launch = InstanceLaunch(
         role=plan.role,
         argv=engine.launch_argv(spec, request),
-        env_overrides=_launch_env(engine, pinned, plan.target),
+        env_overrides=_launch_env(engine, binary, pinned, plan.target),
         model=model_ref,
         # token_cap drives cross-encoder/embed input truncation; the LLM rerank path
         # doesn't truncate (it relies on the per-slot ctx headroom), so leave it None.
@@ -2595,10 +2652,9 @@ def _draft_launch(
         settings=launch_settings(plan.role, rerank_mode, meta, model_path, engine=engine),
         server_binary=str(binary),
         engine=str(engine.name),
+        read_bytes_per_s=measured_read_rate(model_path),
     )
     launch = replace(launch, swap_extras=engine.swap_extras(launch))
-    one_pool = unified_budget is not None or plan.target is RoleTarget.CPU
-    layers = 0 if plan.target is RoleTarget.CPU else _role_gpu_layers(plan.role)
     on_cpu = one_pool and _weights_on_cpu(engine, layers)
     held_bytes, checkpoint_bytes = _held_host_memory(
         engine,
@@ -2613,6 +2669,7 @@ def _draft_launch(
             # The parser counts cards only from a ratio, so a tight split sizes on as many.
             tensor_split=plan.tensor_split or ((1,) * len(chosen) if len(chosen) > 1 else ()),
             batch_size=_pooled_batch_size(plan.role, rerank_mode, ctx),
+            ubatch_size=ubatch,
             expert_offload=_role_expert_offload(model_path, engine=engine),
             on_cpu=on_cpu,
             role=plan.role,
@@ -2959,16 +3016,18 @@ _read_device_cache = _ReadDeviceCache(_DEVICE_PROBE_TTL_S, _DEVICE_PROBE_FAILURE
 def clear_read_device_cache() -> None:
     """Drop the read-path device probe cache (e.g. after the fleet is reconfigured).
 
-    Also drops what the host's Vulkan loader told us about device types, which is
+    Also drops what the host's Vulkan loader told us about device types and bus addresses, which is
     otherwise held for the process lifetime and would survive a driver reload or
     an eGPU being plugged in.
     """
     from lilbee.providers.fleet.gpu_select import (
         integrated_vulkan_indices,
+        vulkan_addresses_by_name,
         vulkan_device_types_by_name,
     )
 
     _read_device_cache.clear()
+    vulkan_addresses_by_name.cache_clear()
     vulkan_device_types_by_name.cache_clear()
     integrated_vulkan_indices.cache_clear()
 

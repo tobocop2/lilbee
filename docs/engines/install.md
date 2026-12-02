@@ -15,6 +15,15 @@ See [the engine table](README.md) for the engines.
 The body of `POST /api/engines/install` holds `engine`. The REST route and the MCP
 tool take only an engine name. They do not take a pack file.
 
+`GET /api/engines/rows` answers the rows of the engine table in the TUI settings, as
+`{"rows": [...]}`. The route has no CLI, chat command or MCP tool. Each row holds `engine`,
+`state`, `version`, `backend`, `download_bytes`, `size_bytes` and `roles`. `state` is
+`installed`, `bundled`, `user_installed`, `not_installed` or `differs_from_pin`.
+`download_bytes` is set only for an engine with no build and a pack for this computer.
+`size_bytes` is the size of a build on disk. `roles` names the roles that use the engine.
+`GET /api/engines` keeps its own shape, which is the same on the CLI, REST and MCP. The
+rows route needs no setting.
+
 On the HTTP server, the install and the removal need the setting
 `allow_http_engines`. The MCP engine tools need the setting `mcp_engines_enabled`.
 See [Choose the engine of a model](choose.md#every-surface).
@@ -74,12 +83,15 @@ An engine that is not bundled needs a pack. These packs are published:
 
 | Engine | Packs |
 |---|---|
-| `llama.cpp` | Linux x86_64 (CPU, CUDA, ROCm, Vulkan), Windows x86_64 (CPU, CUDA, Vulkan), macOS 14 on Apple Silicon (Metal) |
+| `llama.cpp` | Linux x86_64 (CPU, CUDA, ROCm, Vulkan, OpenVINO), Windows x86_64 (CPU, CUDA, Vulkan), macOS 14 on Apple Silicon (Metal) |
 | `ik_llama.cpp` | Linux x86_64 (CPU, CUDA) |
 | `mistral.rs` | Linux x86_64 (CPU, CUDA on Ampere to Blackwell cards), Windows x86_64 (CPU), macOS 15 on Apple Silicon (Metal) |
 | `tei` | Linux x86_64 (CPU, and CUDA for each card generation from compute capability 7.5), macOS 14 on Apple Silicon (Metal) |
+| `mlx` | macOS 14 on Apple Silicon (Metal) |
 
-No pack of `mlx`, `openvino`, `lemonade` or `ovms` is published yet, so those engines
+The `openvino` engine installs the OpenVINO pack of llama.cpp.
+
+No pack of `lemonade` or `ovms` is published yet, so those engines
 refuse to install and print the no-pack text. A computer with no pack for its
 platform gets the same text. Nothing is installed, and llama.cpp stays in use.
 
@@ -93,15 +105,38 @@ carry `engines_folder`, the same field as the list.
 
 During the download, the command line shows a progress bar on stderr, and the
 chat screen shows the bytes in the task bar. Each failed attempt prints its
-cause and its number. The MCP tool and the REST route return one result at the
-end and show no progress.
+cause and its number. The MCP tool and `POST /api/engines/install` return one result
+at the end and show no progress.
+
+### Install with progress over REST
+
+`POST /api/engines/install/stream` takes the body of `POST /api/engines/install` and answers
+with server-sent events. It needs `allow_http_engines`. The events are:
+
+| Event | Data |
+|---|---|
+| `progress` | `percent` and `detail` |
+| `retry` | `message`, the cause and number of a failed attempt |
+| `done` | the fields of the blocking route, or `{"cancelled": true}` after a cancel |
+| `error` | `message`, and `code` set to `engine_install_refused` for a refusal |
+
+A refusal arrives as an `error` event, because the install runs after the stream opens. The
+route answers 409 while an install of the same engine runs. Other engines install in parallel.
+A client that closes the stream stops the download. The engine stays reserved until the
+download ends. The engine routes answer 200. The pull and add streams answer 201.
+
+`POST /api/engines/install/cancel` takes `{"engine": "ENGINE"}`, stops the install of that
+engine and answers `{"engine": "ENGINE", "cancelling": true}`. The stream then ends with
+`done` and `cancelled`. A cancel that lands after the build is installed ends with `done`
+and a note: the build stays, and the router that starts it is missing. The route answers 404 when no install of the engine runs. It needs
+`allow_http_engines`.
 
 ### How each llama.cpp pack reports memory
 
 After a launch, lilbee compares the memory that the engine used with its own
 estimate. An engine that serves `GET /memory` answers this directly. Upstream
 llama.cpp has no `GET /memory` (upstream pull request 26130 is open). Every
-llama.cpp pack is built from an upstream release, so today all 8 pack cells
+llama.cpp pack is built from an upstream release, so today all 9 pack cells
 read the memory from the startup log of the engine. No pack serves
 `GET /memory`. A `llama-server` that you build from the lilbee source pin
 serves `GET /memory`.
@@ -117,6 +152,7 @@ serves `GET /memory`.
 | `windows-x86_64-vulkan` | startup log |
 | `linux-x86_64-vulkan` | startup log |
 | `linux-x86_64-rocm` | startup log |
+| `linux-x86_64-openvino` | startup log |
 <!-- readback-cells:end -->
 
 ### A llama-server that you supply
@@ -183,15 +219,19 @@ Lemonade or FastFlowLM, so you accept these terms yourself. The AMD `ryzenai-ser
 end user licence agreement (EULA) that bars distribution of the software (section 3).
 lilbee does not ship it for that reason.
 
-OpenVINO Model Server (`ovms`) has no pack, so you install it yourself. Follow the
+No pack of OpenVINO Model Server (`ovms`) is published yet, so you install it yourself.
+When a pack is published, lilbee installs it for you and uses it before the `ovms` on `PATH`.
+The pack holds the 2026.4.1 server with its libraries and its NPU plugin. It needs glibc 2.35 or newer and these system
+libraries: libcurl, libxml2, OpenSSL 3, libuuid, zlib and, for the NPU, the Level Zero loader.
+Ubuntu 22.04 and 24.04 have them.
+
+To install `ovms` yourself, put `ovms/bin` on `PATH`. Follow the
 [OpenVINO Model Server install guide](https://docs.openvino.ai/2026/model-server/ovms_docs_deploying_server_baremetal.html)
-for version 2026.4.1 on Linux x86_64. The guide downloads the 2026.4.0 archive. Download
-`ovms_ubuntu24_2026.4.1_python_off.tar.gz` from the
-[2026.4.1 release](https://github.com/openvinotoolkit/model_server/releases/tag/v2026.4.1)
-instead, then put `ovms/bin` on `PATH`. lilbee finds `ovms` there, and `lilbee engine list`
-no longer lists ovms as not installed. When `ovms/lib` sits next to `ovms/bin`, lilbee adds it to
-`LD_LIBRARY_PATH` for the server it starts. Without that folder on the variable, `ovms` fails
-to load `libtbb`. If your `ovms` has another layout, set `LD_LIBRARY_PATH` yourself.
+and take the 2026.4.1 archive from the
+[2026.4.1 release](https://github.com/openvinotoolkit/model_server/releases/tag/v2026.4.1).
+lilbee uses an installed pack first and the `ovms` on `PATH` second. When `ovms/lib` sits next
+to `ovms/bin`, lilbee adds it to `LD_LIBRARY_PATH` for the server it starts. If your `ovms` has
+another layout, set `LD_LIBRARY_PATH` yourself.
 
 lilbee records the engine version as 2026.4.1, the version it was tested with, whatever
 version `ovms` is.

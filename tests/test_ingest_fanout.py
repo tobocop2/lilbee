@@ -19,6 +19,7 @@ from lilbee.core.config import cfg
 from lilbee.data.extract.chunk import EmbedWarmError, EmbedWindowError
 from lilbee.data.ingest import fanout
 from lilbee.data.types import OcrReport, ShardId, SkippedSource, SyncResult
+from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.runtime.lock import LibraryUnlockableError
 from lilbee.runtime.progress import (
     BatchProgressEvent,
@@ -225,6 +226,32 @@ class TestPlanFanout:
         specs = fanout.plan_fanout()
         assert seen == {"mask": "2,3", "process": None}
         assert [spec.visible_devices["CUDA_VISIBLE_DEVICES"] for spec in specs] == ["2", "3"]
+
+    @pytest.mark.parametrize("kind", list(ProviderErrorKind), ids=str)
+    def test_plan_fanout_with_a_failed_probe_stays_in_process(self, monkeypatch, kind):
+        def failing(_engine):
+            raise ProviderError("probe failed", kind=kind)
+
+        monkeypatch.setattr("lilbee.providers.fleet.replicas.gpu_device_count", failing)
+        monkeypatch.setattr("lilbee.data.ingest.discovery.corpus_has_at_least", lambda _n: True)
+        assert fanout.plan_fanout() == []
+
+    def test_a_failed_probe_stays_in_process_whatever_ingest_processes_says(self, monkeypatch):
+        def failing(_engine):
+            raise ProviderError("probe failed")
+
+        monkeypatch.setattr(cfg, "ingest_processes", 4)
+        monkeypatch.setattr("lilbee.providers.fleet.replicas.gpu_device_count", failing)
+        monkeypatch.setattr("lilbee.data.ingest.discovery.corpus_has_at_least", lambda _n: True)
+        assert fanout.plan_fanout() == []
+
+    def test_a_probe_that_fails_for_another_reason_stops_the_plan(self, monkeypatch):
+        def failing(_engine):
+            raise OSError("device gone")
+
+        monkeypatch.setattr("lilbee.providers.fleet.replicas.gpu_device_count", failing)
+        with pytest.raises(OSError, match="device gone"):
+            fanout.plan_fanout()
 
     def test_a_big_corpus_on_several_cards_fans_out(self, monkeypatch):
         monkeypatch.setattr("lilbee.providers.fleet.replicas.gpu_device_count", lambda _engine: 4)
@@ -961,7 +988,7 @@ class TestSuperviseBar:
             bars.append(_RecordingBar(**kwargs))
             return bars[-1]
 
-        monkeypatch.setattr(fanout, "stdout_progress", make_bar)
+        monkeypatch.setattr(fanout, "live_progress", make_bar)
         queued = queue_mod.Queue()
         for message in messages:
             queued.put(message)
@@ -1129,11 +1156,7 @@ class TestPartlyReadFanOut:
                 index=0,
                 result=SyncResult(
                     added=["a.pdf"],
-                    partial=[
-                        PartialFile(
-                            "a.pdf", [FailedPage(page=3, error="timed out", recovered=False)]
-                        )
-                    ],
+                    partial=[PartialFile("a.pdf", [FailedPage.ocr(3, recovered=False)])],
                     failed=["x.pdf"],
                     reasons={"x.pdf": "the file is encrypted"},
                 ),
@@ -1144,11 +1167,7 @@ class TestPartlyReadFanOut:
                 index=1,
                 result=SyncResult(
                     updated=["b.pdf"],
-                    partial=[
-                        PartialFile(
-                            "b.pdf", [FailedPage(page=1, error="timed out", recovered=False)]
-                        )
-                    ],
+                    partial=[PartialFile("b.pdf", [FailedPage.ocr(1, recovered=False)])],
                     skipped=["y.pdf"],
                     reasons={"y.pdf": "no text extracted (0 chunks)"},
                 ),

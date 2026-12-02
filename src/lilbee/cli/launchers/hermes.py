@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 import typer
 import yaml
 
 from lilbee.app.agent_configs.hermes import hermes_config
-from lilbee.app.agent_configs.merge import deep_merge, prune_lilbee
+from lilbee.app.agent_configs.merge import prune_lilbee, replace_lilbee_keys
 from lilbee.cli.launchers import config_file
 from lilbee.cli.launchers.hermes_mcp import ensure_hermes_http_mcp
 from lilbee.cli.launchers.launcher import LILBEE_TOKEN_ENV_VAR, run_launcher
@@ -24,6 +25,9 @@ _HERMES_INSTALL_HINT = (
 )
 _TOKEN_REF = "${" + LILBEE_TOKEN_ENV_VAR + "}"
 _MCP_CONTAINER_KEY = "mcp_servers"
+_PROVIDERS_CONTAINER_KEY = "providers"
+_MODEL_KEY = "model"
+_MODEL_BASE_URL_KEY = "base_url"
 _CONFIG_LABEL = "hermes config (config.yaml)"
 _SETUP_MARKER_NAME = "hermes-setup.json"
 # Consent to the --no-mcp plan; consent to the MCP plan covers it too.
@@ -110,6 +114,13 @@ def warn_if_below_hermes_minimum(chat_ctx: int | None) -> None:
     )
 
 
+def _drop_stale_model_base_url(config: dict[str, Any], fragment: dict[str, Any]) -> None:
+    """Drop a stale base_url from the model block lilbee pins; the provider carries the URL."""
+    model = config.get(_MODEL_KEY)
+    if _MODEL_KEY in fragment and isinstance(model, dict):
+        model.pop(_MODEL_BASE_URL_KEY, None)
+
+
 class HermesLauncher:
     """``Launcher`` implementation for hermes-agent."""
 
@@ -157,7 +168,12 @@ class HermesLauncher:
             chat_ctx=chat_ctx,
             include_mcp=self._include_mcp,
         )
-        deep_merge(config, fragment)
+        _drop_stale_model_base_url(config, fragment)
+        replace_lilbee_keys(
+            config,
+            fragment,
+            shared=(_PROVIDERS_CONTAINER_KEY, _MCP_CONTAINER_KEY, _MODEL_KEY),
+        )
         if not self._include_mcp:
             prune_lilbee(config, _MCP_CONTAINER_KEY)
         config_file.atomic_write_text(

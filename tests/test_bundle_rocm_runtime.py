@@ -12,6 +12,7 @@ Whether the result actually loads on a machine without ROCm is settled elsewhere
 from __future__ import annotations
 
 import pathlib
+import shlex
 import shutil
 import stat
 import subprocess
@@ -25,8 +26,21 @@ pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="the scripts under test are POSIX shell, Linux-only in CI"
 )
 
-_SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "tools/wheel-build/bundle_rocm_runtime.sh"
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+_SCRIPT = _ROOT / "tools/wheel-build/bundle_rocm_runtime.sh"
 
+# What the stand-in for build_hipblas_without_solver.sh writes. The stub readelf reads it to
+# give that copy the dependencies of a hipBLAS without the solver block.
+_BUILT_MARK = "built without solver"
+# A built hipBLAS that still has the solver block: the stub nm lists rocsolver_* as undefined.
+_CALLS_MARK = "calls rocsolver"
+_STUB_BUILD = f"""#!/usr/bin/env bash
+echo "$@" >> "${{HIPBLAS_BUILD_LOG}}"
+[ -z "${{HIPBLAS_BUILD_FAILS:-}}" ] || {{ echo "hipBLAS build failed" >&2; exit 1; }}
+mkdir -p "$2"
+echo "elf: $1 {_BUILT_MARK}" > "$2/$1"
+[ -z "${{HIPBLAS_BUILD_CALLS_SOLVER:-}}" ] || echo "{_CALLS_MARK}" >> "$2/$1"
+"""
 # What the engine build itself drops in the wheel's bin/, before any ROCm is packed.
 _BUILT = ("llama-server", "libggml-hip.so", "libggml-base.so")
 
@@ -47,8 +61,9 @@ _HOST_LIBS = (
 _ROCM_GRAPH = {
     "libamdhip64.so.7": ["librocblas.so.5", *_HOST_LIBS],
     "librocblas.so.5": ["libamdhip64.so.7", "libstdc++.so.6"],
-    # hipBLAS drags in rocSOLVER for LAPACK entry points ggml never calls, and
-    # rocSOLVER alone keeps rocroller alive. 888 MB and 80 MB in the real bundle.
+    # The SDK's hipBLAS drags in rocSOLVER for LAPACK entry points ggml never calls, and
+    # rocSOLVER alone keeps rocroller alive. 888 MB and 80 MB in the real bundle. The
+    # bundler packs a hipBLAS built without the solver instead (see "@nosolver" below).
     "libhipblas.so.3": ["librocblas.so.5", "librocsolver.so.0"],
     "librocsolver.so.0": ["librocroller.so.1"],
     "librocroller.so.1": [],
@@ -67,6 +82,8 @@ _NEEDED = {
     "libggml-hip.so": ["libamdhip64.so.7", "libhipblas.so.3"],
     "libggml-base.so": ["libstdc++.so.6", "libomp.so"],
     **_ROCM_GRAPH,
+    # The copy built from source has no solver block, so no rocSOLVER edge.
+    "libhipblas.so.3@nosolver": ["librocblas.so.5"],
 }
 
 
@@ -86,21 +103,18 @@ def _write_stub_readelf(bin_dir: pathlib.Path, needed: dict[str, list[str]]) -> 
         for name, deps in needed.items()
     )
     stub = bin_dir / "readelf"
-    removed = bin_dir / "removed"
     stub.write_text(
         "#!/usr/bin/env bash\n"
         'target="${!#}"\n'
         'base="$(basename "${target}")"\n'
-        '{ case "${base}" in\n'
+        f'if grep -q "{_BUILT_MARK}" "${{target}}" 2>/dev/null; then\n'
+        '  base="${base}@nosolver"\n'
+        "fi\n"
+        'case "${base}" in\n'
         f"{cases}\n"
         "    *) ;;\n"
-        "esac\n"
-        "} | while IFS= read -r line; do\n"
-        '  dep="${line##*[}"; dep="${dep%]}"\n'
-        f'  if [ -f "{removed}" ] && grep -qxF "${{base}} ${{dep}}" "{removed}"\n'
-        "  then continue; fi\n"
-        '  printf "%s\\n" "${line}"\n'
-        "done\n"
+        "esac\n",
+        encoding="utf-8",
     )
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
@@ -112,15 +126,17 @@ def rocm_tree(tmp_path: pathlib.Path) -> pathlib.Path:
     llvm = lib / "llvm/lib"
     (lib / "rocblas/library").mkdir(parents=True)
     llvm.mkdir(parents=True)
-    (lib / "rocblas/library/TensileManifest.txt").write_text("shared metadata")
+    (lib / "rocblas/library/TensileManifest.txt").write_text("shared metadata", encoding="utf-8")
     for arch in ("gfx906", "gfx90a", "gfx942", "gfx1100"):
-        (lib / f"rocblas/library/TensileLibrary_{arch}.dat").write_text(f"kernels for {arch}")
+        (lib / f"rocblas/library/TensileLibrary_{arch}.dat").write_text(
+            f"kernels for {arch}", encoding="utf-8"
+        )
     for name in _ROCM_GRAPH:
         target = llvm if name in _LLVM_LIBS else lib
-        (target / name).write_text(f"elf: {name}")
+        (target / name).write_text(f"elf: {name}", encoding="utf-8")
     # ROCm ships three names for comgr; only the SONAME form may be bundled.
-    (lib / "libamd_comgr.so").write_text("elf: libamd_comgr.so.3")
-    (lib / "libamd_comgr.so.3.0.0").write_text("elf: libamd_comgr.so.3")
+    (lib / "libamd_comgr.so").write_text("elf: libamd_comgr.so.3", encoding="utf-8")
+    (lib / "libamd_comgr.so.3.0.0").write_text("elf: libamd_comgr.so.3", encoding="utf-8")
     return tmp_path / "rocm"
 
 
@@ -130,22 +146,33 @@ def bin_dir(tmp_path: pathlib.Path) -> pathlib.Path:
     path = tmp_path / "bin"
     path.mkdir()
     for name in _BUILT:
-        (path / name).write_text(f"elf: {name}")
+        (path / name).write_text(f"elf: {name}", encoding="utf-8")
     return path
+
+
+def _write_stub_nm(bin_dir: pathlib.Path) -> None:
+    """An nm that lists the dynamic undefined symbols of a stub library.
+
+    Every library imports a hipBLAS-free symbol; one marked as still carrying the solver
+    block also imports rocsolver_cgetrf_npvt, the first of the 68 that #1503 reported.
+    """
+    stub = bin_dir / "nm"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'target="${!#}"\n'
+        'echo "                 U hipblasCreate"\n'
+        f'if grep -q "{_CALLS_MARK}" "${{target}}"; then\n'
+        '  echo "                 U rocsolver_cgetrf_npvt"\n'
+        "fi\n",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
 
 def _write_stub_patchelf(bin_dir: pathlib.Path, log: pathlib.Path) -> None:
     """A patchelf that records its arguments instead of rewriting an ELF."""
     stub = bin_dir / "patchelf"
-    # --remove-needed must actually take effect, or the orphan collection below is
-    # tested against a graph that never changed.
-    stub.write_text(
-        "#!/usr/bin/env bash\n"
-        f'echo "$@" >> "{log}"\n'
-        'if [ "$1" = "--remove-needed" ]; then\n'
-        f'  echo "$(basename "$3") $2" >> "{bin_dir / "removed"}"\n'
-        "fi\n"
-    )
+    stub.write_text(f'#!/usr/bin/env bash\necho "$@" >> "{log}"\n', encoding="utf-8")
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
 
@@ -168,6 +195,7 @@ _REAL_TOOLS = (
     "grep",
     "head",
     "mkdir",
+    "mktemp",
     "rm",
     "sed",
     "tr",
@@ -184,6 +212,25 @@ def _link_real_tools(stub_dir: pathlib.Path) -> None:
             target.symlink_to(found)
 
 
+def _sandbox(tmp_path: pathlib.Path) -> pathlib.Path:
+    """The bundler beside a stand-in for the hipBLAS build, which needs ROCm sources and an SDK.
+
+    The bundler finds its sibling script and engine-versions.env from its own location, so the
+    real script runs unchanged from a copy of the tree layout.
+    """
+    root = tmp_path / "repo"
+    tools = root / "tools/wheel-build"
+    tools.mkdir(parents=True, exist_ok=True)
+    script = tools / _SCRIPT.name
+    if not script.exists():
+        shutil.copy(_SCRIPT, script)
+        shutil.copy(_ROOT / "engine-versions.env", root / "engine-versions.env")
+        build = tools / "build_hipblas_without_solver.sh"
+        build.write_text(_STUB_BUILD, encoding="utf-8")
+        build.chmod(build.stat().st_mode | stat.S_IEXEC)
+    return script
+
+
 def _run(
     bin_dir: pathlib.Path,
     rocm_tree: pathlib.Path,
@@ -191,25 +238,34 @@ def _run(
     needed: dict[str, list[str]] | None = None,
     targets: str | None = None,
     with_patchelf: bool = True,
+    build_fails: bool = False,
+    build_calls_solver: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     stub_dir = tmp_path / "stub"
     _write_stub_readelf(stub_dir, _NEEDED if needed is None else needed)
+    _write_stub_nm(stub_dir)
     if with_patchelf:
         _write_stub_patchelf(stub_dir, tmp_path / "patchelf.log")
     _link_real_tools(stub_dir)
     env = {
         "ROCM_PATH": str(rocm_tree),
         "PATH": str(stub_dir),
+        "HIPBLAS_BUILD_LOG": str(tmp_path / "hipblas-build.log"),
     }
     if targets is not None:
         env["ROCM_TARGETS"] = targets
+    if build_fails:
+        env["HIPBLAS_BUILD_FAILS"] = "1"
+    if build_calls_solver:
+        env["HIPBLAS_BUILD_CALLS_SOLVER"] = "1"
     # bash by absolute path: PATH above is the script's lookup table, not ours.
     bash = shutil.which("bash")
     assert bash, "bash not on PATH"
     return subprocess.run(
-        [bash, str(_SCRIPT), str(bin_dir)],
+        [bash, str(_sandbox(tmp_path)), str(bin_dir)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=env,
         check=False,
     )
@@ -226,6 +282,57 @@ def bundled(bin_dir, rocm_tree, tmp_path):
 def test_script_is_executable():
     """build_llama_server.sh invokes it by path, so a lost bit fails the rocm cell."""
     assert _SCRIPT.stat().st_mode & stat.S_IEXEC
+
+
+def test_hipblas_build_script_is_executable():
+    """The bundler runs it by path, so a lost bit fails the rocm cell after the engine built."""
+    script = _ROOT / "tools/wheel-build/build_hipblas_without_solver.sh"
+    assert script.stat().st_mode & stat.S_IEXEC
+
+
+def test_builds_hipblas_under_the_sdks_soname(bundled, tmp_path):
+    """The backend links libhipblas.so.3 by name; a build under another name is never found."""
+    args = (tmp_path / "hipblas-build.log").read_text(encoding="utf-8").split()
+    assert args[0] == "libhipblas.so.3"
+
+
+def test_bundles_the_hipblas_built_without_the_solver(bundled):
+    """The SDK copy calls 68 rocsolver_* functions; the build from source has none."""
+    assert "built without solver" in (bundled / "libhipblas.so.3").read_text(encoding="utf-8")
+
+
+def test_never_copies_rocsolver_into_the_bundle(bin_dir, rocm_tree, tmp_path):
+    """Nothing links rocSOLVER now, so the walk never reaches its 888 MB, even for a moment."""
+    result = _run(bin_dir, rocm_tree, tmp_path)
+    assert result.returncode == 0, result.stderr
+    packed = next(
+        line for line in result.stdout.splitlines() if line.startswith("bundled ROCm runtime:")
+    )
+    assert "librocsolver" not in packed
+    assert not (bin_dir / "librocsolver.so.0").exists()
+
+
+def test_fails_when_the_bundled_hipblas_calls_rocsolver(bin_dir, rocm_tree, tmp_path):
+    """The pack ships no librocsolver, so one undefined rocsolver_ symbol fails the load of
+    the HIP backend and the engine runs on the CPU with no error (#1503).
+    """
+    result = _run(bin_dir, rocm_tree, tmp_path, build_calls_solver=True)
+    assert result.returncode == 1
+    assert "libhipblas.so.3 calls rocSOLVER" in result.stderr
+    assert "rocsolver_cgetrf_npvt" in result.stderr
+
+
+def test_passes_a_hipblas_with_no_rocsolver_symbol(bundled):
+    """The check passes the built copy, so the failure above is the symbol, not the check."""
+    assert (bundled / "libhipblas.so.3").is_file()
+
+
+def test_fails_when_hipblas_cannot_be_built(bin_dir, rocm_tree, tmp_path):
+    """Falling back to the SDK copy would ship the library that cannot load."""
+    result = _run(bin_dir, rocm_tree, tmp_path, build_fails=True)
+    assert result.returncode != 0
+    assert "hipBLAS build failed" in result.stderr
+    assert not (bin_dir / "libhipblas.so.3").exists()
 
 
 def test_bundles_the_direct_dependencies(bundled):
@@ -270,7 +377,7 @@ def test_bundles_the_rocblas_kernels(bundled):
 
 def test_drops_a_soname_alias_nothing_loads_by(bin_dir, rocm_tree, tmp_path):
     """Three real copies of a 437MB library is most of the wheel, for nothing."""
-    (bin_dir / "libggml-hip.so.0.15.1").write_text("elf: libggml-hip.so")
+    (bin_dir / "libggml-hip.so.0.15.1").write_text("elf: libggml-hip.so", encoding="utf-8")
     result = _run(bin_dir, rocm_tree, tmp_path)
     assert result.returncode == 0, result.stderr
     assert not (bin_dir / "libggml-hip.so.0.15.1").exists()
@@ -279,7 +386,7 @@ def test_drops_a_soname_alias_nothing_loads_by(bin_dir, rocm_tree, tmp_path):
 
 def test_keeps_an_alias_something_links_against(bin_dir, rocm_tree, tmp_path):
     """A name in someone's DT_NEEDED is load-bearing however identical the bytes."""
-    (bin_dir / "libggml-base.so.0").write_text("elf: libggml-base.so")
+    (bin_dir / "libggml-base.so.0").write_text("elf: libggml-base.so", encoding="utf-8")
     needed = {**_NEEDED, "llama-server": ["libggml-base.so.0", "libomp.so"]}
     result = _run(bin_dir, rocm_tree, tmp_path, needed=needed)
     assert result.returncode == 0, result.stderr
@@ -289,7 +396,7 @@ def test_keeps_an_alias_something_links_against(bin_dir, rocm_tree, tmp_path):
 def _alias_group(bin_dir: pathlib.Path, stem: str, body: str) -> None:
     """The three real files the build leaves where a SONAME symlink chain would be."""
     for name in (f"{stem}.so", f"{stem}.so.0", f"{stem}.so.0.15.1"):
-        (bin_dir / name).write_text(body)
+        (bin_dir / name).write_text(body, encoding="utf-8")
 
 
 def test_keeps_only_the_soname_when_the_backend_is_linked(bin_dir, rocm_tree, tmp_path):
@@ -323,7 +430,7 @@ def test_keeps_the_plain_name_when_nothing_links_the_group(bin_dir, rocm_tree, t
 
 def test_never_drops_the_only_copy_of_a_library(bin_dir, rocm_tree, tmp_path):
     """A lone versioned file has no surviving twin, so it must be left alone."""
-    (bin_dir / "libsolo.so.4").write_text("elf: the only copy")
+    (bin_dir / "libsolo.so.4").write_text("elf: the only copy", encoding="utf-8")
     result = _run(bin_dir, rocm_tree, tmp_path)
     assert result.returncode == 0, result.stderr
     assert (bin_dir / "libsolo.so.4").is_file()
@@ -331,7 +438,9 @@ def test_never_drops_the_only_copy_of_a_library(bin_dir, rocm_tree, tmp_path):
 
 def test_keeps_an_alias_whose_bytes_differ(bin_dir, rocm_tree, tmp_path):
     """Only an exact duplicate is redundant; a different build is a different library."""
-    (bin_dir / "libggml-hip.so.0.15.1").write_text("elf: a genuinely different build")
+    (bin_dir / "libggml-hip.so.0.15.1").write_text(
+        "elf: a genuinely different build", encoding="utf-8"
+    )
     result = _run(bin_dir, rocm_tree, tmp_path)
     assert result.returncode == 0, result.stderr
     assert (bin_dir / "libggml-hip.so.0.15.1").is_file()
@@ -343,10 +452,10 @@ def test_repoints_copied_libraries_at_the_bundle(bundled, tmp_path):
     Without the rewrite the bundle only resolves on a machine that already has ROCm,
     which is every machine that can build it and no machine that needs it.
     """
-    calls = (tmp_path / "patchelf.log").read_text().splitlines()
+    calls = (tmp_path / "patchelf.log").read_text(encoding="utf-8").splitlines()
     rewrites = [line for line in calls if "--set-rpath" in line]
     rewritten = {line.split()[-1].rsplit("/", 1)[-1] for line in rewrites}
-    # Not rocsolver or rocroller: those are pruned before this runs.
+    # Not rocsolver or rocroller: nothing in the bundle links them, so they are never copied.
     assert rewritten == {
         "libamdhip64.so.7",
         "librocblas.so.5",
@@ -359,7 +468,7 @@ def test_repoints_copied_libraries_at_the_bundle(bundled, tmp_path):
 
 def test_leaves_the_engines_own_libraries_alone(bundled, tmp_path):
     """The build already baked $ORIGIN into those; rewriting them is not this job."""
-    calls = (tmp_path / "patchelf.log").read_text()
+    calls = (tmp_path / "patchelf.log").read_text(encoding="utf-8")
     assert "libggml-hip.so" not in calls
     assert "llama-server" not in calls
 
@@ -439,20 +548,22 @@ def test_keeps_every_kernel_when_the_targets_are_unknown(bin_dir, rocm_tree, tmp
     assert (kernels / "TensileLibrary_gfx942.dat").is_file()
 
 
-def test_drops_the_lapack_dependency_ggml_never_calls(bundled, tmp_path):
-    """rocSOLVER is 888MB of the bundle and ggml calls only the hipBLAS GEMM family."""
-    assert not (bundled / "librocsolver.so.0").exists()
-    calls = (tmp_path / "patchelf.log").read_text()
-    assert "--remove-needed librocsolver.so.0" in calls
+def test_does_not_edit_dependency_edges():
+    """A removed DT_NEEDED entry leaves its symbols undefined and fails the load (#1503).
+
+    hipBLAS is built without the solver instead, so the edge never exists. The old step
+    dropped the rocSOLVER edge and kept the 68 calls through it.
+    """
+    assert "--remove-needed" not in _SCRIPT.read_text(encoding="utf-8")
 
 
-def test_collects_what_the_dropped_dependency_alone_kept(bundled):
-    """rocroller is reachable only through rocSOLVER, so it goes with it."""
+def test_never_bundles_what_only_rocsolver_kept_alive(bundled):
+    """rocroller is reachable only through rocSOLVER, so it is never copied either."""
     assert not (bundled / "librocroller.so.1").exists()
 
 
 def test_keeps_libraries_still_reachable_by_another_path(bundled):
-    """rocBLAS hangs off hip as well as rocSOLVER; pruning one edge must not take it."""
+    """rocBLAS hangs off hip as well as hipBLAS; collecting one path must not take it."""
     assert (bundled / "librocblas.so.5").is_file()
     assert (bundled / "libhipblas.so.3").is_file()
     assert (bundled / "libamdhip64.so.7").is_file()
@@ -460,11 +571,6 @@ def test_keeps_libraries_still_reachable_by_another_path(bundled):
 
 def test_bundles_the_library_that_is_only_ever_dlopened(bundled):
     """libamdhip64 loads comgr by SONAME, so no DT_NEEDED walk can discover it."""
-    assert (bundled / "libamd_comgr.so.3").is_file()
-
-
-def test_never_collects_a_dlopened_library_as_an_orphan(bundled):
-    """It is unreachable by construction; collecting it breaks every AMD GPU."""
     assert (bundled / "libamd_comgr.so.3").is_file()
 
 
@@ -499,9 +605,65 @@ def test_never_repoints_a_library_it_deleted(bundled, tmp_path):
     """
     rewritten = [
         line.split()[-1]
-        for line in (tmp_path / "patchelf.log").read_text().splitlines()
+        for line in (tmp_path / "patchelf.log").read_text(encoding="utf-8").splitlines()
         if "--set-rpath" in line
     ]
     assert rewritten, "no runpaths rewritten at all"
     missing = [path for path in rewritten if not pathlib.Path(path).exists()]
     assert missing == [], f"repointed files that no longer exist: {missing}"
+
+
+def _commands(path: str, start: str = ""):
+    """Each command line of a script after `start`, as the words the shell passes on.
+
+    Backslash continuations are joined and comments are dropped, so a word in a comment
+    is not in the command.
+    """
+    text = (_ROOT / path).read_text(encoding="utf-8")
+    text = text[text.index(start) :]
+    for line in text.replace("\\\n", " ").splitlines():
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:  # a heredoc or here-string line with an open quote
+            continue
+        if words:
+            yield words
+
+
+def _one_command(path: str, start: str, *, has: str, begins: tuple[str, ...]) -> list[str]:
+    found = [w for w in _commands(path, start) if tuple(w[: len(begins)]) == begins and has in w]
+    assert len(found) == 1, f"{len(found)} commands {begins} with {has} in {path}"
+    return found[0]
+
+
+def test_the_manylinux_image_installs_rocm_cmake():
+    """hipBLAS fetches rocm-cmake from GitHub at configure time when the image has none."""
+    words = _one_command(
+        "tools/wheel-build/llama_gpu_manylinux.sh",
+        "  rocm)\n",
+        has="hipcc",
+        begins=("dnf", "install"),
+    )
+    assert "rocm-cmake" in words
+
+
+def test_the_ubuntu_runner_installs_rocm_cmake_at_the_rocm_version():
+    """The versioned name, like the other ROCm packages, so no other ROCm can answer."""
+    words = _one_command(
+        "tools/wheel-build/install_gpu_toolkit.sh",
+        "linux_install_rocm()",
+        has="patchelf",
+        begins=("sudo", "apt-get", "install"),
+    )
+    assert "rocm-cmake${version}" in words
+
+
+def test_the_hipblas_configure_cannot_download_rocm_cmake():
+    """A configure that finds no rocm-cmake stops, rather than cloning a tag from GitHub."""
+    words = _one_command(
+        "tools/wheel-build/build_hipblas_without_solver.sh",
+        "",
+        has="-DBUILD_WITH_SOLVER=OFF",
+        begins=("cmake", "-S"),
+    )
+    assert "-DFETCHCONTENT_FULLY_DISCONNECTED=ON" in words

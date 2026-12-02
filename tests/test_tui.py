@@ -1284,7 +1284,7 @@ class TestContextAwareQuit:
             from lilbee.cli.tui.screens.chat import _Turn
 
             screen = app.screen
-            turn = _Turn("q", mock.MagicMock(), 0, None)
+            turn = _Turn("q", mock.MagicMock(), 0, None, "both")
             screen._turn = turn
             screen.streaming = True
             await app.action_quit()
@@ -1715,7 +1715,14 @@ class TestSyncHint:
         gate = _threading.Event()
 
         def _do_sync_target(
-            self_screen, reporter, *, force_rebuild=False, prune_ignored=False, retry_skipped=False
+            self_screen,
+            reporter,
+            *,
+            force_rebuild=False,
+            prune_ignored=False,
+            retry_skipped=False,
+            ocr=None,
+            ocr_timeout=None,
         ):
             observed.append(self_screen.app.task_bar.pending_sync_count)
             gate.set()
@@ -2007,9 +2014,7 @@ def test_is_one_action_two_ways(first: str, second: str, one_action: bool) -> No
     assert _is_one_action_two_ways(second, first) is one_action, "must be symmetric"
 
 
-_SCAN_PARTLY_READ = PartialFile(
-    "scan.pdf", [FailedPage(page=3, error="timed out", recovered=False)]
-)
+_SCAN_PARTLY_READ = PartialFile("scan.pdf", [FailedPage.ocr(3, recovered=False)])
 _PARTLY_READ_SYNC = SyncResult(
     added=["scan.pdf"],
     partial=[_SCAN_PARTLY_READ],

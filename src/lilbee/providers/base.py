@@ -17,6 +17,7 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.cancellation import CancelSignal
 
 if TYPE_CHECKING:
+    from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
     from lilbee.providers.warm_progress import WarmProgress
 
 T_co = TypeVar("T_co", covariant=True)
@@ -90,6 +91,7 @@ class LLMOptions(BaseModel):
     temperature: float | None = None
     top_p: float | None = None
     top_k: int | None = None
+    min_p: float | None = None
     seed: int | None = None
     num_predict: int | None = None
     repeat_penalty: float | None = None
@@ -697,6 +699,14 @@ class LLMProvider(Protocol):
     def health_warnings(self) -> list[HealthWarning]:
         """Serving degradations a client should know about. Default: none."""
         return []
+
+    def held_by_role(self) -> dict[WorkerRole, HeldMemory | None]:
+        """What the OS says each running local engine role holds on the GPUs.
+
+        A role with no engine has no entry; a role whose engine gave no reading maps to
+        ``None``. Default: no entries, since a remote provider runs no local engine.
+        """
+        return {}
 
     def chat_prefill_progress(self) -> tuple[int, int] | None:
         """``(processed, total)`` prompt tokens of a chat prefill in flight, or None.

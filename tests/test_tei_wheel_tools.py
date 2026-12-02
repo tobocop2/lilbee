@@ -58,6 +58,11 @@ stamp_tool = _load("stamp_engine_wheel")
 check_tool = _load("check_tei_wheel")
 
 
+_CUDA = "12.8.1"
+_PTX = b"\x7fELF// Cuda compilation tools, release 12.8, V12.8.93\n\n.version 8.7\n.target sm_120\n"
+_CUBIN = b"Cuda compilation tools, release 12.9, V12.9.19\x00Build cuda_12.9.r12.9\x00-arch sm_100"
+
+
 def _wheel(
     tmp_path: Path,
     name: str = _CPU_NAME,
@@ -89,8 +94,8 @@ def _wheel(
     return path
 
 
-def _problems(wheel: Path, backend: str, expression: str) -> list[str]:
-    return check_tool.problems(wheel, backend, expression)
+def _problems(wheel: Path, backend: str, expression: str, cuda_version: str = _CUDA) -> list[str]:
+    return check_tool.problems(wheel, backend, expression, cuda_version)
 
 
 def test_stamp_sets_version_expression_and_files_before_requires_python() -> None:
@@ -135,13 +140,15 @@ def test_a_metadata_file_with_crlf_line_ends_passes(tmp_path: Path) -> None:
 
 def test_a_complete_cuda_wheel_passes(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND MIT AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS))
+    wheel = _wheel(
+        tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX
+    )
     assert _problems(wheel, "cuda-sm89", expression) == []
 
 
 def test_a_cuda_wheel_without_the_cutlass_licence_is_named(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA",))
+    wheel = _wheel(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA",), router=_PTX)
     assert _problems(wheel, "cuda-sm89", expression) == [
         "no cutlass licence file under licenses/THIRD-PARTY/tei-notices/"
     ]
@@ -149,7 +156,9 @@ def test_a_cuda_wheel_without_the_cutlass_licence_is_named(tmp_path: Path) -> No
 
 def test_a_cuda_wheel_with_an_empty_cutlass_licence_is_named(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS))
+    wheel = _wheel(
+        tmp_path, expression=expression, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX
+    )
     rewritten = tmp_path / "empty" / wheel.name
     rewritten.parent.mkdir()
     with zipfile.ZipFile(wheel) as source, zipfile.ZipFile(rewritten, "w") as target:
@@ -159,6 +168,287 @@ def test_a_cuda_wheel_with_an_empty_cutlass_licence_is_named(tmp_path: Path) -> 
     assert _problems(rewritten, "cuda-sm89", expression) == [
         "no cutlass licence file under licenses/THIRD-PARTY/tei-notices/"
     ]
+
+
+_CUDA_EXPRESSION = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
+_CUDA_EXTRA = ("NOTICE-NVIDIA-CUDA", _CUTLASS)
+
+
+def test_a_cuda_router_with_ptx_of_the_pinned_release_passes(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
+
+
+def test_a_cuda_router_with_newer_ptx_is_named(tmp_path: Path) -> None:
+    router = _PTX + b".version 8.8\n.target sm_120\n"
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_ptx_of_an_older_isa_than_the_toolkit_writes_passes(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.9.1") == []
+
+
+def test_a_newer_ptxas_string_in_a_cubin_is_not_ptx(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX + _CUBIN)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
+
+
+def _entry(kind: int, payload: bytes, flags: int = 0, uncompressed: int = 0) -> bytes:
+    """A fatbin entry: its 64-byte header, then the payload padded to 8 bytes."""
+    padded = payload + b"\0" * (-len(payload) % 8)
+    header = check_tool.FATBIN_ENTRY.pack(
+        kind, 0x101, 64, len(padded), 0, len(payload), 0, 0, 120, 64, 0, flags, 0, uncompressed
+    )
+    return header + padded
+
+
+def _fatbin(*entries: bytes) -> bytes:
+    body = b"".join(entries)
+    return check_tool.FATBIN_HEADER.pack(check_tool.FATBIN_MAGIC, 1, 16, len(body)) + body
+
+
+_NEW_PTX = b"// Cuda compilation tools, release 12.9\n\n.version 8.8\n.target sm_120\n"
+_LZ4 = 0x2000
+_ZSTD = 0x1000
+
+
+class _Decoder:
+    """Stands in for zstandard. A frame is the magic and the reversed text, so no PTX shows."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    def ZstdDecompressor(self) -> _Decoder:
+        return self
+
+    def decompress(self, payload: bytes, max_output_size: int) -> bytes:
+        assert max_output_size == self.size
+        return payload.removeprefix(check_tool.ZSTD_MAGIC)[::-1]
+
+
+def _zstd_entry(text: bytes) -> bytes:
+    return _entry(1, check_tool.ZSTD_MAGIC + text[::-1], _ZSTD, len(text))
+
+
+def test_ptx_in_a_compressed_fatbin_entry_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_NEW_PTX)))
+    router = _PTX + b"\0" + _fatbin(_entry(1, _PTX), _zstd_entry(_NEW_PTX))
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_compressed_ptx_of_the_pinned_release_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_PTX)))
+    wheel = _wheel(
+        tmp_path,
+        expression=_CUDA_EXPRESSION,
+        extra=_CUDA_EXTRA,
+        router=b"\x7fELF" + _fatbin(_zstd_entry(_PTX)),
+    )
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == []
+
+
+def test_a_router_that_holds_only_compressed_ptx_is_not_a_router_with_no_ptx(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_PTX)))
+    router = _CUBIN + _fatbin(_zstd_entry(_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == []
+
+
+def test_compressed_ptx_with_no_decoder_installed_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    router = _PTX + _fatbin(_zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "a compressed PTX entry needs the zstandard package of tei-check-tools.constraints"
+    ]
+
+
+def test_a_compressed_entry_that_cannot_be_decoded_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Broken(_Decoder):
+        def decompress(self, payload: bytes, max_output_size: int) -> bytes:
+            raise ValueError("bad frame")
+
+    monkeypatch.setitem(sys.modules, "zstandard", Broken(0))
+    router = _PTX + _fatbin(_zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "a compressed PTX entry of the router cannot be read: bad frame"
+    ]
+
+
+def test_an_unreadable_entry_and_no_other_ptx_name_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    router = _CUBIN + _fatbin(_zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "a compressed PTX entry needs the zstandard package of tei-check-tools.constraints",
+        "the router holds no PTX module",
+    ]
+
+
+def test_a_compressed_entry_that_is_not_ptx_is_not_decoded() -> None:
+    cubin = _entry(2, check_tool.ZSTD_MAGIC + _NEW_PTX[::-1], _ZSTD, len(_NEW_PTX))
+    assert check_tool.ptx_problems(_PTX + _fatbin(cubin), "12.8.1") == []
+
+
+def test_every_fatbin_of_the_router_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_NEW_PTX)))
+    router = _fatbin(_entry(1, _PTX)) + b"\0\0" + _fatbin(_entry(2, b"elf"), _zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_magic_bytes_inside_compressed_data_do_not_start_a_fatbin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_PTX)))
+    inner = check_tool.FATBIN_MAGIC + b"\x01"
+    entry = _entry(1, check_tool.ZSTD_MAGIC + _PTX[::-1] + inner, _ZSTD, len(_PTX))
+    assert check_tool.ptx_problems(_fatbin(entry), "12.8.1") == []
+
+
+@pytest.mark.timeout(10)
+def test_a_container_with_no_body_does_not_stop_the_scan_at_its_own_magic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_NEW_PTX)))
+    empty = check_tool.FATBIN_HEADER.pack(check_tool.FATBIN_MAGIC, 1, 0, 0)
+    router = _PTX + empty + _fatbin(_zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def _false_container(version: int, header_size: int, files_size: int) -> bytes:
+    """The fatbin magic and a container header that a chance match in other data could hold."""
+    return check_tool.FATBIN_HEADER.pack(check_tool.FATBIN_MAGIC, version, header_size, files_size)
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    ("version", "header_size", "files_size"),
+    [
+        pytest.param(1, 16, 2**40, id="size-larger-than-the-router"),
+        pytest.param(7, 16, 8, id="unknown-version"),
+        pytest.param(1, 4, 8, id="header-smaller-than-the-header-struct"),
+        pytest.param(1, 2**15, 8, id="header-larger-than-the-router"),
+        pytest.param(
+            1,
+            4,
+            12 + len(_fatbin(_zstd_entry(_NEW_PTX))),
+            id="header-smaller-than-the-header-struct-and-size-reaching-the-fatbin",
+        ),
+    ],
+)
+def test_a_false_magic_before_a_fatbin_does_not_hide_the_fatbin(
+    monkeypatch: pytest.MonkeyPatch, version: int, header_size: int, files_size: int
+) -> None:
+    monkeypatch.setitem(sys.modules, "zstandard", _Decoder(len(_NEW_PTX)))
+    false_magic = _false_container(version, header_size, files_size)
+    router = _PTX + false_magic + _fatbin(_zstd_entry(_NEW_PTX))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_a_magic_with_a_version_other_than_1_is_not_a_cut_fatbin() -> None:
+    router = _PTX + _false_container(0, 16, 64) + b"\0" * 64
+    assert check_tool.ptx_problems(router, "12.8.1") == []
+
+
+def test_a_false_magic_at_the_end_of_the_router_is_not_a_cut_fatbin() -> None:
+    router = _PTX + check_tool.FATBIN_MAGIC + b"\x09\x00"
+    assert check_tool.ptx_problems(router, "12.8.1") == []
+
+
+def test_a_fatbin_cut_inside_its_version_field_is_named() -> None:
+    router = _PTX + check_tool.FATBIN_MAGIC + b"\x01"
+    assert check_tool.ptx_problems(router, "12.8.1") == [check_tool.FATBIN_CUT]
+
+
+def test_a_fatbin_cut_inside_its_header_is_named() -> None:
+    router = _PTX + check_tool.FATBIN_MAGIC + b"\x01\x00"
+    assert check_tool.ptx_problems(router, "12.8.1") == [check_tool.FATBIN_CUT]
+
+
+def test_a_fatbin_entry_with_no_header_is_named_and_not_looped_on() -> None:
+    entry = check_tool.FATBIN_ENTRY.pack(1, 0x101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    assert check_tool.ptx_problems(_PTX + _fatbin(entry), "12.8.1") == [check_tool.FATBIN_CUT]
+
+
+# The text repeats, so an encoder keeps one copy as literals and codes the rest as a match. The
+# literals end after ".version 8.8\n", so ".target sm_" follows only once the payload is decoded.
+_SPLIT_PTX = b".target sm_120\n.version 8.8\n" * 20
+
+
+def test_a_real_lz4_block_of_ptx_is_decoded() -> None:
+    lz4_block = pytest.importorskip("lz4.block")
+    block = lz4_block.compress(_SPLIT_PTX, store_size=False)
+    assert not check_tool.PTX_MODULE.search(block)
+    router = _PTX + _fatbin(_entry(1, block, _LZ4, len(_SPLIT_PTX)))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_a_real_zstd_frame_of_ptx_is_decoded() -> None:
+    zstandard = pytest.importorskip("zstandard")
+    frame = zstandard.ZstdCompressor().compress(_SPLIT_PTX)
+    assert frame.startswith(check_tool.ZSTD_MAGIC)
+    assert not check_tool.PTX_MODULE.search(frame)
+    router = _PTX + _fatbin(_entry(1, frame, _ZSTD, len(_SPLIT_PTX)))
+    assert check_tool.ptx_problems(router, "12.8.1") == [
+        "the router holds PTX of ISA 8.8, above ISA 8.7 of CUDA 12.8"
+    ]
+
+
+def test_a_toolkit_with_no_known_ptx_isa_is_named(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "13.0.1") == [
+        "no PTX ISA is known for CUDA 13.0; add it to TOOLKIT_PTX_ISA"
+    ]
+
+
+def test_a_cuda_router_with_no_ptx_is_named(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_CUBIN)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
+        "the router holds no PTX module"
+    ]
+
+
+def test_a_cuda_wheel_checked_without_a_cuda_version_is_named(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=_PTX)
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "") == [
+        "no CUDA version to check the PTX of the router against"
+    ]
+
+
+def test_a_cuda_wheel_without_a_router_is_named_once(tmp_path: Path) -> None:
+    wheel = _wheel(
+        tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, skip=("text-embeddings-router",)
+    )
+    assert _problems(wheel, "cuda-sm120", _CUDA_EXPRESSION, "12.8.1") == [
+        "no lilbee_engine_tei/bin/text-embeddings-router"
+    ]
+
+
+def test_a_cpu_router_with_ptx_of_any_release_passes(tmp_path: Path) -> None:
+    wheel = _wheel(tmp_path, router=_PTX)
+    assert _problems(wheel, "cpu", "Apache-2.0 AND MIT", "") == []
 
 
 def test_a_router_without_the_execute_bit_is_named(tmp_path: Path) -> None:
@@ -191,7 +481,7 @@ def test_a_macos_wheel_needs_no_openssl_licence(tmp_path: Path) -> None:
 
 def test_a_cuda_wheel_without_the_notice_is_named(tmp_path: Path) -> None:
     expression = "Apache-2.0 AND LicenseRef-NVIDIA-CUDA-EULA"
-    wheel = _wheel(tmp_path, expression=expression, extra=(_CUTLASS,))
+    wheel = _wheel(tmp_path, expression=expression, extra=(_CUTLASS,), router=_PTX)
     assert _problems(wheel, "cuda-sm80", expression) == ["no non-empty licenses/NOTICE-NVIDIA-CUDA"]
 
 
@@ -215,7 +505,7 @@ def test_an_expression_without_apache_is_named(tmp_path: Path) -> None:
 
 
 def test_a_cuda_backend_without_the_nvidia_term_is_named(tmp_path: Path) -> None:
-    wheel = _wheel(tmp_path, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS))
+    wheel = _wheel(tmp_path, extra=("NOTICE-NVIDIA-CUDA", _CUTLASS), router=_PTX)
     assert _problems(wheel, "cuda-sm90", "Apache-2.0 AND MIT") == [
         "License-Expression and backend cuda-sm90 disagree on LicenseRef-NVIDIA-CUDA-EULA"
     ]
@@ -237,6 +527,20 @@ def test_main_prints_ok_for_a_good_wheel(
     assert (code, capsys.readouterr().out) == (0, "OK\n")
 
 
+def test_main_passes_the_cuda_version_to_the_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    expression = tmp_path / "expression.txt"
+    expression.write_text(_CUDA_EXPRESSION + "\n", encoding="utf-8")
+    router = _PTX + b".version 8.8\n.target sm_120\n"
+    wheel = _wheel(tmp_path, expression=_CUDA_EXPRESSION, extra=_CUDA_EXTRA, router=router)
+    argv = ["check", str(wheel), "cuda-sm120", str(expression)]
+    assert check_tool.main([*argv, "12.9.1"]) == 0
+    capsys.readouterr()
+    assert check_tool.main([*argv, "12.8.1"]) == 1
+    assert "above ISA 8.7 of CUDA 12.8" in capsys.readouterr().out
+
+
 def test_main_prints_each_problem_and_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -249,6 +553,7 @@ def test_main_prints_each_problem_and_fails(
 
 def test_main_needs_three_arguments(capsys: pytest.CaptureFixture[str]) -> None:
     assert check_tool.main(["check"]) == 2
+    assert check_tool.main(["check", "a", "b", "c", "d", "e"]) == 2
     assert "Usage: check_tei_wheel.py" in capsys.readouterr().out
 
 
@@ -474,7 +779,7 @@ def test_vendored_scan_runs_without_a_git_checkout(tmp_path: Path) -> None:
         encoding="utf-8",
         env={**os.environ, "CARGO_HOME": str(tmp_path / "cargo")},
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     assert _copied(out) == ["kernels-0.1.0/NOTICE"]
 
 
@@ -513,7 +818,7 @@ def test_rust_licences_writes_to_relative_output_paths(tmp_path: Path) -> None:
         cwd=tmp_path,
         env={**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"},
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "out/third/LICENSES.txt").read_text(encoding="utf-8") == "licence text\n"
     assert (tmp_path / "out/terms.txt").read_text(encoding="utf-8").split() == ["Apache-2.0", "MIT"]
     assert (tmp_path / "out/terms.json").is_file()
@@ -786,7 +1091,7 @@ def _run_wheel_script(
 @_WHEEL_SCRIPT
 def test_the_wheel_script_builds_into_an_absolute_output_directory(tmp_path: Path) -> None:
     result, _, record = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     outdir = Path((record / "build-outdir").read_text(encoding="utf-8").strip())
     assert outdir.is_absolute()
     assert outdir.resolve() == (tmp_path / "out/dist").resolve()
@@ -795,7 +1100,7 @@ def test_the_wheel_script_builds_into_an_absolute_output_directory(tmp_path: Pat
 @_WHEEL_SCRIPT
 def test_the_wheel_build_makes_no_environment_of_its_own(tmp_path: Path) -> None:
     result, _, record = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     args = (record / "build-args").read_text(encoding="utf-8")
     option = "-C--build-option=--build-number=2.cpu"
     assert args.startswith(f"-m build --wheel --no-isolation {option} --outdir ")
@@ -812,14 +1117,14 @@ def test_the_wheel_script_requires_the_build_number_of_the_cell(tmp_path: Path) 
 @_WHEEL_SCRIPT
 def test_the_wheel_build_runs_with_the_commit_time_of_the_source(tmp_path: Path) -> None:
     result, _, record = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     assert (record / "build-epoch").read_text(encoding="utf-8").strip() == str(_COMMIT_TIME)
 
 
 @_WHEEL_SCRIPT
 def test_the_wheel_retag_runs_with_the_commit_time_of_the_source(tmp_path: Path) -> None:
     result, _, record = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     retag = (record / "retag").read_text(encoding="utf-8").strip()
     wheels = tmp_path / "out/dist/*.whl"
     assert retag == f"{_COMMIT_TIME} -m wheel tags --remove --platform-tag linux_x86_64 {wheels}"
@@ -828,7 +1133,7 @@ def test_the_wheel_retag_runs_with_the_commit_time_of_the_source(tmp_path: Path)
 @_WHEEL_SCRIPT
 def test_the_wheel_script_writes_the_mpl_source_file_into_the_project(tmp_path: Path) -> None:
     result, project, _ = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     lines = (project / "SOURCE-MPL-2.0").read_text(encoding="utf-8").splitlines()
     assert lines == [
         f"https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate  {_CHECKSUM}"
@@ -838,7 +1143,7 @@ def test_the_wheel_script_writes_the_mpl_source_file_into_the_project(tmp_path: 
 @_WHEEL_SCRIPT
 def test_the_wheel_script_copies_the_vendored_notices_into_the_project(tmp_path: Path) -> None:
     result, project, _ = _run_wheel_script(tmp_path)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     copied = project / "THIRD-PARTY/tei-notices/kernels-0.1.0/NOTICE"
     assert copied.read_text(encoding="utf-8") == "kernels notice"
 
@@ -930,7 +1235,7 @@ def _run_build(
     base = getattr(sys, "_base_executable", sys.executable)
     (py / "python").write_text(f'#!/bin/sh\nexec "{base}" "$@"\n', encoding="utf-8")
     (py / "python").chmod(0o755)
-    cuda = tmp_path / "usr/local/cuda-12.9"
+    cuda = tmp_path / "usr/local/cuda-12.8"
     (cuda / "lib64/stubs").mkdir(parents=True)
     (cuda / "lib64/stubs/libcuda.so").write_text("", encoding="utf-8")
     (tmp_path / "tmp").mkdir(exist_ok=True)
@@ -956,8 +1261,8 @@ def _run_build(
         "OUT": str(tmp_path / "out"),
         "OWNER": "1:1",
         "CUDA_CC": cuda_cc,
-        "CUDA_PACKAGE_SUFFIX": "12-9",
-        "CUDA_VERSION": "12.9.1",
+        "CUDA_PACKAGE_SUFFIX": "12-8",
+        "CUDA_VERSION": "12.8.1",
     }
     rooted = tmp_path / "tei_manylinux_rooted.sh"
     rooted.write_text(script, encoding="utf-8")
@@ -974,7 +1279,7 @@ def _run_build(
 def _build_env(tmp_path: Path, cuda_cc: str, recorded: str) -> str:
     """Run tei_manylinux.sh on stub tools; return a variable as the cargo build sees it."""
     result = _run_build(tmp_path, cuda_cc)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     return (tmp_path / "record" / recorded).read_text(encoding="utf-8").strip()
 
 
@@ -1009,7 +1314,7 @@ def test_the_linux_build_installs_its_pinned_tools_into_a_new_venv(
     tmp_path: Path, cuda_cc: str
 ) -> None:
     result = _run_build(tmp_path, cuda_cc)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     venv = tmp_path / "tmp/build-venv"
     names = [
         name

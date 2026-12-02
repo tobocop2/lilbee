@@ -67,6 +67,7 @@ class SpyEngine(BundledFakeAdapter):
         self.probed: list[Path] = []
         self.sized: list[MemoryRequest] = []
         self.meta_paths: list[Path] = []
+        self.env_binaries: list[Path] = []
         self.readback_asked = 0
 
     def binary(self) -> Path:
@@ -97,7 +98,8 @@ class SpyEngine(BundledFakeAdapter):
         self.meta_paths.append(path)
         return dict(SPY_META)
 
-    def runtime_env(self) -> Mapping[str, str]:
+    def runtime_env(self, binary: Path) -> Mapping[str, str]:
+        self.env_binaries.append(binary)
         return SPY_ENV
 
     def target_env(self, target: Any, cards: int) -> Mapping[str, str]:
@@ -571,10 +573,34 @@ class TestEveryEstimateNamesItsRole:
         planning._estimate_role(role, "ref", engine=spy, slots=1)
         assert spy.sized[-1].role is role
 
+    @pytest.mark.parametrize(
+        ("role", "gpu_layers", "ubatch"),
+        [
+            (WorkerRole.CHAT, None, 1024),
+            (WorkerRole.CHAT, 0, None),
+            (WorkerRole.EMBED, None, None),
+        ],
+    )
+    def test_the_placement_estimate_sizes_the_chat_micro_batch(
+        self, spy: SpyEngine, role: WorkerRole, gpu_layers: int | None, ubatch: int | None
+    ) -> None:
+        planning._estimate_role(role, "ref", engine=spy, slots=1, gpu_layers=gpu_layers)
+        assert spy.sized[-1].ubatch_size == ubatch
+
     @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK])
     def test_the_split_peak_names_the_role(self, spy: SpyEngine, role: WorkerRole) -> None:
         planning._peak_estimator({role: "ref"}, engines_for_all_roles(spy))(role, (1, 1))
         assert spy.sized[-1].role is role
+
+    @pytest.mark.parametrize(
+        ("role", "ubatch"),
+        [(WorkerRole.CHAT, 1024), (WorkerRole.EMBED, None), (WorkerRole.RERANK, None)],
+    )
+    def test_the_split_peak_sizes_the_chat_micro_batch(
+        self, spy: SpyEngine, role: WorkerRole, ubatch: int | None
+    ) -> None:
+        planning._peak_estimator({role: "ref"}, engines_for_all_roles(spy))(role, (1, 1))
+        assert spy.sized[-1].ubatch_size == ubatch
 
     @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK])
     def test_the_declared_reserve_of_a_launch_names_the_role(
@@ -612,6 +638,65 @@ class TestEveryEstimateNamesItsRole:
             expert_offload=(),
         )
         assert {request.role for request in spy.sized} == {WorkerRole.CHAT}
+
+    @pytest.mark.parametrize(
+        ("role", "ubatch"),
+        [(WorkerRole.CHAT, 1024), (WorkerRole.EMBED, None), (WorkerRole.VISION, None)],
+    )
+    def test_every_estimate_of_a_launch_carries_the_micro_batch_the_launch_sends(
+        self, spy: SpyEngine, role: WorkerRole, ubatch: int | None
+    ) -> None:
+        plan = InstancePlan(role=role, devices=(SPY_DEVICE.index,))
+        planning._launch_for(plan, "ref", {SPY_DEVICE.index: SPY_DEVICE}, engine=spy)
+        assert len(spy.sized) >= 2
+        assert {request.ubatch_size for request in spy.sized} == {ubatch}
+
+    @pytest.mark.parametrize(
+        ("unified", "gpu_layers", "ubatch"),
+        [(False, -1, 1024), (True, -1, None), (False, 0, None)],
+    )
+    def test_the_single_context_fit_sizes_the_chat_micro_batch(
+        self,
+        spy: SpyEngine,
+        model_file: Path,
+        unified: bool,
+        gpu_layers: int,
+        ubatch: int | None,
+    ) -> None:
+        fleet_ctx.fit_single_ctx(
+            model_file,
+            engine=spy,
+            meta=dict(SPY_META),
+            slots=1,
+            available_bytes=2048 * BYTES_PER_CTX,
+            gpu_layers=gpu_layers,
+            flash_attn=False,
+            kv_cache_type=cfg.kv_cache_type,
+            unified=unified,
+            on_cpu=False,
+            ctx_ceiling=4096,
+            expert_offload=(),
+        )
+        assert {request.ubatch_size for request in spy.sized} == {ubatch}
+
+    def test_the_split_context_fit_sizes_the_chat_micro_batch(
+        self, spy: SpyEngine, model_file: Path
+    ) -> None:
+        free = 1024 * BYTES_PER_CTX
+        fleet_ctx.fit_split_ctx(
+            model_file,
+            engine=spy,
+            meta=dict(SPY_META),
+            slots=1,
+            ratio=(1, 1),
+            per_device_free_bytes=[free, free],
+            gpu_layers=-1,
+            flash_attn=False,
+            kv_cache_type=cfg.kv_cache_type,
+            ctx_ceiling=4096,
+            expert_offload=(),
+        )
+        assert {request.ubatch_size for request in spy.sized} == {1024}
 
     def test_the_split_context_fit_names_chat(self, spy: SpyEngine, model_file: Path) -> None:
         free = 1024 * BYTES_PER_CTX
@@ -741,6 +826,7 @@ class TestLaunchBuild:
         assert "--spy-readback=True" in argv  # check_readback()
         assert "--spy-moe=True" in argv  # model_meta(): the experts in its header
         assert launch.env_overrides["SPY_RUNTIME"] == "1"  # runtime_env()
+        assert spy.env_binaries == [spy.binary()]  # runtime_env() gets the launch binary
         assert launch.swap_extras == SPY_EXTRAS  # swap_extras()
         assert spy.meta_paths and set(spy.meta_paths) == {model_file}
 
@@ -1385,6 +1471,6 @@ def _llama_book() -> dict[WorkerRole, Any]:
 def test_the_spy_differs_from_llama_on_every_member(spy: SpyEngine) -> None:
     profile: RequestProfile = spy.request_profile(WorkerRole.CHAT)
     assert profile.label != LLAMA.request_profile(WorkerRole.CHAT).label
-    assert spy.runtime_env() != LLAMA.runtime_env()
+    assert spy.runtime_env(Path("/b/server")) != LLAMA.runtime_env(Path("/b/server"))
     assert spy.swap_extras(None) != LLAMA.swap_extras(None)  # type: ignore[arg-type]
     assert not LLAMA.supports_architecture("spyarch")

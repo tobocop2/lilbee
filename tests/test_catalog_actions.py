@@ -14,6 +14,8 @@ from textual.css.query import NoMatches
 from textual.events import Key
 from textual.widgets import Input, TabbedContent
 
+from conftest import make_test_catalog_model
+from lilbee.catalog.header_probe import ExpertLayout, GgufHeader
 from lilbee.catalog.models import CatalogModel, CatalogResult, ModelFamily, ModelVariant
 from lilbee.catalog.types import ModelCompat, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
@@ -29,7 +31,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
 )
 from lilbee.cli.tui.widgets.catalog_detail import CatalogDetailDrawer
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
-from lilbee.runtime.hardware import FitChip, FitLevel, chip_for_size
+from lilbee.runtime.hardware import FitBudget, FitChip, FitLevel, chip_for_size
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 
@@ -49,6 +51,10 @@ def _hermetic_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr("lilbee.cli.tui.screens.catalog.classify_all_remote_models", lambda: [])
     monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
+
+
+def _unread_layout() -> ExpertLayout:
+    raise AssertionError("the layout was read for a budget with no offload headroom")
 
 
 def _row(
@@ -421,7 +427,7 @@ async def test_search_submit_does_not_refire_the_hub_search() -> None:
 
         empty_container = MagicMock()
         empty_container.query.return_value = []
-        screen._grid_for_tab = lambda *_args, **_kw: empty_container  # type: ignore[method-assign]
+        screen._grid_for_tab = lambda *_args, **_kw: empty_container
         inp = screen.query_one("#catalog-search", _Input)
         inp.value = "qwen3-nonexistent"
         with (
@@ -477,23 +483,11 @@ def test_for_you_sort_key_orders_fit_levels_then_name() -> None:
     assert [r.name for r in ordered] == ["a-fits", "b-tight", "c-wont", "d-none"]
 
 
-def test_available_memory_for_fit_returns_none_on_failure(monkeypatch) -> None:
-    """Hardware probe failures fall through chip-less, never crash."""
-    import lilbee.providers.model_cache as mc
-    from lilbee.runtime.hardware import available_memory_for_fit
-
-    def boom(_fraction: float) -> int:
-        raise RuntimeError("psutil missing")
-
-    monkeypatch.setattr(mc, "get_available_memory", boom)
-    assert available_memory_for_fit() is None
-
-
 def test_stamp_fit_no_op_without_probe() -> None:
     """When the host probe failed (memory bytes is None), _stamp_fit no-ops."""
 
     screen = CatalogScreen.__new__(CatalogScreen)
-    screen._available_memory_bytes = None
+    screen._fit_budget = None
     rows = [_row("Llama")]
     # Should not raise; row.fit stays None.
     screen._stamp_fit(rows)
@@ -505,15 +499,15 @@ def test_stamp_fit_matches_the_shared_helper_over_seeded_sizes() -> None:
     rng = random.Random(20260912)
     sizes = [round(rng.uniform(0, 20), 6) for _ in range(50)]
     sizes += [0.0, -1.0, 4.0]
-    budget = 8 * 1024**3
+    budget = FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3)
     screen = CatalogScreen.__new__(CatalogScreen)
-    screen._available_memory_bytes = budget
+    screen._fit_budget = budget
     rows = [_row(f"m-{size}") for size in sizes]
     for row, size in zip(rows, sizes, strict=True):
         row.sort_size = size
     screen._stamp_fit(rows)
     for row, size in zip(rows, sizes, strict=True):
-        assert row.fit == chip_for_size(size, budget)
+        assert row.fit == chip_for_size(size, budget, _unread_layout)
     assert rows[-3].fit is None
     assert rows[-2].fit is None
     assert rows[-1].fit == FitChip(level=FitLevel.FITS, headroom_gb=4.0)
@@ -537,7 +531,7 @@ async def test_discover_rail_fills_when_the_probe_failed() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
-        screen._available_memory_bytes = None
+        screen._fit_budget = None
         screen._families = [family]
         screen._family_rows_cache = None
         screen._populate_discover_rails()
@@ -571,7 +565,7 @@ async def test_switching_to_discover_after_activation_settles_fills_the_rails() 
         screen = pilot.app.query_one(CatalogScreen)
         settled = await wait_until(pilot, lambda: screen._activation_settled, timeout=30.0)
         assert settled, "activation never settled"
-        screen._available_memory_bytes = None
+        screen._fit_budget = None
         screen._families = [family]
         screen._family_rows_cache = None
         grid = screen.query_one("#discover-grid-for-you", ModelGrid)
@@ -589,7 +583,7 @@ async def test_discover_fresh_rail_drops_cards_for_you_already_took() -> None:
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
-        screen._available_memory_bytes = 16 * 1024**3
+        screen._fit_budget = FitBudget(fleet_bytes=16 * 1024**3, card_bytes=16 * 1024**3)
         screen._families = []
         screen._hf_models = [
             CatalogModel(
@@ -687,7 +681,7 @@ async def test_capture_focused_section_returns_none_when_no_focused_grid() -> No
     async with _CatalogTestApp().run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
-        screen._focused_grid = lambda: None  # type: ignore[method-assign]
+        screen._focused_grid = lambda: None
         assert screen._capture_focused_section() is None
 
 
@@ -722,7 +716,7 @@ async def test_maybe_prefetch_on_grid_nav_no_op_when_focused_not_modelgrid() -> 
         from textual.widgets import Static
 
         non_grid = Static("not a model grid")
-        screen._focused_grid = lambda: non_grid  # type: ignore[method-assign]
+        screen._focused_grid = lambda: non_grid
         screen._maybe_prefetch_on_grid_nav()
         assert screen._loading_more is False
 
@@ -857,9 +851,9 @@ async def test_populate_library_list_with_only_frontier_rows() -> None:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
-        screen._all_family_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: []
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         frontier = [
             FrontierCatalogRow(
                 name="gpt-4o",
@@ -877,7 +871,7 @@ async def test_populate_library_list_with_only_frontier_rows() -> None:
         # empty. Stub the accessor the renderer reads so the row is the
         # deterministic source, matching how the attr-missing sibling test
         # isolates this path.
-        screen._build_frontier_rows = lambda _search: list(frontier)  # type: ignore[method-assign]
+        screen._build_frontier_rows = lambda _search: list(frontier)
         screen._populate_library_list()
         await pilot.pause()
         from lilbee.cli.tui.widgets.model_list import ModelList
@@ -930,7 +924,7 @@ async def test_capture_focused_section_returns_tuple_for_named_grid() -> None:
         grid._rows = [_row("Llama")]
         grid.highlighted = 0
         # Mock _focused_grid to return our synthetic grid.
-        screen._focused_grid = lambda: grid  # type: ignore[method-assign]
+        screen._focused_grid = lambda: grid
         anchor = screen._capture_focused_section()
         assert anchor == ("Chat", 0)
 
@@ -951,7 +945,7 @@ async def test_maybe_prefetch_on_grid_nav_no_op_when_grid_empty() -> None:
         # total <= 0 branch.
         grid = ModelGrid()
         grid.highlighted = 0
-        screen._focused_grid = lambda: grid  # type: ignore[method-assign]
+        screen._focused_grid = lambda: grid
         screen._maybe_prefetch_on_grid_nav()
         assert screen._loading_more is False
 
@@ -977,13 +971,13 @@ async def test_populate_library_list_with_search_filter() -> None:
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
         # Force a search string + both row sources.
-        screen._get_search_text = lambda: "llama"  # type: ignore[method-assign]
+        screen._get_search_text = lambda: "llama"
         screen._all_family_rows = lambda: [
             _row("Llama 3", installed=True),
             _row("Mistral", installed=True),
-        ]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        ]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._frontier_rows = []
         screen._populate_library_list()
         await pilot.pause()
@@ -1002,9 +996,9 @@ async def test_refresh_grid_library_tab_uses_legacy_grouping() -> None:
         screen._activation_settled = True
         screen._active_tab_id_cache = "library"
         # Seed family rows so _group_rows_for_grid produces sections.
-        screen._all_family_rows = lambda: [_row("Llama", installed=True)]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: [_row("Llama", installed=True)]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._refresh_grid()
 
 
@@ -1028,7 +1022,7 @@ async def test_maybe_prefetch_on_grid_nav_skips_when_grids_empty(monkeypatch) ->
 
         focused = ModelGrid()
         focused.highlighted = 0
-        screen._focused_grid = lambda: focused  # type: ignore[method-assign]
+        screen._focused_grid = lambda: focused
 
         # Ensure the "grids" query returns at least one and total == 0.
         screen._maybe_prefetch_on_grid_nav()
@@ -1094,7 +1088,7 @@ async def test_maybe_prefetch_on_grid_nav_skips_with_only_empty_grids() -> None:
         focused = ModelGrid()
         focused._rows = [_row("X")]
         focused.highlighted = 0
-        screen._focused_grid = lambda: focused  # type: ignore[method-assign]
+        screen._focused_grid = lambda: focused
         screen._maybe_prefetch_on_grid_nav()
         assert screen._loading_more is False
 
@@ -1124,9 +1118,9 @@ async def test_refresh_grid_else_branch_covers_legacy_grouping() -> None:
         # Seed at least one row so _group_rows_for_grid emits a section
         # (the if-not-sections early-return would otherwise skip).
         installed_row = _row("Llama", installed=True)
-        screen._all_family_rows = lambda: [installed_row]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: [installed_row]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         # Bust the per-tab cache so the rebuild path runs.
         screen._grid_cache_keys.pop("library", None)
         screen._refresh_grid()
@@ -1144,9 +1138,9 @@ async def test_refresh_grid_appends_cloud_section_when_source_mode_includes_clou
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._source_modes["chat"] = SourceMode.BOTH
-        screen._all_family_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: []
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._frontier_rows = [
             FrontierCatalogRow(
                 name="gpt-4o",
@@ -1191,7 +1185,7 @@ async def test_maybe_prefetch_on_grid_nav_skips_empty_total() -> None:
                 return [empty]
 
         with patch.object(screen, "_grid_for_tab", return_value=_GridContainerShim()):
-            screen._focused_grid = lambda: empty  # type: ignore[method-assign]
+            screen._focused_grid = lambda: empty
             screen._maybe_prefetch_on_grid_nav()
             assert screen._loading_more is False
 
@@ -1215,9 +1209,9 @@ async def test_populate_library_list_renders_combined_rows() -> None:
         ]
         # Force at least one installed row by mocking _all_family_rows.
         installed_row = _row("Llama 3 8B", installed=True)
-        screen._all_family_rows = lambda: [installed_row]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: [installed_row]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._populate_library_list()
         await pilot.pause()
         from lilbee.cli.tui.widgets.model_list import ModelList
@@ -1237,9 +1231,9 @@ async def test_library_grid_renders_installed_rows() -> None:
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
         installed = _row("Llama 3 8B", installed=True)
-        screen._all_family_rows = lambda: [installed]  # type: ignore[method-assign]
-        screen._all_hf_rows = lambda: []  # type: ignore[method-assign]
-        screen._all_remote_rows = lambda: []  # type: ignore[method-assign]
+        screen._all_family_rows = lambda: [installed]
+        screen._all_hf_rows = lambda: []
+        screen._all_remote_rows = lambda: []
         screen._frontier_rows = []
         screen._populate_library_list()
         await pilot.pause()
@@ -1310,7 +1304,7 @@ async def test_apply_worker_result_repaints_discover_rails() -> None:
         def fake_populate() -> None:
             called["n"] += 1
 
-        screen._populate_discover_rails = fake_populate  # type: ignore[method-assign]
+        screen._populate_discover_rails = fake_populate
 
         from lilbee.cli.tui.screens.catalog import _WORKER_FETCH_HF
 
@@ -1898,8 +1892,183 @@ async def test_grid_search_cta_shows_a_bracketed_query_as_written() -> None:
         await pilot.pause()
         screen = pilot.app.query_one(CatalogScreen)
         screen._activation_settled = True
-        screen._get_search_text = lambda: "qwen[/x]"  # type: ignore[method-assign]
+        screen._get_search_text = lambda: "qwen[/x]"
         screen._mount_grid_ctas(hf_count=0)
         await pilot.pause()
         ctas = [str(w.render()) for w in screen._grid_container.query(".search-hf-cta")]
     assert any("qwen[/x]" in text for text in ctas)
+
+
+def test_a_new_screen_has_no_stamp_figure_when_the_memory_probe_fails(monkeypatch) -> None:
+    monkeypatch.setattr("lilbee.cli.tui.screens.catalog.fit_budget", lambda: None)
+    screen = CatalogScreen()
+    assert screen._fit_budget is None
+
+
+def test_a_new_screen_stamps_a_row_by_the_fleet_not_the_largest_card(monkeypatch) -> None:
+    """Two 8 GB cards: a 12 GB row fits the 16 GB sum, which a stamp by one card would refuse."""
+    monkeypatch.setattr(
+        "lilbee.cli.tui.screens.catalog.fit_budget",
+        lambda: FitBudget(fleet_bytes=16 * 1024**3, card_bytes=8 * 1024**3),
+    )
+    screen = CatalogScreen()
+    row = _row("twelve")
+    row.sort_size = 12.0
+    screen._stamp_fit([row])
+    assert row.fit == FitChip(level=FitLevel.FITS, headroom_gb=4.0)
+
+
+_GIB = 1024**3
+_OFFLOAD_HOST = FitBudget(
+    fleet_bytes=6 * _GIB, card_bytes=6 * _GIB, offload_headroom_bytes=24 * _GIB
+)
+
+
+def _encoder_row(*, task: str = ModelTask.EMBEDDING) -> LocalCatalogRow:
+    from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
+
+    model = make_test_catalog_model(
+        task=task, size_gb=8.5, hf_repo="acme/m", gguf_filename="m.gguf"
+    )
+    return catalog_to_row(model, installed=False)
+
+
+class _Spawned:
+    """Records the workers a bare screen starts, in place of Textual's worker manager."""
+
+    def __init__(self, screen: CatalogScreen) -> None:
+        self.calls: list[tuple[object, bool]] = []
+        screen.run_worker = self  # type: ignore[method-assign,assignment]
+
+    def __call__(self, work: object, *, thread: bool = False) -> None:
+        self.calls.append((work, thread))
+
+
+def _bare_screen(budget: FitBudget | None = _OFFLOAD_HOST) -> tuple[CatalogScreen, _Spawned]:
+    from lilbee.app.services import get_services
+
+    get_services().hf_client._layout_cache.clear()
+    screen = CatalogScreen.__new__(CatalogScreen)
+    screen._fit_budget = budget
+    screen._layout_probed = set()
+    screen._data_version = 0
+    return screen, _Spawned(screen)
+
+
+def _keep_layout(layout: ExpertLayout, repo: str = "acme/m", filename: str = "m.gguf") -> None:
+    from lilbee.app.services import get_services
+
+    get_services().hf_client.cache_layout(repo, filename, layout)
+
+
+def test_stamp_fit_never_probes_on_the_ui_thread(monkeypatch) -> None:
+    """An 8.5 GiB model on a 6 GiB card: the room is not its own, and no network ran."""
+    from lilbee.catalog import compat
+
+    def probe(_url: str) -> GgufHeader:
+        raise AssertionError("a header was read while stamping")
+
+    monkeypatch.setattr(compat, "probe_header", probe)
+    screen, spawned = _bare_screen()
+    row = _encoder_row()
+    screen._stamp_fit([row])
+    assert row.fit is not None
+    assert row.fit.level is FitLevel.WONT_RUN
+    assert [thread for _work, thread in spawned.calls] == [True]
+
+
+@pytest.mark.parametrize("task", [ModelTask.CHAT, ModelTask.EMBEDDING])
+def test_stamp_fit_gives_a_dense_model_no_headroom(task: str) -> None:
+    screen, _spawned = _bare_screen()
+    _keep_layout(ExpertLayout.DENSE)
+    row = _encoder_row(task=task)
+    screen._stamp_fit([row])
+    assert row.fit == FitChip(level=FitLevel.WONT_RUN, headroom_gb=-2.5)
+
+
+@pytest.mark.parametrize("task", [ModelTask.CHAT, ModelTask.EMBEDDING])
+def test_stamp_fit_credits_a_model_whose_kept_header_names_experts(task: str) -> None:
+    screen, _spawned = _bare_screen()
+    _keep_layout(ExpertLayout.SPARSE)
+    row = _encoder_row(task=task)
+    screen._stamp_fit([row])
+    assert row.fit == FitChip(level=FitLevel.FITS, headroom_gb=21.5)
+
+
+def test_the_layout_worker_fills_the_cache_and_the_restamp_credits_the_row(monkeypatch) -> None:
+    from lilbee.catalog import compat
+    from lilbee.cli.tui.screens import catalog as catalog_screen
+
+    monkeypatch.setattr(compat, "probe_header", lambda _u: GgufHeader("qwen3moe", "model", 128))
+    landed: list[object] = []
+    monkeypatch.setattr(
+        catalog_screen, "call_from_thread", lambda _w, fn, *a: landed.append((fn, a))
+    )
+    screen, spawned = _bare_screen()
+    screen._refresh_view = lambda: None  # type: ignore[method-assign]
+    rows = [_encoder_row()]
+    screen._stamp_fit(rows)
+    assert rows[0].fit is not None
+    assert rows[0].fit.level is FitLevel.WONT_RUN
+    [(work, _thread)] = spawned.calls
+    work()  # type: ignore[operator]
+    assert [fn for fn, _args in landed] == [screen._restamp_fit]
+    screen._restamp_fit()
+    screen._stamp_fit(rows)
+    assert rows[0].fit == FitChip(level=FitLevel.FITS, headroom_gb=21.5)
+    assert screen._data_version == 1
+
+
+def test_a_row_that_fits_the_card_still_gets_its_layout_read() -> None:
+    """The chip shows the room left, so a small sparse model reads its headroom too."""
+    screen, spawned = _bare_screen()
+    small = _encoder_row()
+    small.sort_size = 0.5
+    screen._stamp_fit([small])
+    assert len(spawned.calls) == 1
+
+
+def test_stamp_fit_starts_one_worker_per_file() -> None:
+    screen, spawned = _bare_screen()
+    rows = [_encoder_row()]
+    screen._stamp_fit(rows)
+    screen._stamp_fit(rows)
+    assert len(spawned.calls) == 1
+
+
+def _glob_row() -> LocalCatalogRow:
+    from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
+
+    model = make_test_catalog_model(size_gb=8.5, hf_repo="acme/m", gguf_filename="*.gguf")
+    return catalog_to_row(model, installed=False)
+
+
+@pytest.mark.parametrize("row", [_glob_row(), _row("remote")], ids=["glob name", "remote row"])
+def test_stamp_fit_starts_no_worker_for_a_row_with_no_file_to_read(row: LocalCatalogRow) -> None:
+    screen, spawned = _bare_screen()
+    screen._stamp_fit([row])
+    assert spawned.calls == []
+
+
+def test_stamp_fit_starts_no_worker_without_a_budget_or_headroom() -> None:
+    screen, spawned = _bare_screen(None)
+    screen._stamp_fit([_encoder_row()])
+    plain, plain_spawned = _bare_screen(FitBudget(fleet_bytes=6 * _GIB, card_bytes=6 * _GIB))
+    plain._stamp_fit([_encoder_row()])
+    assert spawned.calls == [] and plain_spawned.calls == []
+
+
+def test_row_entry_file_names_the_variant_file_of_a_family_row() -> None:
+    from lilbee.cli.tui.screens.catalog import _row_entry_file
+    from lilbee.cli.tui.screens.catalog_utils import variant_to_row
+
+    variant = ModelVariant(
+        hf_repo="a/Llama-GGUF", filename="llama.gguf", param_count="8B", quant="Q4", size_mb=4600
+    )
+    family = ModelFamily(
+        slug="llama", name="Llama", task=ModelTask.CHAT, description="x", variants=(variant,)
+    )
+    row = variant_to_row(variant, family, installed=False)
+    assert _row_entry_file(row) == ("a/Llama-GGUF", "llama.gguf")
+    assert _row_entry_file(_encoder_row()) == ("acme/m", "m.gguf")
+    assert _row_entry_file(_row("remote")) == ("", "")

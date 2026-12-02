@@ -18,10 +18,19 @@ from lilbee.providers.fleet import model_memory as mm
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
 from lilbee.providers.fleet.vram import GgufVramEstimate
-from tests._safetensors import safetensors_bytes
+from tests._safetensors import (
+    safetensors_bytes,
+    safetensors_mixed_bytes,
+    safetensors_tensors_bytes,
+)
 from tests.conftest import child_pythonpath
 
 RESERVE = mm.UNKNOWN_SIZE_RESERVE_BYTES
+
+
+_HALF = mm.EncoderCharge.CUDA_FLOAT16
+_FULL = mm.EncoderCharge.CUDA_FLOAT32
+_VOCAB = mm.EncoderCharge.VOCABULARY
 
 
 def _large_vocab_charge(weights: int) -> int:
@@ -124,10 +133,8 @@ class TestWeightsFromHeader:
     def test_a_header_of_zero_tensors_is_unknown(self) -> None:
         assert mm.weights_from_header({"BF16": 0}) is None
 
-    def test_narrowing_counts_float32_at_two_bytes_and_leaves_other_dtypes(self) -> None:
-        counts = {"F32": 1000, "BF16": 10, "I64": 1}
-        assert mm.weights_from_header(counts) == 4000 + 20 + 8
-        assert mm.weights_from_header(counts, narrow_f32=True) == 2000 + 20 + 8
+    def test_each_dtype_counts_at_its_own_width(self) -> None:
+        assert mm.weights_from_header({"F32": 1000, "BF16": 10, "I64": 1}) == 4000 + 20 + 8
 
 
 GQA = {
@@ -307,36 +314,210 @@ class TestInstalledConfig:
 
 
 class TestInstalledEncoder:
-    @pytest.mark.parametrize("key", ["torch_dtype", "dtype"])
-    def test_a_float32_config_halves_the_weights_when_narrowing(
-        self, key: str, tmp_path: Path
+    def test_a_float32_tensor_counts_at_half_size_only_on_the_float16_build(
+        self, tmp_path: Path
     ) -> None:
-        _write(tmp_path, "model.safetensors", 4000)
-        (tmp_path / "config.json").write_text(f'{{"{key}": "float32"}}', encoding="utf-8")
-        narrow = mm.estimate_installed_encoder(tmp_path, narrow_f32=True)
-        plain = mm.estimate_installed_encoder(tmp_path, narrow_f32=False)
-        assert narrow.device_bytes == 2000 + mm.ENCODER_RUNTIME_BYTES
-        assert plain.device_bytes == _large_vocab_charge(4000)
+        blob = safetensors_mixed_bytes({"F32": 3000})
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        narrow = mm.estimate_installed_encoder(tmp_path, charge=_HALF)
+        plain = mm.estimate_installed_encoder(tmp_path, charge=_VOCAB)
+        assert narrow.device_bytes == len(blob) - 1500 + mm.ENCODER_RUNTIME_BYTES
+        assert plain.device_bytes == _large_vocab_charge(len(blob))
 
-    def test_a_float32_text_section_halves_the_weights_when_narrowing(self, tmp_path: Path) -> None:
-        _write(tmp_path, "model.safetensors", 4000)
-        (tmp_path / "config.json").write_text(
-            '{"text_config": {"torch_dtype": "float32"}}', encoding="utf-8"
-        )
-        assert mm.estimate_installed_encoder(tmp_path, narrow_f32=True).device_bytes == (
-            2000 + mm.ENCODER_RUNTIME_BYTES
-        )
-
-    @pytest.mark.parametrize("config", ['{"torch_dtype": "bfloat16"}', "{}", None])
-    def test_a_config_that_is_not_float32_leaves_the_weights_whole(
-        self, config: str | None, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("data_bytes", "doubled"),
+        [
+            ({"F32": 3000}, 0),
+            ({"F16": 3000}, 3000),
+            ({"BF16": 3000}, 3000),
+            ({"U8": 3000}, 0),
+            ({"F16": 1000, "BF16": 500, "F32": 2000}, 1500),
+        ],
+        ids=["float32", "float16", "bfloat16", "bytes", "mixed"],
+    )
+    def test_a_build_that_loads_float32_charges_the_float32_width_of_the_header_dtypes(
+        self, tmp_path: Path, data_bytes: dict[str, int], doubled: int
     ) -> None:
-        _write(tmp_path, "model.safetensors", 4000)
-        if config is not None:
-            (tmp_path / "config.json").write_text(config, encoding="utf-8")
-        assert mm.estimate_installed_encoder(tmp_path, narrow_f32=True).device_bytes == (
-            4000 + mm.ENCODER_RUNTIME_BYTES
+        blob = safetensors_mixed_bytes(data_bytes)
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_FULL)
+        assert estimate.device_bytes == len(blob) + doubled + mm.ENCODER_RUNTIME_BYTES
+
+    def test_a_build_that_loads_float32_ignores_the_config_dtype(self, tmp_path: Path) -> None:
+        blob = safetensors_mixed_bytes({"F16": 3000})
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        (tmp_path / "config.json").write_text('{"torch_dtype": "float32"}', encoding="utf-8")
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_FULL)
+        assert estimate.device_bytes == len(blob) + 3000 + mm.ENCODER_RUNTIME_BYTES
+
+    def test_a_build_that_loads_float32_sums_the_half_bytes_of_every_shard(
+        self, tmp_path: Path
+    ) -> None:
+        first = safetensors_mixed_bytes({"F16": 1000})
+        second = safetensors_mixed_bytes({"F16": 600, "F32": 400})
+        (tmp_path / "model-00001-of-00002.safetensors").write_bytes(first)
+        (tmp_path / "model-00002-of-00002.safetensors").write_bytes(second)
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_FULL)
+        assert estimate.device_bytes == (len(first) + len(second) + 1600 + mm.ENCODER_RUNTIME_BYTES)
+
+    @pytest.mark.parametrize("dtype", [None, 16, ["F16"]], ids=["absent", "number", "list"])
+    def test_a_tensor_with_no_dtype_name_is_whole_and_not_doubled(
+        self, tmp_path: Path, dtype: object
+    ) -> None:
+        tensor: dict[str, object] = {"shape": [3000], "data_offsets": [0, 3000]}
+        if dtype is not None:
+            tensor["dtype"] = dtype
+        blob = _safetensors({"weights": tensor}, 3000)
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_FULL)
+        assert estimate.device_bytes == len(blob) + mm.ENCODER_RUNTIME_BYTES
+
+    @pytest.mark.parametrize(
+        ("charge", "tensors", "changed"),
+        [
+            (_FULL, [("F16", 1000), ("F16", 600), ("BF16", 200), ("BF16", 300), ("F32", 50)], 2100),
+            (_HALF, [("F32", 1000), ("F32", 600), ("F16", 200), ("F32", 40)], -820),
+        ],
+        ids=["float32-launch", "float16-launch"],
+    )
+    def test_tensors_of_one_dtype_in_one_file_are_summed(
+        self, tmp_path: Path, charge: mm.EncoderCharge, tensors: list[tuple[str, int]], changed: int
+    ) -> None:
+        blob = safetensors_tensors_bytes(tensors)
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=charge)
+        assert estimate.device_bytes == len(blob) + changed + mm.ENCODER_RUNTIME_BYTES
+
+    def test_a_header_length_that_runs_past_the_file_is_unknown(self, tmp_path: Path) -> None:
+        (tmp_path / "model.safetensors").write_bytes((5).to_bytes(8, "little") + b"{}")
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_FULL)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    @pytest.mark.parametrize("charge", [_FULL, _HALF], ids=["float32-launch", "float16-launch"])
+    def test_a_tensor_whose_offsets_run_backwards_is_unknown(
+        self, tmp_path: Path, charge: mm.EncoderCharge
+    ) -> None:
+        tensor = {"dtype": "F32", "shape": [4], "data_offsets": [8, 4]}
+        (tmp_path / "model.safetensors").write_bytes(_safetensors({"weights": tensor}, 4))
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=charge)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    @pytest.mark.parametrize("charge", [_FULL, _HALF], ids=["float32-launch", "float16-launch"])
+    @pytest.mark.parametrize(
+        "spans",
+        [
+            [(0, 4000), (0, 4000)],
+            [(0, 6), (4, 10)],
+            [(0, 6), (5, 10)],
+            [(0, 10), (2, 4)],
+            [(0, 40)] + [(0, 40)] * 9,
+        ],
+        ids=["same-span", "partial", "by-one-byte", "inside", "ten-over-one"],
+    )
+    def test_tensors_that_overlap_make_the_file_unknown(
+        self, tmp_path: Path, charge: mm.EncoderCharge, spans: list[tuple[int, int]]
+    ) -> None:
+        header = {
+            f"t{index}": {"dtype": "F32", "shape": [end - start], "data_offsets": [start, end]}
+            for index, (start, end) in enumerate(spans)
+        }
+        data = max(end for _, end in spans)
+        (tmp_path / "model.safetensors").write_bytes(_safetensors(header, data))
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=charge)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    @pytest.mark.parametrize("charge", [_FULL, _HALF], ids=["float32-launch", "float16-launch"])
+    def test_a_header_of_overlapping_ranges_with_no_data_is_unknown(
+        self, tmp_path: Path, charge: mm.EncoderCharge
+    ) -> None:
+        header = {
+            name: {"dtype": "F32", "shape": [4000], "data_offsets": [0, 4000]}
+            for name in ("a", "b")
+        }
+        (tmp_path / "model.safetensors").write_bytes(_safetensors(header, 0))
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=charge)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    def test_tensors_that_touch_and_an_empty_tensor_are_whole(self, tmp_path: Path) -> None:
+        header = {
+            "late": _tensor(6, 10) | {"dtype": "F32"},
+            "empty": _tensor(6, 6) | {"dtype": "F32"},
+            "early": _tensor(0, 6) | {"dtype": "F32"},
+            "none": _tensor(0, 0) | {"dtype": "F32"},
+        }
+        blob = _safetensors(header, 10)
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_HALF)
+        assert (estimate.device_bytes, estimate.size_known) == (
+            len(blob) - 5 + mm.ENCODER_RUNTIME_BYTES,
+            True,
         )
+
+    def test_a_half_precision_tensor_that_is_cut_short_leaves_the_size_unknown(
+        self, tmp_path: Path
+    ) -> None:
+        blob = safetensors_mixed_bytes({"F16": 3000})
+        (tmp_path / "model.safetensors").write_bytes(blob[:-1])
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_FULL)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    @pytest.mark.parametrize(
+        ("data_bytes", "halved"),
+        [
+            ({"F32": 3000}, 1500),
+            ({"F32": 3001}, 1500),
+            ({"F16": 3000}, 0),
+            ({"BF16": 3000}, 0),
+            ({"U8": 3000}, 0),
+            ({"F32": 2000, "F16": 1000, "I64": 100}, 1000),
+        ],
+        ids=["float32", "odd-float32", "float16", "bfloat16", "bytes", "mixed"],
+    )
+    def test_a_build_that_loads_float16_halves_the_float32_bytes_of_the_header(
+        self, tmp_path: Path, data_bytes: dict[str, int], halved: int
+    ) -> None:
+        blob = safetensors_mixed_bytes(data_bytes)
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_HALF)
+        assert estimate.device_bytes == len(blob) - halved + mm.ENCODER_RUNTIME_BYTES
+
+    @pytest.mark.parametrize(
+        ("data_bytes", "config", "halved"),
+        [
+            ({"F32": 3000}, "{}", 1500),
+            ({"F32": 3000}, '{"torch_dtype": "float16"}', 1500),
+            ({"F32": 3000}, '{"text_config": {"torch_dtype": "bfloat16"}}', 1500),
+            ({"F16": 3000}, '{"torch_dtype": "float32"}', 0),
+            ({"BF16": 3000}, '{"dtype": "float32"}', 0),
+            ({"F16": 3000}, '{"text_config": {"torch_dtype": "float32"}}', 0),
+        ],
+        ids=[
+            "f32-empty-config",
+            "f32-float16-config",
+            "f32-bfloat16-text-config",
+            "f16-float32-config",
+            "bf16-float32-config",
+            "f16-float32-text-config",
+        ],
+    )
+    def test_a_build_that_loads_float16_ignores_the_config_dtype(
+        self, tmp_path: Path, data_bytes: dict[str, int], config: str, halved: int
+    ) -> None:
+        blob = safetensors_mixed_bytes(data_bytes)
+        (tmp_path / "model.safetensors").write_bytes(blob)
+        (tmp_path / "config.json").write_text(config, encoding="utf-8")
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_HALF)
+        assert estimate.device_bytes == len(blob) - halved + mm.ENCODER_RUNTIME_BYTES
+
+    def test_a_build_that_loads_float16_sums_the_float32_bytes_of_every_shard(
+        self, tmp_path: Path
+    ) -> None:
+        first = safetensors_mixed_bytes({"F32": 1000})
+        second = safetensors_mixed_bytes({"F32": 600, "F16": 400})
+        (tmp_path / "model-00001-of-00002.safetensors").write_bytes(first)
+        (tmp_path / "model-00002-of-00002.safetensors").write_bytes(second)
+        estimate = mm.estimate_installed_encoder(tmp_path, charge=_HALF)
+        assert estimate.device_bytes == (len(first) + len(second) - 800 + mm.ENCODER_RUNTIME_BYTES)
 
     @pytest.mark.parametrize(
         ("vocab", "charge"),
@@ -357,7 +538,7 @@ class TestInstalledEncoder:
         _write(tmp_path, "model.safetensors", 4000)
         config = {} if vocab is None else {"vocab_size": vocab}
         (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
-        assert mm.estimate_installed_encoder(tmp_path, narrow_f32=False).device_bytes == charge
+        assert mm.estimate_installed_encoder(tmp_path, charge=_VOCAB).device_bytes == charge
 
     @pytest.mark.parametrize("vocab", ['"30522"', "true", "[30522]"])
     def test_a_vocabulary_that_is_not_a_number_is_charged_as_a_large_one(
@@ -365,38 +546,38 @@ class TestInstalledEncoder:
     ) -> None:
         _write(tmp_path, "model.safetensors", 4000)
         (tmp_path / "config.json").write_text(f'{{"vocab_size": {vocab}}}', encoding="utf-8")
-        assert mm.estimate_installed_encoder(tmp_path, narrow_f32=False).device_bytes == (
+        assert mm.estimate_installed_encoder(tmp_path, charge=_VOCAB).device_bytes == (
             _large_vocab_charge(4000)
         )
 
     def test_a_cuda_build_ignores_the_vocabulary(self, tmp_path: Path) -> None:
         _write(tmp_path, "model.safetensors", 4000)
         (tmp_path / "config.json").write_text('{"vocab_size": 250002}', encoding="utf-8")
-        assert mm.estimate_installed_encoder(tmp_path, narrow_f32=True).device_bytes == (
+        assert mm.estimate_installed_encoder(tmp_path, charge=_HALF).device_bytes == (
             4000 + mm.ENCODER_RUNTIME_BYTES
         )
 
     def test_a_folder_with_no_weights_is_unknown(self, tmp_path: Path) -> None:
-        est = mm.estimate_installed_encoder(tmp_path, narrow_f32=True)
+        est = mm.estimate_installed_encoder(tmp_path, charge=_HALF)
         assert (est.device_bytes, est.size_known) == (RESERVE, False)
 
     @pytest.mark.parametrize("shape", sorted(_CUT_FILES))
     def test_a_weight_file_that_is_not_whole_is_unknown(self, shape: str, tmp_path: Path) -> None:
         (tmp_path / "model.safetensors").write_bytes(_CUT_FILES[shape])
-        est = mm.estimate_installed_encoder(tmp_path, narrow_f32=False)
+        est = mm.estimate_installed_encoder(tmp_path, charge=_VOCAB)
         assert (est.device_bytes, est.size_known) == (RESERVE, False)
 
     @pytest.mark.parametrize("size", [10, 11, 135, 136, 4000])
     def test_a_whole_weight_file_is_known_at_its_size(self, size: int, tmp_path: Path) -> None:
         _write(tmp_path, "model.safetensors", size)
-        est = mm.estimate_installed_encoder(tmp_path, narrow_f32=True)
+        est = mm.estimate_installed_encoder(tmp_path, charge=_HALF)
         assert (est.device_bytes, est.size_known) == (size + mm.ENCODER_RUNTIME_BYTES, True)
 
     def test_tensors_in_any_order_and_a_metadata_entry_make_a_whole_file(
         self, tmp_path: Path
     ) -> None:
         (tmp_path / "model.safetensors").write_bytes(_WHOLE_FILE)
-        est = mm.estimate_installed_encoder(tmp_path, narrow_f32=True)
+        est = mm.estimate_installed_encoder(tmp_path, charge=_HALF)
         assert (est.device_bytes, est.size_known) == (
             len(_WHOLE_FILE) + mm.ENCODER_RUNTIME_BYTES,
             True,
@@ -405,7 +586,7 @@ class TestInstalledEncoder:
     def test_one_cut_off_shard_makes_the_whole_folder_unknown(self, tmp_path: Path) -> None:
         _write(tmp_path, "model-00001-of-00002.safetensors", 4000)
         (tmp_path / "model-00002-of-00002.safetensors").write_bytes(_CUT_FILES["cut-in-the-data"])
-        est = mm.estimate_installed_encoder(tmp_path, narrow_f32=False)
+        est = mm.estimate_installed_encoder(tmp_path, charge=_VOCAB)
         assert (est.device_bytes, est.size_known) == (RESERVE, False)
 
     def test_a_single_cut_off_file_is_unknown(self, tmp_path: Path) -> None:
@@ -446,7 +627,7 @@ class TestInstalledEncoder:
         (tmp_path / "model.safetensors").write_bytes(_CUT_FILES["cut-in-the-data"])
         monkeypatch.setattr(mm, "_installed_sizes", lambda _path: {"model.safetensors": on_disk})
         _write_small_config(tmp_path)
-        encoder = mm.estimate_installed_encoder(tmp_path, narrow_f32=False)
+        encoder = mm.estimate_installed_encoder(tmp_path, charge=_VOCAB)
         chat = mm.estimate_memory(ModelFormat.SAFETENSORS, _request(tmp_path))
         assert [(e.device_bytes, e.size_known) for e in (encoder, chat)] == [(on_disk, False)] * 2
 
@@ -757,7 +938,12 @@ class TestGgufEstimate:
                     per_device_vram=(4, 6),
                     per_device_unified=(14, 16),
                 ),
-                {"tensor_split": (1, 1), "batch_size": 512, "expert_offload": ("exps",)},
+                {
+                    "tensor_split": (1, 1),
+                    "batch_size": 512,
+                    "ubatch_size": 1024,
+                    "expert_offload": ("exps",),
+                },
             ),
         ],
     )
@@ -791,6 +977,7 @@ class TestGgufEstimate:
             "mmproj_path": mmproj,
             "tensor_split": extra.get("tensor_split", ()),
             "batch_size": extra.get("batch_size"),
+            "ubatch_size": extra.get("ubatch_size"),
             "expert_offload": extra.get("expert_offload", ()),
         }
 
@@ -838,3 +1025,33 @@ class TestColdImport:
             },
         )
         assert done.returncode == 0, done.stderr
+
+
+class TestHubEncoderEstimate:
+    @pytest.mark.parametrize(
+        ("charge", "held"),
+        [(_FULL, 5_096), (_HALF, 2_596)],
+        ids=["float32-launch", "float16-launch"],
+    )
+    def test_each_dtype_is_held_as_the_launch_holds_it(
+        self, charge: mm.EncoderCharge, held: int
+    ) -> None:
+        # Stored: F16 1000 + BF16 500 + F32 2000 + I64 96 = 3596 bytes.
+        counts = {"F16": 500, "BF16": 250, "F32": 500, "I64": 12}
+        estimate = mm.estimate_hub_encoder(counts, {}, charge=charge)
+        assert estimate.device_bytes == held + mm.ENCODER_RUNTIME_BYTES
+
+    @pytest.mark.parametrize("counts", [{}, {"F16": 0}, {"F16": -1}, {"F16": 2.5}])
+    def test_counts_that_name_no_size_are_the_unknown_size_reserve(
+        self, counts: dict[str, Any]
+    ) -> None:
+        estimate = mm.estimate_hub_encoder(counts, {}, charge=mm.EncoderCharge.CUDA_FLOAT16)
+        assert (estimate.device_bytes, estimate.size_known) == (RESERVE, False)
+
+    def test_a_vocabulary_charge_reads_the_config(self) -> None:
+        small = mm.estimate_hub_encoder(
+            {"F16": 500}, {"vocab_size": 30_000}, charge=mm.EncoderCharge.VOCABULARY
+        )
+        none = mm.estimate_hub_encoder({"F16": 500}, None, charge=mm.EncoderCharge.VOCABULARY)
+        assert small.device_bytes == 1_000 * 3 // 2 + 64 * 1024**2
+        assert none.device_bytes == 1_000 * 5 // 4 + 1280 * 1024**2

@@ -36,6 +36,10 @@ MULTI_DEVICE_BACKENDS = {
     "openvino": {Device.CPU, Device.INTEL_IGPU, Device.INTEL_ARC, Device.NPU},
 }
 
+# An engine that installs the wheel of another engine: the pack table lists that wheel under the
+# other engine's name.
+PACK_ENGINE_OF = {"openvino": "llama.cpp"}
+
 Cell = tuple[str, str]
 Manifests = Mapping[str, Mapping[str, Mapping[str, Any]]]
 
@@ -87,8 +91,11 @@ def own_cells(
 
 
 def row_cells(rows: Iterable[CoverageRow]) -> set[Cell]:
-    """The (engine, cell) pairs the rows name, preset rows apart."""
-    return {(r.engine, r.cell) for r in rows if r.cell != PRESET_CELL}
+    """The (engine, cell) pairs the rows name, with the wheel's engine; preset rows apart."""
+    named = [r for r in rows if r.cell != PRESET_CELL]
+    return {(r.engine, r.cell) for r in named} | {
+        (PACK_ENGINE_OF.get(r.engine, r.engine), r.cell) for r in named
+    }
 
 
 def uncovered(shipped: set[Cell], rows: Iterable[CoverageRow]) -> list[Cell]:
@@ -232,6 +239,7 @@ def test_each_engine_cell_and_device_appears_once() -> None:
     assert len(keys) == len(set(keys))
 
 
+@pytest.mark.no_mutation_copy
 def test_every_row_is_complete_for_its_status() -> None:
     faults = [(r.engine, r.cell, r.device, f) for r in COVERAGE_ROWS for f in row_faults(r)]
     assert COVERAGE_ROWS
@@ -318,13 +326,15 @@ def test_the_intel_igpu_record_does_not_clear_arc() -> None:
 def route_of(
     row: CoverageRow, manifests: Manifests, adapters: Mapping[EngineName, EngineAdapter]
 ) -> Route:
-    """The route the code gives a row's engine: a preset, a pack, a user install or neither."""
+    """The route the code gives a row's engine: a preset, a pack or a user install."""
     if row.cell == PRESET_CELL:
         return Route.PRESET
-    if (row.engine, row.cell) in pack_cells(manifests):
+    if (PACK_ENGINE_OF.get(row.engine, row.engine), row.cell) in pack_cells(manifests):
         return Route.PACK
     adapter = adapters[EngineName(row.engine)]
-    return Route.USER_INSTALLED if isinstance(adapter, UserInstalled) else Route.UNPUBLISHED
+    if isinstance(adapter, UserInstalled):
+        return Route.USER_INSTALLED
+    raise LookupError(f"{row.engine} on {row.cell} has no pack and is not installed by the user")
 
 
 def route_faults(
@@ -360,28 +370,35 @@ def test_every_route_value_is_used() -> None:
 
 
 def test_every_pack_cell_has_a_pack_row() -> None:
-    packed = {(r.engine, r.cell) for r in COVERAGE_ROWS if r.route is Route.PACK}
+    packed = {
+        (PACK_ENGINE_OF.get(r.engine, r.engine), r.cell)
+        for r in COVERAGE_ROWS
+        if r.route is Route.PACK
+    }
     assert packed == pack_cells(MANIFESTS)
 
 
+def test_the_wheel_engine_of_each_mapped_engine_holds_the_cell_its_pin_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert PACK_ENGINE_OF
+    host = _best_host(HostOS.LINUX, HostArch.X86_64)
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: host)
+    for engine, wheel_engine in PACK_ENGINE_OF.items():
+        named = set(install_pin(engine)["platforms"])
+        held = {key for cells in MANIFESTS[wheel_engine].values() for key in cells}
+        assert named
+        assert named <= held
+
+
 def test_a_pack_route_on_a_cell_outside_the_pack_table_is_named() -> None:
-    rows = [_row(engine="mlx", cell="macos-arm64-metal", route=Route.PACK)]
-    assert route_faults(rows) == [("mlx", "macos-arm64-metal", Route.PACK)]
+    rows = [_row(engine="lemonade", cell="linux-x86_64-npu", route=Route.PACK)]
+    assert route_faults(rows) == [("lemonade", "linux-x86_64-npu", Route.PACK)]
 
 
-def test_a_pack_cell_with_another_route_is_named() -> None:
-    rows = [_row(engine="tei", cell="linux-x86_64-cpu", route=Route.UNPUBLISHED)]
-    assert route_faults(rows) == [("tei", "linux-x86_64-cpu", Route.UNPUBLISHED)]
-
-
-def test_an_engine_that_lilbee_finds_is_not_an_unpublished_one() -> None:
+def test_an_engine_with_a_pack_is_not_a_user_installed_one() -> None:
     row = _row(engine="openvino", cell="linux-x86_64-openvino", route=Route.USER_INSTALLED)
     assert route_faults([row]) == [("openvino", "linux-x86_64-openvino", Route.USER_INSTALLED)]
-
-
-def test_an_engine_that_has_no_pack_yet_is_not_a_user_installed_one() -> None:
-    row = _row(engine="lemonade", cell="linux-x86_64-npu", route=Route.UNPUBLISHED)
-    assert route_faults([row]) == [("lemonade", "linux-x86_64-npu", Route.UNPUBLISHED)]
 
 
 def test_the_preset_route_is_only_for_preset_rows() -> None:
@@ -392,8 +409,8 @@ def test_the_preset_route_is_only_for_preset_rows() -> None:
 def test_the_install_path_refuses_each_row_that_has_no_pack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    refused = [r for r in COVERAGE_ROWS if r.route in (Route.UNPUBLISHED, Route.USER_INSTALLED)]
-    assert {r.engine for r in refused} == {"mlx", "openvino", "ovms", "lemonade"}
+    refused = [r for r in COVERAGE_ROWS if r.route is Route.USER_INSTALLED]
+    assert {r.engine for r in refused} == {"ovms", "lemonade"}
     assert {install_refusal(r, monkeypatch) for r in refused} == {"NoPublishedPackError"}
 
 
@@ -405,10 +422,18 @@ def test_the_install_path_accepts_each_pack_row_it_can_run_here(
     assert {install_refusal(r, monkeypatch) for r in accepted} == {""}
 
 
+def test_the_install_path_accepts_each_openvino_pack_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [r for r in COVERAGE_ROWS if r.engine == "openvino"]
+    assert {r.route for r in rows} == {Route.PACK}
+    assert {install_refusal(r, monkeypatch) for r in rows} == {""}
+
+
 def test_a_row_that_claims_a_pack_for_an_engine_with_none_is_refused_by_the_install_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    row = _row(engine="mlx", cell="macos-arm64-metal", route=Route.PACK)
+    row = _row(engine="lemonade", cell="linux-x86_64-npu", route=Route.PACK)
     assert install_refusal(row, monkeypatch) == "NoPublishedPackError"
 
 
@@ -443,6 +468,7 @@ def test_a_row_without_a_device_label_is_a_fault() -> None:
     assert row_faults(_row(device_label="")) == ["no device label"]
 
 
+@pytest.mark.no_mutation_copy
 def test_a_recorded_row_needs_a_recording_under_the_engines_folder() -> None:
     compare = "tests/conformance/fixtures/compare/llama.cpp-linux-x86_64-cpu/1.12032.1.json"
     assert row_faults(_row(status=Coverage.RECORDED, record="")) == ["no record"]
@@ -495,3 +521,29 @@ _FOLDER = str(RECORD_DIR)
 def test_a_compared_row_needs_a_tracked_json_record(repo: Path, record: str, fault: str) -> None:
     row = _row(status=Coverage.COMPARED, host="", record=record, steps=(Step.TOOL,))
     assert row_faults(row, repo) == ([fault] if fault else [])
+
+
+def _recordings_naming_a_cell() -> list[tuple[str, str, str]]:
+    """The (file, engine, cell) of each recording whose version ends with the cell it ran on."""
+    found = []
+    for path in sorted((ROOT / RECORDING_DIR).glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        engine, version = data.get("engine"), str(data.get("version", ""))
+        if engine and version.split(" ")[-1] in {row.cell for row in COVERAGE_ROWS}:
+            found.append((f"{RECORDING_DIR}/{path.name}", engine, version.split(" ")[-1]))
+    return found
+
+
+def test_the_recordings_that_name_a_cell_are_found() -> None:
+    names = {file.rsplit("/", 1)[-1] for file, _, _ in _recordings_naming_a_cell()}
+    assert {"llama-vulkan-linux.json", "mistralrs-cuda-sm89.json", "ovms-cpu.json"} <= names
+
+
+@pytest.mark.parametrize(("file", "engine", "cell"), _recordings_naming_a_cell())
+def test_a_recording_that_names_its_cell_is_the_record_of_that_row(
+    file: str, engine: str, cell: str
+) -> None:
+    rows = [row for row in COVERAGE_ROWS if row.engine == engine and row.cell == cell]
+    assert any(row.status is Coverage.RECORDED and row.record == file for row in rows), (
+        f"{file} is in git for {engine} on {cell}, and no row of that cell reads recorded with it"
+    )
