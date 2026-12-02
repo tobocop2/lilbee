@@ -280,8 +280,6 @@ def repo_has_mmproj(hf_repo: str) -> bool:
 HUB_READ_ERRORS = (
     httpx2.HTTPError,
     OSError,
-    AttributeError,
-    TypeError,
     ValueError,
     KeyError,
 )
@@ -297,11 +295,13 @@ def read_parameter_count(repo: str, *, token: HfToken = None) -> dict[str, int]:
         info = HfApi().model_info(
             repo, expand=["safetensors"], token=token, timeout=DEFAULT_TIMEOUT
         )
-        counts = info.safetensors.parameters if info.safetensors else {}
-        return {str(dtype): count for dtype, count in counts.items()}
     except HUB_READ_ERRORS as exc:
         log.debug("No safetensors figures for %s: %s", repo, exc)
         return {}
+    counts = info.safetensors.parameters if info.safetensors else None
+    if not isinstance(counts, dict):
+        return {}
+    return {str(dtype): count for dtype, count in counts.items()}
 
 
 def read_model_config(repo: str, *, token: HfToken = None) -> dict[str, Any] | None:

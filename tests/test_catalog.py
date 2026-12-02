@@ -479,6 +479,15 @@ class TestFetchHfModels:
         models = page.models
         assert models == []
 
+    def test_a_listing_body_that_is_not_a_list_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A wrong-shape listing reaches the caller, as a wrong-shape model info does."""
+        mock_resp = httpx.Response(200, json={"id": "user/model"})
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock_resp)
+        with pytest.raises(AttributeError, match="'str' object has no attribute 'get'"):
+            get_services().hf_client.fetch_models()
+
     def test_http_status_error_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_resp = httpx.Response(500)
         monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock_resp)

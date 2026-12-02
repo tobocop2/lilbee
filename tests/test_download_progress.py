@@ -734,11 +734,15 @@ class TestFetchRemoteFile:
     """fetch_remote_file reads hf_hub file metadata and degrades to unknown."""
 
     def _patch_meta(
-        self, monkeypatch: pytest.MonkeyPatch, *, size: int | None = None, raises: bool = False
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        size: int | None = None,
+        raises: Exception | None = None,
     ) -> None:
         def _metadata(*_a: Any, **_kw: Any) -> tuple[int | None, str | None]:
-            if raises:
-                raise RuntimeError("offline")
+            if raises is not None:
+                raise raises
             return size, "abc123"
 
         monkeypatch.setattr("lilbee.catalog.download._hf_file_metadata", _metadata)
@@ -759,8 +763,17 @@ class TestFetchRemoteFile:
         """Offline leaves no blob either, so nothing is deleted on that guess."""
         from lilbee.catalog.download import _SIZE_UNKNOWN, fetch_remote_file
 
-        self._patch_meta(monkeypatch, raises=True)
+        self._patch_meta(monkeypatch, raises=OSError("offline"))
         assert fetch_remote_file("org/repo", "m.gguf") == (_SIZE_UNKNOWN, None)
+
+    def test_a_programming_error_in_the_read_propagates(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from lilbee.catalog.download import fetch_remote_file
+
+        self._patch_meta(monkeypatch, raises=TypeError("no token keyword"))
+        with pytest.raises(TypeError, match="no token keyword"):
+            fetch_remote_file("org/repo", "m.gguf")
 
     def test_raises_when_hub_reports_file_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A 404 for the file is a definitive answer, not an unknown size."""

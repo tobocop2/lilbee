@@ -27,6 +27,7 @@ from lilbee.catalog.formats import (
 )
 from lilbee.catalog.hf_client import (
     DEFAULT_TIMEOUT,
+    HUB_READ_ERRORS,
     HfToken,
     hf_token,
     hub_call_started,
@@ -1135,6 +1136,6 @@ def fetch_remote_file(hf_repo: str, filename: str) -> RemoteFile:
         raise RuntimeError(_missing_file_message(hf_repo, filename)) from None
     except GatedRepoError:
         raise PermissionError(gated_repo_message(hf_repo, token_set=bool(token))) from None
-    except Exception:
+    except HUB_READ_ERRORS:
         return RemoteFile(size=_SIZE_UNKNOWN, blob=None)
     return RemoteFile(size=size or _SIZE_UNKNOWN, blob=blob)
