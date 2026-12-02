@@ -512,7 +512,7 @@ def _licence_texts(data: bytes) -> list[str]:
 def _is_accepted_copyleft_notice(
     name: str, read: Callable[[], bytes], declared: frozenset[str]
 ) -> bool:
-    """True for a copyleft text that a rule keeps: the wheel declares its term and holds it as a notice."""
+    """True for a copyleft text that a rule keeps: its term is declared and it is a notice."""
     return any(
         rule.carries_copyleft
         and term in declared

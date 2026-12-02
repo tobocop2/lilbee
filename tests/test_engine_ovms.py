@@ -13,6 +13,8 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import host_caps, planning
+from lilbee.providers.fleet.engine_manifest import UnsupportedOsError
+from lilbee.providers.fleet.engine_store import UnsupportedPlatformError
 from lilbee.providers.fleet.engines import choice, ovms, proof
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
@@ -21,8 +23,6 @@ from lilbee.providers.fleet.engines.base import (
     RerankShape,
     UserInstalled,
 )
-from lilbee.providers.fleet.engine_manifest import UnsupportedOsError
-from lilbee.providers.fleet.engine_store import UnsupportedPlatformError
 from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.fleet.memory_types import MemoryRequest

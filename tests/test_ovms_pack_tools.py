@@ -159,7 +159,7 @@ def test_repack_leaves_out_the_speech_library_and_the_two_licence_files(tmp_path
 
 def test_repack_refuses_a_file_it_does_not_know(tmp_path: Path) -> None:
     files = _files() | {"python/x.py": b"x"}
-    with pytest.raises(SystemExit, match="python/x.py"):
+    with pytest.raises(SystemExit, match=r"python/x\.py"):
         _tree(tmp_path, files)
 
 
