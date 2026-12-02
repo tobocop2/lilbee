@@ -532,6 +532,22 @@ def test_run_without_join_off_the_main_thread_sets_no_wakeup_fd() -> None:
 
 
 @posix_only
+@pytest.mark.parametrize("kill", ["close", "block"])
+def test_a_dead_saved_wakeup_reads_as_none_at_entry(kill: str) -> None:
+    with saved_wakeup() as saved:
+        getattr(saved, kill)()
+        assert asyncio_loop.saved_wakeup_fd() == -1
+        assert signal.set_wakeup_fd(-1) == -1
+
+
+@posix_only
+def test_a_live_saved_wakeup_reads_as_its_descriptor_at_entry() -> None:
+    with saved_wakeup() as saved:
+        assert asyncio_loop.saved_wakeup_fd() == saved.fd
+        assert signal.set_wakeup_fd(-1) == saved.fd
+
+
+@posix_only
 def test_an_empty_wakeup_socket_ends_the_read_without_an_error(monkeypatch) -> None:
     """A ready socket can be empty when its reader runs; the read must not raise."""
     readers: list[tuple[Any, tuple[Any, ...]]] = []
