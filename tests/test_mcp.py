@@ -3708,6 +3708,7 @@ class TestCatalogBrowseMcp:
         keep = self._browse_filter(monkeypatch, GgufHeader("qwen3moe", "model", 128))
         row = make_test_catalog_model(gguf_filename="m-Q4_K_M.gguf", size_gb=20.0)
         assert keep(row) is True
+
     def test_browse_max_fit_drops_a_dense_encoder_the_offload_headroom_would_keep(
         self, isolated_env, mock_svc, monkeypatch
     ):

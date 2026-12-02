@@ -273,9 +273,7 @@ def repo_has_mmproj(hf_repo: str) -> bool:
 
     from lilbee.catalog.refs import DEFAULT_MMPROJ_PATTERN
 
-    siblings = (
-        HfApi(token=hf_token()).model_info(hf_repo, timeout=DEFAULT_TIMEOUT).siblings or []
-    )
+    siblings = HfApi(token=hf_token()).model_info(hf_repo, timeout=DEFAULT_TIMEOUT).siblings or []
     return any(fnmatch.fnmatch(s.rfilename, DEFAULT_MMPROJ_PATTERN) for s in siblings)
 
 
