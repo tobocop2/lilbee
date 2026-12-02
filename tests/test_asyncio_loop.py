@@ -27,7 +27,7 @@ from lilbee.app import services as services_mod
 from lilbee.runtime import asyncio_loop
 from lilbee.runtime.cancellation import SignalFlag, sigint_cancel
 from lilbee.runtime.lock import ResetRefusedError, _no_sync_running, sync_running
-from tests._signals import press_ctrl_c_in_a_run
+from tests._signals import press_ctrl_c_in_a_run, saved_wakeup
 from tests._windows_loop import windows_proactor_loop
 from tests.conftest import read_takes_hooked, reset_held_on_a_thread
 
@@ -1026,8 +1026,7 @@ def test_a_saved_wakeup_that_dies_in_the_signal_wake_context_leaves_none_set_and
                     writer.close()  # the owner closes the saved wakeup while the loop holds its own
                     reader.close()
 
-            with pytest.raises(OSError, match="Bad file descriptor"):
-                close_the_saved_wakeup_inside_the_context()
+            close_the_saved_wakeup_inside_the_context()
             # The loop's socket is closed by now: it must not stay as the wakeup.
             assert signal.set_wakeup_fd(-1) == -1
             # The loop gives up its reader of that socket even when the restore fails.
@@ -1052,8 +1051,7 @@ def test_a_saved_wakeup_that_dies_in_a_wait_leaves_none_set() -> None:
         timer = threading.Timer(0.1, close_the_saved_wakeup_then_finish)
         timer.start()
         try:
-            with pytest.raises(OSError, match="Bad file descriptor"):
-                asyncio_loop._wait_for(done, SignalFlag())
+            asyncio_loop._wait_for(done, SignalFlag())
         finally:
             timer.join()
         assert signal.set_wakeup_fd(-1) == -1
@@ -1074,10 +1072,47 @@ def test_a_saved_wakeup_that_turns_blocking_in_a_wait_leaves_none_set() -> None:
         timer = threading.Timer(0.1, make_the_saved_wakeup_blocking_then_finish)
         timer.start()
         try:
-            with pytest.raises(ValueError, match="non-blocking"):
-                asyncio_loop._wait_for(done, SignalFlag())
+            asyncio_loop._wait_for(done, SignalFlag())
         finally:
             timer.join()
+        assert signal.set_wakeup_fd(-1) == -1
+
+
+@posix_only
+@pytest.mark.parametrize("kill", ["close", "block"])
+def test_a_dead_saved_wakeup_at_entry_counts_as_none_in_the_signal_wake_context(kill) -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        with saved_wakeup() as saved:
+            getattr(saved, kill)()
+            error: BaseException | None = None
+            during = -1
+            try:
+                with asyncio_loop._signals_wake(loop):
+                    during = signal.set_wakeup_fd(-1)
+                    signal.set_wakeup_fd(during)
+            except (OSError, ValueError) as raised:
+                error = raised
+            assert error is None
+            assert during not in (-1, saved.fd)  # the loop took a wakeup of its own
+            assert signal.set_wakeup_fd(-1) == -1
+    finally:
+        loop.close()
+
+
+@posix_only
+@pytest.mark.parametrize("kill", ["close", "block"])
+def test_a_dead_saved_wakeup_at_entry_counts_as_none_in_a_wait(kill) -> None:
+    done: concurrent.futures.Future[int] = concurrent.futures.Future()
+    done.set_result(1)
+    with saved_wakeup() as saved:
+        getattr(saved, kill)()
+        error: BaseException | None = None
+        try:
+            asyncio_loop._wait_for(done, SignalFlag())
+        except (OSError, ValueError) as raised:
+            error = raised
+        assert error is None
         assert signal.set_wakeup_fd(-1) == -1
 
 

@@ -37,6 +37,7 @@ from lilbee.app.services import (
     wait_for_hard_exit_teardown,
 )
 from lilbee.cli.helpers import _run_foreground_sync
+from tests._signals import saved_wakeup
 
 # The exact signals production installs: (SIGTERM, SIGHUP) on POSIX, SIGTERM alone
 # on Windows, which has no SIGHUP. Deriving from the helper keeps this file
@@ -1863,6 +1864,51 @@ def test_the_wakeup_descriptor_set_before_the_loop_signals_returns_after_them():
 
     assert during not in (wakeup, -1)  # the loop's own descriptor while it takes the signals
     assert after == wakeup
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no loop signal handlers")
+@pytest.mark.parametrize("kill", ["close", "block"])
+def test_a_dead_wakeup_descriptor_before_the_loop_signals_counts_as_none(kill):
+    """A saved descriptor that Python refuses neither fails the entry nor comes back."""
+    install_engine_lifecycle_hooks()
+
+    before = signal.getsignal(signal.SIGTERM)
+    during: list[object] = []
+
+    async def inside() -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            during.append(signal.getsignal(signal.SIGTERM))
+
+    with saved_wakeup() as saved, asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        getattr(saved, kill)()
+        error: BaseException | None = None
+        try:
+            runner.run(inside())
+        except (OSError, ValueError) as raised:
+            error = raised
+        assert error is None
+        assert during, "the loop never reached the body"
+        assert during[0] != before  # the loop took the signal, as with a live saved descriptor
+        assert signal.set_wakeup_fd(-1) == -1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no loop signal handlers")
+def test_a_wakeup_descriptor_closed_while_the_loop_signals_is_cleared_after_them():
+    """The restore of a descriptor that died during the run clears the wakeup instead of raising."""
+    install_engine_lifecycle_hooks()
+
+    async def inside(saved) -> None:
+        with loop_takes_signals(asyncio.get_running_loop()):
+            saved.close()
+
+    with saved_wakeup() as saved, asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        error: BaseException | None = None
+        try:
+            runner.run(inside(saved))
+        except (OSError, ValueError) as raised:
+            error = raised
+        assert error is None
+        assert signal.set_wakeup_fd(-1) == -1
 
 
 def test_the_thread_seam_lists_the_running_threads():
