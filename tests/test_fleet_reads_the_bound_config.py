@@ -88,7 +88,7 @@ def _record_chat_warm(provider: FleetProvider, monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.usefixtures("process_models")
-def test_the_reload_warm_reads_the_config_of_the_call_that_starts_the_work(
+def test_the_warm_thread_reads_the_config_of_the_call_that_starts_the_work(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     provider = FleetProvider()
@@ -103,7 +103,7 @@ def test_the_reload_warm_reads_the_config_of_the_call_that_starts_the_work(
 
     with config_scope(_instance_config()):
         provider.replan_fleet(wait=True)
-    warm = provider._reload_warm
+    warm = provider._warm_thread
     assert warm is not None
     warm.join(timeout=5.0)
 

@@ -299,7 +299,9 @@ def _stub_warm_thread(monkeypatch) -> list[dict]:
     monkeypatch.setattr(
         prov_mod.threading,
         "Thread",
-        lambda **kw: SimpleNamespace(start=lambda: kicked.append(kw)),
+        lambda **kw: SimpleNamespace(
+            start=lambda: kicked.append(kw), join=lambda timeout=None: None, is_alive=lambda: False
+        ),
     )
     return kicked
 
@@ -1000,10 +1002,10 @@ def test_a_reload_after_shutdown_starts_no_warm(monkeypatch) -> None:
     p._preload_restarted([WorkerRole.CHAT])
 
     assert kicked == []
-    assert p._reload_warm is None
+    assert p._warm_thread is None
 
 
-def test_a_second_reload_warm_waits_for_the_first(monkeypatch) -> None:
+def test_a_second_warm_thread_waits_for_the_first(monkeypatch) -> None:
     """Two reload warms never overlap: the second starts its requests after the first ends."""
     p = FleetProvider()
     first_started = threading.Event()
@@ -1020,7 +1022,7 @@ def test_a_second_reload_warm_waits_for_the_first(monkeypatch) -> None:
     p._preload_restarted([WorkerRole.CHAT])
     assert first_started.wait(timeout=5.0)
     p._preload_restarted([WorkerRole.EMBED])
-    second = p._reload_warm
+    second = p._warm_thread
     assert second is not None
 
     second.join(timeout=0.2)
@@ -1045,7 +1047,7 @@ def test_a_shutdown_warns_when_the_warm_outlives_its_wait(monkeypatch, caplog) -
     monkeypatch.setattr(p, "_preload_roles", preload)
     monkeypatch.setattr(p, "_release_engines", lambda: None)
     p._preload_restarted([WorkerRole.EMBED])
-    warm = p._reload_warm
+    warm = p._warm_thread
     assert warm is not None
     assert started.wait(timeout=5.0)
 
@@ -1060,6 +1062,119 @@ def test_a_shutdown_warns_when_the_warm_outlives_its_wait(monkeypatch, caplog) -
     assert warnings == [
         "Model warm-up still in progress after 0s; shutting down without waiting for it."
     ]
+
+
+@pytest.mark.timeout(10)
+def test_a_shutdown_waits_for_the_boot_warm(monkeypatch) -> None:
+    """The boot warm is the handle shutdown joins, so it has ended when shutdown returns."""
+    monkeypatch.setattr(prov_mod, "_SHUTDOWN_WORK_WAIT_S", 5.0)
+    p = FleetProvider()
+    started = threading.Event()
+    engines_stopped = threading.Event()
+    ended = threading.Event()
+
+    def boot_warm() -> None:
+        started.set()
+        engines_stopped.wait(timeout=30.0)  # the warm's read fails once the engine is gone
+        time.sleep(0.2)  # work after the engines stop: shutdown must still wait for it
+        ended.set()
+
+    monkeypatch.setattr(p, "_warm_up_blocking", boot_warm)
+    monkeypatch.setattr(p, "_release_engines", engines_stopped.set)
+    p.warm_up_pool()
+    warm = p._warm_thread
+    assert warm is not None
+    assert started.wait(timeout=5.0)
+
+    try:
+        p._shutdown_swap()
+        warm_ended_at_return = ended.is_set()
+        warm_alive_at_return = warm.is_alive()
+    finally:
+        engines_stopped.set()
+        warm.join(timeout=5.0)
+
+    assert warm_ended_at_return
+    assert not warm_alive_at_return
+
+
+@pytest.mark.timeout(10)
+def test_a_boot_warm_that_outlives_the_shutdown_wait_is_named_in_a_warning(
+    monkeypatch, caplog
+) -> None:
+    """A boot warm still running at the bound gets the same warning as a reload warm."""
+    monkeypatch.setattr(prov_mod, "_SHUTDOWN_WORK_WAIT_S", 0.1)
+    p = FleetProvider()
+    started = threading.Event()
+    release = threading.Event()
+
+    def boot_warm() -> None:
+        started.set()
+        release.wait(timeout=30.0)
+
+    monkeypatch.setattr(p, "_warm_up_blocking", boot_warm)
+    monkeypatch.setattr(p, "_release_engines", lambda: None)
+    p.warm_up_pool()
+    warm = p._warm_thread
+    assert warm is not None
+    assert started.wait(timeout=5.0)
+
+    try:
+        with caplog.at_level(logging.WARNING, logger=prov_mod.log.name):
+            p._shutdown_swap()
+    finally:
+        release.set()
+        warm.join(timeout=5.0)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        "Model warm-up still in progress after 0s; shutting down without waiting for it."
+    ]
+
+
+def test_a_warm_up_after_shutdown_starts_no_thread(monkeypatch) -> None:
+    """A warm-up that lands after the shutdown latch starts no thread."""
+    kicked = _stub_warm_thread(monkeypatch)
+    p = FleetProvider()
+    p._shut_down = True
+
+    p.warm_up_pool()
+
+    assert kicked == []
+    assert p._warm_thread is None
+    assert not p._warming
+
+
+@pytest.mark.timeout(10)
+def test_a_reload_warm_waits_for_the_boot_warm(monkeypatch) -> None:
+    """The boot and reload warms share one chain: the reload warm starts after the boot warm."""
+    p = FleetProvider()
+    boot_started = threading.Event()
+    release_boot = threading.Event()
+    order: list[str] = []
+
+    def boot_warm() -> None:
+        boot_started.set()
+        release_boot.wait(timeout=5.0)
+        order.append("boot")
+
+    monkeypatch.setattr(p, "_warm_up_blocking", boot_warm)
+    monkeypatch.setattr(p, "_preload_roles", lambda roles: order.append("reload"))
+    p.warm_up_pool()
+    boot = p._warm_thread
+    assert boot is not None
+    assert boot_started.wait(timeout=5.0)
+    p._preload_restarted([WorkerRole.CHAT])
+    reload_warm = p._warm_thread
+    assert reload_warm is not None
+    assert reload_warm is not boot
+
+    reload_warm.join(timeout=0.2)
+    assert reload_warm.is_alive()  # held behind the boot warm
+    release_boot.set()
+    reload_warm.join(timeout=5.0)
+
+    assert order == ["boot", "reload"]
 
 
 def test_a_shutdown_stops_the_engines_before_it_waits_for_the_warm(monkeypatch, caplog) -> None:
@@ -1077,7 +1192,7 @@ def test_a_shutdown_stops_the_engines_before_it_waits_for_the_warm(monkeypatch, 
     monkeypatch.setattr(p, "_preload_roles", preload)
     monkeypatch.setattr(p, "_release_engines", engines_stopped.set)
     p._preload_restarted([WorkerRole.EMBED])
-    warm = p._reload_warm
+    warm = p._warm_thread
     assert warm is not None
     assert started.wait(timeout=5.0)
 
