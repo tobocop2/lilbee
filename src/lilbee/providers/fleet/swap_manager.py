@@ -1194,8 +1194,15 @@ def _reap_unrecorded_swaps(data_dir: Path) -> None:
     A state file that does not parse may be the record of one of these routers, so
     the sweep then stops nothing.
     """
-    states = [_load_state(path) for path in data_dir.glob(_STATE_FILE_GLOB)]
-    if None in states:
+    paths = sorted(data_dir.glob(_STATE_FILE_GLOB))
+    states = [_load_state(path) for path in paths]
+    unreadable = [path for path, state in zip(paths, states, strict=True) if state is None]
+    if unreadable:
+        log.warning(
+            "Not stopping any unrecorded llama-swap in %s: the state file %s does not parse.",
+            data_dir,
+            unreadable[0].name,
+        )
         return
     recorded_pids = {state.pid for state in states if state is not None}
     orphans = _unrecorded_orphan_swaps(data_dir, recorded_pids)

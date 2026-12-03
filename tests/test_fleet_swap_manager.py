@@ -8,6 +8,7 @@ import itertools
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -3224,7 +3225,7 @@ class TestRouterHoldsItsBuilds:
 
 
 _posix_only = pytest.mark.skipif(
-    sys.platform == "win32", reason="the fake router is a symlink to the interpreter"
+    sys.platform == "win32", reason="the fake router is a link to the interpreter"
 )
 
 
@@ -3237,13 +3238,18 @@ def _dead_pid() -> int:
 
 def _spawn_router(tmp_path: Path, config: Path) -> subprocess.Popen[bytes]:
     """A process named llama-swap, in its own session, started with ``-config <config>``."""
-    link = tmp_path / "bin" / "llama-swap"
-    link.parent.mkdir(exist_ok=True)
-    # A link to the interpreter takes the link's name on Linux and macOS alike; a shell script
-    # would show as the shell on macOS.
-    link.symlink_to(sys.executable)
+    router = tmp_path / "bin" / "llama-swap"
+    router.parent.mkdir(exist_ok=True)
+    # macOS names a process after the resolved path of its binary, so a symlink would show the
+    # interpreter's name. A hard link has its own name; a copy does when the link crosses a disk.
+    interpreter = os.path.realpath(sys.executable)
+    try:
+        os.link(interpreter, router)
+    except OSError:
+        shutil.copy2(interpreter, router)
     proc = subprocess.Popen(
-        [str(link), "-c", "import time; time.sleep(300)", "-config", str(config)],
+        [str(router), "-c", "import time; time.sleep(300)", "-config", str(config)],
+        env={**os.environ, "PYTHONHOME": sys.base_prefix},
         start_new_session=True,
     )
     deadline = time.monotonic() + 10
@@ -3330,6 +3336,19 @@ class TestRouterLeftByAKilledStarter:
         finally:
             proc.kill()
             proc.wait()
+
+    def test_a_torn_record_is_named_in_a_warning_and_a_clean_dir_logs_none(
+        self, data_dir: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger=sm.log.name):
+            sm._reap_unrecorded_swaps(data_dir)
+            assert not [r for r in caplog.records if "does not parse" in r.getMessage()]
+            torn = data_dir / sm._state_filename(_dead_pid(), "chat")
+            torn.write_text("{torn", encoding="utf-8")
+            sm._reap_unrecorded_swaps(data_dir)
+        warnings = [r.getMessage() for r in caplog.records if "does not parse" in r.getMessage()]
+        assert len(warnings) == 1
+        assert torn.name in warnings[0]
 
     def test_a_router_of_another_data_dir_is_left_running(
         self, tmp_path: Path, data_dir: Path
