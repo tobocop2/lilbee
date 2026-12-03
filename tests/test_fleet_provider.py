@@ -40,7 +40,7 @@ from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.groups import SwapGroup
-from lilbee.providers.fleet.launch import InstanceLaunch
+from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch
 from lilbee.providers.fleet.provider import FleetProvider, _least_in_flight
 from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness
@@ -5600,6 +5600,43 @@ class TestChatCapacityAndCtxGetters:
         p._role_group = {WorkerRole.CHAT: SwapGroup.CHAT}
         p._chat_ctx = 32768
         assert p.served_chat_ctx() == 32768
+
+    def test_served_chat_ctx_steps_are_empty_before_swap(self) -> None:
+        assert FleetProvider().served_chat_ctx_steps() == ()
+
+    def _adopt_lowered_chat(self) -> FleetProvider:
+        from unittest.mock import MagicMock
+
+        p = FleetProvider()
+        swap = MagicMock()
+        swap.endpoint.return_value = "http://127.0.0.1:9"
+        launch = _fake_launch(WorkerRole.CHAT, ctx=32768)
+        launch.ctx_steps = (CtxStep(CtxLimit.TRAINED_WINDOW, 32768),)
+        with p._lock:
+            p._adopt_group(SwapGroup.CHAT, swap, [launch])
+        return p
+
+    def test_adopting_a_lowered_chat_launch_serves_its_steps(self) -> None:
+        p = self._adopt_lowered_chat()
+        assert p.served_chat_ctx_steps() == (CtxStep(CtxLimit.TRAINED_WINDOW, 32768),)
+
+    def test_dropping_the_chat_group_clears_the_steps(self) -> None:
+        p = self._adopt_lowered_chat()
+        with p._lock:
+            p._drop_group(SwapGroup.CHAT)
+        assert p.served_chat_ctx_steps() == ()
+        assert p._chat_ctx_steps == ()
+
+    def test_tearing_down_the_swaps_clears_the_steps(self) -> None:
+        p = self._adopt_lowered_chat()
+        with p._lock:
+            p._drop_swap_refs()
+        assert p._chat_ctx_steps == ()
+
+    def test_the_steps_read_empty_while_chat_is_not_up(self) -> None:
+        p = self._adopt_lowered_chat()
+        p._role_group = {}
+        assert p.served_chat_ctx_steps() == ()
 
     def test_served_chat_slots_is_none_before_swap(self) -> None:
         assert FleetProvider().served_chat_slots() is None

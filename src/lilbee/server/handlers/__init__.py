@@ -22,6 +22,7 @@ from lilbee.app.settings import index_drift_warning
 from lilbee.app.status import chat_engine, gather_status, role_engine
 from lilbee.app.version import get_version
 from lilbee.core.config import cfg
+from lilbee.providers.fleet.launch import ctx_steps_text
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress, is_active_warm
 from lilbee.runtime.progress import SseEvent
@@ -154,6 +155,7 @@ async def health() -> HealthResponse:
     chat_status, chat_error = chat_readiness(provider)
     prefill = provider.chat_prefill_progress()
     store_warnings, upgrade = await asyncio.to_thread(_store_health, services.store)
+    ctx_steps = provider.served_chat_ctx_steps()
     return HealthResponse(
         status="ok",
         version=get_version(),
@@ -162,6 +164,8 @@ async def health() -> HealthResponse:
         chat_status=chat_status,
         chat_error=chat_error,
         chat_ctx=provider.served_chat_ctx(),
+        chat_ctx_steps=list(ctx_steps),
+        chat_ctx_reason=ctx_steps_text(ctx_steps),
         chat_slots=provider.served_chat_slots(),
         chat_prefill_processed=prefill[0] if prefill else None,
         chat_prefill_total=prefill[1] if prefill else None,

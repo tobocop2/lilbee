@@ -546,6 +546,7 @@ def _engine_refuses_on_the_write(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         provider.supports_rerank.return_value = False
         for name in ("vision_slot_capacity", "served_chat_ctx", "served_chat_slots"):
             getattr(provider, name).return_value = None
+        provider.served_chat_ctx_steps.return_value = ()
         return provider
 
     monkeypatch.setattr("lilbee.providers.factory.create_provider", refusing_provider)

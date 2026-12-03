@@ -58,7 +58,7 @@ from lilbee.providers.fleet.gpu_env import (
 )
 from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.groups import class_label, class_roles, swap_summary
-from lilbee.providers.fleet.launch import InstanceLaunch
+from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch, ctx_steps_text
 from lilbee.providers.fleet.memory_types import MemoryKind, MemoryRequest, chat_ubatch_size
 from lilbee.providers.fleet.model_memory import (
     UNKNOWN_SIZE_RESERVE_BYTES,
@@ -217,9 +217,10 @@ def warn_when_chat_downsized(launch: InstanceLaunch) -> None:
     # both target knobs because the recorded target does not say which of
     # num_ctx (pin) or chat_n_ctx_target produced it.
     requested_ctx = launch.built_ctx_target or launch.ctx
+    reason = ctx_steps_text(launch.ctx_steps)
     log.warning(
         "Chat engine downsized: serving %d slot(s) x %d context "
-        "(requested: up to %d slots x %d context). Requests beyond %d at once "
+        "(requested: up to %d slots x %d context). %sRequests beyond %d at once "
         "wait for a free slot, so parallel agents can look stalled. "
         "A smaller model or a lower context target (num_ctx or "
         "chat_n_ctx_target) frees room for more slots.",
@@ -227,8 +228,30 @@ def warn_when_chat_downsized(launch: InstanceLaunch) -> None:
         launch.ctx,
         _CHAT_SLOTS,
         requested_ctx,
+        f"{reason} " if reason else "",
         launch.slots,
     )
+
+
+def _ctx_steps(model_path: Path, meta: dict[str, str] | None, *, ctx: int) -> tuple[CtxStep, ...]:
+    """The steps that lowered a chat window of *ctx* below its target, each as it applied.
+
+    The trained window and the ``num_ctx_max`` ceiling each lower the target when
+    they bind; a limit above another binds nothing and is not named. A load retry is
+    named when its halving changed the window that was sized, and *ctx* is that window.
+    """
+    target = pinned_or_target_chat_ctx()
+    limits = {
+        CtxLimit.TRAINED_WINDOW: _trained_chat_window(model_path, meta),
+        CtxLimit.CEILING: active_config().num_ctx_max,
+    }
+    known = {limit: value for limit, value in limits.items() if value}
+    bound = min(known.values(), default=target)
+    steps = [CtxStep(limit, value) for limit, value in known.items() if value == bound < target]
+    sized = _ctx_downshift_store.base(WorkerRole.CHAT)
+    if sized is not None and ctx < sized and ctx == downshifted_ctx(WorkerRole.CHAT, sized):
+        steps.append(CtxStep(CtxLimit.LOAD_RETRY, _ctx_downshift_store.steps(WorkerRole.CHAT)))
+    return tuple(steps)
 
 
 # Slots the PLACEMENT estimate reserves KV for on a tensor-split chat: one full
@@ -2676,6 +2699,7 @@ def _draft_launch(
     if moe_cache_mib is not None:
         request = replace(request, moe_cache_mib=moe_cache_mib)
         est_vram_bytes += moe_cache_mib * MIB
+    ctx_steps = _ctx_steps(model_path, meta, ctx=ctx) if is_chat else ()
     launch = InstanceLaunch(
         role=plan.role,
         argv=engine.launch_argv(spec, request),
@@ -2691,6 +2715,7 @@ def _draft_launch(
         ctx=ctx,
         trained_ctx=(_trained_chat_window(model_path, meta) or 0) if is_chat else 0,
         built_ctx_target=pinned_or_target_chat_ctx() if is_chat else 0,
+        ctx_steps=ctx_steps,
         built_slots_target=(
             max(1, active_config().vision_ocr_concurrency) if plan.role is WorkerRole.VISION else 0
         ),

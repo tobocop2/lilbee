@@ -4303,6 +4303,26 @@ class TestRoutingLifecycleForwarding:
         rp._local.served_chat_ctx.return_value = 16384
         assert rp.served_chat_ctx() == 16384
 
+    def test_served_chat_ctx_steps_are_empty_without_local(self) -> None:
+        from lilbee.providers.routing_provider import RoutingProvider
+
+        assert RoutingProvider().served_chat_ctx_steps() == ()
+
+    def test_served_chat_ctx_steps_forward_to_local(self) -> None:
+        from lilbee.providers.fleet.launch import CtxLimit, CtxStep
+        from lilbee.providers.routing_provider import RoutingProvider
+
+        rp = RoutingProvider()
+        rp._local = mock.MagicMock()
+        steps = (CtxStep(CtxLimit.CEILING, 32768),)
+        rp._local.served_chat_ctx_steps.return_value = steps
+        assert rp.served_chat_ctx_steps() == steps
+
+    def test_the_base_provider_reports_no_ctx_step(self) -> None:
+        from lilbee.providers.base import LLMProvider
+
+        assert LLMProvider.served_chat_ctx_steps(mock.MagicMock()) == ()
+
     def test_served_chat_slots_is_none_without_local(self) -> None:
         from lilbee.providers.routing_provider import RoutingProvider
 

@@ -350,6 +350,38 @@ class TestHealth:
         assert result.chat_ctx == 41472
         assert result.chat_slots == 1
 
+    async def test_health_carries_why_the_chat_window_is_lowered(self, mock_svc):
+        mock_svc.provider.role_ready.return_value = True
+        from lilbee.providers.fleet.launch import CtxLimit, CtxStep
+
+        steps = (CtxStep(CtxLimit.TRAINED_WINDOW, 32768), CtxStep(CtxLimit.LOAD_RETRY, 1))
+        mock_svc.provider.served_chat_ctx_steps.return_value = steps
+        result = await handlers.health()
+        assert result.chat_ctx_steps == list(steps)
+        assert result.chat_ctx_reason is not None
+        assert "32768" in result.chat_ctx_reason
+
+    async def test_health_emits_each_step_code_as_the_client_reads_it(self, mock_svc):
+        mock_svc.provider.role_ready.return_value = True
+        from lilbee.providers.fleet.launch import CtxLimit, CtxStep
+
+        mock_svc.provider.served_chat_ctx_steps.return_value = (
+            CtxStep(CtxLimit.TRAINED_WINDOW, 32768),
+            CtxStep(CtxLimit.CEILING, 16384),
+            CtxStep(CtxLimit.LOAD_RETRY, 2),
+        )
+        body = (await handlers.health()).model_dump(mode="json")
+        assert body["chat_ctx_steps"] == [
+            {"limit": "trained_window", "value": 32768},
+            {"limit": "num_ctx_max", "value": 16384},
+            {"limit": "load_retry", "value": 2},
+        ]
+
+    async def test_health_names_no_step_when_the_window_is_not_lowered(self, mock_svc):
+        mock_svc.provider.role_ready.return_value = True
+        result = await handlers.health()
+        assert (result.chat_ctx_steps, result.chat_ctx_reason) == ([], None)
+
     async def test_chat_slots_absent_before_the_engine_is_up(self, mock_svc):
         mock_svc.provider.role_ready.return_value = False
         mock_svc.provider.warm_progress.return_value = None
@@ -496,6 +528,7 @@ class TestWarmStreamAfterSwap:
         )
         local.role_ready.return_value = False
         local.reload_notice.return_value = None
+        local.served_chat_ctx_steps.return_value = ()
         routing._local = local
         return routing
 

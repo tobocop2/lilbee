@@ -34,6 +34,7 @@ from lilbee.runtime.cancellation import CancelSignal
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
+    from lilbee.providers.fleet.launch import CtxStep
     from lilbee.providers.sdk_llm_provider import SdkLLMProvider
     from lilbee.providers.warm_progress import WarmProgress
 
@@ -437,6 +438,12 @@ class RoutingProvider(LLMProvider):
         if self._local is None:
             return None
         return self._local.served_chat_ctx()
+
+    def served_chat_ctx_steps(self) -> tuple[CtxStep, ...]:
+        """The steps that lowered the local engine's chat window; empty when none exists."""
+        if self._local is None:
+            return ()
+        return self._local.served_chat_ctx_steps()
 
     def served_chat_slots(self) -> int | None:
         """Chat batching slots of the local engine, or None when none exists."""
