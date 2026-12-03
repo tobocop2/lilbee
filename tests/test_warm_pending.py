@@ -47,5 +47,15 @@ def test_routing_provider_forwards_pending_warm_to_the_local_engine():
     provider = RoutingProvider.__new__(RoutingProvider)
     local = mock.MagicMock()
     local.warm_pending.return_value = True
-    with mock.patch.object(RoutingProvider, "_get_local", return_value=local):
-        assert provider.warm_pending() is True
+    provider._local = local
+    assert provider.warm_pending() is True
+
+
+def test_routing_provider_pending_warm_builds_no_local_engine():
+    """Asking whether a warm is pending must not build the fleet (the UI thread asks)."""
+    from lilbee.providers.routing_provider import RoutingProvider
+
+    provider = RoutingProvider()
+    with mock.patch.object(RoutingProvider, "_get_local") as build:
+        assert provider.warm_pending() is False
+    assert build.call_count == 0

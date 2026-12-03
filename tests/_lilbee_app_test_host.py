@@ -166,6 +166,8 @@ def ready_services():
         "no engine installed"
     )
     services.provider.role_ready.return_value = True
+    services.provider.warm_progress.return_value = None
+    services.provider.warm_pending.return_value = False
     services.store = create_autospec(Store, instance=True)
     services.store.source_summary.return_value = SourceSummary(0, 0, {}, [])
     services.store.partly_read_sources.return_value = ({}, 0)
