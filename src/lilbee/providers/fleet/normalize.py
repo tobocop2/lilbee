@@ -28,6 +28,7 @@ _EARLIER_ASSISTANT_PREFIX = "Earlier assistant message:"
 # An assistant turn whose only payload was tool_calls becomes a short text note
 # so the turn is non-empty (the templates reject empty content).
 _TOOL_CALL_NOTE_PREFIX = "Calling tool"
+_IMAGE_PART = "image_url"
 
 
 class ChatToolCallFunction(TypedDict, total=False):
@@ -72,6 +73,36 @@ def _content_text(content: Any) -> str:
     return str(content)
 
 
+def _has_image(content: Any) -> bool:
+    """True when a multipart ``content`` holds an ``image_url`` part."""
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and part.get("type") == _IMAGE_PART for part in content
+    )
+
+
+def _user_content(content: Any) -> str | list[dict[str, Any]]:
+    """A user turn's content: its text, or its parts in order when it holds an image.
+
+    A template that needs strict alternation still gets the image: the text parts
+    and the image parts keep their order, and an image-only turn stays a turn.
+    """
+    if not _has_image(content):
+        return _content_text(content)
+    return [
+        part
+        for part in content
+        if isinstance(part, dict)
+        and (part.get("type") == _IMAGE_PART or (part.get("type") == "text" and part.get("text")))
+    ]
+
+
+def _as_parts(content: str | list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*content* as a list of parts; a string becomes one text part, empty gives none."""
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}] if content else []
+    return content
+
+
 def _one_tool_call_note(call: Any) -> str:
     """Render one tool call as ``Calling name(args)``; empty when malformed."""
     fn = call.get("function") if isinstance(call, dict) else None
@@ -98,13 +129,14 @@ def _assistant_text(message: Mapping[str, Any]) -> str:
     return "\n".join(piece for piece in pieces if piece)
 
 
-def _to_turn(message: Mapping[str, Any]) -> tuple[ChatRole, str]:
-    """Map one OpenAI message to a ``(user|assistant, text)`` pair.
+def _to_turn(message: Mapping[str, Any]) -> tuple[ChatRole, str | list[dict[str, Any]]]:
+    """Map one OpenAI message to a ``(user|assistant, content)`` pair.
 
     An assistant turn keeps its content and gains a note for any tool calls; a
     ``tool`` result becomes a labelled user turn; everything else, including a
     stray non-leading ``system`` message, becomes a plain user turn (so it can't
-    re-open a system block or break alternation mid-conversation).
+    re-open a system block or break alternation mid-conversation). Only a user
+    turn keeps its image parts; the content of every other turn is text.
     """
     role = message.get("role")
     if role == _ASSISTANT_ROLE:
@@ -112,13 +144,17 @@ def _to_turn(message: Mapping[str, Any]) -> tuple[ChatRole, str]:
     if role == _TOOL_ROLE:
         result = _content_text(message.get("content"))
         return _USER_ROLE, f"{_TOOL_RESULT_PREFIX} {result}".strip()
-    return _USER_ROLE, _content_text(message.get("content"))
+    return _USER_ROLE, _user_content(message.get("content"))
 
 
 def _append_or_merge(turns: list[ChatMessage], turn: ChatMessage) -> None:
     """Append a turn, or fold it into the previous turn when the role repeats."""
     if turns and turns[-1]["role"] == turn["role"]:
-        turns[-1]["content"] = f"{turns[-1]['content']}\n{turn['content']}"
+        before, after = turns[-1]["content"], turn["content"]
+        if isinstance(before, str) and isinstance(after, str):
+            turns[-1]["content"] = f"{before}\n{after}"
+        else:
+            turns[-1]["content"] = _as_parts(before) + _as_parts(after)
     else:
         turns.append(turn)
 
@@ -132,8 +168,8 @@ def to_alternating(messages: Sequence[Mapping[str, Any]]) -> list[ChatMessage]:
     consecutive same-role turns so the result alternates user/assistant after
     the system turn. Assistant messages before the first user message become
     labelled user text, so the first non-system turn is always a user turn.
-    Every emitted turn has non-empty content, so a strict-alternation template
-    accepts it.
+    A user turn that holds an image keeps its parts, in order. Every emitted turn
+    has non-empty content, so a strict-alternation template accepts it.
     """
     system_turns: list[ChatMessage] = []
     index = 0
@@ -146,12 +182,12 @@ def to_alternating(messages: Sequence[Mapping[str, Any]]) -> list[ChatMessage]:
     turns: list[ChatMessage] = []
     seen_user = False
     for message in messages[index:]:
-        role, text = _to_turn(message)
-        if not text:
+        role, content = _to_turn(message)
+        if not content:
             continue
         if role == _USER_ROLE:
             seen_user = True
         elif not seen_user:
-            role, text = _USER_ROLE, f"{_EARLIER_ASSISTANT_PREFIX} {text}"
-        _append_or_merge(turns, {"role": role, "content": text})
+            role, content = _USER_ROLE, f"{_EARLIER_ASSISTANT_PREFIX} {content}"
+        _append_or_merge(turns, {"role": role, "content": content})
     return system_turns + turns

@@ -332,3 +332,66 @@ def test_conversation_without_a_non_system_turn(
     messages: list[dict[str, Any]], expected: list[dict[str, Any]]
 ) -> None:
     assert to_alternating(messages) == expected
+
+
+_IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}}
+
+
+def test_alternating_rewrite_keeps_the_image_part() -> None:
+    out = to_alternating(
+        [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": [{"type": "text", "text": "what colour"}, _IMAGE]},
+        ]
+    )
+    assert out == [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": [{"type": "text", "text": "what colour"}, _IMAGE]},
+    ]
+
+
+def test_alternating_rewrite_keeps_an_image_only_turn() -> None:
+    out = to_alternating(
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+            {"role": "user", "content": [_IMAGE]},
+            {"role": "assistant", "content": "a picture"},
+        ]
+    )
+    assert [m["role"] for m in out] == ["user", "assistant", "user", "assistant"]
+    assert out[2]["content"] == [_IMAGE]
+
+
+def test_an_image_turn_merges_with_a_text_turn_in_order() -> None:
+    out = to_alternating(
+        [
+            {"role": "user", "content": "before"},
+            {"role": "user", "content": [_IMAGE, {"type": "text", "text": "after"}]},
+        ]
+    )
+    assert out == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "before"},
+                _IMAGE,
+                {"type": "text", "text": "after"},
+            ],
+        }
+    ]
+
+
+def test_a_text_turn_after_an_image_turn_joins_its_parts() -> None:
+    out = to_alternating([{"role": "user", "content": [_IMAGE]}, {"role": "user", "content": "x"}])
+    assert out[0]["content"] == [_IMAGE, {"type": "text", "text": "x"}]
+
+
+def test_a_tool_result_never_carries_an_image() -> None:
+    out = to_alternating(
+        [
+            {"role": "user", "content": "go"},
+            {"role": "tool", "tool_call_id": "t", "content": [_IMAGE]},
+        ]
+    )
+    assert out == [{"role": "user", "content": "go\nTool result:"}]
