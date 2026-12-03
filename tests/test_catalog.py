@@ -307,16 +307,11 @@ class TestIsRerankRef:
 
 class TestResolveSiblingGguf:
     def test_picks_preferred_quant(self) -> None:
-        siblings = [
-            RepoSibling(rfilename="model-Q8_0.gguf"),
-            RepoSibling(rfilename="model-Q4_K_M.gguf"),
-            RepoSibling(rfilename="README.md"),
-        ]
-        assert _hf_client._resolve_sibling_gguf(siblings) == "model-Q4_K_M.gguf"
+        names = ["model-Q8_0.gguf", "model-Q4_K_M.gguf", "README.md"]
+        assert _hf_client._resolve_sibling_gguf(names) == "model-Q4_K_M.gguf"
 
     def test_no_gguf_returns_glob(self) -> None:
-        siblings = [RepoSibling(rfilename="model.bin"), RepoSibling(rfilename="config.json")]
-        assert _hf_client._resolve_sibling_gguf(siblings) == GGUF_GLOB
+        assert _hf_client._resolve_sibling_gguf(["model.bin", "config.json"]) == GGUF_GLOB
 
     def test_empty_list_returns_glob(self) -> None:
         assert _hf_client._resolve_sibling_gguf([]) == GGUF_GLOB
@@ -509,6 +504,143 @@ class TestFetchHfModels:
         page = get_services().hf_client.fetch_models()
         models = page.models
         assert len(models[0].description) == 120
+
+    def test_row_fields_come_from_the_listing_entry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Trending score, tags, architecture and parameter count land on the row."""
+        data = [
+            {
+                "id": "user/abliterated-GGUF",
+                "downloads": 12,
+                "trendingScore": 7,
+                "tags": ["gguf", "abliterated"],
+                "siblings": [{"rfilename": "m-Q4_K_M.gguf"}],
+                "gguf": {"total": 8_190_000_000, "architecture": "qwen3"},
+            }
+        ]
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        (row,) = get_services().hf_client.fetch_models().models
+        assert (row.trending_score, row.safety_stripped) == (7, True)
+        assert (row.architecture, row.params) == ("qwen3", 8_190_000_000)
+        assert ModelFormat.GGUF in row.formats
+
+    def test_the_listing_decodes_to_the_rows_the_hub_sent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = self._mock_hf_response()
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        read = get_services().hf_client._read_listing(httpx.QueryParams())
+        assert read is not None
+        assert read[1] == data
+
+    def test_the_listing_read_does_not_use_the_standard_decoder(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The standard decoder holds the GIL about 100 ms on a 6 MB page; the read avoids it."""
+
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise AssertionError("the standard json decoder ran")
+
+        data = self._mock_hf_response()
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        monkeypatch.setattr("json.loads", refuse)
+        read = get_services().hf_client._read_listing(httpx.QueryParams())
+        assert read is not None
+        assert read[1] == data
+
+    def test_a_card_that_is_not_a_mapping_gives_no_description(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = [{"id": "user/odd", "cardData": "text", "siblings": [{"rfilename": "m.gguf"}]}]
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        (row,) = get_services().hf_client.fetch_models().models
+        assert row.description == ""
+
+    def test_a_repo_with_no_file_of_the_format_gives_no_row(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = [{"id": "user/docs-only", "siblings": [{"rfilename": "README.md"}]}]
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        page = get_services().hf_client.fetch_models(fmt=ModelFormat.SAFETENSORS)
+        assert page.models == []
+
+    @pytest.mark.parametrize("fmt", [ModelFormat.GGUF, ModelFormat.SAFETENSORS])
+    @pytest.mark.parametrize("record", [{"total": 8}, {"parameters": {"BF16": 8}}])
+    def test_a_partial_safetensors_record_raises_and_is_not_cached(
+        self, monkeypatch: pytest.MonkeyPatch, fmt: ModelFormat, record: dict
+    ) -> None:
+        siblings = [{"rfilename": "m.gguf"}]
+        data = [{"id": "user/partial", "siblings": siblings, "safetensors": record}]
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        client = get_services().hf_client
+        with pytest.raises(KeyError, match="user/partial lacks"):
+            client.fetch_models(fmt=fmt)
+        assert client._cache == {}
+
+    def test_a_sparse_entry_gets_the_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No downloads, trending score, pipeline tag, tags or card description: zeros and chat."""
+        data = [
+            {
+                "id": "user/sparse",
+                "cardData": {"license": "mit"},
+                "siblings": [{"rfilename": "m-Q4_K_M.gguf"}],
+            }
+        ]
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        (row,) = get_services().hf_client.fetch_models().models
+        assert (row.downloads, row.trending_score, row.description) == (0, 0, "")
+        assert row.task == "chat"
+        assert row.formats == frozenset({ModelFormat.GGUF})
+
+    def test_hub_tags_add_formats_beyond_the_listed_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = [
+            {
+                "id": "user/both-GGUF",
+                "tags": ["gguf", "mlx"],
+                "siblings": [{"rfilename": "m-Q4_K_M.gguf"}],
+            }
+        ]
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        (row,) = get_services().hf_client.fetch_models().models
+        assert row.formats == frozenset({ModelFormat.GGUF, ModelFormat.MLX})
+
+    def test_a_record_with_neither_safetensors_field_names_both(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = [{"id": "user/bare", "siblings": [{"rfilename": "m.gguf"}], "safetensors": {"x": 1}}]
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        with pytest.raises(KeyError, match="lacks parameters, total"):
+            get_services().hf_client.fetch_models()
+
+    def test_an_empty_safetensors_record_gives_no_counts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = [
+            {
+                "id": "user/empty-record",
+                "siblings": [{"rfilename": "config.json"}, {"rfilename": "model.safetensors"}],
+                "safetensors": {},
+            }
+        ]
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        (row,) = get_services().hf_client.fetch_models(fmt=ModelFormat.SAFETENSORS).models
+        assert row.size_gb == 0.0
+
+    def test_a_weight_format_row_is_sized_from_the_tensor_counts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = [
+            {
+                "id": "user/model-bf16",
+                "tags": ["safetensors"],
+                "siblings": [{"rfilename": "config.json"}, {"rfilename": "model.safetensors"}],
+                "safetensors": {"parameters": {"BF16": 8_000_000_000}, "total": 8_000_000_000},
+            }
+        ]
+        monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=data))
+        (row,) = get_services().hf_client.fetch_models(fmt=ModelFormat.SAFETENSORS).models
+        assert row.size_gb == 14.9
 
     def test_uses_pipeline_tag_for_task(self, monkeypatch: pytest.MonkeyPatch) -> None:
         data = [
@@ -736,18 +868,18 @@ class TestFetchHfModels:
     def test_a_row_that_cannot_be_read_still_raises_and_is_not_cached(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A good row beside a garbage createdAt row is no read failure: it raises, uncached."""
+        """A good row beside a row with a bad parameter count raises, and nothing is cached."""
         rows = [
             {"id": "user/good", "siblings": [{"rfilename": "good-Q4_K_M.gguf"}]},
             {
                 "id": "user/bad",
-                "createdAt": "garbage",
+                "gguf": {"total": "many"},
                 "siblings": [{"rfilename": "bad-Q4_K_M.gguf"}],
             },
         ]
         monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=rows))
         client = get_services().hf_client
-        with pytest.raises(ValueError, match="Cannot parse 'garbage' as a datetime"):
+        with pytest.raises(ValueError, match="total"):
             client.fetch_models()
         assert client._cache == {}
 
@@ -3028,7 +3160,7 @@ class TestHfCacheEviction:
 
         mock_resp = MagicMock()
         mock_resp.status_code = 200
-        mock_resp.json.return_value = []
+        mock_resp.content = b"[]"
         mock_resp.links = {}
         monkeypatch.setattr("lilbee.catalog.hf_client.httpx.get", lambda *a, **kw: mock_resp)
 
@@ -3053,7 +3185,7 @@ class TestHfCacheEviction:
 
         mock_resp = MagicMock()
         mock_resp.status_code = 200
-        mock_resp.json.return_value = []
+        mock_resp.content = b"[]"
         mock_resp.links = {}
         monkeypatch.setattr("lilbee.catalog.hf_client.httpx.get", lambda *a, **kw: mock_resp)
 
