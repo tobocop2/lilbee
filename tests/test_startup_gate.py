@@ -809,7 +809,7 @@ async def test_the_boot_starts_with_the_chat_load_not_after_it(failed_install_ap
     assert len(boots) == 1
 
 
-def _headless_run_tui(monkeypatch, auto_pilot=None) -> mock.Mock:
+def _headless_run_tui(monkeypatch, auto_pilot=None, *, real_teardown=False) -> mock.Mock:
     """Make run_tui's own app run headless through Textual; return the straggler exit."""
     from lilbee.cli import tui
     from lilbee.cli.tui.app import LilbeeApp
@@ -821,7 +821,8 @@ def _headless_run_tui(monkeypatch, auto_pilot=None) -> mock.Mock:
         lambda self: run_async(self, headless=True, size=(120, 40), auto_pilot=auto_pilot),
     )
     monkeypatch.setattr("lilbee.cli.sync.shutdown_executor", lambda: None)
-    monkeypatch.setattr(tui, "reset_services_on_exit", lambda: None)
+    if not real_teardown:
+        monkeypatch.setattr(tui, "reset_services_on_exit", lambda: None)
     straggler_exit = mock.Mock()
     monkeypatch.setattr(tui, "exit_when_stragglers_would_hang", straggler_exit)
     return straggler_exit
@@ -1136,3 +1137,58 @@ async def test_the_engine_warms_once_and_while_chat_is_still_loading(monkeypatch
 
     assert stamps["warm-up start"] < stamps["chat import end"] <= revealed[0]
     assert services.provider.warm_up_pool.call_count == 1
+
+
+@pytest.mark.parametrize("build_finishes_first", [True, False])
+def test_a_failed_chat_install_leaves_no_engine_behind(monkeypatch, tmp_path, build_finishes_first):
+    """The boot starts beside the chat load, so the exit must stop what the boot built.
+
+    The build ends either before the exit's teardown or after it began; both
+    shut the provider down, and no container outlives the run.
+    """
+    import threading
+    import time
+
+    from lilbee.app import services as services_mod
+    from lilbee.cli.tui import run_tui
+    from lilbee.cli.tui.app import LilbeeApp
+    from lilbee.cli.tui.screens.chat import ChatScreen
+    from lilbee.core.config import cfg
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LILBEE_DATA", str(tmp_path / "data"))
+    set_services(None)
+    monkeypatch.setattr(cfg, "worker_pool_eager_start", False)
+    monkeypatch.setattr(ChatScreen, "__init__", mock.Mock(side_effect=ValueError("boom")))
+    monkeypatch.setattr("lilbee.cli.tui.app.chat_ready", lambda: True)
+    monkeypatch.setattr("lilbee.cli.tui.app.embedding_ready", lambda: True)
+    monkeypatch.setattr(LilbeeApp, "canonicalize_persisted_models", lambda self: None)
+    services = mock.MagicMock()
+    building = threading.Event()
+    may_finish = threading.Event()
+    if build_finishes_first:
+        may_finish.set()
+
+    def _build(*args, **kwargs):
+        building.set()
+        may_finish.wait(timeout=20)
+        return services
+
+    monkeypatch.setattr(services_mod, "build_services", _build)
+    _headless_run_tui(monkeypatch, real_teardown=True)
+    releaser = threading.Timer(1.0, may_finish.set)
+    releaser.start()
+    try:
+        with pytest.raises(SystemExit) as exited:
+            run_tui()
+    finally:
+        releaser.cancel()
+        may_finish.set()
+    assert exited.value.code == 1
+    deadline = time.monotonic() + 15
+    while not services.provider.shutdown.called and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert building.is_set()
+    assert services.provider.shutdown.called, "the exit left the built provider running"
+    assert services_mod.peek_services() is None
+    set_services(None)
