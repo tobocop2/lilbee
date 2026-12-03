@@ -506,14 +506,15 @@ class ChatModeToggle(Widget, can_focus=False):
         """Whether Search is usable. Paint path, so it must not build services.
 
         With a live container the provider answers authoritatively (it can see
-        remote-backend models); before one exists, fall back to the registry so
-        a repaint never triggers a container build and its engine spawns.
+        remote-backend models); before one exists, only the registry can vouch
+        for a local model, and a remote model reads not ready until a provider
+        lists it, so a repaint never triggers a container build and its engine spawns.
         """
         services = peek_services()
         if services is not None:
             return is_model_available(cfg.embedding_model, services.provider)
         ref = cfg.embedding_model
-        return bool(ref) and (parse_model_ref(ref).is_remote or is_model_installed(ref))
+        return bool(ref) and not parse_model_ref(ref).is_remote and is_model_installed(ref)
 
     def _refresh(self) -> None:
         ready = self._embedding_ready()

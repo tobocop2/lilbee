@@ -570,6 +570,59 @@ async def test_painting_the_bar_never_builds_services() -> None:
     assert services_mod._state.singleton is None
 
 
+class TestSearchReadinessOfARemoteEmbedder:
+    """A remote embedder reads ready only after a provider lists it."""
+
+    _REMOTE_REF = "ollama/nomic-embed-text:latest"
+
+    def _ready(self, monkeypatch, services) -> bool:
+        from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "embedding_model", self._REMOTE_REF)
+        monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.peek_services", lambda: services)
+        return ChatModeToggle()._embedding_ready()
+
+    def test_a_remote_ref_is_not_ready_before_any_provider_is_built(self, monkeypatch) -> None:
+        with patch("lilbee.cli.tui.widgets.model_bar.is_model_installed", return_value=True):
+            assert self._ready(monkeypatch, None) is False
+
+    def test_a_remote_ref_is_ready_once_a_provider_lists_it(self, monkeypatch) -> None:
+        services = MagicMock()
+        services.provider.list_models.return_value = ["nomic-embed-text:latest"]
+        assert self._ready(monkeypatch, services) is True
+
+    def test_a_remote_ref_is_not_ready_when_the_provider_lists_other_models(
+        self, monkeypatch
+    ) -> None:
+        services = MagicMock()
+        services.provider.list_models.return_value = ["llama3:8b"]
+        assert self._ready(monkeypatch, services) is False
+
+    @pytest.mark.parametrize(("installed", "expected"), [(True, True), (False, False)])
+    def test_a_local_ref_before_any_provider_follows_the_registry(
+        self, monkeypatch, installed, expected
+    ) -> None:
+        from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "embedding_model", "org/Embed-GGUF/embed-Q4_K_M.gguf")
+        monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.peek_services", lambda: None)
+        with patch(
+            "lilbee.cli.tui.widgets.model_bar.is_model_installed", return_value=installed
+        ) as probe:
+            assert ChatModeToggle()._embedding_ready() is expected
+        probe.assert_called_once()
+
+    def test_an_empty_ref_before_any_provider_is_not_ready(self, monkeypatch) -> None:
+        from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "embedding_model", "")
+        monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.peek_services", lambda: None)
+        assert ChatModeToggle()._embedding_ready() is False
+
+
 async def test_search_refusal_routes_to_the_embedding_catalog() -> None:
     """Flipping to Search with no embedder lands somewhere actionable, not a dead toggle."""
     from textual.widgets import TabbedContent
