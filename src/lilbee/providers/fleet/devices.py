@@ -661,9 +661,11 @@ def _compose_visible(indices: list[int], parent_value: str | None) -> str:
             # violation; emitting a bare ``str(i)`` would pin an absolute integer
             # into a possibly UUID-namespaced list, silently selecting the wrong
             # GPU. Fail loudly instead.
-            raise ValueError(
-                f"device index {i} is outside the parent visible-devices list "
-                f"{parent_value!r}; cannot compose a child pin without selecting the wrong GPU"
+            raise ProviderError(
+                f"Card index {i} is outside the visible-devices list {parent_value!r}. "
+                "The list changed after the cards were read, so the engine cannot be pinned "
+                "to the right card. Restart lilbee, or set the list to the cards you want.",
+                kind=ProviderErrorKind.SERVER,
             )
         out.append(entries[i])
     return ",".join(out)
