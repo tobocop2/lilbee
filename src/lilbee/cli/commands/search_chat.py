@@ -304,13 +304,14 @@ def _prepare_ask(*, no_sync: bool) -> None:
     _swap_stale_models_to_installed(chat_overridden=chat_model_overridden())
     get_services().embedder.validate_model()
     if cfg.auto_sync and not no_sync:
-        # stdout carries the answer alone, so the sync's progress lines go to stderr.
+        # stdout carries the answer alone, so the sync's progress and summary go to stderr.
+        err = PlainConsole(stderr=True)
         run_sync = functools.partial(
             run_sync_with_signal_cancel,
             started_by="lilbee ask",
-            on_progress=default_progress(PlainConsole(stderr=True)),
+            on_progress=default_progress(err),
         )
-        auto_sync(PlainConsole(quiet=True) if cfg.json_mode else console, run_sync)
+        auto_sync(PlainConsole(quiet=True) if cfg.json_mode else err, run_sync)
     if get_services().searcher.search_unavailable():
         raise RuntimeError(SEARCH_NEEDS_EMBEDDER)
 

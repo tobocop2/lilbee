@@ -1449,11 +1449,15 @@ class TestAutoSync:
         new_callable=AsyncMock,
         return_value=SyncResult(added=["new.pdf"]),
     )
-    def test_auto_sync_prints_summary(self, mock_sync, mock_svc):
+    def test_auto_sync_summary_goes_to_stderr_and_the_answer_alone_to_stdout(
+        self, mock_sync, mock_svc
+    ):
         mock_svc.searcher.ask_stream.return_value = _mock_stream("answer")
         result = runner.invoke(app, ["ask", "test"])
         assert result.exit_code == 0
-        assert "Synced:" in result.output
+        assert "Synced: 1 added" in result.stderr
+        assert "Synced" not in result.stdout
+        assert "answer" in result.stdout
 
     def test_a_piped_ask_that_ingests_keeps_progress_off_stdout(self, mock_svc):
         async def _sync(*, on_progress, **_kwargs):
