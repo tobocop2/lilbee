@@ -1471,6 +1471,17 @@ class TestAdmitImages:
         assert sent[0]["content"] == [{"type": "text", "text": "look"}, _PNG_PART]
         await gen.aclose()
 
+    async def test_stream_to_a_text_model_without_a_preflighted_model_drops_the_images(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.get_capabilities.return_value = ["completion"]
+        services_with_model.provider.chat.return_value = _FakeStream(["hi"])
+        gen = dispatch_chat_stream(_image_req())
+        await gen.__anext__()
+        sent = services_with_model.provider.chat.call_args.kwargs["messages"]
+        assert sent == [{"role": "user", "content": "look"}]
+        await gen.aclose()
+
 
 class TestImageWire:
     """A turn with an image goes to the provider as a part list; every other turn as a string."""
