@@ -3525,6 +3525,65 @@ class TestZeroChunkPageTextPersistence:
         assert flush_spy.call_count >= 2
 
 
+class TestPlanProgressEvents:
+    def test_the_pass_reports_each_interval(self, monkeypatch):
+        from lilbee.data.ingest import pipeline
+        from lilbee.runtime.progress import EventType
+
+        monkeypatch.setattr(pipeline, "_PLAN_LOG_INTERVAL_S", 0.0)
+        seen: list = []
+        progress = pipeline._PlanProgress(2, lambda t, d: seen.append((t, d)))
+        progress.tick()
+        progress.tick()
+        assert [(t, d.examined, d.total) for t, d in seen] == [
+            (EventType.PLAN_PROGRESS, 1, 2),
+            (EventType.PLAN_PROGRESS, 2, 2),
+        ]
+
+    def test_a_quick_pass_reports_nothing(self, monkeypatch):
+        from lilbee.data.ingest import pipeline
+
+        monkeypatch.setattr(pipeline, "_PLAN_LOG_INTERVAL_S", 3600.0)
+        seen: list = []
+        progress = pipeline._PlanProgress(3, lambda t, d: seen.append((t, d)))
+        for _ in range(3):
+            progress.tick()
+        assert seen == []
+
+    def test_a_cancelled_run_does_not_raise_from_the_plan(self, monkeypatch):
+        from lilbee.data.ingest import pipeline
+        from lilbee.runtime.cancellation import TaskCancelledError
+        from lilbee.runtime.progress import EventType
+
+        monkeypatch.setattr(pipeline, "_PLAN_LOG_INTERVAL_S", 0.0)
+        calls: list[object] = []
+
+        def cancelled(event_type, _data):
+            calls.append(event_type)
+            raise TaskCancelledError
+
+        pipeline._PlanProgress(1, cancelled).tick()
+        assert calls == [EventType.PLAN_PROGRESS]
+
+    async def test_sync_reports_the_plan_to_the_caller(self, isolated_env, monkeypatch):
+        from lilbee.data.ingest import pipeline, sync
+        from lilbee.data.types import DocumentRecords, SourceMeta
+        from lilbee.runtime.progress import EventType
+
+        monkeypatch.setattr(pipeline, "_PLAN_LOG_INTERVAL_S", 0.0)
+        for name in ("a.txt", "b.txt"):
+            (isolated_env / name).write_text("Some text to plan.", encoding="utf-8")
+
+        async def no_records(*_args, **_kwargs):
+            return DocumentRecords([], SourceMeta())
+
+        events: list = []
+        with mock.patch("lilbee.data.ingest.pipeline.ingest_document", side_effect=no_records):
+            await sync(quiet=True, on_progress=lambda t, d: events.append((t, d)))
+        counts = [(d.examined, d.total) for t, d in events if t is EventType.PLAN_PROGRESS]
+        assert counts == [(1, 2), (2, 2)]
+
+
 class TestPlanProgress:
     def test_logs_periodic_progress_at_warning(self, caplog, monkeypatch):
         import logging

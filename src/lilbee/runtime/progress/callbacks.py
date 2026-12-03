@@ -17,6 +17,7 @@ from lilbee.runtime.progress.types import (
     FileStartEvent,
     LibraryUpgradeEvent,
     OcrStartEvent,
+    PlanProgressEvent,
     SetupDoneEvent,
     SetupProgressEvent,
     SetupStartEvent,
@@ -30,6 +31,7 @@ ProgressEvent = (
     FileStartEvent
     | FileDoneEvent
     | BatchProgressEvent
+    | PlanProgressEvent
     | ExtractEvent
     | OcrStartEvent
     | EmbedEvent

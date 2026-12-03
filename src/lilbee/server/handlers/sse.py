@@ -159,6 +159,7 @@ _DROPPABLE_EVENT_TYPES: frozenset[EventType | SseEvent] = frozenset(
         EventType.FILE_START,
         EventType.FILE_DONE,
         EventType.BATCH_PROGRESS,
+        EventType.PLAN_PROGRESS,
         EventType.EMBED,
         EventType.EXTRACT,
         EventType.CRAWL_PAGE,

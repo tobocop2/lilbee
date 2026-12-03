@@ -2749,6 +2749,16 @@ class TestSseEventQueue:
         assert queue.qsize() == 10
         assert queue.dropped_events == 990
 
+    async def test_plan_progress_sheds_under_pressure(self):
+        from lilbee.runtime.progress import EventType
+        from lilbee.server.handlers.sse import SseEventQueue
+
+        queue = SseEventQueue(max_events=5)
+        for i in range(100):
+            queue.put_event_nowait(self._progress_payload(i), EventType.PLAN_PROGRESS)
+        assert queue.qsize() == 5
+        assert queue.dropped_events == 95
+
     async def test_oldest_progress_dropped_first(self):
         from lilbee.runtime.progress import EventType
         from lilbee.server.handlers.sse import SseEventQueue
