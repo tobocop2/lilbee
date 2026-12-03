@@ -254,6 +254,14 @@ def _serve_never_ends_the_test_process(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _collector_settings_stay_in_the_test():
+    """Put the collector thresholds back after a run of the startup gate's boot worker."""
+    thresholds = gc.get_threshold()
+    yield
+    gc.set_threshold(*thresholds)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_browser(monkeypatch):
     """Stop a test from opening a page on the machine that runs the suite."""
     monkeypatch.setattr("webbrowser.open", MagicMock())

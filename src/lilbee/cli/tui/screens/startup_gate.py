@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import gc
 import logging
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from time import monotonic
 
 from textual import work
@@ -38,6 +41,27 @@ _LOGO = "\n".join(BEE_LINES)
 _UPGRADE_TICK_SECONDS = 1.0
 # How long the finished upgrade's toast stays on the landing view.
 _UPGRADE_DONE_TOAST_SECONDS = 6
+# Full collections wait for this many young collections while the app builds (#1790).
+_STARTUP_FULL_COLLECTION_THRESHOLD = 1_000_000
+# How long after the handover the normal collector setting returns.
+_COLLECTOR_RESTORE_SECONDS = 2.5
+
+
+@contextmanager
+def startup_collector_leash() -> Iterator[None]:
+    """Hold off full collections while the app builds, then bring the normal setting back."""
+    normal = gc.get_threshold()
+    if normal[2] == _STARTUP_FULL_COLLECTION_THRESHOLD:
+        # An earlier boot holds the threshold up and its timer restores the real setting.
+        yield
+        return
+    gc.set_threshold(normal[0], normal[1], _STARTUP_FULL_COLLECTION_THRESHOLD)
+    try:
+        yield
+    finally:
+        restore = threading.Timer(_COLLECTOR_RESTORE_SECONDS, gc.set_threshold, normal)
+        restore.daemon = True
+        restore.start()
 
 
 class StartupGate(Screen[None]):
@@ -128,11 +152,12 @@ class StartupGate(Screen[None]):
         """
         report_library_upgrade(self._show_upgrade)
         try:
-            if peek_services() is None:
-                self._ui_app.canonicalize_persisted_models()
-            self._ui_app.settle_landing()
-            self._ui_app.adopt_services()
-            get_services().store.get_db()
+            with startup_collector_leash():
+                if peek_services() is None:
+                    self._ui_app.canonicalize_persisted_models()
+                self._ui_app.settle_landing()
+                self._ui_app.adopt_services()
+                get_services().store.get_db()
         except Exception as exc:
             # Any failure to prepare the app leaves the user with no engine.
             # Show it and hand them the rest of the TUI rather than a dead screen.
