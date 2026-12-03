@@ -46,6 +46,9 @@ CHAT_MESSAGE_OVERHEAD_TOKENS = 8
 BUDGET_CHARS_PER_TOKEN = 3
 
 VISION_PAGE_CUT_ERROR = "Vision OCR stopped at the output token limit before the page ended."
+VISION_PAGE_UNKNOWN_FINISH_ERROR = (
+    "Vision OCR ended with a finish reason lilbee does not recognize, so the page may be cut."
+)
 
 
 def is_header_safe(secret: str) -> bool:
@@ -294,6 +297,15 @@ class ChatToolResult:
     tool_calls: list[ToolCall]
 
 
+# Finish strings that engines other than the OpenAI wire send for "the output
+# token limit was reached": Anthropic and Bedrock "max_tokens" (Gemini and
+# Cohere send it in capitals), Anthropic "model_context_window_exceeded",
+# Mistral "model_length".
+_TOKEN_LIMIT_FINISH_STRINGS = frozenset(
+    {"max_tokens", "model_context_window_exceeded", "model_length"}
+)
+
+
 class FinishReason(StrEnum):
     """Why a chat completion stopped, mirroring OpenAI's vocabulary."""
 
@@ -301,21 +313,27 @@ class FinishReason(StrEnum):
     LENGTH = "length"
     TOOL_CALLS = "tool_calls"
     CONTENT_FILTER = "content_filter"
+    UNKNOWN = "unknown"
 
     @classmethod
     def coerce(cls, raw: object) -> FinishReason:
-        """Map a backend-supplied finish_reason to a member, defaulting to STOP.
+        """Map a backend-supplied finish_reason to a member.
 
         Both the streaming and non-streaming paths read finish_reason from the
-        backend; an unknown or non-string value (a model that omits it) falls
-        back to STOP so the dispatch reports an ordinary end-of-turn.
+        backend. A non-string value (a model that omits it) is STOP. A string
+        that names a token limit, in any case, is LENGTH. Any other string the
+        enum does not list is UNKNOWN: chat dispatch reads it as an ordinary
+        end-of-turn, and the vision OCR check treats the page as possibly cut.
         """
-        if isinstance(raw, str):
-            try:
-                return cls(raw)
-            except ValueError:
-                return cls.STOP
-        return cls.STOP
+        if not isinstance(raw, str):
+            return cls.STOP
+        wire = raw.lower()
+        if wire in _TOKEN_LIMIT_FINISH_STRINGS:
+            return cls.LENGTH
+        try:
+            return cls(wire)
+        except ValueError:
+            return cls.UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -349,9 +367,11 @@ class ChatResult:
 
 
 def ocr_page_text(result: ChatResult) -> str:
-    """The text of a vision OCR reply; a reply cut at the token limit is a failed page."""
+    """The text of a vision OCR reply; a cut or unverifiable reply is a failed page."""
     if result.finish_reason is FinishReason.LENGTH:
         raise ProviderError(VISION_PAGE_CUT_ERROR)
+    if result.finish_reason is FinishReason.UNKNOWN:
+        raise ProviderError(VISION_PAGE_UNKNOWN_FINISH_ERROR)
     return result.text
 
 

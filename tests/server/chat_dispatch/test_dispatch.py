@@ -197,6 +197,13 @@ class TestDispatchChat:
         resp = dispatch_chat(_req())
         assert resp.stop_reason == StopReason.END_TURN
 
+    def test_unknown_finish_reason_maps_to_end_turn(self, services_with_model) -> None:
+        services_with_model.provider.chat.return_value = ChatResult(
+            text="answer", tool_calls=(), finish_reason=FinishReason.coerce("eos_token")
+        )
+        resp = dispatch_chat(_req())
+        assert resp.stop_reason == StopReason.END_TURN
+
     def test_tool_call_becomes_tool_use_block(self, services_with_model) -> None:
         services_with_model.provider.supports_tools.return_value = True
         services_with_model.provider.chat.return_value = ChatResult(
