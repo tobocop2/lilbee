@@ -117,6 +117,17 @@ For an older CPU with an NVIDIA GPU (AVX, 2011+), `lilbee-compat-cuda` is the co
 
 The limit comes from [lancedb](https://lancedb.github.io/lancedb/)'s AVX2 wheels. The compat build uses a [lancedb fork](https://github.com/tobocop2/lance) that picks instructions at run time. A 👍 on the upstream [lance PR](https://github.com/lance-format/lance/pull/6630) helps it land.
 
+### Put the compat lancedb back after `uv sync` (Linux)
+
+In a source checkout, `uv sync` installs the normal lancedb wheel on Linux and replaces a compat one. The next start then stops with the AVX2 message. To fix it, run this command after each sync. It reads the locked lancedb version and installs the compat wheel of the same version:
+
+```bash
+uv pip install --reinstall --no-deps --default-index https://lilbee.sh/compat/ \
+  "lancedb==$(uv pip show lancedb | awk '/^Version:/ {print $2}')+compat"
+```
+
+Start lilbee with `uv run --no-sync lilbee`. Plain `uv run` syncs first and replaces the compat wheel again.
+
 ## On older macOS
 
 The main Mac builds need macOS 15. The compat Mac builds run on macOS 12.3 to 14 on Apple silicon, and on macOS 12 to 14 on Intel. No build runs on an older macOS.
