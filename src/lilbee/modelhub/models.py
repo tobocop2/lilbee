@@ -314,18 +314,13 @@ def ensure_chat_model(*, hf_client: "HfClient", report_no_engine: bool = True) -
 def _remote_chat_model_names() -> list[str]:
     """Chat-task names reported by the configured local servers.
 
-    A server that is down, or one whose listing the strategy cannot walk,
-    contributes nothing. A remote source being unusable says nothing about
-    what is installed locally.
+    A server that is down, or one whose listing is unreadable, contributes
+    nothing: discovery returns an empty list for it.
     """
     # circular: modelhub.model_manager.discovery imports modelhub.models at top
     from lilbee.modelhub.model_manager import classify_all_remote_models
 
-    try:
-        return [m.name for m in classify_all_remote_models() if m.task == ModelTask.CHAT]
-    except Exception:
-        log.debug("Remote model discovery failed", exc_info=True)
-        return []
+    return [m.name for m in classify_all_remote_models() if m.task == ModelTask.CHAT]
 
 
 def list_installed_models() -> list[str]:
