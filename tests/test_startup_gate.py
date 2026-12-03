@@ -1139,19 +1139,74 @@ async def test_the_engine_warms_once_and_while_chat_is_still_loading(monkeypatch
     assert services.provider.warm_up_pool.call_count == 1
 
 
-@pytest.mark.parametrize("build_finishes_first", [True, False])
-def test_a_failed_chat_install_leaves_no_engine_behind(monkeypatch, tmp_path, build_finishes_first):
-    """The boot starts beside the chat load, so the exit must stop what the boot built.
+class _ExitProbe:
+    """What a run of the TUI with a failing chat install records about its services build."""
 
-    The build ends either before the exit's teardown or after it began; both
-    shut the provider down, and no container outlives the run.
+    def __init__(self, hold: str) -> None:
+        import threading
+
+        self.hold = hold
+        self.services = mock.MagicMock()
+        self.shut_down = threading.Event()
+        self.services.provider.shutdown.side_effect = self.shut_down.set
+        self.exit_done = threading.Event()
+        self.settled = threading.Event()
+        self.builds: list[str] = []
+
+    def park(self, point: str) -> None:
+        """Hold the calling boot thread at *point* until the exit's teardown has returned."""
+        if self.hold == point:
+            assert self.exit_done.wait(timeout=20), "the exit never finished its teardown"
+
+    def install(self, monkeypatch) -> None:
+        """Wire the stand-ins: a boot that parks, a fake build, and a teardown that releases."""
+        from lilbee.app import services as services_mod
+        from lilbee.cli import tui
+        from lilbee.cli.tui.app import LilbeeApp
+
+        real_canonicalize = LilbeeApp.canonicalize_persisted_models
+        real_get_services = services_mod.get_services
+
+        def _canonicalize(app) -> None:
+            self.park("canonicalize")
+            real_canonicalize(app)
+
+        def _build(*args, **kwargs):
+            self.builds.append("build")
+            self.park("build")
+            return self.services
+
+        def _get_services():
+            try:
+                return real_get_services()
+            finally:
+                self.settled.set()
+
+        monkeypatch.setattr(LilbeeApp, "canonicalize_persisted_models", _canonicalize)
+        monkeypatch.setattr(services_mod, "build_services", _build)
+        monkeypatch.setattr("lilbee.cli.tui.app.get_services", _get_services)
+        _headless_run_tui(monkeypatch, real_teardown=True)
+        real_teardown = tui.reset_services_on_exit
+
+        def _teardown_then_release() -> None:
+            try:
+                real_teardown()
+            finally:
+                self.exit_done.set()
+
+        monkeypatch.setattr(tui, "reset_services_on_exit", _teardown_then_release)
+
+
+@pytest.mark.parametrize("hold", ["free", "canonicalize", "build"])
+def test_a_failed_chat_install_leaves_no_engine_behind(monkeypatch, tmp_path, hold):
+    """The exit stops what a started boot builds, wherever the boot is when the exit runs.
+
+    The boot starts beside the chat load. ``hold`` parks the boot worker until the
+    exit's teardown has returned: in the model refs (before the build lock), inside
+    the build, or not at all.
     """
-    import threading
-    import time
-
     from lilbee.app import services as services_mod
     from lilbee.cli.tui import run_tui
-    from lilbee.cli.tui.app import LilbeeApp
     from lilbee.cli.tui.screens.chat import ChatScreen
     from lilbee.core.config import cfg
 
@@ -1162,33 +1217,16 @@ def test_a_failed_chat_install_leaves_no_engine_behind(monkeypatch, tmp_path, bu
     monkeypatch.setattr(ChatScreen, "__init__", mock.Mock(side_effect=ValueError("boom")))
     monkeypatch.setattr("lilbee.cli.tui.app.chat_ready", lambda: True)
     monkeypatch.setattr("lilbee.cli.tui.app.embedding_ready", lambda: True)
-    monkeypatch.setattr(LilbeeApp, "canonicalize_persisted_models", lambda self: None)
-    services = mock.MagicMock()
-    building = threading.Event()
-    may_finish = threading.Event()
-    if build_finishes_first:
-        may_finish.set()
-
-    def _build(*args, **kwargs):
-        building.set()
-        may_finish.wait(timeout=20)
-        return services
-
-    monkeypatch.setattr(services_mod, "build_services", _build)
-    _headless_run_tui(monkeypatch, real_teardown=True)
-    releaser = threading.Timer(1.0, may_finish.set)
-    releaser.start()
+    probe = _ExitProbe(hold)
+    probe.install(monkeypatch)
     try:
         with pytest.raises(SystemExit) as exited:
             run_tui()
     finally:
-        releaser.cancel()
-        may_finish.set()
+        probe.exit_done.set()
     assert exited.value.code == 1
-    deadline = time.monotonic() + 15
-    while not services.provider.shutdown.called and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert building.is_set()
-    assert services.provider.shutdown.called, "the exit left the built provider running"
+    assert probe.settled.wait(timeout=15), "the boot never reached the services build"
+    if probe.builds:
+        assert probe.shut_down.wait(timeout=15), "the exit left the built provider running"
     assert services_mod.peek_services() is None
     set_services(None)

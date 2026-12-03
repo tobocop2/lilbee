@@ -14,7 +14,12 @@ from textual.timer import Timer
 from textual.widgets import ProgressBar, Static
 from textual.worker import get_current_worker
 
-from lilbee.app.services import get_services, peek_services, report_library_upgrade
+from lilbee.app.services import (
+    get_services,
+    note_boot_started,
+    peek_services,
+    report_library_upgrade,
+)
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.runtime.bee_logo import BEE_LINES
@@ -103,6 +108,7 @@ class StartupGate(Screen[None]):
         handover happens. The thread hop also keeps the screen switch out of
         on_mount, which stalls Textual.
         """
+        note_boot_started()
         self._boot_worker()
 
     @work(thread=True, name="startup_gate", exit_on_error=False)

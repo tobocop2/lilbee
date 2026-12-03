@@ -782,6 +782,7 @@ class _EngineLifecycle:
         """Clear every stop request, so the next request runs a new stop."""
         self._stopped.clear()
         self.stop_requested = False
+        self.boot_started = False
         self._signalled = False
         self.owed_status: int | None = None
         self.stop_step = _StopStep.STARTING
@@ -1064,18 +1065,23 @@ def wait_for_hard_exit_teardown() -> None:
 def reset_services_on_exit() -> None:
     """Run the teardown and wait for it; no-op with nothing to stop.
 
-    A build still running counts as something to stop: it shuts itself down when it ends.
+    A started boot counts as something to stop: it may build the container after this
+    call, and the stop makes that build shut itself down.
 
     With signal handlers installed the stop thread runs it, since a Ctrl-C on the
     main thread would skip the engine release and atexit cannot retry. Without
     them it runs here, and a Ctrl-C during it force-quits.
     """
-    building = _singleton_create_lock.locked()
-    if peek_services() is None and not _lifecycle.stop_requested and not building:
+    if peek_services() is None and not _lifecycle.stop_requested and not _lifecycle.boot_started:
         return
     with _interrupt_force_quits():
         if _lifecycle.stop_for_exit():
             _wait_for_stop()
+
+
+def note_boot_started() -> None:
+    """Record that a boot may build the container, so the exit stop covers it."""
+    _lifecycle.boot_started = True
 
 
 def straggler_threads() -> list[threading.Thread]:
