@@ -385,7 +385,9 @@ kept or must be corrected.
   causes in order: the engine cannot be pinned on several cards (it reports another
   backend, or takes neither the visible-devices variable nor device names), the role
   is larger than the largest card and no split holds it, or no card has room beside
-  the other roles. If small roles spread over the cards block a large one, a second
+  the other roles. A chat whose engine fit moves layers off the card is not refused for
+  size: it takes the card with the most room left, and the plan charges it that room.
+  If small roles spread over the cards block a large one, a second
   pass places the largest role first, and it wins only when it refuses a strict
   subset of the roles. The warning names the engine and the cause. A plan with
   several engines on shared memory stays on the shared-memory budget below. With one

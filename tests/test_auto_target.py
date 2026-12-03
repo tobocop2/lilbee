@@ -228,6 +228,21 @@ class TestAutoPlansOnTheRemainingCards:
             )
         }
 
+    def test_the_refusal_names_the_auto_roles_that_took_the_room_too(self) -> None:
+        placed = Placement(
+            instances=(InstancePlan(role=WorkerRole.CHAT, devices=(0,)),),
+            unplaceable_roles=(WorkerRole.VISION,),
+        )
+        inputs = [ModelPlacementInput(WorkerRole.VISION, 8 * GIB)]
+        assert planning._auto_roles_past_named(
+            placed, inputs, (), frozenset({WorkerRole.EMBED})
+        ) == {
+            WorkerRole.VISION: (
+                "vision: needs 8.0 GiB, which does not fit in the memory left beside chat, "
+                "embed. Use a smaller model, or set its target to cpu."
+            )
+        }
+
 
 def _peak(_role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(10 * GIB for _ in ratio)

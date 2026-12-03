@@ -1196,6 +1196,12 @@ def _estimate_role(
         kind=est.kind,
         size_known=est.size_known,
         equal_split_only=_equal_split_only(engine),
+        engine_fits=(
+            role is WorkerRole.CHAT
+            and not one_pool
+            and est.kind is MemoryKind.SIZED
+            and _engine_fits_chat_offload(path, _engine_binary(engine), engine)
+        ),
     )
 
 
@@ -4131,9 +4137,10 @@ def _auto_roles_past_named(
     unpinnable: tuple[WorkerRole, ...],
     named: frozenset[WorkerRole],
 ) -> dict[WorkerRole, str]:
-    """The reason for each auto role the planner left out beside the *named* card roles."""
+    """The reason for each auto role left out beside the *named* roles and the auto roles placed."""
     sizes = {model.role: model.est_vram_bytes for model in inputs}
-    beside = ", ".join(sorted(role.value for role in named))
+    holders = {*named, *(inst.role for inst in placed.instances)}
+    beside = ", ".join(sorted(role.value for role in holders))
     return {
         role: f"{role.value}: needs {memory_size_text(sizes[role])}, which does not fit in the "
         f"memory left beside {beside}. Use a smaller model, or set its target to cpu."
@@ -4945,7 +4952,7 @@ def _unplaceable_reasons(
         if unified_budget is None
         else set()
     )
-    room = _room_beside_placed(placement, charges, capacity)
+    room = max(placement.room_left.values(), default=0.0)
     unsized = (
         {model.role for model in inputs if not model.size_known}
         if unified_budget is not None
@@ -5035,28 +5042,6 @@ def _roles_that_fit_alone(
             refuse_oversize=True,
         ).unplaceable_roles
     }
-
-
-def _room_beside_placed(
-    placement: Placement, charges: dict[WorkerRole, int], capacity: dict[int, int]
-) -> float:
-    """Usable bytes left on the GPU with the most room after the placed roles."""
-    held: dict[int, float] = dict.fromkeys(capacity, 0.0)
-    class_held: dict[frozenset[WorkerRole], dict[int, float]] = {
-        members: dict.fromkeys(capacity, 0.0) for members in placement.swap_classes
-    }
-    for inst in placement.instances:
-        for device in inst.devices:
-            share = charges[inst.role] / len(inst.devices)
-            members = next((c for c in placement.swap_classes if inst.role in c), None)
-            if members is None:
-                held[device] += share
-            else:
-                class_held[members][device] += share
-    for device in held:
-        held[device] += max((per_device[device] for per_device in class_held.values()), default=0.0)
-    usable = usable_vram_fraction()
-    return max((cap * usable - held[idx] for idx, cap in capacity.items()), default=0.0)
 
 
 def _log_placement_findings(

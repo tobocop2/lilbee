@@ -404,6 +404,22 @@ class TestMixedPlanAcrossCards:
         model = f"chat model org/repo/{model_file(C)} (engine-a)"
         assert _m2(model, 5, 3.6) in _warnings(caplog)
 
+    def test_a_refused_role_names_the_room_of_the_card_with_the_most_left(
+        self, monkeypatch, tmp_path, caplog
+    ) -> None:
+        # Usable 21.6 and 14.4 GiB. The embedder and the reranker take 16 GiB of card 0,
+        # which keeps 5.6 GiB, and card 1 keeps 14.4 GiB: the 20 GiB vision model fits on neither.
+        roles = (Role(E, 4), Role(R, 12), Role(V, 20))
+        prepare_host(monkeypatch, tmp_path, roles, 64 * GIB)
+        cards = cards_of((24, 16))
+        first = CardEngine("engine-a", tmp_path / "a", roles, cards)
+        second = CardEngine("engine-b", tmp_path / "b", roles, cards)
+        with caplog.at_level(logging.WARNING, logger=_PLANNING_LOG):
+            plan = planning.plan_all_launches(engines={E: first, R: second, V: first})
+        assert _served(plan) == {(E, 0): (0,), (R, 0): (0,)}
+        model = f"vision model org/repo/{model_file(V)} (engine-a)"
+        assert _m1(model, 20, 14.4, "embed, rerank") in _warnings(caplog)
+
     def test_one_engine_on_the_same_cards_still_loads_tight(
         self, monkeypatch, tmp_path, caplog
     ) -> None:
