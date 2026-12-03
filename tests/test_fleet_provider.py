@@ -1401,6 +1401,31 @@ def test_fit_chat_context_raises_context_overflow_when_unfixable() -> None:
     assert excinfo.value.kind is ProviderErrorKind.CONTEXT_OVERFLOW
 
 
+def test_fit_chat_context_overflow_names_the_real_size_when_only_a_tool_result_fits() -> None:
+    from lilbee.providers.base import ProviderError
+    from lilbee.providers.fleet.windowing import _message_tokens
+
+    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
+    p._chat_ctx = 2048  # a prompt budget of 896 tokens
+    system = {"role": "system", "content": "s"}
+    call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "c0", "type": "function", "function": {"name": "s", "arguments": "z" * 3000}}
+        ],
+    }
+    result = {"role": "tool", "tool_call_id": "c0", "content": "ok"}
+    msgs = [system, {"role": "user", "content": "q"}, call, result]
+    real_size = sum(_message_tokens(m) for m in (system, call, result))
+
+    with pytest.raises(ProviderError) as excinfo:
+        p._fit_chat_context(msgs, None, None, "m")
+
+    assert real_size > 896
+    assert f"Prompt of about {real_size} tokens exceeds the 896-token" in str(excinfo.value)
+
+
 def test_fit_chat_context_clamps_a_greedy_output_reservation() -> None:
     """A num_predict the window cannot honor shrinks to the floor, not an error.
 

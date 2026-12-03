@@ -190,6 +190,15 @@ _ALTERNATION_PROBE_MESSAGES: list[ChatMessage] = [
     {"role": "user", "content": "Summarize."},
 ]
 _ALTERNATION_PROBE_OPTIONS = {"max_tokens": 1}
+# A system message that is not first: a template that raises on it (some GGUF
+# templates demand the system message at the start) rejects this exchange.
+_INNER_SYSTEM_PROBE_MESSAGES: list[ChatMessage] = [
+    {"role": "system", "content": "You are a helpful assistant."},
+    {"role": "user", "content": "Hello."},
+    {"role": "assistant", "content": "Hi."},
+    {"role": "system", "content": "Answer in one word."},
+    {"role": "user", "content": "Summarize."},
+]
 # The probe holds _alternation_lock across its request, so it uses a short, bounded
 # timeout rather than the chat default: a slow/wedged replica yields an inconclusive
 # (transient) result and a re-probe instead of blocking every first chat on the lock.
@@ -526,6 +535,72 @@ def _is_transient_probe_failure(exc: Exception) -> bool:
     return isinstance(exc, ProviderError) and exc.kind in _TRANSIENT_KINDS
 
 
+def _has_inner_system(messages: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a system message follows a non-system message."""
+    seen_turn = False
+    for message in messages:
+        if message.get("role") != "system":
+            seen_turn = True
+        elif seen_turn:
+            return True
+    return False
+
+
+def _with_note(message: Mapping[str, Any], note: str) -> dict[str, Any]:
+    """*message* with *note* in front of its content."""
+    folded = dict(message)
+    content = message.get("content")
+    if isinstance(content, list):
+        folded["content"] = [{"type": "text", "text": note}, *content]
+    elif content:
+        folded["content"] = f"{note}\n\n{content}"
+    else:
+        folded["content"] = note
+    return folded
+
+
+def _system_text(content: Any) -> str:
+    """The text of a system message's content: a string, or the text parts of a list."""
+    if not isinstance(content, list):
+        return str(content or "")
+    parts: list[str] = []
+    for part in content:
+        part_type = part.get("type") if isinstance(part, Mapping) else type(part).__name__
+        if part_type != "text":
+            raise ProviderError(
+                f"A system message that is not first cannot hold a '{part_type}' part. "
+                "Send text only.",
+                kind=ProviderErrorKind.BAD_REQUEST,
+            )
+        parts.append(str(part.get("text") or ""))
+    return "\n".join(parts)
+
+
+def fold_inner_system(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Fold each system message that is not first into the next user turn.
+
+    Leading system messages and every other turn stay as sent. A system message
+    with no user turn after it becomes a user turn of its own.
+    """
+    folded: list[dict[str, Any]] = []
+    notes: list[str] = []
+    seen_turn = False
+    for message in messages:
+        role = message.get("role")
+        if role == "system" and seen_turn:
+            notes.append(_system_text(message.get("content")))
+            continue
+        if role != "system":
+            seen_turn = True
+        if role == "user" and notes:
+            message = _with_note(message, "\n\n".join(notes))
+            notes = []
+        folded.append(dict(message))
+    if notes:
+        folded.append({"role": "user", "content": "\n\n".join(notes)})
+    return folded
+
+
 def _upstream_failure_tail(resp: httpx.Response) -> str:
     """Return (and log) the dead upstream's recent output, or empty when unreadable."""
     with contextlib.suppress(httpx.HTTPError, json.JSONDecodeError, KeyError, TypeError):
@@ -846,6 +921,10 @@ class LlamaServerClient:
         # the verdict) is fixed once determined.
         self._needs_alternation: bool | None = None
         self._alternation_lock = threading.Lock()
+        # Whether the chat template accepts a system message that is not first.
+        # Probed once, the first time a request carries one; None until then.
+        self._accepts_inner_system: bool | None = None
+        self._inner_system_lock = threading.Lock()
         # Routing health: cleared on a connection-level failure (see _UNHEALTHY_RETRY_S).
         self._healthy = True
         # Monotonic stamp of the last mark_unhealthy; consulted only while unhealthy.
@@ -1541,7 +1620,24 @@ class LlamaServerClient:
         self._ensure_alternation_probed()
         if self._needs_alternation:
             return to_alternating([dict(m) for m in messages])
+        if _has_inner_system(messages) and not self._ensure_inner_system_probed():
+            return fold_inner_system(messages)
         return messages
+
+    def _ensure_inner_system_probed(self) -> bool:
+        """Whether the template accepts a system message that is not first.
+
+        Caches only a conclusive verdict. A transient failure counts as "no" for
+        this request, so the message is folded and the next request probes again.
+        """
+        if self._accepts_inner_system is not None:
+            return self._accepts_inner_system
+        with self._inner_system_lock:
+            if self._accepts_inner_system is None:
+                self._accepts_inner_system = self._chat_probe(
+                    _INNER_SYSTEM_PROBE_MESSAGES, tools=None
+                )
+            return bool(self._accepts_inner_system)
 
     def _ensure_alternation_probed(self) -> None:
         """Probe the live template once to learn whether it needs alternation.
@@ -1579,7 +1675,11 @@ class LlamaServerClient:
             return None  # transient on the reshape probe; stay undetermined
         return reshaped
 
-    def _chat_probe(self, messages: Sequence[Mapping[str, Any]]) -> bool | None:
+    def _chat_probe(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        tools: list[ChatTool] | None = _ALTERNATION_PROBE_TOOLS,
+    ) -> bool | None:
         """Post the probe exchange: ``True`` rendered, ``False`` rejected, ``None`` undetermined.
 
         A connection failure or a server-busy (HTTP 429) response is transient and
@@ -1587,7 +1687,7 @@ class LlamaServerClient:
         genuine rejection is a verdict the caller may cache.
         """
         payload = self._chat_payload(
-            messages, _ALTERNATION_PROBE_TOOLS, None, _ALTERNATION_PROBE_OPTIONS, stream=False
+            messages, tools, None, _ALTERNATION_PROBE_OPTIONS, stream=False
         )
         try:
             with self._track():

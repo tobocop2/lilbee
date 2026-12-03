@@ -45,44 +45,69 @@ def _tools_tokens(tools: list[dict[str, Any]] | None) -> int:
     return estimate_tokens(json.dumps(tools))
 
 
-def _without_orphan_tools(kept: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """*kept* without a leading ``tool`` result whose originating call was dropped."""
-    while kept and kept[0].get("role") == _TOOL_ROLE:
-        kept = kept[1:]
-    return kept
+def _is_system(message: dict[str, Any]) -> bool:
+    return message.get("role") == _SYSTEM_ROLE
+
+
+def _first_whole_unit(convo: list[dict[str, Any]], start: int) -> int:
+    """Index in *convo* at or after *start* where the kept suffix holds no orphan ``tool`` result.
+
+    A suffix that opens with ``tool`` results drops them, since their call is gone. When
+    nothing but results remain, the suffix reaches back to the call instead, so the
+    call and its results stay together and the prompt size stays real.
+    """
+    first = start
+    while first < len(convo) and convo[first].get("role") == _TOOL_ROLE:
+        first += 1
+    if first < len(convo):
+        return first
+    first = start
+    while first > 0 and convo[first].get("role") == _TOOL_ROLE:
+        first -= 1
+    return first
+
+
+def _assemble(messages: list[dict[str, Any]], first: int) -> list[dict[str, Any]]:
+    """Every system message plus each message from index *first* on, in the order sent."""
+    return [m for i, m in enumerate(messages) if i >= first or _is_system(m)]
 
 
 def _shrink_to_measured(
-    system: list[dict[str, Any]],
-    kept: list[dict[str, Any]],
+    messages: list[dict[str, Any]],
+    convo_at: list[int],
+    start: int,
     budget: int,
     measure: Callable[[list[dict[str, Any]]], int],
-) -> tuple[list[dict[str, Any]], int]:
-    """Drop the oldest kept turns until the measured prompt fits; return them and the count.
+) -> tuple[int, int]:
+    """Drop the oldest kept turns until the measured prompt fits; return the start and the count.
 
-    Each round drops enough turns, by estimate, to cover the measured overshoot
-    (at least one), then measures again. The last turn is never dropped.
+    *convo_at* holds the index in *messages* of each conversation message and
+    *start* is the first kept one. Each round drops enough turns, by estimate,
+    to cover the measured overshoot (at least one), then measures again. The
+    last turn is never dropped.
     """
+    convo = [messages[i] for i in convo_at]
     while True:
-        measured = measure(system + kept)
-        if measured <= budget or len(kept) == 1:
-            return kept, measured
+        measured = measure(_assemble(messages, convo_at[start]))
+        if measured <= budget or start == len(convo) - 1:
+            return start, measured
         overshoot = measured - budget
         dropped = 0
-        cut = 0
-        while cut < len(kept) - 1 and dropped < overshoot:
-            dropped += _message_tokens(kept[cut])
+        cut = start
+        while cut < len(convo) - 1 and dropped < overshoot:
+            dropped += _message_tokens(convo[cut])
             cut += 1
-        kept = _without_orphan_tools(kept[cut:])
-        if not kept:
-            return kept, measured
+        cut = _first_whole_unit(convo, cut)
+        if cut <= start:
+            return start, measured
+        start = cut
 
 
 @dataclass(frozen=True)
 class WindowResult:
     """Outcome of fitting messages to a budget."""
 
-    messages: list[dict[str, Any]]  # system + kept suffix (best-effort even on overflow)
+    messages: list[dict[str, Any]]  # system messages + kept turns, in sent order
     fits: bool
     prompt_tokens: int  # tokens of ``messages`` plus the tools passed in (measured when asked)
     dropped: int  # number of conversation messages dropped
@@ -96,11 +121,13 @@ def window_messages(
 ) -> WindowResult:
     """Drop oldest conversation turns until the prompt fits ``budget``.
 
-    System messages and the most recent turn are always kept; tool-call/result
-    pairs drop together (a kept suffix never starts with an orphan ``tool``
-    message whose originating call was dropped). ``fits`` is False when even the
-    system messages, tools, and the final message exceed the budget; the caller
-    turns that into a context-overflow error.
+    System messages and the most recent turn are always kept, and every kept
+    message stays where the client sent it. Tool-call/result pairs drop
+    together (a kept suffix never starts with an orphan ``tool`` message whose
+    originating call was dropped; when only results fit, the call comes back
+    with them). ``fits`` is False when even the system messages, tools, and the
+    final turn exceed the budget; the caller turns that into a context-overflow
+    error that reports the size of what is kept.
 
     The estimate reads the wire JSON, so it misses the chat template's own
     tool preamble. When *measure* is given it returns the engine's own token
@@ -109,8 +136,9 @@ def window_messages(
     not a share of the estimate, so no estimate is trusted: *measure* runs
     at least once whenever a conversation remains.
     """
-    system = [m for m in messages if m.get("role") == _SYSTEM_ROLE]
-    convo = [m for m in messages if m.get("role") != _SYSTEM_ROLE]
+    system = [m for m in messages if _is_system(m)]
+    convo_at = [i for i, m in enumerate(messages) if not _is_system(m)]
+    convo = [messages[i] for i in convo_at]
     fixed = sum(_message_tokens(m) for m in system) + _tools_tokens(tools)
 
     if not convo:
@@ -118,22 +146,23 @@ def window_messages(
 
     # Keep conversation messages newest-first while they fit; the most recent is
     # always kept (an empty guard) so the current turn survives.
-    kept_rev: list[dict[str, Any]] = []
+    start = len(convo)
     used = fixed
-    for msg in reversed(convo):
-        cost = _message_tokens(msg)
-        if kept_rev and used + cost > budget:
+    for index in range(len(convo) - 1, -1, -1):
+        cost = _message_tokens(convo[index])
+        if start < len(convo) and used + cost > budget:
             break
-        kept_rev.append(msg)
+        start = index
         used += cost
-    kept = list(reversed(kept_rev))
 
-    kept = _without_orphan_tools(kept)
+    start = _first_whole_unit(convo, start)
 
-    prompt_tokens = fixed + sum(_message_tokens(m) for m in kept)
-    if measure is not None and kept:
-        kept, prompt_tokens = _shrink_to_measured(system, kept, budget, measure)
-        if not kept:
-            prompt_tokens = fixed
-    fits = prompt_tokens <= budget and bool(kept)
-    return WindowResult(system + kept, fits, prompt_tokens, len(convo) - len(kept))
+    prompt_tokens = fixed + sum(_message_tokens(m) for m in convo[start:])
+    if measure is not None:
+        start, prompt_tokens = _shrink_to_measured(messages, convo_at, start, budget, measure)
+    return WindowResult(
+        _assemble(messages, convo_at[start]),
+        prompt_tokens <= budget,
+        prompt_tokens,
+        start,
+    )
