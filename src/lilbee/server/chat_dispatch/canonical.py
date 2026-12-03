@@ -211,15 +211,14 @@ def has_images(req: CanonicalChatRequest) -> bool:
 def strip_images(req: CanonicalChatRequest) -> CanonicalChatRequest:
     """Return *req* without its image blocks, counting them in ``dropped_images``.
 
-    A message that held only images goes with them.
+    A turn that held only images stays, empty, so the turns keep alternating.
     """
     messages: list[CanonicalMessage] = []
     removed = 0
     for msg in req.messages:
         kept: list[ContentBlock] = [b for b in msg.content if not isinstance(b, ImageBlock)]
         removed += len(msg.content) - len(kept)
-        if kept or len(kept) == len(msg.content):
-            messages.append(replace(msg, content=kept))
+        messages.append(replace(msg, content=kept))
     return replace(req, messages=messages, dropped_images=req.dropped_images + removed)
 
 

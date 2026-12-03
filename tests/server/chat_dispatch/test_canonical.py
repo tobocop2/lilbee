@@ -214,7 +214,7 @@ def test_has_images_sees_an_image_block() -> None:
     assert has_images(without) is False
 
 
-def test_strip_images_removes_blocks_counts_them_and_drops_emptied_messages() -> None:
+def test_strip_images_removes_blocks_counts_them_and_keeps_emptied_messages() -> None:
     req = CanonicalChatRequest(
         model="m",
         messages=[
@@ -226,7 +226,7 @@ def test_strip_images_removes_blocks_counts_them_and_drops_emptied_messages() ->
     )
     stripped = strip_images(req)
     assert stripped.dropped_images == 4
-    assert stripped.messages == [_user(TextBlock(text="look")), req.messages[2]]
+    assert stripped.messages == [_user(TextBlock(text="look")), _user(), req.messages[2]]
 
 
 def test_an_image_alone_counts_as_content_for_the_image_only_check() -> None:

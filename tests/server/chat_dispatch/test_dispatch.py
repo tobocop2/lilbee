@@ -1446,7 +1446,7 @@ class TestAdmitImages:
         req = _req(system="be terse", messages=[CanonicalMessage(role="user", content=[_PNG])])
         admitted = admit_images(req, "vendor/model::Q4")
         assert admitted.dropped_images == 1
-        assert admitted.messages == []
+        assert admitted.messages == [CanonicalMessage(role="user", content=[])]
 
     def test_an_image_only_request_to_a_vision_model_is_admitted(self, services_with_model) -> None:
         services_with_model.provider.get_capabilities.return_value = ["completion", "vision"]
@@ -1523,3 +1523,20 @@ class TestImageTokenEstimate:
         # The empty text of an image block adds one separator byte to the count.
         assert IMAGE_TOKEN_ESTIMATE <= one - none <= IMAGE_TOKEN_ESTIMATE + 1
         assert two - one == IMAGE_TOKEN_ESTIMATE + 1
+
+
+def test_an_image_only_turn_to_a_text_model_keeps_the_turns_alternating(
+    services_with_model,
+) -> None:
+    """Dropping the turn would put two assistant turns side by side."""
+    messages = [
+        CanonicalMessage(role="user", content=[TextBlock(text="hi")]),
+        CanonicalMessage(role="assistant", content=[TextBlock(text="hello")]),
+        CanonicalMessage(role="user", content=[_PNG]),
+        CanonicalMessage(role="assistant", content=[TextBlock(text="a picture")]),
+        CanonicalMessage(role="user", content=[TextBlock(text="and?")]),
+    ]
+    admitted = admit_images(_req(messages=messages), "vendor/model::Q4")
+    roles = [m["role"] for m in _provider_messages(admitted)]
+    assert roles == ["user", "assistant", "user", "assistant", "user"]
+    assert _provider_messages(admitted)[2]["content"] == ""
