@@ -2442,6 +2442,35 @@ def test_chat_result_normalizes_when_template_requires_alternation() -> None:
         assert earlier != later
 
 
+def test_chat_result_merges_system_and_opens_on_user_under_alternation() -> None:
+    sent: list[list[dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions" and not _is_probe(request):
+            body = json.loads(request.content)["messages"]
+            sent.append(body)
+            roles = [m["role"] for m in body]
+            if roles.count("system") > 1 or roles[roles.index("system") + 1] != "user":
+                return httpx.Response(500, text=_ALTERNATION_BODY)
+        return _strict_alternation_handler(request)
+
+    client = _unprobed_client(handler)
+    result = client.chat_result(
+        [
+            {"role": "system", "content": "sys A"},
+            {"role": "system", "content": "sys B"},
+            {"role": "assistant", "content": "earlier"},
+            {"role": "user", "content": "q"},
+        ]
+    )
+
+    assert result.text == "ok"
+    assert sent[-1] == [
+        {"role": "system", "content": "sys A\nsys B"},
+        {"role": "user", "content": "Earlier assistant message: earlier\nq"},
+    ]
+
+
 def test_chat_result_keeps_raw_messages_when_template_accepts_tool_exchange() -> None:
     # A lenient template renders the raw exchange, so the probe leaves messages
     # untouched and the tool role survives into the real request.

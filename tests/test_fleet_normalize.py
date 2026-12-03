@@ -5,6 +5,8 @@ from __future__ import annotations
 from itertools import pairwise
 from typing import Any
 
+import pytest
+
 from lilbee.providers.fleet.normalize import to_alternating
 
 _SYSTEM = "system"
@@ -76,7 +78,7 @@ def test_consecutive_assistant_turns_merge() -> None:
     assert out[-1]["content"] == "a1\na2"
 
 
-def test_leading_system_messages_kept_verbatim() -> None:
+def test_consecutive_leading_system_messages_merge_into_one_turn() -> None:
     out = to_alternating(
         [
             {"role": _SYSTEM, "content": "sys A"},
@@ -84,8 +86,38 @@ def test_leading_system_messages_kept_verbatim() -> None:
             {"role": _USER, "content": "hi"},
         ]
     )
-    assert out[0] == {"role": _SYSTEM, "content": "sys A"}
-    assert out[1] == {"role": _SYSTEM, "content": "sys B"}
+    assert out == [
+        {"role": _SYSTEM, "content": "sys A\nsys B"},
+        {"role": _USER, "content": "hi"},
+    ]
+    _assert_strict_alternation(out)
+
+
+def test_leading_assistant_turn_after_system_opens_on_user() -> None:
+    out = to_alternating(
+        [
+            {"role": _SYSTEM, "content": "sys"},
+            {"role": _ASSISTANT, "content": "earlier answer"},
+            {"role": _USER, "content": "q"},
+        ]
+    )
+    assert out == [
+        {"role": _SYSTEM, "content": "sys"},
+        {"role": _USER, "content": "Earlier assistant message: earlier answer\nq"},
+    ]
+    _assert_strict_alternation(out)
+
+
+def test_leading_assistant_turn_without_system_opens_on_user() -> None:
+    out = to_alternating(
+        [
+            {"role": _ASSISTANT, "content": "hello"},
+            {"role": _USER, "content": "q"},
+            {"role": _ASSISTANT, "content": "a"},
+        ]
+    )
+    assert _roles_after_system(out) == [_USER, _ASSISTANT]
+    assert out[0]["content"] == "Earlier assistant message: hello\nq"
     _assert_strict_alternation(out)
 
 
@@ -230,3 +262,73 @@ def test_non_string_tool_arguments_serialized() -> None:
         ]
     )
     assert '{"k": "v"}' in out[-1]["content"]
+
+
+@pytest.mark.parametrize(
+    ("contents", "expected"),
+    [
+        (["", "b"], "b"),
+        (["a", ""], "a"),
+        (["a", "", "c"], "a\nc"),
+    ],
+)
+def test_empty_system_text_adds_no_stray_newline(contents: list[str], expected: str) -> None:
+    messages = [{"role": _SYSTEM, "content": c} for c in contents]
+    out = to_alternating([*messages, {"role": _USER, "content": "hi"}])
+    assert out == [
+        {"role": _SYSTEM, "content": expected},
+        {"role": _USER, "content": "hi"},
+    ]
+
+
+def test_only_empty_system_messages_emit_no_system_turn() -> None:
+    out = to_alternating(
+        [
+            {"role": _SYSTEM, "content": ""},
+            {"role": _SYSTEM, "content": ""},
+            {"role": _USER, "content": "hi"},
+        ]
+    )
+    assert out == [{"role": _USER, "content": "hi"}]
+
+
+def test_several_leading_assistant_messages_fold_into_the_opening_user_turn() -> None:
+    out = to_alternating(
+        [
+            {"role": _SYSTEM, "content": "sys"},
+            {"role": _ASSISTANT, "content": "e1"},
+            {"role": _ASSISTANT, "content": "e2"},
+            {"role": _USER, "content": "q"},
+            {"role": _ASSISTANT, "content": "a"},
+        ]
+    )
+    assert out == [
+        {"role": _SYSTEM, "content": "sys"},
+        {
+            "role": _USER,
+            "content": "Earlier assistant message: e1\nEarlier assistant message: e2\nq",
+        },
+        {"role": _ASSISTANT, "content": "a"},
+    ]
+    _assert_strict_alternation(out)
+
+
+@pytest.mark.parametrize(
+    ("messages", "expected"),
+    [
+        ([], []),
+        (
+            [{"role": _SYSTEM, "content": "only"}],
+            [{"role": _SYSTEM, "content": "only"}],
+        ),
+        (
+            [{"role": _SYSTEM, "content": "a"}, {"role": _SYSTEM, "content": "b"}],
+            [{"role": _SYSTEM, "content": "a\nb"}],
+        ),
+    ],
+    ids=["empty-list", "one-system", "system-only"],
+)
+def test_conversation_without_a_non_system_turn(
+    messages: list[dict[str, Any]], expected: list[dict[str, Any]]
+) -> None:
+    assert to_alternating(messages) == expected

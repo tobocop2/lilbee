@@ -24,6 +24,7 @@ _TOOL_ROLE: Final = "tool"
 # A tool result carried as a user turn is labelled so the model reads it as a
 # result rather than a fresh user instruction.
 _TOOL_RESULT_PREFIX = "Tool result:"
+_EARLIER_ASSISTANT_PREFIX = "Earlier assistant message:"
 # An assistant turn whose only payload was tool_calls becomes a short text note
 # so the turn is non-empty (the templates reject empty content).
 _TOOL_CALL_NOTE_PREFIX = "Calling tool"
@@ -125,24 +126,32 @@ def _append_or_merge(turns: list[ChatMessage], turn: ChatMessage) -> None:
 def to_alternating(messages: Sequence[Mapping[str, Any]]) -> list[ChatMessage]:
     """Rewrite an OpenAI tool conversation into strict user/assistant alternation.
 
-    Keeps any leading system messages verbatim, maps each remaining message to a
-    plain user or assistant turn (``tool`` results become labelled user turns;
-    assistant tool calls become a text note), then merges consecutive same-role
-    turns so the result alternates user/assistant after the system block. Every
-    emitted turn has non-empty content, so a strict-alternation template accepts
-    it.
+    Merges the non-empty leading system messages into one system turn, maps each
+    remaining message to a plain user or assistant turn (``tool`` results become
+    labelled user turns; assistant tool calls become a text note), then merges
+    consecutive same-role turns so the result alternates user/assistant after
+    the system turn. Assistant messages before the first user message become
+    labelled user text, so the first non-system turn is always a user turn.
+    Every emitted turn has non-empty content, so a strict-alternation template
+    accepts it.
     """
-    leading_system: list[ChatMessage] = []
+    system_turns: list[ChatMessage] = []
     index = 0
     while index < len(messages) and messages[index].get("role") == _SYSTEM_ROLE:
-        leading_system.append(
-            {"role": _SYSTEM_ROLE, "content": _content_text(messages[index].get("content"))}
-        )
+        text = _content_text(messages[index].get("content"))
+        if text:
+            _append_or_merge(system_turns, {"role": _SYSTEM_ROLE, "content": text})
         index += 1
 
     turns: list[ChatMessage] = []
+    seen_user = False
     for message in messages[index:]:
         role, text = _to_turn(message)
-        if text:
-            _append_or_merge(turns, {"role": role, "content": text})
-    return leading_system + turns
+        if not text:
+            continue
+        if role == _USER_ROLE:
+            seen_user = True
+        elif not seen_user:
+            role, text = _USER_ROLE, f"{_EARLIER_ASSISTANT_PREFIX} {text}"
+        _append_or_merge(turns, {"role": role, "content": text})
+    return system_turns + turns
