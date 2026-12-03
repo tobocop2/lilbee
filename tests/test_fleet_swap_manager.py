@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import errno
 import itertools
 import json
 import logging
@@ -2034,6 +2035,85 @@ class TestAtomicStateWrite:
         assert replaced == [str(config_path), str(_own_state_path(tmp_path))]
         assert json.loads(_own_state_path(tmp_path).read_text())["pid"] == 4321
         assert [path for path in tmp_path.iterdir() if path.name.endswith(".tmp")] == []
+
+    def _refuse_replace(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        times: int,
+        platform: str,
+        error: OSError | None = None,
+    ) -> tuple[list[float], list[int]]:
+        sleeps: list[float] = []
+        calls: list[int] = []
+        real_replace = os.replace
+        refusal = error or PermissionError(13, "sharing violation")
+
+        def _flaky(src: object, dst: object) -> None:
+            calls.append(1)
+            if len(calls) <= times:
+                raise refusal
+            real_replace(src, dst)
+
+        monkeypatch.setattr(sm.os, "replace", _flaky)
+        monkeypatch.setattr(sm.time, "sleep", sleeps.append)
+        monkeypatch.setattr(sm.sys, "platform", platform)
+        return sleeps, calls
+
+    def test_write_lands_after_transient_windows_refusals(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sleeps, calls = self._refuse_replace(monkeypatch, 2, "win32")
+        target = tmp_path / "state.json"
+        sm._atomic_write(target, "{}")
+        assert target.read_text(encoding="utf-8") == "{}"
+        assert len(calls) == 3
+        assert sleeps == [0.05, 0.05]
+
+    def test_write_lands_on_the_last_allowed_attempt_on_windows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sleeps, calls = self._refuse_replace(monkeypatch, 4, "win32")
+        target = tmp_path / "state.json"
+        sm._atomic_write(target, "{}")
+        assert target.read_text(encoding="utf-8") == "{}"
+        assert len(calls) == 5
+        assert sleeps == [0.05] * 4
+
+    def test_permission_error_surfaces_after_five_attempts_on_windows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sleeps, calls = self._refuse_replace(monkeypatch, 1000, "win32")
+        with pytest.raises(PermissionError, match="sharing violation"):
+            sm._atomic_write(tmp_path / "state.json", "{}")
+        assert len(calls) == 5
+        assert sleeps == [0.05] * 4
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            OSError(errno.ENOSPC, "no space left on device"),
+            FileNotFoundError(errno.ENOENT, "no such file"),
+        ],
+        ids=["disk-full", "missing-file"],
+    )
+    def test_other_os_errors_surface_at_once_on_windows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+    ) -> None:
+        sleeps, calls = self._refuse_replace(monkeypatch, 1000, "win32", error)
+        with pytest.raises(type(error)) as raised:
+            sm._atomic_write(tmp_path / "state.json", "{}")
+        assert raised.value.errno == error.errno
+        assert len(calls) == 1
+        assert sleeps == []
+
+    def test_permission_error_is_not_retried_off_windows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sleeps, calls = self._refuse_replace(monkeypatch, 1000, "linux")
+        with pytest.raises(PermissionError, match="sharing violation"):
+            sm._atomic_write(tmp_path / "state.json", "{}")
+        assert len(calls) == 1
+        assert sleeps == []
 
     def test_half_written_tmp_file_is_invisible_to_the_reap_scan(self, tmp_path: Path) -> None:
         # A live writer's in-flight tmp file must never be parsed as a state
