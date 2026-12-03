@@ -137,18 +137,22 @@ def filter_options(options: dict[str, Any]) -> dict[str, Any]:
     return filtered
 
 
-def aux_options(num_predict: int, **extra: Any) -> dict[str, Any]:
+class InternalOptions(dict[str, Any]):
+    """Options of a call lilbee makes for itself; a user request never builds one."""
+
+
+def aux_options(num_predict: int, **extra: Any) -> InternalOptions:
     """Options for an internal call: a cap sized for its answer, with thinking off.
 
     A thinking model spends a small cap inside <think>, which ``strip_reasoning``
     then deletes whole, so the call returns nothing.
     """
-    return {"num_predict": num_predict, "think": False, **extra}
+    return InternalOptions({"num_predict": num_predict, "think": False, **extra})
 
 
-def is_aux_call(options: dict[str, Any] | None) -> bool:
-    """Whether *options* came from :func:`aux_options`, which alone sets ``think``."""
-    return options is not None and options.get("think") is not None
+def is_internal_call(options: dict[str, Any] | None) -> bool:
+    """Whether *options* mark a call that lilbee makes for itself."""
+    return isinstance(options, InternalOptions)
 
 
 def normalize_generation_options(options: dict[str, Any] | None) -> dict[str, Any]:

@@ -26,7 +26,12 @@ from lilbee.data.store import (
     SearchChunk,
     Store,
 )
-from lilbee.providers.base import ChosenSeed, LLMProvider, StructuredOutputRefusedError
+from lilbee.providers.base import (
+    ChosenSeed,
+    InternalOptions,
+    LLMProvider,
+    StructuredOutputRefusedError,
+)
 from lilbee.retrieval.reasoning import strip_reasoning
 from lilbee.wiki.citations import (
     ParsedCitation,
@@ -404,7 +409,7 @@ def request_wiki_text(
     *response_format* it was sent.
     """
     messages = build_wiki_messages(prompt, provider, config)
-    options = wiki_generation_options(config)
+    options = InternalOptions(wiki_generation_options(config))
     if response_format is not None:
         options["response_format"] = response_format
     try:

@@ -43,7 +43,7 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
     byte_token_estimate,
-    is_aux_call,
+    is_internal_call,
     ocr_page_text,
     prompt_token_budget,
 )
@@ -3097,7 +3097,7 @@ class FleetProvider:
             # honors the same generation settings; a raw passthrough would drop
             # num_predict and leak the load-only num_ctx.
             server_options = chat_options_to_kwargs(options) or None
-            internal = is_aux_call(options)
+            internal = is_internal_call(options)
             if stream:
                 # The first frame is pulled eagerly so a dead proxy fails inside
                 # _with_rediscover; a failure past the first frame surfaces to the
@@ -3148,7 +3148,7 @@ class FleetProvider:
                 messages, tools, options, model or str(active_config().chat_model), tool_choice
             )
             server_options = chat_options_to_kwargs(options) or None
-            internal = is_aux_call(options)
+            internal = is_internal_call(options)
             return self._with_rediscover(
                 lambda: _call_reserved(
                     self._live_pool(WorkerRole.CHAT),
