@@ -6775,9 +6775,7 @@ class TestChatProjector:
         snapshot = repo / "snapshots" / "abc"
         snapshot.mkdir(parents=True)
         (snapshot / "mmproj-F16.gguf").write_bytes(b"y" * 64)
-        monkeypatch.setattr(
-            "lilbee.providers.engine_params.resolve_model_path", lambda _r: folder
-        )
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: folder)
         assert planning_mod.chat_mmproj("ref") is None
 
     def test_a_projector_of_another_repository_is_never_taken(self, tmp_path, monkeypatch) -> None:
