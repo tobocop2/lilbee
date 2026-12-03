@@ -235,14 +235,16 @@ class TestCode:
             if p.is_file()
         )
         at_base, at_later = f"owner__name-1.0-{base[:8]}", f"owner__name-1.0-{later[:8]}"
-        assert staged == [
-            f"{at_base}/pkg/mod.py",
-            f"{at_base}/pkg/mod.pyi",
-            f"{at_base}/read_me.rst",
-            f"{at_later}/pkg/mod.py",
-            f"{at_later}/pkg/new.py",
-            f"{at_later}/read_me.rst",
-        ]
+        assert staged == sorted(
+            [
+                f"{at_base}/pkg/mod.py",
+                f"{at_base}/pkg/mod.pyi",
+                f"{at_base}/read_me.rst",
+                f"{at_later}/pkg/mod.py",
+                f"{at_later}/pkg/new.py",
+                f"{at_later}/read_me.rst",
+            ]
+        )
         assert _lines(tmp_path / "out", "queries.tsv") == [
             "i1\tThe bug report text",
             "i7\tThe bug report text",
@@ -473,9 +475,10 @@ class TestArxivFetch:
         assert len(urls) == 2 and sleeps == []
 
     def test_another_http_error_is_raised_at_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        urls, _ = self._serve(monkeypatch, [_http_error(403)])
-        with pytest.raises(urllib.error.HTTPError):
+        urls, _ = self._serve(monkeypatch, [_http_error(403)] * tool.ARXIV_TRIES)
+        with pytest.raises(urllib.error.HTTPError) as caught:
             tool.fetch_arxiv_pdf("1.1")
+        assert caught.value.code == 403
         assert len(urls) == 1
 
     def test_evidence_kinds(self) -> None:
@@ -713,6 +716,7 @@ class TestNotes:
         assert f"notes: 6 files, 3 queries, 4 qrels in {tmp_path}" in printed
         assert f"Copy the contents of {tmp_path / 'staged'}/ into the documents folder" in printed
         assert "then run `lilbee sync`" in printed
+        assert "Do not `lilbee add` the staged folder" in printed
 
     def test_a_query_id_in_two_sets_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
