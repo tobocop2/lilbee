@@ -26,7 +26,6 @@ from lilbee.server.chat_dispatch.canonical import (
     ToolUseBlock,
 )
 
-
 _PNG_DATA = "aGVsbG8="
 _PNG_BLOCK = {
     "type": "image",

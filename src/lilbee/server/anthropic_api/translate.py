@@ -235,9 +235,7 @@ def _image_from_block(block: ImageBlockParam | UnknownBlockParam) -> ImageBlock:
             'Send the image as base64 with source type "base64"; the server does not fetch URLs.'
         )
     if kind != "base64":
-        raise ValueError(
-            f'Image source type {kind!r} is not supported. Send source type "base64".'
-        )
+        raise ValueError(f'Image source type {kind!r} is not supported. Send source type "base64".')
     return image_block(source.get("media_type"), source.get("data"))
 
 

@@ -433,9 +433,12 @@ def test_an_image_part_costs_the_fixed_estimate_whatever_its_bytes() -> None:
     small = _message_tokens(_image_message(10))
     big = _message_tokens(_image_message(3_000_000))
     assert small == big
-    assert big == CHAT_MESSAGE_OVERHEAD_TOKENS + estimate_tokens(
-        json.dumps({"type": "text", "text": "abc"})
-    ) + IMAGE_TOKEN_ESTIMATE
+    assert (
+        big
+        == CHAT_MESSAGE_OVERHEAD_TOKENS
+        + estimate_tokens(json.dumps({"type": "text", "text": "abc"}))
+        + IMAGE_TOKEN_ESTIMATE
+    )
 
 
 def test_a_turn_holding_a_large_image_fits_a_small_budget() -> None:

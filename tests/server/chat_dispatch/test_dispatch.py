@@ -1401,9 +1401,7 @@ class TestAdmitImages:
             assert admit_images(req, "vendor/model::Q4") is req
         assert "image" not in caplog.text
 
-    def test_a_text_model_loses_the_images_and_logs_once(
-        self, services_with_model, caplog
-    ) -> None:
+    def test_a_text_model_loses_the_images_and_logs_once(self, services_with_model, caplog) -> None:
         services_with_model.provider.get_capabilities.return_value = ["completion"]
         with caplog.at_level("WARNING"):
             admitted = admit_images(_image_req(), "vendor/model::Q4")
@@ -1450,9 +1448,7 @@ class TestAdmitImages:
         assert admitted.dropped_images == 1
         assert admitted.messages == []
 
-    def test_an_image_only_request_to_a_vision_model_is_admitted(
-        self, services_with_model
-    ) -> None:
+    def test_an_image_only_request_to_a_vision_model_is_admitted(self, services_with_model) -> None:
         services_with_model.provider.get_capabilities.return_value = ["completion", "vision"]
         req = _req(messages=[CanonicalMessage(role="user", content=[_PNG])])
         assert admit_images(req, "vendor/model::Q4") is req

@@ -3768,9 +3768,7 @@ class TestChatVisionCapability:
         provider = self._provider(monkeypatch, None, [])
         assert provider.get_capabilities(self._REF) == ["completion"]
 
-    def test_a_model_other_than_the_configured_chat_model_starts_nothing(
-        self, monkeypatch
-    ) -> None:
+    def test_a_model_other_than_the_configured_chat_model_starts_nothing(self, monkeypatch) -> None:
         ensured: list[bool] = []
         provider = self._provider(monkeypatch, ["--mmproj", "p"], ensured)
         assert provider.get_capabilities("org/repo/other.gguf") == ["completion"]

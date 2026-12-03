@@ -1108,9 +1108,7 @@ class TestCountTokens:
         self, services_with_chat_model, _auth_token
     ):
         services_with_chat_model.provider.get_capabilities.return_value = ["completion", "vision"]
-        services_with_chat_model.provider.count_chat_prompt_tokens.side_effect = (
-            NotImplementedError
-        )
+        services_with_chat_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError
         body = _count_body(messages=[{"role": "user", "content": [_IMAGE]}])
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(COUNT_PATH, json=body, headers=_h())

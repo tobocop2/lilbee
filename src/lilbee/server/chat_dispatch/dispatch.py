@@ -14,10 +14,10 @@ from lilbee.app.services import get_services
 from lilbee.core.config import cfg
 from lilbee.providers.base import (
     IMAGE_TOKEN_ESTIMATE,
+    VISION_CAPABILITY,
     ChatResult,
     ChatStreamItem,
     FinishReason,
-    VISION_CAPABILITY,
     ProviderError,
     ProviderErrorKind,
     StreamFinish,

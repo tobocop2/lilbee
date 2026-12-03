@@ -238,3 +238,24 @@ def test_an_image_only_request_after_the_drop_is_refused() -> None:
     req = strip_images(CanonicalChatRequest(model="m", messages=[_user(_PNG)]))
     with pytest.raises(ValueError, match="holds only image content"):
         require_content_beside_images(req)
+
+
+def test_a_tool_result_with_text_counts_as_content_beside_dropped_images() -> None:
+    result = ToolResultBlock(tool_use_id="t1", content=[TextBlock(text="42")])
+    req = CanonicalChatRequest(
+        model="m",
+        messages=[CanonicalMessage(role="tool", content=[result])],
+        dropped_images=1,
+    )
+    assert require_content_beside_images(req) is req
+
+
+def test_a_tool_result_with_no_content_is_not_content_beside_dropped_images() -> None:
+    result = ToolResultBlock(tool_use_id="t1", content=[])
+    req = CanonicalChatRequest(
+        model="m",
+        messages=[CanonicalMessage(role="tool", content=[result])],
+        dropped_images=1,
+    )
+    with pytest.raises(ValueError, match="holds only image content"):
+        require_content_beside_images(req)
