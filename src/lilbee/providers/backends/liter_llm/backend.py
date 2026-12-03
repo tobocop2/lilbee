@@ -87,6 +87,29 @@ def _close_chunk_stream(stream: Any) -> None:
         log.debug("Closing the chat stream failed", exc_info=True)
 
 
+class _OpenStream:
+    """Chunk iterator that owns the SDK stream and closes it when it ends, fails or is closed."""
+
+    def __init__(self, chunks: Generator[StreamChunk], stream: Any) -> None:
+        self._chunks = chunks
+        self._stream = stream
+
+    def __iter__(self) -> _OpenStream:
+        return self
+
+    def __next__(self) -> StreamChunk:
+        try:
+            return next(self._chunks)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the chunk generator and the SDK stream, whether or not iteration began."""
+        self._chunks.close()
+        _close_chunk_stream(self._stream)
+
+
 class LiterLlmBackend:
     """``LlmSdkBackend`` adapter backed by the ``liter-llm`` SDK."""
 
@@ -201,7 +224,8 @@ class LiterLlmBackend:
                 preset=preset,
                 schema_requested=asks_for_schema(request.options),
             ) from exc
-        return self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
+        chunks = self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
+        return _OpenStream(chunks, stream)
 
     @staticmethod
     def _stream_chunks(
@@ -211,8 +235,7 @@ class LiterLlmBackend:
 
         Exceptions raised mid-iteration are classified into ``ProviderError``
         so the semantic layer sees a consistent error type regardless of
-        where the SDK failed. The SDK stream closes when this generator ends,
-        fails or is closed early.
+        where the SDK failed.
         """
         chunk = first
         inliner = ThinkInliner(enabled=inline)
@@ -242,8 +265,6 @@ class LiterLlmBackend:
                 yield StreamChunk(content=tail)
         except Exception as exc:
             raise _provider_error(_CHAT_FAILED, exc, model, preset=preset) from exc
-        finally:
-            _close_chunk_stream(stream)
 
     def embed(self, request: EmbeddingRequest) -> EmbeddingResult:
         """Embed inputs through ``liter_llm.embed``."""

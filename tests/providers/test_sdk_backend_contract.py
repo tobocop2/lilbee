@@ -388,6 +388,15 @@ class TestCompleteStream:
         stream.close()
         assert (len(sdk.streams), sdk.stream_closes) == (1, 1)
 
+    def test_closes_the_sdk_stream_when_the_consumer_closes_before_reading(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        sdk.stream_chunks = [fakes.chunk("a"), fakes.chunk("b")]
+        stream = backend.complete_stream(_completion_request())
+        assert sdk.stream_closes == 0
+        stream.close()
+        assert (len(sdk.streams), sdk.stream_closes) == (1, 1)
+
     def test_closes_the_sdk_stream_and_raises_when_a_chunk_cannot_be_read(
         self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
     ) -> None:
