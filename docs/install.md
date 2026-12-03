@@ -123,8 +123,10 @@ In a source checkout, `uv sync` installs the normal lancedb wheel on Linux and r
 
 ```bash
 uv pip install --reinstall --no-deps --default-index https://lilbee.sh/compat/ \
-  "lancedb==$(uv pip show lancedb | awk '/^Version:/ {print $2}')+compat"
+  "lancedb==$(uv pip show lancedb | awk '/^Version:/ {sub(/\+compat$/, "", $2); print $2}')+compat"
 ```
+
+The command is safe to run twice.
 
 Start lilbee with `uv run --no-sync lilbee`. Plain `uv run` syncs first and replaces the compat wheel again.
 
