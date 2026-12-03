@@ -3223,7 +3223,9 @@ class TestRouterHoldsItsBuilds:
             self._stop_router(mgr)
 
 
-_posix_only = pytest.mark.skipif(sys.platform == "win32", reason="runs a shell script as the router")
+_posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake router is a symlink to the interpreter"
+)
 
 
 def _dead_pid() -> int:
