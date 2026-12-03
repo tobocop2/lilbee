@@ -13,7 +13,7 @@ under ``staged/``, which is the ``source`` that ``lilbee --json search`` reports
 id that ``tools/msmarco_run.py --queries --qrels`` reads. ``<root>/cache`` holds the
 downloads and stays out of the knowledge base.
 
-    code             SWE-bench Lite: three repository checkouts, a bug report is the query
+    code             SWE-bench Lite: repositories at each issue base commit, a bug report is the query
     papers           QASPER: arXiv PDFs, a question is the query, its own paper is the answer
     scanned          ViDoRe V3 pages as image-only PDFs among UCSF scans, human queries
     scanned-badtext  the same pages with a wrong hidden text layer
@@ -25,6 +25,7 @@ downloads and stays out of the knowledge base.
 from __future__ import annotations
 
 import argparse
+import http.client
 import io
 import json
 import random
@@ -67,6 +68,8 @@ NOTES_DEV_SET = ("dev", "msmarco-document/dev")
 USER_AGENT = "profile-stage/1 (research data staging)"
 TIMEOUT_S = 120
 DOWNLOAD_TRIES = 3
+ARXIV_TRIES = 5
+ARXIV_BACKOFF_S = 5.0
 SCAN_DPI = 200
 GARBLE_RATE = 0.4
 HIDDEN_FONT = "Helvetica"
@@ -179,13 +182,45 @@ def cached_download(url: str, cache: Path) -> Path:
 
 
 def fetch_arxiv_pdf(paper_id: str) -> bytes | None:
-    """The arXiv PDF of *paper_id*, or None when arXiv does not serve one."""
-    try:
-        with open_url(ARXIV_PDF_URL.format(paper_id=paper_id)) as response:
-            data: bytes = response.read()
-    except (urllib.error.URLError, TimeoutError):
-        return None
-    return data if data.startswith(b"%PDF") else None
+    """The arXiv PDF of *paper_id*, or None when arXiv has no PDF for it.
+
+    HTTP 429, a server error and a dropped connection are retried with a growing
+    wait. If they last, the error is raised: a limit must not read as "no PDF".
+    """
+    url = ARXIV_PDF_URL.format(paper_id=paper_id)
+    for attempt in range(1, ARXIV_TRIES + 1):
+        try:
+            with open_url(url) as response:
+                data: bytes = response.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            if exc.code != 429 and exc.code < 500:
+                raise
+            if attempt == ARXIV_TRIES:
+                raise
+        except (OSError, http.client.HTTPException):
+            if attempt == ARXIV_TRIES:
+                raise
+        else:
+            return data if data.startswith(b"%PDF") else None
+        time.sleep(ARXIV_BACKOFF_S * 2 ** (attempt - 1))
+    raise AssertionError("unreachable")
+
+
+def cached_arxiv_pdf(ctx: Context, paper_id: str) -> bytes | None:
+    """The arXiv PDF of *paper_id*, from the cache when an earlier run fetched it."""
+    path = ctx.cache / "arxiv" / f"{paper_id}.pdf"
+    if path.exists():
+        return path.read_bytes()
+    time.sleep(ctx.opts.pause_s)
+    data = fetch_arxiv_pdf(paper_id)
+    if data is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        part.write_bytes(data)
+        part.replace(path)
+    return data
 
 
 def hf_files(repo: str) -> list[str]:
@@ -287,20 +322,20 @@ def archive_files(clone: Path, commit: str) -> Iterator[tuple[str, bytes]]:
                 yield safe_name(member.name), handle.read()
 
 
-def checkout_label(repo: str, version: str) -> str:
-    """The folder of one checkout, such as ``matplotlib__matplotlib-3.5``."""
-    return f"{repo.replace('/', '__')}-{version}"
+def checkout_label(repo: str, version: str, commit: str) -> str:
+    """The folder of one checkout, such as ``matplotlib__matplotlib-3.5-1a2b3c4d``."""
+    return f"{repo.replace('/', '__')}-{version}-{commit[:8]}"
 
 
 def load_code(ctx: Context) -> Judgments:
-    """SWE-bench Lite instances of three repositories, each repository at its setup commit."""
+    """SWE-bench Lite instances of three repositories, each at its issue's base commit."""
     path = hf_download(SWE_LITE_REPO, SWE_LITE_FILE, ctx.cache)
     rows = [row for row in parquet_rows(path) if row["repo"] in CODE_REPOS]
     checkouts: dict[tuple[str, str, str], set[str]] = {}
     for repo, version, commit in sorted(
-        {(r["repo"], r["version"], r["environment_setup_commit"]) for r in rows}
+        {(r["repo"], r["version"], r["base_commit"]) for r in rows}
     ):
-        label = checkout_label(repo, version)
+        label = checkout_label(repo, version, commit)
         files: set[str] = set()
         for name, data in archive_files(clone_repo(ctx, repo), commit):
             ctx.write(f"{label}/{name}", data)
@@ -311,10 +346,10 @@ def load_code(ctx: Context) -> Judgments:
     strata: dict[str, str] = {}
     for row in rows:
         gold = gold_files(row["patch"])
-        key = (row["repo"], row["version"], row["environment_setup_commit"])
+        key = (row["repo"], row["version"], row["base_commit"])
         if not gold or not all(name in checkouts[key] for name in gold):
             continue
-        label = checkout_label(row["repo"], row["version"])
+        label = checkout_label(*key)
         queries.append(Query(row["instance_id"], collapse(row["problem_statement"])))
         qrels.extend(Qrel(row["instance_id"], f"{label}/{name}", 1) for name in gold)
         strata[row["instance_id"]] = row["repo"]
@@ -385,8 +420,7 @@ def load_papers(ctx: Context) -> Judgments:
     for paper_id in ids:
         if len(kept) >= ctx.opts.max_papers:
             break
-        time.sleep(ctx.opts.pause_s)
-        data = fetch_arxiv_pdf(paper_id)
+        data = cached_arxiv_pdf(ctx, paper_id)
         if data is not None:
             ctx.write(f"{paper_id}.pdf", data)
             kept.add(paper_id)

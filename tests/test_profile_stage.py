@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import email.message
+import http.client
 import importlib.util
 import io
 import os
 import random
 import subprocess
 import tarfile
+import urllib.error
 from collections import namedtuple
 from pathlib import Path
 from types import ModuleType
@@ -192,25 +195,34 @@ class TestCode:
         (remote / "read me.rst").write_text("docs\n", encoding="utf-8")
         _git(remote, "add", "pkg/mod.py", "pkg/mod.pyi", "read me.rst")
         _git(remote, "commit", "--quiet", "-m", "first")
-        commit = _git(remote, "rev-parse", "HEAD")
+        base = _git(remote, "rev-parse", "HEAD")
+        _git(remote, "rm", "--quiet", "pkg/mod.pyi")
+        (remote / "pkg/new.py").write_text("y = 2\n", encoding="utf-8")
+        _git(remote, "add", "pkg/new.py")
+        _git(remote, "commit", "--quiet", "-m", "later")
+        later = _git(remote, "rev-parse", "HEAD")
 
-        def row(instance: str, repo: str, patch_file: str) -> dict[str, str]:
+        def row(instance: str, repo: str, base_commit: str, *patch_files: str) -> dict[str, str]:
             return {
                 "instance_id": instance,
                 "repo": repo,
                 "version": "1.0",
-                "environment_setup_commit": commit,
+                "base_commit": base_commit,
+                "environment_setup_commit": later,
                 "problem_statement": "The bug\n\treport  text",
-                "patch": f"diff --git a/{patch_file} b/{patch_file}\n--- a/{patch_file}\n",
+                "patch": "".join(f"diff --git a/{n} b/{n}\n--- a/{n}\n" for n in patch_files),
             }
 
         table = _write_parquet(
             tmp_path / "lite.parquet",
             [
-                row("i1", "owner/name", "pkg/mod.py"),
-                row("i2", "owner/name", "pkg/missing.py"),
-                row("i3", "other/repo", "pkg/mod.py"),
-                {**row("i4", "owner/name", "read me.rst"), "patch": "no diff header"},
+                row("i1", "owner/name", base, "pkg/mod.py"),
+                row("i2", "owner/name", base, "pkg/missing.py"),
+                row("i3", "other/repo", base, "pkg/mod.py"),
+                {**row("i4", "owner/name", base, "read me.rst"), "patch": "no diff header"},
+                row("i5", "owner/name", base, "pkg/new.py"),
+                row("i6", "owner/name", base, "pkg/mod.py", "pkg/missing.py"),
+                row("i7", "owner/name", later, "pkg/new.py"),
             ],
         )
         monkeypatch.setattr(tool, "CODE_REPOS", ("owner/name",))
@@ -222,14 +234,24 @@ class TestCode:
             for p in (tmp_path / "out/staged").rglob("*")
             if p.is_file()
         )
+        at_base, at_later = f"owner__name-1.0-{base[:8]}", f"owner__name-1.0-{later[:8]}"
         assert staged == [
-            "owner__name-1.0/pkg/mod.py",
-            "owner__name-1.0/pkg/mod.pyi",
-            "owner__name-1.0/read_me.rst",
+            f"{at_base}/pkg/mod.py",
+            f"{at_base}/pkg/mod.pyi",
+            f"{at_base}/read_me.rst",
+            f"{at_later}/pkg/mod.py",
+            f"{at_later}/pkg/new.py",
+            f"{at_later}/read_me.rst",
         ]
-        assert _lines(tmp_path / "out", "queries.tsv") == ["i1\tThe bug report text"]
-        assert _lines(tmp_path / "out", "qrels.tsv") == ["i1 0 owner__name-1.0/pkg/mod.py 1"]
-        assert _lines(tmp_path / "out", "strata.tsv") == ["i1\towner/name"]
+        assert _lines(tmp_path / "out", "queries.tsv") == [
+            "i1\tThe bug report text",
+            "i7\tThe bug report text",
+        ]
+        assert _lines(tmp_path / "out", "qrels.tsv") == [
+            f"i1 0 {at_base}/pkg/mod.py 1",
+            f"i7 0 {at_later}/pkg/new.py 1",
+        ]
+        assert _lines(tmp_path / "out", "strata.tsv") == ["i1\towner/name", "i7\towner/name"]
 
     def test_a_commit_that_is_not_a_full_id_is_refused_before_git_runs(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -311,6 +333,150 @@ class TestPapers:
         self._patch(monkeypatch, {"1.1"})
         tool.stage(tool.Corpus.PAPERS, tmp_path, _options(max_papers=1))
         assert len(list((tmp_path / "staged").iterdir())) == 1
+
+    def test_the_paper_order_is_the_seeded_shuffle(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        many = {f"{n}.1": _paper((f"q{n}", "what?", ["a sentence"], False)) for n in range(30)}
+        monkeypatch.setattr(tool, "qasper_papers", lambda cache: many)
+        order: list[str] = []
+
+        def fetch(paper_id: str) -> bytes:
+            order.append(paper_id)
+            return b"%PDF-"
+
+        monkeypatch.setattr(tool, "fetch_arxiv_pdf", fetch)
+        tool.stage(tool.Corpus.PAPERS, tmp_path / "a", _options(seed=7, max_papers=5))
+        expected = sorted(many)
+        random.Random(7).shuffle(expected)
+        assert order == expected[:5]
+        order.clear()
+        tool.stage(tool.Corpus.PAPERS, tmp_path / "b", _options(seed=8, max_papers=5))
+        other = sorted(many)
+        random.Random(8).shuffle(other)
+        assert order == other[:5]
+        assert other[:5] != expected[:5]
+
+    def test_a_rate_limited_or_broken_fetch_stops_the_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(tool, "qasper_papers", lambda cache: PAPERS)
+
+        def fetch(paper_id: str) -> bytes:
+            raise ConnectionResetError("reset")
+
+        monkeypatch.setattr(tool, "fetch_arxiv_pdf", fetch)
+        with pytest.raises(ConnectionResetError):
+            tool.stage(tool.Corpus.PAPERS, tmp_path, _options())
+
+    def test_a_fetched_pdf_is_cached_so_a_rerun_skips_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(tool, "qasper_papers", lambda cache: PAPERS)
+        calls: list[str] = []
+
+        def fetch(paper_id: str) -> bytes | None:
+            calls.append(paper_id)
+            return None if paper_id == "3.3" else b"%PDF-" + paper_id.encode()
+
+        monkeypatch.setattr(tool, "fetch_arxiv_pdf", fetch)
+        tool.stage(tool.Corpus.PAPERS, tmp_path, _options())
+        first = sorted(calls)
+        calls.clear()
+        tool.stage(tool.Corpus.PAPERS, tmp_path, _options())
+        assert calls == ["3.3"]
+        assert sorted(first) == ["1.1", "2.2", "3.3"]
+        assert (tmp_path / "staged/1.1.pdf").read_bytes() == b"%PDF-1.1"
+        assert (tmp_path / "staged/2.2.pdf").read_bytes() == b"%PDF-2.2"
+
+
+class _Reply:
+    def __init__(self, body: bytes | Exception) -> None:
+        self.body = body
+
+    def __enter__(self) -> _Reply:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        if isinstance(self.body, Exception):
+            raise self.body
+        return self.body
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        "https://arxiv.org/pdf/1.1", code, "x", email.message.Message(), io.BytesIO(b"")
+    )
+
+
+class TestArxivFetch:
+    def _serve(
+        self, monkeypatch: pytest.MonkeyPatch, replies: list[Any]
+    ) -> tuple[list[str], list[float]]:
+        urls: list[str] = []
+        sleeps: list[float] = []
+
+        def open_url(url: str) -> _Reply:
+            urls.append(url)
+            reply = replies[len(urls) - 1]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        monkeypatch.setattr(tool, "open_url", open_url)
+        monkeypatch.setattr(tool.time, "sleep", sleeps.append)
+        return urls, sleeps
+
+    def test_a_rate_limit_and_an_overload_are_retried_with_growing_waits(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        urls, sleeps = self._serve(
+            monkeypatch, [_http_error(429), _http_error(503), _Reply(b"%PDF-ok")]
+        )
+        assert tool.fetch_arxiv_pdf("1.1") == b"%PDF-ok"
+        assert urls == ["https://arxiv.org/pdf/1.1"] * 3
+        assert len(sleeps) == 2 and 0 < sleeps[0] < sleeps[1]
+
+    def test_a_connection_reset_while_opening_or_reading_is_retried(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        urls, _ = self._serve(
+            monkeypatch,
+            [
+                ConnectionResetError("reset"),
+                _Reply(http.client.IncompleteRead(b"%PD")),
+                _Reply(ConnectionResetError("reset")),
+                _Reply(b"%PDF-ok"),
+            ],
+        )
+        assert tool.fetch_arxiv_pdf("1.1") == b"%PDF-ok"
+        assert len(urls) == 4
+
+    def test_a_failure_that_lasts_is_raised_not_read_as_no_pdf(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        urls, _ = self._serve(monkeypatch, [_http_error(429)] * tool.ARXIV_TRIES)
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            tool.fetch_arxiv_pdf("1.1")
+        assert caught.value.code == 429
+        assert len(urls) == tool.ARXIV_TRIES
+
+    def test_a_missing_paper_and_a_page_that_is_not_a_pdf_are_no_pdf(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        urls, sleeps = self._serve(monkeypatch, [_http_error(404), _Reply(b"<html>")])
+        assert tool.fetch_arxiv_pdf("1.1") is None
+        assert tool.fetch_arxiv_pdf("1.1") is None
+        assert len(urls) == 2 and sleeps == []
+
+    def test_another_http_error_is_raised_at_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        urls, _ = self._serve(monkeypatch, [_http_error(403)])
+        with pytest.raises(urllib.error.HTTPError):
+            tool.fetch_arxiv_pdf("1.1")
+        assert len(urls) == 1
 
     def test_evidence_kinds(self) -> None:
         assert tool.evidence_kind("plain") == "text"
@@ -433,6 +599,47 @@ class TestScanned:
         assert b"text of page 1" not in page
         assert b"3 Tr" not in (out / "staged/ucsf/abcd0001-p3.pdf").read_bytes()
         assert _lines(out, "qrels.tsv") == ["0 0 book/p0002.pdf 2", "3 0 book/p0004.pdf 1"]
+
+    def _tree(self, root: Path) -> dict[str, bytes]:
+        return {
+            p.relative_to(root).as_posix(): p.read_bytes()
+            for p in sorted((root / "staged").rglob("*.pdf"))
+        }
+
+    def test_two_runs_with_one_seed_stage_identical_bytes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._patch(monkeypatch, tmp_path)
+        for name in ("a", "b"):
+            tool.stage(tool.Corpus.SCANNED_BADTEXT, tmp_path / name, _options(seed=5, max_pages=3))
+        assert self._tree(tmp_path / "a") == self._tree(tmp_path / "b")
+
+    def test_another_seed_garbles_the_pages_another_way(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._patch(monkeypatch, tmp_path)
+        for name, seed in (("a", 5), ("b", 6)):
+            tool.stage(
+                tool.Corpus.SCANNED_BADTEXT, tmp_path / name, _options(seed=seed, max_pages=3)
+            )
+        assert self._tree(tmp_path / "a") != self._tree(tmp_path / "b")
+
+    def test_the_page_seed_is_the_run_seed_and_the_page_id(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._patch(monkeypatch, tmp_path)
+        seen: list[str] = []
+        real = tool.garble
+
+        def spy(text: str, rng: random.Random) -> str:
+            seen.append(text)
+            expected = random.Random(f"5:{text.rsplit(' ', 1)[-1]}")
+            assert rng.getstate() == expected.getstate()
+            return real(text, rng)
+
+        monkeypatch.setattr(tool, "garble", spy)
+        tool.stage(tool.Corpus.SCANNED_BADTEXT, tmp_path / "a", _options(seed=5, max_pages=3))
+        assert sorted(seen) == ["text of page 0", "text of page 1", "text of page 3"]
 
     def test_relevant_pages_stay_when_they_exceed_the_page_limit(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
