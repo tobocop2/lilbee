@@ -36,6 +36,7 @@ _PERMANENT = (
     ProviderErrorKind.MISSING_LIBRARY,
     ProviderErrorKind.CPU_UNSUPPORTED,
     ProviderErrorKind.MODEL_FILE_BROKEN,
+    ProviderErrorKind.UNSUPPORTED_ARCHITECTURE,
 )
 _COMPLETIONS_BODY = {"model": "m", "messages": [{"role": "user", "content": "x"}]}
 

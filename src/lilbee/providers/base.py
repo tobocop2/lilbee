@@ -186,6 +186,7 @@ class ProviderErrorKind(StrEnum):
     PORT_CONFLICT = "port_conflict"
     MODEL_FILE_BROKEN = "model_file_broken"
     CPU_UNSUPPORTED = "cpu_unsupported"
+    UNSUPPORTED_ARCHITECTURE = "unsupported_architecture"
     MISSING_LIBRARY = "missing_library"
     STARTING = "starting"
     # The engine did not finish starting within the waits: not retried, not rebuilt.

@@ -2167,11 +2167,11 @@ _LOAD_FAILURE_TAIL = "\n".join(
 )
 
 
-def test_raise_for_status_load_failure_message_is_plain_and_the_log_keeps_the_dump(
+def test_raise_for_status_unsupported_architecture_says_so_and_the_log_keeps_the_dump(
     monkeypatch, caplog
 ) -> None:
-    # An unfamiliar death shows two facts lilbee knows (the engine stopped, the HTTP
-    # status) and none of the engine's own text; the full output goes to the log.
+    # The death shows the model and the architecture, and none of the engine's own
+    # text or a status; the full output goes to the log.
     import lilbee.providers.fleet.client as client_mod
     from lilbee.providers.base import ProviderErrorKind
 
@@ -2188,12 +2188,88 @@ def test_raise_for_status_load_failure_message_is_plain_and_the_log_keeps_the_du
     monkeypatch.setattr(client_mod.httpx, "stream", lambda method, url, timeout: _Stream())
     with caplog.at_level("WARNING"), pytest.raises(ProviderError) as excinfo:
         _raise_for_status(_premature_exit_response())
-    assert (
-        str(excinfo.value) == "The engine for the model stopped before it could answer (HTTP 500)."
+    assert str(excinfo.value) == (
+        "The engine cannot load the model: it uses the architecture 'gemma4-assistant', "
+        "which this lilbee build does not support. Choose another model or update lilbee."
     )
-    assert excinfo.value.kind is ProviderErrorKind.CONNECTION
+    assert excinfo.value.kind is ProviderErrorKind.UNSUPPORTED_ARCHITECTURE
     assert "llama_model_loader" in caplog.text
     assert "unknown model architecture" in caplog.text
+
+
+def test_an_unsupported_architecture_message_names_the_model_and_the_architecture() -> None:
+    from pathlib import Path
+
+    from lilbee.providers.base import ProviderErrorKind
+    from lilbee.providers.fleet.client import _upstream_death_message
+
+    text = _upstream_death_message(
+        ProviderErrorKind.UNSUPPORTED_ARCHITECTURE,
+        500,
+        "o/r/m.gguf",
+        Path("/data/logs/engine.log"),
+        _LOAD_FAILURE_TAIL,
+    )
+    assert text == (
+        "The engine cannot load o/r/m.gguf: it uses the architecture 'gemma4-assistant', "
+        "which this lilbee build does not support. Choose another model or update lilbee."
+    )
+    assert "HTTP" not in text
+    assert "engine.log" not in text
+
+
+def test_an_unsupported_architecture_kind_without_the_line_keeps_the_generic_message() -> None:
+    from lilbee.providers.base import ProviderErrorKind
+    from lilbee.providers.fleet.client import _upstream_death_message
+
+    text = _upstream_death_message(ProviderErrorKind.UNSUPPORTED_ARCHITECTURE, 500, None, None, "")
+    assert text == "The engine for the model stopped before it could answer (HTTP 500)."
+
+
+def test_classify_unsupported_architecture_line() -> None:
+    from lilbee.providers.base import ProviderErrorKind
+    from lilbee.providers.fleet.client import classify_upstream_death, unsupported_architecture
+
+    assert classify_upstream_death(_LOAD_FAILURE_TAIL) is ProviderErrorKind.UNSUPPORTED_ARCHITECTURE
+    assert unsupported_architecture(_LOAD_FAILURE_TAIL) == "gemma4-assistant"
+
+
+@pytest.mark.parametrize("architecture", ["Qwen35MoE", "mamba2-hybrid.v3", "x_y-9"])
+def test_the_architecture_name_keeps_its_case_and_its_punctuation(architecture: str) -> None:
+    from lilbee.providers.fleet.client import unsupported_architecture
+
+    tail = f"error loading model: unknown model architecture: '{architecture}'"
+    assert unsupported_architecture(tail) == architecture
+
+
+def test_an_architecture_line_in_a_warning_is_not_a_death_cause() -> None:
+    from lilbee.providers.fleet.client import classify_upstream_death, unsupported_architecture
+
+    tail = "WARNING: unknown model architecture: 'fakearch', trying a fallback"
+    assert unsupported_architecture(tail) is None
+    assert classify_upstream_death(tail) is None
+
+
+def test_a_tail_without_the_architecture_line_has_no_architecture() -> None:
+    from lilbee.providers.fleet.client import unsupported_architecture
+
+    assert unsupported_architecture("llama_model_load: error loading model: bad") is None
+
+
+def test_the_architecture_marker_wins_over_a_memory_marker() -> None:
+    from lilbee.providers.base import ProviderErrorKind
+    from lilbee.providers.fleet.client import classify_upstream_death
+
+    tail = "failed to allocate buffer\nunknown model architecture: 'fakearch'"
+    assert classify_upstream_death(tail) is ProviderErrorKind.UNSUPPORTED_ARCHITECTURE
+
+
+def test_the_broken_file_marker_wins_over_the_architecture_marker() -> None:
+    from lilbee.providers.base import ProviderErrorKind
+    from lilbee.providers.fleet.client import classify_upstream_death
+
+    tail = "unknown model architecture: 'fakearch'\ntensor 'x' data is not within the file bounds"
+    assert classify_upstream_death(tail) is ProviderErrorKind.MODEL_FILE_BROKEN
 
 
 def test_raise_for_status_out_of_memory_death_says_so_in_one_line(monkeypatch) -> None:

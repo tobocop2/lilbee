@@ -181,3 +181,14 @@ def test_an_engine_missing_a_library_is_a_503_with_no_engine_text() -> None:
     assert result is not None
     assert result.http_status == 503
     assert "/opt/engine" not in result.message
+
+
+def test_an_unsupported_architecture_is_a_503_that_passes_its_plain_text_through() -> None:
+    text = "The engine cannot load m: it uses the architecture 'fakearch'."
+    result = classify_provider_error(
+        ProviderError(text, kind=ProviderErrorKind.UNSUPPORTED_ARCHITECTURE)
+    )
+    assert result is not None
+    assert result.http_status == 503
+    assert result.code == CompletionsErrorCode.INTERNAL_ERROR
+    assert result.message == text

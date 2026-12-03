@@ -55,3 +55,12 @@ def test_every_infrastructure_kind_has_an_http_classification(kind) -> None:
 @pytest.mark.parametrize("kind", [ProviderErrorKind.CAPACITY, ProviderErrorKind.PORT_CONFLICT])
 def test_the_kinds_this_epic_added_are_pinned_as_infrastructure(kind) -> None:
     assert kind in _INFRASTRUCTURE_KINDS
+
+
+def test_an_unsupported_architecture_reaches_the_stream_with_its_code_and_plain_text() -> None:
+    text = "The engine cannot load m: it uses the architecture 'fakearch'."
+    code, message = _classify_stream_error(
+        ProviderError(text, kind=ProviderErrorKind.UNSUPPORTED_ARCHITECTURE)
+    )
+    assert code == ProviderErrorKind.UNSUPPORTED_ARCHITECTURE
+    assert message == text
