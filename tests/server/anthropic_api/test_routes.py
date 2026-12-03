@@ -1141,6 +1141,17 @@ class TestCountTokens:
             resp = await client.post(COUNT_PATH, json=body, headers=_h())
         assert resp.status_code == 200
 
+    async def test_an_image_given_as_a_url_is_a_400_and_is_never_fetched(
+        self, services_with_chat_model, _auth_token
+    ):
+        image = {"type": "image", "source": {"type": "url", "url": "http://127.0.0.1:9/x.png"}}
+        body = _count_body(messages=[{"role": "user", "content": [image]}])
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(COUNT_PATH, json=body, headers=_h())
+        assert resp.status_code == 400
+        assert resp.json()["error"]["type"] == "invalid_request_error"
+        assert "given as a URL" in resp.json()["error"]["message"]
+
     async def test_image_beside_text_counts_the_text(self, services_with_chat_model, _auth_token):
         body = _count_body(
             messages=[{"role": "user", "content": [_IMAGE, {"type": "text", "text": "q"}]}]
