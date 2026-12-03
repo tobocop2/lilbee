@@ -24,7 +24,6 @@ _RERANK = frozenset({WorkerRole.RERANK})
 _VISION = frozenset({WorkerRole.VISION})
 _CHAT_RERANK = frozenset({WorkerRole.CHAT, WorkerRole.RERANK})
 _FOUR_24GB_CARDS = [(0, 24 * _GB), (1, 24 * _GB), (2, 24 * _GB), (3, 24 * _GB)]
-_FOUR_24GB_FREE = {0: 24 * _GB, 1: 24 * _GB, 2: 24 * _GB, 3: 24 * _GB}
 
 
 def _fits_any_count(model: ModelPlacementInput) -> PeakEstimator:
@@ -38,14 +37,14 @@ def _fits_any_count(model: ModelPlacementInput) -> PeakEstimator:
 
 class _CtxByCount:
     """Fake chat-context fitter returning a fixed served ctx per shard card count,
-    recording the per-device free headroom it was asked about."""
+    recording the per-device budgets it was asked about."""
 
     def __init__(self, served_by_count: dict[int, int]) -> None:
         self._served_by_count = served_by_count
         self.calls: list[list[int]] = []
 
-    def __call__(self, ratio: tuple[int, ...], per_device_free_bytes: Sequence[int]) -> int:
-        self.calls.append(list(per_device_free_bytes))
+    def __call__(self, ratio: tuple[int, ...], per_device_budget_bytes: Sequence[int]) -> int:
+        self.calls.append(list(per_device_budget_bytes))
         return self._served_by_count[len(ratio)]
 
 
@@ -320,7 +319,6 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(chat),
             chat_ctx_fit=_CtxByCount({3: 4096, 4: 16384}),
             chat_ctx_target=8192,
-            free_headroom=_FOUR_24GB_FREE,
         )
         assert plan.instances[0].devices == (0, 1, 2, 3)
         assert plan.unplaceable_roles == ()
@@ -335,7 +333,6 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(chat),
             chat_ctx_fit=_CtxByCount({2: 16384, 3: 24576, 4: 32768}),
             chat_ctx_target=8192,
-            free_headroom=_FOUR_24GB_FREE,
         )
         assert plan.instances[0].devices == (0, 1)
 
@@ -349,24 +346,24 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(chat),
             chat_ctx_fit=_CtxByCount({2: 512, 3: 1024, 4: 2048}),
             chat_ctx_target=8192,
-            free_headroom=_FOUR_24GB_FREE,
         )
         assert plan.instances[0].devices == (0, 1, 2, 3)
 
-    def test_fitter_receives_chosen_cards_live_free_headroom(self) -> None:
-        # The fitter is sized against the per-device LIVE free VRAM, not total
-        # capacity, so a fleet whose cards are partly occupied widens correctly.
+    def test_fitter_receives_the_room_each_chosen_card_has_left_for_chat(self) -> None:
+        # The fitter gets the figure the split's shares are checked against: the
+        # usable share of the card, less the embed server that sits on it.
         chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB)
         fit = _CtxByCount({2: 16384})
         plan_placement(
-            [chat],
+            [chat, embed],
             [(0, 24 * _GB), (1, 24 * _GB)],
             estimate_peak=_fits_any_count(chat),
             chat_ctx_fit=fit,
             chat_ctx_target=8192,
-            free_headroom={0: 9 * _GB, 1: 7 * _GB},
         )
-        assert fit.calls[0] == [9 * _GB, 7 * _GB]
+        usable_card = int(24 * _GB * 0.9)
+        assert sorted(fit.calls[0]) == [usable_card - 4 * _GB, usable_card]
 
     def test_non_chat_split_ignores_the_chat_fitter(self) -> None:
         # The context-aware widening is chat-only: a vision split still takes the
@@ -378,7 +375,6 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(vision),
             chat_ctx_fit=_CtxByCount({2: 1, 3: 1, 4: 1}),
             chat_ctx_target=8192,
-            free_headroom=_FOUR_24GB_FREE,
         )
         assert plan.instances[0].devices == (0, 1)  # fewest, unaffected by the fitter
 

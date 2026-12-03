@@ -47,7 +47,7 @@ _ROUNDING_BYTES = 1.0
 # fits its own headroom, and each card is charged its own entry, not the sum.
 PeakEstimator = Callable[[WorkerRole, tuple[int, ...]], tuple[int, ...]]
 
-# (per-device tensor-split ratio, chosen cards' snapshot free-VRAM bytes) -> the per-slot
+# (per-device tensor-split ratio, chosen cards' budgets in bytes) -> the per-slot
 # context the launch would serve on that chat shard. Lets the planner widen a chat
 # split onto idle cards when a tighter shard would starve KV below the target.
 SplitCtxFitter = Callable[[tuple[int, ...], Sequence[int]], int]
@@ -173,7 +173,6 @@ def plan_placement(
     unified_budget: int | None = None,
     chat_ctx_fit: SplitCtxFitter | None = None,
     chat_ctx_target: int = 0,
-    free_headroom: dict[int, int] | None = None,
     refuse_oversize: bool = False,
 ) -> Placement:
     """Bin-pack *models* onto *devices* (``[(index, vram_bytes), ...]``).
@@ -190,8 +189,8 @@ def plan_placement(
 
     A chat split widens past the fewest fitting cards when ``chat_ctx_fit`` shows a
     tighter shard would starve its served context below ``chat_ctx_target``; the
-    fitter is sized against ``free_headroom`` (the plan snapshot's free VRAM per
-    device index; see ``planning.capture_plan_probe``). See
+    fitter is sized against the room each chosen card has left for chat, the same
+    figure the card's share of the split is checked against. See
     docs/internals/engine.md (Placement). Other splits keep the fewest-cards behavior.
 
     A ``unified_budget`` (free system RAM, bytes) means every device this host has
@@ -220,7 +219,6 @@ def plan_placement(
                 estimate_peak,
                 chat_ctx_fit=chat_ctx_fit,
                 chat_ctx_target=chat_ctx_target,
-                free_headroom=free_headroom,
                 misses=misses,
                 spill_ok=refuse_oversize,
             )
@@ -692,7 +690,6 @@ def _place_single(
     *,
     chat_ctx_fit: SplitCtxFitter | None = None,
     chat_ctx_target: int = 0,
-    free_headroom: dict[int, int] | None = None,
     misses: dict[WorkerRole, SplitMiss],
     spill_ok: bool,
 ) -> _Placed | None:
@@ -714,7 +711,6 @@ def _place_single(
         estimate_peak,
         chat_ctx_fit=chat_ctx_fit,
         chat_ctx_target=chat_ctx_target,
-        free_headroom=free_headroom,
         misses=misses,
     )
     if split is None and spill_ok and model.engine_fits:
@@ -744,7 +740,6 @@ def _place_split(
     *,
     chat_ctx_fit: SplitCtxFitter | None = None,
     chat_ctx_target: int = 0,
-    free_headroom: dict[int, int] | None = None,
     misses: dict[WorkerRole, SplitMiss],
 ) -> _Placed | None:
     """Tensor-split across the most-free GPUs whose per-device share each fits.
@@ -800,7 +795,7 @@ def _place_split(
                 continue
             # Only chat is widened past the fewest fitting cards; everything else (and
             # the no-fitter generic path) takes the first shard that fits.
-            if model.role is not WorkerRole.CHAT or chat_ctx_fit is None or free_headroom is None:
+            if model.role is not WorkerRole.CHAT or chat_ctx_fit is None:
                 return _charge_split(model, chosen, ratio, per_device, remaining)
             # The context fit bisects, and every probe is another gguf-parser
             # run, so it costs far more than the estimate that preceded it and
@@ -809,7 +804,7 @@ def _place_split(
             # while holding the cross-process build lock that every other lilbee
             # start waits on for 90 seconds before failing.
             spent += _CTX_FIT_ESTIMATE_COST
-            served = chat_ctx_fit(ratio, [free_headroom[idx] for idx in chosen])
+            served = chat_ctx_fit(ratio, [int(remaining[idx]) for idx in chosen])
             if served >= chat_ctx_target:
                 return _charge_split(model, chosen, ratio, per_device, remaining)
             if best is None or served > best[0]:

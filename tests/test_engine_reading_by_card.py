@@ -135,16 +135,17 @@ def test_a_split_chat_subtracts_the_reservation_of_the_card_it_sits_on(
     by_index = _opposite_numbering(tmp_path, monkeypatch)
     seen: dict[str, list[int]] = {}
 
-    def _fit(_path: Path, *, per_device_free_bytes: list[int], **_k: object) -> int:
-        seen["free"] = per_device_free_bytes
+    def _fit(_path: Path, *, per_device_budget_bytes: list[int], **_k: object) -> int:
+        seen["budgets"] = per_device_budget_bytes
         return 5000
 
     monkeypatch.setattr("lilbee.providers.fleet.ctx.fit_split_ctx", _fit)
     plan = InstancePlan(role=WorkerRole.CHAT, devices=(0, 1), tensor_split=(1, 1))
     # The fleet's card 1 is the small one; an embed server holds 3 GiB of it.
     planning._launch_for(plan, "ref", by_index, reserved_by_device={1: 3 * _GIB}, engine=LLAMA)
-    # In plan order: the big card is untouched, the small card loses its 3 GiB.
-    assert seen["free"] == [19 * _GIB, 8 * _GIB]
+    # In plan order, on the engine's own free figures: the big card is untouched,
+    # the small card loses its 3 GiB after the usable fraction.
+    assert seen["budgets"] == [int(0.9 * (19 * _GIB)), int(0.9 * (11 * _GIB)) - 3 * _GIB]
 
 
 def test_a_chat_fit_target_charges_the_reservation_of_the_card_it_sits_on(
