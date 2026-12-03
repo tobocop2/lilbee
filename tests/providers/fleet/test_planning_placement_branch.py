@@ -116,7 +116,7 @@ def test_spec_branch_calls_placement_from_spec(monkeypatch):
         lambda roles, *, unified_budget=None, engine: ([], {WorkerRole.CHAT: "ref"}, 0, {}),
     )
     monkeypatch.setattr(
-        planning, "_peak_estimator", lambda refs, engine: lambda role, ratio: (GIB,)
+        planning, "_peak_estimator", lambda refs, engine, devices: lambda role, ratio: (GIB,)
     )
     spec = PlacementSpec({WorkerRole.CHAT: RolePlacement(devices=(0,))})
 

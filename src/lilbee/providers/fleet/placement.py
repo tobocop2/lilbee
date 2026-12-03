@@ -47,6 +47,51 @@ _ROUNDING_BYTES = 1.0
 # fits its own headroom, and each card is charged its own entry, not the sum.
 PeakEstimator = Callable[[WorkerRole, tuple[int, ...]], tuple[int, ...]]
 
+# (role, ratio, device indexes of the placement) -> the per-device footprint vector.
+_CardPeakFn = Callable[[WorkerRole, tuple[int, ...], tuple[int, ...]], tuple[int, ...]]
+
+
+class CardSizedPeak:
+    """A peak estimator that also sizes a role against the cards it is placed on.
+
+    Called with ``(role, ratio)`` it sizes against the fleet as a whole. Through
+    :meth:`sized` it takes the device indexes of the placement, so a role whose
+    slot count depends on its card is charged what its launch starts there.
+    """
+
+    def __init__(self, fn: _CardPeakFn) -> None:
+        self._fn = fn
+
+    def __call__(self, role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+        return self._fn(role, ratio, ())
+
+    def sized(
+        self, role: WorkerRole, ratio: tuple[int, ...], cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
+        """The per-device footprint of *role* placed on *cards*."""
+        return self._fn(role, ratio, cards)
+
+    def memoized(self) -> CardSizedPeak:
+        """The same estimator answering a repeated question once."""
+        return CardSizedPeak(functools.cache(self._fn))
+
+
+def _peak_on(
+    estimate_peak: PeakEstimator, role: WorkerRole, ratio: tuple[int, ...], cards: Sequence[int]
+) -> tuple[int, ...]:
+    """The peak vector for *role* placed on *cards*, sized against them when the estimator can."""
+    if isinstance(estimate_peak, CardSizedPeak):
+        return estimate_peak.sized(role, ratio, tuple(cards))
+    return estimate_peak(role, ratio)
+
+
+def _memoized(estimate_peak: PeakEstimator) -> PeakEstimator:
+    """*estimate_peak* answering a repeated question once."""
+    if isinstance(estimate_peak, CardSizedPeak):
+        return estimate_peak.memoized()
+    return functools.cache(estimate_peak)
+
+
 # (per-device tensor-split ratio, chosen cards' budgets in bytes) -> the per-slot
 # context the launch would serve on that chat shard. Lets the planner widen a chat
 # split onto idle cards when a tighter shard would starve KV below the target.
@@ -236,7 +281,7 @@ def plan_placement(
 
     if refuse_oversize:
         # The search repeats passes over the same roles and splits; one estimate each.
-        estimate_peak = functools.cache(estimate_peak)
+        estimate_peak = _memoized(estimate_peak)
         return replace(_place_refusing(models, cards, placer), split_misses=misses)
 
     remaining = dict(cards)
@@ -788,7 +833,7 @@ def _place_split(
                 return _noting_miss(_best_or_none(best, model, remaining), model, nearest, misses)
             spent += 1
             try:
-                per_device = estimate_peak(model.role, ratio)
+                per_device = _peak_on(estimate_peak, model.role, ratio, chosen)
             except SplitRefusedError as exc:
                 # The engine's launch rule refuses this split before any estimate runs,
                 # so it spends none of the budget.
@@ -1134,7 +1179,7 @@ def placement_from_spec(
             ]
         )
         try:
-            per_device = estimate_peak(role, ratio)
+            per_device = _peak_on(estimate_peak, role, ratio, rp.devices)
         except SplitRefusedError as exc:
             raise _spec_refusal(role, str(exc), refuse_alone=refuses_role_alone(spec)) from exc
         split = ratio if len(rp.devices) > 1 else ()
