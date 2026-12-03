@@ -907,10 +907,13 @@ class LlamaServerClient:
         model_ref: str | None = None,
         profile: RequestProfile,
         file_sampling: Mapping[str, Any] | None = None,
+        default_options: Mapping[str, Any] | None = None,
         load: Callable[[LlamaServerClient], None] | None = None,
     ) -> None:
         # The sampling values of the model file, for an engine that does not apply them.
         self._file_sampling = dict(file_sampling or {})
+        # The options a user chat request gets when neither it nor the model file sets them.
+        self._default_options = dict(default_options or {})
         # The request fields and native paths of this server's engine.
         self._profile = profile
         self._base = base_url.rstrip("/")
@@ -1399,6 +1402,7 @@ class LlamaServerClient:
         tools: list[dict[str, Any]],
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
+        with_defaults: bool = True,
     ) -> ChatToolResult:
         """Non-streaming chat with function tools; returns content + any tool calls.
 
@@ -1412,7 +1416,7 @@ class LlamaServerClient:
             "messages": self._prepare_chat_messages(messages),
             "tools": tools,
             "stream": False,
-            **self._wire_options(options),
+            **self._wire_options(options, with_defaults=with_defaults),
         }
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
@@ -1435,6 +1439,7 @@ class LlamaServerClient:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
+        with_defaults: bool = True,
     ) -> ChatResult:
         """Non-streaming chat returning text, tool calls, and a finish reason.
 
@@ -1447,7 +1452,12 @@ class LlamaServerClient:
         :meth:`_prepare_chat_messages`).
         """
         payload = self._chat_payload(
-            self._prepare_chat_messages(messages), tools, tool_choice, options, stream=False
+            self._prepare_chat_messages(messages),
+            tools,
+            tool_choice,
+            options,
+            stream=False,
+            with_defaults=with_defaults,
         )
         with self._track():
             resp = self._http.post(_CHAT_PATH, json=payload)
@@ -1485,6 +1495,7 @@ class LlamaServerClient:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
+        with_defaults: bool = True,
     ) -> ClosableIterator[str | ToolCallDelta | TokenUsage | StreamFinish]:
         """Stream text tokens and tool-call deltas from the server's OpenAI SSE.
 
@@ -1506,7 +1517,7 @@ class LlamaServerClient:
         as they arrive.
         """
         prepared = self._prepare_chat_messages(messages)
-        stream = self._open_chat_stream(prepared, tools, tool_choice, options)
+        stream = self._open_chat_stream(prepared, tools, tool_choice, options, with_defaults)
         return _recover_bare_json_stream(stream) if tools else stream
 
     def _open_chat_stream(
@@ -1515,9 +1526,12 @@ class LlamaServerClient:
         tools: list[dict[str, Any]] | None,
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
+        with_defaults: bool = False,
     ) -> Generator[str | ToolCallDelta | TokenUsage | StreamFinish]:
         """Open one SSE chat stream and yield its frames; raises before the first frame."""
-        payload = self._chat_payload(messages, tools, tool_choice, options, stream=True)
+        payload = self._chat_payload(
+            messages, tools, tool_choice, options, stream=True, with_defaults=with_defaults
+        )
         inliner = ThinkInliner(enabled=self._inline_reasoning)
         on_prefill = self._on_prefill
         prefilling = False
@@ -1570,6 +1584,7 @@ class LlamaServerClient:
         options: dict[str, Any] | None,
         *,
         stream: bool,
+        with_defaults: bool = False,
     ) -> dict[str, Any]:
         """Build the chat-completions request body shared by the stream and non-stream paths."""
         self._refuse_past_window(messages, tools)
@@ -1583,7 +1598,7 @@ class LlamaServerClient:
             payload["tools"] = tools
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
-        payload.update(self._wire_options(options))
+        payload.update(self._wire_options(options, with_defaults=with_defaults))
         return payload
 
     def _refuse_past_window(
@@ -1645,15 +1660,21 @@ class LlamaServerClient:
                 kind=kind,
             ) from exc
 
-    def _wire_options(self, options: dict[str, Any] | None) -> dict[str, Any]:
+    def _wire_options(
+        self, options: dict[str, Any] | None, *, with_defaults: bool = False
+    ) -> dict[str, Any]:
         """*options* without the fields this server's engine does not read or enforce.
+
+        With *with_defaults*, the server's default options sit under the model file's values
+        and the request's, so either one wins. An internal call asks for none.
 
         A ``json_schema`` request is a promise that the reply fits the schema, so it is
         refused. A ``json_object`` request is advice, so it is dropped. A ``text`` request
         asks for nothing and goes through. Any other format is refused, because the server
         ignores it.
         """
-        given = {**self._file_sampling, **(options or {})}
+        defaults = self._default_options if with_defaults else {}
+        given = {**defaults, **self._file_sampling, **(options or {})}
         wire = {self._profile.option_names.get(k, k): v for k, v in given.items()}
         if not self._profile.takes_cache_prompt:
             wire.pop("cache_prompt", None)

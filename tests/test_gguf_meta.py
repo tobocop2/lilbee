@@ -369,6 +369,52 @@ class TestParserAbsenceIsNotCached:
         assert meta["sampling_temperature"] == "0.05"
         assert len(spawns) == 1
 
+    def test_the_parameter_count_is_read_from_the_top_of_the_parser_report(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gguf_meta, model = self._model(monkeypatch, tmp_path)
+        report = {"modelParameters": 1_499_999_232, **json.loads(self._PAYLOAD)}
+        self._parser(monkeypatch, lambda: (json.dumps(report), 0))
+        meta = gguf_meta.read_gguf_metadata(model)
+        assert meta is not None
+        assert meta["parameter_count"] == "1499999232"
+        assert meta["architecture"] == "bert"
+
+    @pytest.mark.parametrize("count", [None, 0, -5, "many", 1.5e9, True])
+    def test_a_missing_or_unusable_parameter_count_is_left_out(
+        self, monkeypatch, tmp_path, count
+    ) -> None:
+        gguf_meta, model = self._model(monkeypatch, tmp_path)
+        report = json.loads(self._PAYLOAD)
+        if count is not None:
+            report["modelParameters"] = count
+        self._parser(monkeypatch, lambda: (json.dumps(report), 0))
+        meta = gguf_meta.read_gguf_metadata(model)
+        assert meta is not None
+        assert "parameter_count" not in meta
+        assert meta["architecture"] == "bert"
+
+    def test_a_version_5_entry_without_the_parameter_count_is_read_again(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gguf_meta, model = self._model(monkeypatch, tmp_path)
+        stat = model.stat()
+        key = (str(model), stat.st_mtime_ns, stat.st_size)
+        stale = gguf_meta._disk_cache_file(key)
+        assert stale is not None
+        # Version 5 is the last reader that did not record the parameter count.
+        digest = hashlib.sha256("\0".join(str(p) for p in (5, *key)).encode()).hexdigest()
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        (stale.parent / f"{digest}.json").write_text(
+            '{"metadata": {"architecture": "bert"}}', encoding="utf-8"
+        )
+        report = {"modelParameters": 2_000_000_000, **json.loads(self._PAYLOAD)}
+        spawns = self._parser(monkeypatch, lambda: (json.dumps(report), 0))
+        meta = gguf_meta.read_gguf_metadata(model)
+        assert meta is not None
+        assert meta["parameter_count"] == "2000000000"
+        assert len(spawns) == 1
+
     def test_disk_entries_from_an_older_reader_are_ignored(self, monkeypatch, tmp_path) -> None:
         gguf_meta, model = self._model(monkeypatch, tmp_path)
         stat = model.stat()

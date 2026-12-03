@@ -485,8 +485,8 @@ class Config(BaseSettings):
     temperature: float | None = ConfigField(default=None, ge=0.0, writable=True)
     top_p: float | None = ConfigField(default=None, ge=0.0, le=1.0, writable=True)
     top_k_sampling: int | None = ConfigField(default=None, ge=1, writable=True)
-    # None sends no value: the model's penalty when its file carries one, else the
-    # engine's default (1.0 on llama.cpp).
+    # None sends no value: the model's penalty when its file carries one, else 1.1 for a
+    # chat model under 3.5B parameters, else the engine's default (1.0 on llama.cpp).
     repeat_penalty: float | None = ConfigField(default=None, ge=0.0, writable=True)
     num_ctx: int | None = ConfigField(default=None, ge=1, writable=True, derived=True)
     # None sends no cap: the engine stops at the served context, which the fleet

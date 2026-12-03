@@ -146,6 +146,11 @@ def aux_options(num_predict: int, **extra: Any) -> dict[str, Any]:
     return {"num_predict": num_predict, "think": False, **extra}
 
 
+def is_aux_call(options: dict[str, Any] | None) -> bool:
+    """Whether *options* came from :func:`aux_options`, which alone sets ``think``."""
+    return options is not None and options.get("think") is not None
+
+
 def normalize_generation_options(options: dict[str, Any] | None) -> dict[str, Any]:
     """Validate options and map them to the per-call set an OpenAI/llama-server body takes.
 
