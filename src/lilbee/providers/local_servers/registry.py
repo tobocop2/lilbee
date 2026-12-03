@@ -21,17 +21,17 @@ def openai_models_url(base_url: str) -> str:
     return f"{trimmed}/v1/models"
 
 
-def listing_entries(data: object, collection: str) -> list[dict[str, Any]] | None:
-    """Return the object entries of ``data[collection]``; None on a wrong-shape reply.
+def listing_entries(data: object, collection: str, key: str) -> list[dict[str, Any]] | None:
+    """Return the object entries of ``data[collection]`` whose *key* is a string.
 
-    An entry that is not an object is skipped.
+    A wrong-shape reply gives None. An entry that is not an object, or has no string *key*, is skipped.
     """
     if not isinstance(data, dict):
         return None
     entries = data.get(collection, [])
     if not isinstance(entries, list):
         return None
-    return [e for e in entries if isinstance(e, dict)]
+    return [e for e in entries if isinstance(e, dict) and isinstance(e.get(key), str)]
 
 
 def detect_local_server(base_url: str) -> LocalServerSpec | None:

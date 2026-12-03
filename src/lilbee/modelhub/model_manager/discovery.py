@@ -119,7 +119,7 @@ def _discover_via_ollama_tags(
     try:
         resp = _http_get(f"{base_url}/api/tags", timeout=timeout)
         resp.raise_for_status()
-        raw_models = listing_entries(resp.json(), "models")
+        raw_models = listing_entries(resp.json(), "models", "name")
     except Exception:
         log.debug("Failed to classify remote models", exc_info=True)
         return []
@@ -129,10 +129,14 @@ def _discover_via_ollama_tags(
 
     result: list[RemoteModel] = []
     for model in raw_models:
-        name = model.get("name", "")
+        name = model["name"]
         details = model.get("details", {})
+        if not isinstance(details, dict):
+            continue
         family = details.get("family", "")
         param_size = details.get("parameter_size", "")
+        if not (isinstance(family, str) and isinstance(param_size, str)):
+            continue
         task = _classify_remote_task(name, family)
         result.append(
             RemoteModel(
@@ -161,7 +165,7 @@ def _discover_via_openai_models(
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         resp = _http_get(openai_models_url(base_url), timeout=timeout, headers=headers)
         resp.raise_for_status()
-        raw_models = listing_entries(resp.json(), "data")
+        raw_models = listing_entries(resp.json(), "data", "id")
     except Exception:
         log.debug("Failed to classify remote models", exc_info=True)
         return []
@@ -171,7 +175,7 @@ def _discover_via_openai_models(
 
     result: list[RemoteModel] = []
     for model in raw_models:
-        name = model.get("id", "")
+        name = model["id"]
         if not name:
             continue
         task = _classify_remote_task(name, "")

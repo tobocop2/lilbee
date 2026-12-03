@@ -85,7 +85,7 @@ def _local_server_reachable(spec: LocalServerSpec, base_url: str) -> bool:
     """True if the local model server lists at least one model within the probe budget."""
     try:
         return bool(classify_remote_models(base_url, spec, timeout=_PROBE_TIMEOUT_S))
-    except Exception:  # a listing the strategy cannot walk raises past the request guard
+    except Exception:  # a probe must never raise to its caller
         log.debug("Local model server probe failed for %r", base_url, exc_info=True)
         return False
 

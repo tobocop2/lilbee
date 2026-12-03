@@ -1320,6 +1320,62 @@ class TestRemoteModelProvider:
 
         assert result == []
 
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"name": None},
+            {"name": 7},
+            {"name": "bad", "details": None},
+            {"name": "bad", "details": "text"},
+            {"name": "bad", "details": {"family": None}},
+            {"name": "bad", "details": {"family": 3}},
+            {"name": "bad", "details": {"parameter_size": None}},
+        ],
+    )
+    def test_ollama_listing_skips_an_entry_with_a_field_of_the_wrong_type(
+        self, bad: dict[str, object]
+    ) -> None:
+        from lilbee.modelhub.model_manager import classify_remote_models
+        from lilbee.providers.local_servers import OLLAMA
+
+        mock_response = mock.Mock()
+        mock_response.json.return_value = {"models": [bad, {"name": "ok:latest"}]}
+        with mock.patch(
+            "lilbee.modelhub.model_manager.discovery._http_get", return_value=mock_response
+        ):
+            result = classify_remote_models("http://localhost:11434", OLLAMA)
+
+        assert [m.name for m in result] == ["ok:latest"]
+
+    def test_ollama_listing_gives_a_model_without_details_the_defaults(self) -> None:
+        from lilbee.modelhub.model_manager import classify_remote_models
+        from lilbee.providers.local_servers import OLLAMA
+
+        mock_response = mock.Mock()
+        mock_response.json.return_value = {"models": [{"name": "plain:latest", "details": {}}]}
+        with mock.patch(
+            "lilbee.modelhub.model_manager.discovery._http_get", return_value=mock_response
+        ):
+            result = classify_remote_models("http://localhost:11434", OLLAMA)
+
+        assert [(m.name, m.family, m.parameter_size) for m in result] == [("plain:latest", "", "")]
+
+    @pytest.mark.parametrize("bad", [{"id": None}, {"id": 7}, {"name": "no-id"}])
+    def test_openai_listing_skips_an_entry_without_a_string_id(
+        self, bad: dict[str, object]
+    ) -> None:
+        from lilbee.modelhub.model_manager import classify_remote_models
+        from lilbee.providers.local_servers import LM_STUDIO
+
+        mock_response = mock.Mock()
+        mock_response.json.return_value = {"data": [bad, {"id": "qwen2.5-7b-instruct"}]}
+        with mock.patch(
+            "lilbee.modelhub.model_manager.discovery._http_get", return_value=mock_response
+        ):
+            result = classify_remote_models("http://localhost:1234/v1", LM_STUDIO)
+
+        assert [m.name for m in result] == ["qwen2.5-7b-instruct"]
+
     def test_classify_remote_models_openai_compatible_endpoint(self) -> None:
         """An OpenAI-compatible ``/v1/models`` endpoint is parsed via the LM Studio spec."""
         from lilbee.modelhub.model_manager import classify_remote_models

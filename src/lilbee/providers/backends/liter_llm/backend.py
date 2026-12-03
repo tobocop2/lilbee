@@ -79,10 +79,8 @@ _OWN_TOKENIZER = ("gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "o1", "
 
 def _entry_names(data: object, collection: str, key: str) -> list[str] | None:
     """Return each entry's string *key* from ``data[collection]``; None on a wrong-shape reply."""
-    entries = listing_entries(data, collection)
-    if entries is None:
-        return None
-    return [e[key] for e in entries if isinstance(e.get(key), str)]
+    entries = listing_entries(data, collection, key)
+    return None if entries is None else [e[key] for e in entries]
 
 
 def _close_chunk_stream(stream: Any) -> None:
