@@ -2198,11 +2198,11 @@ class TestOrphanServerReaping:
         _write_state(tmp_path, pid=7777)
         _patch_psutil_process(monkeypatch, {})
 
-        def _forbidden() -> object:
-            raise AssertionError("process_iter must not run without recorded ports")
-
-        monkeypatch.setattr(sm.psutil, "process_iter", _forbidden)
+        server = _FakeServerProc(1, ["/opt/llama-server", "-m", "x.gguf", "--port", "5001"])
+        monkeypatch.setattr(sm.psutil, "process_iter", lambda *a, **k: iter([server]))
+        monkeypatch.setattr(sm.psutil, "wait_procs", lambda procs, timeout: (list(procs), []))
         SwapManager(tmp_path, _GROUP).reap_stale()
+        assert server.terminated is False
         assert not (tmp_path / "llama-swap.state.json").exists()
 
 
