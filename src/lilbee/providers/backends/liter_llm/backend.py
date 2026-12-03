@@ -76,6 +76,16 @@ _OWN_TOKENIZER_PROVIDER = "openai"
 _OWN_TOKENIZER = ("gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "o1", "o3", "o4")
 
 
+def _entry_names(data: object, collection: str, key: str) -> list[str] | None:
+    """Return each entry's string *key* from ``data[collection]``; None on a wrong-shape reply."""
+    if not isinstance(data, dict):
+        return None
+    entries = data.get(collection, [])
+    if not isinstance(entries, list):
+        return None
+    return [e[key] for e in entries if isinstance(e, dict) and isinstance(e.get(key), str)]
+
+
 def _close_chunk_stream(stream: Any) -> None:
     """Close an async chunk stream so the SDK releases its connection.
 
@@ -379,10 +389,12 @@ class LiterLlmBackend:
         try:
             resp = httpx.get(f"{base_url}/api/tags", timeout=DEFAULT_HTTP_TIMEOUT)
             resp.raise_for_status()
-            data = resp.json()
-            return [m["name"] for m in data.get("models", [])]
+            names = _entry_names(resp.json(), "models", "name")
         except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise ProviderError(f"Cannot list models: {exc}") from exc
+        if names is None:
+            raise ProviderError("Cannot list models: unexpected reply shape")
+        return names
 
     @staticmethod
     def _list_openai_models(base_url: str, api_key: str) -> list[str]:
@@ -395,11 +407,14 @@ class LiterLlmBackend:
                 openai_models_url(base_url), headers=headers, timeout=DEFAULT_HTTP_TIMEOUT
             )
             resp.raise_for_status()
-            data = resp.json()
-            return [m["id"] for m in data.get("data", [])]
+            names = _entry_names(resp.json(), "data", "id")
         except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError):
             log.debug("Failed to list models via /v1/models", exc_info=True)
             return []
+        if names is None:
+            log.debug("Unexpected reply shape from /v1/models")
+            return []
+        return names
 
     def pull_model(
         self,
@@ -443,6 +458,8 @@ class LiterLlmBackend:
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError):
+            return None
+        if not isinstance(data, dict):
             return None
 
         result: dict[str, Any] = {}

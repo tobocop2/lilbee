@@ -896,6 +896,103 @@ class TestNonJsonReply:
             )
 
 
+_WRONG_SHAPE_BODIES = pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"null", id="null"),
+        pytest.param(b"[]", id="list"),
+        pytest.param(b'"text"', id="string"),
+        pytest.param(b"7", id="number"),
+    ],
+)
+
+_BAD_COLLECTIONS = pytest.mark.parametrize(
+    "collection",
+    [
+        pytest.param(b"null", id="null"),
+        pytest.param(b'"text"', id="string"),
+        pytest.param(b'{"a": 1}', id="object"),
+    ],
+)
+
+
+class TestWrongShapeReply:
+    @_WRONG_SHAPE_BODIES
+    def test_ollama_list_raises_provider_error(self, backend: LlmSdkBackend, body: bytes) -> None:
+        with (
+            mock.patch("httpx.get", side_effect=_through_reply("GET", body)),
+            pytest.raises(ProviderError, match="Cannot list models"),
+        ):
+            backend.list_models(spec=OLLAMA, base_url="http://localhost:11434", api_key="")
+
+    @_BAD_COLLECTIONS
+    def test_ollama_models_field_that_is_not_a_list_raises_provider_error(
+        self, backend: LlmSdkBackend, collection: bytes
+    ) -> None:
+        body = b'{"models": ' + collection + b"}"
+        with (
+            mock.patch("httpx.get", side_effect=_through_reply("GET", body)),
+            pytest.raises(ProviderError, match="Cannot list models"),
+        ):
+            backend.list_models(spec=OLLAMA, base_url="http://localhost:11434", api_key="")
+
+    @pytest.mark.parametrize("body", [b"{}", b'{"other": []}'], ids=["empty", "other-key"])
+    def test_ollama_reply_without_the_models_key_lists_nothing(
+        self, backend: LlmSdkBackend, body: bytes
+    ) -> None:
+        with mock.patch("httpx.get", side_effect=_through_reply("GET", body)):
+            models = backend.list_models(spec=OLLAMA, base_url="http://localhost:11434", api_key="")
+        assert models == []
+
+    @pytest.mark.parametrize("body", [b"{}", b'{"other": []}'], ids=["empty", "other-key"])
+    def test_openai_reply_without_the_data_key_lists_nothing(
+        self, backend: LlmSdkBackend, body: bytes
+    ) -> None:
+        with mock.patch("httpx.get", side_effect=_through_reply("GET", body)):
+            models = backend.list_models(
+                spec=LM_STUDIO, base_url="http://localhost:1234", api_key=""
+            )
+        assert models == []
+
+    def test_ollama_list_skips_entries_without_a_usable_name(self, backend: LlmSdkBackend) -> None:
+        body = b'{"models": [null, "x", [], {}, {"name": 3}, {"name": "llama3:8b"}]}'
+        with mock.patch("httpx.get", side_effect=_through_reply("GET", body)):
+            models = backend.list_models(spec=OLLAMA, base_url="http://localhost:11434", api_key="")
+        assert models == ["llama3:8b"]
+
+    @_WRONG_SHAPE_BODIES
+    def test_openai_list_returns_empty(self, backend: LlmSdkBackend, body: bytes) -> None:
+        with mock.patch("httpx.get", side_effect=_through_reply("GET", body)):
+            assert (
+                backend.list_models(spec=LM_STUDIO, base_url="http://localhost:1234", api_key="")
+                == []
+            )
+
+    @_BAD_COLLECTIONS
+    def test_openai_data_field_that_is_not_a_list_returns_empty(
+        self, backend: LlmSdkBackend, collection: bytes
+    ) -> None:
+        body = b'{"data": ' + collection + b"}"
+        with mock.patch("httpx.get", side_effect=_through_reply("GET", body)):
+            assert (
+                backend.list_models(spec=LM_STUDIO, base_url="http://localhost:1234", api_key="")
+                == []
+            )
+
+    def test_openai_list_skips_entries_without_a_usable_id(self, backend: LlmSdkBackend) -> None:
+        body = b'{"data": [null, "x", [], {}, {"id": 3}, {"id": "gpt-4o"}]}'
+        with mock.patch("httpx.get", side_effect=_through_reply("GET", body)):
+            models = backend.list_models(
+                spec=LM_STUDIO, base_url="http://localhost:1234", api_key=""
+            )
+        assert models == ["gpt-4o"]
+
+    @_WRONG_SHAPE_BODIES
+    def test_show_model_returns_none(self, backend: LlmSdkBackend, body: bytes) -> None:
+        with mock.patch("httpx.post", side_effect=_through_reply("POST", body)):
+            assert backend.show_model("m", base_url="http://localhost:11434") is None
+
+
 class TestShowModel:
     def test_returns_none_on_http_error(self, backend: LlmSdkBackend) -> None:
         with mock.patch("httpx.post", side_effect=httpx.ConnectError("refused")):
