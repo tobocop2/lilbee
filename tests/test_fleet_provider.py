@@ -27,6 +27,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.providers.base import (
     VISION_PAGE_CUT_ERROR,
+    VISION_PAGE_UNKNOWN_FINISH_ERROR,
     ChatResult,
     FinishReason,
     ProviderError,
@@ -1818,6 +1819,20 @@ def test_a_vision_page_cut_at_the_token_cap_fails_on_its_replica(monkeypatch) ->
     assert str(raised.value) == (
         "Vision OCR stopped at the output token limit before the page ended."
     )
+    assert client.chat_abortable.call_count == 1
+    client.mark_unhealthy.assert_not_called()
+
+
+def test_a_vision_page_with_an_unknown_finish_string_fails_on_its_replica(monkeypatch) -> None:
+    """A page that ends with a finish string lilbee does not know fails as a page."""
+    monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
+    client = _fake_client()
+    client.chat_abortable.return_value = ChatResult(
+        text="maybe half a page", tool_calls=(), finish_reason=FinishReason.coerce("eos_token")
+    )
+    p = _provider_with_clients({WorkerRole.VISION: [client]})
+    with pytest.raises(ProviderError, match=re.escape(VISION_PAGE_UNKNOWN_FINISH_ERROR)):
+        p.vision_ocr(b"png", "org/repo/v.gguf")
     assert client.chat_abortable.call_count == 1
     client.mark_unhealthy.assert_not_called()
 

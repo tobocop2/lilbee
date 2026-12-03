@@ -3024,7 +3024,21 @@ def test_chat_result_without_tools_returns_json_as_text(tools, content: str) -> 
     assert result.finish_reason is FinishReason.STOP
 
 
-def test_chat_result_unknown_finish_reason_falls_back_to_stop() -> None:
+@pytest.mark.parametrize("wire", ["max_tokens", "MAX_TOKENS", "model_length"])
+def test_chat_result_reads_another_engines_token_limit_string_as_length(wire: str) -> None:
+    from lilbee.providers.base import FinishReason
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "x"}, "finish_reason": wire}]},
+        )
+
+    result = _client(handler).chat_result([{"role": "user", "content": "x"}])
+    assert result.finish_reason is FinishReason.LENGTH
+
+
+def test_chat_result_unknown_finish_reason_is_unknown() -> None:
     from lilbee.providers.base import FinishReason
 
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -3034,7 +3048,7 @@ def test_chat_result_unknown_finish_reason_falls_back_to_stop() -> None:
         )
 
     result = _client(handler).chat_result([{"role": "user", "content": "x"}])
-    assert result.finish_reason is FinishReason.STOP
+    assert result.finish_reason is FinishReason.UNKNOWN
 
 
 def test_chat_stream_items_yields_text_and_tool_call_deltas() -> None:
@@ -3299,11 +3313,11 @@ def test_coerce_finish_reason_non_string_is_stop() -> None:
     from lilbee.providers.base import FinishReason
     from lilbee.providers.fleet.client import _coerce_finish_reason
 
-    # A missing finish_reason (None), a non-string, or an unknown string all
-    # fall back to STOP; a known value maps to its member.
+    # A missing finish_reason (None) or a non-string is STOP; an unknown
+    # string is UNKNOWN; a known value maps to its member.
     assert _coerce_finish_reason(None) is FinishReason.STOP
     assert _coerce_finish_reason(42) is FinishReason.STOP
-    assert _coerce_finish_reason("not_a_reason") is FinishReason.STOP
+    assert _coerce_finish_reason("not_a_reason") is FinishReason.UNKNOWN
     assert _coerce_finish_reason("length") is FinishReason.LENGTH
 
 

@@ -131,8 +131,8 @@ def _provider_chat_kwargs(req: CanonicalChatRequest, canonical_model: str) -> di
 def _stop_reason_for(result: ChatResult) -> StopReason:
     """Closing stop reason for a non-streaming result.
 
-    Tool calls win over the reported finish reason. FinishReason.coerce falls
-    back to STOP for a missing or unknown value, so a provider that returns
+    Tool calls win over the reported finish reason. FinishReason.coerce reads
+    a missing or unknown value as an ordinary end, so a provider that returns
     tool calls without saying so produced tool_use content under end_turn, and
     a client reading stop_reason decides whether to run the tools. The
     streaming path already refuses the same downgrade.

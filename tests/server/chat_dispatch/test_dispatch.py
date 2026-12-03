@@ -197,6 +197,25 @@ class TestDispatchChat:
         resp = dispatch_chat(_req())
         assert resp.stop_reason == StopReason.END_TURN
 
+    @pytest.mark.parametrize(
+        "wire", ["max_tokens", "model_length", "model_context_window_exceeded"]
+    )
+    def test_another_engines_token_limit_string_maps_to_max_tokens(
+        self, services_with_model, wire: str
+    ) -> None:
+        services_with_model.provider.chat.return_value = ChatResult(
+            text="cut", tool_calls=(), finish_reason=FinishReason.coerce(wire)
+        )
+        resp = dispatch_chat(_req())
+        assert resp.stop_reason == StopReason.MAX_TOKENS
+
+    def test_unknown_finish_reason_maps_to_end_turn(self, services_with_model) -> None:
+        services_with_model.provider.chat.return_value = ChatResult(
+            text="answer", tool_calls=(), finish_reason=FinishReason.coerce("eos_token")
+        )
+        resp = dispatch_chat(_req())
+        assert resp.stop_reason == StopReason.END_TURN
+
     def test_tool_call_becomes_tool_use_block(self, services_with_model) -> None:
         services_with_model.provider.supports_tools.return_value = True
         services_with_model.provider.chat.return_value = ChatResult(
@@ -698,6 +717,25 @@ class TestDispatchChatStream:
     async def test_stream_length_finish_maps_to_max_tokens(self, services_with_model) -> None:
         """A StreamFinish(LENGTH) terminator closes the stream as MAX_TOKENS. (bb-ziks.46)"""
         stream = _FakeStream(["hi", StreamFinish(reason=FinishReason.LENGTH)])
+        services_with_model.provider.chat.return_value = stream
+        events = await self._drain(dispatch_chat_stream(_req()))
+        msg_delta = next(e for e in events if isinstance(e, MessageDelta))
+        assert msg_delta.stop_reason == StopReason.MAX_TOKENS
+
+    async def test_stream_unknown_finish_is_an_ordinary_end_of_turn(
+        self, services_with_model
+    ) -> None:
+        stream = _FakeStream(["hi", StreamFinish(reason=FinishReason.coerce("eos_token"))])
+        services_with_model.provider.chat.return_value = stream
+        events = await self._drain(dispatch_chat_stream(_req()))
+        msg_delta = next(e for e in events if isinstance(e, MessageDelta))
+        assert msg_delta.stop_reason == StopReason.END_TURN
+
+    @pytest.mark.parametrize("wire", ["max_tokens", "model_length", "MAX_TOKENS"])
+    async def test_stream_another_engines_token_limit_string_maps_to_max_tokens(
+        self, services_with_model, wire: str
+    ) -> None:
+        stream = _FakeStream(["hi", StreamFinish(reason=FinishReason.coerce(wire))])
         services_with_model.provider.chat.return_value = stream
         events = await self._drain(dispatch_chat_stream(_req()))
         msg_delta = next(e for e in events if isinstance(e, MessageDelta))

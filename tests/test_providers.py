@@ -3682,6 +3682,41 @@ class TestSdkLLMProviderVisionOcr:
         ):
             provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p")
 
+    @pytest.mark.parametrize("wire", ["max_tokens", "MAX_TOKENS", "model_length"])
+    def test_a_page_cut_with_another_engines_limit_string_fails(self, wire: str) -> None:
+        from lilbee.providers.base import (
+            VISION_PAGE_CUT_ERROR,
+            ChatResult,
+            FinishReason,
+            ProviderError,
+        )
+
+        provider = self._make_provider()
+        cut = ChatResult(text="half a page", tool_calls=(), finish_reason=FinishReason.coerce(wire))
+        with (
+            mock.patch.object(provider, "chat", return_value=cut),
+            pytest.raises(ProviderError, match=re.escape(VISION_PAGE_CUT_ERROR)),
+        ):
+            provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p")
+
+    def test_a_page_with_an_unknown_finish_string_is_not_a_clean_stop(self) -> None:
+        from lilbee.providers.base import (
+            VISION_PAGE_UNKNOWN_FINISH_ERROR,
+            ChatResult,
+            FinishReason,
+            ProviderError,
+        )
+
+        provider = self._make_provider()
+        reply = ChatResult(
+            text="page text", tool_calls=(), finish_reason=FinishReason.coerce("eos_token")
+        )
+        with (
+            mock.patch.object(provider, "chat", return_value=reply),
+            pytest.raises(ProviderError, match=re.escape(VISION_PAGE_UNKNOWN_FINISH_ERROR)),
+        ):
+            provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p")
+
     @pytest.mark.parametrize("reason", ["tool_calls", "content_filter"])
     def test_a_page_that_ended_for_another_reason_keeps_its_text(self, reason: str) -> None:
         from lilbee.providers.base import ChatResult, FinishReason
@@ -3690,6 +3725,31 @@ class TestSdkLLMProviderVisionOcr:
         reply = ChatResult(text="page text", tool_calls=(), finish_reason=FinishReason(reason))
         with mock.patch.object(provider, "chat", return_value=reply):
             assert provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p") == "page text"
+
+
+class TestFinishReasonCoerce:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("stop", "STOP"),
+            ("length", "LENGTH"),
+            ("tool_calls", "TOOL_CALLS"),
+            ("content_filter", "CONTENT_FILTER"),
+            ("max_tokens", "LENGTH"),
+            ("MAX_TOKENS", "LENGTH"),
+            ("model_context_window_exceeded", "LENGTH"),
+            ("model_length", "LENGTH"),
+            ("STOP", "STOP"),
+            ("eos_token", "UNKNOWN"),
+            ("other", "UNKNOWN"),
+            (None, "STOP"),
+            (7, "STOP"),
+        ],
+    )
+    def test_maps_each_engine_string(self, raw: object, expected: str) -> None:
+        from lilbee.providers.base import FinishReason
+
+        assert FinishReason.coerce(raw) is FinishReason[expected]
 
 
 class TestNeedsApiBase:
