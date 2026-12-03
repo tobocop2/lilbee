@@ -7,6 +7,7 @@ process and exposes its endpoint and readiness. See docs/internals/engine.md.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import itertools
 import json
 import logging
@@ -1124,16 +1125,8 @@ def _processes_named(needle: str) -> Iterator[psutil.Process]:
             yield proc
 
 
-def _swaps_for_config(config_path: Path) -> list[psutil.Process]:
-    """Every live llama-swap (any owner) running against *config_path*.
-
-    Identity is the ``-config <path>`` argument, which every llama-swap this
-    lilbee starts carries and which survives reparenting to init -- so this finds
-    a leaked duplicate or a swap reparented away from us, neither of which a
-    tracked Popen handle nor a ``children()`` scan would catch.
-    """
-    target = str(config_path)
-    swaps: list[psutil.Process] = []
+def _swap_cmdlines() -> Iterator[tuple[psutil.Process, list[str]]]:
+    """Each live llama-swap with its arguments; one whose arguments cannot be read is skipped."""
     for proc in _processes_named(_LLAMA_SWAP_PROCESS_NAME):
         try:
             cmdline = proc.cmdline()
@@ -1148,10 +1141,64 @@ def _swaps_for_config(config_path: Path) -> list[psutil.Process]:
             # binaries (sysctl KERN_PROCARGS2), leaking a raw PermissionError or a
             # C-extension SystemError instead of an AccessDenied.
             continue
-        # Identity is the -config path; _processes_named already gated on comm.
-        if target in cmdline:
-            swaps.append(proc)
-    return swaps
+        yield proc, cmdline
+
+
+def _swaps_for_config(config_path: Path) -> list[psutil.Process]:
+    """Every live llama-swap (any owner) running against *config_path*.
+
+    Identity is the ``-config <path>`` argument, which every llama-swap this
+    lilbee starts carries and which survives reparenting to init -- so this finds
+    a leaked duplicate or a swap reparented away from us, neither of which a
+    tracked Popen handle nor a ``children()`` scan would catch.
+    """
+    target = str(config_path)
+    # Identity is the -config path; _processes_named already gated on comm.
+    return [proc for proc, cmdline in _swap_cmdlines() if target in cmdline]
+
+
+def _is_dead_owner_config(config: str, root: Path) -> bool:
+    """Whether *config* is a per-owner config file in *root* whose lilbee owner is gone."""
+    path = Path(config)
+    owner = _config_owner_pid(path.name)
+    return (
+        owner is not None
+        and fnmatch.fnmatch(path.name, _CONFIG_FILE_GLOB)
+        and path.parent.resolve() == root
+        and not psutil.pid_exists(owner)
+    )
+
+
+def _unrecorded_orphan_swaps(data_dir: Path, recorded_pids: set[int]) -> list[psutil.Process]:
+    """Live llama-swaps of *data_dir* with a dead lilbee owner and no state record.
+
+    A starter killed between the spawn and the state write leaves exactly this:
+    the config path in the router's arguments names the starter, which is gone,
+    and no record points at the router. A router that a record names is left to
+    the record, and a router whose owner lives is still being started.
+    """
+    root = data_dir.resolve()
+    orphans: list[psutil.Process] = []
+    for proc, cmdline in _swap_cmdlines():
+        config = _flag_value(cmdline, _CONFIG_FLAG)
+        if proc.pid in recorded_pids or config is None:
+            continue
+        if _is_dead_owner_config(config, root):
+            orphans.append(proc)
+    return orphans
+
+
+def _reap_unrecorded_swaps(data_dir: Path) -> None:
+    """Stop each llama-swap of *data_dir* that its dead starter never recorded."""
+    recorded_pids = {
+        state.pid
+        for path in data_dir.glob(_STATE_FILE_GLOB)
+        if (state := _load_state(path)) is not None
+    }
+    orphans = _unrecorded_orphan_swaps(data_dir, recorded_pids)
+    if orphans:
+        log.warning("Stopping %d llama-swap left by a lilbee that died mid-start.", len(orphans))
+        _stop_swaps(orphans, ())
 
 
 def find_live_state(data_dir: Path, group: SwapGroup) -> SwapState | None:
@@ -1331,6 +1378,7 @@ def kill_engine(data_dir: Path) -> list[str]:
 
 def _stop_recorded_engines(data_dir: Path, stop: Callable[[SwapState], bool]) -> list[str]:
     """Run *stop* on each recorded engine and drop its record; the groups *stop* found alive."""
+    _reap_unrecorded_swaps(data_dir)
     _clean_stale_configs(data_dir)
     # The persistence opt-in describes the engine instance being stopped, so it
     # dies with it. Cleared here rather than at each call site so no stop path
@@ -1455,6 +1503,7 @@ def reap_stale(data_dir: Path) -> bool:
     which role groups exist, when no per-group manager has been built yet.
     """
     _clean_stale_tmp_files(data_dir)
+    _reap_unrecorded_swaps(data_dir)
     _clean_stale_configs(data_dir)
     stopped = False
     for state_path in sorted(data_dir.glob(_STATE_FILE_GLOB)):
@@ -1506,7 +1555,11 @@ def _stop_own_fleet(config_path: Path, member_ports: tuple[int, ...]) -> None:
     still bound to one of our member ports (a respawned upstream the descendant
     snapshot missed), then confirmed gone.
     """
-    swaps = list(_swaps_for_config(config_path))
+    _stop_swaps(_swaps_for_config(config_path), member_ports)
+
+
+def _stop_swaps(swaps: list[psutil.Process], member_ports: tuple[int, ...]) -> None:
+    """Stop each of *swaps* and reap the servers they started, plus any on *member_ports*."""
     children: list[psutil.Process] = []
     for swap in swaps:
         children.extend(_live_children(swap.pid))
@@ -1887,9 +1940,14 @@ def _config_owner_pid(name: str) -> int | None:
         return None
 
 
-def _port_argument(cmdline: list[str]) -> str | None:
-    """The value following the port flag in *cmdline*, or ``None``."""
+def _flag_value(cmdline: list[str], name: str) -> str | None:
+    """The value following the flag *name* in *cmdline*, or ``None``."""
     for flag, value in itertools.pairwise(cmdline):
-        if flag == PORT_FLAG:
+        if flag == name:
             return value
     return None
+
+
+def _port_argument(cmdline: list[str]) -> str | None:
+    """The value following the port flag in *cmdline*, or ``None``."""
+    return _flag_value(cmdline, PORT_FLAG)
