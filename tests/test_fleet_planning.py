@@ -6766,6 +6766,32 @@ class TestChatProjector:
         )
         assert planning_mod.chat_mmproj("ref") is None
 
+    def test_a_model_folder_in_a_cache_blob_dir_gets_no_chat_projector(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        repo = tmp_path / "models--org--repo"
+        folder = repo / "blobs" / "model-folder"
+        folder.mkdir(parents=True)
+        snapshot = repo / "snapshots" / "abc"
+        snapshot.mkdir(parents=True)
+        (snapshot / "mmproj-F16.gguf").write_bytes(b"y" * 64)
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _r: folder
+        )
+        assert planning_mod.chat_mmproj("ref") is None
+
+    def test_a_projector_of_another_repository_is_never_taken(self, tmp_path, monkeypatch) -> None:
+        mine = tmp_path / "models--org--mine"
+        (mine / "blobs").mkdir(parents=True)
+        (mine / "snapshots" / "abc").mkdir(parents=True)
+        blob = mine / "blobs" / "deadbeef"
+        blob.write_bytes(b"x" * 64)
+        other = tmp_path / "models--org--other"
+        (other / "snapshots" / "abc").mkdir(parents=True)
+        (other / "snapshots" / "abc" / "mmproj-F16.gguf").write_bytes(b"y" * 64)
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: blob)
+        assert planning_mod.chat_mmproj("ref") is None
+
     def test_an_unresolved_chat_model_gets_no_projector(self, monkeypatch) -> None:
         def _missing(_ref):
             raise KeyError("ref")
