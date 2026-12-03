@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
+import traceback
 from types import SimpleNamespace
 from unittest import mock
 
@@ -413,8 +414,14 @@ async def test_no_load_in_flight_leaves_the_box_as_it_is(make_rig, state):
         # missing warm would still show its loading placeholder here.
         changed = await _placeholder_changes(pilot, inp, timeout=4.0)
         shown, disabled = inp.placeholder, inp.disabled
+        before = len(_toast_texts())
         await _send(pilot, inp, "what is up")
+        # The turn starts (nothing holds it); it waits on the engine until the test serves.
+        started = await wait_until(pilot, lambda: screen.streaming, timeout=5.0)
+        held = msg.CHAT_ENGINE_LOADING in _toast_texts()[before:]
+        await _end_turn(pilot, screen, rig)
         assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=10.0)
+    assert started and not held
     assert not changed and shown == DEFAULT and disabled is False
     assert [q for q, _h in rig.asked] == ["what is up"]
 
@@ -428,8 +435,13 @@ async def test_an_idle_unload_after_ready_never_relocks_the_box(make_rig):
         rig.gate.set("evicted")
         changed = await _placeholder_changes(pilot, inp, timeout=4.0)
         shown, disabled = inp.placeholder, inp.disabled
+        before = len(_toast_texts())
         await _send(pilot, inp, "what is up")
+        started = await wait_until(pilot, lambda: screen.streaming, timeout=5.0)
+        held = msg.CHAT_ENGINE_LOADING in _toast_texts()[before:]
+        await _end_turn(pilot, screen, rig)
         assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=10.0)
+    assert started and not held
     assert not changed and (shown, disabled) == (DEFAULT, False)
     assert [q for q, _h in rig.asked] == ["what is up"]
 
@@ -476,12 +488,19 @@ async def test_mounting_with_no_local_engine_builds_none(make_rig):
     from lilbee.providers.routing_provider import RoutingProvider
 
     rig = make_rig("none")
+    cfg.chat_model = "ollama/test-chat-model:v1"
     routing = RoutingProvider()
     set_services(dataclasses.replace(rig.services, provider=routing))
     app = _ChatHost()
-    with mock.patch("lilbee.providers.fleet.provider.FleetProvider") as fleet:
+    built: list[str] = []
+
+    def record(*_a, **_kw):
+        built.append("".join(traceback.format_stack(limit=12)))
+        return mock.MagicMock()
+
+    with mock.patch("lilbee.providers.fleet.provider.FleetProvider", side_effect=record):
         async with app.run_test(size=(120, 40)) as pilot:
             screen = await _open(app, pilot)
             changed = await _placeholder_changes(pilot, screen._chat_input, timeout=1.0)
     assert not changed
-    assert fleet.call_count == 0 and routing._local is None
+    assert built == [] and routing._local is None
