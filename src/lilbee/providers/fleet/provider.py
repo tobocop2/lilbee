@@ -92,9 +92,9 @@ from lilbee.providers.fleet.swap_manager import (
     engine_readiness,
     engine_record_exists,
     ensure_engine_reaper,
-    find_live_state,
     kill_engine,
     reap_stale,
+    recorded_states,
     stop_engine,
 )
 from lilbee.providers.fleet.windowing import window_messages
@@ -390,6 +390,9 @@ def _launch_changes(old: tuple[InstanceLaunch, ...], new: tuple[InstanceLaunch, 
 def _healthy_states(engine_dir: Path, *, in_use: bool = False) -> dict[SwapGroup, SwapState]:
     """One probe pass over *engine_dir*: the recorded group states that are bindable.
 
+    A group's newest record that answers is its engine; a newer record of a dead
+    engine never hides an older live one.
+
     The ladder's single view of a dir. Bind eligibility and the replaceability
     check both read this snapshot, so they cannot disagree about an engine that
     died between them, and one wedged proxy port is paid for once per ladder
@@ -401,12 +404,13 @@ def _healthy_states(engine_dir: Path, *, in_use: bool = False) -> dict[SwapGroup
     found: dict[SwapGroup, SwapState] = {}
     now = time.time()
     for group in SwapGroup:
-        state = find_live_state(engine_dir, group)
-        if state is None:
-            continue
-        readiness = engine_readiness(state, now=now)
-        if readiness is not None and (in_use or readiness is not EngineReadiness.FAILED):
-            found[group] = state
+        for state in recorded_states(engine_dir, group):
+            readiness = engine_readiness(state, now=now)
+            if readiness is None:
+                continue
+            if in_use or readiness is not EngineReadiness.FAILED:
+                found[group] = state
+            break
     return found
 
 

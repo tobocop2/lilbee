@@ -134,6 +134,7 @@ _STATE_FILENAME_PREFIX = "llama-swap.state."
 _STATE_FILENAME_SUFFIX = ".json"
 # Also matches the legacy single shared state file ("llama-swap.state.json").
 _STATE_FILE_GLOB = f"{_STATE_FILENAME_PREFIX}*"
+_RECORDS_PER_GROUP = 3
 _STATE_KEY_PID = "pid"
 _STATE_KEY_PGID = "pgid"
 _STATE_KEY_CREATED_AT = "created_at"
@@ -1154,23 +1155,26 @@ def _swaps_for_config(config_path: Path) -> list[psutil.Process]:
     return swaps
 
 
-def find_live_state(data_dir: Path, group: SwapGroup) -> SwapState | None:
-    """The newest recorded state for *group* at *data_dir* (no liveness check).
+def recorded_states(data_dir: Path, group: SwapGroup) -> list[SwapState]:
+    """The records of *group* at *data_dir* worth probing: the newest, then older live ones.
 
-    A record's presence does not prove the engine is up; callers that need that
-    probe it with ``state_is_healthy``. The name reflects that a record is written
-    only for a running engine, not that this function verifies it.
+    The newest record is always listed. An older record is listed only while its
+    recorded llama-swap still runs: that process owns the recorded port, so an
+    engine that answers there is the one the record names, not a later user of a
+    reused port. At most ``_RECORDS_PER_GROUP`` are listed, newest first, so the
+    probe walk has a fixed cost. A record's presence does not prove the engine is up:
+    callers probe each one in order with ``engine_readiness``.
     """
-    best: SwapState | None = None
+    states: list[SwapState] = []
     for state_path in sorted(data_dir.glob(_STATE_FILE_GLOB)):
         if f".{group.value}." not in f".{state_path.name}":
             continue
         state = _load_state(state_path)
-        if state is None:
-            continue
-        if best is None or (state.created_at or 0) > (best.created_at or 0):
-            best = state
-    return best
+        if state is not None:
+            states.append(state)
+    ranked = sorted(states, key=lambda state: state.created_at or 0, reverse=True)
+    listed = ranked[:1] + [state for state in ranked[1:] if _is_live_llama_swap(state)]
+    return listed[:_RECORDS_PER_GROUP]
 
 
 def ready_model_ids(payload: Any) -> set[str]:

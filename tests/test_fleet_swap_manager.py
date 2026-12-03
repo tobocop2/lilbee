@@ -2758,21 +2758,83 @@ class TestKillEngine:
 
 
 class TestLiveStateHelpers:
-    def test_find_live_state_returns_the_newest_for_the_group(self, tmp_path: Path) -> None:
-        old = tmp_path / sm._state_filename(111, _GROUP.value)
-        old.write_text(json.dumps({"pid": 1, "member_ports": [], "created_at": 100.0}))
-        new = tmp_path / sm._state_filename(222, _GROUP.value)
-        new.write_text(json.dumps({"pid": 2, "member_ports": [], "created_at": 200.0}))
-        state = sm.find_live_state(tmp_path, _GROUP)
-        assert state is not None and state.pid == 2
+    def test_recorded_states_lists_the_group_newest_first(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: True)
+        for pid, created in ((111, 100.0), (222, 300.0), (333, 200.0)):
+            path = tmp_path / sm._state_filename(pid, _GROUP.value)
+            record = {"pid": pid, "member_ports": [], "created_at": created}
+            path.write_text(json.dumps(record), encoding="utf-8")
+        other = tmp_path / sm._state_filename(444, SwapGroup.EMBED.value)
+        record = {"pid": 444, "member_ports": [], "created_at": 400.0}
+        other.write_text(json.dumps(record), encoding="utf-8")
+        states = sm.recorded_states(tmp_path, _GROUP)
+        assert [state.pid for state in states] == [222, 333, 111]
 
-    def test_find_live_state_none_when_group_absent(self, tmp_path: Path) -> None:
-        assert sm.find_live_state(tmp_path, _GROUP) is None
+    def test_recorded_states_keeps_file_order_for_equal_create_times(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: True)
+        for pid in (111, 222):
+            path = tmp_path / sm._state_filename(pid, _GROUP.value)
+            record = {"pid": pid, "member_ports": [], "created_at": 100.0}
+            path.write_text(json.dumps(record), encoding="utf-8")
+        files = sorted(tmp_path.glob(sm._STATE_FILE_GLOB))
+        first = sm._load_state(files[0])
+        assert first is not None
+        assert sm.recorded_states(tmp_path, _GROUP)[0].pid == first.pid
 
-    def test_find_live_state_skips_unparseable_files(self, tmp_path: Path) -> None:
+    def test_recorded_states_ranks_a_record_without_a_create_time_last(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: True)
+        bare = tmp_path / sm._state_filename(111, _GROUP.value)
+        bare.write_text(json.dumps({"pid": 111, "member_ports": []}), encoding="utf-8")
+        dated = tmp_path / sm._state_filename(222, _GROUP.value)
+        record = {"pid": 222, "member_ports": [], "created_at": 0.5}
+        dated.write_text(json.dumps(record), encoding="utf-8")
+        assert [state.pid for state in sm.recorded_states(tmp_path, _GROUP)] == [222, 111]
+
+    def test_recorded_states_drops_an_older_record_whose_swap_is_gone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        live_pids = {111}
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda state: state.pid in live_pids)
+        for pid, created in ((111, 100.0), (222, 200.0), (333, 300.0)):
+            record = {"pid": pid, "member_ports": [], "created_at": created}
+            path = tmp_path / sm._state_filename(pid, _GROUP.value)
+            path.write_text(json.dumps(record), encoding="utf-8")
+        assert [state.pid for state in sm.recorded_states(tmp_path, _GROUP)] == [333, 111]
+
+    def test_recorded_states_lists_a_dead_newest_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: False)
+        record = {"pid": 111, "member_ports": [], "created_at": 100.0}
+        path = tmp_path / sm._state_filename(111, _GROUP.value)
+        path.write_text(json.dumps(record), encoding="utf-8")
+        assert [state.pid for state in sm.recorded_states(tmp_path, _GROUP)] == [111]
+
+    def test_recorded_states_lists_at_most_the_per_group_cap(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: True)
+        total = sm._RECORDS_PER_GROUP + 2
+        for pid in range(1, total + 1):
+            record = {"pid": pid, "member_ports": [], "created_at": float(pid)}
+            path = tmp_path / sm._state_filename(pid, _GROUP.value)
+            path.write_text(json.dumps(record), encoding="utf-8")
+        listed = [state.pid for state in sm.recorded_states(tmp_path, _GROUP)]
+        assert listed == [total - offset for offset in range(sm._RECORDS_PER_GROUP)]
+
+    def test_recorded_states_is_empty_when_group_absent(self, tmp_path: Path) -> None:
+        assert sm.recorded_states(tmp_path, _GROUP) == []
+
+    def test_recorded_states_skips_unparseable_files(self, tmp_path: Path) -> None:
         junk = tmp_path / sm._state_filename(1, _GROUP.value)
         junk.write_text("not json{{{")
-        assert sm.find_live_state(tmp_path, _GROUP) is None
+        assert sm.recorded_states(tmp_path, _GROUP) == []
 
     def test_state_is_healthy_probes_the_proxy(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
