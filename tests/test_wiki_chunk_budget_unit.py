@@ -50,3 +50,21 @@ def test_the_prompt_overhead_is_charged_in_the_chunks_unit(counting_engine, rati
 
     assert fits(kept, 0), "the kept chunks and the prompt overflow the engine's window"
     assert not fits(kept + 1, 1), "a chunk that fits beside the prompt was dropped"
+
+
+@pytest.mark.parametrize(("left", "kept"), [(0, 4), (1, 1)])
+def test_the_quarter_window_floor_applies_only_when_the_prompt_leaves_nothing(
+    counting_engine, caplog, left, kept
+):
+    """A prompt that leaves no room falls back to a quarter of the window; one token is a budget."""
+    cfg.num_ctx = 4096
+    cfg.wiki_summary_max_tokens = 512
+    room = cfg.num_ctx - cfg.wiki_summary_max_tokens
+    # The overhead costs exactly room - left tokens at three bytes to the token.
+    prompt = "p" * (3 * (room - left) - len(_NO_THINK_DIRECTIVE.encode()))
+    chunks = [_chunk("w" * 600, i) for i in range(4)]
+    counting_engine.count_chat_text_tokens.side_effect = fallback_tokens
+    with caplog.at_level("WARNING", logger="lilbee.wiki.page"):
+        assert len(truncate_chunks_to_budget(chunks, cfg, prompt)) == kept
+    # Only a cut is worth a warning: all four kept logs nothing.
+    assert ("Truncated chunks" in caplog.text) is (kept < len(chunks))

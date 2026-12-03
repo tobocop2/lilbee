@@ -73,6 +73,59 @@ def test_overflow_keeps_only_the_newest_exchange_when_the_notes_fill_the_budget(
     assert overflow(history, summary="n" * 9000, max_tokens=100) == history[:6]
 
 
+def _at_the_fallback(engine: MagicMock) -> None:
+    """The engine counts exactly the fallback estimate, so a cost is bytes over three."""
+    engine.count_chat_text_tokens.side_effect = fallback_tokens
+
+
+def test_overflow_with_no_summary_reserves_nothing(counting_engine: MagicMock) -> None:
+    """A history that fills the budget to the token fits whole when no notes are passed."""
+    _at_the_fallback(counting_engine)
+    history = _msgs(4, size=30)
+    exact = sum(fallback_tokens(m["content"]) for m in history)
+    assert overflow(history, max_tokens=exact) == []
+    assert overflow(history, max_tokens=exact - 1) == history[:2]
+
+
+def test_overflow_windows_at_a_budget_of_one(counting_engine: MagicMock) -> None:
+    """One token is a real budget, not the switched-off window: only the newest exchange stays."""
+    _at_the_fallback(counting_engine)
+    history = _msgs(8, size=30)
+    assert overflow(history, max_tokens=1) == history[:6]
+
+
+def test_the_notes_leave_exactly_one_token_for_the_turns(counting_engine: MagicMock) -> None:
+    """Empty replies cost nothing, so a window of one token and of two keep different turns."""
+    _at_the_fallback(counting_engine)
+    history: list[dict[str, str]] = []
+    for _ in range(3):
+        history += [{"role": "user", "content": "a"}, {"role": "assistant", "content": ""}]
+    # Each exchange costs one token: one token keeps the newest, two would keep two.
+    assert overflow(history, summary="n" * 900, max_tokens=10) == history[:4]
+
+
+def test_overflow_drops_a_single_leading_reply(counting_engine: MagicMock) -> None:
+    """A history that opens on a reply sheds that one message to start on a question."""
+    _at_the_fallback(counting_engine)
+    history = [
+        {"role": "assistant", "content": "x" * 300},
+        {"role": "user", "content": "q" * 30},
+        {"role": "assistant", "content": "a" * 30},
+    ]
+    assert overflow(history, max_tokens=20) == history[:1]
+
+
+def test_compaction_is_not_due_at_exactly_the_trigger(counting_engine: MagicMock) -> None:
+    """The history may reach the trigger: compaction is due only once it passes it."""
+    _at_the_fallback(counting_engine)
+    question = {"role": "user", "content": "x" * 120}
+    at_trigger = [question, {"role": "assistant", "content": "y" * 120}]
+    assert history_tokens(at_trigger, "") == 80
+    assert not compaction_due(at_trigger, "", max_tokens=100)
+    over = [question, {"role": "assistant", "content": "y" * 121}]
+    assert compaction_due(over, "", max_tokens=100)
+
+
 def test_prompt_history_puts_the_summary_first_and_keeps_recent_turns() -> None:
     history = _msgs(10)
     out = prompt_history(history, "earlier: torque specs", max_tokens=600)
