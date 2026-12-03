@@ -170,3 +170,12 @@ class TestPartialStatuses:
         from lilbee.runtime.progress import SyncDoneEvent
 
         assert SyncDoneEvent(added=1, updated=0, removed=0, failed=0).partial == 0
+
+
+def test_concept_event_type_and_payload() -> None:
+    from lilbee.runtime.progress import ConceptEvent
+
+    event = ConceptEvent(done=2, total=5)
+    assert EventType.CONCEPT_PROGRESS == "concept_progress"
+    assert event.model_dump() == {"done": 2, "total": 5}
+    assert event.status_text == "Building the concept graph: 2 of 5 sources"

@@ -16,6 +16,7 @@ from lilbee.data.ingest import sync
 from lilbee.runtime.asyncio_loop import is_executor_shutdown, run_main
 from lilbee.runtime.console import PlainConsole
 from lilbee.runtime.progress import (
+    ConceptEvent,
     EventType,
     ExtractEvent,
     FileStartEvent,
@@ -86,10 +87,17 @@ def _print_wait(con: PlainConsole, data: ProgressEvent) -> None:
     con.print(data.message, style=theme.MUTED, soft_wrap=True)
 
 
+def _print_concepts(con: PlainConsole, data: ProgressEvent) -> None:
+    if not isinstance(data, ConceptEvent):
+        raise TypeError(f"Expected ConceptEvent, got {type(data).__name__}")
+    con.print(data.status_text, style=theme.MUTED, soft_wrap=True)
+
+
 def _sync_progress_printer(con: PlainConsole) -> DetailedProgressCallback:
-    """Return a callback that prints one-line status for FILE_START, SYNC_WAIT and SYNC_DONE."""
+    """Return a callback that prints one-line status for file, concept, wait and done events."""
     handlers: dict[EventType, Callable[[PlainConsole, ProgressEvent], None]] = {
         EventType.FILE_START: _print_file_start,
+        EventType.CONCEPT_PROGRESS: _print_concepts,
         EventType.SYNC_WAIT: _print_wait,
         EventType.SYNC_DONE: _print_done,
     }
@@ -98,6 +106,16 @@ def _sync_progress_printer(con: PlainConsole) -> DetailedProgressCallback:
         handler = handlers.get(event_type)
         if handler is not None:
             handler(con, data)
+
+    return _callback
+
+
+def concept_progress_printer(con: PlainConsole) -> DetailedProgressCallback:
+    """Return a callback that prints one line per concept graph backfill event, for a terminal."""
+
+    def _callback(event_type: EventType, data: ProgressEvent) -> None:
+        if event_type == EventType.CONCEPT_PROGRESS:
+            _print_concepts(con, data)
 
     return _callback
 
@@ -190,6 +208,10 @@ def _chat_status_line(event_type: EventType, data: ProgressEvent) -> str | None:
         return f"⟳ {data.step} [{data.page}/{data.total_pages}]: {data.file}"
     if event_type == EventType.OCR_START:
         return _tesseract_status(data)
+    if event_type == EventType.CONCEPT_PROGRESS:
+        if not isinstance(data, ConceptEvent):
+            raise TypeError(f"Expected ConceptEvent, got {type(data).__name__}")
+        return f"⟳ {data.status_text}"
     if event_type == EventType.SYNC_WAIT:
         if not isinstance(data, SyncWaitEvent):
             raise TypeError(f"Expected SyncWaitEvent, got {type(data).__name__}")

@@ -165,6 +165,7 @@ _DROPPABLE_EVENT_TYPES: frozenset[EventType | SseEvent] = frozenset(
         EventType.WIKI_PAGE,
         EventType.SETUP_PROGRESS,
         EventType.ANALYZE,
+        EventType.CONCEPT_PROGRESS,
         SseEvent.PROGRESS,
     }
 )

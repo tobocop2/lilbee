@@ -28,6 +28,7 @@ from lilbee.providers.base import ClosableIterator
 from lilbee.runtime.progress import (
     BatchProgressEvent,
     BatchStatus,
+    ConceptEvent,
     DetailedProgressCallback,
     EmbedEvent,
     EventType,
@@ -350,6 +351,11 @@ def _show_tesseract_ocr(reporter: ProgressReporter, data: OcrStartEvent) -> None
     )
 
 
+def _show_concepts(reporter: ProgressReporter, data: ConceptEvent) -> None:
+    """Show the concept graph backfill on the task bar, as a share of the sources built."""
+    reporter.update(int(data.done * 100 / data.total), data.status_text, indeterminate=False)
+
+
 def build_add_progress_callback(reporter: ProgressReporter) -> DetailedProgressCallback:
     """Build the on_progress callback used by /add.
 
@@ -385,6 +391,8 @@ def build_add_progress_callback(reporter: ProgressReporter) -> DetailedProgressC
             _show_tesseract_ocr(reporter, data)
         elif event_type == EventType.EMBED and isinstance(data, EmbedEvent):
             embed_tick(data)
+        elif event_type == EventType.CONCEPT_PROGRESS and isinstance(data, ConceptEvent):
+            _show_concepts(reporter, data)
         elif event_type == EventType.SYNC_WAIT:
             _show_sync_wait(reporter)
 
@@ -433,6 +441,8 @@ def build_sync_progress_callback(
             _show_tesseract_ocr(reporter, data)
         elif event_type == EventType.EMBED and isinstance(data, EmbedEvent):
             embed_tick(data)
+        elif event_type == EventType.CONCEPT_PROGRESS and isinstance(data, ConceptEvent):
+            _show_concepts(reporter, data)
         elif event_type == EventType.SYNC_WAIT:
             _show_sync_wait(reporter)
         elif event_type == EventType.SYNC_DONE and isinstance(data, SyncDoneEvent):

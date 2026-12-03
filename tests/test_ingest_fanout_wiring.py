@@ -313,6 +313,34 @@ class TestSyncAcrossWorkers:
         assert kwargs["indexed_anything"] is True
         assert EventType.SYNC_DONE in events
 
+    async def test_the_passes_of_a_fan_out_report_through_the_callback_of_the_sync(
+        self, specs, monkeypatch
+    ):
+        """The passes run in the parent, so their progress must reach the sync's own callback."""
+        from lilbee.runtime.progress import ConceptEvent
+
+        async def fake_run_workers(*args, **kwargs):
+            return self._verdicts(None, None)
+
+        async def passes_that_report(store, **kwargs):
+            kwargs["on_progress"](EventType.CONCEPT_PROGRESS, ConceptEvent(done=1, total=2))
+
+        monkeypatch.setattr(pipeline_mod, "run_workers", fake_run_workers)
+        monkeypatch.setattr(pipeline_mod, "_run_post_ingest_passes", passes_that_report)
+        events = []
+
+        await pipeline_mod._sync_across_workers(
+            specs,
+            store=_EmptyStore(),
+            options=fanout.ShardOptions(parent_pid=1),
+            quiet=True,
+            on_progress=lambda kind, data: events.append((kind, data.model_dump())),
+            cancel=None,
+        )
+
+        assert events[:1] == [(EventType.CONCEPT_PROGRESS, {"done": 1, "total": 2})]
+        assert events[-1][0] is EventType.SYNC_DONE
+
     @pytest.mark.parametrize("ending", ["clean", "a_worker_failed", "cancelled", "run_raised"])
     async def test_the_parent_drops_from_the_wiki_index_what_its_workers_removed(
         self, specs, monkeypatch, ending

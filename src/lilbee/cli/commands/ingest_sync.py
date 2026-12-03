@@ -485,15 +485,18 @@ def _tip_before_first_file(chain: DetailedProgressCallback) -> DetailedProgressC
 
 
 def _default_progress() -> DetailedProgressCallback:
-    """Print a line per file when the live bar cannot draw (piped output); else stay silent.
+    """Print a line per file when the live bar cannot draw (piped output).
 
-    JSON mode keeps stdout to the one document.
+    A terminal has the live bar for files, and gets a line per backfill batch after it
+    closes. JSON mode keeps stdout to the one document.
     """
-    from lilbee.cli.sync import file_start_printer
+    from lilbee.cli.sync import concept_progress_printer, file_start_printer
     from lilbee.runtime.progress import noop_callback
 
-    if cfg.json_mode or console.is_terminal:
+    if cfg.json_mode:
         return noop_callback
+    if console.is_terminal:
+        return concept_progress_printer(console)
     return file_start_printer(console)
 
 

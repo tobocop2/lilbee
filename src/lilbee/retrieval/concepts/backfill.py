@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from lilbee.data.store import SourceType
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Callable, Collection
 
     from lilbee.data.store import Store
     from lilbee.data.store.types import SourcesCheckpoint
@@ -65,11 +65,15 @@ def backfill_concepts(
     graph: ConceptGraph,
     ingested: Collection[str] = (),
     cancel: CancelSignal | None = None,
+    *,
+    on_batch: Callable[[int, int], None],
 ) -> ConceptBackfill | None:
     """Extract the concepts of each owed source. None when nothing is owed.
 
     *ingested* names the sources this sync wrote; the caller reclusters them
-    on its own, so their rows do not make a full recluster owed.
+    on its own, so their rows do not make a full recluster owed. *on_batch*
+    receives the sources built and the sources owed: once before the first
+    batch, then after each batch.
     """
     if concepts_current(store):
         return None
@@ -91,6 +95,7 @@ def backfill_concepts(
         return ConceptBackfill(unclustered, None)
     if owed:
         log.info("Building concept rows for %d sources indexed without them", len(owed))
+        on_batch(0, len(owed))
     for start in range(0, len(owed), _SOURCES_PER_BATCH):
         if cancel is not None and cancel.is_set():
             log.info("Concept backfill cancelled; the next sync resumes it")
@@ -105,4 +110,5 @@ def backfill_concepts(
             graph.build_concept_records(chunk_ids, graph.extract_concepts_batch(texts))
         )
         log.info("Concept rows built for %d of %d sources", start + len(batch), len(owed))
+        on_batch(start + len(batch), len(owed))
     return ConceptBackfill(unclustered or bool(owed), checkpoint)

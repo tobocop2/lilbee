@@ -33,6 +33,7 @@ class EventType(StrEnum):
     WIKI_PHASE = "wiki_phase"
     WIKI_PAGE = "wiki_page"
     ANALYZE = "analyze"
+    CONCEPT_PROGRESS = "concept_progress"
     LIBRARY_UPGRADE = "library_upgrade"
 
 
@@ -300,6 +301,22 @@ class AnalyzeEvent(BaseModel):
     done: int
     total: int
     file: str
+
+
+class ConceptEvent(BaseModel):
+    """Emitted as the concept graph backfill builds concept rows for the sources that lack them.
+
+    ``done`` of ``total`` counts the sources built so far. The first event has ``done`` 0,
+    so a client sees the phase start before the first batch ends.
+    """
+
+    done: int
+    total: int
+
+    @property
+    def status_text(self) -> str:
+        """The progress line for this event, naming the sources built."""
+        return f"Building the concept graph: {self.done} of {self.total} sources"
 
 
 class UpgradePhase(StrEnum):
