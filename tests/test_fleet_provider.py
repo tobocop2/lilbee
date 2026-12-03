@@ -120,6 +120,7 @@ class _FakeSwap:
 
     def __init__(self) -> None:
         self.started: list[list] = []
+        self.peers_given: list[object] = []  # the peers argument of each start
         self.reaps = 0
         self.reloads = 0
         self.shutdowns = 0
@@ -139,6 +140,7 @@ class _FakeSwap:
 
     def start(self, launches: list, **kwargs: object) -> None:
         self.started.append(launches)
+        self.peers_given.append(kwargs.get("peers"))
         self.lifetime = kwargs.get("lifetime")
         self.ttl_seconds = kwargs.get("ttl_seconds")
         self.origin = kwargs.get("origin")
@@ -3986,6 +3988,51 @@ def test_ensure_fleet_starts_once_and_builds_clients(monkeypatch, tmp_path: Path
     assert p._chat_ctx == 32768
     p._ensure_fleet()  # second call reuses the running groups
     assert len(swap.started) == 2
+
+
+def test_every_group_starts_with_the_launches_of_the_other_groups_as_peers(
+    monkeypatch, tmp_path: Path
+) -> None:
+    chat, embed = _fake_launch(WorkerRole.CHAT), _fake_launch(WorkerRole.EMBED)
+    swap = _install_engine(monkeypatch, tmp_path, launches=[chat, embed])
+    assert FleetProvider()._ensure_fleet() is True
+    peers_of = {
+        launches[0].role: peers
+        for launches, peers in zip(swap.started, swap.peers_given, strict=True)
+    }
+    assert peers_of == {WorkerRole.CHAT: [embed], WorkerRole.EMBED: [chat]}
+
+
+def test_a_reload_start_gives_each_restarted_group_the_other_groups_as_peers(
+    monkeypatch, tmp_path: Path
+) -> None:
+    chat, embed = _fake_launch(WorkerRole.CHAT), _fake_launch(WorkerRole.EMBED)
+    monkeypatch.setattr(prov_mod, "machine_engine_dir", lambda: tmp_path)
+    fresh = _FakeSwap()
+    monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: fresh)
+    monkeypatch.setattr(prov_mod, "reap_stale", lambda _d, **_kw: None)
+    monkeypatch.setattr(prov_mod, "LlamaServerClient", lambda _e, _m, **_kw: _fake_client())
+    monkeypatch.setattr(
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines: planning_mod.FleetPlan((chat, embed)),
+    )
+    p = FleetProvider()
+    p._swaps = {SwapGroup.CHAT: _FakeSwap()}
+    p._role_group = {WorkerRole.CHAT: SwapGroup.CHAT}
+
+    p._reload_pass()
+
+    peers_of = {
+        launches[0].role: peers
+        for launches, peers in zip(fresh.started, fresh.peers_given, strict=True)
+    }
+    assert peers_of == {WorkerRole.CHAT: [embed], WorkerRole.EMBED: [chat]}
+
+
+def test_a_group_has_no_peer_when_it_is_the_only_one() -> None:
+    chat = _fake_launch(WorkerRole.CHAT)
+    assert prov_mod._peer_launches({SwapGroup.CHAT: (chat,)}, SwapGroup.CHAT) == []
 
 
 def test_ensure_fleet_defaults_chat_slots_without_chat_launch(monkeypatch, tmp_path: Path) -> None:
