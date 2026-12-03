@@ -64,7 +64,7 @@ class TestStreamResponseDispatch:
         screen = _bare_screen()
         screen._history = [{"role": "user", "content": "q"}]
         # __new__ skips __init__, so state the stream body reads must be supplied
-        # here: _compact_history reads the rolling summary before building a prompt.
+        # here: it reads the rolling summary to build the prompt.
         screen._summary = ""
         screen._history_lock = MagicMock()
         screen._history_lock.__enter__ = MagicMock(return_value=None)
@@ -76,6 +76,9 @@ class TestStreamResponseDispatch:
         screen._await_chat_engine = MagicMock(return_value=True)  # type: ignore[method-assign]
         # Admission is its own unit (test_chat_turn_admission); here the turn is admitted.
         screen._admit_turn_from_thread = MagicMock(return_value=True)  # type: ignore[method-assign]
+        # The trim and its context count are their own unit (test_context_chip,
+        # test_sessions_load); here the history already fits.
+        screen._compact_history = MagicMock()  # type: ignore[method-assign]
         return screen
 
     def test_mismatch_routes_to_adopt_prompt(self):
@@ -165,6 +168,29 @@ class TestStreamResponseDispatch:
             screen._do_stream_response(_Turn("q", widget, 0, None), None)
         screen._on_embedding_mismatch.assert_not_called()
         assert any("kaboom" in str(c.args) for c in widget.append_content.call_args_list)
+
+    def test_an_error_after_a_stop_adds_no_error_text(self):
+        """A stop severs the transport; the error that follows is the stop, not a failure."""
+        screen = self._screen()
+        widget = MagicMock()
+        turn = _Turn("q", widget, 0, None)
+
+        def stop_then_sever(*_args, **_kwargs):
+            turn.stop.set()
+            raise ConnectionResetError("severed by the stop")
+
+        services = MagicMock()
+        services.searcher.ask_stream.side_effect = stop_then_sever
+        with (
+            patch("lilbee.cli.tui.screens.chat.get_services", return_value=services),
+            patch(
+                "lilbee.cli.tui.screens.chat.call_from_thread",
+                side_effect=lambda _node, fn, *a, **k: fn(*a, **k),
+            ),
+        ):
+            screen._do_stream_response(turn, None)
+        widget.append_content.assert_not_called()
+        screen._save_turn.assert_called_once_with(turn)
 
 
 class TestOnEmbeddingMismatch:

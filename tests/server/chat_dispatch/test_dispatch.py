@@ -17,7 +17,6 @@ from lilbee.providers.base import (
     TokenUsage,
     ToolCall,
     ToolCallDelta,
-    byte_token_estimate,
 )
 from lilbee.server.chat_dispatch.canonical import (
     IMAGES_DROPPED_REASON,
@@ -67,8 +66,8 @@ def services_with_model(monkeypatch):
         text="hello", tool_calls=(), finish_reason=FinishReason.STOP
     )
     provider.supports_tools.return_value = False
-    provider.estimate_chat_tokens.side_effect = lambda text, *, model=None: byte_token_estimate(
-        text
+    provider.estimate_chat_tokens.side_effect = lambda text, *, model=None: len(
+        text.encode("utf-8")
     )
 
     services = make_mock_services(provider=provider)

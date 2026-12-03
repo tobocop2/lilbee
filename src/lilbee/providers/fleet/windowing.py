@@ -3,25 +3,17 @@
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS
+from lilbee.providers.tokens import fallback_tokens
 
 _SYSTEM_ROLE = "system"
 _TOOL_ROLE = "tool"
-# Conservative chars-per-token: below the ~4 English average so the estimate
-# over-counts tokens and the window errs toward dropping more, never overflowing.
-_CHARS_PER_TOKEN = 3
 # Per-message token overhead for the role markers and chat-template wrappers the
 # server adds around each message. Owned by base; retrieval budgets the same number.
-
-
-def estimate_tokens(text: str) -> int:
-    """Conservative token estimate for a text fragment."""
-    return math.ceil(len(text) / _CHARS_PER_TOKEN)
 
 
 def _message_tokens(message: dict[str, Any]) -> int:
@@ -29,12 +21,12 @@ def _message_tokens(message: dict[str, Any]) -> int:
     total = CHAT_MESSAGE_OVERHEAD_TOKENS
     content = message.get("content")
     if isinstance(content, str):
-        total += estimate_tokens(content)
+        total += fallback_tokens(content)
     elif content:
-        total += estimate_tokens(json.dumps(content))
+        total += fallback_tokens(json.dumps(content))
     tool_calls = message.get("tool_calls")
     if tool_calls:
-        total += estimate_tokens(json.dumps(tool_calls))
+        total += fallback_tokens(json.dumps(tool_calls))
     return total
 
 
@@ -42,7 +34,7 @@ def _tools_tokens(tools: list[dict[str, Any]] | None) -> int:
     """Estimated tokens the tool schemas contribute to the rendered prompt."""
     if not tools:
         return 0
-    return estimate_tokens(json.dumps(tools))
+    return fallback_tokens(json.dumps(tools))
 
 
 def _without_orphan_tools(kept: list[dict[str, Any]]) -> list[dict[str, Any]]:

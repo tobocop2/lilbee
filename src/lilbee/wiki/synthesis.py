@@ -106,7 +106,7 @@ def generate_synthesis_page(
     render = functools.partial(template.format, topic=display_topic, source_list=source_list)
     # Budget against the prompt as it renders: the source list is a per-call
     # substitution the raw template does not carry.
-    all_chunks = truncate_chunks_to_budget(all_chunks, config, len(render(chunks_text="")))
+    all_chunks = truncate_chunks_to_budget(all_chunks, config, render(chunks_text=""))
     prompt = render(chunks_text=chunks_to_text(all_chunks))
     slug = make_slug(topic)
 
@@ -344,7 +344,7 @@ def generate_source_batch(
     )
     # Budget against the prompt as it renders: the concept instruction and the
     # entity list are per-call substitutions the raw template does not carry.
-    budgeted = truncate_chunks_to_budget(chunks, config, len(render("")))
+    budgeted = truncate_chunks_to_budget(chunks, config, render(""))
     prompt = render(chunks_to_text(budgeted))
     text = _request_batch_sections(source, prompt, provider, config, stats)
     if extract_concepts:

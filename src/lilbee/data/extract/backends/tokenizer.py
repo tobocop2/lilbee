@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from lilbee.data.types import TokenizerBackendName
 from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.tokens import fallback_tokens
 
 from .released import ReleasedNames, next_serial
 
@@ -25,20 +26,11 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Over-counting fallback for when the exact count is unavailable: splits a touch
-# early rather than emitting an over-length chunk. Mirrors providers.fleet.client.
-FALLBACK_CHARS_PER_TOKEN = 3
-
 # The ChunkSizing type that routes chunk sizing to a registered tokenizer backend.
 TOKENIZER_SIZING_TYPE = "tokenizer"
 
 # The text xberg's registration probe counts. Its bridge reports an exception as a zero count.
 _XBERG_PROBE_TEXT = "a"
-
-
-def _estimate_tokens(text: str) -> int:
-    """Conservative token estimate from character length (ceiling division)."""
-    return max(1, -(-len(text) // FALLBACK_CHARS_PER_TOKEN))
 
 
 class LilbeeTokenizerBackend:
@@ -85,8 +77,8 @@ class LilbeeTokenizerBackend:
             count = self._count_fn(text)
         except NotImplementedError:  # SDK embedders expose no local tokenizer
             log.debug("exact token count failed; using character estimate", exc_info=True)
-            return _estimate_tokens(text)
-        return count if count > 0 else _estimate_tokens(text)
+            return fallback_tokens(text)
+        return count if count > 0 else fallback_tokens(text)
 
 
 class TokenCountError(ProviderError):

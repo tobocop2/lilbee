@@ -11,6 +11,7 @@ import pytest
 from lilbee.app import settings as appset
 from lilbee.core import settings as persistent_settings
 from lilbee.data.extract import chunk
+from lilbee.providers.tokens import fallback_chars
 
 OLD = {"chunk_size": 1024, "chunk_overlap": 128}
 NEW = {"chunk_size": 256, "chunk_overlap": 32}
@@ -18,8 +19,8 @@ NEW = {"chunk_size": 256, "chunk_overlap": 32}
 
 def _budget(state: Mapping[str, int]) -> tuple[int, int]:
     """The pair the chunker reads, worked out from *state* the way the chunker does."""
-    max_chars = state["chunk_size"] * chunk.CHARS_PER_TOKEN
-    return max_chars, min(state["chunk_overlap"] * chunk.CHARS_PER_TOKEN, max_chars // 2)
+    max_chars = fallback_chars(state["chunk_size"])
+    return max_chars, min(fallback_chars(state["chunk_overlap"]), max_chars // 2)
 
 
 def _pair() -> tuple[int, int]:

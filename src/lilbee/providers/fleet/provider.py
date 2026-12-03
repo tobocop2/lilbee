@@ -41,7 +41,6 @@ from lilbee.providers.base import (
     SERVER_STOPPING_MESSAGE,
     ProviderError,
     ProviderErrorKind,
-    byte_token_estimate,
     prompt_token_budget,
 )
 from lilbee.providers.fleet import planning
@@ -102,6 +101,7 @@ from lilbee.providers.roles import (
     WorkerRole,
     configured_model_message,
 )
+from lilbee.providers.tokens import count_text
 from lilbee.providers.warm_progress import (
     WarmPhase,
     WarmProgress,
@@ -3233,8 +3233,8 @@ class FleetProvider:
             return self._render_count(messages, tools, tool_choice, options)
 
     def estimate_chat_tokens(self, text: str, *, model: str | None = None) -> int:
-        """UTF-8 bytes of *text*: an engine that cannot render a prompt is not asked again."""
-        return byte_token_estimate(text)
+        """Tokens in *text* from the chat server's tokenize route, else the shared fallback."""
+        return count_text(text, provider=self, model=model).tokens
 
     def vision_ocr(
         self,

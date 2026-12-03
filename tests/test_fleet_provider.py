@@ -40,6 +40,7 @@ from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness
 from lilbee.providers.fleet.windowing import window_messages
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
+from lilbee.providers.tokens import fallback_tokens
 from tests._async_wait import poll_until
 from tests._exit_probe import assert_probe_exits
 from tests._fleet_engines import engines_for_all_roles
@@ -634,12 +635,29 @@ def test_count_chat_text_tokens_is_none_when_the_chat_engine_has_no_route() -> N
     assert p.count_chat_text_tokens("hello") is None
 
 
-def test_estimate_chat_tokens_counts_utf8_bytes_without_a_server() -> None:
-    """The estimate answers when the engine cannot render, so it calls no server."""
+def test_estimate_chat_tokens_asks_the_chat_servers_tokenize_route() -> None:
     client = _fake_client()
+    client.count_text_tokens.return_value = 4
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
-    assert p.estimate_chat_tokens("héllo", model="vendor/m") == len("héllo".encode())
-    assert client.method_calls == []
+    assert p.estimate_chat_tokens("héllo", model="vendor/m") == 4
+    client.count_text_tokens.assert_called_once_with("héllo")
+
+
+def test_estimate_chat_tokens_counts_each_model_once() -> None:
+    client = _fake_client()
+    client.count_text_tokens.return_value = 4
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    p.estimate_chat_tokens("héllo", model="vendor/a")
+    p.estimate_chat_tokens("héllo", model="vendor/b")
+    p.estimate_chat_tokens("héllo", model="vendor/a")
+    assert client.count_text_tokens.call_count == 2
+
+
+def test_estimate_chat_tokens_falls_back_when_the_engine_has_no_tokenize_route() -> None:
+    client = _fake_client()
+    client.count_text_tokens.return_value = None
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    assert p.estimate_chat_tokens("héllo", model="vendor/m") == fallback_tokens("héllo")
 
 
 _COUNT_MESSAGES = [{"role": "user", "content": "hello"}]

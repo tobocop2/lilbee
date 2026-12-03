@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 from lilbee.retrieval.query.history_window import (
+    engine_estimator,
     estimate_tokens,
     windowed_history,
 )
@@ -14,11 +17,38 @@ def _msg(role: str, chars: int, marker: str = "") -> dict[str, str]:
 
 
 class TestEstimateTokens:
-    def test_at_least_one_token(self) -> None:
-        assert estimate_tokens({"role": "user", "content": ""}) == 1
+    def test_empty_message_costs_nothing(self) -> None:
+        assert estimate_tokens({"role": "user", "content": ""}) == 0
 
-    def test_chars_over_four_rule(self) -> None:
-        assert estimate_tokens({"role": "user", "content": "x" * 40}) == 10
+    def test_bytes_over_three_rule(self) -> None:
+        assert estimate_tokens({"role": "user", "content": "x" * 40}) == 14
+
+
+class TestEngineEstimator:
+    def test_scales_each_message_to_one_engine_count(self, counting_engine: MagicMock) -> None:
+        counting_engine.count_chat_text_tokens.return_value = 10
+        msgs = [_msg("user", 30), _msg("assistant", 30)]
+        cost = engine_estimator(msgs)
+        assert counting_engine.count_chat_text_tokens.call_count == 1
+        assert [cost(m) for m in msgs] == [5, 5]
+
+    def test_windowed_history_follows_the_engine_count(self, counting_engine: MagicMock) -> None:
+        counting_engine.count_chat_text_tokens.return_value = 4
+        msgs = [_msg("user", 300), _msg("assistant", 300)] * 3
+        assert len(windowed_history(msgs, max_tokens=100)) < len(msgs)
+        assert windowed_history(msgs, max_tokens=100, estimator=engine_estimator(msgs)) == msgs
+
+    def test_the_engine_counts_the_contents_joined_by_newlines(
+        self, counting_engine: MagicMock
+    ) -> None:
+        counting_engine.count_chat_text_tokens.return_value = 10
+        engine_estimator([_msg("user", 3, "a"), _msg("assistant", 3, "b")])
+        counting_engine.count_chat_text_tokens.assert_called_once_with("axx\nbxx")
+
+    def test_without_an_engine_answer_it_is_the_fallback(self, counting_engine: MagicMock) -> None:
+        counting_engine.count_chat_text_tokens.return_value = None
+        cost = engine_estimator([_msg("user", 30)])
+        assert cost(_msg("user", 30)) == estimate_tokens(_msg("user", 30))
 
 
 class TestWindowedHistory:

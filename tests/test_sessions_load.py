@@ -32,7 +32,6 @@ from lilbee.retrieval.query.compaction import (
     overflow,
     prompt_history,
     summary_cap,
-    summary_messages,
 )
 from lilbee.retrieval.query.history_window import estimate_tokens
 from lilbee.sessions import MessageRole, SessionMessage, SessionStore, TitleSource
@@ -260,8 +259,7 @@ def test_the_prompt_never_exceeds_its_budget_over_a_long_conversation() -> None:
             role = "user" if turn % 2 == 0 else "assistant"
             history.append({"role": role, "content": "w " * rng.randint(5, 300)})
             # what chat does each turn: fold the overflow, then build the prompt
-            reserved = sum(estimate_tokens(m) for m in summary_messages(summary))
-            dropped = overflow(history, max_tokens=max(1, budget - reserved))
+            dropped = overflow(history, summary=summary, max_tokens=budget)
             if dropped:
                 del history[: len(dropped)]
                 summary = "notes " * rng.randint(1, 40)

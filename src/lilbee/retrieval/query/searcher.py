@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import re
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -34,16 +33,15 @@ from lilbee.data.store import (
 )
 from lilbee.data.store.fusion import fuse_ranked_lists
 from lilbee.providers.base import (
-    BUDGET_CHARS_PER_TOKEN,
     CHAT_MESSAGE_OVERHEAD_TOKENS,
     LLMProvider,
     ProviderError,
     ProviderErrorKind,
     aux_options,
-    estimate_budget_tokens,
     prompt_token_budget,
 )
 from lilbee.providers.fleet import first_use
+from lilbee.providers.tokens import count_text, fallback_tokens, scaled_tokens
 from lilbee.providers.truncation import truncation_scope
 from lilbee.retrieval.embedder import Embedder
 from lilbee.retrieval.language import noun_variants, query_language
@@ -80,7 +78,6 @@ from lilbee.retrieval.query.formatting import (
     cited_subset,
     strip_llm_citations,
 )
-from lilbee.retrieval.query.history_window import estimate_text_tokens
 from lilbee.retrieval.query.intent import (
     INTENT_CLASSIFY_MAX_TOKENS,
     INTENT_CLASSIFY_PROMPT,
@@ -376,12 +373,12 @@ class _Measurement(NamedTuple):
 
 
 def _scaled_cost(ratio: float) -> Callable[[str], int]:
-    """The character rule scaled by *ratio*.
+    """The fallback estimate scaled by *ratio*.
 
     The ratio never drops below 1, so a text never costs less than the
     provider's own window check charges for it.
     """
-    return lambda text: max(1, math.ceil(len(text) * ratio / BUDGET_CHARS_PER_TOKEN))
+    return lambda text: scaled_tokens(text, ratio)
 
 
 def _rag_messages(
@@ -1031,7 +1028,7 @@ class Searcher:
                 stranded += len(batch)
         merged = merge_notes(previous_summary, notes)
         cap = summary_cap(ctx_target)
-        if estimate_text_tokens(merged) > cap:
+        if fallback_tokens(merged) > cap:
             merged = self._summarize_batch([{"role": "user", "content": merged}]) or merged
         return CompactionResult(
             summary=merged or previous_summary, condensed=condensed, stranded=stranded
@@ -1428,15 +1425,12 @@ class Searcher:
         the budget charges.
         """
         joined = "\n".join(m["content"] for m in messages)
-        try:
-            tokens = self._provider.count_chat_text_tokens(joined)
-        except ProviderError:
-            log.debug("Chat engine tokenize failed; budgeting with the character rule.")
+        counted = count_text(joined, provider=self._provider)
+        if not counted.exact:
             return None
-        if not tokens:
-            return None
+        tokens = counted.tokens
         overhead = CHAT_MESSAGE_OVERHEAD_TOKENS * len(messages)
-        return _Measurement(tokens + overhead, tokens / estimate_budget_tokens(joined))
+        return _Measurement(tokens + overhead, tokens / max(1, fallback_tokens(joined)))
 
     def _chat_window(self) -> int:
         """The chat window the prompt must fit: the served one when it is smaller."""
@@ -1450,7 +1444,7 @@ class Searcher:
         question: str,
         history: list[ChatMessage] | None,
         scale: float = 1.0,
-        cost: Callable[[str], int] = estimate_budget_tokens,
+        cost: Callable[[str], int] = fallback_tokens,
     ) -> int:
         """Token budget left for source passages after the fixed prompt parts.
 
@@ -1477,7 +1471,7 @@ class Searcher:
         self,
         results: list[SearchChunk],
         budget: int,
-        cost: Callable[[str], int] = estimate_budget_tokens,
+        cost: Callable[[str], int] = fallback_tokens,
     ) -> tuple[list[SearchChunk], int, list[SearchChunk]]:
         """Fit *results* into *budget*: kept sources, tokens spent, dropped sources.
 
@@ -1513,7 +1507,7 @@ class Searcher:
         self,
         results: list[SearchChunk],
         leftover: int,
-        cost: Callable[[str], int] = estimate_budget_tokens,
+        cost: Callable[[str], int] = fallback_tokens,
         neighbors: NeighborCache | None = None,
     ) -> list[SearchChunk]:
         """Widen each fitted passage with adjacent same-source chunks.

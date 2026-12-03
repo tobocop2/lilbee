@@ -141,12 +141,11 @@ from lilbee.retrieval.query.compaction import (
     compaction_due,
     foldable,
     history_budget,
+    history_tokens,
     overflow,
     prompt_history,
-    summary_messages,
 )
 from lilbee.retrieval.query.formatting import AnswerSources, SourceRef
-from lilbee.retrieval.query.history_window import estimate_tokens
 from lilbee.retrieval.reasoning import RetrievalNotice
 from lilbee.runtime import asyncio_loop
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
@@ -257,6 +256,19 @@ def _stream_error_text(exc: Exception) -> str:
     if isinstance(exc, ConnectionError):
         return msg.STREAM_DISCONNECTED
     return msg.STREAM_ERROR.format(error=exc)
+
+
+def _context_count(history: list[ChatMessage], summary: str) -> int | None:
+    """What *history* and *summary* cost for the context chip, or None when the count fails.
+
+    The chip is a display: a count the engine cannot answer keeps the last good
+    value instead of failing the turn or the save around it.
+    """
+    try:
+        return history_tokens(history, summary)
+    except Exception:
+        log.debug("Context count failed; the chip keeps its last value", exc_info=True)
+        return None
 
 
 def _set_echo(key: str, parsed: object, *, secret: bool, show_stored: bool) -> object:
@@ -526,6 +538,14 @@ class ChatScreen(Screen[None]):
         # Which conversation _history holds; bumped under _history_lock whenever
         # it is replaced, so a turn's late fold can tell it no longer applies.
         self._conversation_generation = 0
+        # What _history and _summary cost in the chat engine's unit, counted on a
+        # worker and guarded by _history_lock; the context chip shows it.
+        self._context_used = 0
+        # Each count takes a ticket with the history it measures (its snapshot,
+        # or the trim's delete); a count stores only over an older ticket, so a
+        # slow count never replaces a newer one. Both guarded by _history_lock.
+        self._count_tickets = 0
+        self._context_ticket = 0
         # The saved session this conversation persists to. None until the first
         # user turn creates one; reset to None on /clear so the next turn opens a
         # fresh session.
@@ -1173,6 +1193,7 @@ class ChatScreen(Screen[None]):
             # A new conversation inherits nothing, least of all the last one's
             # summary: carrying it would leak the old chat into the new prompt.
             self._summary = ""
+            self._context_used = 0
             self._conversation_generation += 1
         self._session_id = None
 
@@ -2113,10 +2134,52 @@ class ChatScreen(Screen[None]):
         with self._history_lock:
             self._history = loaded
             self._summary = session.summary
+            generation = self._conversation_generation
         self._restore_session_model(session.meta.model_ref)
         self._refresh_context_usage()
+        self._count_loaded_context(generation)
         self._chat_log.scroll_end(animate=False)
         return session
+
+    @work(thread=True, name="chat_context_count", exit_on_error=False)
+    def _count_loaded_context(self, generation: int) -> None:
+        """Count a resumed conversation for the context chip. Worker thread.
+
+        Opening a session never loads the engine: when it is not serving, the
+        chip waits for the session's first turn to count.
+        """
+        from lilbee.app.placement import chat_engine_ready
+
+        if not chat_engine_ready():
+            return
+        self._count_context_usage(generation)
+        call_from_thread(self, self._refresh_context_usage)
+
+    def _count_context_usage(self, generation: int) -> None:
+        """Count the history and summary in the chat engine's unit for the chip. Worker thread."""
+        with self._history_lock:
+            history = list(self._history)
+            summary = self._summary
+            ticket = self._take_count_ticket()
+        used = _context_count(history, summary)
+        with self._history_lock:
+            self._store_context_count(generation, ticket, used)
+
+    def _take_count_ticket(self) -> int:
+        """The ticket for a count of the history as it is now. Caller holds _history_lock."""
+        self._count_tickets += 1
+        return self._count_tickets
+
+    def _store_context_count(self, generation: int, ticket: int, used: int | None) -> None:
+        """Keep *used* for the chip unless it failed, is stale, or is for a gone conversation.
+
+        Caller holds _history_lock.
+        """
+        if used is None or generation != self._conversation_generation:
+            return
+        if ticket > self._context_ticket:
+            self._context_used = used
+            self._context_ticket = ticket
 
     def _restore_session_model(self, model_ref: str) -> None:
         """Switch to the session's chat model if it is still installed.
@@ -2474,6 +2537,8 @@ class ChatScreen(Screen[None]):
         # No trim here: the next turn compacts before it builds its prompt, so
         # trimming now would drop turns without folding them in.
         self._save_assistant_turn(turn.session_id, turn.answer, turn.source_refs)
+        # Counted after the save: the chip is a display, the saved answer is not.
+        self._count_context_usage(turn.generation)
 
     @on(_TurnEnded)
     def _on_turn_ended(self, event: _TurnEnded) -> None:
@@ -2527,18 +2592,19 @@ class ChatScreen(Screen[None]):
             summary = self._summary
         budget = self._history_budget()
         if not cfg.chat_compaction:
-            # Default path, deliberately free: prune exactly to the limit, no
-            # model call. The summary is charged against the same budget so a
-            # session compacted on earlier hardware still carries its notes.
-            reserved = sum(estimate_tokens(m) for m in summary_messages(summary))
-            dropped = overflow(history, max_tokens=max(1, budget - reserved))
-            if not dropped:
-                return
+            # Default path: prune exactly to the limit, with no summary call.
+            # The summary is charged against the same budget, in the history's
+            # unit, so a session compacted on earlier hardware keeps its notes.
+            dropped = overflow(history, summary=summary, max_tokens=budget)
+            used = _context_count(history[len(dropped) :], summary)
             with self._history_lock:
                 if generation != self._conversation_generation:
                     return
                 del self._history[: len(dropped)]
-            call_from_thread(self, self._on_history_trimmed, len(dropped))
+                # Ticketed with the delete: a count of the history before it is older.
+                self._store_context_count(generation, self._take_count_ticket(), used)
+            if dropped:
+                call_from_thread(self, self._on_history_trimmed, len(dropped))
             return
         # Compaction on: fire early, clear deep (see COMPACT_TRIGGER_FRACTION).
         if not compaction_due(history, summary, max_tokens=budget):
@@ -2571,6 +2637,7 @@ class ChatScreen(Screen[None]):
             # after sessions go off, but must not reach the disk.
             with contextlib.suppress(SessionNotFoundError):
                 get_services().session_store.set_summary(session_id, result.summary)
+        self._count_context_usage(generation)
         call_from_thread(self, self._on_history_compacted, result.condensed, result.stranded)
 
     def _set_compacting(self, compacting: bool) -> None:
@@ -2579,17 +2646,10 @@ class ChatScreen(Screen[None]):
             self.query_one("#context-chip", ContextChip).compacting = compacting
 
     def _refresh_context_usage(self) -> None:
-        """Push current history pressure to the chip. Main thread only.
-
-        Cheap: the same char/4 estimate the windower already uses, over messages
-        that are in memory anyway. Recomputed per turn rather than per keystroke.
-        """
+        """Show the count a worker last took of the history on the chip. Main thread only."""
         with self._history_lock:
-            history = list(self._history)
-            summary = self._summary
+            used = self._context_used
         budget = self._history_budget()
-        used = sum(estimate_tokens(m) for m in history)
-        used += sum(estimate_tokens(m) for m in summary_messages(summary))
         with contextlib.suppress(NoMatches):
             self.query_one("#context-chip", ContextChip).usage = used / max(1, budget)
 
