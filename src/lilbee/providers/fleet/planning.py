@@ -1217,7 +1217,11 @@ def _estimate_role(
         )
     )
     fp = est.resident_footprint(unified=one_pool)
-    if role is WorkerRole.CHAT and not one_pool and est.kind is MemoryKind.SIZED:
+    sized_card_chat = role is WorkerRole.CHAT and not one_pool and est.kind is MemoryKind.SIZED
+    engine_fits = sized_card_chat and _engine_fits_chat_offload(
+        path, _engine_binary(engine), engine
+    )
+    if sized_card_chat and not engine_fits:
         fp = _chat_serve_budget_footprint(fp)
     return ModelPlacementInput(
         role=role,
@@ -1227,12 +1231,7 @@ def _estimate_role(
         kind=est.kind,
         size_known=est.size_known,
         equal_split_only=_equal_split_only(engine),
-        engine_fits=(
-            role is WorkerRole.CHAT
-            and not one_pool
-            and est.kind is MemoryKind.SIZED
-            and _engine_fits_chat_offload(path, _engine_binary(engine), engine)
-        ),
+        engine_fits=engine_fits,
     )
 
 
@@ -1251,7 +1250,8 @@ def _chat_serve_budget_footprint(footprint: int) -> int:
     so scale its placement footprint by the budget ratio: it then needs a
     tensor-split (pooling VRAM across cards) whenever single-carding it would starve
     its context. Small models are unaffected -- they fit the serve budget with KV
-    room to spare.
+    room to spare. A chat the engine's own fit places is charged the bytes it
+    places and skips this scale.
     """
     # Never below 1.0. The ratio only compensates while the serve budget is the
     # smaller of the two; a gpu_memory_fraction raised past the usable fraction
