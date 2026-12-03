@@ -3511,13 +3511,14 @@ def test_sdk_provider_count_chat_prompt_tokens_not_implemented() -> None:
 
 _HUNG_OCR_PROBE = """
 import threading
+from lilbee.providers.base import ProviderError
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 
 provider = SdkLLMProvider(backend=None)
 provider.chat = lambda *args, **kwargs: threading.Event().wait()
 try:
     provider.vision_ocr(b"png", "ollama/llava:7b", "p", timeout=0.2)
-except TimeoutError:
+except ProviderError:
     print("ocr timed out", flush=True)
 """
 
@@ -3588,8 +3589,10 @@ class TestSdkLLMProviderVisionOcr:
         assert result == "ok"
         mock_chat.assert_called_once()
 
-    def test_timeout_expiry_raises_timeout_error(self) -> None:
+    def test_timeout_expiry_raises_provider_error_like_the_fleet(self) -> None:
         import time
+
+        from lilbee.providers.base import ProviderError
 
         provider = self._make_provider()
 
@@ -3599,10 +3602,9 @@ class TestSdkLLMProviderVisionOcr:
 
         with (
             mock.patch.object(provider, "chat", side_effect=slow_chat),
-            pytest.raises(TimeoutError) as exc_info,
+            pytest.raises(ProviderError, match=r"^Vision OCR timed out after 0\.01s\.$"),
         ):
             provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p", timeout=0.01)
-        assert str(exc_info.value) == "Vision OCR did not finish within 0.01 seconds."
 
     def test_error_inside_the_deadline_reaches_the_caller(self) -> None:
         from lilbee.providers.base import ProviderError
@@ -3623,6 +3625,8 @@ class TestSdkLLMProviderVisionOcr:
         import threading
         import time
 
+        from lilbee.providers.base import ProviderError
+
         provider = self._make_provider()
         release = threading.Event()
 
@@ -3633,7 +3637,7 @@ class TestSdkLLMProviderVisionOcr:
         start = time.monotonic()
         with (
             mock.patch.object(provider, "chat", side_effect=hung_chat),
-            pytest.raises(TimeoutError),
+            pytest.raises(ProviderError, match=r"timed out after 0\.1s"),
         ):
             provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p", timeout=0.1)
         elapsed = time.monotonic() - start
