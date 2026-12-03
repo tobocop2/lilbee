@@ -290,6 +290,8 @@ async def test_a_held_prompt_goes_out_on_the_next_enter_after_ready(make_rig):
         assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
         await _send(pilot, inp, "what is up")
         assert await _toasted(pilot, msg.CHAT_ENGINE_LOADING)
+        hold_toast = [n for n in posted_toasts() if str(n.message) == msg.CHAT_ENGINE_LOADING]
+        assert [(n.severity, n.timeout) for n in hold_toast] == [("warning", 5)]
         asked_while_loading = list(rig.asked)
         held = (screen.streaming, _bubbles(screen), inp.value)
         rig.gate.set("ready")
@@ -348,6 +350,10 @@ async def test_a_prompt_after_a_failed_load_restarts_the_engine(make_rig):
         rig.gate.set("error")
         assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_FAILED, timeout=FAIL_SETTLE)
         await _send(pilot, inp, "try again")
+        # The prompt goes on, so the failure placeholder is gone while the engine restarts.
+        assert await wait_until(
+            pilot, lambda: inp.placeholder != msg.CHAT_INPUT_ENGINE_FAILED, timeout=5.0
+        )
         assert await wait_until(pilot, lambda: rig.gate.kicks >= 1, timeout=5.0)
         rig.gate.set("ready")
         assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=10.0)
