@@ -1233,7 +1233,7 @@ class TestProcessTeardown:
     ) -> None:
         proc = _FakeProc(poll_result=None)
         monkeypatch.setattr(sm.sys, "platform", "linux")
-        monkeypatch.setattr(sm, "_swaps_for_config", lambda _cfg: [proc])
+        monkeypatch.setattr(sm, "_swaps_for_config", lambda cfg: {self._CFG: [proc]}.get(cfg, []))
         monkeypatch.setattr(sm, "_live_children", lambda _pid: [])
         monkeypatch.setattr(sm, "_find_orphan_servers", lambda ports: [])
         groups: list[object] = []
@@ -1248,13 +1248,17 @@ class TestProcessTeardown:
         # llama-swap puts each server in its own process group, so terminating
         # the swap misses them; both a captured descendant and a member-port
         # server the snapshot missed (a respawned upstream) must be swept.
+        # Each fake answers only for the config, swap pid and ports the stop passes on.
+        swap = _FakeProc(poll_result=None)
         child = _FakeChild(running=True)
         port_server = _FakeChild(running=True)
         reaped: list[object] = []
         monkeypatch.setattr(sm.sys, "platform", "linux")
-        monkeypatch.setattr(sm, "_swaps_for_config", lambda _cfg: [_FakeProc(poll_result=None)])
-        monkeypatch.setattr(sm, "_live_children", lambda _pid: [child])
-        monkeypatch.setattr(sm, "_find_orphan_servers", lambda ports: [port_server])
+        monkeypatch.setattr(sm, "_swaps_for_config", lambda cfg: {self._CFG: [swap]}.get(cfg, []))
+        monkeypatch.setattr(sm, "_live_children", lambda pid: {swap.pid: [child]}.get(pid, []))
+        monkeypatch.setattr(
+            sm, "_find_orphan_servers", lambda ports: {(1234,): [port_server]}.get(ports, [])
+        )
         monkeypatch.setattr(sm, "_terminate_proc_group", lambda p: None)
         monkeypatch.setattr(sm, "_reap_survivors", lambda procs: reaped.extend(procs))
         sm._stop_own_fleet(self._CFG, (1234,))
@@ -3364,6 +3368,30 @@ class TestRouterLeftByAKilledStarter:
             proc.wait()
 
 
+@_posix_only
+class TestOwnFleetStopByConfigPath:
+    """The fleet stop finds its router by the config path in the router's arguments."""
+
+    def test_the_router_at_the_config_stops_and_one_at_another_config_runs_on(
+        self, tmp_path: Path
+    ) -> None:
+        # Each router gets its own folder: a second link at one path would replace a running binary.
+        ours_config = tmp_path / sm._config_filename(os.getpid(), "chat")
+        other_config = tmp_path / sm._config_filename(os.getpid(), "embed")
+        (tmp_path / "ours").mkdir()
+        (tmp_path / "other").mkdir()
+        ours = _spawn_router(tmp_path / "ours", ours_config)
+        other = _spawn_router(tmp_path / "other", other_config)
+        try:
+            sm._stop_own_fleet(ours_config, ())
+            assert ours.poll() is not None
+            assert other.poll() is None
+        finally:
+            for proc in (ours, other):
+                proc.kill()
+                proc.wait()
+
+
 class TestUnrecordedOrphanSelection:
     """What counts as a router with a dead starter, on arguments alone."""
 
@@ -3430,6 +3458,19 @@ class TestUnrecordedOrphanSelection:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         assert self._orphans(monkeypatch, tmp_path, ["llama-swap", "-listen", "x"]) == []
+
+    def test_an_orphan_listed_after_skipped_routers_is_still_found(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        dead_config = str(tmp_path / sm._config_filename(2, "chat"))
+        swaps = [
+            self._swap(75, ["llama-swap", "-listen", "x"]),
+            self._swap(76, ["llama-swap", "-config", dead_config]),
+            self._swap(77, ["llama-swap", "-config", dead_config]),
+        ]
+        monkeypatch.setattr(sm.psutil, "process_iter", lambda *a, **k: swaps)
+        monkeypatch.setattr(sm.psutil, "pid_exists", lambda pid: pid == 1)
+        assert [p.pid for p in sm._unrecorded_orphan_swaps(tmp_path, {76})] == [77]
 
     def test_flag_value_reads_the_word_after_the_flag(self) -> None:
         assert sm._flag_value(["a", "-config", "c.json", "-listen", "x"], "-config") == "c.json"
