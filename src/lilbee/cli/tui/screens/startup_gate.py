@@ -14,7 +14,12 @@ from textual.timer import Timer
 from textual.widgets import ProgressBar, Static
 from textual.worker import get_current_worker
 
-from lilbee.app.services import get_services, peek_services, report_library_upgrade
+from lilbee.app.services import (
+    get_services,
+    note_boot_started,
+    peek_services,
+    report_library_upgrade,
+)
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.runtime.bee_logo import BEE_LINES
@@ -54,8 +59,11 @@ class StartupGate(Screen[None]):
     # once in on_mount, on the UI thread, where resolution is certain.
     _ui_app: LilbeeApp
 
-    def __init__(self) -> None:
+    def __init__(self, *, awaiting_chat: bool = False) -> None:
         super().__init__()
+        # True while the chat screen is still loading: the boot runs beside that load,
+        # and the handover waits for whichever of the two finishes last.
+        self._awaiting_chat = awaiting_chat
         # The latest event of a library upgrade that runs, when it began, and the
         # timer that redraws its time; no timer while none runs.
         self._upgrade_event = LibraryUpgradeEvent(phase=UpgradePhase.WAITING)
@@ -100,6 +108,7 @@ class StartupGate(Screen[None]):
         handover happens. The thread hop also keeps the screen switch out of
         on_mount, which stalls Textual.
         """
+        note_boot_started()
         self._boot_worker()
 
     @work(thread=True, name="startup_gate", exit_on_error=False)
@@ -196,12 +205,21 @@ class StartupGate(Screen[None]):
         itself; the release then waits for the resume event that closing the screen
         above sends. No widget lookup here either: the gate can resolve before compose
         has mounted its children, and a missed query would strand the user.
+
+        The same wait covers a chat screen that is still loading: the boot starts
+        with the load, not after it, so the boot can finish first.
         """
-        if self._ui_app.screen is not self:
+        if self._awaiting_chat or self._ui_app.screen is not self:
             self._release_waiting = True
             return
         self._release_waiting = False
         self._ui_app.reveal_landing()
+
+    def chat_installed(self) -> None:
+        """Note that chat exists, and finish a handover that waited for it."""
+        self._awaiting_chat = False
+        if self._release_waiting:
+            self._release()
 
     def on_screen_resume(self) -> None:
         """Retry a release that a screen above the gate held back."""

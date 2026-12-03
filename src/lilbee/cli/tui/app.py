@@ -420,7 +420,7 @@ class LilbeeApp(App[None]):
         # gate's boot worker, off this thread.
         from lilbee.cli.tui.screens.startup_gate import StartupGate
 
-        gate = StartupGate()
+        gate = StartupGate(awaiting_chat=True)
         self._type_ahead = []
         # Awaited: the gate's boot worker treats an unmounted gate as "torn down",
         # so it must be mounted before start_boot can hand over.
@@ -436,7 +436,9 @@ class LilbeeApp(App[None]):
 
         # Chat's import graph is the TUI's heaviest; loading it here would hold
         # the first frame back for seconds on a cold disk, leaving the terminal
-        # blank exactly where the gate should be. Paint first, then load.
+        # blank exactly where the gate should be. Paint first, then load. The gate's
+        # boot starts at the same moment, so the engine warms while chat imports.
+        self.call_after_refresh(gate.start_boot)
         self.call_after_refresh(self._load_chat_screen, gate)
 
     def _load_chat_screen(self, gate: StartupGate) -> None:
@@ -469,7 +471,7 @@ class LilbeeApp(App[None]):
         self.exit(return_code=1, message=msg.CHAT_STACK_FAILED.format(error=error))
 
     def _install_chat_screen(self, gate: StartupGate) -> None:
-        """Install chat and start the gate's boot; runs once chat's modules exist."""
+        """Install chat and let the gate hand over to it; runs once chat's modules exist."""
         from lilbee.cli.tui.screens.chat import ChatScreen
 
         try:
@@ -480,7 +482,7 @@ class LilbeeApp(App[None]):
             log.exception("the chat screen failed to install")
             self._exit_without_chat(exc)
             return
-        gate.start_boot()
+        gate.chat_installed()
 
     def reveal_landing(self) -> None:
         """Swap the startup gate for what the machine can serve.

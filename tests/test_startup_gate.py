@@ -716,6 +716,7 @@ async def test_no_view_opens_before_chat_is_installed(monkeypatch, tmp_path, key
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LILBEE_DATA", str(tmp_path / "data"))
     monkeypatch.setattr(LilbeeApp, "_load_chat_screen", lambda self, gate: None)
+    monkeypatch.setattr(StartupGate, "start_boot", lambda self: None)
     monkeypatch.setattr(LilbeeApp, "adopt_services", lambda self: None)
 
     app = LilbeeApp()
@@ -799,16 +800,16 @@ async def test_the_app_leaves_the_gate_when_chat_cannot_be_installed(
 
 
 @pytest.mark.parametrize("cold", [True, False])
-async def test_no_boot_starts_when_chat_cannot_be_installed(failed_install_app, cold):
-    """The boot builds the services and the role servers, which an app that leaves must not."""
+async def test_the_boot_starts_with_the_chat_load_not_after_it(failed_install_app, cold):
+    """The boot starts beside the chat load, so a failed chat install leaves a started boot."""
     import asyncio
 
     app, boots = failed_install_app(cold=cold, error=ValueError("boom"))
     await asyncio.wait_for(app.run_async(headless=True, size=(120, 40)), timeout=20)
-    assert boots == []
+    assert len(boots) == 1
 
 
-def _headless_run_tui(monkeypatch, auto_pilot=None) -> mock.Mock:
+def _headless_run_tui(monkeypatch, auto_pilot=None, *, real_teardown=False) -> mock.Mock:
     """Make run_tui's own app run headless through Textual; return the straggler exit."""
     from lilbee.cli import tui
     from lilbee.cli.tui.app import LilbeeApp
@@ -820,7 +821,8 @@ def _headless_run_tui(monkeypatch, auto_pilot=None) -> mock.Mock:
         lambda self: run_async(self, headless=True, size=(120, 40), auto_pilot=auto_pilot),
     )
     monkeypatch.setattr("lilbee.cli.sync.shutdown_executor", lambda: None)
-    monkeypatch.setattr(tui, "reset_services_on_exit", lambda: None)
+    if not real_teardown:
+        monkeypatch.setattr(tui, "reset_services_on_exit", lambda: None)
     straggler_exit = mock.Mock()
     monkeypatch.setattr(tui, "exit_when_stragglers_would_hang", straggler_exit)
     return straggler_exit
@@ -1038,3 +1040,193 @@ async def test_view_command_in_the_catalog_landing_instant_is_kept(monkeypatch, 
         app.reveal_landing()
         app.switch_view("Tasks")
         assert await wait_until(pilot, lambda: app.active_view == "Tasks", timeout=5.0)
+
+
+def _gate_awaiting_chat(*, on_top: bool = True):
+    """A gate that still waits for chat, on a stand-in app that records the handover."""
+    from lilbee.cli.tui.screens.startup_gate import StartupGate
+
+    gate = StartupGate(awaiting_chat=True)
+    app = mock.MagicMock()
+    app.screen = gate if on_top else mock.MagicMock()
+    gate._ui_app = app
+    return gate, app
+
+
+async def test_a_boot_that_ends_before_chat_loads_hands_over_when_chat_arrives():
+    """The boot runs beside the chat load, so the boot can end first; the handover then waits."""
+    gate, app = _gate_awaiting_chat()
+    gate._release()
+    app.reveal_landing.assert_not_called()
+    gate.chat_installed()
+    app.reveal_landing.assert_called_once_with()
+
+
+async def test_chat_that_loads_before_the_boot_ends_hands_over_at_the_boot():
+    """Chat arriving first releases nothing: the boot has not asked for the handover yet."""
+    gate, app = _gate_awaiting_chat()
+    gate.chat_installed()
+    app.reveal_landing.assert_not_called()
+    gate._release()
+    app.reveal_landing.assert_called_once_with()
+
+
+async def test_chat_arriving_under_another_screen_keeps_the_handover_waiting():
+    """A screen above the gate still owns the handover when chat arrives."""
+    gate, app = _gate_awaiting_chat(on_top=False)
+    gate._release()
+    gate.chat_installed()
+    app.reveal_landing.assert_not_called()
+    app.screen = gate
+    gate.on_screen_resume()
+    app.reveal_landing.assert_called_once_with()
+
+
+async def test_the_engine_warms_once_and_while_chat_is_still_loading(monkeypatch, tmp_path):
+    """The warm-up starts with the chat load, not after it, and runs once for the whole boot.
+
+    The chat import blocks until the test lets it end. The warm-up must start
+    first, and the handover must wait for the import.
+    """
+    import threading
+    from time import monotonic
+
+    from lilbee.app import services as services_mod
+    from lilbee.cli.tui.app import LilbeeApp
+    from lilbee.cli.tui.screens import chat as _chat  # noqa: F401 - the install needs the module
+    from lilbee.core.config import cfg
+    from tests._async_wait import wait_until
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LILBEE_DATA", str(tmp_path / "data"))
+    set_services(None)
+    monkeypatch.setattr(cfg, "worker_pool_eager_start", True)
+    stamps: dict[str, float] = {}
+    chat_may_finish = threading.Event()
+
+    def _slow_chat_import() -> None:
+        stamps["chat import start"] = monotonic()
+        chat_may_finish.wait(timeout=20)
+        stamps["chat import end"] = monotonic()
+
+    services = mock.MagicMock()
+    services.provider.warm_up_pool.side_effect = lambda: stamps.setdefault(
+        "warm-up start", monotonic()
+    )
+    revealed: list[float] = []
+    monkeypatch.setattr("lilbee.cli.tui.app._import_chat_stack", _slow_chat_import)
+    monkeypatch.setattr(LilbeeApp, "_load_chat_screen", LilbeeApp._chat_import_worker)
+    monkeypatch.setattr(services_mod, "build_services", lambda *a, **kw: services)
+    monkeypatch.setattr("lilbee.cli.tui.app.chat_ready", lambda: True)
+    monkeypatch.setattr("lilbee.cli.tui.app.embedding_ready", lambda: True)
+    monkeypatch.setattr(LilbeeApp, "canonicalize_persisted_models", lambda self: None)
+    monkeypatch.setattr(LilbeeApp, "reveal_landing", lambda self: revealed.append(monotonic()))
+
+    app = LilbeeApp()
+    try:
+        async with app.run_test(size=(120, 40)) as pilot:
+            started = await wait_until(pilot, lambda: "warm-up start" in stamps, timeout=10.0)
+            assert started, "the warm-up waited for the chat import to end"
+            assert "chat import end" not in stamps
+            assert revealed == [], "the handover did not wait for chat"
+            chat_may_finish.set()
+            assert await wait_until(pilot, lambda: bool(revealed), timeout=10.0)
+    finally:
+        chat_may_finish.set()
+        set_services(None)
+
+    assert stamps["warm-up start"] < stamps["chat import end"] <= revealed[0]
+    assert services.provider.warm_up_pool.call_count == 1
+
+
+class _ExitProbe:
+    """What a run of the TUI with a failing chat install records about its services build."""
+
+    def __init__(self, hold: str) -> None:
+        import threading
+
+        self.hold = hold
+        self.services = mock.MagicMock()
+        self.shut_down = threading.Event()
+        self.services.provider.shutdown.side_effect = self.shut_down.set
+        self.exit_done = threading.Event()
+        self.settled = threading.Event()
+        self.builds: list[str] = []
+
+    def park(self, point: str) -> None:
+        """Hold the calling boot thread at *point* until the exit's teardown has returned."""
+        if self.hold == point:
+            assert self.exit_done.wait(timeout=20), "the exit never finished its teardown"
+
+    def install(self, monkeypatch) -> None:
+        """Wire the stand-ins: a boot that parks, a fake build, and a teardown that releases."""
+        from lilbee.app import services as services_mod
+        from lilbee.cli import tui
+        from lilbee.cli.tui.app import LilbeeApp
+
+        real_canonicalize = LilbeeApp.canonicalize_persisted_models
+        real_get_services = services_mod.get_services
+
+        def _canonicalize(app) -> None:
+            self.park("canonicalize")
+            real_canonicalize(app)
+
+        def _build(*args, **kwargs):
+            self.builds.append("build")
+            self.park("build")
+            return self.services
+
+        def _get_services():
+            try:
+                return real_get_services()
+            finally:
+                self.settled.set()
+
+        monkeypatch.setattr(LilbeeApp, "canonicalize_persisted_models", _canonicalize)
+        monkeypatch.setattr(services_mod, "build_services", _build)
+        monkeypatch.setattr("lilbee.cli.tui.app.get_services", _get_services)
+        _headless_run_tui(monkeypatch, real_teardown=True)
+        real_teardown = tui.reset_services_on_exit
+
+        def _teardown_then_release() -> None:
+            try:
+                real_teardown()
+            finally:
+                self.exit_done.set()
+
+        monkeypatch.setattr(tui, "reset_services_on_exit", _teardown_then_release)
+
+
+@pytest.mark.parametrize("hold", ["free", "canonicalize", "build"])
+def test_a_failed_chat_install_leaves_no_engine_behind(monkeypatch, tmp_path, hold):
+    """The exit stops what a started boot builds, wherever the boot is when the exit runs.
+
+    The boot starts beside the chat load. ``hold`` parks the boot worker until the
+    exit's teardown has returned: in the model refs (before the build lock), inside
+    the build, or not at all.
+    """
+    from lilbee.app import services as services_mod
+    from lilbee.cli.tui import run_tui
+    from lilbee.cli.tui.screens.chat import ChatScreen
+    from lilbee.core.config import cfg
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LILBEE_DATA", str(tmp_path / "data"))
+    set_services(None)
+    monkeypatch.setattr(cfg, "worker_pool_eager_start", False)
+    monkeypatch.setattr(ChatScreen, "__init__", mock.Mock(side_effect=ValueError("boom")))
+    monkeypatch.setattr("lilbee.cli.tui.app.chat_ready", lambda: True)
+    monkeypatch.setattr("lilbee.cli.tui.app.embedding_ready", lambda: True)
+    probe = _ExitProbe(hold)
+    probe.install(monkeypatch)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            run_tui()
+    finally:
+        probe.exit_done.set()
+    assert exited.value.code == 1
+    assert probe.settled.wait(timeout=15), "the boot never reached the services build"
+    if probe.builds:
+        assert probe.shut_down.wait(timeout=15), "the exit left the built provider running"
+    assert services_mod.peek_services() is None
+    set_services(None)
