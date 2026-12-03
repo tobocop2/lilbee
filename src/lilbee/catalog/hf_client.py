@@ -8,7 +8,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from http import HTTPStatus
@@ -16,9 +16,9 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import httpx
 import httpx2
+import msgspec
 from cachetools import TTLCache
-from huggingface_hub import HfApi, ModelInfo, hf_hub_url
-from huggingface_hub.hf_api import RepoSibling
+from huggingface_hub import HfApi, hf_hub_url
 from huggingface_hub.utils import build_hf_headers, get_session, hf_raise_for_status
 
 from lilbee.catalog.compat import classify
@@ -249,6 +249,24 @@ def _next_cursor(resp: httpx.Response) -> str | None:
     return cursor or None
 
 
+def _decode_rows(body: bytes) -> list[dict[str, Any]]:
+    """Decode a listing body; one multi-megabyte page holds the GIL for under 30 ms, not 100 ms."""
+    rows: list[dict[str, Any]] = msgspec.json.decode(body)
+    return rows
+
+
+def _safetensors_counts(raw: dict[str, Any]) -> dict[str, int]:
+    """The tensor counts of a listing entry; an entry with a partial safetensors record raises."""
+    info = raw.get("safetensors")
+    if not info:
+        return {}
+    missing = [key for key in ("parameters", "total") if key not in info]
+    if missing:
+        raise KeyError(f"The safetensors record of {raw['id']} lacks {', '.join(missing)}")
+    counts: dict[str, int] = info["parameters"]
+    return counts
+
+
 def _compat(architecture: str, engine: EngineAdapter | None) -> ModelCompat:
     """The engine verdict for a GGUF row; a row with no engine stays unknown."""
     return classify(architecture, engine) if engine is not None else ModelCompat.UNKNOWN
@@ -330,24 +348,24 @@ def _weights_gb(counts: dict[str, int]) -> float:
     return round(weights / _BYTES_PER_GIB, 1) if weights is not None else 0.0
 
 
-def _resolve_sibling_gguf(siblings: list[RepoSibling]) -> str:
-    """Best-guess GGUF filename for a repo's sibling list, or ``GGUF_GLOB``.
+def _resolve_sibling_gguf(filenames: Iterable[str]) -> str:
+    """Best-guess GGUF filename among a repo's file names, or ``GGUF_GLOB``.
 
     Ranks by quant label alone: a listing covers up to a full page of repos and
     cannot afford a header probe per row. A pull re-checks the choice against the
     file's header, so a row may name a file the pull then rejects in favour of a
     better one.
     """
-    ranked = rank_gguf_candidates(s.rfilename for s in siblings)
+    ranked = rank_gguf_candidates(filenames)
     return next(iter(ranked), GGUF_GLOB)
 
 
-def _resolve_sibling_file(fmt: ModelFormat, siblings: list[RepoSibling]) -> str:
+def _resolve_sibling_file(fmt: ModelFormat, filenames: list[str]) -> str:
     """The entry file a row of *fmt* names, or an empty string when the repo has none."""
     if fmt == ModelFormat.GGUF:
-        return _resolve_sibling_gguf(siblings)
+        return _resolve_sibling_gguf(filenames)
     try:
-        selected = select_files(fmt, (s.rfilename for s in siblings))
+        selected = select_files(fmt, filenames)
     except ValueError:  # an unusable file set: the row has no entry file to name
         return ""
     return selected[0] if selected else ""
@@ -480,7 +498,7 @@ class HfClient:
             if resp.status_code >= HTTPStatus.BAD_REQUEST:
                 log.warning("HuggingFace API returned HTTP %d", resp.status_code)
                 return None
-            return resp, resp.json()
+            return resp, _decode_rows(resp.content)
         except (httpx.HTTPError, ValueError) as exc:
             self._log_fetch_failure(exc)
             return None
@@ -531,34 +549,35 @@ class HfClient:
 
         if not raw.get("id"):
             return None
-        item = ModelInfo(**raw)
-        filename = _resolve_sibling_file(fmt, item.siblings or [])
+        tensor_counts = _safetensors_counts(raw)
+        filename = _resolve_sibling_file(fmt, [s["rfilename"] for s in raw.get("siblings") or []])
         if not filename:
             return None
-        card_desc = item.card_data.get("description", "") if item.card_data else ""
-        gguf_meta = HfGgufMeta(**(item.gguf or {}))
+        card = raw.get("cardData")
+        card_desc = card.get("description", "") if isinstance(card, dict) else ""
+        gguf_meta = HfGgufMeta(**(raw.get("gguf") or {}))
         size_gb = (
-            _weights_gb(item.safetensors.parameters if item.safetensors else {})
+            _weights_gb(tensor_counts)
             if fmt in _WEIGHT_FORMATS
             else estimate_size_gb(gguf_meta.total, filename)
         )
-        self.cache_arch(item.id, gguf_meta.architecture)
+        self.cache_arch(raw["id"], gguf_meta.architecture)
         return CatalogModel(
-            hf_repo=item.id,
+            hf_repo=raw["id"],
             gguf_filename=filename,
             size_gb=size_gb,
             min_ram_gb=estimate_min_ram_gb(size_gb),
             description=card_desc[:120] if card_desc else "",
             featured=False,
-            downloads=item.downloads or 0,
-            trending_score=item.trending_score or 0,
-            task=pipeline_to_task(item.pipeline_tag or ""),
+            downloads=raw.get("downloads") or 0,
+            trending_score=raw.get("trendingScore") or 0,
+            task=pipeline_to_task(raw.get("pipeline_tag") or ""),
             architecture=gguf_meta.architecture,
             compat=_compat(gguf_meta.architecture, engine),
             params=gguf_meta.total,
-            safety_stripped=is_safety_stripped(item.tags or []),
+            safety_stripped=is_safety_stripped(raw.get("tags") or []),
             format=fmt,
-            formats=formats_from_tags(item.tags or []) | {fmt},
+            formats=formats_from_tags(raw.get("tags") or []) | {fmt},
         )
 
     def _log_fetch_failure(self, exc: Exception, source: str = "HuggingFace") -> None:
