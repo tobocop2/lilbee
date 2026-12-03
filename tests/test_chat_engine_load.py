@@ -499,7 +499,6 @@ async def test_mounting_with_no_local_engine_builds_none(make_rig):
 
     rig = make_rig("none")
     cfg.chat_model = "ollama/test-chat-model:v1"
-    # A local embedder would legitimately build the local engine; the case is all-remote.
     cfg.embedding_model = "ollama/test-embed-model:v1"
     routing = RoutingProvider()
     set_services(dataclasses.replace(rig.services, provider=routing))
@@ -516,14 +515,7 @@ async def test_mounting_with_no_local_engine_builds_none(make_rig):
         )
         return mock.MagicMock()
 
-    # The model bar asks the provider for its model list at mount; that read is a separate
-    # path from the load check this test pins, so it is stubbed.
-    with (
-        mock.patch("lilbee.providers.fleet.provider.FleetProvider", side_effect=record),
-        mock.patch(
-            "lilbee.cli.tui.widgets.model_bar.ChatModeToggle._embedding_ready", return_value=True
-        ),
-    ):
+    with mock.patch("lilbee.providers.fleet.provider.FleetProvider", side_effect=record):
         async with app.run_test(size=(120, 40)) as pilot:
             screen = await _open(app, pilot)
             changed = await _placeholder_changes(pilot, screen._chat_input, timeout=1.0)
