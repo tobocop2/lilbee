@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Generator
 from typing import Any
@@ -380,7 +381,7 @@ class LiterLlmBackend:
             resp.raise_for_status()
             data = resp.json()
             return [m["name"] for m in data.get("models", [])]
-        except (httpx.HTTPError, ValueError) as exc:
+        except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise ProviderError(f"Cannot list models: {exc}") from exc
 
     @staticmethod
@@ -396,7 +397,7 @@ class LiterLlmBackend:
             resp.raise_for_status()
             data = resp.json()
             return [m["id"] for m in data.get("data", [])]
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError):
             log.debug("Failed to list models via /v1/models", exc_info=True)
             return []
 
@@ -441,7 +442,7 @@ class LiterLlmBackend:
             )
             resp.raise_for_status()
             data = resp.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError):
             return None
 
         result: dict[str, Any] = {}

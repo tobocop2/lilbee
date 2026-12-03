@@ -839,40 +839,61 @@ class TestListModels:
             )
 
 
-def _html_reply_transport() -> httpx.MockTransport:
-    return httpx.MockTransport(
-        lambda request: httpx.Response(
-            200, headers={"content-type": "text/html"}, text="<html>login</html>"
-        )
-    )
+_INVALID_UTF8_BODY = b"\x80\x81\x82"
 
 
-def _through_html_reply(method: str) -> Callable[..., httpx.Response]:
+def _reply_transport(content: bytes) -> httpx.MockTransport:
+    return httpx.MockTransport(lambda request: httpx.Response(200, content=content))
+
+
+def _through_reply(method: str, content: bytes) -> Callable[..., httpx.Response]:
     def send(url: str, **kwargs: Any) -> httpx.Response:
-        with httpx.Client(transport=_html_reply_transport()) as client:
+        with httpx.Client(transport=_reply_transport(content)) as client:
             return client.request(method, url, **kwargs)
 
     return send
 
 
+_NON_JSON_BODIES = pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"<html>login</html>", id="html"),
+        pytest.param(b"", id="empty"),
+        pytest.param(_INVALID_UTF8_BODY, id="invalid-utf8-no-bom"),
+    ],
+)
+
+
 class TestNonJsonReply:
-    def test_ollama_list_raises_provider_error(self, backend: LlmSdkBackend) -> None:
+    @_NON_JSON_BODIES
+    def test_ollama_list_raises_provider_error(self, backend: LlmSdkBackend, body: bytes) -> None:
         with (
-            mock.patch("httpx.get", side_effect=_through_html_reply("GET")),
+            mock.patch("httpx.get", side_effect=_through_reply("GET", body)),
             pytest.raises(ProviderError, match="Cannot list models"),
         ):
             backend.list_models(spec=OLLAMA, base_url="http://localhost:11434", api_key="")
 
-    def test_openai_list_returns_empty(self, backend: LlmSdkBackend) -> None:
-        with mock.patch("httpx.get", side_effect=_through_html_reply("GET")):
+    @_NON_JSON_BODIES
+    def test_openai_list_returns_empty(self, backend: LlmSdkBackend, body: bytes) -> None:
+        with mock.patch("httpx.get", side_effect=_through_reply("GET", body)):
             assert (
                 backend.list_models(spec=LM_STUDIO, base_url="http://localhost:1234", api_key="")
                 == []
             )
 
-    def test_show_model_returns_none(self, backend: LlmSdkBackend) -> None:
-        with mock.patch("httpx.post", side_effect=_through_html_reply("POST")):
+    @_NON_JSON_BODIES
+    def test_show_model_returns_none(self, backend: LlmSdkBackend, body: bytes) -> None:
+        with mock.patch("httpx.post", side_effect=_through_reply("POST", body)):
             assert backend.show_model("m", base_url="http://localhost:11434") is None
+
+    def test_non_ascii_api_key_still_raises(self, backend: LlmSdkBackend) -> None:
+        with (
+            mock.patch("httpx.get", side_effect=_through_reply("GET", b'{"data": []}')),
+            pytest.raises(UnicodeEncodeError),
+        ):
+            backend.list_models(
+                spec=LM_STUDIO, base_url="http://localhost:1234", api_key="k\u00e9y"
+            )
 
 
 class TestShowModel:
