@@ -6,7 +6,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
 from lilbee.core.config.enums import ReasoningMode
 from lilbee.retrieval.reasoning import (
@@ -48,13 +48,14 @@ from lilbee.server.chat_dispatch.canonical import (
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
+    ImageBlock,
     MessageDelta,
     StopReason,
     TextBlock,
     TextDelta,
     ToolResultBlock,
     ToolUseBlock,
-    require_content_beside_images,
+    image_block,
 )
 
 _TOOL_CHOICE_NAME_REQUIRED = 'tool_choice type "tool" requires a name.'
@@ -124,10 +125,10 @@ def _canonical_prompt(request: _PromptBody, *, mode: ReasoningMode) -> Canonical
     Both request bodies carry these fields and both routes translate them here,
     so a field added to the prompt reaches the chat call and the count together.
     """
-    req = CanonicalChatRequest(
+    return CanonicalChatRequest(
         model=request.model,
         messages=_canonical_messages(request.messages),
-        dropped_images=_count_images(request.messages),
+        dropped_images=_count_unread_images(request.messages),
         system=_system_text(request.system),
         tools=_tools_from_request(request.tools),
         tool_choice=_tool_choice_from_request(request.tool_choice),
@@ -135,25 +136,24 @@ def _canonical_prompt(request: _PromptBody, *, mode: ReasoningMode) -> Canonical
         # presentation, so the template default stands.
         think=False if mode is ReasoningMode.OFF else None,
     )
-    return require_content_beside_images(req)
 
 
-def _is_image(block: object) -> bool:
+def _is_image(block: object) -> TypeGuard[ImageBlockParam | UnknownBlockParam]:
     """True for an image block, including one whose source did not validate."""
     return isinstance(block, ImageBlockParam) or (
         isinstance(block, UnknownBlockParam) and block.type == "image"
     )
 
 
-def _count_images(messages: list[AnthropicMessage]) -> int:
-    """Image blocks in *messages*, top level and inside tool results."""
+def _count_unread_images(messages: list[AnthropicMessage]) -> int:
+    """Image blocks no model reads: those in tool results and outside user turns."""
     total = 0
     for msg in messages:
         if isinstance(msg.content, str):
             continue
         for block in msg.content:
             if _is_image(block):
-                total += 1
+                total += msg.role != "user"
             elif isinstance(block, ToolResultBlockParam) and isinstance(block.content, list):
                 total += sum(_is_image(part) for part in block.content)
     return total
@@ -215,12 +215,30 @@ def _block_messages(
             blocks.append(ToolUseBlock(id=block.id, name=block.name, input=block.input))
         elif isinstance(block, ToolResultBlockParam):
             tool_messages.append(_tool_result_message(block))
-        # Image and unknown blocks have no canonical form; they match no branch and are dropped.
+        elif role == "user" and _is_image(block):
+            blocks.append(_image_from_block(block))
+        # Unknown blocks, and images outside a user turn, have no canonical form; they are dropped.
 
     out = tool_messages
     if blocks:
         out = [*tool_messages, CanonicalMessage(role=role, content=blocks)]
     return out
+
+
+def _image_from_block(block: ImageBlockParam | UnknownBlockParam) -> ImageBlock:
+    """The image a user-turn block carries, or ``ValueError`` for a source the server will not read."""
+    source = block.source if isinstance(block, ImageBlockParam) else {}
+    kind = source.get("type")
+    if kind == "url":
+        raise ValueError(
+            "An image given as a URL is not supported. "
+            'Send the image as base64 with source type "base64"; the server does not fetch URLs.'
+        )
+    if kind != "base64":
+        raise ValueError(
+            f'Image source type {kind!r} is not supported. Send source type "base64".'
+        )
+    return image_block(source.get("media_type"), source.get("data"))
 
 
 def _tool_result_message(block: ToolResultBlockParam) -> CanonicalMessage:

@@ -1087,6 +1087,10 @@ def chat_cache_type_flag(engine: EngineAdapter) -> str | None:
     return None if kind is KvCacheType.F16 else kind.value
 
 
+# Roles whose server loads the model's vision projector when it has one.
+_PROJECTOR_ROLES = frozenset({WorkerRole.VISION, WorkerRole.CHAT})
+
+
 def vision_mmproj(model_ref: str) -> Path | None:
     """Resolve a vision model's mmproj sidecar, or ``None`` if absent or a model folder."""
     from lilbee.providers.base import ProviderError
@@ -1146,7 +1150,7 @@ def _estimate_role(
     the weights it backs; a card charges its VRAM figure.
     """
     path = engine_params.resolve_model_path(model_ref)
-    mmproj = vision_mmproj(model_ref) if role is WorkerRole.VISION else None
+    mmproj = vision_mmproj(model_ref) if role in _PROJECTOR_ROLES else None
     meta = engine.model_meta(path)
     # Size the single-instance footprint against the placement reserve (a usable
     # KV floor for chat), so a model that fits weights-only on one card but not
@@ -1303,7 +1307,7 @@ def _peak_estimator(
         if isinstance(engine, SplitChecked):
             engine.check_split(path, ratio)
         meta = engine.model_meta(path)
-        mmproj = vision_mmproj(model_refs[role]) if role is WorkerRole.VISION else None
+        mmproj = vision_mmproj(model_refs[role]) if role in _PROJECTOR_ROLES else None
         slots = _placement_estimate_slots(role, meta)
         ctx = _placement_estimate_ctx(role, path, meta, engine=engine)
         rerank_mode = _role_rerank_mode(role, meta)
@@ -1381,7 +1385,7 @@ def _role_weights_bytes(role: WorkerRole, ref: str) -> int:
 
     try:
         size = _weights_bytes(engine_params.resolve_model_path(ref))
-        if role is WorkerRole.VISION:
+        if role in _PROJECTOR_ROLES:
             mmproj = vision_mmproj(ref)
             if mmproj is not None:
                 size += int(mmproj.stat().st_size)
@@ -2481,7 +2485,7 @@ def _draft_launch(
     placed_device = chosen[0] if len(chosen) == 1 else None
     is_chat = plan.role is WorkerRole.CHAT
     is_vision = plan.role is WorkerRole.VISION
-    mmproj = vision_mmproj(model_ref) if is_vision else None
+    mmproj = vision_mmproj(model_ref) if (is_vision or is_chat) else None
     chat_on_network_fs = is_chat and is_network_path(model_path)
     if (
         chat_on_network_fs
@@ -3793,7 +3797,7 @@ def _unreported_bytes(role: WorkerRole, mmproj: Path | None) -> int:
     reads, so the report is short by exactly this and the self-check would warn
     on a load that was sized correctly.
     """
-    if role is not WorkerRole.VISION or mmproj is None:
+    if role not in _PROJECTOR_ROLES or mmproj is None:
         return 0
     try:
         return mmproj.stat().st_size

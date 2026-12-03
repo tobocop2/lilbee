@@ -244,7 +244,11 @@ def is_prompt_length_overflow(text: str) -> bool:
     return _PROMPT_LENGTH_OVERFLOW.search(text) is not None
 
 
-# Capability tag for image input. Chat drops every image part, so no chat model reports it.
+# Tokens one image costs a prompt, whatever its bytes. An unmeasured over-estimate
+# for window fitting; the engine's own count replaces it once the prompt is sent.
+IMAGE_TOKEN_ESTIMATE = 1024
+
+# Capability tag for image input. A local chat model reports it when its server runs a vision projector.
 VISION_CAPABILITY = "vision"
 
 # Human word per role for the not-configured error ("embedding model", not "embed model").

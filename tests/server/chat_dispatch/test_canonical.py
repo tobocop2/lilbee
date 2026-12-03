@@ -15,12 +15,18 @@ from lilbee.server.chat_dispatch.canonical import (
     CanonicalTool,
     CanonicalToolChoice,
     CanonicalUsage,
+    ImageBlock,
+    ImageMediaType,
     StopReason,
     TextBlock,
     ToolResultBlock,
     ToolUseBlock,
+    has_images,
+    image_block,
     images_dropped_headers,
     images_dropped_response_headers,
+    require_content_beside_images,
+    strip_images,
 )
 
 
@@ -160,9 +166,8 @@ def test_no_dropped_images_send_no_headers() -> None:
     assert images_dropped_response_headers(req) == {}
 
 
-def test_the_reason_names_the_cause_and_the_vision_role_in_plain_ascii() -> None:
+def test_the_reason_names_the_projector_in_plain_ascii() -> None:
     assert "projector" in IMAGES_DROPPED_REASON
-    assert "vision role" in IMAGES_DROPPED_REASON
     assert IMAGES_DROPPED_REASON.isascii()
     assert "\n" not in IMAGES_DROPPED_REASON
 
@@ -171,3 +176,65 @@ def test_the_images_only_message_gives_the_log_reason_and_asks_for_text() -> Non
     assert IMAGES_DROPPED_REASON in IMAGES_ONLY_MESSAGE
     assert "cannot pass images" not in IMAGES_ONLY_MESSAGE
     assert IMAGES_ONLY_MESSAGE.endswith("Send text with the request.")
+
+
+_PNG = ImageBlock(media_type=ImageMediaType.PNG, data="aGVsbG8=")
+
+
+def _user(*blocks) -> CanonicalMessage:
+    return CanonicalMessage(role="user", content=list(blocks))
+
+
+def test_image_block_accepts_each_media_type() -> None:
+    for kind in ImageMediaType:
+        assert image_block(kind.value, "aGVsbG8=") == ImageBlock(media_type=kind, data="aGVsbG8=")
+
+
+def test_image_block_refuses_a_media_type_outside_the_set() -> None:
+    with pytest.raises(ValueError, match="image/tiff"):
+        image_block("image/tiff", "aGVsbG8=")
+
+
+def test_image_block_refuses_a_missing_media_type() -> None:
+    with pytest.raises(ValueError, match="None"):
+        image_block(None, "aGVsbG8=")
+
+
+def test_image_block_refuses_bad_base64_and_empty_data() -> None:
+    with pytest.raises(ValueError, match="not valid base64"):
+        image_block("image/png", "a")
+    with pytest.raises(ValueError, match="holds no data"):
+        image_block("image/png", None)
+
+
+def test_has_images_sees_an_image_block() -> None:
+    with_image = CanonicalChatRequest(model="m", messages=[_user(TextBlock(text="x"), _PNG)])
+    without = CanonicalChatRequest(model="m", messages=[_user(TextBlock(text="x"))])
+    assert has_images(with_image) is True
+    assert has_images(without) is False
+
+
+def test_strip_images_removes_blocks_counts_them_and_drops_emptied_messages() -> None:
+    req = CanonicalChatRequest(
+        model="m",
+        messages=[
+            _user(TextBlock(text="look"), _PNG, _PNG),
+            _user(_PNG),
+            CanonicalMessage(role="assistant", content=[]),
+        ],
+        dropped_images=1,
+    )
+    stripped = strip_images(req)
+    assert stripped.dropped_images == 4
+    assert stripped.messages == [_user(TextBlock(text="look")), req.messages[2]]
+
+
+def test_an_image_alone_counts_as_content_for_the_image_only_check() -> None:
+    req = CanonicalChatRequest(model="m", messages=[_user(_PNG)], dropped_images=1)
+    assert require_content_beside_images(req) is req
+
+
+def test_an_image_only_request_after_the_drop_is_refused() -> None:
+    req = strip_images(CanonicalChatRequest(model="m", messages=[_user(_PNG)]))
+    with pytest.raises(ValueError, match="holds only image content"):
+        require_content_beside_images(req)

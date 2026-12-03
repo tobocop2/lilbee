@@ -26,7 +26,11 @@ from lilbee.server.chat_dispatch.canonical import (
 from lilbee.server.chat_dispatch.concurrency import chat_gate
 
 INSTALLED_REF = "vendor/Model-GGUF/model-Q4.gguf"
-_IMAGE = {"type": "image", "source": {"type": "base64", "data": "x"}}
+_IMAGE = {
+    "type": "image",
+    "source": {"type": "base64", "media_type": "image/png", "data": "aGVsbG8="},
+}
+_IMAGE_PART = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}}
 
 
 def _h() -> dict[str, str]:
@@ -183,7 +187,7 @@ class TestValidation:
         sent = services_with_chat_model.provider.chat.call_args.kwargs["messages"]
         assert [m["content"] for m in sent] == ["q"]
 
-    async def test_image_block_with_null_source_is_counted_as_dropped(
+    async def test_image_block_with_null_source_is_a_400(
         self, services_with_chat_model, _auth_token
     ):
         malformed = {"type": "image", "source": None}
@@ -192,9 +196,20 @@ class TestValidation:
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post("/v1/messages", json=body, headers=_h())
-        assert resp.status_code == 200
-        assert resp.headers[IMAGES_DROPPED_HEADER] == "1"
-        assert resp.headers[IMAGES_DROPPED_REASON_HEADER] == IMAGES_DROPPED_REASON
+        assert resp.status_code == 400
+        assert "source type None" in resp.json()["error"]["message"]
+        services_with_chat_model.provider.chat.assert_not_called()
+
+    async def test_image_url_source_is_a_400_and_never_fetched(
+        self, services_with_chat_model, _auth_token
+    ):
+        url_image = {"type": "image", "source": {"type": "url", "url": "http://127.0.0.1:9/x.png"}}
+        body = _body(messages=[{"role": "user", "content": [url_image]}])
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 400
+        assert "URL" in resp.json()["error"]["message"]
+        services_with_chat_model.provider.chat.assert_not_called()
 
     async def test_unknown_block_type_is_not_counted_as_an_image(
         self, services_with_chat_model, _auth_token
@@ -241,7 +256,6 @@ class TestValidation:
         message = resp.json()["error"]["message"]
         assert message == IMAGES_ONLY_MESSAGE
         assert "projector" in message
-        assert "vision role" in message
         assert "cannot pass images" not in message
 
     async def test_dropped_image_is_logged_once_by_the_route(
@@ -257,19 +271,36 @@ class TestValidation:
         log.warning.assert_called_once()
         assert log.warning.call_args.args[1:] == (1, INSTALLED_REF, IMAGES_DROPPED_REASON)
 
-    async def test_image_to_a_vision_tagged_model_is_dropped_and_reported(
-        self, services_with_chat_model, _auth_token
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_image_to_a_vision_model_reaches_it_with_no_dropped_header(
+        self, services_with_chat_model, _auth_token, stream
     ):
-        services_with_chat_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        provider = services_with_chat_model.provider
+        provider.get_capabilities.return_value = ["completion", "vision"]
+        provider.chat.return_value = (
+            FakeProviderStream(["he", "llo"]) if stream else provider.chat.return_value
+        )
         body = _body(
-            messages=[{"role": "user", "content": [_IMAGE, {"type": "text", "text": "q"}]}]
+            stream=stream,
+            messages=[{"role": "user", "content": [_IMAGE, {"type": "text", "text": "q"}]}],
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post("/v1/messages", json=body, headers=_h())
         assert resp.status_code == 200
-        assert resp.headers[IMAGES_DROPPED_HEADER] == "1"
-        assert resp.headers[IMAGES_DROPPED_REASON_HEADER] == IMAGES_DROPPED_REASON
-        services_with_chat_model.provider.chat.assert_called_once()
+        assert IMAGES_DROPPED_HEADER.lower() not in resp.headers
+        sent = provider.chat.call_args.kwargs["messages"]
+        assert sent == [{"role": "user", "content": [_IMAGE_PART, {"type": "text", "text": "q"}]}]
+
+    async def test_image_only_request_to_a_vision_model_is_answered(
+        self, services_with_chat_model, _auth_token
+    ):
+        services_with_chat_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        body = _body(messages=[{"role": "user", "content": [_IMAGE]}])
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 200
+        sent = services_with_chat_model.provider.chat.call_args.kwargs["messages"]
+        assert sent == [{"role": "user", "content": [_IMAGE_PART]}]
 
     async def test_unknown_model_is_404_not_found_error(
         self, services_with_chat_model, _auth_token
@@ -1072,6 +1103,18 @@ class TestCountTokens:
             resp = await client.post(COUNT_PATH, json=body, headers=_h())
         assert resp.status_code == 400
         assert resp.json()["error"]["message"] == IMAGES_ONLY_MESSAGE
+
+    async def test_image_only_request_to_a_vision_model_is_counted(
+        self, services_with_chat_model, _auth_token
+    ):
+        services_with_chat_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        services_with_chat_model.provider.count_chat_prompt_tokens.side_effect = (
+            NotImplementedError
+        )
+        body = _count_body(messages=[{"role": "user", "content": [_IMAGE]}])
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(COUNT_PATH, json=body, headers=_h())
+        assert resp.status_code == 200
 
     async def test_image_beside_text_counts_the_text(self, services_with_chat_model, _auth_token):
         body = _count_body(

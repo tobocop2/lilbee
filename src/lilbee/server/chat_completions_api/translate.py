@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from typing import Literal, assert_never
@@ -43,6 +44,7 @@ from lilbee.server.chat_dispatch.canonical import (
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
+    ImageBlock,
     MessageDelta,
     MessageStart,
     MessageStop,
@@ -52,7 +54,7 @@ from lilbee.server.chat_dispatch.canonical import (
     ToolResultBlock,
     ToolUseBlock,
     ToolUseDelta,
-    require_content_beside_images,
+    image_block,
 )
 from lilbee.server.chat_dispatch.tool_args import parse_tool_arguments
 
@@ -83,10 +85,10 @@ def completions_to_canonical_request(
             continue
         messages.append(_message_from_request(msg))
 
-    req = CanonicalChatRequest(
+    return CanonicalChatRequest(
         model=request.model,
         messages=messages,
-        dropped_images=_count_images(request.messages),
+        dropped_images=_count_unread_images(request.messages),
         system="\n\n".join(system_parts) if system_parts else None,
         tools=_tools_from_request(request.tools),
         tool_choice=_tool_choice_from_request(request.tool_choice),
@@ -104,17 +106,32 @@ def completions_to_canonical_request(
         think=False if mode is ReasoningMode.OFF else None,
         response_format=request.response_format,
     )
-    return require_content_beside_images(req)
 
 
-def _count_images(messages: list[CompletionsMessage]) -> int:
-    """Image parts across *messages*, whatever the role."""
+def _count_unread_images(messages: list[CompletionsMessage]) -> int:
+    """Image parts outside user turns, which no model reads."""
     return sum(
         isinstance(part, CompletionsImageContent)
         for msg in messages
-        if isinstance(msg.content, list)
+        if msg.role != "user" and isinstance(msg.content, list)
         for part in msg.content
     )
+
+
+_DATA_URL = re.compile(r"data:(?P<media_type>[^;,]*);base64,(?P<data>.*)", re.DOTALL)
+_URL_ECHO_CHARS = 48
+
+
+def _image_from_url(url: str) -> ImageBlock:
+    """The image a ``data:`` URL carries, or ``ValueError`` for any other URL."""
+    match = _DATA_URL.fullmatch(url)
+    if match is None:
+        shown = url if len(url) <= _URL_ECHO_CHARS else url[:_URL_ECHO_CHARS] + "..."
+        raise ValueError(
+            f"Image URL {shown!r} is not a base64 data URL. "
+            "Send the image as a data URL; the server does not fetch URLs."
+        )
+    return image_block(match["media_type"], match["data"])
 
 
 def canonical_to_completions_response(
@@ -417,7 +434,7 @@ def _message_from_request(msg: CompletionsMessage) -> CanonicalMessage:
             ],
         )
 
-    blocks: list[ContentBlock] = list(_content_blocks(msg.content))
+    blocks: list[ContentBlock] = list(_content_blocks(msg.content, images=role == "user"))
     for call in msg.tool_calls or []:
         blocks.append(
             ToolUseBlock(
@@ -429,7 +446,8 @@ def _message_from_request(msg: CompletionsMessage) -> CanonicalMessage:
     return CanonicalMessage(role=role, content=blocks)
 
 
-def _content_blocks(content: str | list | None) -> list[ContentBlock]:
+def _content_blocks(content: str | list | None, *, images: bool = False) -> list[ContentBlock]:
+    """Canonical blocks for message content; an image part is kept only when *images*."""
     if content is None or content == "":
         return []
     if isinstance(content, str):
@@ -438,6 +456,8 @@ def _content_blocks(content: str | list | None) -> list[ContentBlock]:
     for part in content:
         if isinstance(part, CompletionsTextContent):
             blocks.append(TextBlock(text=part.text))
+        elif images and isinstance(part, CompletionsImageContent):
+            blocks.append(_image_from_url(part.image_url.url))
     return blocks
 
 

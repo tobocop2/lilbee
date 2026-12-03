@@ -56,6 +56,7 @@ from lilbee.server.chat_dispatch.concurrency import (
     acquire_chat_slot_or_busy,
 )
 from lilbee.server.chat_dispatch.dispatch import (
+    admit_images,
     dispatch_chat_stream,
     preflight_chat_request,
 )
@@ -164,6 +165,10 @@ async def chat_completions_endpoint(
     if isinstance(preflight, Response):
         return preflight
     resolved_model = preflight
+    admitted = await _admit_images(req, resolved_model)
+    if isinstance(admitted, Response):
+        return admitted
+    req = admitted
 
     try:
         await acquire_chat_slot_or_busy(get_services().provider.max_concurrent_chats())
@@ -224,6 +229,22 @@ async def _preflight_resolved_model(req: CanonicalChatRequest) -> str | Response
         if classified is None:
             # Mirror _run_non_stream: an unclassified failure still rides the
             # OpenAI error envelope, not a bare framework 500.
+            return _internal_error_response()
+        return _error_response(
+            classified.http_status, classified.code, classified.message, headers=classified.headers
+        )
+
+
+async def _admit_images(req: CanonicalChatRequest, model: str) -> CanonicalChatRequest | Response:
+    """Drop the images *model* cannot read from *req*, or answer the 4xx when nothing is left.
+
+    Runs in a thread: the capability check can start the engine fleet.
+    """
+    try:
+        return await asyncio.to_thread(admit_images, req, model)
+    except Exception as exc:
+        classified = classify_provider_error(exc)
+        if classified is None:
             return _internal_error_response()
         return _error_response(
             classified.http_status, classified.code, classified.message, headers=classified.headers

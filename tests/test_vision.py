@@ -16,17 +16,25 @@ class TestResolveOcrPrompt:
         assert resolve_ocr_prompt("vendor/qwen-vl") == OCR_PROMPT
 
 
-class TestPngToDataUrl:
-    def test_encodes_png_bytes(self) -> None:
+class TestImagePart:
+    def test_builds_the_data_url_part(self) -> None:
+        from lilbee.vision import image_part
+
+        assert image_part("image/webp", "QUJD") == {
+            "type": "image_url",
+            "image_url": {"url": "data:image/webp;base64,QUJD"},
+        }
+
+    def test_png_bytes_are_encoded_into_the_part(self) -> None:
         import base64
 
-        from lilbee.vision import _png_to_data_url
+        from lilbee.vision import build_vision_messages
 
         png_bytes = b"\x89PNG\r\n\x1a\n"
-        result = _png_to_data_url(png_bytes)
-        assert result.startswith("data:image/png;base64,")
-        encoded = result.split(",", 1)[1]
-        assert base64.b64decode(encoded) == png_bytes
+        part = build_vision_messages("p", png_bytes)[0]["content"][0]
+        url = part["image_url"]["url"]
+        assert url.startswith("data:image/png;base64,")
+        assert base64.b64decode(url.split(",", 1)[1]) == png_bytes
 
 
 class TestBuildVisionMessages:

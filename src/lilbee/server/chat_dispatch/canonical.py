@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import base64
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -43,7 +44,43 @@ class ToolResultBlock:
     type: Literal["tool_result"] = "tool_result"
 
 
-ContentBlock = TextBlock | ToolUseBlock | ToolResultBlock
+class ImageMediaType(StrEnum):
+    """Image media types a chat request may carry."""
+
+    PNG = "image/png"
+    JPEG = "image/jpeg"
+    GIF = "image/gif"
+    WEBP = "image/webp"
+
+
+@dataclass(frozen=True)
+class ImageBlock:
+    """Base64 image in a user turn."""
+
+    media_type: ImageMediaType
+    data: str
+    type: Literal["image"] = "image"
+
+
+ContentBlock = TextBlock | ToolUseBlock | ToolResultBlock | ImageBlock
+
+
+def image_block(media_type: str | None, data: str | None) -> ImageBlock:
+    """Build an :class:`ImageBlock`, or raise ``ValueError`` naming what is wrong with the image."""
+    try:
+        kind = ImageMediaType(media_type)
+    except ValueError:
+        accepted = ", ".join(m.value for m in ImageMediaType)
+        raise ValueError(
+            f"Image media type {media_type!r} is not supported. Send one of: {accepted}."
+        ) from None
+    if not data:
+        raise ValueError("The image holds no data. Send the image as base64.")
+    try:
+        base64.b64decode(data, validate=True)
+    except ValueError:
+        raise ValueError("The image data is not valid base64.") from None
+    return ImageBlock(media_type=kind, data=data)
 
 
 @dataclass(frozen=True)
@@ -113,7 +150,8 @@ class CanonicalChatRequest:
     think: bool | None = None
     # The caller's response_format, forwarded to the engine as sent.
     response_format: Any = None
-    # Image parts the wire request carried and the translator dropped.
+    # Image parts the request carried that the model does not read: images outside
+    # a user turn, and every image sent to a model with no vision projector.
     dropped_images: int = 0
 
 
@@ -124,8 +162,8 @@ IMAGES_DROPPED_HEADER = "X-Lilbee-Images-Dropped"
 IMAGES_DROPPED_REASON_HEADER = "X-Lilbee-Images-Dropped-Reason"
 
 IMAGES_DROPPED_REASON = (
-    "Chat does not load the vision projector, so it drops images. "
-    "Use the vision role to read images."
+    "The served chat model has no vision projector, so it does not read images. "
+    "Use a chat model that has a vision projector."
 )
 
 IMAGES_ONLY_MESSAGE = (
@@ -149,7 +187,7 @@ def _blocks_carry_content(blocks: list[ContentBlock]) -> bool:
     for block in blocks:
         if isinstance(block, TextBlock) and block.text:
             return True
-        if isinstance(block, ToolUseBlock):
+        if isinstance(block, (ToolUseBlock, ImageBlock)):
             return True
         if isinstance(block, ToolResultBlock) and _blocks_carry_content(block.content):
             return True
@@ -163,6 +201,26 @@ def require_content_beside_images(req: CanonicalChatRequest) -> CanonicalChatReq
         if not carries_content:
             raise ValueError(IMAGES_ONLY_MESSAGE)
     return req
+
+
+def has_images(req: CanonicalChatRequest) -> bool:
+    """Whether any message of *req* holds an image block."""
+    return any(isinstance(b, ImageBlock) for m in req.messages for b in m.content)
+
+
+def strip_images(req: CanonicalChatRequest) -> CanonicalChatRequest:
+    """Return *req* without its image blocks, counting them in ``dropped_images``.
+
+    A message that held only images goes with them.
+    """
+    messages: list[CanonicalMessage] = []
+    removed = 0
+    for msg in req.messages:
+        kept = [b for b in msg.content if not isinstance(b, ImageBlock)]
+        removed += len(msg.content) - len(kept)
+        if kept or len(kept) == len(msg.content):
+            messages.append(replace(msg, content=kept))
+    return replace(req, messages=messages, dropped_images=req.dropped_images + removed)
 
 
 @dataclass(frozen=True)

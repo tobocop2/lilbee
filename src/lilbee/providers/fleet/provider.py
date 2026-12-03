@@ -39,6 +39,7 @@ from lilbee.providers import engine_params
 from lilbee.providers.base import (
     GENERATION_RESERVE_TOKENS,
     SERVER_STOPPING_MESSAGE,
+    VISION_CAPABILITY,
     ProviderError,
     ProviderErrorKind,
     byte_token_estimate,
@@ -46,6 +47,7 @@ from lilbee.providers.base import (
     prompt_token_budget,
 )
 from lilbee.providers.fleet import planning
+from lilbee.providers.fleet.adapters import FLAG_MMPROJ
 from lilbee.providers.fleet.binary import engine_pin, installed_llama_server
 from lilbee.providers.fleet.client import (
     ChatDeadlineError,
@@ -3402,13 +3404,23 @@ class FleetProvider:
         """Return the capabilities of the chat model served from the local files.
 
         Cross-encoder rerank GGUFs report ``["rerank"]`` (they cannot generate).
-        Every other model reports ``["completion"]``.
+        The configured chat model also reports ``vision`` when its server launched
+        with a vision projector. Every other model reports ``["completion"]``.
         """
         from lilbee.catalog import is_rerank_ref
 
         if model and is_rerank_ref(model):
             return ["rerank"]
+        if self._chat_launched_with_projector(model):
+            return ["completion", VISION_CAPABILITY]
         return ["completion"]
+
+    def _chat_launched_with_projector(self, model: str) -> bool:
+        """Whether the chat server for *model* runs with ``--mmproj``, as launched."""
+        if not model or canonical_ref(model) != str(active_config().chat_model):
+            return False
+        self._ensure_fleet()
+        return any(FLAG_MMPROJ in launch.argv for launch in self._role_launches(WorkerRole.CHAT))
 
     def supports_tools(self, model_ref: str) -> bool:
         """True iff *model_ref*'s GGUF chat template references tool tokens.

@@ -3309,7 +3309,7 @@ class TestEstimateLaunchParity:
         monkeypatch.setattr(planning_mod, "_fleet_backend", lambda engine: backend)
         monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 4096)
         monkeypatch.setattr(planning_mod, "_aux_role_ctx", lambda _r, _p, _m: 4096)
-        mmproj = Path("/m/mmproj.gguf") if role is WorkerRole.VISION else None
+        mmproj = Path("/m/mmproj.gguf") if role in (WorkerRole.VISION, WorkerRole.CHAT) else None
         monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: mmproj)
         monkeypatch.setattr(vram_mod, "resolve_gguf_parser", lambda: Path("/fake/gguf-parser"))
         captured: dict[str, object] = {}
@@ -6619,3 +6619,119 @@ def test_the_moe_cache_is_set_when_exactly_one_mebibyte_is_spare(monkeypatch) ->
     # 20 GiB less 19 GiB less the 1 GiB margin, plus the 1 MiB back.
     estimate = 19 * _GB - 1024 * 1024
     assert planning_mod._moe_cache_mib(_moe_request(n_cpu_moe=3), card, estimate, 0) == 1
+
+
+class TestChatProjector:
+    """The chat server starts with the model's vision projector, and sizes memory with it."""
+
+    @staticmethod
+    def _chat_launch(monkeypatch, tmp_path, mmproj):
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"x" * 64)
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.read_gguf_metadata",
+            lambda _p: {"architecture": "llama"},
+        )
+        monkeypatch.setattr(cfg, "num_ctx", 4096)
+        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: mmproj)
+        monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 4096)
+        by_index = {0: FleetDevice("CUDA", 0, "gpu", 24 * _GB, 23 * _GB)}
+        plan = InstancePlan(role=WorkerRole.CHAT, devices=(0,), tensor_split=())
+        return planning_mod._launch_for(plan, "ref", by_index, engine=LLAMA)
+
+    def test_a_chat_model_with_a_projector_launches_with_it(self, tmp_path, monkeypatch) -> None:
+        mmproj = tmp_path / "mmproj.gguf"
+        mmproj.write_bytes(b"y" * 500)
+        launch = self._chat_launch(monkeypatch, tmp_path, mmproj)
+        assert launch.argv[launch.argv.index("--mmproj") + 1] == str(mmproj)
+
+    def test_the_projector_weights_are_not_reported_by_the_engine(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        mmproj = tmp_path / "mmproj.gguf"
+        mmproj.write_bytes(b"y" * 500)
+        launch = self._chat_launch(monkeypatch, tmp_path, mmproj)
+        assert launch.est_unreported_bytes == 500
+
+    def test_a_chat_model_with_no_projector_launches_without_the_flag(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        launch = self._chat_launch(monkeypatch, tmp_path, None)
+        assert "--mmproj" not in launch.argv
+        assert launch.est_unreported_bytes == 0
+
+    def test_a_text_role_never_asks_for_a_projector(self, tmp_path, monkeypatch) -> None:
+        asked: list[str] = []
+
+        def _spy(ref):
+            asked.append(ref)
+            return Path("/m/mmproj.gguf")
+
+        monkeypatch.setattr(planning_mod, "vision_mmproj", _spy)
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _r: tmp_path / "e.gguf"
+        )
+        (tmp_path / "e.gguf").write_bytes(b"x" * 64)
+        assert planning_mod._role_weights_bytes(WorkerRole.EMBED, "ref") == 64
+        assert asked == []
+
+    def test_the_weights_floor_of_a_chat_model_counts_its_projector(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"x" * 64)
+        mmproj = tmp_path / "mmproj.gguf"
+        mmproj.write_bytes(b"y" * 500)
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
+        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: mmproj)
+        assert planning_mod._role_weights_bytes(WorkerRole.CHAT, "ref") == 564
+
+    def test_the_placement_peak_of_a_chat_model_carries_its_projector(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _r: Path("/m/c.gguf")
+        )
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
+        )
+        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: Path("/m/mmproj.gguf"))
+        monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m: 1)
+        monkeypatch.setattr(
+            planning_mod, "_placement_estimate_ctx", lambda _r, _p, _m, *, engine: 100
+        )
+        seen: dict = {}
+
+        def _est(_path, *, mmproj_path=None, **_k) -> GgufVramEstimate:
+            seen["mmproj"] = mmproj_path
+            return GgufVramEstimate(
+                vram_bytes=0, ram_bytes=0, unified_bytes=0, per_device_vram=(5, 5)
+            )
+
+        monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _est)
+        planning_mod._peak_estimator(
+            {WorkerRole.CHAT: "ref"}, engines=engines_for_all_roles(LLAMA)
+        )(WorkerRole.CHAT, (1, 1))
+        assert seen["mmproj"] == Path("/m/mmproj.gguf")
+
+    def test_the_single_instance_estimate_of_a_chat_model_carries_its_projector(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        model = tmp_path / "c.gguf"
+        model.write_bytes(b"x" * 1000)
+        mmproj = tmp_path / "mmproj.gguf"
+        mmproj.write_bytes(b"y" * 500)
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
+        )
+        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: mmproj)
+        monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 16)
+        seen: dict[str, object] = {}
+
+        def _est(_path, *, mmproj_path=None, **_k):
+            seen["mmproj"] = mmproj_path
+            return GgufVramEstimate(vram_bytes=1500, ram_bytes=0, unified_bytes=1500)
+
+        monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _est)
+        planning_mod._estimate_role(WorkerRole.CHAT, "ref", slots=1, engine=LLAMA)
+        assert seen["mmproj"] == mmproj

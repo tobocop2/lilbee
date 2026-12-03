@@ -27,6 +27,7 @@ _HOST = "127.0.0.1"
 FLAG_BATCH_SIZE = "--batch-size"
 FLAG_UBATCH_SIZE = "--ubatch-size"
 FLAG_DEVICE = "--device"
+FLAG_MMPROJ = "--mmproj"
 # The value of ``--device`` that names no device: the engine opens no card.
 NO_DEVICE = "none"
 FLAG_FIT_TARGET = "--fit-target"
@@ -300,7 +301,7 @@ _OPTIONAL_FLAGS: dict[str, _OptionalFlag] = {
     "--cache-type-v": _OptionalFlag(1, "the V cache keeps the engine default type"),
     FLAG_BATCH_SIZE: _OptionalFlag(1, "the batch size stays at the engine default"),
     FLAG_UBATCH_SIZE: _OptionalFlag(1, "the micro-batch size stays at the engine default"),
-    "--mmproj": _OptionalFlag(1, "images are not read"),
+    FLAG_MMPROJ: _OptionalFlag(1, "images are not read"),
     "--n-cpu-moe": _OptionalFlag(1, "expert layers stay on the GPU"),
     "--cpu-moe": _OptionalFlag(0, "expert layers stay on the GPU"),
     FLAG_MOE_CACHE_MIB: _OptionalFlag(1, "no expert cache sits on the GPU"),
@@ -439,7 +440,7 @@ def build_server_argv(
     elif ubatch_size is not None:
         optional += [FLAG_UBATCH_SIZE, str(ubatch_size)]
     if mmproj is not None:  # vision: the CLIP/mtmd projector sidecar
-        optional += ["--mmproj", str(mmproj)]
+        optional += [FLAG_MMPROJ, str(mmproj)]
     if device_names:
         # Names as --list-devices prints them, which is the space they were parsed
         # from. The Vulkan visible-devices variable takes RAW loader indices

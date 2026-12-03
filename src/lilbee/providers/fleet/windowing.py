@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS
+from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE
 
 _SYSTEM_ROLE = "system"
 _TOOL_ROLE = "tool"
@@ -24,6 +24,13 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / _CHARS_PER_TOKEN)
 
 
+def _part_tokens(part: Any) -> int:
+    """Tokens one content part contributes: an image costs a fixed amount, never its bytes."""
+    if isinstance(part, dict) and part.get("type") == "image_url":
+        return IMAGE_TOKEN_ESTIMATE
+    return estimate_tokens(json.dumps(part))
+
+
 def _message_tokens(message: dict[str, Any]) -> int:
     """Estimated tokens a wire message contributes (content + tool-call JSON + overhead)."""
     total = CHAT_MESSAGE_OVERHEAD_TOKENS
@@ -31,7 +38,7 @@ def _message_tokens(message: dict[str, Any]) -> int:
     if isinstance(content, str):
         total += estimate_tokens(content)
     elif content:
-        total += estimate_tokens(json.dumps(content))
+        total += sum(_part_tokens(part) for part in content)
     tool_calls = message.get("tool_calls")
     if tool_calls:
         total += estimate_tokens(json.dumps(tool_calls))

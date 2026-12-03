@@ -52,6 +52,7 @@ from lilbee.server.chat_dispatch.concurrency import (
     acquire_chat_slot_or_busy,
 )
 from lilbee.server.chat_dispatch.dispatch import (
+    admit_images,
     count_request_tokens,
     dispatch_chat_stream,
     preflight_chat_request,
@@ -103,6 +104,10 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
     if isinstance(preflight, Response):
         return preflight
     resolved_model = preflight
+    admitted = await _admit_images(req, resolved_model)
+    if isinstance(admitted, Response):
+        return admitted
+    req = admitted
 
     try:
         await acquire_chat_slot_or_busy(get_services().provider.max_concurrent_chats())
@@ -153,6 +158,7 @@ async def count_tokens_endpoint(request: Request, data: CountTokensRequest) -> R
 
     try:
         canonical_model = await asyncio.to_thread(resolve_served_model, req)
+        req = await asyncio.to_thread(admit_images, req, canonical_model)
         count = await asyncio.to_thread(count_request_tokens, req, canonical_model=canonical_model)
     except Exception as exc:
         return _classified_error_response(exc)
@@ -175,6 +181,14 @@ async def _preflight_resolved_model(req: CanonicalChatRequest) -> str | Response
     """Validate *req* before any streaming response starts (see completions)."""
     try:
         return await asyncio.to_thread(preflight_chat_request, req)
+    except Exception as exc:
+        return _classified_error_response(exc)
+
+
+async def _admit_images(req: CanonicalChatRequest, model: str) -> CanonicalChatRequest | Response:
+    """Drop the images *model* cannot read from *req*, or answer the 4xx when nothing is left."""
+    try:
+        return await asyncio.to_thread(admit_images, req, model)
     except Exception as exc:
         return _classified_error_response(exc)
 
