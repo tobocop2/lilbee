@@ -24,6 +24,7 @@ from lilbee.providers.base import (
     ChosenSeed,
     FinishReason,
     ProviderError,
+    ProviderErrorKind,
     StreamFinish,
     StructuredOutputRefusedError,
     TokenUsage,
@@ -39,6 +40,7 @@ from lilbee.providers.fleet.client import (
     _first_token_top_logprobs,
     _llm_rerank_score,
     _parse_sse_deltas,
+    fold_inner_system,
     is_connection_failure,
 )
 from lilbee.providers.fleet.engines import LLAMA
@@ -5563,3 +5565,251 @@ def test_the_refusal_message_names_the_engine_and_holds_600_characters_of_the_bo
         _ask_for_schema(_replying_client(LLAMA, 400, body))
     label = LLAMA.request_profile(WorkerRole.CHAT).label
     assert str(refused.value) == f"{label} refused the JSON schema: {body[:600]}"
+
+
+_NOTE_CONVO = [
+    {"role": "system", "content": "be brief"},
+    {"role": "user", "content": "first"},
+    {"role": "assistant", "content": "answer"},
+    {"role": "system", "content": "note"},
+    {"role": "user", "content": "second"},
+]
+_FOLDED_CONVO = [
+    {"role": "system", "content": "be brief"},
+    {"role": "user", "content": "first"},
+    {"role": "assistant", "content": "answer"},
+    {"role": "user", "content": "note\n\nsecond"},
+]
+
+
+def _inner_system_server(accepts: bool, probe_status: int = 200):
+    """A fake server and the chat bodies it saw; it rejects a system message that is not first."""
+    seen: list[list[dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        seen.append(messages)
+        roles = [m["role"] for m in messages]
+        first_turn = next(i for i, role in enumerate(roles) if role != "system")
+        inner = "system" in roles[first_turn:]
+        if inner and not accepts:
+            return httpx.Response(500, text="System message must be at the beginning.")
+        if inner and probe_status != 200:
+            return httpx.Response(probe_status)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    return handler, seen
+
+
+def test_chat_folds_an_inner_system_message_when_the_template_rejects_it() -> None:
+    handler, seen = _inner_system_server(accepts=False)
+    client = _client(handler)
+
+    assert client.chat_result(_NOTE_CONVO).text == "ok"
+
+    assert client._accepts_inner_system is False
+    assert seen[-1] == _FOLDED_CONVO
+    assert len(seen) == 2  # one probe, one request
+
+
+def test_chat_keeps_an_inner_system_message_when_the_template_accepts_it() -> None:
+    handler, seen = _inner_system_server(accepts=True)
+    client = _client(handler)
+
+    assert client.chat_result(_NOTE_CONVO).text == "ok"
+
+    assert client._accepts_inner_system is True
+    assert seen[-1] == _NOTE_CONVO
+
+
+def test_chat_probes_the_inner_system_message_once_per_server() -> None:
+    handler, seen = _inner_system_server(accepts=False)
+    client = _client(handler)
+
+    client.chat_result(_NOTE_CONVO)
+    client.chat_result(_NOTE_CONVO)
+
+    assert len(seen) == 3  # one probe, two requests
+
+
+def test_chat_folds_and_probes_again_when_the_probe_cannot_run() -> None:
+    handler, seen = _inner_system_server(accepts=True, probe_status=429)
+    client = _client(handler)
+
+    assert client.chat_result(_NOTE_CONVO).text == "ok"
+
+    assert client._accepts_inner_system is None
+    assert seen[0][3] == {"role": "system", "content": "Answer in one word."}  # the probe
+    assert seen[-1] == _FOLDED_CONVO
+
+    client.chat_result(_NOTE_CONVO)
+    assert len(seen) == 4  # the next request probes again
+
+
+def test_chat_without_an_inner_system_message_sends_no_probe() -> None:
+    handler, seen = _inner_system_server(accepts=False)
+    client = _client(handler)
+
+    client.chat_result([*_NOTE_CONVO[:3], {"role": "user", "content": "second"}])
+
+    assert len(seen) == 1
+    assert client._accepts_inner_system is None
+
+
+def test_fold_inner_system_leaves_leading_system_messages_and_other_turns() -> None:
+    messages = [
+        {"role": "system", "content": "a"},
+        {"role": "system", "content": "b"},
+        {"role": "user", "content": "q"},
+    ]
+    assert fold_inner_system(messages) == messages
+
+
+def test_fold_inner_system_joins_notes_into_the_next_user_turn() -> None:
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "system", "content": "n1"},
+        {"role": "assistant", "content": "a"},
+        {"role": "system", "content": "n2"},
+        {"role": "user", "content": "r"},
+    ]
+    assert fold_inner_system(messages) == [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+        {"role": "user", "content": "n1\n\nn2\n\nr"},
+    ]
+
+
+def test_fold_inner_system_makes_a_trailing_note_a_user_turn() -> None:
+    messages = [{"role": "user", "content": "q"}, {"role": "system", "content": "n"}]
+    assert fold_inner_system(messages) == [
+        {"role": "user", "content": "q"},
+        {"role": "user", "content": "n"},
+    ]
+
+
+def test_fold_inner_system_prepends_a_text_part_to_a_list_content_user_turn() -> None:
+    image = {"type": "image_url", "image_url": {"url": "data:x"}}
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "system", "content": "n"},
+        {"role": "user", "content": [image]},
+    ]
+    assert fold_inner_system(messages)[-1]["content"] == [{"type": "text", "text": "n"}, image]
+
+
+def test_fold_inner_system_replaces_an_empty_user_content_with_the_note() -> None:
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "system", "content": "n"},
+        {"role": "user", "content": ""},
+    ]
+    assert fold_inner_system(messages)[-1] == {"role": "user", "content": "n"}
+
+
+def test_fold_inner_system_joins_the_text_parts_of_a_list_content_note() -> None:
+    note = {
+        "role": "system",
+        "content": [{"type": "text", "text": "one"}, {"type": "text", "text": "two"}],
+    }
+    messages = [{"role": "user", "content": "q"}, note, {"role": "user", "content": "r"}]
+    assert fold_inner_system(messages)[-1]["content"] == "one\ntwo\n\nr"
+
+
+def test_fold_inner_system_refuses_a_note_with_a_part_that_is_not_text() -> None:
+    note = {"role": "system", "content": [{"type": "image_url", "image_url": {"url": "data:x"}}]}
+    messages = [{"role": "user", "content": "q"}, note]
+    with pytest.raises(ProviderError, match="cannot hold a 'image_url' part") as refused:
+        fold_inner_system(messages)
+    assert refused.value.kind is ProviderErrorKind.BAD_REQUEST
+
+
+def test_chat_sends_one_request_when_alternation_is_flagged_and_a_note_is_inner() -> None:
+    # A server flagged for alternation takes the alternation path only: to_alternating folds
+    # the note, and the inner-system probe never runs.
+    sent: list[list[dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["messages"])
+        return _strict_alternation_handler(request)
+
+    client = _unprobed_client(handler)
+    client._needs_alternation = True
+    note = {"role": "system", "content": "note"}
+    messages = [*_TOOL_LOOP_MESSAGES[:-1], note, _TOOL_LOOP_MESSAGES[-1]]
+
+    assert client.chat_result(messages).text == "ok"
+
+    assert len(sent) == 1
+    assert [m["role"] for m in sent[0]].count("system") == 1
+    assert client._accepts_inner_system is None
+
+
+def test_fold_inner_system_folds_notes_split_by_a_user_turn_into_their_own_turns() -> None:
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "system", "content": "n1"},
+        {"role": "user", "content": "r"},
+        {"role": "system", "content": "n2"},
+        {"role": "user", "content": "s"},
+    ]
+    assert fold_inner_system(messages) == [
+        {"role": "user", "content": "q"},
+        {"role": "user", "content": "n1\n\nr"},
+        {"role": "user", "content": "n2\n\ns"},
+    ]
+
+
+def test_fold_inner_system_joins_two_trailing_notes_into_one_user_turn() -> None:
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "system", "content": "n1"},
+        {"role": "system", "content": "n2"},
+    ]
+    assert fold_inner_system(messages) == [
+        {"role": "user", "content": "q"},
+        {"role": "user", "content": "n1\n\nn2"},
+    ]
+
+
+def test_fold_inner_system_keeps_an_empty_trailing_note_empty() -> None:
+    messages = [{"role": "user", "content": "q"}, {"role": "system", "content": None}]
+    assert fold_inner_system(messages)[-1] == {"role": "user", "content": ""}
+
+
+def test_fold_inner_system_keeps_an_empty_text_part_of_a_note_empty() -> None:
+    note = {"role": "system", "content": [{"type": "text", "text": "one"}, {"type": "text"}]}
+    messages = [{"role": "user", "content": "q"}, note]
+    assert fold_inner_system(messages)[-1] == {"role": "user", "content": "one\n"}
+
+
+def test_fold_inner_system_refuses_a_note_part_that_is_a_bare_string() -> None:
+    note = {"role": "system", "content": ["plain"]}
+    messages = [{"role": "user", "content": "q"}, note]
+    with pytest.raises(ProviderError, match="cannot hold a 'str' part") as refused:
+        fold_inner_system(messages)
+    assert refused.value.kind is ProviderErrorKind.BAD_REQUEST
+
+
+def test_chat_inner_system_probe_sends_no_tools_and_asks_for_one_token() -> None:
+    bodies: list[dict] = []
+    handler, _ = _inner_system_server(accepts=False)
+
+    def recording(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return handler(request)
+
+    _client(recording).chat_result(_NOTE_CONVO)
+
+    probe = bodies[0]
+    assert probe["messages"] == [
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": "Hello."},
+        {"role": "assistant", "content": "Hi."},
+        {"role": "system", "content": "Answer in one word."},
+        {"role": "user", "content": "Summarize."},
+    ]
+    assert "tools" not in probe
+    assert probe["max_tokens"] == 1
+    assert probe["stream"] is False
+    assert bodies[1]["messages"] == _FOLDED_CONVO
