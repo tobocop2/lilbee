@@ -47,7 +47,7 @@ from lilbee.modelhub.models import ensure_chat_model as _real_ensure_chat_model
 from lilbee.modelhub.models import list_installed_models
 from lilbee.retrieval.query.searcher import SearchReport
 from lilbee.runtime.cancellation import SignalFlag
-from lilbee.runtime.lock import _no_sync_running
+from lilbee.runtime.lock import LockingUnsupportedError, _no_sync_running
 from lilbee.runtime.progress import (
     ConceptEvent,
     CrawlDoneEvent,
@@ -1546,6 +1546,32 @@ class TestAutoSync:
             ("lilbee.cli.helpers", skipped)
         ]
         assert _tree(cfg.data_root) == before
+
+    @pytest.mark.parametrize(
+        "failure",
+        [RuntimeError("sync broke: notes.txt"), LockingUnsupportedError("no file locking here")],
+        ids=["runtime-error", "locking-unsupported"],
+    )
+    def test_ask_json_reports_a_failed_sync_as_a_json_error(self, mock_svc, isolated_env, failure):
+        with mock.patch(
+            "lilbee.cli.commands.search_chat.run_sync_with_signal_cancel", side_effect=failure
+        ):
+            result = runner.invoke(app, ["--json", "ask", "oil capacity?"])
+
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == {"error": str(failure)}
+        mock_svc.searcher.ask_raw.assert_not_called()
+
+    def test_ask_text_reports_a_failed_sync_on_stderr_only(self, mock_svc, isolated_env):
+        with mock.patch(
+            "lilbee.cli.commands.search_chat.run_sync_with_signal_cancel",
+            side_effect=RuntimeError("sync broke: notes.txt"),
+        ):
+            result = runner.invoke(app, ["ask", "oil capacity?"])
+
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert "Error: sync broke: notes.txt" in result.stderr
 
     def test_auto_sync_still_exits_1_where_the_data_root_cannot_lock_files(self) -> None:
         from rich.console import Console

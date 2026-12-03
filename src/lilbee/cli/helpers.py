@@ -400,7 +400,10 @@ def auto_sync(
         )
         return
     except RuntimeError as exc:
-        print_prefixed(con, "Error: ", exc, style=theme.ERROR)
+        if cfg.json_mode:
+            json_output({"error": str(exc)})
+        else:
+            print_prefixed(con, "Error: ", exc, style=theme.ERROR)
         raise SystemExit(1) from None
     # The sync runner is typed to return object; narrow it before reading counts.
     if not isinstance(result, SyncResult):
