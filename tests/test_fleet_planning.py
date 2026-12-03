@@ -1205,8 +1205,10 @@ class TestBuildFleetWiring:
         assert shared.est_vram_bytes == 900
         assert discrete.est_vram_bytes == 9000
 
-    def test_estimate_role_chat_charged_at_serve_budget(self, monkeypatch) -> None:
-        """A chat instance's placement footprint is scaled up by the placement/serve
+    def test_estimate_role_chat_without_engine_fit_charged_at_serve_budget(
+        self, monkeypatch
+    ) -> None:
+        """A chat the engine fit does not place is scaled up by the placement/serve
         budget ratio, so a model that would starve its KV on one card is tensor-split.
 
         Regression for bb-9rn: without this, a 17GB model fits one 24GB card at the 0.9
@@ -1221,6 +1223,7 @@ class TestBuildFleetWiring:
         )
         monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 16)
         monkeypatch.setattr(planning_mod, "_slots_for", lambda *a, **k: 1)
+        monkeypatch.setattr(planning_mod, "_engine_fits_chat_offload", lambda *_a: False)
         monkeypatch.setattr(
             model_memory_mod, "estimate_instance_footprint", _fixed_estimator(vram=10000)
         )
@@ -1230,6 +1233,27 @@ class TestBuildFleetWiring:
         # chat charged at the serve budget: 10000 * (usable fraction / 0.75); embed raw.
         assert chat.est_vram_bytes == int(10000 * (planning_mod.usable_vram_fraction() / 0.75))
         assert embed.est_vram_bytes == 10000
+
+    def test_estimate_role_chat_the_engine_fit_places_is_charged_its_footprint(
+        self, monkeypatch
+    ) -> None:
+        """With the engine fit placing the chat, the serve-budget scale (0.9 / 0.75) is skipped."""
+        monkeypatch.setattr(cfg, "gpu_memory_fraction", 0.75)
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _r: Path("/m/c.gguf")
+        )
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
+        )
+        monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 16)
+        monkeypatch.setattr(planning_mod, "_slots_for", lambda *a, **k: 1)
+        monkeypatch.setattr(planning_mod, "_engine_fits_chat_offload", lambda *_a: True)
+        monkeypatch.setattr(
+            model_memory_mod, "estimate_instance_footprint", _fixed_estimator(vram=10000)
+        )
+
+        chat = planning_mod._estimate_role(WorkerRole.CHAT, "ref", engine=LLAMA)
+        assert chat.est_vram_bytes == 10000
 
     @pytest.mark.parametrize(
         ("role", "engine_fits", "marked"),
