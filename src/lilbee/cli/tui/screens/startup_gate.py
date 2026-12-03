@@ -40,6 +40,17 @@ _UPGRADE_TICK_SECONDS = 1.0
 _UPGRADE_DONE_TOAST_SECONDS = 6
 
 
+def preload_native_modules() -> None:
+    """Load the native libraries in the calling thread, before any later screen is live."""
+    # heavy: each native load holds the GIL for its whole duration, so it must finish
+    # behind the gate and not under the landing view. (#1790)
+    from lilbee.data.extract.backends.registry import preload_extraction_native
+    from lilbee.data.store.core import preload_store_native
+
+    preload_store_native()
+    preload_extraction_native()
+
+
 class StartupGate(Screen[None]):
     """Holds the screen until readiness settles, then hands over to the landing view.
 
@@ -122,12 +133,15 @@ class StartupGate(Screen[None]):
         ``settle_landing`` blocks until the app has recorded the answer, so
         the handover cannot read a readiness flag that has yet to be written.
 
+        The native libraries load first, behind the bar, so none loads under the landing view.
+
         Building the container spawns the role servers, so it belongs on this
         thread, behind the loading bar, and so does opening the library: an open
         that upgrades it shows each step in the status line.
         """
         report_library_upgrade(self._show_upgrade)
         try:
+            preload_native_modules()
             if peek_services() is None:
                 self._ui_app.canonicalize_persisted_models()
             self._ui_app.settle_landing()

@@ -39,6 +39,11 @@ class XbergBinding:
     make: Callable[[LLMProvider, Config], Any]
 
 
+def preload_extraction_native() -> None:
+    """Load the extraction engine's native modules in the calling thread."""
+    import xberg  # noqa: F401
+
+
 def _registry_fns(kind: BackendKind) -> tuple[Any, Any, Any]:
     """xberg's (list, register, unregister) functions for *kind*, imported lazily
     so backend modules never import the heavy xberg package at module scope.

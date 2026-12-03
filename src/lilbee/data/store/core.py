@@ -145,6 +145,12 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+
+def preload_store_native() -> None:
+    """Load the vector library's native modules in the calling thread."""
+    from lancedb.db import LanceDBConnection  # noqa: F401
+
+
 # Batched ingest flushes contend with long store operations (a search-triggered
 # FTS optimize can hold the lock past the interactive 30s), and failing the
 # flush replans and re-embeds the whole batch. Give the batch path more
