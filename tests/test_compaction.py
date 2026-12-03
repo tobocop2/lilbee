@@ -22,7 +22,7 @@ from lilbee.retrieval.query.compaction import (
     summary_messages,
     summary_word_budget,
 )
-from lilbee.retrieval.query.history_window import estimate_tokens
+from lilbee.retrieval.query.history_window import estimate_tokens, windowed_history
 
 
 def _msgs(n: int, size: int = 400) -> list[dict[str, str]]:
@@ -56,6 +56,21 @@ def test_overflow_returns_the_oldest_turns_that_do_not_fit() -> None:
     assert dropped, "expected the oldest turns to overflow a tight budget"
     assert dropped == history[: len(dropped)]
     assert len(dropped) % 2 == 0, "turns drop in pairs, never orphaning a reply"
+
+
+@pytest.mark.parametrize("budget", [0, -5])
+@pytest.mark.parametrize("summary", ["", "n" * 900])
+def test_overflow_drops_nothing_at_a_non_positive_budget(budget: int, summary: str) -> None:
+    """A non-positive budget turns the window off, as windowed_history and prompt_history do."""
+    history = _msgs(8)
+    assert overflow(history, summary=summary, max_tokens=budget) == []
+    assert len(windowed_history(history, max_tokens=budget)) == len(history)
+
+
+def test_overflow_keeps_only_the_newest_exchange_when_the_notes_fill_the_budget() -> None:
+    """Notes that cost the whole budget leave one token for turns: the newest exchange stays."""
+    history = _msgs(8, size=30)
+    assert overflow(history, summary="n" * 9000, max_tokens=100) == history[:6]
 
 
 def test_prompt_history_puts_the_summary_first_and_keeps_recent_turns() -> None:

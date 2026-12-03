@@ -258,6 +258,19 @@ def _stream_error_text(exc: Exception) -> str:
     return msg.STREAM_ERROR.format(error=exc)
 
 
+def _context_count(history: list[ChatMessage], summary: str) -> int | None:
+    """What *history* and *summary* cost for the context chip, or None when the count fails.
+
+    The chip is a display: a count the engine cannot answer keeps the last good
+    value instead of failing the turn or the save around it.
+    """
+    try:
+        return history_tokens(history, summary)
+    except Exception:
+        log.debug("Context count failed; the chip keeps its last value", exc_info=True)
+        return None
+
+
 def _set_echo(key: str, parsed: object, *, secret: bool, show_stored: bool) -> object:
     """What /set shows after a write: a bool or list setting shows what it stored."""
     if secret and parsed:
@@ -528,6 +541,11 @@ class ChatScreen(Screen[None]):
         # What _history and _summary cost in the chat engine's unit, counted on a
         # worker and guarded by _history_lock; the context chip shows it.
         self._context_used = 0
+        # Each count takes a ticket with the history it measures (its snapshot,
+        # or the trim's delete); a count stores only over an older ticket, so a
+        # slow count never replaces a newer one. Both guarded by _history_lock.
+        self._count_tickets = 0
+        self._context_ticket = 0
         # The saved session this conversation persists to. None until the first
         # user turn creates one; reset to None on /clear so the next turn opens a
         # fresh session.
@@ -2125,7 +2143,15 @@ class ChatScreen(Screen[None]):
 
     @work(thread=True, name="chat_context_count", exit_on_error=False)
     def _count_loaded_context(self, generation: int) -> None:
-        """Count a resumed conversation for the context chip. Worker thread."""
+        """Count a resumed conversation for the context chip. Worker thread.
+
+        Opening a session never loads the engine: when it is not serving, the
+        chip waits for the session's first turn to count.
+        """
+        from lilbee.app.placement import chat_engine_ready
+
+        if not chat_engine_ready():
+            return
         self._count_context_usage(generation)
         call_from_thread(self, self._refresh_context_usage)
 
@@ -2134,10 +2160,26 @@ class ChatScreen(Screen[None]):
         with self._history_lock:
             history = list(self._history)
             summary = self._summary
-        used = history_tokens(history, summary)
+            ticket = self._take_count_ticket()
+        used = _context_count(history, summary)
         with self._history_lock:
-            if generation == self._conversation_generation:
-                self._context_used = used
+            self._store_context_count(generation, ticket, used)
+
+    def _take_count_ticket(self) -> int:
+        """The ticket for a count of the history as it is now. Caller holds _history_lock."""
+        self._count_tickets += 1
+        return self._count_tickets
+
+    def _store_context_count(self, generation: int, ticket: int, used: int | None) -> None:
+        """Keep *used* for the chip unless it failed, is stale, or is for a gone conversation.
+
+        Caller holds _history_lock.
+        """
+        if used is None or generation != self._conversation_generation:
+            return
+        if ticket > self._context_ticket:
+            self._context_used = used
+            self._context_ticket = ticket
 
     def _restore_session_model(self, model_ref: str) -> None:
         """Switch to the session's chat model if it is still installed.
@@ -2494,8 +2536,9 @@ class ChatScreen(Screen[None]):
                 self._history.append({"role": "assistant", "content": turn.answer})
         # No trim here: the next turn compacts before it builds its prompt, so
         # trimming now would drop turns without folding them in.
-        self._count_context_usage(turn.generation)
         self._save_assistant_turn(turn.session_id, turn.answer, turn.source_refs)
+        # Counted after the save: the chip is a display, the saved answer is not.
+        self._count_context_usage(turn.generation)
 
     @on(_TurnEnded)
     def _on_turn_ended(self, event: _TurnEnded) -> None:
@@ -2553,12 +2596,13 @@ class ChatScreen(Screen[None]):
             # The summary is charged against the same budget, in the history's
             # unit, so a session compacted on earlier hardware keeps its notes.
             dropped = overflow(history, summary=summary, max_tokens=budget)
-            used = history_tokens(history[len(dropped) :], summary)
+            used = _context_count(history[len(dropped) :], summary)
             with self._history_lock:
                 if generation != self._conversation_generation:
                     return
                 del self._history[: len(dropped)]
-                self._context_used = used
+                # Ticketed with the delete: a count of the history before it is older.
+                self._store_context_count(generation, self._take_count_ticket(), used)
             if dropped:
                 call_from_thread(self, self._on_history_trimmed, len(dropped))
             return

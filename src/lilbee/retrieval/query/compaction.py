@@ -173,8 +173,11 @@ def overflow(
     """The oldest turns that do not fit *max_tokens* beside *summary*'s pair.
 
     The pair is reserved with the cost the history is charged with: one engine
-    count over both, so the two never mix units.
+    count over both, so the two never mix units. A non-positive *max_tokens*
+    disables the window and drops nothing, as windowed_history does.
     """
+    if max_tokens <= 0:
+        return []
     pair = summary_messages(summary)
     cost = engine_estimator([*pair, *history])
     reserved = sum(cost(m) for m in pair)

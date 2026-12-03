@@ -64,11 +64,8 @@ class TestStreamResponseDispatch:
         screen = _bare_screen()
         screen._history = [{"role": "user", "content": "q"}]
         # __new__ skips __init__, so state the stream body reads must be supplied
-        # here: _compact_history reads the rolling summary before building a prompt,
-        # and stores its count for the context chip only while the turn's
-        # conversation (generation 0, as every _Turn below) is the one on screen.
+        # here: it reads the rolling summary to build the prompt.
         screen._summary = ""
-        screen._conversation_generation = 0
         screen._history_lock = MagicMock()
         screen._history_lock.__enter__ = MagicMock(return_value=None)
         screen._history_lock.__exit__ = MagicMock(return_value=False)
@@ -79,6 +76,9 @@ class TestStreamResponseDispatch:
         screen._await_chat_engine = MagicMock(return_value=True)  # type: ignore[method-assign]
         # Admission is its own unit (test_chat_turn_admission); here the turn is admitted.
         screen._admit_turn_from_thread = MagicMock(return_value=True)  # type: ignore[method-assign]
+        # The trim and its context count are their own unit (test_context_chip,
+        # test_sessions_load); here the history already fits.
+        screen._compact_history = MagicMock()  # type: ignore[method-assign]
         return screen
 
     def test_mismatch_routes_to_adopt_prompt(self):

@@ -15,7 +15,7 @@ from lilbee.cli.tui.screens.chat import _Turn
 from lilbee.cli.tui.widgets.context_chip import ContextChip
 from lilbee.core.config import cfg
 from lilbee.providers.tokens import fallback_tokens
-from lilbee.retrieval.query.compaction import prompt_history, summary_messages
+from lilbee.retrieval.query.compaction import CompactionResult, prompt_history, summary_messages
 from lilbee.sessions import MessageRole, SessionMessage
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat
@@ -278,3 +278,209 @@ async def test_an_answer_is_counted_for_the_chip_when_it_is_saved() -> None:
         screen._refresh_context_usage()
         assert chip.usage == pytest.approx(2 * (100 + 200) / 1000)
         assert main_thread_calls == []
+
+
+async def _on_a_worker(pilot, fn, *args) -> list[Exception]:
+    """Run ``fn(*args)`` on its own thread, as the screen's workers do; return what it raised."""
+    raised: list[Exception] = []
+
+    def body() -> None:
+        try:
+            fn(*args)
+        except Exception as exc:  # recorded for the test to assert on
+            raised.append(exc)
+
+    worker = threading.Thread(target=body)
+    worker.start()
+    assert await wait_until(pilot, lambda: not worker.is_alive())
+    return raised
+
+
+def _doubled(messages: list[dict[str, str]]) -> float:
+    """The chip's share of a 1000-token budget for *messages* at twice the fallback."""
+    return 2 * sum(fallback_tokens(m["content"]) for m in messages) / 1000
+
+
+async def test_a_failed_count_keeps_the_answer_saved_and_the_last_count_shown() -> None:
+    """The chip is a display: an engine that cannot count must not cost the answer."""
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        engine = get_services().provider.count_chat_text_tokens
+        engine.side_effect = _engine_at(2.0, [])
+        generation = screen._conversation_generation
+        screen._history = [{"role": "user", "content": "q" * 300}]
+        with patch.object(screen, "_save_assistant_turn") as save:
+            first = _Turn("q" * 300, MagicMock(), generation, None, answer="a" * 600)
+            assert await _on_a_worker(pilot, screen._save_turn, first) == []
+            engine.side_effect = KeyError("tokens")
+            second = _Turn("r" * 300, MagicMock(), generation, None, answer="b" * 600)
+            assert await _on_a_worker(pilot, screen._save_turn, second) == []
+        assert [c.args[1] for c in save.call_args_list] == ["a" * 600, "b" * 600]
+        assert screen._history[-1] == {"role": "assistant", "content": "b" * 600}
+        screen._refresh_context_usage()
+        assert chip.usage == pytest.approx(_doubled(screen._history[:2]))
+
+
+async def test_a_count_for_a_conversation_that_is_gone_is_dropped() -> None:
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    entered, release = threading.Event(), threading.Event()
+
+    def held_count(text: str) -> int:
+        entered.set()
+        release.wait(5)
+        return 2 * fallback_tokens(text)
+
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        get_services().provider.count_chat_text_tokens.side_effect = held_count
+        screen._history = [{"role": "user", "content": "q" * 3000}]
+        generation = screen._conversation_generation
+        worker = threading.Thread(target=screen._count_context_usage, args=(generation,))
+        worker.start()
+        assert await wait_until(pilot, entered.is_set)
+        screen._reset_conversation()
+        release.set()
+        assert await wait_until(pilot, lambda: not worker.is_alive())
+        screen._refresh_context_usage()
+        assert chip.usage == 0, "the count of the cleared conversation reached the chip"
+
+
+async def test_a_slow_count_never_replaces_a_newer_one() -> None:
+    """A resume count that finishes after a turn's count of the same chat is the older one."""
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    entered, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+
+    def first_call_held(text: str) -> int:
+        calls.append(text)
+        if len(calls) == 1:
+            entered.set()
+            release.wait(5)
+        return 2 * fallback_tokens(text)
+
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        get_services().provider.count_chat_text_tokens.side_effect = first_call_held
+        screen._history = [{"role": "user", "content": "q" * 300}]
+        generation = screen._conversation_generation
+        slow = threading.Thread(target=screen._count_context_usage, args=(generation,))
+        slow.start()
+        assert await wait_until(pilot, entered.is_set)
+        turn = _Turn("q" * 300, MagicMock(), generation, None, answer="a" * 600)
+        with patch.object(screen, "_save_assistant_turn"):
+            assert await _on_a_worker(pilot, screen._save_turn, turn) == []
+        release.set()
+        assert await wait_until(pilot, lambda: not slow.is_alive())
+        screen._refresh_context_usage()
+        assert chip.usage == pytest.approx(_doubled(screen._history))
+
+
+async def test_a_new_conversation_shows_an_empty_window() -> None:
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        get_services().provider.count_chat_text_tokens.side_effect = _engine_at(2.0, [])
+        screen._history = [{"role": "user", "content": "q" * 3000}]
+        generation = screen._conversation_generation
+        assert await _on_a_worker(pilot, screen._count_context_usage, generation) == []
+        screen._refresh_context_usage()
+        assert chip.usage > 0
+        screen._reset_conversation()
+        screen._refresh_context_usage()
+        assert chip.usage == 0, "the cleared conversation still shows the old one's count"
+
+
+async def test_the_chip_counts_the_notes_and_the_turns_left_after_a_fold() -> None:
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    cfg.chat_compaction = True
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        services = get_services()
+        services.provider.count_chat_text_tokens.side_effect = _engine_at(2.0, [])
+        screen._history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " + "x" * 600}
+            for i in range(8)
+        ]
+        folded = CompactionResult(summary="NOTES", condensed=4, stranded=0)
+        with patch.object(services.searcher, "summarize_history", return_value=folded):
+            generation = screen._conversation_generation
+            assert await _on_a_worker(pilot, screen._compact_history, None, generation) == []
+        assert screen._summary == "NOTES"
+        screen._refresh_context_usage()
+        assert chip.usage == pytest.approx(_doubled([*summary_messages("NOTES"), *screen._history]))
+
+
+async def test_opening_a_session_with_no_engine_serving_makes_no_engine_call() -> None:
+    """The chip waits for the session's first turn rather than load a model to count."""
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    store = get_services().session_store
+    session_id = store.create(model_ref=cfg.chat_model, scope="both")
+    store.add_message(session_id, SessionMessage(role=MessageRole.USER, content="q" * 300))
+    store.add_message(session_id, SessionMessage(role=MessageRole.ASSISTANT, content="a" * 600))
+    asked: list[str] = []
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        provider = get_services().provider
+        provider.role_ready.return_value = False
+        provider.count_chat_text_tokens.side_effect = lambda text: asked.append(text) or 1
+        screen.resume_session(session_id)
+        await screen.workers.wait_for_complete()
+        await pilot.pause()
+        assert asked == [], "opening a session asked the engine to count"
+        assert chip.usage == 0
+
+
+async def test_a_count_started_before_a_trim_lands_never_replaces_the_trims_count() -> None:
+    """A count of the history from before the trim's delete is older than the trim's own."""
+    cfg.chat_n_ctx_target = 2000  # budget 1000
+    cfg.chat_compaction = False
+    entered = [threading.Event(), threading.Event()]
+    gates = [threading.Event(), threading.Event()]
+    order = threading.Lock()
+    calls: list[str] = []
+
+    def first_two_held(text: str) -> int:
+        with order:
+            index = len(calls)
+            calls.append(text)
+        if index < len(gates):
+            entered[index].set()
+            gates[index].wait(5)
+        return 2 * fallback_tokens(text)
+
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        chip = screen.query_one("#context-chip", ContextChip)
+        get_services().provider.count_chat_text_tokens.side_effect = first_two_held
+        screen._history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " + "x" * 300}
+            for i in range(16)
+        ]
+        generation = screen._conversation_generation
+        trim = threading.Thread(target=screen._compact_history, args=(None, generation))
+        trim.start()
+        assert await wait_until(pilot, entered[0].is_set)
+        early = threading.Thread(target=screen._count_context_usage, args=(generation,))
+        early.start()
+        assert await wait_until(pilot, entered[1].is_set)
+        gates[0].set()
+        assert await wait_until(pilot, lambda: not trim.is_alive())
+        gates[1].set()
+        assert await wait_until(pilot, lambda: not early.is_alive())
+        assert len(screen._history) < 16, "the trim dropped nothing; the test proves nothing"
+        screen._refresh_context_usage()
+        assert chip.usage == pytest.approx(_doubled(screen._history))
