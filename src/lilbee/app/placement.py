@@ -697,6 +697,15 @@ def active_chat_warm_progress() -> WarmProgress | None:
     return None if provider.role_ready(WorkerRole.CHAT) else snapshot
 
 
+def chat_warm_in_flight() -> bool:
+    """Whether a chat warm is requested or running; attribute reads only, so UI-thread safe."""
+    services = peek_services()
+    if services is None:
+        return False
+    provider = services.provider
+    return is_active_warm(provider.warm_progress()) or provider.warm_pending()
+
+
 def chat_warm_error() -> str | None:
     """The failed chat warm's error text, or None when no failure is on record."""
     services = peek_services()

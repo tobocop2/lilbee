@@ -46,6 +46,9 @@ class _RecordingProvider:
     def warm_progress(self) -> None:
         return None
 
+    def warm_pending(self) -> bool:
+        return False
+
 
 @pytest.fixture(autouse=True)
 def _isolated_cfg(tmp_path):

@@ -276,6 +276,12 @@ MODEL_SWAP_STUCK = (
 CHAT_INPUT_SWITCHING = "Switching to {name} · chat unlocks when the model is ready…"
 # Chat-input placeholder while a placement change reloads the whole fleet.
 CHAT_INPUT_RELOADING = "Reloading the engine · one moment…"
+# Chat-input placeholder while the first engine load of the session runs.
+CHAT_INPUT_ENGINE_LOADING = "Loading the model · commands work, prompts wait…"
+# Chat-input placeholder after the first engine load failed; a prompt restarts it.
+CHAT_INPUT_ENGINE_FAILED = "Model failed to load · send a prompt to retry"
+# Shown when a prompt is sent while the first engine load is still running.
+CHAT_ENGINE_LOADING = "The model is still loading. Press Enter again when it is ready."
 # Shown when the user tries to send a prompt while the new chat model is still loading.
 CHAT_MODEL_SWITCHING = "Still switching model. One moment, then send your prompt."
 FLEET_RELOADING = "Applying placement, reloading the fleet. One moment, then send your prompt."

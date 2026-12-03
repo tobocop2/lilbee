@@ -752,3 +752,42 @@ def _bare_view():
     return app_placement.PlacementView(
         gpus=(), roles=(), unplaceable=(), manual=False, spec_json=None
     )
+
+
+def _services_with_warm(snapshot, pending):
+    from types import SimpleNamespace
+
+    provider = SimpleNamespace(warm_progress=lambda: snapshot, warm_pending=lambda: pending)
+    return SimpleNamespace(provider=provider)
+
+
+@pytest.mark.parametrize(
+    ("phase", "pending", "expected"),
+    [
+        ("loading", False, True),
+        (None, True, True),
+        ("ready", False, False),
+        ("error", False, False),
+        (None, False, False),
+    ],
+)
+def test_chat_warm_in_flight_reads_the_tracker_and_the_pending_flag(
+    monkeypatch, phase, pending, expected
+):
+    from lilbee.providers.warm_progress import WarmPhase, WarmProgress
+
+    phases = {
+        "loading": WarmPhase.LOADING_ENGINE,
+        "ready": WarmPhase.READY,
+        "error": WarmPhase.ERROR,
+    }
+    snapshot = None if phase is None else WarmProgress(phase=phases[phase])
+    monkeypatch.setattr(
+        app_placement, "peek_services", lambda: _services_with_warm(snapshot, pending)
+    )
+    assert app_placement.chat_warm_in_flight() is expected
+
+
+def test_chat_warm_in_flight_false_without_services(monkeypatch):
+    monkeypatch.setattr(app_placement, "peek_services", lambda: None)
+    assert app_placement.chat_warm_in_flight() is False

@@ -1314,6 +1314,8 @@ def _default_provider_mock():
     # warm_progress feeds the /api/warm/stream handler (WarmProgress | None);
     # default to None (idle). Warm-stream tests override this.
     provider.warm_progress.return_value = None
+    # No warm requested: the chat box shows no first-load state.
+    provider.warm_pending.return_value = False
     return provider
 
 

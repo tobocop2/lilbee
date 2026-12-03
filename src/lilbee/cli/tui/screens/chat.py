@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -188,6 +189,14 @@ class _StreamTimings:
     """Last-fired monotonic timestamp for the stream flush."""
 
     last_flush: float
+
+
+class _EngineLoad(StrEnum):
+    """Where the first engine load of the session stands, as the prompt box shows it."""
+
+    READY = "ready"
+    LOADING = "loading"
+    FAILED = "failed"
 
 
 @dataclass
@@ -415,6 +424,10 @@ class ChatScreen(Screen[None]):
     # True while a placement apply/clear reloads the fleet (from the Fleet drawer);
     # holds chat submissions so they don't race the reload.
     reloading_placement: reactive[bool] = reactive(False)
+    # The first engine load of the session: loading holds prompts (commands still run),
+    # failed shows the failure until the next prompt restarts the engine. Never set again
+    # after the first load, so an idle unload or a remote model leaves the box alone.
+    engine_load: reactive[_EngineLoad] = reactive(_EngineLoad.READY)
 
     HELP = (
         "# Chat\n\n"
@@ -629,6 +642,31 @@ class ChatScreen(Screen[None]):
         # init=True paints the empty state on first mount when the gate landed
         # the app on the catalog and the user navigated here without a model.
         self.watch(self.app, "chat_is_ready", self._on_chat_ready_changed, init=True)
+        self._begin_first_engine_load()
+
+    def _begin_first_engine_load(self) -> None:
+        """Show the loading state and start the wait when a chat warm is in flight at mount."""
+        from lilbee.app.placement import chat_warm_in_flight
+
+        if chat_warm_in_flight():
+            self.engine_load = _EngineLoad.LOADING
+            self._await_first_engine_load()
+
+    @work(thread=True, name="first_engine_load", exit_on_error=False)
+    def _await_first_engine_load(self) -> None:
+        """Wait on the provider's warm tracker, then report ready or failed to the screen."""
+        from lilbee.app.placement import chat_warm_error, wait_chat_ready
+
+        worker = _get_worker()
+        wait_chat_ready(should_abort=lambda: worker.is_cancelled or chat_warm_error() is not None)
+        if worker.is_cancelled:
+            return
+        failed = chat_warm_error() is not None
+        call_from_thread(self, self._on_first_engine_load_done, failed)
+
+    def _on_first_engine_load_done(self, failed: bool) -> None:
+        """Main-thread end of the first load: show the failure, or return the default box."""
+        self.engine_load = _EngineLoad.FAILED if failed else _EngineLoad.READY
 
     def on_show(self) -> None:
         """Called when screen becomes visible."""
@@ -847,6 +885,11 @@ class ChatScreen(Screen[None]):
                 self.notify(msg.CMD_UNKNOWN.format(cmd=cmd), severity="warning")
                 return False
             return True
+        if self.engine_load is _EngineLoad.LOADING:
+            self.notify(msg.CHAT_ENGINE_LOADING, severity="warning", timeout=5)
+            return False
+        # A prompt after a failed load goes on; its turn restarts the engine.
+        self.engine_load = _EngineLoad.READY
         pending = self._pending_required_model_download()
         if pending is not None:
             # Keep the typed prompt in the input so the user can submit it
@@ -2851,6 +2894,10 @@ class ChatScreen(Screen[None]):
                 )
             elif self.reloading_placement:
                 inp.placeholder = msg.CHAT_INPUT_RELOADING
+            elif self.engine_load is _EngineLoad.LOADING:
+                inp.placeholder = msg.CHAT_INPUT_ENGINE_LOADING
+            elif self.engine_load is _EngineLoad.FAILED:
+                inp.placeholder = msg.CHAT_INPUT_ENGINE_FAILED
             else:
                 inp.placeholder = msg.CHAT_INPUT_PLACEHOLDER_DEFAULT
             if refocus and not busy and self._insert_mode:
@@ -2860,6 +2907,9 @@ class ChatScreen(Screen[None]):
         self._apply_input_busy_state()
 
     def watch_reloading_placement(self, reloading: bool) -> None:
+        self._apply_input_busy_state()
+
+    def watch_engine_load(self, load: _EngineLoad) -> None:
         self._apply_input_busy_state()
 
     def on_fleet_body_placement_reloading(self, event: FleetBody.PlacementReloading) -> None:
@@ -2912,6 +2962,8 @@ class ChatScreen(Screen[None]):
         from lilbee.catalog.formatting import display_label_for_ref
 
         self.swapping_model = False
+        # The swap waited for the engine to serve, so an earlier load failure is stale.
+        self.engine_load = _EngineLoad.READY
         self.app.notify(msg.MODEL_SWAP_DONE.format(name=display_label_for_ref(cfg.chat_model)))
 
     def _on_model_swap_failed(self, error: str) -> None:
