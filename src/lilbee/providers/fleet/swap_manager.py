@@ -1189,12 +1189,15 @@ def _unrecorded_orphan_swaps(data_dir: Path, recorded_pids: set[int]) -> list[ps
 
 
 def _reap_unrecorded_swaps(data_dir: Path) -> None:
-    """Stop each llama-swap of *data_dir* that its dead starter never recorded."""
-    recorded_pids = {
-        state.pid
-        for path in data_dir.glob(_STATE_FILE_GLOB)
-        if (state := _load_state(path)) is not None
-    }
+    """Stop each llama-swap of *data_dir* that its dead starter never recorded.
+
+    A state file that does not parse may be the record of one of these routers, so
+    the sweep then stops nothing.
+    """
+    states = [_load_state(path) for path in data_dir.glob(_STATE_FILE_GLOB)]
+    if None in states:
+        return
+    recorded_pids = {state.pid for state in states if state is not None}
     orphans = _unrecorded_orphan_swaps(data_dir, recorded_pids)
     if orphans:
         log.warning("Stopping %d llama-swap left by a lilbee that died mid-start.", len(orphans))

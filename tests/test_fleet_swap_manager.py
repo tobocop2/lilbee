@@ -3235,12 +3235,13 @@ def _dead_pid() -> int:
 
 def _spawn_router(tmp_path: Path, config: Path) -> subprocess.Popen[bytes]:
     """A process named llama-swap, in its own session, started with ``-config <config>``."""
-    script = tmp_path / "bin" / "llama-swap"
-    script.parent.mkdir(exist_ok=True)
-    script.write_text("#!/bin/sh\nwhile :; do sleep 1; done\n", encoding="utf-8")
-    script.chmod(0o755)
+    link = tmp_path / "bin" / "llama-swap"
+    link.parent.mkdir(exist_ok=True)
+    # A link to the interpreter takes the link's name on Linux and macOS alike; a shell script
+    # would show as the shell on macOS.
+    link.symlink_to(sys.executable)
     proc = subprocess.Popen(
-        [str(script), "-config", str(config), "-listen", "127.0.0.1:0"],
+        [str(link), "-c", "import time; time.sleep(300)", "-config", str(config)],
         start_new_session=True,
     )
     deadline = time.monotonic() + 10
@@ -3308,6 +3309,21 @@ class TestRouterLeftByAKilledStarter:
         try:
             _record_for(data_dir / sm._state_filename(_dead_pid(), "chat"), proc.pid)
             sm._reap_unrecorded_swaps(data_dir)
+            assert proc.poll() is None
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_a_router_beside_a_record_that_does_not_parse_is_left_running(
+        self, tmp_path: Path, data_dir: Path
+    ) -> None:
+        # The torn record may be this router's own, so no router of the dir is stopped.
+        config = data_dir / sm._config_filename(_dead_pid(), "chat")
+        proc = _spawn_router(tmp_path, config)
+        (data_dir / sm._state_filename(_dead_pid(), "chat")).write_text("{torn", encoding="utf-8")
+        try:
+            sm.reap_stale(data_dir)
+            sm.stop_engine(data_dir)
             assert proc.poll() is None
         finally:
             proc.kill()
