@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from lilbee.providers.local_servers.lm_studio import LM_STUDIO
 from lilbee.providers.local_servers.ollama import OLLAMA
 from lilbee.providers.local_servers.spec import LocalServerSpec
@@ -17,6 +19,20 @@ def openai_models_url(base_url: str) -> str:
     if trimmed.endswith("/v1"):
         trimmed = trimmed[: -len("/v1")]
     return f"{trimmed}/v1/models"
+
+
+def listing_entries(data: object, collection: str, key: str) -> list[dict[str, Any]] | None:
+    """Return the object entries of ``data[collection]`` whose *key* is a string.
+
+    A wrong-shape reply gives None. An entry that is not an object, or has no string
+    *key*, is skipped.
+    """
+    if not isinstance(data, dict):
+        return None
+    entries = data.get(collection, [])
+    if not isinstance(entries, list):
+        return None
+    return [e for e in entries if isinstance(e, dict) and isinstance(e.get(key), str)]
 
 
 def detect_local_server(base_url: str) -> LocalServerSpec | None:

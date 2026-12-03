@@ -83,11 +83,7 @@ class CanonicalRef:
 
 def _local_server_reachable(spec: LocalServerSpec, base_url: str) -> bool:
     """True if the local model server lists at least one model within the probe budget."""
-    try:
-        return bool(classify_remote_models(base_url, spec, timeout=_PROBE_TIMEOUT_S))
-    except Exception:  # a listing the strategy cannot walk raises past the request guard
-        log.debug("Local model server probe failed for %r", base_url, exc_info=True)
-        return False
+    return bool(classify_remote_models(base_url, spec, timeout=_PROBE_TIMEOUT_S))
 
 
 def _classify_local_server_ref(spec: LocalServerSpec) -> tuple[ValidationResult, str | None]:

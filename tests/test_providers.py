@@ -4443,3 +4443,24 @@ class TestRoutingChatPrefillProgress:
         rp._local = mock.MagicMock()
         rp._local.chat_prefill_progress.return_value = (128, 320)
         assert rp.chat_prefill_progress() == (128, 320)
+
+
+class TestListingEntries:
+    """The shared rule that reads the entries of a model listing."""
+
+    def test_keeps_the_entries_whose_key_is_a_string(self) -> None:
+        from lilbee.providers.local_servers import listing_entries
+
+        data = {"models": [None, 3, {"name": 1}, {"name": "a", "x": 1}, {"id": "b"}]}
+        assert listing_entries(data, "models", "name") == [{"name": "a", "x": 1}]
+
+    @pytest.mark.parametrize("data", [None, [], "x", {"models": 5}, {"models": None}])
+    def test_a_reply_of_the_wrong_shape_is_none(self, data: object) -> None:
+        from lilbee.providers.local_servers import listing_entries
+
+        assert listing_entries(data, "models", "name") is None
+
+    def test_a_reply_without_the_collection_is_empty(self) -> None:
+        from lilbee.providers.local_servers import listing_entries
+
+        assert listing_entries({}, "models", "name") == []
