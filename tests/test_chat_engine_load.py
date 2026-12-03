@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import threading
 import time
 from types import SimpleNamespace
 from unittest import mock
@@ -16,6 +15,7 @@ from lilbee.app.services import set_services
 from lilbee.app.version import get_version
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import TypeAheadKey
+from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.cli.tui.widgets.message import AssistantMessage
 from lilbee.core.config import cfg
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress
@@ -76,12 +76,11 @@ class FakeGate:
         return self.pending
 
     def warm_up_pool(self) -> None:
-        """A kick after a failure starts a fresh load that ends ready half a second later."""
+        """A kick after a failure starts a fresh load; the test ends it with set("ready")."""
         self.kicks += 1
         if self.pending or self.ready:
             return
         self.set("loading")
-        threading.Timer(0.6, self.set, args=("ready",)).start()
 
 
 class FakeStore:
@@ -127,8 +126,6 @@ class _ChatHost(LilbeeAppHost):
         yield from ()
 
     def on_mount(self) -> None:
-        from lilbee.cli.tui.screens.chat import ChatScreen
-
         self.push_screen(ChatScreen())
 
 
@@ -168,12 +165,37 @@ def _toast_texts() -> list[str]:
     return [str(n.message) for n in posted_toasts()]
 
 
+async def _open(app, pilot):
+    """Wait for the chat screen to be on top with its input focused; return the screen."""
+    assert await wait_until(
+        pilot,
+        lambda: isinstance(app.screen, ChatScreen) and app.screen._chat_input.has_focus,
+        timeout=5.0,
+    )
+    return app.screen
+
+
 async def _placeholder_changes(pilot, inp, *, timeout: float = SETTLE) -> bool:
     return await wait_until(pilot, lambda: inp.placeholder != DEFAULT, timeout=timeout)
 
 
 async def _placeholder_returns(pilot, inp, *, timeout: float = SETTLE) -> bool:
     return await wait_until(pilot, lambda: inp.placeholder == DEFAULT, timeout=timeout)
+
+
+async def _placeholder_is(pilot, inp, text: str, *, timeout: float = SETTLE) -> bool:
+    return await wait_until(pilot, lambda: inp.placeholder == text, timeout=timeout)
+
+
+async def _send(pilot, inp, text: str) -> None:
+    """Put *text* in the box and press Enter the way a user does."""
+    inp.value = text
+    await pilot.press("enter")
+
+
+async def _toasted(pilot, text: str, *, before: int = 0) -> bool:
+    """Wait until the toast *text* has been posted (after the first *before* toasts)."""
+    return await wait_until(pilot, lambda: text in _toast_texts()[before:], timeout=3.0)
 
 
 def _plain(text: str) -> bool:
@@ -184,8 +206,7 @@ def _plain(text: str) -> bool:
 async def _end_turn(pilot, screen, rig) -> None:
     """Let the engine serve and the turn (if any) end, so no worker outlives the test."""
     rig.gate.set("ready")
-    await wait_until(pilot, lambda: not screen.streaming, timeout=10.0)
-    await pilot.pause()
+    assert await wait_until(pilot, lambda: not screen.streaming, timeout=10.0)
 
 
 # ------------------------------------------------------------ L: the engine is loading
@@ -193,123 +214,102 @@ async def _end_turn(pilot, screen, rig) -> None:
 
 @pytest.mark.parametrize("size", [(80, 24), (160, 50)])
 @pytest.mark.parametrize("state", ["cold", "reading", "loading"])
-async def test_l1_input_shows_the_load_and_stays_enabled(make_rig, size, state):
-    """L1: while a load is in flight the box shows its own placeholder; it is not disabled."""
+async def test_the_box_shows_the_load_and_stays_enabled(make_rig, size, state):
     rig = make_rig(state)
     app = _ChatHost()
     async with app.run_test(size=size) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        changed = await _placeholder_changes(pilot, inp)
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
         shown, disabled, width = inp.placeholder, inp.disabled, inp.size.width
         await _end_turn(pilot, screen, rig)
-    assert changed and _plain(shown) and len(shown) <= min(width, 60) and disabled is False
+    assert _plain(shown) and len(shown) <= min(width, 60) and disabled is False
 
 
-async def test_l2_a_prompt_is_held_not_sent(make_rig):
-    """L2: Enter on a prompt while the load runs starts no turn and keeps the text in the box."""
+async def test_a_prompt_is_held_not_sent(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        await _placeholder_changes(pilot, inp)
-        inp.value = "what is up"
-        toasts_before = len(_toast_texts())
-        screen._submit_draft(inp, inp.value)
-        await pilot.pause()
-        await pilot.pause()
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
+        before = len(_toast_texts())
+        await _send(pilot, inp, "what is up")
+        assert await _toasted(pilot, msg.CHAT_ENGINE_LOADING, before=before)
         held = (
             screen.streaming,
             _bubbles(screen),
             _history(screen),
             list(rig.asked),
             inp.value,
-            len(_toast_texts()) - toasts_before,
+            len(_toast_texts()) - before,
         )
         await _end_turn(pilot, screen, rig)
     assert held == (False, 0, [], [], "what is up", 1)
 
 
-async def test_l3_a_command_runs_while_loading(make_rig):
-    """L3 (control): a slash command is not held; it runs as at the base."""
+async def test_a_command_runs_while_loading(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        await _placeholder_changes(pilot, inp, timeout=1.0)
-        inp.value = "/version"
-        screen._submit_draft(inp, inp.value)
-        await pilot.pause()
-        ran = msg.CHAT_VERSION.format(version=get_version()) in _toast_texts()
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
+        await _send(pilot, inp, "/version")
+        ran = await _toasted(pilot, msg.CHAT_VERSION.format(version=get_version()))
         cleared = inp.value == ""
         await _end_turn(pilot, screen, rig)
     assert ran and cleared
 
 
-async def test_l4_the_engine_serving_clears_the_state_and_a_prompt_runs(make_rig):
-    """L4: at ready the default placeholder returns within the wait loop's poll; a prompt runs."""
+async def test_the_engine_serving_clears_the_state_and_a_prompt_runs(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        saw_loading = await _placeholder_changes(pilot, inp)
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
         t0 = time.monotonic()
         rig.gate.set("ready")
         back = await _placeholder_returns(pilot, inp)
-        seconds = round(time.monotonic() - t0, 2)
+        seconds = time.monotonic() - t0
         disabled = inp.disabled
-        inp.value = "what is up"
-        screen._submit_draft(inp, inp.value)
-        await wait_until(pilot, lambda: bool(rig.asked), timeout=5.0)
-        await wait_until(pilot, lambda: not screen.streaming, timeout=5.0)
-    assert saw_loading and back and seconds <= 2.0 and disabled is False
+        await _send(pilot, inp, "what is up")
+        assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=5.0)
+    assert back and seconds <= 2.0 and disabled is False
     assert _history(screen) == [("user", "what is up"), ("assistant", "the answer")]
 
 
-async def test_l5_a_held_prompt_is_sent_when_the_user_sends_it_again_after_ready(make_rig):
-    """L5: the text kept in the box goes out on the next Enter once the engine serves."""
+async def test_a_held_prompt_goes_out_on_the_next_enter_after_ready(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        await _placeholder_changes(pilot, inp)
-        inp.value = "what is up"
-        screen._submit_draft(inp, inp.value)
-        await pilot.pause()
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
+        await _send(pilot, inp, "what is up")
+        assert await _toasted(pilot, msg.CHAT_ENGINE_LOADING)
         asked_while_loading = list(rig.asked)
         held = (screen.streaming, _bubbles(screen), inp.value)
         rig.gate.set("ready")
-        await _placeholder_returns(pilot, inp)
+        assert await _placeholder_returns(pilot, inp)
         kept = inp.value
-        screen._submit_draft(inp, inp.value)
-        await wait_until(pilot, lambda: bool(rig.asked), timeout=5.0)
-        await wait_until(pilot, lambda: not screen.streaming, timeout=5.0)
-        got = (asked_while_loading, held, kept, [q for q, _h in rig.asked], _history(screen))
-    assert got[0] == [] and got[1] == (False, 0, "what is up") and got[2] == "what is up"
-    assert got[3] == ["what is up"]
-    assert got[4] == [("user", "what is up"), ("assistant", "the answer")]
+        await pilot.press("enter")
+        assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=5.0)
+    assert asked_while_loading == [] and held == (False, 0, "what is up") and kept == "what is up"
+    assert [q for q, _h in rig.asked] == ["what is up"]
+    assert _history(screen) == [("user", "what is up"), ("assistant", "the answer")]
 
 
-async def test_l6_text_and_enter_typed_at_the_gate_stay_in_the_box(make_rig):
-    """L6: the type-ahead replay uses the same submit path, so its Enter is held as well."""
+async def test_text_and_enter_typed_at_the_gate_stay_in_the_box(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        await _placeholder_changes(pilot, inp)
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
         screen._replay_type_ahead([*list("hi there"), TypeAheadKey.ENTER])
-        await pilot.pause()
+        assert await _toasted(pilot, msg.CHAT_ENGINE_LOADING)
         got = (screen.streaming, list(rig.asked), inp.value)
         await _end_turn(pilot, screen, rig)
     assert got == (False, [], "hi there")
@@ -318,140 +318,69 @@ async def test_l6_text_and_enter_typed_at_the_gate_stay_in_the_box(make_rig):
 # ------------------------------------------------------------ F: the load fails
 
 
-async def test_f1_a_failed_load_shows_the_failure_and_leaves_the_box_usable(make_rig):
-    """F1: the failure placeholder differs from the default and the loading one; box enabled."""
+async def test_a_failed_load_shows_the_failure_and_leaves_the_box_usable(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        await _placeholder_changes(pilot, inp, timeout=1.0)
-        loading_text = inp.placeholder
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
         t0 = time.monotonic()
         rig.gate.set("error")
-        await wait_until(
-            pilot,
-            lambda: inp.placeholder not in {DEFAULT, loading_text},
-            timeout=FAIL_SETTLE,
-        )
-        seconds = round(time.monotonic() - t0, 2)
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_FAILED, timeout=FAIL_SETTLE)
+        seconds = time.monotonic() - t0
         failed_text, disabled, width = inp.placeholder, inp.disabled, inp.size.width
-        inp.value = "/version"
-        screen._submit_draft(inp, inp.value)
-        await pilot.pause()
-        command_ran = msg.CHAT_VERSION.format(version=get_version()) in _toast_texts()
-    assert failed_text not in {DEFAULT, loading_text} and _plain(failed_text)
+        await _send(pilot, inp, "/version")
+        command_ran = await _toasted(pilot, msg.CHAT_VERSION.format(version=get_version()))
+    assert _plain(failed_text) and failed_text not in {DEFAULT, msg.CHAT_INPUT_ENGINE_LOADING}
     assert seconds <= FAIL_SETTLE and len(failed_text) <= min(width, 60)
     assert disabled is False and command_ran
 
 
-async def test_f2_a_prompt_after_a_failed_load_restarts_the_engine(make_rig):
-    """F2 (control): the prompt is not held after a failure; it kicks a new warm and is answered."""
+async def test_a_prompt_after_a_failed_load_restarts_the_engine(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        await _placeholder_changes(pilot, inp, timeout=1.0)
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
         rig.gate.set("error")
-        await wait_until(
-            pilot, lambda: inp.placeholder == msg.CHAT_INPUT_ENGINE_FAILED, timeout=FAIL_SETTLE
-        )
-        inp.value = "try again"
-        screen._submit_draft(inp, inp.value)
-        await wait_until(pilot, lambda: bool(rig.asked), timeout=15.0)
-        await wait_until(pilot, lambda: not screen.streaming, timeout=10.0)
-        got = (rig.gate.kicks, [q for q, _h in rig.asked], _history(screen))
-    assert got[0] >= 1 and got[1] == ["try again"]
-    assert got[2] == [("user", "try again"), ("assistant", "the answer")]
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_FAILED, timeout=FAIL_SETTLE)
+        await _send(pilot, inp, "try again")
+        assert await wait_until(pilot, lambda: rig.gate.kicks >= 1, timeout=5.0)
+        rig.gate.set("ready")
+        assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=10.0)
+    assert [q for q, _h in rig.asked] == ["try again"]
+    assert _history(screen) == [("user", "try again"), ("assistant", "the answer")]
 
 
-# ------------------------------------------------------------ N: contexts that must not change
-
-
-@pytest.mark.parametrize("state", ["none", "ready", "evicted"])
-async def test_control_n1_no_load_in_flight_leaves_the_box_as_it_is(make_rig, state):
-    """N1: no warm (remote chat, eager start off), a ready engine, or an idled-out one: no state."""
-    rig = make_rig(state)
-    app = _ChatHost()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
-        inp = screen._chat_input
-        # Longer than the wait loop's grace, so a head that holds on a stale READY or a
-        # missing warm would still show its loading placeholder here.
-        await wait_until(pilot, lambda: inp.placeholder != DEFAULT, timeout=4.0)
-        shown, disabled = inp.placeholder, inp.disabled
-        inp.value = "what is up"
-        screen._submit_draft(inp, inp.value)
-        await wait_until(pilot, lambda: not screen.streaming and bool(rig.asked), timeout=10.0)
-        await pilot.pause()
-        started = [q for q, _h in rig.asked]
-    assert shown == DEFAULT and disabled is False and started == ["what is up"]
-
-
-async def test_control_n2_an_idle_unload_after_ready_never_relocks_the_box(make_rig):
-    """N2: ready at mount, later the engine idles out: the box stays enabled with the default."""
-    rig = make_rig("ready")
-    app = _ChatHost()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
-        inp = screen._chat_input
-        rig.gate.set("evicted")
-        await wait_until(pilot, lambda: inp.placeholder != DEFAULT, timeout=4.0)
-        shown, disabled = inp.placeholder, inp.disabled
-        inp.value = "what is up"
-        screen._submit_draft(inp, inp.value)
-        await wait_until(pilot, lambda: bool(rig.asked), timeout=10.0)
-        await wait_until(pilot, lambda: not screen.streaming, timeout=10.0)
-        got = (shown, disabled, [q for q, _h in rig.asked])
-    assert got == (DEFAULT, False, ["what is up"])
-
-
-async def test_control_n3_a_model_swap_still_disables_the_box_with_its_own_text(make_rig):
-    """N3: a swap or a missing model keeps its disabled box and its own placeholder."""
-    rig = make_rig("ready")
-    app = _ChatHost()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
-        inp = screen._chat_input
-        screen.swapping_model = True
-        await pilot.pause()
-        swap = (inp.disabled, inp.placeholder.startswith("Switching to"))
-        screen.swapping_model = False
-        await pilot.pause()
-        app.chat_is_ready = False
-        await pilot.pause()
-        no_model = (inp.disabled, inp.placeholder == msg.CHAT_INPUT_NO_MODEL)
-        app.chat_is_ready = True
-        await pilot.pause()
-        del rig
-    assert swap == (True, True) and no_model == (True, True)
-
-
-async def test_control_n4_loading_does_not_outrank_a_swap_or_a_missing_model(make_rig):
-    """N4: while a load runs, a swap and a missing model keep their disabled box and text."""
+async def test_a_prompt_held_for_a_download_keeps_the_failure_placeholder(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        await _placeholder_changes(pilot, inp, timeout=1.0)
-        screen.swapping_model = True
-        await pilot.pause()
-        swap = (inp.disabled, inp.placeholder.startswith("Switching to"))
-        screen.swapping_model = False
-        app.chat_is_ready = False
-        await pilot.pause()
-        no_model = (inp.disabled, inp.placeholder == msg.CHAT_INPUT_NO_MODEL)
-        app.chat_is_ready = True
-        await _end_turn(pilot, screen, rig)
-    assert swap == (True, True) and no_model == (True, True)
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
+        rig.gate.set("error")
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_FAILED, timeout=FAIL_SETTLE)
+        with mock.patch.object(screen, "_pending_required_model_download", return_value="m.gguf"):
+            await _send(pilot, inp, "try again")
+            assert await _toasted(pilot, msg.CHAT_MODEL_DOWNLOADING.format(name="m.gguf"))
+        shown, kept, asked = inp.placeholder, inp.value, list(rig.asked)
+    assert (shown, kept, asked) == (msg.CHAT_INPUT_ENGINE_FAILED, "try again", [])
+
+
+async def test_a_finished_model_swap_clears_an_earlier_load_failure(make_rig):
+    rig = make_rig("loading")
+    app = _ChatHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await _open(app, pilot)
+        inp = screen._chat_input
+        rig.gate.set("error")
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_FAILED, timeout=FAIL_SETTLE)
+        rig.gate.set("ready")
+        screen._on_model_swapped()
+        assert await _placeholder_returns(pilot, inp)
 
 
 async def test_a_cancelled_wait_leaves_the_state_alone(make_rig):
@@ -459,10 +388,9 @@ async def test_a_cancelled_wait_leaves_the_state_alone(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        await _placeholder_changes(pilot, inp, timeout=1.0)
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
         screen.workers.cancel_all()
         rig.gate.set("ready")
         cleared = await _placeholder_returns(pilot, inp, timeout=2.0)
@@ -471,20 +399,89 @@ async def test_a_cancelled_wait_leaves_the_state_alone(make_rig):
     assert still_loading == msg.CHAT_INPUT_ENGINE_LOADING
 
 
-async def test_a_finished_model_swap_clears_an_earlier_load_failure(make_rig):
-    """The swap waits for the engine to serve, so the failure placeholder goes away."""
+# ------------------------------------------------------------ N: contexts that must not change
+
+
+@pytest.mark.parametrize("state", ["none", "ready", "evicted"])
+async def test_no_load_in_flight_leaves_the_box_as_it_is(make_rig, state):
+    rig = make_rig(state)
+    app = _ChatHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await _open(app, pilot)
+        inp = screen._chat_input
+        # Longer than the wait loop's grace, so a head that holds on a stale READY or a
+        # missing warm would still show its loading placeholder here.
+        changed = await _placeholder_changes(pilot, inp, timeout=4.0)
+        shown, disabled = inp.placeholder, inp.disabled
+        await _send(pilot, inp, "what is up")
+        assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=10.0)
+    assert not changed and shown == DEFAULT and disabled is False
+    assert [q for q, _h in rig.asked] == ["what is up"]
+
+
+async def test_an_idle_unload_after_ready_never_relocks_the_box(make_rig):
+    rig = make_rig("ready")
+    app = _ChatHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await _open(app, pilot)
+        inp = screen._chat_input
+        rig.gate.set("evicted")
+        changed = await _placeholder_changes(pilot, inp, timeout=4.0)
+        shown, disabled = inp.placeholder, inp.disabled
+        await _send(pilot, inp, "what is up")
+        assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=10.0)
+    assert not changed and (shown, disabled) == (DEFAULT, False)
+    assert [q for q, _h in rig.asked] == ["what is up"]
+
+
+async def test_a_model_swap_and_a_missing_model_disable_the_box_with_their_own_text(make_rig):
+    make_rig("ready")
+    app = _ChatHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await _open(app, pilot)
+        inp = screen._chat_input
+        screen.swapping_model = True
+        assert await wait_until(pilot, lambda: inp.disabled, timeout=3.0)
+        swap = (inp.disabled, inp.placeholder.startswith("Switching to"))
+        screen.swapping_model = False
+        assert await wait_until(pilot, lambda: not inp.disabled, timeout=3.0)
+        app.chat_is_ready = False
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_NO_MODEL)
+        no_model = (inp.disabled, inp.placeholder == msg.CHAT_INPUT_NO_MODEL)
+        app.chat_is_ready = True
+    assert swap == (True, True) and no_model == (True, True)
+
+
+async def test_loading_does_not_outrank_a_swap_or_a_missing_model(make_rig):
     rig = make_rig("loading")
     app = _ChatHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(app, pilot)
         inp = screen._chat_input
-        rig.gate.set("error")
-        await wait_until(
-            pilot, lambda: inp.placeholder == msg.CHAT_INPUT_ENGINE_FAILED, timeout=FAIL_SETTLE
-        )
-        rig.gate.set("ready")
-        screen._on_model_swapped()
-        await pilot.pause()
-        shown = inp.placeholder
-    assert shown == DEFAULT
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
+        screen.swapping_model = True
+        assert await wait_until(pilot, lambda: inp.disabled, timeout=3.0)
+        swap = (inp.disabled, inp.placeholder.startswith("Switching to"))
+        screen.swapping_model = False
+        app.chat_is_ready = False
+        assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_NO_MODEL)
+        no_model = (inp.disabled, inp.placeholder == msg.CHAT_INPUT_NO_MODEL)
+        app.chat_is_ready = True
+        await _end_turn(pilot, screen, rig)
+    assert swap == (True, True) and no_model == (True, True)
+
+
+async def test_mounting_with_no_local_engine_builds_none(make_rig):
+    """A remote chat model has no local provider; the mount check must not create one."""
+    from lilbee.providers.routing_provider import RoutingProvider
+
+    rig = make_rig("none")
+    routing = RoutingProvider()
+    set_services(dataclasses.replace(rig.services, provider=routing))
+    app = _ChatHost()
+    with mock.patch("lilbee.providers.fleet.provider.FleetProvider") as fleet:
+        async with app.run_test(size=(120, 40)) as pilot:
+            screen = await _open(app, pilot)
+            changed = await _placeholder_changes(pilot, screen._chat_input, timeout=1.0)
+    assert not changed
+    assert fleet.call_count == 0 and routing._local is None

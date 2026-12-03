@@ -501,8 +501,10 @@ class RoutingProvider(LLMProvider):
         return self._local.chat_prefill_progress()
 
     def warm_pending(self) -> bool:
-        """Forward to the native side; the SDK side never warms."""
-        return self._get_local().warm_pending()
+        """Whether the local engine's warm is pending; False when none exists yet."""
+        if self._local is None:
+            return False
+        return self._local.warm_pending()
 
     def warm_progress(self) -> WarmProgress | None:
         """Cold-load progress of the local engine, or None when none exists yet."""

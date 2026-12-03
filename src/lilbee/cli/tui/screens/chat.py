@@ -888,8 +888,6 @@ class ChatScreen(Screen[None]):
         if self.engine_load is _EngineLoad.LOADING:
             self.notify(msg.CHAT_ENGINE_LOADING, severity="warning", timeout=5)
             return False
-        # A prompt after a failed load goes on; its turn restarts the engine.
-        self.engine_load = _EngineLoad.READY
         pending = self._pending_required_model_download()
         if pending is not None:
             # Keep the typed prompt in the input so the user can submit it
@@ -900,6 +898,8 @@ class ChatScreen(Screen[None]):
                 timeout=5,
             )
             return False
+        # A prompt after a failed load goes on; its turn restarts the engine.
+        self.engine_load = _EngineLoad.READY
         return True
 
     def _reject_submit_when_busy(self, text: str = "") -> bool:
