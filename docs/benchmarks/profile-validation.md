@@ -46,7 +46,7 @@ publishes scores only and redistributes no data.
   the run files. The `rerank` arm is the full pipeline and is the headline. The
   `vec` arm is dense search only.
 - **Score:** nDCG@10, R@10 and RR@10 come from a standard TREC scorer. The paired counts
-  compare each query across the two arms. A tie is a score equal to 1e-9.
+  compare each query across the two arms. A tie is two scores that are equal within 1e-9.
 - **Confidence interval:** a 5,000-sample bootstrap of the paired nDCG@10
   difference. A second scorer, written for the review, reproduces every row to
   four decimals.
