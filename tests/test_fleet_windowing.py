@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from lilbee.providers.fleet.windowing import (
+    WindowResult,
     _message_tokens,
     _tools_tokens,
     estimate_tokens,
@@ -326,16 +327,14 @@ def test_window_keeps_a_mid_conversation_system_message_in_place() -> None:
 
 
 def test_window_drops_only_conversation_turns_around_a_mid_conversation_system_message() -> None:
-    msgs = [
-        _SYS,
+    first, answer, last = (
         {"role": "user", "content": "x" * 300},
         {"role": "assistant", "content": "a"},
-        _NOTE,
         {"role": "user", "content": "q"},
-    ]
-    result = window_messages(msgs, None, budget=40)
-    assert result.messages == [_SYS, _NOTE, msgs[4]]
-    assert result.dropped == 2
+    )
+    result = window_messages([_SYS, first, answer, _NOTE, last], None, budget=50)
+    assert result.messages == [_SYS, answer, _NOTE, last]
+    assert result.dropped == 1
 
 
 def test_window_measures_the_messages_in_the_order_they_are_sent() -> None:
@@ -367,3 +366,52 @@ def test_window_keeps_a_lone_orphan_tool_result_when_no_call_exists() -> None:
     assert result.messages == [_SYS, orphan]
     assert result.fits is False
     assert result.prompt_tokens == _message_tokens(_SYS) + _message_tokens(orphan)
+
+
+def test_window_keeps_a_lone_orphan_tool_result_the_client_sent_when_it_fits() -> None:
+    # The client sent a result with no call; windowing dropped nothing, so it is sent as-is.
+    orphan = {"role": "tool", "tool_call_id": "c0", "content": "ok"}
+    result = window_messages([_SYS, orphan], None, budget=10_000)
+    assert result.messages == [_SYS, orphan]
+    assert result.fits is True
+    assert result.dropped == 0
+
+
+def test_window_keeps_two_leading_orphan_tool_results_the_client_sent() -> None:
+    # Only the newer result fits by estimate; with no call, the window reaches back to both.
+    first, second = (
+        {"role": "tool", "tool_call_id": "c0", "content": "y" * 600},
+        {"role": "tool", "tool_call_id": "c1", "content": "z" * 600},
+    )
+    result = window_messages([_SYS, first, second], None, budget=300)
+    assert result.messages == [_SYS, first, second]
+    assert result.dropped == 0
+    assert result.fits is False
+    assert result.prompt_tokens == sum(_message_tokens(m) for m in [_SYS, first, second])
+
+
+def test_window_measure_drops_the_older_of_two_kept_turns_when_both_still_overshoot() -> None:
+    msgs = _long_convo(1)  # system, user, assistant, the last user turn "q"
+    calls: list[int] = []
+
+    def measure(messages: list[dict]) -> int:
+        calls.append(len(messages))
+        return _NEAR_BUDGET + 1 if len(messages) >= 3 else 800
+
+    result = window_messages(msgs, None, budget=_NEAR_BUDGET, measure=measure)
+    assert calls == [4, 3, 2]
+    assert result.messages == [_SYS, msgs[-1]]
+    assert result.fits is True
+    assert result.prompt_tokens == 800
+    assert result.dropped == 2
+
+
+def test_window_system_only_reports_its_messages_size_and_no_drops() -> None:
+    tools = [{"type": "function", "function": {"name": "search", "parameters": {}}}]
+    result = window_messages([_SYS, _NOTE], tools, budget=10_000)
+    assert result == WindowResult(
+        [_SYS, _NOTE],
+        True,
+        _message_tokens(_SYS) + _message_tokens(_NOTE) + _tools_tokens(tools),
+        0,
+    )
