@@ -380,7 +380,7 @@ class LiterLlmBackend:
             resp.raise_for_status()
             data = resp.json()
             return [m["name"] for m in data.get("models", [])]
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:
             raise ProviderError(f"Cannot list models: {exc}") from exc
 
     @staticmethod
@@ -396,7 +396,7 @@ class LiterLlmBackend:
             resp.raise_for_status()
             data = resp.json()
             return [m["id"] for m in data.get("data", [])]
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError):
             log.debug("Failed to list models via /v1/models", exc_info=True)
             return []
 
@@ -441,7 +441,7 @@ class LiterLlmBackend:
             )
             resp.raise_for_status()
             data = resp.json()
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError):
             return None
 
         result: dict[str, Any] = {}

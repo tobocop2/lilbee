@@ -839,6 +839,42 @@ class TestListModels:
             )
 
 
+def _html_reply_transport() -> httpx.MockTransport:
+    return httpx.MockTransport(
+        lambda request: httpx.Response(
+            200, headers={"content-type": "text/html"}, text="<html>login</html>"
+        )
+    )
+
+
+def _through_html_reply(method: str) -> Callable[..., httpx.Response]:
+    def send(url: str, **kwargs: Any) -> httpx.Response:
+        with httpx.Client(transport=_html_reply_transport()) as client:
+            return client.request(method, url, **kwargs)
+
+    return send
+
+
+class TestNonJsonReply:
+    def test_ollama_list_raises_provider_error(self, backend: LlmSdkBackend) -> None:
+        with (
+            mock.patch("httpx.get", side_effect=_through_html_reply("GET")),
+            pytest.raises(ProviderError, match="Cannot list models"),
+        ):
+            backend.list_models(spec=OLLAMA, base_url="http://localhost:11434", api_key="")
+
+    def test_openai_list_returns_empty(self, backend: LlmSdkBackend) -> None:
+        with mock.patch("httpx.get", side_effect=_through_html_reply("GET")):
+            assert (
+                backend.list_models(spec=LM_STUDIO, base_url="http://localhost:1234", api_key="")
+                == []
+            )
+
+    def test_show_model_returns_none(self, backend: LlmSdkBackend) -> None:
+        with mock.patch("httpx.post", side_effect=_through_html_reply("POST")):
+            assert backend.show_model("m", base_url="http://localhost:11434") is None
+
+
 class TestShowModel:
     def test_returns_none_on_http_error(self, backend: LlmSdkBackend) -> None:
         with mock.patch("httpx.post", side_effect=httpx.ConnectError("refused")):
