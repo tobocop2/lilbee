@@ -501,12 +501,26 @@ async def test_mounting_with_no_local_engine_builds_none(make_rig):
     built: list[str] = []
 
     def record(*_a, **_kw):
-        built.append("".join(traceback.format_stack(limit=12)))
+        built.append(
+            " <- ".join(
+                f"{f.name}:{f.lineno}"
+                for f in reversed(traceback.extract_stack())
+                if "lilbee" in f.filename
+            )
+        )
         return mock.MagicMock()
 
-    with mock.patch("lilbee.providers.fleet.provider.FleetProvider", side_effect=record):
+    # The model bar asks the provider for its model list at mount; that read is a separate
+    # path from the load check this test pins, so it is stubbed.
+    with (
+        mock.patch("lilbee.providers.fleet.provider.FleetProvider", side_effect=record),
+        mock.patch(
+            "lilbee.cli.tui.widgets.model_bar.ChatModeToggle._embedding_ready", return_value=True
+        ),
+    ):
         async with app.run_test(size=(120, 40)) as pilot:
             screen = await _open(app, pilot)
             changed = await _placeholder_changes(pilot, screen._chat_input, timeout=1.0)
     assert not changed
-    assert built == [] and routing._local is None
+    assert built == [], built
+    assert routing._local is None
