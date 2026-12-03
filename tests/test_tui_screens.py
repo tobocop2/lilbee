@@ -883,6 +883,52 @@ async def test_status_screen_vim_keys(mock_svc):
         assert table.has_focus
 
 
+async def _overflowing_status(pilot, app):
+    """Return the scroll container once the Documents table makes it taller than the view."""
+    from textual.containers import VerticalScroll
+
+    table = await wait_for_widget(pilot, app, "#docs-table", DataTable)
+    await _wait_for_row_count(pilot, table, 60)
+    scroll = app.screen.query_one("#status-scroll", VerticalScroll)
+    await wait_until(pilot, lambda: scroll.max_scroll_y > 0)
+    assert scroll.max_scroll_y > 0
+    return scroll
+
+
+async def test_status_j_and_k_scroll_the_status_view(mock_svc):
+    _serve_sources(mock_svc, *[f"doc{i}.md" for i in range(60)])
+    app = StatusTestApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        scroll = await _overflowing_status(pilot, app)
+        focused = app.focused
+        assert scroll.scroll_y == 0
+        await pilot.press("j", "j", "j")
+        await wait_until(pilot, lambda: scroll.scroll_y >= 3)
+        down = scroll.scroll_y
+        assert down >= 3
+        await pilot.press("k")
+        await wait_until(pilot, lambda: scroll.scroll_y < down)
+        assert 0 < scroll.scroll_y < down
+        assert app.focused is focused
+
+
+async def test_status_j_and_k_stop_at_both_ends(mock_svc):
+    _serve_sources(mock_svc, *[f"doc{i}.md" for i in range(60)])
+    app = StatusTestApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        scroll = await _overflowing_status(pilot, app)
+        await pilot.press("k")
+        await pilot.pause()
+        assert scroll.scroll_y == 0
+        scroll.scroll_end(animate=False)
+        await pilot.pause()
+        bottom = scroll.max_scroll_y
+        assert scroll.scroll_y == bottom
+        await pilot.press("j")
+        await pilot.pause()
+        assert scroll.scroll_y == bottom
+
+
 async def test_status_tab_moves_focus_between_sections(mock_svc):
     """Tab on StatusScreen advances focus across focusable widgets."""
     app = StatusTestApp()
