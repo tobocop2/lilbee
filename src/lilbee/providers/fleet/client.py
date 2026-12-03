@@ -1393,7 +1393,7 @@ class LlamaServerClient:
         native = _parse_native_tool_calls(message.get("tool_calls"))
         if native:
             return ChatToolResult(content=content, tool_calls=native)
-        return _recover_bare_json_tool_calls(content)
+        return _recover_text_tool_calls(content, tools)
 
     def chat_result(
         self,
@@ -1435,7 +1435,7 @@ class LlamaServerClient:
                 finish_reason=finish_reason,
                 usage=usage,
             )
-        recovered = _recover_bare_json_tool_calls(content) if tools else None
+        recovered = _recover_text_tool_calls(content, tools) if tools else None
         if recovered is not None and recovered.tool_calls:
             return ChatResult(
                 text=recovered.content,
@@ -1474,7 +1474,7 @@ class LlamaServerClient:
         """
         prepared = self._prepare_chat_messages(messages)
         stream = self._open_chat_stream(prepared, tools, tool_choice, options)
-        return _recover_bare_json_stream(stream) if tools else stream
+        return _recover_bare_json_stream(stream, tools) if tools else stream
 
     def _open_chat_stream(
         self,
@@ -3060,6 +3060,85 @@ def _recover_bare_json_tool_calls(content: str) -> ChatToolResult:
     return ChatToolResult(content="", tool_calls=calls)
 
 
+# Qwen3-Coder writes a call as ``<tool_call><function=NAME><parameter=KEY>VALUE
+# </parameter></function></tool_call>``. Under a very large prompt it can drop the
+# opening ``<tool_call>``; the server then returns the call as plain content.
+_DROPPED_TAG_OPENER = "<function="
+_DROPPED_TAG_CLOSER = "</tool_call>"
+_FUNCTION_BLOCK = re.compile(
+    r"<function=(?P<name>[^>\s]+)>(?P<body>(?:\s*<parameter=[^>\s]+>.*?</parameter>)*)"
+    r"\s*</function>\s*",
+    re.DOTALL,
+)
+_PARAMETER_BLOCK = re.compile(
+    r"<parameter=(?P<key>[^>\s]+)>\n?(?P<value>.*?)\n?</parameter>", re.DOTALL
+)
+
+
+def _declared_parameters(tools: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """Map each offered tool name to its declared parameter schemas."""
+    declared: dict[str, Mapping[str, Any]] = {}
+    for tool in tools:
+        fn = tool.get("function")
+        if not isinstance(fn, Mapping) or not isinstance(fn.get("name"), str):
+            continue
+        schema = fn.get("parameters")
+        props = schema.get("properties") if isinstance(schema, Mapping) else None
+        declared[fn["name"]] = props if isinstance(props, Mapping) else {}
+    return declared
+
+
+def _parameter_value(raw: str, schema: object) -> object:
+    """Read one parameter's text as its declared type; strings stay verbatim."""
+    declared = schema.get("type") if isinstance(schema, Mapping) else None
+    if declared == "string":
+        return raw
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+
+
+def _recover_dropped_tag_tool_calls(
+    content: str, tools: Sequence[Mapping[str, Any]]
+) -> ChatToolResult:
+    """Recover a Qwen3-Coder call whose opening ``<tool_call>`` tag was dropped.
+
+    The whole content must be complete ``<function=NAME>`` blocks of offered tools,
+    with only declared parameters, closed by ``</tool_call>``. Anything else (prose,
+    a code fence, a partial block, an unknown tool) stays text and runs nothing.
+    """
+    text = content.strip()
+    if not (text.startswith(_DROPPED_TAG_OPENER) and text.endswith(_DROPPED_TAG_CLOSER)):
+        return ChatToolResult(content=content, tool_calls=[])
+    declared = _declared_parameters(tools)
+    calls: list[ToolCall] = []
+    pos, end = 0, len(text) - len(_DROPPED_TAG_CLOSER)
+    while pos < end:
+        block = _FUNCTION_BLOCK.match(text, pos, end)
+        if block is None or block["name"] not in declared:
+            return ChatToolResult(content=content, tool_calls=[])
+        props = declared[block["name"]]
+        arguments: dict[str, object] = {}
+        for param in _PARAMETER_BLOCK.finditer(block["body"]):
+            if param["key"] not in props:
+                return ChatToolResult(content=content, tool_calls=[])
+            arguments[param["key"]] = _parameter_value(param["value"], props[param["key"]])
+        calls.append(
+            ToolCall(id=f"call_{len(calls)}", name=block["name"], arguments=json.dumps(arguments))
+        )
+        pos = block.end()
+    return ChatToolResult(content="", tool_calls=calls)
+
+
+def _recover_text_tool_calls(content: str, tools: Sequence[Mapping[str, Any]]) -> ChatToolResult:
+    """Recover a call a model printed as text: bare JSON first, then a dropped-tag block."""
+    recovered = _recover_bare_json_tool_calls(content)
+    if recovered.tool_calls:
+        return recovered
+    return _recover_dropped_tag_tool_calls(content, tools)
+
+
 # Leading non-whitespace characters that mark streamed text as a potential bare
 # JSON tool call (an object or an array of them); any other first char is plain
 # text and streams through untouched.
@@ -3083,6 +3162,7 @@ def _tool_call_delta_from_recovered(call: ToolCall, index: int) -> ToolCallDelta
 
 def _recover_bare_json_stream(
     items: Iterator[str | ToolCallDelta | TokenUsage | StreamFinish],
+    tools: Sequence[Mapping[str, Any]],
 ) -> ClosableIterator[str | ToolCallDelta | TokenUsage | StreamFinish]:
     """Wrap a raw chat stream to recover a tool call emitted as bare-JSON text.
 
@@ -3105,7 +3185,7 @@ def _recover_bare_json_stream(
                 buffer, committed = "", True
                 yield item
             elif isinstance(item, TokenUsage | StreamFinish):
-                yield from _recover_buffer(buffer)
+                yield from _recover_buffer(buffer, tools)
                 buffer = ""
                 yield item
             elif committed or _passthrough_text(buffer, item):
@@ -3115,7 +3195,7 @@ def _recover_bare_json_stream(
                 yield item
             else:
                 buffer += item
-        yield from _recover_buffer(buffer)
+        yield from _recover_buffer(buffer, tools)
     finally:
         # Forward close to the source generator: if a consumer closes this
         # wrapper mid-stream, a plain for-loop would not propagate GeneratorExit
@@ -3131,12 +3211,14 @@ def _passthrough_text(buffer: str, text: str) -> bool:
     """Whether *text* should stream through directly rather than buffer.
 
     True once the accumulated head's first non-whitespace char is known and is not
-    a bare-call opener (plain text): the buffer is empty in that case, so the
+    a bare-call or dropped-tag opener (plain text): the buffer is empty in that case, so the
     caller yields *text* as is. While the head is all whitespace, or once it opens
     with ``{``/``[``, the text is buffered (False) pending recovery.
     """
     head = (buffer + text).lstrip()
-    return bool(head) and head[0] not in _BARE_CALL_OPENERS
+    if not head or head[0] in _BARE_CALL_OPENERS:
+        return False
+    return not (head.startswith(_DROPPED_TAG_OPENER) or _DROPPED_TAG_OPENER.startswith(head))
 
 
 def _flush_plain(buffer: str) -> Iterator[str]:
@@ -3145,7 +3227,9 @@ def _flush_plain(buffer: str) -> Iterator[str]:
         yield buffer
 
 
-def _recover_buffer(buffer: str) -> Iterator[str | ToolCallDelta]:
+def _recover_buffer(
+    buffer: str, tools: Sequence[Mapping[str, Any]]
+) -> Iterator[str | ToolCallDelta]:
     """Resolve the buffered leading text at a terminator or end of stream.
 
     The buffer reaching here was held as a potential bare call (text starting with
@@ -3155,7 +3239,7 @@ def _recover_buffer(buffer: str) -> Iterator[str | ToolCallDelta]:
     """
     if not buffer:
         return
-    recovered = _recover_bare_json_tool_calls(buffer)
+    recovered = _recover_text_tool_calls(buffer, tools)
     if not recovered.tool_calls:
         yield buffer
         return

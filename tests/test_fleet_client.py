@@ -3278,7 +3278,7 @@ def test_recover_bare_json_stream_forwards_close_to_source() -> None:
         finally:
             source_closed["value"] = True
 
-    wrapped = _recover_bare_json_stream(source())
+    wrapped = _recover_bare_json_stream(source(), _tools())
     assert next(wrapped) == "hello "  # plain text streams straight through
     wrapped.close()
     assert source_closed["value"]
@@ -5916,3 +5916,149 @@ def test_chat_inner_system_probe_sends_no_tools_and_asks_for_one_token() -> None
     assert probe["max_tokens"] == 1
     assert probe["stream"] is False
     assert bodies[1]["messages"] == _FOLDED_CONVO
+
+
+def _read_tools() -> list[dict]:
+    return [
+        {"type": "function"},
+        {"type": "function", "function": {"parameters": {}}},
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}, "limit": {"type": "integer"}},
+                },
+            },
+        },
+        {"type": "function", "function": {"name": "ping"}},
+    ]
+
+
+_DROPPED_TAG_CALL = (
+    "<function=read_file>\n<parameter=path>\nsrc/a.py\n</parameter>\n"
+    "<parameter=limit>\n20\n</parameter>\n</function>\n</tool_call>"
+)
+
+
+def _content_handler(content: str):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        body = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+        return httpx.Response(200, json=body)
+
+    return handler
+
+
+def test_chat_result_runs_a_call_whose_opening_tag_was_dropped() -> None:
+    from lilbee.providers.base import FinishReason
+
+    result = _client(_content_handler(_DROPPED_TAG_CALL)).chat_result(
+        [{"role": "user", "content": "x"}], tools=_read_tools()
+    )
+    assert result.text == ""
+    assert result.finish_reason is FinishReason.TOOL_CALLS
+    assert [(c.name, json.loads(c.arguments)) for c in result.tool_calls] == [
+        ("read_file", {"path": "src/a.py", "limit": 20})
+    ]
+
+
+def test_chat_tools_runs_a_call_whose_opening_tag_was_dropped() -> None:
+    result = _client(_content_handler(_DROPPED_TAG_CALL)).chat_tools(
+        [{"role": "user", "content": "x"}], tools=_read_tools()
+    )
+    assert result.content == ""
+    assert [c.name for c in result.tool_calls] == ["read_file"]
+
+
+def test_dropped_tag_recovery_reads_each_block_of_a_parallel_reply() -> None:
+    from lilbee.providers.fleet.client import _recover_dropped_tag_tool_calls
+
+    content = (
+        "<function=ping></function>\n<function=read_file>\n"
+        "<parameter=path>\nb.py\n</parameter>\n</function>\n</tool_call>"
+    )
+    result = _recover_dropped_tag_tool_calls(content, _read_tools())
+    assert [(c.id, c.name, c.arguments) for c in result.tool_calls] == [
+        ("call_0", "ping", "{}"),
+        ("call_1", "read_file", '{"path": "b.py"}'),
+    ]
+
+
+def test_dropped_tag_recovery_keeps_an_unparseable_number_as_text() -> None:
+    from lilbee.providers.fleet.client import _recover_dropped_tag_tool_calls
+
+    content = "<function=read_file><parameter=limit>many</parameter></function></tool_call>"
+    result = _recover_dropped_tag_tool_calls(content, _read_tools())
+    assert json.loads(result.tool_calls[0].arguments) == {"limit": "many"}
+
+
+_NOT_A_DROPPED_TAG_CALL = {
+    "quoted in prose": "Use it like <function=read_file></function></tool_call> in a prompt.",
+    "prose before the block": "Sure.\n" + _DROPPED_TAG_CALL,
+    "fenced": "```\n" + _DROPPED_TAG_CALL + "\n```",
+    "no closing tag": _DROPPED_TAG_CALL.removesuffix("</tool_call>"),
+    "unterminated block": "<function=read_file>\n<parameter=path>\na.py\n</tool_call>",
+    "unknown tool": "<function=delete_all></function>\n</tool_call>",
+    "undeclared parameter": (
+        "<function=read_file><parameter=mode>x</parameter></function></tool_call>"
+    ),
+    "second block unknown": "<function=ping></function><function=nope></function></tool_call>",
+    "text after the closing tag": _DROPPED_TAG_CALL + " done",
+    "closing tag only": "</tool_call>",
+}
+
+
+@pytest.mark.parametrize("content", _NOT_A_DROPPED_TAG_CALL.values(), ids=_NOT_A_DROPPED_TAG_CALL)
+def test_dropped_tag_recovery_runs_nothing_for_text_that_only_looks_like_a_call(
+    content: str,
+) -> None:
+    result = _client(_content_handler(content)).chat_result(
+        [{"role": "user", "content": "x"}], tools=_read_tools()
+    )
+    assert _NOT_A_DROPPED_TAG_CALL
+    assert result.tool_calls == ()
+    assert result.text == content
+
+
+def test_chat_stream_items_runs_a_call_whose_opening_tag_was_dropped() -> None:
+    from lilbee.providers.base import ToolCallDelta
+
+    chunks = [
+        "<",
+        "function=read_",
+        "file>\n<parameter=path>\nsrc/a.py\n</parameter>\n</function>\n",
+        "</tool_call>",
+    ]
+    body = "".join(_content_sse(c) for c in chunks) + "data: [DONE]\n\n"
+    items = list(
+        _client(_stream_handler(body)).chat_stream_items(
+            [{"role": "user", "content": "x"}], tools=_read_tools()
+        )
+    )
+    assert not any(isinstance(i, str) for i in items), "tag text must not leak"
+    deltas = [i for i in items if isinstance(i, ToolCallDelta)]
+    assert [(d.name, json.loads(d.arguments_delta or "")) for d in deltas] == [
+        ("read_file", {"path": "src/a.py"})
+    ]
+
+
+def test_chat_stream_items_flushes_text_that_starts_like_a_tag_but_is_not_one() -> None:
+    body = _content_sse("<") + _content_sse("b>bold</b>") + "data: [DONE]\n\n"
+    items = list(
+        _client(_stream_handler(body)).chat_stream_items(
+            [{"role": "user", "content": "x"}], tools=_read_tools()
+        )
+    )
+    assert "".join(i for i in items if isinstance(i, str)) == "<b>bold</b>"
+
+
+def test_chat_stream_items_returns_a_block_without_its_closing_tag_as_text() -> None:
+    text = "<function=read_file></function>"
+    body = _content_sse(text) + "data: [DONE]\n\n"
+    items = list(
+        _client(_stream_handler(body)).chat_stream_items(
+            [{"role": "user", "content": "x"}], tools=_read_tools()
+        )
+    )
+    assert [i for i in items if isinstance(i, str)] == [text]
