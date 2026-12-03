@@ -3120,7 +3120,7 @@ class TestChatEmbeddingReadyCoverage:
 
         provider.list_models returns tags without the ollama/ prefix
         (from /api/tags), so _embedding_ready must strip the prefix
-        before substring-matching.
+        before matching the full ref.
         """
         from lilbee.app.services import set_services
         from lilbee.cli.tui.screens.chat import ChatScreen

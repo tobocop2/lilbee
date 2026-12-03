@@ -7,6 +7,7 @@ lilbee.config or lilbee.models to avoid circular imports.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -193,6 +194,21 @@ def _classify(raw: str, *, read_presets: bool) -> ProviderModelRef:
     if route is not None:
         return ProviderModelRef(raw=raw, provider=route.name, name=rest)
     return ProviderModelRef(raw=raw, provider=LOCAL_PROVIDER, name=raw)
+
+
+def listing_contains(ref: ProviderModelRef, listed: Iterable[str]) -> bool:
+    """True when *listed* holds the model *ref* names, matched by its full reference.
+
+    A listed entry matches by its canonical ref. A remote ref also matches the bare name
+    its server lists, after the server's own name convention (Ollama's ``:latest``).
+    """
+    entries = list(listed)
+    if canonical_ref(ref.raw) in {canonical_ref(entry) for entry in entries}:
+        return True
+    if not ref.is_remote:
+        return False
+    spec = local_server_for_key(ref.provider)
+    return ref.name in {spec.normalize_name(e) if spec else e for e in entries}
 
 
 def default_first(refs: list[str], default_ref: str) -> list[str]:

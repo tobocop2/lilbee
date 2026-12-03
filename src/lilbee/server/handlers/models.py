@@ -48,7 +48,7 @@ from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK, validate_model_t
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.key_check import provider_key_status
 from lilbee.providers.local_servers import local_server_for_label
-from lilbee.providers.model_ref import format_remote_ref, parse_model_ref
+from lilbee.providers.model_ref import format_remote_ref, listing_contains, parse_model_ref
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.hardware import (
@@ -224,7 +224,7 @@ def _resolve_via_parse(model: str, available: set[str]) -> str | None:
         parsed = parse_model_ref(model)
     except ValueError:
         return None
-    return model if parsed.name in available else None
+    return model if listing_contains(parsed, available) else None
 
 
 def _resolve_via_provider_key(model: str) -> str | None:
