@@ -85,6 +85,10 @@ def isolated_cfg(tmp_path, monkeypatch):
         setattr(cfg, name, getattr(snapshot, name))
 
 
+def _ignore(done: int, total: int) -> None:
+    """An on_batch callback that takes no interest in the progress."""
+
+
 def _embedder() -> MagicMock:
     embedder = MagicMock()
     embedder.validate_model.return_value = True
@@ -287,7 +291,7 @@ async def test_a_sync_that_changed_nothing_returns_at_the_checkpoint():
     cfg.concept_graph = True
     await sync(quiet=True)
 
-    assert backfill_concepts(library.store, library.graph) is None
+    assert backfill_concepts(library.store, library.graph, on_batch=_ignore) is None
     with patch("lilbee.retrieval.concepts.concepts_available") as available:
         await sync(quiet=True)
     available.assert_not_called()
@@ -349,7 +353,10 @@ async def test_a_cancelled_backfill_records_nothing_and_the_next_sync_finishes_i
     from lilbee.retrieval.concepts.backfill import backfill_concepts
 
     stop = SimpleNamespace(is_set=lambda: True)
-    assert backfill_concepts(library.store, library.graph, cancel=stop).checkpoint is None
+    assert (
+        backfill_concepts(library.store, library.graph, cancel=stop, on_batch=_ignore).checkpoint
+        is None
+    )
     assert library.sources_with_concepts() == set()
 
     await sync(quiet=True)
@@ -438,3 +445,91 @@ async def test_dropping_the_index_forgets_what_the_backfill_covered():
     library.store.drop_all()
 
     assert library.store.concepts_covered() is None
+
+
+async def test_the_sync_stream_reports_the_backfill_after_the_ingest_and_before_the_end():
+    library = _Library()
+    library.add("a.txt", "b.txt", "c.txt")
+    await sync(quiet=True)
+    cfg.concept_graph = True
+    events: list[tuple[str, dict]] = []
+
+    def record(kind, data):
+        events.append((kind.value, data.model_dump()))
+
+    with patch("lilbee.retrieval.concepts.backfill._SOURCES_PER_BATCH", 2):
+        await sync(quiet=True, on_progress=record)
+
+    kinds = [kind for kind, _ in events]
+    assert kinds[-1] == "sync_done"
+    assert kinds[-4:-1] == ["concept_progress"] * 3
+    assert "concept_progress" not in kinds[:-4]
+    assert [data for kind, data in events if kind == "concept_progress"] == [
+        {"done": 0, "total": 3},
+        {"done": 2, "total": 3},
+        {"done": 3, "total": 3},
+    ]
+
+
+async def test_a_sync_with_nothing_to_backfill_sends_no_concept_event():
+    library = _Library()
+    library.add("a.txt")
+    cfg.concept_graph = True
+    await sync(quiet=True)
+    events: list[str] = []
+
+    await sync(quiet=True, on_progress=lambda kind, data: events.append(kind.value))
+
+    assert "concept_progress" not in events
+    assert events[-1] == "sync_done"
+
+
+async def test_a_cancelled_backfill_reports_its_start_and_no_batch():
+    from lilbee.retrieval.concepts.backfill import backfill_concepts
+
+    library = _Library()
+    library.add("a.txt", "b.txt")
+    await sync(quiet=True)
+    cfg.concept_graph = True
+    batches: list[tuple[int, int]] = []
+
+    backfill_concepts(
+        library.store,
+        library.graph,
+        cancel=SimpleNamespace(is_set=lambda: True),
+        on_batch=lambda done, total: batches.append((done, total)),
+    )
+
+    assert batches == [(0, 2)]
+
+
+async def test_a_cancel_raised_by_the_callback_during_the_backfill_ends_the_sync_cleanly(caplog):
+    from lilbee.runtime.cancellation import TaskCancelledError
+
+    library = _Library()
+    library.add("a.txt", "b.txt", "c.txt")
+    await sync(quiet=True)
+    cfg.concept_graph = True
+    batches: list[int] = []
+
+    def cancel_after_the_first_batch(kind, data):
+        if kind.value == "concept_progress":
+            batches.append(data.done)
+            if data.done:
+                raise TaskCancelledError
+
+    with (
+        patch("lilbee.retrieval.concepts.backfill._SOURCES_PER_BATCH", 1),
+        caplog.at_level(logging.WARNING, logger="lilbee.data.ingest.pipeline"),
+        pytest.raises(TaskCancelledError),
+    ):
+        await sync(quiet=True, on_progress=cancel_after_the_first_batch)
+
+    assert batches == [0, 1]
+    assert "Concept graph update failed" not in caplog.text
+    assert library.store.concepts_covered() is None
+    assert len(library.sources_with_concepts()) == 1
+
+    await sync(quiet=True)
+
+    assert library.sources_with_concepts() == {"a.txt", "b.txt", "c.txt"}

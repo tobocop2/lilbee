@@ -9,6 +9,7 @@ import pytest
 from lilbee.core.config import CHUNKS_TABLE, PAGE_TEXTS_TABLE, SOURCES_TABLE, cfg
 from lilbee.data.ingest import pipeline
 from lilbee.data.store import HeldOut, HeldRecord, Store, core
+from lilbee.runtime.progress import noop_callback
 from tests.conftest import make_citation
 
 
@@ -54,6 +55,7 @@ async def _pass(store: Store, *, indexed_anything: bool) -> None:
             cluster_removed=[],
             touched=set(),
             cancel=None,
+            on_progress=noop_callback,
         )
 
 

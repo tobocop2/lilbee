@@ -5,6 +5,7 @@ from collections.abc import Callable
 from lilbee.runtime.progress.types import (
     AnalyzeEvent,
     BatchProgressEvent,
+    ConceptEvent,
     CrawlDoneEvent,
     CrawlPageEvent,
     CrawlPageFailedEvent,
@@ -44,6 +45,7 @@ ProgressEvent = (
     | WikiPhaseEvent
     | WikiPageEvent
     | AnalyzeEvent
+    | ConceptEvent
     | LibraryUpgradeEvent
 )
 

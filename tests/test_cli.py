@@ -49,6 +49,7 @@ from lilbee.retrieval.query.searcher import SearchReport
 from lilbee.runtime.cancellation import SignalFlag
 from lilbee.runtime.lock import _no_sync_running
 from lilbee.runtime.progress import (
+    ConceptEvent,
     CrawlDoneEvent,
     CrawlPageFailedEvent,
     EventType,
@@ -3596,6 +3597,56 @@ class TestSyncProgressWhenPiped:
 
     def test_json_output_stays_one_document(self):
         with mock.patch("lilbee.data.ingest.sync", self._announcing_sync(["a.txt"])):
+            result = runner.invoke(app, ["--json", "sync"])
+        assert json.loads(result.output.strip())["added"] == ["a.txt"]
+
+
+class TestSyncProgressInATerminal:
+    """A terminal has the live bar for files and a line per batch of the concept graph backfill."""
+
+    @staticmethod
+    def _concept_sync():
+        async def _sync(*, on_progress, **_kwargs):
+            on_progress(EventType.CONCEPT_PROGRESS, ConceptEvent(done=0, total=4))
+            on_progress(EventType.CONCEPT_PROGRESS, ConceptEvent(done=4, total=4))
+            return SyncResult(added=["a.txt"])
+
+        return _sync
+
+    @pytest.mark.parametrize("command", ["sync", "rebuild"])
+    def test_sync_and_rebuild_print_each_backfill_step(self, command):
+        from lilbee.cli.app import console
+
+        with (
+            mock.patch("lilbee.data.ingest.sync", self._concept_sync()),
+            mock.patch.object(type(console), "is_terminal", True),
+        ):
+            result = runner.invoke(app, [command])
+        assert result.exit_code == 0
+        lines = result.output.splitlines()
+        assert "Building the concept graph: 0 of 4 sources" in lines
+        assert "Building the concept graph: 4 of 4 sources" in lines
+
+    def test_add_prints_each_backfill_step(self, isolated_env, tmp_path):
+        from lilbee.cli.app import console
+
+        src_file = tmp_path / "manual.txt"
+        src_file.write_text("Engine oil capacity is 5 quarts.", encoding="utf-8")
+        with (
+            mock.patch("lilbee.data.ingest.sync", self._concept_sync()),
+            mock.patch.object(type(console), "is_terminal", True),
+        ):
+            result = runner.invoke(app, ["add", str(src_file)])
+        assert result.exit_code == 0, result.output
+        assert "Building the concept graph: 4 of 4 sources" in result.output.splitlines()
+
+    def test_json_output_stays_one_document(self):
+        from lilbee.cli.app import console
+
+        with (
+            mock.patch("lilbee.data.ingest.sync", self._concept_sync()),
+            mock.patch.object(type(console), "is_terminal", True),
+        ):
             result = runner.invoke(app, ["--json", "sync"])
         assert json.loads(result.output.strip())["added"] == ["a.txt"]
 

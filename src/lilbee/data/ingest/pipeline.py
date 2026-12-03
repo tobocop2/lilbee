@@ -146,6 +146,7 @@ from lilbee.runtime.lock import (
 from lilbee.runtime.progress import (
     BatchProgressEvent,
     BatchStatus,
+    ConceptEvent,
     DetailedProgressCallback,
     EmbedEvent,
     EventType,
@@ -204,6 +205,7 @@ async def _update_concept_graph(
     *,
     full: bool = False,
     cancel: CancelSignal | None = None,
+    on_progress: DetailedProgressCallback,
 ) -> None:
     """Backfill the sources ingest did not cover, then re-run Leiden. No-op if disabled.
 
@@ -215,7 +217,9 @@ async def _update_concept_graph(
     which re-ingests every source. Adds and updates recluster incrementally.
     The backfill's checkpoint is the last step, recorded only after the
     recluster succeeds, so a sync that stops before it leaves the rows owing a
-    recluster and the next sync runs it. A sync that changed nothing, at the
+    recluster and the next sync runs it. The backfill reports each batch of
+    sources to *on_progress*; a cancel that callback raises ends the sync, and the
+    next sync resumes the backfill. A sync that changed nothing, at the
     checkpoint, returns before the graph dependencies are imported.
     """
     if not active_config().concept_graph:
@@ -231,7 +235,14 @@ async def _update_concept_graph(
             return
         cg = services.concepts
         backfill = await to_ingest_thread(
-            backfill_concepts, services.store, cg, [*added, *updated], cancel
+            backfill_concepts,
+            services.store,
+            cg,
+            [*added, *updated],
+            cancel,
+            on_batch=lambda done, total: on_progress(
+                EventType.CONCEPT_PROGRESS, ConceptEvent(done=done, total=total)
+            ),
         )
         owed = backfill is not None and backfill.recluster
         if (owed or added or updated or removed) and cg.get_graph():
@@ -241,6 +252,8 @@ async def _update_concept_graph(
                 await to_ingest_thread(cg.rebuild_clusters, set(added), set(updated))
         if backfill is not None and backfill.checkpoint is not None:
             services.store.record_concepts_covered(backfill.checkpoint)
+    except TaskCancelledError:
+        raise
     except Exception:
         log.warning("Concept graph update failed", exc_info=True)
 
@@ -1540,6 +1553,7 @@ async def _run_post_ingest_passes(
     cluster_removed: Collection[str],
     touched: set[str],
     cancel: CancelSignal | None,
+    on_progress: DetailedProgressCallback,
     recluster_all: bool = False,
 ) -> None:
     """Index maintenance, concept clusters, the wiki hook, and the entity lifecycle.
@@ -1563,7 +1577,12 @@ async def _run_post_ingest_passes(
         store.ensure_vector_index()
         store.optimize_sources()
     await _update_concept_graph(
-        cluster_added, cluster_updated, cluster_removed, full=recluster_all, cancel=cancel
+        cluster_added,
+        cluster_updated,
+        cluster_removed,
+        full=recluster_all,
+        cancel=cancel,
+        on_progress=on_progress,
     )
     await to_ingest_thread(_show_current_paths_in_wiki)
     await _update_wiki(touched, active_config())
@@ -1671,6 +1690,7 @@ async def _sync_across_workers(
         cluster_removed=result.removed,
         touched=touched,
         cancel=cancel,
+        on_progress=on_progress,
         recluster_all=rebuild,
     )
     on_progress(
@@ -1940,6 +1960,7 @@ async def _sync(
             cluster_removed=[*ignored, *refused, *vanished],
             touched=set(added) | set(updated) | set(relocated),
             cancel=cancel,
+            on_progress=on_progress,
             recluster_all=in_place,
         )
 
