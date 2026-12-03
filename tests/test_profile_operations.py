@@ -65,6 +65,13 @@ def _write(folder: Path, stem: str, text: str) -> Path:
     return path
 
 
+def _apply_chunked(store):
+    """Apply a test profile with ocr off and chunk values 384 and 64."""
+    text = '[profile]\nname = "Chunked"\n[values]\nocr = "off"\n'
+    _write(_global_dir(), "chunked", text + "chunk_size = 384\nchunk_overlap = 64\n")
+    return profiles.apply(store, "Chunked")
+
+
 def _read(path: Path) -> dict:
     return tomllib.loads(path.read_text(encoding="utf-8"))
 
@@ -99,13 +106,9 @@ def test_new_from_a_profile_sets_its_values_and_comments_the_rest(store):
         store, "Short notes", ProfileFolder.PROJECT, from_name="notes-and-markdown"
     )
     assert location.path == _project_dir() / "short-notes.toml"
-    assert _read(location.path)["values"] == {
-        "ocr": "off",
-        "chunk_size": 384,
-        "chunk_overlap": 64,
-    }
+    assert _read(location.path)["values"] == {"ocr": "off"}
     text = location.path.read_text(encoding="utf-8")
-    assert "\nchunk_size = 384\n" in text
+    assert '\nocr = "off"\n' in text
     assert "# top_k = 12\n" in text
 
 
@@ -150,7 +153,7 @@ def test_writes_go_only_to_the_project_or_global_folder(store, monkeypatch, tmp_
 
 def test_save_as_moves_your_profile_settings_into_the_new_profile(store, monkeypatch):
     monkeypatch.setenv("LILBEE_TABLE_EXTRACTION", "true")
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     _prepend_config("chunk_size = 900\ntop_k = 7\nauto_sync = false\n")
     result = profiles.save_as("Mine", ProfileFolder.PROJECT)
     assert result.absorbed == ("chunk_size", "top_k")
@@ -262,7 +265,7 @@ def test_update_refuses_a_missing_or_broken_file(store):
 
 def test_discard_drops_your_profile_settings_only(store, monkeypatch):
     monkeypatch.setenv("LILBEE_TOP_K", "3")
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     _prepend_config("chunk_size = 900\nauto_sync = false\n")
     result = profiles.discard()
     assert (result.dropped, result.reindex_required) == (("chunk_size",), True)
@@ -725,7 +728,7 @@ def test_effect_of_names_when_a_profile_setting_takes_effect(key, effect):
 
 def test_your_changes_lists_your_profile_settings_against_the_profile(store, monkeypatch):
     monkeypatch.setenv("LILBEE_CHUNK_OVERLAP", "40")
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     _prepend_config("chunk_size = 900\ntop_k = 7\nchunk_overlap = 50\nauto_sync = false\n")
     assert profiles.your_changes() == (
         profiles.ChangeRow(
@@ -738,7 +741,7 @@ def test_your_changes_lists_your_profile_settings_against_the_profile(store, mon
 
 
 def test_your_changes_lists_only_the_values_that_differ_from_the_profile(store):
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     _prepend_config("chunk_size = 384\ntop_k = 7\n")
     assert [row.key for row in profiles.your_changes()] == ["top_k"]
     assert [row.key for row in profiles.active(store).changes] == ["top_k"]
@@ -816,7 +819,7 @@ def test_active_carries_your_changes_under_default_and_an_applied_profile(store)
     assert [(row.key, row.profile_source) for row in default.changes] == [
         ("chunk_size", SettingSource.BUILT_IN)
     ]
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     applied = profiles.active(store)
     assert applied.changes == profiles.your_changes()
     assert [(row.key, row.profile_value) for row in applied.changes] == [("chunk_size", 384)]

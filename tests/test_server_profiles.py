@@ -366,7 +366,7 @@ def test_new_writes_a_template_from_a_profile(client):
     )
     assert resp.status_code == 200
     written = tomllib.loads(Path(resp.json()["path"]).read_text(encoding="utf-8"))
-    assert written["values"]["chunk_size"] == 384
+    assert written["values"] == {"ocr": "off"}
     assert Path(resp.json()["path"]).parent == _global_dir()
 
 

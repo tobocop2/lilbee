@@ -1144,6 +1144,8 @@ every profile with its folder, and marks shadowed and broken files with
 the reason. Enter applies the highlighted profile, and the keys shown in
 the library duplicate, rename, delete, export or import it.
 Profiles that ship with lilbee cannot be renamed or deleted.
+Every built-in profile except Default shows what it was tested on. The scores are in
+[Profile validation](benchmarks/profile-validation.md).
 
 ```bash
 lilbee profile show                           # this project's profile and your changes to it
