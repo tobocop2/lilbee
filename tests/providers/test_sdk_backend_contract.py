@@ -312,6 +312,18 @@ class TestCompleteReturnsCompletionResult:
         assert len(sdk.last("chat")["messages"][0]["content"]) == 1
 
 
+class _Unreadable:
+    def __bool__(self) -> bool:
+        raise RuntimeError("unreadable chunk")
+
+
+def _unreadable_chunk() -> Any:
+    """A chunk whose choices raise when the backend reads them."""
+    broken = fakes.chunk("x")
+    broken.choices = _Unreadable()
+    return broken
+
+
 class TestCompleteStream:
     def test_yields_stream_chunks_with_content(
         self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
@@ -358,6 +370,45 @@ class TestCompleteStream:
         assert next(stream).content == "ok"
         with pytest.raises(ProviderError, match="Chat failed: mid boom"):
             next(stream)
+
+    def test_closes_the_sdk_stream_after_the_last_chunk(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        sdk.stream_chunks = [fakes.chunk("a"), fakes.chunk("b", finish="stop")]
+        assert [c.content for c in backend.complete_stream(_completion_request())] == ["a", "b"]
+        assert (len(sdk.streams), sdk.stream_closes) == (1, 1)
+
+    def test_closes_the_sdk_stream_when_the_consumer_stops_early(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        sdk.stream_chunks = [fakes.chunk("a"), fakes.chunk("b"), fakes.chunk("c")]
+        stream = backend.complete_stream(_completion_request())
+        assert next(stream).content == "a"
+        assert sdk.stream_closes == 0
+        stream.close()
+        assert (len(sdk.streams), sdk.stream_closes) == (1, 1)
+
+    def test_closes_the_sdk_stream_and_raises_when_a_chunk_cannot_be_read(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        broken = _unreadable_chunk()
+        sdk.stream_chunks = [fakes.chunk("a"), broken, fakes.chunk("c")]
+        stream = backend.complete_stream(_completion_request())
+        assert next(stream).content == "a"
+        with pytest.raises(ProviderError, match="Chat failed: unreadable chunk"):
+            next(stream)
+        assert (len(sdk.streams), sdk.stream_closes) == (1, 1)
+
+    def test_a_failing_close_does_not_hide_the_stream_error(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        broken = _unreadable_chunk()
+        sdk.stream_chunks = [broken]
+        sdk.close_error = OSError("close failed")
+        stream = backend.complete_stream(_completion_request())
+        with pytest.raises(ProviderError, match="Chat failed: unreadable chunk"):
+            next(stream)
+        assert sdk.stream_closes == 1
 
     def test_skips_chunks_with_empty_choices(
         self, backend: LlmSdkBackend, sdk: fakes.FakeSdk

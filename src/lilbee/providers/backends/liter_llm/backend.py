@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from typing import Any
 
 import httpx
@@ -36,7 +36,7 @@ from lilbee.providers.backends.liter_llm.events import (
     _tool_call_delta,
     _usage,
 )
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import ClosableIterator, ProviderError, ProviderErrorKind
 from lilbee.providers.local_servers import (
     OLLAMA,
     LocalServerSpec,
@@ -73,6 +73,18 @@ _CATALOG_PROVIDER = {"gemini": "google"}
 # gpt-3.5 are cl100k) keeps the byte estimate. Matched as name prefixes.
 _OWN_TOKENIZER_PROVIDER = "openai"
 _OWN_TOKENIZER = ("gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "o1", "o3", "o4")
+
+
+def _close_chunk_stream(stream: Any) -> None:
+    """Close an async chunk stream so the SDK releases its connection.
+
+    A failure to close is logged and dropped, so it never hides the error
+    that ended the stream.
+    """
+    try:
+        asyncio_loop.run(stream.aclose())
+    except Exception:
+        log.debug("Closing the chat stream failed", exc_info=True)
 
 
 class LiterLlmBackend:
@@ -162,7 +174,7 @@ class LiterLlmBackend:
             else (),
         )
 
-    def complete_stream(self, request: CompletionRequest) -> Iterator[StreamChunk]:
+    def complete_stream(self, request: CompletionRequest) -> ClosableIterator[StreamChunk]:
         """Stream a completion through ``liter_llm.chat_stream``.
 
         The first chunk is read before returning, so a connection or auth
@@ -194,12 +206,13 @@ class LiterLlmBackend:
     @staticmethod
     def _stream_chunks(
         stream: Any, first: Any, model: str, preset: PresetCall | None, inline: bool
-    ) -> Iterator[StreamChunk]:
+    ) -> Generator[StreamChunk]:
         """Yield ``StreamChunk`` values from a liter-llm chunk stream.
 
         Exceptions raised mid-iteration are classified into ``ProviderError``
         so the semantic layer sees a consistent error type regardless of
-        where the SDK failed.
+        where the SDK failed. The SDK stream closes when this generator ends,
+        fails or is closed early.
         """
         chunk = first
         inliner = ThinkInliner(enabled=inline)
@@ -229,6 +242,8 @@ class LiterLlmBackend:
                 yield StreamChunk(content=tail)
         except Exception as exc:
             raise _provider_error(_CHAT_FAILED, exc, model, preset=preset) from exc
+        finally:
+            _close_chunk_stream(stream)
 
     def embed(self, request: EmbeddingRequest) -> EmbeddingResult:
         """Embed inputs through ``liter_llm.embed``."""

@@ -11,14 +11,14 @@ lilbee provider imports beyond the shared base types).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 # Display name for the active backend the SDK is talking to. The
 # adapter's own identity is exposed separately via provider_name.
 from lilbee.providers.backend_names import BackendName
-from lilbee.providers.base import TokenUsage
+from lilbee.providers.base import ClosableIterator, TokenUsage
 from lilbee.providers.local_servers import LocalServerSpec, detect_local_server
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import RerankWire
@@ -249,7 +249,7 @@ class LlmSdkBackend(Protocol):
         """Run a single-shot chat completion."""
         ...
 
-    def complete_stream(self, request: CompletionRequest) -> Iterator[StreamChunk]:
+    def complete_stream(self, request: CompletionRequest) -> ClosableIterator[StreamChunk]:
         """Run a streaming chat completion, yielding content chunks."""
         ...
 

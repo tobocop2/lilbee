@@ -298,6 +298,9 @@ class FakeSdk:
     stream_chunks: list[Any] = field(default_factory=list)
     stream_error: BaseException | None = None
     stream_open_error: BaseException | None = None
+    streams: list[Any] = field(default_factory=list)
+    stream_closes: int = 0
+    close_error: BaseException | None = None
     embed_result: Any = None
     embed_error: BaseException | None = None
     rerank_result: Any = None
@@ -364,15 +367,27 @@ class FakeSdk:
             raise self.chat_error
         return self.chat_result
 
-    async def _chat_stream(self, client: Any, req: Any) -> AsyncIterator[Any]:
+    def _chat_stream(self, client: Any, req: Any) -> AsyncIterator[Any]:
+        # Hold each stream: an unreferenced async generator is closed by the
+        # event loop's garbage hook, which hides a caller that never closes it.
+        stream = self._chat_stream_items(client, req)
+        self.streams.append(stream)
+        return stream
+
+    async def _chat_stream_items(self, client: Any, req: Any) -> AsyncIterator[Any]:
         self._check_connect(client)
         self.calls.append(("chat_stream", req.fields))
         if self.stream_open_error is not None:
             raise self.stream_open_error
-        for item in self.stream_chunks:
-            yield item
-        if self.stream_error is not None:
-            raise self.stream_error
+        try:
+            for item in self.stream_chunks:
+                yield item
+            if self.stream_error is not None:
+                raise self.stream_error
+        finally:
+            self.stream_closes += 1
+            if self.close_error is not None:
+                raise self.close_error
 
     async def _embed(self, client: Any, req: Any) -> Any:
         self.calls.append(("embed", req.fields))
