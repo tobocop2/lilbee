@@ -3666,6 +3666,31 @@ class TestSdkLLMProviderVisionOcr:
         ):
             provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p")
 
+    def test_a_page_cut_at_the_token_limit_fails(self) -> None:
+        from lilbee.providers.base import (
+            VISION_PAGE_CUT_ERROR,
+            ChatResult,
+            FinishReason,
+            ProviderError,
+        )
+
+        provider = self._make_provider()
+        cut = ChatResult(text="half a page", tool_calls=(), finish_reason=FinishReason.LENGTH)
+        with (
+            mock.patch.object(provider, "chat", return_value=cut),
+            pytest.raises(ProviderError, match=re.escape(VISION_PAGE_CUT_ERROR)),
+        ):
+            provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p")
+
+    @pytest.mark.parametrize("reason", ["tool_calls", "content_filter"])
+    def test_a_page_that_ended_for_another_reason_keeps_its_text(self, reason: str) -> None:
+        from lilbee.providers.base import ChatResult, FinishReason
+
+        provider = self._make_provider()
+        reply = ChatResult(text="page text", tool_calls=(), finish_reason=FinishReason(reason))
+        with mock.patch.object(provider, "chat", return_value=reply):
+            assert provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p") == "page text"
+
 
 class TestNeedsApiBase:
     def test_ollama_prefixed_model_needs_api_base(self) -> None:

@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import ChatResult, FinishReason, ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.client import (
     ChatDeadlineError,
@@ -62,7 +62,7 @@ def test_the_abortable_chat_inlines_the_reasoning_of_a_chat_client() -> None:
     client = _build(
         lambda request: httpx.Response(200, text=_REASONING_BODY), inline_reasoning=True
     )
-    assert client.chat_abortable(_MESSAGES) == "<think>hmm </think>4"
+    assert client.chat_abortable(_MESSAGES).text == "<think>hmm </think>4"
 
 
 def test_the_text_stream_asks_with_a_post() -> None:
@@ -137,7 +137,9 @@ def test_a_vision_timeout_of_one_second_or_less_is_the_deadline(
     timeout: float, deadline_s: float
 ) -> None:
     client = _fake_client()
-    client.chat_abortable.return_value = "text"
+    client.chat_abortable.return_value = ChatResult(
+        text="text", tool_calls=(), finish_reason=FinishReason.STOP
+    )
     prov_mod._vision_call(client, _MESSAGES, timeout)
     assert client.chat_abortable.call_args.kwargs["deadline_s"] == deadline_s
 

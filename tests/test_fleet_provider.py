@@ -25,7 +25,13 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import (
+    VISION_PAGE_CUT_ERROR,
+    ChatResult,
+    FinishReason,
+    ProviderError,
+    ProviderErrorKind,
+)
 from lilbee.providers.fleet import planning as planning_mod
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.client import LlamaServerClient
@@ -71,6 +77,11 @@ def _fake_client(in_flight: int = 0) -> MagicMock:
     # A llama-server client: its engine names no device route, so a warm sends its load.
     client.needs_device_check = False
     return client
+
+
+def _page_reply(text: str) -> ChatResult:
+    """A vision reply that ended on its own, as the abortable chat returns it."""
+    return ChatResult(text=text, tool_calls=(), finish_reason=FinishReason.STOP)
 
 
 def _pool(*members: object) -> prov_mod._LivePool:
@@ -1638,7 +1649,7 @@ def test_fit_chat_context_does_not_render_a_prompt_without_tools() -> None:
 def test_vision_ocr_routes_to_engine_for_configured_model(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     client = _fake_client()
-    client.chat_abortable.return_value = "ocr text"
+    client.chat_abortable.return_value = _page_reply("ocr text")
     p = _provider_with_clients({WorkerRole.VISION: [client]})
     assert p.vision_ocr(b"png", "org/repo/v.gguf") == "ocr text"
 
@@ -1653,7 +1664,7 @@ def test_vision_ocr_waiting_for_a_slot_stops_on_cancel(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     monkeypatch.setattr(cfg, "vision_ocr_concurrency", 1)
     client = _fake_client()
-    client.chat_abortable.return_value = "ocr text"
+    client.chat_abortable.return_value = _page_reply("ocr text")
     p = _provider_with_clients({WorkerRole.VISION: [client]})
     cancel = threading.Event()
     raised: list[BaseException] = []
@@ -1788,10 +1799,41 @@ def test_vision_call_streams_every_page_under_its_deadline(
 ) -> None:
     # Every OCR timeout setting streams through the abortable call; 0 means no deadline.
     client = _fake_client()
-    client.chat_abortable.return_value = "OCR text"
+    client.chat_abortable.return_value = _page_reply("OCR text")
     assert prov_mod._vision_call(client, [{"role": "user", "content": "x"}], timeout) == "OCR text"
     assert client.chat_abortable.call_args.kwargs["deadline_s"] == deadline_s
     client.chat.assert_not_called()
+
+
+def test_a_vision_page_cut_at_the_token_cap_fails_on_its_replica(monkeypatch) -> None:
+    """A page cut at the token cap fails as a page; the replica stays healthy."""
+    monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
+    client = _fake_client()
+    client.chat_abortable.return_value = ChatResult(
+        text="half a page", tool_calls=(), finish_reason=FinishReason.LENGTH
+    )
+    p = _provider_with_clients({WorkerRole.VISION: [client]})
+    with pytest.raises(ProviderError, match=re.escape(VISION_PAGE_CUT_ERROR)) as raised:
+        p.vision_ocr(b"png", "org/repo/v.gguf")
+    assert str(raised.value) == (
+        "Vision OCR stopped at the output token limit before the page ended."
+    )
+    assert client.chat_abortable.call_count == 1
+    client.mark_unhealthy.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reason", [FinishReason.STOP, FinishReason.TOOL_CALLS, FinishReason.CONTENT_FILTER], ids=str
+)
+def test_a_vision_page_that_ended_for_any_other_reason_keeps_its_text(
+    reason: FinishReason,
+) -> None:
+    """Only a stop at the token limit fails a page."""
+    client = _fake_client()
+    client.chat_abortable.return_value = ChatResult(
+        text="page text", tool_calls=(), finish_reason=reason
+    )
+    assert prov_mod._vision_call(client, [{"role": "user", "content": "x"}], None) == "page text"
 
 
 def _page_cut_after_a_frame(cause: httpx.TransportError) -> Exception:
@@ -1820,7 +1862,7 @@ def test_a_vision_page_cut_after_a_frame_fails_with_the_transport_error(cause) -
 def test_a_vision_page_cut_after_a_frame_fails_over_to_another_replica() -> None:
     cut, alive = _fake_client(), _fake_client()
     cut.chat_abortable.side_effect = _page_cut_after_a_frame(httpx.ReadTimeout("silent"))
-    alive.chat_abortable.return_value = "ocr text"
+    alive.chat_abortable.return_value = _page_reply("ocr text")
     pool = _pool(prov_mod._VisionReplica(cut, 2), prov_mod._VisionReplica(alive, 1))
     page = [{"role": "user", "content": "x"}]
     result = prov_mod._dispatch_vision(pool, lambda c: prov_mod._vision_call(c, page, None))
@@ -1835,7 +1877,7 @@ def test_vision_ocr_hands_the_cancel_to_the_streamed_page(monkeypatch) -> None:
 
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     client = _fake_client()
-    client.chat_abortable.return_value = "ocr text"
+    client.chat_abortable.return_value = _page_reply("ocr text")
     p = _provider_with_clients({WorkerRole.VISION: [client]})
     cancel = threading.Event()
     assert p.vision_ocr(b"png", "org/repo/v.gguf", timeout=30.0, cancel=cancel) == "ocr text"
@@ -1846,7 +1888,7 @@ def test_vision_call_caps_output_tokens_and_sets_repeat_penalty(monkeypatch) -> 
     # The repeat penalty stops a page looping one line; the token cap backstops it.
     monkeypatch.setattr(cfg, "vision_ocr_max_tokens", 4096)
     client = _fake_client()
-    client.chat_abortable.return_value = "OCR text"
+    client.chat_abortable.return_value = _page_reply("OCR text")
     prov_mod._vision_call(client, [{"role": "user", "content": "x"}], None)
     assert client.chat_abortable.call_args.kwargs["options"] == {
         "max_tokens": 4096,
@@ -1860,7 +1902,7 @@ def test_vision_ocr_timed_request_carries_repeat_penalty(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     monkeypatch.setattr(cfg, "vision_ocr_max_tokens", 1024)
     client = _fake_client()
-    client.chat_abortable.return_value = "ocr text"
+    client.chat_abortable.return_value = _page_reply("ocr text")
     p = _provider_with_clients({WorkerRole.VISION: [client]})
     assert p.vision_ocr(b"png", "org/repo/v.gguf", timeout=300.0) == "ocr text"
     sent = client.chat_abortable.call_args.kwargs["options"]
@@ -1907,7 +1949,7 @@ def test_vision_ocr_retries_a_gateway_error_then_succeeds(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     gateway = ProviderError("HTTP 502", kind=ProviderErrorKind.SERVER)
     client = _fake_client()
-    client.chat_abortable.side_effect = [gateway, gateway, "ocr text"]
+    client.chat_abortable.side_effect = [gateway, gateway, _page_reply("ocr text")]
     p = _provider_with_clients({WorkerRole.VISION: [client]})
     assert p.vision_ocr(b"png", "org/repo/v.gguf") == "ocr text"
     assert client.chat_abortable.call_count == 3
@@ -1923,7 +1965,7 @@ def test_vision_ocr_reports_a_429_after_one_request(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     busy = ProviderError("busy", kind=ProviderErrorKind.RATE_LIMIT)
     client = _fake_client()
-    client.chat_abortable.side_effect = [busy, "ocr text"]
+    client.chat_abortable.side_effect = [busy, _page_reply("ocr text")]
     p = _provider_with_clients({WorkerRole.VISION: [client]})
     with pytest.raises(ProviderError) as excinfo:
         p.vision_ocr(b"png", "org/repo/v.gguf", timeout=300.0)
@@ -1943,7 +1985,7 @@ def test_vision_ocr_retries_past_attempt_cap_until_deadline(monkeypatch) -> None
     gateway = ProviderError("HTTP 502", kind=ProviderErrorKind.SERVER)
     client = _fake_client()
     retries = prov_mod._VISION_GATEWAY_RETRIES
-    client.chat_abortable.side_effect = [gateway] * (retries + 5) + ["ocr text"]
+    client.chat_abortable.side_effect = [gateway] * (retries + 5) + [_page_reply("ocr text")]
     p = _provider_with_clients({WorkerRole.VISION: [client]})
     assert p.vision_ocr(b"png", "org/repo/v.gguf", timeout=300.0) == "ocr text"
     assert client.chat_abortable.call_count == retries + 6
@@ -2068,7 +2110,7 @@ def ocr_gated_engine(monkeypatch, tmp_path: Path):
         return planning_mod.FleetPlan(tuple(by_role[role] for role in by_role if role in roles))
 
     ocr_client = _fake_client()
-    ocr_client.chat_abortable.return_value = "ocr text"
+    ocr_client.chat_abortable.return_value = _page_reply("ocr text")
     monkeypatch.setattr(prov_mod, "LlamaServerClient", lambda _e, _m, **_kw: ocr_client)
     monkeypatch.setattr(planning_mod, "plan_all_launches", _real_plan_all_launches)
     monkeypatch.setattr(
@@ -2908,11 +2950,11 @@ def test_vision_ocr_client_is_not_closed_by_reloads_during_its_request(monkeypat
     p = _provider_with_clients({WorkerRole.VISION: [client]})
     held: list[int] = []
 
-    def _request(*_args: object, **_kwargs: object) -> str:
+    def _request(*_args: object, **_kwargs: object) -> ChatResult:
         _reload_twice_away_from(p, client)
         client.close.assert_not_called()
         held.append(client.in_flight)
-        return "ocr text"
+        return _page_reply("ocr text")
 
     client.chat_abortable.side_effect = _request
     assert p.vision_ocr(b"png", "org/repo/v.gguf") == "ocr text"
@@ -3031,14 +3073,14 @@ def test_an_ocr_pick_after_two_reloads_in_its_slot_wait_reserves_a_live_client(
     entered, finish = threading.Event(), threading.Event()
     served: list[tuple[str, bool]] = []
 
-    def _old_call(*_args: object, **_kwargs: object) -> str:
+    def _old_call(*_args: object, **_kwargs: object) -> ChatResult:
         served.append(("old", old.close.called))
         entered.set()
         finish.wait(10)
-        return "old text"
+        return _page_reply("old text")
 
     old.chat_abortable.side_effect = _old_call
-    new.chat_abortable.return_value = "new text"
+    new.chat_abortable.return_value = _page_reply("new text")
     p = _provider_with_clients({WorkerRole.VISION: [old]})
 
     class _SeesTheWait:
@@ -3135,7 +3177,7 @@ def test_vision_ocr_sees_a_cancel_while_a_reload_owes_its_clients(monkeypatch) -
 def test_vision_ocr_waits_out_a_reload_and_runs_on_the_new_client(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     old, new = _fake_client(), _fake_client()
-    new.chat_abortable.return_value = "new text"
+    new.chat_abortable.return_value = _page_reply("new text")
     p = _provider_with_clients({WorkerRole.VISION: [old]})
     _start_vision_reload(p, monkeypatch)
 
@@ -3374,8 +3416,8 @@ def _vision_pair(
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     monkeypatch.setattr(cfg, "vision_ocr_concurrency", 1)
     first, spare, fresh = _fake_client(), _fake_client(), _fake_client()
-    spare.chat_abortable.return_value = "spare text"
-    fresh.chat_abortable.return_value = "fresh text"
+    spare.chat_abortable.return_value = _page_reply("spare text")
+    fresh.chat_abortable.return_value = _page_reply("fresh text")
     p = _provider_with_clients({WorkerRole.VISION: [first, spare]})
 
     def _fail_after_reloads(*_args: object, **_kwargs: object) -> str:
@@ -5678,11 +5720,11 @@ class _FakeReplica:
             raise self.fail
         return [0.5] * len(candidates)
 
-    def chat_abortable(self, messages: object, **_kw: object) -> str:
+    def chat_abortable(self, messages: object, **_kw: object) -> ChatResult:
         self.calls += 1
         if self.fail is not None:
             raise self.fail
-        return "ocr text"
+        return _page_reply("ocr text")
 
 
 class TestReserveSpreadsLoad:
@@ -5930,7 +5972,7 @@ class TestVisionTimeout:
 
     def test_bounded_call_passes_the_deadline_to_the_abortable_chat(self) -> None:
         client = _fake_client(0)
-        client.chat_abortable.return_value = "text"
+        client.chat_abortable.return_value = _page_reply("text")
         assert prov_mod._vision_call(client, [{"role": "user", "content": "x"}], 9.0) == "text"
         assert client.chat_abortable.call_args.kwargs["deadline_s"] == 9.0
 

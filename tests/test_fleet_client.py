@@ -20,7 +20,9 @@ import numpy.typing as npt
 import pytest
 
 from lilbee.providers.base import (
+    ChatResult,
     ChosenSeed,
+    FinishReason,
     ProviderError,
     StreamFinish,
     StructuredOutputRefusedError,
@@ -861,8 +863,23 @@ def test_chat_stream_forwards_caller_timeout() -> None:
 
 def test_chat_abortable_accumulates_streamed_content() -> None:
     client = _client()
-    assert client.chat_abortable([{"role": "user", "content": "hi"}], deadline_s=5.0) == "Hello"
+    result = client.chat_abortable([{"role": "user", "content": "hi"}], deadline_s=5.0)
+    assert result == ChatResult(text="Hello", tool_calls=(), finish_reason=FinishReason.STOP)
     assert client.in_flight == 0  # slot released on the normal exit
+
+
+@pytest.mark.parametrize("reason", list(FinishReason), ids=str)
+def test_chat_abortable_reports_why_the_stream_stopped(reason: FinishReason) -> None:
+    """The finish frame's reason comes back with the text, so a cut reply is told apart."""
+    body = (
+        'data: {"choices":[{"delta":{"content":"half a"}}]}\n\n'
+        f'data: {{"choices":[{{"delta":{{}},"finish_reason":"{reason}"}}]}}\n\n'
+        'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n'
+        "data: [DONE]\n\n"
+    )
+    client = _client(lambda _request: httpx.Response(200, text=body))
+    result = client.chat_abortable([{"role": "user", "content": "hi"}])
+    assert result == ChatResult(text="half a", tool_calls=(), finish_reason=reason)
 
 
 def test_chat_abortable_counts_in_flight_while_the_request_runs() -> None:
@@ -875,7 +892,7 @@ def test_chat_abortable_counts_in_flight_while_the_request_runs() -> None:
         return httpx.Response(200, text=_STREAM_BODY)
 
     clients.append(_client(handler))
-    assert clients[0].chat_abortable([{"role": "user", "content": "hi"}]) == "Hello"
+    assert clients[0].chat_abortable([{"role": "user", "content": "hi"}]).text == "Hello"
     assert seen == [1]
     assert clients[0].in_flight == 0
 
@@ -5436,9 +5453,10 @@ def _wire_client(base_url: str, **kwargs: float) -> LlamaServerClient:
     return client
 
 
+_HI = [{"role": "user", "content": "hi"}]
 _WIRE_CALLS = {
-    "chat": lambda client: client.chat([{"role": "user", "content": "hi"}]),
-    "chat_abortable": lambda client: client.chat_abortable([{"role": "user", "content": "hi"}]),
+    "chat": lambda client: client.chat(_HI),
+    "chat_abortable": lambda client: client.chat_abortable(_HI).text,
 }
 
 

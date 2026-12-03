@@ -1163,8 +1163,8 @@ class LlamaServerClient:
         options: dict[str, Any] | None = None,
         deadline_s: float | None = None,
         cancel: CancelSignal | None = None,
-    ) -> str:
-        """Stream a chat completion and return its text, aborted by a deadline or *cancel*.
+    ) -> ChatResult:
+        """Stream a chat completion and return its text and finish reason, or abort it.
 
         The request runs as an asyncio task on a private loop, so cancelling it
         closes the connection whether or not response headers have arrived, and
@@ -1184,7 +1184,7 @@ class LlamaServerClient:
 
     async def _chat_until_stopped(
         self, payload: dict[str, Any], deadline_s: float | None, cancel: CancelSignal | None
-    ) -> str:
+    ) -> ChatResult:
         async with httpx.AsyncClient(
             base_url=self._base,
             timeout=self._timeout,
@@ -1207,9 +1207,10 @@ class LlamaServerClient:
                 await asyncio.gather(chat, return_exceptions=True)
             return chat.result()
 
-    async def _stream_text(self, http: httpx.AsyncClient, payload: dict[str, Any]) -> str:
+    async def _stream_text(self, http: httpx.AsyncClient, payload: dict[str, Any]) -> ChatResult:
         inliner = ThinkInliner(enabled=self._inline_reasoning)
         parts: list[str] = []
+        finish = FinishReason.STOP
         bounded: httpx.Request | None = None
         try:
             async with http.stream("POST", _CHAT_PATH, json=payload) as resp:
@@ -1223,14 +1224,17 @@ class LlamaServerClient:
                     else resp.aiter_lines()
                 )
                 async for line in lines:
-                    parts.append(
-                        inliner.feed(*_parse_sse_deltas(line, self._profile.reasoning_field))
+                    text, reason = _line_text_and_finish(
+                        line, inliner, self._profile.reasoning_field
                     )
+                    parts.append(text)
+                    if reason is not None:
+                        finish = reason
         except httpx.TransportError as exc:
             _raise_stream_failure(exc, started=any(parts), bounded=bounded)
             raise
         parts.append(inliner.finish())
-        return "".join(parts)
+        return ChatResult(text="".join(parts), tool_calls=(), finish_reason=finish)
 
     def chat_tools(
         self,
@@ -2820,6 +2824,21 @@ def _parse_sse_stream_items(
     raw_finish = choices[0].get("finish_reason")
     if raw_finish is not None:
         yield StreamFinish(reason=_coerce_finish_reason(raw_finish))
+
+
+def _line_text_and_finish(
+    line: str, inliner: ThinkInliner, reasoning_field: str
+) -> tuple[str, FinishReason | None]:
+    """The text one SSE line adds, and the finish reason it carries, if any."""
+    text = ""
+    finish: FinishReason | None = None
+    for item in _parse_sse_stream_items(line, inliner, reasoning_field):
+        # The frames are a union; a text-only call keeps the text and the finish frame.
+        if isinstance(item, StreamFinish):
+            finish = item.reason
+        elif isinstance(item, str):
+            text += item
+    return text, finish
 
 
 def _arguments_to_str(arguments: Any) -> str:

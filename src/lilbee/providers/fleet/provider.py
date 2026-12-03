@@ -42,6 +42,7 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
     byte_token_estimate,
+    ocr_page_text,
     prompt_token_budget,
 )
 from lilbee.providers.fleet import planning
@@ -1146,8 +1147,8 @@ def _vision_call(
     """Run a vision chat on *client*, bounded by a total *timeout* (``None`` or 0: no limit).
 
     The repeat penalty stops a page looping one line; ``cfg.vision_ocr_max_tokens``
-    caps generation if a loop still escapes it. A timeout surfaces as a
-    ``ProviderError`` so the page-level OCR caller can fail just that page.
+    caps generation if a loop still escapes it. A timeout or a reply cut at that cap
+    surfaces as a ``ProviderError`` so the page-level OCR caller can fail just that page.
     Callers hold a dispatcher slot, so queue time isn't billed against the timeout.
     A set *cancel* aborts the request at once, before or after its first token.
     """
@@ -1158,7 +1159,7 @@ def _vision_call(
     }
     deadline_s = timeout if timeout and timeout > 0 else None
     try:
-        return client.chat_abortable(
+        result = client.chat_abortable(
             messages, options=options, deadline_s=deadline_s, cancel=cancel
         )
     except ChatDeadlineError:
@@ -1170,6 +1171,7 @@ def _vision_call(
         # on the transport error that cut it, as one cut before a frame does.
         cause = exc.__cause__
         raise (cause if isinstance(cause, httpx.TransportError) else exc) from None
+    return ocr_page_text(result)
 
 
 def _ocr_dispatch(
