@@ -25,6 +25,7 @@ from lilbee.data.ingest.adaptive import (
     decide,
     make_signal_sampler,
 )
+from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import devices, gpu_hardware, gpu_stats, planning
 from lilbee.providers.fleet.devices import FleetDevice, visible_env
 from lilbee.providers.fleet.gpu_backends import UtilSample
@@ -266,6 +267,21 @@ def test_mixed_plan_with_gpu_devices_hiding_a_card_is_refused(host) -> None:
     host.setenv("GGML_VK_VISIBLE_DEVICES", "1")
     host.setenv("CUDA_VISIBLE_DEVICES", "1")
     assert _unpinnable(host, "Vulkan", seen=1, cards=2) == (_EMBED,)
+
+
+def test_a_planned_card_outside_the_mask_raises_a_provider_error_naming_the_variable(host) -> None:
+    """The self-check of pin reach asks visible_env, so the planner raises for a stale mask."""
+    host.setenv("CUDA_VISIBLE_DEVICES", "0")
+    first = _engine("first", "CUDA", 3, True)
+    other = _engine("other", "CUDA", 3, False)
+    cache = SimpleNamespace(get=lambda _b, engine: SimpleNamespace(devices=engine.reading))
+    host.setattr(planning, "_read_device_cache", cache)
+    host.setattr(planning, "nvidia_card_rows", lambda: 3)
+    devices_planned = first.reading[1:]
+    engines = {_CHAT: first, _EMBED: other}
+    on_host = planning.HostCards(first.reading)
+    with pytest.raises(ProviderError, match=r"Card index 1 is outside CUDA_VISIBLE_DEVICES='0'"):
+        planning._roles_without_a_pin(_INPUTS, devices_planned, engines, None, on_host)
 
 
 def test_mixed_plan_on_one_card_is_not_refused(host) -> None:
