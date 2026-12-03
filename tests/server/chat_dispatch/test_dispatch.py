@@ -1401,6 +1401,10 @@ class TestAdmitImages:
             assert admit_images(req, "vendor/model::Q4") is req
         assert "image" not in caplog.text
 
+    def test_the_capability_check_asks_about_the_served_model(self, services_with_model) -> None:
+        admit_images(_image_req(), "vendor/model::Q4")
+        services_with_model.provider.get_capabilities.assert_called_once_with("vendor/model::Q4")
+
     def test_a_text_model_loses_the_images_and_logs_once(self, services_with_model, caplog) -> None:
         services_with_model.provider.get_capabilities.return_value = ["completion"]
         with caplog.at_level("WARNING"):
@@ -1527,6 +1531,19 @@ class TestImageTokenEstimate:
         )
         assert small == big
 
+    def test_the_rendered_count_gains_the_image_cost_and_is_an_estimate(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.count_chat_prompt_tokens.return_value = 100
+        msg = CanonicalMessage(role="user", content=[TextBlock(text="x"), _PNG, _PNG])
+        count = count_request_tokens(_req(messages=[msg]), canonical_model="vendor/model::Q4")
+        assert count == PromptTokenCount(
+            tokens=100 + 2 * IMAGE_TOKEN_ESTIMATE, accuracy=TokenCountAccuracy.ESTIMATED
+        )
+
+    def test_an_image_costs_tokens(self) -> None:
+        assert IMAGE_TOKEN_ESTIMATE > 0
+
     def test_each_image_adds_the_fixed_cost(self, services_with_model) -> None:
         none = self._estimate(services_with_model)
         one = self._estimate(services_with_model, _PNG)
@@ -1551,3 +1568,8 @@ def test_an_image_only_turn_to_a_text_model_keeps_the_turns_alternating(
     roles = [m["role"] for m in _provider_messages(admitted)]
     assert roles == ["user", "assistant", "user", "assistant", "user"]
     assert _provider_messages(admitted)[2]["content"] == ""
+
+
+def test_two_text_blocks_of_a_turn_join_with_no_separator(services_with_model) -> None:
+    msg = CanonicalMessage(role="user", content=[TextBlock(text="ab"), TextBlock(text="cd")])
+    assert _provider_messages(_req(messages=[msg])) == [{"role": "user", "content": "abcd"}]

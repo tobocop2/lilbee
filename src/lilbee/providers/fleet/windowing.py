@@ -24,11 +24,21 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / _CHARS_PER_TOKEN)
 
 
-def _part_tokens(part: Any) -> int:
-    """Tokens one content part contributes: an image costs a fixed amount, never its bytes."""
-    if isinstance(part, dict) and part.get("type") == "image_url":
-        return IMAGE_TOKEN_ESTIMATE
-    return estimate_tokens(json.dumps(part))
+def _is_image_part(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") == "image_url"
+
+
+def _list_content_tokens(content: list[Any]) -> int:
+    """Tokens of a multipart content: an image costs a fixed amount, never its bytes.
+
+    A list with no image is counted as one JSON text, as it was before images.
+    """
+    if not any(_is_image_part(part) for part in content):
+        return estimate_tokens(json.dumps(content))
+    return sum(
+        IMAGE_TOKEN_ESTIMATE if _is_image_part(part) else estimate_tokens(json.dumps(part))
+        for part in content
+    )
 
 
 def _message_tokens(message: dict[str, Any]) -> int:
@@ -38,7 +48,7 @@ def _message_tokens(message: dict[str, Any]) -> int:
     if isinstance(content, str):
         total += estimate_tokens(content)
     elif content:
-        total += sum(_part_tokens(part) for part in content)
+        total += _list_content_tokens(content)
     tool_calls = message.get("tool_calls")
     if tool_calls:
         total += estimate_tokens(json.dumps(tool_calls))

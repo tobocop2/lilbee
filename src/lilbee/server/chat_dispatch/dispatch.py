@@ -459,7 +459,8 @@ def count_request_tokens(req: CanonicalChatRequest, *, canonical_model: str) -> 
     Hands the provider the arguments a chat call would send, so the count covers
     the chat template's role markers and tool preamble as well as the content.
     A backend that cannot render or tokenize falls back to the estimate, and the
-    result carries which of the two answered.
+    result carries which of the two answered. A request with images adds a fixed
+    cost for each image to the rendered count and is labelled an estimate.
     """
     kwargs = _provider_chat_kwargs(req, canonical_model)
     try:
@@ -471,6 +472,11 @@ def count_request_tokens(req: CanonicalChatRequest, *, canonical_model: str) -> 
             ),
             accuracy=TokenCountAccuracy.ESTIMATED,
         )
+    images = _image_allowance(req)
+    if images:
+        # The rendered prompt holds the engine's image marker, not the image tokens,
+        # so the engine count is short by the cost of the images.
+        return PromptTokenCount(tokens=tokens + images, accuracy=TokenCountAccuracy.ESTIMATED)
     return PromptTokenCount(tokens=tokens, accuracy=TokenCountAccuracy.EXACT)
 
 
@@ -558,6 +564,13 @@ def _provider_tools(
     ]
 
 
+def _image_allowance(req: CanonicalChatRequest) -> int:
+    """Tokens charged for the images of *req*: a fixed estimate each, never their bytes."""
+    return IMAGE_TOKEN_ESTIMATE * sum(
+        isinstance(b, ImageBlock) for m in req.messages for b in m.content
+    )
+
+
 def _estimate_prompt_tokens(
     req: CanonicalChatRequest, *, wire_messages: list[dict[str, Any]], canonical_model: str
 ) -> int:
@@ -577,9 +590,7 @@ def _estimate_prompt_tokens(
     """
     tools = req.tools or []
     allowance = _TEMPLATE_PREAMBLE_TOKENS + _TEMPLATE_MESSAGE_TOKENS * len(wire_messages)
-    allowance += IMAGE_TOKEN_ESTIMATE * sum(
-        isinstance(b, ImageBlock) for m in req.messages for b in m.content
-    )
+    allowance += _image_allowance(req)
     if tools:
         allowance += _TEMPLATE_TOOL_BLOCK_TOKENS + _TEMPLATE_PER_TOOL_TOKENS * len(tools)
     content = get_services().provider.estimate_chat_tokens(

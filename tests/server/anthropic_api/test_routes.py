@@ -302,6 +302,30 @@ class TestValidation:
         sent = services_with_chat_model.provider.chat.call_args.kwargs["messages"]
         assert sent == [{"role": "user", "content": [_IMAGE_PART]}]
 
+    async def test_the_capability_check_asks_about_the_resolved_model(
+        self, services_with_chat_model, _auth_token
+    ):
+        body = _body(messages=[{"role": "user", "content": [_IMAGE, {"type": "text", "text": "q"}]}])
+        async with AsyncTestClient(_build_app()) as client:
+            await client.post("/v1/messages", json=body, headers=_h())
+        services_with_chat_model.provider.get_capabilities.assert_called_once_with(INSTALLED_REF)
+
+    async def test_a_classified_capability_failure_keeps_its_code_and_headers(
+        self, services_with_chat_model, _auth_token
+    ):
+        from lilbee.providers.base import ProviderError, ProviderErrorKind
+
+        services_with_chat_model.provider.get_capabilities.side_effect = ProviderError(
+            "slow down", kind=ProviderErrorKind.RATE_LIMIT
+        )
+        body = _body(messages=[{"role": "user", "content": [_IMAGE, {"type": "text", "text": "q"}]}])
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 429
+        assert resp.json()["error"]["type"] == "rate_limit_error"
+        assert resp.json()["error"]["message"] == "slow down"
+        assert resp.headers["retry-after"] == "1"
+
     async def test_unknown_model_is_404_not_found_error(
         self, services_with_chat_model, _auth_token
     ):

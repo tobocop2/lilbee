@@ -513,3 +513,32 @@ def test_user_image_after_a_tool_call_is_kept():
     )
     assert req.dropped_images == 0
     assert req.messages[1].content == [ImageBlock(media_type=ImageMediaType.PNG, data=_PNG_DATA)]
+
+
+def test_images_outside_user_turns_and_in_tool_results_are_all_counted():
+    req = messages_to_canonical_request(
+        _request(
+            messages=[
+                {"role": "user", "content": "hi"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        _PNG_BLOCK,
+                        _PNG_BLOCK,
+                        {"type": "tool_use", "id": "t1", "name": "ls", "input": {}},
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "t1",
+                            "content": [_PNG_BLOCK, _PNG_BLOCK, _PNG_BLOCK],
+                        }
+                    ],
+                },
+            ]
+        )
+    )
+    assert req.dropped_images == 5

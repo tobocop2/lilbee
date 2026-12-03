@@ -688,6 +688,36 @@ class TestNonStreamingCompletion:
         assert resp.json()["error"]["type"] == "api_error"
         services_with_chat_model.provider.chat.assert_not_called()
 
+    async def test_the_capability_check_asks_about_the_resolved_model(
+        self, services_with_chat_model, _auth_token
+    ):
+        async with AsyncTestClient(_build_app()) as client:
+            await client.post(
+                "/v1/chat/completions",
+                headers=_h(),
+                json={"model": INSTALLED_REF, "messages": [_IMAGE_AND_TEXT_MESSAGE]},
+            )
+        services_with_chat_model.provider.get_capabilities.assert_called_once_with(INSTALLED_REF)
+
+    async def test_a_classified_capability_failure_keeps_its_code_and_headers(
+        self, services_with_chat_model, _auth_token
+    ):
+        from lilbee.providers.base import ProviderError, ProviderErrorKind
+
+        services_with_chat_model.provider.get_capabilities.side_effect = ProviderError(
+            "slow down", kind=ProviderErrorKind.RATE_LIMIT
+        )
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=_h(),
+                json={"model": INSTALLED_REF, "messages": [_IMAGE_AND_TEXT_MESSAGE]},
+            )
+        assert resp.status_code == 429
+        assert resp.json()["error"]["code"] == "rate_limit_exceeded"
+        assert resp.json()["error"]["message"] == "slow down"
+        assert resp.headers["retry-after"] == "1"
+
     @pytest.mark.parametrize(
         "url",
         ["http://127.0.0.1:9/x.png", "data:text/plain;base64,aGk=", "data:image/png;base64,%%"],

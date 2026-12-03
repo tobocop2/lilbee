@@ -209,6 +209,27 @@ class TestCompletionsToCanonicalRequest:
                 }
             )
 
+    @pytest.mark.parametrize(
+        ("length", "echoed"), [(48, "whole"), (49, "cut")], ids=["at-the-limit", "past-the-limit"]
+    )
+    def test_a_long_image_url_is_echoed_up_to_48_characters(self, length: int, echoed: str) -> None:
+        url = "http://h/" + "a" * (length - len("http://h/"))
+        assert len(url) == length
+        with pytest.raises(ValueError) as exc_info:
+            _translate(
+                {
+                    "model": "m",
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [{"type": "image_url", "image_url": {"url": url}}],
+                        }
+                    ],
+                }
+            )
+        shown = url if echoed == "whole" else url[:48] + "..."
+        assert f"Image URL {shown!r} is not a base64 data URL." in str(exc_info.value)
+
     def test_image_part_in_system_message_is_dropped_and_counted(self) -> None:
         req = _translate(
             {

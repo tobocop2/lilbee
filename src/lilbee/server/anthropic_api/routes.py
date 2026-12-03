@@ -97,7 +97,7 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
     try:
         req = messages_to_canonical_request(data, mode=mode)
     except ValueError as exc:
-        # Wire-valid but untranslatable (image content, bare tool choice).
+        # Wire-valid but untranslatable (an image that is not base64, bare tool choice).
         return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
 
     preflight = await _preflight_and_admit(req)
@@ -149,7 +149,7 @@ async def count_tokens_endpoint(request: Request, data: CountTokensRequest) -> R
     try:
         req = count_tokens_to_canonical_request(data, mode=mode)
     except ValueError as exc:
-        # Wire-valid but untranslatable (image content, bare tool choice).
+        # Wire-valid but untranslatable (an image that is not base64, bare tool choice).
         return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
 
     try:

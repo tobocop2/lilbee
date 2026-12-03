@@ -444,3 +444,27 @@ def test_an_image_part_costs_the_fixed_estimate_whatever_its_bytes() -> None:
 def test_a_turn_holding_a_large_image_fits_a_small_budget() -> None:
     result = window_messages([_SYS, _image_message(3_000_000)], None, 8000)
     assert result.fits is True
+
+
+def test_a_list_content_without_an_image_counts_as_one_json_text() -> None:
+    content = [{"type": "text", "text": "abc"}, {"type": "text", "text": "def"}]
+    assert _message_tokens({"role": "user", "content": content}) == (
+        CHAT_MESSAGE_OVERHEAD_TOKENS + estimate_tokens(json.dumps(content))
+    )
+
+
+def test_a_message_costs_its_overhead_beside_its_content_and_tool_calls() -> None:
+    calls = [{"id": "c", "function": {"name": "f", "arguments": "{}"}}]
+    message = {"role": "assistant", "content": "hello there", "tool_calls": calls}
+    expected = (
+        CHAT_MESSAGE_OVERHEAD_TOKENS
+        + estimate_tokens("hello there")
+        + estimate_tokens(json.dumps(calls))
+    )
+    assert _message_tokens(message) == expected
+
+
+def test_an_image_costs_tokens_and_overflows_a_budget_below_the_estimate() -> None:
+    assert IMAGE_TOKEN_ESTIMATE > 0
+    result = window_messages([_SYS, _image_message(10)], None, IMAGE_TOKEN_ESTIMATE - 1)
+    assert result.fits is False

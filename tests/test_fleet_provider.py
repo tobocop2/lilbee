@@ -3780,6 +3780,33 @@ class TestChatVisionCapability:
         assert provider.get_capabilities("") == ["completion"]
         assert ensured == []
 
+    def test_vision_is_read_from_the_chat_launch_alone(self, monkeypatch) -> None:
+        provider = self._provider(monkeypatch, None, [])
+        by_role = {
+            WorkerRole.CHAT: (SimpleNamespace(argv=["llama-server", "--mmproj", "p"]),),
+            WorkerRole.VISION: (SimpleNamespace(argv=["llama-server"]),),
+        }
+        monkeypatch.setattr(provider, "_role_launches", lambda role: by_role.get(role, ()))
+        assert provider.get_capabilities(self._REF) == ["completion", "vision"]
+
+    def test_a_projector_on_another_role_does_not_make_chat_vision(self, monkeypatch) -> None:
+        provider = self._provider(monkeypatch, None, [])
+        by_role = {
+            WorkerRole.CHAT: (SimpleNamespace(argv=["llama-server"]),),
+            WorkerRole.VISION: (SimpleNamespace(argv=["llama-server", "--mmproj", "p"]),),
+        }
+        monkeypatch.setattr(provider, "_role_launches", lambda role: by_role.get(role, ()))
+        assert provider.get_capabilities(self._REF) == ["completion"]
+
+    def test_a_rerank_model_reports_rerank_and_no_vision(self, monkeypatch) -> None:
+        ensured: list[bool] = []
+        provider = self._provider(monkeypatch, ["--mmproj", "p"], ensured)
+        asked: list[str] = []
+        monkeypatch.setattr("lilbee.catalog.is_rerank_ref", lambda m: asked.append(m) or True)
+        assert provider.get_capabilities(self._REF) == ["rerank"]
+        assert asked == [self._REF]
+        assert ensured == []
+
 
 _TOOL_AWARE_TEMPLATE = "{% if tools %}{{ tool_calls }}{% endif %}"
 _PLAIN_TEMPLATE = "{% for m in messages %}{{ m.content }}{% endfor %}"

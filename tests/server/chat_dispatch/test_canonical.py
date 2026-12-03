@@ -195,6 +195,22 @@ def test_image_block_refuses_a_media_type_outside_the_set() -> None:
         image_block("image/tiff", "aGVsbG8=")
 
 
+def test_image_block_names_the_accepted_media_types() -> None:
+    expected = (
+        "Image media type 'image/tiff' is not supported. "
+        "Send one of: image/png, image/jpeg, image/gif, image/webp."
+    )
+    with pytest.raises(ValueError) as exc_info:
+        image_block("image/tiff", "aGVsbG8=")
+    assert str(exc_info.value) == expected
+
+
+def test_image_block_refuses_characters_outside_the_base64_alphabet() -> None:
+    # A lenient decoder drops the "!" and reads the rest as valid base64.
+    with pytest.raises(ValueError, match="not valid base64"):
+        image_block("image/png", "aGVs!bG8=")
+
+
 def test_image_block_refuses_a_missing_media_type() -> None:
     with pytest.raises(ValueError, match="None"):
         image_block(None, "aGVsbG8=")
