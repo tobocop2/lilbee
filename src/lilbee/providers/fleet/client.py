@@ -475,20 +475,29 @@ def _classify_engine_output(tail: str) -> ProviderErrorKind | None:
     Return ``None`` for any other death, so the existing classification stays.
     """
     fatal = [line for line in tail.lower().splitlines() if not _is_survivable_line(line)]
-    # A damaged file is checked next: no memory or port change makes it load.
-    if any(marker in line for line in fatal for marker in _BROKEN_FILE_MARKERS):
-        return ProviderErrorKind.MODEL_FILE_BROKEN
-    if unsupported_architecture(tail) is not None:
-        return ProviderErrorKind.UNSUPPORTED_ARCHITECTURE
-    if any(marker in line for line in fatal for marker in _OOM_MARKERS):
-        return ProviderErrorKind.CAPACITY
-    if _BIND_FAILURE_MARKER in tail:
-        return ProviderErrorKind.PORT_CONFLICT
-    if any(_ILLEGAL_INSTRUCTION_MARKER in line for line in fatal):
-        return ProviderErrorKind.CPU_UNSUPPORTED
-    if missing_library(tail) is not None or dll_not_found_status(tail):
-        return ProviderErrorKind.MISSING_LIBRARY
-    return None
+    # In order of precedence. A damaged file comes first: no memory or port change
+    # makes it load. An unknown architecture comes before memory for the same reason.
+    causes = (
+        (
+            ProviderErrorKind.MODEL_FILE_BROKEN,
+            any(marker in line for line in fatal for marker in _BROKEN_FILE_MARKERS),
+        ),
+        (ProviderErrorKind.UNSUPPORTED_ARCHITECTURE, unsupported_architecture(tail) is not None),
+        (
+            ProviderErrorKind.CAPACITY,
+            any(marker in line for line in fatal for marker in _OOM_MARKERS),
+        ),
+        (ProviderErrorKind.PORT_CONFLICT, _BIND_FAILURE_MARKER in tail),
+        (
+            ProviderErrorKind.CPU_UNSUPPORTED,
+            any(_ILLEGAL_INSTRUCTION_MARKER in line for line in fatal),
+        ),
+        (
+            ProviderErrorKind.MISSING_LIBRARY,
+            missing_library(tail) is not None or dll_not_found_status(tail),
+        ),
+    )
+    return next((kind for kind, found in causes if found), None)
 
 
 # Deaths a role's rebuild can fix, and a retry against the same launch cannot: a
