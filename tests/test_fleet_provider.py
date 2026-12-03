@@ -7530,6 +7530,209 @@ def test_healthy_states_leaves_out_a_failed_group(monkeypatch, tmp_path: Path) -
     assert prov_mod._healthy_states(machine) == {}
 
 
+def _two_chat_records(
+    monkeypatch, machine: Path, *, newer_port: int, older_port: int, older_swap_live: bool = True
+) -> None:
+    """Two chat records in *machine*: the newer one at *newer_port*, the older at *older_port*."""
+    import json
+
+    from lilbee.providers.fleet import swap_manager as sm
+
+    monkeypatch.setattr(sm, "_is_live_llama_swap", lambda s: s.pid == 111 and older_swap_live)
+    for pid, port, created in ((111, older_port, 100.0), (222, newer_port, 200.0)):
+        record = {
+            "pid": pid,
+            "member_ports": [],
+            "proxy_port": port,
+            "created_at": created,
+            "engine_pin": "pin-a",
+            "launches": [_chat_launch().to_state()],
+        }
+        path = machine / sm._state_filename(pid, "chat")
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def _answer_only_on(monkeypatch, live_ports: set[int]) -> list[int]:
+    """Make a proxy answer ``/running`` only at *live_ports*; return the ports probed."""
+    import httpx
+
+    from lilbee.providers.fleet import swap_manager as sm
+
+    probed: list[int] = []
+
+    def get(url: str, **_kw: object) -> SimpleNamespace:
+        port = int(url.split(":")[-1].split("/")[0])
+        probed.append(port)
+        if port not in live_ports:
+            raise httpx.ConnectError("refused", request=None)
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {"running": [{"model": "m", "state": "ready"}]},
+        )
+
+    monkeypatch.setattr(sm, "_probe_client", lambda: SimpleNamespace(get=get))
+    return probed
+
+
+def test_a_newer_dead_record_does_not_hide_an_older_live_engine(
+    monkeypatch, tmp_path: Path
+) -> None:
+    machine = tmp_path / "machine-slot"
+    machine.mkdir()
+    _two_chat_records(monkeypatch, machine, newer_port=4200, older_port=4100)
+    probed = _answer_only_on(monkeypatch, {4100})
+    states = prov_mod._healthy_states(machine)
+    assert [state.proxy_port for state in states.values()] == [4100]
+    assert probed == [4200, 4100]
+
+
+def test_the_newest_live_record_is_probed_alone(monkeypatch, tmp_path: Path) -> None:
+    machine = tmp_path / "machine-slot"
+    machine.mkdir()
+    _two_chat_records(monkeypatch, machine, newer_port=4200, older_port=4100)
+    probed = _answer_only_on(monkeypatch, {4100, 4200})
+    states = prov_mod._healthy_states(machine)
+    assert [state.proxy_port for state in states.values()] == [4200]
+    assert probed == [4200]
+
+
+def test_only_dead_records_leave_the_group_out(monkeypatch, tmp_path: Path) -> None:
+    machine = tmp_path / "machine-slot"
+    machine.mkdir()
+    _two_chat_records(monkeypatch, machine, newer_port=4200, older_port=4100)
+    probed = _answer_only_on(monkeypatch, set())
+    assert prov_mod._healthy_states(machine) == {}
+    assert probed == [4200, 4100]
+
+
+def _serve_running_listing() -> tuple[object, int]:
+    """A real local server answering ``/running`` with an empty listing; returns it and its port."""
+    import http.server
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = b'{"running": [{"model": "m", "state": "ready"}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: object) -> None:
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]
+
+
+def _unused_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_an_older_record_whose_swap_is_gone_is_not_bound_to_another_groups_engine(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The older chat record's port is now an embed engine's; the chat swap is dead."""
+    from lilbee.providers.fleet import swap_manager as sm
+
+    machine = tmp_path / "machine-slot"
+    machine.mkdir()
+    server, embed_port = _serve_running_listing()
+    try:
+        _two_chat_records(
+            monkeypatch,
+            machine,
+            newer_port=_unused_port(),
+            older_port=embed_port,
+            older_swap_live=False,
+        )
+        embed = {
+            "pid": 333,
+            "member_ports": [],
+            "proxy_port": embed_port,
+            "created_at": 300.0,
+            "launches": [_chat_launch().to_state()],
+        }
+        embed_path = machine / sm._state_filename(333, "embed")
+        embed_path.write_text(json.dumps(embed), encoding="utf-8")
+        sm._probe_client.cache_clear()
+        found = prov_mod._healthy_states(machine)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert set(found) == {SwapGroup.EMBED}
+
+
+def test_the_walk_probes_at_most_the_per_group_cap(monkeypatch, tmp_path: Path) -> None:
+    import json
+
+    from lilbee.providers.fleet import swap_manager as sm
+
+    machine = tmp_path / "machine-slot"
+    machine.mkdir()
+    monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: True)
+    total = sm._RECORDS_PER_GROUP + 3
+    for pid in range(1, total + 1):
+        record = {
+            "pid": pid,
+            "member_ports": [],
+            "proxy_port": 5000 + pid,
+            "created_at": float(pid),
+            "launches": [_chat_launch().to_state()],
+        }
+        path = machine / sm._state_filename(pid, "chat")
+        path.write_text(json.dumps(record), encoding="utf-8")
+    probed = _answer_only_on(monkeypatch, set())
+    assert prov_mod._healthy_states(machine) == {}
+    assert probed == [5000 + total - offset for offset in range(sm._RECORDS_PER_GROUP)]
+
+
+def _answering_record_without_boot_pair(machine: Path, *, age_s: float) -> None:
+    """A chat record with no boot reading, aged by the wall clock, whose engine loaded nothing."""
+    import json
+
+    from lilbee.providers.fleet import swap_manager as sm
+
+    machine.mkdir()
+    record = {
+        "pid": 111,
+        "member_ports": [],
+        "proxy_port": 4100,
+        "created_at": time.time() - age_s,
+        "launches": [_chat_launch().to_state()],
+    }
+    path = machine / sm._state_filename(111, "chat")
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_wall_aged_record_past_the_deadline_is_failed_through_the_ladder_view(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from lilbee.providers.fleet import swap_manager as sm
+
+    machine = tmp_path / "machine-slot"
+    _answering_record_without_boot_pair(machine, age_s=10 * 86_400)
+    listing = SimpleNamespace(status_code=200, json=lambda: {"running": []})
+    monkeypatch.setattr(sm, "_probe_client", lambda: SimpleNamespace(get=lambda *_a, **_k: listing))
+    assert prov_mod._healthy_states(machine) == {}
+    assert set(prov_mod._healthy_states(machine, in_use=True)) == {SwapGroup.CHAT}
+
+
+def test_a_young_wall_aged_record_stays_bindable_through_the_ladder_view(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from lilbee.providers.fleet import swap_manager as sm
+
+    machine = tmp_path / "machine-slot"
+    _answering_record_without_boot_pair(machine, age_s=1.0)
+    listing = SimpleNamespace(status_code=200, json=lambda: {"running": []})
+    monkeypatch.setattr(sm, "_probe_client", lambda: SimpleNamespace(get=lambda *_a, **_k: listing))
+    assert set(prov_mod._healthy_states(machine)) == {SwapGroup.CHAT}
+
+
 def _answering_engine_that_has_not_loaded(
     monkeypatch, tmp_path: Path, *, wall: SimpleNamespace, boot_age_s: list[float]
 ) -> Path:
@@ -7550,7 +7753,9 @@ def _answering_engine_that_has_not_loaded(
         launches=(_chat_launch().to_state(),),
     )
     monkeypatch.setattr(
-        prov_mod, "find_live_state", lambda _dir, group: chat if group is SwapGroup.CHAT else None
+        prov_mod,
+        "recorded_states",
+        lambda _dir, group: [chat] if group is SwapGroup.CHAT else [],
     )
     listing = SimpleNamespace(status_code=200, json=lambda: {"running": []})
     monkeypatch.setattr(sm, "_probe_client", lambda: SimpleNamespace(get=lambda *_a, **_k: listing))
