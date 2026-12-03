@@ -64,7 +64,7 @@ log = logging.getLogger(__name__)
 # 32 with HTTP 422; OpenAI-style servers allow far more, so this is the lowest limit.
 EMBED_MAX_INPUTS = 32
 
-_VISION_OCR_TIMEOUT_ERROR = "Vision OCR did not finish within {timeout:g} seconds."
+_VISION_OCR_TIMEOUT_ERROR = "Vision OCR timed out after {timeout:g}s."
 
 
 def _checked_route(ref: ProviderModelRef, role: WorkerRole) -> ServerRoute | None:
@@ -333,7 +333,7 @@ class SdkLLMProvider(LLMProvider):
                 name="vision-ocr",
             )
             if not call.wait(timeout):
-                raise TimeoutError(_VISION_OCR_TIMEOUT_ERROR.format(timeout=timeout))
+                raise ProviderError(_VISION_OCR_TIMEOUT_ERROR.format(timeout=timeout))
             result = call.result()
         else:
             result = self.chat(messages, stream=False, model=model, role=WorkerRole.VISION)

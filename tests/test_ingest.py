@@ -7966,6 +7966,53 @@ class TestFailedOcrPagesFromXberg:
             FailedPage.ocr(number, recovered=True) for number in (1, 2, 3) if number not in read
         )
 
+    def test_an_sdk_vision_timeout_fails_its_page_as_a_provider_error(self, isolated_env):
+        """A hosted-provider OCR timeout fails its page; the page that read keeps its text."""
+        import time
+
+        from xberg import register_ocr_backend, unregister_ocr_backend
+
+        from lilbee.data.extract.backends.vision_ocr import VisionOcrBackend
+        from lilbee.data.extract.xberg import extract_document, failed_ocr_pages
+        from lilbee.data.ingest import ExtractMode, extraction_config
+        from lilbee.data.store import FailedPage
+        from lilbee.providers.backends.liter_llm.backend import LiterLlmBackend
+        from lilbee.providers.base import ChatResult, FinishReason
+        from lilbee.providers.sdk_llm_provider import SdkLLMProvider
+
+        provider = SdkLLMProvider(LiterLlmBackend())
+        first = threading.Lock()
+
+        def _slow_chat(*_args, **_kwargs):
+            if not first.acquire(blocking=False):
+                time.sleep(2)
+            return ChatResult(text="READ-PAGE", tool_calls=(), finish_reason=FinishReason.STOP)
+
+        def _ocr(image_bytes, model, prompt, *, timeout, cancel):
+            return provider.vision_ocr(image_bytes, model, prompt, timeout=0.5, cancel=cancel)
+
+        cfg.ocr = OcrMode.ALL
+        cfg.vision_model = "ollama/llava:7b"
+        config = extraction_config(ExtractMode.PAGINATED)
+        register_ocr_backend(VisionOcrBackend(ocr_fn=_ocr, model_ref_fn=lambda: cfg.vision_model))
+        try:
+            with mock.patch.object(provider, "chat", side_effect=_slow_chat):
+                doc = extract_document(
+                    make_pdf(pages=2), "application/pdf", filename="born.pdf", config=config
+                )
+        finally:
+            unregister_ocr_backend(OcrBackendName.LILBEE_VISION)
+
+        read = [page.page_number for page in doc.pages if "READ-PAGE" in page.content]
+        assert len(read) == 1
+        assert [record.error for record in doc.ocr_page_failures] == [
+            "OCR error: Plugin 'lilbee-vision' method 'process_image' failed: "
+            "ProviderError: Vision OCR timed out after 0.5s. [cause chain: PyErr]"
+        ]
+        assert failed_ocr_pages(doc, "born.pdf") == tuple(
+            FailedPage.ocr(number, recovered=True) for number in (1, 2) if number not in read
+        )
+
     def test_a_vision_page_cut_at_the_token_cap_fails_and_keeps_no_cut_text(self, isolated_env):
         """The other page is read, so the cut page fails alone and keeps its text layer."""
         from lilbee.data.extract.xberg import extract_document, failed_ocr_pages
