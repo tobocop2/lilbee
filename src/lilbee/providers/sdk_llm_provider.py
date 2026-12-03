@@ -13,6 +13,7 @@ schema for image inputs.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Callable
 from typing import Any, Literal, overload
@@ -283,26 +284,26 @@ class SdkLLMProvider(LLMProvider):
 
         Exceptions surfaced by the backend at either call time or during
         iteration are re-raised as ``ProviderError`` so callers always
-        see a consistent error type.
+        see a consistent error type. The backend stream closes on every exit.
         """
         try:
-            stream = self._backend.complete_stream(request)
-            for chunk in stream:
-                if chunk.content:
-                    yield chunk.content
-                for delta in chunk.tool_call_deltas:
-                    yield ToolCallDelta(
-                        index=delta.index,
-                        id=delta.id,
-                        name=delta.name,
-                        arguments_delta=delta.arguments_delta,
-                    )
-                if chunk.finish_reason is not None:
-                    # The closing chunk's finish_reason lets the dispatch report
-                    # length/stop, matching the non-streaming path.
-                    yield StreamFinish(reason=FinishReason.coerce(chunk.finish_reason))
-                if chunk.usage is not None:
-                    yield chunk.usage
+            with contextlib.closing(self._backend.complete_stream(request)) as stream:
+                for chunk in stream:
+                    if chunk.content:
+                        yield chunk.content
+                    for delta in chunk.tool_call_deltas:
+                        yield ToolCallDelta(
+                            index=delta.index,
+                            id=delta.id,
+                            name=delta.name,
+                            arguments_delta=delta.arguments_delta,
+                        )
+                    if chunk.finish_reason is not None:
+                        # The closing chunk's finish_reason lets the dispatch report
+                        # length/stop, matching the non-streaming path.
+                        yield StreamFinish(reason=FinishReason.coerce(chunk.finish_reason))
+                    if chunk.usage is not None:
+                        yield chunk.usage
         except ProviderError:
             raise
         except Exception as exc:

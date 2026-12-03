@@ -531,6 +531,60 @@ class TestChatStream:
             list(stream)
 
 
+@dataclass
+class _ClosingBackend(FakeBackend):
+    """A backend whose stream records that it was closed.
+
+    It holds each stream, so only an explicit close ends it: dropping the last
+    reference would close a generator on its own.
+    """
+
+    closes: int = 0
+    opened: list[Iterator[StreamChunk]] = field(default_factory=list)
+
+    def complete_stream(self, request: CompletionRequest) -> Iterator[StreamChunk]:
+        stream = self._recorded(request)
+        self.opened.append(stream)
+        return stream
+
+    def _recorded(self, request: CompletionRequest) -> Iterator[StreamChunk]:
+        try:
+            yield from super().complete_stream(request)
+        finally:
+            self.closes += 1
+
+
+class TestChatStreamClosesBackendStream:
+    def test_closes_after_the_last_item(self) -> None:
+        backend = _ClosingBackend(stream_chunks=[StreamChunk(content="a")])
+        provider = SdkLLMProvider(backend)
+        assert list(provider.chat([{"role": "user", "content": "hi"}], stream=True)) == ["a"]
+        assert backend.closes == 1
+
+    def test_closes_when_the_consumer_stops_early(self) -> None:
+        backend = _ClosingBackend(
+            stream_chunks=[StreamChunk(content="a"), StreamChunk(content="b")]
+        )
+        provider = SdkLLMProvider(backend)
+        stream = provider.chat([{"role": "user", "content": "hi"}], stream=True)
+        assert next(stream) == "a"
+        assert backend.closes == 0
+        stream.close()
+        assert backend.closes == 1
+
+    def test_closes_and_raises_when_the_stream_fails(self) -> None:
+        backend = _ClosingBackend(
+            stream_chunks=[StreamChunk(content="a"), StreamChunk(content="b")],
+            raise_mid_stream=RuntimeError("stream died"),
+        )
+        provider = SdkLLMProvider(backend)
+        stream = provider.chat([{"role": "user", "content": "hi"}], stream=True)
+        assert next(stream) == "a"
+        with pytest.raises(ProviderError, match="Chat failed: stream died"):
+            next(stream)
+        assert backend.closes == 1
+
+
 class TestEstimateChatTokens:
     def test_counts_with_the_backend_tokenizer_for_the_named_model(self) -> None:
         backend = FakeBackend(count_chat_tokens_result=7)

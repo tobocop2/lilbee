@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from typing import Any
 
 import httpx
@@ -36,7 +36,7 @@ from lilbee.providers.backends.liter_llm.events import (
     _tool_call_delta,
     _usage,
 )
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import ClosableIterator, ProviderError, ProviderErrorKind
 from lilbee.providers.local_servers import (
     OLLAMA,
     LocalServerSpec,
@@ -73,6 +73,41 @@ _CATALOG_PROVIDER = {"gemini": "google"}
 # gpt-3.5 are cl100k) keeps the byte estimate. Matched as name prefixes.
 _OWN_TOKENIZER_PROVIDER = "openai"
 _OWN_TOKENIZER = ("gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "o1", "o3", "o4")
+
+
+def _close_chunk_stream(stream: Any) -> None:
+    """Close an async chunk stream so the SDK releases its connection.
+
+    A failure to close is logged and dropped, so it never hides the error
+    that ended the stream.
+    """
+    try:
+        asyncio_loop.run(stream.aclose())
+    except Exception:
+        log.debug("Closing the chat stream failed", exc_info=True)
+
+
+class _OpenStream:
+    """Chunk iterator that owns the SDK stream and closes it when it ends, fails or is closed."""
+
+    def __init__(self, chunks: Generator[StreamChunk], stream: Any) -> None:
+        self._chunks = chunks
+        self._stream = stream
+
+    def __iter__(self) -> _OpenStream:
+        return self
+
+    def __next__(self) -> StreamChunk:
+        try:
+            return next(self._chunks)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the chunk generator and the SDK stream, whether or not iteration began."""
+        self._chunks.close()
+        _close_chunk_stream(self._stream)
 
 
 class LiterLlmBackend:
@@ -162,7 +197,7 @@ class LiterLlmBackend:
             else (),
         )
 
-    def complete_stream(self, request: CompletionRequest) -> Iterator[StreamChunk]:
+    def complete_stream(self, request: CompletionRequest) -> ClosableIterator[StreamChunk]:
         """Stream a completion through ``liter_llm.chat_stream``.
 
         The first chunk is read before returning, so a connection or auth
@@ -189,12 +224,13 @@ class LiterLlmBackend:
                 preset=preset,
                 schema_requested=asks_for_schema(request.options),
             ) from exc
-        return self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
+        chunks = self._stream_chunks(stream, first, model, preset, request.role is WorkerRole.CHAT)
+        return _OpenStream(chunks, stream)
 
     @staticmethod
     def _stream_chunks(
         stream: Any, first: Any, model: str, preset: PresetCall | None, inline: bool
-    ) -> Iterator[StreamChunk]:
+    ) -> Generator[StreamChunk]:
         """Yield ``StreamChunk`` values from a liter-llm chunk stream.
 
         Exceptions raised mid-iteration are classified into ``ProviderError``
