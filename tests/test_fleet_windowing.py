@@ -288,12 +288,12 @@ def test_window_keeps_a_turn_that_fills_the_budget_exactly() -> None:
     assert result.fits is True
 
 
-def test_window_measure_empty_result_reports_the_estimate_of_the_system_messages() -> None:
+def test_window_measure_keeps_the_last_call_with_its_result_and_reports_the_measured_size() -> None:
     msgs = [_SYS, *_pair(0), *_pair(1)]
     result = window_messages(msgs, None, budget=270, measure=lambda m: 2_000)
     assert result.fits is False
-    assert result.messages == [_SYS]
-    assert result.prompt_tokens == _message_tokens(_SYS)
+    assert result.messages == [_SYS, *_pair(1)]
+    assert result.prompt_tokens == 2_000
 
 
 def test_window_measure_unfixable_keeps_the_last_turn_and_reports_the_count() -> None:
@@ -310,8 +310,60 @@ def test_window_measure_not_called_without_a_conversation() -> None:
     assert window_messages([_SYS], None, budget=10_000, measure=measure).fits is True
 
 
-def test_window_measure_drops_a_last_turn_left_as_an_orphan_tool_result() -> None:
-    msgs = [_SYS, *_pair(0), *_pair(1)]
-    result = window_messages(msgs, None, budget=270, measure=lambda m: 2_000)
+_NOTE = {"role": "system", "content": "n"}
+
+
+def test_window_keeps_a_mid_conversation_system_message_in_place() -> None:
+    msgs = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+        _NOTE,
+        {"role": "user", "content": "q"},
+    ]
+    result = window_messages(msgs, None, budget=10_000)
+    assert result.messages == msgs
+    assert result.dropped == 0
+
+
+def test_window_drops_only_conversation_turns_around_a_mid_conversation_system_message() -> None:
+    msgs = [
+        _SYS,
+        {"role": "user", "content": "x" * 300},
+        {"role": "assistant", "content": "a"},
+        _NOTE,
+        {"role": "user", "content": "q"},
+    ]
+    result = window_messages(msgs, None, budget=40)
+    assert result.messages == [_SYS, _NOTE, msgs[4]]
+    assert result.dropped == 2
+
+
+def test_window_measures_the_messages_in_the_order_they_are_sent() -> None:
+    msgs = [_SYS, {"role": "user", "content": "q"}, _NOTE, {"role": "user", "content": "q"}]
+    seen: list[list[dict]] = []
+
+    def measure(messages: list[dict]) -> int:
+        seen.append(messages)
+        return 0
+
+    window_messages(msgs, None, budget=10_000, measure=measure)
+    assert seen == [msgs]
+
+
+def test_window_keeps_the_call_when_only_its_result_fits_and_reports_the_real_size() -> None:
+    call, result_msg = _pair(0, arg_len=3000, result_len=2)
+    msgs = [_SYS, {"role": "user", "content": "q"}, call, result_msg]
+    result = window_messages(msgs, None, budget=40)
+    assert result.messages == [_SYS, call, result_msg]
     assert result.fits is False
-    assert result.messages == [_SYS]
+    assert result.prompt_tokens == sum(_message_tokens(m) for m in result.messages)
+    assert result.prompt_tokens > 40
+    assert result.dropped == 1
+
+
+def test_window_keeps_a_lone_orphan_tool_result_when_no_call_exists() -> None:
+    orphan = {"role": "tool", "tool_call_id": "c0", "content": "y" * 600}
+    result = window_messages([_SYS, orphan], None, budget=40)
+    assert result.messages == [_SYS, orphan]
+    assert result.fits is False
+    assert result.prompt_tokens == _message_tokens(_SYS) + _message_tokens(orphan)
