@@ -224,7 +224,7 @@ def _resolve_via_parse(model: str, available: set[str]) -> str | None:
         parsed = parse_model_ref(model)
     except ValueError:
         return None
-    return model if listing_contains(parsed, available) else None
+    return model if listing_contains(parsed, available, fold=False) else None
 
 
 def _resolve_via_provider_key(model: str) -> str | None:

@@ -200,20 +200,21 @@ def _folded(name: str) -> str:
     return name.lower().replace(" ", "-")
 
 
-def listing_contains(ref: ProviderModelRef, listed: Iterable[str]) -> bool:
+def listing_contains(ref: ProviderModelRef, listed: Iterable[str], *, fold: bool) -> bool:
     """True when *listed* holds the model *ref* names, matched by its full reference.
 
-    Both sides fold case and turn spaces into dashes. A listed entry matches by its
-    canonical ref. A remote ref also matches the bare name its server lists, after the
-    server's own name convention (Ollama's ``:latest``).
+    A listed entry matches by its canonical ref. A remote ref also matches the bare name
+    its server lists, after the server's own name convention (Ollama's ``:latest``).
+    With *fold*, both sides ignore case and read spaces as dashes.
     """
+    key = _folded if fold else str
     entries = list(listed)
-    if _folded(canonical_ref(ref.raw)) in {_folded(canonical_ref(entry)) for entry in entries}:
+    if key(canonical_ref(ref.raw)) in {key(canonical_ref(entry)) for entry in entries}:
         return True
     if not ref.is_remote:
         return False
     spec = local_server_for_key(ref.provider)
-    return _folded(ref.name) in {_folded(spec.normalize_name(e) if spec else e) for e in entries}
+    return key(ref.name) in {key(spec.normalize_name(e) if spec else e) for e in entries}
 
 
 def default_first(refs: list[str], default_ref: str) -> list[str]:

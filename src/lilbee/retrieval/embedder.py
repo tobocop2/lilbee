@@ -24,7 +24,7 @@ def _remote_sees_model(ref: ProviderModelRef, provider: LLMProvider) -> bool:
     except Exception:
         log.debug("provider list_models failed during availability check", exc_info=True)
         return False
-    return listing_contains(ref, available)
+    return listing_contains(ref, available, fold=True)
 
 
 def is_model_installed(model: str) -> bool:
