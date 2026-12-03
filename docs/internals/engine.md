@@ -519,7 +519,9 @@ The TUI opens in a couple of seconds and the model loads in the background,
 the way Ollama and LM Studio do. The startup gate
 (`cli/tui/screens/startup_gate.py`) holds only while the services container
 builds; anything slower than widget mounting (disk reads, server probes) runs
-in the gate's boot worker. A prompt sent before the engine is ready waits in
+in the gate's boot worker. The boot worker starts at the first frame, beside
+the import of the chat screen, so the engine warms during that import. The
+gate hands over when both have finished. A prompt sent before the engine is ready waits in
 its own answer bubble, which renders the live load phase with byte progress
 (`wait_chat_ready(on_progress=...)` in `app/placement.py`).
 
