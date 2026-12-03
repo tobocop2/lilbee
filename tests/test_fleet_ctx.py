@@ -185,9 +185,7 @@ class TestFitSplitCtx:
         # At 8192 each of two cards holds exactly 4096 bytes, its whole budget.
         monkeypatch.setattr(ctx_mod, "chat_ctx_ceiling", lambda _m, _p: 8192)
         monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _whole_estimate)
-        result = _fit(
-            Path("/m.gguf"), slots=1, ratio=(1, 1), per_device_budget_bytes=[4096, 4096]
-        )
+        result = _fit(Path("/m.gguf"), slots=1, ratio=(1, 1), per_device_budget_bytes=[4096, 4096])
         assert result == 8192
 
     def test_a_budget_of_one_byte_is_still_searched(self, monkeypatch) -> None:
