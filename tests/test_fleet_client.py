@@ -2250,6 +2250,33 @@ def test_an_architecture_line_in_a_warning_is_not_a_death_cause() -> None:
     assert classify_upstream_death(tail) is None
 
 
+def test_a_warning_line_before_the_death_line_does_not_hide_the_cause() -> None:
+    from lilbee.providers.base import ProviderErrorKind
+    from lilbee.providers.fleet.client import classify_upstream_death, unsupported_architecture
+
+    tail = (
+        "warning: unknown model architecture: 'fallback-arch', trying a fallback\n"
+        "llama_model_load: error loading model: unknown model architecture: 'gemma4-assistant'"
+    )
+    assert unsupported_architecture(tail) == "gemma4-assistant"
+    assert classify_upstream_death(tail) is ProviderErrorKind.UNSUPPORTED_ARCHITECTURE
+
+
+@pytest.mark.parametrize("quoted", ["/home/u/models/x.gguf", "two words", "a/b c", ""])
+def test_a_quoted_name_outside_the_name_characters_gives_the_generic_answer(quoted: str) -> None:
+    from lilbee.providers.fleet.client import classify_upstream_death, unsupported_architecture
+
+    tail = f"error loading model: unknown model architecture: '{quoted}'"
+    assert unsupported_architecture(tail) is None
+    assert classify_upstream_death(tail) is None
+
+
+def test_the_architecture_line_matches_in_any_letter_case() -> None:
+    from lilbee.providers.fleet.client import unsupported_architecture
+
+    assert unsupported_architecture("Unknown Model Architecture: 'Fake-Arch'") == "Fake-Arch"
+
+
 def test_a_tail_without_the_architecture_line_has_no_architecture() -> None:
     from lilbee.providers.fleet.client import unsupported_architecture
 

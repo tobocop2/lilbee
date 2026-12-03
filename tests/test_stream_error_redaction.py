@@ -62,5 +62,5 @@ def test_an_unsupported_architecture_reaches_the_stream_with_its_code_and_plain_
     code, message = _classify_stream_error(
         ProviderError(text, kind=ProviderErrorKind.UNSUPPORTED_ARCHITECTURE)
     )
-    assert code == ProviderErrorKind.UNSUPPORTED_ARCHITECTURE
+    assert code == "unsupported_architecture"
     assert message == text
