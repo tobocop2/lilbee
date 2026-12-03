@@ -564,9 +564,9 @@ class LilbeeApp(App[None]):
         The watch outlives a services reset, which builds a new provider.
         """
         watch_pool(on_spawning=self._on_worker_spawning, on_spawned=self._on_worker_spawned)
-        watch_built(self._on_services_built)
+        watch_built(self._announce_services_built)
 
-    def _on_services_built(self) -> None:
+    def _announce_services_built(self) -> None:
         """Ask the app to repaint the model bar; runs on whichever thread built the container."""
         post_from_thread(self, ServicesBuilt())
 

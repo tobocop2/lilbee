@@ -459,7 +459,10 @@ def get_services() -> Services:
             services.store.close()
             raise ServicesStoppingError
         for on_built in list(_state.built_watchers):
-            on_built()
+            try:
+                on_built()
+            except Exception:
+                log.exception("a services-built watcher failed")
         # Eager start is the default: pay the spawn cost per role server at TUI mount
         # so the first user action lands on a warm fleet. Roles whose model is unset
         # are skipped, so a setup with only chat + embed never spawns rerank or

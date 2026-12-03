@@ -350,6 +350,26 @@ class TestWatchBuilt:
 
         assert heard == [1]
 
+    def test_a_failing_watcher_does_not_stop_the_others_or_the_build(self, builds, caplog):
+        from lilbee.app import services as services_mod
+        from lilbee.app.services import get_services, watch_built
+
+        heard: list[int] = []
+
+        def fails() -> None:
+            raise RuntimeError("watcher broke")
+
+        watch_built(fails)
+        watch_built(lambda: heard.append(1))
+
+        with caplog.at_level("ERROR", logger="lilbee.app.services"):
+            built = get_services()
+
+        assert built is builds[0]
+        assert services_mod.peek_services() is built
+        assert heard == [1]
+        assert "a services-built watcher failed" in caplog.text
+
     def test_the_container_is_visible_when_the_watcher_runs(self, builds):
         from lilbee.app import services as services_mod
         from lilbee.app.services import get_services, watch_built

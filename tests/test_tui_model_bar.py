@@ -679,6 +679,32 @@ async def test_the_bar_repaints_search_ready_when_the_services_are_built(
         services_mod.set_services(None)
 
 
+async def test_the_bar_repaints_when_a_worker_thread_builds_the_services(monkeypatch) -> None:
+    """A build on a worker thread (a chat prompt's stream) repaints the bar on the UI thread."""
+    import asyncio
+
+    from lilbee.app import services as services_mod
+    from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
+    from lilbee.core.config import cfg
+    from tests._async_wait import wait_until
+
+    monkeypatch.setattr(cfg, "embedding_model", "ollama/nomic-embed-text:latest")
+    _lazy_build(monkeypatch, ["nomic-embed-text:latest"])
+    app = _LazyBuildApp()
+    try:
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            toggle = app.query_one(ChatModeToggle)
+            assert "-disabled" in toggle.classes
+
+            await asyncio.to_thread(services_mod.get_services)
+            await wait_until(pilot, lambda: "-disabled" not in toggle.classes)
+
+            assert "-disabled" not in toggle.classes
+    finally:
+        services_mod.set_services(None)
+
+
 async def test_search_is_accepted_after_the_services_are_built_lazily(monkeypatch) -> None:
     """The Search flip that was refused with no container goes through once one is built."""
     from lilbee.app import services as services_mod
