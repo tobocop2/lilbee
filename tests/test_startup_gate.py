@@ -1151,6 +1151,7 @@ class _ExitProbe:
         self.services.provider.shutdown.side_effect = self.shut_down.set
         self.exit_done = threading.Event()
         self.settled = threading.Event()
+        self.boot_entered = threading.Event()
         self.builds: list[str] = []
 
     def park(self, point: str) -> None:
@@ -1159,7 +1160,13 @@ class _ExitProbe:
             assert self.exit_done.wait(timeout=20), "the exit never finished its teardown"
 
     def install(self, monkeypatch) -> None:
-        """Wire the stand-ins: a boot that parks, a fake build, and a teardown that releases."""
+        """Wire the stand-ins: a boot that parks, a fake build, and a teardown that releases.
+
+        The chat load waits for the boot's thread to start. The app cancels a boot
+        worker whose thread has not started, and that boot builds nothing to leave behind.
+        """
+        import asyncio
+
         from lilbee.app import services as services_mod
         from lilbee.cli import tui
         from lilbee.cli.tui.app import LilbeeApp
@@ -1167,7 +1174,14 @@ class _ExitProbe:
         real_canonicalize = LilbeeApp.canonicalize_persisted_models
         real_get_services = services_mod.get_services
 
+        real_load = LilbeeApp._load_chat_screen
+
+        async def _load_after_boot_started(app, gate) -> None:
+            await asyncio.to_thread(self.boot_entered.wait, 10)
+            real_load(app, gate)
+
         def _canonicalize(app) -> None:
+            self.boot_entered.set()
             self.park("canonicalize")
             real_canonicalize(app)
 
@@ -1183,6 +1197,7 @@ class _ExitProbe:
                 self.settled.set()
 
         monkeypatch.setattr(LilbeeApp, "canonicalize_persisted_models", _canonicalize)
+        monkeypatch.setattr(LilbeeApp, "_load_chat_screen", _load_after_boot_started)
         monkeypatch.setattr(services_mod, "build_services", _build)
         monkeypatch.setattr("lilbee.cli.tui.app.get_services", _get_services)
         _headless_run_tui(monkeypatch, real_teardown=True)
