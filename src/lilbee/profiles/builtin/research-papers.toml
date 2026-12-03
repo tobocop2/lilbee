@@ -1,6 +1,7 @@
 [profile]
 name = "Research papers"
 description = "Academic papers with two-column pages and results tables."
+tested_on = "QASPER, 731 of 2922 queries (every 4th): nDCG@10 0.348 vs 0.347, no measurable difference; table stratum (n=30) not resolved."
 format = 1
 
 [values]

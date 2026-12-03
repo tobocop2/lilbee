@@ -5,7 +5,8 @@ the MS MARCO passage corpus. Follow the steps in order.
 
 The benchmark reports are [Retrieval benchmark: MS MARCO
 Passage](retrieval-msmarco.md) and [Multi-GPU ingest](multi-gpu-ingest.md). This
-page gives the steps that produced them.
+page gives the steps that produced them. The profile results are in [Profile
+validation](profile-validation.md).
 
 ## What the repository provides
 

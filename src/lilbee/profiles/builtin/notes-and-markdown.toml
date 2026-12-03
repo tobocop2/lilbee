@@ -1,6 +1,7 @@
 [profile]
 name = "Notes and markdown"
 description = "Short notes in Markdown, such as an Obsidian vault."
+tested_on = "MS MARCO Document as .md (proxy), 6907-file reduced pool, 544 queries: nDCG@10 0.949 vs 0.948, no measurable difference; larger pool not measured."
 format = 1
 
 [values]

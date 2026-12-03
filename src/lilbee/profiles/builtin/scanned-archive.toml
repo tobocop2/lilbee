@@ -1,6 +1,7 @@
 [profile]
 name = "Scanned archive"
 description = "Scanned paper records, where most pages are images of text."
+tested_on = "UCSF and ViDoRe V3 scans, 110 human queries: equal to Default on clean scans (nDCG@10 0.793 vs 0.799, within noise, ingest 27 percent slower); on pages whose hidden text layer is wrong (synthetic, 40 percent of characters replaced) nDCG@10 0.78 vs 0.29."
 format = 1
 
 [values]
