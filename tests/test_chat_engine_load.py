@@ -416,12 +416,14 @@ async def test_no_load_in_flight_leaves_the_box_as_it_is(make_rig, state):
         shown, disabled = inp.placeholder, inp.disabled
         before = len(_toast_texts())
         await _send(pilot, inp, "what is up")
-        # The turn starts (nothing holds it); it waits on the engine until the test serves.
-        started = await wait_until(pilot, lambda: screen.streaming, timeout=5.0)
+        # The turn starts (nothing holds it); with no engine it waits until the test serves.
+        held_open = await wait_until(
+            pilot, lambda: bool(rig.asked) or screen.streaming, timeout=5.0
+        )
         held = msg.CHAT_ENGINE_LOADING in _toast_texts()[before:]
         await _end_turn(pilot, screen, rig)
         assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=10.0)
-    assert started and not held
+    assert held_open and not held
     assert not changed and shown == DEFAULT and disabled is False
     assert [q for q, _h in rig.asked] == ["what is up"]
 
@@ -437,11 +439,13 @@ async def test_an_idle_unload_after_ready_never_relocks_the_box(make_rig):
         shown, disabled = inp.placeholder, inp.disabled
         before = len(_toast_texts())
         await _send(pilot, inp, "what is up")
-        started = await wait_until(pilot, lambda: screen.streaming, timeout=5.0)
+        held_open = await wait_until(
+            pilot, lambda: bool(rig.asked) or screen.streaming, timeout=5.0
+        )
         held = msg.CHAT_ENGINE_LOADING in _toast_texts()[before:]
         await _end_turn(pilot, screen, rig)
         assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=10.0)
-    assert started and not held
+    assert held_open and not held
     assert not changed and (shown, disabled) == (DEFAULT, False)
     assert [q for q, _h in rig.asked] == ["what is up"]
 
@@ -489,6 +493,8 @@ async def test_mounting_with_no_local_engine_builds_none(make_rig):
 
     rig = make_rig("none")
     cfg.chat_model = "ollama/test-chat-model:v1"
+    # A local embedder would legitimately build the local engine; the case is all-remote.
+    cfg.embedding_model = "ollama/test-embed-model:v1"
     routing = RoutingProvider()
     set_services(dataclasses.replace(rig.services, provider=routing))
     app = _ChatHost()
