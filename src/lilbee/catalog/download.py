@@ -139,6 +139,17 @@ def _free_bytes(path: Path) -> int | None:
             probe = probe.parent
 
 
+def remaining_bytes(dest: Path, url: str, size: int) -> int:
+    """The bytes ``download_url`` still fetches into *dest* for *url*, which holds *size*.
+
+    A file of the right name that is no longer than *size* is the partial that the
+    transfer resumes, so its bytes are already spent. A longer file is not a partial.
+    """
+    target = dest / url_filename(url)
+    done = target.stat().st_size if target.is_file() else 0
+    return size - done if done <= size else size
+
+
 def disk_shortfall(models_dir: Path, hf_repo: str, needed: int) -> str | None:
     """Describe why *needed* bytes will not fit, or None when they will.
 

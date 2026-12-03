@@ -15,7 +15,13 @@ from enum import StrEnum
 from pathlib import Path
 
 from lilbee.catalog import runnable
-from lilbee.catalog.download import RetryCallback, disk_shortfall, download_url, url_filename
+from lilbee.catalog.download import (
+    RetryCallback,
+    disk_shortfall,
+    download_url,
+    remaining_bytes,
+    url_filename,
+)
 from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.config import active_config
 from lilbee.core.security import FileLockUnavailableError, file_lock
@@ -227,7 +233,7 @@ def _fetch(
         private = stage / pack.name
         return private, copy_with_digest(pack, private), pack
     url = f"{_RELEASE_URL}{ROUTER_VERSION}/{asset.filename}"
-    shortfall = disk_shortfall(stage, url_filename(url), asset.size)
+    shortfall = disk_shortfall(stage, url_filename(url), remaining_bytes(stage, url, asset.size))
     if shortfall is not None:
         raise EngineDiskError(shortfall)
     try:

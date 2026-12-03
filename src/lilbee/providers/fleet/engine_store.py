@@ -26,6 +26,7 @@ from lilbee.catalog.download import (
     RetryCallback,
     disk_shortfall,
     download_url,
+    remaining_bytes,
     url_filename,
 )
 from lilbee.catalog.download_progress import ProgressCallback
@@ -1343,7 +1344,9 @@ def fetch_frozen(
             f"Engine {lock.engine} {lock.version} points at {asset.url}, which is not on "
             f"the pack index {PACKAGES_URL}. lilbee downloads packs from the index only."
         )
-    shortfall = disk_shortfall(dest, url_filename(asset.url), asset.size)
+    shortfall = disk_shortfall(
+        dest, url_filename(asset.url), remaining_bytes(dest, asset.url, asset.size)
+    )
     if shortfall is not None:
         raise EngineDiskError(shortfall)
     return download_url(
