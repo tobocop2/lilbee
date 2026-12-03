@@ -9,7 +9,7 @@ Scanned archive beats Default by 0.49 nDCG@10 on scans whose hidden text layer
 is wrong. On clean scans, and for Research papers and Notes and markdown on
 their sets, the profile and Default score the same within noise. The Notes
 and markdown run used chunk values that the profile no longer sets. The Code
-repository profile is not measured.
+repository profile ingests 23 percent faster on trees with images.
 
 ## What was measured
 
@@ -23,7 +23,7 @@ kind of collection, and Default runs on the same collection as the control.
 | Scanned archive | same | scanned-badtext: the same pages with a wrong hidden text layer | 999 | the same 110 |
 | Research papers | `layout_detection = true`, `table_extraction = true` | papers: QASPER papers, as PDFs | 1,000 | 731 of 2,922 human questions |
 | Notes and markdown | measured with `ocr = off`, `chunk_size = 384`, `chunk_overlap = 64`; the profile now sets only `ocr = off` | notes-r: MS MARCO Document pages written as `.md`, with TREC DL 2019 and 2020 | 6,907 | 544 |
-| Code repository | `ocr = off` | SWE-bench Lite | not measured | not measured |
+| Code repository | `ocr = off` | SWE-bench Lite: 12 checkouts with images | 29,076 | 12 issue queries |
 
 Sources: the UCSF documents come from the ViDoRe DocVQA set, the human queries
 from ViDoRe V3, the questions and evidence from QASPER, and the code tasks from
@@ -170,20 +170,27 @@ now acts like Code repository on notes.
 
 ## Code repository
 
-Not measured. The profile changes only `ocr = off`. On a tree with no images,
-this changes no score by construction. The only effect to measure is ingest time
-on a tree with images.
+The profile turns OCR off, so image files in a checkout are skipped and not read
+with OCR. The run used 12 checkouts of three Python projects that hold images
+(matplotlib, scikit-learn and sphinx; 29,076 files). Default and the profile each
+ingested them, then ran 12 issue-text queries whose answer is one source file.
 
-The full SWE-bench Lite run is 154,169 files and about 19 hours for each arm at
-the rate of the notes run. The next step is a smaller design:
+- Ingest was 23 percent faster, because image files are not read with OCR.
+- Retrieval showed no measurable difference at 12 queries.
+- Trees without images get no gain.
 
-1. Run Default only on 3 instances (about 7,500 files, about 1 hour) to find the
-   real code ingest rate.
-2. Run 12 instances (4 each from matplotlib, sphinx and scikit-learn, picked with
-   a fixed seed, repositories with images) and their 12 queries. This is about
-   30,000 files and about 3.7 hours for each arm.
+| Measure | Default | Code repository |
+|---|---|---|
+| Ingest time (s) | 3,172 | 2,430 |
+| Documents / chunks | 21,913 / 210,370 | 17,297 / 205,744 |
+| nDCG@10, rerank | 0.2026 | 0.2096 |
+| R@10, rerank | 0.5000 | 0.5000 |
+| nDCG@10, vector only | 0.0278 | 0.0278 |
+| Paired queries, rerank (profile better / worse / equal) | | 2 / 1 / 9 |
 
-The score stays a no-op by construction. The claim to measure is ingest time.
+### Verdict: keep
+
+The profile keeps its setting. The win is ingest time on trees with images.
 
 ## Limits
 
@@ -204,6 +211,8 @@ The score stays a no-op by construction. The claim to measure is ingest time.
   size, +0.49, is an upper bound for a real bad text layer, not an estimate.
 - **Scanned: a tie.** The -0.0064 shortfall is inside the noise, and it still
   fails the 0.005 band.
-- **Code: not measured.** See above.
+- **Code: 12 queries.** The retrieval result cannot show a difference this small.
+  Each checkout has one query. The ingest time comes from one pooled sync of all
+  12 checkouts, so there is no time for each project.
 - **One run each.** Each arm ran once on one build and one embedder. The model
   and the embedder can change the numbers.

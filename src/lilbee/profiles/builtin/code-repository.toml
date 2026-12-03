@@ -1,6 +1,7 @@
 [profile]
 name = "Code repository"
 description = "Source code and its docs, where images are not text to search."
+tested_on = "SWE-bench Lite, 12 checkouts of matplotlib, scikit-learn and sphinx (29076 files, 12 issue queries): ingest 23 percent faster than Default (2430 s vs 3172 s) because image files are not read with OCR; nDCG@10 0.210 vs 0.203 (rerank), 2 wins, 1 loss, 9 ties, no measurable difference at 12 queries. No gain on trees without images."
 format = 1
 
 [values]
