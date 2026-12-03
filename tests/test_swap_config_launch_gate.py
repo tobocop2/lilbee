@@ -65,8 +65,22 @@ def _lock(card: str) -> str:
     return (_LOCKS / f"card-CUDA_VISIBLE_DEVICES-{card}.lock").as_posix()
 
 
+def _host_lock() -> str:
+    return (_LOCKS / "card-any.lock").as_posix()
+
+
 def _gate_head(port: int = _BASE_PORT, health: str = "/health") -> list[str]:
-    return [sys.executable, "-m", GATE_MODULE, "--port", str(port), "--health-path", health]
+    return [
+        sys.executable,
+        "-m",
+        GATE_MODULE,
+        "--port",
+        str(port),
+        "--health-path",
+        health,
+        "--any-lock",
+        _host_lock(),
+    ]
 
 
 class TestGateCommand:
@@ -157,22 +171,25 @@ class TestGateCommand:
         launch = _launch(WorkerRole.CHAT)
         assert _command(launch, lock_dir=Path(_LOCKS))[0] == "/bin/llama-server"
 
-    def test_an_unpinned_launch_takes_every_card_of_the_plan_and_the_every_card_lock(self) -> None:
+    def test_an_unpinned_launch_takes_every_card_of_the_plan_and_reads_the_rest_at_launch(
+        self,
+    ) -> None:
         unpinned = _launch(WorkerRole.CHAT)
         peers = [_launch(WorkerRole.EMBED, "1"), _launch(WorkerRole.RERANK, "0,2")]
         words = _command(unpinned, lock_dir=Path(_LOCKS), peers=peers)
         locks = [words[i + 1] for i, word in enumerate(words) if word == "--lock"]
-        assert locks == sorted(
-            [_lock("0"), _lock("1"), _lock("2"), (_LOCKS / "card-any.lock").as_posix()]
-        )
+        assert locks == [_lock("0"), _lock("1"), _lock("2")]
         assert words[words.index("--sweep") + 1] == _LOCKS.as_posix()
 
-    def test_an_unpinned_launch_with_no_pinned_peer_takes_the_every_card_lock_alone(self) -> None:
+    def test_an_unpinned_launch_with_no_pinned_peer_names_no_card_and_sweeps(self) -> None:
         words = _command(_launch(WorkerRole.CHAT), lock_dir=Path(_LOCKS))
-        assert [words[i + 1] for i, word in enumerate(words) if word == "--lock"] == [
-            (_LOCKS / "card-any.lock").as_posix()
-        ]
+        assert "--lock" not in words
         assert "--sweep" in words
+
+    def test_every_gated_launch_names_the_host_wide_lock(self) -> None:
+        for devices in ("0", None):
+            words = _command(_launch(WorkerRole.CHAT, devices), lock_dir=Path(_LOCKS))
+            assert words[words.index("--any-lock") + 1] == _host_lock()
 
     def test_a_pinned_launch_does_not_sweep_the_other_cards(self) -> None:
         assert "--sweep" not in _command(_launch(WorkerRole.CHAT, "0"), lock_dir=Path(_LOCKS))

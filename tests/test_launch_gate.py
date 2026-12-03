@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 
 import psutil
@@ -20,11 +21,14 @@ from filelock import Timeout as LockTimeout
 
 import lilbee
 from lilbee.providers.fleet import launch_gate
+from lilbee.providers.fleet.card_scope import HOST_LOCK_NAME, CardKey
+from lilbee.providers.fleet.gpu_backends.nvidia import NvidiaCard
+from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR
 from lilbee.providers.fleet.launch_gate import (
     engine_is_healthy,
     lock_files,
     main,
-    run,
+    take_locks,
 )
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="a signal ends a process there")
@@ -125,6 +129,24 @@ def engine(tmp_path: Path) -> Iterator[_Engine]:
     yield _Engine(tmp_path)
 
 
+_HOST: dict[str, Path] = {}
+
+
+@pytest.fixture(autouse=True)
+def _host_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test gets its own host-wide lock, and a host whose card list does not read."""
+    _HOST["lock"] = tmp_path / "host" / HOST_LOCK_NAME
+    monkeypatch.setattr(launch_gate, "read_nvidia_cards", lambda: [])
+
+
+def run(argv: list[str], **kwargs: object) -> int:
+    return launch_gate.run(argv, any_lock=_HOST["lock"], **kwargs)  # type: ignore[arg-type]
+
+
+def _nvidia(index: int) -> NvidiaCard:
+    return NvidiaCard(index=index, uuid=f"GPU-{index}", name="T4", total_bytes=1, free_bytes=1)
+
+
 @pytest.fixture(autouse=True)
 def _keep_stop_handlers() -> Iterator[None]:
     """run() installs the process's stop handlers; give the test process its own back."""
@@ -143,6 +165,8 @@ def _gate_process(engine: _Engine, lock: Path, mode: str) -> subprocess.Popen[by
         "lilbee.providers.fleet.launch_gate",
         "--port",
         str(engine.port),
+        "--any-lock",
+        str(_HOST["lock"]),
         "--lock",
         str(lock),
         "--",
@@ -152,19 +176,73 @@ def _gate_process(engine: _Engine, lock: Path, mode: str) -> subprocess.Popen[by
 
 
 class TestLockFiles:
-    def test_the_named_locks_come_back_sorted(self, tmp_path: Path) -> None:
+    def test_the_named_locks_come_back_sorted_and_the_host_lock_is_released(
+        self, tmp_path: Path
+    ) -> None:
         b, a = tmp_path / "card-b.lock", tmp_path / "card-a.lock"
-        assert lock_files([b, a], None) == [a, b]
+        assert lock_files([b, a], None, _HOST["lock"]) == ([a, b], False)
 
     def test_a_sweep_adds_each_card_lock_already_in_its_folder(self, tmp_path: Path) -> None:
         old = tmp_path / "card-old.lock"
         old.write_text("", encoding="utf-8")
         (tmp_path / "other.lock").write_text("", encoding="utf-8")
         named = tmp_path / "card-new.lock"
-        assert lock_files([named, old], tmp_path) == [named, old]
+        assert lock_files([named, old], tmp_path, _HOST["lock"])[0] == [named, old]
 
-    def test_a_sweep_of_a_folder_with_no_cards_adds_nothing(self, tmp_path: Path) -> None:
-        assert lock_files([], tmp_path) == []
+    def test_a_sweep_never_takes_the_host_lock_as_a_card(self, tmp_path: Path) -> None:
+        host = tmp_path / HOST_LOCK_NAME
+        host.write_text("", encoding="utf-8")
+        assert lock_files([], tmp_path, host)[0] == []
+
+    def test_a_sweep_with_no_card_reading_keeps_the_host_lock(self, tmp_path: Path) -> None:
+        assert lock_files([], tmp_path, _HOST["lock"]) == ([], True)
+
+    def test_a_sweep_creates_the_lock_of_every_card_that_reads(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(launch_gate, "read_nvidia_cards", lambda: [_nvidia(1), _nvidia(0)])
+        names = [CardKey(CUDA_VISIBLE_VAR, str(i)).lock_name for i in (0, 1)]
+        found, keep_any = lock_files([], tmp_path, _HOST["lock"])
+        assert (found, keep_any) == ([tmp_path / name for name in names], False)
+
+
+class TestTakeLocks:
+    def test_the_locks_are_held_until_the_stack_closes_and_the_host_lock_is_not(
+        self, tmp_path: Path
+    ) -> None:
+        card = tmp_path / "card-0.lock"
+        with ExitStack() as stack:
+            take_locks(stack, _HOST["lock"], [card], keep_any=False)
+            assert (_lock_is_held(card), _lock_is_held(_HOST["lock"])) == (True, False)
+        assert not _lock_is_held(card)
+
+    def test_the_host_lock_stays_held_when_asked(self, tmp_path: Path) -> None:
+        with ExitStack() as stack:
+            take_locks(stack, _HOST["lock"], [], keep_any=True)
+            assert _lock_is_held(_HOST["lock"])
+        assert not _lock_is_held(_HOST["lock"])
+
+    def test_a_busy_card_leaves_the_host_lock_and_the_other_cards_free_while_it_waits(
+        self, tmp_path: Path
+    ) -> None:
+        free, busy = tmp_path / "card-0.lock", tmp_path / "card-1.lock"
+        holder = FileLock(busy)
+        holder.acquire()
+        seen: dict[str, bool] = {}
+
+        def release_later() -> None:
+            time.sleep(0.6)
+            seen["host free while waiting"] = not _lock_is_held(_HOST["lock"])
+            seen["other card free while waiting"] = not _lock_is_held(free)
+            holder.release()
+
+        thread = threading.Thread(target=release_later)
+        thread.start()
+        with ExitStack() as stack:
+            take_locks(stack, _HOST["lock"], [free, busy], keep_any=False)
+            assert _lock_is_held(busy)
+        thread.join(timeout=30)
+        assert seen == {"host free while waiting": True, "other card free while waiting": True}
 
 
 class TestEngineIsHealthy:
@@ -388,7 +466,16 @@ class TestMain:
     ) -> None:
         lock = tmp_path / "locks" / "card-0.lock"
         code = main(
-            ["--port", str(engine.port), "--lock", str(lock), "--", *engine.argv("exit3")]
+            [
+                "--port",
+                str(engine.port),
+                "--any-lock",
+                str(_HOST["lock"]),
+                "--lock",
+                str(lock),
+                "--",
+                *engine.argv("exit3"),
+            ]
         )
         assert code == 3
         assert lock.exists()
@@ -402,7 +489,16 @@ class TestMain:
         timer.start()
         started_at = time.monotonic()
         code = main(
-            ["--port", str(engine.port), "--sweep", str(tmp_path), "--", *engine.argv("exit3")]
+            [
+                "--port",
+                str(engine.port),
+                "--any-lock",
+                str(_HOST["lock"]),
+                "--sweep",
+                str(tmp_path),
+                "--",
+                *engine.argv("exit3"),
+            ]
         )
         timer.join()
         assert code == 3
@@ -410,10 +506,10 @@ class TestMain:
 
     def test_a_command_line_without_an_engine_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(SystemExit) as refused:
-            main(["--port", "5000", "--lock", str(tmp_path / "card-0.lock"), "--"])
+            main(["--port", "5000", "--any-lock", str(_HOST["lock"]), "--"])
         assert refused.value.code == 2
 
     def test_a_command_line_without_a_separator_is_refused(self) -> None:
         with pytest.raises(SystemExit) as refused:
-            main(["--port", "5000"])
+            main(["--port", "5000", "--any-lock", str(_HOST["lock"])])
         assert refused.value.code == 2

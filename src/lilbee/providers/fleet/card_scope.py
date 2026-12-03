@@ -23,8 +23,9 @@ VISIBLE_DEVICE_ENV_VARS = (
     VK_VISIBLE_VAR,
     ONEAPI_SELECTOR_VAR,
 )
-# A launch with no pin sees every card, so it takes this lock beside the lock of each card.
-EVERY_CARD_LOCK_NAME = "card-any.lock"
+# Every launch takes this host-wide lock while it takes its card locks; a launch that cannot
+# read the card list holds it until its engine answers.
+HOST_LOCK_NAME = "card-any.lock"
 CARD_LOCK_GLOB = "card-*.lock"
 _UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]")
 

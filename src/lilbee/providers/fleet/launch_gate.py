@@ -5,13 +5,20 @@ card the engine allocates on, starts the engine, and releases the locks when the
 answers its health endpoint or exits. Two engines that load on one card therefore read
 the free memory of that card one after the other, never both before either has allocated.
 
-Call order: take the locks in sorted order, start the engine, poll health, release the
-locks, wait for the engine, forward a stop signal to it. The exit code is the engine's.
-The operating system releases a lock when the holding process ends, so a killed or
-crashed launch never leaves its card locked.
+Every launch takes the host-wide lock first, then tries its card locks without waiting,
+and releases the host-wide lock; if a card is busy it frees what it took and retries. A
+launch that pins no card reads the card list when it starts, and locks every card that
+exists plus every card lock file already in the lock directory. If the card list does
+not read, it keeps the host-wide lock until the engine answers, so no launch starts
+beside it.
 
-Usage: ``python -m lilbee.providers.fleet.launch_gate --port N [--health-path P]
-[--lock FILE]... [--sweep DIR] -- ENGINE_ARGV...``
+Call order: take the locks, start the engine, poll health, release the locks, wait for
+the engine, forward a stop signal to it. The exit code is the engine's. The operating
+system releases a lock when the holding process ends, so a killed or crashed launch never
+leaves its card locked.
+
+Usage: ``python -m lilbee.providers.fleet.launch_gate --port N --any-lock FILE
+[--health-path P] [--lock FILE]... [--sweep DIR] -- ENGINE_ARGV...``
 """
 
 from __future__ import annotations
@@ -21,19 +28,23 @@ import http.client
 import signal
 import subprocess
 import sys
+import time
 import urllib.request
 from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from types import FrameType
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
-from lilbee.providers.fleet.card_scope import CARD_LOCK_GLOB
+from lilbee.providers.fleet.card_scope import CARD_LOCK_GLOB, CardKey
+from lilbee.providers.fleet.gpu_backends.nvidia import cards as read_nvidia_cards
+from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR
 
 DEFAULT_HEALTH_PATH = "/health"
 _HEALTH_HOST = "127.0.0.1"
 _POLL_S = 0.1
+_RETRY_S = 0.05
 _REQUEST_TIMEOUT_S = 2.0
 _HEALTHY_STATUS = 200
 # A shell reports a process that a signal ended as 128 plus the signal number.
@@ -64,12 +75,53 @@ class _StopForwarder:
             child.terminate()
 
 
-def lock_files(locks: Sequence[Path], sweep_dir: Path | None) -> list[Path]:
-    """The lock files to take, sorted: *locks* plus each card lock already in *sweep_dir*."""
+def lock_files(
+    locks: Sequence[Path], sweep_dir: Path | None, any_lock: Path
+) -> tuple[list[Path], bool]:
+    """The card locks to take, sorted, and whether the host-wide lock stays held.
+
+    A launch that sweeps *sweep_dir* pins no card: it takes *locks*, the lock of each
+    card that reads now, and each card lock file already there. When no card reads, it
+    keeps the host-wide lock for the whole load.
+    """
     found = set(locks)
+    keep_any = False
     if sweep_dir is not None:
+        cards = read_nvidia_cards()
+        keep_any = not cards
+        found.update(sweep_dir / CardKey(CUDA_VISIBLE_VAR, str(c.index)).lock_name for c in cards)
         found.update(sweep_dir.glob(CARD_LOCK_GLOB))
-    return sorted(found)
+    found.discard(any_lock)
+    return sorted(found), keep_any
+
+
+def take_locks(stack: ExitStack, any_lock: Path, cards: Sequence[Path], keep_any: bool) -> None:
+    """Take every lock of *cards* at once, or none, under the host-wide lock.
+
+    A busy card frees the locks taken so far and retries after a short wait, so a launch
+    that waits for a card never stops a launch of another card from starting.
+    """
+    any_lock.parent.mkdir(parents=True, exist_ok=True)
+    host = FileLock(any_lock)
+    while True:
+        with host:
+            taken: list[FileLock] = []
+            try:
+                for path in cards:
+                    held = FileLock(path)
+                    held.acquire(timeout=0)
+                    taken.append(held)
+            except Timeout:
+                for held in taken:
+                    held.release()
+            else:
+                for held in taken:
+                    stack.callback(held.release)
+                if keep_any:
+                    host.acquire()
+                    stack.callback(host.release)
+                return
+        time.sleep(_RETRY_S)
 
 
 def engine_is_healthy(port: int, health_path: str) -> bool:
@@ -97,6 +149,7 @@ def run(
     *,
     port: int,
     health_path: str = DEFAULT_HEALTH_PATH,
+    any_lock: Path,
     locks: Sequence[Path] = (),
     sweep_dir: Path | None = None,
 ) -> int:
@@ -105,9 +158,8 @@ def run(
     for sig in _STOP_SIGNALS:
         signal.signal(sig, forwarder.handle)
     with ExitStack() as stack:
-        for path in lock_files(locks, sweep_dir):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            stack.enter_context(FileLock(path))
+        cards, keep_any = lock_files(locks, sweep_dir, any_lock)
+        take_locks(stack, any_lock, cards, keep_any)
         forwarder.engine_may_run = True
         child = subprocess.Popen(list(engine_argv))  # noqa: S603 - the planned engine argv
         forwarder.attach(child)
@@ -121,6 +173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="launch_gate")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--health-path", default=DEFAULT_HEALTH_PATH)
+    parser.add_argument("--any-lock", type=Path, required=True)
     parser.add_argument("--lock", action="append", default=[], type=Path)
     parser.add_argument("--sweep", type=Path, default=None)
     words = list(sys.argv[1:] if argv is None else argv)
@@ -130,7 +183,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not engine:
         parser.error("no engine command after --")
     return run(
-        engine, port=args.port, health_path=args.health_path, locks=args.lock, sweep_dir=args.sweep
+        engine,
+        port=args.port,
+        health_path=args.health_path,
+        any_lock=args.any_lock,
+        locks=args.lock,
+        sweep_dir=args.sweep,
     )
 
 

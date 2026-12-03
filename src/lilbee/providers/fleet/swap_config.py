@@ -14,7 +14,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from lilbee.providers.fleet.card_scope import (
-    EVERY_CARD_LOCK_NAME,
+    HOST_LOCK_NAME,
     CardKey,
     CardScope,
     card_scope,
@@ -289,9 +289,9 @@ def _command_line(
     the spawn fails with "file does not exist"), POSIX everywhere else.
 
     A launch that allocates on no card (a CPU launch, or Metal) runs bare. A launch that
-    pins no card sees every card: it takes the lock of each card in the plan, the lock
-    of every card a past launch left in *lock_dir*, and the every-card lock that all
-    such launches share.
+    pins no card sees every card: the gate reads the card list when it starts and takes
+    the lock of each card that exists, of each card in the plan, and of each card lock
+    file in *lock_dir*. Every gated launch takes the host-wide lock while it takes its locks.
     """
     argv = launch.argv
     slotted = PORT_SLOT in argv
@@ -310,10 +310,9 @@ def _gate_argv(
     """The launch gate's command line up to the engine argv."""
     cards = plan_cards if scope.every_card else scope.cards
     names = sorted({card.lock_name for card in cards})
-    if scope.every_card:
-        names.append(EVERY_CARD_LOCK_NAME)
     endpoint = launch.swap_extras.get(_KEY_CHECK_ENDPOINT, _DEFAULT_CHECK_ENDPOINT)
     gate = [sys.executable, "-m", GATE_MODULE, PORT_FLAG, str(port), "--health-path", endpoint]
+    gate += ["--any-lock", (lock_dir / HOST_LOCK_NAME).as_posix()]
     for name in names:
         gate += ["--lock", (lock_dir / name).as_posix()]
     if scope.every_card:

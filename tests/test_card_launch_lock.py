@@ -147,6 +147,7 @@ class _Spec:
     sizes: tuple[int, int]
     devices: str | None
     crash: bool = False
+    card: str | None = None  # the fake card this launch allocates on, when it pins none
 
 
 @pytest.fixture(autouse=True)
@@ -251,7 +252,7 @@ def _start_together(
     cards: dict[str, Path] = {}
     jobs: list[tuple[InstanceLaunch, int]] = []
     for spec in specs:
-        key = spec.devices if spec.devices is not None else "none"
+        key = spec.card or (spec.devices if spec.devices is not None else "none")
         if key not in cards:
             cards[key] = tmp_path / f"card-{key}.json"
             cards[key].write_text(
@@ -367,3 +368,39 @@ def test_two_launches_that_pin_no_card_both_answer_health(
         procs,
     )
     assert _failures(loads) == []
+
+
+@pytest.mark.parametrize("trial", range(3))
+def test_a_launch_that_pins_no_card_and_a_pinned_launch_serialize_on_a_card_with_no_lock_file(
+    trial: int, tmp_path: Path, procs: list[subprocess.Popen[str]]
+) -> None:
+    assert not (tmp_path / "locks").exists()
+    loads = _start_together(
+        [
+            _Spec(WorkerRole.CHAT, CHAT, None, card="0"),
+            _Spec(WorkerRole.EMBED, EMBED_648, "0", card="0"),
+        ],
+        tmp_path,
+        procs,
+    )
+    assert _failures(loads) == []
+    events = _events(tmp_path, "0")
+    alloc_at = {e["name"]: e["t"] for e in events if e["what"] == "alloc"}
+    fit_at = {e["name"]: e["t"] for e in events if e["what"] == "fit"}
+    first, second = sorted(alloc_at, key=alloc_at.__getitem__)
+    assert fit_at[second] > alloc_at[first]
+
+
+def test_without_the_gate_an_unpinned_and_a_pinned_launch_on_one_card_run_out_of_memory(
+    tmp_path: Path, procs: list[subprocess.Popen[str]]
+) -> None:
+    loads = _start_together(
+        [
+            _Spec(WorkerRole.CHAT, CHAT, None, card="0"),
+            _Spec(WorkerRole.EMBED, EMBED_648, "0", card="0"),
+        ],
+        tmp_path,
+        procs,
+        gated=False,
+    )
+    assert [load for load in loads if "out of memory" in load.detail]
