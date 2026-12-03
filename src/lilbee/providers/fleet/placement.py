@@ -51,6 +51,9 @@ PeakEstimator = Callable[[WorkerRole, tuple[int, ...]], tuple[int, ...]]
 # context the launch would serve on that chat shard. Lets the planner widen a chat
 # split onto idle cards when a tighter shard would starve KV below the target.
 SplitCtxFitter = Callable[[tuple[int, ...], Sequence[int]], int]
+# The same fitter for one candidate shard: (chosen cards, ratio, per-card peaks, room left per
+# card) -> the served context. It hands SplitCtxFitter each card's budget.
+_ShardCtxFitter = Callable[[list[int], tuple[int, ...], tuple[int, ...], dict[int, float]], int]
 # Plans the auto roles of a spec on the cards the other roles leave (index to
 # total bytes) and the roles that were charged to cards.
 AutoPlanner = Callable[[dict[int, int], frozenset[WorkerRole]], "Placement"]
@@ -173,6 +176,7 @@ def plan_placement(
     unified_budget: int | None = None,
     chat_ctx_fit: SplitCtxFitter | None = None,
     chat_ctx_target: int = 0,
+    budget_basis: dict[int, int] | None = None,
     refuse_oversize: bool = False,
 ) -> Placement:
     """Bin-pack *models* onto *devices* (``[(index, vram_bytes), ...]``).
@@ -189,8 +193,9 @@ def plan_placement(
 
     A chat split widens past the fewest fitting cards when ``chat_ctx_fit`` shows a
     tighter shard would starve its served context below ``chat_ctx_target``; the
-    fitter is sized against the room each chosen card has left for chat, the same
-    figure the card's share of the split is checked against. See
+    fitter is sized against :func:`card_budget` of each chosen card: the usable share
+    of its ``budget_basis`` bytes (default: its VRAM in *devices*) less every other
+    role on it, the elastic replicas that fit beside the shard included. See
     docs/internals/engine.md (Placement). Other splits keep the fewest-cards behavior.
 
     A ``unified_budget`` (free system RAM, bytes) means every device this host has
@@ -210,6 +215,10 @@ def plan_placement(
     usable = usable_vram_fraction()
     cards: dict[int, float] = {idx: vram * usable for idx, vram in devices}
     misses: dict[WorkerRole, SplitMiss] = {}
+    basis = {**dict(devices), **(budget_basis or {})}
+    shard_fit = (
+        None if chat_ctx_fit is None else _shard_ctx_fitter(chat_ctx_fit, cards, basis, models)
+    )
 
     def placer(remaining: dict[int, float]) -> Callable[[ModelPlacementInput], _Placed | None]:
         def place(model: ModelPlacementInput) -> _Placed | None:
@@ -217,7 +226,7 @@ def plan_placement(
                 model,
                 remaining,
                 estimate_peak,
-                chat_ctx_fit=chat_ctx_fit,
+                shard_fit=shard_fit,
                 chat_ctx_target=chat_ctx_target,
                 misses=misses,
                 spill_ok=refuse_oversize,
@@ -688,7 +697,7 @@ def _place_single(
     remaining: dict[int, float],
     estimate_peak: PeakEstimator,
     *,
-    chat_ctx_fit: SplitCtxFitter | None = None,
+    shard_fit: _ShardCtxFitter | None = None,
     chat_ctx_target: int = 0,
     misses: dict[WorkerRole, SplitMiss],
     spill_ok: bool,
@@ -709,7 +718,7 @@ def _place_single(
         model,
         remaining,
         estimate_peak,
-        chat_ctx_fit=chat_ctx_fit,
+        shard_fit=shard_fit,
         chat_ctx_target=chat_ctx_target,
         misses=misses,
     )
@@ -738,7 +747,7 @@ def _place_split(
     remaining: dict[int, float],
     estimate_peak: PeakEstimator,
     *,
-    chat_ctx_fit: SplitCtxFitter | None = None,
+    shard_fit: _ShardCtxFitter | None = None,
     chat_ctx_target: int = 0,
     misses: dict[WorkerRole, SplitMiss],
 ) -> _Placed | None:
@@ -746,7 +755,7 @@ def _place_split(
 
     Charges each chosen card its own entry from *estimate_peak*'s vector, so the
     busiest card (which OOMs first) gates the split, not the summed pool. A chat
-    split widens past the fewest fitting cards via *chat_ctx_fit* (see
+    split widens past the fewest fitting cards via *shard_fit* (see
     :func:`plan_placement`); every other split takes the fewest that fit.
 
     Each card count is tried at several proportions (:func:`_split_ratio_candidates`),
@@ -795,7 +804,7 @@ def _place_split(
                 continue
             # Only chat is widened past the fewest fitting cards; everything else (and
             # the no-fitter generic path) takes the first shard that fits.
-            if model.role is not WorkerRole.CHAT or chat_ctx_fit is None:
+            if model.role is not WorkerRole.CHAT or shard_fit is None:
                 return _charge_split(model, chosen, ratio, per_device, remaining)
             # The context fit bisects, and every probe is another gguf-parser
             # run, so it costs far more than the estimate that preceded it and
@@ -804,12 +813,53 @@ def _place_split(
             # while holding the cross-process build lock that every other lilbee
             # start waits on for 90 seconds before failing.
             spent += _CTX_FIT_ESTIMATE_COST
-            served = chat_ctx_fit(ratio, [int(remaining[idx]) for idx in chosen])
+            served = shard_fit(chosen, ratio, per_device, remaining)
             if served >= chat_ctx_target:
                 return _charge_split(model, chosen, ratio, per_device, remaining)
             if best is None or served > best[0]:
                 best = (served, chosen, ratio, per_device)
     return _noting_miss(_best_or_none(best, model, remaining), model, nearest, misses)
+
+
+def card_budget(basis_bytes: float, charged_bytes: float) -> int:
+    """The bytes chat may use on a card: the usable share of *basis_bytes*, less *charged_bytes*.
+
+    *basis_bytes* is the smaller of the card's total and free memory. *charged_bytes* is
+    every other role on the card. Placement and launch both size a split chat here.
+    """
+    return max(0, int(usable_vram_fraction() * basis_bytes - charged_bytes))
+
+
+def _shard_ctx_fitter(
+    fit: SplitCtxFitter,
+    cards: dict[int, float],
+    basis: dict[int, int],
+    models: list[ModelPlacementInput],
+) -> _ShardCtxFitter:
+    """*fit* for one candidate shard, fed each chosen card's :func:`card_budget`.
+
+    A card is charged what the roles placed so far hold (*cards* less room left), then
+    this shard's peak, then the elastic replicas that fit beside it, since the launch
+    reserves those replicas against chat as well.
+    """
+    replicated = [m for m in models if m.replicas > 1 and m.role is not WorkerRole.CHAT]
+
+    def fit_shard(
+        chosen: list[int],
+        ratio: tuple[int, ...],
+        per_device: tuple[int, ...],
+        remaining: dict[int, float],
+    ) -> int:
+        beside = dict(remaining)
+        for idx, peak in zip(chosen, per_device, strict=True):
+            beside[idx] -= peak
+        left = dict(beside)
+        for model in replicated:
+            _place_replicas(model, left, start=1)
+        charged = {idx: cards[idx] - remaining[idx] + beside[idx] - left[idx] for idx in chosen}
+        return fit(ratio, [card_budget(basis[idx], charged[idx]) for idx in chosen])
+
+    return fit_shard
 
 
 def _split_fits(

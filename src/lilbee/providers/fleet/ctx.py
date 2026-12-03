@@ -43,9 +43,10 @@ def _largest_fitting_ctx(upper: int, fits: Callable[[int], bool]) -> int:
 
 
 def _shared_by_ratio(total: int, ratio: tuple[int, ...], cards: int) -> tuple[int, ...]:
-    """*total* bytes over *cards* by *ratio*, or equally when *ratio* names no such split."""
-    weights = ratio if len(ratio) == cards and sum(ratio) > 0 else (1,) * cards
-    return tuple(total * weight // sum(weights) for weight in weights)
+    """*total* bytes over *cards* by *ratio*; a ratio that names no such split is a planner bug."""
+    if len(ratio) != cards or sum(ratio) <= 0:
+        raise ValueError(f"tensor split {ratio} does not describe {cards} cards")
+    return tuple(total * weight // sum(ratio) for weight in ratio)
 
 
 def fit_single_ctx(
@@ -135,7 +136,8 @@ def fit_split_ctx(
     engine runs its own fit pass. It is also the estimator's only device-count
     signal, so size against a budget-proportional one here: without it
     gguf-parser reports the whole model as a single card and nothing fits.
-    An estimate with no figure for each card is shared out by the ratio.
+    An estimate with no figure for each card is shared out by the ratio, and a ratio
+    that does not describe the cards raises ``ValueError``.
     """
     budgets = list(per_device_budget_bytes)
     if min(budgets) <= 0:
@@ -148,7 +150,7 @@ def fit_split_ctx(
     # load (a 235B took the full 262144-token ctx and crashed). The caller passes the
     # target placement sized its reserve against, so no single sequence exceeds the
     # plan; the total across slots can, and is held instead by the per-device
-    # budget test, which measures each card's real free bytes at launch.
+    # budget test, which holds each card to its usable share of the memory it has at launch.
     upper = min(chat_ctx_ceiling(meta, model_path), ctx_ceiling)
 
     def _peak_fits(per_slot: int) -> bool:

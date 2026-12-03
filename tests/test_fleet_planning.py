@@ -2972,24 +2972,14 @@ class TestBuildFleetWiring:
         assert seen["devices"] == [(0, 24 * _GB)]  # synthesized from the Vulkan fallback
 
 
-class TestCardBudget:
-    """One budget for a card of a chat split: placement and launch read the same figure."""
+class TestBudgetBasis:
+    """The memory a card's chat budget starts from is the smaller of total and free."""
 
-    def test_it_is_the_usable_share_of_the_smaller_of_total_and_free(self, monkeypatch) -> None:
-        monkeypatch.setattr(cfg, "usable_vram_fraction", 0.8)
+    def test_it_is_the_smaller_of_total_and_free(self) -> None:
         held = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 20 * _GB)
-        assert planning_mod._card_budget(held, 0) == int(0.8 * (20 * _GB))
+        assert planning_mod._budget_basis(held) == 20 * _GB
         odd = FleetDevice("CUDA", 1, "gpu", 16 * _GB, 20 * _GB)
-        assert planning_mod._card_budget(odd, 0) == int(0.8 * (16 * _GB))
-
-    def test_the_other_roles_are_charged_once_after_the_usable_fraction(self, monkeypatch) -> None:
-        monkeypatch.setattr(cfg, "usable_vram_fraction", 0.8)
-        card = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 24 * _GB)
-        assert planning_mod._card_budget(card, 4 * _GB) == int(0.8 * (24 * _GB)) - 4 * _GB
-
-    def test_a_card_held_by_other_roles_has_no_budget(self) -> None:
-        card = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 24 * _GB)
-        assert planning_mod._card_budget(card, 24 * _GB) == 0
+        assert planning_mod._budget_basis(odd) == 16 * _GB
 
 
 class TestChatSplitCtxObjective:
@@ -3066,6 +3056,8 @@ class TestChatSplitCtxObjective:
         assert captured["chat_ctx_target"] == 8192
         assert callable(captured["chat_ctx_fit"])
         assert captured["devs"] == [(0, 24 * _GB), (1, 24 * _GB)]
+        # The budget starts from the smaller of total and live free, as the launch does.
+        assert captured["budget_basis"] == {0: 20 * _GB, 1: 18 * _GB}
 
 
 class TestResolveDevicesProbeFailureWarning:

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.fleet import ctx as ctx_mod
 from lilbee.providers.fleet import model_memory as model_memory_mod
@@ -160,21 +162,53 @@ class TestFitSplitCtx:
         )
         assert result == 49920
 
-    def test_a_ratio_for_another_card_count_shares_the_estimate_equally(self, monkeypatch) -> None:
-        # Two budgets and a three-way ratio: no split names these cards, so each card
-        # holds half of the total.
+    @pytest.mark.parametrize("ratio", [(1, 1, 1), (0, 0)], ids=["wrong-length", "sum-zero"])
+    def test_a_ratio_that_does_not_describe_the_cards_is_refused(
+        self, monkeypatch, ratio: tuple[int, ...]
+    ) -> None:
+        # A planner bug, not an input to guess at: the error names the ratio and the cards.
         monkeypatch.setattr(ctx_mod, "chat_ctx_ceiling", lambda _m, _p: 131072)
         monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _whole_estimate)
-        result = _fit(Path("/m.gguf"), slots=1, per_device_budget_bytes=[10000, 10000])
-        assert result == 19968
+        with pytest.raises(ValueError, match=r"tensor split .* does not describe 2 cards"):
+            _fit(Path("/m.gguf"), slots=1, ratio=ratio, per_device_budget_bytes=[10000, 10000])
 
-    def test_a_ratio_of_zeros_shares_the_estimate_equally(self, monkeypatch) -> None:
+    def test_a_ratio_with_everything_on_one_card_shares_all_of_it_there(self, monkeypatch) -> None:
+        # Sum 1 is a valid split: card 0 holds the whole estimate, card 1 none of it.
         monkeypatch.setattr(ctx_mod, "chat_ctx_ceiling", lambda _m, _p: 131072)
         monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _whole_estimate)
         result = _fit(
-            Path("/m.gguf"), slots=1, ratio=(0, 0), per_device_budget_bytes=[10000, 10000]
+            Path("/m.gguf"), slots=1, ratio=(1, 0), per_device_budget_bytes=[50000, 10000]
         )
-        assert result == 19968
+        assert result == 49920
+
+    def test_a_share_equal_to_the_budget_fits(self, monkeypatch) -> None:
+        # At 8192 each of two cards holds exactly 4096 bytes, its whole budget.
+        monkeypatch.setattr(ctx_mod, "chat_ctx_ceiling", lambda _m, _p: 8192)
+        monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _whole_estimate)
+        result = _fit(
+            Path("/m.gguf"), slots=1, ratio=(1, 1), per_device_budget_bytes=[4096, 4096]
+        )
+        assert result == 8192
+
+    def test_a_budget_of_one_byte_is_still_searched(self, monkeypatch) -> None:
+        # Only a budget of zero or less is the floor; a footprint of nothing fits one byte.
+        def nothing(_model_path: Path, **_kw: object) -> GgufVramEstimate:
+            return GgufVramEstimate(vram_bytes=0, ram_bytes=0, unified_bytes=0)
+
+        monkeypatch.setattr(ctx_mod, "chat_ctx_ceiling", lambda _m, _p: 8192)
+        monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", nothing)
+        result = _fit(Path("/m.gguf"), slots=1, ratio=(1, 1), per_device_budget_bytes=[1, 1])
+        assert result == 8192
+
+    @pytest.mark.parametrize(
+        ("total", "ratio", "shares"),
+        [(12, (1, 3), (3, 9)), (10, (1, 3), (2, 7)), (9, (1, 0), (9, 0))],
+        ids=["exact", "rounds-down", "one-card"],
+    )
+    def test_the_ratio_share_divides_the_total_by_the_ratio(
+        self, total: int, ratio: tuple[int, ...], shares: tuple[int, ...]
+    ) -> None:
+        assert ctx_mod._shared_by_ratio(total, ratio, len(ratio)) == shares
 
     def test_a_tight_group_is_sized_per_device_not_as_one_card(self, monkeypatch) -> None:
         # A tight placement launches with no ratio so the engine runs its own fit

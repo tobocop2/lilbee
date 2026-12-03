@@ -76,6 +76,7 @@ from lilbee.providers.fleet.placement import (
     Placement,
     RoomHolder,
     SplitCtxFitter,
+    card_budget,
     card_refusal,
     dropped_pins_sentence,
     lost_card_reason,
@@ -249,10 +250,10 @@ _CACHE_ROOM_DIVISOR = 2
 # card leaves ~no KV room -> n_ctx collapses to a few hundred tokens). Sizing the
 # placement reserve against this floor forces a tensor-split when one card cannot
 # hold weights + a usable context; the served ctx is then grown by resolve_chat_ctx
-# (single) / fit_split_ctx (split) toward the cards' real headroom, with each
+# (single) / fit_split_ctx (split) toward the cards' budgets, with each
 # sequence capped at the working-context target. A split may then serve several
 # such sequences, so the served total can exceed the single-window reserve; the
-# per-device headroom test in fit_split_ctx is what bounds it. A fit still at
+# per-card budget test in fit_split_ctx is what bounds it. A fit still at
 # its floor after the forced split is refused by plan_launches
 # (_unusable_chat_ctx_reason).
 _MIN_USABLE_CHAT_CTX = 8192
@@ -416,7 +417,7 @@ def _resolve_split_chat_slots(fit_fn: Callable[[int], int]) -> tuple[int, int]:
 
     ``fit_fn(n)`` is the per-slot context that fits when serving ``n`` sequences
     (``fit_split_ctx``, capped at the working target and verified against real
-    per-card headroom). More slots divide the KV, so a split whose cards hold
+    per-card budget). More slots divide the KV, so a split whose cards hold
     several full windows can serve that many agents concurrently instead of one.
     Returns ``(slots, per_slot_ctx)``, falling to one slot when only one full
     window fits (or the fit degenerated to the floor), which preserves the
@@ -734,7 +735,7 @@ def _role_ctx(
     vision loader's training-context picker; chat honors ``cfg.num_ctx`` then
     falls back to the single-GPU dynamic chat-ctx picker, sized against *device*
     once placement has chosen one. A tensor-split chat is sized against its
-    per-device headroom instead (see :func:`fit_split_ctx`).
+    per-card budget instead (see :func:`fit_split_ctx`).
     """
     if role is not WorkerRole.CHAT:
         return _aux_role_ctx(role, model_path, meta)
@@ -2155,7 +2156,7 @@ def _non_chat_reservation(
     """Per-device VRAM the non-chat role servers occupy, keyed by device index.
 
     A tensor-split chat shard must size its KV against the budget left after the
-    embed/rerank/vision servers on the same card (:func:`_card_budget`), not the
+    embed/rerank/vision servers on the same card (:func:`card_budget`), not the
     card's raw free VRAM, or it over-commits and OOMs at launch. Chat is excluded
     because it sizes its own weights. The roles of the other swap classes are
     excluded too: they are evicted while chat is resident, so their VRAM is chat's
@@ -2178,10 +2179,9 @@ def _non_chat_reservation(
     return reserved
 
 
-def _card_budget(device: FleetDevice, reserved_bytes: int) -> int:
-    """The usable share of *device*'s smaller of total and free bytes, less *reserved_bytes*."""
-    usable = int(usable_vram_fraction() * min(device.total_bytes, device.free_bytes))
-    return max(0, usable - reserved_bytes)
+def _budget_basis(device: FleetDevice) -> int:
+    """The memory chat may plan on for *device*: the smaller of its total and free bytes."""
+    return min(device.total_bytes, device.free_bytes)
 
 
 def _reservation_past_the_card(
@@ -2549,7 +2549,7 @@ def _draft_launch(
         )
     split_slots = _SPLIT_CHAT_SLOTS
     if split_chat:
-        budgets = [_card_budget(d, reserved.get(d.index, 0)) for d in chosen]
+        budgets = [card_budget(_budget_basis(d), reserved.get(d.index, 0)) for d in chosen]
 
         def _split_fit(slots: int) -> int:
             return fleet_ctx.fit_split_ctx(
@@ -4067,6 +4067,7 @@ def _resolve_placement(
             placed = _auto_placement(
                 [model for model in inputs if model.role in auto_roles],
                 {index: room for index, room in cards.items() if index in auto_cards},
+                devices,
                 model_refs,
                 engines=engines,
                 estimate_peak=estimate_peak,
@@ -4115,6 +4116,7 @@ def _resolve_placement(
             _auto_placement(
                 inputs,
                 auto_cards,
+                devices,
                 model_refs,
                 engines=engines,
                 estimate_peak=estimate_peak,
@@ -4185,6 +4187,7 @@ def _auto_roles_past_named(
 def _auto_placement(
     inputs: list[ModelPlacementInput],
     cards: dict[int, int],
+    devices: list[FleetDevice],
     model_refs: dict[WorkerRole, str],
     *,
     engines: Mapping[WorkerRole, EngineAdapter],
@@ -4209,6 +4212,7 @@ def _auto_placement(
         unified_budget=unified_budget,
         chat_ctx_fit=chat_ctx_fit,
         chat_ctx_target=chat_ctx_target,
+        budget_basis={d.index: _budget_basis(d) for d in devices if d.index in cards},
         refuse_oversize=refuse_oversize,
     )
     held_back = tuple(model.role for model in inputs if model.role in unpinnable)

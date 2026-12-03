@@ -14,6 +14,7 @@ from lilbee.providers.fleet.placement import (
     Placement,
     _place_spilling,
     _SwapGroup,
+    card_budget,
     plan_placement,
 )
 from lilbee.providers.roles import WorkerRole
@@ -364,6 +365,65 @@ class TestContextAwareChatSplit:
         )
         usable_card = int(24 * _GB * 0.9)
         assert sorted(fit.calls[0]) == [usable_card - 4 * _GB, usable_card]
+
+    def test_the_fitter_budget_starts_from_the_budget_basis_not_the_card_total(self) -> None:
+        # A warm box charges against total, but the chat budget reads the smaller of total
+        # and free, as the launch does: 24 GiB total with 18 free gives 0.9 x 18, not 0.9 x 24.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        fit = _CtxByCount({2: 16384})
+        plan_placement(
+            [chat],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+            budget_basis={0: 18 * _GB, 1: 18 * _GB},
+        )
+        assert fit.calls[0] == [int(0.9 * (18 * _GB))] * 2
+
+    def test_the_fitter_budget_charges_the_embed_replicas_that_fit_beside_the_shard(self) -> None:
+        # Replicas are placed after chat, but the launch reserves them against chat, so
+        # the budget counts the replica that lands on a shard card.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=3)
+        fit = _CtxByCount({2: 16384})
+        plan = plan_placement(
+            [chat, embed],
+            [(0, 24 * _GB), (1, 24 * _GB), (2, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        usable_card = int(24 * _GB * 0.9)
+        assert sorted(fit.calls[0]) == [usable_card - 4 * _GB, usable_card]
+        assert len([i for i in plan.instances if i.role is WorkerRole.EMBED]) == 3
+
+    def test_the_fitter_budget_equals_the_launch_reservation_figure(self) -> None:
+        # Placement and launch read one figure: card_budget of the card's basis less the
+        # reservation of every other role in the finished plan, replicas included.
+        from lilbee.providers.fleet import planning
+
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=3)
+        fit = _CtxByCount({2: 16384})
+        plan = plan_placement(
+            [chat, embed],
+            [(0, 24 * _GB), (1, 24 * _GB), (2, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        chat_plan = next(i for i in plan.instances if i.role is WorkerRole.CHAT)
+        reserved = planning._non_chat_reservation(plan.instances, [chat, embed], plan.swap_classes)
+        launch = [card_budget(24 * _GB, reserved.get(d, 0)) for d in chat_plan.devices]
+        assert sorted(fit.calls[-1]) == sorted(launch)
+
+    def test_card_budget_is_the_usable_share_less_what_is_charged(self) -> None:
+        assert card_budget(20 * _GB, 0) == int(0.9 * (20 * _GB))
+        assert card_budget(20 * _GB, 4 * _GB) == int(0.9 * (20 * _GB)) - 4 * _GB
+
+    def test_card_budget_of_a_card_held_by_other_roles_is_zero(self) -> None:
+        assert card_budget(10 * _GB, 10 * _GB) == 0
 
     def test_non_chat_split_ignores_the_chat_fitter(self) -> None:
         # The context-aware widening is chat-only: a vision split still takes the

@@ -173,7 +173,7 @@ flowchart LR
   warm fleet's own resident models aren't double-counted, and unequal GPUs don't OOM
   the smaller one). For the chat model the planner does not stop at the fewest fitting
   cards: it sizes each candidate shard's served context the way the launch will
-  (`ctx.fit_split_ctx`, against the **per-card budget**: the usable share of each card, less the other roles on it, the same figure at placement and at launch) and **widens onto idle cards** when
+  (`ctx.fit_split_ctx`, against the **per-card budget**: the usable share of the smaller of each card's total and free memory, less every other role on it, replicas included: one figure, `placement.card_budget`, at placement and at launch) and **widens onto idle cards** when
   a tighter shard would starve KV below the context target, falling back to the
   largest-context shard when no shard reaches it. This keeps placement and launch in
   agreement, so a giant chat that just fits the fewest cards no longer collapses to the
