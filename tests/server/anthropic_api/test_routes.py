@@ -24,6 +24,7 @@ from lilbee.server.chat_dispatch.canonical import (
     TokenCountAccuracy,
 )
 from lilbee.server.chat_dispatch.concurrency import chat_gate
+from lilbee.server.provider_status import UNAVAILABLE_RETRY_AFTER_SECONDS
 
 INSTALLED_REF = "vendor/Model-GGUF/model-Q4.gguf"
 _IMAGE = {
@@ -305,7 +306,9 @@ class TestValidation:
     async def test_the_capability_check_asks_about_the_resolved_model(
         self, services_with_chat_model, _auth_token
     ):
-        body = _body(messages=[{"role": "user", "content": [_IMAGE, {"type": "text", "text": "q"}]}])
+        body = _body(
+            messages=[{"role": "user", "content": [_IMAGE, {"type": "text", "text": "q"}]}]
+        )
         async with AsyncTestClient(_build_app()) as client:
             await client.post("/v1/messages", json=body, headers=_h())
         services_with_chat_model.provider.get_capabilities.assert_called_once_with(INSTALLED_REF)
@@ -316,15 +319,15 @@ class TestValidation:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
         services_with_chat_model.provider.get_capabilities.side_effect = ProviderError(
-            "slow down", kind=ProviderErrorKind.RATE_LIMIT
+            "starting", kind=ProviderErrorKind.STARTING
         )
-        body = _body(messages=[{"role": "user", "content": [_IMAGE, {"type": "text", "text": "q"}]}])
+        body = _body(
+            messages=[{"role": "user", "content": [_IMAGE, {"type": "text", "text": "q"}]}]
+        )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post("/v1/messages", json=body, headers=_h())
-        assert resp.status_code == 429
-        assert resp.json()["error"]["type"] == "rate_limit_error"
-        assert resp.json()["error"]["message"] == "slow down"
-        assert resp.headers["retry-after"] == "1"
+        assert resp.status_code == 503
+        assert resp.headers["retry-after"] == str(UNAVAILABLE_RETRY_AFTER_SECONDS)
 
     async def test_unknown_model_is_404_not_found_error(
         self, services_with_chat_model, _auth_token

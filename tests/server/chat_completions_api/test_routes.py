@@ -29,6 +29,7 @@ from lilbee.server.chat_dispatch.canonical import (
     IMAGES_ONLY_MESSAGE,
 )
 from lilbee.server.chat_dispatch.concurrency import ChatSlotGuard, chat_gate
+from lilbee.server.provider_status import UNAVAILABLE_RETRY_AFTER_SECONDS
 
 INSTALLED_REF = "vendor/Model-GGUF/model-Q4.gguf"
 _IMAGE_AND_TEXT_MESSAGE = {
@@ -705,7 +706,7 @@ class TestNonStreamingCompletion:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
         services_with_chat_model.provider.get_capabilities.side_effect = ProviderError(
-            "slow down", kind=ProviderErrorKind.RATE_LIMIT
+            "starting", kind=ProviderErrorKind.STARTING
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -713,10 +714,8 @@ class TestNonStreamingCompletion:
                 headers=_h(),
                 json={"model": INSTALLED_REF, "messages": [_IMAGE_AND_TEXT_MESSAGE]},
             )
-        assert resp.status_code == 429
-        assert resp.json()["error"]["code"] == "rate_limit_exceeded"
-        assert resp.json()["error"]["message"] == "slow down"
-        assert resp.headers["retry-after"] == "1"
+        assert resp.status_code == 503
+        assert resp.headers["retry-after"] == str(UNAVAILABLE_RETRY_AFTER_SECONDS)
 
     @pytest.mark.parametrize(
         "url",

@@ -228,20 +228,27 @@ def test_none_content_assistant_keeps_only_tool_note() -> None:
     assert out[-1]["content"].startswith("Calling tool f")
 
 
-def test_non_text_multipart_parts_are_dropped() -> None:
-    # Image parts carry no text and must not leak into the flattened content.
+def test_a_user_turn_keeps_its_image_part_in_order() -> None:
+    image = {"type": "image_url", "image_url": {"url": "data:..."}}
+    out = to_alternating(
+        [{"role": _USER, "content": [image, {"type": "text", "text": "describe"}]}]
+    )
+    assert out == [{"role": _USER, "content": [image, {"type": "text", "text": "describe"}]}]
+
+
+def test_a_non_user_turn_drops_its_image_part() -> None:
+    # Only a user turn carries an image; elsewhere the part holds no text and is left out.
+    image = {"type": "image_url", "image_url": {"url": "data:..."}}
     out = to_alternating(
         [
-            {
-                "role": _USER,
-                "content": [
-                    {"type": "image_url", "image_url": {"url": "data:..."}},
-                    {"type": "text", "text": "describe"},
-                ],
-            },
+            {"role": _USER, "content": "hi"},
+            {"role": _ASSISTANT, "content": [image, {"type": "text", "text": "describe"}]},
         ]
     )
-    assert out == [{"role": _USER, "content": "describe"}]
+    assert out == [
+        {"role": _USER, "content": "hi"},
+        {"role": _ASSISTANT, "content": "describe"},
+    ]
 
 
 def test_non_string_non_list_content_stringified() -> None:
