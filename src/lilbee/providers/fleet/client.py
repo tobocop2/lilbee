@@ -355,9 +355,7 @@ def _missing_engine_message(model: str | None) -> str:
     return _MISSING_ENGINE_MESSAGE.format(model=_model_subject(model), hint=engine_install_hint())
 
 
-def _fixed_death_message(
-    kind: ProviderErrorKind, model: str | None, tail: str = ""
-) -> str | None:
+def _fixed_death_message(kind: ProviderErrorKind, model: str | None, tail: str = "") -> str | None:
     """The line for a death no HTTP status or log path adds to, or ``None``."""
     if kind is ProviderErrorKind.ENGINE_MISSING:
         return _missing_engine_message(model)
@@ -442,6 +440,7 @@ def _is_survivable_line(line: str) -> bool:
     """Whether *line* reports a failure the engine works around."""
     lowered = line.lower()
     return any(marker in lowered for marker in _SURVIVABLE_LINE_MARKERS)
+
 
 # What an engine prints about an illegal instruction in its own output. A process
 # that SIGILL kills without printing leaves no text here and keeps the generic error.
