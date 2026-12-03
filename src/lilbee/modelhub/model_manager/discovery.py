@@ -26,6 +26,7 @@ from lilbee.providers.local_servers import (
     LM_STUDIO,
     OLLAMA,
     LocalServerSpec,
+    listing_entries,
     openai_models_url,
 )
 from lilbee.providers.local_servers.config_urls import (
@@ -92,9 +93,9 @@ def classify_remote_models(
 
     The strategy and provider label come from *spec* (Ollama ``/api/tags`` vs
     LM Studio ``/v1/models``), so a server reached at a non-default host is
-    classified correctly. A transport failure or a non-JSON body yields ``[]``
-    so read-only callers stay responsive when the backend is down. A listing
-    the strategy cannot walk raises: the parse runs outside the request guard.
+    classified correctly. A transport failure, a non-JSON body or a reply of the
+    wrong shape yields ``[]`` so read-only callers stay responsive when the
+    backend is down. A list entry that is not an object is skipped.
     """
     discover = _DISCOVERY_BY_KEY[spec.key]
     return discover(base_url, spec.display_name, timeout)
@@ -118,9 +119,12 @@ def _discover_via_ollama_tags(
     try:
         resp = _http_get(f"{base_url}/api/tags", timeout=timeout)
         resp.raise_for_status()
-        raw_models = resp.json().get("models", [])
+        raw_models = listing_entries(resp.json(), "models")
     except Exception:
         log.debug("Failed to classify remote models", exc_info=True)
+        return []
+    if raw_models is None:
+        log.debug("Unexpected reply shape from the model listing")
         return []
 
     result: list[RemoteModel] = []
@@ -157,9 +161,12 @@ def _discover_via_openai_models(
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         resp = _http_get(openai_models_url(base_url), timeout=timeout, headers=headers)
         resp.raise_for_status()
-        raw_models = resp.json().get("data", [])
+        raw_models = listing_entries(resp.json(), "data")
     except Exception:
         log.debug("Failed to classify remote models", exc_info=True)
+        return []
+    if raw_models is None:
+        log.debug("Unexpected reply shape from the model listing")
         return []
 
     result: list[RemoteModel] = []

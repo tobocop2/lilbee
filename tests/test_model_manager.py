@@ -1274,6 +1274,52 @@ class TestRemoteModelProvider:
         assert len(result) == 1
         assert result[0].provider == "Ollama"
 
+    def test_ollama_listing_skips_an_entry_that_is_not_an_object(self) -> None:
+        from lilbee.modelhub.model_manager import classify_remote_models
+        from lilbee.providers.local_servers import OLLAMA
+
+        mock_response = mock.Mock()
+        mock_response.json.return_value = {
+            "models": [None, "tag", {"name": "llama3:latest", "details": {"family": "llama"}}]
+        }
+        with mock.patch(
+            "lilbee.modelhub.model_manager.discovery._http_get", return_value=mock_response
+        ):
+            result = classify_remote_models("http://localhost:11434", OLLAMA)
+
+        assert [m.name for m in result] == ["llama3:latest"]
+
+    def test_openai_listing_skips_an_entry_that_is_not_an_object(self) -> None:
+        from lilbee.modelhub.model_manager import classify_remote_models
+        from lilbee.providers.local_servers import LM_STUDIO
+
+        mock_response = mock.Mock()
+        mock_response.json.return_value = {"data": [3, None, {"id": "qwen2.5-7b-instruct"}]}
+        with mock.patch(
+            "lilbee.modelhub.model_manager.discovery._http_get", return_value=mock_response
+        ):
+            result = classify_remote_models("http://localhost:1234/v1", LM_STUDIO)
+
+        assert [m.name for m in result] == ["qwen2.5-7b-instruct"]
+
+    @pytest.mark.parametrize("body", [None, [], {"models": 5, "data": 5}])
+    @pytest.mark.parametrize("server_index", [0, 1])
+    def test_a_reply_of_the_wrong_shape_lists_nothing(
+        self, server_index: int, body: object
+    ) -> None:
+        from lilbee.modelhub.model_manager import classify_remote_models
+        from lilbee.providers.local_servers import LM_STUDIO, OLLAMA
+
+        mock_response = mock.Mock()
+        mock_response.json.return_value = body
+        spec = (OLLAMA, LM_STUDIO)[server_index]
+        with mock.patch(
+            "lilbee.modelhub.model_manager.discovery._http_get", return_value=mock_response
+        ):
+            result = classify_remote_models("http://localhost:1", spec)
+
+        assert result == []
+
     def test_classify_remote_models_openai_compatible_endpoint(self) -> None:
         """An OpenAI-compatible ``/v1/models`` endpoint is parsed via the LM Studio spec."""
         from lilbee.modelhub.model_manager import classify_remote_models
