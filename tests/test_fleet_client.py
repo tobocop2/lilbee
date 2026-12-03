@@ -40,6 +40,7 @@ from lilbee.providers.fleet.client import (
     _first_token_top_logprobs,
     _llm_rerank_score,
     _parse_sse_deltas,
+    _without_blank_inner_system,
     fold_inner_system,
     is_connection_failure,
 )
@@ -5875,6 +5876,65 @@ def test_fold_inner_system_joins_two_trailing_notes_into_one_user_turn() -> None
     ]
 
 
+@pytest.mark.parametrize("empty", [None, "", "  \n\t", [], [{"type": "text", "text": " "}]])
+def test_blank_inner_system_is_dropped_when_it_ends_the_conversation(empty) -> None:
+    messages = [{"role": "user", "content": "q"}, {"role": "system", "content": empty}]
+    assert _without_blank_inner_system(messages) == [{"role": "user", "content": "q"}]
+
+
+@pytest.mark.parametrize("empty", [None, "", " \n"])
+def test_blank_inner_system_is_dropped_before_a_user_turn(empty) -> None:
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "system", "content": empty},
+        {"role": "user", "content": "r"},
+    ]
+    assert _without_blank_inner_system(messages) == [
+        {"role": "user", "content": "q"},
+        {"role": "user", "content": "r"},
+    ]
+
+
+def test_blank_inner_system_keeps_a_note_whose_list_content_holds_a_text_part() -> None:
+    note = {"role": "system", "content": [{"type": "text", "text": "keep"}]}
+    messages = [{"role": "user", "content": "q"}, note]
+    assert _without_blank_inner_system(messages) == messages
+
+
+@pytest.mark.parametrize("part", [{"type": "text", "text": ""}, {"type": "text"}])
+def test_blank_inner_system_drops_a_note_whose_text_part_has_no_text(part) -> None:
+    messages = [{"role": "user", "content": "q"}, {"role": "system", "content": [part]}]
+    assert _without_blank_inner_system(messages) == [{"role": "user", "content": "q"}]
+
+
+def test_blank_inner_system_leaves_the_notes_around_it_to_the_fold() -> None:
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "system", "content": "n1"},
+        {"role": "system", "content": ""},
+        {"role": "system", "content": "n2"},
+        {"role": "user", "content": "r"},
+    ]
+    kept = _without_blank_inner_system(messages)
+    assert fold_inner_system(kept)[-1] == {"role": "user", "content": "n1\n\nn2\n\nr"}
+
+
+def test_blank_inner_system_keeps_a_leading_blank_system_and_a_note_with_an_image_part() -> None:
+    leading = {"role": "system", "content": ""}
+    image_note = {"role": "system", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}
+    messages = [leading, {"role": "user", "content": "q"}, image_note]
+    assert _without_blank_inner_system(messages) == messages
+
+
+def test_fold_inner_system_refuses_a_non_text_part_in_an_otherwise_empty_note() -> None:
+    note = {
+        "role": "system",
+        "content": [{"type": "text", "text": ""}, {"type": "image_url", "image_url": {"url": "x"}}],
+    }
+    with pytest.raises(ProviderError, match="cannot hold a 'image_url' part"):
+        fold_inner_system([{"role": "user", "content": "q"}, note])
+
+
 def test_fold_inner_system_keeps_an_empty_trailing_note_empty() -> None:
     messages = [{"role": "user", "content": "q"}, {"role": "system", "content": None}]
     assert fold_inner_system(messages)[-1] == {"role": "user", "content": ""}
@@ -5916,3 +5976,115 @@ def test_chat_inner_system_probe_sends_no_tools_and_asks_for_one_token() -> None
     assert probe["max_tokens"] == 1
     assert probe["stream"] is False
     assert bodies[1]["messages"] == _FOLDED_CONVO
+
+
+def _wire_payloads(handler_for_reply):
+    """A handler that answers like *handler_for_reply* and the non-probe chat bodies it saw."""
+    sent: list[list[dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions" and not _is_probe(request):
+            sent.append(json.loads(request.content)["messages"])
+        return handler_for_reply(request)
+
+    return handler, sent
+
+
+_CHAT_ENTRY_POINTS = {
+    "chat": lambda c, m: c.chat(m),
+    "chat_stream": lambda c, m: "".join(c.chat(m, stream=True)),
+    "chat_abortable": lambda c, m: c.chat_abortable(m),
+    "chat_result": lambda c, m: c.chat_result(m),
+    "chat_stream_items": lambda c, m: list(c.chat_stream_items(m)),
+}
+
+
+def test_every_chat_entry_point_sends_the_same_reshaped_messages() -> None:
+    wire: dict[str, list[list[dict]]] = {}
+    for entry, call in _CHAT_ENTRY_POINTS.items():
+        handler, wire[entry] = _wire_payloads(_strict_alternation_handler)
+        call(_unprobed_client(handler), _TOOL_LOOP_MESSAGES)
+
+    assert set(wire) == set(_CHAT_ENTRY_POINTS)
+    for entry, sent in wire.items():
+        assert len(sent) == 1, entry
+        assert not _template_rejects(sent[0]), entry
+        assert sent[0] == wire["chat_stream_items"][0], entry
+
+
+@pytest.mark.parametrize("entry", _CHAT_ENTRY_POINTS)
+def test_every_chat_entry_point_sends_a_lone_user_message_as_it_is_with_no_probe(entry) -> None:
+    requests: list[list[dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            requests.append(json.loads(request.content)["messages"])
+        return _strict_alternation_handler(request)
+
+    client = _unprobed_client(handler)
+    messages = [{"role": "user", "content": "hi"}]
+
+    _CHAT_ENTRY_POINTS[entry](client, messages)
+
+    assert requests == [messages]
+    assert client._needs_alternation is None
+
+
+@pytest.mark.parametrize("entry", _CHAT_ENTRY_POINTS)
+def test_every_chat_entry_point_folds_an_inner_system_message_the_template_refuses(entry) -> None:
+    handler, seen = _inner_system_server(accepts=False)
+
+    _CHAT_ENTRY_POINTS[entry](_client(handler), _NOTE_CONVO)
+
+    assert len(seen) == 2  # one probe, one request
+    assert seen[-1] == _FOLDED_CONVO
+
+
+@pytest.mark.parametrize("entry", _CHAT_ENTRY_POINTS)
+def test_every_chat_entry_point_drops_an_empty_inner_system_message(entry) -> None:
+    handler, seen = _inner_system_server(accepts=False)
+    empty_note = [*_NOTE_CONVO[:3], {"role": "system", "content": " "}, _NOTE_CONVO[4]]
+
+    _CHAT_ENTRY_POINTS[entry](_client(handler), empty_note)
+
+    assert seen[-1] == [*_FOLDED_CONVO[:3], {"role": "user", "content": "second"}]
+
+
+@pytest.mark.parametrize("entry", _CHAT_ENTRY_POINTS)
+def test_every_chat_entry_point_drops_a_blank_inner_system_message_on_a_strict_server(
+    entry,
+) -> None:
+    handler, sent = _wire_payloads(_strict_alternation_handler)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "one"},
+        {"role": "system", "content": "  \n\t"},
+        {"role": "user", "content": "two"},
+    ]
+
+    _CHAT_ENTRY_POINTS[entry](_unprobed_client(handler), messages)
+
+    assert sent == [[{"role": "system", "content": "sys"}, {"role": "user", "content": "one\ntwo"}]]
+
+
+_SAME_ROLE_CONVOS = {
+    "two user turns": (
+        [{"role": "user", "content": "a"}, {"role": "user", "content": "b"}],
+        [{"role": "user", "content": "a\nb"}],
+    ),
+    "assistant first": (
+        [{"role": "assistant", "content": "x"}, {"role": "user", "content": "y"}],
+        [{"role": "user", "content": "Earlier assistant message: x\ny"}],
+    ),
+}
+
+
+@pytest.mark.parametrize("convo", _SAME_ROLE_CONVOS)
+@pytest.mark.parametrize("entry", _CHAT_ENTRY_POINTS)
+def test_every_chat_entry_point_reshapes_a_two_message_conversation(entry, convo) -> None:
+    handler, sent = _wire_payloads(_strict_alternation_handler)
+    messages, reshaped = _SAME_ROLE_CONVOS[convo]
+
+    _CHAT_ENTRY_POINTS[entry](_unprobed_client(handler), messages)
+
+    assert sent == [reshaped]

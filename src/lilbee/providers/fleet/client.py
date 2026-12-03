@@ -590,6 +590,33 @@ def _has_inner_system(messages: Sequence[Mapping[str, Any]]) -> bool:
     return False
 
 
+def _has_no_text(content: Any) -> bool:
+    """Whether a message's *content* holds no text: empty, blank, or only blank text parts."""
+    if isinstance(content, list):
+        return all(
+            isinstance(part, Mapping)
+            and part.get("type") == "text"
+            and not str(part.get("text") or "").strip()
+            for part in content
+        )
+    return not str(content or "").strip()
+
+
+def _without_blank_inner_system(
+    messages: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """*messages* less each system message after the first turn that holds no text."""
+    kept: list[Mapping[str, Any]] = []
+    seen_turn = False
+    for message in messages:
+        if message.get("role") != "system":
+            seen_turn = True
+        elif seen_turn and _has_no_text(message.get("content")):
+            continue
+        kept.append(message)
+    return kept
+
+
 def _with_note(message: Mapping[str, Any], note: str) -> dict[str, Any]:
     """*message* with *note* in front of its content."""
     folded = dict(message)
@@ -1213,8 +1240,11 @@ class LlamaServerClient:
         ``messages`` accepts both plain ``{role, content: str}`` and multipart
         ``content`` lists (vision image parts), so the vision path reuses this.
         ``timeout`` overrides the client default for either path, so a
-        caller-enforced deadline (vision OCR) ends the request itself.
+        caller-enforced deadline (vision OCR) ends the request itself. The
+        messages are reshaped as on every chat call (see
+        :meth:`_prepare_chat_messages`).
         """
+        messages = self._prepare_chat_messages(messages)
         self._refuse_past_window(messages, None)
         payload: dict[str, Any] = {
             "model": self._model,
@@ -1294,7 +1324,10 @@ class LlamaServerClient:
         llama-server stops generating for a closed stream. A passed *deadline_s*
         (total seconds, ``None`` for no limit) raises :class:`ChatDeadlineError`;
         a set *cancel*, or a close of this client, raises ``TaskCancelledError``.
+        The messages are reshaped as on every chat call (see
+        :meth:`_prepare_chat_messages`).
         """
+        messages = self._prepare_chat_messages(messages)
         self._refuse_past_window(messages, None)
         payload = {
             "model": self._model,
@@ -1659,8 +1692,12 @@ class LlamaServerClient:
         The need is detected once per server by :meth:`_ensure_alternation_probed`
         (a binary accept/reject of a representative tool exchange against the live
         template), then cached, so real requests are normalized up front rather
-        than failing and retrying.
+        than failing and retrying. A lone user message needs no reshape and sends no probe,
+        so a cancellable warm or OCR call never waits on one.
         """
+        if len(messages) == 1 and messages[0].get("role") == "user":
+            return messages
+        messages = _without_blank_inner_system(messages)
         self._ensure_alternation_probed()
         if self._needs_alternation:
             return to_alternating([dict(m) for m in messages])
