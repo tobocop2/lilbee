@@ -196,19 +196,24 @@ def _classify(raw: str, *, read_presets: bool) -> ProviderModelRef:
     return ProviderModelRef(raw=raw, provider=LOCAL_PROVIDER, name=raw)
 
 
+def _folded(name: str) -> str:
+    return name.lower().replace(" ", "-")
+
+
 def listing_contains(ref: ProviderModelRef, listed: Iterable[str]) -> bool:
     """True when *listed* holds the model *ref* names, matched by its full reference.
 
-    A listed entry matches by its canonical ref. A remote ref also matches the bare name
-    its server lists, after the server's own name convention (Ollama's ``:latest``).
+    Both sides fold case and turn spaces into dashes. A listed entry matches by its
+    canonical ref. A remote ref also matches the bare name its server lists, after the
+    server's own name convention (Ollama's ``:latest``).
     """
     entries = list(listed)
-    if canonical_ref(ref.raw) in {canonical_ref(entry) for entry in entries}:
+    if _folded(canonical_ref(ref.raw)) in {_folded(canonical_ref(entry)) for entry in entries}:
         return True
     if not ref.is_remote:
         return False
     spec = local_server_for_key(ref.provider)
-    return ref.name in {spec.normalize_name(e) if spec else e for e in entries}
+    return _folded(ref.name) in {_folded(spec.normalize_name(e) if spec else e) for e in entries}
 
 
 def default_first(refs: list[str], default_ref: str) -> list[str]:

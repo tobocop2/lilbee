@@ -58,6 +58,23 @@ class TestSharedCheck:
         assert listing_contains(ref, ["acme/embed-gguf/embed-Q4.gguf"]) is True
         assert listing_contains(ref, ["acme/embed-gguf/embed-Q8.gguf"]) is False
 
+    @pytest.mark.parametrize(
+        ("ref", "listed"),
+        [
+            ("ollama/Nomic-Embed:v1", "nomic-embed:v1"),
+            ("ollama/nomic-embed:v1", "Nomic-Embed:v1"),
+            ("ollama/nomic embed:v1", "nomic-embed:v1"),
+            ("ollama/nomic-embed:v1", "nomic embed:v1"),
+            ("acme/Embed-GGUF/Embed-Q4.gguf", "acme/embed-gguf/embed-q4.gguf"),
+        ],
+    )
+    def test_case_and_space_versus_dash_still_match(self, ref: str, listed: str) -> None:
+        assert listing_contains(parse_model_ref(ref), [listed]) is True
+
+    def test_folding_does_not_make_a_different_name_match(self) -> None:
+        ref = parse_model_ref("ollama/Nomic-Embed:v1")
+        assert listing_contains(ref, ["nomic-embed-2:v1"]) is False
+
     def test_an_empty_listing_holds_nothing(self) -> None:
         assert listing_contains(parse_model_ref(REMOTE), []) is False
 
@@ -137,6 +154,16 @@ class TestServerSelectionSite:
     def test_a_listed_remote_model_is_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._services(monkeypatch, ["embed:v1"])
         assert handlers._require_model_available(REMOTE) == REMOTE
+
+    def test_a_bare_ollama_name_is_accepted_for_its_latest_tagged_ref(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Listed ``nomic-embed-text`` now accepts ``ollama/nomic-embed-text:latest``."""
+        self._services(monkeypatch, ["nomic-embed-text"])
+        assert (
+            handlers._require_model_available("ollama/nomic-embed-text:latest")
+            == "ollama/nomic-embed-text:latest"
+        )
 
     def test_a_similar_local_model_does_not_make_the_remote_one_available(
         self, monkeypatch: pytest.MonkeyPatch
