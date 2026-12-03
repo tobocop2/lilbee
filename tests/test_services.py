@@ -304,6 +304,63 @@ class TestWatchPool:
         assert visible_at_attach == [False]
 
 
+class TestWatchBuilt:
+    """A built watcher hears every container the singleton slot is given, reset or not."""
+
+    @pytest.fixture()
+    def builds(self, monkeypatch):
+        from lilbee.app import services as services_mod
+        from tests.conftest import make_mock_services
+
+        built: list[object] = []
+
+        def build(config, **_kwargs):
+            built.append(make_mock_services())
+            return built[-1]
+
+        monkeypatch.setattr(services_mod, "build_services", build)
+        monkeypatch.setattr("lilbee.app.settings.reconcile_embedding_dim", lambda registry: None)
+        monkeypatch.setattr(cfg, "worker_pool_eager_start", False)
+        services_mod.set_services(None)
+        return built
+
+    def test_a_watcher_hears_the_first_build_and_the_build_after_a_reset(self, builds):
+        from lilbee.app.services import get_services, reset_services, watch_built
+
+        heard: list[int] = []
+        watch_built(lambda: heard.append(len(builds)))
+        get_services()
+        get_services()
+        reset_services()
+        get_services()
+
+        assert heard == [1, 2]
+
+    def test_the_same_watcher_twice_is_heard_once(self, builds):
+        from lilbee.app.services import get_services, watch_built
+
+        heard: list[int] = []
+
+        def on_built() -> None:
+            heard.append(1)
+
+        watch_built(on_built)
+        watch_built(on_built)
+        get_services()
+
+        assert heard == [1]
+
+    def test_the_container_is_visible_when_the_watcher_runs(self, builds):
+        from lilbee.app import services as services_mod
+        from lilbee.app.services import get_services, watch_built
+
+        seen: list[object] = []
+        watch_built(lambda: seen.append(services_mod.peek_services()))
+        built = get_services()
+
+        assert seen == [built]
+
+
 class TestEagerStartBranch:
     """``get_services`` warms the fleet when ``cfg.worker_pool_eager_start`` is set."""
 

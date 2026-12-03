@@ -19,6 +19,7 @@ from textual.binding import Binding, BindingType
 from textual.command import CommandPalette
 from textual.css.query import NoMatches
 from textual.filter import LineFilter
+from textual.message import Message
 from textual.notifications import SeverityLevel
 from textual.reactive import reactive
 from textual.screen import Screen
@@ -32,6 +33,7 @@ from lilbee.app.services import (
     follow_config_long_running,
     get_services,
     peek_services,
+    watch_built,
     watch_pool,
 )
 from lilbee.app.settings import (
@@ -58,7 +60,7 @@ from lilbee.cli.tui.engine_mark import engine_variables
 from lilbee.cli.tui.pick_order import PickOrder
 from lilbee.cli.tui.screens.analyze_report import start_analysis
 from lilbee.cli.tui.screens.command_palette import LilbeeCommandPalette
-from lilbee.cli.tui.thread_safe import call_from_thread
+from lilbee.cli.tui.thread_safe import call_from_thread, post_from_thread
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.drawer import first_direct_child
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
@@ -169,6 +171,10 @@ def _import_chat_stack() -> None:
 def get_views() -> dict[str, Callable[[], Screen]]:
     """Return the active view factories, derived from the nav view list."""
     return {name: _VIEW_FACTORIES[name] for name in msg.get_nav_views() if name in _VIEW_FACTORIES}
+
+
+class ServicesBuilt(Message):
+    """The services container was built; widgets that read its readiness repaint."""
 
 
 class LilbeeApp(App[None]):
@@ -558,6 +564,18 @@ class LilbeeApp(App[None]):
         The watch outlives a services reset, which builds a new provider.
         """
         watch_pool(on_spawning=self._on_worker_spawning, on_spawned=self._on_worker_spawned)
+        watch_built(self._on_services_built)
+
+    def _on_services_built(self) -> None:
+        """Ask the app to repaint the model bar; runs on whichever thread built the container."""
+        post_from_thread(self, ServicesBuilt())
+
+    def on_services_built(self, _message: ServicesBuilt) -> None:
+        """Repaint the Search toggle: a remote embedder reads ready only once services exist."""
+        from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
+
+        for toggle in self.screen.query(ChatModeToggle):
+            toggle.refresh_state()
 
     def _on_worker_spawning(self, role: WorkerRole) -> None:
         self.call_from_thread(self.task_bar.mark_role_spawning, role.value)

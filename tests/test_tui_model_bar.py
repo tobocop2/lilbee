@@ -623,6 +623,94 @@ class TestSearchReadinessOfARemoteEmbedder:
         assert ChatModeToggle()._embedding_ready() is False
 
 
+class _LazyBuildApp(_BarTestApp):
+    """A bar host wired as the real app is: a build of the services container repaints it."""
+
+    def on_mount(self) -> None:
+        self._wire_worker_pool_notifications()
+
+
+def _lazy_build(monkeypatch, listed: list[str]):
+    """Make the next ``get_services`` build a container whose provider lists *listed*."""
+    from lilbee.app import services as services_mod
+    from lilbee.core.config import cfg
+    from tests.conftest import make_mock_services
+
+    provider = MagicMock()
+    provider.list_models.return_value = listed
+    monkeypatch.setattr(
+        services_mod, "build_services", lambda config, **_kw: make_mock_services(provider=provider)
+    )
+    monkeypatch.setattr("lilbee.app.settings.reconcile_embedding_dim", lambda registry: None)
+    monkeypatch.setattr(cfg, "worker_pool_eager_start", False)
+    services_mod.set_services(None)
+
+
+@pytest.mark.parametrize("size", [(80, 24), (160, 40)])
+async def test_the_bar_repaints_search_ready_when_the_services_are_built(
+    monkeypatch, size
+) -> None:
+    """A remote embedder reads not ready with no container, then ready once one is built."""
+    from lilbee.app import services as services_mod
+    from lilbee.cli.tui import messages as msg
+    from lilbee.cli.tui.widgets.model_bar import ChatModePill, ChatModeToggle
+    from lilbee.core.config import cfg
+    from tests._async_wait import wait_until
+
+    monkeypatch.setattr(cfg, "embedding_model", "ollama/nomic-embed-text:latest")
+    _lazy_build(monkeypatch, ["nomic-embed-text:latest"])
+    app = _LazyBuildApp()
+    try:
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause()
+            toggle = app.query_one(ChatModeToggle)
+            search = toggle.query_one("#chat-mode-search", ChatModePill)
+            assert "-disabled" in toggle.classes
+            assert "-disabled" in search.classes
+            assert toggle.tooltip == msg.CHAT_MODE_TOGGLE_DISABLED_TOOLTIP
+
+            services_mod.get_services()
+            await wait_until(pilot, lambda: "-disabled" not in toggle.classes)
+
+            assert "-disabled" not in toggle.classes
+            assert "-disabled" not in search.classes
+            assert toggle.tooltip == msg.CHAT_MODE_TOGGLE_TOOLTIP
+    finally:
+        services_mod.set_services(None)
+
+
+async def test_search_is_accepted_after_the_services_are_built_lazily(monkeypatch) -> None:
+    """The Search flip that was refused with no container goes through once one is built."""
+    from lilbee.app import services as services_mod
+    from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
+    from lilbee.core.config import cfg
+    from lilbee.core.config.enums import ChatMode
+
+    monkeypatch.setattr(cfg, "embedding_model", "ollama/nomic-embed-text:latest")
+    monkeypatch.setattr(cfg, "chat_mode", ChatMode.CHAT.value)
+    _lazy_build(monkeypatch, ["nomic-embed-text:latest"])
+    app = _LazyBuildApp()
+    try:
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            toggle = app.query_one(ChatModeToggle)
+            with (
+                patch.object(app, "notify") as notify,
+                patch("lilbee.cli.tui.widgets.model_pick._open_catalog_for_key") as catalog,
+            ):
+                assert toggle.set_mode(ChatMode.SEARCH.value) is False
+                notify.assert_called_once()
+                catalog.assert_called_once()
+            services_mod.get_services()
+            with patch(
+                "lilbee.cli.tui.widgets.model_bar.apply_setting", return_value=True
+            ) as applied:
+                assert toggle.set_mode(ChatMode.SEARCH.value) is True
+            applied.assert_called_once_with(app, "chat_mode", ChatMode.SEARCH.value)
+    finally:
+        services_mod.set_services(None)
+
+
 async def test_search_refusal_routes_to_the_embedding_catalog() -> None:
     """Flipping to Search with no embedder lands somewhere actionable, not a dead toggle."""
     from textual.widgets import TabbedContent
