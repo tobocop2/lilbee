@@ -689,7 +689,8 @@ class TestNonStreamingCompletion:
         services_with_chat_model.provider.chat.assert_not_called()
 
     @pytest.mark.parametrize(
-        "url", ["http://127.0.0.1:9/x.png", "data:text/plain;base64,aGk=", "data:image/png;base64,%%"]
+        "url",
+        ["http://127.0.0.1:9/x.png", "data:text/plain;base64,aGk=", "data:image/png;base64,%%"],
     )
     async def test_image_the_server_cannot_read_is_a_400(
         self, services_with_chat_model, _auth_token, url

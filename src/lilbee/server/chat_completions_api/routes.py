@@ -161,14 +161,10 @@ async def chat_completions_endpoint(
         # (e.g. image content). Surface as 400 instead of a generic 500.
         return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
 
-    preflight = await _preflight_resolved_model(req)
+    preflight = await _preflight_and_admit(req)
     if isinstance(preflight, Response):
         return preflight
-    resolved_model = preflight
-    admitted = await _admit_images(req, resolved_model)
-    if isinstance(admitted, Response):
-        return admitted
-    req = admitted
+    resolved_model, req = preflight
 
     try:
         await acquire_chat_slot_or_busy(get_services().provider.max_concurrent_chats())
@@ -233,6 +229,19 @@ async def _preflight_resolved_model(req: CanonicalChatRequest) -> str | Response
         return _error_response(
             classified.http_status, classified.code, classified.message, headers=classified.headers
         )
+
+
+async def _preflight_and_admit(
+    req: CanonicalChatRequest,
+) -> tuple[str, CanonicalChatRequest] | Response:
+    """The resolved model and *req* as that model reads it, or the 4xx that stops the request."""
+    model = await _preflight_resolved_model(req)
+    if isinstance(model, Response):
+        return model
+    admitted = await _admit_images(req, model)
+    if isinstance(admitted, Response):
+        return admitted
+    return model, admitted
 
 
 async def _admit_images(req: CanonicalChatRequest, model: str) -> CanonicalChatRequest | Response:

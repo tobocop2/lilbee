@@ -248,7 +248,8 @@ def is_prompt_length_overflow(text: str) -> bool:
 # for window fitting; the engine's own count replaces it once the prompt is sent.
 IMAGE_TOKEN_ESTIMATE = 1024
 
-# Capability tag for image input. A local chat model reports it when its server runs a vision projector.
+# Capability tag for image input. A local chat model reports it when its server
+# runs a vision projector.
 VISION_CAPABILITY = "vision"
 
 # Human word per role for the not-configured error ("embedding model", not "embed model").

@@ -498,10 +498,8 @@ def _wire_content(msg: CanonicalMessage) -> str | list[dict[str, Any]]:
 
 
 def _translate_message(msg: CanonicalMessage) -> list[dict[str, Any]]:
-    text_parts = [b.text for b in msg.content if isinstance(b, TextBlock)]
     tool_uses = [b for b in msg.content if isinstance(b, ToolUseBlock)]
     tool_results = [b for b in msg.content if isinstance(b, ToolResultBlock)]
-    text = "".join(text_parts)
     content = _wire_content(msg)
 
     # One ``tool`` wire-message per result block; tool_call_id pairs it back to

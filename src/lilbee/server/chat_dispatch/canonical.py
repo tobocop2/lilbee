@@ -68,7 +68,7 @@ ContentBlock = TextBlock | ToolUseBlock | ToolResultBlock | ImageBlock
 def image_block(media_type: str | None, data: str | None) -> ImageBlock:
     """Build an :class:`ImageBlock`, or raise ``ValueError`` naming what is wrong with the image."""
     try:
-        kind = ImageMediaType(media_type)
+        kind = ImageMediaType(media_type or "")
     except ValueError:
         accepted = ", ".join(m.value for m in ImageMediaType)
         raise ValueError(
@@ -216,7 +216,7 @@ def strip_images(req: CanonicalChatRequest) -> CanonicalChatRequest:
     messages: list[CanonicalMessage] = []
     removed = 0
     for msg in req.messages:
-        kept = [b for b in msg.content if not isinstance(b, ImageBlock)]
+        kept: list[ContentBlock] = [b for b in msg.content if not isinstance(b, ImageBlock)]
         removed += len(msg.content) - len(kept)
         if kept or len(kept) == len(msg.content):
             messages.append(replace(msg, content=kept))

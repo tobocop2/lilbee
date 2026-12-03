@@ -226,7 +226,7 @@ def _block_messages(
 
 
 def _image_from_block(block: ImageBlockParam | UnknownBlockParam) -> ImageBlock:
-    """The image a user-turn block carries, or ``ValueError`` for a source the server will not read."""
+    """The image a user-turn block carries, or ``ValueError`` for a source it will not read."""
     source = block.source if isinstance(block, ImageBlockParam) else {}
     kind = source.get("type")
     if kind == "url":

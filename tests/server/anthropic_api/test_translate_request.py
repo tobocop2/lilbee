@@ -190,7 +190,10 @@ def test_assistant_image_block_is_dropped_and_counted():
         ({"type": "base64", "data": _PNG_DATA}, "media type None"),
         ({"type": "base64", "media_type": "image/tiff", "data": _PNG_DATA}, "image/tiff"),
         ({"type": "base64", "media_type": "text/plain", "data": _PNG_DATA}, "text/plain"),
-        ({"type": "base64", "media_type": "image/png", "data": "!!not base64!!"}, "not valid base64"),
+        (
+            {"type": "base64", "media_type": "image/png", "data": "!!not base64!!"},
+            "not valid base64",
+        ),
         ({"type": "base64", "media_type": "image/png", "data": ""}, "holds no data"),
     ],
 )
