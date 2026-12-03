@@ -459,6 +459,16 @@ def _find_mmproj_in_flat_dir(model_dir: Path) -> Path | None:
     return candidates[0] if candidates else None
 
 
+def find_repo_mmproj(model_path: Path) -> Path | None:
+    """The projector in the model-cache repository folder of *model_path*, or ``None``.
+
+    Only a cached blob has such a folder; a loose file or a model folder gets ``None``.
+    """
+    if model_path.is_dir():
+        return None
+    return _find_mmproj_in_hf_snapshots(model_path.parent)
+
+
 def find_mmproj_for_model(model_path: Path) -> Path:
     """Find the mmproj (CLIP projection) file for a vision model.
 

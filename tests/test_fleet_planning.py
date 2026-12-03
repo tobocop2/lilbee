@@ -6634,7 +6634,7 @@ class TestChatProjector:
             lambda _p: {"architecture": "llama"},
         )
         monkeypatch.setattr(cfg, "num_ctx", 4096)
-        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: mmproj)
+        monkeypatch.setattr(planning_mod, "chat_mmproj", lambda _r: mmproj)
         monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 4096)
         by_index = {0: FleetDevice("CUDA", 0, "gpu", 24 * _GB, 23 * _GB)}
         plan = InstancePlan(role=WorkerRole.CHAT, devices=(0,), tensor_split=())
@@ -6668,7 +6668,7 @@ class TestChatProjector:
             asked.append(ref)
             return Path("/m/mmproj.gguf")
 
-        monkeypatch.setattr(planning_mod, "vision_mmproj", _spy)
+        monkeypatch.setattr(planning_mod, "chat_mmproj", _spy)
         monkeypatch.setattr(
             "lilbee.providers.engine_params.resolve_model_path", lambda _r: tmp_path / "e.gguf"
         )
@@ -6684,7 +6684,7 @@ class TestChatProjector:
         mmproj = tmp_path / "mmproj.gguf"
         mmproj.write_bytes(b"y" * 500)
         monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
-        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: mmproj)
+        monkeypatch.setattr(planning_mod, "chat_mmproj", lambda _r: mmproj)
         assert planning_mod._role_weights_bytes(WorkerRole.CHAT, "ref") == 564
 
     def test_the_placement_peak_of_a_chat_model_carries_its_projector(self, monkeypatch) -> None:
@@ -6694,7 +6694,7 @@ class TestChatProjector:
         monkeypatch.setattr(
             "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
         )
-        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: Path("/m/mmproj.gguf"))
+        monkeypatch.setattr(planning_mod, "chat_mmproj", lambda _r: Path("/m/mmproj.gguf"))
         monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m: 1)
         monkeypatch.setattr(
             planning_mod, "_placement_estimate_ctx", lambda _r, _p, _m, *, engine: 100
@@ -6724,7 +6724,7 @@ class TestChatProjector:
         monkeypatch.setattr(
             "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
         )
-        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: mmproj)
+        monkeypatch.setattr(planning_mod, "chat_mmproj", lambda _r: mmproj)
         monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 16)
         seen: dict[str, object] = {}
 
@@ -6735,3 +6735,51 @@ class TestChatProjector:
         monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _est)
         planning_mod._estimate_role(WorkerRole.CHAT, "ref", slots=1, engine=LLAMA)
         assert seen["mmproj"] == mmproj
+
+    def test_a_text_model_beside_another_models_projector_gets_no_projector(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        text = tmp_path / "text-only-Q4.gguf"
+        text.write_bytes(b"x" * 64)
+        (tmp_path / "mmproj-OtherVision-F16.gguf").write_bytes(b"y" * 64)
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: text)
+        assert planning_mod.chat_mmproj("ref") is None
+        assert planning_mod._role_mmproj(WorkerRole.CHAT, "ref") is None
+
+    def test_a_chat_model_gets_the_projector_of_its_own_repository(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        repo = tmp_path / "models--org--repo"
+        (repo / "blobs").mkdir(parents=True)
+        snapshot = repo / "snapshots" / "abc"
+        snapshot.mkdir(parents=True)
+        blob = repo / "blobs" / "deadbeef"
+        blob.write_bytes(b"x" * 64)
+        projector = snapshot / "mmproj-F16.gguf"
+        projector.write_bytes(b"y" * 64)
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: blob)
+        assert planning_mod.chat_mmproj("ref") == projector
+
+    def test_a_model_folder_gets_no_chat_projector(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(
+            "lilbee.providers.engine_params.resolve_model_path", lambda _r: tmp_path
+        )
+        assert planning_mod.chat_mmproj("ref") is None
+
+    def test_an_unresolved_chat_model_gets_no_projector(self, monkeypatch) -> None:
+        def _missing(_ref):
+            raise KeyError("ref")
+
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", _missing)
+        assert planning_mod.chat_mmproj("ref") is None
+
+    @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
+    def test_embed_and_rerank_never_take_a_projector(self, role, monkeypatch) -> None:
+        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: Path("/m/mmproj.gguf"))
+        monkeypatch.setattr(planning_mod, "chat_mmproj", lambda _r: Path("/m/mmproj.gguf"))
+        assert planning_mod._role_mmproj(role, "ref") is None
+
+    def test_the_vision_role_keeps_its_own_projector_lookup(self, monkeypatch) -> None:
+        monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: Path("/m/v.gguf"))
+        monkeypatch.setattr(planning_mod, "chat_mmproj", lambda _r: Path("/m/c.gguf"))
+        assert planning_mod._role_mmproj(WorkerRole.VISION, "ref") == Path("/m/v.gguf")
