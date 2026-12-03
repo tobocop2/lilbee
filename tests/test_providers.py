@@ -581,12 +581,9 @@ class TestRoutingProvider:
         mock_llama.embed.assert_called_once()
         mock_sdk.embed.assert_not_called()
 
-    def test_list_models_native_only_when_sdk_unavailable(self) -> None:
+    @mock.patch("lilbee.providers.fleet.provider.installed_model_refs", return_value=["local.gguf"])
+    def test_list_models_native_only_when_sdk_unavailable(self, _refs: mock.MagicMock) -> None:
         rp = self._make_provider()
-
-        mock_llama = mock.MagicMock()
-        mock_llama.list_models.return_value = ["local.gguf"]
-        rp._local = mock_llama
 
         mock_sdk = mock.MagicMock()
         mock_sdk.available.return_value = False
@@ -596,13 +593,10 @@ class TestRoutingProvider:
         assert result == ["local.gguf"]
         mock_sdk.list_models.assert_not_called()
 
-    def test_list_models_union_when_both_available(self) -> None:
+    @mock.patch("lilbee.providers.fleet.provider.installed_model_refs", return_value=["local.gguf"])
+    def test_list_models_union_when_both_available(self, _refs: mock.MagicMock) -> None:
         """Native and remote listings are merged when the SDK backend is installed."""
         rp = self._make_provider()
-
-        mock_llama = mock.MagicMock()
-        mock_llama.list_models.return_value = ["local.gguf"]
-        rp._local = mock_llama
 
         mock_sdk = mock.MagicMock()
         mock_sdk.available.return_value = True
@@ -612,13 +606,10 @@ class TestRoutingProvider:
         result = rp.list_models()
         assert result == ["local.gguf", "ollama/qwen3:8b"]
 
-    def test_list_models_remote_error_returns_native_only(self) -> None:
+    @mock.patch("lilbee.providers.fleet.provider.installed_model_refs", return_value=["local.gguf"])
+    def test_list_models_remote_error_returns_native_only(self, _refs: mock.MagicMock) -> None:
         """A failing SDK backend doesn't mask the native registry listing."""
         rp = self._make_provider()
-
-        mock_llama = mock.MagicMock()
-        mock_llama.list_models.return_value = ["local.gguf"]
-        rp._local = mock_llama
 
         mock_sdk = mock.MagicMock()
         mock_sdk.available.return_value = True
@@ -4464,3 +4455,120 @@ class TestListingEntries:
         from lilbee.providers.local_servers import listing_entries
 
         assert listing_entries({}, "models", "name") == []
+
+
+class TestRoutingModelListBuildsNoEngine:
+    """The routing model list reads the registry; it never builds the local engine."""
+
+    def test_list_models_builds_no_local_engine(self) -> None:
+        from lilbee.providers.routing_provider import RoutingProvider
+
+        rp = RoutingProvider()
+        sdk = mock.MagicMock()
+        sdk.available.return_value = False
+        rp._sdk_provider = sdk
+        with (
+            mock.patch(
+                "lilbee.providers.fleet.provider.FleetProvider",
+                side_effect=AssertionError("local engine built"),
+            ),
+            mock.patch(
+                "lilbee.providers.fleet.provider.installed_model_refs",
+                return_value=["org/embed.gguf"],
+            ),
+        ):
+            result = rp.list_models()
+        assert result == ["org/embed.gguf"]
+        assert rp._local is None
+
+    @pytest.mark.parametrize(
+        ("model", "expected"),
+        [("org/embed.gguf", True), ("org/other.gguf", False), ("ollama/missing:v1", False)],
+    )
+    def test_availability_check_builds_no_local_engine(self, model: str, expected: bool) -> None:
+        from lilbee.providers.routing_provider import RoutingProvider
+        from lilbee.retrieval.embedder import is_model_available
+
+        rp = RoutingProvider()
+        sdk = mock.MagicMock()
+        sdk.available.return_value = False
+        rp._sdk_provider = sdk
+        with (
+            mock.patch(
+                "lilbee.providers.fleet.provider.FleetProvider",
+                side_effect=AssertionError("local engine built"),
+            ),
+            mock.patch(
+                "lilbee.providers.fleet.provider.installed_model_refs",
+                return_value=["org/embed.gguf"],
+            ),
+            mock.patch(
+                "lilbee.retrieval.embedder.is_model_installed",
+                side_effect=lambda ref: ref == "org/embed.gguf",
+            ),
+        ):
+            assert is_model_available(model, rp) is expected
+        assert rp._local is None
+
+    def test_list_models_lists_the_registry_without_the_local_engine(self) -> None:
+        from lilbee.app.services import set_services
+        from lilbee.providers.routing_provider import RoutingProvider
+
+        first, second = mock.MagicMock(), mock.MagicMock()
+        first.ref, second.ref = "z/repo/b.gguf", "a/repo/a.gguf"
+        services = mock.MagicMock()
+        services.registry.list_installed.return_value = [first, second]
+        set_services(services)
+        rp = RoutingProvider()
+        sdk = mock.MagicMock()
+        sdk.available.return_value = False
+        rp._sdk_provider = sdk
+        with mock.patch(
+            "lilbee.providers.fleet.provider.FleetProvider",
+            side_effect=AssertionError("local engine built"),
+        ):
+            assert rp.list_models() == ["a/repo/a.gguf", "z/repo/b.gguf"]
+        assert rp._local is None
+
+    def test_list_models_keeps_the_sdk_models_when_the_registry_read_fails(self) -> None:
+        from lilbee.providers.routing_provider import RoutingProvider
+
+        rp = RoutingProvider()
+        sdk = mock.MagicMock()
+        sdk.available.return_value = True
+        sdk.list_models.return_value = ["ollama/qwen3:8b"]
+        rp._sdk_provider = sdk
+        with (
+            mock.patch(
+                "lilbee.providers.fleet.provider.FleetProvider",
+                side_effect=AssertionError("local engine built"),
+            ),
+            mock.patch(
+                "lilbee.providers.fleet.provider.installed_model_refs",
+                side_effect=OSError("registry unreadable"),
+            ),
+        ):
+            assert rp.list_models() == ["ollama/qwen3:8b"]
+        assert rp._local is None
+
+    def test_a_local_chat_model_still_builds_the_engine_on_first_use(self) -> None:
+        from lilbee.providers.routing_provider import RoutingProvider
+
+        cfg.chat_model = "org/Local-GGUF/chat.gguf"
+        rp = RoutingProvider()
+        sdk = mock.MagicMock()
+        sdk.available.return_value = False
+        rp._sdk_provider = sdk
+        engine = mock.MagicMock()
+        engine.count_chat_text_tokens.return_value = 7
+        with (
+            mock.patch("lilbee.providers.fleet.provider.installed_model_refs", return_value=[]),
+            mock.patch(
+                "lilbee.providers.fleet.provider.FleetProvider", return_value=engine
+            ) as built,
+        ):
+            rp.list_models()
+            assert built.call_count == 0
+            assert rp.count_chat_text_tokens("hello") == 7
+        assert built.call_count == 1
+        assert rp._local is engine

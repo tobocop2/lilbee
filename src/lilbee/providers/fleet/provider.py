@@ -215,6 +215,13 @@ _answered_replicas: contextvars.ContextVar[list[LlamaServerClient] | None] = con
 )
 
 
+def installed_model_refs() -> list[str]:
+    """The refs of the installed models, sorted; reads the registry and builds no engine."""
+    from lilbee.app.services import get_services
+
+    return sorted(m.ref for m in get_services().registry.list_installed())
+
+
 def _read_logging_errors(read: Callable[[], None], role: WorkerRole) -> None:
     """Run a memory report *read*; log an error, which no caller waits to see."""
     try:
@@ -3371,10 +3378,7 @@ class FleetProvider:
 
     def list_models(self) -> list[str]:
         """List installed models from the registry."""
-        from lilbee.app.services import get_services
-
-        registry = get_services().registry
-        return sorted(m.ref for m in registry.list_installed())
+        return installed_model_refs()
 
     def list_chat_models(self, provider: str) -> list[str]:
         """The local engine has no frontier-provider catalog; always ``[]``."""

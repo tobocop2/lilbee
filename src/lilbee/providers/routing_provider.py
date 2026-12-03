@@ -284,11 +284,14 @@ class RoutingProvider(LLMProvider):
         """Return the union of native and SDK-visible models.
 
         Both halves are wrapped so an unreachable remote backend or a
-        missing native registry does not mask the other.
+        missing native registry does not mask the other. The native half reads
+        the registry and builds no local engine.
         """
+        from lilbee.providers.fleet.provider import installed_model_refs
+
         native: set[str] = set()
         with contextlib.suppress(Exception):
-            native = set(self._get_local().list_models())
+            native = set(installed_model_refs())
         sdk = self._get_sdk_provider()
         if not sdk.available():
             return sorted(native)
