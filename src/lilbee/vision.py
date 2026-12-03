@@ -28,12 +28,16 @@ def resolve_ocr_prompt(model_ref: str) -> str:
     return OCR_PROMPT
 
 
-def _png_to_data_url(png_bytes: bytes) -> str:
-    """Convert raw PNG bytes to a base64 data URL for OpenAI-compatible messages."""
+def image_part(media_type: str, b64: str) -> dict:
+    """The OpenAI-compatible ``image_url`` content part for base64 image data."""
+    return {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{b64}"}}
+
+
+def _png_part(png_bytes: bytes) -> dict:
+    """The content part for raw PNG bytes."""
     import base64
 
-    b64 = base64.b64encode(png_bytes).decode("ascii")
-    return f"data:image/png;base64,{b64}"
+    return image_part("image/png", base64.b64encode(png_bytes).decode("ascii"))
 
 
 def build_vision_messages(prompt: str, png_bytes: bytes) -> list[dict]:
@@ -45,7 +49,7 @@ def build_vision_messages(prompt: str, png_bytes: bytes) -> list[dict]:
         {
             "role": "user",
             "content": [
-                {"type": "image_url", "image_url": {"url": _png_to_data_url(png_bytes)}},
+                _png_part(png_bytes),
                 {"type": "text", "text": prompt},
             ],
         }

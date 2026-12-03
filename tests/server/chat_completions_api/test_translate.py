@@ -30,6 +30,8 @@ from lilbee.server.chat_dispatch.canonical import (
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
+    ImageBlock,
+    ImageMediaType,
     MessageDelta,
     MessageStart,
     MessageStop,
@@ -143,7 +145,7 @@ class TestCompletionsToCanonicalRequest:
         )
         assert req.system == "be terse\n\nno apologies"
 
-    def test_image_part_in_user_message_is_dropped_and_counted(self) -> None:
+    def test_image_part_in_user_message_is_kept_in_order(self) -> None:
         req = _translate(
             {
                 "model": "m",
@@ -161,8 +163,72 @@ class TestCompletionsToCanonicalRequest:
                 ],
             }
         )
+        assert req.dropped_images == 0
+        assert req.messages[0].content == [
+            TextBlock(text="describe"),
+            ImageBlock(media_type=ImageMediaType.PNG, data="aGVsbG8="),
+        ]
+
+    @pytest.mark.parametrize("role", ["assistant", "tool"])
+    def test_image_part_outside_a_user_turn_is_dropped_and_counted(self, role: str) -> None:
+        message = {
+            "role": role,
+            "content": [
+                {"type": "text", "text": "x"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}},
+            ],
+        }
+        if role == "tool":
+            message["tool_call_id"] = "c1"
+        req = _translate({"model": "m", "messages": [{"role": "user", "content": "hi"}, message]})
         assert req.dropped_images == 1
-        assert req.messages[0].content == [TextBlock(text="describe")]
+        assert not any(isinstance(b, ImageBlock) for m in req.messages for b in m.content)
+
+    @pytest.mark.parametrize(
+        ("url", "message"),
+        [
+            ("http://127.0.0.1:9/x.png", "not a base64 data URL"),
+            ("https://example.com/" + "a" * 80, r"aaaa\.\.\.'"),
+            ("data:image/png,aGVsbG8=", "not a base64 data URL"),
+            ("data:text/plain;base64,aGk=", "text/plain"),
+            ("data:image/png;base64,!!not base64!!", "not valid base64"),
+            ("data:image/png;base64,", "holds no data"),
+        ],
+    )
+    def test_user_image_the_server_cannot_read_is_refused(self, url: str, message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            _translate(
+                {
+                    "model": "m",
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [{"type": "image_url", "image_url": {"url": url}}],
+                        }
+                    ],
+                }
+            )
+
+    @pytest.mark.parametrize(
+        ("length", "echoed"), [(48, "whole"), (49, "cut")], ids=["at-the-limit", "past-the-limit"]
+    )
+    def test_a_long_image_url_is_echoed_up_to_48_characters(self, length: int, echoed: str) -> None:
+        url = "http://h/" + "a" * (length - len("http://h/"))
+        assert len(url) == length
+        with pytest.raises(ValueError) as exc_info:
+            _translate(
+                {
+                    "model": "m",
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [{"type": "image_url", "image_url": {"url": url}}],
+                        }
+                    ],
+                }
+            )
+        shown = url if echoed == "whole" else url[:48] + "..."
+        assert f"Image URL {shown!r} is not a base64 data URL." in str(exc_info.value)
 
     def test_image_part_in_system_message_is_dropped_and_counted(self) -> None:
         req = _translate(
@@ -185,25 +251,6 @@ class TestCompletionsToCanonicalRequest:
         )
         assert req.dropped_images == 1
         assert req.system == "you are terse"
-
-    def test_image_only_request_raises_naming_the_cause(self) -> None:
-        with pytest.raises(ValueError, match="holds only image content"):
-            _translate(
-                {
-                    "model": "m",
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": [
-                                {
-                                    "type": "image_url",
-                                    "image_url": {"url": "data:image/png;base64,aGVsbG8="},
-                                },
-                            ],
-                        }
-                    ],
-                }
-            )
 
     def test_tool_message_without_tool_call_id_is_rejected(self) -> None:
         # An empty id produced a tool result no tool call can pair with, so the

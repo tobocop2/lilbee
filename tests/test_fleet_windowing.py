@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE
 from lilbee.providers.fleet.windowing import (
     WindowResult,
     _message_tokens,
@@ -415,3 +416,55 @@ def test_window_system_only_reports_its_messages_size_and_no_drops() -> None:
         _message_tokens(_SYS) + _message_tokens(_NOTE) + _tools_tokens(tools),
         0,
     )
+
+
+def _image_message(b64_chars: int) -> dict:
+    url = "data:image/png;base64," + "A" * b64_chars
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "abc"},
+            {"type": "image_url", "image_url": {"url": url}},
+        ],
+    }
+
+
+def test_an_image_part_costs_the_fixed_estimate_whatever_its_bytes() -> None:
+    small = _message_tokens(_image_message(10))
+    big = _message_tokens(_image_message(3_000_000))
+    assert small == big
+    assert (
+        big
+        == CHAT_MESSAGE_OVERHEAD_TOKENS
+        + estimate_tokens(json.dumps({"type": "text", "text": "abc"}))
+        + IMAGE_TOKEN_ESTIMATE
+    )
+
+
+def test_a_turn_holding_a_large_image_fits_a_small_budget() -> None:
+    result = window_messages([_SYS, _image_message(3_000_000)], None, 8000)
+    assert result.fits is True
+
+
+def test_a_list_content_without_an_image_counts_as_one_json_text() -> None:
+    content = [{"type": "text", "text": "abc"}, {"type": "text", "text": "def"}]
+    assert _message_tokens({"role": "user", "content": content}) == (
+        CHAT_MESSAGE_OVERHEAD_TOKENS + estimate_tokens(json.dumps(content))
+    )
+
+
+def test_a_message_costs_its_overhead_beside_its_content_and_tool_calls() -> None:
+    calls = [{"id": "c", "function": {"name": "f", "arguments": "{}"}}]
+    message = {"role": "assistant", "content": "hello there", "tool_calls": calls}
+    expected = (
+        CHAT_MESSAGE_OVERHEAD_TOKENS
+        + estimate_tokens("hello there")
+        + estimate_tokens(json.dumps(calls))
+    )
+    assert _message_tokens(message) == expected
+
+
+def test_an_image_costs_tokens_and_overflows_a_budget_below_the_estimate() -> None:
+    assert IMAGE_TOKEN_ESTIMATE > 0
+    result = window_messages([_SYS, _image_message(10)], None, IMAGE_TOKEN_ESTIMATE - 1)
+    assert result.fits is False

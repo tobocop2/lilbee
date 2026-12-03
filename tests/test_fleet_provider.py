@@ -3739,6 +3739,75 @@ def test_get_capabilities_of_a_chat_model_is_completion_only(monkeypatch, ref) -
     assert FleetProvider().get_capabilities(ref) == ["completion"]
 
 
+class TestChatVisionCapability:
+    """The ``vision`` tag comes from the chat server's launch, not the model file."""
+
+    _REF = "org/repo/v.gguf"
+
+    @staticmethod
+    def _provider(monkeypatch, argv: list[str] | None, ensured: list[bool]):
+        monkeypatch.setattr("lilbee.catalog.is_rerank_ref", lambda _m: False)
+        monkeypatch.setattr(cfg, "chat_model", TestChatVisionCapability._REF)
+        provider = FleetProvider()
+        monkeypatch.setattr(provider, "_ensure_fleet", lambda **_k: ensured.append(True) or True)
+        launches = () if argv is None else (SimpleNamespace(argv=argv),)
+        monkeypatch.setattr(provider, "_role_launches", lambda _role: launches)
+        return provider
+
+    def test_a_projector_in_the_launch_reports_vision(self, monkeypatch) -> None:
+        ensured: list[bool] = []
+        provider = self._provider(monkeypatch, ["llama-server", "--mmproj", "/m/p.gguf"], ensured)
+        assert provider.get_capabilities(self._REF) == ["completion", "vision"]
+        assert ensured == [True]
+
+    def test_a_launch_without_the_flag_reports_completion_only(self, monkeypatch) -> None:
+        provider = self._provider(monkeypatch, ["llama-server", "--ctx-size", "4096"], [])
+        assert provider.get_capabilities(self._REF) == ["completion"]
+
+    def test_a_fleet_with_no_chat_launch_reports_completion_only(self, monkeypatch) -> None:
+        provider = self._provider(monkeypatch, None, [])
+        assert provider.get_capabilities(self._REF) == ["completion"]
+
+    def test_a_model_other_than_the_configured_chat_model_starts_nothing(self, monkeypatch) -> None:
+        ensured: list[bool] = []
+        provider = self._provider(monkeypatch, ["--mmproj", "p"], ensured)
+        assert provider.get_capabilities("org/repo/other.gguf") == ["completion"]
+        assert ensured == []
+
+    def test_an_empty_model_name_starts_nothing(self, monkeypatch) -> None:
+        ensured: list[bool] = []
+        provider = self._provider(monkeypatch, ["--mmproj", "p"], ensured)
+        assert provider.get_capabilities("") == ["completion"]
+        assert ensured == []
+
+    def test_vision_is_read_from_the_chat_launch_alone(self, monkeypatch) -> None:
+        provider = self._provider(monkeypatch, None, [])
+        by_role = {
+            WorkerRole.CHAT: (SimpleNamespace(argv=["llama-server", "--mmproj", "p"]),),
+            WorkerRole.VISION: (SimpleNamespace(argv=["llama-server"]),),
+        }
+        monkeypatch.setattr(provider, "_role_launches", lambda role: by_role.get(role, ()))
+        assert provider.get_capabilities(self._REF) == ["completion", "vision"]
+
+    def test_a_projector_on_another_role_does_not_make_chat_vision(self, monkeypatch) -> None:
+        provider = self._provider(monkeypatch, None, [])
+        by_role = {
+            WorkerRole.CHAT: (SimpleNamespace(argv=["llama-server"]),),
+            WorkerRole.VISION: (SimpleNamespace(argv=["llama-server", "--mmproj", "p"]),),
+        }
+        monkeypatch.setattr(provider, "_role_launches", lambda role: by_role.get(role, ()))
+        assert provider.get_capabilities(self._REF) == ["completion"]
+
+    def test_a_rerank_model_reports_rerank_and_no_vision(self, monkeypatch) -> None:
+        ensured: list[bool] = []
+        provider = self._provider(monkeypatch, ["--mmproj", "p"], ensured)
+        asked: list[str] = []
+        monkeypatch.setattr("lilbee.catalog.is_rerank_ref", lambda m: asked.append(m) or True)
+        assert provider.get_capabilities(self._REF) == ["rerank"]
+        assert asked == [self._REF]
+        assert ensured == []
+
+
 _TOOL_AWARE_TEMPLATE = "{% if tools %}{{ tool_calls }}{% endif %}"
 _PLAIN_TEMPLATE = "{% for m in messages %}{{ m.content }}{% endfor %}"
 

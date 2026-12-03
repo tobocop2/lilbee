@@ -56,6 +56,7 @@ from lilbee.server.chat_dispatch.concurrency import (
     acquire_chat_slot_or_busy,
 )
 from lilbee.server.chat_dispatch.dispatch import (
+    admit_images,
     dispatch_chat_stream,
     preflight_chat_request,
 )
@@ -157,13 +158,13 @@ async def chat_completions_endpoint(
         req = completions_to_canonical_request(data, mode=mode)
     except ValueError as exc:
         # Request shape is wire-valid but carries something we can't translate
-        # (e.g. image content). Surface as 400 instead of a generic 500.
+        # (e.g. an image URL). Surface as 400 instead of a generic 500.
         return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
 
-    preflight = await _preflight_resolved_model(req)
+    preflight = await _preflight_and_admit(req)
     if isinstance(preflight, Response):
         return preflight
-    resolved_model = preflight
+    resolved_model, req = preflight
 
     try:
         await acquire_chat_slot_or_busy(get_services().provider.max_concurrent_chats())
@@ -224,6 +225,35 @@ async def _preflight_resolved_model(req: CanonicalChatRequest) -> str | Response
         if classified is None:
             # Mirror _run_non_stream: an unclassified failure still rides the
             # OpenAI error envelope, not a bare framework 500.
+            return _internal_error_response()
+        return _error_response(
+            classified.http_status, classified.code, classified.message, headers=classified.headers
+        )
+
+
+async def _preflight_and_admit(
+    req: CanonicalChatRequest,
+) -> tuple[str, CanonicalChatRequest] | Response:
+    """The resolved model and *req* as that model reads it, or the 4xx that stops the request."""
+    model = await _preflight_resolved_model(req)
+    if isinstance(model, Response):
+        return model
+    admitted = await _admit_images(req, model)
+    if isinstance(admitted, Response):
+        return admitted
+    return model, admitted
+
+
+async def _admit_images(req: CanonicalChatRequest, model: str) -> CanonicalChatRequest | Response:
+    """Drop the images *model* cannot read from *req*, or answer the 4xx when nothing is left.
+
+    Runs in a thread: the capability check can start the engine fleet.
+    """
+    try:
+        return await asyncio.to_thread(admit_images, req, model)
+    except Exception as exc:
+        classified = classify_provider_error(exc)
+        if classified is None:
             return _internal_error_response()
         return _error_response(
             classified.http_status, classified.code, classified.message, headers=classified.headers

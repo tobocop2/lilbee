@@ -411,7 +411,7 @@ class SdkLLMProvider(LLMProvider):
     def get_capabilities(self, model: str) -> list[str]:
         """Return capability tags from ``show_model`` output, or ``[]``.
 
-        The ``vision`` tag is left out: chat drops every image part.
+        The ``vision`` tag is left out: remote models do not get images.
         """
         info = self.show_model(model)
         if info is None:

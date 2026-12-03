@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS
+from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE
 
 _SYSTEM_ROLE = "system"
 _TOOL_ROLE = "tool"
@@ -24,6 +24,23 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / _CHARS_PER_TOKEN)
 
 
+def _is_image_part(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") == "image_url"
+
+
+def _list_content_tokens(content: list[Any]) -> int:
+    """Tokens of a multipart content: an image costs a fixed amount, never its bytes.
+
+    A list with no image is counted as one JSON text, as it was before images.
+    """
+    if not any(_is_image_part(part) for part in content):
+        return estimate_tokens(json.dumps(content))
+    return sum(
+        IMAGE_TOKEN_ESTIMATE if _is_image_part(part) else estimate_tokens(json.dumps(part))
+        for part in content
+    )
+
+
 def _message_tokens(message: dict[str, Any]) -> int:
     """Estimated tokens a wire message contributes (content + tool-call JSON + overhead)."""
     total = CHAT_MESSAGE_OVERHEAD_TOKENS
@@ -31,7 +48,7 @@ def _message_tokens(message: dict[str, Any]) -> int:
     if isinstance(content, str):
         total += estimate_tokens(content)
     elif content:
-        total += estimate_tokens(json.dumps(content))
+        total += _list_content_tokens(content)
     tool_calls = message.get("tool_calls")
     if tool_calls:
         total += estimate_tokens(json.dumps(tool_calls))

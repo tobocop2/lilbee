@@ -19,10 +19,18 @@ from lilbee.server.anthropic_api.translate import (
 )
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
+    ImageBlock,
+    ImageMediaType,
     TextBlock,
     ToolResultBlock,
     ToolUseBlock,
 )
+
+_PNG_DATA = "aGVsbG8="
+_PNG_BLOCK = {
+    "type": "image",
+    "source": {"type": "base64", "media_type": "image/png", "data": _PNG_DATA},
+}
 
 
 def _request(**overrides) -> MessagesRequest:
@@ -134,33 +142,80 @@ def test_tool_choice_tool_without_name_raises():
         messages_to_canonical_request(_request(tool_choice={"type": "tool"}))
 
 
-def test_image_block_is_dropped_and_counted():
+def test_user_image_block_is_kept_in_order():
     req = messages_to_canonical_request(
         _request(
             messages=[
                 {
                     "role": "user",
-                    "content": [
-                        {"type": "image", "source": {"type": "base64", "data": "x"}},
-                        {"type": "text", "text": "what is this"},
-                    ],
+                    "content": [_PNG_BLOCK, {"type": "text", "text": "what is this"}],
                 }
             ]
         )
     )
+    assert req.dropped_images == 0
+    assert req.messages[0].content == [
+        ImageBlock(media_type=ImageMediaType.PNG, data=_PNG_DATA),
+        TextBlock(text="what is this"),
+    ]
+
+
+def test_image_only_user_turn_translates():
+    req = messages_to_canonical_request(
+        _request(messages=[{"role": "user", "content": [_PNG_BLOCK]}])
+    )
+    assert req.messages[0].content == [ImageBlock(media_type=ImageMediaType.PNG, data=_PNG_DATA)]
+
+
+def test_assistant_image_block_is_dropped_and_counted():
+    req = messages_to_canonical_request(
+        _request(
+            messages=[
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": [_PNG_BLOCK, {"type": "text", "text": "ok"}]},
+                {"role": "user", "content": "and?"},
+            ]
+        )
+    )
     assert req.dropped_images == 1
-    assert req.messages[0].content == [TextBlock(text="what is this")]
+    assert req.messages[1].content == [TextBlock(text="ok")]
 
 
-def test_image_only_request_raises_naming_the_cause():
-    with pytest.raises(ValueError, match="holds only image content"):
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ({"type": "url", "url": "http://127.0.0.1:9/x.png"}, "given as a URL"),
+        ({"data": "aGVsbG8="}, "source type None"),
+        ({"type": "base64", "data": _PNG_DATA}, "media type None"),
+        ({"type": "base64", "media_type": "image/tiff", "data": _PNG_DATA}, "image/tiff"),
+        ({"type": "base64", "media_type": "text/plain", "data": _PNG_DATA}, "text/plain"),
+        (
+            {"type": "base64", "media_type": "image/png", "data": "!!not base64!!"},
+            "not valid base64",
+        ),
+        ({"type": "base64", "media_type": "image/png", "data": ""}, "holds no data"),
+    ],
+)
+def test_user_image_the_server_cannot_read_is_refused(source, message):
+    with pytest.raises(ValueError, match=message):
         messages_to_canonical_request(
             _request(
                 messages=[
                     {
                         "role": "user",
-                        "content": [{"type": "image", "source": {"type": "base64", "data": "x"}}],
+                        "content": [{"type": "image", "source": source}],
                     }
+                ]
+            )
+        )
+
+
+def test_user_image_with_a_source_that_did_not_validate_is_refused():
+    with pytest.raises(ValueError, match="source type None"):
+        messages_to_canonical_request(
+            _request(
+                messages=[
+                    {"role": "user", "content": [{"type": "image", "source": None}]},
                 ]
             )
         )
@@ -259,40 +314,24 @@ def test_tool_result_image_is_dropped_and_counted():
     assert result.content == [TextBlock(text="page text")]
 
 
-def test_tool_result_with_only_an_image_raises_naming_the_cause():
-    with pytest.raises(ValueError, match="holds only image content"):
-        messages_to_canonical_request(
-            _request(
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": "t1",
-                                "content": [{"type": "image", "source": {"data": "x"}}],
-                            }
-                        ],
-                    }
-                ]
-            )
-        )
-
-
-def test_image_beside_a_system_prompt_is_not_image_only():
+def test_tool_result_with_only_an_image_translates_with_the_image_counted():
     req = messages_to_canonical_request(
         _request(
-            system="be terse",
             messages=[
                 {
                     "role": "user",
-                    "content": [{"type": "image", "source": {"type": "base64", "data": "x"}}],
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "t1",
+                            "content": [{"type": "image", "source": {"data": "x"}}],
+                        }
+                    ],
                 }
-            ],
+            ]
         )
     )
     assert req.dropped_images == 1
-    assert req.system == "be terse"
 
 
 def test_mid_conversation_system_message_becomes_system_reminder_user_turn():
@@ -460,7 +499,7 @@ def test_reasoning_off_reaches_the_counted_prompt():
     assert counted.think is False
 
 
-def test_image_beside_a_tool_call_is_not_image_only():
+def test_user_image_after_a_tool_call_is_kept():
     req = messages_to_canonical_request(
         _request(
             messages=[
@@ -468,11 +507,38 @@ def test_image_beside_a_tool_call_is_not_image_only():
                     "role": "assistant",
                     "content": [{"type": "tool_use", "id": "t1", "name": "read", "input": {}}],
                 },
+                {"role": "user", "content": [_PNG_BLOCK]},
+            ]
+        )
+    )
+    assert req.dropped_images == 0
+    assert req.messages[1].content == [ImageBlock(media_type=ImageMediaType.PNG, data=_PNG_DATA)]
+
+
+def test_images_outside_user_turns_and_in_tool_results_are_all_counted():
+    req = messages_to_canonical_request(
+        _request(
+            messages=[
+                {"role": "user", "content": "hi"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        _PNG_BLOCK,
+                        _PNG_BLOCK,
+                        {"type": "tool_use", "id": "t1", "name": "ls", "input": {}},
+                    ],
+                },
                 {
                     "role": "user",
-                    "content": [{"type": "image", "source": {"type": "base64", "data": "x"}}],
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "t1",
+                            "content": [_PNG_BLOCK, _PNG_BLOCK, _PNG_BLOCK],
+                        }
+                    ],
                 },
             ]
         )
     )
-    assert req.dropped_images == 1
+    assert req.dropped_images == 5

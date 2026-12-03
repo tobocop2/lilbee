@@ -29,6 +29,7 @@ from lilbee.server.chat_dispatch.canonical import (
     IMAGES_ONLY_MESSAGE,
 )
 from lilbee.server.chat_dispatch.concurrency import ChatSlotGuard, chat_gate
+from lilbee.server.provider_status import UNAVAILABLE_RETRY_AFTER_SECONDS
 
 INSTALLED_REF = "vendor/Model-GGUF/model-Q4.gguf"
 _IMAGE_AND_TEXT_MESSAGE = {
@@ -635,24 +636,107 @@ class TestNonStreamingCompletion:
         message = resp.json()["error"]["message"]
         assert message == IMAGES_ONLY_MESSAGE
         assert "projector" in message
-        assert "vision role" in message
         assert "cannot pass images" not in message
 
-    async def test_image_to_a_vision_tagged_model_is_dropped_and_reported(
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_image_to_a_vision_model_reaches_it_with_no_dropped_header(
+        self, services_with_chat_model, _auth_token, stream
+    ):
+        provider = services_with_chat_model.provider
+        provider.get_capabilities.return_value = ["completion", "vision"]
+        if stream:
+            provider.chat.return_value = FakeProviderStream(["he", "llo"])
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=_h(),
+                json={
+                    "model": INSTALLED_REF,
+                    "stream": stream,
+                    "messages": [_IMAGE_AND_TEXT_MESSAGE],
+                },
+            )
+        assert resp.status_code == 200
+        assert IMAGES_DROPPED_HEADER.lower() not in resp.headers
+        sent = provider.chat.call_args.kwargs["messages"]
+        assert sent == [_IMAGE_AND_TEXT_MESSAGE]
+
+    async def test_image_only_request_to_a_vision_model_is_answered(
         self, services_with_chat_model, _auth_token
     ):
         services_with_chat_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        message = {"role": "user", "content": [_IMAGE_AND_TEXT_MESSAGE["content"][1]]}
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=_h(),
+                json={"model": INSTALLED_REF, "messages": [message]},
+            )
+        assert resp.status_code == 200
+        assert services_with_chat_model.provider.chat.call_args.kwargs["messages"] == [message]
+
+    async def test_a_failed_capability_check_is_a_500_envelope(
+        self, services_with_chat_model, _auth_token
+    ):
+        services_with_chat_model.provider.get_capabilities.side_effect = RuntimeError("boom")
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
                 "/v1/chat/completions",
                 headers=_h(),
                 json={"model": INSTALLED_REF, "messages": [_IMAGE_AND_TEXT_MESSAGE]},
             )
-        assert resp.status_code == 200
-        assert resp.headers[IMAGES_DROPPED_HEADER] == "1"
-        assert resp.headers[IMAGES_DROPPED_REASON_HEADER] == IMAGES_DROPPED_REASON
-        sent = services_with_chat_model.provider.chat.call_args.kwargs["messages"]
-        assert [m["content"] for m in sent] == ["describe"]
+        assert resp.status_code == 500
+        assert resp.json()["error"]["type"] == "api_error"
+        services_with_chat_model.provider.chat.assert_not_called()
+
+    async def test_the_capability_check_asks_about_the_resolved_model(
+        self, services_with_chat_model, _auth_token
+    ):
+        async with AsyncTestClient(_build_app()) as client:
+            await client.post(
+                "/v1/chat/completions",
+                headers=_h(),
+                json={"model": INSTALLED_REF, "messages": [_IMAGE_AND_TEXT_MESSAGE]},
+            )
+        services_with_chat_model.provider.get_capabilities.assert_called_once_with(INSTALLED_REF)
+
+    async def test_a_classified_capability_failure_keeps_its_code_and_headers(
+        self, services_with_chat_model, _auth_token
+    ):
+        from lilbee.providers.base import ProviderError, ProviderErrorKind
+
+        services_with_chat_model.provider.get_capabilities.side_effect = ProviderError(
+            "starting", kind=ProviderErrorKind.STARTING
+        )
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=_h(),
+                json={"model": INSTALLED_REF, "messages": [_IMAGE_AND_TEXT_MESSAGE]},
+            )
+        assert resp.status_code == 503
+        assert resp.headers["retry-after"] == str(UNAVAILABLE_RETRY_AFTER_SECONDS)
+
+    @pytest.mark.parametrize(
+        "url",
+        ["http://127.0.0.1:9/x.png", "data:text/plain;base64,aGk=", "data:image/png;base64,%%"],
+    )
+    async def test_image_the_server_cannot_read_is_a_400(
+        self, services_with_chat_model, _auth_token, url
+    ):
+        message = {
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": url}}],
+        }
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=_h(),
+                json={"model": INSTALLED_REF, "messages": [message]},
+            )
+        assert resp.status_code == 400
+        assert resp.json()["error"]["type"] == "invalid_request_error"
+        services_with_chat_model.provider.chat.assert_not_called()
 
     async def test_unknown_role_payload_returns_400(self, services_with_chat_model, _auth_token):
         # ``role`` is a Literal of four OpenAI roles; ``developer`` is rejected.

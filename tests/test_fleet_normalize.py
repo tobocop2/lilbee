@@ -228,20 +228,27 @@ def test_none_content_assistant_keeps_only_tool_note() -> None:
     assert out[-1]["content"].startswith("Calling tool f")
 
 
-def test_non_text_multipart_parts_are_dropped() -> None:
-    # Image parts carry no text and must not leak into the flattened content.
+def test_a_user_turn_keeps_its_image_part_in_order() -> None:
+    image = {"type": "image_url", "image_url": {"url": "data:..."}}
+    out = to_alternating(
+        [{"role": _USER, "content": [image, {"type": "text", "text": "describe"}]}]
+    )
+    assert out == [{"role": _USER, "content": [image, {"type": "text", "text": "describe"}]}]
+
+
+def test_a_non_user_turn_drops_its_image_part() -> None:
+    # Only a user turn carries an image; elsewhere the part holds no text and is left out.
+    image = {"type": "image_url", "image_url": {"url": "data:..."}}
     out = to_alternating(
         [
-            {
-                "role": _USER,
-                "content": [
-                    {"type": "image_url", "image_url": {"url": "data:..."}},
-                    {"type": "text", "text": "describe"},
-                ],
-            },
+            {"role": _USER, "content": "hi"},
+            {"role": _ASSISTANT, "content": [image, {"type": "text", "text": "describe"}]},
         ]
     )
-    assert out == [{"role": _USER, "content": "describe"}]
+    assert out == [
+        {"role": _USER, "content": "hi"},
+        {"role": _ASSISTANT, "content": "describe"},
+    ]
 
 
 def test_non_string_non_list_content_stringified() -> None:
@@ -332,3 +339,66 @@ def test_conversation_without_a_non_system_turn(
     messages: list[dict[str, Any]], expected: list[dict[str, Any]]
 ) -> None:
     assert to_alternating(messages) == expected
+
+
+_IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}}
+
+
+def test_alternating_rewrite_keeps_the_image_part() -> None:
+    out = to_alternating(
+        [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": [{"type": "text", "text": "what colour"}, _IMAGE]},
+        ]
+    )
+    assert out == [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": [{"type": "text", "text": "what colour"}, _IMAGE]},
+    ]
+
+
+def test_alternating_rewrite_keeps_an_image_only_turn() -> None:
+    out = to_alternating(
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+            {"role": "user", "content": [_IMAGE]},
+            {"role": "assistant", "content": "a picture"},
+        ]
+    )
+    assert [m["role"] for m in out] == ["user", "assistant", "user", "assistant"]
+    assert out[2]["content"] == [_IMAGE]
+
+
+def test_an_image_turn_merges_with_a_text_turn_in_order() -> None:
+    out = to_alternating(
+        [
+            {"role": "user", "content": "before"},
+            {"role": "user", "content": [_IMAGE, {"type": "text", "text": "after"}]},
+        ]
+    )
+    assert out == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "before"},
+                _IMAGE,
+                {"type": "text", "text": "after"},
+            ],
+        }
+    ]
+
+
+def test_a_text_turn_after_an_image_turn_joins_its_parts() -> None:
+    out = to_alternating([{"role": "user", "content": [_IMAGE]}, {"role": "user", "content": "x"}])
+    assert out[0]["content"] == [_IMAGE, {"type": "text", "text": "x"}]
+
+
+def test_a_tool_result_never_carries_an_image() -> None:
+    out = to_alternating(
+        [
+            {"role": "user", "content": "go"},
+            {"role": "tool", "tool_call_id": "t", "content": [_IMAGE]},
+        ]
+    )
+    assert out == [{"role": "user", "content": "go\nTool result:"}]

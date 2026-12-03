@@ -11,6 +11,7 @@ import pytest
 
 from lilbee.app.services import set_services
 from lilbee.providers.base import (
+    IMAGE_TOKEN_ESTIMATE,
     ChatResult,
     FinishReason,
     StreamFinish,
@@ -29,6 +30,8 @@ from lilbee.server.chat_dispatch.canonical import (
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
+    ImageBlock,
+    ImageMediaType,
     MessageDelta,
     MessageStart,
     MessageStop,
@@ -47,6 +50,8 @@ from lilbee.server.chat_dispatch.dispatch import (
     ModelDoesNotSupportToolsError,
     ModelNotFoundError,
     _provider_chat_kwargs,
+    _provider_messages,
+    admit_images,
     count_request_tokens,
     dispatch_chat,
     dispatch_chat_stream,
@@ -613,38 +618,6 @@ class TestConfiguredModelPreflight:
         self, services_with_model
     ) -> None:
         assert preflight_chat_request(_req(model="ollama/gemma4:26b")) == "ollama/gemma4:26b"
-
-    def test_images_dropped_for_a_text_model_are_logged_once(
-        self, services_with_model, caplog
-    ) -> None:
-        with caplog.at_level("WARNING"):
-            assert preflight_chat_request(_req(dropped_images=2)) == "vendor/model::Q4"
-        assert [r.getMessage() for r in caplog.records if "image" in r.getMessage()] == [
-            f"Dropped 2 image part(s) from a chat request to vendor/model::Q4: "
-            f"{IMAGES_DROPPED_REASON}"
-        ]
-
-    def test_the_log_line_does_not_say_the_model_cannot_read_images(
-        self, services_with_model, caplog
-    ) -> None:
-        with caplog.at_level("WARNING"):
-            preflight_chat_request(_req(dropped_images=1))
-        assert "cannot pass images" not in caplog.text
-        assert "projector" in caplog.text
-        assert "vision role" in caplog.text
-
-    def test_no_log_or_probe_when_no_images_were_dropped(self, services_with_model, caplog) -> None:
-        with caplog.at_level("WARNING"):
-            preflight_chat_request(_req())
-        assert "image" not in caplog.text
-
-    def test_images_for_a_vision_tagged_model_are_logged_not_refused(
-        self, services_with_model, caplog
-    ) -> None:
-        services_with_model.provider.get_capabilities.return_value = ["completion", "vision"]
-        with caplog.at_level("WARNING"):
-            assert preflight_chat_request(_req(dropped_images=1)) == "vendor/model::Q4"
-        assert "Dropped 1 image part(s)" in caplog.text
 
     async def test_stream_rejects_not_configured_model_before_yielding(
         self, services_with_model, monkeypatch
@@ -1407,3 +1380,196 @@ class TestCountRequestTokens:
             "read it",
         ):
             assert piece in counted
+
+
+_PNG = ImageBlock(media_type=ImageMediaType.PNG, data="aGVsbG8=")
+_PNG_PART = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}}
+
+
+def _image_req(**overrides: Any) -> CanonicalChatRequest:
+    messages = [CanonicalMessage(role="user", content=[TextBlock(text="look"), _PNG])]
+    return _req(messages=messages, **overrides)
+
+
+class TestAdmitImages:
+    """A vision model keeps the images; any other model loses them, counted and logged."""
+
+    def test_a_vision_model_keeps_the_images(self, services_with_model, caplog) -> None:
+        services_with_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        req = _image_req()
+        with caplog.at_level("WARNING"):
+            assert admit_images(req, "vendor/model::Q4") is req
+        assert "image" not in caplog.text
+
+    def test_the_capability_check_asks_about_the_served_model(self, services_with_model) -> None:
+        admit_images(_image_req(), "vendor/model::Q4")
+        services_with_model.provider.get_capabilities.assert_called_once_with("vendor/model::Q4")
+
+    def test_a_text_model_loses_the_images_and_logs_once(self, services_with_model, caplog) -> None:
+        services_with_model.provider.get_capabilities.return_value = ["completion"]
+        with caplog.at_level("WARNING"):
+            admitted = admit_images(_image_req(), "vendor/model::Q4")
+        assert admitted.dropped_images == 1
+        assert admitted.messages[0].content == [TextBlock(text="look")]
+        assert [r.getMessage() for r in caplog.records if "image" in r.getMessage()] == [
+            f"Dropped 1 image part(s) from a chat request to vendor/model::Q4: "
+            f"{IMAGES_DROPPED_REASON}"
+        ]
+
+    def test_the_log_names_the_projector(self, services_with_model, caplog) -> None:
+        with caplog.at_level("WARNING"):
+            admit_images(_image_req(), "vendor/model::Q4")
+        assert "projector" in caplog.text
+
+    def test_a_request_with_no_image_asks_nothing_of_the_provider(
+        self, services_with_model
+    ) -> None:
+        req = _req()
+        assert admit_images(req, "vendor/model::Q4") is req
+        services_with_model.provider.get_capabilities.assert_not_called()
+
+    def test_images_dropped_by_the_translator_are_logged_for_a_vision_model(
+        self, services_with_model, caplog
+    ) -> None:
+        services_with_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        with caplog.at_level("WARNING"):
+            admit_images(_req(dropped_images=1), "vendor/model::Q4")
+        assert "Dropped 1 image part(s)" in caplog.text
+
+    def test_an_image_only_request_to_a_text_model_is_a_bad_request(
+        self, services_with_model
+    ) -> None:
+        from lilbee.providers.base import ProviderError, ProviderErrorKind
+
+        req = _req(messages=[CanonicalMessage(role="user", content=[_PNG])])
+        with pytest.raises(ProviderError, match="holds only image content") as exc_info:
+            admit_images(req, "vendor/model::Q4")
+        assert exc_info.value.kind is ProviderErrorKind.BAD_REQUEST
+
+    def test_an_image_beside_a_system_prompt_is_not_image_only(self, services_with_model) -> None:
+        req = _req(system="be terse", messages=[CanonicalMessage(role="user", content=[_PNG])])
+        admitted = admit_images(req, "vendor/model::Q4")
+        assert admitted.dropped_images == 1
+        assert admitted.messages == [CanonicalMessage(role="user", content=[])]
+
+    def test_an_image_only_request_to_a_vision_model_is_admitted(self, services_with_model) -> None:
+        services_with_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        req = _req(messages=[CanonicalMessage(role="user", content=[_PNG])])
+        assert admit_images(req, "vendor/model::Q4") is req
+
+    def test_dispatch_without_a_preflighted_model_admits_the_images(
+        self, services_with_model
+    ) -> None:
+        dispatch_chat(_image_req())
+        sent = services_with_model.provider.chat.call_args.kwargs["messages"]
+        assert sent == [{"role": "user", "content": "look"}]
+
+    async def test_stream_without_a_preflighted_model_admits_the_images(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        services_with_model.provider.chat.return_value = _FakeStream(["hi"])
+        gen = dispatch_chat_stream(_image_req())
+        await gen.__anext__()
+        sent = services_with_model.provider.chat.call_args.kwargs["messages"]
+        assert sent[0]["content"] == [{"type": "text", "text": "look"}, _PNG_PART]
+        await gen.aclose()
+
+    async def test_stream_to_a_text_model_without_a_preflighted_model_drops_the_images(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.get_capabilities.return_value = ["completion"]
+        services_with_model.provider.chat.return_value = _FakeStream(["hi"])
+        gen = dispatch_chat_stream(_image_req())
+        await gen.__anext__()
+        sent = services_with_model.provider.chat.call_args.kwargs["messages"]
+        assert sent == [{"role": "user", "content": "look"}]
+        await gen.aclose()
+
+
+class TestImageWire:
+    """A turn with an image goes to the provider as a part list; every other turn as a string."""
+
+    def test_a_turn_with_an_image_is_a_part_list_in_order(self) -> None:
+        msg = CanonicalMessage(role="user", content=[_PNG, TextBlock(text="a"), _PNG])
+        req = _req(messages=[msg])
+        assert _provider_messages(req) == [
+            {"role": "user", "content": [_PNG_PART, {"type": "text", "text": "a"}, _PNG_PART]}
+        ]
+
+    def test_a_text_turn_stays_a_string(self) -> None:
+        assert _provider_messages(_req()) == [{"role": "user", "content": "hi"}]
+
+    def test_an_image_turn_beside_a_tool_result_keeps_both(self) -> None:
+        result = ToolResultBlock(tool_use_id="t1", content=[TextBlock(text="ok")])
+        msg = CanonicalMessage(role="user", content=[result, _PNG])
+        assert _provider_messages(_req(messages=[msg])) == [
+            {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+            {"role": "user", "content": [_PNG_PART]},
+        ]
+
+    def test_an_image_on_a_tool_call_turn_rides_in_its_content(self) -> None:
+        call = ToolUseBlock(id="t1", name="read", input={})
+        msg = CanonicalMessage(role="assistant", content=[_PNG, call])
+        wire = _provider_messages(_req(messages=[msg]))
+        assert wire[0]["content"] == [_PNG_PART]
+        assert wire[0]["tool_calls"][0]["id"] == "t1"
+
+
+class TestImageTokenEstimate:
+    """An image costs a fixed estimate; its bytes never reach the count."""
+
+    def _estimate(self, services_with_model, *images: ImageBlock) -> int:
+        services_with_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError
+        msg = CanonicalMessage(role="user", content=[TextBlock(text="x"), *images])
+        return count_request_tokens(_req(messages=[msg]), canonical_model="vendor/model::Q4").tokens
+
+    def test_the_estimate_does_not_grow_with_the_image(self, services_with_model) -> None:
+        small = self._estimate(services_with_model, _PNG)
+        big = self._estimate(
+            services_with_model, ImageBlock(media_type=ImageMediaType.PNG, data="A" * 400_000)
+        )
+        assert small == big
+
+    def test_the_rendered_count_gains_the_image_cost_and_is_an_estimate(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.count_chat_prompt_tokens.return_value = 100
+        msg = CanonicalMessage(role="user", content=[TextBlock(text="x"), _PNG, _PNG])
+        count = count_request_tokens(_req(messages=[msg]), canonical_model="vendor/model::Q4")
+        assert count == PromptTokenCount(
+            tokens=100 + 2 * IMAGE_TOKEN_ESTIMATE, accuracy=TokenCountAccuracy.ESTIMATED
+        )
+
+    def test_an_image_costs_tokens(self) -> None:
+        assert IMAGE_TOKEN_ESTIMATE > 0
+
+    def test_each_image_adds_the_fixed_cost(self, services_with_model) -> None:
+        none = self._estimate(services_with_model)
+        one = self._estimate(services_with_model, _PNG)
+        two = self._estimate(services_with_model, _PNG, _PNG)
+        # The empty text of an image block adds one separator byte to the count.
+        assert IMAGE_TOKEN_ESTIMATE <= one - none <= IMAGE_TOKEN_ESTIMATE + 1
+        assert two - one == IMAGE_TOKEN_ESTIMATE + 1
+
+
+def test_an_image_only_turn_to_a_text_model_keeps_the_turns_alternating(
+    services_with_model,
+) -> None:
+    """Dropping the turn would put two assistant turns side by side."""
+    messages = [
+        CanonicalMessage(role="user", content=[TextBlock(text="hi")]),
+        CanonicalMessage(role="assistant", content=[TextBlock(text="hello")]),
+        CanonicalMessage(role="user", content=[_PNG]),
+        CanonicalMessage(role="assistant", content=[TextBlock(text="a picture")]),
+        CanonicalMessage(role="user", content=[TextBlock(text="and?")]),
+    ]
+    admitted = admit_images(_req(messages=messages), "vendor/model::Q4")
+    roles = [m["role"] for m in _provider_messages(admitted)]
+    assert roles == ["user", "assistant", "user", "assistant", "user"]
+    assert _provider_messages(admitted)[2]["content"] == ""
+
+
+def test_two_text_blocks_of_a_turn_join_with_no_separator(services_with_model) -> None:
+    msg = CanonicalMessage(role="user", content=[TextBlock(text="ab"), TextBlock(text="cd")])
+    assert _provider_messages(_req(messages=[msg])) == [{"role": "user", "content": "abcd"}]

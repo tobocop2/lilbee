@@ -13,6 +13,8 @@ from typing import Any, Literal
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
 from lilbee.providers.base import (
+    IMAGE_TOKEN_ESTIMATE,
+    VISION_CAPABILITY,
     ChatResult,
     ChatStreamItem,
     FinishReason,
@@ -37,6 +39,7 @@ from lilbee.server.chat_dispatch.canonical import (
     ContentBlockDelta,
     ContentBlockStart,
     ContentBlockStop,
+    ImageBlock,
     MessageDelta,
     MessageStart,
     MessageStop,
@@ -48,9 +51,13 @@ from lilbee.server.chat_dispatch.canonical import (
     ToolResultBlock,
     ToolUseBlock,
     ToolUseDelta,
+    has_images,
+    require_content_beside_images,
+    strip_images,
 )
 from lilbee.server.chat_dispatch.capability import model_supports_tools
 from lilbee.server.chat_dispatch.tool_args import parse_tool_arguments
+from lilbee.vision import image_part
 
 log = logging.getLogger(__name__)
 
@@ -178,11 +185,12 @@ def dispatch_chat(
     """Run a non-streaming chat request through the provider and return canonical output.
 
     Pass *canonical_model* when the caller has already run
-    :func:`preflight_chat_request` (the route does, so the preflight runs once per
-    request); leave it ``None`` to resolve and validate the model here.
+    :func:`preflight_chat_request` and :func:`admit_images` (the route does, so they run
+    once per request); leave it ``None`` to run both here.
     """
     if canonical_model is None:
         canonical_model = preflight_chat_request(req)
+        req = admit_images(req, canonical_model)
     result = get_services().provider.chat(**_provider_chat_kwargs(req, canonical_model))
     return CanonicalResponse(
         id=_new_message_id(),
@@ -199,14 +207,15 @@ async def dispatch_chat_stream(
     """Stream a canonical event sequence by translating provider frames on the fly.
 
     Pass *canonical_model* when the caller has already run
-    :func:`preflight_chat_request` (the route does, so the preflight runs once per
-    request); leave it ``None`` to resolve and validate the model here.
+    :func:`preflight_chat_request` and :func:`admit_images` (the route does, so they run
+    once per request); leave it ``None`` to run both here.
     """
     # The preflight can do blocking HTTP model discovery when its TTL lapses, and
     # opening the stream can issue a one-time template probe; run both in a thread
     # so the event loop stays responsive.
     if canonical_model is None:
         canonical_model = await asyncio.to_thread(preflight_chat_request, req)
+        req = await asyncio.to_thread(admit_images, req, canonical_model)
     stream = await asyncio.to_thread(
         lambda: get_services().provider.chat(
             stream=True, **_provider_chat_kwargs(req, canonical_model)
@@ -405,8 +414,24 @@ def resolve_served_model(req: CanonicalChatRequest) -> str:
     return canonical
 
 
+def admit_images(req: CanonicalChatRequest, model: str) -> CanonicalChatRequest:
+    """Return *req* as *model* will read it, with the images the model cannot read dropped.
+
+    A model that reports the ``vision`` capability keeps every image. Any other model
+    loses them, and they are counted and logged. Raises a ``BAD_REQUEST``
+    ``ProviderError`` when nothing is left to read.
+    """
+    if has_images(req) and VISION_CAPABILITY not in get_services().provider.get_capabilities(model):
+        req = strip_images(req)
+    _log_dropped_images(req, model)
+    try:
+        return require_content_beside_images(req)
+    except ValueError as exc:
+        raise ProviderError(str(exc), kind=ProviderErrorKind.BAD_REQUEST) from exc
+
+
 def _log_dropped_images(req: CanonicalChatRequest, model: str) -> None:
-    """Log once when the translator dropped image parts from *req*."""
+    """Log once when image parts were dropped from *req*."""
     if req.dropped_images:
         log.warning(
             "Dropped %d image part(s) from a chat request to %s: %s",
@@ -421,12 +446,10 @@ def preflight_chat_request(req: CanonicalChatRequest) -> str:
 
     Adds the tool-capability check to :func:`resolve_served_model`, so a model
     whose template cannot render tool calls fails with a 4xx instead of burying
-    the failure in an SSE error frame after headers flush. It also logs any
-    image parts the translator dropped.
+    the failure in an SSE error frame after headers flush.
     """
     canonical = resolve_served_model(req)
     _ensure_tool_capability(req, canonical)
-    _log_dropped_images(req, canonical)
     return canonical
 
 
@@ -436,7 +459,8 @@ def count_request_tokens(req: CanonicalChatRequest, *, canonical_model: str) -> 
     Hands the provider the arguments a chat call would send, so the count covers
     the chat template's role markers and tool preamble as well as the content.
     A backend that cannot render or tokenize falls back to the estimate, and the
-    result carries which of the two answered.
+    result carries which of the two answered. A request with images adds a fixed
+    cost for each image to the rendered count and is labelled an estimate.
     """
     kwargs = _provider_chat_kwargs(req, canonical_model)
     try:
@@ -448,6 +472,11 @@ def count_request_tokens(req: CanonicalChatRequest, *, canonical_model: str) -> 
             ),
             accuracy=TokenCountAccuracy.ESTIMATED,
         )
+    images = _image_allowance(req)
+    if images:
+        # The rendered prompt holds the engine's image marker, not the image tokens,
+        # so the engine count is short by the cost of the images.
+        return PromptTokenCount(tokens=tokens + images, accuracy=TokenCountAccuracy.ESTIMATED)
     return PromptTokenCount(tokens=tokens, accuracy=TokenCountAccuracy.EXACT)
 
 
@@ -461,11 +490,23 @@ def _provider_messages(req: CanonicalChatRequest) -> list[dict[str, Any]]:
     return out
 
 
+def _wire_content(msg: CanonicalMessage) -> str | list[dict[str, Any]]:
+    """A string for a text-only turn, else the ``text`` and ``image_url`` parts in order."""
+    if not any(isinstance(b, ImageBlock) for b in msg.content):
+        return "".join(b.text for b in msg.content if isinstance(b, TextBlock))
+    return [
+        {"type": "text", "text": b.text}
+        if isinstance(b, TextBlock)
+        else image_part(b.media_type, b.data)
+        for b in msg.content
+        if isinstance(b, (TextBlock, ImageBlock))
+    ]
+
+
 def _translate_message(msg: CanonicalMessage) -> list[dict[str, Any]]:
-    text_parts = [b.text for b in msg.content if isinstance(b, TextBlock)]
     tool_uses = [b for b in msg.content if isinstance(b, ToolUseBlock)]
     tool_results = [b for b in msg.content if isinstance(b, ToolResultBlock)]
-    text = "".join(text_parts)
+    content = _wire_content(msg)
 
     # One ``tool`` wire-message per result block; tool_call_id pairs it back to
     # the originating ToolUseBlock. Text blocks in the same canonical message
@@ -482,7 +523,7 @@ def _translate_message(msg: CanonicalMessage) -> list[dict[str, Any]]:
         out.append(
             {
                 "role": msg.role,
-                "content": text,
+                "content": content,
                 "tool_calls": [
                     {
                         "id": tu.id,
@@ -496,8 +537,8 @@ def _translate_message(msg: CanonicalMessage) -> list[dict[str, Any]]:
                 ],
             }
         )
-    elif text or not tool_results:
-        out.append({"role": msg.role, "content": text})
+    elif content or not tool_results:
+        out.append({"role": msg.role, "content": content})
     return out
 
 
@@ -523,6 +564,13 @@ def _provider_tools(
     ]
 
 
+def _image_allowance(req: CanonicalChatRequest) -> int:
+    """Tokens charged for the images of *req*: a fixed estimate each, never their bytes."""
+    return IMAGE_TOKEN_ESTIMATE * sum(
+        isinstance(b, ImageBlock) for m in req.messages for b in m.content
+    )
+
+
 def _estimate_prompt_tokens(
     req: CanonicalChatRequest, *, wire_messages: list[dict[str, Any]], canonical_model: str
 ) -> int:
@@ -542,6 +590,7 @@ def _estimate_prompt_tokens(
     """
     tools = req.tools or []
     allowance = _TEMPLATE_PREAMBLE_TOKENS + _TEMPLATE_MESSAGE_TOKENS * len(wire_messages)
+    allowance += _image_allowance(req)
     if tools:
         allowance += _TEMPLATE_TOOL_BLOCK_TOKENS + _TEMPLATE_PER_TOOL_TOKENS * len(tools)
     content = get_services().provider.estimate_chat_tokens(
@@ -567,6 +616,8 @@ def _block_text(block: ContentBlock) -> str:
     """The text *block* contributes to the rendered prompt."""
     if block.type == "text":
         return block.text
+    if block.type == "image":
+        return ""
     if block.type == "tool_use":
         return block.name + _PIECE_SEPARATOR + json.dumps(block.input)
     return _PIECE_SEPARATOR.join(_block_text(inner) for inner in block.content)
