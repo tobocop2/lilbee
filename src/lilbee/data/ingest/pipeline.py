@@ -156,6 +156,7 @@ from lilbee.runtime.progress import (
     FileStatus,
     OcrBackendUsed,
     OcrStartEvent,
+    PlanProgressEvent,
     ProgressEvent,
     SyncDoneEvent,
     SyncWaitEvent,
@@ -516,15 +517,16 @@ _PLAN_LOG_INTERVAL_S = 10.0
 
 
 class _PlanProgress:
-    """Periodic progress for the plan/hash pass, with rate and ETA.
+    """Periodic progress for the plan/hash pass: a log line with rate and ETA, and an event.
 
-    Emitted at warning level, not info: the default LILBEE_LOG_LEVEL is WARNING,
+    The log line is emitted at warning level, not info: the default LILBEE_LOG_LEVEL is WARNING,
     so an info line would be filtered before any handler and a headless
     ``lilbee sync`` would show nothing during the plan pass and still look hung.
     """
 
-    def __init__(self, total: int) -> None:
+    def __init__(self, total: int, on_progress: DetailedProgressCallback = noop_callback) -> None:
         self._total = total
+        self._on_progress = on_progress
         self._done = 0
         self._started = time.monotonic()
         self._last = self._started
@@ -535,6 +537,11 @@ class _PlanProgress:
         if now - self._last < _PLAN_LOG_INTERVAL_S:
             return
         self._last = now
+        # A cancelled run raises from the callback; the plan stops on its own cancel signal.
+        with contextlib.suppress(TaskCancelledError):
+            self._on_progress(
+                EventType.PLAN_PROGRESS, PlanProgressEvent(examined=self._done, total=self._total)
+            )
         elapsed = now - self._started
         rate = self._done / elapsed if elapsed > 0 else 0.0
         remaining = (self._total - self._done) / rate if rate > 0 else 0.0
@@ -998,6 +1005,7 @@ async def _plan_batches(
     moves: _MovePool,
     state: _StreamedPlan,
     cancel: CancelSignal | None,
+    on_progress: DetailedProgressCallback = noop_callback,
 ) -> AsyncGenerator[list[FileToProcess]]:
     """Plan the corpus batch by batch, yielding each batch's files to ingest.
 
@@ -1009,7 +1017,7 @@ async def _plan_batches(
     """
     items = sorted(disk_files.items())
     titles = await to_ingest_thread(_page_titles)
-    progress = _PlanProgress(len(items))
+    progress = _PlanProgress(len(items), on_progress)
     stop = _StreamStop(cancel)
     workers = _plan_workers()
     hashers = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="lilbee-plan")
@@ -1900,6 +1908,7 @@ async def _sync(
         moves,
         state,
         cancel,
+        on_progress,
     )
 
     # Ingest files (with optional progress bar). Only non-empty batches are yielded,

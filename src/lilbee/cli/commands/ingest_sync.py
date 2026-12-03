@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
     from lilbee.data.ingest import SyncResult
     from lilbee.data.store.types import RemoveResult
+    from lilbee.runtime.console import PlainConsole
     from lilbee.runtime.progress import DetailedProgressCallback
 
 from lilbee.app.ingest import (
@@ -484,20 +485,20 @@ def _tip_before_first_file(chain: DetailedProgressCallback) -> DetailedProgressC
     return _callback
 
 
-def _default_progress() -> DetailedProgressCallback:
-    """Print a line per file when the live bar cannot draw (piped output).
+def default_progress(con: PlainConsole) -> DetailedProgressCallback:
+    """Print plain progress lines to *con* when the live bar cannot draw (piped output).
 
     A terminal has the live bar for files, and gets a line per backfill batch after it
     closes. JSON mode keeps stdout to the one document.
     """
-    from lilbee.cli.sync import concept_progress_printer, file_start_printer
+    from lilbee.cli.sync import concept_progress_printer, piped_progress_printer
     from lilbee.runtime.progress import noop_callback
 
     if cfg.json_mode:
         return noop_callback
     if console.is_terminal:
-        return concept_progress_printer(console)
-    return file_start_printer(console)
+        return concept_progress_printer(con)
+    return piped_progress_printer(con)
 
 
 def _run_sync(
@@ -528,7 +529,7 @@ def _run_sync(
     if before_sync is not None:
         before_sync()
 
-    chain = on_progress or _default_progress()
+    chain = on_progress or default_progress(console)
     if analyze_tip:
         chain = _tip_before_first_file(chain)
     callback = _cancellable_progress(cancel_event, _wait_shown_on_stderr(chain))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING
@@ -17,10 +18,12 @@ from lilbee.runtime.asyncio_loop import is_executor_shutdown, run_main
 from lilbee.runtime.console import PlainConsole
 from lilbee.runtime.progress import (
     ConceptEvent,
+    EmbedEvent,
     EventType,
     ExtractEvent,
     FileStartEvent,
     OcrStartEvent,
+    PlanProgressEvent,
     ProgressEvent,
     SyncDoneEvent,
     SyncWaitEvent,
@@ -28,6 +31,9 @@ from lilbee.runtime.progress import (
 
 if TYPE_CHECKING:
     from lilbee.runtime.progress import DetailedProgressCallback
+
+# Seconds between embed lines in piped output.
+_EMBED_LINE_INTERVAL_S = 10.0
 
 
 def _format_sync_summary(
@@ -120,12 +126,47 @@ def concept_progress_printer(con: PlainConsole) -> DetailedProgressCallback:
     return _callback
 
 
-def file_start_printer(con: PlainConsole) -> DetailedProgressCallback:
-    """Return a callback that prints one line as each file starts, for output with no live bar."""
+def _print_plan(con: PlainConsole, data: ProgressEvent) -> None:
+    if not isinstance(data, PlanProgressEvent):
+        raise TypeError(f"Expected PlanProgressEvent, got {type(data).__name__}")
+    text = f"Planning: examined {data.examined}/{data.total} files"
+    con.print(Text(text, style=theme.MUTED), soft_wrap=True)
+
+
+def _print_embed(con: PlainConsole, data: ProgressEvent) -> None:
+    if not isinstance(data, EmbedEvent):
+        raise TypeError(f"Expected EmbedEvent, got {type(data).__name__}")
+    text = f"Embedding {data.file}: chunk {data.chunk}/{data.total_chunks}"
+    con.print(Text(text, style=theme.MUTED), soft_wrap=True)
+
+
+def piped_progress_printer(
+    con: PlainConsole, clock: Callable[[], float] = time.monotonic
+) -> DetailedProgressCallback:
+    """Return a callback that prints plain progress lines, for output with no live bar.
+
+    It prints a line as each file starts and one for each plan progress event, which the plan
+    pass rate-limits. Embed lines are at most one per interval of *clock*, the first at once.
+    """
+    last_embed: float | None = None
+    gate = threading.Lock()
+
+    def _embed_due() -> bool:
+        nonlocal last_embed
+        with gate:
+            now = clock()
+            if last_embed is not None and now - last_embed < _EMBED_LINE_INTERVAL_S:
+                return False
+            last_embed = now
+            return True
 
     def _callback(event_type: EventType, data: ProgressEvent) -> None:
         if event_type == EventType.FILE_START:
             _print_file_start(con, data)
+        elif event_type == EventType.PLAN_PROGRESS:
+            _print_plan(con, data)
+        elif event_type == EventType.EMBED and _embed_due():
+            _print_embed(con, data)
 
     return _callback
 

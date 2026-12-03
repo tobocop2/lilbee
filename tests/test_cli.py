@@ -52,8 +52,10 @@ from lilbee.runtime.progress import (
     ConceptEvent,
     CrawlDoneEvent,
     CrawlPageFailedEvent,
+    EmbedEvent,
     EventType,
     FileStartEvent,
+    PlanProgressEvent,
     WikiPageEvent,
     WikiPhase,
     WikiPhaseEvent,
@@ -1452,6 +1454,24 @@ class TestAutoSync:
         result = runner.invoke(app, ["ask", "test"])
         assert result.exit_code == 0
         assert "Synced:" in result.output
+
+    def test_a_piped_ask_that_ingests_keeps_progress_off_stdout(self, mock_svc):
+        async def _sync(*, on_progress, **_kwargs):
+            on_progress(
+                EventType.FILE_START, FileStartEvent(file="a.txt", total_files=1, current_file=1)
+            )
+            on_progress(EventType.EMBED, EmbedEvent(file="a.txt", chunk=1, total_chunks=1))
+            return SyncResult(added=["a.txt"])
+
+        mock_svc.searcher.ask_stream.return_value = _mock_stream("the answer")
+        with mock.patch("lilbee.data.ingest.sync", _sync):
+            result = runner.invoke(app, ["ask", "test"])
+        assert result.exit_code == 0
+        assert "the answer" in result.stdout
+        assert "Embedding" not in result.stdout
+        assert "Syncing [" not in result.stdout
+        assert "Embedding a.txt: chunk 1/1" in result.stderr
+        assert "Syncing [1/1]: a.txt" in result.stderr
 
     def test_auto_sync_background(self) -> None:
         from rich.console import Console
@@ -3583,6 +3603,55 @@ class TestSyncProgressWhenPiped:
         lines = result.output.splitlines()
         assert "Syncing [1/2]: a.txt" in lines
         assert "Syncing [2/2]: b.txt" in lines
+
+    @staticmethod
+    def _long_sync(embed_chunks: int):
+        """A sync that plans two files, then embeds one file in *embed_chunks* batches."""
+
+        async def _sync(*, on_progress, **_kwargs):
+            on_progress(EventType.PLAN_PROGRESS, PlanProgressEvent(examined=1, total=2))
+            on_progress(EventType.PLAN_PROGRESS, PlanProgressEvent(examined=2, total=2))
+            for chunk in range(1, embed_chunks + 1):
+                on_progress(
+                    EventType.EMBED,
+                    EmbedEvent(file="a.txt", chunk=chunk, total_chunks=embed_chunks),
+                )
+            return SyncResult(added=["a.txt"])
+
+        return _sync
+
+    def test_a_piped_run_prints_the_plan_and_embed_phases(self):
+        with mock.patch("lilbee.data.ingest.sync", self._long_sync(1)):
+            result = runner.invoke(app, ["sync"])
+        assert result.exit_code == 0
+        lines = result.output.splitlines()
+        assert "Planning: examined 1/2 files" in lines
+        assert "Planning: examined 2/2 files" in lines
+        assert "Embedding a.txt: chunk 1/1" in lines
+
+    def test_embed_lines_are_one_per_interval(self):
+        from lilbee.cli.sync import piped_progress_printer
+
+        times = iter([100.0, 101.0, 109.9, 110.0, 111.0])
+        con = mock.MagicMock()
+        callback = piped_progress_printer(con, clock=lambda: next(times))
+        for chunk in range(1, 6):
+            callback(EventType.EMBED, EmbedEvent(file="a.txt", chunk=chunk, total_chunks=5))
+        printed = [call.args[0].plain for call in con.print.call_args_list]
+        assert printed == ["Embedding a.txt: chunk 1/5", "Embedding a.txt: chunk 4/5"]
+
+    @pytest.mark.parametrize(
+        ("event_type", "data"),
+        [
+            (EventType.PLAN_PROGRESS, FileStartEvent(file="a", total_files=1, current_file=1)),
+            (EventType.EMBED, FileStartEvent(file="a", total_files=1, current_file=1)),
+        ],
+    )
+    def test_a_mismatched_payload_is_refused(self, event_type, data):
+        from lilbee.cli.sync import piped_progress_printer
+
+        with pytest.raises(TypeError, match=r"Expected (PlanProgressEvent|EmbedEvent)"):
+            piped_progress_printer(mock.MagicMock())(event_type, data)
 
     def test_a_terminal_keeps_to_the_live_bar(self):
         from lilbee.cli.app import console

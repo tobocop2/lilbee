@@ -31,7 +31,7 @@ from lilbee.cli.app import (
     top_p_option,
 )
 from lilbee.cli.commands._shared import CHUNK_PREVIEW_LEN, REBUILD_HINT
-from lilbee.cli.commands.ingest_sync import run_sync_with_signal_cancel
+from lilbee.cli.commands.ingest_sync import default_progress, run_sync_with_signal_cancel
 from lilbee.cli.helpers import (
     announce_cold_start,
     announce_degraded,
@@ -304,7 +304,12 @@ def _prepare_ask(*, no_sync: bool) -> None:
     _swap_stale_models_to_installed(chat_overridden=chat_model_overridden())
     get_services().embedder.validate_model()
     if cfg.auto_sync and not no_sync:
-        run_sync = functools.partial(run_sync_with_signal_cancel, started_by="lilbee ask")
+        # stdout carries the answer alone, so the sync's progress lines go to stderr.
+        run_sync = functools.partial(
+            run_sync_with_signal_cancel,
+            started_by="lilbee ask",
+            on_progress=default_progress(PlainConsole(stderr=True)),
+        )
         auto_sync(PlainConsole(quiet=True) if cfg.json_mode else console, run_sync)
     if get_services().searcher.search_unavailable():
         raise RuntimeError(SEARCH_NEEDS_EMBEDDER)

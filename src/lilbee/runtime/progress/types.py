@@ -18,6 +18,7 @@ class EventType(StrEnum):
     FILE_START = "file_start"
     FILE_DONE = "file_done"
     BATCH_PROGRESS = "batch_progress"
+    PLAN_PROGRESS = "plan_progress"
     SYNC_DONE = "sync_done"
     SYNC_WAIT = "sync_wait"
     EMBED = "embed"
@@ -80,6 +81,13 @@ class FileStartEvent(BaseModel):
     file: str
     total_files: int
     current_file: int
+
+
+class PlanProgressEvent(BaseModel):
+    """Emitted at intervals while the plan pass examines the corpus."""
+
+    examined: int
+    total: int
 
 
 class FileStatus(StrEnum):

@@ -31,6 +31,7 @@ class TestEventTypes:
         assert EventType.FILE_START == "file_start"
         assert EventType.FILE_DONE == "file_done"
         assert EventType.BATCH_PROGRESS == "batch_progress"
+        assert EventType.PLAN_PROGRESS == "plan_progress"
         assert EventType.SYNC_DONE == "sync_done"
         assert EventType.EMBED == "embed"
         assert EventType.EXTRACT == "extract"
