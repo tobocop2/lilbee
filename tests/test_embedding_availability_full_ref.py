@@ -111,6 +111,19 @@ class TestEmbedderSite:
         monkeypatch.setattr(cfg, "embedding_model", REMOTE)
         assert Embedder(cfg, provider).embedding_available() is True
 
+    @pytest.mark.parametrize(
+        ("stored", "listed"),
+        [
+            ("ollama/Nomic-Embed:v1", "nomic-embed:v1"),
+            ("ollama/nomic embed:v1", "nomic-embed:v1"),
+        ],
+    )
+    def test_a_case_or_space_difference_still_reads_as_available(
+        self, provider: MagicMock, stored: str, listed: str
+    ) -> None:
+        provider.list_models.return_value = [listed]
+        assert is_model_available(stored, provider) is True
+
     def test_the_function_the_screens_call_agrees(self, provider: MagicMock) -> None:
         assert is_model_available(REMOTE, provider) is False
         provider.list_models.return_value = ["embed:v1"]
