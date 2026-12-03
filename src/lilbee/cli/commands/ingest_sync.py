@@ -203,22 +203,24 @@ class _FailedSource:
 
 @dataclass
 class _CrawlOutcome:
-    """The pages the crawls of one add saved, and the URLs that failed."""
+    """The pages the crawls of one add saved, the URLs that failed, and the pages that failed."""
 
     saved: list[Path] = field(default_factory=list)
     failed: list[_FailedSource] = field(default_factory=list)
+    page_failures: list[_FailedSource] = field(default_factory=list)
 
     def record(
         self,
         url: str,
         crawl_one: Callable[[], list[Path]],
-        page_failures: list[str],
+        page_failures: list[_FailedSource],
         crawled: dict[str, int],
     ) -> list[Path]:
         """Crawl the seed shown as *url* with *crawl_one*; keep its pages, or its failure.
 
         *url* failed when its address is refused (ValueError), when its crawl cannot start
         (RuntimeError), or when it saved no page and every page its crawl counted failed.
+        Any other failed page lands in ``page_failures``.
         """
         try:
             paths = crawl_one()
@@ -227,7 +229,10 @@ class _CrawlOutcome:
             return []
         self.saved.extend(paths)
         if page_failures and not paths and len(page_failures) >= crawled.get("n", 0):
-            self.failed.append(_FailedSource(url, "\n".join(page_failures)))
+            reason = "\n".join(f"{page.url}: {page.reason}" for page in page_failures)
+            self.failed.append(_FailedSource(url, reason))
+        else:
+            self.page_failures.extend(page_failures)
         return paths
 
 
@@ -276,12 +281,12 @@ def _crawl_urls_blocking(
             shown = without_userinfo(url)
             ptask = progress.add_task(f"Crawling {shown}...", total=None)
             crawled: dict[str, int] = {}
-            failures: list[str] = []
+            failures: list[_FailedSource] = []
 
             def _make_callback(
                 _t: TaskID = ptask,
                 _crawled: dict[str, int] = crawled,
-                _failures: list[str] = failures,
+                _failures: list[_FailedSource] = failures,
             ) -> DetailedProgressCallback:
                 def on_progress(event_type: EventType, data: ProgressEvent) -> None:
                     if event_type == EventType.CRAWL_PAGE:
@@ -297,7 +302,7 @@ def _crawl_urls_blocking(
                     elif event_type == EventType.CRAWL_PAGE_FAILED and isinstance(
                         data, CrawlPageFailedEvent
                     ):
-                        _failures.append(f"{data.url}: {data.reason}")
+                        _failures.append(_FailedSource(data.url, data.reason))
 
                 return on_progress
 
@@ -737,7 +742,20 @@ def _crawl_urls_step(
             f"Crawled {len(outcome.saved)} page(s) from {len(urls)} URL(s)",
             style=theme.MUTED,
         )
+        _print_page_failures(outcome.page_failures)
     return outcome
+
+
+def _print_page_failures(page_failures: list[_FailedSource]) -> None:
+    """List the pages a crawl did not save, one per line, after the saved-page count."""
+    if not page_failures:
+        return
+    console.print(f"{len(page_failures)} page(s) were not saved:", style=theme.WARNING)
+    for page in page_failures[:MAX_FAILURES_SHOWN]:
+        console.print(f"  {page.url}: {page.reason}", style=theme.WARNING, soft_wrap=True)
+    hidden = len(page_failures) - MAX_FAILURES_SHOWN
+    if hidden > 0:
+        console.print(f"  and {hidden} more; --json lists them all", style=theme.WARNING)
 
 
 def _failed_reasons(failed: list[_FailedSource]) -> str:
@@ -749,9 +767,16 @@ def _failed_json(failed: list[_FailedSource]) -> list[dict[str, str]]:
     return [{"url": s.url, "reason": s.reason} for s in failed]
 
 
-def _report_failed_sources(payload: dict | None, failed: list[_FailedSource]) -> None:
-    """Print the add result with each failed source's reason; exit 1 when a source failed."""
+def _report_failed_sources(
+    payload: dict | None, failed: list[_FailedSource], page_failures: list[_FailedSource]
+) -> None:
+    """Print the add result with each failed source's reason; exit 1 when a source failed.
+
+    The JSON result lists the pages that failed inside a crawl that still saved others.
+    """
     if payload is not None:
+        if page_failures:
+            payload["failed_pages"] = _failed_json(page_failures)
         if failed:
             payload["error"] = _failed_reasons(failed)
             payload["failed"] = _failed_json(failed)
@@ -762,10 +787,16 @@ def _report_failed_sources(payload: dict | None, failed: list[_FailedSource]) ->
         raise SystemExit(1)
 
 
-def _report_add_error(exc: RuntimeError | ProviderError, failed: list[_FailedSource]) -> NoReturn:
+def _report_add_error(
+    exc: RuntimeError | ProviderError,
+    failed: list[_FailedSource],
+    page_failures: list[_FailedSource],
+) -> NoReturn:
     """Report the failed sources, then the error that stopped the add; exit 1."""
     if cfg.json_mode:
         payload: dict = {"error": str(exc)}
+        if page_failures:
+            payload["failed_pages"] = _failed_json(page_failures)
         if failed:
             payload["failed"] = _failed_json(failed)
         json_output(payload)
@@ -906,8 +937,8 @@ def add(
             if cancel_event.is_set() and not rollback.at_sync:
                 raise asyncio.CancelledError
     except (RuntimeError, ProviderError) as exc:
-        _report_add_error(exc, outcome.failed)
-    _report_failed_sources(payload, outcome.failed)
+        _report_add_error(exc, outcome.failed, outcome.page_failures)
+    _report_failed_sources(payload, outcome.failed, outcome.page_failures)
     for result in sync_results:
         _exit_if_failed(result)
 

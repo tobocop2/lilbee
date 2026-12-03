@@ -32,6 +32,7 @@ import lilbee.app.services as svc_mod
 from lilbee.app.search import clean_result
 from lilbee.app.version import get_version
 from lilbee.cli import app
+from lilbee.cli.commands._shared import MAX_FAILURES_SHOWN
 from lilbee.cli.commands.ingest_sync import _CrawlOutcome, _FailedSource
 from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
@@ -4704,6 +4705,23 @@ class TestBatchIngestNoEagerWarm:
         assert eager_at_read and not any(eager_at_read)
 
 
+def _crawl_plan(plan: dict[str, tuple[list[Path], list[str]]]):
+    """A stand-in crawl: each seed saves its pages and fails its named pages with "forbidden"."""
+
+    async def crawl(url, *, on_progress, **_kwargs):
+        saved, failed = plan[url]
+        for name in failed:
+            on_progress(
+                EventType.CRAWL_PAGE_FAILED,
+                CrawlPageFailedEvent(url=f"{url}{name}", reason="forbidden"),
+            )
+        done = CrawlDoneEvent(pages_crawled=len(saved) + len(failed), files_written=len(saved))
+        on_progress(EventType.CRAWL_DONE, done)
+        return saved
+
+    return crawl
+
+
 class TestAddWithUrls:
     """Tests for URL crawling through the add CLI command."""
 
@@ -5082,6 +5100,137 @@ class TestAddWithUrls:
             assert data["crawled"] == 0
         else:
             assert f"{seed}: {reason}" in result.output
+
+    @pytest.mark.parametrize("json_mode", [True, False])
+    def test_a_crawl_that_saves_one_page_and_fails_another_names_the_failed_page(
+        self, json_mode, tmp_path
+    ):
+        seed = "https://example.com/"
+        saved = tmp_path / "page.md"
+        saved.write_text("saved", encoding="utf-8")
+
+        async def partial(url, *, on_progress, **_kwargs):
+            on_progress(
+                EventType.CRAWL_PAGE_FAILED,
+                CrawlPageFailedEvent(url=f"{url}gone", reason="not_found: HTTP 404"),
+            )
+            on_progress(EventType.CRAWL_DONE, CrawlDoneEvent(pages_crawled=2, files_written=1))
+            return [saved]
+
+        flags = ["--json"] if json_mode else []
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch("lilbee.crawler.crawl_and_save", side_effect=partial),
+            mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, return_value=_SYNC_NOOP),
+        ):
+            result = runner.invoke(app, [*flags, "add", seed, "--crawl"])
+        assert result.exit_code == 0, result.output
+        if json_mode:
+            data = json.loads(result.stdout)
+            assert data["crawled"] == 1
+            assert data["failed_pages"] == [{"url": f"{seed}gone", "reason": "not_found: HTTP 404"}]
+            assert "error" not in data
+        else:
+            assert "1 page(s) were not saved:" in result.output
+            assert f"{seed}gone: not_found: HTTP 404" in result.output
+
+    def test_a_crawl_with_many_failed_pages_lists_five_and_counts_the_rest(self, tmp_path):
+        saved = tmp_path / "page.md"
+        saved.write_text("saved", encoding="utf-8")
+        failed_count = MAX_FAILURES_SHOWN + 3
+
+        async def partial(url, *, on_progress, **_kwargs):
+            for n in range(failed_count):
+                on_progress(
+                    EventType.CRAWL_PAGE_FAILED,
+                    CrawlPageFailedEvent(url=f"{url}p{n}", reason="forbidden"),
+                )
+            on_progress(
+                EventType.CRAWL_DONE,
+                CrawlDoneEvent(pages_crawled=failed_count + 1, files_written=1),
+            )
+            return [saved]
+
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch("lilbee.crawler.crawl_and_save", side_effect=partial),
+            mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, return_value=_SYNC_NOOP),
+        ):
+            result = runner.invoke(app, ["add", "https://example.com/", "--crawl"])
+        assert result.exit_code == 0, result.output
+        assert f"{failed_count} page(s) were not saved:" in result.output
+        assert f"https://example.com/p{MAX_FAILURES_SHOWN - 1}: forbidden" in result.output
+        assert f"https://example.com/p{MAX_FAILURES_SHOWN}: forbidden" not in result.output
+        assert "and 3 more; --json lists them all" in result.output
+
+    def _add(self, crawl, seeds, *, json_mode, sync=None):
+        flags = ["--json"] if json_mode else []
+        sync = sync or AsyncMock(return_value=_SYNC_NOOP)
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch("lilbee.crawler.crawl_and_save", side_effect=crawl),
+            mock.patch("lilbee.data.ingest.sync", sync),
+        ):
+            return runner.invoke(app, [*flags, "add", *seeds, "--crawl"])
+
+    def test_exactly_five_failed_pages_print_no_more_line(self, tmp_path):
+        seed = "https://example.com/"
+        saved = tmp_path / "page.md"
+        names = [f"p{n}" for n in range(MAX_FAILURES_SHOWN)]
+        result = self._add(_crawl_plan({seed: ([saved], names)}), [seed], json_mode=False)
+        assert result.exit_code == 0, result.output
+        assert f"{MAX_FAILURES_SHOWN} page(s) were not saved:" in result.output
+        assert f"{seed}p{MAX_FAILURES_SHOWN - 1}: forbidden" in result.output
+        assert "more; --json lists them all" not in result.output
+
+    def test_the_json_result_lists_every_failed_page(self, tmp_path):
+        seed = "https://example.com/"
+        saved = tmp_path / "page.md"
+        names = ["a", "b", "c"]
+        result = self._add(_crawl_plan({seed: ([saved], names)}), [seed], json_mode=True)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["failed_pages"] == [
+            {"url": f"{seed}{name}", "reason": "forbidden"} for name in names
+        ]
+
+    def test_two_partial_seeds_keep_the_failed_pages_of_both(self, tmp_path):
+        first, second = "https://one.example/", "https://two.example/"
+        saved = tmp_path / "page.md"
+        plan = {first: ([saved], ["a"]), second: ([saved], ["b"])}
+        result = self._add(_crawl_plan(plan), [first, second], json_mode=True)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["failed_pages"] == [
+            {"url": f"{first}a", "reason": "forbidden"},
+            {"url": f"{second}b", "reason": "forbidden"},
+        ]
+
+    def test_a_partial_seed_beside_a_dead_seed_keeps_its_failed_pages(self, tmp_path):
+        partial, dead = "https://one.example/", "https://two.example/"
+        saved = tmp_path / "page.md"
+        plan = {partial: ([saved], ["a"]), dead: ([], ["x"])}
+        result = self._add(_crawl_plan(plan), [partial, dead], json_mode=True)
+        assert result.exit_code == 1, result.output
+        data = json.loads(result.stdout)
+        assert data["failed_pages"] == [{"url": f"{partial}a", "reason": "forbidden"}]
+        assert data["failed"] == [{"url": dead, "reason": f"{dead}x: forbidden"}]
+
+    def test_a_sync_error_after_a_partial_crawl_keeps_the_failed_pages_in_the_json(self, tmp_path):
+        seed = "https://example.com/"
+        saved = tmp_path / "page.md"
+        sync = AsyncMock(side_effect=RuntimeError("Ingest needs an embedding model"))
+        result = self._add(_crawl_plan({seed: ([saved], ["a"])}), [seed], json_mode=True, sync=sync)
+        assert result.exit_code == 1, result.output
+        data = json.loads(result.stdout)
+        assert data["error"] == "Ingest needs an embedding model"
+        assert data["failed_pages"] == [{"url": f"{seed}a", "reason": "forbidden"}]
+
+    def test_a_seed_whose_pages_all_failed_joins_each_reason_on_its_own_line(self):
+        seed = "https://example.com/"
+        result = self._add(_crawl_plan({seed: ([], ["a", "b"])}), [seed], json_mode=True)
+        assert result.exit_code == 1, result.output
+        assert json.loads(result.stdout)["failed"] == [
+            {"url": seed, "reason": f"{seed}a: forbidden\n{seed}b: forbidden"}
+        ]
 
     @pytest.mark.parametrize("json_mode", [True, False])
     def test_a_file_named_beside_a_dead_url_is_added_and_the_command_exits_1(
