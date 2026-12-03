@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import devices as dev_mod
 from lilbee.providers.fleet.devices import (
@@ -278,10 +279,34 @@ class TestPresetVisibleDeviceComposition:
         a bare absolute index into a (possibly UUID) parent list would select the
         wrong GPU, so composition fails loudly instead (bb-7jg1.13)."""
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
-        with pytest.raises(ProviderError, match="Card index 1 is outside the visible-devices") as e:
+        with pytest.raises(ProviderError, match="Card index 1 is outside") as e:
             visible_env((FleetDevice("CUDA", 0, "", 0, 0), FleetDevice("CUDA", 1, "", 0, 0)))
-        assert "'2'" in str(e.value)
+        assert str(e.value) == (
+            "Card index 1 is outside CUDA_VISIBLE_DEVICES='2'. "
+            "Edit CUDA_VISIBLE_DEVICES so that it lists that card."
+        )
         assert e.value.kind is ProviderErrorKind.SERVER
+
+    def test_the_message_names_the_amd_variable_in_use(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+        monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "3")
+        with pytest.raises(ProviderError, match=r"outside ROCR_VISIBLE_DEVICES='3'\. Edit ROCR_"):
+            visible_env((FleetDevice("ROCm", 1, "", 0, 0),))
+
+    def test_the_message_names_the_gpu_devices_setting_when_it_supplied_the_list(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+        monkeypatch.setattr(cfg, "gpu_devices", "2")
+        with pytest.raises(ProviderError, match=r"Edit CUDA_VISIBLE_DEVICES or the gpu_devices"):
+            visible_env((FleetDevice("CUDA", 1, "", 0, 0),))
+
+    def test_an_empty_list_is_named_as_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+        with pytest.raises(ProviderError, match="outside CUDA_VISIBLE_DEVICES=''"):
+            visible_env((FleetDevice("CUDA", 0, "", 0, 0),))
 
     def test_launch_env_raises_a_provider_error_for_a_card_outside_the_list(
         self, monkeypatch: pytest.MonkeyPatch

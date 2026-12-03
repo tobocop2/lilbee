@@ -642,7 +642,16 @@ def _backend_preference(item: tuple[str, list[FleetDevice]]) -> tuple[int, int, 
     return _BACKEND_RANK[backend], dedicated, sum(d.total_bytes for d in group), backend
 
 
-def _compose_visible(indices: list[int], parent_value: str | None) -> str:
+def _pin_source(parent_value: str) -> str:
+    """The text that names the ``gpu_devices`` setting when it supplied *parent_value*."""
+    from lilbee.core.config import active_config
+
+    if parent_value == active_config().gpu_devices:
+        return " or the gpu_devices setting"
+    return ""
+
+
+def _compose_visible(indices: list[int], var: str, parent_value: str | None) -> str:
     """Visible-devices value naming the same physical devices the probe saw.
 
     When the parent env already restricts the var, the probe's indices are
@@ -662,9 +671,8 @@ def _compose_visible(indices: list[int], parent_value: str | None) -> str:
             # into a possibly UUID-namespaced list, silently selecting the wrong
             # GPU. Fail loudly instead.
             raise ProviderError(
-                f"Card index {i} is outside the visible-devices list {parent_value!r}. "
-                "The list changed after the cards were read, so the engine cannot be pinned "
-                "to the right card. Restart lilbee, or set the list to the cards you want.",
+                f"Card index {i} is outside {var}={parent_value!r}. "
+                f"Edit {var}{_pin_source(parent_value)} so that it lists that card.",
                 kind=ProviderErrorKind.SERVER,
             )
         out.append(entries[i])
@@ -791,7 +799,9 @@ def visible_env(devices: tuple[FleetDevice, ...]) -> dict[str, str]:
     indices = [d.index for d in devices]
     if backend == "CUDA":
         return {
-            CUDA_VISIBLE_VAR: _compose_visible(indices, env.get(CUDA_VISIBLE_VAR)),
+            CUDA_VISIBLE_VAR: _compose_visible(
+                indices, CUDA_VISIBLE_VAR, env.get(CUDA_VISIBLE_VAR)
+            ),
             _CUDA_ORDER_VAR: _bus_order(env),
         }
     if backend in AMD_BACKENDS:
@@ -848,4 +858,4 @@ def _amd_visible_env(indices: list[int], env: Mapping[str, str]) -> dict[str, st
     an unset override keeps any inherited sibling var in force.
     """
     var = amd_visible_var(env)
-    return {var: _compose_visible(indices, env.get(var))}
+    return {var: _compose_visible(indices, var, env.get(var))}
