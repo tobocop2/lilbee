@@ -51,6 +51,23 @@ def _global_profile(stem: str, text: str) -> Path:
     return path
 
 
+_CHUNKED = (
+    '[profile]\nname = "Chunked"\n[values]\nocr = "off"\nchunk_size = 384\nchunk_overlap = 64\n'
+)
+
+
+def _apply_chunked(store):
+    """Apply a test profile with ocr off and chunk values 384 and 64."""
+    _global_profile("chunked", _CHUNKED)
+    return profiles.apply(store, "Chunked")
+
+
+def _diff_chunked(store):
+    """Plan the change to the same test profile."""
+    _global_profile("chunked", _CHUNKED)
+    return profiles.diff(store, "Chunked")
+
+
 def test_services_carry_a_profile_store_that_sees_the_builtins(store):
     assert isinstance(store, ProfileStore)
     names = [e.name for e in profiles.list_profiles(store).entries]
@@ -132,7 +149,7 @@ def test_apply_recommended_warns_when_it_leaves_ocr_off_with_a_vision_model(stor
 
 
 def test_apply_default_records_name_only(store):
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     assert cfg.chunk_size == 384
     profiles.apply(store, "default")
     assert _stored() == {"profile": {"name": "Default"}}
@@ -142,10 +159,10 @@ def test_apply_default_records_name_only(store):
 def test_apply_keeps_user_and_env_values_and_lists_them_as_kept(store, monkeypatch):
     monkeypatch.setenv("LILBEE_OCR", "all")
     _write_config("chunk_size = 900\ntop_k = 7\n")
-    planned = profiles.diff(store, "Notes and markdown")
+    planned = _diff_chunked(store)
     assert planned.kept == ("ocr", "chunk_size")
     assert [row.key for row in planned.changes] == ["chunk_overlap"]
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     assert (cfg.ocr, cfg.chunk_size, cfg.chunk_overlap) == (OcrMode.ALL, 900, 64)
     stored = _stored()
     assert (stored["chunk_size"], stored["top_k"]) == (900, 7)
@@ -155,7 +172,7 @@ def test_apply_keeps_user_and_env_values_and_lists_them_as_kept(store, monkeypat
 def test_apply_reaches_cfg_when_the_file_is_not_read(store, monkeypatch):
     monkeypatch.setenv("LILBEE_SKIP_TOML_CONFIG", "1")
     monkeypatch.setenv("LILBEE_CHUNK_OVERLAP", "50")
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     assert cfg.chunk_size == 384
     assert cfg.chunk_overlap == 50
 
@@ -171,7 +188,7 @@ def test_apply_settles_a_refused_env_value_on_its_default_when_the_file_is_not_r
 
 
 def test_apply_removes_keys_the_new_profile_does_not_set(store):
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     profiles.apply(store, "Research papers")
     assert _stored()["profile"] == {
         "name": "Research papers",
@@ -207,7 +224,7 @@ def test_apply_profile_layer_refuses_keys_and_values_a_profile_cannot_hold():
 
 def test_diff_marks_ocr_keys_new_files_only_and_chunk_size_reindex(store):
     _global_profile("fast", '[profile]\nname = "Fast"\n[values]\ntop_k = 4\nchunk_size = 384\n')
-    planned = profiles.diff(store, "notes-and-markdown")
+    planned = _diff_chunked(store)
     rows = {row.key: row for row in planned.changes}
     assert rows["ocr"].effect is ProfileEffect.NEW_FILES_ONLY
     assert (rows["ocr"].current, rows["ocr"].new) == (OcrMode.AUTO, "off")
@@ -227,7 +244,7 @@ def test_diff_marks_ocr_keys_new_files_only_and_chunk_size_reindex(store):
 
 
 def test_diff_back_to_builtin_after_a_profile_names_the_profile_as_source(store):
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     rows = {row.key: row for row in profiles.diff(store, "Default").changes}
     assert (rows["chunk_size"].current, rows["chunk_size"].new) == (384, 512)
     assert rows["chunk_size"].current_source is SettingSource.PROFILE
@@ -236,7 +253,7 @@ def test_diff_back_to_builtin_after_a_profile_names_the_profile_as_source(store)
 def test_cfg_matches_fresh_config_after_apply(store, monkeypatch):
     monkeypatch.setenv("LILBEE_CHUNK_OVERLAP", "32")
     _write_config("top_k = 7\n")
-    profiles.apply(store, "Notes and markdown")
+    _apply_chunked(store)
     fresh = Config()
     keys = sorted((set(WRITABLE_CONFIG_FIELDS) | MODEL_ROLE_FIELDS) - ROOT_DERIVED_FIELDS)
     assert len(keys) > 100
@@ -334,6 +351,6 @@ def test_write_profile_table_replaces_the_table_and_keeps_user_keys():
 
 def test_diff_skips_an_invalid_user_value_it_does_not_change(store):
     _write_config("ocr_scan_confidence = 5.0\n")
-    planned = profiles.diff(store, "Notes and markdown")
+    planned = _diff_chunked(store)
     assert {row.key for row in planned.changes} == {"ocr", "chunk_size", "chunk_overlap"}
     assert planned.kept == ()

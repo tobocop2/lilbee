@@ -7,7 +7,8 @@ collection.
 **Headline: one profile shows a large gain, and only on one kind of input.**
 Scanned archive beats Default by 0.49 nDCG@10 on scans whose hidden text layer
 is wrong. On clean scans, and for Research papers and Notes and markdown on
-their sets, the profile and Default score the same within noise. The Code
+their sets, the profile and Default score the same within noise. The Notes
+and markdown run used chunk values that the profile no longer sets. The Code
 repository profile is not measured.
 
 ## What was measured
@@ -21,7 +22,7 @@ kind of collection, and Default runs on the same collection as the control.
 | Scanned archive | `ocr_strategy = scanned_pages`, `layout_detection = true` | scanned: UCSF scans and ViDoRe V3 page images, as image-only PDFs | 999 | 110 human queries |
 | Scanned archive | same | scanned-badtext: the same pages with a wrong hidden text layer | 999 | the same 110 |
 | Research papers | `layout_detection = true`, `table_extraction = true` | papers: QASPER papers, as PDFs | 1,000 | 731 of 2,922 human questions |
-| Notes and markdown | `ocr = off`, `chunk_size = 384`, `chunk_overlap = 64` | notes-r: MS MARCO Document pages written as `.md`, with TREC DL 2019 and 2020 | 6,907 | 544 |
+| Notes and markdown | measured with `ocr = off`, `chunk_size = 384`, `chunk_overlap = 64`; the profile now sets only `ocr = off` | notes-r: MS MARCO Document pages written as `.md`, with TREC DL 2019 and 2020 | 6,907 | 544 |
 | Code repository | `ocr = off` | SWE-bench Lite | not measured | not measured |
 
 Sources: the UCSF documents come from the ViDoRe DocVQA set, the human queries
@@ -129,6 +130,10 @@ for Research papers.
 
 ### Notes-r (544 queries, proxy)
 
+The measured run used `chunk_size = 384` and `chunk_overlap = 64`. The profile
+no longer sets these two values and uses the default chunking. The change
+follows this run. The table below describes the run, not the shipped profile.
+
 | | Default | Notes and markdown |
 |---|---|---|
 | nDCG@10 (rerank / vec) | 0.9478 / 0.9120 | 0.9492 / 0.9178 |
@@ -152,15 +157,16 @@ The dense-only arm shows a small gain on the graded sets (+0.04 to +0.05 on
 TREC DL), but the pipeline arm does not. The dense-only gain overall is +0.0058,
 and the sign test gives p = 0.068. This is too weak to rule on.
 
-### Verdict: keep unchanged, parity on a proxy
+### Verdict: drop the chunk values, keep `ocr = off`
 
-The profile matches Default on a web-page proxy. It does not match real notes,
-and this page claims nothing about real notes. The profile costs 11 percent more
-ingest time and 30 percent more chunks, and no measured gain pays for it. On text
-notes, `ocr = off` changes nothing, so the profile is then Default with smaller
-chunks. Whether to keep the chunk values, or to merge the profile with Code
-repository, changes how the profile behaves. That is the owner's decision. The
-profile is unchanged here.
+The measured profile matches Default on a web-page proxy. It does not match real
+notes, and this page claims nothing about real notes. The chunk values cost 11
+percent more ingest time and 30 percent more chunks, and no measured gain pays
+for them. The owner ruled that the profile drops `chunk_size` and
+`chunk_overlap`. The profile now sets only `ocr = off`. The default chunking was
+not measured on its own as the profile, so the run above is evidence about the old
+chunk values only. On text notes, `ocr = off` changes nothing, so the profile
+now acts like Code repository on notes.
 
 ## Code repository
 

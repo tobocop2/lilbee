@@ -137,6 +137,9 @@ chunk_size = 512
 layout_detection = true
 max_chunks_per_file = 3000
 """
+_CHUNKED = (
+    '[profile]\nname = "Chunked"\n[values]\nocr = "off"\nchunk_size = 384\nchunk_overlap = 64\n'
+)
 _PAUSES = 300
 _INGEST_PANE_ID = "settings-tab-ingest"
 _MODELS_PANE_ID = "settings-tab-models"
@@ -486,10 +489,11 @@ async def test_a_load_that_lands_while_the_dropdown_composes_leaves_the_tab_unfi
 
 async def test_picking_a_profile_asks_first_and_keeps_your_values(sources) -> None:
     _on_legal_with_three_changes()
+    _write_global("chunked", _CHUNKED)
     app = _SettingsApp()
     async with app.run_test(size=(80, 24)) as pilot:
         screen = await _loaded(app, pilot, "legal-discovery")
-        _pick(screen, "Notes and markdown")
+        _pick(screen, "Chunked")
         await _dialog(app, pilot, ApplyProfileDialog)
         dialog = app.screen
         changes = [row[0] for row in _table_rows(dialog, "#apply-changes")]
@@ -1315,11 +1319,12 @@ def test_profile_is_listed_in_the_help_catalog() -> None:
 
 async def test_apply_on_an_empty_index_counts_no_files_and_still_offers_the_reindex() -> None:
     _on_legal_with_three_changes()
+    _write_global("chunked", _CHUNKED)
     app = _SettingsApp()
     with sources_totaling(0):
         async with app.run_test(size=(80, 24)) as pilot:
             screen = await _loaded(app, pilot, "legal-discovery")
-            _pick(screen, "Notes and markdown")
+            _pick(screen, "Chunked")
             dialog = await _dialog(app, pilot, ApplyProfileDialog)
             pills = [p.id for p in dialog.query("#apply-actions ConfirmPill")]
             assert pills == ["apply-reindex", "apply-apply", "apply-cancel"]
@@ -1328,10 +1333,11 @@ async def test_apply_on_an_empty_index_counts_no_files_and_still_offers_the_rein
 
 async def test_focus_in_the_apply_dialog_stays_on_the_pills(sources) -> None:
     _on_legal_with_three_changes()
+    _write_global("chunked", _CHUNKED)
     app = _SettingsApp()
     async with app.run_test(size=(80, 24)) as pilot:
         screen = await _loaded(app, pilot, "legal-discovery")
-        _pick(screen, "Notes and markdown")
+        _pick(screen, "Chunked")
         dialog = await _dialog(app, pilot, ApplyProfileDialog)
         assert not dialog.query_one("#apply-changes", DataTable).can_focus
         for key in ("left",) * 5 + ("right",) * 5:
