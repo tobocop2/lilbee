@@ -9,6 +9,7 @@ import subprocess
 from collections import namedtuple
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -158,7 +159,6 @@ class TestWriteRun:
 
 class TestScore:
     def test_mrr10_by_ir_measures(self, tmp_path: Path) -> None:
-        pytest.importorskip("ir_measures")
         queries = [Query("1", "a"), Query("2", "b")]
         # Query 1 finds its passage at rank 1; query 2 at rank 2: MRR@10 is 0.75.
         ranked = {"a": ["7", "999"], "b": ["999", "1000"]}
@@ -205,3 +205,119 @@ class TestScore:
         assert "vec MRR@10 0.5000" in printed
         assert "rerank MRR@10 0.5000" in printed
         assert scored == [("run.vec.trec.gz", ["1"]), ("run.rerank.trec.gz", ["1"])]
+
+
+class TestCustomQueries:
+    def test_path_id_keeps_the_folder_and_the_extension(self) -> None:
+        assert run_tool.path_id("pkg/mod.py") == "pkg/mod.py"
+        assert run_tool.passage_id("pkg/mod.py") == "mod"
+
+    def test_run_lines_use_the_given_id_rule(self) -> None:
+        rows = [_row("a/x.py", score=0.9), _row("a/x.pyi", score=0.8)]
+        lines = run_tool.run_lines("q", rows, "rerank", run_tool.path_id)
+        assert [line.split()[2] for line in lines] == ["a/x.py", "a/x.pyi"]
+        stems = run_tool.run_lines("q", rows, "rerank")
+        assert [line.split()[2] for line in stems] == ["x"]
+
+    def test_read_queries(self, tmp_path: Path) -> None:
+        path = tmp_path / "queries.tsv"
+        path.write_text("a\tfirst query\n\nb\tsecond\tquery\n", encoding="utf-8")
+        assert run_tool.read_queries(path) == [
+            run_tool.Query("a", "first query"),
+            run_tool.Query("b", "second\tquery"),
+        ]
+
+    @pytest.mark.parametrize(
+        ("content", "message"),
+        [
+            ("a first query\n", r"queries.tsv:1: expected 'id<TAB>text'"),
+            ("a\tx\na\ty\n", r"queries.tsv:2: query id 'a' appears twice"),
+            ("a\t \n", r"queries.tsv:1: expected 'id<TAB>text'"),
+        ],
+    )
+    def test_read_queries_refuses_a_bad_line(
+        self, tmp_path: Path, content: str, message: str
+    ) -> None:
+        path = tmp_path / "queries.tsv"
+        path.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match=message):
+            run_tool.read_queries(path)
+
+    def test_main_with_query_and_qrels_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        queries = tmp_path / "queries.tsv"
+        queries.write_text("q1\tfind it\nq2\tother\n", encoding="utf-8")
+        qrels = tmp_path / "qrels.tsv"
+        qrels.write_text("q1 0 pkg/a.py 1\nq2 0 pkg/b.py 1\n", encoding="utf-8")
+        monkeypatch.setattr(
+            run_tool, "load_dataset", lambda name: pytest.fail("the dataset is not used")
+        )
+        seen: list[str] = []
+
+        def searcher(query: str) -> list[dict]:
+            seen.append(query)
+            return [_row("pkg/a.py", score=1.0), _row("pkg/b.py", score=0.5)]
+
+        monkeypatch.setattr(run_tool, "lilbee_search", searcher)
+        out = tmp_path / "runs"
+        argv = [str(out), "--queries", str(queries), "--qrels", str(qrels), "--limit", "1"]
+        assert run_tool.main([*argv, "--score"]) == 0
+        assert seen == ["vec: find it", "find it"]
+        with gzip.open(out / "run.rerank.trec.gz", "rt", encoding="utf-8") as fh:
+            assert fh.read().splitlines() == [
+                "q1 Q0 pkg/a.py 1 1.000000 rerank",
+                "q1 Q0 pkg/b.py 2 0.500000 rerank",
+            ]
+        assert "rerank MRR@10 1.0000" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("flag", ["--queries", "--qrels"])
+    def test_main_refuses_one_file_without_the_other(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        flag: str,
+    ) -> None:
+        present = tmp_path / "present.tsv"
+        present.write_text("q1\tfind it\n", encoding="utf-8")
+
+        def not_reached(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("a run started with only one of the two files")
+
+        monkeypatch.setattr(run_tool, "load_dataset", not_reached)
+        monkeypatch.setattr(run_tool, "lilbee_search", not_reached)
+        with pytest.raises(SystemExit) as excinfo:
+            run_tool.main([str(tmp_path / "runs"), flag, str(present)])
+        assert excinfo.value.code == 2
+        assert "--queries and --qrels go together" in capsys.readouterr().err
+        assert not (tmp_path / "runs").exists()
+
+    def test_check_join_passes_when_one_judged_document_is_found(self, tmp_path: Path) -> None:
+        path = run_tool.write_run(
+            [Query("1", "a")],
+            VEC,
+            lambda q: [_row("pkg/a.py", score=1.0), _row("pkg/b.py", score=0.5)],
+            tmp_path,
+            run_tool.path_id,
+        )
+        run_tool.check_join(path, [Qrel("1", "pkg/b.py", 1, "0"), Qrel("1", "gone.py", 1, "0")])
+
+    def test_main_refuses_a_run_where_no_judged_document_is_found(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        queries = tmp_path / "queries.tsv"
+        queries.write_text("q1\tfind it\n", encoding="utf-8")
+        qrels = tmp_path / "qrels.tsv"
+        qrels.write_text("q1 0 pkg/a.py 1\n", encoding="utf-8")
+        # `lilbee add` of the staged folder prefixes every source with the folder name.
+        monkeypatch.setattr(
+            run_tool, "lilbee_search", lambda q: [_row("staged/pkg/a.py", score=1.0)]
+        )
+        argv = [str(tmp_path / "runs"), "--queries", str(queries), "--qrels", str(qrels)]
+        with pytest.raises(SystemExit) as excinfo:
+            run_tool.main(argv)
+        assert excinfo.value.code == 1
+        error = capsys.readouterr().err
+        assert "none of the 1 judged documents is among the search results" in error
+        assert "`lilbee sync`" in error
