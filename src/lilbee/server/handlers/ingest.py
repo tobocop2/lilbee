@@ -25,6 +25,7 @@ from lilbee.app.ingest import (
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.enums import OcrMode
+from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import validate_path_within
 from lilbee.data.ingest.discovery import excluded_extension_reasons
 from lilbee.runtime.cancellation import CancelSignal
@@ -528,7 +529,7 @@ def _move_same_content(name: str, content: bytes, dest: Path) -> bool:
     old_path = cfg.documents_dir / matches[0]
     if not old_path.is_file():
         return False
-    os.replace(old_path, dest)
+    replace_past_sharing_refusal(old_path, dest)
     log.info("Moved %s to %s: the same content arrived under a new name", matches[0], name)
     return True
 

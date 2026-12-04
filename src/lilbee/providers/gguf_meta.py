@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import NamedTuple, cast
 
 from lilbee.catalog.header_probe import GGUF_ARCH_KEY, GGUF_MAGIC
+from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.providers.base import ProviderError
 from lilbee.providers.folder_embed_width import read_folder_config
 
@@ -191,8 +192,12 @@ def _disk_cache_store(key: tuple[str, int, int], result: dict[str, str] | None) 
         path.parent.mkdir(parents=True, exist_ok=True)
         # Write-then-rename so a concurrent reader never sees a half-written file.
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"metadata": result}), encoding="utf-8")
-        tmp.replace(path)
+        try:
+            tmp.write_text(json.dumps({"metadata": result}), encoding="utf-8")
+            replace_past_sharing_refusal(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
 
 def read_gguf_metadata(model_path: Path) -> dict[str, str] | None:

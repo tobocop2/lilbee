@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
 from lilbee.core.config import cfg
+from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import validate_path_within
 from lilbee.core.web_names import INDEX_STEM, PAGE_HASH_MARK, PAGE_SUFFIX, WEB_DIR
 from lilbee.crawler.models import CrawlResult
@@ -217,7 +218,7 @@ def _replace_atomically(path: Path, text: str) -> None:
             tmp.write(text.encode("utf-8"))
             tmp.flush()
             os.fsync(tmp.fileno())
-        Path(tmp_name).replace(path)
+        replace_past_sharing_refusal(tmp_name, path)
     except BaseException:
         if tmp_name is not None:
             Path(tmp_name).unlink(missing_ok=True)

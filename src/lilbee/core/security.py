@@ -14,6 +14,8 @@ from pathlib import Path
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
+from lilbee.core.file_replace import replace_past_sharing_refusal
+
 log = logging.getLogger(__name__)
 
 OWNER_ONLY_MODE = 0o600
@@ -142,7 +144,7 @@ def _write_atomically(path: Path, text: str, opener: _Opener | None, newline: st
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
+        replace_past_sharing_refusal(tmp, path)
     except BaseException as exc:
         # A failed exclusive open created nothing: a taken name is another writer's file.
         if created:

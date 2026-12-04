@@ -41,6 +41,7 @@ from lilbee.catalog.refs import (
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.catalog.xdna import read_checkpoint, read_task, ticket_path, ticket_paths
 from lilbee.core.config.model import cfg
+from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import validate_path_within
 from lilbee.providers import gguf_meta
 from lilbee.providers.base import ProviderError
@@ -198,7 +199,7 @@ def _copy_atomic(source_path: Path, blobs_dir: Path) -> str:
         if (blobs_dir / digest).exists():
             tmp_path.unlink()
         else:
-            os.replace(tmp_path, blobs_dir / digest)
+            replace_past_sharing_refusal(tmp_path, blobs_dir / digest)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -957,7 +958,7 @@ class ModelRegistry:
             ) as tmp:
                 tmp_path = tmp.name
                 tmp.write(data)
-            os.replace(tmp_path, path)
+            replace_past_sharing_refusal(tmp_path, path)
         except BaseException:
             if tmp_path is not None:
                 Path(tmp_path).unlink(missing_ok=True)

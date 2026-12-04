@@ -16,6 +16,8 @@ from typing import Any
 import psutil
 import yaml
 
+from lilbee.core.file_replace import replace_past_sharing_refusal
+
 log = logging.getLogger(__name__)
 
 MIN_CLUSTER_SOURCES = 3  # minimum unique sources for a synthesis page
@@ -216,7 +218,7 @@ def atomic_write_text(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
-        os.replace(tmp_name, path)
+        replace_past_sharing_refusal(tmp_name, path)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
