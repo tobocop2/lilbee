@@ -130,7 +130,18 @@ class TestChoice:
 
     @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
     def test_an_explicit_openvino_choice_for_a_gated_role_stands(self, role: WorkerRole) -> None:
+        got = self._ask(role, override="openvino")
+        assert (got.name, got.notice) == (OV, None)
+
+    @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
+    def test_a_global_openvino_preference_leaves_a_gated_role_on_the_default(
+        self, role: WorkerRole
+    ) -> None:
         got = self._ask(role, preferred="openvino")
+        assert (got.name, got.notice) == (L, None)
+
+    def test_a_global_openvino_preference_still_serves_chat(self) -> None:
+        got = self._ask(WorkerRole.CHAT, preferred="openvino")
         assert (got.name, got.notice) == (OV, None)
 
     def test_an_explicit_openvino_choice_for_vision_falls_to_the_default(self) -> None:
