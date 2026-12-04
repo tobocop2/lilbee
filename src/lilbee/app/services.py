@@ -245,6 +245,8 @@ class _ServicesState:
             tuple[Callable[[WorkerRole], None] | None, Callable[[WorkerRole], None] | None]
         ] = []
         self.pool_watchers_lock = threading.Lock()
+        # Callbacks run once each time ``get_services`` publishes a new container.
+        self.built_watchers: list[Callable[[], None]] = []
 
     def report_upgrade(self, event_type: EventType, event: ProgressEvent) -> None:
         """Pass a library upgrade event to the reporter the surface set last, if any."""
@@ -456,6 +458,7 @@ def get_services() -> Services:
             services.provider.shutdown()
             services.store.close()
             raise ServicesStoppingError
+        _notify_built_watchers()
         # Eager start is the default: pay the spawn cost per role server at TUI mount
         # so the first user action lands on a warm fleet. Roles whose model is unset
         # are skipped, so a setup with only chat + embed never spawns rerank or
@@ -486,6 +489,25 @@ def watch_pool(
         current = _state.singleton
         if current is not None:
             current.add_pool_listener(on_spawning=on_spawning, on_spawned=on_spawned)
+
+
+def _notify_built_watchers() -> None:
+    """Run each built watcher; one that raises is logged and the rest still run."""
+    for on_built in list(_state.built_watchers):
+        try:
+            on_built()
+        except Exception:
+            log.exception("a services-built watcher failed")
+
+
+def watch_built(on_built: Callable[[], None]) -> None:
+    """Call *on_built* each time a container is built, from the building thread.
+
+    A callback given twice is heard once. Never builds the container.
+    """
+    with _state.pool_watchers_lock:
+        if on_built not in _state.built_watchers:
+            _state.built_watchers.append(on_built)
 
 
 @contextmanager

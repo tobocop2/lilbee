@@ -364,11 +364,13 @@ def _restore_interactive_intent():
     reporter = services_mod._state.on_upgrade
     follower = services_mod._state.follower
     watchers = list(services_mod._state.pool_watchers)
+    built_watchers = list(services_mod._state.built_watchers)
     yield
     services_mod._state.interactive = before
     services_mod._state.on_upgrade = reporter
     services_mod._state.follower = follower
     services_mod._state.pool_watchers[:] = watchers
+    services_mod._state.built_watchers[:] = built_watchers
 
 
 _RESTORED_SIGNALS = tuple(
