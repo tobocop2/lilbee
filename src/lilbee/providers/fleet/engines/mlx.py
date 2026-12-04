@@ -332,6 +332,9 @@ class MlxAdapter:
     def target_env(self, target: RoleTarget, cards: int) -> Mapping[str, str]:
         return {}
 
+    def ctx_cap(self, target: RoleTarget) -> int | None:
+        return None
+
     def swap_extras(self, launch: InstanceLaunch) -> Mapping[str, Any]:
         return {"useModelName": _SERVED_NAME}
 

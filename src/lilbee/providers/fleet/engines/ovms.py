@@ -269,6 +269,11 @@ class OvmsAdapter:
     def model_meta(self, path: Path) -> dict[str, str] | None:
         return None
 
+    def chat_meta(self, path: Path) -> dict[str, str] | None:
+        """The window of the chat model, from the ``config.json`` in its folder, or ``None``."""
+        window = _position_limit(path)
+        return None if window is None else {"context_length": str(window)}
+
     def assert_loadable(self, repo: str, filename: str, token: HfToken) -> None:
         return None
 
@@ -286,6 +291,9 @@ class OvmsAdapter:
 
     def target_env(self, target: RoleTarget, cards: int) -> Mapping[str, str]:
         return {}
+
+    def ctx_cap(self, target: RoleTarget) -> int | None:
+        return None
 
     def swap_extras(self, launch: InstanceLaunch) -> Mapping[str, Any]:
         return {"checkEndpoint": "/v2/health/ready", "useModelName": _SERVED_NAME}

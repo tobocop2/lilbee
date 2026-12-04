@@ -209,6 +209,9 @@ class IkLlamaAdapter:
     def supports_shared_kv(self, binary: Path) -> bool:
         return LLAMA.supports_shared_kv(binary)
 
+    def ctx_cap(self, target: RoleTarget) -> int | None:
+        return None
+
     def swap_extras(self, launch: InstanceLaunch) -> Mapping[str, Any]:
         return LLAMA.swap_extras(launch)
 

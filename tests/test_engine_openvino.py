@@ -218,18 +218,24 @@ def test_npu_a_list_without_an_npu_gives_no_npu_target(both_devices: None) -> No
     assert RoleTarget.NPU not in OPENVINO.device_targets(BINARY)
 
 
-def test_npu_an_npu_target_sets_the_npu_device_one_slot_and_a_small_context(
+def test_npu_an_npu_target_sets_the_npu_device_and_one_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _with_list(monkeypatch, NPU_LIST)
-    request = replace(_request(RoleTarget.NPU), slots=4, ctx_per_slot=8192)
+    request = replace(_request(RoleTarget.NPU), slots=4, ctx_per_slot=512)
     argv = OPENVINO.launch_argv(OPENVINO.role_spec(WorkerRole.CHAT, None, None), request)
     assert argv[:3] == ["/usr/bin/env", "GGML_OPENVINO_DEVICE=NPU", str(BINARY)]
     assert argv[argv.index("--parallel") + 1] == "1"
     assert argv[argv.index("--ctx-size") + 1] == "512"
 
 
-def test_npu_a_context_below_the_cap_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_npu_the_engine_cap_is_the_npu_context_and_no_other_target_has_one() -> None:
+    caps = {target: OPENVINO.ctx_cap(target) for target in RoleTarget}
+    assert caps[RoleTarget.NPU] == 512
+    assert [target for target, cap in caps.items() if cap is not None] == [RoleTarget.NPU]
+
+
+def test_npu_the_argv_carries_the_context_the_plan_chose(monkeypatch: pytest.MonkeyPatch) -> None:
     _with_list(monkeypatch, NPU_LIST)
     request = replace(_request(RoleTarget.NPU), ctx_per_slot=256)
     argv = OPENVINO.launch_argv(OPENVINO.role_spec(WorkerRole.CHAT, None, None), request)

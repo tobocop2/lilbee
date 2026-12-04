@@ -63,11 +63,11 @@ from lilbee.providers.fleet.swap_config import (
     build_swap_config,
     health_check_timeout_s,
 )
+from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.engine_lock import clear_keep_warm, machine_engine_dir, reaper_running
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.engines.base import EngineAdapter, ServerProcess
-    from lilbee.providers.roles import WorkerRole
 
 if sys.platform == "win32":  # pragma: windows only - Windows has no resource module
     resource = None
@@ -1377,6 +1377,36 @@ def engine_readiness(state: SwapState, *, now: float) -> EngineReadiness | None:
     if _STATE_STARTING in members:
         return EngineReadiness.LOADING
     return _unloaded_readiness(state, now)
+
+
+def recorded_chat_launch(data_dir: Path) -> InstanceLaunch | None:
+    """The chat launch of the engine that serves *data_dir* and answers, or ``None``.
+
+    A process that runs no engine reads the served window here. Both groups that can
+    hold chat are read, and a record that no longer answers or never loaded is skipped.
+    """
+    now = time.time()
+    for group in (SwapGroup.CHAT, SwapGroup.CO_TENANT):
+        for state in recorded_states(data_dir, group):
+            readiness = engine_readiness(state, now=now)
+            if readiness is None:
+                continue
+            if readiness is not EngineReadiness.FAILED:
+                return _chat_launch_of(state)
+            break
+    return None
+
+
+def _chat_launch_of(state: SwapState) -> InstanceLaunch | None:
+    """The chat launch that *state* records, or ``None`` when it holds none or a foreign shape."""
+    for item in state.launches:
+        try:
+            launch = InstanceLaunch.from_state(item)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if launch.role is WorkerRole.CHAT:
+            return launch
+    return None
 
 
 def engine_record_exists(data_dir: Path) -> bool:

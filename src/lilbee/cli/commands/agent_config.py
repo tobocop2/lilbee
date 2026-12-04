@@ -23,6 +23,7 @@ from lilbee.cli.launchers.server import (
     LOOPBACK,
     client_chat_ctx,
     running_server_session,
+    served_chat_reason,
 )
 from lilbee.core.config import cfg
 
@@ -61,7 +62,7 @@ def _served_chat_models() -> list[str]:
     return with_configured_chat(installed_chat_model_refs(), cfg.chat_model)
 
 
-def _warn_on_small_agent_window(chat_ctx: int | None) -> None:
+def _warn_on_small_agent_window(chat_ctx: int | None, port: int) -> None:
     """Say when the served window cannot hold an agent's first turn, with the remedy.
 
     ``lilbee launch`` sizes the window itself; this paste path runs against a
@@ -71,6 +72,10 @@ def _warn_on_small_agent_window(chat_ctx: int | None) -> None:
     """
     if chat_ctx is None or chat_ctx >= AGENT_CHAT_CTX_FLOOR:
         return
+    limit = served_chat_reason(port) or (
+        "If the window stays small, the model's trained context or device memory is the "
+        "limit; use a longer-context model or a smaller quantization."
+    )
     typer.secho(
         f"Warning: the server serves a {chat_ctx:,}-token context window, but an "
         f"agent's first turn (system prompt plus tool schemas) needs about "
@@ -78,8 +83,7 @@ def _warn_on_small_agent_window(chat_ctx: int | None) -> None:
         f"stop the server, run 'lilbee engine stop', set chat_n_ctx_target to "
         f"{AGENT_CHAT_CTX_FLOOR} (or start with "
         f"LILBEE_CHAT_N_CTX_TARGET={AGENT_CHAT_CTX_FLOOR}), then run 'lilbee serve' "
-        "again. If the window stays small, the model's trained context or device "
-        "memory is the limit; use a longer-context model or a smaller quantization.",
+        f"again. {limit}",
         err=True,
         fg=typer.colors.YELLOW,
     )
@@ -90,7 +94,7 @@ def _build(client: AgentClient) -> AgentConfigDocument:
     token, port = _session_or_exit()
     serves_models = client_serves_models(client)
     chat_ctx = client_chat_ctx(port) if serves_models else None
-    _warn_on_small_agent_window(chat_ctx)
+    _warn_on_small_agent_window(chat_ctx, port)
     return build_agent_config(
         client,
         base_url=f"http://{LOOPBACK}:{port}",

@@ -329,6 +329,12 @@ class StatusResponse(BaseModel):
     """What happens to scanned pages: skipped, or read by which engine."""
     serving: list[ServingInfo] = []
     """The engine and version that serve each configured role."""
+    chat_ctx: int | None = None
+    """Per-slot context the chat engine serves; absent when no chat engine is up."""
+    chat_ctx_steps: list[CtxStep] | None = None
+    """The steps that lowered ``chat_ctx``, as in ``/api/health``; absent when no engine is up."""
+    chat_ctx_reason: str | None = None
+    """The steps in ``chat_ctx_steps`` as display text; absent when none lowered the window."""
 
 
 class ShutdownResponse(BaseModel):
@@ -367,8 +373,8 @@ class HealthResponse(BaseModel):
     its window and the client trims history to fit. None until the engine is up."""
     chat_ctx_steps: list[CtxStep] = Field(default_factory=list)
     """The steps that lowered the per-slot context below the settings, in order: each has a
-    ``limit`` code (trained_window, num_ctx_max or load_retry) and a ``value`` (the window it
-    set, or the halvings of a retry). Empty when none did, and until the engine is up."""
+    ``limit`` code (trained_window, num_ctx_max, load_retry or npu_cap) and a ``value`` (the
+    window it set, or the halvings of a retry). Empty when none did, and until the engine is up."""
     chat_ctx_reason: str | None = None
     """The steps in ``chat_ctx_steps`` as display text; None when there are none."""
     chat_slots: int | None = None

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from lilbee.catalog import hf_client
 from lilbee.catalog.hf_client import HfToken
-from lilbee.providers.fleet.engines.base import EncoderPullSized
+from lilbee.providers.fleet.engines.base import EncoderPullSized, role_meta
 from lilbee.providers.fleet.memory_types import MemoryEstimate
 from lilbee.providers.fleet.model_memory import (
     kv_per_token_from_config,
@@ -60,7 +60,9 @@ def _launch_ctx(repo: str, config: dict[str, Any] | None, engine: EngineAdapter)
         folder.mkdir()
         if config is not None:
             (folder / _CONFIG_FILE).write_text(json.dumps(config), encoding="utf-8")
-        planned = planned_chat_ctx(folder, engine.model_meta(folder))
+        planned = planned_chat_ctx(
+            folder, role_meta(engine, WorkerRole.CHAT, folder), engine=engine
+        )
     return downshifted_ctx(WorkerRole.CHAT, planned)
 
 

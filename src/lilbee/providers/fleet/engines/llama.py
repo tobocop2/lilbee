@@ -337,6 +337,9 @@ class LlamaCppAdapter:
     def supports_shared_kv(self, binary: Path) -> bool:
         return engine_advertises(binary, FLAG_KV_UNIFIED_PER_SLOT)
 
+    def ctx_cap(self, target: RoleTarget) -> int | None:
+        return None
+
     def swap_extras(self, launch: InstanceLaunch) -> Mapping[str, Any]:
         return {}
 

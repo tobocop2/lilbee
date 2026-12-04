@@ -113,7 +113,9 @@ class TestStepsFromTheLoweringNotTheNumbers:
         _chat_launch(tmp_path, monkeypatch, trained=2048)
         planning_mod.apply_ctx_downshift(WorkerRole.CHAT, 2048)
         planning_mod._ctx_downshift_store.step(WorkerRole.CHAT)
-        steps = planning_mod._ctx_steps(tmp_path / "m.gguf", {"context_length": "2048"}, ctx=2048)
+        steps = planning_mod._ctx_steps(
+            tmp_path / "m.gguf", {"context_length": "2048"}, ctx=2048, engine_cap=None
+        )
         planning_mod.clear_ctx_downshift()
         assert steps == (CtxStep(T, 2048),)
 
@@ -124,7 +126,7 @@ class TestStepsFromTheLoweringNotTheNumbers:
         monkeypatch.setattr(cfg, "num_ctx_max", 131072, raising=False)
         planning_mod.apply_ctx_downshift(WorkerRole.CHAT, 131072)
         steps = planning_mod._ctx_steps(
-            tmp_path / "m.gguf", {"context_length": "131072"}, ctx=131072
+            tmp_path / "m.gguf", {"context_length": "131072"}, ctx=131072, engine_cap=None
         )
         planning_mod.clear_ctx_downshift()
         assert steps == ()
@@ -134,8 +136,8 @@ class TestStepsFromTheLoweringNotTheNumbers:
         planning_mod.apply_ctx_downshift(WorkerRole.CHAT, 65536)
         planning_mod._ctx_downshift_store.step(WorkerRole.CHAT)
         meta = {"context_length": "131072"}
-        fit = planning_mod._ctx_steps(tmp_path / "m.gguf", meta, ctx=20000)
-        halved = planning_mod._ctx_steps(tmp_path / "m.gguf", meta, ctx=32768)
+        fit = planning_mod._ctx_steps(tmp_path / "m.gguf", meta, ctx=20000, engine_cap=None)
+        halved = planning_mod._ctx_steps(tmp_path / "m.gguf", meta, ctx=32768, engine_cap=None)
         planning_mod.clear_ctx_downshift()
         assert (fit, halved) == ((), (CtxStep(R, 1),))
 
@@ -158,6 +160,75 @@ class TestStepsReachTheOperator:
             {"limit": "num_ctx_max", "value": 16384},
             {"limit": "load_retry", "value": 2},
         ]
+
+    def test_the_npu_cap_names_its_own_limit_in_one_sentence(self) -> None:
+        step = CtxStep(CtxLimit.NPU_CAP, 512)
+        assert step.to_state() == {"limit": "npu_cap", "value": 512}
+        assert ctx_steps_text((step,)) == "The NPU engine runs a 512-token context, its own limit."
+
+
+class TestEngineCapIsPlanned:
+    def _npu_launch(
+        self,
+        tmp_path,
+        monkeypatch,
+        *,
+        trained: int,
+        pin: int | None = None,
+        ceiling: int | None = None,
+    ) -> InstanceLaunch:
+        from lilbee.providers.fleet.engines import openvino as ov
+        from lilbee.providers.roles import RoleTarget
+
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"x" * 1000)
+        listing = (ov.ListedDevice("NPU", "x"),)
+        monkeypatch.setattr(type(ov.OPENVINO), "_listed", staticmethod(lambda _b: listing))
+        monkeypatch.setattr(type(ov.OPENVINO), "binary", lambda _self: Path("/bin/true"))
+        monkeypatch.setattr(
+            type(ov.OPENVINO), "model_meta", lambda _self, _p: {"context_length": str(trained)}
+        )
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
+        monkeypatch.setattr(cfg, "num_ctx", pin, raising=False)
+        monkeypatch.setattr(cfg, "chat_n_ctx_target", _TARGET, raising=False)
+        monkeypatch.setattr(cfg, "num_ctx_max", ceiling, raising=False)
+        planning_mod.clear_ctx_downshift()
+        device = FleetDevice("CUDA", 0, "gpu", 80 * _GB, 79 * _GB)
+        plan = InstancePlan(role=WorkerRole.CHAT, devices=(0,), target=RoleTarget.NPU)
+        try:
+            return planning_mod._launch_for(plan, "ref", {0: device}, engine=ov.OPENVINO)
+        finally:
+            planning_mod.clear_ctx_downshift()
+
+    def test_the_planned_window_is_the_one_the_process_starts_with(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        launch = self._npu_launch(tmp_path, monkeypatch, trained=32768)
+        started = int(launch.argv[launch.argv.index("--ctx-size") + 1])
+        assert (launch.ctx, started) == (512, 512)
+
+    def test_the_cap_is_named_and_the_trained_window_above_it_is_not(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        launch = self._npu_launch(tmp_path, monkeypatch, trained=32768)
+        assert launch.ctx_steps == (CtxStep(CtxLimit.NPU_CAP, 512),)
+
+    def test_a_window_below_the_cap_is_planned_as_it_is(self, tmp_path, monkeypatch) -> None:
+        launch = self._npu_launch(tmp_path, monkeypatch, trained=32768, pin=200)
+        started = int(launch.argv[launch.argv.index("--ctx-size") + 1])
+        assert (launch.ctx, started, launch.ctx_steps) == (200, 200, ())
+
+    def test_the_cap_and_a_setting_that_tie_name_the_cap_alone(self, tmp_path, monkeypatch) -> None:
+        launch = self._npu_launch(tmp_path, monkeypatch, trained=32768, ceiling=512)
+        assert launch.ctx_steps == (CtxStep(CtxLimit.NPU_CAP, 512),)
+        assert ctx_steps_text(launch.ctx_steps) == (
+            "The NPU engine runs a 512-token context, its own limit."
+        )
+
+    def test_a_trained_window_below_the_cap_stays_the_reason(self, tmp_path) -> None:
+        meta = {"context_length": "256"}
+        steps = planning_mod._ctx_steps(tmp_path / "m.gguf", meta, ctx=256, engine_cap=512)
+        assert steps == (CtxStep(T, 256),)
 
     def test_a_record_without_steps_loads_with_none(self) -> None:
         launch = InstanceLaunch(role=WorkerRole.CHAT, argv=[], env_overrides={}, model="m")
@@ -214,3 +285,19 @@ class TestStepsReachTheOperator:
         message = caplog.records[0].message
         assert "trained for" not in message
         assert "x 65536 context). Requests beyond 1 at once" in message
+
+
+class TestEngineCapCensus:
+    def test_only_the_openvino_engine_caps_a_context_and_only_on_the_npu(self) -> None:
+        from lilbee.providers.fleet.engines.base import EngineName
+        from lilbee.providers.fleet.engines.choice import ADAPTERS
+        from lilbee.providers.roles import RoleTarget
+
+        capped = {
+            (name, target): adapter.ctx_cap(target)
+            for name, adapter in ADAPTERS.items()
+            for target in RoleTarget
+            if adapter.ctx_cap(target) is not None
+        }
+        assert len(ADAPTERS) >= 8
+        assert capped == {(EngineName.OPENVINO, RoleTarget.NPU): 512}

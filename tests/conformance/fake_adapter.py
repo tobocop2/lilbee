@@ -155,6 +155,9 @@ class FakeAdapter:
     def device_targets(self, binary: Path) -> frozenset[RoleTarget]:
         return frozenset({RoleTarget.GPU, RoleTarget.CPU})
 
+    def ctx_cap(self, target: RoleTarget) -> int | None:
+        return None
+
     def swap_extras(self, launch: InstanceLaunch) -> Mapping[str, Any]:
         return {
             "checkEndpoint": "/live",

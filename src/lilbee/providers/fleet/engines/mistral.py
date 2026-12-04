@@ -510,6 +510,9 @@ class MistralAdapter:
             return {_P2P_LEVEL_ENV: _P2P_NVLINK_ONLY}
         return {_NO_COLLECTIVE_ENV: "1"}
 
+    def ctx_cap(self, target: RoleTarget) -> int | None:
+        return None
+
     def swap_extras(self, launch: InstanceLaunch) -> Mapping[str, Any]:
         return {"useModelName": _SERVED_NAME}
 
