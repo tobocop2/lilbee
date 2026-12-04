@@ -3859,24 +3859,38 @@ class FleetProvider:
     ) -> None:
         """End the warm that *claim* owns; do nothing when it owns none.
 
-        An interrupt drops the report under the lock that releases the warm.
-        Otherwise the warm is stamped READY when the role serves, else ERROR
-        with *error*, and the chat replicas in *answered* have their reports read.
+        Only the owner on its failure path runs the role check, before the
+        lock, and a failure in it counts as an interrupt. One critical section
+        then frees the warm and stamps its report, so no interrupt leaves the
+        report STARTING with the warm free.
         """
+        served = False
+        raised: BaseException | None = None
+        # Only this scope can release its own claim, so the unlocked read is stable.
+        if self._lazy_warm_owner is claim and error is not None:
+            try:
+                served = self.role_ready(WorkerRole.CHAT)
+            except BaseException as exc:
+                interrupted, raised = True, exc
+        loaded: list[LlamaServerClient] = []
         with self._lock:
-            if self._lazy_warm_owner is not claim:
-                return
-            self._lazy_warm_owner = None
-            if interrupted:
-                self._warm_tracker.clear()
-                return
-            chat = self._clients.get(WorkerRole.CHAT, [])
-            loaded = [client for client in chat if client in answered]
-        if error is None or self.role_ready(WorkerRole.CHAT):
-            self._warm_tracker.ready()
-            self._read_reports(WorkerRole.CHAT, loaded)
-        else:
-            self._warm_tracker.fail(error)
+            if self._lazy_warm_owner is claim:
+                self._lazy_warm_owner = None
+                try:
+                    if interrupted:
+                        self._warm_tracker.clear()
+                    elif error is None or served:
+                        self._warm_tracker.ready()
+                        chat = self._clients.get(WorkerRole.CHAT, [])
+                        loaded = [client for client in chat if client in answered]
+                    else:
+                        self._warm_tracker.fail(error)
+                except BaseException:
+                    self._warm_tracker.clear()
+                    raise
+        if raised is not None:
+            raise raised
+        self._read_reports(WorkerRole.CHAT, loaded)
 
     def _chat_load_failure(self) -> str:
         """The engine's own reason the chat model did not load, when it gave one."""
