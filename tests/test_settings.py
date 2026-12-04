@@ -194,6 +194,27 @@ class TestRestoreSettingsKeepsNewerWrites:
         assert (appset.cfg.top_k, appset.cfg.seed) == (5, 42)
         assert settings.load(tmp_path) == {"top_k": 5, "seed": 42}
 
+    def test_an_embedder_and_its_dimension_reach_cfg_together(self, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "embedding_model", "old/Embed-GGUF")
+        monkeypatch.setattr(appset.cfg, "embedding_dim", 768)
+        monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
+        monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
+        monkeypatch.setattr(
+            appset, "_embedder_dim", lambda ref, registry=None: 1024 if "new" in ref else 768
+        )
+        monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
+        seen: list[tuple[str, int]] = []
+
+        def _settle_sees_cfg(keys, **_k):
+            seen.append((appset.cfg.embedding_model, appset.cfg.embedding_dim))
+            return appset.SettingsUpdateResult(updated=sorted(keys), reindex_required=False)
+
+        monkeypatch.setattr(appset, "_settle", _settle_sees_cfg)
+        appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"})
+        assert seen == [("new/Embed-GGUF", 1024)]
+
     def test_a_restored_embedder_takes_its_dimension_back(self, monkeypatch):
         from lilbee.app import settings as appset
 

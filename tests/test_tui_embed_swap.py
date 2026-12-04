@@ -26,7 +26,7 @@ from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.cli.tui.task_queue import Task, TaskStatus, TaskType
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.model_bar import ModelBar, ModelPickerButton
-from lilbee.cli.tui.widgets.model_pick import apply_model_pick
+from lilbee.cli.tui.widgets.model_pick import _roll_back, apply_model_pick
 from lilbee.config_meta import REINDEX_FIELDS
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
@@ -1092,7 +1092,9 @@ async def test_a_store_error_at_the_verdict_puts_the_config_back(
         run.start_rebuild.assert_not_called()
 
 
-def test_a_failed_config_undo_still_raises_the_first_error(services: mock.MagicMock) -> None:
+def test_a_failed_config_undo_still_raises_the_first_error(
+    services: mock.MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
     services.store.index_mismatch.side_effect = RuntimeError(_STORE_ERROR)
     undone: list[dict[str, Any]] = []
 
@@ -1102,6 +1104,7 @@ def test_a_failed_config_undo_still_raises_the_first_error(services: mock.MagicM
 
     persistent_settings.update_values(cfg.data_root, {"embedding_model": _OLD})
     with (
+        caplog.at_level("ERROR", logger="lilbee.app.settings"),
         mock.patch(
             "lilbee.app.settings.persistent_settings.revert_values", side_effect=_undo_fails
         ),
@@ -1110,6 +1113,21 @@ def test_a_failed_config_undo_still_raises_the_first_error(services: mock.MagicM
         apply_settings_update({"embedding_model": _NEW})
     assert undone == [{"embedding_model": _OLD}]
     assert cfg.embedding_model == _OLD
+    logged = [r for r in caplog.records if r.name == "lilbee.app.settings"]
+    assert [r.getMessage() for r in logged] == [
+        "Could not put the settings back after a failed update"
+    ]
+    assert logged[0].exc_info is not None
+    assert logged[0].exc_info[0] is OSError
+
+
+def test_a_rollback_with_no_receipt_names_the_error_and_republishes() -> None:
+    app = mock.Mock()
+    _roll_back(app, "embedding_model", None, RuntimeError("fleet down"))
+    app.notify.assert_called_once_with(
+        msg.MODEL_SWAP_FAILED.format(error="fleet down"), severity="error"
+    )
+    app.publish_settings.assert_called_once_with(["embedding_model"])
 
 
 def _fail_the_waited_reload(role: WorkerRole, *, wait: bool = False) -> None:
@@ -1243,12 +1261,16 @@ async def test_an_editor_save_during_the_pick_refuses_the_swap_and_keeps_the_edi
 
 @pytest.mark.parametrize("error", [ValueError, OSError, RuntimeError])
 async def test_a_failed_rollback_names_the_model_now_in_use(
-    error: type[Exception], services: mock.MagicMock
+    error: type[Exception], services: mock.MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
     services.reload_role.side_effect = _fail_the_waited_reload
     async with _Running(_ModelBarApp(), services) as run:
-        with mock.patch(
-            "lilbee.cli.tui.widgets.model_pick.restore_settings", side_effect=error("disk full")
+        with (
+            caplog.at_level("WARNING", logger="lilbee.cli.tui.widgets.model_pick"),
+            mock.patch(
+                "lilbee.cli.tui.widgets.model_pick.restore_settings",
+                side_effect=error("disk full"),
+            ),
         ):
             published = _watch_published(run)
             apply_model_pick(run.app.screen, key="embedding_model", ref=_NEW, on_done=mock.Mock())
@@ -1258,6 +1280,12 @@ async def test_a_failed_rollback_names_the_model_now_in_use(
             assert await pump_until(run.pilot, lambda: run.toasted(stuck))
         assert await pump_until(run.pilot, lambda: _severities(run, "fleet down") == ["error"])
         assert published == [("embedding_model", _NEW)] * 2
+        logged = [r for r in caplog.records if r.name == "lilbee.cli.tui.widgets.model_pick"]
+        assert [r.getMessage() for r in logged] == [
+            "Could not restore embedding_model after a failed reload"
+        ]
+        assert logged[0].exc_info is not None
+        assert logged[0].exc_info[0] is error
         assert _still_up(run.app)
         assert cfg.embedding_model == _NEW
         assert _saved_embedder() == _NEW
