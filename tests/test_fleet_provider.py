@@ -368,7 +368,7 @@ def test_chat_resets_stale_tracker_after_eviction(monkeypatch) -> None:
     # the stale one. Without the lazy-warm scope, begins stays empty.
     assert begins == [str(cfg.chat_model)]
     assert snap.model_ref == cfg.chat_model
-    assert not p._lazy_warming
+    assert p._lazy_warm_owner is None
 
 
 def test_begin_lazy_warm_owns_a_fresh_warm_when_evicted() -> None:
@@ -382,12 +382,12 @@ def test_begin_lazy_warm_owns_a_fresh_warm_when_evicted() -> None:
     p._warm_tracker.ready()
     assert not p.role_ready(WorkerRole.CHAT)
 
-    assert p._begin_lazy_warm() is True
+    assert p._begin_lazy_warm(object()) is True
 
     snap = p._warm_tracker.snapshot()
     assert snap is not None
     assert snap.phase is WarmPhase.STARTING
-    assert p._lazy_warming
+    assert p._lazy_warm_owner is not None
 
 
 def test_chat_ends_the_lazy_warm_when_the_pool_check_refuses(monkeypatch) -> None:
@@ -410,9 +410,9 @@ def test_chat_ends_the_lazy_warm_when_the_pool_check_refuses(monkeypatch) -> Non
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
     assert snap.error == "the planner refused the launch"
-    assert not p._lazy_warming
+    assert p._lazy_warm_owner is None
     # The next request may begin a fresh warm instead of bailing on a leaked flag.
-    assert p._begin_lazy_warm() is True
+    assert p._begin_lazy_warm(object()) is True
 
 
 def test_chat_marks_tracker_ready_when_the_request_fails_but_the_role_loaded(
@@ -439,7 +439,7 @@ def test_chat_marks_tracker_ready_when_the_request_fails_but_the_role_loaded(
     snap = p._warm_tracker.snapshot()
     assert snap is not None
     assert snap.phase is WarmPhase.READY
-    assert not p._lazy_warming
+    assert p._lazy_warm_owner is None
 
 
 def test_begin_lazy_warm_skips_when_a_boot_warm_is_in_flight(monkeypatch) -> None:
@@ -459,7 +459,7 @@ def test_begin_lazy_warm_skips_when_a_boot_warm_is_in_flight(monkeypatch) -> Non
 
     monkeypatch.setattr(p._warm_tracker, "begin", _record_begin)
 
-    assert p._begin_lazy_warm() is False
+    assert p._begin_lazy_warm(object()) is False
 
     assert begins == []
 
@@ -483,12 +483,12 @@ def test_begin_lazy_warm_skips_via_lock_double_check(monkeypatch) -> None:
     real_snapshot = p._warm_tracker.snapshot
 
     def _snapshot_then_set_flag():
-        p._lazy_warming = True
+        p._lazy_warm_owner = object()
         return real_snapshot()
 
     monkeypatch.setattr(p._warm_tracker, "snapshot", _snapshot_then_set_flag)
 
-    assert p._begin_lazy_warm() is False
+    assert p._begin_lazy_warm(object()) is False
 
     assert begins == []
 
@@ -510,7 +510,7 @@ def test_chat_marks_tracker_failed_on_error(monkeypatch) -> None:
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
     assert snap.error == "engine exploded"
-    assert not p._lazy_warming
+    assert p._lazy_warm_owner is None
 
 
 def test_begin_lazy_warm_is_noop_when_role_ready() -> None:
@@ -527,10 +527,10 @@ def test_begin_lazy_warm_is_noop_when_role_ready() -> None:
     p._warm_tracker.begin("m")
     p._warm_tracker.ready()
 
-    assert p._begin_lazy_warm() is False
+    assert p._begin_lazy_warm(object()) is False
 
     assert p._warm_tracker.snapshot().phase is WarmPhase.READY
-    assert not p._lazy_warming
+    assert p._lazy_warm_owner is None
 
 
 def test_begin_lazy_warm_is_noop_when_warm_in_flight() -> None:
@@ -545,11 +545,11 @@ def test_begin_lazy_warm_is_noop_when_warm_in_flight() -> None:
     p._warm_tracker.begin("m")
     p._warm_tracker.loading_engine()
 
-    assert p._begin_lazy_warm() is False
+    assert p._begin_lazy_warm(object()) is False
 
     # Tracker unchanged: still mid-warm, no second begin().
     assert p._warm_tracker.snapshot().phase is WarmPhase.LOADING_ENGINE
-    assert not p._lazy_warming
+    assert p._lazy_warm_owner is None
 
 
 def test_chat_routes_to_chat_server() -> None:
@@ -9203,7 +9203,7 @@ def test_chat_with_tools_resets_stale_tracker_after_eviction(monkeypatch) -> Non
     assert snap is not None
     assert snap.phase is WarmPhase.READY
     assert begins == [str(cfg.chat_model)]
-    assert not p._lazy_warming
+    assert p._lazy_warm_owner is None
 
 
 def test_chat_with_tools_sends_the_server_a_prompt_that_fits_as_rendered() -> None:
@@ -10167,6 +10167,67 @@ class TestReportsReadAfterTheLoad:
             prov_mod._note_answered(answered)
             raise RuntimeError("the chat failed after the count")
         assert self._reads_once_settled(swap) == []
+
+    @staticmethod
+    def _owns_a_fresh_warm(p: FleetProvider) -> bool:
+        """True when a new lazy scope owns the warm: it stamps STARTING on entry."""
+        from lilbee.providers.warm_progress import WarmPhase
+
+        with p._lazy_warm_scope():
+            snapshot = p._warm_tracker.snapshot()
+            return snapshot is not None and snapshot.phase is WarmPhase.STARTING
+
+    @pytest.mark.parametrize("ending", [KeyboardInterrupt, SystemExit, GeneratorExit])
+    def test_a_lazy_scope_ended_by_a_base_exception_leaves_the_next_request_the_warm(
+        self, ending: type[BaseException]
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        with pytest.raises(ending), p._lazy_warm_scope():
+            raise ending()
+        assert p._warm_tracker.snapshot() is None
+        assert self._owns_a_fresh_warm(p)
+
+    def test_an_interrupt_while_the_warm_begins_leaves_the_next_request_the_warm(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        real_begin = p._warm_tracker.begin
+        calls: list[str | None] = []
+
+        def _interrupted_once(model_ref: str | None) -> None:
+            calls.append(model_ref)
+            if len(calls) == 1:
+                raise KeyboardInterrupt
+            real_begin(model_ref)
+
+        monkeypatch.setattr(p._warm_tracker, "begin", _interrupted_once)
+        with pytest.raises(KeyboardInterrupt), p._lazy_warm_scope():
+            pytest.fail("the scope body must not run when the warm start is interrupted")
+        assert p._warm_tracker.snapshot() is None
+        assert self._owns_a_fresh_warm(p)
+        assert len(calls) == 2
+
+    def test_an_interrupt_releases_the_warm_before_it_drops_the_report_under_one_lock(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        real_clear = p._warm_tracker.clear
+        seen: list[tuple[bool, bool]] = []
+
+        def _clear_and_look() -> None:
+            outcome: list[bool] = []
+            probe = threading.Thread(target=lambda: outcome.append(p._lock.acquire(blocking=False)))
+            probe.start()
+            probe.join()
+            if outcome[0]:
+                p._lock.release()
+            seen.append((not outcome[0], p._lazy_warm_owner is None))
+            real_clear()
+
+        monkeypatch.setattr(p._warm_tracker, "clear", _clear_and_look)
+        with pytest.raises(KeyboardInterrupt), p._lazy_warm_scope():
+            raise KeyboardInterrupt
+        assert seen == [(True, True)]
 
     def test_the_answered_list_ends_with_the_lazy_load(self) -> None:
         p, _swap = self._cold(self._replica("chat-0"))

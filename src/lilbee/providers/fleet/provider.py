@@ -1644,7 +1644,7 @@ class FleetProvider:
         self._warming = False
         # Request-triggered lazy-warm single-flight: one request begins the warm
         # cycle, concurrent siblings share it instead of each resetting.
-        self._lazy_warming = False
+        self._lazy_warm_owner: object | None = None
         # The running fleet work, set exactly while work is in flight: one daemon
         # loop runs every build and reload pass. Guarded by ``_lock``.
         self._fleet_work: DaemonCall[None] | None = None
@@ -3778,45 +3778,63 @@ class FleetProvider:
 
         The request that finds the chat role cold with no warm in flight owns
         the warm: it stamps STARTING on entry and READY or ERROR on exit, on
-        every exit path. Concurrent requests share the load and touch nothing.
-        The owner reads the report of each chat replica that answered it.
+        every exit path. An interrupt ends the warm with no report. Concurrent
+        requests share the load and touch nothing. The owner reads the report
+        of each chat replica that answered it.
         """
-        owner = self._begin_lazy_warm()
-        if not owner:
-            yield
-            return
+        claim = object()
         answered: list[LlamaServerClient] = []
-        token = _answered_replicas.set(answered)
+        token: contextvars.Token[list[LlamaServerClient] | None] | None = None
+        failure: str | None = None
+        interrupted = True
         try:
+            if self._begin_lazy_warm(claim):
+                token = _answered_replicas.set(answered)
             yield
+            interrupted = False
         except Exception as exc:
-            self._end_lazy_warm(str(exc), answered)
+            failure = str(exc)
+            interrupted = False
             raise
         finally:
-            _answered_replicas.reset(token)
-        self._end_lazy_warm(None, answered)
+            if token is not None:
+                _answered_replicas.reset(token)
+            self._settle_lazy_warm(claim, failure, interrupted, answered)
 
-    def _begin_lazy_warm(self) -> bool:
-        """Begin a warm when the chat role is cold; True when this call owns it."""
+    def _begin_lazy_warm(self, claim: object) -> bool:
+        """Begin a warm for *claim* when the chat role is cold; True when it owns the warm."""
         with self._lock:
-            if self._lazy_warming or self._warming:
+            if self._lazy_warm_owner is not None or self._warming:
                 return False
         if is_active_warm(self._warm_tracker.snapshot()) or self.role_ready(WorkerRole.CHAT):
             return False
         with self._lock:
-            if self._lazy_warming:
+            if self._lazy_warm_owner is not None:
                 return False
-            self._lazy_warming = True
+            self._lazy_warm_owner = claim
         self._warm_tracker.begin(str(active_config().chat_model))
         return True
 
-    def _end_lazy_warm(self, error: str | None, answered: list[LlamaServerClient]) -> None:
-        """Stamp the owned warm READY when the role serves, else ERROR with *error*.
+    def _settle_lazy_warm(
+        self,
+        claim: object,
+        error: str | None,
+        interrupted: bool,
+        answered: list[LlamaServerClient],
+    ) -> None:
+        """End the warm that *claim* owns; do nothing when it owns none.
 
-        On READY, the chat replicas in *answered* have loaded, so their reports are read.
+        An interrupt drops the report under the lock that releases the warm.
+        Otherwise the warm is stamped READY when the role serves, else ERROR
+        with *error*, and the chat replicas in *answered* have their reports read.
         """
         with self._lock:
-            self._lazy_warming = False
+            if self._lazy_warm_owner is not claim:
+                return
+            self._lazy_warm_owner = None
+            if interrupted:
+                self._warm_tracker.clear()
+                return
             chat = self._clients.get(WorkerRole.CHAT, [])
             loaded = [client for client in chat if client in answered]
         if error is None or self.role_ready(WorkerRole.CHAT):
