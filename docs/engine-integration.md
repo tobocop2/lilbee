@@ -328,7 +328,7 @@ The 7 preset recordings in `tests/conformance/fixtures/presets/` are not strict 
 
 ## CI cost of a cell
 
-These costs come from `.github/workflows/`. No time per fixture is measured: the replay needs the provider extra, and the run that wrote this section did not have it.
+These costs come from `.github/workflows/`, except the cost of the OpenVINO pack, which comes from the job records of `tobocop2/lilbee-engine-packs`. No time per fixture is measured: the replay needs the provider extra, and the run that wrote this section did not have it.
 
 A new recording adds no job and no runner. The file is one more parameter of the replay tests, so it runs inside cells that already exist:
 
@@ -344,6 +344,20 @@ A new engine build is a different cost. The matrix in `build-multigpu.yml` has 1
 Hardware with no CI runner (Intel NPU, Arc, Apple MLX) has no cell. A run on the project's own hardware can give a recording only if the engine answers `/memory` or its startup output names the device (`--engine-log`), because the recorder refuses a GPU backend without that evidence. Keep such a recording with its `.log` file next to the `.json` file. CI replays that file like any other.
 
 The engine pin sync in `engine-pin-sync.yml` is one job with a 30 minute limit that runs weekly. It bumps `ENGINE_LLAMA_CPP_REF` only. A pin file for another engine is not part of this workflow.
+
+### CI cost of the OpenVINO pack
+
+The OpenVINO pack is the `linux-x86_64-openvino` cell of the pack build workflow in `tobocop2/lilbee-engine-packs`. One run of the pack builds one wheel on one GitHub-hosted `ubuntu-22.04` runner. The workflow has no compile cache, so every run is a cold build.
+
+| Measure | Value |
+|---|---|
+| Runs measured | 1 successful run (run 46338990107, 2026-11-30) |
+| Runner | `ubuntu-22.04`, one build job |
+| Wall time of the build job | 15 minutes (13 minutes 10 seconds in the build step) |
+| Runner minutes of the run | 15.6: the build job, a 15 second plan job and a 21 second publish job |
+| Cached build | not measured: the workflow has no cache |
+
+For comparison, eight successful runs of the CPU pack cell on the same runner took 11.6 to 15.1 minutes. The cell timeout is 90 minutes. The figures come from the job records of the runs. GitHub bills a public repository nothing, so its runner minutes carry no charge.
 
 ## Add an engine
 
