@@ -4569,6 +4569,77 @@ class TestSizingBudgetComesFromTheDevice:
         assert planning_mod._unified_admission_budget([igpu], engine=LLAMA) == 8 * _GB
 
 
+class TestEmbedSlotsGuard:
+    """The embed launch keeps one slot: batched requests on more slots return unequal vectors."""
+
+    @staticmethod
+    def _launch(role: WorkerRole, slots: int):
+        from lilbee.providers.fleet.launch import InstanceLaunch
+
+        return InstanceLaunch(
+            role=role, argv=[], env_overrides={}, model="org/embed.gguf", slots=slots
+        )
+
+    @staticmethod
+    def _plan_with_embed_slots(monkeypatch, slots: int):
+        device = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 23 * _GB)
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.resolve_llama_server",
+            lambda: Path("/bin/llama-server"),
+        )
+        monkeypatch.setattr(
+            llama_mod,
+            "probe_devices",
+            lambda _binary: DeviceProbe([device], "Available devices:\n", spoke_protocol=True),
+        )
+        monkeypatch.setattr(
+            planning_mod,
+            "_server_model_inputs",
+            lambda *_roles, **_kw: (
+                [ModelPlacementInput(WorkerRole.EMBED, 1 * _GB)],
+                {WorkerRole.EMBED: "org/embed.gguf"},
+                0,
+                {},
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod,
+            "plan_placement",
+            lambda inputs, devices, *, estimate_peak, unified_budget=None, **_kw: Placement(
+                instances=(InstancePlan(WorkerRole.EMBED, (0,)),), unplaceable_roles=()
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod,
+            "_draft_launch",
+            _drafted(lambda *a, **kw: TestEmbedSlotsGuard._launch(WorkerRole.EMBED, slots)),
+        )
+        return planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA))
+
+    def test_the_default_embed_launch_keeps_one_slot(self) -> None:
+        assert planning_mod._AUX_SLOTS == 1
+        assert planning_mod._embed_slots_reason(self._launch(WorkerRole.EMBED, 1)) is None
+
+    def test_an_embed_launch_with_four_slots_is_refused_with_the_count(self) -> None:
+        reason = planning_mod._embed_slots_reason(self._launch(WorkerRole.EMBED, 4))
+        assert reason is not None
+        assert "org/embed.gguf" in reason
+        assert "4 slots" in reason
+
+    def test_other_roles_are_not_held_to_one_slot(self) -> None:
+        assert planning_mod._embed_slots_reason(self._launch(WorkerRole.CHAT, 4)) is None
+
+    def test_the_plan_refuses_an_embed_launch_with_more_than_one_slot(self, monkeypatch) -> None:
+        plan = self._plan_with_embed_slots(monkeypatch, 4)
+        assert plan.launches == ()
+        assert "4 slots" in plan.refused_roles[WorkerRole.EMBED]
+
+    def test_the_plan_keeps_an_embed_launch_with_one_slot(self, monkeypatch) -> None:
+        plan = self._plan_with_embed_slots(monkeypatch, 1)
+        assert [launch.role for launch in plan.launches] == [WorkerRole.EMBED]
+        assert plan.refused_roles == {}
+
+
 class TestUnusableChatCtxReason:
     """A chat window below the minimum grounded prompt is refused, not served."""
 
@@ -6442,7 +6513,7 @@ class TestEnginePerRole:
 
         def _launch(plan, _ref, _by_index, *, engine, **_kw):
             launched[plan.role] = engine
-            return SimpleNamespace(role=plan.role)
+            return SimpleNamespace(role=plan.role, slots=1)
 
         monkeypatch.setattr(planning_mod, "_draft_launch", _drafted(_launch))
         monkeypatch.setattr(
