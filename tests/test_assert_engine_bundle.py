@@ -1178,3 +1178,122 @@ def test_a_runtime_file_with_an_upper_case_name_is_matched_to_its_import(
     )
     assert acb.main(["--prune-runtime", str(root)]) == 0
     assert _names(root) == ["VCRUNTIME140.DLL", "mistralrs.exe"]
+
+
+_MACOS_X86_VARIANTS = ("libggml-cpu-x64.so", "libggml-cpu-haswell.so", "libggml-cpu-skylakex.so")
+_CPU_X86_64 = 0x01000007
+_CPU_ARM64 = 0x0100000C
+
+
+def _thin_macho(cpu: int) -> bytes:
+    return b"\xcf\xfa\xed\xfe" + cpu.to_bytes(4, "little") + bytes(24)
+
+
+def _fat_macho(*cpus: int) -> bytes:
+    slices = b"".join(cpu.to_bytes(4, "big") + bytes(16) for cpu in cpus)
+    return b"\xca\xfe\xba\xbe" + len(cpus).to_bytes(4, "big") + slices
+
+
+def _macos_dir(tmp_path: Path, files: tuple[str, ...], content: bytes) -> Path:
+    root = _bin_dir(tmp_path, files)
+    for entry in files:
+        (root / entry).write_bytes(content)
+    return root
+
+
+def test_an_intel_macos_cpu_directory_with_variant_modules_passes(tmp_path: Path) -> None:
+    root = _macos_dir(tmp_path, ("llama-server", *_MACOS_X86_VARIANTS), _thin_macho(_CPU_X86_64))
+    assert acb.check(root, "cpu", "macOS") == []
+
+
+def test_an_intel_macos_cpu_directory_with_exactly_two_variant_modules_passes(
+    tmp_path: Path,
+) -> None:
+    files = ("llama-server", *_MACOS_X86_VARIANTS[:2])
+    root = _macos_dir(tmp_path, files, _thin_macho(_CPU_X86_64))
+    assert acb.check(root, "cpu", "macOS") == []
+
+
+def test_an_intel_macos_cpu_directory_with_one_variant_module_is_rejected(tmp_path: Path) -> None:
+    files = ("llama-server", *_MACOS_X86_VARIANTS[:1])
+    root = _macos_dir(tmp_path, files, _thin_macho(_CPU_X86_64))
+    problems = acb.check(root, "cpu", "macOS")
+    assert len(problems) == 1
+    assert "has 1 libggml-cpu-<variant>.so modules" in problems[0]
+
+
+def test_an_intel_macos_cpu_directory_with_one_library_is_rejected(tmp_path: Path) -> None:
+    # The flag did not take effect: one libggml-cpu.dylib carries only the build host's set.
+    root = _macos_dir(tmp_path, ("llama-server", "libggml-cpu.dylib"), _thin_macho(_CPU_X86_64))
+    problems = acb.check(root, "cpu", "macOS")
+    assert len(problems) == 1
+    assert "has 0 libggml-cpu-<variant>.so modules" in problems[0]
+
+
+def test_an_intel_only_universal_binary_counts_as_intel(tmp_path: Path) -> None:
+    root = _macos_dir(tmp_path, ("llama-server", "libggml-cpu.dylib"), _fat_macho(_CPU_X86_64))
+    assert any("libggml-cpu-<variant>.so" in p for p in acb.check(root, "cpu", "macOS"))
+
+
+def test_an_arm64_macos_cpu_directory_with_one_library_passes(tmp_path: Path) -> None:
+    root = _macos_dir(tmp_path, ("llama-server", "libggml-cpu.dylib"), _thin_macho(_CPU_ARM64))
+    assert acb.check(root, "cpu", "macOS") == []
+
+
+def test_an_arm64_macos_cpu_directory_keeps_the_single_library_rule(tmp_path: Path) -> None:
+    root = _macos_dir(tmp_path, ("llama-server", *_MACOS_X86_VARIANTS), _thin_macho(_CPU_ARM64))
+    problems = acb.check(root, "cpu", "macOS")
+    assert len(problems) == 1
+    assert "cpu executable is missing libggml-cpu.dylib" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"x", _fat_macho(_CPU_X86_64, _CPU_ARM64), _fat_macho(0x7)],
+    ids=["not-macho", "both-archs", "unknown-arch"],
+)
+def test_a_macos_cpu_directory_with_no_single_arch_is_rejected(
+    tmp_path: Path, content: bytes
+) -> None:
+    root = _macos_dir(tmp_path, ("llama-server", "libggml-cpu.dylib"), content)
+    problems = acb.check(root, "cpu", "macOS")
+    assert len(problems) == 1
+    assert "cannot tell which architecture" in problems[0]
+
+
+def test_a_macos_metal_directory_with_variant_modules_still_needs_the_metal_library(
+    tmp_path: Path,
+) -> None:
+    root = _macos_dir(tmp_path, ("llama-server", *_MACOS_X86_VARIANTS), _thin_macho(_CPU_X86_64))
+    problems = acb.check(root, "metal", "macOS")
+    assert len(problems) == 1
+    assert "metal executable is missing libggml-metal.dylib" in problems[0]
+
+
+@pytest.mark.parametrize(
+    ("tag", "files", "passes"),
+    [
+        ("macosx_10_15_x86_64", _MACOS_X86_VARIANTS, True),
+        ("macosx_10_15_x86_64", ("libggml-cpu.dylib",), False),
+        ("macosx_11_0_arm64", ("libggml-cpu.dylib",), True),
+        ("macosx_11_0_arm64", _MACOS_X86_VARIANTS, False),
+    ],
+)
+def test_a_macos_cpu_wheel_is_judged_by_the_arch_in_its_name(
+    tmp_path: Path, tag: str, files: tuple[str, ...], passes: bool
+) -> None:
+    wheel = _wheel(
+        tmp_path, f"lilbee_engine_llama_cpp-1.0-1.cpu-py3-none-{tag}.whl", ("llama-server", *files)
+    )
+    assert (acb.check(wheel) == []) is passes
+
+
+def test_a_macos_cpu_wheel_that_names_no_arch_is_rejected(tmp_path: Path) -> None:
+    wheel = _wheel(
+        tmp_path,
+        "lilbee_engine_llama_cpp-1.0-1.cpu-py3-none-macosx_11_0_universal2.whl",
+        ("llama-server", "libggml-cpu.dylib"),
+    )
+    problems = acb.check(wheel)
+    assert len(problems) == 1
+    assert "cannot tell which architecture" in problems[0]

@@ -158,11 +158,25 @@ BACKEND_LIBRARY = {
 # Cells built with GGML_CPU_ALL_VARIANTS ship the CPU backend as one module per
 # x86 feature level, picked at runtime. A single module is the flag not taking
 # effect: the fallback lib carries only the build host's instruction set.
-DISPATCH_CELLS = {("cpu", "linux"), ("cpu", "win_amd64"), ("vulkan", "linux")}
+DISPATCH_CELLS = {
+    ("cpu", "linux"),
+    ("cpu", "win_amd64"),
+    ("cpu", "macos_x86_64"),
+    ("vulkan", "linux"),
+}
 _VARIANT_FORMS = {
     "linux": ("libggml-cpu-<variant>.so", r"libggml-cpu-.+\.so(\.[\d.]+)?"),
     "win_amd64": ("ggml-cpu-<variant>.dll", r"ggml-cpu-.+\.dll"),
+    # ggml names a loadable module .so on every platform but Windows, macOS included.
+    "macos_x86_64": ("libggml-cpu-<variant>.so", r"libggml-cpu-.+\.so"),
 }
+# The Intel macOS cpu cell builds dispatch modules; the arm64 cell ships one
+# libggml-cpu.dylib. A cpu bundle on macOS is judged as ``macos_x86_64`` or ``macos``
+# by the architecture it was built for.
+_UNKNOWN_ARCH = "macos_unknown_arch"
+_MACOS_CPU_CELLS = {"x86_64": "macos_x86_64", "arm64": "macos"}
+_MACHO_CPUS = {0x01000007: "x86_64", 0x0100000C: "arm64"}
+_MACHO_HEADER_BYTES = 4096
 # The loader the vulkan module dlopens under GGML_BACKEND_DL. An executable folder
 # bundles it. A wheel pack never does: the host driver install supplies it, and the
 # pack build refuses a pack that carries it.
@@ -219,10 +233,51 @@ def _missing_backend_library(
     )
 
 
+def _macho_archs(head: bytes) -> set[str]:
+    """The architectures that the Mach-O header *head* names; empty for any other file."""
+    if head[:4] == b"\xcf\xfa\xed\xfe":
+        cpus = [int.from_bytes(head[4:8], "little")]
+    elif head[:4] == b"\xca\xfe\xba\xbe":
+        count = min(int.from_bytes(head[4:8], "big"), (len(head) - 8) // 20)
+        cpus = [int.from_bytes(head[8 + 20 * i : 12 + 20 * i], "big") for i in range(count)]
+    else:
+        return set()
+    return {_MACHO_CPUS[cpu] for cpu in cpus if cpu in _MACHO_CPUS}
+
+
+def _macos_arch(bundle: Path, name: str, entries: list[str]) -> str:
+    """The one architecture a macOS bundle was built for, or "" when it names none or two.
+
+    A wheel names it in its file name. A directory names it in the Mach-O headers of its files.
+    """
+    if not bundle.is_dir():
+        found = {arch for arch in ("x86_64", "arm64") if arch in name}
+    else:
+        found = set()
+        for entry in entries:
+            with (bundle / entry).open("rb") as handle:
+                found |= _macho_archs(handle.read(_MACHO_HEADER_BYTES))
+    return found.pop() if len(found) == 1 else ""
+
+
+def _judged_platform(
+    bundle: Path, name: str, backend: str | None, platform: str, entries: list[str]
+) -> str:
+    """The platform key to judge *bundle* by; a macOS cpu bundle is judged by its arch."""
+    if backend != "cpu" or platform != "macos":
+        return platform
+    return _MACOS_CPU_CELLS.get(_macos_arch(bundle, name, entries), _UNKNOWN_ARCH)
+
+
 def _missing_dispatch_modules(
     name: str, backend: str, platform: str, entries: list[str], kind: str
 ) -> list[str]:
     """The problems with *entries* not holding a runtime-dispatch CPU backend."""
+    if platform == _UNKNOWN_ARCH:
+        return [
+            f"{name}: cannot tell which architecture this macOS cpu {kind} was built for "
+            "(the runtime CPU dispatch rule depends on it)"
+        ]
     if (backend, platform) not in DISPATCH_CELLS:
         return []
     problems = []
@@ -395,6 +450,7 @@ def check(
 
     problems.extend(_server_problems(bundle, name, tool, libraries))
     backend = backend or _backend_of(name)
+    platform = _judged_platform(bundle, name, backend, platform, entries)
     missing = _missing_backend_library(name, backend, platform, entries, kind) if backend else None
     if missing:
         problems.append(missing)
