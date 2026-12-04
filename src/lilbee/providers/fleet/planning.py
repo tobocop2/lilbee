@@ -43,7 +43,7 @@ from lilbee.providers.fleet.devices import (
     host_lacks_nvlink,
     visible_env,
 )
-from lilbee.providers.fleet.engines import EngineAdapter, LaunchRequest
+from lilbee.providers.fleet.engines import EngineAdapter, LaunchRequest, canary
 from lilbee.providers.fleet.engines.base import (
     EngineName,
     SplitChecked,
@@ -2596,6 +2596,19 @@ def _launch_for(
     return _finished_launch(draft, _host_cache_bounds([draft], model_cache.host_memory_budget())[0])
 
 
+def _gated_role_spec(
+    engine: EngineAdapter,
+    plan: InstancePlan,
+    rerank_mode: RerankMode | None,
+    meta: dict[str, str] | None,
+    model_path: Path,
+) -> RoleServerSpec:
+    """The server spec of the planned role; a gated engine must first pass its canary."""
+    spec = engine.role_spec(plan.role, rerank_mode, meta)
+    canary.require_pass(engine, plan.role, model_path, plan.target)
+    return spec
+
+
 def _draft_launch(
     plan: InstancePlan,
     model_ref: str,
@@ -2711,7 +2724,7 @@ def _draft_launch(
             cpu_target=plan.target is RoleTarget.CPU,
         )
     )
-    spec = engine.role_spec(plan.role, rerank_mode, meta)
+    spec = _gated_role_spec(engine, plan, rerank_mode, meta, model_path)
     # Where the engine's fit can move chat layers off the card, the readback
     # compares the host memory it reports with this to say so.
     fit_moves_chat = (
@@ -5528,7 +5541,7 @@ def _launched_roles(engines: Mapping[WorkerRole, EngineAdapter]) -> tuple[Worker
     return tuple(
         role
         for role in ROLE_REGISTRY
-        if (role not in engines or role in engines[role].served_roles)
+        if (role not in engines or canary.serves(engines[role], role))
         and (role is not WorkerRole.VISION or vision_role_wanted(str(active_config().vision_model)))
     )
 

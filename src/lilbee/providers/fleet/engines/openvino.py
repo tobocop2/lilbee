@@ -20,8 +20,10 @@ from lilbee.providers.fleet.engines.base import (
     RequestProfile,
     ServerProcess,
 )
+from lilbee.providers.fleet.engines.canary import gates
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate, npu_gate
 from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION as _LLAMA_PACK_VERSION
+from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS, NpuVendor
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
@@ -83,7 +85,7 @@ _PROFILE = RequestProfile(
     label="llama-server (OpenVINO)",
     context_overflow=re.compile("exceed_context_size|context size", re.IGNORECASE),
     batch_overflow=re.compile("too large to process"),
-    unreadable_embedding_hint="OpenVINO serves chat only.",
+    unreadable_embedding_hint="OpenVINO serves embed only after its canary passes.",
     reasoning_field="reasoning_content",
 )
 
@@ -148,9 +150,10 @@ def _intel_device_gate(host: HostCaps) -> HostGate:
 
 
 class OpenvinoAdapter:
-    """llama-server on OpenVINO behind the engine contract; it serves chat only.
+    """llama-server on OpenVINO behind the engine contract; it serves chat.
 
-    Requantized weights change vectors, so embed and rerank stay with llama.cpp.
+    Requantized weights change vectors, so embed and rerank run only after the canary
+    shows that the engine matches llama.cpp on the same model file.
     The NPU runs one slot and a small context. The NPU and Arc rows of the coverage
     table have no record, so ``auto`` never picks the engine.
     """
@@ -213,9 +216,11 @@ class OpenvinoAdapter:
     def role_spec(
         self, role: WorkerRole, rerank_mode: RerankMode | None, meta: dict[str, str] | None
     ) -> RoleServerSpec:
-        if role not in self.served_roles:
+        if role in self.served_roles:
+            return ROLE_SPECS[role]
+        if not gates(self.name, role) or rerank_mode is RerankMode.LLM:
             raise ProviderError(f"Engine {self.name.value} does not serve {role}.")
-        return ROLE_SPECS[role]
+        return LLAMA.role_spec(role, rerank_mode, meta)
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
         """The llama command behind ``env``, which sets the one device of the process.

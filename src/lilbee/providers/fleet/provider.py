@@ -69,6 +69,7 @@ from lilbee.providers.fleet.contract import (
     decoded_launches,
     vision_slots_cover,
 )
+from lilbee.providers.fleet.engines import canary
 from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile
 from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
@@ -3481,7 +3482,7 @@ class FleetProvider:
             engine = self._engines()[WorkerRole.RERANK]
         except (ProviderError, KeyError):
             return False
-        return WorkerRole.RERANK in engine.served_roles
+        return canary.serves(engine, WorkerRole.RERANK)
 
     def list_models(self) -> list[str]:
         """List installed models from the registry."""

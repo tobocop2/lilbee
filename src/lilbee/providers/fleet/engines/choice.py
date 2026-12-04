@@ -30,6 +30,7 @@ from lilbee.providers.fleet.engine_store import (
     UnsupportedPlatformError,
     engines_root,
 )
+from lilbee.providers.fleet.engines import canary
 from lilbee.providers.fleet.engines.base import (
     EngineAdapter,
     EngineName,
@@ -352,7 +353,7 @@ def choose_engine(
         return _by_default(fmt, host, installed, role, of_model)
     name, kind = request
     loads = name in engines_loading(fmt, installed)
-    serves = _accepts(name, role, fmt)
+    serves = _accepts(name, role, fmt) or (role is not None and canary.gates(name, role))
     answer = host_answer(name, host) if loads and serves else PASS
     if loads and serves and answer.ok:
         return EngineChoice(EngineName(name), None, None)

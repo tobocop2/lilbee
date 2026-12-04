@@ -2420,6 +2420,26 @@ class TestBuildFleetWiring:
             engine=LLAMA,
         )
 
+    def test_a_launch_asks_the_canary_about_the_role_it_plans(self, tmp_path, monkeypatch) -> None:
+        asked: list[tuple[object, ...]] = []
+
+        def _record(engine, role, model, target) -> None:
+            asked.append((engine, role, model.name, target))
+
+        monkeypatch.setattr(planning_mod.canary, "require_pass", _record)
+        self._launch_for_role(tmp_path, monkeypatch, WorkerRole.EMBED)
+        assert asked == [(LLAMA, WorkerRole.EMBED, "m.gguf", RoleTarget.GPU)]
+
+    def test_a_canary_that_refuses_the_role_stops_the_launch(self, tmp_path, monkeypatch) -> None:
+        from lilbee.providers.base import ProviderError
+
+        def _refuse(*_args) -> None:
+            raise ProviderError("Engine openvino is refused for embed.")
+
+        monkeypatch.setattr(planning_mod.canary, "require_pass", _refuse)
+        with pytest.raises(ProviderError, match="refused for embed"):
+            self._launch_for_role(tmp_path, monkeypatch, WorkerRole.EMBED)
+
     def test_launch_for_chat_records_the_trained_window(self, tmp_path, monkeypatch) -> None:
         launch = self._launch_for_role(
             tmp_path, monkeypatch, WorkerRole.CHAT, meta={"context_length": "2048"}
@@ -6537,6 +6557,16 @@ class TestEnginePerRole:
             WorkerRole.RERANK: FAKE,
         }
         assert set(planning_mod._launched_roles(engines)) == {WorkerRole.CHAT, WorkerRole.EMBED}
+
+    def test_a_role_on_a_gated_engine_is_launched(self) -> None:
+        from lilbee.providers.fleet.engines.openvino import OPENVINO
+
+        engines = {WorkerRole.CHAT: LLAMA, WorkerRole.EMBED: OPENVINO, WorkerRole.RERANK: OPENVINO}
+        assert set(planning_mod._launched_roles(engines)) == {
+            WorkerRole.CHAT,
+            WorkerRole.EMBED,
+            WorkerRole.RERANK,
+        }
 
     def test_one_engine_is_the_snapshot_engine_without_a_probe(self, monkeypatch) -> None:
         def _no_probe(_binary, _engine):

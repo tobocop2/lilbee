@@ -260,11 +260,10 @@ def test_s4_the_listing_runs_the_binary_with_list_devices(monkeypatch: pytest.Mo
     assert seen == [[str(BINARY), "--list-devices"]]
 
 
-def test_s9_openvino_serves_chat_only() -> None:
+def test_s9_openvino_serves_chat_and_leaves_embed_and_rerank_to_the_canary() -> None:
     assert OPENVINO.served_roles == {WorkerRole.CHAT}
-    for role in (WorkerRole.EMBED, WorkerRole.RERANK):
-        with pytest.raises(ProviderError):
-            OPENVINO.role_spec(role, None, None)
+    with pytest.raises(ProviderError):
+        OPENVINO.role_spec(WorkerRole.VISION, None, None)
 
 
 def test_proof_the_npu_and_arc_are_not_run_so_auto_never_picks_openvino() -> None:

@@ -96,7 +96,11 @@ with it and does not offer it on an older macOS.
 
 OpenVINO serves chat on the CPU, an Intel GPU or an Intel NPU. lilbee offers it only on
 Linux x86_64, on a computer with an Intel GPU or an Intel NPU. On the NPU, a role runs
-with one slot and a context of at most 512 tokens. The OpenVINO pack carries the
+with one slot and a context of at most 512 tokens. OpenVINO serves embed or rerank only
+when you choose it for that role and its answers match llama.cpp on the same model file.
+lilbee checks this with fixed texts before it serves the role. If the answers differ, lilbee
+refuses the role, keeps your stored choice, and tells you to choose llama.cpp for the role.
+`auto` never picks OpenVINO. The OpenVINO pack carries the
 OpenVINO runtime, but not the Intel GPU compute runtime or the Intel NPU driver.
 Install those from your distribution or from Intel. The OpenVINO runtime in the pack
 is under Apache-2.0, so no licence step is needed. To install the pack, run
