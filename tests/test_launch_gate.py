@@ -25,6 +25,10 @@ from lilbee.providers.fleet.card_scope import HOST_LOCK_NAME, CardKey
 from lilbee.providers.fleet.gpu_backends.nvidia import NvidiaCard
 from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR
 from lilbee.providers.fleet.launch_gate import (
+    ANY_LOCK_FLAG,
+    HEALTH_PATH_FLAG,
+    LOCK_FLAG,
+    SWEEP_FLAG,
     engine_is_healthy,
     lock_files,
     main,
@@ -307,6 +311,33 @@ class TestTakeLocks:
         holder.join(timeout=30)
         assert (waited, done.is_set()) == (True, True)
 
+    def test_a_lock_folder_and_a_host_lock_folder_that_do_not_exist_are_made(
+        self, tmp_path: Path
+    ) -> None:
+        host = tmp_path / "a" / "b" / HOST_LOCK_NAME
+        card = tmp_path / "c" / "d" / "card-0.lock"
+        with ExitStack() as stack:
+            take_locks(stack, host, [card], None)
+            assert (host.exists(), _lock_is_held(card)) == (True, True)
+
+    def test_a_host_lock_inside_the_sweep_folder_is_not_taken_as_a_card(
+        self, tmp_path: Path
+    ) -> None:
+        host = tmp_path / HOST_LOCK_NAME
+        card = tmp_path / "card-3.lock"
+        card.write_text("", encoding="utf-8")
+        taken: list[bool] = []
+
+        def take() -> None:
+            with ExitStack() as stack:
+                take_locks(stack, host, [], tmp_path)
+                taken.append(_lock_is_held(card))
+
+        taker = threading.Thread(target=take, daemon=True)
+        taker.start()
+        taker.join(timeout=10)
+        assert (taker.is_alive(), taken) == (False, [True])
+
 
 class TestEngineIsHealthy:
     @staticmethod
@@ -359,6 +390,25 @@ class TestEngineIsHealthy:
         finally:
             thread.join(timeout=10)
             listener.close()
+
+    def test_a_request_that_is_never_answered_ends_at_the_request_timeout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(launch_gate, "_REQUEST_TIMEOUT_S", 0.3)
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        answers: list[bool] = []
+        asker = threading.Thread(
+            target=lambda: answers.append(
+                engine_is_healthy(int(listener.getsockname()[1]), "/health")
+            ),
+            daemon=True,
+        )
+        asker.start()
+        asker.join(timeout=10)
+        listener.close()
+        assert (asker.is_alive(), answers) == (False, [False])
 
 
 class TestRun:
@@ -562,7 +612,7 @@ class TestMain:
                 str(engine.port),
                 "--any-lock",
                 str(_HOST["lock"]),
-                "--sweep",
+                SWEEP_FLAG,
                 str(tmp_path),
                 "--",
                 *engine.argv("exit3"),
@@ -571,6 +621,38 @@ class TestMain:
         holder.join(timeout=30)
         assert code == 3
         assert time.monotonic() - started_at >= 0.5
+
+    @pytest.mark.parametrize(
+        ("flags", "mode"), [(["/live"], "serve-live"), ([], "serve")], ids=["named", "default"]
+    )
+    def test_the_lock_is_freed_when_the_engine_answers_the_health_path_of_the_command_line(
+        self, engine: _Engine, tmp_path: Path, flags: list[str], mode: str
+    ) -> None:
+        lock = tmp_path / "card-0.lock"
+        engine_alive_when_freed: list[bool] = []
+
+        def watch() -> None:
+            _wait_for(lambda: engine.marked("ready"), "the engine to answer")
+            _wait_for(lambda: not _lock_is_held(lock), "the lock to be freed")
+            engine_alive_when_freed.append(psutil.pid_exists(engine.pid("ready")))
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        code = main(
+            [
+                "--port",
+                str(engine.port),
+                *([HEALTH_PATH_FLAG, flags[0]] if flags else []),
+                ANY_LOCK_FLAG,
+                str(_HOST["lock"]),
+                LOCK_FLAG,
+                str(lock),
+                "--",
+                *engine.argv(mode),
+            ]
+        )
+        watcher.join(timeout=30)
+        assert (code, engine_alive_when_freed) == (0, [True])
 
     def test_a_command_line_without_an_engine_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(SystemExit) as refused:
@@ -581,3 +663,37 @@ class TestMain:
         with pytest.raises(SystemExit) as refused:
             main(["--port", "5000", "--any-lock", str(_HOST["lock"])])
         assert refused.value.code == 2
+
+
+class TestFrozenDispatch:
+    def test_the_exit_code_of_the_engine_is_the_exit_code_of_the_frozen_process(
+        self, tmp_path: Path
+    ) -> None:
+        driver = tmp_path / "frozen_driver.py"
+        driver.write_text(
+            "import runpy, sys\n"
+            "sys.frozen = True\n"
+            "sys.argv = ['lilbee', '-m', 'lilbee.providers.fleet.launch_gate', *sys.argv[1:]]\n"
+            "runpy.run_module('lilbee.__main__', run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env["PYTHONPATH"] = child_pythonpath(Path(lilbee.__file__).resolve().parent.parent)
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(driver),
+                "--port",
+                str(_free_port()),
+                ANY_LOCK_FLAG,
+                str(tmp_path / "host" / HOST_LOCK_NAME),
+                "--",
+                sys.executable,
+                "-c",
+                "raise SystemExit(3)",
+            ],
+            env=env,
+            timeout=120,
+            check=False,
+        )
+        assert done.returncode == 3

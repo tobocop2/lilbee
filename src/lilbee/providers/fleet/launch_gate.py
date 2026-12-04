@@ -42,6 +42,11 @@ from lilbee.providers.fleet.gpu_backends.nvidia import cards as read_nvidia_card
 from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR
 
 DEFAULT_HEALTH_PATH = "/health"
+# The gate's command-line flags, shared with the builder of the launch command.
+ANY_LOCK_FLAG = "--any-lock"
+LOCK_FLAG = "--lock"
+SWEEP_FLAG = "--sweep"
+HEALTH_PATH_FLAG = "--health-path"
 _HEALTH_HOST = "127.0.0.1"
 _POLL_S = 0.1
 _RETRY_S = 0.05
@@ -107,7 +112,6 @@ def take_locks(
     card frees the locks taken so far and retries after a short wait, so a launch that waits
     for a card never stops a launch of another card from starting.
     """
-    any_lock.parent.mkdir(parents=True, exist_ok=True)
     host = FileLock(any_lock)
     while True:
         with host:
@@ -178,10 +182,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line and run the engine named after ``--``."""
     parser = argparse.ArgumentParser(prog="launch_gate")
     parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("--health-path", default=DEFAULT_HEALTH_PATH)
-    parser.add_argument("--any-lock", type=Path, required=True)
-    parser.add_argument("--lock", action="append", default=[], type=Path)
-    parser.add_argument("--sweep", type=Path, default=None)
+    parser.add_argument(HEALTH_PATH_FLAG, default=DEFAULT_HEALTH_PATH)
+    parser.add_argument(ANY_LOCK_FLAG, type=Path, required=True)
+    parser.add_argument(LOCK_FLAG, action="append", default=[], type=Path)
+    parser.add_argument(SWEEP_FLAG, type=Path, default=None)
     words = list(sys.argv[1:] if argv is None else argv)
     split = words.index("--") if "--" in words else len(words)
     args = parser.parse_args(words[:split])

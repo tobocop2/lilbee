@@ -15,6 +15,12 @@ from typing import TYPE_CHECKING
 
 from lilbee.providers.fleet.card_scope import HOST_LOCK_NAME, CardKey, card_scope
 from lilbee.providers.fleet.engines.base import PORT_SLOT
+from lilbee.providers.fleet.launch_gate import (
+    ANY_LOCK_FLAG,
+    HEALTH_PATH_FLAG,
+    LOCK_FLAG,
+    SWEEP_FLAG,
+)
 from lilbee.providers.fleet.readback import MEMORY_FLAG, engine_log_env
 from lilbee.providers.roles import WorkerRole
 
@@ -308,10 +314,10 @@ def _gate_argv(
     cards = plan_cards if scope.every_card else scope.cards
     names = sorted({card.lock_name for card in cards})
     endpoint = launch.swap_extras.get(_KEY_CHECK_ENDPOINT, _DEFAULT_CHECK_ENDPOINT)
-    gate = [sys.executable, "-m", GATE_MODULE, PORT_FLAG, str(port), "--health-path", endpoint]
-    gate += ["--any-lock", (lock_dir / HOST_LOCK_NAME).as_posix()]
+    gate = [sys.executable, "-m", GATE_MODULE, PORT_FLAG, str(port), HEALTH_PATH_FLAG, endpoint]
+    gate += [ANY_LOCK_FLAG, (lock_dir / HOST_LOCK_NAME).as_posix()]
     for name in names:
-        gate += ["--lock", (lock_dir / name).as_posix()]
+        gate += [LOCK_FLAG, (lock_dir / name).as_posix()]
     if scope.every_card:
-        gate += ["--sweep", lock_dir.as_posix()]
+        gate += [SWEEP_FLAG, lock_dir.as_posix()]
     return [*gate, "--"]

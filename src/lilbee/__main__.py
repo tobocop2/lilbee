@@ -88,8 +88,8 @@ def _dispatch_frozen_child() -> bool:
 _DASH_M_MIN_ARGV = 3  # [bin, "-m", "lilbee.<module>"]
 
 
-def _dispatch_module_invocation() -> bool:
-    """Run a `python -m lilbee.<module>` reinvocation and return True when handled.
+def _dispatch_module_invocation() -> int | None:
+    """Run a `python -m lilbee.<module>` reinvocation; return its exit code, None if not handled.
 
     Internal subprocesses spawned via ``[sys.executable, "-m", "lilbee.X", ...]``
     (e.g. ``splash.start`` launching ``lilbee.runtime._splash_runner``) hit
@@ -102,18 +102,21 @@ def _dispatch_module_invocation() -> bool:
     binary. Every ``lilbee.*`` module reinvoked this way exposes a ``main()``
     entry point. Restricted to the ``lilbee.*`` namespace so a stray
     ``lilbee -m foo`` typed by a user can't reach exec.
+
+    A ``main()`` that returns an int (the engine launch gate returns its engine's exit
+    code) gives that int back, so the caller exits with it; any other return is exit 0.
     """
     if not _is_frozen():
-        return False
+        return None
     if len(sys.argv) < _DASH_M_MIN_ARGV or sys.argv[1] != "-m":
-        return False
+        return None
     module_name = sys.argv[2]
     if not module_name.startswith("lilbee."):
-        return False
+        return None
     sys.argv = [module_name, *sys.argv[3:]]
     module = importlib.import_module(module_name)
-    module.main()
-    return True
+    code = module.main()
+    return code if isinstance(code, int) else 0
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry glue; logic is unit-tested above
@@ -123,8 +126,9 @@ if __name__ == "__main__":  # pragma: no cover - process entry glue; logic is un
 
     # Make the frozen exe a valid subprocess target for multiprocessing's
     # sys.executable reinvocations, BEFORE any import that could pull typer.
-    if _dispatch_module_invocation():
-        sys.exit(0)
+    module_exit_code = _dispatch_module_invocation()
+    if module_exit_code is not None:
+        sys.exit(module_exit_code)
     if _dispatch_frozen_child():
         sys.exit(0)
 

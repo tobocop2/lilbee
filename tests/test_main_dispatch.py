@@ -197,28 +197,28 @@ class TestDispatchModuleInvocation:
             mock.patch.object(main_mod.sys, "frozen", False, create=True),
             mock.patch.object(main_mod.sys, "argv", ["bin", "-m", "lilbee.core.system"]),
         ):
-            assert main_mod._dispatch_module_invocation() is False
+            assert main_mod._dispatch_module_invocation() is None
 
     def test_returns_false_when_argv_too_short(self) -> None:
         with (
             mock.patch.object(main_mod.sys, "frozen", True, create=True),
             mock.patch.object(main_mod.sys, "argv", ["bin", "-m"]),
         ):
-            assert main_mod._dispatch_module_invocation() is False
+            assert main_mod._dispatch_module_invocation() is None
 
     def test_returns_false_when_no_dash_m(self) -> None:
         with (
             mock.patch.object(main_mod.sys, "frozen", True, create=True),
             mock.patch.object(main_mod.sys, "argv", ["bin", "--version", "extra"]),
         ):
-            assert main_mod._dispatch_module_invocation() is False
+            assert main_mod._dispatch_module_invocation() is None
 
     def test_returns_false_for_non_lilbee_module(self) -> None:
         with (
             mock.patch.object(main_mod.sys, "frozen", True, create=True),
             mock.patch.object(main_mod.sys, "argv", ["bin", "-m", "os", "extra"]),
         ):
-            assert main_mod._dispatch_module_invocation() is False
+            assert main_mod._dispatch_module_invocation() is None
 
     def test_routes_under_nuitka_without_sys_frozen(self) -> None:
         # Regression: same Nuitka frozen-detection gap as the mp-child dispatcher.
@@ -230,7 +230,7 @@ class TestDispatchModuleInvocation:
             mock.patch.object(main_mod.sys, "argv", argv_in),
             mock.patch.object(main_mod.importlib, "import_module", return_value=module) as imp,
         ):
-            assert main_mod._dispatch_module_invocation() is True
+            assert main_mod._dispatch_module_invocation() == 0
         imp.assert_called_once_with("lilbee.core.system")
         module.main.assert_called_once_with()
 
@@ -248,11 +248,32 @@ class TestDispatchModuleInvocation:
             mock.patch.object(main_mod.sys, "argv", argv_in),
             mock.patch.object(main_mod.importlib, "import_module", return_value=module) as imp,
         ):
-            assert main_mod._dispatch_module_invocation() is True
+            assert main_mod._dispatch_module_invocation() == 0
 
         imp.assert_called_once_with("lilbee.runtime._splash_runner")
         module.main.assert_called_once_with()
         assert captured["argv_at_call"] == ["lilbee.runtime._splash_runner", "999"]
+
+    def test_gives_back_the_int_that_the_module_main_returns(self) -> None:
+        # The launch gate returns its engine's exit code from main(); the caller exits with it.
+        module = mock.Mock()
+        module.main.return_value = 3
+        with (
+            mock.patch.object(main_mod.sys, "frozen", True, create=True),
+            mock.patch.object(main_mod.sys, "argv", ["bin", "-m", "lilbee.core.system"]),
+            mock.patch.object(main_mod.importlib, "import_module", return_value=module),
+        ):
+            assert main_mod._dispatch_module_invocation() == 3
+
+    def test_a_module_main_that_returns_nothing_is_exit_zero(self) -> None:
+        module = mock.Mock()
+        module.main.return_value = None
+        with (
+            mock.patch.object(main_mod.sys, "frozen", True, create=True),
+            mock.patch.object(main_mod.sys, "argv", ["bin", "-m", "lilbee.core.system"]),
+            mock.patch.object(main_mod.importlib, "import_module", return_value=module),
+        ):
+            assert main_mod._dispatch_module_invocation() == 0
 
 
 _TRACKER_PID = "import multiprocessing.resource_tracker as rt; "
