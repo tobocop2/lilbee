@@ -84,6 +84,7 @@ from lilbee.app.settings import (
     config_write_failure_message,
     fill_empty_chat_model,
     get_setting,
+    index_drift_warning,
     list_settings,
     provider_reset_refused_message,
     requires_services_reset,
@@ -569,7 +570,10 @@ def status() -> dict[str, Any]:
     upgrade = get_services().store.upgrade_progress()
     if upgrade is not None:
         return {"detail": UPGRADE_HEADLINE, "upgrade": upgrade.model_dump(mode="json")}
-    return gather_status().model_dump()
+    result = gather_status().model_dump()
+    drift = index_drift_warning()
+    result["warnings"] = warnings_payload(name_warnings([drift] if drift else [], _name_tools))
+    return result
 
 
 @contextmanager

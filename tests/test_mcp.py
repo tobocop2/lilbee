@@ -84,6 +84,8 @@ from lilbee.runtime.progress import (
     EmbedEvent,
     EventType,
     FileStartEvent,
+    LibraryUpgradeEvent,
+    UpgradePhase,
     noop_callback,
 )
 from lilbee.wiki.shared import WIKI_DISABLED_ERROR
@@ -344,6 +346,43 @@ class TestStatus:
         assert "config" in result
         assert result["sources"] == []
         assert result["total_chunks"] == 0
+
+    def test_status_warns_that_a_drifted_setting_needs_a_rebuild(self, mock_svc):
+        with mock.patch(
+            "lilbee.app.services.chunk_drift_in_store", return_value=["chunk_size", "embed_titles"]
+        ):
+            result = status()
+        (warning,) = result["warnings"]
+        assert warning["code"] == "index_settings_drift"
+        assert "chunk_size, embed_titles" in warning["message"]
+        assert warning["remedy"] == (
+            "Run `lilbee rebuild`. Over MCP, call the sync tool, with force_rebuild true "
+            "in place of 'lilbee rebuild'."
+        )
+
+    def test_status_carries_an_empty_warning_list_when_nothing_drifted(self, mock_svc):
+        with mock.patch("lilbee.app.services.chunk_drift_in_store", return_value=[]):
+            assert status()["warnings"] == []
+
+    def test_status_is_silent_for_a_drifted_setting_whose_gate_is_off(self, mock_svc):
+        from lilbee.app.settings import inert_reindex_keys
+
+        inert = sorted(inert_reindex_keys())
+        assert inert, "the default config has an inert reindex key"
+        with mock.patch("lilbee.app.services.chunk_drift_in_store", return_value=[inert[0]]):
+            assert status()["warnings"] == []
+
+    def test_status_reports_the_drift_of_a_library_it_opens(self, mock_svc):
+        mock_svc.store.is_open = False
+        with mock.patch("lilbee.app.services.chunk_drift_in_store", return_value=["chunk_size"]):
+            assert [w["code"] for w in status()["warnings"]] == ["index_settings_drift"]
+
+    def test_status_during_an_upgrade_stays_the_upgrade_answer(self, mock_svc):
+        mock_svc.store.upgrade_progress.return_value = LibraryUpgradeEvent(
+            phase=UpgradePhase.WAITING, elapsed_s=1.0
+        )
+        with mock.patch("lilbee.app.services.chunk_drift_in_store", return_value=["chunk_size"]):
+            assert set(status()) == {"detail", "upgrade"}
 
     def test_with_sources(self, mock_svc):
         mock_svc.store.source_summary.return_value = summary_of(
