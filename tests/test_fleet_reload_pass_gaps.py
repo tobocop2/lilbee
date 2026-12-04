@@ -12,6 +12,7 @@ from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import WorkerRole
 from tests import test_fleet_reload_plan as plan_tests
+from tests.test_fleet_reload_gap import _SignalCondition
 from tests.test_fleet_reload_plan import (
     _JOIN_S,
     _OTHER_CHAT_REF,
@@ -77,3 +78,61 @@ def test_a_reload_on_a_shared_engine_preloads_the_roles_the_rebind_restarted(
 
     assert done.wait(_JOIN_S)
     assert preloaded == [frozenset({CHAT})]
+
+
+@pytest.mark.parametrize("hold", ["stop", "start"])
+def test_a_request_during_an_in_place_rebuild_waits_and_is_served(
+    engine_fleet: FleetFixture, monkeypatch: pytest.MonkeyPatch, hold: str
+) -> None:
+    provider, _swaps = engine_fleet
+    gate = _SignalCondition(provider._lock)
+    provider._reload_done = gate
+    old_client = provider._clients[CHAT][0]
+    starting = threading.Event()
+    release = threading.Event()
+
+    class _HeldSwap(_EngineSwap):
+        def start(self, *args: object, **kwargs: object) -> None:
+            if hold == "start":
+                starting.set()
+                assert release.wait(_JOIN_S)
+            super().start(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        prov_mod, "SwapManager", lambda _dir, _group: _HeldSwap(answers_at_once=True)
+    )
+    if hold == "stop":
+        real_stop = provider._stop_groups
+
+        def held_stop(*args: object, **kwargs: object) -> object:
+            starting.set()
+            assert release.wait(_JOIN_S)
+            return real_stop(*args, **kwargs)
+
+        monkeypatch.setattr(provider, "_stop_groups", held_stop)
+    rebuild = threading.Thread(target=lambda: provider._rebuild_role(CHAT), daemon=True)
+    rebuild.start()
+    assert starting.wait(_JOIN_S)
+
+    served: list[object] = []
+    request = threading.Thread(
+        target=lambda: served.append(_ask_for_clients(provider)), daemon=True
+    )
+    request.start()
+    assert gate.entered.wait(_JOIN_S)
+    release.set()
+    request.join(_JOIN_S)
+    rebuild.join(_JOIN_S)
+    _join_fleet_threads()
+
+    assert len(served) == 1
+    assert isinstance(served[0], list)
+    assert served[0][0] is not old_client
+
+
+def _ask_for_clients(provider: FleetProvider) -> object:
+    """The chat clients a request gets, or the error it raised."""
+    try:
+        return provider._require_clients(CHAT)
+    except ProviderError as err:
+        return err
