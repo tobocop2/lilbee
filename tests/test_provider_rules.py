@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +22,9 @@ from lilbee.providers.local_servers import LOCAL_SERVERS
 from lilbee.providers.local_servers.spec import LocalServerSpec
 from lilbee.providers.model_ref import canonical_model_ref
 
+_PLAIN = "org/repo/f.gguf"
+_QUALIFIED = f"{_PLAIN}#gguf"
+
 
 def _fake_rules(**changes: object) -> ProviderRules:
     base = ProviderRules(
@@ -30,8 +37,33 @@ def _fake_rules(**changes: object) -> ProviderRules:
 
 
 class TestInstalledRules:
-    def test_the_package_root_installs_the_rules_before_config_loads(self) -> None:
-        assert installed().canonical_model_ref("") == ""
+    def test_the_installed_rules_drop_the_gguf_qualifier_from_a_ref(self) -> None:
+        assert installed().canonical_model_ref(_QUALIFIED) == _PLAIN
+
+    def test_a_config_built_with_the_installed_rules_stores_the_plain_ref(self) -> None:
+        assert Config(chat_model=_QUALIFIED).chat_model == _PLAIN
+
+    def test_a_config_file_is_read_with_the_rules_the_package_root_installed(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "config.toml").write_text(f'chat_model = "{_QUALIFIED}"\n', encoding="utf-8")
+        probe = (
+            "import lilbee._provider_rules as root, lilbee.core.config as c; "
+            "from lilbee.core.provider_rules import installed; "
+            "print(c.cfg.chat_model); "
+            "print(installed().canonical_model_ref is root._canonical_model_ref)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "LILBEE_DATA": str(tmp_path)},
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.split() == [_PLAIN, "True"]
 
     def test_reading_with_no_rules_installed_names_the_fix(
         self, monkeypatch: pytest.MonkeyPatch
