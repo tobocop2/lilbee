@@ -1648,9 +1648,9 @@ class FleetProvider:
         # The running fleet work, set exactly while work is in flight: one daemon
         # loop runs every build and reload pass. Guarded by ``_lock``.
         self._fleet_work: DaemonCall[None] | None = None
-        # The latest reload's warm thread; each waits for the one before it, and
+        # The latest warm thread, boot or reload; each waits for the one before it, and
         # shutdown joins it. Guarded by ``_lock``.
-        self._reload_warm: threading.Thread | None = None
+        self._warm_thread: threading.Thread | None = None
         # A write bumps the first count. A step that succeeds sets the second to the
         # first count as it read it before it read cfg, so a differing pair is a
         # write no step has applied, including one that landed mid-plan.
@@ -2895,7 +2895,7 @@ class FleetProvider:
             # past the latch, because it starts nothing and reports no failure.
             self._release_engines()
         with self._lock:
-            warm = self._reload_warm
+            warm = self._warm_thread
         if warm is not None:
             warm.join(_SHUTDOWN_WORK_WAIT_S)
             if warm.is_alive():
@@ -3505,7 +3505,7 @@ class FleetProvider:
         (or once the fleet is up) is a no-op.
         """
         with self._lock:
-            if self._warming:
+            if self._warming or self._shut_down:
                 return
             fleet_up = bool(self._swaps)
         # A live swap whose model llama-swap idle-unloaded (its ttl stops only the
@@ -3517,16 +3517,31 @@ class FleetProvider:
         if fleet_up and self._roles_ready():
             return
         with self._lock:
-            if self._warming:
+            if self._warming or self._shut_down:
                 return
             self._warming = True
-        # The warm-up reads the caller's context: a library call's Config names its models.
-        threading.Thread(
+            self._start_warm("fleet-warm-up", self._warm_up_blocking)
+
+    def _start_warm(self, name: str, target: Callable[[], None]) -> None:
+        """Run *target* on a daemon thread after the previous warm ends; caller holds ``_lock``."""
+        # The warm reads the context of the call that starts it: a library
+        # call's Config names its models.
+        thread = threading.Thread(
             target=contextvars.copy_context().run,
-            args=(self._warm_up_blocking,),
-            name="fleet-warm-up",
+            args=(self._run_after, self._warm_thread, target),
+            name=name,
             daemon=True,
-        ).start()
+        )
+        thread.start()
+        self._warm_thread = thread
+
+    def _run_after(self, previous: threading.Thread | None, target: Callable[[], None]) -> None:
+        """Run *target* once *previous* ends, unless shutdown latched while it waited."""
+        if previous is not None:
+            previous.join()
+        if self._shut_down:
+            return
+        target()
 
     def _roles_ready(self) -> bool:
         """Whether every configured role's upstream is loaded (fleet fully warm)."""
@@ -4322,23 +4337,10 @@ class FleetProvider:
         with self._lock:
             if self._shut_down:
                 return
-            # The warm reads the context of the call that started the fleet work.
-            thread = threading.Thread(
-                target=contextvars.copy_context().run,
-                args=(self._preload_after, self._reload_warm, frozenset(restarted)),
-                name="fleet-reload-warm",
-                daemon=True,
+            self._start_warm(
+                "fleet-reload-warm",
+                functools.partial(self._preload_roles, roles=frozenset(restarted)),
             )
-            self._reload_warm = thread
-        thread.start()
-
-    def _preload_after(
-        self, previous: threading.Thread | None, roles: frozenset[WorkerRole]
-    ) -> None:
-        """Warm *roles* once the previous reload's warm ends, so two reload warms never overlap."""
-        if previous is not None:
-            previous.join()
-        self._preload_roles(roles=roles)
 
     def add_spawn_listener(
         self,
