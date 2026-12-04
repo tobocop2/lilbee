@@ -72,6 +72,42 @@ class TestRecordedChatLaunch:
         monkeypatch.setattr(sm, "engine_readiness", lambda _s, *, now: sm.EngineReadiness.READY)
         assert sm.recorded_chat_launch(tmp_path) is None
 
+    def test_a_silent_record_ahead_of_an_answering_one_is_passed_over(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        silent, answering = _state(_launch(ctx=4096)), _state(_launch())
+        monkeypatch.setattr(
+            sm,
+            "recorded_states",
+            lambda _d, group: [silent, answering] if group is SwapGroup.CHAT else [],
+        )
+        monkeypatch.setattr(
+            sm,
+            "engine_readiness",
+            lambda s, *, now: None if s is silent else sm.EngineReadiness.READY,
+        )
+        launch = sm.recorded_chat_launch(tmp_path)
+        assert launch is not None and launch.ctx == 32768
+
+    def test_a_failed_chat_record_still_reads_the_co_tenant_group(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        failed, co_tenant = _state(_launch(ctx=4096)), _state(_launch())
+        monkeypatch.setattr(
+            sm,
+            "recorded_states",
+            lambda _d, group: [failed] if group is SwapGroup.CHAT else [co_tenant],
+        )
+        monkeypatch.setattr(
+            sm,
+            "engine_readiness",
+            lambda s, *, now: (
+                sm.EngineReadiness.FAILED if s is failed else sm.EngineReadiness.READY
+            ),
+        )
+        launch = sm.recorded_chat_launch(tmp_path)
+        assert launch is not None and launch.ctx == 32768
+
     def test_a_foreign_launch_item_is_passed_over(self, tmp_path, monkeypatch) -> None:
         state = sm.SwapState(
             pid=1, pgid=None, proxy_port=1, launches=({"role": "bogus"}, _launch().to_state())
