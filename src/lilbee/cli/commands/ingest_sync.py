@@ -40,7 +40,11 @@ from lilbee.cli.app import (
     data_dir_option,
     global_option,
 )
-from lilbee.cli.commands._shared import CHUNK_PREVIEW_LEN, MAX_FAILURES_SHOWN
+from lilbee.cli.commands._shared import (
+    CHUNK_PREVIEW_LEN,
+    MAX_FAILURES_SHOWN,
+    fail_json_or_raise,
+)
 from lilbee.cli.commands.analyze import print_tip_if_shown
 from lilbee.cli.commands.crawl_login import crawl_login
 from lilbee.cli.helpers import (
@@ -593,6 +597,8 @@ def sync_cmd(
             raise SystemExit(1) from None
         print_prefixed(console, "Error: ", exc, style=theme.ERROR)
         raise SystemExit(1) from None
+    except (ValueError, OSError) as exc:
+        fail_json_or_raise(exc)
     if not isinstance(result, SyncResult):
         raise TypeError(f"Expected SyncResult, got {type(result).__name__}")
     if cfg.json_mode:
@@ -635,6 +641,8 @@ def run_rebuild() -> SyncResult:
             raise SystemExit(1) from None
         print_prefixed(console, "Error: ", exc, style=theme.ERROR)
         raise SystemExit(1) from None
+    except (ValueError, OSError) as exc:
+        fail_json_or_raise(exc)
 
 
 def rebuild(

@@ -30,7 +30,7 @@ from lilbee.cli.app import (
     top_k_sampling_option,
     top_p_option,
 )
-from lilbee.cli.commands._shared import CHUNK_PREVIEW_LEN, REBUILD_HINT
+from lilbee.cli.commands._shared import CHUNK_PREVIEW_LEN, REBUILD_HINT, fail_json_or_raise
 from lilbee.cli.commands.ingest_sync import default_progress, run_sync_with_signal_cancel
 from lilbee.cli.helpers import (
     announce_cold_start,
@@ -387,6 +387,8 @@ def ask(
             raise SystemExit(1) from None
         print_prefixed(console, "Error: ", exc, style=theme.ERROR)
         raise SystemExit(1) from None
+    except (ValueError, OSError) as exc:
+        fail_json_or_raise(exc)
 
 
 def use_embedder(
