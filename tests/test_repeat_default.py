@@ -73,6 +73,12 @@ def test_a_file_that_sets_its_own_penalty_gets_none(tmp_path, monkeypatch) -> No
     assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {}
 
 
+def test_a_file_penalty_that_is_not_a_number_still_gets_none(tmp_path, monkeypatch) -> None:
+    meta = {"parameter_count": "1500000000", "sampling_repeat_penalty": "high"}
+    _model_file(tmp_path, monkeypatch, meta)
+    assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {}
+
+
 def test_a_file_that_is_not_a_gguf_is_never_read(tmp_path, monkeypatch) -> None:
     path = tmp_path / "weights"
     path.write_text("not a model file", encoding="utf-8")
