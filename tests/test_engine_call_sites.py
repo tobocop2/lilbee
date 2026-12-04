@@ -757,7 +757,14 @@ class TestModelMeta:
             ctx=planning._placement_estimate_ctx(
                 WorkerRole.CHAT, model_file, dict(SPY_META), engine=spy
             ),
-            slots=planning._placement_estimate_slots(WorkerRole.CHAT, dict(SPY_META)),
+            slots=planning._placement_estimate_slots(
+                WorkerRole.CHAT,
+                dict(SPY_META),
+                model_path=model_file,
+                ctx=0,
+                mmproj_path=None,
+                engine=spy,
+            ),
             engine=spy,
         )
         assert spy.meta_paths == [model_file]

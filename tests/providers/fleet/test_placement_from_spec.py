@@ -1,6 +1,13 @@
 import pytest
 
-from lilbee.providers.fleet.placement import InstancePlan, placement_from_spec
+from lilbee.providers.fleet import placement as placement_mod
+from lilbee.providers.fleet.placement import (
+    CardSizedPeak,
+    InstancePlan,
+    ModelPlacementInput,
+    placement_from_spec,
+    plan_placement,
+)
 from lilbee.providers.fleet.placement_spec import (
     PlacementError,
     PlacementSpec,
@@ -181,3 +188,51 @@ def test_explicit_tensor_split_still_wins():
     )
     chat = next(i for i in placement.instances if i.role is WorkerRole.CHAT)
     assert chat.tensor_split == (3, 1)
+
+
+def _recording_peak(seen):
+    def fn(role, ratio, cards):
+        seen.append(cards)
+        return tuple(4 * GIB for _ in ratio)
+
+    return CardSizedPeak(fn)
+
+
+def test_a_spec_sizes_the_role_against_the_card_it_names():
+    seen = []
+    spec = PlacementSpec({WorkerRole.VISION: RolePlacement(devices=(1,))})
+    placement_from_spec(
+        spec,
+        (WorkerRole.VISION,),
+        {0: 10 * GIB, 1: 40 * GIB},
+        estimate_peak=_recording_peak(seen),
+    )
+    assert seen == [(1,)]
+
+
+def test_a_tensor_split_sizes_the_role_against_the_cards_it_spans():
+    seen = []
+    model = ModelPlacementInput(role=WorkerRole.VISION, est_vram_bytes=15 * GIB)
+    placement = plan_placement(
+        [model], [(0, 10 * GIB), (1, 10 * GIB)], estimate_peak=_recording_peak(seen)
+    )
+    assert placement.unplaceable_roles == ()
+    assert seen
+    assert all(sorted(cards) == [0, 1] for cards in seen)
+
+
+def test_a_memoized_card_sized_estimator_answers_a_repeated_question_once():
+    calls = []
+
+    def fn(role, ratio, cards):
+        calls.append((role, ratio, cards))
+        return (GIB,)
+
+    peak = placement_mod._memoized(CardSizedPeak(fn))
+    for _ in range(2):
+        peak.sized(WorkerRole.VISION, (1,), (0,))
+        peak(WorkerRole.VISION, (1,))
+    assert calls == [
+        (WorkerRole.VISION, (1,), (0,)),
+        (WorkerRole.VISION, (1,), ()),
+    ]

@@ -827,24 +827,133 @@ def test_placement_estimate_ctx_non_chat_delegates_to_aux_role_ctx(monkeypatch) 
     )
 
 
+def _slots_of(role: WorkerRole, meta: dict[str, str]) -> int:
+    return planning_mod._placement_estimate_slots(
+        role, meta, model_path=Path("/m/v.gguf"), ctx=16384, mmproj_path=None, engine=LLAMA
+    )
+
+
 def test_placement_estimate_slots_per_role(monkeypatch) -> None:
     # A tensor-split chat reserves for one full-context sequence, not _CHAT_SLOTS.
-    assert (
-        planning_mod._placement_estimate_slots(WorkerRole.CHAT, {})
-        == planning_mod._SPLIT_CHAT_SLOTS
-    )
+    assert _slots_of(WorkerRole.CHAT, {}) == planning_mod._SPLIT_CHAT_SLOTS
     monkeypatch.setattr(cfg, "vision_ocr_concurrency", 3)
-    assert planning_mod._placement_estimate_slots(WorkerRole.VISION, {}) == 3
-    assert planning_mod._placement_estimate_slots(WorkerRole.EMBED, {}) == planning_mod._AUX_SLOTS
+    monkeypatch.setattr(planning_mod, "_resolve_vision_slots", lambda *_a, **_k: 2)
+    assert _slots_of(WorkerRole.VISION, {}) == 2
+    assert _slots_of(WorkerRole.EMBED, {}) == planning_mod._AUX_SLOTS
+
+
+def test_placement_estimate_slots_of_an_unreadable_vision_model_is_one(monkeypatch) -> None:
+    monkeypatch.setattr(cfg, "vision_ocr_concurrency", 4)
+    assert (
+        planning_mod._placement_estimate_slots(
+            WorkerRole.VISION, None, model_path=None, ctx=0, mmproj_path=None, engine=LLAMA
+        )
+        == 1
+    )
 
 
 def test_placement_estimate_slots_rerank_modes(monkeypatch) -> None:
     from lilbee.providers.fleet.adapters import LLM_RERANK_CONCURRENCY
 
     monkeypatch.setattr(planning_mod, "_rerank_mode_for", lambda _m: RerankMode.LLM)
-    assert planning_mod._placement_estimate_slots(WorkerRole.RERANK, {}) == LLM_RERANK_CONCURRENCY
+    assert _slots_of(WorkerRole.RERANK, {}) == LLM_RERANK_CONCURRENCY
     monkeypatch.setattr(planning_mod, "_rerank_mode_for", lambda _m: RerankMode.CROSS_ENCODER)
-    assert planning_mod._placement_estimate_slots(WorkerRole.RERANK, {}) == planning_mod._AUX_SLOTS
+    assert _slots_of(WorkerRole.RERANK, {}) == planning_mod._AUX_SLOTS
+
+
+_VISION_MMPROJ = Path("/m/mmproj.gguf")
+
+
+def _vision_world(monkeypatch, tmp_path, cards, *, mmproj=None):
+    """A vision model whose footprint grows with slots, context and a projector.
+
+    A card of 10 GB holds 2 of the 4 requested slots at the launch context, 1 with
+    the projector, and 4 at a context of one token; a card of 40 GB holds all 4.
+    A card of 14 GB holds 3 slots with the projector and 4 without it. Returns the
+    slot counts the estimator was asked about, in order.
+    """
+    from lilbee.providers.fleet import vram as vram_mod
+
+    model = tmp_path / "v.gguf"
+    model.write_bytes(b"x" * 64)
+    monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
+    monkeypatch.setattr("lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {})
+    monkeypatch.setattr(cfg, "vision_ocr_concurrency", 4)
+    monkeypatch.setattr(cfg, "gpu_memory_fraction", 0.9)
+    monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 4096)
+    monkeypatch.setattr(planning_mod, "_aux_role_ctx", lambda _r, _p, _m: 4096)
+    monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: mmproj)
+    monkeypatch.setattr(planning_mod, "_live_sizing_devices", lambda _engine: cards)
+    monkeypatch.setattr(vram_mod, "resolve_gguf_parser", lambda: Path("/fake/gguf-parser"))
+    asked: list[int] = []
+
+    def _est(_path, *, slots: int, ctx: int, mmproj_path=None, **_k) -> GgufVramEstimate:
+        asked.append(slots)
+        total = 2 * 10**9 + slots * (5 * 10**8 + ctx * 10**5) + (10**9 if mmproj_path else 0)
+        return GgufVramEstimate(vram_bytes=total, ram_bytes=0, unified_bytes=total)
+
+    monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _est)
+    return asked
+
+
+def _launch_slots(card_index: int, cards) -> int:
+    plan = InstancePlan(role=WorkerRole.VISION, devices=(card_index,))
+    by_index = {card.index: card for card in cards}
+    return planning_mod._launch_for(plan, "ref", by_index, engine=LLAMA).slots
+
+
+@pytest.mark.parametrize(("placed_on", "slots"), [(0, 2), (1, 4)], ids=["small-card", "large-card"])
+def test_placement_books_the_vision_slots_the_launch_starts_on_each_card(
+    monkeypatch, tmp_path, placed_on, slots
+) -> None:
+    cards = [_card(10 * 10**9, index=0), _card(40 * 10**9, index=1)]
+    asked = _vision_world(monkeypatch, tmp_path, cards)
+    peak = planning_mod._peak_estimator(
+        {WorkerRole.VISION: "ref"}, engines=engines_for_all_roles(LLAMA), devices=cards
+    )
+    peak.sized(WorkerRole.VISION, (1,), (placed_on,))
+    booked = asked[-1]
+    assert booked == _launch_slots(placed_on, cards) == slots
+
+
+def test_a_vision_role_split_over_cards_is_sized_against_the_smallest_card(
+    monkeypatch, tmp_path
+) -> None:
+    cards = [_card(40 * 10**9, index=0), _card(10 * 10**9, index=1)]
+    asked = _vision_world(monkeypatch, tmp_path, cards)
+    planning_mod._peak_estimator(
+        {WorkerRole.VISION: "ref"}, engines=engines_for_all_roles(LLAMA), devices=cards
+    ).sized(WorkerRole.VISION, (1, 1), (0, 1))
+    booked = asked[-1]
+    plan = InstancePlan(role=WorkerRole.VISION, devices=(0, 1), tensor_split=(1, 1))
+    launch = planning_mod._launch_for(plan, "ref", {c.index: c for c in cards}, engine=LLAMA)
+    assert booked == launch.slots == 2
+
+
+def test_placement_books_the_projector_in_the_vision_slot_fit(monkeypatch, tmp_path) -> None:
+    cards = [_card(14 * 10**9)]
+    asked = _vision_world(monkeypatch, tmp_path, cards, mmproj=_VISION_MMPROJ)
+    planning_mod._peak_estimator(
+        {WorkerRole.VISION: "ref"}, engines=engines_for_all_roles(LLAMA), devices=cards
+    ).sized(WorkerRole.VISION, (1,), (0,))
+    assert asked[-1] == _launch_slots(0, cards) == 3
+
+
+def test_the_fallback_floor_reserves_the_vision_slots_the_launch_starts(
+    monkeypatch, tmp_path
+) -> None:
+    cards = [_card(14 * 10**9)]
+    _vision_world(monkeypatch, tmp_path, cards, mmproj=_VISION_MMPROJ)
+    seen: dict = {}
+
+    def _floor(weights, *, role, meta, ctx, slots, engine) -> int:
+        seen.update(ctx=ctx, slots=slots)
+        return weights
+
+    monkeypatch.setattr(planning_mod, "_analytic_footprint_floor", _floor)
+    planning_mod._fallback_floor_for(WorkerRole.VISION, "ref", 10**9, engine=LLAMA)
+    assert seen == {"ctx": 4096, "slots": _launch_slots(0, cards)}
+    assert seen["slots"] == 3
 
 
 def test_peak_estimator_returns_per_device_vector(monkeypatch) -> None:
@@ -852,7 +961,7 @@ def test_peak_estimator_returns_per_device_vector(monkeypatch) -> None:
         "lilbee.providers.engine_params.resolve_model_path", lambda _r: Path("/m/c.gguf")
     )
     monkeypatch.setattr("lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {})
-    monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m: 2)
+    monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m, **_k: 2)
     monkeypatch.setattr(planning_mod, "_placement_estimate_ctx", lambda _r, _p, _m, *, engine: 1000)
     seen: dict = {}
 
@@ -900,7 +1009,7 @@ def test_peak_estimator_vision_passes_mmproj(monkeypatch) -> None:
     )
     monkeypatch.setattr("lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {})
     monkeypatch.setattr(planning_mod, "vision_mmproj", lambda _r: Path("/m/mmproj.gguf"))
-    monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m: 1)
+    monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m, **_k: 1)
     monkeypatch.setattr(planning_mod, "_placement_estimate_ctx", lambda _r, _p, _m, *, engine: 100)
     seen: dict = {}
 
@@ -3035,7 +3144,9 @@ class TestChatSplitCtxObjective:
             "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {"arch": "x"}
         )
         monkeypatch.setattr(planning_mod, "_placement_estimate_ctx", lambda *_a, **_k: 8192)
-        monkeypatch.setattr(planning_mod, "_peak_estimator", lambda _refs, engine: lambda *_a: (1,))
+        monkeypatch.setattr(
+            planning_mod, "_peak_estimator", lambda _refs, engine, devices: lambda *_a: (1,)
+        )
         captured: dict[str, object] = {}
 
         def _capture(inputs, devs, *, estimate_peak, unified_budget=None, **kw):
@@ -6591,7 +6702,7 @@ class TestChatMicroBatchInTheSizingPaths:
     ) -> None:
         sent = self._capture(monkeypatch)
         self._stub_model(monkeypatch)
-        monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m: 1)
+        monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m, **_k: 1)
         monkeypatch.setattr(cfg, "n_gpu_layers", 0)
         planning_mod._peak_estimator(
             {WorkerRole.CHAT: "ref"}, engines=engines_for_all_roles(LLAMA)
@@ -6733,7 +6844,7 @@ class TestChatProjector:
             "lilbee.providers.fleet.engines.llama.read_gguf_metadata", lambda _p: {}
         )
         monkeypatch.setattr(planning_mod, "chat_mmproj", lambda _r: Path("/m/mmproj.gguf"))
-        monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m: 1)
+        monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda _r, _m, **_k: 1)
         monkeypatch.setattr(
             planning_mod, "_placement_estimate_ctx", lambda _r, _p, _m, *, engine: 100
         )

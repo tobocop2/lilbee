@@ -234,7 +234,9 @@ def test_the_fallback_floor_charges_the_cache_of_the_context_the_launch_serves(
 ) -> None:
     weights = 4 * _GB
     meta = engine.model_meta(folder)
-    slots = planning._placement_estimate_slots(WorkerRole.CHAT, meta)
+    slots = planning._placement_estimate_slots(
+        WorkerRole.CHAT, meta, model_path=folder, ctx=_TARGET, mmproj_path=None, engine=engine
+    )
     cache_per_token = model_cache.kv_bytes_per_token(meta, 2, 2)
     overhead = int(weights * model_cache._BUFFER_OVERHEAD_FRACTION)
     floor = planning._fallback_floor_for(WorkerRole.CHAT, "ref", weights, engine=engine)

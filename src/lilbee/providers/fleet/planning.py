@@ -68,6 +68,7 @@ from lilbee.providers.fleet.model_memory import (
     unknown_size_text,
 )
 from lilbee.providers.fleet.placement import (
+    CardSizedPeak,
     InstancePlan,
     LostCardWording,
     LowFreeMemory,
@@ -1303,41 +1304,71 @@ def planned_chat_ctx(model_path: Path, meta: dict[str, str] | None) -> int:
     return engine_params.chat_ctx_bound(meta, model_path)
 
 
-def _placement_estimate_slots(role: WorkerRole, meta: dict[str, str] | None) -> int:
+def _placement_estimate_slots(
+    role: WorkerRole,
+    meta: dict[str, str] | None,
+    *,
+    model_path: Path | None,
+    ctx: int,
+    mmproj_path: Path | None,
+    engine: EngineAdapter,
+    device: FleetDevice | None = None,
+) -> int:
     """The slot count the placement estimate reserves KV for.
 
     A tensor-split chat reserves one full-context sequence here: a conservative
     floor for the card-count decision. The launch then fills the placed cards'
     real headroom with as many full-context slots as fit (``_resolve_split_chat_slots``),
     never exceeding what those cards hold, so a larger launch count can't OOM.
+    Vision reserves the count the launch starts, from the same fit; a model that
+    cannot be read runs one slot. *device* is the card a single-card placement lands on,
+    the one its launch sizes against.
     """
     if role is WorkerRole.CHAT:
         return _SPLIT_CHAT_SLOTS
     if role is WorkerRole.VISION:
-        return max(1, active_config().vision_ocr_concurrency)
+        if model_path is None:
+            return 1
+        return _resolve_vision_slots(
+            model_path, ctx, engine=engine, mmproj_path=mmproj_path, device=device
+        )
     if role is WorkerRole.RERANK and _rerank_mode_for(meta) is RerankMode.LLM:
         return LLM_RERANK_CONCURRENCY
     return _AUX_SLOTS
 
 
 def _peak_estimator(
-    model_refs: dict[WorkerRole, str], engines: Mapping[WorkerRole, EngineAdapter]
-) -> PeakEstimator:
+    model_refs: dict[WorkerRole, str],
+    engines: Mapping[WorkerRole, EngineAdapter],
+    devices: Sequence[FleetDevice] = (),
+) -> CardSizedPeak:
     """Per-device VRAM-vector estimator for the planner, bound to the configured models.
 
     Estimates each role at its launch ceiling (ctx x slots) with the candidate
     tensor-split ratio, so the planner reserves enough cards for the busiest one.
+    A role placed on one card of *devices* is sized against that card, as its launch is.
     """
+    by_index = {d.index: d for d in devices}
 
-    def estimate_peak(role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+    def estimate_peak(
+        role: WorkerRole, ratio: tuple[int, ...], cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
         engine = engines[role]
         path = engine_params.resolve_model_path(model_refs[role])
         if isinstance(engine, SplitChecked):
             engine.check_split(path, ratio)
         meta = engine.model_meta(path)
         mmproj = _role_mmproj(role, model_refs[role])
-        slots = _placement_estimate_slots(role, meta)
         ctx = _placement_estimate_ctx(role, path, meta, engine=engine)
+        slots = _placement_estimate_slots(
+            role,
+            meta,
+            model_path=path,
+            ctx=ctx,
+            mmproj_path=mmproj,
+            engine=engine,
+            device=by_index.get(cards[0]) if len(cards) == 1 else None,
+        )
         rerank_mode = _role_rerank_mode(role, meta)
         est = engine.estimate_memory(
             MemoryRequest(
@@ -1359,7 +1390,7 @@ def _peak_estimator(
             return (est.device_bytes,)
         return est.per_device
 
-    return estimate_peak
+    return CardSizedPeak(estimate_peak)
 
 
 def _chat_split_ctx_objective(
@@ -1785,7 +1816,14 @@ def _fallback_floor_for(role: WorkerRole, ref: str, weights: int, *, engine: Eng
         role=role,
         meta=meta,
         ctx=ctx,
-        slots=_placement_estimate_slots(role, meta),
+        slots=_placement_estimate_slots(
+            role,
+            meta,
+            model_path=path,
+            ctx=ctx,
+            mmproj_path=_role_mmproj(role, ref),
+            engine=engine,
+        ),
         engine=engine,
     )
 
@@ -4037,7 +4075,7 @@ def _resolve_placement(
     charge_against_free: bool = False,
 ) -> Placement:
     """Resolve a Placement from the manual spec when set, else the auto planner."""
-    estimate_peak = _peak_estimator(model_refs, engines)
+    estimate_peak = _peak_estimator(model_refs, engines, devices)
     capacity = _device_capacity(devices, charge_against_free)
     auto_cards = _auto_capacity(devices, charge_against_free)
     unpinnable = _roles_without_a_pin(inputs, devices, engines, unified_budget, host_cards)
