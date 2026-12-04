@@ -221,7 +221,7 @@ def resolve_chat_ctx(
     because its figure does not follow the window.
 
     A multi-GPU tensor-split chat is sized separately by the fleet against its
-    per-device headroom (see :func:`lilbee.providers.fleet.ctx.fit_split_ctx`).
+    per-card budget (see :func:`lilbee.providers.fleet.ctx.fit_split_ctx`).
     ``available_bytes`` overrides the live host-memory read, and every caller
     that is sizing a real launch passes it: the fleet and the surfaces that
     mirror it hand over

@@ -14,6 +14,7 @@ from lilbee.providers.fleet.placement import (
     Placement,
     _place_spilling,
     _SwapGroup,
+    card_budget,
     plan_placement,
 )
 from lilbee.providers.roles import WorkerRole
@@ -24,7 +25,6 @@ _RERANK = frozenset({WorkerRole.RERANK})
 _VISION = frozenset({WorkerRole.VISION})
 _CHAT_RERANK = frozenset({WorkerRole.CHAT, WorkerRole.RERANK})
 _FOUR_24GB_CARDS = [(0, 24 * _GB), (1, 24 * _GB), (2, 24 * _GB), (3, 24 * _GB)]
-_FOUR_24GB_FREE = {0: 24 * _GB, 1: 24 * _GB, 2: 24 * _GB, 3: 24 * _GB}
 
 
 def _fits_any_count(model: ModelPlacementInput) -> PeakEstimator:
@@ -38,14 +38,14 @@ def _fits_any_count(model: ModelPlacementInput) -> PeakEstimator:
 
 class _CtxByCount:
     """Fake chat-context fitter returning a fixed served ctx per shard card count,
-    recording the per-device free headroom it was asked about."""
+    recording the per-device budgets it was asked about."""
 
     def __init__(self, served_by_count: dict[int, int]) -> None:
         self._served_by_count = served_by_count
         self.calls: list[list[int]] = []
 
-    def __call__(self, ratio: tuple[int, ...], per_device_free_bytes: Sequence[int]) -> int:
-        self.calls.append(list(per_device_free_bytes))
+    def __call__(self, ratio: tuple[int, ...], per_device_budget_bytes: Sequence[int]) -> int:
+        self.calls.append(list(per_device_budget_bytes))
         return self._served_by_count[len(ratio)]
 
 
@@ -320,7 +320,6 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(chat),
             chat_ctx_fit=_CtxByCount({3: 4096, 4: 16384}),
             chat_ctx_target=8192,
-            free_headroom=_FOUR_24GB_FREE,
         )
         assert plan.instances[0].devices == (0, 1, 2, 3)
         assert plan.unplaceable_roles == ()
@@ -335,7 +334,6 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(chat),
             chat_ctx_fit=_CtxByCount({2: 16384, 3: 24576, 4: 32768}),
             chat_ctx_target=8192,
-            free_headroom=_FOUR_24GB_FREE,
         )
         assert plan.instances[0].devices == (0, 1)
 
@@ -349,13 +347,28 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(chat),
             chat_ctx_fit=_CtxByCount({2: 512, 3: 1024, 4: 2048}),
             chat_ctx_target=8192,
-            free_headroom=_FOUR_24GB_FREE,
         )
         assert plan.instances[0].devices == (0, 1, 2, 3)
 
-    def test_fitter_receives_chosen_cards_live_free_headroom(self) -> None:
-        # The fitter is sized against the per-device LIVE free VRAM, not total
-        # capacity, so a fleet whose cards are partly occupied widens correctly.
+    def test_fitter_receives_the_room_each_chosen_card_has_left_for_chat(self) -> None:
+        # The fitter gets the figure the split's shares are checked against: the
+        # usable share of the card, less the embed server that sits on it.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB)
+        fit = _CtxByCount({2: 16384})
+        plan_placement(
+            [chat, embed],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        usable_card = int(24 * _GB * 0.9)
+        assert sorted(fit.calls[0]) == [usable_card - 4 * _GB, usable_card]
+
+    def test_the_fitter_budget_starts_from_the_budget_basis_not_the_card_total(self) -> None:
+        # A warm box charges against total, but the chat budget reads the smaller of total
+        # and free, as the launch does: 24 GiB total with 18 free gives 0.9 x 18, not 0.9 x 24.
         chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
         fit = _CtxByCount({2: 16384})
         plan_placement(
@@ -364,9 +377,82 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(chat),
             chat_ctx_fit=fit,
             chat_ctx_target=8192,
-            free_headroom={0: 9 * _GB, 1: 7 * _GB},
+            budget_basis={0: 18 * _GB, 1: 18 * _GB},
         )
-        assert fit.calls[0] == [9 * _GB, 7 * _GB]
+        assert fit.calls[0] == [int(0.9 * (18 * _GB))] * 2
+
+    def test_the_fitter_budget_charges_the_embed_replicas_that_fit_beside_the_shard(self) -> None:
+        # Replicas are placed after chat, but the launch reserves them against chat, so
+        # the budget counts the replica that lands on a shard card.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=3)
+        fit = _CtxByCount({2: 16384})
+        plan = plan_placement(
+            [chat, embed],
+            [(0, 24 * _GB), (1, 24 * _GB), (2, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        usable_card = int(24 * _GB * 0.9)
+        assert sorted(fit.calls[0]) == [usable_card - 4 * _GB, usable_card]
+        assert len([i for i in plan.instances if i.role is WorkerRole.EMBED]) == 3
+
+    def test_the_fitter_budget_charges_an_embed_at_two_replicas(self) -> None:
+        # Two replicas is one elastic copy past the persistent one; it still counts.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=2)
+        fit = _CtxByCount({2: 16384})
+        plan_placement(
+            [chat, embed],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        assert fit.calls[0] == [card_budget(24 * _GB, 4 * _GB)] * 2
+
+    def test_the_replica_room_is_what_the_shard_leaves_on_each_card(self) -> None:
+        # A 32 GiB chat takes 16 GiB per card. The embed card keeps 1.6 GiB, too little for
+        # the replica, so the replica sits on the other card and both are charged 4 GiB.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 32 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=2)
+        fit = _CtxByCount({2: 16384})
+        plan_placement(
+            [chat, embed],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        assert fit.calls[0] == [card_budget(24 * _GB, 4 * _GB)] * 2
+
+    def test_the_fitter_budget_equals_the_launch_reservation_figure(self) -> None:
+        # Placement and launch read one figure: card_budget of the card's basis less the
+        # reservation of every other role in the finished plan, replicas included.
+        from lilbee.providers.fleet import planning
+
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=3)
+        fit = _CtxByCount({2: 16384})
+        plan = plan_placement(
+            [chat, embed],
+            [(0, 24 * _GB), (1, 24 * _GB), (2, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        chat_plan = next(i for i in plan.instances if i.role is WorkerRole.CHAT)
+        reserved = planning._non_chat_reservation(plan.instances, [chat, embed], plan.swap_classes)
+        launch = [card_budget(24 * _GB, reserved.get(d, 0)) for d in chat_plan.devices]
+        assert sorted(fit.calls[-1]) == sorted(launch)
+
+    def test_card_budget_is_the_usable_share_less_what_is_charged(self) -> None:
+        assert card_budget(20 * _GB, 0) == int(0.9 * (20 * _GB))
+        assert card_budget(20 * _GB, 4 * _GB) == int(0.9 * (20 * _GB)) - 4 * _GB
+
+    def test_card_budget_of_a_card_held_by_other_roles_is_zero(self) -> None:
+        assert card_budget(10 * _GB, 10 * _GB) == 0
 
     def test_non_chat_split_ignores_the_chat_fitter(self) -> None:
         # The context-aware widening is chat-only: a vision split still takes the
@@ -378,7 +464,6 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(vision),
             chat_ctx_fit=_CtxByCount({2: 1, 3: 1, 4: 1}),
             chat_ctx_target=8192,
-            free_headroom=_FOUR_24GB_FREE,
         )
         assert plan.instances[0].devices == (0, 1)  # fewest, unaffected by the fitter
 

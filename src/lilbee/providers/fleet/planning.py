@@ -76,6 +76,7 @@ from lilbee.providers.fleet.placement import (
     Placement,
     RoomHolder,
     SplitCtxFitter,
+    card_budget,
     card_refusal,
     dropped_pins_sentence,
     lost_card_reason,
@@ -249,10 +250,10 @@ _CACHE_ROOM_DIVISOR = 2
 # card leaves ~no KV room -> n_ctx collapses to a few hundred tokens). Sizing the
 # placement reserve against this floor forces a tensor-split when one card cannot
 # hold weights + a usable context; the served ctx is then grown by resolve_chat_ctx
-# (single) / fit_split_ctx (split) toward the cards' real headroom, with each
+# (single) / fit_split_ctx (split) toward the cards' budgets, with each
 # sequence capped at the working-context target. A split may then serve several
 # such sequences, so the served total can exceed the single-window reserve; the
-# per-device headroom test in fit_split_ctx is what bounds it. A fit still at
+# per-card budget test in fit_split_ctx is what bounds it. A fit still at
 # its floor after the forced split is refused by plan_launches
 # (_unusable_chat_ctx_reason).
 _MIN_USABLE_CHAT_CTX = 8192
@@ -416,7 +417,7 @@ def _resolve_split_chat_slots(fit_fn: Callable[[int], int]) -> tuple[int, int]:
 
     ``fit_fn(n)`` is the per-slot context that fits when serving ``n`` sequences
     (``fit_split_ctx``, capped at the working target and verified against real
-    per-card headroom). More slots divide the KV, so a split whose cards hold
+    per-card budget). More slots divide the KV, so a split whose cards hold
     several full windows can serve that many agents concurrently instead of one.
     Returns ``(slots, per_slot_ctx)``, falling to one slot when only one full
     window fits (or the fit degenerated to the floor), which preserves the
@@ -734,7 +735,7 @@ def _role_ctx(
     vision loader's training-context picker; chat honors ``cfg.num_ctx`` then
     falls back to the single-GPU dynamic chat-ctx picker, sized against *device*
     once placement has chosen one. A tensor-split chat is sized against its
-    per-device headroom instead (see :func:`fit_split_ctx`).
+    per-card budget instead (see :func:`fit_split_ctx`).
     """
     if role is not WorkerRole.CHAT:
         return _aux_role_ctx(role, model_path, meta)
@@ -1377,14 +1378,14 @@ def _chat_split_ctx_objective(
     meta = engine.model_meta(path)
     target = _placement_estimate_ctx(WorkerRole.CHAT, path, meta, engine=engine)
 
-    def fit(ratio: tuple[int, ...], per_device_free_bytes: Sequence[int]) -> int:
+    def fit(ratio: tuple[int, ...], per_device_budget_bytes: Sequence[int]) -> int:
         return fleet_ctx.fit_split_ctx(
             path,
             engine=engine,
             meta=meta,
             slots=_SPLIT_CHAT_SLOTS,
             ratio=ratio,
-            per_device_free_bytes=per_device_free_bytes,
+            per_device_budget_bytes=per_device_budget_bytes,
             gpu_layers=_role_gpu_layers(WorkerRole.CHAT),
             flash_attn=_role_flash(WorkerRole.CHAT, engine=engine),
             kv_cache_type=_role_kv_cache_type(WorkerRole.CHAT, engine=engine),
@@ -2154,14 +2155,15 @@ def _non_chat_reservation(
 ) -> dict[int, int]:
     """Per-device VRAM the non-chat role servers occupy, keyed by device index.
 
-    A tensor-split chat shard must size its KV against the headroom left after the
-    embed/rerank/vision servers on the same card, not the card's raw free VRAM, or
-    it over-commits and OOMs at launch. Chat is excluded because it sizes its own
-    weights. The roles of the other swap classes are excluded too: they are evicted
-    while chat is resident, so their VRAM is chat's to use. Chat's class-mates stay
-    loaded beside chat and are charged. That only holds when chat is itself a
-    co-tenant; a co-tenant group that does not include chat runs behind its own swap
-    process and can be resident beside chat, so it is charged normally.
+    A tensor-split chat shard must size its KV against the budget left after the
+    embed/rerank/vision servers on the same card (:func:`card_budget`), not the
+    card's raw free VRAM, or it over-commits and OOMs at launch. Chat is excluded
+    because it sizes its own weights. The roles of the other swap classes are
+    excluded too: they are evicted while chat is resident, so their VRAM is chat's
+    to use. Chat's class-mates stay loaded beside chat and are charged. That only
+    holds when chat is itself a co-tenant; a co-tenant group that does not include
+    chat runs behind its own swap process and can be resident beside chat, so it is
+    charged normally.
     Non-chat roles are single-device, so each charges its full footprint (once per
     replica) to its card.
     """
@@ -2175,6 +2177,11 @@ def _non_chat_reservation(
         for device in inst.devices:
             reserved[device] = reserved.get(device, 0) + charge
     return reserved
+
+
+def _budget_basis(device: FleetDevice) -> int:
+    """The memory chat may plan on for *device*: the smaller of its total and free bytes."""
+    return min(device.total_bytes, device.free_bytes)
 
 
 def _reservation_past_the_card(
@@ -2542,9 +2549,7 @@ def _draft_launch(
         )
     split_slots = _SPLIT_CHAT_SLOTS
     if split_chat:
-        # Headroom left after the embed/rerank servers on each shared card, not the
-        # card's raw free VRAM, so the chat KV doesn't over-commit.
-        per_device_free = [max(0, d.free_bytes - reserved.get(d.index, 0)) for d in chosen]
+        budgets = [card_budget(_budget_basis(d), reserved[d.index]) for d in chosen]
 
         def _split_fit(slots: int) -> int:
             return fleet_ctx.fit_split_ctx(
@@ -2553,7 +2558,7 @@ def _draft_launch(
                 meta=meta,
                 slots=slots,
                 ratio=plan.tensor_split,
-                per_device_free_bytes=per_device_free,
+                per_device_budget_bytes=budgets,
                 gpu_layers=_role_gpu_layers(WorkerRole.CHAT),
                 flash_attn=_role_flash(WorkerRole.CHAT, engine=engine),
                 kv_cache_type=_role_kv_cache_type(WorkerRole.CHAT, engine=engine),
@@ -4192,9 +4197,9 @@ def _auto_placement(
     refuse_oversize: bool,
 ) -> Placement:
     """Plan *inputs* on *cards* (index to total bytes) with the auto planner."""
-    # The chat split's card count is decided against the snapshot's free VRAM (what the
-    # launch sizes its context against) so placement and launch agree. A split needs
-    # >=2 GPUs, so skip the chat model's gguf read entirely below that.
+    # The chat split's card count is decided against the room each card has left for chat,
+    # the figure the launch sizes its context against, so placement and launch agree.
+    # A split needs >=2 GPUs, so skip the chat model's gguf read entirely below that.
     chat_ctx_fit, chat_ctx_target = (
         _chat_split_ctx_objective(model_refs, engines)
         if len(cards) >= _MIN_SPLIT_GPUS
@@ -4207,7 +4212,7 @@ def _auto_placement(
         unified_budget=unified_budget,
         chat_ctx_fit=chat_ctx_fit,
         chat_ctx_target=chat_ctx_target,
-        free_headroom={d.index: d.free_bytes for d in devices if d.index in cards},
+        budget_basis={d.index: _budget_basis(d) for d in devices if d.index in cards},
         refuse_oversize=refuse_oversize,
     )
     held_back = tuple(model.role for model in inputs if model.role in unpinnable)

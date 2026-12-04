@@ -407,14 +407,14 @@ class TestMemoryEstimates:
     def test_fit_split_ctx_takes_the_engine_per_device_shares(
         self, spy: SpyEngine, model_file: Path
     ) -> None:
-        free = 1024 * BYTES_PER_CTX
+        budget = 1024 * BYTES_PER_CTX
         ctx = fleet_ctx.fit_split_ctx(
             model_file,
             engine=spy,
             meta=dict(SPY_META),
             slots=1,
             ratio=(1, 1),
-            per_device_free_bytes=[free, free],
+            per_device_budget_bytes=[budget, budget],
             gpu_layers=-1,
             flash_attn=False,
             kv_cache_type=cfg.kv_cache_type,
@@ -423,7 +423,7 @@ class TestMemoryEstimates:
         )
         assert spy.sized
         assert all(r.tensor_split == (1, 1) for r in spy.sized)
-        assert ctx * BYTES_PER_CTX // 2 <= free
+        assert ctx * BYTES_PER_CTX // 2 <= budget
 
     def test_fit_slots_takes_the_engine_footprint(self, spy: SpyEngine, model_file: Path) -> None:
         slots = planning._fit_slots(
@@ -682,14 +682,14 @@ class TestEveryEstimateNamesItsRole:
     def test_the_split_context_fit_sizes_the_chat_micro_batch(
         self, spy: SpyEngine, model_file: Path
     ) -> None:
-        free = 1024 * BYTES_PER_CTX
+        budget = 1024 * BYTES_PER_CTX
         fleet_ctx.fit_split_ctx(
             model_file,
             engine=spy,
             meta=dict(SPY_META),
             slots=1,
             ratio=(1, 1),
-            per_device_free_bytes=[free, free],
+            per_device_budget_bytes=[budget, budget],
             gpu_layers=-1,
             flash_attn=False,
             kv_cache_type=cfg.kv_cache_type,
@@ -699,14 +699,14 @@ class TestEveryEstimateNamesItsRole:
         assert {request.ubatch_size for request in spy.sized} == {1024}
 
     def test_the_split_context_fit_names_chat(self, spy: SpyEngine, model_file: Path) -> None:
-        free = 1024 * BYTES_PER_CTX
+        budget = 1024 * BYTES_PER_CTX
         fleet_ctx.fit_split_ctx(
             model_file,
             engine=spy,
             meta=dict(SPY_META),
             slots=1,
             ratio=(1, 1),
-            per_device_free_bytes=[free, free],
+            per_device_budget_bytes=[budget, budget],
             gpu_layers=-1,
             flash_attn=False,
             kv_cache_type=cfg.kv_cache_type,

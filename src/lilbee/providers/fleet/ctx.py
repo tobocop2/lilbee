@@ -1,7 +1,7 @@
 """Context sizing for a chat model, from gguf-parser estimates.
 
 :func:`fit_single_ctx` sizes one device against the budget the planner scaled;
-:func:`fit_split_ctx` sizes a tensor split against the busiest card's headroom
+:func:`fit_split_ctx` sizes a tensor split against the budget of each card
 rather than the summed pool. Both bisect the same quantized grid.
 ``engine_params.resolve_chat_ctx`` is the entry point for the single-device fit
 and holds the header-math fallback. See docs/internals/engine.md (VRAM estimation).
@@ -17,7 +17,6 @@ from lilbee.providers.engine_params import chat_ctx_ceiling
 from lilbee.providers.fleet.engines import EngineAdapter
 from lilbee.providers.fleet.memory_types import MemoryRequest, chat_ubatch_size
 from lilbee.providers.fleet.placement import _vram_proportional_split
-from lilbee.providers.fleet.vram import usable_vram_fraction
 from lilbee.providers.model_cache import _DYNAMIC_CTX_FLOOR, _DYNAMIC_CTX_QUANTUM
 from lilbee.providers.roles import WorkerRole
 
@@ -41,6 +40,13 @@ def _largest_fitting_ctx(upper: int, fits: Callable[[int], bool]) -> int:
         else:
             hi = mid - 1
     return _DYNAMIC_CTX_FLOOR + best * _DYNAMIC_CTX_QUANTUM
+
+
+def _shared_by_ratio(total: int, ratio: tuple[int, ...], cards: int) -> tuple[int, ...]:
+    """*total* bytes over *cards* by *ratio*; a ratio that names no such split is a planner bug."""
+    if len(ratio) != cards or sum(ratio) <= 0:
+        raise ValueError(f"tensor split {ratio} does not describe {cards} cards")
+    return tuple(total * weight // sum(ratio) for weight in ratio)
 
 
 def fit_single_ctx(
@@ -102,7 +108,7 @@ def fit_split_ctx(
     meta: dict[str, str] | None,
     slots: int,
     ratio: tuple[int, ...],
-    per_device_free_bytes: Sequence[int],
+    per_device_budget_bytes: Sequence[int],
     gpu_layers: int,
     flash_attn: bool,
     kv_cache_type: KvCacheType,
@@ -114,33 +120,37 @@ def fit_split_ctx(
     Binary-searches the gguf-parser estimate at the launch tensor-split *ratio*:
     each probe passes a per-slot value, which the estimator charges across the
     slot count as the server does, and accepts it when every device's own share
-    stays under that device's usable headroom. *ctx_ceiling* is the working context the
+    stays under that device's budget. A budget is the bytes chat may use on the
+    card, already scaled by the planner, so no fraction applies here.
+    *ctx_ceiling* is the working context the
     caller planned for (``planning._placement_estimate_ctx``: a ``cfg.num_ctx`` pin,
     else ``cfg.chat_n_ctx_target``); the search never exceeds it, nor the model's
     trained context. Note the ceiling bounds the PER-SLOT window, not the total:
     placement reserves KV for one full window, while a split whose cards hold
     several may serve up to ``_CHAT_SLOTS`` of them. What keeps that honest is
-    the per-device check below against real free bytes, not the placement
+    the per-device check below against each card's budget, not the placement
     reserve. Falls to the floor when even the floor overflows; plan_launches
     refuses a chat launch left at a window below the minimum grounded prompt.
 
     An empty *ratio* is the tight placement, which launches without one so the
     engine runs its own fit pass. It is also the estimator's only device-count
-    signal, so size against a headroom-proportional one here: without it
+    signal, so size against a budget-proportional one here: without it
     gguf-parser reports the whole model as a single card and nothing fits.
+    An estimate with no figure for each card is shared out by the ratio, and a ratio
+    that does not describe the cards raises ``ValueError``.
     """
-    headrooms = [int(free * usable_vram_fraction()) for free in per_device_free_bytes]
-    if min(headrooms) <= 0:
+    budgets = list(per_device_budget_bytes)
+    if min(budgets) <= 0:
         return _DYNAMIC_CTX_FLOOR
-    if not ratio and len(per_device_free_bytes) > 1:
-        by_position = {i: float(free) for i, free in enumerate(per_device_free_bytes)}
+    if not ratio and len(budgets) > 1:
+        by_position = {i: float(budget) for i, budget in enumerate(budgets)}
         ratio = _vram_proportional_split(list(by_position), by_position)
     # Bound the per-slot search by the planned working context, not just the model's
     # trained max: filling VRAM to that max OOM'd large tensor-split models under
     # load (a 235B took the full 262144-token ctx and crashed). The caller passes the
     # target placement sized its reserve against, so no single sequence exceeds the
     # plan; the total across slots can, and is held instead by the per-device
-    # headroom test, which measures each card's real free bytes at launch.
+    # budget test, which holds each card to its usable share of the memory it has at launch.
     upper = min(chat_ctx_ceiling(meta, model_path), ctx_ceiling)
 
     def _peak_fits(per_slot: int) -> bool:
@@ -159,9 +169,8 @@ def fit_split_ctx(
             )
         )
         shares = est.per_device
-        if len(shares) != len(headrooms):
-            # No usable per-device breakdown: fall back to peak vs the tightest card.
-            return est.peak_footprint(unified=False) <= min(headrooms)
-        return all(share <= room for share, room in zip(shares, headrooms, strict=True))
+        if len(shares) != len(budgets):
+            shares = _shared_by_ratio(est.device_bytes, ratio, len(budgets))
+        return all(share <= room for share, room in zip(shares, budgets, strict=True))
 
     return _largest_fitting_ctx(upper, _peak_fits)

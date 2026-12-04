@@ -1673,7 +1673,7 @@ class TestBuildFleetWiring:
         for flag in ("--fit-target", "--kv-unified", "--kv-unified-per-slot"):
             assert flag not in launch.argv
 
-    def test_launch_for_split_chat_sizes_ctx_against_per_device_headroom(
+    def test_launch_for_split_chat_sizes_ctx_against_each_cards_budget(
         self, tmp_path, monkeypatch
     ) -> None:
         model = tmp_path / "chat.gguf"
@@ -1685,10 +1685,10 @@ class TestBuildFleetWiring:
         monkeypatch.setattr(cfg, "num_ctx", None)
         seen: dict = {}
 
-        def _fit(_model_path, *, slots, ratio, per_device_free_bytes, **_k) -> int:
+        def _fit(_model_path, *, slots, ratio, per_device_budget_bytes, **_k) -> int:
             # Only one full window fits (a tight split): more slots shrink the fit,
             # so the chooser keeps a single full-context sequence.
-            seen.update(ratio=ratio, free=per_device_free_bytes)
+            seen.update(ratio=ratio, budgets=per_device_budget_bytes)
             return 5000 if slots == 1 else 4000
 
         monkeypatch.setattr("lilbee.providers.fleet.ctx.fit_split_ctx", _fit)
@@ -1698,7 +1698,8 @@ class TestBuildFleetWiring:
         launch = planning_mod._launch_for(plan, "ref", {0: d0, 1: d1}, engine=LLAMA)
         assert launch.ctx == 5000
         assert seen["ratio"] == (1, 1)
-        assert seen["free"] == [70 * _GB, 60 * _GB]  # per-device free, not the summed pool
+        # Each card's usable share of its own memory, not the summed pool.
+        assert seen["budgets"] == [int(0.9 * (70 * _GB)), int(0.9 * (60 * _GB))]
         assert launch.slots == 1  # tight split: one full-context sequence
         assert launch.argv[launch.argv.index("--ctx-size") + 1] == str(5000)
 
@@ -1784,8 +1785,9 @@ class TestBuildFleetWiring:
 
     def test_launch_for_split_chat_subtracts_reserved_headroom(self, tmp_path, monkeypatch) -> None:
         # An embed/rerank server on a shared card leaves less room for the chat KV
-        # than the card's raw free VRAM; sizing the split against raw free over-commits
-        # and OOMs at launch. The reservation is subtracted per device.
+        # than the card's usable share; sizing the split against that share over-commits
+        # and OOMs at launch. The reservation is subtracted once per device, after the
+        # usable fraction.
         model = tmp_path / "chat.gguf"
         model.write_bytes(b"x" * 2048)
         monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
@@ -1795,8 +1797,8 @@ class TestBuildFleetWiring:
         monkeypatch.setattr(cfg, "num_ctx", None)
         seen: dict = {}
 
-        def _fit(_model_path, *, per_device_free_bytes, **_k) -> int:
-            seen["free"] = per_device_free_bytes
+        def _fit(_model_path, *, per_device_budget_bytes, **_k) -> int:
+            seen["budgets"] = per_device_budget_bytes
             return 5000
 
         monkeypatch.setattr("lilbee.providers.fleet.ctx.fit_split_ctx", _fit)
@@ -1810,7 +1812,8 @@ class TestBuildFleetWiring:
             reserved_by_device={0: 10 * _GB},
             engine=LLAMA,  # an embed server sits on card 0
         )
-        assert seen["free"] == [60 * _GB, 60 * _GB]  # card 0 reduced by the 10 GiB embed
+        # Card 0 is reduced by the 10 GiB embed server, once.
+        assert seen["budgets"] == [int(0.9 * (70 * _GB)) - 10 * _GB, int(0.9 * (60 * _GB))]
 
     def test_launch_for_warns_on_pcie_split_chat(self, tmp_path, monkeypatch, caplog):
         # A chat model tensor-split across GPUs with no NVLink is all-reduce bound;
@@ -2969,6 +2972,16 @@ class TestBuildFleetWiring:
         assert seen["devices"] == [(0, 24 * _GB)]  # synthesized from the Vulkan fallback
 
 
+class TestBudgetBasis:
+    """The memory a card's chat budget starts from is the smaller of total and free."""
+
+    def test_it_is_the_smaller_of_total_and_free(self) -> None:
+        held = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 20 * _GB)
+        assert planning_mod._budget_basis(held) == 20 * _GB
+        odd = FleetDevice("CUDA", 1, "gpu", 16 * _GB, 20 * _GB)
+        assert planning_mod._budget_basis(odd) == 16 * _GB
+
+
 class TestChatSplitCtxObjective:
     """The chat split's context fitter/target wiring and the bb-a8f charging basis."""
 
@@ -3003,14 +3016,14 @@ class TestChatSplitCtxObjective:
         assert fit((21, 21), [24 * _GB, 18 * _GB]) == 4096
         assert captured["model_path"] == Path("/m.gguf")
         assert captured["ratio"] == (21, 21)
-        assert captured["per_device_free_bytes"] == [24 * _GB, 18 * _GB]
+        assert captured["per_device_budget_bytes"] == [24 * _GB, 18 * _GB]
         assert captured["slots"] == planning_mod._SPLIT_CHAT_SLOTS
         # The fit is bounded by the planned working context (bb-ev9), not the model max.
         assert captured["ctx_ceiling"] == 8192
 
     def test_resolve_placement_wires_objective_and_keeps_total_charging(self, monkeypatch) -> None:
-        # The chat fitter is sized against LIVE free VRAM, but charging stays on TOTAL
-        # capacity (bb-a8f), so a warm fleet's own residents aren't double-counted.
+        # Charging stays on TOTAL capacity (bb-a8f), so a warm fleet's own residents
+        # aren't double-counted.
         devices = [
             FleetDevice("CUDA", 0, "gpu", 24 * _GB, 20 * _GB),
             FleetDevice("CUDA", 1, "gpu", 24 * _GB, 18 * _GB),
@@ -3042,8 +3055,9 @@ class TestChatSplitCtxObjective:
         )
         assert captured["chat_ctx_target"] == 8192
         assert callable(captured["chat_ctx_fit"])
-        assert captured["free_headroom"] == {0: 20 * _GB, 1: 18 * _GB}
         assert captured["devs"] == [(0, 24 * _GB), (1, 24 * _GB)]
+        # The budget starts from the smaller of total and live free, as the launch does.
+        assert captured["budget_basis"] == {0: 20 * _GB, 1: 18 * _GB}
 
 
 class TestResolveDevicesProbeFailureWarning:
