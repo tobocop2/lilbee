@@ -296,6 +296,7 @@ class MistralAdapter:
     memory_kind = MemoryKind.FIXED_RESERVE
     equal_split_only = True
     takes_device_names = False
+    takes_ngram_speculation = False
     concatenates_pooling = True
     writes_own_log = False
     bundled = False

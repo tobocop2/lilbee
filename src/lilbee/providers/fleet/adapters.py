@@ -45,6 +45,9 @@ SSE_PING_SECONDS = "30"
 # The host memory the engine may keep idle prompts in, in MiB, and the context
 # checkpoints each slot keeps. Both live in system memory, and the plan sizes both.
 FLAG_CACHE_RAM = "--cache-ram"
+# Drafts the next tokens from the text already in the context, so repeated text decodes faster.
+FLAG_SPEC_TYPE = "--spec-type"
+SPEC_TYPE_NGRAM = "ngram-simple"
 FLAG_CTX_CHECKPOINTS = "--ctx-checkpoints"
 # The smallest chunk of a resent prompt that the engine moves in the KV cache instead of
 # reprocessing. The engine turns it off for a multimodal or non-shiftable context.
@@ -352,6 +355,7 @@ _OPTIONAL_FLAGS: dict[str, _OptionalFlag] = {
     FLAG_SSE_PING: _OptionalFlag(1, "a prefill with no output for 120 s ends the chat stream"),
     FLAG_CTX_CHECKPOINTS: _OptionalFlag(1, "each slot keeps the engine's default checkpoints"),
     FLAG_CACHE_RAM: _OptionalFlag(1, "the prompt cache keeps the engine's default size"),
+    FLAG_SPEC_TYPE: _OptionalFlag(1, "no speculative decoding runs"),
 }
 
 
@@ -432,6 +436,7 @@ def build_server_argv(
     kv_unified_per_slot: int | None = None,
     cache_ram_mib: int | None = None,
     ctx_checkpoints: int | None = None,
+    ngram_speculation: bool = False,
 ) -> list[str]:
     """Assemble the llama-server command line for one instance, minus ``--port``.
 
@@ -452,6 +457,7 @@ def build_server_argv(
     ``ubatch_size`` raises only ``--ubatch-size``; ``batch_size`` raises both. The expert
     cache flag follows an expert offload only, and ``cache_reuse`` is one chunk size.
     Every argv carries ``--no-webui`` when the binary's ``--help`` lists it.
+    ``ngram_speculation`` adds ``--spec-type ngram-simple`` when the binary's ``--help`` lists it.
     """
     argv = [
         str(binary),
@@ -505,6 +511,8 @@ def build_server_argv(
     optional += [FLAG_NO_CONTEXT_SHIFT]
     optional += list(spec.extra_args)
     optional += [FLAG_SSE_PING, SSE_PING_SECONDS]
+    if ngram_speculation:
+        optional += [FLAG_SPEC_TYPE, SPEC_TYPE_NGRAM]
     optional += _reuse_and_ui_args(moe_cache_mib if expert_offload else None, cache_reuse)
     _require_rank_pooling(binary, spec)
     return argv + _drop_unlisted_flags(binary, optional)

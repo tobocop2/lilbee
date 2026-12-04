@@ -273,6 +273,7 @@ class StatusConfigInfo(BaseModel):
     n_gpu_layers: int | None = None
     cpu_moe: bool | None = None
     n_cpu_moe: int | None = None
+    ngram_speculation: bool | None = None
     gpu_devices: str | None = None
 
 

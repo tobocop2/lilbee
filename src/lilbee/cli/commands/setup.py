@@ -162,6 +162,7 @@ def _resolved_provider_kwargs() -> dict[str, Any]:
         "n_gpu_layers": cfg.n_gpu_layers,
         "cpu_moe": cfg.cpu_moe,
         "n_cpu_moe": cfg.n_cpu_moe,
+        "ngram_speculation": cfg.ngram_speculation,
         "gpu_devices": cfg.gpu_devices,
     }
 

@@ -84,6 +84,7 @@ class IkLlamaAdapter:
     served_roles = frozenset({WorkerRole.CHAT, WorkerRole.EMBED})
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
+    takes_ngram_speculation = True
     concatenates_pooling = False
     writes_own_log = True
     bundled = False

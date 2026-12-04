@@ -211,6 +211,7 @@ class LlamaCppAdapter:
     served_roles = frozenset(role for role, spec in ROLE_SPECS.items() if spec.server_capable)
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
+    takes_ngram_speculation = True
     concatenates_pooling = False
     writes_own_log = True
     bundled = True
@@ -300,6 +301,7 @@ class LlamaCppAdapter:
             kv_unified_per_slot=request.kv_unified_per_slot,
             cache_ram_mib=request.cache_ram_mib,
             ctx_checkpoints=request.ctx_checkpoints,
+            ngram_speculation=request.ngram_speculation,
         )
 
     def discover_devices(self, binary: Path) -> DeviceProbe:

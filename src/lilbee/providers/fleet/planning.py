@@ -811,6 +811,7 @@ class _LaunchWarning(StrEnum):
     NETWORK_FS = "network_fs"
     PCIE_SPLIT = "pcie_split"
     NO_PROMPT_CACHE = "no_prompt_cache"
+    NO_NGRAM_SPECULATION = "no_ngram_speculation"
 
 
 _WarningKey: TypeAlias = tuple[object, ...]
@@ -1027,6 +1028,25 @@ def _role_kv_cache_type(role: WorkerRole, *, engine: EngineAdapter) -> KvCacheTy
     return KvCacheType.F16
 
 
+def _ngram_speculation_on() -> bool:
+    """Whether the n-gram speculation setting is on."""
+    return active_config().ngram_speculation
+
+
+def _chat_ngram_speculation(role: WorkerRole, engine: EngineAdapter) -> bool:
+    """Whether the chat launch drafts from the context; logs once per plan when it cannot."""
+    if role is not WorkerRole.CHAT or not _ngram_speculation_on():
+        return False
+    if engine.takes_ngram_speculation:
+        return True
+    if _first_warning(_LaunchWarning.NO_NGRAM_SPECULATION, engine.name):
+        log.warning(
+            "ngram_speculation is on, and engine %s has no n-gram speculation, so it is not used.",
+            engine.name,
+        )
+    return False
+
+
 def launch_settings(
     role: WorkerRole,
     rerank_mode: RerankMode | None,
@@ -1063,6 +1083,8 @@ def launch_settings(
         "rerank_mode": rerank_mode,
         "embed_window": _aux_role_ctx(role, model_path, meta) if role in _EMBED_ROLES else None,
     }
+    if role is WorkerRole.CHAT and engine.takes_ngram_speculation and _ngram_speculation_on():
+        values["ngram_speculation"] = True
     if role is WorkerRole.RERANK:
         # A record from before the pair layout was recorded serves no pair, so it must not bind.
         values["rerank_pair"] = _rerank_pair(role, rerank_mode, meta)
@@ -2692,6 +2714,7 @@ def _draft_launch(
         # The bounds of a plan with no room; _finished_launch writes the sized ones.
         cache_ram_mib=0,
         ctx_checkpoints=0 if keeps_prompts else None,
+        ngram_speculation=_chat_ngram_speculation(plan.role, engine),
     )
     placed_estimate = est_vram_bytes
     if est_vram_bytes is None:

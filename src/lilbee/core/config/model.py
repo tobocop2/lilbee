@@ -1047,6 +1047,11 @@ class Config(BaseSettings):
     # a smaller N keeps more of the model resident.
     n_cpu_moe: int | None = ConfigField(default=None, writable=True)
 
+    # Draft the next tokens of a chat answer from the text already in the context.
+    # Repeated code runs faster; prose is unchanged. Chat on a llama.cpp-family
+    # engine only.
+    ngram_speculation: bool = ConfigField(default=False, writable=True)
+
     # GPU device picker for dual-GPU machines (typical laptop case:
     # discrete NVIDIA + integrated Intel/AMD). The Vulkan backend
     # enumerates every adapter the system exposes and may pick the
