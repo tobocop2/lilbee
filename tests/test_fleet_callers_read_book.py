@@ -92,7 +92,7 @@ class TestProviderReadsTheBook:
         mapping = _book(monkeypatch, chat, embed)
         seen: list[object] = []
 
-        def record(engine, engines):
+        def record(engine, engines, roles):
             seen.append(engines)
             return prov_mod._EngineDemand(set(), 0, {}, {})
 

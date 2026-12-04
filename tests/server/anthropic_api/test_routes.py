@@ -571,7 +571,7 @@ class TestErrorPaths:
 
         fleet = FleetProvider()
         reason = "backs only a 512-token context; use a smaller model or set num_ctx"
-        monkeypatch.setattr(fleet, "_ensure_fleet", lambda: True)
+        monkeypatch.setattr(fleet, "_ensure_fleet", lambda *_a, **_k: True)
         fleet._refused_roles = {WorkerRole.CHAT: reason}
         with pytest.raises(ProviderError) as excinfo:
             fleet._require_clients(WorkerRole.CHAT)

@@ -34,7 +34,7 @@ def _kill_swap(local: FleetProvider) -> None:
 
 
 def _missing_binary(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _plan(*, engines: Any) -> Any:
+    def _plan(*, engines: Any, roles: Any = None) -> Any:
         raise _NO_BINARY
 
     monkeypatch.setattr(planning, "plan_all_launches", _plan)

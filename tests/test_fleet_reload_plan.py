@@ -1422,7 +1422,7 @@ def test_a_request_waits_for_a_reload_as_long_as_the_drain_and_the_start(
     provider = FleetProvider()
     timeouts: list[float | None] = []
     provider._reload_done = _RecordedWait(provider._lock, timeouts)
-    monkeypatch.setattr(provider, "_ensure_fleet", lambda: True)
+    monkeypatch.setattr(provider, "_ensure_fleet", lambda *_a, **_k: True)
 
     with pytest.raises(_WaitSeen):
         provider._require_clients(WorkerRole.CHAT)

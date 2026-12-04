@@ -30,7 +30,7 @@ def _refusal(monkeypatch: pytest.MonkeyPatch, role: WorkerRole) -> tuple[FleetPr
     """A real provider whose plan left *role* out, and the sentence the plan gave for it."""
     reason = _REASON.format(role=role.value, name=f"the-{role.value}-model") + _FIX
     provider = FleetProvider()
-    monkeypatch.setattr(provider, "_ensure_fleet", lambda: False)
+    monkeypatch.setattr(provider, "_ensure_fleet", lambda *_a, **_k: False)
     provider._refused_roles = {role: reason}
     return provider, reason
 

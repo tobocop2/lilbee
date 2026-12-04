@@ -51,7 +51,7 @@ def _provider(monkeypatch, *, owed: frozenset[WorkerRole]) -> FleetProvider:
     provider = FleetProvider()
     provider._reload_done = _SignalCondition(provider._lock)
     provider._reload_owed = owed
-    monkeypatch.setattr(provider, "_ensure_fleet", lambda: True)
+    monkeypatch.setattr(provider, "_ensure_fleet", lambda *_a, **_k: True)
     # Each adoption and each failed request reads the engine book, which searches PATH;
     # these tests check the wait for a role's server, not which engine serves it.
     monkeypatch.setattr(provider, "_engines", lambda: dict.fromkeys(WorkerRole, LLAMA))

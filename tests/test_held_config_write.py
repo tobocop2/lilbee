@@ -38,6 +38,7 @@ from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.provider import FleetProvider, _launches_by_group
 from lilbee.providers.fleet.swap_manager import PlanOrigin, SwapState
 from lilbee.providers.reload_keys import ENGINE_TUNING_KEYS, FLEET_RELOAD_KEYS
+from lilbee.providers.roles import WorkerRole
 from tests._fleet_engines import engines_for_all_roles
 from tests.test_fleet_provider import _connection_error, _FakeSwap
 from tests.test_fleet_reload_plan import _CHAT_REF, _OTHER_CHAT_REF, real_planner
@@ -134,7 +135,7 @@ def test_first_start_after_a_held_chat_model_write_ends_with_a_clear_error(
     _owner_provider, states = _owner(monkeypatch, tmp_path)
     _owner_switched_chat_model(monkeypatch, tmp_path, states)
     peer, built = _peer_beside_the_slot(monkeypatch, tmp_path, states, kwargs)
-    message = _outcome(peer._ensure_fleet) or (peer._engine_refusal or "")
+    message = _outcome(lambda: peer._ensure_fleet(list(WorkerRole))) or (peer._engine_refusal or "")
     print(f"first-start built={built} message={message!r}")
     assert built == [], "the one-off built a private fleet beside the owner's (first start)"
     assert "chat_model" in message and "again" in message, message
@@ -149,7 +150,8 @@ def test_retry_after_a_held_chat_model_write_ends_with_a_clear_error(
     _owner_provider, states = _owner(monkeypatch, tmp_path)
     _stamp(states, prov_mod._plan_origin(FLEET_RELOAD_KEYS))
     peer, built = _peer_beside_the_slot(monkeypatch, tmp_path, states, kwargs)
-    assert peer._ensure_fleet() is True and built == [], "the peer did not bind at the start"
+    assert peer._ensure_fleet(list(WorkerRole)) is True
+    assert built == [], "the peer did not bind at the start"
     _owner_switched_chat_model(monkeypatch, tmp_path, states)
     tries = {"n": 0}
 
@@ -157,7 +159,7 @@ def test_retry_after_a_held_chat_model_write_ends_with_a_clear_error(
         tries["n"] += 1
         if tries["n"] == 1:
             raise _connection_error()
-        return peer._ensure_fleet()
+        return peer._ensure_fleet(list(WorkerRole))
 
     message = _outcome(lambda: peer._with_rediscover(call)) or (peer._engine_refusal or "")
     print(f"retry built={built} message={message!r} chat_model={cfg.chat_model}")
@@ -176,7 +178,7 @@ def test_a_fleet_of_another_config_root_still_overflows(
     _stamp(states, PlanOrigin(str(tmp_path / "another-root"), "{}"))
     monkeypatch.setattr(cfg, "chat_model", _CHAT_REF)
     peer, built = _peer_beside_the_slot(monkeypatch, tmp_path, states, kwargs)
-    message = _outcome(peer._ensure_fleet)
+    message = _outcome(lambda: peer._ensure_fleet(list(WorkerRole)))
     assert message == "", message
     assert len(built) == 1 and built[0] != tmp_path, built
 
@@ -196,7 +198,7 @@ def test_a_fleet_of_another_config_root_overflows_on_a_held_write(
     monkeypatch.setattr(cfg, "chat_model", _CHAT_REF)
     assert services_mod._held_writes_of_the_process_follower() == {"chat_model": _OTHER_CHAT_REF}
     peer, built = _peer_beside_the_slot(monkeypatch, tmp_path, states, kwargs)
-    message = _outcome(peer._ensure_fleet) or (peer._engine_refusal or "")
+    message = _outcome(lambda: peer._ensure_fleet(list(WorkerRole))) or (peer._engine_refusal or "")
     assert message == "", message
     assert len(built) == 1 and built[0] != tmp_path, built
 
@@ -212,7 +214,7 @@ def test_a_model_this_command_chose_by_flag_still_overflows(
     _stamp(states, prov_mod._plan_origin(FLEET_RELOAD_KEYS))
     monkeypatch.setattr(cfg, "chat_model", _OTHER_CHAT_REF)
     peer, built = _peer_beside_the_slot(monkeypatch, tmp_path, states, kwargs)
-    message = _outcome(peer._ensure_fleet)
+    message = _outcome(lambda: peer._ensure_fleet(list(WorkerRole)))
     assert message == "", message
     assert len(built) == 1 and built[0] != tmp_path, built
 
@@ -254,7 +256,7 @@ def test_a_slot_fleet_on_a_flagged_model_after_the_write_overflows_with_no_error
     monkeypatch.setattr(cfg, "chat_model", _CHAT_REF)  # this one-off holds its start model
     assert services_mod._held_writes_of_the_process_follower() == {"chat_model": _THIRD_CHAT_REF}
     peer, built = _peer_beside_the_slot(monkeypatch, tmp_path, states, kwargs)
-    message = _outcome(peer._ensure_fleet) or (peer._engine_refusal or "")
+    message = _outcome(lambda: peer._ensure_fleet(list(WorkerRole))) or (peer._engine_refusal or "")
     assert message == "", message
     assert len(built) == 1 and built[0] != tmp_path, built
 
@@ -272,7 +274,7 @@ def test_a_slot_fleet_planned_on_the_file_gets_the_held_write_error(
     _stamp(states, prov_mod._plan_origin(ENGINE_TUNING_KEYS))
     monkeypatch.setattr(cfg, "chat_model", _CHAT_REF)  # this one-off holds its start model
     peer, built = _peer_beside_the_slot(monkeypatch, tmp_path, states, kwargs)
-    message = _outcome(peer._ensure_fleet) or (peer._engine_refusal or "")
+    message = _outcome(lambda: peer._ensure_fleet(list(WorkerRole))) or (peer._engine_refusal or "")
     assert built == []
     assert message == (
         f"config.toml changed chat_model to {_OTHER_CHAT_REF} while this command ran. "
@@ -426,7 +428,7 @@ def test_the_bind_ignores_the_stamp(real_planner, monkeypatch, tmp_path: Path) -
         ),
     )
     peer, built = _peer_beside_the_slot(monkeypatch, tmp_path, states, {})
-    assert peer._ensure_fleet() is True
+    assert peer._ensure_fleet(list(WorkerRole)) is True
     assert built == []
 
 

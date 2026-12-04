@@ -370,7 +370,7 @@ def _plan_of_the_reload(
     real = planning.plan_all_launches
     plans: list[planning.FleetPlan] = []
 
-    def _recording(*, engines: Any) -> planning.FleetPlan:
+    def _recording(*, engines: Any, roles: Any = None) -> planning.FleetPlan:
         plans.append(real(engines=engines))
         return plans[-1]
 

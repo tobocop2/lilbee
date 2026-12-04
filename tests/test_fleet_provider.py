@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable, Generator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -240,7 +241,7 @@ def _install_engine(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(tuple(launches)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
     )
     return swap
 
@@ -282,6 +283,7 @@ def test_warm_up_pool_rechecks_warming_after_readiness_probe(monkeypatch) -> Non
     p = FleetProvider()
     group = SwapGroup(WorkerRole.CHAT.value)
     p._role_group = {WorkerRole.CHAT: group}
+    p._asked_roles = set(WorkerRole)
     p._swaps = {group: _FakeSwap()}  # fleet up, role cold
     kicked = _stub_warm_thread(monkeypatch)
 
@@ -906,7 +908,7 @@ def test_adopt_group_builds_a_client_per_replica(monkeypatch, tmp_path: Path) ->
     launches = [_fake_launch(WorkerRole.EMBED), _fake_launch(WorkerRole.EMBED)]
     _install_engine(monkeypatch, tmp_path, launches=launches)
     p = FleetProvider()
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     assert len(p._clients[WorkerRole.EMBED]) == 2  # one client per replica launch
 
 
@@ -918,13 +920,13 @@ def test_ensure_fleet_records_skipped_not_installed_from_plan(monkeypatch, tmp_p
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(
+        lambda *, engines, roles=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.EMBED),),
             skipped_not_installed={WorkerRole.CHAT: "org/repo/missing-chat.gguf"},
         ),
     )
     p = FleetProvider()
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     assert p._skipped_not_installed == {WorkerRole.CHAT: "org/repo/missing-chat.gguf"}
 
 
@@ -936,7 +938,9 @@ def test_acquire_engine_records_the_demand_plans_refusal(monkeypatch, tmp_path: 
     monkeypatch.setattr(
         prov_mod,
         "_placeable_demand",
-        lambda engine, engines: prov_mod._EngineDemand(set(), 0, {}, {WorkerRole.CHAT: reason}),
+        lambda engine, engines, roles: prov_mod._EngineDemand(
+            set(), 0, {}, {WorkerRole.CHAT: reason}
+        ),
     )
     monkeypatch.setattr(prov_mod, "kernel_arbitrates_locks", lambda _d: True)
     p = FleetProvider()
@@ -953,13 +957,13 @@ def test_ensure_fleet_records_refused_roles_from_plan(monkeypatch, tmp_path: Pat
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(
+        lambda *, engines, roles=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.EMBED),),
             refused_roles={WorkerRole.CHAT: "chat model serves only 512 tokens"},
         ),
     )
     p = FleetProvider()
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     assert p._refused_roles == {WorkerRole.CHAT: "chat model serves only 512 tokens"}
 
 
@@ -1079,7 +1083,7 @@ def test_reload_of_a_bound_engine_reacquires_instead_of_duplicating(monkeypatch)
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
     )
     reacquired: list[bool] = []
 
@@ -1318,6 +1322,7 @@ def test_a_shutdown_between_the_two_lock_holds_of_a_warm_request_starts_no_threa
     kicked = _stub_warm_thread(monkeypatch)
     p = FleetProvider()
     p._swaps = {WorkerRole.CHAT: MagicMock()}
+    p._asked_roles = set(WorkerRole)
 
     def ready_after_shutdown_lands() -> bool:
         with p._lock:
@@ -1340,6 +1345,7 @@ def test_several_warm_requests_while_shutdown_lands_start_no_thread(monkeypatch)
     kicked = _stub_warm_thread(monkeypatch)
     p = FleetProvider()
     p._swaps = {WorkerRole.CHAT: MagicMock()}
+    p._asked_roles = set(WorkerRole)
     requesters = 6
     first_hold_done = threading.Barrier(requesters)
 
@@ -1450,7 +1456,7 @@ def test_ensure_fleet_refused_after_shutdown(monkeypatch, tmp_path: Path) -> Non
     swap = _install_engine(monkeypatch, tmp_path, launches=[_fake_launch(WorkerRole.CHAT)])
     p = FleetProvider()
     p._shutdown_swap()  # latches _shut_down (and reaps via a fresh SwapManager)
-    assert p._ensure_fleet() is False
+    assert p._ensure_fleet(list(WorkerRole)) is False
     assert swap.started == []  # no swap started after shutdown
 
 
@@ -1534,9 +1540,11 @@ def test_adopt_group_threads_rerank_mode(monkeypatch) -> None:
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
     assert captured["rerank_mode"] is RerankMode.LLM
 
 
@@ -1560,9 +1568,11 @@ def test_adopt_group_threads_the_rerank_pair_layout(monkeypatch) -> None:
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
     assert captured["rerank_pair"] == RerankPair(head=(0,), middle=(2, 2), tail=(2,))
 
 
@@ -1583,11 +1593,13 @@ def test_adopt_group_gives_each_client_its_engine_request_profile(monkeypatch) -
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
     sentinel = dataclasses.replace(LLAMA.request_profile(WorkerRole.EMBED), label="sentinel")
     monkeypatch.setattr(type(LLAMA), "request_profile", lambda _self, _role: sentinel)
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
     assert captured["profile"] is sentinel
 
 
@@ -1608,12 +1620,14 @@ def test_adopt_group_gives_a_chat_client_the_model_files_sampling(monkeypatch) -
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(
         prov_mod, "_file_sampling_of", lambda _profile, _role, _launch: {"temperature": 0.05}
     )
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
     assert captured["file_sampling"] == {"temperature": 0.05}
 
 
@@ -1637,10 +1651,12 @@ def test_adopt_group_passes_the_launch_role_to_the_file_sampling_read(monkeypatc
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(prov_mod, "_file_sampling_of", _spy)
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
     assert seen == [WorkerRole.CHAT]
 
 
@@ -1657,10 +1673,12 @@ def test_adopt_group_logs_the_embed_window_warning(monkeypatch) -> None:
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(planning_mod, "warn_when_embed_window_below_chunk", seen.append)
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
     assert seen == [launch]
 
 
@@ -2545,7 +2563,7 @@ def test_toggling_ocr_at_runtime_replans_the_vision_role(
 ) -> None:
     monkeypatch.setattr(cfg, "ocr", OcrMode.OFF if ocr_on else OcrMode.AUTO)
     p = _provider_without_preload(monkeypatch)
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     assert (WorkerRole.VISION in p._clients) is not ocr_on
     monkeypatch.setattr(cfg, "ocr", OcrMode.AUTO if ocr_on else OcrMode.OFF)
     p.reload_role(WorkerRole.VISION, wait=True)
@@ -2558,7 +2576,7 @@ def test_vision_ocr_with_ocr_off_starts_vision_for_the_request(
 ) -> None:
     monkeypatch.setattr(cfg, "ocr", OcrMode.OFF)
     p = _provider_without_preload(monkeypatch)
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     assert WorkerRole.VISION not in p._clients
     assert p.vision_ocr(b"png", "org/repo/v.gguf") == "ocr text"
     assert p.vision_ocr(b"png", "org/repo/v.gguf") == "ocr text"
@@ -2569,7 +2587,7 @@ def test_vision_ocr_with_ocr_off_starts_vision_for_the_request(
 def test_vision_ocr_with_ocr_on_does_not_replan(monkeypatch, ocr_gated_engine) -> None:
     monkeypatch.setattr(cfg, "ocr", OcrMode.AUTO)
     p = FleetProvider()
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     plans_after_build = len(ocr_gated_engine.plans)
     assert p.vision_ocr(b"png", "org/repo/v.gguf") == "ocr text"
     assert len(ocr_gated_engine.plans) == plans_after_build
@@ -2580,7 +2598,7 @@ def test_vision_ocr_without_a_vision_model_does_not_replan(monkeypatch, ocr_gate
 
     monkeypatch.setattr(cfg, "vision_model", "")
     p = FleetProvider()
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     plans_after_build = len(ocr_gated_engine.plans)
     with pytest.raises(ProviderError):
         p.vision_ocr(b"png", "")
@@ -2593,7 +2611,7 @@ def test_concurrent_vision_ocr_with_ocr_off_starts_vision_once(
 ) -> None:
     monkeypatch.setattr(cfg, "ocr", OcrMode.OFF)
     p = _provider_without_preload(monkeypatch)
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     pages = 4
     arrived = threading.Condition()
     arrivals = {"n": 0}
@@ -2638,7 +2656,7 @@ def test_a_failed_vision_start_lets_the_next_page_retry(monkeypatch, ocr_gated_e
 
     monkeypatch.setattr(cfg, "ocr", OcrMode.OFF)
     p = _provider_without_preload(monkeypatch)
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     reload_pass = p._reload_pass
     failures = iter([ProviderError("engine refused")])
 
@@ -2658,7 +2676,7 @@ def test_a_failed_vision_start_lets_the_next_page_retry(monkeypatch, ocr_gated_e
 def test_a_vision_setting_reload_revokes_the_request_grant(monkeypatch, ocr_gated_engine) -> None:
     monkeypatch.setattr(cfg, "ocr", OcrMode.OFF)
     p = _provider_without_preload(monkeypatch)
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     p.vision_ocr(b"png", "org/repo/v.gguf")
     assert WorkerRole.VISION in p._clients
     p.reload_role(WorkerRole.VISION, wait=True)
@@ -2981,7 +2999,9 @@ def test_request_through_the_fleet_names_the_model_and_the_engine_own_log(
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(
         prov_mod,
@@ -3025,7 +3045,9 @@ def test_request_through_the_fleet_with_no_engine_log_shows_what_it_printed(
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
     monkeypatch.setattr(
         prov_mod,
@@ -4215,20 +4237,22 @@ class TestChatVisionCapability:
     _REF = "org/repo/v.gguf"
 
     @staticmethod
-    def _provider(monkeypatch, argv: list[str] | None, ensured: list[bool]):
+    def _provider(monkeypatch, argv: list[str] | None, ensured: list[tuple[WorkerRole, ...]]):
         monkeypatch.setattr("lilbee.catalog.is_rerank_ref", lambda _m: False)
         monkeypatch.setattr(cfg, "chat_model", TestChatVisionCapability._REF)
         provider = FleetProvider()
-        monkeypatch.setattr(provider, "_ensure_fleet", lambda **_k: ensured.append(True) or True)
+        monkeypatch.setattr(
+            provider, "_ensure_fleet", lambda roles, **_k: ensured.append(tuple(roles)) or True
+        )
         launches = () if argv is None else (SimpleNamespace(argv=argv),)
         monkeypatch.setattr(provider, "_role_launches", lambda _role: launches)
         return provider
 
     def test_a_projector_in_the_launch_reports_vision(self, monkeypatch) -> None:
-        ensured: list[bool] = []
+        ensured: list[tuple[WorkerRole, ...]] = []
         provider = self._provider(monkeypatch, ["llama-server", "--mmproj", "/m/p.gguf"], ensured)
         assert provider.get_capabilities(self._REF) == ["completion", "vision"]
-        assert ensured == [True]
+        assert ensured == [(WorkerRole.CHAT,)]
 
     def test_a_launch_without_the_flag_reports_completion_only(self, monkeypatch) -> None:
         provider = self._provider(monkeypatch, ["llama-server", "--ctx-size", "4096"], [])
@@ -4437,12 +4461,12 @@ def test_ensure_fleet_starts_once_and_builds_clients(monkeypatch, tmp_path: Path
     launches = [_fake_launch(WorkerRole.CHAT, slots=4, ctx=32768), _fake_launch(WorkerRole.EMBED)]
     swap = _install_engine(monkeypatch, tmp_path, launches=launches)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert len(swap.started) == 2  # one start per placed role group
     assert set(p._clients) == {WorkerRole.CHAT, WorkerRole.EMBED}  # one client per placed role
     assert p._chat_slots == 4  # chat capacity / ctx taken from the chat launch
     assert p._chat_ctx == 32768
-    p._ensure_fleet()  # second call reuses the running groups
+    p._ensure_fleet(list(WorkerRole))  # second call reuses the running groups
     assert len(swap.started) == 2
 
 
@@ -4451,7 +4475,7 @@ def test_every_group_starts_with_the_launches_of_the_other_groups_as_peers(
 ) -> None:
     chat, embed = _fake_launch(WorkerRole.CHAT), _fake_launch(WorkerRole.EMBED)
     swap = _install_engine(monkeypatch, tmp_path, launches=[chat, embed])
-    assert FleetProvider()._ensure_fleet() is True
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
     peers_of = {
         launches[0].role: peers
         for launches, peers in zip(swap.started, swap.peers_given, strict=True)
@@ -4471,7 +4495,7 @@ def test_a_reload_start_gives_each_restarted_group_the_other_groups_as_peers(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan((chat, embed)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan((chat, embed)),
     )
     p = FleetProvider()
     p._swaps = {SwapGroup.CHAT: _FakeSwap()}
@@ -4494,7 +4518,7 @@ def test_a_group_has_no_peer_when_it_is_the_only_one() -> None:
 def test_ensure_fleet_defaults_chat_slots_without_chat_launch(monkeypatch, tmp_path: Path) -> None:
     _install_engine(monkeypatch, tmp_path, launches=[_fake_launch(WorkerRole.EMBED)])
     p = FleetProvider()
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     assert p._chat_slots == 1  # no chat launch -> default capacity
     assert p._chat_ctx is None
 
@@ -4514,7 +4538,7 @@ class _OrderedReapSwap(_FakeSwap):
 def _ordered_planner(order: list[str], launches: list) -> object:
     """A plan_all_launches stand-in appending to the shared order log."""
 
-    def _plan(*, engines) -> planning_mod.FleetPlan:
+    def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
         order.append("plan")
         return planning_mod.FleetPlan(tuple(launches))
 
@@ -4531,7 +4555,7 @@ def test_ensure_fleet_reaps_stale_swaps_before_planning(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod, "plan_all_launches", _ordered_planner(order, [_fake_launch(WorkerRole.CHAT)])
     )
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
     # A placeable-set plan precedes the reap (it reads total VRAM, reap-independent);
     # the sizing plan that sees free VRAM still runs after the reap.
     assert order[-2:] == ["reap", "plan"]
@@ -4563,7 +4587,7 @@ def test_reload_pass_refreshes_the_skip_reasons_from_the_new_plan(monkeypatch) -
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(
+        lambda *, engines, roles=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.EMBED),),
             refused_roles={WorkerRole.CHAT: "chat model serves only 512 tokens"},
         ),
@@ -4585,7 +4609,7 @@ def test_reload_pass_names_the_roles_it_restarts_and_logs_replica_counts(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(
+        lambda *, engines, roles=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.EMBED), _fake_launch(WorkerRole.EMBED))
         ),
     )
@@ -4615,7 +4639,7 @@ def test_ensure_fleet_spawns_nothing_when_no_models(monkeypatch, tmp_path: Path)
 
     _install_engine(monkeypatch, tmp_path, launches=[], swap=_CountingSwap())
     p = FleetProvider()
-    assert p._ensure_fleet() is False
+    assert p._ensure_fleet(list(WorkerRole)) is False
     assert started["swaps"] == 0  # never started
     assert p._swaps == {}
     assert p._clients == {}
@@ -4627,12 +4651,12 @@ def test_ensure_fleet_returns_none_when_engine_binary_unavailable(monkeypatch) -
 
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _data_dir, _group: _FakeSwap())
 
-    def _no_binary(*, engines) -> list:
+    def _no_binary(*, engines, roles=None) -> list:
         raise ProviderError("llama-server binary not found.", kind=ProviderErrorKind.NOT_FOUND)
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _no_binary)
     p = FleetProvider()
-    assert p._ensure_fleet() is False
+    assert p._ensure_fleet(list(WorkerRole)) is False
     assert p._swaps == {}
 
 
@@ -4640,7 +4664,9 @@ def _captured_client_kwargs(monkeypatch, launch) -> dict:
     """Build the engine around *launch* and return the client constructor kwargs."""
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: _FakeSwap())
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
     captured: list[dict] = []
 
@@ -4649,7 +4675,7 @@ def _captured_client_kwargs(monkeypatch, launch) -> dict:
         return _fake_client()
 
     monkeypatch.setattr(prov_mod, "LlamaServerClient", _capture)
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
     return captured[0]
 
 
@@ -4735,7 +4761,7 @@ def test_chat_starts_swap_on_first_use(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
     )
     p = FleetProvider()
     assert p.chat([{"role": "user", "content": "hi"}]).text == "ok"
@@ -4760,7 +4786,7 @@ def test_a_build_on_kernel_locks_hands_the_engine_to_its_users_unless_kept_warm(
     monkeypatch.setattr(cfg, "engine_idle_ttl_minutes", 15)
     swap = _install_engine(monkeypatch, tmp_path, launches=[_fake_launch(WorkerRole.CHAT)])
 
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
 
     assert swap.started
     assert swap.lifetime is expected
@@ -4777,7 +4803,7 @@ def test_a_kept_warm_build_without_a_reaper_keeps_the_idle_ttl(monkeypatch, tmp_
     monkeypatch.setattr(prov_mod, "ensure_engine_reaper", lambda _d: False)
     swap = _install_engine(monkeypatch, tmp_path, launches=[_fake_launch(WorkerRole.CHAT)])
 
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
 
     assert swap.lifetime is EngineLifetime.DETACHED
     assert swap.ttl_seconds == 900
@@ -4795,7 +4821,7 @@ def test_a_default_build_beside_a_peers_keep_warm_marker_gets_ttl_zero(
     machine = prov_mod.machine_engine_dir()
     request_keep_warm(machine, tmp_path / "peer-install", 5)
 
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
 
     assert swap.started
     assert swap.ttl_seconds == 0
@@ -4812,7 +4838,7 @@ def test_a_keep_warm_build_records_the_users_idle_minutes(
     monkeypatch.setattr(cfg, "engine_idle_ttl_minutes", 30)
     _install_engine(monkeypatch, tmp_path, launches=[_fake_launch(WorkerRole.CHAT)])
 
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
 
     # An unset marker would read as 12 minutes, so only a stored 30 gives 1800.
     assert keep_warm_idle_s(prov_mod.machine_engine_dir(), unset_minutes=12) == 30 * 60
@@ -4835,7 +4861,7 @@ def test_a_keep_warm_bind_beside_a_peer_marker_waits_the_longer_idle_time(
     monkeypatch.setattr(cfg, "engine_idle_ttl_minutes", 30)
 
     provider = FleetProvider()
-    assert provider._ensure_fleet() is True
+    assert provider._ensure_fleet(list(WorkerRole)) is True
 
     assert keep_warm_idle_s(machine, unset_minutes=12) == expected_s
 
@@ -4854,7 +4880,7 @@ def test_a_session_hold_pins_weights_only_in_an_engine_bound_to_the_session(
     swap = _install_engine(monkeypatch, tmp_path, launches=[_fake_launch(WorkerRole.CHAT)])
     monkeypatch.setattr(prov_mod, "private_engine_dir", lambda _root: tmp_path / "private")
 
-    FleetProvider(hold_warm=True)._ensure_fleet()
+    FleetProvider(hold_warm=True)._ensure_fleet(list(WorkerRole))
 
     assert swap.started
     assert swap.ttl_seconds == expected_ttl
@@ -4873,7 +4899,7 @@ def test_a_build_without_kernel_locks_keeps_the_engine_with_its_builder(
     swap = _install_engine(monkeypatch, tmp_path, launches=[_fake_launch(WorkerRole.CHAT)])
     monkeypatch.setattr(prov_mod, "private_engine_dir", lambda _root: tmp_path / "private")
 
-    FleetProvider()._ensure_fleet()
+    FleetProvider()._ensure_fleet(list(WorkerRole))
 
     assert swap.started
     assert swap.lifetime is expected
@@ -4889,7 +4915,7 @@ def test_a_reload_restart_hands_the_engine_to_its_users(monkeypatch, tmp_path: P
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
     )
     p = FleetProvider()
     p._swaps = {SwapGroup.CHAT: _FakeSwap()}
@@ -4915,7 +4941,7 @@ def test_a_reload_restart_of_a_session_engine_takes_no_hold_when_shared(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
     )
     p = FleetProvider(hold_warm=True)
     p._swaps = {SwapGroup.CHAT: _FakeSwap()}
@@ -4947,7 +4973,7 @@ def test_concurrent_first_requests_start_swap_once(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
     )
     p = FleetProvider()
     barrier = threading.Barrier(8)
@@ -4984,14 +5010,14 @@ def test_a_request_rebuilds_when_a_teardown_lands_after_its_fleet_check(
     join_s = 10.0
     _install_engine(monkeypatch, tmp_path, launches=[_fake_launch(WorkerRole.CHAT)])
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     real_ensure = p._ensure_fleet
     checked = threading.Event()
     torn_down = threading.Event()
     pause_once = [True]
 
-    def ensure_then_pause() -> bool:
-        built = real_ensure()
+    def ensure_then_pause(roles: object) -> bool:
+        built = real_ensure(roles)
         if pause_once.pop() if pause_once else False:
             checked.set()
             assert torn_down.wait(join_s)
@@ -5088,6 +5114,7 @@ def test_warm_up_pool_noop_when_swap_already_up_and_ready(monkeypatch, tmp_path:
     p = FleetProvider()
     p._swaps = {SwapGroup.CHAT: ready_swap}  # up and loaded
     p._role_group = {WorkerRole.CHAT: SwapGroup.CHAT}
+    p._asked_roles = set(WorkerRole)
     kicked = _stub_warm_thread(monkeypatch)
     p.warm_up_pool()
     assert starts["n"] == 0  # no start dispatched
@@ -5096,7 +5123,7 @@ def test_warm_up_pool_noop_when_swap_already_up_and_ready(monkeypatch, tmp_path:
 
 
 def test_warm_up_blocking_logs_and_clears_guard_on_failure(monkeypatch, caplog) -> None:
-    def _boom(*, engines) -> list:
+    def _boom(*, engines, roles=None) -> list:
         raise RuntimeError("plan failed")
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _boom)
@@ -5133,7 +5160,7 @@ def test_warm_up_blocking_stamps_error_with_the_real_reason(monkeypatch) -> None
     """
     from lilbee.providers.warm_progress import WarmPhase
 
-    def _boom(*, engines) -> list:
+    def _boom(*, engines, roles=None) -> list:
         raise RuntimeError("engine exited before it was ready")
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _boom)
@@ -5156,7 +5183,7 @@ def test_warm_up_blocking_surfaces_a_probe_failure(monkeypatch) -> None:
     from lilbee.providers.base import ProviderError, ProviderErrorKind
     from lilbee.providers.warm_progress import WarmPhase
 
-    def _wedged(*, engines) -> list:
+    def _wedged(*, engines, roles=None) -> list:
         raise ProviderError(
             "The GPU device probe (llama-server --list-devices) did not respond within 60s",
             kind=ProviderErrorKind.SERVER,
@@ -5183,7 +5210,7 @@ def test_ensure_fleet_propagates_a_probe_failure_to_on_demand_callers(monkeypatc
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
     )
 
     def _wedged(engine) -> None:
@@ -5192,7 +5219,7 @@ def test_ensure_fleet_propagates_a_probe_failure_to_on_demand_callers(monkeypatc
     monkeypatch.setattr(planning_mod, "capture_plan_probe", _wedged)
     p = FleetProvider()
     with pytest.raises(ProviderError, match="GPU device probe"):
-        p._ensure_fleet()
+        p._ensure_fleet(list(WorkerRole))
 
 
 def test_ensure_fleet_stays_quiet_when_the_binary_is_missing(monkeypatch) -> None:
@@ -5202,7 +5229,7 @@ def test_ensure_fleet_stays_quiet_when_the_binary_is_missing(monkeypatch) -> Non
 
     monkeypatch.setattr(prov_mod, "reap_stale", lambda _data_dir, **_kw: None)
 
-    def _no_binary(*, engines) -> None:
+    def _no_binary(*, engines, roles=None) -> None:
         raise ProviderError("llama-server binary not found.", kind=ProviderErrorKind.NOT_FOUND)
 
     # A missing binary surfaces first when the placeable set is planned; nothing
@@ -5210,7 +5237,7 @@ def test_ensure_fleet_stays_quiet_when_the_binary_is_missing(monkeypatch) -> Non
     monkeypatch.setattr(planning_mod, "plan_all_launches", _no_binary)
     monkeypatch.setattr(planning_mod, "capture_plan_probe", _no_binary)
     p = FleetProvider()
-    assert p._ensure_fleet() is False
+    assert p._ensure_fleet(list(WorkerRole)) is False
     assert p._swaps == {}
 
 
@@ -5238,7 +5265,7 @@ def test_warm_up_blocking_reports_starting_before_fleet_spawn(monkeypatch) -> No
     p = FleetProvider()
     seen: list[WarmPhase] = []
 
-    def _observe_fleet(**_: object) -> None:
+    def _observe_fleet(*_a: object, **_: object) -> None:
         snap = p.warm_progress()
         assert snap is not None
         seen.append(snap.phase)
@@ -5256,7 +5283,7 @@ def test_warm_up_blocking_clears_stamp_when_chat_routes_remote(monkeypatch) -> N
     problem and must not be stamped on its warm."""
     monkeypatch.setattr(cfg, "chat_model", "ollama/llama3.2:1b")
     p = FleetProvider()
-    monkeypatch.setattr(p, "_ensure_fleet", lambda **_: None)
+    monkeypatch.setattr(p, "_ensure_fleet", lambda *_a, **_: None)
     monkeypatch.setattr(p, "_preload_roles", lambda roles=None: None)
     p._warm_up_blocking()
     assert p.warm_progress() is None
@@ -5269,7 +5296,7 @@ def test_warm_up_blocking_fails_with_the_engine_when_no_engine_resolves(monkeypa
     from lilbee.providers.warm_progress import WarmPhase
 
     p = FleetProvider()
-    monkeypatch.setattr(p, "_ensure_fleet", lambda **_: None)
+    monkeypatch.setattr(p, "_ensure_fleet", lambda *_a, **_: None)
     monkeypatch.setattr(p, "_preload_roles", lambda roles=None: None)
     p._warm_up_blocking()
     snap = p.warm_progress()
@@ -5316,7 +5343,9 @@ def _chat_that_cannot_load(monkeypatch, tmp_path: Path, argv: list[str]) -> Flee
         written.write_text("engine output\n", encoding="utf-8")
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: swap)
     monkeypatch.setattr(
-        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+        planning_mod,
+        "plan_all_launches",
+        lambda *, engines, roles=None: planning_mod.FleetPlan((launch,)),
     )
 
     def _build(_endpoint, model, **kwargs):
@@ -5398,7 +5427,7 @@ def test_warm_up_blocking_fails_when_chat_model_not_installed(monkeypatch) -> No
 
     p = FleetProvider()
 
-    def _plan_skips_chat(**_: object) -> None:
+    def _plan_skips_chat(*_a: object, **_: object) -> None:
         # _ensure_fleet records what the plan left unplaced; a not-installed chat
         # model is skipped here, as _plan_and_spawn would record it.
         p._skipped_not_installed = {WorkerRole.CHAT: "Qwen/Qwen3-8B-GGUF"}
@@ -5421,7 +5450,7 @@ def test_warm_up_blocking_fails_when_chat_window_is_unusable(monkeypatch) -> Non
     p = FleetProvider()
     reason = "The chat model org/m.gguf leaves room for only a 512-token context"
 
-    def _plan_refuses_chat(**_: object) -> None:
+    def _plan_refuses_chat(*_a: object, **_: object) -> None:
         p._refused_roles = {WorkerRole.CHAT: reason}
 
     monkeypatch.setattr(p, "_ensure_fleet", _plan_refuses_chat)
@@ -5437,7 +5466,7 @@ def test_warm_up_blocking_swallows_interpreter_shutdown_race(monkeypatch, caplog
     # A fast CLI exit tears down the interpreter mid-warm; starting a thread then
     # raises RuntimeError. During finalization this must be dropped quietly, not
     # logged as a scary WARNING traceback.
-    def _shutdown_race(*, engines) -> list:
+    def _shutdown_race(*, engines, roles=None) -> list:
         raise RuntimeError("can't create new thread at interpreter shutdown")
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _shutdown_race)
@@ -5977,7 +6006,7 @@ class TestLifecycleMethods:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines: planning_mod.FleetPlan(tuple(launches)),
+            lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
         )
         monkeypatch.setattr(prov_mod, "LlamaServerClient", lambda _e, _m, **_kw: _fake_client())
         fresh = _FakeSwap()
@@ -6664,7 +6693,7 @@ class TestReloadSingleFlight:
     def test_reload_requested_mid_flight_runs_a_second_pass(self, monkeypatch) -> None:
         plans: list[int] = []
 
-        def _plan(*, engines) -> planning_mod.FleetPlan:
+        def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
             plans.append(len(plans))
             if len(plans) == 1:
                 p._writes_wanted += 1  # a second change lands after this plan
@@ -6705,7 +6734,7 @@ class TestReloadSingleFlight:
 
         plans: list[int] = []
 
-        def _plan(*, engines) -> planning_mod.FleetPlan:
+        def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
             plans.append(len(plans))
             if len(plans) == 1:
                 p._writes_wanted += 1  # a later write lands during the failing pass
@@ -6740,7 +6769,7 @@ class TestReloadSingleFlight:
         monkeypatch.setattr(prov_mod, "LlamaServerClient", lambda _e, _m, **_kw: _fake_client())
         plans: list[int] = []
 
-        def _plan(*, engines) -> planning_mod.FleetPlan:
+        def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
             plans.append(len(plans))
             if len(plans) == 1:
                 p._writes_wanted += 1  # a change arrives during the failing pass
@@ -6767,7 +6796,7 @@ class TestReloadSingleFlight:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
+            lambda *, engines, roles=None: planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),)),
         )
         p = FleetProvider()
         p._swaps = {SwapGroup.CHAT: _FakeSwap()}
@@ -6783,7 +6812,7 @@ class TestReloadSingleFlight:
         p._swaps = {SwapGroup.CHAT: swap}
         p._role_group = {WorkerRole.CHAT: SwapGroup.CHAT}
 
-        def _broken_plan(*, engines) -> list:
+        def _broken_plan(*, engines, roles=None) -> list:
             raise RuntimeError("no devices")
 
         monkeypatch.setattr(planning_mod, "plan_all_launches", _broken_plan)
@@ -6797,7 +6826,7 @@ class TestReloadSingleFlight:
         p._swaps = {SwapGroup.CHAT: swap}
         p._role_group = {WorkerRole.CHAT: SwapGroup.CHAT}
 
-        def _broken_plan(*, engines) -> list:
+        def _broken_plan(*, engines, roles=None) -> list:
             raise RuntimeError("no devices")
 
         monkeypatch.setattr(planning_mod, "plan_all_launches", _broken_plan)
@@ -6813,7 +6842,9 @@ class TestReloadSingleFlight:
         p._role_group = {WorkerRole.CHAT: SwapGroup.CHAT}
         monkeypatch.setattr(prov_mod, "reap_stale", lambda _d, **_kw: None)
         monkeypatch.setattr(
-            planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan(())
+            planning_mod,
+            "plan_all_launches",
+            lambda *, engines, roles=None: planning_mod.FleetPlan(()),
         )
         _run_work(p)
         assert swap.shutdowns == 1  # nothing planned -> the running group stops
@@ -6826,7 +6857,9 @@ class TestReloadSingleFlight:
         # guard is still released.
         monkeypatch.setattr(prov_mod, "reap_stale", lambda _d, **_kw: None)
         monkeypatch.setattr(
-            planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan(())
+            planning_mod,
+            "plan_all_launches",
+            lambda *, engines, roles=None: planning_mod.FleetPlan(()),
         )
         p = FleetProvider()
         _run_work(p)
@@ -6849,7 +6882,7 @@ class TestReloadSingleFlight:
 
         reload_entered = threading.Event()
 
-        def _slow_plan(*, engines) -> planning_mod.FleetPlan:
+        def _slow_plan(*, engines, roles=None) -> planning_mod.FleetPlan:
             reload_entered.set()
             gate.wait(5.0)
             return planning_mod.FleetPlan(())
@@ -7060,7 +7093,7 @@ def test_require_clients_runs_the_ladder_once_when_no_model_is_configured(
     p = FleetProvider()
     calls: list[int] = []
 
-    def no_fleet() -> bool:
+    def no_fleet(roles: object) -> bool:
         calls.append(1)
         return False
 
@@ -7079,7 +7112,7 @@ def test_require_clients_names_the_unusable_window_refusal(monkeypatch) -> None:
 
     p = FleetProvider()
     reason = "The chat model org/m.gguf leaves room for only a 512-token context"
-    monkeypatch.setattr(p, "_ensure_fleet", lambda: True)
+    monkeypatch.setattr(p, "_ensure_fleet", lambda *_a, **_k: True)
     p._refused_roles = {WorkerRole.CHAT: reason}
     with pytest.raises(ProviderError, match="512-token context") as excinfo:
         p._require_clients(WorkerRole.CHAT)
@@ -7119,7 +7152,7 @@ def test_rebuild_role_restarts_only_that_role(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan((chat_launch, embed_launch)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan((chat_launch, embed_launch)),
     )
     p = FleetProvider()
     monkeypatch.setattr(p, "_preload_roles", lambda roles=None: None)
@@ -7166,14 +7199,14 @@ def test_co_tenant_roles_share_one_swap_process(monkeypatch, tmp_path: Path) -> 
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(
+        lambda *, engines, roles=None: planning_mod.FleetPlan(
             (chat, vision, embed),
             swap_classes=(frozenset({WorkerRole.CHAT}), frozenset({WorkerRole.VISION})),
         ),
     )
 
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
 
     assert sorted(groups) == sorted([SwapGroup.CO_TENANT, SwapGroup.EMBED])
     assert p._role_group[WorkerRole.CHAT] is SwapGroup.CO_TENANT
@@ -7207,13 +7240,13 @@ def test_ensure_fleet_partial_failure_tears_down_started_groups(monkeypatch) -> 
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(
+        lambda *, engines, roles=None: planning_mod.FleetPlan(
             (_fake_launch(WorkerRole.CHAT), _fake_launch(WorkerRole.EMBED))
         ),
     )
     p = FleetProvider()
     with pytest.raises(RuntimeError, match="second group failed"):
-        p._ensure_fleet()
+        p._ensure_fleet(list(WorkerRole))
     assert built[0].shutdowns == 1  # the group that did start was torn down
     assert p._swaps == {}
 
@@ -7240,7 +7273,9 @@ def test_replan_fleet_dispatches_the_diff_reload(monkeypatch) -> None:
 def test_reload_pass_refuses_after_terminal_shutdown(monkeypatch) -> None:
     """A reload queued behind a terminal shutdown must not resurrect the fleet."""
     plans: list[int] = []
-    monkeypatch.setattr(planning_mod, "plan_all_launches", lambda *, engines: plans.append(1) or [])
+    monkeypatch.setattr(
+        planning_mod, "plan_all_launches", lambda *, engines, roles=None: plans.append(1) or []
+    )
     monkeypatch.setattr(prov_mod, "reap_stale", lambda _d, **_kw: None)
     p = FleetProvider()
     p._shut_down = True
@@ -7271,7 +7306,7 @@ class TestPlanProbeLifecycle:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines: (
+            lambda *, engines, roles=None: (
                 order.append("plan") or planning_mod.FleetPlan((_fake_launch(WorkerRole.CHAT),))
             ),
         )
@@ -7281,7 +7316,7 @@ class TestPlanProbeLifecycle:
         # before it) and precede planning (the plan sizes against the snapshot).
         order: list[str] = []
         self._wire(monkeypatch, tmp_path, order)
-        FleetProvider()._ensure_fleet()
+        FleetProvider()._ensure_fleet(list(WorkerRole))
         # The clean-box snapshot and the sizing plan it feeds still follow the reap;
         # a placeable-set plan (total-VRAM, reap-independent) may precede it.
         assert order[-3:] == ["reap", "capture", "plan"]
@@ -7506,7 +7541,7 @@ def _install_ladder(
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(tuple(launches)),
+        lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
     )
     return swap, machine, built_dirs
 
@@ -7540,7 +7575,7 @@ def test_ladder_never_kills_a_live_engine_on_a_probe_failure(monkeypatch, tmp_pa
     holder = hold_user_lock(machine, pid=999_888)  # the engine is in live use
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert machine not in stopped and machine not in reaped  # the live engine is untouched
     holder.release_and_check_last()
 
@@ -7558,12 +7593,12 @@ def test_ladder_leaves_a_warm_engine_it_cannot_replace(monkeypatch, tmp_path: Pa
     monkeypatch.setattr(
         prov_mod,
         "_placeable_demand",
-        lambda engine, engines: prov_mod._EngineDemand(set(), 0, {}, {}),
+        lambda engine, engines, roles: prov_mod._EngineDemand(set(), 0, {}, {}),
     )  # nothing placeable
     monkeypatch.setattr(prov_mod, "_can_build_engine", lambda _wanted, engine: False)
     _engine_state_file(machine, "chat", pin="pin-a", model="m-warm", role="chat")
     p = FleetProvider()
-    assert p._ensure_fleet() is False  # serves nothing...
+    assert p._ensure_fleet(list(WorkerRole)) is False  # serves nothing...
     assert stopped == []  # ...but never stops the warm engine
 
 
@@ -7590,7 +7625,7 @@ def test_ladder_binds_when_a_configured_role_is_unplaceable(monkeypatch, tmp_pat
     )
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert len(swap.binds) == 1  # bound to the running engine...
     assert swap.started == [] and stopped == []  # ...never stopped or rebuilt
 
@@ -7602,7 +7637,7 @@ def test_ladder_binds_to_a_matching_machine_engine(monkeypatch, tmp_path: Path) 
     )
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert len(swap.binds) == 1
     assert swap.started == []  # bound, never built
     # Binding must take membership too, or a peer's clean exit stops the engine
@@ -7621,7 +7656,7 @@ def test_a_bind_makes_sure_a_reaper_watches_the_engine(
     )
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
 
-    assert FleetProvider()._ensure_fleet() is True
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
 
     assert len(swap.binds) == 1
     assert reaper_ensures == [machine]
@@ -7640,7 +7675,7 @@ def test_a_bind_to_a_kept_warm_engine_makes_sure_a_reaper_watches_it(
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     request_keep_warm(machine, tmp_path / "other-install", 5)
 
-    assert FleetProvider()._ensure_fleet() is True
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
 
     assert len(swap.binds) == 1
     assert reaper_ensures == [machine]
@@ -7669,7 +7704,7 @@ def test_a_bind_reports_a_reaper_that_does_not_start(
 def test_ladder_builds_into_the_machine_dir_when_slot_is_empty(monkeypatch, tmp_path: Path) -> None:
     swap, machine, built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert swap.started  # built
     assert built and built[0] == machine  # into the machine slot
     users = list((machine / "engine-users").glob("*.lock"))
@@ -7690,7 +7725,7 @@ def test_the_membership_exists_before_the_engine_starts(monkeypatch, tmp_path: P
         )
 
     monkeypatch.setattr(swap, "start", _look_during_start)
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
 
     assert seen == [(True, True, True)]
 
@@ -7725,7 +7760,7 @@ def test_a_shutdown_during_a_stuck_start_stops_its_engine_without_waiting(
 
     def _build() -> None:
         try:
-            p._ensure_fleet(bounded=False)
+            p._ensure_fleet(list(WorkerRole), bounded=False)
         except ProviderError as exc:
             outcome.append(exc)
 
@@ -7749,7 +7784,7 @@ def test_a_start_that_serves_nothing_leaves_no_membership(monkeypatch, tmp_path:
     _swap, machine, _built = _install_ladder(monkeypatch, tmp_path, launches=[])
     p = FleetProvider()
 
-    assert p._ensure_fleet() is False
+    assert p._ensure_fleet(list(WorkerRole)) is False
 
     assert p._engine_holds == {}
     assert not list((machine / "engine-users").glob("*.lock"))
@@ -7771,7 +7806,7 @@ def test_a_failed_start_leaves_no_membership(monkeypatch, tmp_path: Path) -> Non
     p = FleetProvider()
 
     with pytest.raises(ProviderError, match="engine did not come up"):
-        p._ensure_fleet()
+        p._ensure_fleet(list(WorkerRole))
 
     assert len(held) == 1
     assert p._engine_holds == {}
@@ -7800,7 +7835,9 @@ def test_a_shutdown_during_a_start_stuck_before_spawn_waits_only_for_the_work(
     monkeypatch.setattr(FleetProvider, "_plan_and_spawn", _stuck_then_spawned)
     p = FleetProvider()
     outcome: list[object] = []
-    builder = threading.Thread(target=lambda: outcome.append(p._ensure_fleet(bounded=False)))
+    builder = threading.Thread(
+        target=lambda: outcome.append(p._ensure_fleet(list(WorkerRole), bounded=False))
+    )
     builder.daemon = True
     builder.start()
     assert entered.wait(5)
@@ -7897,9 +7934,9 @@ def test_a_start_leaves_the_in_progress_set_however_it_ends(
 
     if outcome == "failed":
         with pytest.raises(ProviderError, match="engine did not come up"):
-            p._ensure_fleet()
+            p._ensure_fleet(list(WorkerRole))
     else:
-        p._ensure_fleet()
+        p._ensure_fleet(list(WorkerRole))
 
     assert in_progress_during_spawn == [{machine}]
     assert p._starting_dirs == set()
@@ -7930,7 +7967,7 @@ def test_ladder_overflows_to_private_dir_on_pin_mismatch(monkeypatch, tmp_path: 
     holder = hold_user_lock(machine, pid=999_888)  # the incumbent is in live use
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert swap.binds == []  # incompatible: never bound
     assert swap.started  # built instead
     assert built and built[0] == tmp_path / "root" / "data" / "engine"
@@ -7950,7 +7987,7 @@ def test_ladder_warns_when_it_overflows_to_the_private_dir(
     holder = hold_user_lock(machine, pid=999_888)
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     with caplog.at_level(logging.WARNING, logger=prov_mod.__name__):
-        assert FleetProvider()._ensure_fleet() is True
+        assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
     holder.release_and_check_last()
     assert "starting a private engine for this one" in caplog.text
 
@@ -7969,7 +8006,8 @@ def test_ladder_private_path_stops_short_when_it_cannot_build(monkeypatch, tmp_p
     holder = hold_user_lock(machine, pid=999_888)  # live foreign incumbent forces overflow
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is False  # can't build, so the private path serves nothing
+    # can't build, so the private path serves nothing
+    assert p._ensure_fleet(list(WorkerRole)) is False
     assert swap.started == []
     holder.release_and_check_last()
 
@@ -7990,7 +8028,7 @@ def test_ladder_replaces_an_unused_incompatible_machine_engine(monkeypatch, tmp_
     _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert swap.binds == []  # incompatible: never bound
     assert stopped == [machine]  # the unused incumbent was stopped...
     assert built and built[0] == machine  # ...and the slot rebuilt, not overflowed
@@ -8012,7 +8050,7 @@ def _failed_record_ladder(monkeypatch, tmp_path: Path, *, pin: str):
 
 def test_ladder_rebuilds_an_unused_engine_that_never_loaded(monkeypatch, tmp_path: Path) -> None:
     swap, machine, built, stopped = _failed_record_ladder(monkeypatch, tmp_path, pin="pin-a")
-    assert FleetProvider()._ensure_fleet() is True
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
     assert swap.binds == []  # the hung engine is not bound
     assert stopped == [machine]
     assert built and built[0] == machine
@@ -8026,7 +8064,7 @@ def test_ladder_binds_its_own_engine_without_a_load_proof_while_in_use(
 
     swap, machine, _built, stopped = _failed_record_ladder(monkeypatch, tmp_path, pin="pin-a")
     holder = hold_user_lock(machine, pid=999_888)
-    assert FleetProvider()._ensure_fleet() is True
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
     assert len(swap.binds) == 1
     assert swap.started == []
     assert stopped == []
@@ -8040,7 +8078,7 @@ def test_ladder_overflows_around_a_foreign_engine_that_never_loaded_while_in_use
 
     swap, machine, built, stopped = _failed_record_ladder(monkeypatch, tmp_path, pin="pin-OTHER")
     holder = hold_user_lock(machine, pid=999_888)
-    assert FleetProvider()._ensure_fleet() is True
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
     assert swap.binds == []
     assert stopped == []  # a live user's engine is never stopped
     assert built and built[0] == tmp_path / "root" / "data" / "engine"
@@ -8051,7 +8089,7 @@ def test_ladder_rebuilds_an_unused_foreign_engine_that_never_loaded(
     monkeypatch, tmp_path: Path
 ) -> None:
     _swap, machine, built, stopped = _failed_record_ladder(monkeypatch, tmp_path, pin="pin-OTHER")
-    assert FleetProvider()._ensure_fleet() is True
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
     assert stopped == [machine]
     assert built and built[0] == machine
 
@@ -8059,7 +8097,7 @@ def test_ladder_rebuilds_an_unused_foreign_engine_that_never_loaded(
 def test_ladder_keeps_an_idle_engine_even_when_it_is_old(monkeypatch, tmp_path: Path) -> None:
     swap, _machine, _built, stopped = _failed_record_ladder(monkeypatch, tmp_path, pin="pin-a")
     monkeypatch.setattr(prov_mod, "engine_readiness", lambda _s, *, now: EngineReadiness.IDLE)
-    assert FleetProvider()._ensure_fleet() is True
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
     assert len(swap.binds) == 1
     assert stopped == []
 
@@ -8373,7 +8411,7 @@ def test_last_out_stops_the_engine(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
     monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     p.shutdown()
     assert stopped == [machine]
     assert not list((machine / "engine-users").glob("*.lock"))
@@ -8387,7 +8425,7 @@ def test_not_last_leaves_the_engine(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
     monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     peer = hold_user_lock(machine, pid=555_555)
     p.shutdown()
     assert stopped == []
@@ -8418,7 +8456,7 @@ def test_a_default_config_peer_leaving_last_keeps_a_warm_users_engine(
     request_keep_warm(_machine, tmp_path / "peer-install", 5)
     monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     plain = FleetProvider()
-    assert plain._ensure_fleet() is True
+    assert plain._ensure_fleet(list(WorkerRole)) is True
     assert swap.started == []  # bound the one machine engine
 
     plain.shutdown()  # last out, and its own config says stop
@@ -8435,7 +8473,7 @@ def test_a_warm_peer_leaving_first_still_keeps_the_engine(monkeypatch, tmp_path:
 
     monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     plain = FleetProvider()
-    assert plain._ensure_fleet() is True
+    assert plain._ensure_fleet(list(WorkerRole)) is True
     # A sibling installation opted in and has already left: only its mark
     # remains, which is exactly what "outlive me" means.
     request_keep_warm(_machine, tmp_path / "peer-install", 5)
@@ -8451,7 +8489,7 @@ def test_opting_in_after_binding_still_keeps_the_engine(monkeypatch, tmp_path: P
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
     monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
 
     monkeypatch.setattr(cfg, "keep_engine_warm", True, raising=False)
     p.shutdown()
@@ -8475,7 +8513,7 @@ def test_warm_leaves_the_engine_even_when_last(monkeypatch, tmp_path: Path) -> N
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
     monkeypatch.setattr(cfg, "keep_engine_warm", True, raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     p.shutdown()
     assert stopped == []
 
@@ -8492,7 +8530,7 @@ def test_turning_warm_off_mid_session_stops_the_engine(monkeypatch, tmp_path: Pa
     monkeypatch.setattr(prov_mod, "stop_engine", lambda d: stopped.append(Path(d)))
     monkeypatch.setattr(cfg, "keep_engine_warm", True, raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     monkeypatch.setattr(cfg, "keep_engine_warm", False, raising=False)
     p.shutdown()
     assert stopped == [machine]
@@ -8514,7 +8552,7 @@ def test_a_prior_runs_keep_warm_is_reclaimed_when_the_setting_goes_off(
     # An earlier run of this same installation opted in, then exited.
     request_keep_warm_in_prior_run(machine, cfg.data_root, 5)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     p.shutdown()
     assert stopped == [machine]
 
@@ -8633,7 +8671,7 @@ def test_shutdown_latches_regardless_of_warm(monkeypatch, tmp_path: Path) -> Non
     _swap, _machine, _built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
     monkeypatch.setattr(cfg, "keep_engine_warm", True, raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     p.shutdown()
     assert p._shut_down is True
 
@@ -8653,7 +8691,7 @@ def test_ladder_binds_in_the_private_dir_when_machine_is_incompatible(
     private = tmp_path / "root" / "data" / "engine"
     _engine_state_file(private, "chat", pin="pin-a", model="m-chat", role="chat")
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert len(swap.binds) == 1  # bound in the overflow dir
     assert swap.started == []
     assert list((private / "engine-users").glob("*.lock"))  # membership in the bound dir
@@ -8676,7 +8714,7 @@ def test_ladder_replaces_an_unused_incompatible_private_engine(monkeypatch, tmp_
     private = tmp_path / "root" / "data" / "engine"
     _engine_state_file(private, "chat", pin="pin-OTHER", model="m-chat", role="chat")
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert stopped == [private]  # unused private incumbent stopped, machine's left alone
     assert built and built[0] == private
     holder.release_and_check_last()
@@ -8707,7 +8745,7 @@ def test_ladder_does_not_kill_a_live_incompatible_overflow_engine(
     private_holder = hold_user_lock(private, pid=999_777)  # overflow incumbent in live use too
 
     p = FleetProvider()
-    assert p._ensure_fleet() is False  # nowhere to serve
+    assert p._ensure_fleet(list(WorkerRole)) is False  # nowhere to serve
     assert stopped == []  # neither live incumbent was killed
     assert built == []  # no second fleet stacked into the overflow dir
 
@@ -8728,7 +8766,7 @@ def test_ladder_returns_false_when_overflow_has_nothing_to_serve(
     holder = hold_user_lock(machine, pid=999_888)  # the incumbent is in live use
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is False
+    assert p._ensure_fleet(list(WorkerRole)) is False
     assert swap.binds == [] and swap.started == []
     holder.release_and_check_last()
 
@@ -8744,7 +8782,7 @@ def test_ladder_ignores_groups_serving_only_unwanted_models(monkeypatch, tmp_pat
     # no live users it is replaced along with the rest of the unused engine.
     _engine_state_file(machine, "embed", pin="pin-a", model="m-unrelated", role="embed")
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert swap.binds == []
     assert stopped == [machine]  # unused wrong-shape incumbent replaced
     assert swap.started  # built fresh in the machine slot
@@ -8789,7 +8827,7 @@ def test_ladder_rolls_back_earlier_binds_when_a_later_one_fails(
     _engine_state_file(machine, "embed", pin="pin-a", model="m-embed", role="embed")
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     assert len(swap.binds) == 2  # first bound, second refused
     assert swap.shutdowns_after_bind >= 1  # the earlier bind was rolled back
 
@@ -8815,7 +8853,7 @@ def test_ladder_overflows_around_a_partially_dead_machine_slot_with_a_live_user(
     holder = hold_user_lock(machine, pid=999_888)  # a member (e.g. serve) is still live
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert stopped == []
     assert built and built[0] == prov_mod.private_engine_dir(tmp_path / "root")
     holder.release_and_check_last()
@@ -8826,7 +8864,7 @@ def test_a_services_reset_drops_the_request_vision_grant(monkeypatch, ocr_gated_
 
     monkeypatch.setattr(cfg, "ocr", OcrMode.OFF)
     p = _provider_without_preload(monkeypatch)
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     p.vision_ocr(b"png", "org/repo/v.gguf")
     assert planning_mod.vision_role_wanted("org/repo/v.gguf")  # the request granted vision
     services = MagicMock()
@@ -8861,7 +8899,7 @@ def test_ladder_overflows_around_a_live_peer_engine_that_lacks_the_vision_role(
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     try:
-        assert p._ensure_fleet() is True
+        assert p._ensure_fleet(list(WorkerRole)) is True
     finally:
         peer.release_and_check_last()
     assert stopped == []
@@ -8905,7 +8943,7 @@ def test_ladder_adopts_a_warm_engine_planned_with_a_different_ctx_target(
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     try:
-        assert p._ensure_fleet() is True
+        assert p._ensure_fleet(list(WorkerRole)) is True
         assert len(swap.binds) == 1  # attached to the running engine
         assert swap.started == [] and stopped == []  # never restarted it
     finally:
@@ -8938,7 +8976,7 @@ def _ladder_against_live_chat_engine(
     holder = hold_user_lock(machine, pid=999_888)  # the other process still serves from it
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     try:
-        assert FleetProvider()._ensure_fleet() is True
+        assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
     finally:
         holder.release_and_check_last()
     return swap, machine, built, stopped
@@ -9021,7 +9059,7 @@ def test_ladder_overflows_when_the_demand_exceeds_a_live_window(
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
     try:
-        assert p._ensure_fleet() is True
+        assert p._ensure_fleet(list(WorkerRole)) is True
         assert swap.binds == []  # too small to adopt
         assert stopped == []
         assert built and built[0] == prov_mod.private_engine_dir(tmp_path / "root")
@@ -9043,7 +9081,7 @@ def test_binding_logs_the_engine_and_the_pid_that_owns_it(
 
     p = FleetProvider()
     with caplog.at_level("INFO", logger="lilbee.providers.fleet.planning"):
-        assert p._ensure_fleet() is True
+        assert p._ensure_fleet(list(WorkerRole)) is True
 
     assert len(swap.binds) == 1  # rode the running engine rather than starting one
     adopted = [r.message for r in caplog.records if r.message.startswith("Adopted")]
@@ -9101,7 +9139,7 @@ def test_ladder_probes_each_group_once_per_pass(monkeypatch, tmp_path: Path) -> 
 
     p = FleetProvider()
     try:
-        p._ensure_fleet()
+        p._ensure_fleet(list(WorkerRole))
     finally:
         peer.release_and_check_last()
 
@@ -9126,7 +9164,7 @@ def test_ladder_skips_the_shared_slot_without_kernel_arbitrated_locks(
     monkeypatch.setattr(prov_mod, "kernel_arbitrates_locks", lambda _d: False)
 
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
 
     assert swap.binds == []  # never bound the shared engine
     assert machine not in p._engine_holds  # and took no membership in it
@@ -9146,7 +9184,7 @@ def test_ladder_overflows_when_a_live_used_pin_equal_group_serves_unwanted_model
     holder = hold_user_lock(machine, pid=999_888)  # that foreign fleet is in live use
     monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert built and built[0] == tmp_path / "root" / "data" / "engine"  # overflowed
     holder.release_and_check_last()
 
@@ -9179,7 +9217,7 @@ def test_placeable_demand_drops_roles_the_plan_does_not_place(monkeypatch) -> No
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(
+        lambda *, engines, roles=None: planning_mod.FleetPlan(
             (
                 _fake_launch(WorkerRole.EMBED, model="m-embed"),
                 _fake_launch(WorkerRole.RERANK, model="m-rerank"),
@@ -9187,7 +9225,9 @@ def test_placeable_demand_drops_roles_the_plan_does_not_place(monkeypatch) -> No
         ),
     )
 
-    assert prov_mod._placeable_demand(LLAMA, engines_for_all_roles(LLAMA)).pairs == {
+    assert prov_mod._placeable_demand(
+        LLAMA, engines_for_all_roles(LLAMA), list(WorkerRole)
+    ).pairs == {
         (WorkerRole.EMBED, "m-embed"),
         (WorkerRole.RERANK, "m-rerank"),
     }  # chat placed nowhere -> not wanted
@@ -9220,26 +9260,26 @@ def test_demanded_chat_ctx_not_capped_by_a_split_plan(monkeypatch) -> None:
 def test_placeable_demand_is_empty_without_an_engine_binary(monkeypatch) -> None:
     from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-    def _no_binary(*, engines) -> planning_mod.FleetPlan:
+    def _no_binary(*, engines, roles=None) -> planning_mod.FleetPlan:
         raise ProviderError("no engine binary", kind=ProviderErrorKind.NOT_FOUND)
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _no_binary)
 
     assert prov_mod._placeable_demand(
-        LLAMA, engines_for_all_roles(LLAMA)
+        LLAMA, engines_for_all_roles(LLAMA), list(WorkerRole)
     ) == prov_mod._EngineDemand(set(), 0, {}, {})
 
 
 def test_placeable_demand_propagates_a_real_planning_failure(monkeypatch) -> None:
     from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-    def _wedged(*, engines) -> planning_mod.FleetPlan:
+    def _wedged(*, engines, roles=None) -> planning_mod.FleetPlan:
         raise ProviderError("wedged probe", kind=ProviderErrorKind.SERVER)
 
     monkeypatch.setattr(planning_mod, "plan_all_launches", _wedged)
 
     with pytest.raises(ProviderError, match="wedged"):
-        prov_mod._placeable_demand(LLAMA, engines_for_all_roles(LLAMA))
+        prov_mod._placeable_demand(LLAMA, engines_for_all_roles(LLAMA), list(WorkerRole))
 
 
 def test_placeable_demand_carries_not_installed_skips(monkeypatch) -> None:
@@ -9248,11 +9288,11 @@ def test_placeable_demand_carries_not_installed_skips(monkeypatch) -> None:
     monkeypatch.setattr(
         planning_mod,
         "plan_all_launches",
-        lambda *, engines: planning_mod.FleetPlan(
+        lambda *, engines, roles=None: planning_mod.FleetPlan(
             (), skipped_not_installed={WorkerRole.CHAT: "org/repo/missing-chat.gguf"}
         ),
     )
-    demand = prov_mod._placeable_demand(LLAMA, engines_for_all_roles(LLAMA))
+    demand = prov_mod._placeable_demand(LLAMA, engines_for_all_roles(LLAMA), list(WorkerRole))
     assert demand.pairs == set()
     assert demand.skipped_not_installed == {WorkerRole.CHAT: "org/repo/missing-chat.gguf"}
 
@@ -9265,7 +9305,7 @@ def test_acquire_engine_records_demand_skips_before_the_ladder(monkeypatch, tmp_
     monkeypatch.setattr(
         prov_mod,
         "_placeable_demand",
-        lambda engine, engines: prov_mod._EngineDemand(set(), 0, skips, {}),
+        lambda engine, engines, roles: prov_mod._EngineDemand(set(), 0, skips, {}),
     )
     monkeypatch.setattr(prov_mod, "engine_pin", lambda: "pin")
     monkeypatch.setattr(prov_mod, "machine_engine_dir", lambda: tmp_path)
@@ -9854,7 +9894,7 @@ def test_ladder_does_not_kill_a_replaceable_incumbent_when_the_probe_is_wedged(
     p = FleetProvider()
 
     with pytest.raises(ProviderError) as excinfo:
-        p._ensure_fleet()
+        p._ensure_fleet(list(WorkerRole))
 
     assert excinfo.value.kind is ProviderErrorKind.CONNECTION  # failed loud
     assert stopped == []  # the incumbent was never stopped
@@ -9874,7 +9914,7 @@ def test_ladder_clears_an_unprobeable_incumbent_before_build(monkeypatch, tmp_pa
     # state file exists, so it must be stopped before the fresh build.
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     p = FleetProvider()
-    assert p._ensure_fleet() is True
+    assert p._ensure_fleet(list(WorkerRole)) is True
     assert stopped == [machine]  # cleared the recorded incumbent...
     assert built and built[0] == machine  # ...then built fresh in the same slot
 
@@ -9911,7 +9951,7 @@ def test_an_old_router_replaces_an_idle_incumbent_with_a_started_engine(
     _engine_state_file(machine, "chat", pin="pin-a", model="m-chat", role="chat")
     p = FleetProvider()
     try:
-        assert p._ensure_fleet() is True
+        assert p._ensure_fleet(list(WorkerRole)) is True
         assert stopped == [machine]  # the idle incumbent was replaced...
         assert [argv[0] for argv in spawned] == [str(ROUTER)]  # ...by a started engine
         assert probes == [[str(ROUTER), "--version"]]
@@ -10136,7 +10176,7 @@ class TestDownsizedShapeWarning:
         launches = [_fake_launch(WorkerRole.CHAT, slots=1, ctx=41472, built_ctx_target=65536)]
         _install_engine(monkeypatch, tmp_path, launches=launches)
         with caplog.at_level("WARNING", logger="lilbee.providers.fleet.planning"):
-            FleetProvider()._ensure_fleet()
+            FleetProvider()._ensure_fleet(list(WorkerRole))
         warning = "\n".join(r.message for r in caplog.records)
         assert "1 slot" in warning
         assert "41472" in warning
@@ -10148,7 +10188,7 @@ class TestDownsizedShapeWarning:
         launches = [_fake_launch(WorkerRole.CHAT, slots=4, ctx=65536, built_ctx_target=65536)]
         _install_engine(monkeypatch, tmp_path, launches=launches)
         with caplog.at_level("WARNING", logger="lilbee.providers.fleet.planning"):
-            FleetProvider()._ensure_fleet()
+            FleetProvider()._ensure_fleet(list(WorkerRole))
         assert not [r for r in caplog.records if "downsized" in r.message]
 
 
@@ -10183,10 +10223,10 @@ class TestChatPrefillProgress:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines: planning_mod.FleetPlan(tuple(launches)),
+            lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
         )
         p = FleetProvider()
-        p._ensure_fleet()
+        p._ensure_fleet(list(WorkerRole))
         assert captured[WorkerRole.CHAT] == p._record_chat_prefill
         assert captured[WorkerRole.EMBED] is None
 
@@ -10233,7 +10273,7 @@ def test_a_failed_reload_leaves_the_notice_until_a_pass_succeeds(
     from lilbee.providers.base import ProviderError
 
     p = _provider_without_preload(monkeypatch)
-    p._ensure_fleet()
+    p._ensure_fleet(list(WorkerRole))
     reload_pass = p._reload_pass
     failures = iter([ProviderError("engine refused")])
 
@@ -10276,7 +10316,7 @@ def served(monkeypatch, ocr_gated_engine, tmp_path: Path) -> FleetProvider:
 
     monkeypatch.setattr(cfg, "data_root", tmp_path)
     p = _provider_without_preload(monkeypatch)
-    assert p._ensure_fleet()
+    assert p._ensure_fleet(list(WorkerRole))
     empty = SimpleNamespace(source_summary=lambda _n: SimpleNamespace(document_count=0))
     services = SimpleNamespace(provider=p, store=empty)
     monkeypatch.setattr(engine_service, "peek_services", lambda: services)
@@ -10977,9 +11017,9 @@ class TestAdoptGroupPins:
         monkeypatch.setattr(
             planning_mod,
             "plan_all_launches",
-            lambda *, engines: planning_mod.FleetPlan(tuple(launches)),
+            lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
         )
-        FleetProvider()._ensure_fleet()
+        FleetProvider()._ensure_fleet(list(WorkerRole))
         assert inline[WorkerRole.CHAT] is True
         assert inline[WorkerRole.EMBED] is False
 
@@ -11048,3 +11088,217 @@ class TestEmbedTokenCapPins:
         )
         routing.embed_token_cap()
         routing._local.embed_token_cap.assert_called_once_with(known_only=False)
+
+
+class TestAskedRoles:
+    """A plan covers the roles a caller asked for, and a role asked for late replans once."""
+
+    @staticmethod
+    def _recording_plan(monkeypatch) -> list[tuple[WorkerRole, ...]]:
+        launches = {role: _fake_launch(role) for role in (WorkerRole.EMBED, WorkerRole.CHAT)}
+        plans: list[tuple[WorkerRole, ...]] = []
+
+        def _plan(*, engines, roles=None) -> planning_mod.FleetPlan:
+            assert roles is not None
+            plans.append(tuple(roles))
+            return planning_mod.FleetPlan(tuple(launches[r] for r in launches if r in roles))
+
+        monkeypatch.setattr(planning_mod, "plan_all_launches", _plan)
+        return plans
+
+    def test_a_fleet_started_for_embed_plans_embed_only(self, monkeypatch, tmp_path: Path) -> None:
+        _install_engine(monkeypatch, tmp_path, launches=[])
+        plans = self._recording_plan(monkeypatch)
+        p = FleetProvider()
+        assert p._ensure_fleet((WorkerRole.EMBED,)) is True
+        assert plans
+        assert set(plans) == {(WorkerRole.EMBED,)}
+        assert set(p._clients) == {WorkerRole.EMBED}
+
+    def test_an_embed_request_on_a_fresh_provider_plans_embed_only(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        _install_engine(monkeypatch, tmp_path, launches=[])
+        plans = self._recording_plan(monkeypatch)
+        p = FleetProvider()
+        assert p._require_clients(WorkerRole.EMBED)
+        assert set(plans) == {(WorkerRole.EMBED,)}
+        assert set(p._clients) == {WorkerRole.EMBED}
+
+    def test_a_fleet_emptied_by_a_teardown_is_asked_again_for_the_same_role_only(
+        self, monkeypatch
+    ) -> None:
+        asked: list[tuple[WorkerRole, ...]] = []
+        p = FleetProvider()
+        monkeypatch.setattr(
+            p, "_ensure_fleet", lambda roles, **_k: asked.append(tuple(roles)) or True
+        )
+        with pytest.raises(ProviderError, match="No embed model server is running"):
+            p._require_clients(WorkerRole.EMBED)
+        assert asked == [(WorkerRole.EMBED,), (WorkerRole.EMBED,)]
+
+    def test_a_live_embed_only_fleet_does_not_serve_a_peer_that_wants_every_role(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        """Pins a known limit: a peer binds a live fleet only when it covers every wanted pair.
+
+        An embed-only fleet leaves a peer that also wants chat to build elsewhere.
+        """
+        embed_pair = (WorkerRole.EMBED, "model-embed")
+        chat_pair = (WorkerRole.CHAT, "model-chat")
+        launch = _fake_launch(WorkerRole.EMBED)
+        monkeypatch.setattr(
+            prov_mod, "_bindable_group", lambda state, pin, demand: (state, [launch], {embed_pair})
+        )
+        demand = prov_mod._EngineDemand({embed_pair, chat_pair}, 0, {}, {})
+        p = FleetProvider()
+        states: Any = {SwapGroup.EMBED: SimpleNamespace(pid=1)}
+        assert p._bind_all_in_dir(tmp_path, states, "pin", demand) is False
+        assert p._swaps == {}
+
+    @staticmethod
+    def _fleet_up_for_embed(monkeypatch) -> FleetProvider:
+        """A provider whose embed group runs, with the fleet work stubbed out."""
+        p = _provider_without_preload(monkeypatch)
+        p._swaps = {SwapGroup.EMBED: _FakeSwap()}
+        p._role_group = {WorkerRole.EMBED: SwapGroup.EMBED}
+        p._asked_roles = {WorkerRole.EMBED}
+        monkeypatch.setattr(p, "_start_fleet_work", lambda: MagicMock())
+        monkeypatch.setattr(p, "_join_fleet_work", lambda work, **_k: None)
+        return p
+
+    def test_a_late_role_is_owed_in_the_hold_that_decides_the_replan(self, monkeypatch) -> None:
+        p = self._fleet_up_for_embed(monkeypatch)
+        assert p._ensure_fleet((WorkerRole.CHAT,)) is True
+        assert WorkerRole.CHAT in p._reload_owed
+        assert p._writes_wanted == 1
+        # A second caller finds chat asked and returns at once; chat stays owed for it.
+        assert p._ensure_fleet((WorkerRole.CHAT,)) is True
+        assert WorkerRole.CHAT in p._reload_owed
+        assert p._writes_wanted == 1
+
+    def test_a_late_ask_keeps_the_roles_another_pass_already_owes(self, monkeypatch) -> None:
+        p = self._fleet_up_for_embed(monkeypatch)
+        p._reload_owed = frozenset({WorkerRole.RERANK})
+        assert p._ensure_fleet((WorkerRole.CHAT,)) is True
+        assert p._reload_owed == frozenset({WorkerRole.RERANK, WorkerRole.CHAT})
+
+    def test_asking_an_asked_role_again_during_a_build_owes_no_pass(self, monkeypatch) -> None:
+        p = FleetProvider()
+        p._asked_roles = {WorkerRole.EMBED}
+        p._fleet_work = MagicMock()
+        monkeypatch.setattr(p, "_start_fleet_work", lambda: MagicMock())
+        monkeypatch.setattr(p, "_join_fleet_work", lambda work, **_k: None)
+        p._ensure_fleet((WorkerRole.EMBED,))
+        assert p._writes_wanted == 0
+
+    def test_a_late_ask_for_a_role_with_no_model_plans_nothing(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            prov_mod,
+            "_configured_model_for",
+            lambda role: "" if role is WorkerRole.RERANK else "owner/repo/m.gguf",
+        )
+        p = self._fleet_up_for_embed(monkeypatch)
+        assert p._ensure_fleet((WorkerRole.RERANK,)) is True
+        assert p._writes_wanted == 0
+        assert p._reload_owed == frozenset()
+
+    def test_a_failed_late_replan_is_planned_again_by_the_next_ask(self, monkeypatch) -> None:
+        p = self._fleet_up_for_embed(monkeypatch)
+
+        def _fail(work, **_k) -> None:
+            raise ProviderError("The engine reload failed.")
+
+        monkeypatch.setattr(p, "_join_fleet_work", _fail)
+        with pytest.raises(ProviderError, match="The engine reload failed"):
+            p._ensure_fleet((WorkerRole.CHAT,))
+        assert WorkerRole.CHAT not in p._asked_roles
+        monkeypatch.setattr(p, "_join_fleet_work", lambda work, **_k: None)
+        assert p._ensure_fleet((WorkerRole.CHAT,)) is True
+        assert p._writes_wanted == 2
+        assert WorkerRole.CHAT in p._asked_roles
+
+    def test_a_role_asked_for_late_replans_once(self, monkeypatch, tmp_path: Path) -> None:
+        _install_engine(monkeypatch, tmp_path, launches=[])
+        plans = self._recording_plan(monkeypatch)
+        p = _provider_without_preload(monkeypatch)
+        group = SwapGroup.EMBED
+        p._swaps = {group: _FakeSwap()}
+        p._role_group = {WorkerRole.EMBED: group}
+        p._asked_roles = {WorkerRole.EMBED}
+
+        assert p._ensure_fleet((WorkerRole.EMBED,)) is True
+        assert plans == [], "a role already asked for needs no plan"
+        assert p._ensure_fleet((WorkerRole.CHAT,)) is True
+        assert [set(roles) for roles in plans] == [{WorkerRole.EMBED, WorkerRole.CHAT}]
+        assert WorkerRole.CHAT in p._role_group
+        assert p._ensure_fleet((WorkerRole.CHAT,)) is True
+        assert len(plans) == 1, "the second ask for the same role must not plan again"
+
+    def test_a_role_asked_for_while_the_build_runs_is_planned_after_it(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        _install_engine(monkeypatch, tmp_path, launches=[])
+        self._recording_plan(monkeypatch)
+        p = _provider_without_preload(monkeypatch)
+        with p._lock:
+            p._fleet_work = prov_mod.DaemonCall(lambda: None, name="test-work")
+        p._ensure_fleet((WorkerRole.CHAT,))
+        assert p._writes_wanted == 1, "the build in flight is owed one more pass"
+
+    def test_a_running_role_stays_in_the_plan_without_being_asked(self) -> None:
+        p = _provider_with_clients({WorkerRole.RERANK: [_fake_client()]})
+        p._asked_roles = {WorkerRole.EMBED}
+        assert p._asked() == (WorkerRole.EMBED, WorkerRole.RERANK)
+
+    def test_a_plan_before_any_role_call_covers_every_role(self) -> None:
+        assert FleetProvider()._asked() == tuple(WorkerRole)
+
+    def test_a_role_that_a_group_already_serves_needs_no_replan(self, monkeypatch) -> None:
+        plans = self._recording_plan(monkeypatch)
+        p = _provider_with_clients({WorkerRole.RERANK: [_fake_client()]})
+        assert p._ensure_fleet((WorkerRole.RERANK,)) is True
+        assert plans == []
+        assert p._writes_wanted == 0
+
+    def test_the_warm_up_asks_for_every_role(self, monkeypatch) -> None:
+        asked: list[object] = []
+        p = FleetProvider()
+        monkeypatch.setattr(
+            p, "_ensure_fleet", lambda roles, *, bounded=True: asked.append(set(roles)) or True
+        )
+        monkeypatch.setattr(p, "_preload_roles", lambda roles=None: None)
+        monkeypatch.setattr(p, "_finalize_warm_if_chat_never_ran", lambda: None)
+        p._warm_up_blocking()
+        assert asked == [set(WorkerRole)]
+
+    def test_a_fleet_up_for_fewer_roles_is_not_warm(self, monkeypatch) -> None:
+        p = _provider_with_clients({WorkerRole.EMBED: [_fake_client()]})
+        p._asked_roles = {WorkerRole.EMBED}
+        monkeypatch.setattr(p, "_roles_ready", lambda: True)
+        kicked = _stub_warm_thread(monkeypatch)
+        p.warm_up_pool()
+        assert kicked, "the warm must reach the roles that no command asked for yet"
+
+    def test_a_fleet_up_for_every_role_and_loaded_is_warm(self, monkeypatch) -> None:
+        p = _provider_with_clients({WorkerRole.EMBED: [_fake_client()]})
+        p._asked_roles = set(WorkerRole)
+        monkeypatch.setattr(p, "_roles_ready", lambda: True)
+        kicked = _stub_warm_thread(monkeypatch)
+        p.warm_up_pool()
+        assert kicked == []
+
+    def test_every_plan_call_in_the_source_names_its_roles(self) -> None:
+        import ast
+
+        calls = 0
+        for path in sorted(Path(prov_mod.__file__).parent.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                func = node.func if isinstance(node, ast.Call) else None
+                name = getattr(func, "attr", getattr(func, "id", ""))
+                if name == "plan_all_launches":
+                    calls += 1
+                    assert any(kw.arg == "roles" for kw in node.keywords), (
+                        f"{path.name}:{node.lineno} plans every role"
+                    )
+        assert calls >= 3

@@ -113,7 +113,7 @@ def _new_process_ladder(
     result = peer._acquire_in_dir(
         tmp_path,
         engine_pin(),
-        prov_mod._placeable_demand(LLAMA, engines_for_all_roles(LLAMA)),
+        prov_mod._placeable_demand(LLAMA, engines_for_all_roles(LLAMA), list(WorkerRole)),
         overflow_dir=tmp_path / "private",
         wait_until=time.monotonic() + prov_mod._OWNER_CATCH_UP_WAIT_S,
     )
@@ -508,7 +508,7 @@ def _call_failing_once_then_binding(peer: FleetProvider) -> Callable[[], bool]:
         tries["n"] += 1
         if tries["n"] == 1:
             raise _connection_error()
-        return peer._ensure_fleet()
+        return peer._ensure_fleet(list(WorkerRole))
 
     return call
 

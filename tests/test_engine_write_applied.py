@@ -318,7 +318,7 @@ def test_a_write_that_cannot_find_the_engine_binary_is_not_reported_as_applied(
 ) -> None:
     before = {group: swap for group, swap in _ProcessSwap.live.items()}
 
-    def _no_binary(*, engines: Any) -> None:
+    def _no_binary(*, engines: Any, roles: Any = None) -> None:
         raise ProviderError(
             "llama-server binary not found.",
             kind=ProviderErrorKind.NOT_FOUND,
@@ -468,7 +468,7 @@ def test_a_background_reload_failure_is_logged_with_its_text_and_raises_no_trace
     caplog: pytest.LogCaptureFixture,
     failure: BaseException,
 ) -> None:
-    def _fail(*, engines: Any) -> None:
+    def _fail(*, engines: Any, roles: Any = None) -> None:
         raise failure
 
     unhandled: list[threading.ExceptHookArgs] = []

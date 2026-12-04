@@ -162,7 +162,7 @@ def test_the_start_ladder_builds_in_the_host_folder(
     monkeypatch.setattr(
         prov_mod,
         "_placeable_demand",
-        lambda engine, engines: prov_mod._EngineDemand(set(), 0, {}, {}),
+        lambda engine, engines, roles: prov_mod._EngineDemand(set(), 0, {}, {}),
     )
     monkeypatch.setattr(prov_mod, "kernel_arbitrates_locks", lambda _d: True)
     monkeypatch.setattr(FleetProvider, "_acquire_in_dir", acquire)
