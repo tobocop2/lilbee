@@ -40,6 +40,7 @@ def services(monkeypatch):
 
     store = MagicMock()
     store.get_sources.return_value = []
+    store.iter_source_records.side_effect = lambda: iter([])
     store.has_chunks.return_value = False
     store.index_mismatch.return_value = None
     store.embedding_mismatch.return_value = None
@@ -163,6 +164,100 @@ class TestSyncDispatch:
         result = await pipeline_mod.sync(quiet=True)
         assert result.added == ["a.txt"]
         assert taken["specs"] == ["spec"]
+
+    @staticmethod
+    def _index_all(services, corpus, *, leaving_out=()):
+        """Make the mock index hold every corpus file at its current hash."""
+        from lilbee.data.ingest import file_hash
+
+        records = [
+            {
+                "filename": path.name,
+                "file_hash": file_hash(path),
+                "ingested_at": "",
+                "chunk_count": 1,
+                "source_type": SourceType.DOCUMENT,
+            }
+            for path in sorted(corpus.iterdir())
+            if path.name not in leaving_out
+        ]
+        services.get_sources.return_value = records
+        services.iter_source_records.side_effect = lambda: iter([records])
+
+    async def test_a_sync_with_nothing_to_ingest_starts_no_workers(
+        self, corpus, monkeypatch, services, caplog
+    ):
+        """A corpus past the fan-out size with no change stays in this process, silently."""
+        context = FakeContext()
+        monkeypatch.setattr(fanout.multiprocessing, "get_context", lambda _kind: context)
+        monkeypatch.setattr(pipeline_mod, "plan_fanout", lambda: fanout.shard_specs(cfg, 2, 1))
+        self._index_all(services, corpus)
+        with caplog.at_level("WARNING", logger=fanout.log.name):
+            result = await pipeline_mod.sync(quiet=True)
+        assert context.processes == []
+        assert not [r for r in caplog.records if "worker processes" in r.getMessage()]
+        assert result.added == []
+        assert result.updated == []
+
+    async def test_a_sync_with_a_change_still_starts_the_workers(
+        self, corpus, monkeypatch, services, caplog
+    ):
+        context = FakeContext()
+        monkeypatch.setattr(fanout.multiprocessing, "get_context", lambda _kind: context)
+        monkeypatch.setattr(fanout, "_FINAL_DRAIN_S", 0.0)
+        monkeypatch.setattr(pipeline_mod, "plan_fanout", lambda: fanout.shard_specs(cfg, 2, 1))
+        monkeypatch.setattr(
+            pipeline_mod, "_run_post_ingest_passes", lambda *a, **k: asyncio.sleep(0)
+        )
+        self._index_all(services, corpus, leaving_out={"f0.txt"})
+
+        def finishing_shard(spec, options, messages, stop):
+            messages.put(
+                fanout.ShardDone(
+                    kind="done", index=spec.shard.index, result=SyncResult(), error=None
+                )
+            )
+
+        monkeypatch.setattr(fanout, "run_shard", finishing_shard)
+        with caplog.at_level("WARNING", logger=fanout.log.name):
+            await pipeline_mod.sync(quiet=True)
+        assert len(context.processes) == 2
+        assert [r for r in caplog.records if "2 worker processes" in r.getMessage()]
+
+    async def test_the_cancel_of_a_sync_reaches_the_check_for_changes(
+        self, corpus, monkeypatch, services
+    ):
+        asked = []
+        monkeypatch.setattr(pipeline_mod, "plan_fanout", lambda: ["spec"])
+        monkeypatch.setattr(
+            pipeline_mod, "_corpus_has_changes", lambda cancel: asked.append(cancel) or False
+        )
+        cancel = threading.Event()
+        await pipeline_mod.sync(quiet=True, cancel=cancel)
+        assert asked == [cancel]
+
+    @pytest.mark.parametrize("option", ["force_rebuild", "retry_skipped"])
+    async def test_a_rebuild_or_a_retry_starts_the_workers_whatever_the_index_holds(
+        self, corpus, monkeypatch, services, option
+    ):
+        taken = []
+
+        async def fake_fanout(specs, store, **_kw):
+            taken.append(specs)
+            return SyncResult()
+
+        monkeypatch.setattr(pipeline_mod, "plan_fanout", lambda: ["spec"])
+        monkeypatch.setattr(pipeline_mod, "_sync_across_workers", fake_fanout)
+        monkeypatch.setattr(
+            pipeline_mod, "_corpus_has_changes", lambda _cancel: pytest.fail("probed")
+        )
+        self._index_all(services, corpus)
+        if option == "force_rebuild":
+            monkeypatch.setattr(pipeline_mod, "_prepare_forced_rebuild", lambda _store: True)
+            await pipeline_mod.sync(force_rebuild=True, quiet=True)
+        else:
+            await pipeline_mod.sync(retry_skipped=True, quiet=True)
+        assert taken == [["spec"]]
 
     async def test_a_worker_never_fans_out_again(self, corpus, monkeypatch, services):
         """The gate is skipped inside a shard, so a worker cannot spawn its own workers."""

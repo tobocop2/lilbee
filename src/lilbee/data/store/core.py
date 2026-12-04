@@ -3436,25 +3436,29 @@ class Store:
             shown = pa.array([name(path) for path in rows.column(at).to_pylist()], pa.utf8())
             yield rows.set_column(at, _OLD_PATH, shown)
 
-    def get_sources_where(self, keep: Callable[[str], bool]) -> list[SourceRecord]:
-        """Source records whose filename *keep* accepts, read in batches.
+    def iter_source_records(
+        self, keep: Callable[[str], bool] | None = None
+    ) -> Iterator[list[SourceRecord]]:
+        """The listed source records, in batches, of the rows whose filename *keep* accepts.
 
-        A row *keep* refuses never becomes a Python object, so a caller that wants
-        one slice of a large table holds only that slice.
+        A row *keep* refuses never becomes a Python object, so a caller holds one
+        batch, or one slice of a large table. No *keep* accepts every row.
         """
-        import pyarrow as pa
-
         table = self.open_table(SOURCES_TABLE)
         if table is None:
-            return []
-        kept: list[SourceRecord] = []
+            return
         locations = self._locations()
         query = table.search().where(_LISTED).limit(None)
         for batch in query.to_batches(_SOURCE_SCAN_BATCH_ROWS):
-            names = [locations.name(path) for path in batch.column(_PATH).to_pylist()]
-            mask = pa.array([keep(name) for name in names])
-            kept.extend(_source_record(row, locations) for row in batch.filter(mask).to_pylist())
-        return kept
+            rows = batch
+            if keep is not None:
+                names = [locations.name(path) for path in batch.column(_PATH).to_pylist()]
+                rows = batch.filter(pa.array([keep(name) for name in names]))
+            yield [_source_record(row, locations) for row in rows.to_pylist()]
+
+    def get_sources_where(self, keep: Callable[[str], bool]) -> list[SourceRecord]:
+        """Source records whose filename *keep* accepts, read in batches."""
+        return [record for batch in self.iter_source_records(keep) for record in batch]
 
     def _named_and_members(self, names: Iterable[str]) -> tuple[set[str], dict[str, list[str]]]:
         """The listed sources among *names* and the sources under each as ``name/``, in one pass.

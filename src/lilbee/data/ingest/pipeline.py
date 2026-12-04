@@ -1085,6 +1085,35 @@ def detect_pending() -> int:
     return len(plan.files_to_process)
 
 
+def _corpus_has_changes(cancel: CancelSignal | None) -> bool:
+    """Whether any file would be added or updated; reads the index a batch at a time."""
+    disk_files = discover_files()
+    store = get_services().store
+    held_hashes = _held_hashes(store)
+    titles = _page_titles()
+    progress = _PlanProgress(len(disk_files))
+
+    def stopped() -> bool:
+        return cancel is not None and cancel.is_set()
+
+    def would_process(items: list[tuple[str, Path]], records: dict[str, SourceRecord]) -> bool:
+        verdicts = _classify_changes(items, records, held_hashes, titles, cancel, progress=progress)
+        return any(verdict.to_process is not None for verdict in verdicts.values())
+
+    indexed: set[str] = set()
+    for batch in store.iter_source_records():
+        if stopped():
+            return False
+        indexed.update(record["filename"] for record in batch)
+        records = {r["filename"]: r for r in batch if r["filename"] in disk_files}
+        if would_process([(name, disk_files[name]) for name in records], records):
+            return True
+    if stopped():
+        return False
+    new = sorted((name, path) for name, path in disk_files.items() if name not in indexed)
+    return any(would_process(new[lo:hi], {}) for lo, hi in _plan_batch_bounds(len(new)))
+
+
 # Refused files named in the log line before it falls back to a count.
 _EXCLUDED_LOG_SAMPLE = 5
 # The reason held out with a failed file whose failure named none.
@@ -1853,8 +1882,13 @@ async def _sync(
     await to_ingest_thread(config.documents_dir.mkdir, parents=True, exist_ok=True)
     index_mismatch = await to_ingest_thread(_report_index_mismatch, _store)
     corpus_root = await _corpus_root(_store, shard, retry_skipped=retry_skipped)
-    # The plan probes the devices and walks the corpus for its size.
-    if shard is None and (specs := await to_ingest_thread(plan_fanout)):
+    # The plan probes the devices and walks the corpus for its size. A sync with
+    # nothing to ingest starts no workers; a rebuild or a retry always has work.
+    if (
+        shard is None
+        and (specs := await to_ingest_thread(plan_fanout))
+        and (force_rebuild or retry_skipped or await to_ingest_thread(_corpus_has_changes, cancel))
+    ):
         merged = await _sync_across_workers(
             specs,
             _store,
