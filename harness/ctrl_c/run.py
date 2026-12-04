@@ -1,0 +1,200 @@
+"""Send a real Windows console Ctrl+C to a lilbee command with a held step.
+
+The command is the real entry point with the work inside it replaced by the
+step of tests/test_cli_second_ctrl_c.py: a "polling" step stops when the cancel
+is set, a "stuck" step never polls. The harness sends the event, then times the
+exit. It prints one RESULT line per run and a table at the end.
+
+Modes, by the way the event reaches the child:
+
+- console: the child owns a new console and the helper attaches to it and sends
+  CTRL_C_EVENT. This is a Ctrl+C key press. The fix must handle this one.
+- group-ctrl-c: the child starts with CREATE_NEW_PROCESS_GROUP and the harness
+  sends CTRL_C_EVENT to the group. Windows documents that this flag turns
+  Ctrl+C off for the group, so the event is expected to be lost.
+- group-break: as group-ctrl-c, with CTRL_BREAK_EVENT, which Python reports as
+  SIGBREAK and the fix does not handle.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from tests.test_cli_second_ctrl_c import _ENTRY, _argv
+
+_HERE = Path(__file__).resolve().parent
+_EVENT_WAIT_S = 5.0
+_READY_WAIT_S = 180.0
+_INTERRUPTED = 130
+_STUB = (
+    "import signal as _s\n"
+    "_real_signal = _s.signal\n"
+    "_s.signal = lambda n, h: _s.getsignal(n) if n == _s.SIGINT else _real_signal(n, h)\n"
+)
+_CTRL_BREAK_EVENT = 1
+
+
+@dataclass
+class Outcome:
+    mode: str
+    command: str
+    hold: str
+    stub: bool
+    run: int
+    events: int
+    status: str
+    from_last_s: float
+    from_first_s: float
+
+
+def _kernel32() -> ctypes.WinDLL:
+    return ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+def _send(mode: str, pid: int) -> None:
+    if mode == "console":
+        done = subprocess.run(
+            [sys.executable, str(_HERE / "send_ctrl_c.py"), str(pid)],
+            creationflags=subprocess.DETACHED_PROCESS,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        print(f"  helper rc={done.returncode} {done.stdout.strip()}", flush=True)
+        if done.returncode != 0:
+            raise RuntimeError(f"the helper failed: {done.stdout}")
+        return
+    event = _CTRL_BREAK_EVENT if mode == "group-break" else 0
+    if not _kernel32().GenerateConsoleCtrlEvent(event, pid):
+        raise RuntimeError(f"GenerateConsoleCtrlEvent failed: {ctypes.get_last_error()}")
+
+
+def _wait_for(path: Path, marker: str, process: subprocess.Popen[bytes], limit: float) -> bool:
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if marker in path.read_text(encoding="utf-8", errors="replace"):
+            return True
+        if process.poll() is not None:
+            return False
+        time.sleep(0.05)
+    return False
+
+
+def _wait_exit(process: subprocess.Popen[bytes], limit: float) -> bool:
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _one_run(mode: str, command: str, hold: str, stub: bool, number: int) -> Outcome:
+    work = Path(tempfile.mkdtemp(prefix="ctrlc-"))
+    data = work / "data"
+    data.mkdir()
+    (data / "wiki").mkdir()
+    entry = work / "entry.py"
+    entry.write_text((_STUB if stub else "") + _ENTRY, encoding="utf-8")
+    out = work / "out.txt"
+    out.write_text("", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LILBEE_")}
+    env.update(
+        LILBEE_DATA=str(data),
+        LILBEE_SKIP_MODEL_TASK_VALIDATION="1",
+        HF_HUB_OFFLINE="1",
+        LILBEE_WIKI="1",
+        X_HOLD=hold,
+        PYTHONUNBUFFERED="1",
+    )
+    flags = (
+        subprocess.CREATE_NEW_CONSOLE if mode == "console" else subprocess.CREATE_NEW_PROCESS_GROUP
+    )
+    with out.open("wb") as sink:
+        process = subprocess.Popen(
+            [sys.executable, "-u", str(entry), *_argv(command, data)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+        )
+    events = 0
+    first_at = last_at = 0.0
+    status = "HUNG"
+    try:
+        if not _wait_for(out, "READY", process, _READY_WAIT_S):
+            raise RuntimeError(f"no READY ({process.poll()}):\n{out.read_text(errors='replace')}")
+        for events in (1, 2):
+            last_at = time.monotonic()
+            first_at = first_at or last_at
+            _send(mode, process.pid)
+            if _wait_exit(process, _EVENT_WAIT_S):
+                status = str(process.returncode)
+                break
+            print(f"  alive {_EVENT_WAIT_S:.0f}s after event {events}", flush=True)
+        ended = time.monotonic()
+    finally:
+        if process.poll() is None:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+            process.wait()
+    print("  output:", " | ".join(out.read_text(errors="replace").split()), flush=True)
+    return Outcome(
+        mode, command, hold, stub, number, events, status, ended - last_at, ended - first_at
+    )
+
+
+def _table(rows: list[Outcome]) -> str:
+    head = (
+        "| mode | stub | command | hold | run | events | status | s from last | s from first |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+    )
+    body = "".join(
+        f"| {r.mode} | {r.stub} | {r.command} | {r.hold} | {r.run} | {r.events} | {r.status} "
+        f"| {r.from_last_s:.2f} | {r.from_first_s:.2f} |\n"
+        for r in rows
+    )
+    return head + body
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", default="console")
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--stub", action="store_true")
+    ap.add_argument("--commands", default="sync,add,analyze")
+    ap.add_argument("--holds", default="polling,stuck")
+    args = ap.parse_args()
+    rows: list[Outcome] = []
+    for command in args.commands.split(","):
+        for hold in args.holds.split(","):
+            for number in range(1, args.runs + 1):
+                print(f"RUN {args.mode} stub={args.stub} {command} {hold} #{number}", flush=True)
+                row = _one_run(args.mode, command, hold, args.stub, number)
+                rows.append(row)
+                print(
+                    f"RESULT mode={row.mode} stub={row.stub} command={row.command} "
+                    f"hold={row.hold} run={row.run} events={row.events} status={row.status} "
+                    f"seconds_from_last={row.from_last_s:.2f} "
+                    f"seconds_from_first={row.from_first_s:.2f}",
+                    flush=True,
+                )
+    table = _table(rows)
+    print(table, flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(table + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
