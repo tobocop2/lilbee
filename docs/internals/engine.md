@@ -427,7 +427,11 @@ kept or must be corrected.
   declaring routed experts). The tensors are the ones the GGUF marks as routed experts:
   three dimensions, the last equal to the expert count. The launch sends them as one
   `--override-tensor` value, and the VRAM estimate gets the same value, so the plan
-  matches the launch. Chat on a network
+  matches the launch. Chat on a llama.cpp, ik_llama.cpp or OpenVINO engine also
+  carries `--spec-type ngram-simple` when `ngram_speculation` is on: the server drafts
+  the next tokens from the text already in the context. A build whose `--help` lists no
+  `--spec-type` drops it, and any other engine ignores the setting with one log line.
+  Chat on a network
   filesystem loads without mmap (a malloc'd host copy) when its weights fit in
   85% of total system RAM, because page faults served over the wire can wedge
   the loader. The flag is the one the binary's `--help` lists: `--load-mode none`

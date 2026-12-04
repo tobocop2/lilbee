@@ -93,6 +93,7 @@ class LaunchRequest:
     kv_unified_per_slot: int | None = None
     cache_ram_mib: int | None = None
     ctx_checkpoints: int | None = None
+    ngram_speculation: bool = False
     target: RoleTarget = RoleTarget.GPU
     replica: int = 0
 
@@ -259,6 +260,8 @@ class EngineAdapter(Protocol, Hashable):
     """Whether the engine ships in the package, so it needs no build in the engine store."""
     takes_device_names: bool
     """Whether ``launch_argv`` puts ``LaunchRequest.device_names`` on the command line."""
+    takes_ngram_speculation: bool
+    """Whether ``launch_argv`` turns ``LaunchRequest.ngram_speculation`` into n-gram drafting."""
     server_process: ServerProcess
     """How the orphan sweep recognises this engine's server after its llama-swap is gone."""
     writes_own_log: bool

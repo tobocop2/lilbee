@@ -140,6 +140,7 @@ class OvmsAdapter:
     served_roles = frozenset(_TASKS)
     memory_kind = MemoryKind.SIZED
     takes_device_names = False
+    takes_ngram_speculation = False
     concatenates_pooling = False
     writes_own_log = False
     bundled = False

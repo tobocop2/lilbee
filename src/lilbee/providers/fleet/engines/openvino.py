@@ -161,6 +161,7 @@ class OpenvinoAdapter:
     served_roles = frozenset({WorkerRole.CHAT})
     memory_kind = MemoryKind.SIZED
     takes_device_names = False
+    takes_ngram_speculation = True
     concatenates_pooling = False
     writes_own_log = False
     bundled = False
@@ -238,6 +239,7 @@ class OpenvinoAdapter:
             no_mmap=request.no_mmap,
             cache_ram_mib=request.cache_ram_mib,
             ctx_checkpoints=request.ctx_checkpoints,
+            ngram_speculation=request.ngram_speculation,
         )
         return [_ENV, f"{_DEVICE_VAR}={device}", *argv]
 

@@ -173,6 +173,7 @@ class TeiAdapter:
     served_roles = _SERVED
     memory_kind = MemoryKind.FIXED_RESERVE
     takes_device_names = False
+    takes_ngram_speculation = False
     concatenates_pooling = False
     writes_own_log = False
     bundled = False

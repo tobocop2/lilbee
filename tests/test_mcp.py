@@ -434,6 +434,7 @@ class TestStatus:
             "n_gpu_layers",
             "cpu_moe",
             "n_cpu_moe",
+            "ngram_speculation",
             "gpu_devices",
         ):
             assert key in result["config"], f"missing {key} in MCP status"

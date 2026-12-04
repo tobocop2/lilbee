@@ -437,6 +437,17 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         ),
         advanced=True,
     ),
+    "ngram_speculation": SettingDef(
+        bool,
+        nullable=False,
+        group=SettingGroup.GENERATION,
+        help_text=(
+            "Draft chat tokens from the text already in the context. Code that "
+            "repeats its input runs faster; prose is unchanged. Applies to chat on "
+            "llama.cpp, ik_llama.cpp and OpenVINO; other engines ignore it."
+        ),
+        advanced=True,
+    ),
     "fast_model_downloads": SettingDef(
         bool,
         nullable=False,

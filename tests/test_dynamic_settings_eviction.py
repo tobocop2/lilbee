@@ -147,6 +147,7 @@ _ROLE_AGNOSTIC_LOAD_WRITES: dict[str, object] = {
     "cpu_moe": True,
     "n_cpu_moe": 4,
     "flash_attention": True,
+    "ngram_speculation": True,
     "reranker_type": "llm",
     "chunk_size": 1024,
     "gpu_memory_fraction": 0.5,

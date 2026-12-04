@@ -8663,6 +8663,7 @@ class TestSelfCheck:
             "n_gpu_layers",
             "cpu_moe",
             "n_cpu_moe",
+            "ngram_speculation",
             "gpu_devices",
         }
 

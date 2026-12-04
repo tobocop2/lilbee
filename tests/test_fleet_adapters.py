@@ -679,6 +679,7 @@ def _every_optional_flag_argv(monkeypatch, help_text: str | None) -> list[str]:
         ctx_checkpoints=4,
         moe_cache_mib=512,
         cache_reuse=256,
+        ngram_speculation=True,
     )
 
 
@@ -877,6 +878,8 @@ _ARGV_WITHOUT = {
 # list it gets the argv the rows above spell out; a build that lists it gets the same tokens
 # and the two below.
 _PING = ["--sse-ping-interval", "30"]
+# The n-gram drafting flag follows the heartbeat.
+_SPEC = ["--spec-type", "ngram-simple"]
 # The expert cache, the prompt reuse chunk and the web page switch follow the heartbeat, in
 # this order. Each row that omits one of them leaves out its tokens and keeps the rest.
 _TAILS = {
@@ -890,15 +893,16 @@ def _tail(without: str | None = None) -> list[str]:
     return [token for flag, tokens in _TAILS.items() if flag != without for token in tokens]
 
 
-_ARGV_WITHOUT = {flag: argv + _PING + _tail() for flag, argv in _ARGV_WITHOUT.items()}
-_ARGV_WITHOUT["--sse-ping-interval"] = _FULL_ARGV + _tail()
+_ARGV_WITHOUT = {flag: argv + _PING + _SPEC + _tail() for flag, argv in _ARGV_WITHOUT.items()}
+_ARGV_WITHOUT["--sse-ping-interval"] = _FULL_ARGV + _SPEC + _tail()
+_ARGV_WITHOUT["--spec-type"] = _FULL_ARGV + _PING + _tail()
 for _flag in _TAILS:
-    _ARGV_WITHOUT[_flag] = _FULL_ARGV + _PING + _tail(_flag)
-_FULL_ARGV = _FULL_ARGV + _PING + _tail()
+    _ARGV_WITHOUT[_flag] = _FULL_ARGV + _PING + _SPEC + _tail(_flag)
+_FULL_ARGV = _FULL_ARGV + _PING + _SPEC + _tail()
 
 
-def test_the_optional_flag_table_holds_22_flags() -> None:
-    assert len(_OPTIONAL) == 22
+def test_the_optional_flag_table_holds_23_flags() -> None:
+    assert len(_OPTIONAL) == 23
 
 
 def test_the_stream_heartbeat_is_written_every_thirty_seconds_when_the_help_lists_it(
