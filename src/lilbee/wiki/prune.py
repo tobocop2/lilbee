@@ -17,7 +17,7 @@ from enum import Enum
 from pathlib import Path
 
 from lilbee.core.config import Config, cfg
-from lilbee.core.file_replace import replace_past_sharing_refusal
+from lilbee.core.file_replace import move_past_sharing_refusal
 from lilbee.data.store import SourceType, Store
 from lilbee.data.store.types import CitationRecord
 from lilbee.runtime.cancellation import CancelSignal
@@ -123,7 +123,7 @@ def _archive_page(
     archive_path.parent.mkdir(parents=True, exist_ok=True)
 
     if source_path.exists():
-        replace_past_sharing_refusal(source_path, archive_path)
+        move_past_sharing_refusal(source_path, archive_path)
         log.info("Archived wiki page %s -> %s", source_path, archive_path)
     else:
         log.warning("Wiki page file not found for archival: %s", source_path)

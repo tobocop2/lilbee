@@ -56,6 +56,33 @@ class TestHelper:
         assert len(refused_twice) == 1
 
 
+class TestMove:
+    def test_a_move_across_devices_copies(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _cross_device(_src: object, _dst: object) -> None:
+            raise OSError(errno.EXDEV, "invalid cross-device link")
+
+        source = tmp_path / "a.md"
+        source.write_text("page", encoding="utf-8")
+        target = tmp_path / "b.md"
+        monkeypatch.setattr(file_replace.os, "replace", _cross_device)
+        file_replace.move_past_sharing_refusal(source, target)
+        assert target.read_text(encoding="utf-8") == "page"
+        assert not source.exists()
+
+    def test_another_error_is_raised(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _disk_full(_src: object, _dst: object) -> None:
+            raise OSError(errno.ENOSPC, "no space left on device")
+
+        source = tmp_path / "a.md"
+        source.write_text("page", encoding="utf-8")
+        monkeypatch.setattr(file_replace.os, "replace", _disk_full)
+        with pytest.raises(OSError, match="no space left on device"):
+            file_replace.move_past_sharing_refusal(source, tmp_path / "b.md")
+        assert source.exists()
+
+
 class TestSites:
     def test_the_private_text_write(self, tmp_path: Path, refused_twice: list[int]) -> None:
         target = tmp_path / "secret.toml"

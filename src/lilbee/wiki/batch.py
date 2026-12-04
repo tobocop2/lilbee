@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from lilbee.core.config import Config
-from lilbee.core.file_replace import replace_past_sharing_refusal
+from lilbee.core.file_replace import move_past_sharing_refusal
 from lilbee.core.text import make_slug
 from lilbee.data.ingest import file_hash
 from lilbee.data.store import CitationRecord, SearchChunk, SourceType, Store
@@ -156,7 +156,7 @@ def archive_legacy_concept_pages(
                 log.warning("Citation delete failed for %s; migration will retry", wiki_source)
                 _unwrap_archived_links(wiki_root, archived_slugs)
                 return
-            replace_past_sharing_refusal(src, dest)
+            move_past_sharing_refusal(src, dest)
             archived_slugs.append(slug)
 
     if archived_slugs:

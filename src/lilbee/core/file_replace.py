@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -22,3 +24,13 @@ def replace_past_sharing_refusal(source: Path | str, target: Path | str) -> None
             except PermissionError:
                 time.sleep(_REPLACE_RETRY_DELAY_S)
     os.replace(source, target)
+
+
+def move_past_sharing_refusal(source: Path | str, target: Path | str) -> None:
+    """Move *source* to *target*; a move across devices copies, any other refusal is retried."""
+    try:
+        replace_past_sharing_refusal(source, target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        shutil.move(source, target)
