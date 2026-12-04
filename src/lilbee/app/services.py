@@ -459,12 +459,15 @@ def get_services() -> Services:
             services.store.close()
             raise ServicesStoppingError
         _notify_built_watchers()
-        # Eager start is the default: pay the spawn cost per role server at TUI mount
-        # so the first user action lands on a warm fleet. Roles whose model is unset
-        # are skipped, so a setup with only chat + embed never spawns rerank or
-        # vision. Set ``cfg.worker_pool_eager_start = false`` for headless scripts
-        # where mount time matters more than first-call latency.
-        if cfg.worker_pool_eager_start:
+        # Eager start is the default for a process that runs until it is stopped (the
+        # TUI, serve, the MCP server): pay the spawn cost per role server at mount so
+        # the first user action lands on a warm fleet. Roles whose model is unset are
+        # skipped. A one-shot command starts no fleet here; its role calls start only
+        # the roles it uses. Set ``cfg.worker_pool_eager_start = false`` to skip it
+        # in a long-running process too.
+        follower = _state.follower
+        long_running = _state.interactive or (follower is not None and follower.long_running)
+        if cfg.worker_pool_eager_start and long_running:
             from contextlib import suppress
 
             with suppress(Exception):

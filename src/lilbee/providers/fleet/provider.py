@@ -130,6 +130,8 @@ _RELOAD_START_WAIT_S = 60.0
 # Longest a read, a write or a request waits on fleet work, so no thread that exit joins waits
 # longer. A reload takes the drain of the old server, then the start of the new one.
 _FLEET_WAIT_S = _SHUTDOWN_WORK_WAIT_S + _RELOAD_START_WAIT_S
+# The eager warm asks for every role, which plans each configured one.
+_ALL_ROLES = frozenset(WorkerRole)
 # How long a request waits for a reload that is restarting its role's server.
 _RELOAD_GAP_WAIT_S = _FLEET_WAIT_S
 
@@ -1339,9 +1341,11 @@ class _EngineDemand(NamedTuple):
 
 
 def _placeable_demand(
-    engine: EngineAdapter, engines: Mapping[WorkerRole, EngineAdapter]
+    engine: EngineAdapter,
+    engines: Mapping[WorkerRole, EngineAdapter],
+    roles: Collection[WorkerRole],
 ) -> _EngineDemand:
-    """Configured (role, model) pairs a fresh plan would serve, and the chat window.
+    """Configured (role, model) pairs of *roles* a fresh plan would serve, and the chat window.
 
     A configured role is wanted only when the planner would place it. The plan
     is the co-placement authority: a role that fits alone but cannot co-tenant (a
@@ -1359,7 +1363,7 @@ def _placeable_demand(
     )
 
     try:
-        plan = plan_all_launches(engines=engines)
+        plan = plan_all_launches(engines=engines, roles=roles)
     except ProviderError as exc:
         if exc.kind is ProviderErrorKind.NOT_FOUND:
             return _EngineDemand(set(), 0, {}, {})
@@ -1643,6 +1647,10 @@ class FleetProvider:
         # warm thread is dispatched until it finishes, so a second warm_up_pool
         # never starts a second swap and double-allocates GPU memory.
         self._warming = False
+        # The roles a caller has asked this provider for. Every plan covers these and
+        # no other role, so a command that never chats neither sizes nor books chat.
+        # A role asked for after the fleet is up replans once. Guarded by ``_lock``.
+        self._asked_roles: set[WorkerRole] = set()
         # Request-triggered lazy-warm single-flight: one request begins the warm
         # cycle, concurrent siblings share it instead of each resetting.
         self._lazy_warm_owner: object | None = None
@@ -1728,8 +1736,22 @@ class FleetProvider:
             return str(exc)
         return None
 
-    def _ensure_fleet(self, *, bounded: bool = True) -> bool:
+    def _asked(self) -> tuple[WorkerRole, ...]:
+        """The roles asked for or served so far, in enum order; every role when none is.
+
+        A role that runs stays in the plan, so a replan never drops it. A plan that no
+        role call started plans every configured role, and never an empty set.
+        """
+        with self._lock:
+            held = self._asked_roles | self._role_group.keys()
+        return tuple(role for role in WorkerRole if role in held) or tuple(WorkerRole)
+
+    def _ensure_fleet(self, roles: Collection[WorkerRole], *, bounded: bool = True) -> bool:
         """Start one llama-swap per placed role exactly once across concurrent callers.
+
+        *roles* are the roles the caller needs; the plan covers the roles asked for so
+        far and no other. A role asked for while the fleet is up, or while its build
+        runs, wants one replan, which restarts only the groups that moved.
 
         Returns whether any role group is running afterwards; ``False`` when no
         role is configured and installed (nothing to serve), leaving no process
@@ -1740,14 +1762,35 @@ class FleetProvider:
         *bounded* caps the wait at ``_FLEET_WAIT_S``; only a daemon thread waits longer.
         """
         with self._lock:
-            if self._swaps:
+            new = set(roles) - self._asked_roles
+            self._asked_roles |= new
+            # A role that a group already serves, or that has no model, needs no plan.
+            unserved = {
+                role for role in new if role not in self._role_group and _configured_model_for(role)
+            }
+            if self._swaps and not unserved:
                 return True
             if self._shut_down:
                 # A discarded provider must not spawn a llama-swap nothing would reap.
                 return False
-            self._build_wanted = True
+            late = unserved if self._swaps else set()
+            if unserved and (self._swaps or self._fleet_work is not None):
+                self._writes_wanted += 1
+            # Owed in the hold that decides the replan, so a caller that finds the role
+            # asked already waits for the replan instead of reading it as absent.
+            self._reload_owed |= late
+            if not self._swaps:
+                self._build_wanted = True
             work = self._start_fleet_work()
-        self._join_fleet_work(work, bounded=bounded)
+        joined = False
+        try:
+            self._join_fleet_work(work, bounded=bounded)
+            joined = True
+        finally:
+            if late and not joined:
+                # A replan that failed leaves the role unasked, so its next ask plans again.
+                with self._lock:
+                    self._asked_roles -= late
         with self._lock:
             return bool(self._swaps)
 
@@ -1884,7 +1927,7 @@ class FleetProvider:
         never both build and stop-if-last never races an arrival.
         """
         pin = engine_pin()
-        demand = _placeable_demand(self._host_engine(), self._engines())
+        demand = _placeable_demand(self._host_engine(), self._engines(), self._asked())
         # Record the demand plan's skips before walking the ladder: a bind or an
         # early serve-nothing exit never reaches _plan_and_spawn, and the warm
         # tracker must still be able to say "chat model X is not installed"
@@ -2298,7 +2341,7 @@ class FleetProvider:
             origin = self._stamp_origin()
             engines = self._engines()
             planning.capture_plan_probe(engines)
-            plan = planning.plan_all_launches(engines=engines)
+            plan = planning.plan_all_launches(engines=engines, roles=self._asked())
         except ProviderError as exc:
             # Only a genuinely-missing engine binary keeps the quiet no-fleet path;
             # any other planning failure (a wedged GPU probe, an unusable CUDA
@@ -2368,6 +2411,8 @@ class FleetProvider:
             old_clients = list(self._clients.get(role, []))
             old_dir = self._role_dir(role)
             self._role_group[role] = group
+            # A role that a group served stays in every later plan.
+            self._asked_roles.add(role)
             engine = self._engine_of(role_launches[0])
             profile = engine.request_profile(role)
             # token_cap truncates oversize embed/rerank inputs to the per-slot context
@@ -2509,7 +2554,7 @@ class FleetProvider:
         the check below passes, so a fleet that was running and is now empty goes
         through the check once more. A fleet that never started does not.
         """
-        had_fleet = self._ensure_fleet()
+        had_fleet = self._ensure_fleet((role,))
         with self._lock:
             # The reload dropped this role's group and has not adopted the new one.
             settled = self._reload_done.wait_for(
@@ -2525,7 +2570,7 @@ class FleetProvider:
             fleet_is_empty = not self._swaps
             start_failed = role in self._failed_starts
         if not clients and fleet_is_empty and had_fleet:
-            self._ensure_fleet()
+            self._ensure_fleet((role,))
             with self._lock:
                 clients = self._clients.get(role)
         if not clients and (start_failed or (swap is not None and not swap.is_live())):
@@ -3473,7 +3518,7 @@ class FleetProvider:
         """Whether the chat server for *model* runs with ``--mmproj``, as launched."""
         if not model or canonical_ref(model) != str(active_config().chat_model):
             return False
-        self._ensure_fleet()
+        self._ensure_fleet((WorkerRole.CHAT,))
         return any(FLAG_MMPROJ in launch.argv for launch in self._role_launches(WorkerRole.CHAT))
 
     def supports_tools(self, model_ref: str) -> bool:
@@ -3516,7 +3561,8 @@ class FleetProvider:
         with self._lock:
             if self._warming or self._shut_down:
                 return
-            fleet_up = bool(self._swaps)
+            # A fleet planned for fewer roles than the warm covers is not yet warm.
+            fleet_up = bool(self._swaps) and self._asked_roles >= _ALL_ROLES
         # A live swap whose model llama-swap idle-unloaded (its ttl stops only the
         # llama-server child, leaving the swap handle in _swaps) reports its role
         # cold. Re-warm so a prompt sent into that gap drives llama-swap's
@@ -3584,7 +3630,7 @@ class FleetProvider:
         """
         try:
             self._warm_tracker.begin(str(active_config().chat_model))
-            self._ensure_fleet(bounded=False)
+            self._ensure_fleet(_ALL_ROLES, bounded=False)
             self._preload_roles()
             self._finalize_warm_if_chat_never_ran()
         except Exception as exc:
@@ -4132,7 +4178,7 @@ class FleetProvider:
                     # clean, so refresh the plan snapshot like a first build would.
                     planning.capture_plan_probe(self._engines())
                 engines = self._engines()
-                plan = planning.plan_all_launches(engines=engines)
+                plan = planning.plan_all_launches(engines=engines, roles=self._asked())
                 # Keep the skip reasons in step with the fresh plan.
                 self._skipped_not_installed = dict(plan.skipped_not_installed)
                 self._refused_roles = dict(plan.refused_roles)

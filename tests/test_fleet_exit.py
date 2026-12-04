@@ -82,10 +82,11 @@ fleet.FleetProvider._release_engines = _announced
 _BUILD_WITH_THE_LIBRARY_OPEN = """
 def _start_the_stuck_build():
     from lilbee.app.services import get_services
+    from lilbee.providers.roles import WorkerRole
     services = get_services()
     services.store.get_db()
     print(f"library open={services.store.is_open}", flush=True)
-    services.provider._local._ensure_fleet(bounded=False)
+    services.provider._get_local()._ensure_fleet(list(WorkerRole), bounded=False)
 
 threading.Thread(target=_start_the_stuck_build, daemon=True).start()
 """
@@ -99,7 +100,8 @@ Store._open_held = lambda self: threading.Event().wait()
 
 def _start_the_stuck_build():
     from lilbee.app.services import get_services
-    get_services().provider._local._ensure_fleet(bounded=False)
+    from lilbee.providers.roles import WorkerRole
+    get_services().provider._get_local()._ensure_fleet(list(WorkerRole), bounded=False)
 
 threading.Thread(target=_start_the_stuck_build, daemon=True).start()
 """

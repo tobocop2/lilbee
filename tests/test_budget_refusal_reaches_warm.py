@@ -52,7 +52,7 @@ def test_the_warm_of_a_budget_refused_chat_role_fails_with_that_text(
     plan = _budget_plan(monkeypatch, tmp_path)
     provider = FleetProvider()
 
-    def _ensure_fleet(**_: object) -> None:
+    def _ensure_fleet(*_a: object, **_: object) -> None:
         provider._refused_roles = dict(plan.refused_roles)
 
     monkeypatch.setattr(provider, "_ensure_fleet", _ensure_fleet)

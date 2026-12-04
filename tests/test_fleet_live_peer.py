@@ -155,6 +155,8 @@ def _pick_reranker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 def _process(monkeypatch: pytest.MonkeyPatch) -> FleetProvider:
     provider = FleetProvider()
+    # The peer's fleet serves every role, so this process asks for every role too.
+    provider._asked_roles = set(WorkerRole)
     monkeypatch.setattr(provider, "_preload_roles", lambda roles=None: None)
     return provider
 
@@ -482,7 +484,7 @@ def test_a_second_thread_in_the_rediscover_gap_rebuilds_the_slot_and_keeps_the_h
     # The embed group died, so the rediscover finds the slot unbindable.
     del box.records[_SLOT][SwapGroup.EMBED]
     drop = process._drop_swap_refs
-    second = threading.Thread(target=process._ensure_fleet)
+    second = threading.Thread(target=process._ensure_fleet, args=(list(WorkerRole),))
 
     def _drop_then_second_thread(**kwargs: bool) -> None:
         drop(**kwargs)

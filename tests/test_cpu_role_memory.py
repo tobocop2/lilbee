@@ -980,7 +980,8 @@ class TestAChatWithChatRefusedAnswersAReadable4xx:
                 }
             },
         )
-        assert {role for batch in _StubSwap.started for role, _m in batch} == {WorkerRole.EMBED}
+        # Only chat was asked for and its card is gone, so no other role starts for it.
+        assert _StubSwap.started == []
 
 
 def _pool(

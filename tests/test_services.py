@@ -382,10 +382,17 @@ class TestWatchBuilt:
 
 
 class TestEagerStartBranch:
-    """``get_services`` warms the fleet when ``cfg.worker_pool_eager_start`` is set."""
+    """``get_services`` warms the fleet of a long-running process when the flag is set."""
+
+    @staticmethod
+    def _long_running(monkeypatch) -> None:
+        from lilbee.app import services as services_mod
+
+        monkeypatch.setattr(services_mod._state, "interactive", True)
 
     def test_eager_start_warms_provider_when_flag_set(self, monkeypatch):
         cfg.worker_pool_eager_start = True
+        self._long_running(monkeypatch)
 
         from lilbee.app import services as services_mod
 
@@ -403,6 +410,7 @@ class TestEagerStartBranch:
     def test_eager_start_swallows_warm_up_failure(self, monkeypatch):
         """suppress(Exception) keeps get_services() resilient if warm-up raises."""
         cfg.worker_pool_eager_start = True
+        self._long_running(monkeypatch)
 
         from lilbee.app import services as services_mod
 
@@ -418,8 +426,46 @@ class TestEagerStartBranch:
         finally:
             services_mod.set_services(None)
 
+    def test_a_one_shot_command_starts_no_fleet_at_build(self, monkeypatch):
+        """A command that never asked for a role must not plan every configured role."""
+        cfg.worker_pool_eager_start = True
+
+        from lilbee.app import services as services_mod
+
+        monkeypatch.setattr(services_mod._state, "interactive", False)
+        monkeypatch.setattr(services_mod._state, "follower", None)
+        services_mod.set_services(None)
+        provider = MagicMock()
+        monkeypatch.setattr(
+            "lilbee.providers.factory.create_provider", lambda _cfg, **_kw: provider
+        )
+        try:
+            services_mod.get_services()
+        finally:
+            services_mod.set_services(None)
+        provider.warm_up_pool.assert_not_called()
+
+    def test_a_process_with_a_long_running_follower_warms_at_build(self, monkeypatch):
+        cfg.worker_pool_eager_start = True
+
+        from lilbee.app import services as services_mod
+
+        monkeypatch.setattr(services_mod._state, "interactive", False)
+        monkeypatch.setattr(services_mod._state, "follower", SimpleNamespace(long_running=True))
+        services_mod.set_services(None)
+        provider = MagicMock()
+        monkeypatch.setattr(
+            "lilbee.providers.factory.create_provider", lambda _cfg, **_kw: provider
+        )
+        try:
+            services_mod.get_services()
+        finally:
+            services_mod.set_services(None)
+        provider.warm_up_pool.assert_called_once_with()
+
     def test_no_warm_up_when_flag_clear(self, monkeypatch):
         cfg.worker_pool_eager_start = False
+        self._long_running(monkeypatch)
 
         from lilbee.app import services as services_mod
 

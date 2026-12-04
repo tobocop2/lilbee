@@ -65,7 +65,7 @@ def test_a_group_dropped_after_an_old_failure_does_not_show_that_failure(
 ) -> None:
     local = _local(fleet)
 
-    def _no_plan(*, engines: Any) -> None:
+    def _no_plan(*, engines: Any, roles: Any = None) -> None:
         raise _REFUSED
 
     monkeypatch.setattr(planning, "plan_all_launches", _no_plan)
@@ -94,7 +94,7 @@ def test_a_connection_blip_after_an_old_failure_shows_no_notice(
 ) -> None:
     local = _local(fleet)
 
-    def _no_plan(*, engines: Any) -> None:
+    def _no_plan(*, engines: Any, roles: Any = None) -> None:
         raise _REFUSED
 
     monkeypatch.setattr(planning, "plan_all_launches", _no_plan)

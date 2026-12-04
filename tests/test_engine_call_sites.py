@@ -1000,7 +1000,7 @@ class TestProvider:
             planning, "refresh_plan_devices", lambda engine: seen["refresh"].append(engine)
         )
 
-        def _plan(*, engines: Any) -> planning.FleetPlan:
+        def _plan(*, engines: Any, roles: Any = None) -> planning.FleetPlan:
             seen["plan"].append(engines)
             return planning.FleetPlan((launch,))
 
@@ -1047,7 +1047,7 @@ class TestProvider:
         monkeypatch.setattr(
             planning,
             "plan_all_launches",
-            lambda *, engines: planning.FleetPlan(
+            lambda *, engines, roles=None: planning.FleetPlan(
                 (launch,), skipped_no_engine={WorkerRole.CHAT: "org/repo#mlx"}
             ),
         )
@@ -1184,7 +1184,9 @@ class TestProviderCallersAskTheRoleEngine:
         monkeypatch.setattr(prov_mod, "_configured_model_for", lambda role: "ref")
         monkeypatch.setattr(prov_mod, "_demanded_chat_ctx", lambda launches, pairs: 0)
         monkeypatch.setattr(prov_mod, "_demanded_vision_slots", lambda pairs: 0)
-        prov_mod._placeable_demand(LLAMA, {**engines_for_all_roles(spy), WorkerRole.CHAT: LLAMA})
+        prov_mod._placeable_demand(
+            LLAMA, {**engines_for_all_roles(spy), WorkerRole.CHAT: LLAMA}, list(WorkerRole)
+        )
         assert asked == {WorkerRole.CHAT: LLAMA, WorkerRole.EMBED: spy}
         assert totals == [LLAMA]
 
@@ -1209,7 +1211,7 @@ class TestProviderCallersAskTheRoleEngine:
         monkeypatch.setattr(planning, "placeable_total_vram", lambda engine: 1)
         monkeypatch.setattr(prov_mod, "_configured_model_for", lambda _role: "org/model")
         with caplog.at_level("WARNING"):
-            demand = prov_mod._placeable_demand(LLAMA, engines_for_all_roles(spy))
+            demand = prov_mod._placeable_demand(LLAMA, engines_for_all_roles(spy), list(WorkerRole))
         assert demand.pairs == set()
         assert list(demand.refused_roles) == [role]
         assert role.value in demand.refused_roles[role]

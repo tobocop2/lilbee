@@ -5583,17 +5583,28 @@ def snapshot_engine(engines: Mapping[WorkerRole, EngineAdapter]) -> EngineAdapte
     return min(free_by_engine, key=lambda pair: pair[0])[1]
 
 
-def plan_all_launches(*, engines: Mapping[WorkerRole, EngineAdapter]) -> FleetPlan:
+def plan_all_launches(
+    *,
+    engines: Mapping[WorkerRole, EngineAdapter],
+    roles: Collection[WorkerRole] | None = None,
+) -> FleetPlan:
     """Probe devices and plan launches for the configured roles, each on its own engine.
 
+    *roles* narrows the plan to the roles a caller asked for; ``None`` plans every
+    configured role. A role outside *roles* is not sized, booked, refused or skipped.
     Writes no environment: the probe child carries the Vulkan loader safety and any
     ``cfg.gpu_devices`` pin in its own env, and the plan reads the pin from there.
     """
+    if roles is not None and not roles:
+        raise ProviderError("No role was asked for, so there is nothing to plan.")
     host_engine = snapshot_engine(engines)
     with _one_engine_per_pass(engine=host_engine):
         devices = _plan_devices(host_engine.binary(), host_engine)
         by_index = {d.index: d for d in devices}
-        return plan_launches(_launched_roles(engines), by_index, devices, engines=engines)
+        launched = tuple(
+            role for role in _launched_roles(engines) if roles is None or role in roles
+        )
+        return plan_launches(launched, by_index, devices, engines=engines)
 
 
 def _roles_without_engine(

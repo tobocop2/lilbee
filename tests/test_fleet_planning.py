@@ -1299,6 +1299,40 @@ class TestBuildFleetWiring:
         assert WorkerRole.RERANK not in FAKE.served_roles
         assert set(planning_mod._launched_roles(engines_for_all_roles(LLAMA))) == set(WorkerRole)
 
+    @pytest.mark.parametrize(
+        ("asked", "planned"),
+        [
+            ((WorkerRole.EMBED,), (WorkerRole.EMBED,)),
+            ((WorkerRole.EMBED, WorkerRole.CHAT), (WorkerRole.EMBED, WorkerRole.CHAT)),
+            ((WorkerRole.VISION,), ()),
+        ],
+    )
+    def test_plan_all_launches_plans_only_the_roles_asked_for(
+        self, monkeypatch, asked: tuple[WorkerRole, ...], planned: tuple[WorkerRole, ...]
+    ) -> None:
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.resolve_llama_server",
+            lambda: Path("/bin/llama-server"),
+        )
+        monkeypatch.setattr(planning_mod, "_plan_devices", lambda _binary, engine: [])
+        planned_roles: list[tuple[WorkerRole, ...]] = []
+
+        def _plan(roles, *_args, engines) -> planning_mod.FleetPlan:
+            planned_roles.append(roles)
+            return planning_mod.FleetPlan(())
+
+        monkeypatch.setattr(planning_mod, "plan_launches", _plan)
+        monkeypatch.setattr(cfg, "ocr", OcrMode.OFF)
+        planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA), roles=asked)
+        (roles,) = planned_roles
+        assert set(roles) == set(planned)
+
+    def test_plan_all_launches_refuses_an_empty_set_of_roles(self, monkeypatch) -> None:
+        from lilbee.providers.base import ProviderError
+
+        with pytest.raises(ProviderError, match="No role was asked for"):
+            planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA), roles=())
+
     def test_placement_inputs_keep_vision_with_ocr_off(self, monkeypatch) -> None:
         # A saved placement edited while OCR is off must still carry the vision pin.
         monkeypatch.setattr(

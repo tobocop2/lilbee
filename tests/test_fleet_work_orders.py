@@ -102,7 +102,7 @@ def _cold_with_a_gate(local: FleetProvider) -> threading.Event:
 def _build_at_the_gate(local: FleetProvider) -> tuple[threading.Event, _Caller]:
     """A first build, with its plan made, held at the gate, and the read that started it."""
     gate = _cold_with_a_gate(local)
-    reader = _Caller(local._ensure_fleet)
+    reader = _Caller(lambda: local._ensure_fleet(list(WorkerRole)))
     _ProcessSwap.starting.wait()
     assert local._swaps == {}
     return gate, reader
@@ -235,7 +235,7 @@ def test_o6_a_write_with_no_group_and_no_work_starts_no_thread(fleet: Any) -> No
     assert _work_threads() == 0
     assert local._fleet_work is None
     assert _ProcessSwap.starting.is_set() is False
-    assert local._ensure_fleet() is True
+    assert local._ensure_fleet(list(WorkerRole)) is True
     assert "--mlx" in _chat_argv(local)
 
 
@@ -364,7 +364,9 @@ def test_s1_a_write_during_a_stuck_build_answers_saved_at_the_bound(
 def test_s2_a_write_no_wait_returns_at_once_during_a_stuck_build(fleet: Any) -> None:
     local = _local(fleet)
     gate = _cold_with_a_gate(local)
-    work = threading.Thread(target=local._ensure_fleet, kwargs={"bounded": False})
+    work = threading.Thread(
+        target=local._ensure_fleet, args=(list(WorkerRole),), kwargs={"bounded": False}
+    )
     work.start()
     _ProcessSwap.starting.wait()
     running = local._fleet_work
@@ -385,7 +387,7 @@ def test_s3_a_read_during_a_stuck_build_answers_at_the_bound(
     gate = _cold_with_a_gate(local)
     monkeypatch.setattr(fleet_provider, "_FLEET_WAIT_S", 0)
     with pytest.raises(ProviderError, match=_STILL_STARTING):
-        local._ensure_fleet()
+        local._ensure_fleet(list(WorkerRole))
     _ProcessSwap.starting.wait()
     with pytest.raises(ProviderError, match=_STILL_STARTING):
         local._require_clients(WorkerRole.CHAT)
@@ -402,7 +404,7 @@ def test_s3_a_read_with_a_group_up_never_waits_on_work(fleet: Any, no_wait: None
     _ProcessSwap.starting.wait()
     assert local._swaps != {}
     assert local._fleet_work is not None
-    assert local._ensure_fleet() is True
+    assert local._ensure_fleet([WorkerRole.CHAT]) is True
     gate.set()
     _settle(local)
 
@@ -486,7 +488,7 @@ def test_f1_a_write_that_joins_a_failing_build_hears_it(
     assert local._swaps == {}
     _ProcessSwap.start_failure = None
     _ProcessSwap.start_gate = None
-    assert local._ensure_fleet() is True
+    assert local._ensure_fleet(list(WorkerRole)) is True
     assert "--mlx" in _chat_argv(local)
 
 
@@ -497,7 +499,7 @@ def test_f2_a_read_that_joins_a_failing_build_hears_the_same_failure(
     _ProcessSwap.start_failure = _FAILED
     gate, first = _build_at_the_gate(local)
     work = local._fleet_work
-    second = _Caller(local._ensure_fleet)
+    second = _Caller(lambda: local._ensure_fleet(list(WorkerRole)))
     joined()
     assert local._fleet_work is work
     gate.set()
@@ -568,7 +570,7 @@ def test_a_build_keeps_the_context_of_the_caller_that_started_it(
         lambda _d: fleet_provider.EngineLifetime.BUILDER,
     )
     with ingest_warmth.keep_fleet_warm():
-        assert local._ensure_fleet() is True
+        assert local._ensure_fleet(list(WorkerRole)) is True
     assert ttls
     assert set(ttls) == {0}
 
@@ -587,7 +589,7 @@ def test_a_build_step_picked_before_a_shutdown_starts_nothing(
         return step
 
     monkeypatch.setattr(local, "_next_fleet_step", _pick_then_latch)
-    reader = _Caller(local._ensure_fleet)
+    reader = _Caller(lambda: local._ensure_fleet(list(WorkerRole)))
     reader.join()
     assert reader.heard is None
     assert _ProcessSwap.starting.is_set() is False

@@ -211,7 +211,7 @@ class TestFleetFollowsTheInstanceConfig:
         monkeypatch.setattr(cfg, "chat_model", process_chat)
         planned: list[tuple[str | None, str | None]] = []
 
-        def plan_all_launches(*, engines):
+        def plan_all_launches(*, engines, roles=None):
             planned.append(
                 (
                     planning._local_model_ref(WorkerRole.CHAT),
