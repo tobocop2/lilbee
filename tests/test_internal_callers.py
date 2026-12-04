@@ -116,6 +116,22 @@ def test_the_routing_provider_hands_the_keyword_to_its_backend(monkeypatch, flag
     assert seen == [flag, flag, flag]
 
 
+def test_the_routing_provider_marks_no_call_internal_by_default(monkeypatch) -> None:
+    from lilbee.providers.base import ChatToolResult
+    from lilbee.providers.routing_provider import RoutingProvider
+
+    backend = MagicMock()
+    backend.chat_with_tools.return_value = ChatToolResult(content="", tool_calls=[])
+    rp = RoutingProvider()
+    monkeypatch.setattr(rp, "_pick_backend", lambda _ref: backend)
+    cfg.chat_model = "org/repo/model.gguf"
+    tools = [{"type": "function", "function": {"name": "f"}}]
+    rp.chat([{"role": "user", "content": "x"}])
+    rp.chat_with_tools([{"role": "user", "content": "x"}], tools=tools)
+    assert backend.chat.call_args.kwargs["internal"] is False
+    assert backend.chat_with_tools.call_args.kwargs["internal"] is False
+
+
 def test_the_hosted_provider_hands_the_keyword_to_its_chat(monkeypatch) -> None:
     from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 
