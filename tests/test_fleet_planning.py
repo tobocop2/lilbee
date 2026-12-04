@@ -2420,26 +2420,6 @@ class TestBuildFleetWiring:
             engine=LLAMA,
         )
 
-    def test_a_launch_asks_the_canary_about_the_role_it_plans(self, tmp_path, monkeypatch) -> None:
-        asked: list[tuple[object, ...]] = []
-
-        def _record(engine, role, model, target) -> None:
-            asked.append((engine, role, model.name, target))
-
-        monkeypatch.setattr(planning_mod.canary, "require_pass", _record)
-        self._launch_for_role(tmp_path, monkeypatch, WorkerRole.EMBED)
-        assert asked == [(LLAMA, WorkerRole.EMBED, "m.gguf", RoleTarget.GPU)]
-
-    def test_a_canary_that_refuses_the_role_stops_the_launch(self, tmp_path, monkeypatch) -> None:
-        from lilbee.providers.base import ProviderError
-
-        def _refuse(*_args) -> None:
-            raise ProviderError("Engine openvino is refused for embed.")
-
-        monkeypatch.setattr(planning_mod.canary, "require_pass", _refuse)
-        with pytest.raises(ProviderError, match="refused for embed"):
-            self._launch_for_role(tmp_path, monkeypatch, WorkerRole.EMBED)
-
     def test_launch_for_chat_records_the_trained_window(self, tmp_path, monkeypatch) -> None:
         launch = self._launch_for_role(
             tmp_path, monkeypatch, WorkerRole.CHAT, meta={"context_length": "2048"}
@@ -6567,6 +6547,73 @@ class TestEnginePerRole:
             WorkerRole.EMBED,
             WorkerRole.RERANK,
         }
+
+    @pytest.fixture
+    def gated_embed(self, monkeypatch) -> list[tuple[WorkerRole, Path, RoleTarget]]:
+        """A one-card host where the embed role is gated; the list records each canary run."""
+        device = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 23 * _GB)
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.engines.llama.resolve_llama_server",
+            lambda: Path("/bin/llama-server"),
+        )
+        monkeypatch.setattr(
+            llama_mod,
+            "probe_devices",
+            lambda _binary: DeviceProbe([device], "Available devices:\n", spoke_protocol=True),
+        )
+        roles = (WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK)
+        refs = {role: f"org/repo/{role.value}.gguf" for role in roles}
+        monkeypatch.setattr(
+            planning_mod,
+            "_server_model_inputs",
+            lambda *_roles, **_kw: (
+                [ModelPlacementInput(role, 1 * _GB) for role in roles],
+                refs,
+                0,
+                {},
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod,
+            "plan_placement",
+            lambda inputs, devices, *, estimate_peak, unified_budget=None, **_kw: Placement(
+                instances=tuple(InstancePlan(role, (0,)) for role in refs), unplaceable_roles=()
+            ),
+        )
+        monkeypatch.setattr(
+            planning_mod,
+            "_draft_launch",
+            _drafted(
+                lambda plan, model, *_a, **_kw: InstanceLaunch(
+                    role=plan.role, argv=[], env_overrides={}, model=model, ctx=8192
+                )
+            ),
+        )
+        monkeypatch.setattr(planning_mod, "gates", lambda _name, role: role is WorkerRole.EMBED)
+        monkeypatch.setattr(engine_params, "resolve_model_path", lambda ref: Path(ref))
+        runs: list[tuple[WorkerRole, Path, RoleTarget]] = []
+
+        def _refuse(_engine, role, model, target) -> None:
+            from lilbee.providers.base import ProviderError
+
+            runs.append((role, model, target))
+            raise ProviderError("Engine openvino is refused for embed: no.")
+
+        monkeypatch.setattr(planning_mod.canary, "require_pass", _refuse)
+        return runs
+
+    def test_a_refused_canary_refuses_its_role_and_the_other_roles_launch(
+        self, gated_embed
+    ) -> None:
+        plan = planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA))
+        assert [launch.role for launch in plan.launches] == [WorkerRole.CHAT, WorkerRole.RERANK]
+        assert plan.refused_roles == {WorkerRole.EMBED: "Engine openvino is refused for embed: no."}
+        assert gated_embed == [(WorkerRole.EMBED, Path("org/repo/embed.gguf"), RoleTarget.GPU)]
+
+    def test_the_placement_view_runs_no_canary(self, gated_embed) -> None:
+        resolved = planning_mod.resolve_placement_plan(None, engines=engines_for_all_roles(LLAMA))
+        assert WorkerRole.EMBED in [inst.role for inst in resolved.instances]
+        assert gated_embed == []
 
     def test_one_engine_is_the_snapshot_engine_without_a_probe(self, monkeypatch) -> None:
         def _no_probe(_binary, _engine):

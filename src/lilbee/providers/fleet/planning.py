@@ -48,6 +48,7 @@ from lilbee.providers.fleet.engines.base import (
     EngineName,
     SplitChecked,
     engine_label,
+    gates,
     role_meta,
     serves,
 )
@@ -2597,17 +2598,30 @@ def _launch_for(
     return _finished_launch(draft, _host_cache_bounds([draft], model_cache.host_memory_budget())[0])
 
 
-def _gated_role_spec(
-    engine: EngineAdapter,
-    plan: InstancePlan,
-    rerank_mode: RerankMode | None,
-    meta: dict[str, str] | None,
-    model_path: Path,
-) -> RoleServerSpec:
-    """The server spec of the planned role; a gated engine must first pass its canary."""
-    spec = engine.role_spec(plan.role, rerank_mode, meta)
-    canary.require_pass(engine, plan.role, model_path, plan.target)
-    return spec
+def _without_failed_canaries(
+    placement: Placement,
+    model_refs: Mapping[WorkerRole, str],
+    engines: Mapping[WorkerRole, EngineAdapter],
+) -> tuple[Placement, dict[WorkerRole, str]]:
+    """*placement* without the roles whose gated engine fails its canary, and each refusal text.
+
+    The canary starts engine servers, so only a launch calls this; a placement view does not.
+    """
+    refused: dict[WorkerRole, str] = {}
+    for inst in placement.instances:
+        if inst.role in refused or not gates(engines[inst.role].name, inst.role):
+            continue
+        try:
+            canary.require_pass(
+                engines[inst.role],
+                inst.role,
+                engine_params.resolve_model_path(model_refs[inst.role]),
+                inst.target,
+            )
+        except ProviderError as exc:
+            refused[inst.role] = str(exc)
+    kept = tuple(inst for inst in placement.instances if inst.role not in refused)
+    return replace(placement, instances=kept), refused
 
 
 def _draft_launch(
@@ -2725,7 +2739,7 @@ def _draft_launch(
             cpu_target=plan.target is RoleTarget.CPU,
         )
     )
-    spec = _gated_role_spec(engine, plan, rerank_mode, meta, model_path)
+    spec = engine.role_spec(plan.role, rerank_mode, meta)
     # Where the engine's fit can move chat layers off the card, the readback
     # compares the host memory it reports with this to say so.
     fit_moves_chat = (
@@ -5385,6 +5399,7 @@ def _planned_launches(
             log.warning(
                 "%s", unknown_size_text(f"the {inp.role.value} model {model_refs[inp.role]}")
             )
+    placement, canary_refused = _without_failed_canaries(placement, model_refs, engines)
     launches, unlaunched = _launches_and_refusals(
         placement,
         inputs,
@@ -5396,6 +5411,7 @@ def _planned_launches(
         capacity=capacity,
         clean_box=clean_box,
     )
+    unlaunched = {**canary_refused, **unlaunched}
     for reason in unlaunched.values():
         log.warning(reason)
     return FleetPlan(
