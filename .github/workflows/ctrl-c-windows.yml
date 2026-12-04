@@ -1,0 +1,41 @@
+name: ctrl-c-windows
+
+# Harness branch only. The push trigger registers the workflow; dispatch runs it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [harness/b-1853]
+    paths: [harness/ctrl_c/register.txt]
+
+jobs:
+  ctrl-c:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --locked --python 3.12
+      - name: Real Ctrl+C event on a console, three runs each
+        shell: bash
+        env:
+          PYTHONPATH: .
+        run: uv run --frozen python harness/ctrl_c/run.py --mode console --runs 3
+      - name: Control, the SIGINT handler stubbed out
+        shell: bash
+        env:
+          PYTHONPATH: .
+        run: uv run --frozen python harness/ctrl_c/run.py --mode console --runs 1 --stub --holds polling
+      - name: Informational, new process group with Ctrl+C
+        shell: bash
+        env:
+          PYTHONPATH: .
+        run: uv run --frozen python harness/ctrl_c/run.py --mode group-ctrl-c --runs 1 --commands sync --holds polling
+      - name: Informational, new process group with Ctrl+Break
+        shell: bash
+        env:
+          PYTHONPATH: .
+        run: uv run --frozen python harness/ctrl_c/run.py --mode group-break --runs 1 --commands sync --holds polling
