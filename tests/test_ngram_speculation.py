@@ -43,7 +43,9 @@ def _without_pair(argv: list[str]) -> list[str]:
     return argv[:at] + argv[at + 2 :]
 
 
-def _planned_argv(tmp_path: Path, monkeypatch, role: WorkerRole, backend: str) -> list[str]:
+def _planned_argv(
+    tmp_path: Path, monkeypatch, role: WorkerRole, backend: str, engine=LLAMA
+) -> list[str]:
     model = tmp_path / "m.gguf"
     model.write_bytes(b"x" * 2048)
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
@@ -57,7 +59,7 @@ def _planned_argv(tmp_path: Path, monkeypatch, role: WorkerRole, backend: str) -
     )
     device = FleetDevice(backend, 0, "gpu", 24 * _GB, 23 * _GB)
     plan = InstancePlan(role=role, devices=(0,))
-    return planning_mod._launch_for(plan, "ref", {0: device}, engine=LLAMA).argv
+    return planning_mod._launch_for(plan, "ref", {0: device}, engine=engine).argv
 
 
 def _request(**extra) -> LaunchRequest:
@@ -92,6 +94,14 @@ def test_the_planned_launch_drafts_for_chat_only(tmp_path, monkeypatch, role, ba
         assert _without_pair(on) == off
     else:
         assert on == off
+
+
+def test_the_planner_gives_a_chat_engine_without_drafting_no_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(LLAMA, "takes_ngram_speculation", False)
+    monkeypatch.setattr(cfg, SETTING, True)
+    argv = _planned_argv(tmp_path, monkeypatch, WorkerRole.CHAT, "CUDA")
+    assert FLAG not in argv
+    assert VALUE not in argv
 
 
 @pytest.mark.parametrize("engine", _LLAMA_FAMILY, ids=lambda e: e.name.value)
@@ -181,6 +191,26 @@ def test_the_setting_is_a_global_bool_off_by_default():
     definition = SETTINGS_MAP[SETTING]
     assert definition.type is bool
     assert definition.nullable is False
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_the_status_carries_the_value_of_the_setting(monkeypatch, value):
+    from unittest.mock import patch
+
+    from lilbee.app.services import set_services
+    from lilbee.app.status import gather_status
+    from tests.conftest import make_mock_services
+
+    services = make_mock_services()
+    services.store.get_meta.return_value = None
+    monkeypatch.setattr(cfg, SETTING, value)
+    set_services(services)
+    try:
+        with patch("lilbee.app.status.held_out_sources", return_value=([], 0)):
+            status = gather_status()
+    finally:
+        set_services(None)
+    assert status.config.ngram_speculation is value
 
 
 def test_every_entry_point_lists_the_setting():
