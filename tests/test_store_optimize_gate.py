@@ -1,0 +1,130 @@
+"""The index pass optimizes a table once it gathered 10 small fragments, read from the table."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, cast
+from unittest import mock
+
+import pytest
+from lancedb.table import LanceTable
+
+from lilbee.core.config import CHUNKS_TABLE, SOURCES_TABLE, cfg
+from lilbee.data.store import Store
+from lilbee.data.store import core as store_core
+from tests.test_store import _make_indexable_records, _make_records
+
+_DUE = store_core._OPTIMIZE_MIN_SMALL_FRAGMENTS
+
+
+@pytest.fixture()
+def store(tmp_path):
+    return Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb_test"}))
+
+
+def _small_fragments(store: Store, name: str) -> int:
+    table = store.open_table(name)
+    assert table is not None
+    stats = cast("dict[str, Any]", table.stats())
+    return int(stats["fragment_stats"]["num_small_fragments"])
+
+
+def _grow_to(store: Store, name: str, target: int, write: Callable[[int], None]) -> None:
+    """Write one batch at a time until *name* holds exactly *target* small fragments."""
+    step = 0
+    write(step)
+    while _small_fragments(store, name) < target:
+        step += 1
+        write(step)
+    assert _small_fragments(store, name) == target
+
+
+def _add_chunks(store: Store) -> Callable[[int], None]:
+    return lambda step: store.add_chunks(_make_records(1))
+
+
+def _upsert_source(store: Store) -> Callable[[int], None]:
+    return lambda step: store.upsert_source(f"doc{step}.md", f"hash{step}", 1)
+
+
+class TestChunksFts:
+    def test_the_due_count_is_ten(self):
+        assert _DUE == 10
+
+    def test_the_index_pass_skips_below_the_due_count_and_runs_at_it(self, store):
+        store.add_chunks(_make_records())
+        store.ensure_fts_index()
+        _grow_to(store, CHUNKS_TABLE, _DUE - 1, _add_chunks(store))
+        with mock.patch.object(LanceTable, "optimize", autospec=True) as optimize:
+            store.ensure_fts_index()
+        optimize.assert_not_called()
+
+        store.add_chunks(_make_records(1))
+        assert _small_fragments(store, CHUNKS_TABLE) == _DUE
+        real = LanceTable.optimize
+        with mock.patch.object(LanceTable, "optimize", autospec=True, side_effect=real) as optimize:
+            store.ensure_fts_index()
+        optimize.assert_called_once()
+        assert _small_fragments(store, CHUNKS_TABLE) < _DUE
+
+    def test_a_new_process_reads_the_count_from_the_table(self, store):
+        store.add_chunks(_make_records())
+        store.ensure_fts_index()
+        _grow_to(store, CHUNKS_TABLE, _DUE, _add_chunks(store))
+        fresh = Store(store._config)
+        with mock.patch.object(LanceTable, "optimize", autospec=True) as optimize:
+            fresh.ensure_fts_index()
+        optimize.assert_called_once()
+
+    def test_a_skipped_pass_leaves_the_new_rows_outside_the_index(self, store):
+        store.add_chunks(_make_records())
+        store.ensure_fts_index()
+        store.add_chunks(_make_records(1))
+        store.ensure_fts_index()
+        table = store.open_table(CHUNKS_TABLE)
+        assert table is not None
+        unindexed = [table.index_stats(i.name).num_unindexed_rows for i in table.list_indices()]
+        assert unindexed
+        assert set(unindexed) == {1}
+
+
+class TestChunksVector:
+    def _indexed(self, store: Store) -> None:
+        cfg_ = store._config
+        cfg_.ann_index_threshold = 50
+        store.add_chunks(_make_indexable_records(256, cfg_.embedding_dim))
+        store.ensure_fts_index()
+        assert store.ensure_vector_index() is True
+
+    def test_the_pass_skips_below_the_due_count_and_says_so(self, store):
+        self._indexed(store)
+        with mock.patch.object(LanceTable, "optimize", autospec=True) as optimize:
+            assert store.ensure_vector_index() is False
+        optimize.assert_not_called()
+
+    def test_the_pass_runs_at_the_due_count(self, store):
+        self._indexed(store)
+        _grow_to(store, CHUNKS_TABLE, _DUE, _add_chunks(store))
+        with mock.patch.object(LanceTable, "optimize", autospec=True) as optimize:
+            assert store.ensure_vector_index() is True
+        optimize.assert_called_once()
+
+    def test_force_optimizes_below_the_due_count(self, store):
+        self._indexed(store)
+        with mock.patch.object(LanceTable, "optimize", autospec=True) as optimize:
+            assert store.ensure_vector_index(force=True) is True
+        optimize.assert_called_once()
+
+
+class TestSources:
+    def test_the_pass_skips_below_the_due_count_and_runs_at_it(self, store):
+        _grow_to(store, SOURCES_TABLE, _DUE - 1, _upsert_source(store))
+        with mock.patch.object(store_core, "prune_old_versions") as prune:
+            store.optimize_sources()
+        prune.assert_not_called()
+
+        store.upsert_source("one-more.md", "hash", 1)
+        assert _small_fragments(store, SOURCES_TABLE) == _DUE
+        with mock.patch.object(store_core, "prune_old_versions") as prune:
+            store.optimize_sources()
+        prune.assert_called_once()

@@ -616,6 +616,7 @@ class TestEnsureFtsIndex:
         ):
             assert store.bm25_probe("anything") == []
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_second_call_optimizes_instead_of_rebuilding(self, store):
         """Incremental path: once the FTS index exists, ensure_fts_index
         calls table.optimize() rather than rebuilding from scratch. Prevents
@@ -658,6 +659,7 @@ class TestEnsureFtsIndex:
         assert _index_uuids(fresh) == before
         assert fresh.bm25_probe("chunk number 1")
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_optimize_that_drops_index_files_repairs_the_registry(self, store, test_config):
         """An index whose files are gone right after optimize() is rebuilt in the same step.
 
@@ -732,6 +734,7 @@ class TestEnsureFtsIndex:
         store.search([0.5] * cfg.embedding_dim, top_k=1, query_text="anything")
         assert store.health_warnings() == []
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_optimize_failure_keeps_hybrid_ready(self, store):
         """An optimize() crash on an already-built index (a LanceDB encoding
         bug bites large corpora) must not disable hybrid search: the index
@@ -750,6 +753,7 @@ class TestEnsureFtsIndex:
             store.ensure_fts_index()
         assert store._fts_ready is True
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_positional_index_overflow_rebuilds_positionless(self, store):
         """A store whose FTS index was built with positions overflows on every
         optimize(); catching that specific error rebuilds the index positionless
@@ -773,6 +777,7 @@ class TestEnsureFtsIndex:
         )
         assert store._fts_ready is True
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_generic_optimize_failure_does_not_rebuild(self, store, caplog):
         """An unrelated optimize() failure keeps the existing index and does NOT
         pay for a full positionless rebuild it cannot fix. It must also log a
@@ -792,6 +797,7 @@ class TestEnsureFtsIndex:
         rebuild.assert_not_called()
         assert any("optimize()" in r.message for r in caplog.records)
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_positionless_rebuild_covers_the_title_index_too(self, store, test_config):
         """The title index carries the same positional encoding that overflows, so
         a rebuild that skipped it would leave optimize() failing on half the store."""
@@ -810,6 +816,7 @@ class TestEnsureFtsIndex:
         assert [c.args[0] for c in rebuilt] == ["chunk", "title"]
         assert all(c.kwargs["config"].with_position is False for c in rebuilt)
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_positionless_rebuild_failure_leaves_the_old_index_serving(self, store, caplog):
         """The rebuild is remediation, not a dependency: the existing index still
         answers queries, so a failed rebuild warns rather than failing the build."""
@@ -1699,6 +1706,7 @@ class TestEnsureVectorIndex:
         assert store.ensure_vector_index(force=True) is True
         assert _has_vector_index(_readable_registry(store.open_table("chunks"))) is True
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_optimizes_when_index_exists(self, store, test_config):
         test_config.ann_index_threshold = 50
         store.add_chunks(_make_indexable_records(self._INDEXABLE, test_config.embedding_dim))
@@ -1708,6 +1716,7 @@ class TestEnsureVectorIndex:
             assert store.ensure_vector_index() is True
         optimize_spy.assert_called_once()
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_optimize_that_drops_fts_files_repairs_fts_in_the_same_step(self, store, test_config):
         """The vector path optimizes the same chunks table every sync, so a prune
         that drops the FTS files there must repair them in the same step.
@@ -1730,6 +1739,7 @@ class TestEnsureVectorIndex:
         assert _has_fts_index(_readable_registry(store.open_table("chunks")))
         assert store.bm25_probe("chunk")
 
+    @pytest.mark.usefixtures("optimize_due")
     def test_a_missing_fts_directory_leaves_the_vector_index_alone(self, store, test_config):
         """IVF_PQ retrains k-means on a rebuild, so only the FTS index is rebuilt."""
         import math
@@ -4159,12 +4169,13 @@ class TestBatchedSourceUpserts:
 
     def test_optimize_sources_compacts(self, store):
         store.upsert_source("a.md", "h", 1)
+        table = mock.MagicMock()
+        table.stats.return_value = {"fragment_stats": {"num_small_fragments": 20}}
         with (
-            mock.patch.object(store, "open_table", return_value=mock.MagicMock()) as opened,
+            mock.patch.object(store, "open_table", return_value=table),
             mock.patch("lilbee.data.store.core.prune_old_versions") as prune,
         ):
             store.optimize_sources()
-        table = opened.return_value
         prune.assert_called_once_with(table, keep_version=table.version)
 
     def test_optimize_sources_noop_without_table(self, store):
@@ -4173,8 +4184,10 @@ class TestBatchedSourceUpserts:
         opened.assert_called_once()
 
     def test_optimize_sources_survives_failure(self, store):
+        table = mock.MagicMock()
+        table.stats.return_value = {"fragment_stats": {"num_small_fragments": 20}}
         with (
-            mock.patch.object(store, "open_table", return_value=mock.MagicMock()),
+            mock.patch.object(store, "open_table", return_value=table),
             mock.patch(
                 "lilbee.data.store.core.prune_old_versions",
                 side_effect=RuntimeError("compaction failed"),

@@ -72,6 +72,7 @@ def _reopened_rows(store: Store, reader: LanceTable) -> int:
     return fresh.to_arrow().num_rows
 
 
+@pytest.mark.usefixtures("optimize_due")
 class TestChunksTable:
     def test_fts_optimize_keeps_the_version_a_reader_holds(self, store, unwindowed):
         store.add_chunks(_make_records())
@@ -103,6 +104,7 @@ class TestChunksTable:
         assert unwindowed == []
 
 
+@pytest.mark.usefixtures("optimize_due")
 class TestSourcesTable:
     def test_optimize_keeps_the_version_a_reader_holds(self, store, unwindowed):
         for index in range(3):
