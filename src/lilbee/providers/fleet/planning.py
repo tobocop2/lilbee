@@ -1320,9 +1320,9 @@ def _placement_estimate_slots(
     floor for the card-count decision. The launch then fills the placed cards'
     real headroom with as many full-context slots as fit (``_resolve_split_chat_slots``),
     never exceeding what those cards hold, so a larger launch count can't OOM.
-    Vision reserves the count the launch starts, from the same fit; a model that
-    cannot be read runs one slot. *device* is the card a single-card placement lands on,
-    the one its launch sizes against.
+    Vision and an LLM reranker reserve the count the launch starts, from the same fit;
+    a model that cannot be read runs one slot. *device* is the card a single-card
+    placement lands on, the one its launch sizes against.
     """
     if role is WorkerRole.CHAT:
         return _SPLIT_CHAT_SLOTS
@@ -1333,7 +1333,9 @@ def _placement_estimate_slots(
             model_path, ctx, engine=engine, mmproj_path=mmproj_path, device=device
         )
     if role is WorkerRole.RERANK and _rerank_mode_for(meta) is RerankMode.LLM:
-        return LLM_RERANK_CONCURRENCY
+        if model_path is None:
+            return 1
+        return _resolve_llm_rerank_slots(model_path, ctx, engine=engine, device=device)
     return _AUX_SLOTS
 
 
