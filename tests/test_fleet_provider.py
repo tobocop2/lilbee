@@ -10725,6 +10725,162 @@ class TestReportsReadAfterTheLoad:
             raise KeyboardInterrupt
         assert seen == [(True, True)]
 
+    def test_an_interrupt_in_the_ready_stamp_leaves_the_next_request_the_warm(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        real_ready = p._warm_tracker.ready
+        calls: list[None] = []
+
+        def _interrupted_once() -> None:
+            calls.append(None)
+            if len(calls) == 1:
+                raise KeyboardInterrupt
+            real_ready()
+
+        monkeypatch.setattr(p._warm_tracker, "ready", _interrupted_once)
+        with pytest.raises(KeyboardInterrupt), p._lazy_warm_scope():
+            pass
+        assert p._lazy_warm_owner is None
+        assert p._warm_tracker.snapshot() is None
+        assert self._owns_a_fresh_warm(p)
+
+    def test_an_interrupt_in_the_role_check_after_a_failure_leaves_the_next_request_the_warm(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        calls: list[WorkerRole] = []
+
+        def _interrupted_once(role: WorkerRole) -> bool:
+            calls.append(role)
+            if len(calls) == 2:  # the first call is the scope's start; the second is the settle
+                raise KeyboardInterrupt
+            return False
+
+        monkeypatch.setattr(p, "role_ready", _interrupted_once)
+        with pytest.raises(KeyboardInterrupt), p._lazy_warm_scope():
+            raise RuntimeError("the chat failed")
+        assert p._lazy_warm_owner is None
+        assert p._warm_tracker.snapshot() is None
+        assert self._owns_a_fresh_warm(p)
+
+    @pytest.mark.parametrize(
+        ("stamp", "failure"), [("ready", None), ("fail", RuntimeError("the chat failed"))]
+    )
+    def test_the_stamp_is_written_under_the_lock_that_released_the_warm(
+        self, monkeypatch: pytest.MonkeyPatch, stamp: str, failure: Exception | None
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        real = getattr(p._warm_tracker, stamp)
+        seen: list[tuple[bool, bool]] = []
+
+        def _stamp_and_look(*args: str) -> None:
+            seen.append((not self._lock_is_free_to_another_thread(p), p._lazy_warm_owner is None))
+            real(*args)
+
+        monkeypatch.setattr(p._warm_tracker, stamp, _stamp_and_look)
+        monkeypatch.setattr(p, "role_ready", lambda role: False)
+        with contextlib.suppress(RuntimeError), p._lazy_warm_scope():
+            if failure is not None:
+                raise failure
+        assert seen == [(True, True)]
+
+    @staticmethod
+    def _lock_is_free_to_another_thread(p: FleetProvider) -> bool:
+        """True when a second thread can take the provider lock right now."""
+        outcome: list[bool] = []
+
+        def _try_lock() -> None:
+            took = p._lock.acquire(blocking=False)
+            if took:
+                p._lock.release()  # the owner thread releases its own hold
+            outcome.append(took)
+
+        probe = threading.Thread(target=_try_lock)
+        probe.start()
+        probe.join()
+        return outcome[0]
+
+    def test_the_role_check_after_a_failure_runs_without_the_provider_lock(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        free: list[bool] = []
+
+        def _check(role: WorkerRole) -> bool:
+            if p._lazy_warm_owner is not None:  # only the settle step's call, not the start's
+                free.append(self._lock_is_free_to_another_thread(p))
+            return False
+
+        monkeypatch.setattr(p, "role_ready", _check)
+        with pytest.raises(RuntimeError, match="the chat failed"), p._lazy_warm_scope():
+            raise RuntimeError("the chat failed")
+        assert free == [True]
+
+    def test_a_request_that_owns_no_warm_skips_the_role_check_and_raises_its_own_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        calls: list[WorkerRole] = []
+
+        def _check(role: WorkerRole) -> bool:
+            calls.append(role)
+            raise OSError("the engine read failed")
+
+        with p._lazy_warm_scope():
+            assert p._lazy_warm_owner is not None
+            monkeypatch.setattr(p, "role_ready", _check)
+            with pytest.raises(RuntimeError, match="shared"), p._lazy_warm_scope():
+                raise RuntimeError("shared request failed")
+        assert calls == []
+
+    @pytest.mark.parametrize(
+        ("ending", "role_check_calls"),
+        [(None, 0), (KeyboardInterrupt(), 0), (RuntimeError("the chat failed"), 1)],
+        ids=["success", "interrupt", "failure"],
+    )
+    def test_only_the_owner_failure_path_runs_the_role_check(
+        self, monkeypatch: pytest.MonkeyPatch, ending: BaseException | None, role_check_calls: int
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        calls: list[WorkerRole] = []
+        real = p.role_ready
+
+        def _counting(role: WorkerRole) -> bool:
+            calls.append(role)
+            return real(role)
+
+        with contextlib.suppress(KeyboardInterrupt, RuntimeError), p._lazy_warm_scope():
+            monkeypatch.setattr(p, "role_ready", _counting)  # after the scope's own start check
+            if ending is not None:
+                raise ending
+        assert len(calls) == role_check_calls
+
+    def test_a_lazy_warm_with_no_chat_replicas_still_stamps_ready(self) -> None:
+        from lilbee.providers.warm_progress import WarmPhase
+
+        p, _swap = self._cold(self._replica("chat-0"))
+        p._clients.pop(WorkerRole.CHAT, None)
+        with p._lazy_warm_scope():
+            pass
+        snapshot = p._warm_tracker.snapshot()
+        assert snapshot is not None
+        assert snapshot.phase is WarmPhase.READY
+
+    def test_the_replica_reads_run_without_the_provider_lock(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        p, _swap = self._cold(self._replica("chat-0"))
+        free: list[bool] = []
+
+        def _reads(role: WorkerRole, loaded: list[LlamaServerClient]) -> None:
+            free.append(self._lock_is_free_to_another_thread(p))
+
+        monkeypatch.setattr(p, "_read_reports", _reads)
+        with p._lazy_warm_scope():
+            pass
+        assert free == [True]
+
     def test_the_answered_list_ends_with_the_lazy_load(self) -> None:
         p, _swap = self._cold(self._replica("chat-0"))
         p.chat(list(_HELLO_TURN))
