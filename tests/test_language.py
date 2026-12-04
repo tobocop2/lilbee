@@ -34,6 +34,7 @@ SPANISH_LIKE = QueryLanguage(
     known_item_patterns=(re.compile(r"^\s*resume\s+(.+?)[?\s]*$", re.IGNORECASE),),
     follow_up_pattern=re.compile(r"^\s*y\b|\b(?:eso|esa|ese|lo)\b", re.IGNORECASE),
     noun_variants=lambda noun: {noun.strip().lower()},
+    records=ENGLISH.records,
 )
 
 

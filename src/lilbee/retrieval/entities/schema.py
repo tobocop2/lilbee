@@ -33,6 +33,8 @@ class ExtractorKind(Enum):
     REGEX = "regex"
     SPACY = "spacy"
     LLM = "llm"
+    # A multi-field fact: the pattern names its fields and one match is one row.
+    RECORD = "record"
 
 
 class EntityType(BaseModel):
@@ -62,7 +64,15 @@ class EntitySchema(BaseModel):
     types: list[EntityType]
 
     def type_for_noun(self, noun: str) -> EntityType | None:
-        """Resolve a question noun (singular or plural) to a type, if any."""
+        """Resolve a question noun (singular or plural) to a type, if any.
+
+        A noun that names a record ("flights") never resolves to a plain entity
+        type: counting the aircraft is not counting their flights.
+        """
+        from lilbee.retrieval.entities.records import is_builtin_record_noun
+
+        if is_builtin_record_noun(noun):
+            return None
         candidates = noun_variants(noun)
         for entity_type in self.types:
             names = {entity_type.name, entity_type.name.replace("_", " ")}

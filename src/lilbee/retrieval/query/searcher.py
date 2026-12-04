@@ -1587,7 +1587,7 @@ class Searcher:
             return []
         return [memory_to_chunk(memory) for memory in self._memory_facts(question)]
 
-    def _answer_aggregate(self, aggregate: AggregateQuery) -> str:
+    def _answer_aggregate(self, aggregate: AggregateQuery, question: str) -> str:
         """Answer a count-shaped question with an exact full-corpus scan.
 
         Top-k retrieval sees a handful of chunks out of the whole corpus, so
@@ -1607,11 +1607,35 @@ class Searcher:
                 f"{aggregate.term!r}, across {chunk_hits} passages. This counts literal "
                 f"mentions of the phrase, not paraphrases."
             )
+        flights = self._answer_flight_count(aggregate, question)
+        if flights is not None:
+            return flights
         if aggregate.kind in (AggregateKind.DISTINCT_TYPE, AggregateKind.TYPE_ASSOCIATION):
             typed = self._answer_typed_aggregate(aggregate)
             if typed is not None:
                 return typed
         return self._decline_aggregate()
+
+    def _answer_flight_count(self, aggregate: AggregateQuery, question: str) -> str | None:
+        """The exact flight count a question asks for, or ``None`` when it counts something else.
+
+        A flight is a record, never a tail-number entity; the typed entity path
+        below would answer the number of aircraft instead.
+        """
+        from lilbee.retrieval.entities.records import FLIGHT
+        from lilbee.retrieval.query.record_count import (
+            RecordDecline,
+            answer_record_question,
+            decline_message,
+            parse_record_question,
+        )
+
+        parsed = parse_record_question(question, aggregate.noun)
+        if parsed is None:
+            return None
+        if isinstance(parsed, RecordDecline):
+            return decline_message(parsed)
+        return answer_record_question(self._store.entity_records(FLIGHT), parsed)
 
     def _decline_aggregate(self) -> str:
         """The honest no-capability answer, naming what IS countable."""
@@ -1711,7 +1735,7 @@ class Searcher:
         if aggregate is None:
             return None
         log.info("Aggregate route: %s for %r", aggregate.kind.value, question)
-        return self._answer_aggregate(aggregate)
+        return self._answer_aggregate(aggregate, question)
 
     def _llm_classify_aggregate(self, question: str) -> AggregateQuery | None:
         """One short classification call, mapped conservatively to a route.

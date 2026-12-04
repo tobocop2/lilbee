@@ -22,6 +22,7 @@ import regex
 
 from lilbee.core.llm_json import first_json_object, json_reply_format
 from lilbee.providers.base import aux_options
+from lilbee.retrieval.entities.records import record_types, record_value
 from lilbee.retrieval.entities.schema import (
     EntitySchema,
     EntityType,
@@ -45,7 +46,12 @@ INDUCTION_MAX_TOKENS = 4096
 LLM_EXTRACTION_BATCH = 8
 LLM_EXTRACTION_MAX_TOKENS = 800
 
-_CONFIDENCE = {ExtractorKind.REGEX: 1.0, ExtractorKind.SPACY: 0.8, ExtractorKind.LLM: 0.6}
+_CONFIDENCE = {
+    ExtractorKind.REGEX: 1.0,
+    ExtractorKind.RECORD: 1.0,
+    ExtractorKind.SPACY: 0.8,
+    ExtractorKind.LLM: 0.6,
+}
 
 
 @dataclass
@@ -108,6 +114,9 @@ def _pattern_is_usable(entity_type: EntityType) -> bool:
     """
     if entity_type.kind is ExtractorKind.LLM:
         return True
+    if entity_type.kind is ExtractorKind.RECORD:
+        log.warning("Dropping induced type %s: record types are built in", entity_type.name)
+        return False
     if not entity_type.pattern:
         log.warning("Dropping induced type %s: empty pattern", entity_type.name)
         return False
@@ -392,11 +401,54 @@ def extract_entities(
             for offset, found in enumerate(batch_found):
                 per_chunk[start + offset].extend(found)
 
-    return [
+    rows = [
         row
         for record, found in zip(chunks, per_chunk, strict=True)
         for row in _rows_for_chunk(record, found)
     ]
+    found_records = record_types(schema)
+    rows.extend(row for record in chunks for row in _record_rows(record, found_records, timed_out))
+    return rows
+
+
+def _record_rows(
+    record: Mapping[str, Any], types: list[EntityType], timed_out: set[str]
+) -> list[dict]:
+    """One row per record match in a chunk; repeats stay, since each match is a record.
+
+    A flight told twice in one chunk may be two legs, so the per-chunk
+    dedupe of plain entities does not apply. Counting decides what a repeat
+    means.
+    """
+    rows: list[dict] = []
+    for entity_type in types:
+        if entity_type.name in timed_out:
+            continue
+        try:
+            matches = list(
+                _compile_pattern(entity_type.pattern).finditer(
+                    record["chunk"], timeout=_PATTERN_MATCH_TIMEOUT_SECONDS
+                )
+            )
+        except TimeoutError:
+            timed_out.add(entity_type.name)
+            log.warning("Record type %s: its pattern exceeded the match budget", entity_type.name)
+            continue
+        for match in matches:
+            value = record_value(match)
+            if value is not None:
+                rows.append(
+                    {
+                        "entity": match.group(0),
+                        "type": entity_type.name,
+                        "normalized_value": value,
+                        "source": record["source"],
+                        "page": int(record.get("page_start") or 0),
+                        "chunk_index": int(record["chunk_index"]),
+                        "confidence": _CONFIDENCE[entity_type.kind],
+                    }
+                )
+    return rows
 
 
 def _rows_for_chunk(record: Mapping[str, Any], found: list[tuple[EntityType, str]]) -> list[dict]:

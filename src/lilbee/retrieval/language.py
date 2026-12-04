@@ -11,7 +11,37 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class RecordLanguage:
+    """The language-specific shapes of a record count question and of a record's dates.
+
+    A record is a multi-field fact (a flight: date, aircraft, route). The same
+    date shapes find a record's date in a document and a date filter in a
+    question, so both live here.
+    """
+
+    # Month names in calendar order; a month group of a date pattern is a name or a number.
+    month_names: tuple[str, ...]
+    # An embeddable regex (no named groups) for one full calendar date.
+    date_fragment: str
+    # Date shapes, most specific first, with the named groups year, month and day.
+    date_patterns: tuple[re.Pattern[str], ...]
+    # "between D1 and D2": an inclusive range, with the groups start and end.
+    range_pattern: re.Pattern[str]
+    # The first word after "how many [distinct]" is the thing counted.
+    counted_word_pattern: re.Pattern[str]
+    # A verb of flying: it turns "times" and "aircraft" into counts of flights.
+    flight_verb_pattern: re.Pattern[str]
+    # "each X" / "per X" names the group of a per-group count.
+    group_pattern: re.Pattern[str]
+    # Words just before an airport code that say it is the origin or the destination.
+    origin_cue_pattern: re.Pattern[str]
+    destination_cue_pattern: re.Pattern[str]
+    # A time filter this pack cannot apply ("last month", "since", "before").
+    unparsed_filter_pattern: re.Pattern[str]
 
 
 @dataclass(frozen=True)
@@ -50,6 +80,8 @@ class QueryLanguage:
     # Spelling variants of a noun phrase (singular/plural) for entity-type
     # matching; morphology is the most language-specific piece of all.
     noun_variants: Callable[[str], set[str]]
+    # Optional so a pack written before records existed still builds.
+    records: RecordLanguage = field(default_factory=lambda: ENGLISH_RECORDS)
 
 
 # Plural forms the suffix rules below can't produce, mapped both ways.
@@ -103,6 +135,54 @@ _EN_CORPUS_NOUNS = (
 )
 # "how many of these books ...", "how many of the stories ...".
 _EN_OF_THESE = r"(?:of\s+(?:these|those|the|my|our)\s+)?"
+
+_EN_MONTHS = (
+    "january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december",
+)  # fmt: skip
+_EN_MONTH_ALTERNATION = "|".join(_EN_MONTHS)
+_EN_ORDINAL = r"(?:st|nd|rd|th)?"
+_EN_DATE_SHAPES = (
+    r"\b(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})\b",
+    rf"\b(?P<day>\d{{1,2}}){_EN_ORDINAL}\s+(?P<month>{_EN_MONTH_ALTERNATION}),?\s+(?P<year>\d{{4}})\b",
+    rf"\b(?P<month>{_EN_MONTH_ALTERNATION})\s+(?P<day>\d{{1,2}}){_EN_ORDINAL},?\s+(?P<year>\d{{4}})\b",
+    rf"\b(?P<month>{_EN_MONTH_ALTERNATION}),?\s+(?P<year>\d{{4}})\b",
+    rf"\b(?P<day>\d{{1,2}}){_EN_ORDINAL}\s+(?P<month>{_EN_MONTH_ALTERNATION})\b",
+    rf"\b(?P<month>{_EN_MONTH_ALTERNATION})\s+(?P<day>\d{{1,2}}){_EN_ORDINAL}\b",
+    rf"\b(?:in|during|of)\s+(?P<month>{_EN_MONTH_ALTERNATION})\b",
+    r"\b(?P<year>(?:19|20)\d{2})\b",
+)
+
+ENGLISH_RECORDS: RecordLanguage = RecordLanguage(
+    month_names=_EN_MONTHS,
+    date_fragment=(
+        r"(?i:\b(?:\d{4}-\d{2}-\d{2}"
+        rf"|\d{{1,2}}{_EN_ORDINAL}\s+(?:{_EN_MONTH_ALTERNATION}),?\s+\d{{4}}"
+        rf"|(?:{_EN_MONTH_ALTERNATION})\s+\d{{1,2}}{_EN_ORDINAL},?\s+\d{{4}})\b)"
+    ),
+    date_patterns=tuple(re.compile(shape, re.IGNORECASE) for shape in _EN_DATE_SHAPES),
+    range_pattern=re.compile(
+        r"\bbetween\s+(?P<start>.+?)\s+and\s+(?P<end>.+?)[?.!\s]*$", re.IGNORECASE
+    ),
+    counted_word_pattern=re.compile(
+        r"^\s*(?:roughly\s+|approximately\s+|about\s+)?how\s+many\s+"
+        r"(?:(?:distinct|unique|different)\s+)?(\w+)",
+        re.IGNORECASE,
+    ),
+    flight_verb_pattern=re.compile(r"\b(?:fly|flies|flew|flown|flying)\b", re.IGNORECASE),
+    group_pattern=re.compile(r"\b(?:each|per|every)\s+(\w+)", re.IGNORECASE),
+    origin_cue_pattern=re.compile(
+        r"\b(?:from|departed(?:\s+from)?|departing(?:\s+from)?|left|leaving)\s*$", re.IGNORECASE
+    ),
+    destination_cue_pattern=re.compile(
+        r"\b(?:to|into|(?:landed|landing|arrived|arriving)(?:\s+(?:at|in))?)\s*$", re.IGNORECASE
+    ),
+    unparsed_filter_pattern=re.compile(
+        r"\b(?:before|after|since|until|till|during|within|yesterday|today"
+        r"|(?:last|past|this|next|previous)\s+(?:day|week|month|quarter|year)s?|weeks?|quarter)\b",
+        re.IGNORECASE,
+    ),
+)
 
 ENGLISH = QueryLanguage(
     code="en",
@@ -166,6 +246,7 @@ ENGLISH = QueryLanguage(
         re.IGNORECASE,
     ),
     noun_variants=_english_noun_variants,
+    records=ENGLISH_RECORDS,
 )
 
 _PACKS = {ENGLISH.code: ENGLISH}

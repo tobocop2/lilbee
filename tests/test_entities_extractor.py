@@ -327,7 +327,12 @@ class TestExtractEntities:
         stub.finditer.side_effect = TimeoutError("regex timed out")
 
         stats = ExtractionStats()
-        with mock.patch.object(extractor_mod, "_compile_pattern", lambda pattern: stub):
+        real_compile = extractor_mod._compile_pattern
+
+        def only_runaway(pattern):
+            return stub if pattern == r"(a+)+b" else real_compile(pattern)
+
+        with mock.patch.object(extractor_mod, "_compile_pattern", only_runaway):
             extract_entities([_chunk("aaaa")], EntitySchema(types=[runaway]), stats=stats)
             extract_entities([_chunk("aaaa")], EntitySchema(types=[runaway]), stats=stats)
         assert stats.timed_out_types == {"runaway"}

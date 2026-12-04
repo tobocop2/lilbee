@@ -3015,6 +3015,28 @@ class Store:
                     values.add(v)
         return mentions, len(values)
 
+    def entity_records(self, entity_type: str) -> list[tuple[str, str, int]]:
+        """Every row of one record type as ``(normalized value, source id, chunk index)``.
+
+        Repeats stay: a record counted twice in a chunk is two rows, and the
+        source and chunk tell a flight told in two documents from two legs.
+        """
+        table = self.open_table(ENTITIES_TABLE)
+        if table is None:
+            return []
+        found: list[tuple[str, str, int]] = []
+        arrow = table.to_arrow().select(["type", "normalized_value", _SOURCE_ID, _CHUNK_INDEX])
+        for batch in arrow.to_batches(max_chunksize=_TERM_SCAN_BATCH_ROWS):
+            rows = zip(
+                batch.column("type").to_pylist(),
+                batch.column("normalized_value").to_pylist(),
+                batch.column(_SOURCE_ID).to_pylist(),
+                batch.column(_CHUNK_INDEX).to_pylist(),
+                strict=True,
+            )
+            found.extend((v, src, idx) for t_, v, src, idx in rows if t_ == entity_type)
+        return found
+
     def entity_association_counts(self, counted: str, grouped_by: str) -> dict[str, int]:
         """Distinct *counted*-type values co-occurring with each *grouped_by* value.
 
