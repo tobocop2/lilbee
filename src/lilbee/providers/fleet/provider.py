@@ -3498,11 +3498,12 @@ class FleetProvider:
         thread.start()
         self._warm_thread = thread
 
-    @staticmethod
-    def _run_after(previous: threading.Thread | None, target: Callable[[], None]) -> None:
-        """Run *target* once *previous* ends."""
+    def _run_after(self, previous: threading.Thread | None, target: Callable[[], None]) -> None:
+        """Run *target* once *previous* ends, unless shutdown latched while it waited."""
         if previous is not None:
             previous.join()
+        if self._shut_down:
+            return
         target()
 
     def _roles_ready(self) -> bool:

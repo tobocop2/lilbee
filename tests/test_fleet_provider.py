@@ -1177,6 +1177,107 @@ def test_a_reload_warm_waits_for_the_boot_warm(monkeypatch) -> None:
     assert order == ["boot", "reload"]
 
 
+@pytest.mark.timeout(10)
+def test_a_shutdown_between_the_two_lock_holds_of_a_warm_request_starts_no_thread(
+    monkeypatch,
+) -> None:
+    """A shutdown that lands after the first lock hold and before the second starts no warm."""
+    kicked = _stub_warm_thread(monkeypatch)
+    p = FleetProvider()
+    p._swaps = {WorkerRole.CHAT: MagicMock()}
+
+    def ready_after_shutdown_lands() -> bool:
+        with p._lock:
+            p._shut_down = True
+        return False
+
+    monkeypatch.setattr(p, "_roles_ready", ready_after_shutdown_lands)
+
+    p.warm_up_pool()
+
+    assert kicked == []
+    assert p._warm_thread is None
+    assert not p._warming
+
+
+@pytest.mark.timeout(10)
+def test_several_warm_requests_while_shutdown_lands_start_no_thread(monkeypatch) -> None:
+    """Every concurrent warm request sees the shutdown that lands between its two lock holds."""
+    real_thread = threading.Thread
+    kicked = _stub_warm_thread(monkeypatch)
+    p = FleetProvider()
+    p._swaps = {WorkerRole.CHAT: MagicMock()}
+    requesters = 6
+    first_hold_done = threading.Barrier(requesters)
+
+    def ready_after_shutdown_lands() -> bool:
+        first_hold_done.wait(timeout=5.0)
+        with p._lock:
+            p._shut_down = True
+        return False
+
+    monkeypatch.setattr(p, "_roles_ready", ready_after_shutdown_lands)
+    threads = [real_thread(target=p.warm_up_pool) for _ in range(requesters)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert not any(t.is_alive() for t in threads)
+    assert kicked == []
+    assert p._warm_thread is None
+
+
+@pytest.mark.timeout(10)
+def test_a_warm_thread_that_fails_to_start_leaves_no_handle_for_shutdown(monkeypatch) -> None:
+    """The handle is stored after start succeeds, so shutdown never joins an unstarted thread."""
+    real_thread = threading.Thread
+
+    class FailingThread(real_thread):  # type: ignore[misc]
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(prov_mod.threading, "Thread", FailingThread)
+    p = FleetProvider()
+    monkeypatch.setattr(p, "_release_engines", lambda: None)
+
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        p._preload_restarted([WorkerRole.CHAT])
+    assert p._warm_thread is None
+
+    p._shutdown_swap()
+
+
+@pytest.mark.timeout(10)
+def test_a_warm_queued_behind_a_slow_warm_does_not_run_after_shutdown(monkeypatch) -> None:
+    """A reload warm that waited out a shutdown ends without running its target."""
+    monkeypatch.setattr(prov_mod, "_SHUTDOWN_WORK_WAIT_S", 0.1)
+    p = FleetProvider()
+    boot_started = threading.Event()
+    release_boot = threading.Event()
+    ran: list[str] = []
+
+    def boot_warm() -> None:
+        boot_started.set()
+        release_boot.wait(timeout=5.0)
+
+    monkeypatch.setattr(p, "_warm_up_blocking", boot_warm)
+    monkeypatch.setattr(p, "_preload_roles", lambda roles: ran.append("reload"))
+    monkeypatch.setattr(p, "_release_engines", lambda: None)
+    p.warm_up_pool()
+    assert boot_started.wait(timeout=5.0)
+    p._preload_restarted([WorkerRole.CHAT])
+    queued = p._warm_thread
+    assert queued is not None
+
+    p._shutdown_swap()
+    release_boot.set()
+    queued.join(timeout=5.0)
+
+    assert not queued.is_alive()
+    assert ran == []
+
+
 def test_a_shutdown_stops_the_engines_before_it_waits_for_the_warm(monkeypatch, caplog) -> None:
     """A blocking warm read ends when its engine stops, so the engines stop before the join."""
     bound_s = 5.0
