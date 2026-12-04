@@ -15,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from lilbee.catalog import runnable
-from lilbee.catalog.download import RetryCallback, disk_shortfall, download_url, url_filename
+from lilbee.catalog.download import RetryCallback, download_url, pack_shortfall
 from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
@@ -34,6 +34,7 @@ from lilbee.providers.fleet.engine_store import (
     discard_build,
     engines_root,
     file_digest,
+    partial_folder,
     require_pinned_digest,
 )
 from lilbee.providers.fleet.first_use import RefusedInstalls
@@ -215,6 +216,7 @@ def _unpack(asset: RouterAsset, archive: Path, stage: Path) -> None:
 def _fetch(
     asset: RouterAsset,
     stage: Path,
+    held: Path,
     on_progress: ProgressCallback | None,
     on_retry: RetryCallback | None,
     cancel: CancelSignal | None,
@@ -228,12 +230,12 @@ def _fetch(
         private = stage / pack.name
         return private, copy_with_digest(pack, private), pack
     url = f"{_RELEASE_URL}{ROUTER_VERSION}/{asset.filename}"
-    shortfall = disk_shortfall(stage, url_filename(url), asset.size)
+    shortfall = pack_shortfall(held, url, asset.size)
     if shortfall is not None:
         raise EngineDiskError(shortfall)
     try:
         downloaded = download_url(
-            url, stage, asset.size, on_progress=on_progress, on_retry=on_retry, cancel=cancel
+            url, held, asset.size, on_progress=on_progress, on_retry=on_retry, cancel=cancel
         )
     except (OSError, RuntimeError) as exc:
         raise RouterDownloadError(
@@ -241,6 +243,14 @@ def _fetch(
             f"Copy {asset.filename} into {pack.parent} and run the install again."
         ) from exc
     return downloaded, file_digest(downloaded), None
+
+
+def _discard(folder: Path, label: str) -> None:
+    """Delete a folder of the install; a failure is logged so the install's own error is raised."""
+    try:
+        delete_tree(folder)
+    except OSError:
+        log.warning("The %s folder %s stays after the install.", label, folder, exc_info=True)
 
 
 def install_router(
@@ -254,7 +264,7 @@ def install_router(
     A copy of the archive in the packs folder is used with no download. The archive is copied
     into the stage folder, hashed as it is copied, and read only from that copy.
     """
-    _, asset = router_asset(runnable.session_host())
+    cell, asset = router_asset(runnable.session_host())
     root = _root()
     with file_lock(root / LOCK_DIR / ROUTER_DIRNAME, _INSTALL_LOCK_S):
         found = installed_router()
@@ -264,20 +274,20 @@ def install_router(
         stage = final.parent / f"{STAGE_PREFIX}{uuid.uuid4().hex}"
         stage.mkdir(parents=True)
         try:
-            archive, digest, source = _fetch(asset, stage, on_progress, on_retry, cancel)
-            _check_digest(asset, digest, source)
-            _unpack(asset, archive, stage)
-            archive.unlink()
+            with partial_folder(root, f"router-{cell}", asset.sha256) as held:
+                archive, digest, source = _fetch(asset, stage, held, on_progress, on_retry, cancel)
+                try:
+                    _check_digest(asset, digest, source)
+                    _unpack(asset, archive, stage)
+                finally:
+                    _discard(held, "partial download")
+            archive.unlink(missing_ok=True)
             make_in_use_file(stage)
             if os.path.lexists(final):
                 discard_build(final, _INSTALL_AGAIN)
             replace_past_sharing_refusal(stage, final)
         finally:
-            try:
-                delete_tree(stage)
-            except OSError:
-                # The step's own error is the one the caller needs; the stage is a leftover.
-                log.warning("The stage folder %s stays after the install.", stage, exc_info=True)
+            _discard(stage, "stage")
     _refusals.forget(_refusal_key())
     return final / asset.binary
 

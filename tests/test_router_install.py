@@ -95,6 +95,14 @@ def _asset(path: Path, kind: ArchiveKind, binary: str) -> RouterAsset:
     )
 
 
+def _place(archive: Path, dest: Path) -> Path:
+    """Put a copy of *archive* in *dest*, as a finished download does."""
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / archive.name
+    target.write_bytes(archive.read_bytes())
+    return target
+
+
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     snapshot = cfg.model_copy()
@@ -126,10 +134,7 @@ def release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     def fake(url: str, dest: Path, size: int, **_signals: Any) -> Path:
         calls.append(url)
-        dest.mkdir(parents=True, exist_ok=True)
-        target = dest / archive.name
-        target.write_bytes(archive.read_bytes())
-        return target
+        return _place(archive, dest)
 
     monkeypatch.setattr(router_install, "download_url", fake)
     return calls
@@ -562,7 +567,7 @@ class TestInstall:
             fetching.append((size, signals))
             return fixture_download(url, dest, size)
 
-        monkeypatch.setattr(router_install, "disk_shortfall", shortfall)
+        monkeypatch.setattr("lilbee.catalog.download.disk_shortfall", shortfall)
         monkeypatch.setattr(router_install, "download_url", download)
 
         def progress(_done: int, _total: int) -> None:
@@ -638,9 +643,7 @@ class TestInstall:
         monkeypatch.setattr(
             router_install,
             "download_url",
-            lambda url, dest, size, **_s: (
-                (dest / "odd.tar.gz").write_bytes(archive.read_bytes()) and dest / "odd.tar.gz"
-            ),
+            lambda url, dest, size, **_s: _place(archive, dest),
         )
         with pytest.raises(RouterArchiveError, match=message):
             install_router()
@@ -762,7 +765,9 @@ class TestInstall:
     def test_a_disk_too_small_is_refused_before_the_download(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(router_install, "disk_shortfall", lambda *_a: "Not enough disk space.")
+        monkeypatch.setattr(
+            "lilbee.catalog.download.disk_shortfall", lambda *_a: "Not enough disk space."
+        )
         with pytest.raises(EngineDiskError, match="Not enough disk space"):
             install_router()
         assert release == []
