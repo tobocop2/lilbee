@@ -1,4 +1,4 @@
-"""Rename a file into place, riding out the sharing refusal Windows gives while a reader holds it."""
+"""Rename a file into place, riding out the Windows sharing refusal a reader causes."""
 
 from __future__ import annotations
 

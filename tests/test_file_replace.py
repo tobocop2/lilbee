@@ -161,9 +161,7 @@ class TestSites:
         assert (blobs / digest).read_bytes() == b"GGUF\x00\x00"
         assert len(refused_twice) == REFUSALS + 1
 
-    def test_the_wiki_page_archive_on_prune(
-        self, tmp_path: Path, refused_twice: list[int]
-    ) -> None:
+    def test_the_wiki_page_archive_on_prune(self, tmp_path: Path, refused_twice: list[int]) -> None:
         from lilbee.wiki.prune import _archive_page
 
         page = tmp_path / "wiki" / "summaries" / "doc.md"
