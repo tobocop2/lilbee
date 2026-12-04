@@ -647,9 +647,7 @@ def _lazy_build(monkeypatch, listed: list[str]):
 
 
 @pytest.mark.parametrize("size", [(80, 24), (160, 40)])
-async def test_the_bar_repaints_search_ready_when_the_services_are_built(
-    monkeypatch, size
-) -> None:
+async def test_the_bar_repaints_search_ready_when_the_services_are_built(monkeypatch, size) -> None:
     """A remote embedder reads not ready with no container, then ready once one is built."""
     from lilbee.app import services as services_mod
     from lilbee.cli.tui import messages as msg

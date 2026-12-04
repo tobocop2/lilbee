@@ -458,11 +458,7 @@ def get_services() -> Services:
             services.provider.shutdown()
             services.store.close()
             raise ServicesStoppingError
-        for on_built in list(_state.built_watchers):
-            try:
-                on_built()
-            except Exception:
-                log.exception("a services-built watcher failed")
+        _notify_built_watchers()
         # Eager start is the default: pay the spawn cost per role server at TUI mount
         # so the first user action lands on a warm fleet. Roles whose model is unset
         # are skipped, so a setup with only chat + embed never spawns rerank or
@@ -493,6 +489,15 @@ def watch_pool(
         current = _state.singleton
         if current is not None:
             current.add_pool_listener(on_spawning=on_spawning, on_spawned=on_spawned)
+
+
+def _notify_built_watchers() -> None:
+    """Run each built watcher; one that raises is logged and the rest still run."""
+    for on_built in list(_state.built_watchers):
+        try:
+            on_built()
+        except Exception:
+            log.exception("a services-built watcher failed")
 
 
 def watch_built(on_built: Callable[[], None]) -> None:
