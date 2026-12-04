@@ -47,6 +47,13 @@ def fail(message: str) -> NoReturn:
     raise typer.Exit(1)
 
 
+def fail_json_or_raise(exc: Exception) -> NoReturn:
+    """Under --json, print *exc* as the command's one JSON error and exit 1; else re-raise it."""
+    if not cfg.json_mode:
+        raise exc
+    fail(str(exc))
+
+
 def line(text: str, style: str | None = None) -> None:
     """Print one line of plain text, soft-wrapped."""
     console.print(Text(text, style=style or ""), soft_wrap=True)

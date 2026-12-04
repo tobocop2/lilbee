@@ -10687,3 +10687,99 @@ class TestPartlyReadCliOutput:
         else:
             assert "Partly read: 1" in result.output
             assert "Could not read page 2 of scan.pdf: OCR failed." in result.output
+
+
+_Site = tuple[contextlib.AbstractContextManager[object], list[str]]
+
+
+def _sync_site(failure: BaseException) -> _Site:
+    return (
+        mock.patch(
+            "lilbee.cli.commands.ingest_sync.run_sync_with_signal_cancel", side_effect=failure
+        ),
+        ["sync"],
+    )
+
+
+def _rebuild_site(failure: BaseException) -> _Site:
+    return (
+        mock.patch(
+            "lilbee.cli.commands.ingest_sync.run_sync_with_signal_cancel", side_effect=failure
+        ),
+        ["rebuild"],
+    )
+
+
+def _chat_model_site(failure: BaseException) -> _Site:
+    return (
+        mock.patch("lilbee.modelhub.models.ensure_chat_model", side_effect=failure),
+        ["ask", "--no-sync", "oil capacity?"],
+    )
+
+
+def _embedder_site(failure: BaseException) -> _Site:
+    return (
+        mock.patch.object(svc_mod.get_services().embedder, "validate_model", side_effect=failure),
+        ["ask", "--no-sync", "oil capacity?"],
+    )
+
+
+def _answer_site(failure: BaseException) -> _Site:
+    searcher = svc_mod.get_services().searcher
+    stack = contextlib.ExitStack()
+    stack.enter_context(mock.patch.object(searcher, "ask_raw", side_effect=failure))
+    stack.enter_context(mock.patch.object(searcher, "ask_stream", side_effect=failure))
+    return stack, ["ask", "--no-sync", "oil capacity?"]
+
+
+_JSON_ERROR_SITES = pytest.mark.parametrize(
+    "site",
+    [_sync_site, _rebuild_site, _chat_model_site, _embedder_site, _answer_site],
+    ids=["sync", "rebuild", "chat-model-check", "embedder-check", "answer"],
+)
+
+
+class TestJsonErrorOnOsAndValueErrors:
+    """Under --json, an OSError or ValueError from a step is the one JSON error object."""
+
+    @_JSON_ERROR_SITES
+    @pytest.mark.parametrize("kind", ["os-error", "value-error", "lock-timeout"])
+    def test_json_prints_one_error_object_and_exits_1(self, isolated_env, site, kind):
+        from lilbee.runtime.lock import LockTimeoutError
+
+        failure = {
+            "os-error": OSError("disk full"),
+            "value-error": ValueError("bad state"),
+            "lock-timeout": LockTimeoutError("lock busy"),
+        }[kind]
+        patcher, args = site(failure)
+        with patcher:
+            result = runner.invoke(app, ["--json", *args])
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert json.loads(result.stdout) == {"error": str(failure)}
+
+    @_JSON_ERROR_SITES
+    @pytest.mark.parametrize(
+        "failure",
+        [OSError("disk full"), ValueError("bad state")],
+        ids=["os-error", "value-error"],
+    )
+    def test_text_mode_lets_the_error_escape(self, isolated_env, site, failure):
+        patcher, args = site(failure)
+        with patcher:
+            result = runner.invoke(app, args)
+
+        assert result.exception is failure
+        assert result.stdout == ""
+
+    @_JSON_ERROR_SITES
+    def test_json_lets_a_key_error_escape(self, isolated_env, site):
+        bug = KeyError("bug")
+        patcher, args = site(bug)
+        with patcher:
+            result = runner.invoke(app, ["--json", *args])
+
+        assert result.exception is bug
+        assert result.stdout == ""
