@@ -28,7 +28,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.test_cli_second_ctrl_c import _ENTRY, _argv
+import tests._suite_data_root  # noqa: F401  # the tests package needs it before lilbee loads
+from tests.test_cli_second_ctrl_c import _ENTRY, _argv  # noqa: E402
 
 _HERE = Path(__file__).resolve().parent
 _EVENT_WAIT_S = 5.0
