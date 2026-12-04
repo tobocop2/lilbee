@@ -148,6 +148,7 @@ def mock_svc():
     store.source_summary.return_value = SourceSummary(0, 0, {}, [])
     store.partly_read_sources.return_value = ({}, 0)
     store.get_sources.side_effect = lambda: list(index.sources.values())
+    store.iter_source_records.side_effect = lambda: iter([list(index.sources.values())])
     store.iter_source_heads.side_effect = lambda: iter(
         [{"filename": name} for name in list(index.sources)]
     )
@@ -3653,6 +3654,212 @@ class TestScanProgress:
             for _ in range(50):
                 progress.tick(matched=True)
         assert not any("Scanning for files" in r.getMessage() for r in caplog.records)
+
+
+class TestCorpusHasChanges:
+    """The fan-out gate asks whether any file would be ingested, and stops at the first."""
+
+    @staticmethod
+    def _synced(mock_svc, *files):
+        from lilbee.data.ingest import file_hash
+
+        for f in files:
+            f.write_text(f"body of {f.name}", encoding="utf-8")
+            mock_svc.store.upsert_source(f.name, file_hash(f), 1, source_type="document")
+
+    def test_an_empty_corpus_has_no_changes(self, isolated_env):
+        from lilbee.data.ingest import pipeline
+
+        assert pipeline._corpus_has_changes(None) is False
+
+    def test_a_corpus_in_step_with_the_index_has_no_changes(self, isolated_env, mock_svc):
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md", isolated_env / "b.md")
+        assert pipeline._corpus_has_changes(None) is False
+
+    def test_a_new_file_is_a_change(self, isolated_env, mock_svc):
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md")
+        (isolated_env / "new.md").write_text("brand new", encoding="utf-8")
+        assert pipeline._corpus_has_changes(None) is True
+
+    def test_an_edited_file_is_a_change(self, isolated_env, mock_svc):
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md")
+        (isolated_env / "a.md").write_text("edited", encoding="utf-8")
+        assert pipeline._corpus_has_changes(None) is True
+
+    def test_a_vanished_file_is_not_a_change(self, isolated_env, mock_svc):
+        from lilbee.data.ingest import pipeline
+
+        mock_svc.store.upsert_source("gone.md", "deadbeef", 1, source_type="document")
+        assert pipeline._corpus_has_changes(None) is False
+
+    @staticmethod
+    def _batches_read(pipeline, monkeypatch, mock_svc, *batches):
+        """Serve the index in *batches* of names; return the names each classify pass saw."""
+        seen = []
+        real = pipeline._classify_changes
+        rows = {r["filename"]: r for r in mock_svc.store.get_sources()}
+        monkeypatch.setattr(
+            mock_svc.store,
+            "iter_source_records",
+            lambda: iter([[rows[name] for name in batch] for batch in batches]),
+        )
+
+        def spy(items, *args, **kwargs):
+            seen.append([name for name, _path in items])
+            return real(items, *args, **kwargs)
+
+        monkeypatch.setattr(pipeline, "_classify_changes", spy)
+        return seen
+
+    def test_it_stops_at_the_first_batch_with_a_change(self, isolated_env, mock_svc, monkeypatch):
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md", isolated_env / "b.md")
+        (isolated_env / "a.md").write_text("edited", encoding="utf-8")
+        (isolated_env / "new.md").write_text("brand new", encoding="utf-8")
+        seen = self._batches_read(pipeline, monkeypatch, mock_svc, ["a.md"], ["b.md"])
+        assert pipeline._corpus_has_changes(None) is True
+        assert seen == [["a.md"]]
+
+    def test_a_corpus_with_no_change_is_read_to_the_end(self, isolated_env, mock_svc, monkeypatch):
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md", isolated_env / "b.md")
+        seen = self._batches_read(pipeline, monkeypatch, mock_svc, ["a.md"], ["b.md"])
+        assert pipeline._corpus_has_changes(None) is False
+        assert seen == [["a.md"], ["b.md"]]
+
+    def test_a_new_file_is_found_after_every_indexed_batch(
+        self, isolated_env, mock_svc, monkeypatch
+    ):
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md")
+        (isolated_env / "new.md").write_text("brand new", encoding="utf-8")
+        seen = self._batches_read(pipeline, monkeypatch, mock_svc, ["a.md"])
+        assert pipeline._corpus_has_changes(None) is True
+        assert seen == [["a.md"], ["new.md"]]
+
+    def test_a_cancelled_probe_finds_no_change(self, isolated_env, mock_svc):
+        import threading
+
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md")
+        (isolated_env / "new.md").write_text("brand new", encoding="utf-8")
+        cancel = threading.Event()
+        cancel.set()
+        assert pipeline._corpus_has_changes(cancel) is False
+
+    def test_a_held_out_file_that_is_unchanged_is_not_a_change(self, isolated_env, mock_svc):
+        from lilbee.data.ingest import file_hash, pipeline
+
+        failing = isolated_env / "failing.md"
+        failing.write_text("text that fails to ingest", encoding="utf-8")
+        record = HeldRecord(HeldOut.FAILED, file_hash(failing), "no text extracted")
+        mock_svc.store.hold_failed({"failing.md": record})
+        assert pipeline._corpus_has_changes(None) is False
+        failing.write_text("text that was edited after the failure", encoding="utf-8")
+        assert pipeline._corpus_has_changes(None) is True
+
+    def test_a_crawled_page_with_a_new_title_is_a_change(self, isolated_env, mock_svc):
+        from lilbee.core.web_names import WEB_PREFIX
+        from lilbee.data.ingest import file_hash, pipeline
+
+        page = isolated_env / f"{WEB_PREFIX}page.md"
+        page.parent.mkdir(parents=True)
+        page.write_text("a crawled page", encoding="utf-8")
+        mock_svc.store.upsert_source(
+            f"{WEB_PREFIX}page.md", file_hash(page), 1, source_type="document"
+        )
+        mock_svc.store.crawl_pages.titles.return_value = {}
+        assert pipeline._corpus_has_changes(None) is False
+        mock_svc.store.crawl_pages.titles.return_value = {f"{WEB_PREFIX}page.md": "New title"}
+        assert pipeline._corpus_has_changes(None) is True
+
+    def test_a_cancel_stops_the_check_at_the_next_batch(self, isolated_env, mock_svc, monkeypatch):
+        import threading
+
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md", isolated_env / "b.md")
+        (isolated_env / "b.md").write_text("edited after the sync", encoding="utf-8")
+        cancel = threading.Event()
+        seen = self._batches_read(pipeline, monkeypatch, mock_svc, ["a.md"], ["b.md"])
+        real = pipeline._classify_changes
+
+        def cancelling(items, *args, **kwargs):
+            cancel.set()
+            return real(items, *args, **kwargs)
+
+        monkeypatch.setattr(pipeline, "_classify_changes", cancelling)
+        assert pipeline._corpus_has_changes(cancel) is False
+        assert seen == [["a.md"]]
+
+    def test_a_cancel_stops_the_hashing_inside_a_batch(self, isolated_env, mock_svc, monkeypatch):
+        import threading
+
+        from lilbee.data.ingest import pipeline
+
+        names = [f"{letter}.md" for letter in "abcde"]
+        self._synced(mock_svc, *[isolated_env / name for name in names])
+        for name in names:
+            (isolated_env / name).write_text("edited after the sync", encoding="utf-8")
+        monkeypatch.setattr(pipeline, "_plan_workers", lambda: 1)
+        cancel = threading.Event()
+        hashed = []
+        real = pipeline._classify_file_change
+
+        def counting(name, *args, **kwargs):
+            hashed.append(name)
+            if len(hashed) == 2:
+                cancel.set()
+            return real(name, *args, **kwargs)
+
+        monkeypatch.setattr(pipeline, "_classify_file_change", counting)
+        pipeline._corpus_has_changes(cancel)
+        assert len(hashed) == 2
+        assert len(hashed) < len(names)
+
+    def test_a_cancel_after_the_last_batch_skips_the_new_files(
+        self, isolated_env, mock_svc, monkeypatch
+    ):
+        import threading
+
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md")
+        (isolated_env / "new.md").write_text("brand new", encoding="utf-8")
+        cancel = threading.Event()
+        seen = self._batches_read(pipeline, monkeypatch, mock_svc, ["a.md"])
+        real = pipeline._classify_changes
+
+        def cancelling(items, *args, **kwargs):
+            cancel.set()
+            return real(items, *args, **kwargs)
+
+        monkeypatch.setattr(pipeline, "_classify_changes", cancelling)
+        assert pipeline._corpus_has_changes(cancel) is False
+        assert seen == [["a.md"]]
+
+    def test_the_progress_lines_count_the_whole_corpus(
+        self, isolated_env, mock_svc, monkeypatch, caplog
+    ):
+        from lilbee.data.ingest import pipeline
+
+        self._synced(mock_svc, isolated_env / "a.md", isolated_env / "b.md", isolated_env / "c.md")
+        monkeypatch.setattr(pipeline, "_PLAN_LOG_INTERVAL_S", 0.0)
+        self._batches_read(pipeline, monkeypatch, mock_svc, ["a.md"], ["b.md"], ["c.md"])
+        with caplog.at_level("WARNING", logger=pipeline.log.name):
+            assert pipeline._corpus_has_changes(None) is False
+        examined = [r.getMessage().split()[2] for r in caplog.records if "Planning" in r.message]
+        assert examined == ["1/3", "2/3", "3/3"]
 
 
 class TestDetectPending:

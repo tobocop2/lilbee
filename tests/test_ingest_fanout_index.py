@@ -157,6 +157,8 @@ class TestWhereTheWorkIs:
             "missing_sources",
             lambda self, names: real_missing(self, asked.append(sorted(names)) or asked[-1]),
         )
+        # A sync with nothing to ingest starts no workers, so one edited file gives them work.
+        library.write("note0.txt", "note 0 is edited, so the sync has a file to ingest.")
         await library.sync()
         # Each worker reads its slice once, for the plan, and asks for names alone at the end.
         assert len(sliced) == 2
@@ -1275,6 +1277,8 @@ class TestTheWikiIndex:
             listed_before.append(self._listed(library))
             with monkeypatch.context() as patch:
                 self._refuse_rst(patch)
+                # A sync with nothing to ingest starts no workers, so one edit gives them work.
+                library.write("note0.txt", "note 0 is edited, so the sync has files to ingest.")
                 if library.processes == 1:
                     await library.sync()
                 elif ending == "a_worker_fails":
@@ -1814,9 +1818,9 @@ class TestTheWikiIndex:
     ):
         """The first sync says what stands between its files and the wiki; the next ones do not.
 
-        Every logger is heard. A fan-out says at each sync that it starts its
-        workers. A record that cannot be read is reported by the one sync that
-        finds it.
+        Every logger is heard. A fan-out says that it starts its workers at the sync
+        that has files to ingest, and at no other. A record that cannot be read is
+        reported by the one sync that finds it.
         """
         monkeypatch.setattr(stubs_mod, "get_entity_extractor", get_entity_extractor)
         loaded = mock.Mock(return_value=_NoNames())
@@ -1846,12 +1850,12 @@ class TestTheWikiIndex:
                     assert len(reported) == (1 if install.wiki else 0)
                     # With an extractor the sync reads every source again, and says who extracts.
                     said = stand_in if install.wiki and install.spacy_model else []
-                    assert found == [*fanned, *reported, *said]
+                    assert found == [*reported, *said]
                     # The wiki pass writes a new record; with no extractor none is left.
                     assert record.exists() is (install.spacy_model or not install.wiki)
 
-                assert await self._sync_as_a_new_process(library, caplog) == fanned
-                assert await self._sync_as_a_new_process(library, caplog) == fanned
+                assert await self._sync_as_a_new_process(library, caplog) == []
+                assert await self._sync_as_a_new_process(library, caplog) == []
         finally:
             _forget_the_loaded_pipeline()
 
@@ -1926,7 +1930,7 @@ class TestTheWikiIndex:
                         # The row was rewritten, so the pass read the rows stamped since its record.
                         assert Store(cfg).sources_version() != version, step
                     assert self._record(library).version == Store(cfg).sources_version(), step
-                    assert _warnings_of_every_logger(caplog) == fanned, step
+                    assert _warnings_of_every_logger(caplog) == [], step
                     assert self._asked(built) == asked, step
 
                 # The control: a sync with one file changed gives exactly that file.

@@ -4906,6 +4906,36 @@ class TestSourcesOfOneSlice:
         assert {row["file_hash"] for row in kept} == {"hash0", "hash3", "hash4"}
         assert sorted(kept[0]) == sorted(store.get_sources()[0])
 
+    def test_no_source_table_reads_as_no_batches(self, store):
+        assert list(store.iter_source_records()) == []
+
+    def test_every_record_is_read_in_batches(self, store, monkeypatch):
+        monkeypatch.setattr("lilbee.data.store.core._SOURCE_SCAN_BATCH_ROWS", 2)
+        for index in range(5):
+            store.upsert_source(f"f{index}.md", f"hash{index}", 1)
+        batches = list(store.iter_source_records())
+        assert all(0 < len(batch) <= 2 for batch in batches)
+        assert len(batches) > 1
+        rows = sorted((row for batch in batches for row in batch), key=lambda r: r["filename"])
+        assert rows == sorted(store.get_sources(), key=lambda r: r["filename"])
+
+    def test_a_wiki_page_and_a_removed_file_are_not_listed(self, store):
+        from lilbee.data.store import HeldOut, HeldRecord
+
+        store.upsert_source("kept.md", "h1", 1)
+        store.upsert_source("wiki/page.md", "h2", 1, SourceType.WIKI)
+        store.hold_failed({"removed.md": HeldRecord(HeldOut.REMOVED, "h3", "removed")})
+        names = [row["filename"] for batch in store.iter_source_records() for row in batch]
+        assert names == ["kept.md"]
+
+    def test_a_keep_function_drops_the_refused_rows_of_each_batch(self, store, monkeypatch):
+        monkeypatch.setattr("lilbee.data.store.core._SOURCE_SCAN_BATCH_ROWS", 2)
+        for index in range(5):
+            store.upsert_source(f"f{index}.md", f"hash{index}", 1)
+        batches = list(store.iter_source_records(lambda name: name != "f2.md"))
+        names = sorted(row["filename"] for batch in batches for row in batch)
+        assert names == ["f0.md", "f1.md", "f3.md", "f4.md"]
+
     def test_a_hash_lookup_reads_the_table_as_it_was_at_the_version(self, store, monkeypatch):
         monkeypatch.setattr("lilbee.data.store.core._SOURCE_STAT_BATCH_ROWS", 2)
         store.upsert_source("a.md", "same", 1)
