@@ -187,6 +187,7 @@ class RoutingProvider(LLMProvider):
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ChatResult: ...
 
     @overload
@@ -199,6 +200,7 @@ class RoutingProvider(LLMProvider):
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -210,6 +212,7 @@ class RoutingProvider(LLMProvider):
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         chat_model = model or active_config().chat_model
         ref = parse_model_ref(require_role_ref(chat_model, WorkerRole.CHAT))
@@ -226,6 +229,7 @@ class RoutingProvider(LLMProvider):
                 model=model,
                 tools=tools,
                 tool_choice=tool_choice,
+                internal=internal,
             )
         return backend.chat(
             messages,
@@ -234,6 +238,7 @@ class RoutingProvider(LLMProvider):
             model=model,
             tools=tools,
             tool_choice=tool_choice,
+            internal=internal,
         )
 
     def supports_tools(self, model_ref: str) -> bool:
@@ -251,6 +256,7 @@ class RoutingProvider(LLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
         model: str | None = None,
+        internal: bool = False,
     ) -> ChatToolResult:
         """Dispatch a tool-enabled chat turn to the backend the ref routes to."""
         chat_model = model or active_config().chat_model
@@ -258,7 +264,12 @@ class RoutingProvider(LLMProvider):
         self._announce(WorkerRole.CHAT, ref)
         backend = self._pick_backend(ref)
         return backend.chat_with_tools(
-            messages, tools=tools, tool_choice=tool_choice, options=options, model=model
+            messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            options=options,
+            model=model,
+            internal=internal,
         )
 
     def vision_ocr(

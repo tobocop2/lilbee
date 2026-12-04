@@ -2767,7 +2767,11 @@ def test_chat_forwards_the_whole_request_to_the_reserved_client() -> None:
     tools = [{"type": "function"}]
     p.chat(messages, tools=tools, tool_choice="auto", options={"temperature": 0.2})
     client.chat_result.assert_called_once_with(
-        messages, tools=tools, tool_choice="auto", options={"temperature": 0.2}
+        messages,
+        tools=tools,
+        tool_choice="auto",
+        options={"temperature": 0.2},
+        with_defaults=True,
     )
 
 
@@ -2782,7 +2786,11 @@ def test_chat_stream_forwards_the_whole_request_to_the_reserved_client() -> None
     )
     assert list(stream) == ["a"]
     client.chat_stream_items.assert_called_once_with(
-        messages, tools=tools, tool_choice="auto", options={"temperature": 0.2}
+        messages,
+        tools=tools,
+        tool_choice="auto",
+        options={"temperature": 0.2},
+        with_defaults=True,
     )
 
 
@@ -2796,7 +2804,11 @@ def test_chat_with_tools_forwards_the_whole_request_to_the_reserved_client() -> 
     tools = [{"type": "function"}]
     p.chat_with_tools(messages, tools=tools, tool_choice="auto", options={"temperature": 0.2})
     client.chat_tools.assert_called_once_with(
-        messages, tools=tools, tool_choice="auto", options={"temperature": 0.2}
+        messages,
+        tools=tools,
+        tool_choice="auto",
+        options={"temperature": 0.2},
+        with_defaults=True,
     )
 
 

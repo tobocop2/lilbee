@@ -169,6 +169,7 @@ def auto_extract(question: str, answer: str) -> list[SavedMemory]:
                 messages,
                 stream=False,
                 options=aux_options(MEMORY_EXTRACT_MAX_TOKENS, response_format=json_reply_format()),
+                internal=True,
             ).text
         )
 

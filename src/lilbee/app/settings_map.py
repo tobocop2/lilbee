@@ -348,7 +348,10 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         float,
         nullable=True,
         group=SettingGroup.GENERATION,
-        help_text=f"Penalty for repeating tokens. {_UNSET_SAMPLING}",
+        help_text=(
+            f"Penalty for repeating tokens. {_UNSET_SAMPLING}. A chat model under 3.5B "
+            "parameters with no value in its file gets 1.1 instead."
+        ),
     ),
     "num_ctx": SettingDef(
         int,

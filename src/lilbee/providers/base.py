@@ -483,6 +483,7 @@ class LLMProvider(Protocol):
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ChatResult: ...
 
     @overload
@@ -495,6 +496,7 @@ class LLMProvider(Protocol):
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -506,6 +508,7 @@ class LLMProvider(Protocol):
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         """Chat completion.
 
@@ -516,7 +519,9 @@ class LLMProvider(Protocol):
         OpenAI function-tool list; ``tool_choice`` is ``"auto"`` / ``"none"`` /
         ``"required"`` or a ``{"type": "function", ...}`` selector. A model
         that lacks tool support returns an empty ``tool_calls`` / yields no
-        tool deltas rather than erroring.
+        tool deltas rather than erroring. ``internal`` is True for a call that
+        lilbee makes for itself; a local server then sends no default sampling
+        value of its own choosing.
         """
         ...
 
@@ -536,6 +541,7 @@ class LLMProvider(Protocol):
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
         model: str | None = None,
+        internal: bool = False,
     ) -> ChatToolResult:
         """Non-streaming chat that may return tool calls.
 

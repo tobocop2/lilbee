@@ -64,6 +64,10 @@ SAMPLING_OPTION_TYPES: dict[str, tuple[str, type]] = {
     "sampling_repeat_penalty": ("repeat_penalty", float),
 }
 
+# The parser reports the parameter count beside the metadata, not inside it. It is kept
+# under this name in the scalar map so it travels with the header values.
+_PARAMETER_COUNT_KEY = "lilbee.model_parameters"
+
 # Arch-prefixed metadata key suffix -> the lilbee field name it maps to. The
 # prefix is the GGUF's general.architecture value (e.g. "qwen3.context_length").
 _ARCH_FIELD_SUFFIXES: dict[str, str] = {
@@ -135,7 +139,8 @@ _UNANSWERED: set[tuple[str, int, int]] = set()
 # cached as "no metadata" and indistinguishable from the parser's own answer.
 # Version 4: the tokenizer fields of the rerank pair layout.
 # Version 5: the general.sampling.* values.
-_DISK_CACHE_VERSION = 5
+# Version 6: the parameter count.
+_DISK_CACHE_VERSION = 6
 _DISK_CACHE_DIRNAME = "gguf-meta"
 # Distinguishes "no entry on disk" from a cached "this file has no metadata".
 _DISK_MISS = object()
@@ -340,15 +345,20 @@ def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
         log.warning("Could not parse GGUF metadata from %s: gguf-parser exit %d", model_path, code)
         return {}
     try:
-        entries = json.loads(out)["header"]["metadataKV"]
+        report = json.loads(out)
+        entries = report["header"]["metadataKV"]
     except (ValueError, KeyError, TypeError) as exc:
         log.warning("gguf-parser returned unreadable output for %s: %s", model_path, exc)
         return {}
-    return {
+    scalars = {
         e["key"]: _Scalar(str(e["value"]), e.get("valueType") == _GGUF_STRING_VALUE_TYPE)
         for e in entries
         if e.get("valueType") != _PARSER_ARRAY_VALUE_TYPE and e.get("value") is not None
     }
+    parameters = report.get("modelParameters")
+    if type(parameters) is int and parameters > 0:
+        scalars[_PARAMETER_COUNT_KEY] = _Scalar(str(parameters), False)
+    return scalars
 
 
 def _scalars(model_path: Path) -> dict[str, _Scalar]:
@@ -381,6 +391,7 @@ def _read_gguf_metadata_uncached(model_path: Path) -> dict[str, str] | None | _U
         (_CHAT_TEMPLATE_KEY, "chat_template"),
         (_FILE_TYPE_KEY, "file_type"),
         (_NAME_KEY, "name"),
+        (_PARAMETER_COUNT_KEY, "parameter_count"),
         *_TOKENIZER_FIELDS.items(),
         *_SAMPLING_FIELDS.items(),
     ):

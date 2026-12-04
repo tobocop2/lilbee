@@ -141,6 +141,10 @@ _RELOAD_GAP_WAIT_S = _FLEET_WAIT_S
 
 # How often a reload drain looks at the shutdown latch.
 _DRAIN_POLL_S = 0.25
+# A chat model under this many parameters repeats itself at the engine's default penalty
+# of 1.0; 1.1 is the value measured to cut that (a 1.5B and a 3.2B model gained, a 7B did not).
+_SMALL_MODEL_PARAMETER_LIMIT = 3_500_000_000
+_SMALL_MODEL_REPEAT_PENALTY = 1.1
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -782,6 +786,30 @@ def _file_sampling_of(
         return file_sampling_options(read_gguf_metadata(resolve_model_path(launch.model)))
     except ProviderError:
         return {}
+
+
+def _default_options_of(role: WorkerRole, launch: InstanceLaunch) -> dict[str, float]:
+    """The options a user chat request gets from a small model file that sets no penalty itself.
+
+    Read once when the client is built. A file that is not a GGUF, or that has no
+    readable parameter count, gets none.
+    """
+    if role is not WorkerRole.CHAT:
+        return {}
+    from lilbee.providers.engine_params import resolve_model_path
+    from lilbee.providers.gguf_meta import read_gguf_metadata, starts_with_gguf_magic
+
+    try:
+        path = resolve_model_path(launch.model)
+    except ProviderError:
+        return {}
+    meta = read_gguf_metadata(path) if starts_with_gguf_magic(path) else None
+    if meta is None or "sampling_repeat_penalty" in meta:
+        return {}
+    count = meta.get("parameter_count")
+    if count is None or int(count) >= _SMALL_MODEL_PARAMETER_LIMIT:
+        return {}
+    return {"repeat_penalty": _SMALL_MODEL_REPEAT_PENALTY}
 
 
 def _output_log_of(engine: EngineAdapter, launch: InstanceLaunch, swap_log: Path) -> Path:
@@ -2367,6 +2395,7 @@ class FleetProvider:
                     model_ref=launch.model,
                     profile=profile,
                     file_sampling=_file_sampling_of(profile, role, launch),
+                    default_options=_default_options_of(role, launch),
                     load=functools.partial(load_role, role),
                 )
                 for launch in role_launches
@@ -3023,6 +3052,7 @@ class FleetProvider:
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ChatResult: ...
 
     @overload
@@ -3035,6 +3065,7 @@ class FleetProvider:
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -3046,13 +3077,15 @@ class FleetProvider:
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         """Route a chat turn to the least-busy chat server.
 
         Non-streaming returns a :class:`ChatResult` (text, tool calls, finish
         reason); streaming yields :data:`ChatStreamItem` frames. ``--jinja`` on
         the server parses native tool calls, so tool support needs no per-family
-        parser here.
+        parser here. An *internal* call, one that lilbee makes for itself, gets no
+        default sampling value.
         """
         from lilbee.providers.engine_params import chat_options_to_kwargs
 
@@ -3075,7 +3108,11 @@ class FleetProvider:
                     lambda: _stream_reserved(
                         self._live_pool(WorkerRole.CHAT),
                         lambda client: client.chat_stream_items(
-                            messages, tools=tools, tool_choice=tool_choice, options=server_options
+                            messages,
+                            tools=tools,
+                            tool_choice=tool_choice,
+                            options=server_options,
+                            with_defaults=not internal,
                         ),
                     ),
                     role=WorkerRole.CHAT,
@@ -3084,7 +3121,11 @@ class FleetProvider:
                 lambda: _call_reserved(
                     self._live_pool(WorkerRole.CHAT),
                     lambda client: client.chat_result(
-                        messages, tools=tools, tool_choice=tool_choice, options=server_options
+                        messages,
+                        tools=tools,
+                        tool_choice=tool_choice,
+                        options=server_options,
+                        with_defaults=not internal,
                     ),
                 ),
                 role=WorkerRole.CHAT,
@@ -3098,6 +3139,7 @@ class FleetProvider:
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
         model: str | None = None,
+        internal: bool = False,
     ) -> ChatToolResult:
         """Route a tool-enabled chat turn to the least-busy chat server."""
         from lilbee.providers.engine_params import chat_options_to_kwargs
@@ -3113,7 +3155,11 @@ class FleetProvider:
                 lambda: _call_reserved(
                     self._live_pool(WorkerRole.CHAT),
                     lambda client: client.chat_tools(
-                        messages, tools=tools, tool_choice=tool_choice, options=server_options
+                        messages,
+                        tools=tools,
+                        tool_choice=tool_choice,
+                        options=server_options,
+                        with_defaults=not internal,
                     ),
                 ),
                 role=WorkerRole.CHAT,

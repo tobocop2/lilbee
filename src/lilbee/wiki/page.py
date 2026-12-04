@@ -408,7 +408,7 @@ def request_wiki_text(
     if response_format is not None:
         options["response_format"] = response_format
     try:
-        response = provider.chat(messages, stream=False, options=options)
+        response = provider.chat(messages, stream=False, options=options, internal=True)
     except StructuredOutputRefusedError as exc:
         log.info("Structured output refused for %s: %s", label, exc)
         stats.record_model_call(str(exc), error_type=type(exc).__name__)
