@@ -2549,7 +2549,7 @@ def _draft_launch(
         )
     split_slots = _SPLIT_CHAT_SLOTS
     if split_chat:
-        budgets = [card_budget(_budget_basis(d), reserved.get(d.index, 0)) for d in chosen]
+        budgets = [card_budget(_budget_basis(d), reserved[d.index]) for d in chosen]
 
         def _split_fit(slots: int) -> int:
             return fleet_ctx.fit_split_ctx(

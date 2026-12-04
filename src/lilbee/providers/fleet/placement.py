@@ -839,8 +839,9 @@ def _shard_ctx_fitter(
     """*fit* for one candidate shard, fed each chosen card's :func:`card_budget`.
 
     A card is charged what the roles placed so far hold (*cards* less room left), then
-    this shard's peak, then the elastic replicas that fit beside it, since the launch
-    reserves those replicas against chat as well.
+    the elastic replicas that fit in the room beside this shard's peak, since the launch
+    reserves those replicas against chat as well. The peak itself is not charged: it is
+    chat's own share, which the fit checks.
     """
     replicated = [m for m in models if m.replicas > 1 and m.role is not WorkerRole.CHAT]
 

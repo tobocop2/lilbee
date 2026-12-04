@@ -398,6 +398,35 @@ class TestContextAwareChatSplit:
         assert sorted(fit.calls[0]) == [usable_card - 4 * _GB, usable_card]
         assert len([i for i in plan.instances if i.role is WorkerRole.EMBED]) == 3
 
+    def test_the_fitter_budget_charges_an_embed_at_two_replicas(self) -> None:
+        # Two replicas is one elastic copy past the persistent one; it still counts.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=2)
+        fit = _CtxByCount({2: 16384})
+        plan_placement(
+            [chat, embed],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        assert fit.calls[0] == [card_budget(24 * _GB, 4 * _GB)] * 2
+
+    def test_the_replica_room_is_what_the_shard_leaves_on_each_card(self) -> None:
+        # A 32 GiB chat takes 16 GiB per card. The embed card keeps 1.6 GiB, too little for
+        # the replica, so the replica sits on the other card and both are charged 4 GiB.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 32 * _GB)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=2)
+        fit = _CtxByCount({2: 16384})
+        plan_placement(
+            [chat, embed],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=_fits_any_count(chat),
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        assert fit.calls[0] == [card_budget(24 * _GB, 4 * _GB)] * 2
+
     def test_the_fitter_budget_equals_the_launch_reservation_figure(self) -> None:
         # Placement and launch read one figure: card_budget of the card's basis less the
         # reservation of every other role in the finished plan, replicas included.
