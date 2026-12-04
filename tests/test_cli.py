@@ -47,7 +47,7 @@ from lilbee.modelhub.models import ensure_chat_model as _real_ensure_chat_model
 from lilbee.modelhub.models import list_installed_models
 from lilbee.retrieval.query.searcher import SearchReport
 from lilbee.runtime.cancellation import SignalFlag
-from lilbee.runtime.lock import LockingUnsupportedError, _no_sync_running
+from lilbee.runtime.lock import LockingUnsupportedError, LockTimeoutError, _no_sync_running
 from lilbee.runtime.progress import (
     ConceptEvent,
     CrawlDoneEvent,
@@ -1561,6 +1561,48 @@ class TestAutoSync:
         assert result.exit_code == 1
         assert json.loads(result.stdout) == {"error": str(failure)}
         mock_svc.searcher.ask_raw.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            OSError("disk full"),
+            ValueError("bad sync state"),
+            LockTimeoutError("sync lock busy"),
+        ],
+        ids=["os-error", "value-error", "lock-timeout"],
+    )
+    def test_ask_json_reports_a_sync_os_or_value_error_as_a_json_error(
+        self, mock_svc, isolated_env, failure
+    ):
+        with mock.patch(
+            "lilbee.cli.commands.search_chat.run_sync_with_signal_cancel", side_effect=failure
+        ):
+            result = runner.invoke(app, ["--json", "ask", "oil capacity?"])
+
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == {"error": str(failure)}
+        mock_svc.searcher.ask_raw.assert_not_called()
+
+    def test_ask_json_leaves_a_sync_key_error_to_escape(self, mock_svc, isolated_env):
+        with mock.patch(
+            "lilbee.cli.commands.search_chat.run_sync_with_signal_cancel",
+            side_effect=KeyError("bug"),
+        ):
+            result = runner.invoke(app, ["--json", "ask", "oil capacity?"])
+
+        assert isinstance(result.exception, KeyError)
+        assert result.stdout == ""
+        mock_svc.searcher.ask_raw.assert_not_called()
+
+    def test_ask_text_leaves_a_sync_os_error_to_escape(self, mock_svc, isolated_env):
+        with mock.patch(
+            "lilbee.cli.commands.search_chat.run_sync_with_signal_cancel",
+            side_effect=OSError("disk full"),
+        ):
+            result = runner.invoke(app, ["ask", "oil capacity?"])
+
+        assert isinstance(result.exception, OSError)
+        assert result.stdout == ""
 
     def test_ask_text_reports_a_failed_sync_on_stderr_only(self, mock_svc, isolated_env):
         with mock.patch(

@@ -405,6 +405,12 @@ def auto_sync(
         else:
             print_prefixed(con, "Error: ", exc, style=theme.ERROR)
         raise SystemExit(1) from None
+    except (ValueError, OSError) as exc:
+        # Under --json a script reads stdout, so the failure becomes the one JSON error object.
+        if not cfg.json_mode:
+            raise
+        json_output({"error": str(exc)})
+        raise SystemExit(1) from None
     # The sync runner is typed to return object; narrow it before reading counts.
     if not isinstance(result, SyncResult):
         raise TypeError(f"Expected SyncResult, got {type(result).__name__}")
