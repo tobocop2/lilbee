@@ -183,12 +183,13 @@ def _configure(
 
 
 def _first_word_of_each_role(configs: list[str]) -> dict[WorkerRole, str]:
-    """The first word of each role's command, from the text of the written configs."""
+    """The first engine word of each role's command, after the launch gate when one wraps it."""
     words: dict[WorkerRole, str] = {}
     for text in configs:
         for model_id, entry in json.loads(text)["models"].items():
             parts = shlex.split(entry["cmd"], posix=sys.platform != "win32")
-            words[WorkerRole(model_id.rsplit("-", 1)[0])] = parts[0].strip('"')
+            engine = parts[parts.index("--") + 1 :] if "--" in parts else parts
+            words[WorkerRole(model_id.rsplit("-", 1)[0])] = engine[0].strip('"')
     assert words, "no role reached a written config"
     return words
 

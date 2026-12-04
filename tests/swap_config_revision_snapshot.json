@@ -1,5 +1,5 @@
 {
-  "revision": 6,
+  "revision": 7,
   "configs": {
     "resident-no-logs": {
       "healthCheckTimeout": 600,
@@ -568,7 +568,7 @@
           "concurrencyLimit": 1024
         },
         "rerank-8": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5908 --health-path /live --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/lemonade-server --port 5908",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5908 --health-path /live --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/lemonade-server --port 5908",
           "proxy": "http://127.0.0.1:5908",
           "ttl": 0,
           "concurrencyLimit": 1024,
@@ -576,7 +576,7 @@
           "useModelName": "user.lilbee-chat"
         },
         "rerank-9": {
-          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5909 --health-path /v2/health/ready --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/ovms-server --port 5909",
+          "cmd": "/engine/python -m lilbee.providers.fleet.launch_gate --port 5909 --health-path /v2/health/ready --any-lock /engine/launch-locks/card-any.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-0.lock --lock /engine/launch-locks/card-CUDA_VISIBLE_DEVICES-1.lock --sweep /engine/launch-locks -- /engine/ovms-server --port 5909",
           "proxy": "http://127.0.0.1:5909",
           "ttl": 0,
           "concurrencyLimit": 1024,

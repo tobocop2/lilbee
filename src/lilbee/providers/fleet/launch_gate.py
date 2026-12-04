@@ -49,7 +49,9 @@ _REQUEST_TIMEOUT_S = 2.0
 _HEALTHY_STATUS = 200
 # A shell reports a process that a signal ended as 128 plus the signal number.
 _SIGNAL_EXIT_BASE = 128
-_STOP_SIGNALS = (signal.SIGTERM, signal.SIGBREAK) if sys.platform == "win32" else (signal.SIGTERM,)
+_STOP_SIGNALS = (signal.SIGTERM,)
+if sys.platform == "win32":  # pragma: windows only - Windows also stops a process with Ctrl+Break
+    _STOP_SIGNALS = (signal.SIGTERM, signal.SIGBREAK)
 
 
 class _StopForwarder:
@@ -95,16 +97,21 @@ def lock_files(
     return sorted(found), keep_any
 
 
-def take_locks(stack: ExitStack, any_lock: Path, cards: Sequence[Path], keep_any: bool) -> None:
-    """Take every lock of *cards* at once, or none, under the host-wide lock.
+def take_locks(
+    stack: ExitStack, any_lock: Path, locks: Sequence[Path], sweep_dir: Path | None
+) -> None:
+    """Take every card lock at once, or none, under the host-wide lock.
 
-    A busy card frees the locks taken so far and retries after a short wait, so a launch
-    that waits for a card never stops a launch of another card from starting.
+    The card list and the lock files already present are read under the host-wide lock, so a
+    launch that holds a card has made its lock file before this one reads the folder. A busy
+    card frees the locks taken so far and retries after a short wait, so a launch that waits
+    for a card never stops a launch of another card from starting.
     """
     any_lock.parent.mkdir(parents=True, exist_ok=True)
     host = FileLock(any_lock)
     while True:
         with host:
+            cards, keep_any = lock_files(locks, sweep_dir, any_lock)
             taken: list[FileLock] = []
             try:
                 for path in cards:
@@ -129,7 +136,7 @@ def engine_is_healthy(port: int, health_path: str) -> bool:
     url = f"http://{_HEALTH_HOST}:{port}{health_path}"
     try:
         with urllib.request.urlopen(url, timeout=_REQUEST_TIMEOUT_S) as response:  # noqa: S310
-            return response.status == _HEALTHY_STATUS
+            return bool(response.status == _HEALTHY_STATUS)
     except (OSError, http.client.HTTPException):
         return False
 
@@ -158,8 +165,7 @@ def run(
     for sig in _STOP_SIGNALS:
         signal.signal(sig, forwarder.handle)
     with ExitStack() as stack:
-        cards, keep_any = lock_files(locks, sweep_dir, any_lock)
-        take_locks(stack, any_lock, cards, keep_any)
+        take_locks(stack, any_lock, locks, sweep_dir)
         forwarder.engine_may_run = True
         child = subprocess.Popen(list(engine_argv))  # noqa: S603 - the planned engine argv
         forwarder.attach(child)

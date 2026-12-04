@@ -31,6 +31,7 @@ from lilbee.providers.fleet import card_scope
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
+from tests.conftest import child_pythonpath
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake card uses flock")
 
@@ -214,7 +215,7 @@ def _first_request(
     text = build_swap_config([launch], {launch.model_id: port}, engine_logs={}, lock_dir=lock_dir)
     entry = json.loads(text)["models"][launch.model_id]
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(Path(lilbee.__file__).resolve().parent.parent)
+    env["PYTHONPATH"] = child_pythonpath(Path(lilbee.__file__).resolve().parent.parent)
     for pair in entry.get("env", []):
         key, _, value = pair.partition("=")
         env[key] = value
@@ -224,7 +225,10 @@ def _first_request(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        start_new_session=True,
     )
+    assert os.getpgid(proc.pid) != os.getpgrp()
     procs.append(proc)
     name = launch.role.value
     deadline = time.monotonic() + START_BUDGET_S

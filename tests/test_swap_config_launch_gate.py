@@ -65,6 +65,11 @@ def _lock(card: str) -> str:
     return (_LOCKS / f"card-CUDA_VISIBLE_DEVICES-{card}.lock").as_posix()
 
 
+def _lock_args(words: list[str]) -> list[str]:
+    """The card locks a gate command names: the word after each --lock."""
+    return [words[i + 1] for i, word in enumerate(words) if word == "--lock"]
+
+
 def _host_lock() -> str:
     return (_LOCKS / "card-any.lock").as_posix()
 
@@ -118,13 +123,9 @@ class TestGateCommand:
         )
         entries = _config([chat, embed, rerank], lock_dir=Path(_LOCKS))["models"]
         locks = {
-            launch.role: [
-                word
-                for word in shlex.split(
-                    entries[launch.model_id]["cmd"], posix=sys.platform != "win32"
-                )
-                if word.endswith(".lock")
-            ]
+            launch.role: _lock_args(
+                shlex.split(entries[launch.model_id]["cmd"], posix=sys.platform != "win32")
+            )
             for launch in (chat, embed, rerank)
         }
         assert locks[WorkerRole.CHAT] == locks[WorkerRole.EMBED] == [_lock("0")]

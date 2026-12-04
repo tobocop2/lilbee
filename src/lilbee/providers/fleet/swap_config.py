@@ -13,12 +13,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 
-from lilbee.providers.fleet.card_scope import (
-    HOST_LOCK_NAME,
-    CardKey,
-    CardScope,
-    card_scope,
-)
+from lilbee.providers.fleet.card_scope import HOST_LOCK_NAME, CardKey, card_scope
 from lilbee.providers.fleet.engines.base import PORT_SLOT
 from lilbee.providers.fleet.readback import MEMORY_FLAG, engine_log_env
 from lilbee.providers.roles import WorkerRole
@@ -96,8 +91,10 @@ CONCURRENCY_LIMIT = 1024
 # writes its own log at the default verbosity. 5: every model carries the fixed
 # CONCURRENCY_LIMIT, and llama-swap starts with an open-file limit that covers it.
 # 6: every launch command runs under the launch gate, which holds the lock of each card
-# the launch allocates on until the engine answers health.
-SWAP_CONFIG_REVISION = 6
+# the launch allocates on until the engine answers health. 7: the gate takes a host-wide
+# lock around taking its card locks, and a launch that pins no card reads the card list
+# when it starts.
+SWAP_CONFIG_REVISION = 7
 # The launch gate module (see launch_gate); llama-swap runs it in place of the engine.
 GATE_MODULE = "lilbee.providers.fleet.launch_gate"
 _DEFAULT_CHECK_ENDPOINT = "/health"
@@ -170,8 +167,9 @@ def build_swap_config(
     models: dict[str, object] = {}
     for launch in launches:
         port = member_ports[launch.model_id]
+        gate = _gate_argv(launch, port, lock_dir, plan_cards)
         entry: dict[str, object] = {
-            _KEY_CMD: _command_line(launch, port, lock_dir, plan_cards),
+            _KEY_CMD: _command_line(launch.argv, port, gate),
             _KEY_PROXY: _PROXY_URL_TEMPLATE.format(port=port),
             _KEY_TTL: ttl_seconds,
             _KEY_CONCURRENCY_LIMIT: CONCURRENCY_LIMIT,
@@ -279,35 +277,34 @@ def _ceiling_s(launch: InstanceLaunch) -> int:
     return cold_load_timeout_s(launch.weights_bytes, launch.role, launch.read_bytes_per_s)
 
 
-def _command_line(
-    launch: InstanceLaunch, port: int, lock_dir: Path | None, plan_cards: set[CardKey]
-) -> str:
-    """Shell command for a member: the role argv plus its explicit port, under the launch gate.
+def _command_line(argv: Sequence[str], port: int, gate: Sequence[str] = ()) -> str:
+    """Shell command for a member: *gate* words, then the role argv plus its explicit port.
 
     Quoting must match how llama-swap splits the command back into argv: MS
     rules on Windows (POSIX single quotes would stay literal in the paths and
     the spawn fails with "file does not exist"), POSIX everywhere else.
+    """
+    slotted = PORT_SLOT in argv
+    full = [str(port) if arg == PORT_SLOT else arg for arg in argv]
+    if not slotted:
+        full += [PORT_FLAG, str(port)]
+    full = [*gate, *full]
+    return subprocess.list2cmdline(full) if sys.platform == "win32" else shlex.join(full)
+
+
+def _gate_argv(
+    launch: InstanceLaunch, port: int, lock_dir: Path | None, plan_cards: set[CardKey]
+) -> list[str]:
+    """The launch gate's command line up to the engine argv; empty when the launch needs none.
 
     A launch that allocates on no card (a CPU launch, or Metal) runs bare. A launch that
     pins no card sees every card: the gate reads the card list when it starts and takes
     the lock of each card that exists, of each card in the plan, and of each card lock
     file in *lock_dir*. Every gated launch takes the host-wide lock while it takes its locks.
     """
-    argv = launch.argv
-    slotted = PORT_SLOT in argv
-    full = [str(port) if arg == PORT_SLOT else arg for arg in argv]
-    if not slotted:
-        full += [PORT_FLAG, str(port)]
     scope = card_scope(launch.env_overrides)
-    if lock_dir is not None and not scope.is_empty:
-        full = [*_gate_argv(launch, port, lock_dir, scope, plan_cards), *full]
-    return subprocess.list2cmdline(full) if sys.platform == "win32" else shlex.join(full)
-
-
-def _gate_argv(
-    launch: InstanceLaunch, port: int, lock_dir: Path, scope: CardScope, plan_cards: set[CardKey]
-) -> list[str]:
-    """The launch gate's command line up to the engine argv."""
+    if lock_dir is None or scope.is_empty:
+        return []
     cards = plan_cards if scope.every_card else scope.cards
     names = sorted({card.lock_name for card in cards})
     endpoint = launch.swap_extras.get(_KEY_CHECK_ENDPOINT, _DEFAULT_CHECK_ENDPOINT)

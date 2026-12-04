@@ -49,6 +49,7 @@ from lilbee.providers.base import (
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.adapters import FLAG_MMPROJ
 from lilbee.providers.fleet.binary import engine_pin, installed_llama_server
+from lilbee.providers.fleet.card_scope import pinned_cards
 from lilbee.providers.fleet.client import (
     ChatDeadlineError,
     DeviceRefusedError,
@@ -71,7 +72,6 @@ from lilbee.providers.fleet.contract import (
 from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile
 from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
-from lilbee.providers.fleet.card_scope import pinned_cards
 from lilbee.providers.fleet.groups import SwapGroup, group_for
 from lilbee.providers.fleet.ingest_warmth import ingest_keep_warm
 from lilbee.providers.fleet.launch import MEASURED_STATE_KEYS, InstanceLaunch

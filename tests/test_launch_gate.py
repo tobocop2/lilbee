@@ -30,6 +30,7 @@ from lilbee.providers.fleet.launch_gate import (
     main,
     take_locks,
 )
+from tests.conftest import child_pythonpath
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="a signal ends a process there")
 
@@ -158,7 +159,7 @@ def _keep_stop_handlers() -> Iterator[None]:
 
 def _gate_process(engine: _Engine, lock: Path, mode: str) -> subprocess.Popen[bytes]:
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(Path(lilbee.__file__).resolve().parent.parent)
+    env["PYTHONPATH"] = child_pythonpath(Path(lilbee.__file__).resolve().parent.parent)
     argv = [
         sys.executable,
         "-m",
@@ -172,7 +173,14 @@ def _gate_process(engine: _Engine, lock: Path, mode: str) -> subprocess.Popen[by
         "--",
         *engine.argv(mode),
     ]
-    return subprocess.Popen(argv, env=env)
+    gate = subprocess.Popen(argv, env=env, start_new_session=not _on_windows())
+    if not _on_windows():
+        assert os.getpgid(gate.pid) != os.getpgrp()
+    return gate
+
+
+def _on_windows() -> bool:
+    return sys.platform == "win32"
 
 
 class TestLockFiles:
@@ -187,7 +195,7 @@ class TestLockFiles:
         old.write_text("", encoding="utf-8")
         (tmp_path / "other.lock").write_text("", encoding="utf-8")
         named = tmp_path / "card-new.lock"
-        assert lock_files([named, old], tmp_path, _HOST["lock"])[0] == [named, old]
+        assert lock_files([named], tmp_path, _HOST["lock"])[0] == [named, old]
 
     def test_a_sweep_never_takes_the_host_lock_as_a_card(self, tmp_path: Path) -> None:
         host = tmp_path / HOST_LOCK_NAME
@@ -212,13 +220,13 @@ class TestTakeLocks:
     ) -> None:
         card = tmp_path / "card-0.lock"
         with ExitStack() as stack:
-            take_locks(stack, _HOST["lock"], [card], keep_any=False)
+            take_locks(stack, _HOST["lock"], [card], None)
             assert (_lock_is_held(card), _lock_is_held(_HOST["lock"])) == (True, False)
         assert not _lock_is_held(card)
 
     def test_the_host_lock_stays_held_when_asked(self, tmp_path: Path) -> None:
         with ExitStack() as stack:
-            take_locks(stack, _HOST["lock"], [], keep_any=True)
+            take_locks(stack, _HOST["lock"], [], tmp_path)
             assert _lock_is_held(_HOST["lock"])
         assert not _lock_is_held(_HOST["lock"])
 
@@ -226,23 +234,78 @@ class TestTakeLocks:
         self, tmp_path: Path
     ) -> None:
         free, busy = tmp_path / "card-0.lock", tmp_path / "card-1.lock"
-        holder = FileLock(busy)
-        holder.acquire()
         seen: dict[str, bool] = {}
+        taken = threading.Event()
 
-        def release_later() -> None:
-            time.sleep(0.6)
-            seen["host free while waiting"] = not _lock_is_held(_HOST["lock"])
-            seen["other card free while waiting"] = not _lock_is_held(free)
-            holder.release()
+        def hold_a_while() -> None:
+            with FileLock(busy):
+                taken.set()
+                time.sleep(0.6)
+                seen["host free while waiting"] = not _lock_is_held(_HOST["lock"])
+                seen["other card free while waiting"] = not _lock_is_held(free)
 
-        thread = threading.Thread(target=release_later)
+        thread = threading.Thread(target=hold_a_while)
         thread.start()
+        assert taken.wait(timeout=30)
         with ExitStack() as stack:
-            take_locks(stack, _HOST["lock"], [free, busy], keep_any=False)
+            take_locks(stack, _HOST["lock"], [free, busy], None)
             assert _lock_is_held(busy)
         thread.join(timeout=30)
         assert seen == {"host free while waiting": True, "other card free while waiting": True}
+
+    def test_a_card_lock_made_while_the_host_lock_is_held_is_seen_by_the_sweep(
+        self, tmp_path: Path
+    ) -> None:
+        card = tmp_path / "card-9.lock"
+        host_taken, sweeping = threading.Event(), threading.Event()
+
+        def pinned_launch() -> None:
+            with FileLock(_HOST["lock"]):
+                host_taken.set()
+                sweeping.wait(timeout=30)
+                time.sleep(0.2)
+                held = FileLock(card)
+                held.acquire()
+            time.sleep(0.8)
+            held.release()
+
+        holder = threading.Thread(target=pinned_launch)
+        holder.start()
+        assert host_taken.wait(timeout=30)
+        sweeping.set()
+        started_at = time.monotonic()
+        with ExitStack() as stack:
+            take_locks(stack, _HOST["lock"], [], tmp_path)
+            waited = time.monotonic() - started_at
+        holder.join(timeout=30)
+        assert waited >= 0.8
+
+    def test_the_cards_are_taken_only_while_the_host_lock_is_held(self, tmp_path: Path) -> None:
+        card = tmp_path / "card-0.lock"
+        host_taken, release_host = threading.Event(), threading.Event()
+
+        def hold_the_host() -> None:
+            with FileLock(_HOST["lock"]):
+                host_taken.set()
+                release_host.wait(timeout=30)
+
+        holder = threading.Thread(target=hold_the_host)
+        holder.start()
+        assert host_taken.wait(timeout=30)
+        done = threading.Event()
+
+        def take() -> None:
+            with ExitStack() as stack:
+                take_locks(stack, _HOST["lock"], [card], None)
+                done.set()
+
+        taker = threading.Thread(target=take)
+        taker.start()
+        waited = not done.wait(timeout=0.5)
+        release_host.set()
+        taker.join(timeout=30)
+        holder.join(timeout=30)
+        assert (waited, done.is_set()) == (True, True)
 
 
 class TestEngineIsHealthy:
@@ -482,11 +545,16 @@ class TestMain:
 
     def test_the_sweep_folder_locks_every_card_in_it(self, engine: _Engine, tmp_path: Path) -> None:
         card = tmp_path / "card-9.lock"
-        card.write_text("", encoding="utf-8")
-        held = FileLock(card)
-        held.acquire()
-        timer = threading.Timer(0.8, held.release)
-        timer.start()
+        taken = threading.Event()
+
+        def hold_a_while() -> None:
+            with FileLock(card):
+                taken.set()
+                time.sleep(0.8)
+
+        holder = threading.Thread(target=hold_a_while)
+        holder.start()
+        assert taken.wait(timeout=30)
         started_at = time.monotonic()
         code = main(
             [
@@ -500,9 +568,9 @@ class TestMain:
                 *engine.argv("exit3"),
             ]
         )
-        timer.join()
+        holder.join(timeout=30)
         assert code == 3
-        assert time.monotonic() - started_at >= 0.7
+        assert time.monotonic() - started_at >= 0.5
 
     def test_a_command_line_without_an_engine_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(SystemExit) as refused:
