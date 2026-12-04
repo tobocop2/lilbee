@@ -169,7 +169,7 @@ def test_the_peak_estimator_prices_the_context_the_launch_serves(
     launched = _chat_launch(engine, 1).ctx
     seen = _priced_contexts(monkeypatch)
     planning._peak_estimator({WorkerRole.CHAT: "ref"}, {WorkerRole.CHAT: engine})(
-        WorkerRole.CHAT, (1,)
+        WorkerRole.CHAT, (1,), ()
     )
     assert seen == [launched] == [_TARGET]
 

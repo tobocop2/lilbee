@@ -1,8 +1,6 @@
 import pytest
 
-from lilbee.providers.fleet import placement as placement_mod
 from lilbee.providers.fleet.placement import (
-    CardSizedPeak,
     InstancePlan,
     ModelPlacementInput,
     placement_from_spec,
@@ -21,7 +19,7 @@ GIB = 1024**3
 
 def _peak(per_device_gib):
     # estimate_peak(role, ratio) -> per-device byte vector aligned to ratio length.
-    def estimate(role, ratio):
+    def estimate(role, ratio, _cards):
         return tuple(per_device_gib[role][i] * GIB for i in range(len(ratio)))
 
     return estimate
@@ -116,7 +114,7 @@ def test_errors_as_placement_error_when_the_estimate_has_no_per_device_split():
     spec = PlacementSpec({WorkerRole.CHAT: RolePlacement(devices=(0,))})
     with pytest.raises(PlacementError, match="chat is pinned to 1 device"):
         placement_from_spec(
-            spec, (WorkerRole.CHAT,), {0: 80 * GIB}, estimate_peak=lambda role, ratio: ()
+            spec, (WorkerRole.CHAT,), {0: 80 * GIB}, estimate_peak=lambda role, ratio, _cards: ()
         )
 
 
@@ -146,7 +144,7 @@ def test_errors_when_two_roles_overbook_one_card():
 
 def _proportional_peak(totals_gib):
     # Like the real estimator: a role's total bytes split proportionally to ratio.
-    def estimate(role, ratio):
+    def estimate(role, ratio, _cards):
         total = totals_gib[role] * GIB
         s = sum(ratio)
         return tuple(int(total * r / s) for r in ratio)
@@ -195,7 +193,7 @@ def _recording_peak(seen):
         seen.append(cards)
         return tuple(4 * GIB for _ in ratio)
 
-    return CardSizedPeak(fn)
+    return fn
 
 
 def test_a_spec_sizes_the_role_against_the_card_it_names():
@@ -221,18 +219,17 @@ def test_a_tensor_split_sizes_the_role_against_the_cards_it_spans():
     assert all(sorted(cards) == [0, 1] for cards in seen)
 
 
-def test_a_memoized_card_sized_estimator_answers_a_repeated_question_once():
+def test_a_refusing_search_answers_a_repeated_question_once():
     calls = []
 
     def fn(role, ratio, cards):
         calls.append((role, ratio, cards))
-        return (GIB,)
+        return tuple(12 * GIB for _ in ratio)
 
-    peak = placement_mod._memoized(CardSizedPeak(fn))
-    for _ in range(2):
-        peak.sized(WorkerRole.VISION, (1,), (0,))
-        peak(WorkerRole.VISION, (1,))
-    assert calls == [
-        (WorkerRole.VISION, (1,), (0,)),
-        (WorkerRole.VISION, (1,), ()),
-    ]
+    model = ModelPlacementInput(role=WorkerRole.VISION, est_vram_bytes=15 * GIB)
+    placed = plan_placement(
+        [model], [(0, 10 * GIB), (1, 10 * GIB)], estimate_peak=fn, refuse_oversize=True
+    )
+    assert placed.unplaceable_roles == (WorkerRole.VISION,)
+    assert calls
+    assert len(calls) == len(set(calls))

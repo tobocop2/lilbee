@@ -529,7 +529,9 @@ def _small_card_roles(
         for role in (WorkerRole.EMBED, WorkerRole.RERANK)
     ]
 
-    def no_split(role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+    def no_split(
+        role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
         raise AssertionError("a fixed reserve is never split")
 
     return plan_placement(

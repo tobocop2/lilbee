@@ -522,7 +522,7 @@ class TestMemoryEstimates:
         estimate = planning._peak_estimator(
             {WorkerRole.EMBED: "embed-ref"}, engines_for_all_roles(spy)
         )
-        shares = estimate(WorkerRole.EMBED, (1, 1))
+        shares = estimate(WorkerRole.EMBED, (1, 1), ())
         assert spy.sized[-1].tensor_split == (1, 1)
         assert shares == spy.estimate_memory(spy.sized[-1]).per_device
         assert spy.sized[-1].expert_offload  # the engine's metadata names experts
@@ -533,7 +533,7 @@ class TestMemoryEstimates:
         # A chunk window above the fallback context, so the header's context decides it.
         monkeypatch.setattr(cfg, "chunk_size", 3000)
         planning._peak_estimator({WorkerRole.EMBED: "embed-ref"}, engines_for_all_roles(spy))(
-            WorkerRole.EMBED, (1, 1)
+            WorkerRole.EMBED, (1, 1), ()
         )
         model_path = spy.sized[-1].model_path
         from_header = engine_params.resolve_embed_ctx(SPY_META, model_path)
@@ -589,7 +589,7 @@ class TestEveryEstimateNamesItsRole:
 
     @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK])
     def test_the_split_peak_names_the_role(self, spy: SpyEngine, role: WorkerRole) -> None:
-        planning._peak_estimator({role: "ref"}, engines_for_all_roles(spy))(role, (1, 1))
+        planning._peak_estimator({role: "ref"}, engines_for_all_roles(spy))(role, (1, 1), ())
         assert spy.sized[-1].role is role
 
     @pytest.mark.parametrize(
@@ -599,7 +599,7 @@ class TestEveryEstimateNamesItsRole:
     def test_the_split_peak_sizes_the_chat_micro_batch(
         self, spy: SpyEngine, role: WorkerRole, ubatch: int | None
     ) -> None:
-        planning._peak_estimator({role: "ref"}, engines_for_all_roles(spy))(role, (1, 1))
+        planning._peak_estimator({role: "ref"}, engines_for_all_roles(spy))(role, (1, 1), ())
         assert spy.sized[-1].ubatch_size == ubatch
 
     @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK])

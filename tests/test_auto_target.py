@@ -244,7 +244,7 @@ class TestAutoPlansOnTheRemainingCards:
         }
 
 
-def _peak(_role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+def _peak(_role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(10 * GIB for _ in ratio)
 
 

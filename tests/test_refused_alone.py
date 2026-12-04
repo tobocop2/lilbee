@@ -98,7 +98,7 @@ class TestARoleTooBigForItsCardIsRefusedAlone:
                 spec,
                 (WorkerRole.CHAT, WorkerRole.EMBED),
                 {0: 24 * GIB, 1: 24 * GIB},
-                estimate_peak=lambda _role, _ratio: (GIB,),
+                estimate_peak=lambda _role, _ratio, _cards: (GIB,),
             )
         assert list(caught.value.reasons) == [WorkerRole.CHAT]
 
@@ -109,7 +109,7 @@ class TestARoleTooBigForItsCardIsRefusedAlone:
                 spec,
                 (WorkerRole.CHAT,),
                 {0: 24 * GIB, 1: 24 * GIB},
-                estimate_peak=lambda _role, _ratio: (GIB,),
+                estimate_peak=lambda _role, _ratio, _cards: (GIB,),
             )
         assert not isinstance(caught.value, TargetRefusedError)
 

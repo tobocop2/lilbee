@@ -30,7 +30,9 @@ LLAMA_HELP = "  --device <dev1,dev2,..>  devices\n  --fit-target N  margin\n"
 OLD_HELP = "  --device-draft <dev>  draft devices\n"
 
 
-def _no_estimate(role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+def _no_estimate(
+    role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+) -> tuple[int, ...]:
     raise AssertionError(f"{role} was sized for a card")
 
 
@@ -179,7 +181,7 @@ class TestSpecOldFormSamePlan:
             spec,
             (WorkerRole.CHAT, WorkerRole.EMBED),
             {0: 8 * GIB, 1: 8 * GIB},
-            estimate_peak=lambda _role, ratio: tuple(GIB for _ in ratio),
+            estimate_peak=lambda _role, ratio, _cards: tuple(GIB for _ in ratio),
         )
         assert plan.instances == (
             InstancePlan(WorkerRole.CHAT, (0, 1), (1, 2), 0, RoleTarget.GPU),
@@ -549,7 +551,7 @@ class TestExplicitGpuOnABuildWithoutOne:
         _build(monkeypatch, adapter, "cpu")
         monkeypatch.setattr(type(engine), "binary", lambda _self: tmp_path / "tool")
         monkeypatch.setattr(
-            planning, "_peak_estimator", lambda *_a: lambda _r, ratio: (1,) * len(ratio)
+            planning, "_peak_estimator", lambda *_a: lambda _r, ratio, _cards: (1,) * len(ratio)
         )
         with pytest.raises(TargetRefusedError) as caught:
             self._resolve('{"embed": {"target": "gpu", "devices": [0]}}', engine)
@@ -566,7 +568,7 @@ class TestExplicitGpuOnABuildWithoutOne:
         _build(monkeypatch, adapter, "cpu")
         monkeypatch.setattr(type(engine), "binary", lambda _self: tmp_path / "tool")
         monkeypatch.setattr(
-            planning, "_peak_estimator", lambda *_a: lambda _r, ratio: (1,) * len(ratio)
+            planning, "_peak_estimator", lambda *_a: lambda _r, ratio, _cards: (1,) * len(ratio)
         )
         plan = self._resolve('{"embed": {"devices": [0]}}', engine)
         assert plan.instances == (InstancePlan(WorkerRole.EMBED, (0,), (), 0, RoleTarget.GPU),)
@@ -585,7 +587,7 @@ class TestExplicitGpuOnABuildWithoutOne:
         _build(monkeypatch, TeiAdapter, "cpu")
         monkeypatch.setattr(type(TEI), "binary", lambda _self: tmp_path / "tool")
         monkeypatch.setattr(
-            planning, "_peak_estimator", lambda *_a: lambda _r, ratio: (1,) * len(ratio)
+            planning, "_peak_estimator", lambda *_a: lambda _r, ratio, _cards: (1,) * len(ratio)
         )
         with caplog.at_level(logging.WARNING), pytest.raises(TargetRefusedError):
             planning._placement_or_auto(
@@ -625,7 +627,7 @@ class TestARefusedRoleDoesNotStopTheOthers:
         monkeypatch.setattr(planning, "_draft_launch", _role_draft)
         monkeypatch.setattr(planning, "_unusable_chat_ctx_reason", lambda _launch, _devices: None)
         monkeypatch.setattr(
-            planning, "_peak_estimator", lambda *_a: lambda _r, ratio: (1,) * len(ratio)
+            planning, "_peak_estimator", lambda *_a: lambda _r, ratio, _cards: (1,) * len(ratio)
         )
         card = FleetDevice("CUDA", 0, "gpu0", 24 * GIB, 23 * GIB)
         monkeypatch.setattr(planning, "_plan_devices", lambda _binary, _engine: [card])
@@ -679,7 +681,7 @@ class TestAGoneCardRefusesOnlyItsRole:
         monkeypatch.setattr(planning, "_draft_launch", _role_draft)
         monkeypatch.setattr(planning, "_unusable_chat_ctx_reason", lambda _launch, _devices: None)
         monkeypatch.setattr(
-            planning, "_peak_estimator", lambda *_a: lambda _r, ratio: (1,) * len(ratio)
+            planning, "_peak_estimator", lambda *_a: lambda _r, ratio, _cards: (1,) * len(ratio)
         )
         card = FleetDevice("CUDA", 0, "gpu0", 24 * GIB, 23 * GIB)
         monkeypatch.setattr(planning, "_plan_devices", lambda _binary, _engine: [card])
@@ -871,7 +873,7 @@ class TestSelfCheckUsesTheRoleTarget:
             "lilbee.providers.fleet.engines.llama.llama_server_runtime_env", lambda binary: {}
         )
         monkeypatch.setattr(
-            planning, "_peak_estimator", lambda *_a: lambda _r, ratio: (1,) * len(ratio)
+            planning, "_peak_estimator", lambda *_a: lambda _r, ratio, _cards: (1,) * len(ratio)
         )
         return planning.build_single_role_launch(WorkerRole.EMBED, model, engine=LLAMA)
 

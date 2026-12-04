@@ -27,7 +27,7 @@ def test_the_planner_places_a_tei_encoder_on_no_pair_of_cards() -> None:
     placed = plan_placement(
         [model],
         _CARDS,
-        estimate_peak=lambda _role, _ratio: estimate.per_device,
+        estimate_peak=lambda _role, _ratio, _cards: estimate.per_device,
         refuse_oversize=True,
     )
     assert placed.unplaceable_roles == (WorkerRole.EMBED,)
@@ -40,7 +40,7 @@ def test_the_planner_splits_an_estimate_that_gives_a_share_per_card() -> None:
     placed = plan_placement(
         [model],
         _CARDS,
-        estimate_peak=lambda _role, ratio: (6 * _GIB,) * len(ratio),
+        estimate_peak=lambda _role, ratio, _cards: (6 * _GIB,) * len(ratio),
         refuse_oversize=True,
     )
     assert placed.instances[0].devices == (0, 1)

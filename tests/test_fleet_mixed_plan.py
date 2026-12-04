@@ -442,7 +442,7 @@ class TestMixedPlanAcrossCards:
                 ModelPlacementInput(role=C, est_vram_bytes=4 * GIB),
             ],
             [(0, 8 * GIB), (1, 8 * GIB)],
-            estimate_peak=lambda _role, _ratio: (),
+            estimate_peak=lambda _role, _ratio, _cards: (),
             refuse_oversize=True,
         )
         cards = [(plan.role, plan.replica, plan.devices) for plan in placement.instances]
@@ -452,7 +452,9 @@ class TestMixedPlanAcrossCards:
     def test_the_refusing_search_sizes_each_role_and_split_once(self) -> None:
         asked: list[tuple[WorkerRole, tuple[int, ...]]] = []
 
-        def estimate(role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+        def estimate(
+            role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
             asked.append((role, ratio))
             return tuple(6 * GIB for _ in ratio)
 
@@ -786,7 +788,7 @@ def generated_comparison(count: int, *, seed: int = 7, **kwargs) -> dict[str, in
         placement = plan_placement(
             [ModelPlacementInput(role=r, est_vram_bytes=int(s * GIB)) for r, s in sizes.items()],
             [(i, size * GIB) for i, size in enumerate(cards)],
-            estimate_peak=lambda _role, _ratio: (),
+            estimate_peak=lambda _role, _ratio, _cards: (),
             **kwargs,
         )
         served = {plan.role: sizes[plan.role] for plan in placement.instances}
