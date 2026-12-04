@@ -158,6 +158,13 @@ def served_chat_ctx(port: int) -> int | None:
     return ctx if isinstance(ctx, int) and ctx > 0 else None
 
 
+def served_chat_reason(port: int) -> str | None:
+    """The reason ``/api/health`` gives for a chat window below the settings, or None."""
+    body = _probe_health(port)
+    reason = None if body is None else body.get("chat_ctx_reason")
+    return reason if isinstance(reason, str) and reason else None
+
+
 def planned_chat_ctx() -> int | None:
     """The per-slot window the fleet will serve the configured chat model, or None.
 
@@ -176,7 +183,8 @@ def planned_chat_ctx() -> int | None:
     from lilbee.app.engine_choice import resolve_engines
     from lilbee.providers.base import ProviderError
     from lilbee.providers.engine_params import resolve_chat_ctx, resolve_model_path
-    from lilbee.providers.fleet.planning import plan_sizing_budget
+    from lilbee.providers.fleet.engines.base import role_meta
+    from lilbee.providers.fleet.planning import plan_sizing_budget, with_chat_ctx_cap
     from lilbee.providers.fleet.planning import planned_chat_ctx as pinned_chat_ctx
     from lilbee.providers.model_ref import parse_model_ref
 
@@ -186,14 +194,17 @@ def planned_chat_ctx() -> int | None:
     try:
         path = resolve_model_path(ref)
         engine = resolve_engines(cfg).for_role(WorkerRole.CHAT).adapter
-        meta = engine.model_meta(path)
+        meta = role_meta(engine, WorkerRole.CHAT, path)
         if cfg.num_ctx is not None:
-            return pinned_chat_ctx(path, meta)
-        return resolve_chat_ctx(
-            path,
-            meta,
-            engine=engine,
-            available_bytes=plan_sizing_budget(engine),
+            return pinned_chat_ctx(path, meta, engine=engine)
+        return with_chat_ctx_cap(
+            resolve_chat_ctx(
+                path,
+                meta,
+                engine=engine,
+                available_bytes=plan_sizing_budget(engine),
+            ),
+            engine,
         )
     except (ProviderError, OSError, ValueError):
         # Sizing needs the model file and its GGUF header. Without them the trained
@@ -212,15 +223,19 @@ def client_chat_ctx(port: int) -> int | None:
     for, which changes how much history an agent can keep, so say so.
     """
     ctx = served_chat_ctx(port)
+    reason = served_chat_reason(port) if ctx is not None else None
     if ctx is None:
         ctx = planned_chat_ctx()
     if ctx is not None and ctx < cfg.chat_n_ctx_target:
+        # The engine's recorded reason replaces the guess; an engine that records none keeps it.
+        cause = reason or (
+            "Either the model was trained on a smaller window, or its weights leave too "
+            "little of the memory budget for the KV cache. A longer-context model, a "
+            "smaller quantization, or a higher gpu_memory_fraction raises it."
+        )
         typer.secho(
             f"Warning: the chat model is served with a {ctx:,}-token context, below the "
-            f"configured chat_n_ctx_target of {cfg.chat_n_ctx_target:,}. Either the model "
-            "was trained on a smaller window, or its weights leave too little of the "
-            "memory budget for the KV cache. A longer-context model, a smaller "
-            "quantization, or a higher gpu_memory_fraction raises it.",
+            f"configured chat_n_ctx_target of {cfg.chat_n_ctx_target:,}. {cause}",
             err=True,
             fg=typer.colors.YELLOW,
         )

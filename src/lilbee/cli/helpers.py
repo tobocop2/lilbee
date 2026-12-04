@@ -14,7 +14,7 @@ from rich.text import Text
 
 from lilbee.app.ingest import RegisterResult, register_sources
 from lilbee.app.settings import SCANNED_PAGES_LABEL
-from lilbee.app.status import IndexStatus, StatusResult
+from lilbee.app.status import IndexStatus, StatusResult, chat_ctx_display
 from lilbee.cli import theme
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning
@@ -162,6 +162,10 @@ def render_status_result(status: StatusResult) -> Generator[RenderableType, None
     for served in status.serving:
         yield _label_line(
             f"{served.role.value.capitalize()} engine", f"{served.engine} {served.version}"
+        )
+    if status.chat_ctx is not None:
+        yield _label_line(
+            "Chat context", chat_ctx_display(status.chat_ctx, status.chat_ctx_steps or [])
         )
     yield _label_line(SCANNED_PAGES_LABEL, status.ocr_note)
     if status.entities is not None:

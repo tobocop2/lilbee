@@ -44,7 +44,7 @@ def mlx_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_the_launcher_window_of_an_mlx_folder_is_the_window_the_launch_serves(
     mlx_folder: Path,
 ) -> None:
-    served = planning.planned_chat_ctx(mlx_folder, MLX.model_meta(mlx_folder))
+    served = planning.planned_chat_ctx(mlx_folder, MLX.model_meta(mlx_folder), engine=MLX)
     assert served == _TARGET
     assert launcher.planned_chat_ctx() == served
 

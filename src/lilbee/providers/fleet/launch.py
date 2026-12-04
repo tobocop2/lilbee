@@ -30,6 +30,7 @@ class CtxLimit(StrEnum):
     TRAINED_WINDOW = "trained_window"
     CEILING = "num_ctx_max"
     LOAD_RETRY = "load_retry"
+    NPU_CAP = "npu_cap"
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,8 @@ class CtxStep:
             return f"The model was trained for a {self.value}-token window."
         if self.limit is CtxLimit.CEILING:
             return f"The num_ctx_max setting caps the context at {self.value}."
+        if self.limit is CtxLimit.NPU_CAP:
+            return f"The NPU engine runs a {self.value}-token context, its own limit."
         return (
             "The engine ran out of device memory on load, so the context was halved "
             f"{self.value} time(s) to retry."

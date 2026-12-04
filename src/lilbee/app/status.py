@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -14,8 +15,11 @@ from lilbee.core.config.enums import KvCacheType, OcrMode
 from lilbee.core.system import LOCAL_ROOT_DIRNAME, default_data_dir
 from lilbee.data.store import HeldOut
 from lilbee.data.types import PartialFile, SkippedSource
+from lilbee.providers.fleet.launch import CtxStep, ctx_steps_text
+from lilbee.providers.fleet.swap_manager import recorded_chat_launch
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.serving import role_serving
+from lilbee.runtime.engine_lock import machine_engine_dir
 
 LILBEE_LABEL_MAX_LEN = 40
 """Hard cap on the compact-label width. The leaf gets its own internal
@@ -171,6 +175,15 @@ class StatusResult(BaseModel):
     """What happens to scanned pages: skipped, or read by which engine."""
     serving: list[ServingStatus] = []
     """The engine and version that serve each configured role."""
+    chat_ctx: int | None = None
+    """Per-slot context the chat engine serves; None when no chat engine is up."""
+    chat_ctx_steps: list[CtxStep] | None = None
+    """The steps that lowered ``chat_ctx`` below the settings; empty when none did.
+
+    None when no chat engine is up.
+    """
+    chat_ctx_reason: str | None = None
+    """The steps in ``chat_ctx_steps`` as display text; None when there are none."""
 
 
 def serving_roles() -> list[ServingStatus]:
@@ -190,6 +203,34 @@ def serving_roles() -> list[ServingStatus]:
             ServingStatus(role=role, model=model, engine=served.engine, version=served.version)
         )
     return rows
+
+
+def chat_ctx_display(ctx: int, steps: Sequence[CtxStep]) -> str:
+    """The served chat window with the reason it was lowered, as one status value."""
+    reason = ctx_steps_text(tuple(steps))
+    return f"{ctx} tokens. {reason}" if reason else f"{ctx} tokens"
+
+
+def provider_chat_context() -> tuple[int, tuple[CtxStep, ...]] | None:
+    """The chat window this process's own provider serves, with its steps, or None if not up."""
+    provider = get_services().provider
+    ctx = provider.served_chat_ctx()
+    return None if ctx is None else (ctx, provider.served_chat_ctx_steps())
+
+
+def served_chat_context() -> tuple[int, tuple[CtxStep, ...]] | None:
+    """The chat window being served and the steps that lowered it, or None with no engine up.
+
+    This process's own engine answers first. A process that runs none reads the chat launch
+    that the engine slot of this host records.
+    """
+    own = provider_chat_context()
+    if own is not None:
+        return own
+    launch = recorded_chat_launch(machine_engine_dir())
+    if launch is None or launch.ctx <= 0:
+        return None
+    return launch.ctx, launch.ctx_steps
 
 
 def role_engine(role: WorkerRole) -> str | None:
@@ -227,6 +268,7 @@ def gather_status() -> StatusResult:
         if summary.partly_read
         else ({}, 0)
     )
+    served = served_chat_context()
     return StatusResult(
         index=_index_status(),
         config=StatusConfig(
@@ -267,6 +309,9 @@ def gather_status() -> StatusResult:
         partial_total=partial_total,
         ocr_note=scanned_pages_state(),
         serving=serving_roles(),
+        chat_ctx=None if served is None else served[0],
+        chat_ctx_steps=None if served is None else list(served[1]),
+        chat_ctx_reason=None if served is None else ctx_steps_text(served[1]),
     )
 
 

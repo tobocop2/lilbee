@@ -333,6 +333,9 @@ class TeiAdapter:
         """A CPU role hides every card: the CUDA build of TEI has no CPU flag."""
         return {CUDA_VISIBLE_VAR: ""} if target is RoleTarget.CPU else {}
 
+    def ctx_cap(self, target: RoleTarget) -> int | None:
+        return None
+
     def swap_extras(self, launch: InstanceLaunch) -> Mapping[str, Any]:
         return {"checkEndpoint": "/health"}
 

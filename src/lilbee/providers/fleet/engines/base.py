@@ -340,6 +340,10 @@ class EngineAdapter(Protocol, Hashable):
         """Environment variables for a process on *target* with *cards* pinned cards."""
         ...
 
+    def ctx_cap(self, target: RoleTarget) -> int | None:
+        """The largest per-slot context the engine runs on *target*, or ``None`` for no cap."""
+        ...
+
     def swap_extras(self, launch: InstanceLaunch) -> Mapping[str, Any]: ...
 
     def request_profile(self, role: WorkerRole) -> RequestProfile: ...
@@ -375,6 +379,22 @@ class EncoderPullSized(Protocol):
     ) -> MemoryEstimate:
         """The memory a launch of the repo takes, by the rule ``estimate_memory`` applies."""
         ...
+
+
+@runtime_checkable
+class ChatWindowed(Protocol):
+    """An engine whose chat model carries its window apart from its other roles' models."""
+
+    def chat_meta(self, path: Path) -> dict[str, str] | None:
+        """The metadata of the chat model at *path*, which the engine's own ``model_meta`` omits."""
+        ...
+
+
+def role_meta(engine: EngineAdapter, role: WorkerRole, path: Path) -> dict[str, str] | None:
+    """The metadata of *role*'s model at *path*; the chat model may carry its own window."""
+    if role is WorkerRole.CHAT and isinstance(engine, ChatWindowed):
+        return engine.chat_meta(path)
+    return engine.model_meta(path)
 
 
 def runs_on_one_card(engine: EngineAdapter) -> bool:

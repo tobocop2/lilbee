@@ -420,6 +420,17 @@ def test_the_engine_has_no_optional_features_to_probe() -> None:
     assert OVMS.target_env(RoleTarget.CPU, 1) == {}
 
 
+def test_the_window_of_the_folder_is_the_trained_window_of_a_chat_model(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text('{"max_position_embeddings": 32768}', encoding="utf-8")
+    assert OVMS.chat_meta(tmp_path) == {"context_length": "32768"}
+    assert OVMS.model_meta(tmp_path) is None
+
+
+def test_a_folder_that_names_no_window_has_no_meta(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text('{"hidden_size": 8}', encoding="utf-8")
+    assert OVMS.chat_meta(tmp_path) is None
+
+
 _CONFIG = '{"num_hidden_layers": 1, "num_attention_heads": 1, "head_dim": 1}'
 
 

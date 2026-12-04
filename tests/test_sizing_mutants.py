@@ -60,7 +60,7 @@ def test_the_verdict_names_its_scratch_folder_for_the_last_segment_of_the_repo(
         seen.append(folder)
         return {"context_length": "not a number"}
 
-    engine = SimpleNamespace(model_meta=model_meta)
+    engine = SimpleNamespace(model_meta=model_meta, ctx_cap=lambda _target: None)
     ctx = _launch_ctx("org/sub/name", None, engine)  # type: ignore[arg-type]
     assert [folder.name for folder in seen] == ["name"]
     assert ctx == engine_params.DEFAULT_NUM_CTX

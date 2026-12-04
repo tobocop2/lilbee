@@ -251,8 +251,7 @@ class OpenvinoAdapter:
         if request.target is RoleTarget.NPU:
             if not has_npu(listed):
                 raise ProviderError(NPU_MISSING)
-            capped = min(request.ctx_per_slot, _NPU_CTX)
-            return _NPU_DEVICE, replace(request, slots=1, ctx_per_slot=capped, fit_target_mib=())
+            return _NPU_DEVICE, replace(request, slots=1, fit_target_mib=())
         gpu = pick_gpu(listed)
         if gpu is None:
             raise ProviderError(GPU_MISSING)
@@ -311,6 +310,9 @@ class OpenvinoAdapter:
 
     def target_env(self, target: RoleTarget, cards: int) -> Mapping[str, str]:
         return {}
+
+    def ctx_cap(self, target: RoleTarget) -> int | None:
+        return _NPU_CTX if target is RoleTarget.NPU else None
 
     def swap_extras(self, launch: InstanceLaunch) -> Mapping[str, Any]:
         return {}

@@ -44,7 +44,12 @@ from lilbee.providers.fleet.devices import (
     visible_env,
 )
 from lilbee.providers.fleet.engines import EngineAdapter, LaunchRequest
-from lilbee.providers.fleet.engines.base import EngineName, SplitChecked, engine_label
+from lilbee.providers.fleet.engines.base import (
+    EngineName,
+    SplitChecked,
+    engine_label,
+    role_meta,
+)
 from lilbee.providers.fleet.engines.choice import install_any_advice
 from lilbee.providers.fleet.engines.ik_llama import VERSION as IK_LLAMA_VERSION
 from lilbee.providers.fleet.gpu_backends import resolve_backend, util_backend_name
@@ -233,21 +238,26 @@ def warn_when_chat_downsized(launch: InstanceLaunch) -> None:
     )
 
 
-def _ctx_steps(model_path: Path, meta: dict[str, str] | None, *, ctx: int) -> tuple[CtxStep, ...]:
+def _ctx_steps(
+    model_path: Path, meta: dict[str, str] | None, *, ctx: int, engine_cap: int | None
+) -> tuple[CtxStep, ...]:
     """The steps that lowered a chat window of *ctx* below its target, each as it applied.
 
-    The trained window and the ``num_ctx_max`` ceiling each lower the target when
-    they bind; a limit above another binds nothing and is not named. A load retry is
-    named when its halving changed the window that was sized, and *ctx* is that window.
+    The trained window, the ``num_ctx_max`` ceiling and the engine's own cap each lower the
+    target when they bind; a limit above another binds nothing and is not named. A load retry
+    is named when its halving changed the window that was sized, and *ctx* is that window.
     """
     target = pinned_or_target_chat_ctx()
     limits = {
         CtxLimit.TRAINED_WINDOW: _trained_chat_window(model_path, meta),
         CtxLimit.CEILING: active_config().num_ctx_max,
+        CtxLimit.NPU_CAP: engine_cap,
     }
     known = {limit: value for limit, value in limits.items() if value}
     bound = min(known.values(), default=target)
     steps = [CtxStep(limit, value) for limit, value in known.items() if value == bound < target]
+    if any(step.limit is CtxLimit.NPU_CAP for step in steps):
+        steps = [step for step in steps if step.limit is CtxLimit.NPU_CAP]
     sized = _ctx_downshift_store.base(WorkerRole.CHAT)
     if sized is not None and ctx < sized and ctx == downshifted_ctx(WorkerRole.CHAT, sized):
         steps.append(CtxStep(CtxLimit.LOAD_RETRY, _ctx_downshift_store.steps(WorkerRole.CHAT)))
@@ -777,13 +787,19 @@ def _placed_role_ctx(
     *,
     engine: EngineAdapter,
 ) -> int:
-    """Per-slot context of a placed role; a chat on the cpu target reads system memory."""
+    """Per-slot context of a placed role, within the cap the engine sets for its target.
+
+    A chat on the cpu target reads system memory.
+    """
     pinned_ctx = active_config().num_ctx
     if plan.target is RoleTarget.CPU and plan.role is WorkerRole.CHAT and pinned_ctx is None:
-        return engine_params.resolve_chat_ctx(
+        ctx = engine_params.resolve_chat_ctx(
             model_path, meta, engine=engine, available_bytes=_cpu_sizing_budget()
         )
-    return _role_ctx(plan.role, model_path, meta, device, engine=engine)
+    else:
+        ctx = _role_ctx(plan.role, model_path, meta, device, engine=engine)
+    cap = engine.ctx_cap(plan.target)
+    return ctx if cap is None else min(ctx, cap)
 
 
 def _cpu_sizing_budget() -> int:
@@ -1225,7 +1241,7 @@ def _estimate_role(
     """
     path = engine_params.resolve_model_path(model_ref)
     mmproj = _role_mmproj(role, model_ref)
-    meta = engine.model_meta(path)
+    meta = role_meta(engine, role, path)
     # Size the single-instance footprint against the placement reserve (a usable
     # KV floor for chat), so a model that fits weights-only on one card but not
     # weights + a usable context falls through to a tensor-split instead of being
@@ -1338,15 +1354,35 @@ def _placement_estimate_ctx(
     if active_config().num_ctx is None and engine.memory_kind is not MemoryKind.FIXED_RESERVE:
         ctx = min(engine_params.chat_ctx_ceiling(meta, model_path), configured_chat_ctx())
     else:
-        ctx = planned_chat_ctx(model_path, meta)
-    return apply_ctx_downshift(role, ctx)
+        ctx = planned_chat_ctx(model_path, meta, engine=engine)
+    return apply_ctx_downshift(role, with_chat_ctx_cap(ctx, engine))
 
 
-def planned_chat_ctx(model_path: Path, meta: dict[str, str] | None) -> int:
+def chat_ctx_cap(engine: EngineAdapter) -> int | None:
+    """The cap the engine puts on the chat window, on the target the placement gives the chat."""
+    placement_json = active_config().placement
+    spec = PlacementSpec.from_json(placement_json) if placement_json else None
+    entry = None if spec is None else spec.roles.get(WorkerRole.CHAT)
+    if entry is None or entry.target is RoleTarget.AUTO:
+        return engine.ctx_cap(RoleTarget.GPU)
+    return engine.ctx_cap(entry.device_target)
+
+
+def with_chat_ctx_cap(ctx: int, engine: EngineAdapter) -> int:
+    """*ctx* within the engine's own cap on the chat window."""
+    cap = chat_ctx_cap(engine)
+    return ctx if cap is None else min(ctx, cap)
+
+
+def planned_chat_ctx(
+    model_path: Path, meta: dict[str, str] | None, *, engine: EngineAdapter
+) -> int:
     """The per-slot chat context of a launch: the pin, else the target within the ceiling."""
     if active_config().num_ctx is not None:
-        return _pinned_chat_ctx(model_path, meta)
-    return engine_params.chat_ctx_bound(meta, model_path)
+        ctx = _pinned_chat_ctx(model_path, meta)
+    else:
+        ctx = engine_params.chat_ctx_bound(meta, model_path)
+    return with_chat_ctx_cap(ctx, engine)
 
 
 def _placement_estimate_slots(
@@ -1404,7 +1440,7 @@ def _peak_estimator(
         path = engine_params.resolve_model_path(model_refs[role])
         if isinstance(engine, SplitChecked):
             engine.check_split(path, ratio)
-        meta = engine.model_meta(path)
+        meta = role_meta(engine, role, path)
         mmproj = _role_mmproj(role, model_refs[role])
         ctx = _placement_estimate_ctx(role, path, meta, engine=engine)
         slots = _placement_estimate_slots(
@@ -1453,7 +1489,7 @@ def _chat_split_ctx_objective(
         return None, 0
     engine = engines[WorkerRole.CHAT]
     path = engine_params.resolve_model_path(model_refs[WorkerRole.CHAT])
-    meta = engine.model_meta(path)
+    meta = role_meta(engine, WorkerRole.CHAT, path)
     target = _placement_estimate_ctx(WorkerRole.CHAT, path, meta, engine=engine)
 
     def fit(ratio: tuple[int, ...], per_device_budget_bytes: Sequence[int]) -> int:
@@ -1858,7 +1894,7 @@ def _fallback_floor_for(role: WorkerRole, ref: str, weights: int, *, engine: Eng
 
     try:
         path = engine_params.resolve_model_path(ref)
-        meta = engine.model_meta(path)
+        meta = role_meta(engine, role, path)
     except (ProviderError, OSError, ValueError):
         meta = None
         path = None
@@ -2601,7 +2637,7 @@ def _draft_launch(
     # so it hands the path over instead of asking for one to be resolved.
     model_path = model_path or engine_params.resolve_model_path(model_ref)
     weights_bytes = _weights_bytes(model_path)
-    meta = engine.model_meta(model_path)
+    meta = role_meta(engine, plan.role, model_path)
     pinned = _pinned_devices(chosen, plan, engine)
     reserved = _reserved_by_engine_index(reserved_by_device or {}, planned, chosen)
     reserved_after = _reserved_by_engine_index(reserved_after_chat or {}, planned, chosen)
@@ -2769,7 +2805,11 @@ def _draft_launch(
     if moe_cache_mib is not None:
         request = replace(request, moe_cache_mib=moe_cache_mib)
         est_vram_bytes += moe_cache_mib * MIB
-    ctx_steps = _ctx_steps(model_path, meta, ctx=ctx) if is_chat else ()
+    ctx_steps = (
+        _ctx_steps(model_path, meta, ctx=ctx, engine_cap=engine.ctx_cap(plan.target))
+        if is_chat
+        else ()
+    )
     launch = InstanceLaunch(
         role=plan.role,
         argv=engine.launch_argv(spec, request),

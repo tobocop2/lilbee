@@ -24,7 +24,13 @@ from textual.worker import Worker, WorkerState
 
 from lilbee.app.services import get_services
 from lilbee.app.settings import SCANNED_PAGES_LABEL, scanned_pages_state
-from lilbee.app.status import STATUS_SKIPPED_LIMIT, held_out_sources, serving_roles
+from lilbee.app.status import (
+    STATUS_SKIPPED_LIMIT,
+    chat_ctx_display,
+    held_out_sources,
+    provider_chat_context,
+    serving_roles,
+)
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.browse_bindings import BROWSE_LIST_BINDINGS, browse_back_bindings
 from lilbee.cli.tui.engine_mark import engine_mark
@@ -135,6 +141,8 @@ def _build_config_content() -> Content:
             for served in serving_roles()
         ),
     ]
+    if (served_ctx := provider_chat_context()) is not None:
+        lines.append(_kv_line("Chat context", chat_ctx_display(*served_ctx)))
     return Content("\n").join(lines)
 
 
