@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineRefusedError
 from lilbee.catalog.types import ModelFormat
 from lilbee.core.config import cfg
+from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import canary, canary_serve
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.canary import CanaryResults
@@ -110,6 +112,64 @@ class TestRequireServes:
         _ask_with(monkeypatch, _with_one_turned(8.19e-3))
         with pytest.raises(EngineRefusedError, match=r"Choose llama\.cpp for this role"):
             engine_service.use_for_role(WorkerRole.EMBED, str(ov_model), "openvino")
+
+
+class TestRequireCanary:
+    """The choice-time canary reads the model file through the registry of the services."""
+
+    def test_the_model_is_resolved_through_the_registry_of_the_services(
+        self, ov_model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        registry = object()
+        monkeypatch.setattr(
+            engine_service, "peek_services", lambda: SimpleNamespace(registry=registry)
+        )
+        resolved: list[tuple[str, object]] = []
+
+        def _resolve(model: str, reg: object) -> Path:
+            resolved.append((model, reg))
+            return ov_model
+
+        monkeypatch.setattr(engine_service, "resolve_model_path", _resolve)
+        asker = _ask_with(monkeypatch, REFERENCE)
+        engine_service._require_serves(OV, WorkerRole.EMBED, "org/repo/e.gguf")
+        assert resolved == [("org/repo/e.gguf", registry)]
+        assert asker.models == [ov_model, ov_model]
+
+    def test_with_no_services_the_registry_reads_the_models_folder(
+        self, ov_model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(engine_service, "peek_services", lambda: None)
+        monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
+        made: list[Path] = []
+
+        def _registry(models_dir: Path) -> object:
+            made.append(models_dir)
+            return ("registry", models_dir)
+
+        monkeypatch.setattr(engine_service, "ModelRegistry", _registry)
+        resolved: list[tuple[str, object]] = []
+
+        def _resolve(model: str, reg: object) -> Path:
+            resolved.append((model, reg))
+            return ov_model
+
+        monkeypatch.setattr(engine_service, "resolve_model_path", _resolve)
+        _ask_with(monkeypatch, REFERENCE)
+        engine_service._require_serves(OV, WorkerRole.EMBED, "org/repo/e.gguf")
+        assert made == [tmp_path / "models"]
+        assert resolved == [("org/repo/e.gguf", ("registry", tmp_path / "models"))]
+
+    def test_a_model_the_registry_cannot_resolve_is_checked_by_its_own_path(
+        self, ov_model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _unresolved(model: str, reg: object) -> Path:
+            raise ProviderError("no such model")
+
+        monkeypatch.setattr(engine_service, "resolve_model_path", _unresolved)
+        asker = _ask_with(monkeypatch, REFERENCE)
+        engine_service._require_serves(OV, WorkerRole.EMBED, str(ov_model))
+        assert asker.models == [ov_model, ov_model]
 
 
 class TestChoice:

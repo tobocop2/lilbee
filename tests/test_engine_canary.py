@@ -15,7 +15,13 @@ import pytest
 from lilbee.data.store.canary import CANARY_TEXTS
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import canary, canary_serve
-from lilbee.providers.fleet.engines.base import GATED_ROLES, EngineName, gates, serves
+from lilbee.providers.fleet.engines.base import (
+    GATED_ROLES,
+    EngineName,
+    LaunchRequest,
+    gates,
+    serves,
+)
 from lilbee.providers.fleet.engines.canary import (
     ENGINE_CANARY_MAX_DISTANCE,
     CanaryResults,
@@ -27,7 +33,7 @@ from lilbee.providers.fleet.engines.canary_serve import CanaryUnansweredError
 from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.engines.openvino import OPENVINO, OpenvinoAdapter
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
-from tests.conformance.fake_adapter import FAKE
+from tests.conformance.fake_adapter import FAKE, FakeAdapter
 from tests.conformance.fake_engine import Behaviour, FakeEngine
 
 DIM = 16
@@ -72,6 +78,16 @@ class TestEmbedVerdict:
         assert f"{distance:.2e}" in verdict.detail
         assert f"{ENGINE_CANARY_MAX_DISTANCE:.2e}" in verdict.detail
 
+    def test_a_distance_at_the_limit_passes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(canary, "canary_distance", lambda *_a: ENGINE_CANARY_MAX_DISTANCE)
+        assert embed_verdict(REFERENCE, [list(v) for v in REFERENCE]).ok
+
+    def test_a_distance_just_over_the_limit_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            canary, "canary_distance", lambda *_a: ENGINE_CANARY_MAX_DISTANCE * 1.01
+        )
+        assert not embed_verdict(REFERENCE, [list(v) for v in REFERENCE]).ok
+
     def test_the_limit_sits_between_the_benign_gap_and_a_requant(self) -> None:
         assert 1.15e-3 < ENGINE_CANARY_MAX_DISTANCE < 8.19e-3
 
@@ -109,6 +125,18 @@ class TestRerankVerdict:
         reference = [0.9, 0.7, 0.4, 0.1, 0.09]
         tied = [0.9, 0.7, 0.4, 0.09, 0.1]
         assert rerank_verdict(reference, tied).ok
+
+    def test_a_swap_of_a_pair_at_the_gap_floor_passes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(canary, "RERANK_GAP_FLOOR", 0.25)
+        assert rerank_verdict([1.0, 0.75], [0.75, 1.0]).ok
+
+    def test_a_swap_of_a_pair_past_the_gap_floor_fails(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(canary, "RERANK_GAP_FLOOR", 0.25)
+        assert not rerank_verdict([1.0, 0.5], [0.5, 1.0]).ok
 
     def test_a_swap_of_the_top_two_fails_and_counts_the_pairs(self) -> None:
         verdict = rerank_verdict(SCORES, [0.7, 0.9, 0.4, 0.1, 0.05])
@@ -169,9 +197,11 @@ class Asker:
     def __init__(self, answers: dict[str, Any]) -> None:
         self.answers = answers
         self.runs: list[tuple[str, WorkerRole, RoleTarget]] = []
+        self.models: list[Path] = []
 
     def __call__(self, adapter: Any, role: WorkerRole, model: Path, target: RoleTarget) -> Any:
         self.runs.append((adapter.name, role, target))
+        self.models.append(model)
         answer = self.answers[adapter.name]
         if isinstance(answer, Exception):
             raise answer
@@ -227,6 +257,87 @@ class TestCheck:
             asker.answers = {EngineName.LLAMA: [SCORES], FAKE.name: [SCORES]}
         canary.check(FAKE, role, model, target, asker, results)
         assert len(asker.runs) == 4
+
+    def test_each_engine_gets_the_model_file_it_was_asked_about(self, model: Path) -> None:
+        asker = Asker(_embed_answers(REFERENCE))
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, CanaryResults())
+        assert asker.models == [model, model]
+
+    def test_a_changed_engine_name_runs_again(self, model: Path) -> None:
+        other = type("OtherFake", (FakeAdapter,), {"name": "other-fake"})()
+        asker = Asker({**_embed_answers(REFERENCE), other.name: REFERENCE})
+        results = CanaryResults()
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        canary.check(other, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        assert [r[0] for r in asker.runs] == [
+            EngineName.LLAMA,
+            FAKE.name,
+            EngineName.LLAMA,
+            "other-fake",
+        ]
+
+    def test_a_changed_engine_build_runs_again(
+        self, model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asker = Asker(_embed_answers(REFERENCE))
+        results = CanaryResults()
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        monkeypatch.setattr(type(FAKE), "identity", lambda _self, _binary: "fake-engine@2")
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        assert len(asker.runs) == 4
+
+    def test_the_same_file_at_another_path_runs_again(self, model: Path, tmp_path: Path) -> None:
+        copy = tmp_path / "copy.gguf"
+        copy.write_bytes(model.read_bytes())
+        os.utime(copy, ns=(model.stat().st_atime_ns, model.stat().st_mtime_ns))
+        asker = Asker(_embed_answers(REFERENCE))
+        results = CanaryResults()
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        canary.check(FAKE, WorkerRole.EMBED, copy, RoleTarget.CPU, asker, results)
+        assert asker.models == [model, model, copy, copy]
+
+    def test_a_file_of_another_size_with_the_same_time_runs_again(self, model: Path) -> None:
+        asker = Asker(_embed_answers(REFERENCE))
+        results = CanaryResults()
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        before = model.stat()
+        model.write_bytes(b"GGUF" + b"y" * 65)
+        os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert model.stat().st_size != before.st_size
+        assert model.stat().st_mtime_ns == before.st_mtime_ns
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        assert len(asker.runs) == 4
+
+    def test_a_file_of_the_same_size_with_another_time_runs_again(self, model: Path) -> None:
+        asker = Asker(_embed_answers(REFERENCE))
+        results = CanaryResults()
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        before = model.stat()
+        os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        assert model.stat().st_size == before.st_size
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        assert len(asker.runs) == 4
+
+    def test_a_changed_tolerance_runs_again(
+        self, model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asker = Asker(_embed_answers(REFERENCE))
+        results = CanaryResults()
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        monkeypatch.setattr(canary, "ENGINE_CANARY_MAX_DISTANCE", 1e-3)
+        canary.check(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
+        assert len(asker.runs) == 4
+
+    def test_the_result_goes_to_the_store_that_is_given(
+        self, model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        process_wide = CanaryResults()
+        monkeypatch.setattr(canary, "RESULTS", process_wide)
+        given = CanaryResults()
+        canary.check(
+            FAKE, WorkerRole.EMBED, model, RoleTarget.CPU, Asker(_embed_answers(REFERENCE)), given
+        )
+        assert (len(given._kept), len(process_wide._kept)) == (1, 0)
 
     def test_a_missing_model_file_fails_without_a_run(self, tmp_path: Path) -> None:
         asker = Asker(_embed_answers(REFERENCE))
@@ -313,6 +424,17 @@ class TestRequirePass:
         results = CanaryResults()
         canary.require_pass(OPENVINO, WorkerRole.EMBED, model, RoleTarget.CPU, asker, results)
         assert len(asker.runs) == 2
+
+    def test_the_result_goes_to_the_store_that_is_given(
+        self, model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _openvino_installed(monkeypatch, model)
+        process_wide = CanaryResults()
+        monkeypatch.setattr(canary, "RESULTS", process_wide)
+        given = CanaryResults()
+        asker = Asker({EngineName.LLAMA: REFERENCE, EngineName.OPENVINO: REFERENCE})
+        canary.require_pass(OPENVINO, WorkerRole.EMBED, model, RoleTarget.CPU, asker, given)
+        assert (len(given._kept), len(process_wide._kept)) == (1, 0)
 
     def test_a_fail_refuses_with_the_reason_and_the_engine_to_choose(
         self, model: Path, monkeypatch: pytest.MonkeyPatch
@@ -525,6 +647,117 @@ class TestAsk:
         )
         with pytest.raises(CanaryUnansweredError, match="failed a request"):
             canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU)
+
+    def test_the_launch_request_names_the_model_one_slot_no_devices_and_the_target(
+        self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[LaunchRequest] = []
+        real = type(FAKE).launch_argv
+
+        def _spy(adapter: Any, spec: Any, request: LaunchRequest) -> list[str]:
+            seen.append(request)
+            return real(adapter, spec, request)
+
+        monkeypatch.setattr(type(FAKE), "launch_argv", _spy)
+        canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.GPU)
+        (request,) = seen
+        assert request.binary == FAKE.binary()
+        assert request.model_path == model
+        assert request.devices == ()
+        assert request.slots == 1
+        assert request.ctx_per_slot == canary_serve._CTX
+        assert request.n_gpu_layers == canary_serve._ALL_LAYERS
+        assert request.target is RoleTarget.GPU
+
+    @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
+    def test_the_role_spec_is_asked_for_the_role_the_mode_and_the_model_meta(
+        self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch, role: WorkerRole
+    ) -> None:
+        asked: list[tuple[Any, ...]] = []
+        real = type(FAKE).role_spec
+
+        def _spy(adapter: Any, *args: Any) -> Any:
+            asked.append(args)
+            return real(adapter, *args)
+
+        monkeypatch.setattr(type(FAKE), "role_spec", _spy)
+        monkeypatch.setattr(type(FAKE), "model_meta", lambda _self, _path: {"k": "v"})
+        canary_serve.ask(FAKE, role, model, RoleTarget.CPU)
+        assert asked == [(role, RerankMode.CROSS_ENCODER, {"k": "v"})]
+
+    def test_the_runtime_environment_is_asked_for_the_binary_of_the_engine(
+        self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[Path] = []
+
+        def _env(_self: Any, binary: Path) -> dict[str, str]:
+            asked.append(binary)
+            return {}
+
+        monkeypatch.setattr(type(FAKE), "runtime_env", _env)
+        canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU)
+        assert asked == [FAKE.binary()]
+
+    def test_the_health_check_has_a_short_timeout(
+        self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        timeouts: list[Any] = []
+        real_get = httpx.get
+
+        def _get(url: str, **kw: Any) -> httpx.Response:
+            timeouts.append(kw.get("timeout", "missing"))
+            return real_get(url, **kw)
+
+        monkeypatch.setattr(canary_serve.httpx, "get", _get)
+        canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU)
+        assert timeouts == [1.0]
+
+    def test_a_request_has_a_long_timeout_and_sends_its_body_as_json(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sent: dict[str, Any] = {}
+
+        def _post(url: str, **kw: Any) -> httpx.Response:
+            sent.update(kw, url=url)
+            return httpx.Response(200, json={"ok": 1}, request=httpx.Request("POST", "http://x"))
+
+        monkeypatch.setattr(canary_serve.httpx, "post", _post)
+        assert canary_serve._post("http://h:1", "/p", {"a": 1}) == {"ok": 1}
+        assert sent == {"url": "http://h:1/p", "json": {"a": 1}, "timeout": 600.0}
+
+    def test_each_embed_request_names_the_text_and_the_placeholder_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bodies: list[Any] = []
+
+        def _post(url: str, path: str, body: dict[str, Any]) -> Any:
+            bodies.append((path, body))
+            return {"data": [{"embedding": [1, 2]}]}
+
+        monkeypatch.setattr(canary_serve, "_post", _post)
+        assert canary_serve._embed("http://h:1") == [[1.0, 2.0]] * len(CANARY_TEXTS)
+        assert bodies == [
+            ("/v1/embeddings", {"input": text, "model": "canary"}) for text in CANARY_TEXTS
+        ]
+
+    def test_each_rerank_request_names_the_query_the_documents_and_the_placeholder_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bodies: list[Any] = []
+
+        def _post(url: str, path: str, body: dict[str, Any]) -> Any:
+            bodies.append((path, body))
+            return {"results": [{"index": 1, "relevance_score": 0.5}]}
+
+        monkeypatch.setattr(canary_serve, "_post", _post)
+        sets = canary_serve._rerank("http://h:1")
+        assert bodies == [
+            ("/v1/rerank", {"query": query, "documents": list(docs), "model": "canary"})
+            for query, docs in canary_serve.RERANK_SETS
+        ]
+        assert sets == [
+            [0.0, 0.5, *[0.0] * (len(docs) - 2)] for _, docs in canary_serve.RERANK_SETS
+        ]
 
     def test_a_free_port_is_a_bound_local_port(self) -> None:
         port = canary_serve._free_port()

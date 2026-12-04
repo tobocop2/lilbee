@@ -6549,7 +6549,7 @@ class TestEnginePerRole:
         }
 
     @pytest.fixture
-    def gated_embed(self, monkeypatch) -> list[tuple[WorkerRole, Path, RoleTarget]]:
+    def gated_embed(self, monkeypatch) -> list[tuple[object, WorkerRole, Path, RoleTarget]]:
         """A one-card host where the embed role is gated; the list records each canary run."""
         device = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 23 * _GB)
         monkeypatch.setattr(
@@ -6591,12 +6591,12 @@ class TestEnginePerRole:
         )
         monkeypatch.setattr(planning_mod, "gates", lambda _name, role: role is WorkerRole.EMBED)
         monkeypatch.setattr(engine_params, "resolve_model_path", lambda ref: Path(ref))
-        runs: list[tuple[WorkerRole, Path, RoleTarget]] = []
+        runs: list[tuple[object, WorkerRole, Path, RoleTarget]] = []
 
-        def _refuse(_engine, role, model, target) -> None:
+        def _refuse(engine, role, model, target) -> None:
             from lilbee.providers.base import ProviderError
 
-            runs.append((role, model, target))
+            runs.append((engine, role, model, target))
             raise ProviderError("Engine openvino is refused for embed: no.")
 
         monkeypatch.setattr(planning_mod.canary, "require_pass", _refuse)
@@ -6608,9 +6608,11 @@ class TestEnginePerRole:
         plan = planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA))
         assert [launch.role for launch in plan.launches] == [WorkerRole.CHAT, WorkerRole.RERANK]
         assert plan.refused_roles == {WorkerRole.EMBED: "Engine openvino is refused for embed: no."}
-        assert gated_embed == [(WorkerRole.EMBED, Path("org/repo/embed.gguf"), RoleTarget.GPU)]
+        assert gated_embed == [
+            (LLAMA, WorkerRole.EMBED, Path("org/repo/embed.gguf"), RoleTarget.GPU)
+        ]
 
-    def test_the_placement_view_runs_no_canary(self, gated_embed) -> None:
+    def test_the_placement_view_keeps_a_role_whose_canary_is_never_run(self, gated_embed) -> None:
         resolved = planning_mod.resolve_placement_plan(None, engines=engines_for_all_roles(LLAMA))
         assert WorkerRole.EMBED in [inst.role for inst in resolved.instances]
         assert gated_embed == []

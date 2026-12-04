@@ -368,6 +368,21 @@ class TestPlansAskTheEngine:
         assert spy.probed
         assert set(spy.probed) == {spy.binary()}
 
+    def test_the_placement_view_runs_no_canary(
+        self, spy: SpyEngine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[WorkerRole] = []
+        monkeypatch.setattr(cfg, "chat_model", "org/repo/spy.gguf")
+        monkeypatch.setattr(planning, "gates", lambda _name, _role: True)
+        monkeypatch.setattr(
+            planning.canary, "require_pass", lambda _engine, role, *_a: asked.append(role)
+        )
+        resolved = planning.resolve_placement_plan(None, engines=engines_for_all_roles(spy))
+        assert resolved.instances
+        assert asked == []
+        planning.plan_all_launches(engines=engines_for_all_roles(spy))
+        assert asked
+
     def test_plan_all_launches_needs_the_engine_binary(self, spy: SpyEngine) -> None:
         with pytest.raises(ProviderError, match="spy binary missing"):
             planning.plan_all_launches(engines=engines_for_all_roles(_binaryless(spy)))
