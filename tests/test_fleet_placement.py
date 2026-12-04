@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from math import ceil
+from typing import ClassVar
 
 import pytest
 
@@ -12,7 +13,10 @@ from lilbee.providers.fleet.placement import (
     ModelPlacementInput,
     PeakEstimator,
     Placement,
+    _equalized_ratio,
     _place_spilling,
+    _ratios_to_try,
+    _split_ratio_candidates,
     _SwapGroup,
     card_budget,
     plan_placement,
@@ -485,6 +489,167 @@ class TestContextAwareChatSplit:
         chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
         plan = plan_placement([chat], _FOUR_24GB_CARDS, estimate_peak=_fits_any_count(chat))
         assert plan.instances[0].devices == (0, 1)
+
+
+class _LinearChat:
+    """A chat whose peak on each card is a fixed overhead plus its share of one size."""
+
+    def __init__(self, size: int, overhead: int) -> None:
+        self.size = size
+        self.overhead = overhead
+
+    def peaks(self, ratio: tuple[int, ...]) -> tuple[int, ...]:
+        return tuple(self.size * part // sum(ratio) + self.overhead for part in ratio)
+
+    def estimate_peak(
+        self, _role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
+        return self.peaks(ratio)
+
+    def served(self, ratio: tuple[int, ...], budgets: Sequence[int]) -> int:
+        fits = all(peak <= room for peak, room in zip(self.peaks(ratio), budgets, strict=True))
+        return 32768 if fits else 512
+
+
+class TestSlackEqualizedSplit:
+    """A tight split that no fixed ratio holds is placed at the ratio that leaves each card
+    the same fraction of its room free."""
+
+    _CARDS: ClassVar[list[tuple[int, int]]] = [
+        (0, 32 * _GB),
+        (1, 32 * _GB),
+        (2, 24 * _GB),
+        (3, 16 * _GB),
+    ]
+    _OVERHEAD = int(0.6 * _GB)
+
+    def _place(self, spare_gb: float) -> tuple[Placement, _LinearChat]:
+        usable = sum(vram for _, vram in self._CARDS) * 0.9
+        chat = _LinearChat(int(usable - 4 * self._OVERHEAD - spare_gb * _GB), self._OVERHEAD)
+        model = ModelPlacementInput(WorkerRole.CHAT, chat.size + 4 * self._OVERHEAD)
+        placed = plan_placement(
+            [model],
+            self._CARDS,
+            estimate_peak=chat.estimate_peak,
+            chat_ctx_fit=chat.served,
+            chat_ctx_target=32768,
+        )
+        return placed, chat
+
+    def test_four_cards_with_half_a_gib_spare_reach_the_context_target(self) -> None:
+        placed, chat = self._place(0.5)
+        plan = placed.instances[0]
+        assert placed.tight_roles == {}
+        assert plan.devices == (0, 1, 2, 3)
+        budgets = [card_budget(vram, 0) for _, vram in self._CARDS]
+        assert chat.served(plan.tensor_split, budgets) == 32768
+
+    def test_the_ratio_follows_each_cards_room_less_its_overhead(self) -> None:
+        placed, _ = self._place(0.5)
+        split = placed.instances[0].tensor_split
+        room = [round((0.9 * vram - self._OVERHEAD) / 1024**2) for _, vram in self._CARDS]
+        assert split == tuple(room)
+
+    def test_a_model_the_cards_cannot_hold_stays_tight(self) -> None:
+        placed, _ = self._place(-1.0)
+        assert placed.tight_roles.keys() == {WorkerRole.CHAT}
+
+    def _measure(self, chat: _LinearChat, *ratios: tuple[int, ...]) -> dict:
+        return {ratio: chat.peaks(ratio) for ratio in ratios}
+
+    def test_the_equalized_ratio_is_room_less_overhead_in_mib(self) -> None:
+        chat = _LinearChat(int(27.5 * _GB), _GB)
+        remaining = {0: 20.0 * _GB, 1: 10.0 * _GB}
+        measured = self._measure(chat, (2, 1), (1, 1))
+        assert _equalized_ratio([0, 1], remaining, measured) == (19 * 1024, 9 * 1024)
+
+    def test_one_measured_split_gives_no_ratio(self) -> None:
+        chat = _LinearChat(int(27.5 * _GB), _GB)
+        remaining = {0: 20.0 * _GB, 1: 10.0 * _GB}
+        assert _equalized_ratio([0, 1], remaining, self._measure(chat, (2, 1))) is None
+
+    def test_a_measured_split_that_fits_gives_no_ratio(self) -> None:
+        chat = _LinearChat(int(27.5 * _GB), _GB)
+        remaining = {0: 20.0 * _GB, 1: 10.0 * _GB}
+        measured = self._measure(chat, (1, 1), (19, 9))
+        assert _equalized_ratio([0, 1], remaining, measured) is None
+
+    def test_a_measure_that_is_not_one_figure_per_card_is_ignored(self) -> None:
+        chat = _LinearChat(int(27.5 * _GB), _GB)
+        remaining = {0: 20.0 * _GB, 1: 10.0 * _GB}
+        measured = {(1, 1, 1): (0, 0, 0), (1, 2, 1): (0, 0, 0)}
+        measured.update(self._measure(chat, (1, 1)))
+        assert _equalized_ratio([0, 1], remaining, measured) is None
+
+    def test_the_same_proportion_measured_twice_gives_no_ratio(self) -> None:
+        chat = _LinearChat(int(27.5 * _GB), _GB)
+        remaining = {0: 20.0 * _GB, 1: 10.0 * _GB}
+        assert _equalized_ratio([0, 1], remaining, self._measure(chat, (1, 1), (2, 2))) is None
+
+    def test_peaks_that_fall_as_the_share_grows_give_no_ratio(self) -> None:
+        remaining = {0: 4.0 * _GB, 1: 4.0 * _GB}
+        measured = {(2, 1): (5 * _GB, 12 * _GB), (1, 1): (9 * _GB, 8 * _GB)}
+        assert _equalized_ratio([0, 1], remaining, measured) is None
+
+    def test_a_card_with_no_room_beyond_its_overhead_gives_no_ratio(self) -> None:
+        chat = _LinearChat(10 * _GB, _GB)
+        remaining = {0: 20.0 * _GB, 1: 1.0 * _GB}
+        assert _equalized_ratio([0, 1], remaining, self._measure(chat, (2, 1), (1, 1))) is None
+
+    def test_a_negative_size_gives_no_ratio_though_every_card_has_room(self) -> None:
+        gib = _GB
+        measured = {
+            (2, 14, 7): (4 * gib, 26 * gib + gib // 2, 7 * gib),
+            (1, 5, 9): (26 * gib + gib // 2, 22 * gib, 3 * gib),
+        }
+        remaining = {0: 19.0 * gib, 1: 26.0 * gib, 2: 8.5 * gib}
+        assert _equalized_ratio([0, 1, 2], remaining, measured) is None
+
+    def test_cards_that_cannot_hold_the_size_give_no_ratio(self) -> None:
+        chat = _LinearChat(int(40 * _GB), _GB)
+        remaining = {0: 20.0 * _GB, 1: 10.0 * _GB}
+        assert _equalized_ratio([0, 1], remaining, self._measure(chat, (2, 1), (1, 1))) is None
+
+    def test_the_ladder_ends_with_the_equalized_ratio(self) -> None:
+        chat = _LinearChat(int(27.5 * _GB), _GB)
+        remaining = {0: 20.0 * _GB, 1: 10.0 * _GB}
+        ladder = _split_ratio_candidates([0, 1], remaining)
+        measured = self._measure(chat, *ladder)
+        walked = list(_ratios_to_try([0, 1], remaining, measured, equal_only=False))
+        assert walked == [*ladder, (19 * 1024, 9 * 1024)]
+
+    def test_an_engine_that_takes_equal_shares_gets_no_equalized_ratio(self) -> None:
+        chat = _LinearChat(int(27.5 * _GB), _GB)
+        remaining = {0: 20.0 * _GB, 1: 10.0 * _GB}
+        ladder = _split_ratio_candidates([0, 1], remaining, equal_only=True)
+        measured = self._measure(chat, (2, 1), (1, 1))
+        walked = list(_ratios_to_try([0, 1], remaining, measured, equal_only=True))
+        assert walked == list(ladder)
+
+    def test_an_equal_share_model_is_only_asked_for_equal_splits(self) -> None:
+        usable = sum(vram for _, vram in self._CARDS) * 0.9
+        chat = _LinearChat(int(usable - 4 * self._OVERHEAD - 0.5 * _GB), self._OVERHEAD)
+        asked: list[tuple[int, ...]] = []
+
+        def estimate(
+            role: WorkerRole, ratio: tuple[int, ...], cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
+            asked.append(ratio)
+            return chat.estimate_peak(role, ratio, cards)
+
+        model = ModelPlacementInput(
+            WorkerRole.CHAT, chat.size + 4 * self._OVERHEAD, equal_split_only=True
+        )
+        placed = plan_placement(
+            [model],
+            self._CARDS,
+            estimate_peak=estimate,
+            chat_ctx_fit=chat.served,
+            chat_ctx_target=32768,
+        )
+        assert asked
+        assert all(len(set(ratio)) == 1 for ratio in asked)
+        assert placed.tight_roles.keys() == {WorkerRole.CHAT}
 
 
 class TestReplicas:
