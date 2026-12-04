@@ -853,10 +853,9 @@ def test_placement_estimate_slots_of_an_unreadable_vision_model_is_one(monkeypat
 
 
 def test_placement_estimate_slots_rerank_modes(monkeypatch) -> None:
-    from lilbee.providers.fleet.adapters import LLM_RERANK_CONCURRENCY
-
     monkeypatch.setattr(planning_mod, "_rerank_mode_for", lambda _m: RerankMode.LLM)
-    assert _slots_of(WorkerRole.RERANK, {}) == LLM_RERANK_CONCURRENCY
+    monkeypatch.setattr(planning_mod, "_resolve_llm_rerank_slots", lambda *_a, **_k: 5)
+    assert _slots_of(WorkerRole.RERANK, {}) == 5
     monkeypatch.setattr(planning_mod, "_rerank_mode_for", lambda _m: RerankMode.CROSS_ENCODER)
     assert _slots_of(WorkerRole.RERANK, {}) == planning_mod._AUX_SLOTS
 
@@ -896,8 +895,8 @@ def _vision_world(monkeypatch, tmp_path, cards, *, mmproj=None):
     return asked
 
 
-def _launch_slots(card_index: int, cards) -> int:
-    plan = InstancePlan(role=WorkerRole.VISION, devices=(card_index,))
+def _launch_slots(card_index: int, cards, role: WorkerRole = WorkerRole.VISION) -> int:
+    plan = InstancePlan(role=role, devices=(card_index,))
     by_index = {card.index: card for card in cards}
     return planning_mod._launch_for(plan, "ref", by_index, engine=LLAMA).slots
 
@@ -930,6 +929,44 @@ def test_a_vision_role_split_over_cards_is_sized_against_the_smallest_card(
     assert booked == launch.slots == 2
 
 
+@pytest.mark.parametrize(("placed_on", "slots"), [(0, 2), (1, 8)], ids=["small-card", "large-card"])
+def test_placement_books_the_rerank_slots_the_launch_starts_on_each_card(
+    monkeypatch, tmp_path, placed_on, slots
+) -> None:
+    cards = [_card(10 * 10**9, index=0), _card(40 * 10**9, index=1)]
+    asked = _vision_world(monkeypatch, tmp_path, cards)
+    monkeypatch.setattr(planning_mod, "_rerank_mode_for", lambda _m: RerankMode.LLM)
+    peak = planning_mod._peak_estimator(
+        {WorkerRole.RERANK: "ref"}, engines=engines_for_all_roles(LLAMA), devices=cards
+    )
+    peak.sized(WorkerRole.RERANK, (1,), (placed_on,))
+    booked = asked[-1]
+    assert booked == _launch_slots(placed_on, cards, WorkerRole.RERANK) == slots
+
+
+@pytest.mark.parametrize(
+    ("architecture", "slots"),
+    [("qwen3", 5), ("bert", planning_mod._AUX_SLOTS)],
+    ids=["llm", "cross-encoder"],
+)
+def test_placement_reads_the_rerank_mode_from_the_model_header(
+    monkeypatch, architecture, slots
+) -> None:
+    monkeypatch.setattr(cfg, "reranker_type", RerankerType.AUTO)
+    monkeypatch.setattr(planning_mod, "_resolve_llm_rerank_slots", lambda *_a, **_k: 5)
+    assert _slots_of(WorkerRole.RERANK, {"architecture": architecture}) == slots
+
+
+def test_placement_estimate_slots_of_an_unreadable_llm_rerank_model_is_one(monkeypatch) -> None:
+    monkeypatch.setattr(planning_mod, "_rerank_mode_for", lambda _m: RerankMode.LLM)
+    assert (
+        planning_mod._placement_estimate_slots(
+            WorkerRole.RERANK, None, model_path=None, ctx=0, mmproj_path=None, engine=LLAMA
+        )
+        == 1
+    )
+
+
 def test_placement_books_the_projector_in_the_vision_slot_fit(monkeypatch, tmp_path) -> None:
     cards = [_card(14 * 10**9)]
     asked = _vision_world(monkeypatch, tmp_path, cards, mmproj=_VISION_MMPROJ)
@@ -954,6 +991,24 @@ def test_the_fallback_floor_reserves_the_vision_slots_the_launch_starts(
     planning_mod._fallback_floor_for(WorkerRole.VISION, "ref", 10**9, engine=LLAMA)
     assert seen == {"ctx": 4096, "slots": _launch_slots(0, cards)}
     assert seen["slots"] == 3
+
+
+def test_the_fallback_floor_reserves_the_rerank_slots_the_launch_starts(
+    monkeypatch, tmp_path
+) -> None:
+    cards = [_card(10 * 10**9)]
+    _vision_world(monkeypatch, tmp_path, cards)
+    monkeypatch.setattr(planning_mod, "_rerank_mode_for", lambda _m: RerankMode.LLM)
+    seen: dict = {}
+
+    def _floor(weights, *, role, meta, ctx, slots, engine) -> int:
+        seen.update(ctx=ctx, slots=slots)
+        return weights
+
+    monkeypatch.setattr(planning_mod, "_analytic_footprint_floor", _floor)
+    planning_mod._fallback_floor_for(WorkerRole.RERANK, "ref", 10**9, engine=LLAMA)
+    assert seen == {"ctx": 4096, "slots": _launch_slots(0, cards, WorkerRole.RERANK)}
+    assert seen["slots"] == 2
 
 
 def test_peak_estimator_returns_per_device_vector(monkeypatch) -> None:
