@@ -14,6 +14,7 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock
@@ -10826,3 +10827,178 @@ class TestJsonErrorOnOsAndValueErrors:
 
         assert result.exception is bug
         assert result.stdout == ""
+
+
+_AddSite = Callable[[BaseException], contextlib.AbstractContextManager[object]]
+_ADD_URL = "https://example.com"
+
+
+def _add_validate_site(failure: BaseException) -> contextlib.AbstractContextManager[object]:
+    return mock.patch("lilbee.cli.commands.ingest_sync._validate_file_paths", side_effect=failure)
+
+
+def _add_register_site(failure: BaseException) -> contextlib.AbstractContextManager[object]:
+    stack = contextlib.ExitStack()
+    stack.enter_context(
+        mock.patch("lilbee.cli.commands.ingest_sync.register_sources", side_effect=failure)
+    )
+    stack.enter_context(mock.patch("lilbee.cli.helpers.register_paths", side_effect=failure))
+    return stack
+
+
+def _add_sync_site(failure: BaseException) -> contextlib.AbstractContextManager[object]:
+    return mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=failure)
+
+
+_ADD_FILE_SITES = pytest.mark.parametrize(
+    "site",
+    [_add_validate_site, _add_register_site, _add_sync_site],
+    ids=["validate-paths", "register", "sync"],
+)
+
+
+def _add_source(tmp_path: Path) -> str:
+    src = tmp_path / "source" / "manual.txt"
+    src.parent.mkdir()
+    src.write_text("Engine oil capacity is 5 quarts.", encoding="utf-8")
+    return str(src)
+
+
+class TestAddJsonErrorOnOsAndValueErrors:
+    """Under --json, an OSError or ValueError from a step of add is the one JSON error object."""
+
+    @_ADD_FILE_SITES
+    @pytest.mark.parametrize(
+        "failure",
+        [OSError("disk full"), ValueError("bad state")],
+        ids=["os-error", "value-error"],
+    )
+    def test_json_prints_one_error_object_and_exits_1(
+        self, isolated_env, tmp_path, site: _AddSite, failure
+    ):
+        with site(failure):
+            result = runner.invoke(app, ["--json", "add", _add_source(tmp_path)])
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert json.loads(result.stdout) == {"error": str(failure)}
+
+    @_ADD_FILE_SITES
+    @pytest.mark.parametrize(
+        "failure",
+        [OSError("disk full"), ValueError("bad state")],
+        ids=["os-error", "value-error"],
+    )
+    def test_text_mode_lets_the_error_escape(self, isolated_env, tmp_path, site: _AddSite, failure):
+        with site(failure):
+            result = runner.invoke(app, ["add", _add_source(tmp_path)])
+
+        assert type(result.exception) is type(failure)
+        assert str(result.exception) == str(failure)
+        assert '"error"' not in result.stdout
+
+    @_ADD_FILE_SITES
+    def test_json_lets_a_key_error_escape(self, isolated_env, tmp_path, site: _AddSite):
+        bug = KeyError("bug")
+        with site(bug):
+            result = runner.invoke(app, ["--json", "add", _add_source(tmp_path)])
+
+        assert type(result.exception) is KeyError
+        assert result.stdout == ""
+
+    def test_json_prints_a_crawl_os_error_as_the_one_error_object(self, isolated_env):
+        failure = OSError("cannot read the crawl record")
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch("lilbee.crawler.crawl_and_save", side_effect=failure),
+        ):
+            result = runner.invoke(app, ["--json", "add", _ADD_URL])
+
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == {"error": str(failure)}
+
+    def test_text_mode_lets_a_crawl_os_error_escape(self, isolated_env):
+        failure = OSError("cannot read the crawl record")
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch("lilbee.crawler.crawl_and_save", side_effect=failure),
+        ):
+            result = runner.invoke(app, ["add", _ADD_URL])
+
+        assert result.exception is failure
+        assert result.stdout == ""
+
+    def test_json_lets_a_crawl_key_error_escape(self, isolated_env):
+        bug = KeyError("bug")
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch("lilbee.crawler.crawl_and_save", side_effect=bug),
+        ):
+            result = runner.invoke(app, ["--json", "add", _ADD_URL])
+
+        assert result.exception is bug
+        assert result.stdout == ""
+
+
+class TestAddJsonErrorKeepsTheCrawlFailures:
+    """A late OSError or ValueError still reports the sources and pages the crawl lost."""
+
+    @pytest.mark.parametrize(
+        "failure",
+        [OSError("disk full"), ValueError("bad state")],
+        ids=["os-error", "value-error"],
+    )
+    def test_json_error_lists_the_failed_sources_and_pages(self, isolated_env, failure):
+        outcome = _CrawlOutcome(
+            saved=[Path("a.md")],
+            failed=[_FailedSource("https://gone.example", "refused")],
+            page_failures=[_FailedSource("https://example.com/b", "HTTP 500")],
+        )
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch(
+                "lilbee.cli.commands.ingest_sync._crawl_urls_blocking", return_value=outcome
+            ),
+            mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=failure),
+        ):
+            result = runner.invoke(app, ["--json", "add", "https://example.com"])
+
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == {
+            "error": str(failure),
+            "failed_pages": [{"url": "https://example.com/b", "reason": "HTTP 500"}],
+            "failed": [{"url": "https://gone.example", "reason": "refused"}],
+        }
+
+    def test_text_mode_still_lets_the_error_escape(self, isolated_env):
+        failure = OSError("disk full")
+        outcome = _CrawlOutcome(
+            saved=[Path("a.md")],
+            failed=[_FailedSource("https://gone.example", "refused")],
+        )
+        with (
+            mock.patch("lilbee.crawler.crawler_available", return_value=True),
+            mock.patch(
+                "lilbee.cli.commands.ingest_sync._crawl_urls_blocking", return_value=outcome
+            ),
+            mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=failure),
+        ):
+            result = runner.invoke(app, ["add", "https://example.com"])
+
+        assert type(result.exception) is OSError
+        assert '"error"' not in result.stdout
+
+    def test_json_prints_an_unreadable_path_as_the_one_error_object(self, isolated_env, tmp_path):
+        src = _add_source(tmp_path)
+        real_exists = Path.exists
+
+        def _exists(self: Path) -> bool:
+            if str(self) == src:
+                raise PermissionError(13, "Permission denied", src)
+            return real_exists(self)
+
+        with mock.patch.object(Path, "exists", _exists):
+            result = runner.invoke(app, ["--json", "add", src])
+
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == {"error": f"[Errno 13] Permission denied: {src!r}"}
