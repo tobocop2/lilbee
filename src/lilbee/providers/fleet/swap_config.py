@@ -13,12 +13,19 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 
+from lilbee.providers.fleet.card_scope import HOST_LOCK_NAME, CardKey, card_scope
 from lilbee.providers.fleet.engines.base import PORT_SLOT
+from lilbee.providers.fleet.launch_gate import (
+    ANY_LOCK_FLAG,
+    HEALTH_PATH_FLAG,
+    LOCK_FLAG,
+    SWEEP_FLAG,
+)
 from lilbee.providers.fleet.readback import MEMORY_FLAG, engine_log_env
 from lilbee.providers.roles import WorkerRole
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
     from lilbee.providers.fleet.launch import InstanceLaunch
@@ -89,7 +96,15 @@ CONCURRENCY_LIMIT = 1024
 # output of every engine that writes no log of its own, and a --memory launch
 # writes its own log at the default verbosity. 5: every model carries the fixed
 # CONCURRENCY_LIMIT, and llama-swap starts with an open-file limit that covers it.
-SWAP_CONFIG_REVISION = 5
+# 6: every launch command runs under the launch gate, which holds the lock of each card
+# the launch allocates on until the engine answers health. 7: the gate takes a host-wide
+# lock around taking its card locks, and a launch that pins no card reads the card list
+# when it starts.
+SWAP_CONFIG_REVISION = 7
+# The launch gate module (see launch_gate); llama-swap runs it in place of the engine.
+GATE_MODULE = "lilbee.providers.fleet.launch_gate"
+_DEFAULT_CHECK_ENDPOINT = "/health"
+_KEY_CHECK_ENDPOINT = "checkEndpoint"
 
 # llama-swap config keys.
 _KEY_HEALTH_TIMEOUT = "healthCheckTimeout"
@@ -116,6 +131,8 @@ def build_swap_config(
     ttl_seconds: int = 0,
     engine_logs: Mapping[str, Path],
     router_reads_streams: bool = True,
+    lock_dir: Path | None = None,
+    peers: Sequence[InstanceLaunch] = (),
 ) -> str:
     """Render a llama-swap config (JSON, which is valid YAML) for *launches*.
 
@@ -142,12 +159,23 @@ def build_swap_config(
     copies that output from :data:`ROUTER_FLOOR` on. ``router_reads_streams``
     says the router is that release or later; when it is false, the config
     writes the proxy stream alone, which every release reads.
+
+    ``lock_dir`` is the folder of the card launch locks. Each launch command then runs
+    under the launch gate, which holds the locks of the cards the launch allocates on
+    until the engine answers health; without it the command is the bare engine argv.
+    ``peers`` are the launches of the other groups, which run in their own llama-swap
+    process: they take the same locks, so a launch waits out their loads and the
+    health-check timeout covers that wait.
     """
+    plan_cards = {
+        card for launch in (*launches, *peers) for card in card_scope(launch.env_overrides).cards
+    }
     models: dict[str, object] = {}
     for launch in launches:
         port = member_ports[launch.model_id]
+        gate = _gate_argv(launch, port, lock_dir, plan_cards)
         entry: dict[str, object] = {
-            _KEY_CMD: _command_line(launch.argv, port),
+            _KEY_CMD: _command_line(launch.argv, port, gate),
             _KEY_PROXY: _PROXY_URL_TEMPLATE.format(port=port),
             _KEY_TTL: ttl_seconds,
             _KEY_CONCURRENCY_LIMIT: CONCURRENCY_LIMIT,
@@ -161,7 +189,7 @@ def build_swap_config(
         entry.update(launch.swap_extras)
         models[launch.model_id] = entry
     config: dict[str, object] = {
-        _KEY_HEALTH_TIMEOUT: health_check_timeout_s(launches),
+        _KEY_HEALTH_TIMEOUT: health_check_timeout_s(launches, peers),
         _KEY_LOG_LEVEL: _LOG_LEVEL,
         _KEY_LOG_TO_STDOUT: (
             _STDOUT_PROXY_AND_UPSTREAM
@@ -225,20 +253,38 @@ def cold_load_timeout_s(weights_bytes: int, role: WorkerRole, read_bytes_per_s: 
     return max(base, stretched)
 
 
-def health_check_timeout_s(launches: list[InstanceLaunch]) -> int:
-    """Slowest member's cold-load ceiling; the timeout is proxy-global in
-    llama-swap, so the slowest possible load sets it."""
+def health_check_timeout_s(
+    launches: list[InstanceLaunch], peers: Iterable[InstanceLaunch] = ()
+) -> int:
+    """Longest wait for one member: its cold-load ceiling plus those of the peers it waits for.
+
+    The timeout is proxy-global in llama-swap, so the slowest possible load sets it. A
+    member waits for the launch gate while a peer holds a card it allocates on; the
+    wait is at most that peer's cold load. The members of one group never wait for each
+    other: replicas pin different cards, and a swap group loads one class at a time.
+    """
+    waits = [(launch, card_scope(launch.env_overrides)) for launch in peers]
     return max(
         (
-            cold_load_timeout_s(launch.weights_bytes, launch.role, launch.read_bytes_per_s)
+            _ceiling_s(launch)
+            + sum(
+                _ceiling_s(peer)
+                for peer, peer_scope in waits
+                if peer_scope.overlaps(card_scope(launch.env_overrides))
+            )
             for launch in launches
         ),
         default=max(_COLD_LOAD_FLOOR_S.values()),
     )
 
 
-def _command_line(argv: list[str], port: int) -> str:
-    """Shell command for a member: the role argv plus its explicit port.
+def _ceiling_s(launch: InstanceLaunch) -> int:
+    """Cold-load ceiling of one launch."""
+    return cold_load_timeout_s(launch.weights_bytes, launch.role, launch.read_bytes_per_s)
+
+
+def _command_line(argv: Sequence[str], port: int, gate: Sequence[str] = ()) -> str:
+    """Shell command for a member: *gate* words, then the role argv plus its explicit port.
 
     Quoting must match how llama-swap splits the command back into argv: MS
     rules on Windows (POSIX single quotes would stay literal in the paths and
@@ -248,4 +294,30 @@ def _command_line(argv: list[str], port: int) -> str:
     full = [str(port) if arg == PORT_SLOT else arg for arg in argv]
     if not slotted:
         full += [PORT_FLAG, str(port)]
+    full = [*gate, *full]
     return subprocess.list2cmdline(full) if sys.platform == "win32" else shlex.join(full)
+
+
+def _gate_argv(
+    launch: InstanceLaunch, port: int, lock_dir: Path | None, plan_cards: set[CardKey]
+) -> list[str]:
+    """The launch gate's command line up to the engine argv; empty when the launch needs none.
+
+    A launch that allocates on no card (a CPU launch, or Metal) runs bare. A launch that
+    pins no card sees every card: the gate reads the card list when it starts and takes
+    the lock of each card that exists, of each card in the plan, and of each card lock
+    file in *lock_dir*. Every gated launch takes the host-wide lock while it takes its locks.
+    """
+    scope = card_scope(launch.env_overrides)
+    if lock_dir is None or scope.is_empty:
+        return []
+    cards = plan_cards if scope.every_card else scope.cards
+    names = sorted({card.lock_name for card in cards})
+    endpoint = launch.swap_extras.get(_KEY_CHECK_ENDPOINT, _DEFAULT_CHECK_ENDPOINT)
+    gate = [sys.executable, "-m", GATE_MODULE, PORT_FLAG, str(port), HEALTH_PATH_FLAG, endpoint]
+    gate += [ANY_LOCK_FLAG, (lock_dir / HOST_LOCK_NAME).as_posix()]
+    for name in names:
+        gate += [LOCK_FLAG, (lock_dir / name).as_posix()]
+    if scope.every_card:
+        gate += [SWEEP_FLAG, lock_dir.as_posix()]
+    return [*gate, "--"]

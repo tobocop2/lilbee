@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache, partial
@@ -63,7 +63,7 @@ from lilbee.providers.fleet.swap_config import (
     build_swap_config,
     health_check_timeout_s,
 )
-from lilbee.runtime.engine_lock import clear_keep_warm, reaper_running
+from lilbee.runtime.engine_lock import clear_keep_warm, machine_engine_dir, reaper_running
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.engines.base import EngineAdapter, ServerProcess
@@ -159,6 +159,7 @@ _STATE_KEY_READY_AT = "ready_at"
 _STATE_KEY_STARTED_MONO = "started_mono"
 _STATE_KEY_STARTED_BOOT = "started_boot"
 _STATE_KEY_SWAP_BINARY = "swap_binary"
+_STATE_KEY_PEER_WAIT = "peer_wait_s"
 # Atomic state writes: the dot prefix keeps half-written tmp files out of the
 # reap scan's glob.
 _STATE_TMP_PREFIX = "."
@@ -174,6 +175,9 @@ _LLAMA_SWAP_PROCESS_NAME = "llama-swap"
 _EXE_SUFFIX = ".exe"
 # A script server shows the interpreter's name; this prefix finds python and python3.12.
 _INTERPRETER_PREFIX = "python"
+# The folder of the card launch locks, under the machine's engine dir: a card is shared by
+# every engine dir and every lilbee process on the machine.
+_LAUNCH_LOCK_DIRNAME = "launch-locks"
 _CONFIG_FLAG = "-config"
 _LISTEN_FLAG = "-listen"
 _HEALTH_PATH = "/health"
@@ -317,6 +321,7 @@ class SwapState:
     origin: PlanOrigin | None = None
     ready_at: float | None = None
     swap_binary: str = ""  # the llama-swap executable; empty in a record written before the field
+    peer_wait_s: int = 0  # seconds a member may wait for a peer's launch; 0 before the field
 
 
 @dataclass(frozen=True)
@@ -392,6 +397,7 @@ class SwapManager:
         # The serving contract (per-role model/ctx/slots) persisted in every
         # state write, so a guest lilbee can bind to this live fleet.
         self._launches_payload: list[dict] = []
+        self._peer_wait_s = 0
         self._swap_binary = ""
         self._origin: PlanOrigin | None = None
         # True when this manager uses an engine another process built: it then
@@ -413,11 +419,13 @@ class SwapManager:
         ttl_seconds: int = 0,
         lifetime: EngineLifetime = EngineLifetime.BUILDER,
         origin: PlanOrigin | None = None,
+        peers: Sequence[InstanceLaunch] = (),
     ) -> None:
         """Write the config and spawn llama-swap, waiting for its proxy to answer.
 
         *engines* is the mapping the plan of these launches was made with; the
-        start logs each launch with the engine of its role from it.
+        start logs each launch with the engine of its role from it. *peers* are the
+        launches of the plan's other groups, whose loads this group's launches can wait for.
 
         The proxy and every member get a freshly allocated free port, which is
         why llama-swap's own startPort is not used: that assigns a fixed
@@ -456,6 +464,9 @@ class SwapManager:
         self._member_ports = sorted(member_ports.values())
         self._member_port_by_model = dict(member_ports)
         self._launches_payload = [launch.to_state() for launch in launches]
+        self._peer_wait_s = health_check_timeout_s(launches, peers) - health_check_timeout_s(
+            launches
+        )
         self._launch_by_model = {launch.model_id: launch for launch in launches}
         self._engine_logs = {}
         for launch in launches:
@@ -476,6 +487,8 @@ class SwapManager:
                 ttl_seconds=ttl_seconds,
                 engine_logs=self._engine_logs,
                 router_reads_streams=reads_streams,
+                lock_dir=machine_engine_dir() / _LAUNCH_LOCK_DIRNAME,
+                peers=peers,
             ),
         )
         self._port = ports[0]
@@ -595,6 +608,7 @@ class SwapManager:
             _STATE_KEY_LAUNCHES: self._launches_payload,
             _STATE_KEY_ENGINE_PIN: engine_pin(),
             _STATE_KEY_SWAP_BINARY: self._swap_binary,
+            _STATE_KEY_PEER_WAIT: self._peer_wait_s,
         }
         state.update(_start_stamp_fields(swap_pid))
         if self._origin is not None:
@@ -1307,7 +1321,7 @@ def _bind_deadline_s(state: SwapState) -> float:
         launches = [InstanceLaunch.from_state(item) for item in state.launches]
     except (KeyError, TypeError, ValueError):
         launches = []
-    return health_check_timeout_s(launches) + _BOOT_TIMEOUT_S
+    return health_check_timeout_s(launches) + state.peer_wait_s + _BOOT_TIMEOUT_S
 
 
 def _engine_age_s(state: SwapState, now: float) -> float | None:
@@ -1670,6 +1684,7 @@ def _load_state(path: Path) -> SwapState | None:
             origin=origin,
             ready_at=float(raw_ready) if raw_ready is not None else None,
             swap_binary=str(payload.get(_STATE_KEY_SWAP_BINARY) or ""),
+            peer_wait_s=int(payload.get(_STATE_KEY_PEER_WAIT) or 0),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None

@@ -14,9 +14,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from lilbee.providers.fleet import card_scope
 from lilbee.providers.fleet.engines.choice import discover_adapters
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import SWAP_CONFIG_REVISION, build_swap_config
@@ -27,6 +32,8 @@ _UPDATE_VAR = "UPDATE_SWAP_CONFIG_SNAPSHOT"
 _CI_VAR = "CI"
 _BASE_PORT = 5900
 _LOG_DIR = PurePosixPath("/engine/logs")
+_LOCK_DIR = Path("/engine/launch-locks")
+_PYTHON = "/engine/python"
 
 
 def _launches() -> list[InstanceLaunch]:
@@ -66,6 +73,17 @@ def _launches() -> list[InstanceLaunch]:
     return launches
 
 
+def _peer() -> InstanceLaunch:
+    """A launch of another group, pinned to a card that the chat launch also pins."""
+    return InstanceLaunch(
+        role=WorkerRole.VISION,
+        replica=0,
+        argv=["/engine/llama-server", "--mmproj", "/m/mmproj.gguf"],
+        env_overrides={"CUDA_VISIBLE_DEVICES": "0"},
+        model="vision",
+    )
+
+
 def _rendered() -> dict[str, Any]:
     """The parsed config for each way the writer is driven."""
     launches = _launches()
@@ -79,6 +97,7 @@ def _rendered() -> dict[str, Any]:
         "resident-logs": {"engine_logs": all_logs},
         "swap-ttl-some-logs": {"engine_logs": some_logs, "swap": True, "ttl_seconds": 300},
         "older-router": {"engine_logs": {}, "router_reads_streams": False},
+        "gated": {"engine_logs": {}, "lock_dir": _LOCK_DIR, "peers": [_peer()]},
     }
     return {
         name: json.loads(build_swap_config(launches, ports, **kwargs))
@@ -109,7 +128,11 @@ def _revision_problem(rendered: dict[str, Any], recorded: dict[str, Any]) -> str
     return None
 
 
-def test_swap_config_changes_only_with_a_revision_bump() -> None:
+def test_swap_config_changes_only_with_a_revision_bump(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The gated command names the interpreter, and a launch that pins no card is gated off
+    # Linux only; fix both so the snapshot is the same on every machine.
+    monkeypatch.setattr(sys, "executable", _PYTHON)
+    monkeypatch.setattr(card_scope, "sys", SimpleNamespace(platform="linux"))
     rendered = _rendered()
     if os.environ.get(_UPDATE_VAR):
         assert not os.environ.get(_CI_VAR), f"{_UPDATE_VAR} does not write the snapshot in CI."

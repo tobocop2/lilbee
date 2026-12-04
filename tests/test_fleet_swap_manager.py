@@ -9,6 +9,7 @@ import itertools
 import json
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -3617,3 +3618,81 @@ class TestUnrecordedOrphanSelection:
     def test_flag_value_reads_the_word_after_the_flag(self) -> None:
         assert sm._flag_value(["a", "-config", "c.json", "-listen", "x"], "-config") == "c.json"
         assert sm._flag_value(["a", "-listen", "x"], "-config") is None
+
+
+def _pinned_launch(role: WorkerRole, devices: str, weights_gib: int = 1) -> InstanceLaunch:
+    return InstanceLaunch(
+        role=role,
+        argv=["/bin/llama-server"],
+        env_overrides={"CUDA_VISIBLE_DEVICES": devices},
+        model=f"{role.value}-model",
+        weights_bytes=weights_gib * 1024**3,
+    )
+
+
+class TestLaunchGate:
+    """A start runs every launch under the card locks of the machine, beside its peers."""
+
+    def _start(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        launch: InstanceLaunch,
+        **kwargs: Any,
+    ) -> SwapManager:
+        monkeypatch.setenv("LILBEE_ENGINE_DIR", str(tmp_path / "machine"))
+        _patch_spawn(monkeypatch, _FakeProc(poll_result=None))
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=200))
+        mgr = SwapManager(tmp_path / "private", _GROUP)
+        mgr.start([launch], engines=engines_for_all_roles(LLAMA), **kwargs)
+        return mgr
+
+    def test_a_launch_takes_its_card_lock_in_the_machine_engine_dir_not_its_own(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mgr = self._start(tmp_path, monkeypatch, _pinned_launch(WorkerRole.EMBED, "0"))
+        config = json.loads(mgr._config_path.read_text(encoding="utf-8"))
+        words = shlex.split(config["models"]["embed-0"]["cmd"], posix=sys.platform != "win32")
+        lock = Path(words[words.index("--lock") + 1])
+        assert lock.parent == tmp_path / "machine" / "launch-locks"
+        assert lock.name == "card-CUDA_VISIBLE_DEVICES-0.lock"
+
+    def test_the_launches_of_the_other_groups_lengthen_the_health_timeout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        chat = _pinned_launch(WorkerRole.CHAT, "0", weights_gib=4)
+        mgr = self._start(
+            tmp_path, monkeypatch, _pinned_launch(WorkerRole.EMBED, "0"), peers=[chat]
+        )
+        config = json.loads(mgr._config_path.read_text(encoding="utf-8"))
+        assert config["healthCheckTimeout"] == 120 + 600
+
+    def test_the_wait_for_peers_is_recorded_so_a_binder_does_not_call_the_engine_failed_early(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        chat = _pinned_launch(WorkerRole.CHAT, "0", weights_gib=4)
+        mgr = self._start(
+            tmp_path, monkeypatch, _pinned_launch(WorkerRole.EMBED, "0"), peers=[chat]
+        )
+        state = sm._load_state(_own_state_path(tmp_path / "private"))
+        assert state is not None
+        assert state.peer_wait_s == 600
+        alone = dataclasses.replace(state, peer_wait_s=0)
+        assert sm._bind_deadline_s(state) - sm._bind_deadline_s(alone) == 600
+        mgr.shutdown()
+
+    def test_a_start_without_peers_records_no_wait(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._start(tmp_path, monkeypatch, _pinned_launch(WorkerRole.EMBED, "0"))
+        state = sm._load_state(_own_state_path(tmp_path / "private"))
+        assert state is not None
+        assert state.peer_wait_s == 0
+
+    def test_a_record_written_before_the_wait_was_recorded_reads_as_no_wait(
+        self, tmp_path: Path
+    ) -> None:
+        path = _write_state(tmp_path, pid=os.getpid(), created_at=None)
+        state = sm._load_state(path)
+        assert state is not None
+        assert state.peer_wait_s == 0

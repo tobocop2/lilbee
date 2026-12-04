@@ -49,6 +49,7 @@ from lilbee.providers.base import (
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.adapters import FLAG_MMPROJ
 from lilbee.providers.fleet.binary import engine_pin, installed_llama_server
+from lilbee.providers.fleet.card_scope import pinned_cards
 from lilbee.providers.fleet.client import (
     ChatDeadlineError,
     DeviceRefusedError,
@@ -71,13 +72,6 @@ from lilbee.providers.fleet.contract import (
 from lilbee.providers.fleet.engines.base import EngineAdapter, RequestProfile
 from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
-from lilbee.providers.fleet.gpu_env import (
-    CUDA_VISIBLE_VAR,
-    HIP_VISIBLE_VAR,
-    ONEAPI_SELECTOR_VAR,
-    ROCR_VISIBLE_VAR,
-    VK_VISIBLE_VAR,
-)
 from lilbee.providers.fleet.groups import SwapGroup, group_for
 from lilbee.providers.fleet.ingest_warmth import ingest_keep_warm
 from lilbee.providers.fleet.launch import MEASURED_STATE_KEYS, InstanceLaunch
@@ -906,14 +900,13 @@ def _final_attempt(call: Callable[[], _T]) -> _T:
         raise
 
 
-# Env vars a launch pins its devices with, one per backend (Metal has none).
-_VISIBLE_DEVICE_ENV_VARS = (
-    CUDA_VISIBLE_VAR,
-    ROCR_VISIBLE_VAR,
-    HIP_VISIBLE_VAR,
-    VK_VISIBLE_VAR,
-    ONEAPI_SELECTOR_VAR,
-)
+def _peer_launches(
+    by_group: Mapping[SwapGroup, Sequence[InstanceLaunch]], group: SwapGroup
+) -> list[InstanceLaunch]:
+    """The launches of every group but *group*: they load beside it, each in its own router."""
+    return [
+        launch for other, launches in by_group.items() if other is not group for launch in launches
+    ]
 
 
 def _role_device_sets(
@@ -927,12 +920,9 @@ def _role_device_sets(
     """
     sets: dict[WorkerRole, set[str]] = {}
     for launch in launches:
-        for var in _VISIBLE_DEVICE_ENV_VARS:
-            value = launch.env_overrides.get(var)
-            if value:
-                sets.setdefault(launch.role, set()).update(
-                    f"{var}={part.strip()}" for part in value.split(",")
-                )
+        cards = pinned_cards(launch.env_overrides)
+        if cards:
+            sets.setdefault(launch.role, set()).update(card.token for card in cards)
     return {role: frozenset(tokens) for role, tokens in sets.items()}
 
 
@@ -2344,6 +2334,7 @@ class FleetProvider:
                     ttl_seconds=ttl_seconds,
                     lifetime=lifetime,
                     origin=origin,
+                    peers=_peer_launches(by_group, group),
                 )
                 started[group] = swap
         except BaseException:
@@ -4137,6 +4128,7 @@ class FleetProvider:
                                 ),
                                 lifetime=lifetime,
                                 origin=origin,
+                                peers=_peer_launches(new, group),
                             )
                         except Exception as exc:
                             self._record_failed_starts(to_start[index:], new, exc)
