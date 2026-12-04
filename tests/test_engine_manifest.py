@@ -281,7 +281,7 @@ def test_a_published_pack_reaches_the_pin_with_its_url_size_and_floor(
 def test_ik_llama_version_is_a_pep_440_version() -> None:
     from packaging.version import Version
 
-    assert ik_llama.VERSION == "0+git13cffc006b82"
+    assert ik_llama.VERSION == "0+git24152da2357b"
     assert str(Version(ik_llama.VERSION)) == ik_llama.VERSION
 
 
