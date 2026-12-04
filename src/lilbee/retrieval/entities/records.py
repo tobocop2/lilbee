@@ -24,6 +24,8 @@ FLIGHT = "flight"
 # Stored rows carry this prefix on the type name; a schema type name never holds a colon.
 ROW_TYPE_PREFIX = "record:"
 VALUE_SEPARATOR = "|"
+# An empty group that only a summary-sentence alternative of a record pattern holds.
+SENTENCE_MARK = "told"
 _MONTHS_IN_YEAR = 12
 _MAX_DAY = 31
 # The leading fields that identify a record: for a flight, the date and the aircraft.
@@ -117,7 +119,7 @@ def record_value(match: regex.Match[str]) -> str | None:
     identifying fields do not normalize is dropped.
     """
     groups = match.re.groupindex
-    names = sorted(groups, key=groups.__getitem__)
+    names = [name for name in sorted(groups, key=groups.__getitem__) if name in _NORMALIZERS]
     parts = [_NORMALIZERS[name](match.group(name) or "") for name in names]
     if len(parts) < _IDENTIFYING_FIELDS or not all(parts[:_IDENTIFYING_FIELDS]):
         return None
@@ -137,6 +139,11 @@ class FlightKey(NamedTuple):
     def complete(self) -> bool:
         """Whether the record names its route."""
         return bool(self.origin and self.destination)
+
+
+def is_sentence(match: regex.Match[str]) -> bool:
+    """Whether a record match is a summary sentence rather than a logbook or table row."""
+    return match.groupdict().get(SENTENCE_MARK) is not None
 
 
 def row_type(type_name: str) -> str:
@@ -164,7 +171,8 @@ def _flight_pattern() -> str:
     )
     # A summary sentence: "14 March 2026 aircraft N123AB departed KSFO for KLAX".
     sentence = (
-        rf"{date}[ \t,:]+(?i:aircraft[ \t]+)?{aircraft}[ \t]+(?i:departed|left)(?i:[ \t]+from)?"
+        rf"(?P<{SENTENCE_MARK}>){date}[ \t,:]+(?i:aircraft[ \t]+)?{aircraft}"
+        rf"[ \t]+(?i:departed|left)(?i:[ \t]+from)?"
         rf"[ \t]+{origin}[ \t]+(?i:for|to|bound[ \t]+for)[ \t]+{destination}"
     )
     # A flight told without its route: counted apart, never as a flight.

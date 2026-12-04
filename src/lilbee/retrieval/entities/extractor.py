@@ -22,7 +22,13 @@ import regex
 
 from lilbee.core.llm_json import first_json_object, json_reply_format
 from lilbee.providers.base import aux_options
-from lilbee.retrieval.entities.records import record_types, record_value, row_type
+from lilbee.retrieval.entities.records import (
+    VALUE_SEPARATOR,
+    is_sentence,
+    record_types,
+    record_value,
+    row_type,
+)
 from lilbee.retrieval.entities.schema import (
     EntitySchema,
     EntityType,
@@ -411,6 +417,11 @@ def extract_entities(
     return rows
 
 
+def _fields_of(value: str) -> str:
+    """A record value without its last field (the departure time of a flight)."""
+    return value.rpartition(VALUE_SEPARATOR)[0]
+
+
 def _record_rows(
     record: Mapping[str, Any], types: list[EntityType], timed_out: set[str]
 ) -> list[dict]:
@@ -434,9 +445,11 @@ def _record_rows(
             timed_out.add(entity_type.name)
             log.warning("Record type %s: its pattern exceeded the match budget", entity_type.name)
             continue
-        for match in matches:
-            value = record_value(match)
-            if value is not None:
+        values = [(match, record_value(match)) for match in matches]
+        in_rows = {_fields_of(v) for m, v in values if v is not None and not is_sentence(m)}
+        for match, value in values:
+            # A summary sentence retells a row of the same chunk; it adds no record to it.
+            if value is not None and not (is_sentence(match) and _fields_of(value) in in_rows):
                 rows.append(
                     {
                         "entity": match.group(0),

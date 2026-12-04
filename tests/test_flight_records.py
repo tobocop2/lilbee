@@ -136,6 +136,26 @@ class TestFlightExtraction:
         text = "On 14 March 2026 aircraft N123AB departed KSFO for KLAX. A bird hit it."
         assert _values(text) == ["2026-03-14|N123AB|KSFO|KLAX|"]
 
+    @pytest.mark.parametrize(
+        ("row", "stored"),
+        [
+            ("2026-03-14 N123AB KSFO KLAX\n", "2026-03-14|N123AB|KSFO|KLAX|"),
+            ("2026-03-14 N123AB KSFO KLAX 0800\n", "2026-03-14|N123AB|KSFO|KLAX|0800"),
+        ],
+    )
+    def test_a_summary_sentence_adds_no_record_to_a_row_of_its_flight(self, row, stored):
+        sentence = "On 14 March 2026 aircraft N123AB departed KSFO for KLAX.\n"
+        assert _values(row + sentence) == [stored]
+        assert _values(sentence + row) == [stored]
+
+    def test_a_summary_sentence_of_another_flight_is_its_own_record(self):
+        sentence = "On 15 March 2026 aircraft N123AB departed KSFO for KLAX.\n"
+        values = _values("2026-03-14 N123AB KSFO KLAX 0800\n" + sentence)
+        assert sorted(values) == [
+            "2026-03-14|N123AB|KSFO|KLAX|0800",
+            "2026-03-15|N123AB|KSFO|KLAX|",
+        ]
+
     def test_a_flight_told_without_its_route_is_stored_unrouted(self):
         text = "CHARTER NOTE 20 April 2026. N789EF flew a charter to Phoenix. Route not logged."
         assert _values(text) == ["2026-04-20|N789EF|||"]
@@ -685,6 +705,16 @@ class TestRowAndSentenceOfOneFlight:
         text = (
             "2026-03-03 N123AB KSFO KLAX 0800\n"
             "On 3 March 2026 aircraft N123AB departed KSFO for KLAX.\n"
+        )
+        _index(store, {"log.txt": text}, NO_TYPES)
+        answer = route.route_direct_answer("How many flights did N123AB make?")
+        assert answer.splitlines()[0] == "1 flight for N123AB."
+        assert "no departure time" not in answer
+
+    def test_an_untimed_row_and_its_summary_sentence_are_one_flight(self, searcher):
+        route, store = searcher
+        text = (
+            "2026-03-03 N123AB KSFO KLAX\nOn 3 March 2026 aircraft N123AB departed KSFO for KLAX.\n"
         )
         _index(store, {"log.txt": text}, NO_TYPES)
         answer = route.route_direct_answer("How many flights did N123AB make?")
