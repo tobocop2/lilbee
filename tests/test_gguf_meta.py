@@ -597,9 +597,7 @@ class TestExpertTensorNames:
                 "tensorInfos": [self._tensor("blk.7.other_exps.weight", 8, 6, 4)],
             }
         )
-        monkeypatch.setattr(
-            "lilbee.providers.fleet.proc.run_bounded", lambda *_a, **_k: (other, 0)
-        )
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", lambda *_a, **_k: (other, 0))
         assert gguf_meta.read_expert_tensor_names(second, 4) == ("blk.7.other_exps.weight",)
 
     def test_a_file_that_cannot_be_statted_is_never_cached(self, monkeypatch, tmp_path) -> None:

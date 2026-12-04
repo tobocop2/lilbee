@@ -5113,7 +5113,12 @@ def test_estimator_argv_keeps_the_rest_of_the_command_after_the_override(monkeyp
     assert argv[0] == "/fake/gguf-parser"
     assert argv[argv.index("--path") + 1] == "/m/m.gguf"
     assert argv[argv.index("--ctx-size") + 1] == "4096"
-    assert argv[at:] == ["--override-tensor", r"blk\.0\.ffn_x=CPU", "--mmproj", "/m/proj.gguf"]
+    assert argv[at:] == [
+        "--override-tensor",
+        r"blk\.0\.ffn_x=CPU",
+        vram_mod._FLAG_MMPROJ,
+        "/m/proj.gguf",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -5136,11 +5141,11 @@ def _probe_expert_sites(monkeypatch, tmp_path: Path, *, devices: int) -> dict[st
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
     monkeypatch.setattr(
         "lilbee.providers.fleet.engines.llama.read_gguf_metadata",
-        lambda _p: {"expert_count": "8"},
+        lambda p: {"expert_count": "8"} if p == model else {},
     )
     monkeypatch.setattr(
         "lilbee.providers.gguf_meta.read_expert_tensor_names",
-        lambda _p, _count: _PROBE_EXPERTS,
+        lambda p, _count: _PROBE_EXPERTS if p == model else (),
     )
     monkeypatch.setattr(cfg, "num_ctx", None)
     monkeypatch.setattr(cfg, "cpu_moe", True)
@@ -5164,9 +5169,7 @@ def _probe_expert_sites(monkeypatch, tmp_path: Path, *, devices: int) -> dict[st
     monkeypatch.setattr("lilbee.providers.fleet.ctx.fit_split_ctx", _fit)
     monkeypatch.setattr(planning_mod, "_declared_reserve", _reserve)
     monkeypatch.setattr(planning_mod, "_held_host_memory", _held)
-    cards = {
-        i: FleetDevice("CUDA", i, "gpu", 80 * _GB, 70 * _GB) for i in range(devices)
-    }
+    cards = {i: FleetDevice("CUDA", i, "gpu", 80 * _GB, 70 * _GB) for i in range(devices)}
     plan = InstancePlan(
         role=WorkerRole.CHAT,
         devices=tuple(cards),
