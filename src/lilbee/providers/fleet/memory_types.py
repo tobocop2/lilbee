@@ -50,6 +50,8 @@ class MemoryRequest:
     """True when the weights load into the CPU backend, not onto a card."""
     cpu_repack: bool = True
     """True when the engine's CPU backend keeps a repacked copy of the weights it loads."""
+    mtp_layers: int = 0
+    """The multi-token-prediction layers the launch drafts with; 0 when it sends no MTP type."""
     role: WorkerRole | None = None
     """The role the instance serves. An engine that charges by task reads it; none means chat."""
 

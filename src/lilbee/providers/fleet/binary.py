@@ -535,3 +535,25 @@ def help_lists_option(help_text: str, flag: str) -> bool:
             if flag in (name.replace("(s)", ""), name.replace("(s)", "s")):
                 return True
     return False
+
+
+def help_option_block(help_text: str, flag: str) -> str:
+    """The option line of *flag* and the wrapped lines under it; empty when none lists it."""
+    block: list[str] = []
+    for line in help_text.splitlines():
+        text = line.lstrip()
+        is_option = text.startswith("-") and len(line) - len(text) <= _MAX_OPTION_INDENT
+        if is_option:
+            if block:
+                break
+            if help_lists_option(line, flag):
+                block.append(text)
+        elif block:
+            block.append(text)
+    return "\n".join(block)
+
+
+def help_lists_value(help_text: str, flag: str, value: str) -> bool:
+    """Whether the option block of *flag* names *value* as a word of its own."""
+    block = help_option_block(help_text, flag)
+    return re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", block) is not None

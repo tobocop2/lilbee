@@ -7,13 +7,14 @@ import logging
 from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.adapters import FLAG_NO_CONTEXT_SHIFT, RoleServerSpec
+from lilbee.providers.fleet.adapters import FLAG_NO_CONTEXT_SHIFT, RoleServerSpec, SpecType
 from lilbee.providers.fleet.binary import EngineTool
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
@@ -44,6 +45,11 @@ _CUDA_DRIVER_FLOOR = (12, 4)
 _CUDA_MIN_COMPUTE = (7, 5)
 _CUDA_LICENCES = ["MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 AND MIT-0 AND Unlicense"]
 _CPU_LICENCES = ["MIT AND Apache-2.0 AND MIT-0 AND Unlicense"]
+# The MTP type is named `mtp`, and its draft length stays at llama.cpp's default of three: the
+# server's default length costs about three times the memory (measured on one L4).
+_SPEC_VALUES: Mapping[SpecType, str] = MappingProxyType(
+    {SpecType.NGRAM_SIMPLE: "ngram-simple", SpecType.DRAFT_MTP: "mtp:n_max=3"}
+)
 _PIN_LAUNCH = ["{binary}", "--model", "{model}", "--host", "127.0.0.1", "--port", "{port}"]
 _PIN_SIZING = ["gguf-parser", "--model", "{model}"]
 _REFUSAL_TAIL = "ik_llama.cpp needs a CPU with AVX2 or NEON."
@@ -84,7 +90,7 @@ class IkLlamaAdapter:
     served_roles = frozenset({WorkerRole.CHAT, WorkerRole.EMBED})
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
-    takes_ngram_speculation = True
+    spec_values = _SPEC_VALUES
     concatenates_pooling = False
     writes_own_log = True
     bundled = False
@@ -168,7 +174,15 @@ class IkLlamaAdapter:
         return LLAMA.role_spec(role, rerank_mode, meta)
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
-        argv = LLAMA.launch_argv(spec, request)
+        if request.speculation is not None and request.slots > 1:
+            # The server exits at start when a speculation type meets parallel slots.
+            log.warning(
+                "ik_llama.cpp drafts with one server slot only, and this launch has %d, "
+                "so it starts without speculation.",
+                request.slots,
+            )
+            request = dataclasses.replace(request, speculation=None)
+        argv = LLAMA.argv_with(spec, request, self.spec_values)
         # Always carries the flag, once.
         return argv if FLAG_NO_CONTEXT_SHIFT in argv else [*argv, FLAG_NO_CONTEXT_SHIFT]
 

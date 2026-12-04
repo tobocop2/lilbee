@@ -59,6 +59,7 @@ def _fit(model_path: Path, **overrides: object) -> int:
         # chat_ctx_ceiling; the ceiling-cap test lowers it.
         "ctx_ceiling": 1_000_000,
         "expert_offload": (),
+        "mtp_layers": 0,
         "engine": LLAMA,
     }
     kwargs.update(overrides)
@@ -287,6 +288,7 @@ def _fit_single(model_path: Path, **overrides: object) -> int:
         "on_cpu": False,
         "ctx_ceiling": 1_000_000,
         "expert_offload": (),
+        "mtp_layers": 0,
         "engine": LLAMA,
     }
     kwargs.update(overrides)

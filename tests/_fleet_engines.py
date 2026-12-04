@@ -8,6 +8,7 @@ from pathlib import Path
 from lilbee.core.config import cfg
 from lilbee.providers import engine_params
 from lilbee.providers.fleet import planning
+from lilbee.providers.fleet.adapters import NO_SPEC_VALUES
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engines.base import EngineAdapter, MemoryEstimate, MemoryKind
 from lilbee.providers.roles import ROLE_REGISTRY, EngineBackend, WorkerRole
@@ -70,7 +71,7 @@ class CardEngine(FakeAdapter):
     ) -> None:
         self.name = name
         self.takes_device_names = takes_device_names
-        self.takes_ngram_speculation = False
+        self.spec_values = NO_SPEC_VALUES
         self.concatenates_pooling = False
         self._cpu_only = cpu_only
         self._host_bytes = int(host_gib * GIB)

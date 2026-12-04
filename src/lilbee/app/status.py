@@ -111,6 +111,7 @@ class StatusConfig(BaseModel):
     cpu_moe: bool | None = None
     n_cpu_moe: int | None = None
     ngram_speculation: bool | None = None
+    mtp_speculation: bool | None = None
     gpu_devices: str | None = None
 
 
@@ -288,6 +289,7 @@ def gather_status() -> StatusResult:
             cpu_moe=cfg.cpu_moe,
             n_cpu_moe=cfg.n_cpu_moe,
             ngram_speculation=cfg.ngram_speculation,
+            mtp_speculation=cfg.mtp_speculation,
             gpu_devices=cfg.gpu_devices,
         ),
         sources=[

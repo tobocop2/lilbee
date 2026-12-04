@@ -129,6 +129,7 @@ def test_the_single_device_fit_lands_on_the_last_window_that_fits(tiny_gguf) -> 
         on_cpu=False,
         ctx_ceiling=4096,
         expert_offload=(),
+        mtp_layers=0,
         engine=LLAMA,
     )
     assert (fitted - _DYNAMIC_CTX_FLOOR) % _DYNAMIC_CTX_QUANTUM == 0

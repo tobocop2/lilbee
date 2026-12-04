@@ -1053,6 +1053,11 @@ class Config(BaseSettings):
     # engine only.
     ngram_speculation: bool = ConfigField(default=False, writable=True)
 
+    # Draft chat tokens with the multi-token-prediction layers of a chat file that
+    # carries them. Wins over ngram_speculation for that file; a file without the
+    # layers ignores it. Costs a draft context of extra memory, which the plan counts.
+    mtp_speculation: bool = ConfigField(default=True, writable=True)
+
     # GPU device picker for dual-GPU machines (typical laptop case:
     # discrete NVIDIA + integrated Intel/AMD). The Vulkan backend
     # enumerates every adapter the system exposes and may pick the

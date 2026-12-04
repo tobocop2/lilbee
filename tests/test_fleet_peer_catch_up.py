@@ -332,6 +332,7 @@ _RELOAD_KEY_VALUES: dict[str, object] = {
     "n_cpu_moe": 3,
     "flash_attention": False,
     "ngram_speculation": True,
+    "mtp_speculation": False,
     "chat_model": "org/Walk-GGUF/walk-chat-Q4_K_M.gguf",
     "embedding_model": "org/Walk-GGUF/walk-embed-Q4_K_M.gguf",
     "vision_model": "org/Walk-GGUF/walk-vision-Q4_K_M.gguf",

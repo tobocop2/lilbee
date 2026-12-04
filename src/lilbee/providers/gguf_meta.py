@@ -83,6 +83,8 @@ _ARCH_FIELD_SUFFIXES: dict[str, str] = {
     "pooling_type": "pooling_type",
     # Routed expert count; present only on MoE models, whose experts offload.
     "expert_count": "expert_count",
+    # Multi-token-prediction layers the file carries, counted in block_count too.
+    "nextn_predict_layers": "nextn_predict_layers",
 }
 
 
@@ -141,7 +143,8 @@ _UNANSWERED: set[tuple[str, int, int]] = set()
 # Version 4: the tokenizer fields of the rerank pair layout.
 # Version 5: the general.sampling.* values.
 # Version 6: the parameter count.
-_DISK_CACHE_VERSION = 6
+# Version 7: the count of multi-token-prediction layers.
+_DISK_CACHE_VERSION = 7
 _DISK_CACHE_DIRNAME = "gguf-meta"
 # Distinguishes "no entry on disk" from a cached "this file has no metadata".
 _DISK_MISS = object()

@@ -641,7 +641,10 @@ def test_build_argv_emits_the_device_names_it_is_given() -> None:
 
 
 def _help_listing(flags, *, indent: str = "") -> str:
-    return "\n".join(f"{indent}{flag} X    what it does" for flag in flags) + "\n"
+    # The wording names the types of --spec-type, which the argv builder checks as well.
+    return (
+        "\n".join(f"{indent}{flag} X    what it does: ngram-simple, none" for flag in flags) + "\n"
+    )
 
 
 def _every_optional_flag_argv(monkeypatch, help_text: str | None) -> list[str]:
@@ -679,7 +682,7 @@ def _every_optional_flag_argv(monkeypatch, help_text: str | None) -> list[str]:
         ctx_checkpoints=4,
         moe_cache_mib=512,
         cache_reuse=256,
-        ngram_speculation=True,
+        spec_type="ngram-simple",
     )
 
 

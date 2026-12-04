@@ -448,6 +448,19 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         ),
         advanced=True,
     ),
+    "mtp_speculation": SettingDef(
+        bool,
+        nullable=False,
+        group=SettingGroup.GENERATION,
+        help_text=(
+            "Draft chat tokens with the multi-token-prediction layers that some chat "
+            "models carry. Code runs much faster and prose a little faster; the layers "
+            "take extra memory, and the answer text can differ in near-tie words. "
+            "Wins over ngram_speculation for such a model. Applies to chat on "
+            "llama.cpp, ik_llama.cpp and OpenVINO; other engines ignore it."
+        ),
+        advanced=True,
+    ),
     "fast_model_downloads": SettingDef(
         bool,
         nullable=False,

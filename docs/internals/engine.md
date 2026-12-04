@@ -429,8 +429,17 @@ kept or must be corrected.
   `--override-tensor` value, and the VRAM estimate gets the same value, so the plan
   matches the launch. Chat on a llama.cpp, ik_llama.cpp or OpenVINO engine also
   carries `--spec-type ngram-simple` when `ngram_speculation` is on: the server drafts
-  the next tokens from the text already in the context. A build whose `--help` lists no
-  `--spec-type` drops it, and any other engine ignores the setting with one log line.
+  the next tokens from the text already in the context. A chat file that carries
+  multi-token-prediction layers (`<arch>.nextn_predict_layers` above zero in its header)
+  is drafted with them instead when `mtp_speculation` is on, which is the default: the
+  launch sends `--spec-type draft-mtp` (`mtp:n_max=3` on ik_llama.cpp) and logs that
+  `ngram_speculation` is set aside, because the two types in a chain measured slower
+  than MTP alone. One `--spec-type` goes out at a time. The plan charges the MTP draft
+  context to the chat footprint: 300 MiB, 5% of the weight bytes, 6 KiB for each layer
+  and each token of the total context, and 150 MiB for each slot past the first, fitted
+  to Qwen3.5 4B and 9B. A build whose `--help` lists no `--spec-type`, or lists it
+  without the type, drops the pair, and any other engine ignores the settings; with
+  `ngram_speculation` on, that engine logs one line.
   Chat on a network
   filesystem loads without mmap (a malloc'd host copy) when its weights fit in
   85% of total system RAM, because page faults served over the wire can wedge

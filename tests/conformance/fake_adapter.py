@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.catalog.hf_client import HfToken
-from lilbee.providers.fleet.adapters import RoleServerSpec
+from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engines.base import LaunchRequest, RequestProfile, ServerProcess
 from lilbee.providers.fleet.engines.host_gate import HostGate, gate_on
@@ -53,7 +53,7 @@ class FakeAdapter:
     served_roles = frozenset({WorkerRole.CHAT, WorkerRole.EMBED})
     memory_kind = MemoryKind.FIXED_RESERVE
     takes_device_names = False
-    takes_ngram_speculation = False
+    spec_values = NO_SPEC_VALUES
     concatenates_pooling = False
     writes_own_log = False
     bundled = False

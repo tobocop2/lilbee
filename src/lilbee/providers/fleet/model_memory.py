@@ -88,6 +88,14 @@ _CPU_SMALL_VOCAB_BYTES = 64 * _MIB
 _CPU_LARGE_VOCAB_WEIGHTS_FACTOR = (5, 4)
 _CPU_LARGE_VOCAB_BYTES = 1280 * _MIB
 
+_MTP_FIXED_BYTES = 300 * _MIB
+"""What an MTP draft context holds apart from its cache and its slots, with 5% of the weights."""
+_MTP_WEIGHTS_SHARE = (1, 20)
+_MTP_BYTES_PER_LAYER_TOKEN = 6 * 1024
+"""The draft context's own f16 cache, for each MTP layer and each token of the total context."""
+_MTP_SLOT_BYTES = 150 * _MIB
+"""What each slot past the first adds to the draft context."""
+
 CPU_RUNTIME_ALLOWANCE_BYTES = 96 * _MIB
 """What a CPU chat server holds beyond the priced parts: heap, libraries and the compute the
 parser under-prices on a small model. The measured maximum is 92.8 MB."""
@@ -687,6 +695,40 @@ def _device_booked_buffer_bytes(parsed: GgufVramEstimate) -> int:
     )
 
 
+def mtp_draft_context_bytes(request: MemoryRequest) -> int:
+    """The bytes an MTP draft context holds on top of the parser's figure; 0 with no MTP layer.
+
+    Fitted to Qwen3.5 4B and 9B on one L4 (context 4096 to 65536, one to four slots): at or
+    above each measured delta, at most about 1.5 times it. The parser has no figure for it.
+    """
+    if request.mtp_layers <= 0:
+        return 0
+    weights = gguf_bytes_on_disk(request.model_path)
+    return (
+        _MTP_FIXED_BYTES
+        + weights * _MTP_WEIGHTS_SHARE[0] // _MTP_WEIGHTS_SHARE[1]
+        + request.mtp_layers * _MTP_BYTES_PER_LAYER_TOKEN * request.ctx * request.slots
+        + _MTP_SLOT_BYTES * (request.slots - 1)
+    )
+
+
+def _with_mtp_context(estimate: MemoryEstimate, charge: int) -> MemoryEstimate:
+    """*estimate* plus *charge* bytes, booked to the first device like the weights are."""
+    if charge == 0:
+        return estimate
+    return replace(
+        estimate,
+        device_bytes=estimate.device_bytes + charge,
+        shared_bytes=estimate.shared_bytes + charge,
+        per_device=_first_plus(estimate.per_device, charge),
+        per_device_shared=_first_plus(estimate.per_device_shared, charge),
+    )
+
+
+def _first_plus(per_device: tuple[int, ...], charge: int) -> tuple[int, ...]:
+    return (per_device[0] + charge, *per_device[1:]) if per_device else per_device
+
+
 def estimate_gguf(request: MemoryRequest) -> MemoryEstimate:
     """The GGUF parser's footprint for one instance, with its engine and mtime caches.
 
@@ -697,7 +739,8 @@ def estimate_gguf(request: MemoryRequest) -> MemoryEstimate:
     also holds the repacked copy of the weights when the request says the engine keeps one.
 
     A cut-off file, or a split set with a missing shard, has no known size; it is charged the
-    reserve, or the bytes on disk when those are larger.
+    reserve, or the bytes on disk when those are larger. A request with MTP layers is charged
+    the draft context the parser leaves out.
     """
     if gguf_is_incomplete(request.model_path):
         return _unknown_estimate(gguf_bytes_on_disk(request.model_path))
@@ -709,7 +752,7 @@ def estimate_gguf(request: MemoryRequest) -> MemoryEstimate:
         if pooled_on_cpu
         else 0
     )
-    return MemoryEstimate(
+    estimate = MemoryEstimate(
         kind=MemoryKind.SIZED,
         device_bytes=parsed.vram_bytes,
         host_bytes=parsed.ram_bytes,
@@ -724,6 +767,7 @@ def estimate_gguf(request: MemoryRequest) -> MemoryEstimate:
         per_device_shared=parsed.per_device_unified,
         checkpoint_bytes=_checkpoint_or_slot_share(parsed, request.slots),
     )
+    return _with_mtp_context(estimate, mtp_draft_context_bytes(request))
 
 
 def _checkpoint_or_slot_share(parsed: GgufVramEstimate, slots: int) -> int:

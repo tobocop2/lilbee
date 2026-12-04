@@ -8665,6 +8665,7 @@ class TestSelfCheck:
             "cpu_moe",
             "n_cpu_moe",
             "ngram_speculation",
+            "mtp_speculation",
             "gpu_devices",
         }
 
