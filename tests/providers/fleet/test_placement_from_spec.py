@@ -18,7 +18,7 @@ GIB = 1024**3
 
 
 def _peak(per_device_gib):
-    # estimate_peak(role, ratio) -> per-device byte vector aligned to ratio length.
+    # estimate_peak(role, ratio, cards) -> per-device byte vector aligned to ratio length.
     def estimate(role, ratio, _cards):
         return tuple(per_device_gib[role][i] * GIB for i in range(len(ratio)))
 
@@ -232,4 +232,5 @@ def test_a_refusing_search_answers_a_repeated_question_once():
     )
     assert placed.unplaceable_roles == (WorkerRole.VISION,)
     assert calls
+    assert all(sorted(cards) == [0, 1] for _, _, cards in calls)
     assert len(calls) == len(set(calls))
