@@ -123,12 +123,30 @@ class SettingInfo:
 
 
 @dataclass(frozen=True)
+class SettingsSnapshot:
+    """The values cfg held for some keys, and the embedding dimension derived from the embedder."""
+
+    values: dict[str, Any]
+    embedding_dim: int
+
+
+@dataclass(frozen=True)
+class UpdateReceipt:
+    """What one update changed: cfg before and after it, and the entries it left in config.toml."""
+
+    before: SettingsSnapshot
+    applied: SettingsSnapshot
+    written: persistent_settings.WriteReceipt
+
+
+@dataclass(frozen=True)
 class SettingsUpdateResult:
     """Outcome of an ``apply_settings_update`` call."""
 
     updated: list[str]
     reindex_required: bool
     warnings: tuple[str, ...] = ()
+    receipt: UpdateReceipt | None = None
 
 
 def scanned_pages_state() -> str:
@@ -666,31 +684,31 @@ def apply_settings_update(
             return result
 
         to_persist, to_delete = commit_config(change)
-        written = False
+        applied = snapshot_settings(updates)
+        written = persistent_settings.WriteReceipt()
         try:
             # A write can fail part way: the update lands and the delete raises.
             if to_persist:
-                persistent_settings.update_values(cfg.data_root, to_persist)
-                written = True
+                written = persistent_settings.update_values(cfg.data_root, to_persist)
             if to_delete:
-                persistent_settings.delete_values(cfg.data_root, to_delete)
-        except Exception as exc:
-            if written or not isinstance(exc, persistent_settings.ConfigChangedWhileReadError):
-                # No cache saw the new values yet, so none is dropped.
-                _undo_update(before, invalidate_caches=False)
-            else:
-                # The read refused before any write: the file stays the editor's.
-                _restore_in_memory(before)
+                written = written.merged(
+                    persistent_settings.delete_values(cfg.data_root, to_delete)
+                )
+        except Exception:
+            # No cache saw the new values yet, so none is dropped.
+            _undo_update(UpdateReceipt(before, applied, written), invalidate_caches=False)
             raise
+        receipt = UpdateReceipt(before, applied, written)
         # Decide the reset now, before settle's other steps can raise.
         txn.needs_provider_reset = bool(set(updates) & PROVIDER_SWITCHING_KEYS)
         try:
             file_unread_values = _values_when_file_unread(updates)
-            return _settle(set(updates), embed_in_batch=embed_in_batch, values=file_unread_values)
+            result = _settle(set(updates), embed_in_batch=embed_in_batch, values=file_unread_values)
         except Exception:
             # A store error at the verdict comes after the write, so config.toml must go back too.
-            _undo_update(before, invalidate_caches=True)
+            _undo_update(receipt, invalidate_caches=True)
             raise
+        return replace(result, receipt=receipt)
 
 
 def _values_when_file_unread(updates: dict[str, Any]) -> dict[str, Any] | None:
@@ -711,57 +729,50 @@ def _values_when_file_unread(updates: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _undo_update(before: SettingsSnapshot, *, invalidate_caches: bool) -> None:
+def _undo_update(receipt: UpdateReceipt, *, invalidate_caches: bool) -> None:
     """Put a failed update back; cfg goes back even when config.toml refuses the undo."""
     try:
-        _put_back(before, invalidate_caches=invalidate_caches)
+        _put_back(receipt, invalidate_caches=invalidate_caches)
     except Exception:
         # The caller sees the update fail, so no field may keep its new value.
         log.exception("Could not put the settings back after a failed update")
-        _restore_in_memory(before)
-
-
-@dataclass(frozen=True)
-class SettingsSnapshot:
-    """Settings as they stood: the values in cfg and the entries in config.toml."""
-
-    values: dict[str, Any]
-    saved: dict[str, Any]
-    # Derived from the embedder, and not always from a header a restore can read again.
-    embedding_dim: int
+        _restore_in_memory(receipt.before)
 
 
 def snapshot_settings(keys: Collection[str]) -> SettingsSnapshot:
-    """Record *keys* for ``restore_settings``. A key with no config.toml entry stays without one."""
-    user = read_layers(cfg.data_root).user
+    """The values cfg holds for *keys*, and the embedding dimension."""
     return SettingsSnapshot(
-        values={key: getattr(cfg, key) for key in keys},
-        saved={key: user[key] for key in keys if key in user},
-        embedding_dim=cfg.embedding_dim,
+        values={key: getattr(cfg, key) for key in keys}, embedding_dim=cfg.embedding_dim
     )
 
 
-def restore_settings(snapshot: SettingsSnapshot) -> None:
-    """Put cfg and config.toml back as *snapshot* holds them, so each source is as it was.
+def restore_settings(receipt: UpdateReceipt) -> None:
+    """Put back what the update of *receipt* changed, key by key where it still holds.
 
+    A key whose config.toml entry or cfg value another writer changed since keeps that value.
     Raises ``OSError`` or ``ValueError`` when config.toml refuses the write, with cfg
     left alone so that it still agrees with the file.
     """
     with _settings_transaction() as txn:
-        txn.needs_provider_reset = bool(snapshot.values.keys() & PROVIDER_SWITCHING_KEYS)
-        _put_back(snapshot)
+        txn.needs_provider_reset = bool(receipt.before.values.keys() & PROVIDER_SWITCHING_KEYS)
+        _put_back(receipt)
 
 
-def _put_back(snapshot: SettingsSnapshot, *, invalidate_caches: bool = True) -> None:
+def _restore_unchanged(before: SettingsSnapshot, applied: SettingsSnapshot) -> None:
+    """Put each key of *before* back on cfg where cfg still holds the value of *applied*."""
+    values = {k: v for k, v in before.values.items() if getattr(cfg, k) == applied.values[k]}
+    embedder_stays = "embedding_model" in values or "embedding_model" not in before.values
+    if embedder_stays and cfg.embedding_dim == applied.embedding_dim:
+        values["embedding_dim"] = before.embedding_dim
+    _restore_values(values)
+
+
+def _put_back(receipt: UpdateReceipt, *, invalidate_caches: bool = True) -> None:
     """The body of ``restore_settings``. Caller holds ``_settings_write_lock``."""
-    if snapshot.saved:
-        persistent_settings.update_values(cfg.data_root, snapshot.saved)
-    persistent_settings.delete_values(
-        cfg.data_root, [key for key in snapshot.values if key not in snapshot.saved]
-    )
-    _restore_in_memory(snapshot)
+    persistent_settings.revert_values(cfg.data_root, receipt.written)
+    _restore_unchanged(receipt.before, receipt.applied)
     if invalidate_caches:
-        _invalidate_caches(set(snapshot.values))
+        _invalidate_caches(set(receipt.before.values))
 
 
 def role_command(role: WorkerRole) -> str:
@@ -881,10 +892,10 @@ def use_installed_models_for_this_run(
     if not fill_empty_chat_only:
         checks.append((canonicalize_embedding_model(), "embedding_model", "Embedding"))
     notices: list[str] = []
-    for canon, field, label in checks:
+    for canon, model_key, label in checks:
         if canon.status == ValidationResult.OK or canon.effective == canon.original:
             continue
-        apply_ephemeral_model_swap(field, canon.effective)
+        apply_ephemeral_model_swap(model_key, canon.effective)
         chosen = (
             f"installed '{canon.effective}'"
             if parse_model_ref(canon.effective).is_local
