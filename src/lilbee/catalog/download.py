@@ -158,6 +158,14 @@ def disk_shortfall(models_dir: Path, hf_repo: str, needed: int) -> str | None:
     )
 
 
+def pack_shortfall(dest: Path, url: str, size: int) -> str | None:
+    """Like ``disk_shortfall`` for a pack, counting only the bytes the partial file lacks."""
+    name = url_filename(url)
+    held = dest / name
+    have = held.stat().st_size if held.is_file() else 0
+    return disk_shortfall(dest, name, size - (have if have <= size else 0))
+
+
 def discard_partial_blobs(models_dir: Path, hf_repo: str, blobs: Iterable[str]) -> None:
     """Delete the temporary files of *blobs*, which no later download reads.
 
@@ -377,11 +385,16 @@ def download_url(
 
     def fetch() -> Path:
         done = target.stat().st_size if target.exists() else 0
+        if done > size:
+            target.unlink()
+            done = 0
         if done == size:
             return target
         try:
             done = _stream_into(url, target, done, size, on_progress)
         except HfHubHTTPError as exc:
+            if exc.response.status_code == HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE:
+                target.unlink(missing_ok=True)
             if exc.response.status_code in _PERMANENT_STATUSES:
                 raise RuntimeError(
                     f"The server cannot give the file at {url} (HTTP {exc.response.status_code})."

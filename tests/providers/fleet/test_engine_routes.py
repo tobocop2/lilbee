@@ -16,6 +16,7 @@ from huggingface_hub import constants as hub_constants
 from lilbee.catalog import download as dl
 from lilbee.providers.fleet import engine_store
 from lilbee.providers.fleet.engine_store import (
+    PARTIAL_DIR,
     ChecksumError,
     EngineConflictError,
     EngineDiskError,
@@ -79,7 +80,7 @@ def test_missing_pack_error_names_engine_pin_and_pack_directory(store: EngineSto
     assert "Engine fx 9 (cpu) is not installed and cannot be downloaded." in text
     assert f"Copy fx-9-cpu.whl into {store.root / 'packs'}" in text
     assert [p.name for p in store.root.iterdir()] == [".locks"]
-    assert [p for p in store.root.rglob("*") if p.is_file()] == []
+    assert [p.name for p in store.root.rglob("*") if p.is_file()] == [f"partial-{'a' * 16}.lock"]
 
 
 def test_pack_copied_by_hand_installs_without_the_network(
@@ -243,7 +244,7 @@ def test_fetch_frozen_checks_the_disk_before_the_download(tmp_path: Path) -> Non
         lock = lock_of("a" * 64, size=7, url=f"{server.url}/fx.whl")
         with (
             mock.patch(
-                "lilbee.providers.fleet.engine_store.disk_shortfall",
+                "lilbee.catalog.download.disk_shortfall",
                 return_value="Not enough disk space",
             ) as shortfall,
             pytest.raises(EngineDiskError, match="Not enough disk space"),
@@ -271,11 +272,11 @@ def test_a_missing_release_file_is_a_missing_pack_after_one_request(store: Engin
     slept.assert_not_called()
 
 
-def scratch_dirs(store: EngineStore) -> list[str]:
-    return sorted(p.name for p in store.root.iterdir() if p.name.startswith(".download-"))
+def kept_partials(store: EngineStore) -> list[Path]:
+    return sorted(store.root.glob(f"{PARTIAL_DIR}/*/*"))
 
 
-def test_download_lands_under_the_engines_root_and_nothing_stays(
+def test_download_lands_in_the_partial_folder_and_nothing_stays(
     store: EngineStore, wheel: tuple[Path, str]
 ) -> None:
     path, sha = wheel
@@ -289,13 +290,13 @@ def test_download_lands_under_the_engines_root_and_nothing_stays(
         return held
 
     built = store.ensure(lock_of(sha), fetch)
-    assert seen["dest"].parent == store.root
+    assert seen["dest"] == store.root / PARTIAL_DIR / "fx-cpu" / sha[:16]
     assert not seen["dest"].exists()
-    assert scratch_dirs(store) == []
+    assert kept_partials(store) == []
     assert built == store.root / "fx" / "9-cpu"
 
 
-def test_refused_download_leaves_no_scratch_folder(store: EngineStore, tmp_path: Path) -> None:
+def test_refused_download_leaves_no_partial_folder(store: EngineStore, tmp_path: Path) -> None:
     def fetch(_lock: PinLock, dest: Path) -> Path:
         dest.mkdir(parents=True)
         held = dest / "fx.whl"
@@ -307,10 +308,10 @@ def test_refused_download_leaves_no_scratch_folder(store: EngineStore, tmp_path:
     wheel_bytes = other.read_bytes()
     with pytest.raises(ChecksumError):
         store.ensure(lock_of("0" * 64), fetch)
-    assert scratch_dirs(store) == []
+    assert kept_partials(store) == []
 
 
-def test_failed_download_leaves_no_scratch_folder(store: EngineStore) -> None:
+def test_failed_download_keeps_its_partial_for_the_next_attempt(store: EngineStore) -> None:
     def fetch(_lock: PinLock, dest: Path) -> Path:
         dest.mkdir(parents=True)
         (dest / "partial").write_bytes(b"x")
@@ -318,7 +319,8 @@ def test_failed_download_leaves_no_scratch_folder(store: EngineStore) -> None:
 
     with pytest.raises(MissingPackError):
         store.ensure(lock_of("a" * 64), fetch)
-    assert scratch_dirs(store) == []
+    assert kept_partials(store) == [store.root / PARTIAL_DIR / "fx-cpu" / ("a" * 16)]
+    assert (kept_partials(store)[0] / "partial").read_bytes() == b"x"
 
 
 def test_download_from_a_release_url_installs_through_the_store(
@@ -336,8 +338,8 @@ def test_download_from_a_release_url_installs_through_the_store(
         lock = lock_of(sha, size=path.stat().st_size, url=f"{server.url}/fx.whl")
         built = store.ensure(lock, fetch)
     assert built == store.root / "fx" / "9-cpu"
-    assert seen[0].parent == store.root
-    assert scratch_dirs(store) == []
+    assert seen[0] == store.root / PARTIAL_DIR / "fx-cpu" / sha[:16]
+    assert kept_partials(store) == []
 
 
 def test_download_of_a_wheel_with_a_bad_digest_is_refused_and_leaves_no_build(
@@ -350,7 +352,7 @@ def test_download_of_a_wheel_with_a_bad_digest_is_refused_and_leaves_no_build(
         with pytest.raises(ChecksumError, match="does not match its pin"):
             store.ensure(lock, lambda pin, dest: fetch_frozen(pin, CELL, dest=dest))
     assert not (store.root / "fx").exists()
-    assert scratch_dirs(store) == []
+    assert kept_partials(store) == []
 
 
 def two_cells(second_sha: str, url: str = RELEASE, size: int = 1) -> PinLock:

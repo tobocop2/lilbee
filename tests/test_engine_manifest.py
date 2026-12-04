@@ -502,7 +502,7 @@ def _fetch(monkeypatch: pytest.MonkeyPatch, url: str, tmp_path: Path) -> None:
     def reached(*_args: object) -> str:
         raise _Reached
 
-    monkeypatch.setattr(engine_store, "disk_shortfall", reached)
+    monkeypatch.setattr("lilbee.catalog.download.disk_shortfall", reached)
     asset = engine_store.PlatformAsset(url=url, sha256="0" * 64, size=1, min_os=None)
     lock = engine_store.PinLock(
         engine="llama.cpp",

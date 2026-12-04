@@ -12,22 +12,18 @@ import re
 import shutil
 import stat
 import sys
+import time
 import uuid
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email import message_from_string
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from lilbee.catalog.download import (
-    RetryCallback,
-    disk_shortfall,
-    download_url,
-    url_filename,
-)
+from lilbee.catalog.download import RetryCallback, download_url, pack_shortfall
 from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import FileLockUnavailableError, file_lock
@@ -188,6 +184,10 @@ STAGE_PREFIX = ".stage-"
 _INSTALL_AGAIN = "install it again"
 _REMOVE_AGAIN = "remove it again"
 _DOWNLOAD_PREFIX = ".download-"
+PARTIAL_DIR = ".partial"
+_PARTIAL_LOCK_PREFIX = "partial-"
+_PARTIAL_MAX_AGE_S = 30 * 24 * 3600.0
+_PARTIAL_KEY_LEN = 16
 _TRASH_PREFIX = ".trash-"
 _BUNDLED = "bundled"
 _NO_WAIT_S = 0.0
@@ -1007,16 +1007,22 @@ class EngineStore:
         pack = self.pack_path(lock)
         if pack.is_file():
             return self.install_from_wheel(lock, pack)
-        with self._scratch() as scratch:
+        with partial_folder(self.root, f"{lock.engine}-{lock.backend}", lock.sha256) as held:
+            found = self.complete_build(lock)
+            if found is not None:
+                return found
             try:
-                wheel = fetch(lock, scratch)
+                wheel = fetch(lock, held)
             except (OSError, RuntimeError) as exc:
                 raise MissingPackError(
                     f"Engine {lock.engine} {lock.version} ({lock.backend}) is not installed "
                     f"and cannot be downloaded. Copy {pack.name} into {pack.parent} "
                     f"and run the install again."
                 ) from exc
-            return self._install_private(lock, wheel, file_digest(wheel), None)
+            try:
+                return self._install_private(lock, wheel, file_digest(wheel), None)
+            finally:
+                _clean_up(held)
 
     @contextmanager
     def _scratch(self) -> Iterator[Path]:
@@ -1201,11 +1207,12 @@ class EngineStore:
         return dirs
 
     def sweep(self) -> list[Path]:
-        """Remove stage, trash and download folders that no live install holds; never raises.
+        """Remove stage, trash, download and aged partial folders that no live install holds.
 
-        The engine lock says who is live: an installer holds it from its stage folder
-        to the rename, and a download holds a lock named for its folder. A folder whose
-        lock is free belongs to no live install, however recent it is.
+        Never raises. The engine lock says who is live: an installer holds it from its stage
+        folder to the rename, and a download holds a lock named for its folder. A folder whose
+        lock is free belongs to no live install, however recent it is. A partial download also
+        needs 30 days without a write, because the next attempt resumes it.
         """
         removed: list[Path] = []
         try:
@@ -1216,7 +1223,9 @@ class EngineStore:
         for entry in entries:
             path = self.root / entry.name
             try:
-                if entry.name.startswith(_DOWNLOAD_PREFIX):
+                if entry.name == PARTIAL_DIR:
+                    removed.extend(self._sweep_partials(path))
+                elif entry.name.startswith(_DOWNLOAD_PREFIX):
                     removed.extend(self._sweep_download(path))
                 elif (
                     entry.is_dir(follow_symlinks=False)
@@ -1227,6 +1236,18 @@ class EngineStore:
             except OSError as exc:
                 log.warning(_SWEEP_SKIPPED, path, exc)
         return removed
+
+    def _sweep_partials(self, folder: Path) -> list[Path]:
+        """Delete kept partial downloads that nobody wrote to for 30 days and no install holds."""
+        return [
+            held
+            for slot in folder.iterdir()
+            for held in slot.iterdir()
+            if self._sweep_partial(held)
+        ]
+
+    def _sweep_partial(self, held: Path) -> bool:
+        return _remove_idle_partial(self.root, held, _PARTIAL_MAX_AGE_S)
 
     def _sweep_download(self, scratch: Path) -> list[Path]:
         lock_path = self.root / LOCK_DIR / scratch.name
@@ -1263,6 +1284,48 @@ class EngineStore:
             "binary": binary,
         }
         (stage / RECORD_NAME).write_text(json.dumps(record), encoding="utf-8")
+
+
+@contextmanager
+def partial_folder(root: Path, slot: str, sha256: str) -> Iterator[Path]:
+    """The folder that keeps the partial download of the pack *sha256*, locked while in use.
+
+    A folder of another checksum in the same *slot* is an older pack and goes, unless
+    another install holds it.
+    """
+    held = root / PARTIAL_DIR / slot / sha256.lower()[:_PARTIAL_KEY_LEN]
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(file_lock(_partial_lock(root, held), _LOCK_TIMEOUT_S))
+        except FileLockUnavailableError as exc:
+            raise FileLockUnavailableError(
+                f"Another lilbee process is downloading the {slot} pack. "
+                f"Wait for it to finish, or stop it, and run the install again."
+            ) from exc
+        if held.parent.is_dir():
+            for other in held.parent.iterdir():
+                if other != held:
+                    _remove_idle_partial(root, other, 0.0)
+        yield held
+
+
+def _partial_lock(root: Path, held: Path) -> Path:
+    return root / LOCK_DIR / f"{_PARTIAL_LOCK_PREFIX}{held.name}"
+
+
+def _remove_idle_partial(root: Path, held: Path, idle_s: float) -> bool:
+    """Delete *held* when nobody wrote to it for *idle_s* and no install holds it."""
+    lock_path = _partial_lock(root, held)
+    try:
+        with file_lock(lock_path, _NO_WAIT_S):
+            newest = max(path.stat().st_mtime for path in (held, *held.rglob("*")))
+            if time.time() - newest < idle_s:
+                return False
+            gone = delete_tree(held)
+    except (FileLockUnavailableError, FileNotFoundError):
+        return False
+    _unlink_lock_file(lock_path)
+    return gone
 
 
 def _unlink_lock_file(lock_path: Path) -> None:
@@ -1344,7 +1407,7 @@ def fetch_frozen(
             f"Engine {lock.engine} {lock.version} points at {asset.url}, which is not on "
             f"the pack index {PACKAGES_URL}. lilbee downloads packs from the index only."
         )
-    shortfall = disk_shortfall(dest, url_filename(asset.url), asset.size)
+    shortfall = pack_shortfall(dest, asset.url, asset.size)
     if shortfall is not None:
         raise EngineDiskError(shortfall)
     return download_url(

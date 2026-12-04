@@ -336,15 +336,16 @@ def _downloadable(good: Path, release: ReleaseServer, monkeypatch: pytest.Monkey
 
 
 def _leftovers(root: Path) -> list[str]:
-    """Every download folder, lock file and stage folder still under the engines folder."""
-    return sorted(
-        str(path.relative_to(root))
+    """Every file and stage folder under the engines folder, apart from a kept partial download."""
+    found = (
+        path.relative_to(root).as_posix()
         for path in root.rglob("*")
         if path.is_file() or path.name.startswith((".download-", ".stage-"))
     )
+    return sorted(name for name in found if not name.startswith((".partial/", ".locks/partial-")))
 
 
-async def test_cancelling_the_slash_install_mid_download_leaves_no_partial_file_and_no_lock(
+async def test_cancelling_the_slash_install_mid_download_leaves_only_the_partial_for_the_next_try(
     good: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch, root: Path
 ) -> None:
     _downloadable(good, release, monkeypatch)

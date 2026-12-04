@@ -7,11 +7,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import textwrap
 import threading
+import time
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -29,6 +31,7 @@ from lilbee.providers.fleet import build_use, engine_store
 from lilbee.providers.fleet.build_use import BuildHolds, builds_run_by
 from lilbee.providers.fleet.engine_store import (
     LOCK_DIR,
+    PARTIAL_DIR,
     RECORD_NAME,
     ChecksumError,
     EngineConflictError,
@@ -37,6 +40,7 @@ from lilbee.providers.fleet.engine_store import (
     PinLock,
     UnsafeWheelError,
     licence_permitted,
+    partial_folder,
 )
 from lilbee.providers.fleet.engines.choice import PinError, pin_lock
 from tests._pack_workflow import pack_workflow
@@ -1798,10 +1802,9 @@ def test_ensure_holds_a_download_lock_while_it_fetches(
 
     store.ensure(pin(sha), fetch)
     assert during == [[]]
-    assert names(store.root) == [".locks", "fx"]
-    assert len(lock_files) == 1
-    assert [n.startswith(".download-") and n.endswith(".lock") for n in lock_files[0]] == [True]
-    assert not [p for p in (store.root / ".locks").iterdir() if p.name.startswith(".download-")]
+    assert names(store.root) == [".locks", ".partial", "fx"]
+    assert lock_files == [[f"partial-{sha[:16]}.lock"]]
+    assert list((store.root / PARTIAL_DIR / "fx-cpu").iterdir()) == []
 
 
 def test_sweep_engines_ignores_a_relative_models_dir(tmp_path: Path, monkeypatch) -> None:
@@ -2937,3 +2940,120 @@ def test_the_right_gpl_text_is_refused_when_the_wheel_does_not_declare_its_term(
     with pytest.raises(LicenceRefusedError, match=rf"GPL.*{re.escape(notice)}"):
         store.install_from_wheel(pin(sha), path)
     assert store.installed() == []
+
+
+def _keep_partial(store: EngineStore, name: str, age_days: float) -> Path:
+    held = store.root / PARTIAL_DIR / "fx-cpu" / name
+    held.mkdir(parents=True)
+    part = held / "fx.whl"
+    part.write_bytes(b"x")
+    old = time.time() - age_days * 24 * 3600
+    for path in (part, held):
+        os.utime(path, (old, old))
+    return held
+
+
+def test_sweep_keeps_a_partial_download_of_a_live_install(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    held = _keep_partial(store, "a" * 16, age_days=31)
+    child = hold_lock(tmp_path, store.root / LOCK_DIR / f"partial-{'a' * 16}")
+    try:
+        assert store.sweep() == []
+        assert (held / "fx.whl").is_file()
+    finally:
+        release(child)
+    assert store.sweep() == [held]
+    assert not (store.root / LOCK_DIR / f"partial-{'a' * 16}.lock").exists()
+
+
+def test_sweep_removes_only_the_partial_downloads_older_than_thirty_days(
+    store: EngineStore,
+) -> None:
+    old = _keep_partial(store, "a" * 16, age_days=31)
+    recent = _keep_partial(store, "b" * 16, age_days=29)
+    assert store.sweep() == [old]
+    assert recent.is_dir()
+
+
+def test_sweep_keeps_an_empty_partial_folder_made_just_now(store: EngineStore) -> None:
+    held = store.root / PARTIAL_DIR / "fx-cpu" / ("a" * 16)
+    held.mkdir(parents=True)
+    assert store.sweep() == []
+    assert held.is_dir()
+
+
+def test_sweep_keeps_an_old_folder_with_one_new_file_inside(store: EngineStore) -> None:
+    held = _keep_partial(store, "a" * 16, age_days=31)
+    (held / "newer.part").write_bytes(b"y")
+    old = time.time() - 31 * 24 * 3600
+    os.utime(held, (old, old))
+    assert store.sweep() == []
+    assert (held / "newer.part").is_file()
+
+
+def test_sweep_reads_the_age_again_under_the_lock(
+    store: EngineStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = _keep_partial(store, "a" * 16, age_days=31)
+    take = engine_store.file_lock
+
+    @contextmanager
+    def written_while_waiting(path: Path, timeout_s: float) -> Iterator[None]:
+        with take(path, timeout_s):
+            (held / "fx.whl").write_bytes(b"xx")
+            yield
+
+    monkeypatch.setattr(engine_store, "file_lock", written_while_waiting)
+    assert store.sweep() == []
+    assert (held / "fx.whl").read_bytes() == b"xx"
+
+
+def test_a_new_pack_keeps_the_folder_of_another_pack_that_an_install_holds(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    live = _keep_partial(store, "b" * 16, age_days=0)
+    child = hold_lock(tmp_path, store.root / LOCK_DIR / f"partial-{'b' * 16}")
+    try:
+        with partial_folder(store.root, "fx-cpu", "a" * 64):
+            assert (live / "fx.whl").is_file()
+    finally:
+        release(child)
+    with partial_folder(store.root, "fx-cpu", "a" * 64):
+        assert not live.exists()
+    assert not (store.root / LOCK_DIR / f"partial-{'b' * 16}.lock").exists()
+
+
+def test_a_wait_for_a_pack_that_another_install_downloads_names_the_pack(
+    store: EngineStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(engine_store, "_LOCK_TIMEOUT_S", 0.0)
+    child = hold_lock(tmp_path, store.root / LOCK_DIR / f"partial-{'a' * 16}")
+    try:
+        with (
+            pytest.raises(FileLockUnavailableError, match=r"fx-cpu pack.*install again") as raised,
+            partial_folder(store.root, "fx-cpu", "a" * 64),
+        ):
+            pass
+    finally:
+        release(child)
+    assert "partial-" not in str(raised.value)
+
+
+def test_a_new_pack_skips_an_older_folder_that_vanishes_before_its_lock(
+    store: EngineStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = _keep_partial(store, "b" * 16, age_days=0)
+    take = engine_store.file_lock
+
+    @contextmanager
+    def vanishing(path: Path, timeout_s: float) -> Iterator[None]:
+        if path.name == f"partial-{'b' * 16}":
+            shutil.rmtree(gone)
+        with take(path, timeout_s):
+            yield
+
+    monkeypatch.setattr(engine_store, "file_lock", vanishing)
+    with partial_folder(store.root, "fx-cpu", "a" * 64) as held:
+        assert held.name == "a" * 16
+    assert not gone.exists()
