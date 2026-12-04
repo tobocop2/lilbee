@@ -15,12 +15,14 @@ import traceback
 import zipfile
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
+from lilbee.core import file_replace
 from lilbee.core.config import Config, cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import binary as binary_mod
@@ -234,6 +236,25 @@ class TestInstall:
             install_router()
         parent = engines_root(cfg.models_dir) / "router"
         assert list(parent.iterdir()) == []
+
+    def test_the_stage_rename_is_tried_again_when_windows_refuses_it(
+        self, release: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        refusals: list[int] = []
+        real_replace = os.replace
+
+        def _flaky(src: str | Path, dst: str | Path) -> None:
+            refusals.append(1)
+            if len(refusals) <= 2:
+                raise PermissionError(13, "sharing violation")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(file_replace, "os", SimpleNamespace(replace=_flaky))
+        monkeypatch.setattr(file_replace, "sys", SimpleNamespace(platform="win32"))
+        monkeypatch.setattr(file_replace, "time", SimpleNamespace(sleep=lambda _s: None))
+        install_router()
+        assert len(refusals) == 3
+        assert (engines_root(cfg.models_dir) / "router" / ROUTER_VERSION / "llama-swap").is_file()
 
     def test_a_folder_left_by_an_earlier_install_is_replaced(self, release: list[str]) -> None:
         stale = engines_root(cfg.models_dir) / "router" / ROUTER_VERSION

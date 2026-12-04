@@ -22,6 +22,7 @@ from unittest import mock
 
 import pytest
 
+from lilbee.core import file_replace
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import build_use, engine_store
@@ -1229,7 +1230,7 @@ def test_failure_at_the_rename_leaves_nothing_listed(
 ) -> None:
     path, sha = wheel
     with (
-        mock.patch.object(Path, "rename", side_effect=PermissionError("held")),
+        mock.patch.object(file_replace.os, "replace", side_effect=PermissionError("held")),
         pytest.raises(PermissionError, match="held"),
     ):
         store.install_from_wheel(pin(sha), path)

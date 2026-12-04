@@ -9,6 +9,7 @@ import pyarrow as pa
 import pytest
 
 from lilbee.app import services as svc_mod
+from lilbee.core import file_replace
 from lilbee.core.config import cfg
 from lilbee.core.security import sibling_temp_path
 from lilbee.data import export as export_mod
@@ -820,7 +821,7 @@ class TestWriteCancellation:
 
     def _refuse_renames(self, monkeypatch, platform: str, refusals: int) -> tuple[list, list]:
         """Make the first *refusals* renames fail as Windows fails one onto a held file."""
-        real_replace = export_mod.os.replace
+        real_replace = file_replace.os.replace
         attempts: list[str] = []
         waits: list[float] = []
 
@@ -830,9 +831,9 @@ class TestWriteCancellation:
                 raise PermissionError(13, "Access is denied", src, 5, dst)
             real_replace(src, dst)
 
-        monkeypatch.setattr(export_mod.sys, "platform", platform)
+        monkeypatch.setattr(file_replace.sys, "platform", platform)
         monkeypatch.setattr(export_mod.os, "replace", _replace)
-        monkeypatch.setattr(export_mod.time, "sleep", waits.append)
+        monkeypatch.setattr(file_replace.time, "sleep", waits.append)
         return attempts, waits
 
     def test_a_rename_another_handle_blocks_on_windows_is_tried_again(self, tmp_path, monkeypatch):
@@ -849,8 +850,8 @@ class TestWriteCancellation:
         path = tmp_path / "pages.jsonl"
         with pytest.raises(PermissionError, match="Could not put the finished export there"):
             write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
-        assert len(attempts) == export_mod._RENAME_ATTEMPTS
-        assert len(waits) == export_mod._RENAME_ATTEMPTS - 1
+        assert len(attempts) == file_replace._REPLACE_ATTEMPTS
+        assert len(waits) == file_replace._REPLACE_ATTEMPTS - 1
         assert list(tmp_path.iterdir()) == []
 
     def test_a_refused_rename_off_windows_fails_at_once(self, tmp_path, monkeypatch):
@@ -880,9 +881,9 @@ class TestWriteCancellation:
             attempts.append(str(src))
             raise OSError(28, "No space left on device", src, None, dst)
 
-        monkeypatch.setattr(export_mod.sys, "platform", "win32")
+        monkeypatch.setattr(file_replace.sys, "platform", "win32")
         monkeypatch.setattr(export_mod.os, "replace", _replace)
-        monkeypatch.setattr(export_mod.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(file_replace.time, "sleep", lambda _s: None)
         with pytest.raises(OSError, match="No space left"):
             write_dataset(
                 _reader(self._big_table(3)), tmp_path / "pages.jsonl", DatasetFormat.JSONL, None
@@ -899,7 +900,7 @@ class TestWriteCancellation:
         link_dir.mkdir()
         link = link_dir / "pages.jsonl"
         link.symlink_to(target)
-        real_replace = export_mod.os.replace
+        real_replace = file_replace.os.replace
         partial_dirs: list[Path] = []
 
         def _replace(src, dst):

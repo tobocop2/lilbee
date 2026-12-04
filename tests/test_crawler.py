@@ -415,7 +415,7 @@ class TestCrawlMetadata:
     def test_atomic_write_cleans_up_on_error(self, isolated_env):
         """If the atomic write fails, the tmp file is removed and error re-raised."""
         with (
-            patch("lilbee.crawler.save.Path.replace", side_effect=OSError("disk full")),
+            patch("lilbee.core.file_replace.os.replace", side_effect=OSError("disk full")),
             pytest.raises(OSError, match="disk full"),
         ):
             _replace_atomically(cfg.data_dir / "page.md", "# P\n")

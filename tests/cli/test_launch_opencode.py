@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from lilbee.catalog import agent_model_id
 from lilbee.catalog.types import ModelTask
 from lilbee.cli import app
+from lilbee.core import file_replace
 from lilbee.core.config import cfg
 from lilbee.server.auth import server_json_path
 
@@ -825,7 +826,7 @@ def test_record_setup_leaves_existing_marker_intact_on_failure(tmp_path, monkeyp
         raise OSError("disk full")
 
     monkeypatch.setattr(setup_gate, "_marker_path", lambda _name: marker)
-    monkeypatch.setattr(setup_gate.os, "replace", _boom)
+    monkeypatch.setattr(file_replace.os, "replace", _boom)
     with pytest.raises(OSError):
         setup_gate._record_setup("opencode-setup.json")
     assert json.loads(marker.read_text()) == {"accepted": True}

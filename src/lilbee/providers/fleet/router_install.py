@@ -18,6 +18,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.download import RetryCallback, disk_shortfall, download_url, url_filename
 from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.config import active_config
+from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.fleet.build_use import make_in_use_file
 from lilbee.providers.fleet.engine_store import (
@@ -270,7 +271,7 @@ def install_router(
             make_in_use_file(stage)
             if os.path.lexists(final):
                 discard_build(final, _INSTALL_AGAIN)
-            stage.rename(final)
+            replace_past_sharing_refusal(stage, final)
         finally:
             try:
                 delete_tree(stage)

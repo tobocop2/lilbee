@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 import httpx
 import psutil
 
+from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.parent_monitor import boot_identity, linux_age_s, linux_start_stamp, macos_start_stamp
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -165,10 +166,6 @@ _STATE_KEY_PEER_WAIT = "peer_wait_s"
 # reap scan's glob.
 _STATE_TMP_PREFIX = "."
 _STATE_TMP_SUFFIX = ".tmp"
-# Windows refuses a replace while a reader holds the target open; a short, bounded
-# retry rides that out and a longer refusal still raises.
-_REPLACE_ATTEMPTS = 5
-_REPLACE_RETRY_DELAY_S = 0.05
 # Pid reuse guard: a live process at a recorded pid whose create time differs
 # from the recorded one by more than this is a different process.
 _CREATE_TIME_TOLERANCE_S = 1.0
@@ -268,20 +265,12 @@ def _atomic_write(path: Path, text: str) -> None:
     from a live writer's file in flight -- see ``_clean_stale_tmp_files``.
     """
     tmp_path = path.with_name(f"{_STATE_TMP_PREFIX}{path.name}{_STATE_TMP_SUFFIX}")
-    tmp_path.write_text(text, encoding="utf-8")
-    _replace_past_sharing_refusal(tmp_path, path)
-
-
-def _replace_past_sharing_refusal(source: Path, target: Path) -> None:
-    """Replace *target* with *source*; on Windows, retry a refused replace a bounded few times."""
-    if sys.platform == "win32":
-        for _ in range(_REPLACE_ATTEMPTS - 1):
-            try:
-                os.replace(source, target)
-                return
-            except PermissionError:
-                time.sleep(_REPLACE_RETRY_DELAY_S)
-    os.replace(source, target)
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        replace_past_sharing_refusal(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _state_filename(owner_pid: int, group: str) -> str:

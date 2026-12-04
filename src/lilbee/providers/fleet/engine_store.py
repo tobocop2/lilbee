@@ -29,6 +29,7 @@ from lilbee.catalog.download import (
     url_filename,
 )
 from lilbee.catalog.download_progress import ProgressCallback
+from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.fleet.build_use import (
     BuildInUseError,
@@ -1082,7 +1083,7 @@ class EngineStore:
         make_in_use_file(stage)
         if os.path.lexists(final):
             discard_build(final, _INSTALL_AGAIN)
-        stage.rename(final)
+        replace_past_sharing_refusal(stage, final)
 
     def _inside_root(self, path: Path) -> Path:
         """*path* when it is a real entry under the engines root, else StorePathError."""
