@@ -10,12 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lilbee.providers import gguf_meta
-from lilbee.providers.base import (
-    InternalOptions,
-    ProviderError,
-    aux_options,
-    is_internal_call,
-)
+from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.provider import FleetProvider, SwapGroup
@@ -28,18 +23,34 @@ def _launch(role: WorkerRole = WorkerRole.CHAT) -> InstanceLaunch:
     return InstanceLaunch(role=role, argv=[], env_overrides={}, model="m", engine="llama.cpp")
 
 
-def _model_file(tmp_path: Path, monkeypatch, meta: dict[str, str] | None) -> None:
-    """Make 'm' resolve to a GGUF-looking file whose header reads as *meta*."""
+def _model_file(tmp_path: Path, monkeypatch, meta: dict[str, str] | None) -> list[Path]:
+    """Make 'm' resolve to a GGUF-looking file whose header reads as *meta*.
+
+    Returns the list of paths the header reader was asked to read.
+    """
     path = tmp_path / "m.gguf"
     path.write_bytes(b"GGUF" + b"\0" * 28)
+    read_paths: list[Path] = []
+
+    def read(given: Path) -> dict[str, str] | None:
+        read_paths.append(given)
+        return meta
+
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _model: path)
-    monkeypatch.setattr(gguf_meta, "read_gguf_metadata", lambda _path: meta)
+    monkeypatch.setattr(gguf_meta, "read_gguf_metadata", read)
+    return read_paths
 
 
 @pytest.mark.parametrize("count", [500_000_000, 1_500_000_000, 3_200_000_000, 3_499_999_999])
 def test_a_chat_model_under_the_cut_gets_one_point_one(tmp_path, monkeypatch, count) -> None:
     _model_file(tmp_path, monkeypatch, {"parameter_count": str(count)})
     assert prov_mod._default_options_of(WorkerRole.CHAT, _launch()) == {"repeat_penalty": 1.1}
+
+
+def test_the_header_read_is_of_the_resolved_model_file(tmp_path, monkeypatch) -> None:
+    read_paths = _model_file(tmp_path, monkeypatch, {"parameter_count": "1500000000"})
+    prov_mod._default_options_of(WorkerRole.CHAT, _launch())
+    assert read_paths == [tmp_path / "m.gguf"]
 
 
 @pytest.mark.parametrize("count", [3_500_000_000, 3_800_000_000, 7_200_000_000])
@@ -86,19 +97,6 @@ def test_only_the_chat_role_gets_a_default(tmp_path, monkeypatch, role) -> None:
     assert prov_mod._default_options_of(role, _launch(role)) == {}
 
 
-def test_an_internal_call_is_told_apart_by_the_options_lilbee_builds_for_it() -> None:
-    assert is_internal_call(aux_options(256))
-    assert not is_internal_call(None)
-    assert not is_internal_call({})
-    assert not is_internal_call({"temperature": 0.2, "repeat_penalty": 1.0})
-    assert is_internal_call(InternalOptions({"temperature": 0.2}))
-
-
-def test_a_user_request_that_sets_think_is_not_an_internal_call() -> None:
-    assert not is_internal_call({"think": False, "num_predict": 256})
-    assert not is_internal_call(dict(aux_options(256)))
-
-
 def _frames_of(*frames: str) -> Generator[str]:
     """A closable frame stream, as the real client's chat_stream_items returns."""
     yield from frames
@@ -128,13 +126,13 @@ def _asked_for_defaults(client: MagicMock) -> bool:
     return method.call_args.kwargs["with_defaults"]
 
 
-def _call(p: FleetProvider, route: str, options: dict | None) -> None:
+def _call(p: FleetProvider, route: str, options: dict | None, **flags: bool) -> None:
     if route == "chat_result":
-        p.chat(_MESSAGES, options=options)
+        p.chat(_MESSAGES, options=options, **flags)
     elif route == "chat_stream_items":
-        list(p.chat(_MESSAGES, stream=True, options=options))
+        list(p.chat(_MESSAGES, stream=True, options=options, **flags))
     else:
-        p.chat_with_tools(_MESSAGES, tools=[{"type": "function"}], options=options)
+        p.chat_with_tools(_MESSAGES, tools=[{"type": "function"}], options=options, **flags)
 
 
 @pytest.mark.parametrize("route", ["chat_result", "chat_stream_items", "chat_tools"])
@@ -165,8 +163,13 @@ class TestWhichCallsAskForTheDefault:
 
     def test_an_internal_call_asks_for_none(self, route) -> None:
         client = self._client(route)
-        _call(_provider_with(client), route, aux_options(256))
+        _call(_provider_with(client), route, {"num_predict": 256}, internal=True)
         assert _asked_for_defaults(client) is False
+
+    def test_a_call_that_says_it_is_not_internal_asks_for_it(self, route) -> None:
+        client = self._client(route)
+        _call(_provider_with(client), route, {"num_predict": 256}, internal=False)
+        assert _asked_for_defaults(client) is True
 
 
 class TestTheClientBuiltForTheChatRole:
@@ -196,6 +199,5 @@ def test_wiki_page_generation_is_an_internal_call() -> None:
     provider.chat.return_value = SimpleNamespace(text="page")
     provider.get_capabilities.return_value = []
     request_wiki_text("label", "prompt", provider, cfg, BuildStats())
-    sent = provider.chat.call_args.kwargs["options"]
-    assert is_internal_call(sent)
-    assert sent["seed"] is not None
+    assert provider.chat.call_args.kwargs["internal"] is True
+    assert provider.chat.call_args.kwargs["options"]["seed"] is not None

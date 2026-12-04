@@ -135,6 +135,7 @@ def induce_schema(sample_texts: list[str], provider: LLMProvider) -> EntitySchem
             options=aux_options(
                 INDUCTION_MAX_TOKENS, temperature=0, response_format=json_reply_format()
             ),
+            internal=True,
         )
     except Exception:
         log.warning("Entity schema induction failed at the provider", exc_info=True)
@@ -254,6 +255,7 @@ def _extract_llm_batch(
             [{"role": "user", "content": prompt}],
             stream=False,
             options=aux_options(LLM_EXTRACTION_MAX_TOKENS),
+            internal=True,
         )
     except Exception:
         log.warning("LLM entity extraction failed for a batch", exc_info=True)

@@ -43,7 +43,6 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
     byte_token_estimate,
-    is_internal_call,
     ocr_page_text,
     prompt_token_budget,
 )
@@ -3053,6 +3052,7 @@ class FleetProvider:
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ChatResult: ...
 
     @overload
@@ -3065,6 +3065,7 @@ class FleetProvider:
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -3076,13 +3077,15 @@ class FleetProvider:
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         """Route a chat turn to the least-busy chat server.
 
         Non-streaming returns a :class:`ChatResult` (text, tool calls, finish
         reason); streaming yields :data:`ChatStreamItem` frames. ``--jinja`` on
         the server parses native tool calls, so tool support needs no per-family
-        parser here.
+        parser here. An *internal* call, one that lilbee makes for itself, gets no
+        default sampling value.
         """
         from lilbee.providers.engine_params import chat_options_to_kwargs
 
@@ -3097,7 +3100,6 @@ class FleetProvider:
             # honors the same generation settings; a raw passthrough would drop
             # num_predict and leak the load-only num_ctx.
             server_options = chat_options_to_kwargs(options) or None
-            internal = is_internal_call(options)
             if stream:
                 # The first frame is pulled eagerly so a dead proxy fails inside
                 # _with_rediscover; a failure past the first frame surfaces to the
@@ -3137,6 +3139,7 @@ class FleetProvider:
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
         model: str | None = None,
+        internal: bool = False,
     ) -> ChatToolResult:
         """Route a tool-enabled chat turn to the least-busy chat server."""
         from lilbee.providers.engine_params import chat_options_to_kwargs
@@ -3148,7 +3151,6 @@ class FleetProvider:
                 messages, tools, options, model or str(active_config().chat_model), tool_choice
             )
             server_options = chat_options_to_kwargs(options) or None
-            internal = is_internal_call(options)
             return self._with_rediscover(
                 lambda: _call_reserved(
                     self._live_pool(WorkerRole.CHAT),

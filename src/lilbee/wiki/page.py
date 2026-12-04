@@ -26,12 +26,7 @@ from lilbee.data.store import (
     SearchChunk,
     Store,
 )
-from lilbee.providers.base import (
-    ChosenSeed,
-    InternalOptions,
-    LLMProvider,
-    StructuredOutputRefusedError,
-)
+from lilbee.providers.base import ChosenSeed, LLMProvider, StructuredOutputRefusedError
 from lilbee.retrieval.reasoning import strip_reasoning
 from lilbee.wiki.citations import (
     ParsedCitation,
@@ -409,11 +404,11 @@ def request_wiki_text(
     *response_format* it was sent.
     """
     messages = build_wiki_messages(prompt, provider, config)
-    options = InternalOptions(wiki_generation_options(config))
+    options = wiki_generation_options(config)
     if response_format is not None:
         options["response_format"] = response_format
     try:
-        response = provider.chat(messages, stream=False, options=options)
+        response = provider.chat(messages, stream=False, options=options, internal=True)
     except StructuredOutputRefusedError as exc:
         log.info("Structured output refused for %s: %s", label, exc)
         stats.record_model_call(str(exc), error_type=type(exc).__name__)

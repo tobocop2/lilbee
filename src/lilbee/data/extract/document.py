@@ -233,6 +233,7 @@ def _enrich_texts(texts: list[str], doc_head: str, source_name: str) -> list[str
                 [{"role": "user", "content": prompt}],
                 stream=False,
                 options=aux_options(_ENRICH_MAX_TOKENS),
+                internal=True,
             )
             lines = strip_reasoning(response.text).strip().splitlines()
             sentence = lines[0].strip() if lines else ""

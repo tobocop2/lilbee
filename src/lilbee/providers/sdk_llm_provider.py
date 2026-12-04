@@ -175,6 +175,7 @@ class SdkLLMProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         role: WorkerRole = WorkerRole.CHAT,
+        internal: bool = False,
     ) -> ChatResult: ...
 
     @overload
@@ -188,6 +189,7 @@ class SdkLLMProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         role: WorkerRole = WorkerRole.CHAT,
+        internal: bool = False,
     ) -> ClosableIterator[ChatStreamItem]: ...
 
     def chat(
@@ -200,6 +202,7 @@ class SdkLLMProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         role: WorkerRole = WorkerRole.CHAT,
+        internal: bool = False,
     ) -> ChatResult | ClosableIterator[ChatStreamItem]:
         """Chat completion via the configured backend.
 
@@ -207,6 +210,8 @@ class SdkLLMProvider(LLMProvider):
         text, any tool-call frames the model emitted, and a finish reason.
         Streaming yields :data:`ChatStreamItem` frames (text tokens and
         tool-call deltas). *role* is the role a server preset must serve: vision for OCR.
+        *internal* marks a call that lilbee makes for itself; a hosted backend has no
+        default to withhold and ignores it.
         """
         self._ensure_initialized()
         ref = parse_model_ref(require_role_ref(model or active_config().chat_model, role))
@@ -260,6 +265,7 @@ class SdkLLMProvider(LLMProvider):
         tool_choice: str | dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
         model: str | None = None,
+        internal: bool = False,
     ) -> ChatToolResult:
         """Tool-calling chat for remote/SDK models.
 
@@ -276,6 +282,7 @@ class SdkLLMProvider(LLMProvider):
             model=model,
             tools=tools,
             tool_choice=tool_choice,
+            internal=internal,
         )
         return ChatToolResult(content=result.text, tool_calls=list(result.tool_calls))
 

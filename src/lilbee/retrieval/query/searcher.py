@@ -537,7 +537,10 @@ class Searcher:
         prompt = EXPANSION_PROMPT.format(count=count, question=question)
         messages = [{"role": "user", "content": prompt}]
         response = self._provider.chat(
-            messages, stream=False, options=self._repeatable_options(EXPANSION_MAX_TOKENS)
+            messages,
+            stream=False,
+            options=self._repeatable_options(EXPANSION_MAX_TOKENS),
+            internal=True,
         )
         text = strip_reasoning(response.text).strip()
         variants = [_strip_list_marker(line.strip()) for line in text.split("\n") if line.strip()]
@@ -633,6 +636,7 @@ class Searcher:
             [{"role": "user", "content": self._config.hyde_prompt.format(question=question)}],
             stream=False,
             options=self._repeatable_options(HYDE_MAX_TOKENS),
+            internal=True,
         )
         # Reasoning models front-load deliberation; embedding it instead
         # of the passage would search for the model's thought process.
@@ -979,6 +983,7 @@ class Searcher:
                 [{"role": "user", "content": prompt}],
                 stream=False,
                 options=self._repeatable_options(CONDENSE_MAX_TOKENS),
+                internal=True,
             )
             rewritten = strip_reasoning(response.text).strip().splitlines()
             first_line = rewritten[0].strip() if rewritten else ""
@@ -1066,6 +1071,7 @@ class Searcher:
                     # Deterministic: the same conversation folds the same way.
                     temperature=0,
                 ),
+                internal=True,
             )
             summary = strip_reasoning(response.text).strip()
             if summary:
@@ -1721,6 +1727,7 @@ class Searcher:
                 options=self._repeatable_options(
                     INTENT_CLASSIFY_MAX_TOKENS, response_format=json_reply_format()
                 ),
+                internal=True,
             )
         except Exception:
             log.debug("LLM intent classification failed; using pattern result", exc_info=True)

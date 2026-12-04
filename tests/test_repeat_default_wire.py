@@ -17,7 +17,7 @@ _TOOLS = [{"type": "function", "function": {"name": "f", "parameters": {"type": 
 _ROUTES = ["chat_result", "chat_stream_items", "chat_tools", "chat"]
 
 
-def _send(engine, route, options, *, default=1.1, file_sampling=None, with_defaults=True) -> dict:
+def _send(engine, route, options, *, default=1.1, file_sampling=None, with_defaults=None) -> dict:
     bodies: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -38,13 +38,18 @@ def _send(engine, route, options, *, default=1.1, file_sampling=None, with_defau
         default_options=None if default is None else {"repeat_penalty": default},
     )
     client._needs_alternation = False
-    flag = {"with_defaults": with_defaults}
+    # None sends no flag at all, so the route's own default is what is under test.
+    flag = {} if with_defaults is None else {"with_defaults": with_defaults}
     if route == "chat_result":
         client.chat_result(_MESSAGES, options=options, **flag)
     elif route == "chat_tools":
         client.chat_tools(_MESSAGES, tools=_TOOLS, options=options, **flag)
     elif route == "chat_stream_items":
         list(client.chat_stream_items(_MESSAGES, options=options, **flag))
+    elif route == "_open_chat_stream":
+        list(client._open_chat_stream(_MESSAGES, None, None, options, **flag))
+    elif route == "_chat_payload":
+        return client._chat_payload(_MESSAGES, None, None, options, stream=False, **flag)
     else:
         client.chat(_MESSAGES, options=options)
     return bodies[-1]
@@ -90,3 +95,15 @@ class TestTheDefaultOnTheUserRoutes:
 
 def test_the_plain_chat_route_sends_no_default() -> None:
     assert "repeat_penalty" not in _send(LLAMA, "chat", {"temperature": 0.2})
+
+
+class TestTheDefaultOfTheFlagItself:
+    """No flag is sent: the route's own default decides whether the penalty goes out."""
+
+    @pytest.mark.parametrize("route", ["chat_result", "chat_stream_items", "chat_tools"])
+    def test_a_public_route_sends_the_default_when_it_is_not_told_otherwise(self, route) -> None:
+        assert _send(LLAMA, route, None)["repeat_penalty"] == 1.1
+
+    @pytest.mark.parametrize("route", ["_open_chat_stream", "_chat_payload"])
+    def test_a_private_builder_sends_no_default_when_it_is_not_asked(self, route) -> None:
+        assert "repeat_penalty" not in _send(LLAMA, route, {"temperature": 0.2})
