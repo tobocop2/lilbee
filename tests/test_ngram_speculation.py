@@ -140,7 +140,7 @@ def _plain_engine(tmp_path: Path) -> CardEngine:
 
 
 def _chat_choice(role: WorkerRole, engine) -> SpecType | None:
-    return planning_mod._chat_speculation(role, Path("/m/x.gguf"), engine)
+    return planning_mod._chat_speculation(role, Path("/m/x.gguf"), engine, slots=1)
 
 
 def _settings(role: WorkerRole, engine=LLAMA) -> str:

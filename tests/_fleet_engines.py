@@ -72,6 +72,7 @@ class CardEngine(FakeAdapter):
         self.name = name
         self.takes_device_names = takes_device_names
         self.spec_values = NO_SPEC_VALUES
+        self.max_spec_slots: int | None = None
         self.concatenates_pooling = False
         self._cpu_only = cpu_only
         self._host_bytes = int(host_gib * GIB)

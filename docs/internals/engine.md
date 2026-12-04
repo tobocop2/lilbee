@@ -437,7 +437,12 @@ kept or must be corrected.
   than MTP alone. One `--spec-type` goes out at a time. The plan charges the MTP draft
   context to the chat footprint: 300 MiB, 5% of the weight bytes, 6 KiB for each layer
   and each token of the total context, and 150 MiB for each slot past the first, fitted
-  to Qwen3.5 4B and 9B. A build whose `--help` lists no `--spec-type`, or lists it
+  to Qwen3.5 4B and 9B. The ik_llama.cpp server exits at start when it is given a
+  `--spec-type` with more than one slot, so a launch of that engine at more than one
+  slot uses no speculation: the plan charges no draft context, the launch settings name
+  no type, and one line is logged. The engine states the limit in `max_spec_slots`, and
+  the planner chooses the type with the slot count of each estimate and of the launch
+  in hand. A build whose `--help` lists no `--spec-type`, or lists it
   without the type, drops the pair, and any other engine ignores the settings; with
   `ngram_speculation` on, that engine logs one line.
   Chat on a network

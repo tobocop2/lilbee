@@ -91,6 +91,7 @@ class IkLlamaAdapter:
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
     spec_values = _SPEC_VALUES
+    max_spec_slots: int | None = 1
     concatenates_pooling = False
     writes_own_log = True
     bundled = False
@@ -174,14 +175,6 @@ class IkLlamaAdapter:
         return LLAMA.role_spec(role, rerank_mode, meta)
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
-        if request.speculation is not None and request.slots > 1:
-            # The server exits at start when a speculation type meets parallel slots.
-            log.warning(
-                "ik_llama.cpp drafts with one server slot only, and this launch has %d, "
-                "so it starts without speculation.",
-                request.slots,
-            )
-            request = dataclasses.replace(request, speculation=None)
         argv = LLAMA.argv_with(spec, request, self.spec_values)
         # Always carries the flag, once.
         return argv if FLAG_NO_CONTEXT_SHIFT in argv else [*argv, FLAG_NO_CONTEXT_SHIFT]

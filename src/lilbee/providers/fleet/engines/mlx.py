@@ -188,6 +188,7 @@ class MlxAdapter:
     memory_kind = MemoryKind.FIXED_RESERVE
     takes_device_names = False
     spec_values = NO_SPEC_VALUES
+    max_spec_slots: int | None = None
     concatenates_pooling = False
     writes_own_log = False
     bundled = False

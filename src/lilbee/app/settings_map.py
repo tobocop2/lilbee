@@ -457,7 +457,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
             "models carry. Code runs much faster and prose a little faster; the layers "
             "take extra memory, and the answer text can differ in near-tie words. "
             "Wins over ngram_speculation for such a model. Applies to chat on "
-            "llama.cpp, ik_llama.cpp and OpenVINO; other engines ignore it."
+            "llama.cpp, ik_llama.cpp and OpenVINO; other engines ignore it. "
+            "ik_llama.cpp drafts with one server slot only, so a launch with more "
+            "slots uses no MTP."
         ),
         advanced=True,
     ),

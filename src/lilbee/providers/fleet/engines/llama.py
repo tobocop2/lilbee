@@ -215,6 +215,7 @@ class LlamaCppAdapter:
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
     spec_values = LLAMA_SPEC_VALUES
+    max_spec_slots: int | None = None
     concatenates_pooling = False
     writes_own_log = True
     bundled = True

@@ -227,22 +227,6 @@ class TestTheEngines:
         ngram = engine.launch_argv(spec, _request(speculation=SpecType.NGRAM_SIMPLE))
         assert _pair(ngram) == [NGRAM_VALUE]
 
-    @pytest.mark.parametrize("speculation", [SpecType.DRAFT_MTP, SpecType.NGRAM_SIMPLE])
-    @pytest.mark.parametrize("slots", [2, 4])
-    def test_ik_llama_starts_without_speculation_when_the_launch_has_parallel_slots(
-        self, caplog, slots, speculation
-    ) -> None:
-        spec = IK_LLAMA.role_spec(WorkerRole.CHAT, None, None)
-        off = IK_LLAMA.launch_argv(spec, _request(slots=slots))
-        with caplog.at_level("WARNING"):
-            on = IK_LLAMA.launch_argv(spec, _request(slots=slots, speculation=speculation))
-        assert on == off
-        assert FLAG not in on
-        assert _ik_lines(caplog) == [
-            f"ik_llama.cpp drafts with one server slot only, and this launch has {slots}, "
-            "so it starts without speculation."
-        ]
-
     def test_ik_llama_keeps_the_type_with_one_slot_and_logs_nothing(self, caplog) -> None:
         spec = IK_LLAMA.role_spec(WorkerRole.CHAT, None, None)
         with caplog.at_level("WARNING"):
@@ -387,15 +371,15 @@ class TestTheChoice:
         monkeypatch.setattr(LLAMA, "spec_values", {SpecType.NGRAM_SIMPLE: NGRAM_VALUE})
         monkeypatch.setattr(cfg, "ngram_speculation", True)
         _file_layers(monkeypatch, LLAMA, "1")
-        chosen = planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, LLAMA)
+        chosen = planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=1)
         assert chosen is SpecType.NGRAM_SIMPLE
 
     def test_an_engine_that_lists_no_type_never_reads_the_file(self, monkeypatch, tmp_path) -> None:
         engine = CardEngine("plain", tmp_path / "plain-server", (Role(WorkerRole.CHAT, 1),), [])
         reads: list[Path] = []
         monkeypatch.setattr(engine, "model_meta", lambda path: reads.append(path))
-        assert planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, engine) is None
-        assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=engine) == 0
+        assert planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, engine, slots=1) is None
+        assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=engine, slots=1) == 0
         assert reads == []
 
     def test_both_settings_on_logs_that_ngram_was_set_aside_once_per_plan(
@@ -404,8 +388,8 @@ class TestTheChoice:
         monkeypatch.setattr(cfg, "ngram_speculation", True)
         _file_layers(monkeypatch, LLAMA, "1")
         with caplog.at_level("WARNING"), planning_mod._one_warning_per_plan():
-            first = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA)
-            second = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA)
+            first = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=1)
+            second = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=1)
         assert first is second is SpecType.DRAFT_MTP
         assert [r.getMessage() for r in caplog.records] == [
             "ngram_speculation is on, and chat model x.gguf carries MTP layers, "
@@ -419,7 +403,7 @@ class TestTheChoice:
         monkeypatch.setattr(cfg, "ngram_speculation", ngram)
         _file_layers(monkeypatch, LLAMA, layers)
         with caplog.at_level("WARNING"):
-            planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA)
+            planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=1)
         assert not caplog.records
 
     def test_an_engine_that_lists_no_type_logs_the_ngram_line_and_not_the_mtp_one(
@@ -429,7 +413,7 @@ class TestTheChoice:
         monkeypatch.setattr(cfg, "ngram_speculation", True)
         _file_layers(monkeypatch, engine, "1")
         with caplog.at_level("WARNING"):
-            chosen = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, engine)
+            chosen = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, engine, slots=1)
         assert chosen is None
         assert [r.getMessage() for r in caplog.records] == [
             "ngram_speculation is on, and engine plain has no n-gram speculation, "
@@ -442,7 +426,7 @@ class TestTheChoice:
         engine = CardEngine("plain", tmp_path / "plain-server", (Role(WorkerRole.CHAT, 1),), [])
         _file_layers(monkeypatch, engine, "1")
         with caplog.at_level("WARNING"):
-            assert planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, engine) is None
+            assert planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, engine, slots=1) is None
         assert not caplog.records
 
 
@@ -555,16 +539,27 @@ class TestTheLayersAnEstimateCharges:
         self._meta(monkeypatch, layers)
         monkeypatch.setattr(cfg, SETTING, mtp)
         monkeypatch.setattr(cfg, "ngram_speculation", ngram)
-        assert planning_mod._role_mtp_layers(role, _MODEL, engine=LLAMA) == want
+        assert planning_mod._role_mtp_layers(role, _MODEL, engine=LLAMA, slots=1) == want
 
     def test_an_engine_that_lists_no_type_is_charged_nothing(self, monkeypatch) -> None:
         self._meta(monkeypatch, "2")
         monkeypatch.setattr(LLAMA, "spec_values", NO_SPEC_VALUES)
-        assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=LLAMA) == 0
+        assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=LLAMA, slots=1) == 0
 
 
-def _probe_sites(monkeypatch, tmp_path: Path, *, devices: int) -> dict[str, int]:
-    """Launch a chat file with two MTP layers on *devices* cards; the layers each site is given."""
+def _probe_sites(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    devices: int,
+    launched: list | None = None,
+    calls: list | None = None,
+) -> dict[str, int]:
+    """Launch a chat file with two MTP layers on *devices* cards; the layers each site is given.
+
+    The launch is appended to *launched*, and each estimate as (site, slots, layers) to *calls*.
+    """
+    calls = [] if calls is None else calls
     model = tmp_path / "mtp.gguf"
     model.write_bytes(b"x" * 2048)
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
@@ -578,20 +573,24 @@ def _probe_sites(monkeypatch, tmp_path: Path, *, devices: int) -> dict[str, int]
     )
     seen: dict[str, int] = {}
 
-    def _split(_model_path, *, mtp_layers, **_k) -> int:
+    def _split(_model_path, *, mtp_layers, slots, **_k) -> int:
         seen["split"] = mtp_layers
+        calls.append(("split", slots, mtp_layers))
         return 4096
 
-    def _single(_model_path, *, mtp_layers, **_k) -> int:
+    def _single(_model_path, *, mtp_layers, slots, **_k) -> int:
         seen["single"] = mtp_layers
+        calls.append(("single", slots, mtp_layers))
         return 4096
 
     def _reserve(_engine, request, *, unified) -> int:
         seen["reserve"] = request.mtp_layers
+        calls.append(("reserve", request.slots, request.mtp_layers))
         return 4 * _GB
 
     def _held(_engine, request, *, one_pool, weights_bytes) -> tuple[int, int]:
         seen["held"] = request.mtp_layers
+        calls.append(("held", request.slots, request.mtp_layers))
         return 0, 0
 
     monkeypatch.setattr("lilbee.providers.fleet.ctx.fit_split_ctx", _split)
@@ -604,8 +603,103 @@ def _probe_sites(monkeypatch, tmp_path: Path, *, devices: int) -> dict[str, int]
         devices=tuple(cards),
         tensor_split=(1,) * devices if devices > 1 else (),
     )
-    planning_mod._launch_for(plan, "ref", cards, engine=LLAMA)
+    launch = planning_mod._launch_for(plan, "ref", cards, engine=LLAMA)
+    if launched is not None:
+        launched.append(launch)
     return seen
+
+
+class TestAnEngineThatCannotDraftAtTheSlotCount:
+    """The choice is made once, with the slot count of each estimate and of the launch."""
+
+    @pytest.fixture
+    def one_slot_engine(self, monkeypatch):
+        monkeypatch.setattr(LLAMA, "max_spec_slots", 1)
+
+    def test_a_launch_of_many_slots_has_no_mtp_charge_type_or_flag(
+        self, monkeypatch, tmp_path, one_slot_engine
+    ) -> None:
+        monkeypatch.setattr(planning_mod, "_slots_for", lambda *_a, **_k: 3)
+        launched: list = []
+        calls: list = []
+        _probe_sites(monkeypatch, tmp_path, devices=1, launched=launched, calls=calls)
+        launch = launched[0]
+        assert launch.slots == 3
+        assert FLAG not in launch.argv
+        assert "speculation=" not in launch.settings
+        assert {("reserve", 3, 0), ("held", 3, 0)} <= set(calls)
+        assert all(layers == 0 for _site, slots, layers in calls if slots > 1)
+
+    def test_the_same_launch_of_an_engine_with_no_limit_has_the_type_and_the_flag(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        monkeypatch.setattr(planning_mod, "_slots_for", lambda *_a, **_k: 3)
+        launched: list = []
+        calls: list = []
+        _probe_sites(monkeypatch, tmp_path, devices=1, launched=launched, calls=calls)
+        launch = launched[0]
+        assert FLAG in launch.argv
+        assert "speculation=draft-mtp" in launch.settings
+        assert {("reserve", 3, 2), ("held", 3, 2)} <= set(calls)
+
+    def test_the_split_estimates_charge_layers_at_one_slot_only(
+        self, monkeypatch, tmp_path, one_slot_engine
+    ) -> None:
+        launched: list = []
+        calls: list = []
+        _probe_sites(monkeypatch, tmp_path, devices=2, launched=launched, calls=calls)
+        assert launched[0].slots > 1
+        split = {(slots, layers) for site, slots, layers in calls if site == "split"}
+        assert (1, 2) in split
+        assert all(layers == 0 for slots, layers in split if slots > 1)
+        assert FLAG not in launched[0].argv
+        assert "speculation=" not in launched[0].settings
+
+    def test_one_slot_keeps_the_type_in_the_settings_and_the_charge(self, monkeypatch) -> None:
+        monkeypatch.setattr(LLAMA, "max_spec_slots", 1)
+        _file_layers(monkeypatch, LLAMA, "2")
+        at_one = planning_mod.launch_settings(
+            WorkerRole.CHAT, None, None, _MODEL, engine=LLAMA, slots=1
+        )
+        at_two = planning_mod.launch_settings(
+            WorkerRole.CHAT, None, None, _MODEL, engine=LLAMA, slots=2
+        )
+        assert "speculation=draft-mtp" in at_one
+        assert "speculation" not in at_two
+        assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=LLAMA, slots=1) == 2
+        assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=LLAMA, slots=2) == 0
+
+    def test_an_engine_with_no_limit_drafts_at_any_slot_count(self, monkeypatch) -> None:
+        _file_layers(monkeypatch, LLAMA, "2")
+        assert LLAMA.max_spec_slots is None
+        for slots in (1, 2, 4):
+            chosen = planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=slots)
+            assert chosen is SpecType.DRAFT_MTP
+
+    def test_ik_llama_states_a_limit_of_one_slot(self) -> None:
+        assert IK_LLAMA.max_spec_slots == 1
+
+    def test_the_launch_logs_the_limit_once_per_plan(
+        self, monkeypatch, caplog, one_slot_engine
+    ) -> None:
+        _file_layers(monkeypatch, LLAMA, "2")
+        with caplog.at_level("WARNING"), planning_mod._one_warning_per_plan():
+            first = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=3)
+            second = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=3)
+        assert first is second is None
+        assert [r.getMessage() for r in caplog.records] == [
+            f"{LLAMA.name} drafts with 1 server slot at most, and this launch has 3, "
+            "so it starts without speculation."
+        ]
+
+    def test_the_launch_at_one_slot_logs_nothing(
+        self, monkeypatch, caplog, one_slot_engine
+    ) -> None:
+        _file_layers(monkeypatch, LLAMA, "2")
+        with caplog.at_level("WARNING"):
+            chosen = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=1)
+        assert chosen is SpecType.DRAFT_MTP
+        assert not caplog.records
 
 
 class TestEveryLaunchEstimateChargesTheLayers:

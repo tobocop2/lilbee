@@ -265,6 +265,8 @@ class EngineAdapter(Protocol, Hashable):
 
     A type the mapping does not list is never sent; an engine that drafts no tokens lists none.
     """
+    max_spec_slots: int | None
+    """The most parallel slots at which the server drafts; None when no count stops it."""
     server_process: ServerProcess
     """How the orphan sweep recognises this engine's server after its llama-swap is gone."""
     writes_own_log: bool

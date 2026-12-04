@@ -297,6 +297,7 @@ class MistralAdapter:
     equal_split_only = True
     takes_device_names = False
     spec_values = NO_SPEC_VALUES
+    max_spec_slots: int | None = None
     concatenates_pooling = True
     writes_own_log = False
     bundled = False
