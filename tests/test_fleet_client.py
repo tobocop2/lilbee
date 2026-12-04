@@ -7,6 +7,10 @@ import base64
 import contextlib
 import dataclasses
 import json
+import os
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 from collections import Counter
@@ -47,6 +51,7 @@ from lilbee.providers.fleet.client import (
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.base import RerankShape
 from lilbee.providers.fleet.engines.ik_llama import IK_LLAMA
+from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.engines.mistral import MISTRAL
 from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.rerank_pair import RerankPair
@@ -871,6 +876,32 @@ def test_chat_abortable_accumulates_streamed_content() -> None:
     assert client.in_flight == 0  # slot released on the normal exit
 
 
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "yo"},
+            {"role": "user", "content": "again"},
+        ],
+        [{"role": "user", "content": "hi"}],
+    ],
+    ids=["conversation", "lone-user"],
+)
+def test_chat_abortable_streams_the_model_and_the_messages(messages: list[dict]) -> None:
+    """The body of an abortable chat names the served model, which routes it on a swap proxy."""
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, text=_STREAM_BODY)
+
+    _client(handler).chat_abortable(messages)
+    assert [(body["model"], body["messages"], body["stream"]) for body in sent] == [
+        ("test-model", messages, True)
+    ]
+
+
 @pytest.mark.parametrize("reason", list(FinishReason), ids=str)
 def test_chat_abortable_reports_why_the_stream_stopped(reason: FinishReason) -> None:
     """The finish frame's reason comes back with the text, so a cut reply is told apart."""
@@ -957,6 +988,297 @@ def test_chat_abortable_surfaces_a_server_error_body() -> None:
 
     with pytest.raises(ProviderError, match="decode failed"):
         _client(handler).chat_abortable([{"role": "user", "content": "hi"}])
+
+
+_CONVERSATION = [
+    {"role": "user", "content": "hi"},
+    {"role": "assistant", "content": "yo"},
+    {"role": "user", "content": "again"},
+]
+_INNER_SYSTEM_CONVERSATION = [
+    {"role": "system", "content": "sys"},
+    {"role": "user", "content": "hi"},
+    {"role": "system", "content": "later"},
+    {"role": "user", "content": "again"},
+]
+_PROBE_ABORT_S = 1.5
+
+
+def _held_probe_client(*, probed_alternation: bool = False):
+    """A client whose template probe holds its reply until the returned event is set.
+
+    The chat request itself answers at once, so only the probe can make a call wait.
+    """
+    release = threading.Event()
+    probes: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(200, text=_STREAM_BODY)
+        probes.append(1)
+        assert release.wait(timeout=10.0)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    client = _unprobed_client(handler)
+    if probed_alternation:
+        client._needs_alternation = False
+    return client, release, probes
+
+
+def _wait_for(predicate: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 5.0
+    while not predicate():
+        assert time.monotonic() < deadline, "the probe thread never reached the request"
+        time.sleep(0.01)
+
+
+def _abort_after_probe_starts(stop: Callable[[], None], probes: list[int]) -> None:
+    """Call *stop* from a timer once the probe request is in flight."""
+
+    def fire() -> None:
+        _wait_for(lambda: bool(probes))
+        stop()
+
+    threading.Thread(target=fire, daemon=True).start()
+
+
+@pytest.mark.parametrize("messages", [_CONVERSATION, _INNER_SYSTEM_CONVERSATION])
+def test_chat_abortable_stops_at_a_cancel_while_a_probe_hangs(messages: list[dict]) -> None:
+    """A cancel ends the call within a second while the template probe has not answered."""
+    client, release, probes = _held_probe_client(probed_alternation=messages is not _CONVERSATION)
+    cancel = threading.Event()
+    _abort_after_probe_starts(cancel.set, probes)
+    started = time.monotonic()
+    try:
+        with pytest.raises(TaskCancelledError):
+            client.chat_abortable(messages, cancel=cancel)
+        assert time.monotonic() - started < _PROBE_ABORT_S
+        assert client.in_flight == 1  # the abandoned probe still holds its slot
+    finally:
+        release.set()
+    _wait_for(lambda: client.in_flight == 0)
+
+
+@pytest.mark.parametrize("messages", [_CONVERSATION, _INNER_SYSTEM_CONVERSATION])
+def test_chat_abortable_stops_at_a_deadline_while_a_probe_hangs(messages: list[dict]) -> None:
+    """A deadline ends the call at the deadline while the template probe has not answered."""
+    client, release, _probes = _held_probe_client(probed_alternation=messages is not _CONVERSATION)
+    started = time.monotonic()
+    try:
+        with pytest.raises(ChatDeadlineError, match=r"exceeded its 0\.3s deadline"):
+            client.chat_abortable(messages, deadline_s=0.3)
+        assert time.monotonic() - started < _PROBE_ABORT_S
+    finally:
+        release.set()
+    _wait_for(lambda: client.in_flight == 0)
+
+
+def test_chat_abortable_stops_at_a_close_while_a_probe_hangs() -> None:
+    """A close of the client ends the call while the template probe has not answered."""
+    client, release, probes = _held_probe_client()
+    _abort_after_probe_starts(client.close, probes)
+    started = time.monotonic()
+    try:
+        with pytest.raises(TaskCancelledError):
+            client.chat_abortable(_CONVERSATION)
+        assert time.monotonic() - started < _PROBE_ABORT_S
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("messages", [_CONVERSATION, _INNER_SYSTEM_CONVERSATION])
+def test_an_aborted_probe_stores_no_verdict(messages: list[dict]) -> None:
+    """A probe that answers after its call was cancelled does not fill the verdict cache."""
+    client, release, probes = _held_probe_client(probed_alternation=messages is not _CONVERSATION)
+    cancel = threading.Event()
+    _abort_after_probe_starts(cancel.set, probes)
+    with pytest.raises(TaskCancelledError):
+        client.chat_abortable(messages, cancel=cancel)
+    release.set()
+    _wait_for(lambda: client.in_flight == 0)
+    assert client._needs_alternation is (False if messages is not _CONVERSATION else None)
+    assert client._accepts_inner_system is None
+
+
+class _CountedLock:
+    """A lock that counts its releases, so a test can wait for the next holder to leave."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._guard = threading.Lock()
+        self._held = False
+        self.releases = 0
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+
+    def __exit__(self, *_exc: object) -> None:
+        self.releases += 1
+        self._lock.release()
+
+    def hold(self) -> None:
+        """Take the lock for the test, which gives it back once through ``release_once``."""
+        self._lock.acquire()
+        self._held = True
+
+    def release_once(self) -> None:
+        with self._guard:
+            if self._held:
+                self._held = False
+                self.releases += 1
+                self._lock.release()
+
+
+def test_a_cancelled_call_waiting_on_the_probe_lock_sends_no_probe() -> None:
+    """A call that gave up while another call held the probe lock never starts a probe."""
+    client, release, probes = _held_probe_client()
+    lock = _CountedLock()
+    client._alternation_lock = lock  # type: ignore[assignment]
+    cancel = threading.Event()
+    lock.hold()
+    # A call that waits for the lock on the loop thread never sees the cancel; free it at 3 s.
+    safety = threading.Timer(3.0, lock.release_once)
+    safety.start()
+    try:
+        threading.Timer(0.2, cancel.set).start()
+        with pytest.raises(TaskCancelledError):
+            client.chat_abortable(_CONVERSATION, cancel=cancel)
+    finally:
+        safety.cancel()
+        lock.release_once()
+    release.set()
+    _wait_for(lambda: lock.releases == 2)
+    assert probes == []
+    assert client._needs_alternation is None
+
+
+def test_a_cancelled_call_waiting_on_the_inner_system_lock_sends_no_probe() -> None:
+    """A call that gave up while another call held the inner-system lock never starts a probe."""
+    client, release, probes = _held_probe_client(probed_alternation=True)
+    lock = _CountedLock()
+    client._inner_system_lock = lock  # type: ignore[assignment]
+    cancel = threading.Event()
+    lock.hold()
+    safety = threading.Timer(3.0, lock.release_once)
+    safety.start()
+    try:
+        threading.Timer(0.2, cancel.set).start()
+        with pytest.raises(TaskCancelledError):
+            client.chat_abortable(_INNER_SYSTEM_CONVERSATION, cancel=cancel)
+    finally:
+        safety.cancel()
+        lock.release_once()
+    release.set()
+    _wait_for(lambda: lock.releases == 2)
+    assert probes == []
+    assert client._accepts_inner_system is None
+
+
+def test_chat_abortable_waits_for_another_device_check_only_until_cancelled() -> None:
+    """The device gate of an abortable chat honours the cancel of that chat."""
+    http = httpx.Client(transport=httpx.MockTransport(_handler), base_url="http://gpu0")
+    client = LlamaServerClient(
+        "http://gpu0",
+        "test-model",
+        http=http,
+        async_transport=httpx.MockTransport(_handler),
+        profile=LEMONADE.request_profile(WorkerRole.CHAT),
+    )
+    with client._device_cond:
+        client._device_checking = True  # another thread's check holds the gate
+
+    def end_the_check() -> None:
+        with client._device_cond:
+            client._device_checking = False
+            client._device_cond.notify_all()
+
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    # A gate that ignores the cancel waits for the check; end it at 3 s so that it fails, not hangs.
+    safety = threading.Timer(3.0, end_the_check)
+    safety.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(TaskCancelledError):
+            client.chat_abortable([{"role": "user", "content": "hi"}], cancel=cancel)
+        assert time.monotonic() - started < _PROBE_ABORT_S
+    finally:
+        safety.cancel()
+        end_the_check()
+
+
+_HUNG_PROBE_SCRIPT = textwrap.dedent(
+    """
+    import http.server, os, signal, threading, time
+    from lilbee.providers.fleet.client import LlamaServerClient
+    from lilbee.providers.fleet.engines import LLAMA
+    from lilbee.providers.roles import WorkerRole
+
+    class Hang(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            time.sleep(8)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hang)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = LlamaServerClient(
+        f"http://127.0.0.1:{server.server_port}",
+        "m",
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+    )
+    threading.Timer(1.0, lambda: os.kill(os.getpid(), signal.SIGINT)).start()
+    messages = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+        {"role": "user", "content": "c"},
+    ]
+    try:
+        client.chat_abortable(messages)
+    except KeyboardInterrupt:
+        print("interrupted", flush=True)
+    """
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the test sends SIGINT to a child process")
+def test_a_ctrl_c_during_a_hung_probe_does_not_hold_the_process_open(tmp_path) -> None:
+    """The process ends soon after Ctrl-C while the template probe still waits for its reply."""
+    script = tmp_path / "hung_probe.py"
+    script.write_text(_HUNG_PROBE_SCRIPT, encoding="utf-8")
+    started = time.monotonic()
+    done = subprocess.run(
+        [sys.executable, "-I", str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        stdin=subprocess.DEVNULL,
+    )
+    elapsed = time.monotonic() - started
+    assert done.stdout.strip() == "interrupted", done.stderr[-500:]
+    assert elapsed < 5.0
+
+
+def test_chat_abortable_reshapes_a_conversation_after_the_probe() -> None:
+    """A call that is not stopped reshapes its messages by the probe verdict and caches it."""
+    sent: list[list[dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions" and not _is_probe(request):
+            sent.append(json.loads(request.content)["messages"])
+        return _strict_alternation_handler(request)
+
+    client = _unprobed_client(handler)
+    assert client.chat_abortable(_TOOL_LOOP_MESSAGES, deadline_s=5.0).text == "hi"
+    assert client._needs_alternation is True
+    roles = [m["role"] for m in sent[-1] if m["role"] != "system"]
+    assert "tool" not in roles
+    assert all(earlier != later for earlier, later in pairwise(roles))
 
 
 def test_chat_result_reads_usage_from_response() -> None:

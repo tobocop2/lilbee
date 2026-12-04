@@ -53,6 +53,7 @@ from lilbee.providers.roles import RerankMode
 from lilbee.providers.truncation import note_cut_to_limit, note_truncated
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
+from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.vc_runtime import VC_REDIST_URL, dll_not_found_status
 
 # Shown when a stream breaks after its first frame. The client cannot know why.
@@ -577,6 +578,12 @@ def _is_transient_probe_failure(exc: Exception) -> bool:
     if is_connection_failure(exc):
         return True
     return isinstance(exc, ProviderError) and exc.kind in _TRANSIENT_KINDS
+
+
+def _stop_if_abandoned(abandoned: threading.Event | None) -> None:
+    """Raise ``TaskCancelledError`` when the call that asked for a probe has given up."""
+    if abandoned is not None and abandoned.is_set():
+        raise TaskCancelledError
 
 
 def _has_inner_system(messages: Sequence[Mapping[str, Any]]) -> bool:
@@ -1328,21 +1335,65 @@ class LlamaServerClient:
         (total seconds, ``None`` for no limit) raises :class:`ChatDeadlineError`;
         a set *cancel*, or a close of this client, raises ``TaskCancelledError``.
         The messages are reshaped as on every chat call (see
-        :meth:`_prepare_chat_messages`).
+        :meth:`_prepare_chat_messages`); the template probe and the window count of that
+        reshape run under the same deadline and cancel as the request.
         """
-        messages = self._prepare_chat_messages(messages)
+        with self._track(cancel):
+            return run_main(self._chat_until_stopped(messages, options, deadline_s, cancel))
+
+    def _abortable_payload(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        options: dict[str, Any] | None,
+        abandoned: threading.Event,
+    ) -> dict[str, Any]:
+        """The streamed chat body for *messages*, built on a worker thread of the watched call.
+
+        Raises ``TaskCancelledError`` for a call that *abandoned* set, before it stores
+        a probe verdict.
+        """
+        messages = self._prepare_chat_messages(messages, abandoned)
         self._refuse_past_window(messages, None)
-        payload = {
+        return {
             "model": self._model,
             "messages": messages,
             **self._wire_options(options),
             "stream": True,
         }
-        with self._track(cancel):
-            return run_main(self._chat_until_stopped(payload, deadline_s, cancel))
+
+    async def _prepare_and_stream(
+        self,
+        http: httpx.AsyncClient,
+        messages: Sequence[Mapping[str, Any]],
+        options: dict[str, Any] | None,
+        abandoned: threading.Event,
+    ) -> ChatResult:
+        """Build the body on a daemon thread, then stream it; one task, so one watch covers both.
+
+        A daemon thread, not the loop's executor: exit joins executor threads, so a hung
+        probe there would hold the process after a Ctrl-C.
+        """
+        loop = asyncio.get_running_loop()
+        built = asyncio.Event()
+
+        def build() -> dict[str, Any]:
+            try:
+                return self._abortable_payload(messages, options, abandoned)
+            finally:
+                # The loop is closed when the call gave up first; nobody waits for the body then.
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(built.set)
+
+        call = DaemonCall(build, name="lilbee-chat-probe")
+        await built.wait()
+        return await self._stream_text(http, call.result())
 
     async def _chat_until_stopped(
-        self, payload: dict[str, Any], deadline_s: float | None, cancel: CancelSignal | None
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        options: dict[str, Any] | None,
+        deadline_s: float | None,
+        cancel: CancelSignal | None,
     ) -> ChatResult:
         async with httpx.AsyncClient(
             base_url=self._base,
@@ -1350,7 +1401,10 @@ class LlamaServerClient:
             verify=_LOOPBACK_SSL_CONTEXT,
             transport=self._async_transport,
         ) as http:
-            chat = asyncio.ensure_future(self._stream_text(http, payload))
+            abandoned = threading.Event()
+            chat = asyncio.ensure_future(
+                self._prepare_and_stream(http, messages, options, abandoned)
+            )
             try:
                 async with asyncio.timeout(deadline_s):
                     while not chat.done():
@@ -1362,6 +1416,7 @@ class LlamaServerClient:
                     f"{self._profile.label} chat exceeded its {deadline_s:g}s deadline.",
                 ) from None
             finally:
+                abandoned.set()
                 chat.cancel()
                 await asyncio.gather(chat, return_exceptions=True)
             return chat.result()
@@ -1611,8 +1666,8 @@ class LlamaServerClient:
         prompt with no more bytes than the window needs no count; a longer one is counted by the
         engine's tokenizer over the message text and the tool definitions, which leaves out the
         chat template. A count that fails refuses the prompt with an error that says so. The
-        count runs before the abortable chat starts, so a cancel waits for it, bounded by the
-        client timeout.
+        count of an abortable chat runs under its cancel and deadline; any other chat waits for
+        it, bounded by the client timeout.
         """
         path = self._profile.window_tokenize_path
         if path is None or not self._chat_ctx:
@@ -1706,27 +1761,30 @@ class LlamaServerClient:
         return StructuredOutputRefusedError(message)
 
     def _prepare_chat_messages(
-        self, messages: Sequence[Mapping[str, Any]]
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        abandoned: threading.Event | None = None,
     ) -> Sequence[Mapping[str, Any]]:
         """Reshape *messages* to strict alternation when this server's template needs it.
 
         The need is detected once per server by :meth:`_ensure_alternation_probed`
         (a binary accept/reject of a representative tool exchange against the live
         template), then cached, so real requests are normalized up front rather
-        than failing and retrying. A lone user message needs no reshape and sends no probe,
-        so a cancellable warm or OCR call never waits on one.
+        than failing and retrying. A lone user message needs no reshape and sends no probe.
+        A probe that *abandoned* marks as given up raises ``TaskCancelledError`` and
+        stores no verdict.
         """
         if len(messages) == 1 and messages[0].get("role") == "user":
             return messages
         messages = _without_blank_inner_system(messages)
-        self._ensure_alternation_probed()
+        self._ensure_alternation_probed(abandoned)
         if self._needs_alternation:
             return to_alternating([dict(m) for m in messages])
-        if _has_inner_system(messages) and not self._ensure_inner_system_probed():
+        if _has_inner_system(messages) and not self._ensure_inner_system_probed(abandoned):
             return fold_inner_system(messages)
         return messages
 
-    def _ensure_inner_system_probed(self) -> bool:
+    def _ensure_inner_system_probed(self, abandoned: threading.Event | None = None) -> bool:
         """Whether the template accepts a system message that is not first.
 
         Caches only a conclusive verdict. A transient failure counts as "no" for
@@ -1736,24 +1794,27 @@ class LlamaServerClient:
             return self._accepts_inner_system
         with self._inner_system_lock:
             if self._accepts_inner_system is None:
-                self._accepts_inner_system = self._chat_probe(
-                    _INNER_SYSTEM_PROBE_MESSAGES, tools=None
-                )
+                _stop_if_abandoned(abandoned)
+                verdict = self._chat_probe(_INNER_SYSTEM_PROBE_MESSAGES, tools=None)
+                _stop_if_abandoned(abandoned)
+                self._accepts_inner_system = verdict
             return bool(self._accepts_inner_system)
 
-    def _ensure_alternation_probed(self) -> None:
+    def _ensure_alternation_probed(self, abandoned: threading.Event | None = None) -> None:
         """Probe the live template once to learn whether it needs alternation.
 
         Caches only a conclusive verdict: a transient unreachable server leaves
         the flag unset so the next request re-probes rather than locking in a
-        wrong answer.
+        wrong answer. A probe that *abandoned* marks as given up stores nothing.
         """
         if self._needs_alternation is not None:
             return
         with self._alternation_lock:
             if self._needs_alternation is not None:
                 return
+            _stop_if_abandoned(abandoned)
             verdict = self._probe_alternation()
+            _stop_if_abandoned(abandoned)
             if verdict is not None:
                 self._needs_alternation = verdict
 
