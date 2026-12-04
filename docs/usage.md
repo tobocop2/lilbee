@@ -1384,8 +1384,10 @@ directory:
 |----------|------------------|------------------------|
 | Models folder (also the Hugging Face cache) | `models/` in the platform data folder | `LILBEE_MODELS_DIR` |
 | Engines folder | `engines/` next to the models folder | follows `LILBEE_MODELS_DIR` |
-| Machine engine slot | `engine/` in the platform state folder | `LILBEE_ENGINE_DIR` |
+| Machine engine slot | `engine/<host name>/` in the platform state folder | `LILBEE_ENGINE_DIR` |
 | GGUF metadata cache | the platform cache folder | `XDG_CACHE_HOME` (Linux), `HOME` (macOS) |
+
+The host name folder keeps two hosts that share one home folder apart. If you rename a Mac, lilbee starts one new engine folder for the new name.
 
 A model you pull once is available to every data directory. To isolate a
 run fully, set `LILBEE_DATA`, `LILBEE_MODELS_DIR` and `LILBEE_ENGINE_DIR`

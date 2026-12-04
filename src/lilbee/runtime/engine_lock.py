@@ -13,6 +13,10 @@ import hashlib
 import logging
 import math
 import os
+import re
+import socket
+import subprocess
+import sys
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -64,8 +68,43 @@ _PROBE_TIMEOUT_S = 0.0
 _HOLD_TIMEOUT_S = 10.0
 
 
+_HOST_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+_UNKNOWN_HOST = "unknown-host"
+_HOST_READABLE_MAX = 100
+_HOST_DIGEST_HEX = 8
+_MAC_NAME_TOOL = "/usr/sbin/scutil"
+_MAC_NAME_TIMEOUT_S = 5.0
+
+
+@lru_cache(maxsize=1)
+def _mac_host_name() -> str | None:
+    """The name the user gave this Mac, which a network change does not alter."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        done = subprocess.run(  # noqa: S603 - a fixed system tool and arguments
+            [_MAC_NAME_TOOL, "--get", "LocalHostName"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=_MAC_NAME_TIMEOUT_S,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() or None
+
+
+def _host_folder() -> str:
+    """The one folder name of this host: its readable name, a dash and a digest of the raw name."""
+    raw = _mac_host_name() or socket.gethostname()
+    readable = _HOST_UNSAFE.sub("_", raw).strip(".")[:_HOST_READABLE_MAX] or _UNKNOWN_HOST
+    digest = hashlib.sha256(raw.encode("utf-8", "surrogateescape")).hexdigest()
+    return f"{readable}-{digest[:_HOST_DIGEST_HEX]}"
+
+
 def machine_engine_dir() -> Path:
-    """The per-OS-user engine slot every lilbee process scans first."""
+    """The engine slot of this host and OS user, which every lilbee process on it scans first."""
     from lilbee.core.system import default_state_dir
 
     if shard_process.engine_dir is not None:
@@ -73,7 +112,7 @@ def machine_engine_dir() -> Path:
     override = os.environ.get(ENGINE_DIR_ENV, "").strip()
     if override:
         return Path(override)
-    return default_state_dir() / "engine"
+    return default_state_dir() / "engine" / _host_folder()
 
 
 def private_engine_dir(config_root: Path) -> Path:
