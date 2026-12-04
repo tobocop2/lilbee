@@ -12,8 +12,8 @@ from lilbee.app.services import get_services
 from lilbee.catalog.refs import canonical_ref, model_format
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import cfg
-from lilbee.core.config.model import mlx_role_refusal
 from lilbee.modelhub.registry import ModelRegistry
+from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.fleet.engines.choice import loadable_refs
 from lilbee.providers.model_ref import parse_model_ref
 from lilbee.providers.roles import WorkerRole
@@ -224,7 +224,7 @@ def adopt_embedder(ref: str) -> AdoptResult:
 
     ref = canonical_ref(ref)
     # Refuse before the download: an embedder the engine cannot run is not worth a pull.
-    refusal = mlx_role_refusal("embedding_model", ref)
+    refusal = model_field_refusal("embedding_model", ref)
     if refusal is not None:
         raise ValueError(refusal)
     manager = get_services().model_manager

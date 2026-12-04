@@ -34,7 +34,6 @@ from lilbee.core.config.keys import (
 )
 from lilbee.core.config.login_host import refuse_unless_host
 from lilbee.core.config.model import (
-    canonical_model_ref,
     checked_write,
     commit_config,
     default_refusal,
@@ -57,7 +56,7 @@ from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.project_state import dismiss_tip
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.base import is_header_safe
-from lilbee.providers.model_ref import parse_model_ref
+from lilbee.providers.model_ref import canonical_model_ref, parse_model_ref
 from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
     MODEL_FIELD_TO_ROLE,

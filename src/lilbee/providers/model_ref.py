@@ -156,7 +156,10 @@ def canonical_model_ref(raw: str) -> str:
     A ref that names a stored server preset and a ref that names none both keep
     the text as written, so this reads no stored preset. The config validators call it.
     A ``#gguf`` qualifier reads as the plain ref, so config holds one spelling.
+    A blank ref stays blank.
     """
+    if not raw.strip():
+        return ""
     return _classify(canonical_ref(raw), read_presets=False).for_openai_prefix()
 
 

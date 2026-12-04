@@ -20,6 +20,7 @@ from pydantic import Field, ValidationError, ValidationInfo, field_validator, mo
 from pydantic_core import ErrorDetails
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from lilbee.core.provider_rules import installed
 from lilbee.core.system import scaled_chat_ctx_target_default
 from lilbee.core.toml_read import load_toml
 
@@ -1533,20 +1534,7 @@ class Config(BaseSettings):
     @classmethod
     def _parse_placement(cls, v: Any) -> str | None:
         """Blank/None -> None; validate a JSON string or PlacementSpec; store JSON."""
-        from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec
-
-        if v is None:
-            return None
-        if isinstance(v, PlacementSpec):
-            json_str = v.to_json()
-            PlacementSpec.from_json(json_str)  # re-validate a directly-built spec
-            return json_str
-        if isinstance(v, str):
-            if v.strip() == "":
-                return None
-            PlacementSpec.from_json(v)
-            return v
-        raise PlacementError("placement must be a JSON string or PlacementSpec")
+        return installed().normalize_placement(v)
 
     @field_validator("semantic_chunking", mode="before")
     @classmethod
@@ -1569,8 +1557,11 @@ class Config(BaseSettings):
     @classmethod
     def _normalize_model_tag(cls, v: str, info: ValidationInfo) -> str:
         """Validate and canonicalize a model ref; blank means the role is unconfigured."""
-        ref = canonical_model_ref(v)
-        refusal = mlx_role_refusal(info.field_name or "", ref)
+        if not v.strip():
+            return ""
+        rules = installed()
+        ref = rules.canonical_model_ref(v)
+        refusal = rules.model_field_refusal(info.field_name or "", ref)
         if refusal is not None:
             raise ValueError(refusal)
         return ref
@@ -1591,13 +1582,10 @@ class Config(BaseSettings):
         try:
             httpx.Request("GET", v)
         except (httpx.InvalidURL, ValueError):
-            from lilbee.providers.local_servers import LOCAL_SERVERS
-
-            # The setting is "<server key>_base_url"; the example is that server's own default.
-            spec = next(s for s in LOCAL_SERVERS if f"{s.key}_base_url" == info.field_name)
+            example = installed().local_server_example_url(info.field_name or "")
             raise ValueError(
                 "The address is not a valid web address. "
-                f"Write it with a scheme and a host, for example {spec.default_base_url}"
+                f"Write it with a scheme and a host, for example {example}"
             ) from None
         return v.rstrip("/")
 
@@ -2024,35 +2012,6 @@ def refusal_sentence(key: str, value: Any) -> str:
     """One plain sentence for a *value* that *key* refuses, with no validator dump."""
     reason = _refusals(Config, {key: value}).get(key, "is not a value it accepts")
     return f"{key} = {shown_value(key, value)} {reason}"
-
-
-def canonical_model_ref(ref: str) -> str:
-    """The form a model ref takes in cfg, decided from the text alone; a blank ref stays blank."""
-    if not ref or not ref.strip():
-        return ""
-    from lilbee.providers import model_ref
-
-    return model_ref.canonical_model_ref(ref)
-
-
-def mlx_role_refusal(field: str, ref: str) -> str | None:
-    """Why the mlx engine cannot serve *ref* for the role that *field* sets, or None.
-
-    A blank ref names no format, so it returns before the catalog loads: the config
-    builds at import with blank refs, and the catalog pulls in httpx.
-    """
-    if not ref:
-        return None
-    from lilbee.catalog.refs import model_format
-    from lilbee.catalog.types import ModelFormat
-
-    if model_format(ref) is not ModelFormat.MLX:
-        return None
-    from lilbee.providers.fleet.engines import mlx
-    from lilbee.providers.roles import MODEL_FIELD_TO_ROLE
-
-    role = MODEL_FIELD_TO_ROLE.get(field)
-    return None if role is None else mlx.role_refusal(role, ref)
 
 
 def checked_write(key: str, value: Any) -> Any:
