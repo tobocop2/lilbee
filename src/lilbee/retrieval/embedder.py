@@ -10,16 +10,12 @@ from lilbee.data.extract.chunk import CHARS_PER_TOKEN
 from lilbee.modelhub.install_state import InstallState, install_state
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import EmbeddingOverflowError, LLMProvider, ProviderError
-from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
+from lilbee.providers.model_ref import ProviderModelRef, listing_contains, parse_model_ref
 from lilbee.providers.truncation import note_char_cut
 from lilbee.retrieval.embedding_profiles import EmbeddingProfile, resolve_embedding_profile
 from lilbee.runtime.progress import DetailedProgressCallback, EmbedEvent, EventType, noop_callback
 
 log = logging.getLogger(__name__)
-
-
-def _name_base(ref: ProviderModelRef) -> str:
-    return ref.name.split(":")[0].lower().replace(" ", "-")
 
 
 def _remote_sees_model(ref: ProviderModelRef, provider: LLMProvider) -> bool:
@@ -28,8 +24,7 @@ def _remote_sees_model(ref: ProviderModelRef, provider: LLMProvider) -> bool:
     except Exception:
         log.debug("provider list_models failed during availability check", exc_info=True)
         return False
-    base = _name_base(ref)
-    return any(base in m.lower().replace(" ", "-") for m in available)
+    return listing_contains(ref, available, fold=True)
 
 
 def is_model_installed(model: str) -> bool:
