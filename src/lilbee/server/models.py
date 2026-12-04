@@ -41,6 +41,7 @@ from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.profile_files import ProfileEntry, ProfileFolder, ProfileValidation
 from lilbee.data.store import ChunkType, IndexMismatch, MemoryKind, scope_to_chunk_type
 from lilbee.data.types import SkippedSource
+from lilbee.providers.fleet.launch import CtxStep
 from lilbee.providers.roles import EngineBackend, RoleTarget, WorkerRole
 from lilbee.providers.server_registry import RerankWire
 from lilbee.runtime.hardware import FitLevel, SizeVariantInfo
@@ -364,6 +365,12 @@ class HealthResponse(BaseModel):
     chat_ctx: int | None = None
     """Per-slot context the chat engine serves, so a launcher can tell the client
     its window and the client trims history to fit. None until the engine is up."""
+    chat_ctx_steps: list[CtxStep] = Field(default_factory=list)
+    """The steps that lowered the per-slot context below the settings, in order: each has a
+    ``limit`` code (trained_window, num_ctx_max or load_retry) and a ``value`` (the window it
+    set, or the halvings of a retry). Empty when none did, and until the engine is up."""
+    chat_ctx_reason: str | None = None
+    """The steps in ``chat_ctx_steps`` as display text; None when there are none."""
     chat_slots: int | None = None
     """Batching slots the chat engine serves (its real request concurrency), so a
     script driving parallel agents can read the granted shape instead of assuming

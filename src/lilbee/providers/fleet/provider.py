@@ -74,7 +74,7 @@ from lilbee.providers.fleet.engines.choice import shipped_adapter
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import SwapGroup, group_for
 from lilbee.providers.fleet.ingest_warmth import ingest_keep_warm
-from lilbee.providers.fleet.launch import MEASURED_STATE_KEYS, InstanceLaunch
+from lilbee.providers.fleet.launch import MEASURED_STATE_KEYS, CtxStep, InstanceLaunch
 from lilbee.providers.fleet.readback import engine_log_of
 from lilbee.providers.fleet.swap_config import cold_load_timeout_s
 from lilbee.providers.fleet.swap_manager import (
@@ -1608,6 +1608,7 @@ class FleetProvider:
         # the concurrency gate and clients; defaults until the chat group is up.
         self._chat_slots = 1
         self._chat_ctx: int | None = None
+        self._chat_ctx_steps: tuple[CtxStep, ...] = ()
         # Latest chat prefill progress reported by a streaming client, cleared
         # by the same stream when generation starts or the stream ends.
         self._chat_prefill: tuple[int, int] | None = None
@@ -2394,6 +2395,7 @@ class FleetProvider:
             if role is WorkerRole.CHAT:
                 self._chat_slots = role_launches[0].slots
                 self._chat_ctx = role_launches[0].ctx
+                self._chat_ctx_steps = role_launches[0].ctx_steps
                 # Every serving process passes through adoption (fresh launch,
                 # reload, guest bind), so the warning fires in each of them.
                 planning.warn_when_chat_downsized(role_launches[0])
@@ -2445,6 +2447,7 @@ class FleetProvider:
             if role is WorkerRole.CHAT:
                 self._chat_slots = 1
                 self._chat_ctx = None
+                self._chat_ctx_steps = ()
         # Ended after the retired clients took their own uses, so a busy client keeps the dir.
         use = self._group_uses.pop(group, None)
         if use is not None:
@@ -2760,6 +2763,11 @@ class FleetProvider:
         with self._lock:
             return self._chat_ctx if WorkerRole.CHAT in self._role_group else None
 
+    def served_chat_ctx_steps(self) -> tuple[CtxStep, ...]:
+        """The steps that lowered the chat window below the setting; empty if none or not up."""
+        with self._lock:
+            return self._chat_ctx_steps if WorkerRole.CHAT in self._role_group else ()
+
     def served_chat_slots(self) -> int | None:
         """Batching slots the chat server runs with, or None if not up."""
         with self._lock:
@@ -3007,6 +3015,7 @@ class FleetProvider:
             self._group_uses = {}
             self._chat_slots = 1
             self._chat_ctx = None
+            self._chat_ctx_steps = ()
             # A torn-down fleet's load failures describe servers that no longer
             # exist; the next warm records its own.
             self._warm_errors = {}

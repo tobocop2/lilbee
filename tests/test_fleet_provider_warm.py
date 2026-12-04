@@ -478,6 +478,7 @@ def test_d1_a_bind_builds_lemonade_clients_that_check_the_device(
         read_bytes_per_s=0,
         slots=1,
         ctx=0,
+        ctx_steps=(),
         replica=0,
     )
     monkeypatch.setattr(provider_mod, "_output_log_of", lambda _e, _l, log: log)

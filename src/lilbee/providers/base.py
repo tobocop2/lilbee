@@ -18,6 +18,7 @@ from lilbee.runtime.cancellation import CancelSignal
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
+    from lilbee.providers.fleet.launch import CtxStep
     from lilbee.providers.warm_progress import WarmProgress
 
 T_co = TypeVar("T_co", covariant=True)
@@ -714,6 +715,10 @@ class LLMProvider(Protocol):
         providers without a managed context (SDK wrappers) advertise nothing.
         """
         return None
+
+    def served_chat_ctx_steps(self) -> tuple[CtxStep, ...]:
+        """The steps that lowered the chat window below the settings; empty when none did."""
+        return ()
 
     def served_chat_slots(self) -> int | None:
         """Batching slots the active chat server runs with, or None if unknown.

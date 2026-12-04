@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
 from lilbee.providers.fleet.rerank_pair import RerankPair
@@ -21,6 +22,46 @@ MEASURED_STATE_KEYS: frozenset[str] = frozenset({"read_bytes_per_s"})
 def role_model_prefix(role: WorkerRole) -> str:
     """Prefix shared by every replica model id of *role* (``<role>-``)."""
     return f"{role.value}{_REPLICA_SEP}"
+
+
+class CtxLimit(StrEnum):
+    """A step that lowers a chat launch below the context its settings ask for."""
+
+    TRAINED_WINDOW = "trained_window"
+    CEILING = "num_ctx_max"
+    LOAD_RETRY = "load_retry"
+
+
+@dataclass(frozen=True)
+class CtxStep:
+    """One lowering step: the trained or ceiling window it set, or the halvings of a retry."""
+
+    limit: CtxLimit
+    value: int
+
+    def to_state(self) -> dict[str, Any]:
+        return {"limit": self.limit.value, "value": self.value}
+
+    @classmethod
+    def from_state(cls, payload: dict[str, Any]) -> CtxStep:
+        return cls(CtxLimit(payload["limit"]), int(payload["value"]))
+
+    @property
+    def text(self) -> str:
+        """The sentence that tells an operator what this step did."""
+        if self.limit is CtxLimit.TRAINED_WINDOW:
+            return f"The model was trained for a {self.value}-token window."
+        if self.limit is CtxLimit.CEILING:
+            return f"The num_ctx_max setting caps the context at {self.value}."
+        return (
+            "The engine ran out of device memory on load, so the context was halved "
+            f"{self.value} time(s) to retry."
+        )
+
+
+def ctx_steps_text(steps: tuple[CtxStep, ...]) -> str | None:
+    """The steps as one sentence per step, or ``None`` when no step lowered the window."""
+    return " ".join(step.text for step in steps) or None
 
 
 @dataclass
@@ -44,6 +85,9 @@ class InstanceLaunch:
     # The context length the model's header says it was trained for; 0 for non-chat
     # roles and when the header gives none. Plan-time only: not written to state.
     trained_ctx: int = 0
+    # The steps that lowered a chat window below built_ctx_target, in the order they
+    # applied; empty when none did. A window a memory fit lowered names no step.
+    ctx_steps: tuple[CtxStep, ...] = ()
     # The vision slot ceiling the builder fitted against (vision_ocr_concurrency);
     # 0 for other roles and pre-field records.
     built_slots_target: int = 0
@@ -121,6 +165,7 @@ class InstanceLaunch:
             "slots": self.slots,
             "ctx": self.ctx,
             "built_ctx_target": self.built_ctx_target,
+            "ctx_steps": [step.to_state() for step in self.ctx_steps],
             "built_slots_target": self.built_slots_target,
             "replica": self.replica,
             "rerank_mode": self.rerank_mode.value if self.rerank_mode else None,
@@ -160,6 +205,7 @@ class InstanceLaunch:
             },
             ctx=int(payload.get("ctx") or 0),
             built_ctx_target=int(payload.get("built_ctx_target") or 0),
+            ctx_steps=tuple(CtxStep.from_state(step) for step in payload.get("ctx_steps") or ()),
             built_slots_target=int(payload.get("built_slots_target") or 0),
             replica=int(payload.get("replica") or 0),
             rerank_mode=RerankMode(raw_mode) if raw_mode else None,
