@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -473,3 +474,170 @@ def test_projector_type_is_read_from_the_file_asked_about(
     exe.chmod(0o755)
     monkeypatch.setattr("lilbee.providers.fleet.binary.resolve_gguf_parser", lambda: exe)
     assert read_mmproj_projector_type(mmproj) == "ldp"
+
+
+class TestExpertTensorNames:
+    """The tensors that carry the routed-expert dimension are named by the file."""
+
+    @staticmethod
+    def _tensor(name: str, *dims: int) -> dict[str, object]:
+        return {"name": name, "nDimensions": len(dims), "dimensions": list(dims), "type": 0}
+
+    def _report(self) -> str:
+        return json.dumps(
+            {
+                "header": {"metadataKV": []},
+                "tensorInfos": [
+                    self._tensor("blk.0.ffn_up_exps.weight", 8, 6, 4),
+                    self._tensor("blk.0.moe_custom_experts.weight", 8, 3, 4),
+                    self._tensor("blk.0.ffn_up_shexp.weight", 8, 6),
+                    self._tensor("blk.0.ffn_gate_inp.weight", 8, 4),
+                    self._tensor("blk.0.attn_q.weight", 8, 8, 2),
+                    self._tensor("token_embd.weight", 8, 100),
+                ],
+            }
+        )
+
+    def _setup(self, monkeypatch, tmp_path, payload: str, code: int = 0):
+        from lilbee.providers import gguf_meta
+
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"GGUF" + b"x" * 28)
+        spawns: list[object] = []
+
+        def run(*args, **kwargs):
+            spawns.append(args)
+            return payload, code
+
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.binary.resolve_gguf_parser", lambda: Path("/fake/gguf-parser")
+        )
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", run)
+        return gguf_meta, model, spawns
+
+    def test_names_every_tensor_with_the_expert_count_as_its_last_dimension(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, self._report())
+        assert gguf_meta.read_expert_tensor_names(model, 4) == (
+            "blk.0.ffn_up_exps.weight",
+            "blk.0.moe_custom_experts.weight",
+        )
+
+    def test_a_three_dimensional_tensor_without_the_expert_count_is_not_an_expert(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        report = json.dumps(
+            {
+                "header": {"metadataKV": []},
+                "tensorInfos": [
+                    self._tensor("blk.0.attn_v_exps.weight", 8, 6, 3),
+                    self._tensor("blk.0.ffn_up_exps.weight", 8, 6, 4),
+                ],
+            }
+        )
+        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, report)
+        assert gguf_meta.read_expert_tensor_names(model, 4) == ("blk.0.ffn_up_exps.weight",)
+
+    def test_any_tensor_stacked_over_the_experts_is_an_expert_whatever_its_name(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        # A tensor with one slice per expert holds per-expert weights: the file says so
+        # by shape, so it is charged and moved with the others.
+        report = json.dumps(
+            {
+                "header": {"metadataKV": []},
+                "tensorInfos": [self._tensor("blk.0.attn_v_exps.weight", 8, 6, 4)],
+            }
+        )
+        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, report)
+        assert gguf_meta.read_expert_tensor_names(model, 4) == ("blk.0.attn_v_exps.weight",)
+
+    def test_a_different_expert_count_selects_a_different_set(self, monkeypatch, tmp_path) -> None:
+        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, self._report())
+        assert gguf_meta.read_expert_tensor_names(model, 2) == ("blk.0.attn_q.weight",)
+
+    def test_one_parse_serves_every_later_read_of_the_file(self, monkeypatch, tmp_path) -> None:
+        gguf_meta, model, spawns = self._setup(monkeypatch, tmp_path, self._report())
+        first = gguf_meta.read_expert_tensor_names(model, 4)
+        assert gguf_meta.read_expert_tensor_names(model, 4) == first
+        assert len(spawns) == 1
+
+    def test_a_file_that_cannot_be_statted_is_read_without_the_cache(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gguf_meta, model, spawns = self._setup(monkeypatch, tmp_path, self._report())
+        model.write_bytes(b"GGUF" + b"x" * 28)
+        real_stat = Path.stat
+        calls = {"n": 0}
+
+        def stat(self, *args, **kwargs):
+            if self == model:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise OSError("gone")
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", stat)
+        assert gguf_meta.read_expert_tensor_names(model, 4)
+        assert len(spawns) == 1
+
+    def test_two_files_of_one_size_and_time_keep_their_own_names(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        # Same size, same mtime, same expert count: only the path tells them apart.
+        gguf_meta, first, _ = self._setup(monkeypatch, tmp_path, self._report())
+        second = tmp_path / "other.gguf"
+        second.write_bytes(first.read_bytes())
+        os.utime(second, ns=(first.stat().st_atime_ns, first.stat().st_mtime_ns))
+        assert gguf_meta.read_expert_tensor_names(first, 4)
+        other = json.dumps(
+            {
+                "header": {"metadataKV": []},
+                "tensorInfos": [self._tensor("blk.7.other_exps.weight", 8, 6, 4)],
+            }
+        )
+        monkeypatch.setattr("lilbee.providers.fleet.proc.run_bounded", lambda *_a, **_k: (other, 0))
+        assert gguf_meta.read_expert_tensor_names(second, 4) == ("blk.7.other_exps.weight",)
+
+    def test_a_file_that_cannot_be_statted_is_never_cached(self, monkeypatch, tmp_path) -> None:
+        gguf_meta, model, spawns = self._setup(monkeypatch, tmp_path, self._report())
+        real_stat = Path.stat
+
+        def stat(self, *args, **kwargs):
+            if self == model:
+                raise OSError("gone")
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", stat)
+        gguf_meta.read_expert_tensor_names(model, 4)
+        gguf_meta.read_expert_tensor_names(model, 4)
+        assert len(spawns) == 2
+
+    def test_no_parser_means_no_names(self, monkeypatch, tmp_path) -> None:
+        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, self._report())
+
+        def missing():
+            raise FileNotFoundError("no gguf-parser")
+
+        monkeypatch.setattr("lilbee.providers.fleet.binary.resolve_gguf_parser", missing)
+        assert gguf_meta.read_expert_tensor_names(model, 4) == ()
+
+    def test_a_parser_rejection_means_no_names(self, monkeypatch, tmp_path) -> None:
+        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, "", code=1)
+        assert gguf_meta.read_expert_tensor_names(model, 4) == ()
+
+    def test_a_report_without_a_tensor_table_means_no_names(self, monkeypatch, tmp_path) -> None:
+        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, json.dumps({"header": {}}))
+        assert gguf_meta.read_expert_tensor_names(model, 4) == ()
+
+    def test_output_that_is_not_json_reads_as_no_names_and_no_metadata(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, "not json")
+        assert gguf_meta.read_expert_tensor_names(model, 4) == ()
+        assert gguf_meta._kv_via_parser(model) == {}
+
+    def test_a_report_without_a_header_reads_as_no_metadata(self, monkeypatch, tmp_path) -> None:
+        gguf_meta, model, _ = self._setup(monkeypatch, tmp_path, json.dumps({"tensorInfos": []}))
+        assert gguf_meta._kv_via_parser(model) == {}

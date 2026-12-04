@@ -1455,13 +1455,18 @@ def _role_weights_bytes(role: WorkerRole, ref: str) -> int:
     return size
 
 
-def _is_moe(meta: dict[str, str] | None) -> bool:
-    """Whether the GGUF declares routed experts, so its experts can be offloaded."""
+def _expert_count(meta: dict[str, str] | None) -> int:
+    """The routed-expert count the GGUF declares, or 0 when it declares none."""
     count = (meta or {}).get("expert_count")
     try:
-        return int(count) > 0 if count is not None else False
+        return int(count) if count is not None else 0
     except ValueError:
-        return False
+        return 0
+
+
+def _is_moe(meta: dict[str, str] | None) -> bool:
+    """Whether the GGUF declares routed experts, so its experts can be offloaded."""
+    return _expert_count(meta) > 0
 
 
 def expert_offload_all(meta: dict[str, str] | None) -> bool:
@@ -1472,8 +1477,8 @@ def expert_offload_all(meta: dict[str, str] | None) -> bool:
 def expert_offload_layers(meta: dict[str, str] | None) -> int | None:
     """How many layers' experts to keep in system memory, or None for no split.
 
-    A non-positive ``n_cpu_moe`` offloads nothing (it would emit a no-op
-    ``--n-cpu-moe 0``), so it reads as unset.
+    A non-positive ``n_cpu_moe`` offloads nothing (no block has an index below it),
+    so it reads as unset.
     """
     layers = active_config().n_cpu_moe
     if layers is None or layers < 1 or not _is_moe(meta):
@@ -1488,11 +1493,15 @@ def _role_expert_offload(model_path: Path, *, engine: EngineAdapter) -> tuple[st
     estimate site charges the same tensors the launch moves off the GPU.
     """
     from lilbee.providers.fleet.adapters import expert_offload_patterns
+    from lilbee.providers.gguf_meta import read_expert_tensor_names
 
     meta = engine.model_meta(model_path)
-    return expert_offload_patterns(
-        cpu_moe=expert_offload_all(meta), n_cpu_moe=expert_offload_layers(meta)
-    )
+    cpu_moe = expert_offload_all(meta)
+    n_cpu_moe = expert_offload_layers(meta)
+    if not cpu_moe and n_cpu_moe is None:
+        return ()
+    tensors = read_expert_tensor_names(model_path, _expert_count(meta))
+    return expert_offload_patterns(tensors, cpu_moe=cpu_moe, n_cpu_moe=n_cpu_moe)
 
 
 def _expert_offload_configured() -> bool:
@@ -2329,8 +2338,7 @@ def _moe_cache_mib(
     Set only with a real estimate, an expert offload, a layer on the card and a discrete card.
     The spare is the usable card memory less the estimate, the held memory and the fit margin.
     """
-    offloads = request.cpu_moe or request.n_cpu_moe is not None
-    if not est_vram_bytes or not offloads or request.n_gpu_layers == 0:
+    if not est_vram_bytes or not request.expert_offload or request.n_gpu_layers == 0:
         return None
     if device is None or device.unified or request.target is not RoleTarget.GPU:
         return None
@@ -2671,8 +2679,7 @@ def _draft_launch(
         batch_size=_pooled_batch_size(plan.role, rerank_mode, ctx),
         ubatch_size=ubatch,
         no_mmap=is_chat and _chat_no_mmap(weights_bytes, on_network_fs=chat_on_network_fs),
-        cpu_moe=expert_offload_all(meta),
-        n_cpu_moe=expert_offload_layers(meta),
+        expert_offload=_role_expert_offload(model_path, engine=engine),
         cache_reuse=CACHE_REUSE_TOKENS if is_chat else None,
         device_names=_device_names(pinned) or _no_device_pin(engine),
         target=plan.target,

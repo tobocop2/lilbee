@@ -16,7 +16,7 @@ import os
 import subprocess
 import threading
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from lilbee.catalog.header_probe import GGUF_ARCH_KEY, GGUF_MAGIC
 from lilbee.providers.base import ProviderError
@@ -300,8 +300,8 @@ def starts_with_gguf_magic(path: Path) -> bool:
         return False
 
 
-def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
-    """Every scalar metadata key in *model_path*, read by the engine's own parser.
+def _report_via_parser(model_path: Path) -> dict[str, Any] | None:
+    """The engine parser's raw report for *model_path*: its header and tensor table.
 
     Returns ``None`` when there is no parser to ask or the parser did not run, and
     ``{}`` when it ran and rejected the file, or when the file does not open with
@@ -346,8 +346,20 @@ def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
         return {}
     try:
         report = json.loads(out)
+    except ValueError as exc:
+        log.warning("gguf-parser returned unreadable output for %s: %s", model_path, exc)
+        return {}
+    return cast("dict[str, Any]", report)
+
+
+def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
+    """Every scalar metadata key in *model_path*, read by the engine's own parser."""
+    report = _report_via_parser(model_path)
+    if not report:
+        return report
+    try:
         entries = report["header"]["metadataKV"]
-    except (ValueError, KeyError, TypeError) as exc:
+    except (KeyError, TypeError) as exc:
         log.warning("gguf-parser returned unreadable output for %s: %s", model_path, exc)
         return {}
     scalars = {
@@ -359,6 +371,52 @@ def _kv_via_parser(model_path: Path) -> dict[str, _Scalar] | None:
     if type(parameters) is int and parameters > 0:
         scalars[_PARAMETER_COUNT_KEY] = _Scalar(str(parameters), False)
     return scalars
+
+
+# A routed-expert weight is a 3-D tensor (width, height, experts) with the expert
+# count as its last dimension, as the parser lists them. A router or a shared
+# expert is 2-D, so the shape alone leaves both out.
+_EXPERT_TENSOR_RANK = 3
+_EXPERT_NAMES_CACHE: dict[tuple[str, int, int, int], tuple[str, ...]] = {}
+
+
+def read_expert_tensor_names(model_path: Path, expert_count: int) -> tuple[str, ...]:
+    """The names of the tensors in *model_path* that carry its routed-expert dimension.
+
+    The file decides: a tensor counts when it has three dimensions and the last
+    equals *expert_count* (``<arch>.expert_count``). Empty when no parser answered.
+    Cached by ``(path, mtime, size, expert_count)`` for the process.
+    """
+    try:
+        stat = model_path.stat()
+        key: tuple[str, int, int, int] | None = (
+            str(model_path),
+            stat.st_mtime_ns,
+            stat.st_size,
+            expert_count,
+        )
+    except OSError:
+        key = None
+    if key is not None:
+        with _METADATA_CACHE_LOCK:
+            if key in _EXPERT_NAMES_CACHE:
+                return _EXPERT_NAMES_CACHE[key]
+    report = _report_via_parser(model_path)
+    if not report:
+        return ()
+    try:
+        names = tuple(
+            str(t["name"])
+            for t in report["tensorInfos"]
+            if len(t["dimensions"]) == _EXPERT_TENSOR_RANK and t["dimensions"][-1] == expert_count
+        )
+    except (KeyError, TypeError) as exc:
+        log.warning("gguf-parser returned an unreadable tensor table for %s: %s", model_path, exc)
+        return ()
+    if key is not None:
+        with _METADATA_CACHE_LOCK:
+            _EXPERT_NAMES_CACHE[key] = names
+    return names
 
 
 def _scalars(model_path: Path) -> dict[str, _Scalar]:

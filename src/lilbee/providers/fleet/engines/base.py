@@ -85,8 +85,7 @@ class LaunchRequest:
     batch_size: int | None = None
     ubatch_size: int | None = None
     no_mmap: bool = False
-    cpu_moe: bool = False
-    n_cpu_moe: int | None = None
+    expert_offload: tuple[str, ...] = ()
     moe_cache_mib: int | None = None
     cache_reuse: int | None = None
     memory_endpoint: bool = False

@@ -23,8 +23,8 @@ LOAD_AFFECTING_KEYS: frozenset[str] = frozenset(
         "num_ctx_max",
         "chat_n_ctx_target",
         "kv_cache_type",
-        # Baked into the llama-server argv (--n-gpu-layers, --cpu-moe, --n-cpu-moe,
-        # --flash-attn), so a change must re-plan the fleet.
+        # Baked into the llama-server argv (--n-gpu-layers, --override-tensor for the
+        # experts, --flash-attn), so a change must re-plan the fleet.
         "n_gpu_layers",
         "cpu_moe",
         "n_cpu_moe",

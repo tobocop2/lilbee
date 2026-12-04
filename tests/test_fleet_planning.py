@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import traceback
 from dataclasses import replace
@@ -817,6 +818,38 @@ def test_estimate_role_chat_footprint_sized_at_target_ctx(monkeypatch) -> None:
 
     planning_mod._estimate_role(WorkerRole.CHAT, "org/chat.gguf", engine=LLAMA)
     assert captured["ctx"] == 24576
+
+
+def test_estimate_role_sends_the_file_derived_expert_patterns_to_the_estimator(
+    monkeypatch, tmp_path
+) -> None:
+    from lilbee.providers.fleet.adapters import expert_offload_patterns
+
+    names = ("blk.0.moe_custom_experts.weight", "blk.1.moe_custom_experts.weight")
+    captured: dict[str, object] = {}
+
+    def _est(model_path, **kwargs) -> GgufVramEstimate:
+        captured.update(kwargs)
+        return GgufVramEstimate(vram_bytes=10**8, ram_bytes=0, unified_bytes=10**8)
+
+    model = tmp_path / "moe.gguf"
+    model.write_bytes(b"x" * 1000)
+    monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.engines.llama.read_gguf_metadata",
+        lambda _p: {"expert_count": "8"},
+    )
+    monkeypatch.setattr(
+        "lilbee.providers.gguf_meta.read_expert_tensor_names", lambda _p, _count: names
+    )
+    monkeypatch.setattr(cfg, "cpu_moe", True)
+    monkeypatch.setattr(cfg, "n_cpu_moe", None)
+    monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 16)
+    monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _est)
+    planning_mod._estimate_role(WorkerRole.CHAT, "ref", slots=1, engine=LLAMA)
+    expected = expert_offload_patterns(names, cpu_moe=True, n_cpu_moe=None)
+    assert expected
+    assert captured["expert_offload"] == expected
 
 
 def test_placement_estimate_ctx_non_chat_delegates_to_aux_role_ctx(monkeypatch) -> None:
@@ -2214,6 +2247,10 @@ class TestBuildFleetWiring:
             assert argv.count("--no-webui") == 1, role
 
     def _moe_launch(self, tmp_path, monkeypatch, **kwargs):
+        monkeypatch.setattr(
+            "lilbee.providers.gguf_meta.read_expert_tensor_names",
+            lambda _path, _count: ("blk.0.ffn_up_exps.weight",),
+        )
         monkeypatch.setattr(cfg, "cpu_moe", False)
         monkeypatch.setattr(cfg, "n_cpu_moe", kwargs.pop("n_cpu_moe", 4))
         monkeypatch.setattr(planning_mod, "usable_vram_fraction", lambda: 0.5)
@@ -2231,6 +2268,21 @@ class TestBuildFleetWiring:
         assert spare_mib == 6656
         assert launch.argv[launch.argv.index("--moe-cache-mib") + 1] == str(spare_mib)
         assert launch.est_vram_bytes == 4 * _GB + spare_mib * 1024**2
+
+    def test_the_launch_keeps_the_same_experts_in_system_memory_as_the_estimate(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from lilbee.providers.fleet.adapters import expert_offload_patterns, override_tensor_value
+
+        launch = self._moe_launch(tmp_path, monkeypatch)
+        names = ("blk.0.ffn_up_exps.weight",)
+        patterns = expert_offload_patterns(names, cpu_moe=False, n_cpu_moe=4)
+        assert patterns
+        assert launch.argv[launch.argv.index("--override-tensor") + 1] == override_tensor_value(
+            patterns
+        )
+        assert "--cpu-moe" not in launch.argv
+        assert "--n-cpu-moe" not in launch.argv
 
     def test_no_expert_cache_without_an_offload(self, tmp_path, monkeypatch) -> None:
         launch = self._moe_launch(tmp_path, monkeypatch, n_cpu_moe=None)
@@ -2268,13 +2320,17 @@ class TestBuildFleetWiring:
 
     @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK, WorkerRole.VISION])
     def test_only_chat_gets_an_expert_cache(self, tmp_path, monkeypatch, role) -> None:
+        monkeypatch.setattr(
+            "lilbee.providers.gguf_meta.read_expert_tensor_names",
+            lambda _path, _count: ("blk.0.ffn_up_exps.weight",),
+        )
         monkeypatch.setattr(cfg, "cpu_moe", False)
         monkeypatch.setattr(cfg, "n_cpu_moe", 4)
         monkeypatch.setattr(planning_mod, "usable_vram_fraction", lambda: 0.5)
         launch = self._launch_for_role(
             tmp_path, monkeypatch, role, meta={"expert_count": "8"}, est_vram_bytes=4 * _GB
         )
-        assert "--n-cpu-moe" in launch.argv
+        assert "--override-tensor" in launch.argv
         assert "--moe-cache-mib" not in launch.argv
 
     def test_a_shared_memory_card_without_a_budget_keeps_the_engine_micro_batch(
@@ -4864,12 +4920,13 @@ class TestMoeCacheSizing:
         monkeypatch.setattr(planning_mod, "usable_vram_fraction", lambda: 1.0)
 
     def test_spare_is_the_card_less_the_estimate_the_other_roles_and_the_margin(self) -> None:
-        request = _moe_request(n_cpu_moe=3)
+        request = _moe_request(expert_offload=("exps_a",))
         mib = planning_mod._moe_cache_mib(request, self._CARD, 10 * _GB, 2 * _GB)
         assert mib == (20 - 10 - 2 - 1) * 1024
 
     def test_a_cpu_moe_launch_gets_the_cache_too(self) -> None:
-        mib = planning_mod._moe_cache_mib(_moe_request(cpu_moe=True), self._CARD, 10 * _GB, 0)
+        request = _moe_request(expert_offload=("exps_a",))
+        mib = planning_mod._moe_cache_mib(request, self._CARD, 10 * _GB, 0)
         assert mib == (20 - 10 - 1) * 1024
 
     def test_no_cache_without_an_offload(self) -> None:
@@ -4877,22 +4934,23 @@ class TestMoeCacheSizing:
 
     @pytest.mark.parametrize("estimate", [None, 0])
     def test_no_cache_without_a_real_estimate(self, estimate) -> None:
-        request = _moe_request(n_cpu_moe=3)
+        request = _moe_request(expert_offload=("exps_a",))
         assert planning_mod._moe_cache_mib(request, self._CARD, estimate, 0) is None
 
     def test_no_cache_when_no_layer_is_on_the_card(self) -> None:
-        request = _moe_request(n_cpu_moe=3, n_gpu_layers=0)
+        request = _moe_request(expert_offload=("exps_a",), n_gpu_layers=0)
         assert planning_mod._moe_cache_mib(request, self._CARD, 10 * _GB, 0) is None
 
     def test_no_cache_without_a_single_card(self) -> None:
-        assert planning_mod._moe_cache_mib(_moe_request(n_cpu_moe=3), None, 10 * _GB, 0) is None
+        request = _moe_request(expert_offload=("exps_a",))
+        assert planning_mod._moe_cache_mib(request, None, 10 * _GB, 0) is None
 
     def test_no_cache_on_a_cpu_target(self) -> None:
-        request = _moe_request(n_cpu_moe=3, target=RoleTarget.CPU)
+        request = _moe_request(expert_offload=("exps_a",), target=RoleTarget.CPU)
         assert planning_mod._moe_cache_mib(request, self._CARD, 10 * _GB, 0) is None
 
     def test_no_cache_when_less_than_a_mebibyte_is_spare(self) -> None:
-        request = _moe_request(n_cpu_moe=3)
+        request = _moe_request(expert_offload=("exps_a",))
         assert planning_mod._moe_cache_mib(request, self._CARD, 19 * _GB, 0) is None
         assert planning_mod._moe_cache_mib(request, self._CARD, 19 * _GB - 1024, 0) is None
 
@@ -4943,7 +5001,7 @@ def test_oversize_model_is_still_refused_without_expert_offload(monkeypatch) -> 
 
 
 def test_zero_n_cpu_moe_is_not_effective_offload(monkeypatch) -> None:
-    # n_cpu_moe <= 0 would emit a no-op --n-cpu-moe 0; treat it as no offload, so
+    # n_cpu_moe <= 0 moves nothing; treat it as no offload, so
     # a dense OR sparse model over VRAM is still refused rather than silently OOM.
     monkeypatch.setattr(cfg, "cpu_moe", False)
     monkeypatch.setattr(cfg, "n_cpu_moe", 0)
@@ -5035,21 +5093,168 @@ def test_estimator_argv_charges_offloaded_experts_to_cpu(monkeypatch) -> None:
     assert value == r"blk\.0\.ffn_x=CPU,blk\.1\.ffn_x=CPU"
 
 
-def test_estimate_offload_matches_what_the_launch_offloads(monkeypatch, tmp_path: Path) -> None:
-    # The estimate and the launch must move the same tensors or the planner's
-    # budget describes a configuration that never runs.
+def test_estimator_argv_keeps_the_rest_of_the_command_after_the_override(monkeypatch) -> None:
+    from lilbee.providers.fleet import vram as vram_mod
+
+    monkeypatch.setattr(vram_mod, "resolve_gguf_parser", lambda: Path("/fake/gguf-parser"))
+    argv = vram_mod.estimator_argv(
+        "/m/m.gguf",
+        ctx=4096,
+        slots=1,
+        gpu_layers=-1,
+        flash_attn=True,
+        kv_cache_type="q8_0",
+        mmproj="/m/proj.gguf",
+        tensor_split=(),
+        batch_size=None,
+        expert_offload=(r"blk\.0\.ffn_x",),
+    )
+    at = argv.index("--override-tensor")
+    assert argv[0] == "/fake/gguf-parser"
+    assert argv[argv.index("--path") + 1] == "/m/m.gguf"
+    assert argv[argv.index("--ctx-size") + 1] == "4096"
+    assert argv[at:] == [
+        "--override-tensor",
+        r"blk\.0\.ffn_x=CPU",
+        vram_mod._FLAG_MMPROJ,
+        "/m/proj.gguf",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"), [("1", True), ("8", True), ("0", False), ("junk", False), (None, False)]
+)
+def test_a_model_is_moe_when_the_file_declares_at_least_one_expert(count, expected) -> None:
+    assert planning_mod._is_moe({} if count is None else {"expert_count": count}) is expected
+    assert planning_mod._is_moe(None) is False
+
+
+_PROBE_EXPERTS = ("blk.0.moe_custom_experts.weight", "blk.1.moe_custom_experts.weight")
+
+
+def _probe_expert_sites(monkeypatch, tmp_path: Path, *, devices: int) -> dict[str, object]:
+    """Launch a chat on *devices* cards and record the experts each estimate site is given."""
+    from lilbee.providers.fleet.adapters import expert_offload_patterns
+
+    model = tmp_path / "moe.gguf"
+    model.write_bytes(GGUF_MAGIC + b"x" * 2048)
+    monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.engines.llama.read_gguf_metadata",
+        lambda p: {"expert_count": "8"} if p == model else {},
+    )
+    monkeypatch.setattr(
+        "lilbee.providers.gguf_meta.read_expert_tensor_names",
+        lambda p, _count: _PROBE_EXPERTS if p == model else (),
+    )
+    monkeypatch.setattr(cfg, "num_ctx", None)
+    monkeypatch.setattr(cfg, "cpu_moe", True)
+    monkeypatch.setattr(cfg, "n_cpu_moe", None)
+    seen: dict[str, object] = {
+        "expected": expert_offload_patterns(_PROBE_EXPERTS, cpu_moe=True, n_cpu_moe=None)
+    }
+
+    def _fit(_model_path, *, expert_offload, **_k) -> int:
+        seen["fit"] = expert_offload
+        return 4096
+
+    def _reserve(_engine, request, *, unified) -> int:
+        seen["reserve"] = request.expert_offload
+        return 4 * _GB
+
+    def _held(_engine, request, *, one_pool, weights_bytes) -> tuple[int, int]:
+        seen["held"] = request.expert_offload
+        return 0, 0
+
+    monkeypatch.setattr("lilbee.providers.fleet.ctx.fit_split_ctx", _fit)
+    monkeypatch.setattr(planning_mod, "_declared_reserve", _reserve)
+    monkeypatch.setattr(planning_mod, "_held_host_memory", _held)
+    cards = {i: FleetDevice("CUDA", i, "gpu", 80 * _GB, 70 * _GB) for i in range(devices)}
+    plan = InstancePlan(
+        role=WorkerRole.CHAT,
+        devices=tuple(cards),
+        tensor_split=(1,) * devices if devices > 1 else (),
+    )
+    planning_mod._launch_for(plan, "ref", cards, engine=LLAMA)
+    return seen
+
+
+def test_the_split_chat_ctx_fit_sees_the_experts_the_file_declares(monkeypatch, tmp_path) -> None:
+    seen = _probe_expert_sites(monkeypatch, tmp_path, devices=2)
+    assert seen["expected"]
+    assert seen["fit"] == seen["expected"]
+
+
+def test_the_declared_reserve_estimate_sees_the_experts_the_file_declares(
+    monkeypatch, tmp_path
+) -> None:
+    seen = _probe_expert_sites(monkeypatch, tmp_path, devices=1)
+    assert seen["reserve"] == seen["expected"]
+
+
+def test_the_held_host_memory_estimate_sees_the_experts_the_file_declares(
+    monkeypatch, tmp_path
+) -> None:
+    seen = _probe_expert_sites(monkeypatch, tmp_path, devices=2)
+    assert seen["held"] == seen["expected"]
+
+
+def test_estimate_offload_charges_the_tensors_the_file_marks_as_experts(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # The estimate moves the tensors the file declares as routed experts,
+    # whatever their names are, and leaves the shared expert and the router on the GPU.
+    import json
+
     model = tmp_path / "moe.gguf"
     model.write_bytes(GGUF_MAGIC + b"x" * 64)
     monkeypatch.setattr(
         "lilbee.providers.fleet.engines.llama.read_gguf_metadata",
-        lambda _p: {"expert_count": "128"},
+        lambda _p: {"expert_count": "4"},
+    )
+
+    def tensor(name: str, *dims: int) -> dict[str, object]:
+        return {"name": name, "nDimensions": len(dims), "dimensions": list(dims), "type": 0}
+
+    tensors = [
+        tensor("blk.0.ffn_up_exps.weight", 8, 6, 4),
+        tensor("blk.0.moe_custom_experts.weight", 8, 3, 4),
+        tensor("blk.0.ffn_up_shexp.weight", 8, 6),
+        tensor("blk.0.ffn_gate_inp.weight", 8, 4),
+    ]
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.binary.resolve_gguf_parser", lambda: Path("/fake/gguf-parser")
+    )
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.proc.run_bounded",
+        lambda *_a, **_k: (json.dumps({"header": {"metadataKV": []}, "tensorInfos": tensors}), 0),
     )
     monkeypatch.setattr(cfg, "cpu_moe", True)
     monkeypatch.setattr(cfg, "n_cpu_moe", None)
-    from lilbee.providers.fleet.adapters import expert_offload_patterns
+    patterns = planning_mod._role_expert_offload(model, engine=LLAMA)
+    charged = {t["name"] for t in tensors if any(re.search(p, str(t["name"])) for p in patterns)}
+    assert charged == {"blk.0.ffn_up_exps.weight", "blk.0.moe_custom_experts.weight"}
 
-    launched = expert_offload_patterns(cpu_moe=True, n_cpu_moe=None)
-    assert planning_mod._role_expert_offload(model, engine=LLAMA) == launched
+
+def test_estimate_offload_for_a_layer_count_stops_at_that_block(
+    monkeypatch, tmp_path: Path
+) -> None:
+    model = tmp_path / "moe.gguf"
+    model.write_bytes(GGUF_MAGIC + b"x" * 64)
+    monkeypatch.setattr(
+        "lilbee.providers.fleet.engines.llama.read_gguf_metadata",
+        lambda _p: {"expert_count": "4"},
+    )
+    monkeypatch.setattr(
+        "lilbee.providers.gguf_meta.read_expert_tensor_names",
+        lambda _p, _n: ("blk.0.a_exps.weight", "blk.1.a_exps.weight", "blk.2.a_exps.weight"),
+    )
+    monkeypatch.setattr(cfg, "cpu_moe", False)
+    monkeypatch.setattr(cfg, "n_cpu_moe", 2)
+    assert planning_mod._role_expert_offload(model, engine=LLAMA) == (
+        r"^blk\.0\.(?:a_exps\.weight)$",
+        r"^blk\.1\.(?:a_exps\.weight)$",
+    )
 
 
 def test_estimate_offloads_nothing_for_a_dense_model(monkeypatch, tmp_path: Path) -> None:
@@ -6822,7 +7027,8 @@ def test_the_moe_cache_is_set_when_exactly_one_mebibyte_is_spare(monkeypatch) ->
     card = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 20 * _GB)
     # 20 GiB less 19 GiB less the 1 GiB margin, plus the 1 MiB back.
     estimate = 19 * _GB - 1024 * 1024
-    assert planning_mod._moe_cache_mib(_moe_request(n_cpu_moe=3), card, estimate, 0) == 1
+    request = _moe_request(expert_offload=("exps_a",))
+    assert planning_mod._moe_cache_mib(request, card, estimate, 0) == 1
 
 
 class TestChatProjector:

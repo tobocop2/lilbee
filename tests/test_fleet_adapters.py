@@ -21,6 +21,7 @@ from lilbee.providers.fleet.adapters import (
     build_server_argv,
     embed_spec,
     expert_offload_patterns,
+    override_tensor_value,
     rerank_spec,
     resolve_rerank_mode,
 )
@@ -472,24 +473,40 @@ def _chat_argv(**kwargs) -> list[str]:
 
 def test_build_argv_has_no_expert_offload_by_default() -> None:
     argv = _chat_argv()
+    assert "--override-tensor" not in argv
+
+
+def test_build_argv_keeps_the_offloaded_experts_in_system_memory() -> None:
+    patterns = expert_offload_patterns(_EXPERT_TENSORS, cpu_moe=True, n_cpu_moe=None)
+    argv = _chat_argv(expert_offload=patterns)
+    assert argv[argv.index("--override-tensor") + 1] == override_tensor_value(patterns)
     assert "--cpu-moe" not in argv
     assert "--n-cpu-moe" not in argv
 
 
-def test_build_argv_offloads_every_expert_when_asked() -> None:
-    assert "--cpu-moe" in _chat_argv(cpu_moe=True)
+def test_build_argv_and_the_estimator_name_the_same_tensors(monkeypatch) -> None:
+    from lilbee.providers.fleet import vram as vram_mod
 
-
-def test_build_argv_offloads_a_layer_count_when_asked() -> None:
-    argv = _chat_argv(n_cpu_moe=24)
-    assert argv[argv.index("--n-cpu-moe") + 1] == "24"
-
-
-def test_build_argv_layer_count_wins_over_offload_everything() -> None:
-    # The pair would offload the same tensors twice.
-    argv = _chat_argv(cpu_moe=True, n_cpu_moe=8)
-    assert "--cpu-moe" not in argv
-    assert argv[argv.index("--n-cpu-moe") + 1] == "8"
+    monkeypatch.setattr(vram_mod, "resolve_gguf_parser", lambda: Path("/fake/gguf-parser"))
+    patterns = expert_offload_patterns(_EXPERT_TENSORS, cpu_moe=False, n_cpu_moe=2)
+    launch = _chat_argv(expert_offload=patterns)
+    estimate = vram_mod.estimator_argv(
+        "/m/m.gguf",
+        ctx=4096,
+        slots=1,
+        gpu_layers=-1,
+        flash_attn=True,
+        kv_cache_type="q8_0",
+        mmproj=None,
+        tensor_split=(),
+        batch_size=None,
+        expert_offload=patterns,
+    )
+    assert patterns
+    assert (
+        launch[launch.index("--override-tensor") + 1]
+        == estimate[estimate.index("--override-tensor") + 1]
+    )
 
 
 def test_build_argv_sends_one_fit_target_per_device_in_mib() -> None:
@@ -517,36 +534,94 @@ def test_build_argv_keeps_per_slot_kv_by_default() -> None:
     assert "--kv-unified-per-slot" not in argv
 
 
+_EXPERT_TENSORS = (
+    "blk.0.ffn_up_exps.weight",
+    "blk.0.moe_custom_experts.weight",
+    "blk.1.ffn_up_exps.weight",
+    "blk.2.ffn_up_exps.weight",
+    "blk.2.ffn_down_exps.weight",
+    "expert_bank.weight",
+)
+
+
+def _selected(patterns: tuple[str, ...], names: tuple[str, ...]) -> set[str]:
+    return {n for n in names if any(re.search(p, n) for p in patterns)}
+
+
 def test_expert_offload_patterns_empty_when_not_configured() -> None:
-    assert expert_offload_patterns(cpu_moe=False, n_cpu_moe=None) == ()
+    assert expert_offload_patterns(_EXPERT_TENSORS, cpu_moe=False, n_cpu_moe=None) == ()
 
 
-def test_expert_offload_patterns_blanket_for_offload_everything() -> None:
-    # One pattern covering every block, matching llama.cpp's --cpu-moe.
-    patterns = expert_offload_patterns(cpu_moe=True, n_cpu_moe=None)
-    assert patterns == (r"\.ffn_(up|down|gate|gate_up)_(ch|)exps",)
+def test_expert_offload_patterns_blanket_covers_exactly_the_declared_tensors() -> None:
+    patterns = expert_offload_patterns(_EXPERT_TENSORS, cpu_moe=True, n_cpu_moe=None)
+    other = ("blk.0.ffn_up_shexp.weight", "blk.0.ffn_gate_inp.weight", "blk.10.expert_bank.weight")
+    assert _selected(patterns, _EXPERT_TENSORS + other) == set(_EXPERT_TENSORS)
+
+
+def test_expert_offload_patterns_blanket_matches_only_the_blocks_that_declare_a_tensor() -> None:
+    # The same suffix is a routed expert in block 0 and another tensor in block 1.
+    experts = ("blk.0.ffn_up_exps.weight", "blk.1.ffn_down_exps.weight")
+    elsewhere = ("blk.1.ffn_up_exps.weight", "blk.0.ffn_down_exps.weight")
+    patterns = expert_offload_patterns(experts, cpu_moe=True, n_cpu_moe=None)
+    assert _selected(patterns, experts + elsewhere) == set(experts)
+
+
+def test_expert_offload_patterns_match_whole_names_only() -> None:
+    # A longer name that contains an expert name is another tensor and stays put.
+    experts = ("blk.0.ffn_up_exps.weight", "expert_bank.weight")
+    longer = (
+        "blk.0.ffn_up_exps.weight.bias",
+        "pre.blk.0.ffn_up_exps.weight",
+        "expert_bank.weight.scale",
+        "x.expert_bank.weight",
+    )
+    for kwargs in ({"cpu_moe": True, "n_cpu_moe": None}, {"cpu_moe": False, "n_cpu_moe": 1}):
+        patterns = expert_offload_patterns(experts, **kwargs)
+        assert _selected(patterns, experts + longer) <= set(experts)
+        assert "blk.0.ffn_up_exps.weight" in _selected(patterns, experts + longer)
+
+
+def test_expert_offload_patterns_blanket_groups_blocks_with_the_same_tensors() -> None:
+    names = tuple(f"blk.{b}.ffn_up_exps.weight" for b in range(40))
+    patterns = expert_offload_patterns(names, cpu_moe=True, n_cpu_moe=None)
+    assert len(patterns) == 1
+    assert _selected(patterns, (*names, "blk.40.ffn_up_exps.weight")) == set(names)
+
+
+def test_expert_offload_patterns_blanket_without_block_tensors() -> None:
+    patterns = expert_offload_patterns(("expert_bank.weight",), cpu_moe=True, n_cpu_moe=None)
+    assert patterns == (r"^expert_bank\.weight$",)
 
 
 def test_expert_offload_patterns_are_per_block_for_a_layer_count() -> None:
-    # llama.cpp expands --n-cpu-moe N into one pattern per block below N.
-    patterns = expert_offload_patterns(cpu_moe=False, n_cpu_moe=3)
-    assert patterns == (
-        r"blk\.0\.ffn_(up|down|gate|gate_up)_(ch|)exps",
-        r"blk\.1\.ffn_(up|down|gate|gate_up)_(ch|)exps",
-        r"blk\.2\.ffn_(up|down|gate|gate_up)_(ch|)exps",
-    )
+    patterns = expert_offload_patterns(_EXPERT_TENSORS, cpu_moe=False, n_cpu_moe=2)
+    assert len(patterns) == 2
+    assert _selected(patterns[:1], _EXPERT_TENSORS) == {
+        "blk.0.ffn_up_exps.weight",
+        "blk.0.moe_custom_experts.weight",
+    }
+    assert _selected(patterns[1:], _EXPERT_TENSORS) == {"blk.1.ffn_up_exps.weight"}
+
+
+def test_expert_offload_patterns_layer_count_skips_blocks_without_experts() -> None:
+    patterns = expert_offload_patterns(("blk.3.ffn_up_exps.weight",), cpu_moe=False, n_cpu_moe=9)
+    assert patterns == (r"^blk\.3\.(?:ffn_up_exps\.weight)$",)
 
 
 def test_expert_offload_patterns_layer_count_wins() -> None:
-    assert expert_offload_patterns(cpu_moe=True, n_cpu_moe=1) == (
-        r"blk\.0\.ffn_(up|down|gate|gate_up)_(ch|)exps",
-    )
+    patterns = expert_offload_patterns(_EXPERT_TENSORS, cpu_moe=True, n_cpu_moe=1)
+    assert _selected(patterns, _EXPERT_TENSORS) == {
+        "blk.0.ffn_up_exps.weight",
+        "blk.0.moe_custom_experts.weight",
+    }
 
 
 def test_expert_offload_patterns_compile_as_regexes() -> None:
-    # gguf-parser compiles these with Go's RE2 and llama.cpp with std::regex;
-    # a pattern that only parses in Python would break both.
-    for pattern in expert_offload_patterns(cpu_moe=False, n_cpu_moe=2):
+    # gguf-parser compiles these with Go's RE2; a pattern that only parses in
+    # Python would break it.
+    patterns = expert_offload_patterns(_EXPERT_TENSORS, cpu_moe=False, n_cpu_moe=3)
+    assert patterns
+    for pattern in patterns:
         re.compile(pattern)
 
 
@@ -569,9 +644,7 @@ def _help_listing(flags, *, indent: str = "") -> str:
     return "\n".join(f"{indent}{flag} X    what it does" for flag in flags) + "\n"
 
 
-def _every_optional_flag_argv(
-    monkeypatch, help_text: str | None, *, cpu_moe_only: bool = False
-) -> list[str]:
+def _every_optional_flag_argv(monkeypatch, help_text: str | None) -> list[str]:
     """A chat argv that carries every optional flag, built against a binary printing *help_text*."""
 
     def _run(*_a, **_k):
@@ -600,8 +673,7 @@ def _every_optional_flag_argv(
         flash_attn="on",
         cache_type="q8_0",
         batch_size=512,
-        cpu_moe=cpu_moe_only,
-        n_cpu_moe=None if cpu_moe_only else 3,
+        expert_offload=("exps_a",),
         kv_unified_per_slot=4096,
         cache_ram_mib=1024,
         ctx_checkpoints=4,
@@ -630,17 +702,8 @@ _FULL_ARGV = _argv(
     "-1 --parallel 1 --cont-batching --ctx-size 4096 --threads 4 --flash-attn on "
     "--cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 --ubatch-size 512 "
     "--mmproj /models/mmproj.gguf --device CUDA0,CUDA1 --tensor-split 1,1 "
-    "--n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+    "--override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
     "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
-    "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
-)
-_FULL_ARGV_CPU_MOE = _argv(
-    "/bin/llama-server --model /models/chat.gguf --host 127.0.0.1 --n-gpu-layers "
-    "-1 --parallel 1 --cont-batching --ctx-size 4096 --threads 4 --flash-attn on "
-    "--cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 --ubatch-size 512 "
-    "--mmproj /models/mmproj.gguf --device CUDA0,CUDA1 --tensor-split 1,1 "
-    "--cpu-moe --kv-unified --kv-unified-per-slot 4096 --ctx-checkpoints 4 "
-    "--cache-ram 1024 --no-context-shift --jinja "
     "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
 )
 _ARGV_WITHOUT = {
@@ -649,7 +712,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 "
         "--ubatch-size 512 --mmproj /models/mmproj.gguf --tensor-split 1,1 "
-        "--n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
         "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
@@ -658,7 +721,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 "
         "--ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
         "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
@@ -667,7 +730,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 --ubatch-size "
         "512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 --tensor-split 1,1 "
-        "--n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
         "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
@@ -676,7 +739,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-v q8_0 --batch-size 512 --ubatch-size 512 "
         "--mmproj /models/mmproj.gguf --device CUDA0,CUDA1 --tensor-split 1,1 "
-        "--n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
         "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
@@ -685,7 +748,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --batch-size 512 --ubatch-size 512 "
         "--mmproj /models/mmproj.gguf --device CUDA0,CUDA1 --tensor-split 1,1 "
-        "--n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
         "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
@@ -694,7 +757,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --ubatch-size "
         "512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 --tensor-split 1,1 "
-        "--n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
         "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
@@ -703,7 +766,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 --tensor-split 1,1 "
-        "--n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
         "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
@@ -712,20 +775,11 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --ubatch-size 512 --device CUDA0,CUDA1 --tensor-split 1,1 "
-        "--n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
         "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
-    "--n-cpu-moe": _argv(
-        "/bin/llama-server --model /models/chat.gguf --host 127.0.0.1 "
-        "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
-        "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
-        "512 --ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --kv-unified --kv-unified-per-slot 4096 "
-        "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift --jinja "
-        "--reasoning-format deepseek --no-prefill-assistant --pooling rank"
-    ),
-    "--cpu-moe": _argv(
+    "--override-tensor": _argv(
         "/bin/llama-server --model /models/chat.gguf --host 127.0.0.1 "
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
@@ -739,7 +793,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 "
         "--flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 "
         "--ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--tensor-split 1,1 --override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 "
         "--no-context-shift --jinja --reasoning-format deepseek --no-prefill-assistant --pooling "
         "rank"
@@ -749,7 +803,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--tensor-split 1,1 --override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 "
         "--no-context-shift --reasoning-format deepseek --no-prefill-assistant "
         "--pooling rank"
@@ -759,7 +813,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--tensor-split 1,1 --override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 "
         "--no-context-shift --jinja --no-prefill-assistant --pooling rank"
     ),
@@ -768,7 +822,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--tensor-split 1,1 --override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 "
         "--no-context-shift --jinja --reasoning-format deepseek --pooling rank"
     ),
@@ -777,7 +831,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--tensor-split 1,1 --override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 "
         "--no-context-shift --jinja --reasoning-format deepseek --no-prefill-assistant"
     ),
@@ -786,8 +840,8 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --n-cpu-moe 3 --kv-unified-per-slot 4096 --ctx-checkpoints 4 "
-        "--cache-ram 1024 --no-context-shift "
+        "--tensor-split 1,1 --override-tensor exps_a=CPU --kv-unified-per-slot 4096 "
+        "--ctx-checkpoints 4 --cache-ram 1024 --no-context-shift "
         "--jinja --reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
     "--no-context-shift": _argv(
@@ -795,7 +849,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--tensor-split 1,1 --override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --cache-ram 1024 "
         "--jinja --reasoning-format deepseek --no-prefill-assistant --pooling rank"
     ),
@@ -804,7 +858,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--tensor-split 1,1 --override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--cache-ram 1024 --no-context-shift --jinja --reasoning-format deepseek "
         "--no-prefill-assistant --pooling rank"
     ),
@@ -813,7 +867,7 @@ _ARGV_WITHOUT = {
         "--n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 4096 --threads "
         "4 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --batch-size "
         "512 --ubatch-size 512 --mmproj /models/mmproj.gguf --device CUDA0,CUDA1 "
-        "--tensor-split 1,1 --n-cpu-moe 3 --kv-unified --kv-unified-per-slot 4096 "
+        "--tensor-split 1,1 --override-tensor exps_a=CPU --kv-unified --kv-unified-per-slot 4096 "
         "--ctx-checkpoints 4 --no-context-shift --jinja --reasoning-format deepseek "
         "--no-prefill-assistant --pooling rank"
     ),
@@ -841,11 +895,10 @@ _ARGV_WITHOUT["--sse-ping-interval"] = _FULL_ARGV + _tail()
 for _flag in _TAILS:
     _ARGV_WITHOUT[_flag] = _FULL_ARGV + _PING + _tail(_flag)
 _FULL_ARGV = _FULL_ARGV + _PING + _tail()
-_FULL_ARGV_CPU_MOE = _FULL_ARGV_CPU_MOE + _PING + _tail()
 
 
-def test_the_optional_flag_table_holds_23_flags() -> None:
-    assert len(_OPTIONAL) == 23
+def test_the_optional_flag_table_holds_22_flags() -> None:
+    assert len(_OPTIONAL) == 22
 
 
 def test_the_stream_heartbeat_is_written_every_thirty_seconds_when_the_help_lists_it(
@@ -893,20 +946,15 @@ def test_the_literal_argv_table_names_every_optional_flag() -> None:
 def test_a_build_that_lists_every_flag_gets_the_literal_full_argv(monkeypatch) -> None:
     listed = _help_listing(_OPTIONAL + _ALWAYS_WRITTEN)
     assert _every_optional_flag_argv(monkeypatch, listed) == _FULL_ARGV
-    cpu_moe = _every_optional_flag_argv(monkeypatch, listed, cpu_moe_only=True)
-    assert cpu_moe == _FULL_ARGV_CPU_MOE
 
 
 @pytest.mark.parametrize("flag", _OPTIONAL)
 def test_a_flag_the_build_does_not_list_is_dropped_with_its_value(
     monkeypatch, caplog, flag: str
 ) -> None:
-    cpu_moe_only = flag == "--cpu-moe"
     listed = [f for f in _OPTIONAL + _ALWAYS_WRITTEN if f != flag]
     with caplog.at_level("WARNING"):
-        argv = _every_optional_flag_argv(
-            monkeypatch, _help_listing(listed), cpu_moe_only=cpu_moe_only
-        )
+        argv = _every_optional_flag_argv(monkeypatch, _help_listing(listed))
     assert argv == _ARGV_WITHOUT[flag]
     lines = [r.getMessage() for r in caplog.records if f"list {flag};" in r.getMessage()]
     assert len(lines) == 1
@@ -1033,12 +1081,10 @@ def test_other_loads_still_start_on_a_build_that_lists_no_pooling_flag(monkeypat
 
 
 def test_build_argv_sends_the_expert_cache_only_with_an_expert_offload() -> None:
-    offloaded = _chat_argv(n_cpu_moe=24, moe_cache_mib=2048)
+    offloaded = _chat_argv(expert_offload=("exps_a",), moe_cache_mib=2048)
     assert offloaded[offloaded.index("--moe-cache-mib") + 1] == "2048"
-    blanket = _chat_argv(cpu_moe=True, moe_cache_mib=512)
-    assert blanket[blanket.index("--moe-cache-mib") + 1] == "512"
     assert "--moe-cache-mib" not in _chat_argv(moe_cache_mib=2048)
-    assert "--moe-cache-mib" not in _chat_argv(n_cpu_moe=24)
+    assert "--moe-cache-mib" not in _chat_argv(expert_offload=("exps_a",))
 
 
 def test_build_argv_sends_the_prompt_reuse_chunk_when_given() -> None:

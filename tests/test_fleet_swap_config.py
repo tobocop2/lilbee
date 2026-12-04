@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import shlex
 
 import pytest
 
 from lilbee.providers.fleet import swap_config as swap_config_mod
+from lilbee.providers.fleet.adapters import expert_offload_patterns, override_tensor_value
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.swap_config import build_swap_config
 from lilbee.providers.roles import WorkerRole
@@ -513,3 +515,45 @@ def test_every_model_carries_the_same_fixed_concurrency_limit(role: WorkerRole, 
 
 def test_the_config_reads_no_ingest_pool_size() -> None:
     assert not hasattr(swap_config_mod, "max_workers")
+
+
+_REAL_EXPERTS = (
+    "blk.0.ffn_up_exps.weight",
+    "blk.0.ffn_down_exps.weight",
+    "blk.1.ffn_up_exps.weight",
+    "blk.1.moe_custom_experts.weight",
+    "expert_bank.weight",
+)
+
+
+class TestOverrideTensorThroughTheCommandLine:
+    """A generated expert pattern reaches the engine unchanged."""
+
+    @staticmethod
+    def _value(**kwargs) -> str:
+        return override_tensor_value(expert_offload_patterns(_REAL_EXPERTS, **kwargs))
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{"cpu_moe": True, "n_cpu_moe": None}, {"cpu_moe": False, "n_cpu_moe": 2}],
+    )
+    def test_the_posix_command_splits_back_to_the_same_argument(self, monkeypatch, kwargs) -> None:
+        monkeypatch.setattr(swap_config_mod.sys, "platform", "linux")
+        value = self._value(**kwargs)
+        assert "\\." in value and "(?:" in value and "$=CPU" in value
+        argv = ["/bin/llama-server", "--override-tensor", value]
+        cmd = _config([_launch(WorkerRole.CHAT, argv)])["models"][_mid(WorkerRole.CHAT)]["cmd"]
+        assert shlex.split(cmd)[:3] == argv
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{"cpu_moe": True, "n_cpu_moe": None}, {"cpu_moe": False, "n_cpu_moe": 2}],
+    )
+    def test_the_windows_command_carries_the_argument_unquoted_and_unchanged(
+        self, monkeypatch, kwargs
+    ) -> None:
+        monkeypatch.setattr(swap_config_mod.sys, "platform", "win32")
+        value = self._value(**kwargs)
+        argv = ["llama-server.exe", "--override-tensor", value]
+        cmd = _config([_launch(WorkerRole.CHAT, argv)])["models"][_mid(WorkerRole.CHAT)]["cmd"]
+        assert f"--override-tensor {value} " in f"{cmd} "

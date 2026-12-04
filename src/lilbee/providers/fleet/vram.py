@@ -15,7 +15,12 @@ from pathlib import Path
 
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.adapters import FLAG_BATCH_SIZE, FLAG_UBATCH_SIZE
+from lilbee.providers.fleet.adapters import (
+    FLAG_BATCH_SIZE,
+    FLAG_OVERRIDE_TENSOR,
+    FLAG_UBATCH_SIZE,
+    override_tensor_value,
+)
 from lilbee.providers.fleet.binary import resolve_gguf_parser
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.gguf_meta import starts_with_gguf_magic
@@ -37,8 +42,6 @@ _FLAG_TENSOR_SPLIT = "--tensor-split"
 _FLAG_SPLIT_MODE = "--split-mode"
 _SPLIT_MODE_LAYER = "layer"
 _FLAG_JSON = "--json"
-_FLAG_OVERRIDE_TENSOR = "--override-tensor"
-_BUFFER_TYPE_CPU = "CPU"
 _FLAG_RAW = "--raw"
 
 # The raw header lists each tensor with its ggml type id and shape. The llama.cpp CPU
@@ -365,10 +368,7 @@ def estimator_argv(
         # Without these the estimate charges the GPU for experts the launch keeps
         # in system memory, and the planner sizes slots against a footprint that
         # never materializes.
-        argv += [
-            _FLAG_OVERRIDE_TENSOR,
-            ",".join(f"{pattern}={_BUFFER_TYPE_CPU}" for pattern in expert_offload),
-        ]
+        argv += [FLAG_OVERRIDE_TENSOR, override_tensor_value(expert_offload)]
     if mmproj is not None:
         argv += [_FLAG_MMPROJ, mmproj]
     return argv
