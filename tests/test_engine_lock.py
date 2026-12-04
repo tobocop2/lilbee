@@ -1,13 +1,18 @@
 """The engine's cross-process lifecycle primitives: dirs, build lock, user locks."""
 
+import hashlib
 import os
+import re
+import socket
 import subprocess
 import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
 
+from lilbee.runtime import engine_lock
 from lilbee.runtime.engine_lock import (
     build_lock,
     hold_user_lock,
@@ -17,7 +22,99 @@ from lilbee.runtime.engine_lock import (
     reaper_running,
     try_hold_reaper_lock,
 )
+from lilbee.runtime.shard_process import shard_process
 from tests._prior_run import request_keep_warm_in_prior_run
+
+
+@pytest.fixture(autouse=True)
+def _linux_host_name(monkeypatch: pytest.MonkeyPatch):
+    """Read the host name from the socket, and read the Mac name afresh in each test."""
+    monkeypatch.setattr(engine_lock, "sys", types.SimpleNamespace(platform="linux"))
+    engine_lock._mac_host_name.cache_clear()
+    yield
+    engine_lock._mac_host_name.cache_clear()
+
+
+class TestMacHostName:
+    @pytest.fixture(autouse=True)
+    def _on_a_mac(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(engine_lock, "sys", types.SimpleNamespace(platform="darwin"))
+        monkeypatch.delenv("LILBEE_ENGINE_DIR", raising=False)
+        monkeypatch.setattr(socket, "gethostname", lambda: "net-name.local")
+
+    def test_the_name_the_user_set_is_the_key(self, monkeypatch: pytest.MonkeyPatch):
+        asked: list[list[str]] = []
+
+        def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            asked.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="My-Mac\n", stderr="")
+
+        monkeypatch.setattr(engine_lock.subprocess, "run", run)
+        assert machine_engine_dir().name.startswith("My-Mac-")
+        assert asked[0][1:] == ["--get", "LocalHostName"]
+
+    def test_the_name_is_read_once_per_process(self, monkeypatch: pytest.MonkeyPatch):
+        calls: list[int] = []
+
+        def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(1)
+            return subprocess.CompletedProcess(argv, 0, stdout="My-Mac\n", stderr="")
+
+        monkeypatch.setattr(engine_lock.subprocess, "run", run)
+        assert machine_engine_dir() == machine_engine_dir()
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            OSError("no scutil"),
+            subprocess.CalledProcessError(1, "scutil"),
+            subprocess.TimeoutExpired("scutil", 5),
+        ],
+    )
+    def test_a_failed_read_falls_back_to_the_socket_name(
+        self, monkeypatch: pytest.MonkeyPatch, failure: Exception
+    ):
+        def run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise failure
+
+        monkeypatch.setattr(engine_lock.subprocess, "run", run)
+        assert machine_engine_dir().name.startswith("net-name.local-")
+
+    def test_a_nonzero_exit_with_a_name_falls_back_to_the_socket_name(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            done = subprocess.CompletedProcess(argv, 1, stdout="Bogus\n", stderr="")
+            if kwargs.get("check"):
+                done.check_returncode()
+            return done
+
+        monkeypatch.setattr(engine_lock.subprocess, "run", run)
+        assert machine_engine_dir().name.startswith("net-name.local-")
+
+    def test_the_tool_is_the_system_one_and_the_read_has_a_timeout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        seen: list[tuple[list[str], dict[str, object]]] = []
+
+        def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            seen.append((argv, kwargs))
+            return subprocess.CompletedProcess(argv, 0, stdout="My-Mac\n", stderr="")
+
+        monkeypatch.setattr(engine_lock.subprocess, "run", run)
+        machine_engine_dir()
+        argv, kwargs = seen[0]
+        assert argv[0] == "/usr/sbin/scutil"
+        assert kwargs["timeout"] == engine_lock._MAC_NAME_TIMEOUT_S
+        assert engine_lock._MAC_NAME_TIMEOUT_S > 0
+
+    def test_an_empty_answer_falls_back_to_the_socket_name(self, monkeypatch: pytest.MonkeyPatch):
+        def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(argv, 0, stdout="\n", stderr="")
+
+        monkeypatch.setattr(engine_lock.subprocess, "run", run)
+        assert machine_engine_dir().name.startswith("net-name.local-")
 
 
 class TestEngineDirs:
@@ -25,11 +122,88 @@ class TestEngineDirs:
         monkeypatch.setenv("LILBEE_ENGINE_DIR", str(tmp_path / "slot"))
         assert machine_engine_dir() == tmp_path / "slot"
 
-    def test_default_is_the_per_user_cache_slot(self, monkeypatch: pytest.MonkeyPatch):
+    def test_default_is_the_per_host_folder_of_the_per_user_slot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
         monkeypatch.delenv("LILBEE_ENGINE_DIR", raising=False)
+        monkeypatch.setattr(socket, "gethostname", lambda: "node-a")
         path = machine_engine_dir()
-        assert path.name == "engine"
-        assert path.parent.name == "lilbee"
+        assert re.fullmatch(r"node-a-[0-9a-f]{8}", path.name)
+        assert path.parent.name == "engine"
+        assert path.parent.parent.name == "lilbee"
+
+    def test_two_hosts_get_two_folders_under_one_home(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.delenv("LILBEE_ENGINE_DIR", raising=False)
+        monkeypatch.setattr(socket, "gethostname", lambda: "node-a")
+        first = machine_engine_dir()
+        monkeypatch.setattr(socket, "gethostname", lambda: "node-b")
+        second = machine_engine_dir()
+        assert first != second
+        assert first.parent == second.parent
+
+    @pytest.mark.parametrize(
+        ("host", "readable"),
+        [
+            ("Node_1.lan-x", "Node_1.lan-x"),
+            ("a/b c", "a_b_c"),
+            ("..", "unknown-host"),
+            ("", "unknown-host"),
+            (".hidden", "hidden"),
+            ("x" * 255, "x" * 100),
+            ("Xnode", "Xnode"),
+            ("nodeX", "nodeX"),
+            ("X.node.X", "X.node.X"),
+        ],
+    )
+    def test_host_name_becomes_one_safe_folder(
+        self, monkeypatch: pytest.MonkeyPatch, host: str, readable: str
+    ):
+        monkeypatch.delenv("LILBEE_ENGINE_DIR", raising=False)
+        monkeypatch.setattr(socket, "gethostname", lambda: host)
+        path = machine_engine_dir()
+        assert re.fullmatch(re.escape(readable) + r"-[0-9a-f]{8}", path.name)
+        assert path.parent.name == "engine"
+
+    @pytest.mark.parametrize(
+        ("host", "raw_bytes"),
+        [("node\udcff", b"node\xff"), ("\udce9-lab", b"\xe9-lab")],
+    )
+    def test_a_name_with_a_non_utf8_byte_gets_a_folder(
+        self, monkeypatch: pytest.MonkeyPatch, host: str, raw_bytes: bytes
+    ):
+        monkeypatch.delenv("LILBEE_ENGINE_DIR", raising=False)
+        monkeypatch.setattr(socket, "gethostname", lambda: host)
+        digest = hashlib.sha256(raw_bytes).hexdigest()[:8]
+        assert machine_engine_dir().name.endswith(f"-{digest}")
+
+    @pytest.mark.parametrize(
+        "names",
+        [
+            ["a/b", "a b", "a:b", "a\nb", "a_b"],
+            [".", "..", "", "..."],
+            ["host.", "host", ".host"],
+        ],
+    )
+    def test_names_that_clean_alike_keep_their_own_folders(
+        self, monkeypatch: pytest.MonkeyPatch, names: list[str]
+    ):
+        monkeypatch.delenv("LILBEE_ENGINE_DIR", raising=False)
+        folders = []
+        for name in names:
+            monkeypatch.setattr(socket, "gethostname", lambda name=name: name)
+            folders.append(machine_engine_dir())
+        assert len(set(folders)) == len(names)
+        assert {folder.parent.name for folder in folders} == {"engine"}
+
+    def test_env_override_ignores_the_host(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("LILBEE_ENGINE_DIR", str(tmp_path / "slot"))
+        monkeypatch.setattr(socket, "gethostname", lambda: "node-a")
+        assert machine_engine_dir() == tmp_path / "slot"
+
+    def test_shard_override_ignores_the_host(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(shard_process, "engine_dir", tmp_path / "shard")
+        monkeypatch.setattr(socket, "gethostname", lambda: "node-a")
+        assert machine_engine_dir() == tmp_path / "shard"
 
     def test_private_dir_lives_under_the_config_root(self, tmp_path: Path):
         assert private_engine_dir(tmp_path) == tmp_path / "data" / "engine"

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import socket
 
 from typer.testing import CliRunner
 
 from lilbee.cli import app
 from lilbee.providers.fleet import swap_manager as sm
 from lilbee.providers.fleet.groups import SwapGroup
+from lilbee.runtime import engine_lock
 
 runner = CliRunner()
 
@@ -77,3 +79,23 @@ def test_stop_emits_json_in_json_mode(tmp_path, monkeypatch):
     payload = json.loads(result.output)
     assert payload["command"] == "engine stop"
     assert payload["stopped"] == ["chat"]
+
+
+def test_stop_reaches_the_engine_in_the_host_folder(tmp_path, monkeypatch):
+    # The default slot is a folder of this host under the state folder: a stop that
+    # looked in the parent folder would leave this record alone.
+    monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: True)  # a live engine
+    monkeypatch.setattr(engine_lock, "_mac_host_name", lambda: None)
+    monkeypatch.setattr(socket, "gethostname", lambda: "node-a")
+    monkeypatch.delenv("LILBEE_ENGINE_DIR", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    slot = engine_lock.machine_engine_dir()
+    slot.mkdir(parents=True)
+    path = slot / sm._state_filename(999_999, SwapGroup.CHAT.value)
+    path.write_text(json.dumps({"pid": 999_998, "member_ports": [4000]}), encoding="utf-8")
+    result = runner.invoke(
+        app, [*_data_args(tmp_path), "engine", "stop"], env={"LILBEE_ENGINE_DIR": ""}
+    )
+    assert result.exit_code == 0
+    assert "Stopped the engine" in result.output
+    assert not path.exists()

@@ -542,10 +542,11 @@ flowchart TD
 ```
 
 The engine is machine-level infrastructure. One **machine engine slot** per
-OS user (`~/.local/state/lilbee/engine/`, `~/Library/Application
-Support/lilbee/engine` on macOS, `%LOCALAPPDATA%\lilbee\engine` on Windows)
-holds the running fleet's records; every process acquires its engine
-through the same ladder, under a cross-process build lock:
+OS user and host (`~/.local/state/lilbee/engine/<host name>/`,
+`~/Library/Application Support/lilbee/engine/<host name>` on macOS,
+`%LOCALAPPDATA%\lilbee\engine\<host name>` on Windows) holds the running
+fleet's records; every process acquires its engine through the same ladder,
+under a cross-process build lock:
 
 1. **Bind** when the slot's engine is healthy and its contract (per-role
    models, the bundled **engine pin**, and the settings each launch bakes in)
@@ -607,6 +608,23 @@ moved setting no longer matches the restarted engine and builds a full private
 fleet at its next acquisition. Peers rediscover the new ports with a one-shot retry, and an in-flight
 request surfaces a retry error. And the proxy still listens on an
 unauthenticated localhost port; the machine slot only makes discovery easier.
+
+When two hosts share one home folder, the host name in the slot path gives
+each host its own folder, so no host reads, stops or deletes the records of
+another. The folder name is the host name with every character outside
+`A-Za-z0-9._-` replaced by `_` (at most 100 characters), then `-`, then the
+first 8 hex digits of the SHA-256 of the raw name. Two different raw names
+never share a folder. The raw name is `socket.gethostname()`. On macOS it is
+`scutil --get LocalHostName`, read once per process, because the user sets
+that name and the network does not change it. If the command fails, the
+socket name is used. One function builds the folder name, and every caller
+(the start ladder, the reload, the CLI) goes through `machine_engine_dir`.
+`LILBEE_ENGINE_DIR` and the shard override name the folder exactly and carry
+no host name. A host that renames itself while an engine runs loses sight of
+that engine: the new name opens an empty folder, and the old engine runs on
+until its own users exit. On a Mac, a user who renames the Mac starts one
+fresh engine folder. The folder `engine/` itself, from versions before the
+host name, is never read, stopped or deleted.
 
 ```mermaid
 flowchart TD
