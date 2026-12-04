@@ -9492,7 +9492,8 @@ def test_self_check_applies_expert_offload_to_embed_like_the_fleet(monkeypatch, 
     configured got a launch with no --override-tensor from the diagnostic and
     one with it from the fleet, so the check could fail a full-VRAM load the
     fleet would have offloaded -- the disagreement this shared-flags work exists
-    to remove.
+    to remove. The diagnostic gets the tensor patterns the fleet builds from the
+    model file.
     """
     from lilbee.cli.commands import setup as setup_mod
     from lilbee.providers.fleet import adapters as adapters_mod
@@ -9523,6 +9524,10 @@ def test_self_check_applies_expert_offload_to_embed_like_the_fleet(monkeypatch, 
     # The launch now comes from the planner, which probes for devices first; the
     # suppress below would otherwise swallow that and the spy would never fire.
     monkeypatch.setattr("lilbee.providers.fleet.planning._plan_devices", lambda _b, engine: [])
+    expert_names = ("blk.0.ffn_up_exps.weight", "blk.1.ffn_up_exps.weight")
+    monkeypatch.setattr(
+        "lilbee.providers.gguf_meta.read_expert_tensor_names", lambda _p, _count: expert_names
+    )
     from lilbee.core.config import cfg as real_cfg
 
     monkeypatch.setattr(real_cfg, "cpu_moe", True, raising=False)
@@ -9534,7 +9539,9 @@ def test_self_check_applies_expert_offload_to_embed_like_the_fleet(monkeypatch, 
         setup_mod._self_check_server(WorkerRole.EMBED, model)
 
     assert captured, "build_server_argv was never reached; the test proves nothing"
-    assert captured.get("cpu_moe") is True, "embed self-check dropped the fleet's offload"
+    assert captured.get("expert_offload") == adapters_mod.expert_offload_patterns(
+        expert_names, cpu_moe=True, n_cpu_moe=None
+    ), "embed self-check dropped the fleet's offload"
 
 
 def _source_rows(stamps: dict[str, str]) -> list[dict[str, str]]:

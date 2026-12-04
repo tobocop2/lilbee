@@ -125,7 +125,7 @@ def test_llama_launch_argv_matches_the_argv_builder(tmp_path: Path) -> None:
         slots=2,
         ctx_per_slot=4096,
         tensor_split=(1, 1),
-        n_cpu_moe=3,
+        expert_offload=("exps_a", "exps_b"),
         fit_target_mib=(512, 512),
         kv_unified_per_slot=4096,
     )
@@ -139,7 +139,7 @@ def test_llama_launch_argv_matches_the_argv_builder(tmp_path: Path) -> None:
         slots=2,
         ctx_per_slot=4096,
         tensor_split=(1, 1),
-        n_cpu_moe=3,
+        expert_offload=("exps_a", "exps_b"),
         fit_target_mib=(512, 512),
         kv_unified_per_slot=4096,
     )

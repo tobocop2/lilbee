@@ -126,7 +126,7 @@ class SpyEngine(BundledFakeAdapter):
             f"--spy-readback={request.memory_endpoint}",
             f"--spy-fit={request.fit_target_mib}",
             f"--spy-kv={request.kv_unified_per_slot}",
-            f"--spy-moe={request.cpu_moe}",
+            f"--spy-moe={bool(request.expert_offload)}",
             *spec.extra_args,
         ]
 
@@ -151,6 +151,10 @@ def spy(tmp_path: Path, model_file: Path, monkeypatch: pytest.MonkeyPatch) -> Sp
     binary.write_bytes(b"spy")
     planning.clear_read_device_cache()
     monkeypatch.setattr(engine_params, "resolve_model_path", lambda ref: model_file)
+    monkeypatch.setattr(
+        "lilbee.providers.gguf_meta.read_expert_tensor_names",
+        lambda _path, _count: ("blk.0.ffn_up_exps.weight",),
+    )
     monkeypatch.setattr(cfg, "cpu_moe", True)
     monkeypatch.setattr(cfg, "n_cpu_moe", None)
     monkeypatch.setattr(cfg, "num_ctx", None)

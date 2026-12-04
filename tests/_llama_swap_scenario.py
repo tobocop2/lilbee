@@ -44,7 +44,7 @@ def members() -> list[Member]:
         "cache_type": "q8_0",
         "batch_size": 512,
         "no_mmap": True,
-        "n_cpu_moe": 4,
+        "expert_offload": ("exps_a", "exps_b"),
         "memory_endpoint": True,
         "fit_target_mib": (1024, 1024),
         "kv_unified_per_slot": 4096,
@@ -63,7 +63,7 @@ def members() -> list[Member]:
         "n_gpu_layers": 99,
         "slots": 1,
         "ctx_per_slot": 2048,
-        "cpu_moe": True,
+        "expert_offload": ("exps_all",),
     }
     vision = {
         "model_path": PurePosixPath("/m/vision.gguf"),

@@ -423,9 +423,11 @@ kept or must be corrected.
   sent only with flash attention `on`: under `auto` it would force flash attention
   on, and under `off` the server refuses it, so both fall back to f16 there (and
   the estimate sizes against f16 to match). A mixture-of-experts model also offloads its expert
-  weights to system memory when `cpu_moe`/`n_cpu_moe` is set (`--cpu-moe`/
-  `--n-cpu-moe`, gated on the GGUF declaring routed experts), and the VRAM estimate
-  charges the same tensors to the host so the plan matches the launch. Chat on a network
+  weights to system memory when `cpu_moe`/`n_cpu_moe` is set (gated on the GGUF
+  declaring routed experts). The tensors are the ones the GGUF marks as routed experts:
+  three dimensions, the last equal to the expert count. The launch sends them as one
+  `--override-tensor` value, and the VRAM estimate gets the same value, so the plan
+  matches the launch. Chat on a network
   filesystem loads without mmap (a malloc'd host copy) when its weights fit in
   85% of total system RAM, because page faults served over the wire can wedge
   the loader. The flag is the one the binary's `--help` lists: `--load-mode none`

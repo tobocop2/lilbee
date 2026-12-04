@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -50,6 +52,8 @@ FLAG_CACHE_REUSE = "--cache-reuse"
 CACHE_REUSE_TOKENS = 256
 # The device cache, in MiB, for the expert tensors that stay in system memory.
 FLAG_MOE_CACHE_MIB = "--moe-cache-mib"
+FLAG_OVERRIDE_TENSOR = "--override-tensor"
+BUFFER_TYPE_CPU = "CPU"
 # The engine serves a web page on its loopback port. Lilbee does not use it.
 FLAG_NO_WEBUI = "--no-webui"
 
@@ -190,22 +194,54 @@ def embed_spec(meta: dict[str, str] | None) -> RoleServerSpec:
     return replace(base, extra_args=(*base.extra_args, "--pooling", pooling.value))
 
 
-# The expert tensors --cpu-moe/--n-cpu-moe move to system memory, copied from
-# llama.cpp's LLM_FFN_EXPS_REGEX (common/common.h). The estimator is handed the
-# same patterns so its sizing matches what the launch actually offloads; they
-# must stay in step with upstream or the estimate silently drifts from reality.
-EXPERT_TENSOR_REGEX = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps"
+_BLOCK_TENSOR = re.compile(r"blk\.(\d+)\.(.+)")
 
 
-def expert_offload_patterns(*, cpu_moe: bool, n_cpu_moe: int | None) -> tuple[str, ...]:
+def expert_offload_patterns(
+    expert_tensors: Iterable[str], *, cpu_moe: bool, n_cpu_moe: int | None
+) -> tuple[str, ...]:
     """Tensor-name patterns whose experts live in system memory, launch order.
 
-    Mirrors llama.cpp's expansion: ``--cpu-moe`` is one blanket pattern, while
-    ``--n-cpu-moe N`` is one per-block pattern for the first N blocks.
+    *expert_tensors* are the names the model file declares as routed experts.
+    Offload of every expert is one pattern for each group of blocks that hold the same
+    expert tensors, while a layer count N is one pattern per block with an index below N.
+    A pattern matches a whole tensor name, and only in the blocks that declare it, so no
+    other tensor is charged.
     """
+    by_block: dict[int, list[str]] = {}
+    loose: list[str] = []
+    for name in expert_tensors:
+        match = _BLOCK_TENSOR.fullmatch(name)
+        if match is None:
+            loose.append(name)
+        else:
+            by_block.setdefault(int(match[1]), []).append(match[2])
     if n_cpu_moe is not None:
-        return tuple(rf"blk\.{i}{EXPERT_TENSOR_REGEX}" for i in range(n_cpu_moe))
-    return (EXPERT_TENSOR_REGEX,) if cpu_moe else ()
+        return tuple(
+            f"^blk\\.{block}\\.{_alternatives(suffixes)}$"
+            for block, suffixes in sorted(by_block.items())
+            if block < n_cpu_moe
+        )
+    if not cpu_moe:
+        return ()
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for block, suffixes in sorted(by_block.items()):
+        groups.setdefault(tuple(sorted(suffixes)), []).append(str(block))
+    patterns = [
+        f"^blk\\.(?:{'|'.join(blocks)})\\.{_alternatives(suffixes)}$"
+        for suffixes, blocks in groups.items()
+    ]
+    return tuple(patterns) + tuple(f"^{re.escape(name)}$" for name in loose)
+
+
+def override_tensor_value(patterns: Iterable[str]) -> str:
+    """The ``--override-tensor`` value that keeps the tensors *patterns* match in system memory."""
+    return ",".join(f"{pattern}={BUFFER_TYPE_CPU}" for pattern in patterns)
+
+
+def _alternatives(names: Iterable[str]) -> str:
+    """A regex group that matches any one of *names* exactly."""
+    return "(?:" + "|".join(re.escape(n) for n in names) + ")"
 
 
 def _attention_args(flash_attn: str | None, cache_type: str | None) -> list[str]:
@@ -302,8 +338,7 @@ _OPTIONAL_FLAGS: dict[str, _OptionalFlag] = {
     FLAG_BATCH_SIZE: _OptionalFlag(1, "the batch size stays at the engine default"),
     FLAG_UBATCH_SIZE: _OptionalFlag(1, "the micro-batch size stays at the engine default"),
     FLAG_MMPROJ: _OptionalFlag(1, "images are not read"),
-    "--n-cpu-moe": _OptionalFlag(1, "expert layers stay on the GPU"),
-    "--cpu-moe": _OptionalFlag(0, "expert layers stay on the GPU"),
+    FLAG_OVERRIDE_TENSOR: _OptionalFlag(1, "expert tensors stay on the GPU"),
     FLAG_MOE_CACHE_MIB: _OptionalFlag(1, "no expert cache sits on the GPU"),
     FLAG_CACHE_REUSE: _OptionalFlag(1, "a resent prompt is reprocessed after its first change"),
     FLAG_NO_WEBUI: _OptionalFlag(0, "the engine serves its web page"),
@@ -389,8 +424,7 @@ def build_server_argv(
     batch_size: int | None = None,
     ubatch_size: int | None = None,
     no_mmap: bool = False,
-    cpu_moe: bool = False,
-    n_cpu_moe: int | None = None,
+    expert_offload: tuple[str, ...] = (),
     moe_cache_mib: int | None = None,
     cache_reuse: int | None = None,
     memory_endpoint: bool = False,
@@ -402,8 +436,9 @@ def build_server_argv(
     """Assemble the llama-server command line for one instance, minus ``--port``.
 
     ``--ctx-size`` is the per-slot context times the slot count, since
-    llama-server divides total context across parallel slots. ``n_cpu_moe``
-    wins over ``cpu_moe``; the pair would offload the same tensors twice.
+    llama-server divides total context across parallel slots. ``expert_offload``
+    holds the tensor-name patterns that stay in system memory; they go out as one
+    ``--override-tensor`` value, the same one the memory estimate is given.
     ``memory_endpoint`` is set only for a binary whose ``--help`` advertises
     ``--memory`` (readback.supports_memory_readback): a stock engine dies at
     launch on the unknown flag. ``no_mmap`` sends the no-mmap flag the binary's
@@ -459,10 +494,8 @@ def build_server_argv(
         optional += ["--tensor-split", ",".join(str(r) for r in tensor_split)]
     if no_mmap:
         optional += _no_mmap_args(binary)
-    if n_cpu_moe is not None:
-        optional += ["--n-cpu-moe", str(n_cpu_moe)]
-    elif cpu_moe:
-        optional += ["--cpu-moe"]
+    if expert_offload:
+        optional += [FLAG_OVERRIDE_TENSOR, override_tensor_value(expert_offload)]
     optional += _fit_and_kv_pool_args(fit_target_mib, kv_unified_per_slot)
     optional += _host_cache_args(cache_ram_mib, ctx_checkpoints)
     if memory_endpoint:
@@ -472,7 +505,6 @@ def build_server_argv(
     optional += [FLAG_NO_CONTEXT_SHIFT]
     optional += list(spec.extra_args)
     optional += [FLAG_SSE_PING, SSE_PING_SECONDS]
-    offloads_experts = cpu_moe or n_cpu_moe is not None
-    optional += _reuse_and_ui_args(moe_cache_mib if offloads_experts else None, cache_reuse)
+    optional += _reuse_and_ui_args(moe_cache_mib if expert_offload else None, cache_reuse)
     _require_rank_pooling(binary, spec)
     return argv + _drop_unlisted_flags(binary, optional)
