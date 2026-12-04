@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [harness/b-1853]
-    paths: [harness/ctrl_c/register.txt]
+    paths: [.github/workflows/ctrl-c-windows.yml]
 
 jobs:
   ctrl-c:
