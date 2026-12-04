@@ -14,15 +14,20 @@ _REPLACE_ATTEMPTS = 5
 _REPLACE_RETRY_DELAY_S = 0.05
 
 
-def replace_past_sharing_refusal(source: Path | str, target: Path | str) -> None:
-    """Replace *target* with *source*; on Windows, retry a refused replace a bounded few times."""
+def replace_past_sharing_refusal(
+    source: Path | str, target: Path | str, retry_delay_s: float = _REPLACE_RETRY_DELAY_S
+) -> None:
+    """Replace *target* with *source*; on Windows, retry a refused replace a bounded few times.
+
+    *retry_delay_s* is the wait between two attempts.
+    """
     if sys.platform == "win32":
         for _ in range(_REPLACE_ATTEMPTS - 1):
             try:
                 os.replace(source, target)
                 return
             except PermissionError:
-                time.sleep(_REPLACE_RETRY_DELAY_S)
+                time.sleep(retry_delay_s)
     os.replace(source, target)
 
 

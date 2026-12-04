@@ -281,6 +281,10 @@ def _write_jsonl(
 
 _WRITERS = {DatasetFormat.PARQUET: _write_parquet, DatasetFormat.JSONL: _write_jsonl}
 
+# A scanner can hold a large fresh export for a while, so its rename waits longer than most.
+_RENAME_RETRY_WAIT_S = 0.2
+
+
 def serialize_dataset(reader: pa.RecordBatchReader, fmt: DatasetFormat) -> bytes:
     """Encode the dataset *reader* to bytes in the given format.
 
@@ -332,7 +336,7 @@ def write_dataset(
                 _WRITERS[fmt](reader, sink, cancel)
             if target.is_file():
                 shutil.copymode(target, partial)
-            replace_past_sharing_refusal(partial, target)
+            replace_past_sharing_refusal(partial, target, _RENAME_RETRY_WAIT_S)
     except BaseException as exc:
         partial.unlink(missing_ok=True)
         # open() and os.replace() store the path they were given, a Path here.
