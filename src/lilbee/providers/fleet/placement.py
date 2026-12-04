@@ -16,7 +16,7 @@ from __future__ import annotations
 import functools
 import itertools
 import logging
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from math import ceil, gcd
@@ -762,9 +762,11 @@ def _place_split(
 
     Each card count is tried at several proportions (:func:`_split_ratio_candidates`),
     because a footprint that does not scale with the shard can overflow the
-    smallest card at the proportional ratio and fit at a shifted one. The sweep
-    stops after ``_MAX_SPLIT_ESTIMATES`` estimator calls and says so, since each
-    call is a subprocess. A split the engine refuses outright runs no estimate and is not counted.
+    smallest card at the proportional ratio and fit at a shifted one. When none fits,
+    the ratio that leaves each card the same fraction of its room free is tried last
+    (:func:`_equalized_ratio`). The sweep stops after ``_MAX_SPLIT_ESTIMATES`` estimator
+    calls and says so, since each call is a subprocess. A split the engine refuses
+    outright runs no estimate and is not counted.
 
     When no split is placed, the estimated split whose busiest card overshoots its room
     least goes to *misses* for the role, unless an earlier pack already recorded one.
@@ -779,7 +781,8 @@ def _place_split(
     refusals: set[str] = set()
     for count in range(2, len(by_free) + 1):
         chosen = by_free[:count]
-        for ratio in _split_ratio_candidates(chosen, remaining, equal_only=model.equal_split_only):
+        measured: dict[tuple[int, ...], tuple[int, ...]] = {}
+        for ratio in _ratios_to_try(chosen, remaining, measured, equal_only=model.equal_split_only):
             if spent >= _MAX_SPLIT_ESTIMATES:
                 log.info(
                     "Stopped looking for a tensor split for %s after %d estimates; "
@@ -801,6 +804,7 @@ def _place_split(
                 # An unsizable model cannot evaluate a split; the tight single-card
                 # path downstream places it or, when refusing, refuses it.
                 continue
+            measured[ratio] = per_device
             if not _split_fits(chosen, per_device, remaining):
                 nearest = _nearer_miss(nearest, chosen, per_device, remaining)
                 continue
@@ -866,7 +870,7 @@ def _shard_ctx_fitter(
 
 
 def _split_fits(
-    chosen: list[int], per_device: tuple[int, ...], remaining: dict[int, float]
+    chosen: Sequence[int], per_device: tuple[int, ...], remaining: dict[int, float]
 ) -> bool:
     """Whether *per_device* gives one figure per chosen card and each card holds its own."""
     return len(per_device) == len(chosen) and all(
@@ -1202,6 +1206,11 @@ _CTX_FIT_ESTIMATE_COST = 8
 # Sub-GiB resolution for the shifted candidates. Whole GiB is coarse enough that
 # two cards 700 MiB apart quantize to the same share.
 _RATIO_QUANTUM_DIVISOR = 4
+# The room-proportional ratio counts each card's room in MiB, so rounding moves no card's
+# share by more than a MiB.
+_RATIO_UNIT = 1024**2
+# A line through the measured peaks needs two splits with different shares.
+_MIN_MEASURED_SPLITS = 2
 
 
 def _split_ratio_candidates(
@@ -1238,6 +1247,71 @@ def _split_ratio_candidates(
     for candidate in candidates:
         seen.setdefault(_normalized(candidate), candidate)
     return tuple(seen.values())
+
+
+def _ratios_to_try(
+    chosen: Sequence[int],
+    remaining: dict[int, float],
+    measured: dict[tuple[int, ...], tuple[int, ...]],
+    *,
+    equal_only: bool,
+) -> Iterator[tuple[int, ...]]:
+    """The ladder for *chosen*, then the room-proportional ratio when no rung fit.
+
+    The caller records each rung's peaks in *measured* before it asks for the next ratio.
+    """
+    yield from _split_ratio_candidates(chosen, remaining, equal_only=equal_only)
+    equalized = None if equal_only else _equalized_ratio(chosen, remaining, measured)
+    if equalized is not None:
+        yield equalized
+
+
+def _equalized_ratio(
+    chosen: Sequence[int],
+    remaining: dict[int, float],
+    measured: dict[tuple[int, ...], tuple[int, ...]],
+) -> tuple[int, ...] | None:
+    """The ratio that leaves each card the same fraction of its room free, or None.
+
+    A card's peak is a fixed overhead plus its share of the model's size. Two or more
+    measured splits, none of which fits, separate the two by least squares. The ratio
+    then follows each card's room less its overhead, so every card keeps the same
+    fraction of that room free. It is None when the peaks cannot be separated, when a
+    card has no room beyond its overhead, or when the cards cannot hold the model's
+    size whatever the ratio.
+    """
+    rows = [(ratio, peaks) for ratio, peaks in measured.items() if len(peaks) == len(chosen)]
+    if len(rows) < _MIN_MEASURED_SPLITS or any(
+        _split_fits(chosen, peaks, remaining) for _, peaks in rows
+    ):
+        return None
+    shares = [[part / sum(ratio) for part in ratio] for ratio, _ in rows]
+    peaks = [list(row[1]) for row in rows]
+    count = len(rows)
+    mean_share = [sum(col) / count for col in zip(*shares, strict=True)]
+    mean_peak = [sum(col) / count for col in zip(*peaks, strict=True)]
+    spread = sum(
+        (share - mean) ** 2 for row in shares for share, mean in zip(row, mean_share, strict=True)
+    )
+    if spread == 0:
+        return None
+    size = (
+        sum(
+            (share - mean_s) * (peak - mean_p)
+            for share_row, peak_row in zip(shares, peaks, strict=True)
+            for share, mean_s, peak, mean_p in zip(
+                share_row, mean_share, peak_row, mean_peak, strict=True
+            )
+        )
+        / spread
+    )
+    room = [
+        remaining[idx] - (mean_p - size * mean_s)
+        for idx, mean_s, mean_p in zip(chosen, mean_share, mean_peak, strict=True)
+    ]
+    if size <= 0 or min(room) < _RATIO_UNIT or sum(room) < size:
+        return None
+    return tuple(round(card_room / _RATIO_UNIT) for card_room in room)
 
 
 def _normalized(ratio: tuple[int, ...]) -> tuple[int, ...]:
