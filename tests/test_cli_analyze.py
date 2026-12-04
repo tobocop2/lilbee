@@ -750,8 +750,8 @@ def test_text_output_shows_pdf_length_and_the_values_you_keep(project, tmp_path)
 
 
 def test_text_output_names_the_values_you_keep(project, notes):
-    (project / "config.toml").write_text("chunk_size = 700\n", encoding="utf-8")
+    (project / "config.toml").write_text('ocr = "auto"\n', encoding="utf-8")
     result = _invoke(project, str(notes), "--apply")
     assert result.exit_code == 0, result.output
-    assert "Keeps your values of: chunk_size" in result.output
-    assert _stored(project)["chunk_size"] == 700
+    assert "Keeps your values of: ocr" in result.output
+    assert _stored(project)["ocr"] == "auto"

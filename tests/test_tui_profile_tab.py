@@ -365,7 +365,9 @@ async def test_a_builtin_profile_offers_no_update() -> None:
         assert _text(screen.query_one("#profile-folder", Static)) == (
             "A built-in profile that ships with lilbee."
         )
-        assert not screen.query_one("#profile-credit", Static).display
+        assert _text(screen.query_one("#profile-credit", Static)).startswith(
+            "Tested on: UCSF and ViDoRe V3 scans"
+        )
 
 
 async def test_no_changes_hides_the_table_and_says_so() -> None:
