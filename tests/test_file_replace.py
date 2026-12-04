@@ -203,6 +203,29 @@ class TestSites:
         assert dest.read_bytes() == content
         assert len(refused_twice) == REFUSALS + 1
 
+    def test_the_marker_write_of_a_first_run_setup(
+        self, tmp_path: Path, refused_twice: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from lilbee.cli.launchers import setup_gate
+
+        marker = tmp_path / "launchers" / "opencode-setup.json"
+        monkeypatch.setattr(setup_gate, "_marker_path", lambda _name: marker)
+        setup_gate._record_setup("opencode-setup.json")
+        assert marker.is_file()
+        assert len(refused_twice) == REFUSALS + 1
+
+    def test_the_engine_build_folder_rename(self, tmp_path: Path, refused_twice: list[int]) -> None:
+        from lilbee.providers.fleet.engine_store import RECORD_NAME, EngineStore, PinLock
+
+        lock = PinLock("tei", "1", "cpu", {}, ("MIT",), "1" * 64, "server")
+        store = EngineStore(tmp_path / "engines")
+        stage = store.root / "tei" / ".stage"
+        stage.mkdir(parents=True)
+        store._swap_in(lock, stage, None)
+        assert (store.build_dir(lock) / RECORD_NAME).is_file()
+        assert not stage.exists()
+        assert len(refused_twice) == REFUSALS + 1
+
 
 class TestFailedFinalRename:
     def test_the_state_write_removes_its_temp_file_and_raises(

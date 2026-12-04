@@ -9,6 +9,7 @@ import pyarrow as pa
 import pytest
 
 from lilbee.app import services as svc_mod
+from lilbee.core import file_replace
 from lilbee.core.config import cfg
 from lilbee.core.security import sibling_temp_path
 from lilbee.data import export as export_mod
@@ -840,7 +841,7 @@ class TestWriteCancellation:
         path = tmp_path / "pages.jsonl"
         write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
         assert len(attempts) == 3
-        assert waits == [export_mod._RENAME_RETRY_WAIT_S] * 2
+        assert waits == [file_replace._REPLACE_RETRY_DELAY_S] * 2
         assert len(load_page_dataset(path, DatasetFormat.JSONL)) == 3
         assert list(tmp_path.iterdir()) == [path]
 
@@ -849,8 +850,8 @@ class TestWriteCancellation:
         path = tmp_path / "pages.jsonl"
         with pytest.raises(PermissionError, match="Could not put the finished export there"):
             write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
-        assert len(attempts) == export_mod._RENAME_ATTEMPTS
-        assert len(waits) == export_mod._RENAME_ATTEMPTS - 1
+        assert len(attempts) == file_replace._REPLACE_ATTEMPTS
+        assert len(waits) == file_replace._REPLACE_ATTEMPTS - 1
         assert list(tmp_path.iterdir()) == []
 
     def test_a_refused_rename_off_windows_fails_at_once(self, tmp_path, monkeypatch):

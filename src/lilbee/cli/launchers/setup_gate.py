@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 from collections.abc import Callable
@@ -14,6 +13,7 @@ from typing import Protocol
 import typer
 
 from lilbee.core.config import cfg
+from lilbee.core.file_replace import replace_past_sharing_refusal
 
 
 class PlanPrinter(Protocol):
@@ -36,7 +36,7 @@ def _record_setup(marker_name: str) -> None:
         with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as tmp:
             tmp_name = tmp.name
             tmp.write(json.dumps({"accepted": True}).encode("utf-8"))
-        os.replace(tmp_name, path)
+        replace_past_sharing_refusal(tmp_name, path)
     except BaseException:
         if tmp_name is not None:
             Path(tmp_name).unlink(missing_ok=True)

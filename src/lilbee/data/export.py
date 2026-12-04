@@ -8,14 +8,13 @@ import itertools
 import json
 import os
 import shutil
-import sys
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, cast
 
+from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import sibling_temp_path
 from lilbee.data.extract.document import _title_scope, chunk_and_embed_pages
 from lilbee.data.store import ChunkWrite, PageTextRecord, SourceMeta, SourceType
@@ -282,28 +281,6 @@ def _write_jsonl(
 
 _WRITERS = {DatasetFormat.PARQUET: _write_parquet, DatasetFormat.JSONL: _write_jsonl}
 
-# Windows refuses a rename onto a file that another handle has open: a second
-# export's rename onto the same name, or a virus scanner that reads the file the
-# first rename just put there. The refusal is a PermissionError and ends when
-# that handle closes, so the rename is tried again, as pip does. The bound is
-# fixed: 5 attempts with 0.2 s between them, 0.8 s of waiting at most.
-_RENAME_ATTEMPTS = 5
-_RENAME_RETRY_WAIT_S = 0.2
-
-
-def _replace_when_free(partial: Path, target: Path) -> None:
-    """Rename *partial* onto *target*, again on Windows while another handle holds it."""
-    for _ in range(_RENAME_ATTEMPTS - 1):
-        try:
-            os.replace(partial, target)
-            return
-        except PermissionError:
-            if sys.platform != "win32":
-                raise
-        time.sleep(_RENAME_RETRY_WAIT_S)
-    os.replace(partial, target)
-
-
 def serialize_dataset(reader: pa.RecordBatchReader, fmt: DatasetFormat) -> bytes:
     """Encode the dataset *reader* to bytes in the given format.
 
@@ -355,7 +332,7 @@ def write_dataset(
                 _WRITERS[fmt](reader, sink, cancel)
             if target.is_file():
                 shutil.copymode(target, partial)
-            _replace_when_free(partial, target)
+            replace_past_sharing_refusal(partial, target)
     except BaseException as exc:
         partial.unlink(missing_ok=True)
         # open() and os.replace() store the path they were given, a Path here.
