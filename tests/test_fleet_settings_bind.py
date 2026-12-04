@@ -7,6 +7,7 @@ the health probe are fake.
 from __future__ import annotations
 
 import dataclasses
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -354,6 +355,59 @@ def test_the_contract_refuses_a_launch_with_other_settings() -> None:
     assert contract_matches(state, (), "pin", {WorkerRole.CHAT: "a"})
     assert not contract_matches(state, (), "pin", {WorkerRole.CHAT: "b"})
     assert contract_matches(state, (), "pin", {WorkerRole.EMBED: "b"})
+
+
+@pytest.mark.parametrize("role", list(WorkerRole))
+def test_two_files_for_one_reference_give_two_settings_and_no_bind(
+    tmp_path: Path, role: WorkerRole
+) -> None:
+    first, second = tmp_path / "root-a" / "chat.gguf", tmp_path / "root-b" / "chat.gguf"
+    for path in (first, second):
+        path.parent.mkdir()
+        path.write_bytes(b"weights")
+    text_a = planning_mod.launch_settings(role, None, None, first, engine=LLAMA)
+    text_b = planning_mod.launch_settings(role, None, None, second, engine=LLAMA)
+    assert text_a != text_b
+    launch = InstanceLaunch(role, ["x"], {}, "ref", settings=text_a)
+    state = SwapState(pid=1, pgid=1, launches=(launch.to_state(),), engine_pin="pin")
+    assert contract_matches(state, [(role, "ref")], "pin", {role: text_a})
+    assert not contract_matches(state, [(role, "ref")], "pin", {role: text_b})
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
+def test_a_symlink_and_its_target_give_one_settings_text(tmp_path: Path) -> None:
+    target = tmp_path / "real" / "chat.gguf"
+    target.parent.mkdir()
+    target.write_bytes(b"weights")
+    link = tmp_path / "link.gguf"
+    link.symlink_to(target)
+    via_link = planning_mod.launch_settings(WorkerRole.CHAT, None, None, link, engine=LLAMA)
+    direct = planning_mod.launch_settings(WorkerRole.CHAT, None, None, target, engine=LLAMA)
+    assert via_link == direct
+    assert f"model_file={target.resolve()}" in direct
+
+
+def test_a_process_whose_chat_model_resolves_to_another_file_never_binds(
+    real_planner, monkeypatch, tmp_path: Path
+) -> None:
+    _provider, states = _owner(monkeypatch, tmp_path)
+    resolve, read = engine_params.resolve_model_path, llama_mod.read_gguf_metadata
+    own_file = tmp_path / "root-b" / "chat.gguf"
+    own_file.parent.mkdir()
+    own_file.write_bytes(b"weights")
+    chat_file = resolve(_CHAT_REF)
+    monkeypatch.setattr(
+        engine_params,
+        "resolve_model_path",
+        lambda ref: own_file if ref == _CHAT_REF else resolve(ref),
+    )
+    monkeypatch.setattr(
+        llama_mod,
+        "read_gguf_metadata",
+        lambda path: read(chat_file if Path(path) == own_file else path),
+    )
+    result, _peer = _new_process_ladder(monkeypatch, tmp_path, states)
+    assert result is None
 
 
 def test_the_restart_log_names_each_launch_field_that_moved() -> None:

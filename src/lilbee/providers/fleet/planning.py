@@ -1085,8 +1085,8 @@ def launch_settings(
     the argv applies it depends on the probed backend. A cache type change under
     flash ``auto`` can restart a worker whose argv stays the same.
     Chat and vision ctx sizing is not here
-    (see contract.chat_ctx_covers). The model is not here: the bind matches
-    (role, model) pairs.
+    (see contract.chat_ctx_covers). The bind matches (role, model) pairs, so the
+    text holds the file the reference resolves to: one reference can name two files.
     """
     placement_json = active_config().placement
     spec = PlacementSpec.from_json(placement_json) if placement_json else None
@@ -1104,6 +1104,7 @@ def launch_settings(
         ),
         "rerank_mode": rerank_mode,
         "embed_window": _aux_role_ctx(role, model_path, meta) if role in _EMBED_ROLES else None,
+        "model_file": model_path.resolve(),
     }
     if role is WorkerRole.CHAT and engine.takes_ngram_speculation and _ngram_speculation_on():
         values["ngram_speculation"] = True
