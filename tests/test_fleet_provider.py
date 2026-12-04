@@ -2718,12 +2718,15 @@ def _exited_embed_client(
     )
 
 
-def test_lone_replica_whose_engine_exited_names_the_death_and_the_log(monkeypatch) -> None:
+def test_lone_replica_whose_engine_exited_names_the_death_and_the_log(
+    monkeypatch, tmp_path: Path
+) -> None:
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
     monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "")
-    log = Path("/engine/logs/llama-swap-embed.log")
+    log = tmp_path / "llama-swap-embed.log"
+    log.write_text("engine output\n", encoding="utf-8")
     client = _exited_embed_client(log)
     with pytest.raises(ProviderError) as info:
         prov_mod._call_with_failover(_pool(client), lambda c: c.embed(["a"]))
@@ -2746,12 +2749,15 @@ def test_exited_engine_without_a_known_log_still_names_the_death(monkeypatch) ->
     )
 
 
-def test_lone_rerank_replica_whose_engine_exited_names_the_model_and_the_log(monkeypatch) -> None:
+def test_lone_rerank_replica_whose_engine_exited_names_the_model_and_the_log(
+    monkeypatch, tmp_path: Path
+) -> None:
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
     monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "")
-    log = Path("/engine/logs/llama-swap-rerank.log")
+    log = tmp_path / "llama-swap-rerank.log"
+    log.write_text("engine output\n", encoding="utf-8")
     client = _exited_embed_client(log)
     with pytest.raises(ProviderError) as info:
         prov_mod._call_with_failover(_pool(client), lambda c: c.rerank("q", ["a"]))
@@ -2760,6 +2766,23 @@ def test_lone_rerank_replica_whose_engine_exited_names_the_model_and_the_log(mon
         f"The full engine output is in {log}."
     )
     assert info.value.kind is ProviderErrorKind.CONNECTION
+
+
+def test_lone_replica_whose_engine_exited_without_a_log_shows_what_it_printed(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from lilbee.providers.base import ProviderError
+    from lilbee.providers.fleet import client as client_mod
+
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "ggml_vulkan: no device\n")
+    log = tmp_path / "engine-embed-0.log"
+    client = _exited_embed_client(log)
+    with pytest.raises(ProviderError) as info:
+        prov_mod._call_with_failover(_pool(client), lambda c: c.embed(["a"]))
+    assert str(info.value) == (
+        f"The engine for {_EXITED_MODEL} stopped before it could answer (HTTP 500). "
+        f"The engine wrote no log to {log}. Its last output:\nggml_vulkan: no device"
+    )
 
 
 def test_lone_unreachable_replica_keeps_the_not_responding_text() -> None:
@@ -2778,12 +2801,15 @@ def test_lone_unreachable_replica_keeps_the_not_responding_text() -> None:
     )
 
 
-def test_lone_vision_replica_whose_engine_exited_names_the_death(monkeypatch) -> None:
+def test_lone_vision_replica_whose_engine_exited_names_the_death(
+    monkeypatch, tmp_path: Path
+) -> None:
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet import client as client_mod
 
     monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "")
-    log = Path("/engine/logs/llama-swap-vision.log")
+    log = tmp_path / "llama-swap-vision.log"
+    log.write_text("engine output\n", encoding="utf-8")
     lone = _exited_embed_client(log)
     with pytest.raises(ProviderError) as info:
         prov_mod._dispatch_vision(
@@ -2804,7 +2830,7 @@ def test_lone_vision_replica_whose_engine_exited_names_the_death(monkeypatch) ->
     ],
 )
 def test_request_through_the_fleet_names_the_model_and_the_engine_own_log(
-    engine_installed: Path, monkeypatch, role: WorkerRole, model_id: str, call
+    engine_installed: Path, monkeypatch, tmp_path: Path, role: WorkerRole, model_id: str, call
 ) -> None:
     # The product path: the fleet builds the client from its swap group, so the
     # error a failed ingest or search records names that group's llama-swap log.
@@ -2816,7 +2842,8 @@ def test_request_through_the_fleet_names_the_model_and_the_engine_own_log(
     launch.model_id = model_id
     launch.rerank_mode = None
     swap = _FakeSwap()
-    swap.log_path = Path("/engine/logs/llama-swap-embed.log")
+    swap.log_path = tmp_path / "llama-swap-embed.log"
+    (tmp_path / f"engine-{model_id}.log").write_text("engine output\n", encoding="utf-8")
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: swap)
     monkeypatch.setattr(prov_mod, "_configured_model_for", lambda r: "m" if r is role else "")
     monkeypatch.setattr(
@@ -2837,6 +2864,88 @@ def test_request_through_the_fleet_names_the_model_and_the_engine_own_log(
     assert str(info.value).startswith(f"The engine for {launch.model} stopped")
     assert str(info.value).endswith(
         f"The full engine output is in {swap.log_path.parent / f'engine-{model_id}.log'}."
+    )
+
+
+@pytest.mark.parametrize(
+    ("role", "model_id", "call"),
+    [
+        pytest.param(WorkerRole.EMBED, "embed-0", lambda p: p.embed(["a"]), id="embed"),
+        pytest.param(WorkerRole.RERANK, "rerank-0", lambda p: p.rerank("q", ["a"]), id="rerank"),
+    ],
+)
+def test_request_through_the_fleet_with_no_engine_log_shows_what_it_printed(
+    engine_installed: Path, monkeypatch, tmp_path: Path, role: WorkerRole, model_id: str, call
+) -> None:
+    # The product path with the engine's own log never written: the client the
+    # fleet builds names the missing log and shows the output the swap kept.
+    from lilbee.providers.base import ProviderError
+    from lilbee.providers.fleet import client as client_mod
+
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "ggml_vulkan: no device\n")
+    launch = _fake_launch(role, weights_bytes=_GB)
+    launch.model_id = model_id
+    launch.rerank_mode = None
+    swap = _FakeSwap()
+    swap.log_path = tmp_path / "llama-swap-embed.log"
+    monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: swap)
+    monkeypatch.setattr(prov_mod, "_configured_model_for", lambda r: "m" if r is role else "")
+    monkeypatch.setattr(
+        planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
+    )
+    monkeypatch.setattr(
+        planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))
+    )
+    monkeypatch.setattr(
+        prov_mod,
+        "LlamaServerClient",
+        lambda _endpoint, _model, **kwargs: _exited_embed_client(
+            kwargs["engine_log"], kwargs["model_ref"]
+        ),
+    )
+    with pytest.raises(ProviderError) as info:
+        call(FleetProvider())
+    assert str(info.value) == (
+        f"The engine for {launch.model} stopped before it could answer (HTTP 500). "
+        f"The engine wrote no log to {tmp_path / f'engine-{model_id}.log'}. "
+        "Its last output:\nggml_vulkan: no device"
+    )
+
+
+def test_lone_rerank_replica_whose_engine_exited_without_a_log_shows_what_it_printed(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from lilbee.providers.base import ProviderError
+    from lilbee.providers.fleet import client as client_mod
+
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "ggml_vulkan: no device\n")
+    log = tmp_path / "engine-rerank-0.log"
+    client = _exited_embed_client(log)
+    with pytest.raises(ProviderError) as info:
+        prov_mod._call_with_failover(_pool(client), lambda c: c.rerank("q", ["a"]))
+    assert str(info.value) == (
+        f"The engine for {_EXITED_MODEL} stopped before it could answer (HTTP 500). "
+        f"The engine wrote no log to {log}. Its last output:\nggml_vulkan: no device"
+    )
+
+
+def test_lone_vision_replica_whose_engine_exited_without_a_log_shows_what_it_printed(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from lilbee.providers.base import ProviderError
+    from lilbee.providers.fleet import client as client_mod
+
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: "ggml_vulkan: no device\n")
+    log = tmp_path / "engine-vision-0.log"
+    lone = _exited_embed_client(log)
+    with pytest.raises(ProviderError) as info:
+        prov_mod._dispatch_vision(
+            _pool(prov_mod._VisionReplica(lone, 1)),
+            lambda c: c.embed(["a"]),
+        )
+    assert str(info.value) == (
+        f"The engine for {_EXITED_MODEL} stopped before it could answer (HTTP 500). "
+        f"The engine wrote no log to {log}. Its last output:\nggml_vulkan: no device"
     )
 
 
@@ -5071,6 +5180,9 @@ def _chat_that_cannot_load(monkeypatch, tmp_path: Path, argv: list[str]) -> Flee
     launch.argv = argv
     swap = _FakeSwap()
     swap.log_path = tmp_path / "logs" / "llama-swap-chat.log"
+    swap.log_path.parent.mkdir(parents=True, exist_ok=True)
+    for written in (swap.log_path, swap.log_path.parent / "engine-chat-0.log"):
+        written.write_text("engine output\n", encoding="utf-8")
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: swap)
     monkeypatch.setattr(
         planning_mod, "plan_all_launches", lambda *, engines: planning_mod.FleetPlan((launch,))

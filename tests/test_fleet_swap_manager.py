@@ -613,6 +613,23 @@ class TestBootFailureLog:
         assert "bind: address already in use" in message
         assert str(tmp_path / "logs" / "llama-swap-chat.log") in message
 
+    def test_the_boot_log_tail_hides_credentials(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._spawn_writing(
+            monkeypatch,
+            _FakeProc(poll_result=1),
+            b"fetch https://user:pw@host/x\nbind: address already in use\n",
+        )
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=503))
+        with pytest.raises(ProviderError) as excinfo:
+            SwapManager(tmp_path, _GROUP).start(
+                [_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA)
+            )
+        message = str(excinfo.value)
+        assert "fetch https://[redacted]@host/x\nbind: address already in use" in message
+        assert "pw@" not in message
+
     def test_tail_covers_only_the_current_boot(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -56,6 +56,7 @@ from lilbee.providers.fleet.readback import (
     engine_log_of,
     report_missing_log,
 )
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.fleet.swap_config import (
     CONCURRENCY_LIMIT,
     PORT_FLAG,
@@ -979,7 +980,7 @@ class SwapManager:
         self.shutdown()
         tail = self._boot_log_tail()
         if tail:
-            message = f"{message} Engine log ({self._log_path}):\n{tail}"
+            message = f"{message} Engine log ({self._log_path}):\n{redact_output(tail)}"
         raise ProviderError(message, kind=ProviderErrorKind.SERVER)
 
 

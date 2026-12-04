@@ -46,6 +46,7 @@ from lilbee.providers.fleet.adapters import LLM_RERANK_CONCURRENCY
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engines.base import RequestProfile, UpstreamCheck
 from lilbee.providers.fleet.normalize import ChatMessage, to_alternating
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready_model_ids
 from lilbee.providers.reasoning import ThinkInliner, inline_reasoning
@@ -205,6 +206,8 @@ _INNER_SYSTEM_PROBE_MESSAGES: list[ChatMessage] = [
 # (transient) result and a re-probe instead of blocking every first chat on the lock.
 _ALTERNATION_PROBE_TIMEOUT_S = 30.0
 _UPSTREAM_LOG_TAIL_CHARS = 2000
+# Lines of the dead engine's own output that an error shows when no log file holds them.
+_DEATH_OUTPUT_LINES = 8
 _UPSTREAM_LOG_TIMEOUT_S = 2.0
 # Enough reads to cover one replay of llama-swap's 100KB per-model ring at
 # httpx's 64KB ceiling per chunk, with room to spare. The route keeps streaming
@@ -363,7 +366,7 @@ def _fixed_death_message(kind: ProviderErrorKind, model: str | None, tail: str =
     architecture = unsupported_architecture(tail)
     if kind is ProviderErrorKind.UNSUPPORTED_ARCHITECTURE and architecture is not None:
         return _UNSUPPORTED_ARCHITECTURE_MESSAGE.format(
-            model=_model_subject(model), architecture=architecture
+            model=_model_subject(model), architecture=redact_output(architecture)
         )
     if kind is not ProviderErrorKind.MODEL_FILE_BROKEN:
         return None
@@ -374,7 +377,7 @@ def _fixed_death_message(kind: ProviderErrorKind, model: str | None, tail: str =
 
 def _missing_library_message(library: str) -> str:
     """The plain line that names a missing library and, when known, the package."""
-    message = f"The engine needs the library {library}."
+    message = f"The engine needs the library {redact_output(library)}."
     hint = _LIBRARY_INSTALL_HINTS.get(library)
     return message if hint is None else f"{message} {hint}"
 
@@ -403,7 +406,25 @@ def _upstream_death_message(
     message = f"{cause} (HTTP {status_code})."
     if engine_log is None:
         return message
-    return f"{message} The full engine output is in {engine_log}."
+    if _log_has_output(engine_log):
+        return f"{message} The full engine output is in {engine_log}."
+    return f"{message} {_no_log_clause(engine_log, tail)}"
+
+
+def _log_has_output(engine_log: Path) -> bool:
+    """Whether *engine_log* is a readable file that holds at least one byte."""
+    try:
+        return engine_log.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _no_log_clause(engine_log: Path, tail: str) -> str:
+    """Say the engine wrote no log at *engine_log*, and show what it printed instead."""
+    lines = redact_output(tail).strip().splitlines()[-_DEATH_OUTPUT_LINES:]
+    if not lines:
+        return f"The engine wrote no log to {engine_log} and printed no output."
+    return f"The engine wrote no log to {engine_log}. Its last output:\n" + "\n".join(lines)
 
 
 # What the engine prints when a device allocation fails during load. Every
@@ -682,8 +703,14 @@ def fold_inner_system(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, A
 def _upstream_failure_tail(resp: httpx.Response) -> str:
     """Return (and log) the dead upstream's recent output, or empty when unreadable."""
     with contextlib.suppress(httpx.HTTPError, json.JSONDecodeError, KeyError, TypeError):
-        base = str(resp.request.url).split("/v1/")[0]
-        model = json.loads(resp.request.content)["model"]
+        url = str(resp.request.url)
+        if f"{_UPSTREAM_PREFIX}/" in url:
+            # A native route carries the model in the path, not in the body.
+            base, rest = url.split(f"{_UPSTREAM_PREFIX}/", 1)
+            model = rest.split("/")[0]
+        else:
+            base = url.split("/v1/")[0]
+            model = json.loads(resp.request.content)["model"]
         tail = _fetch_log_tail(f"{base}/logs/stream/{model}")
         if tail:
             log.warning("%s exited prematurely; recent server output:\n%s", model, tail)

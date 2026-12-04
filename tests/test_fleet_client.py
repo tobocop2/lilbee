@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
+from pathlib import Path
 
 import httpx
 import numpy as np
@@ -2697,6 +2698,7 @@ def test_a_clients_death_error_names_its_model_and_engine_log(monkeypatch, tmp_p
 
     monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda resp: "")
     log = tmp_path / "engine-chat-0.log"
+    log.write_text("engine output\n", encoding="utf-8")
     client = LlamaServerClient(
         "http://x",
         "chat-0",
@@ -2710,6 +2712,279 @@ def test_a_clients_death_error_names_its_model_and_engine_log(monkeypatch, tmp_p
         "The engine for acme/m-GGUF/m.gguf stopped before it could answer (HTTP 500). "
         f"The full engine output is in {log}."
     )
+
+
+def test_a_death_with_no_engine_log_shows_what_the_engine_printed(monkeypatch, tmp_path) -> None:
+    """A log that was never written is not named as the place to read; the output is shown."""
+    import lilbee.providers.fleet.client as client_mod
+
+    printed = "\n".join(f"line {n}" for n in range(1, 13))
+    monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda resp: printed)
+    log = tmp_path / "engine-chat-0.log"
+    client = LlamaServerClient(
+        "http://x",
+        "chat-0",
+        model_ref="acme/m-GGUF/m.gguf",
+        engine_log=log,
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        client._raise_for_status(_premature_exit_response())
+    assert str(excinfo.value) == (
+        "The engine for acme/m-GGUF/m.gguf stopped before it could answer (HTTP 500). "
+        f"The engine wrote no log to {log}. Its last output:\n"
+        + "\n".join(f"line {n}" for n in range(5, 13))
+    )
+
+
+def test_a_death_with_no_engine_log_and_no_output_says_so(monkeypatch, tmp_path) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda resp: "")
+    log = tmp_path / "engine-chat-0.log"
+    client = LlamaServerClient(
+        "http://x",
+        "chat-0",
+        model_ref="acme/m-GGUF/m.gguf",
+        engine_log=log,
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        client._raise_for_status(_premature_exit_response())
+    assert str(excinfo.value) == (
+        "The engine for acme/m-GGUF/m.gguf stopped before it could answer (HTTP 500). "
+        f"The engine wrote no log to {log} and printed no output."
+    )
+
+
+def test_a_death_with_an_empty_engine_log_shows_what_the_engine_printed(
+    monkeypatch, tmp_path
+) -> None:
+    """A log that exists but holds no bytes is no better to read than a missing one."""
+    import lilbee.providers.fleet.client as client_mod
+
+    monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda resp: "ggml_vulkan: no device")
+    log = tmp_path / "engine-chat-0.log"
+    log.write_text("", encoding="utf-8")
+    client = LlamaServerClient(
+        "http://x",
+        "chat-0",
+        model_ref="acme/m-GGUF/m.gguf",
+        engine_log=log,
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        client._raise_for_status(_premature_exit_response())
+    assert str(excinfo.value) == (
+        "The engine for acme/m-GGUF/m.gguf stopped before it could answer (HTTP 500). "
+        f"The engine wrote no log to {log}. Its last output:\nggml_vulkan: no device"
+    )
+
+
+def test_a_death_with_an_unreadable_engine_log_path_does_not_raise_os_error(
+    monkeypatch, tmp_path
+) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda resp: "")
+    log = tmp_path / "engine-chat-0.log"
+    log.write_text("engine output\n", encoding="utf-8")
+    real_stat = Path.stat
+
+    def denied(self, *args, **kwargs):
+        if self == log:
+            raise PermissionError(13, "denied")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", denied)
+    client = LlamaServerClient(
+        "http://x",
+        "chat-0",
+        model_ref="acme/m-GGUF/m.gguf",
+        engine_log=log,
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        client._raise_for_status(_premature_exit_response())
+    assert str(excinfo.value).endswith(f"The engine wrote no log to {log} and printed no output.")
+
+
+def test_a_death_with_no_engine_log_hides_credentials_in_the_output(monkeypatch, tmp_path) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    printed = (
+        "Authorization: Bearer hf_abcdefghijklmnop\n"
+        "key AKIAABCDEFGHIJKLMNOP leaked\n"
+        "HF_TOKEN=hf_zzzzzzzzzzzz\n"
+        "ggml_vulkan: no device"
+    )
+    monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda resp: printed)
+    log = tmp_path / "engine-chat-0.log"
+    client = LlamaServerClient(
+        "http://x",
+        "chat-0",
+        model_ref="acme/m-GGUF/m.gguf",
+        engine_log=log,
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        client._raise_for_status(_premature_exit_response())
+    assert str(excinfo.value).endswith(
+        f"The engine wrote no log to {log}. Its last output:\n"
+        "Authorization: [redacted]\n"
+        "key [redacted] leaked\n"
+        "[redacted]\n"
+        "ggml_vulkan: no device"
+    )
+
+
+def _death_text_for(tail: str, tmp_path: Path) -> str:
+    """The error text of a premature exit whose engine kept no log and printed *tail*."""
+    import lilbee.providers.fleet.client as client_mod
+
+    return client_mod._upstream_death_message(
+        ProviderErrorKind.CONNECTION, 500, "acme/m-GGUF/m.gguf", tmp_path / "none.log", tail
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "tokens: 512",
+        "n_tokens = 12",
+        "max_tokens: 4096",
+        "llm_load_vocab: tokenizer: llama",
+        "sampler token = 5",
+        "secret_sauce: on",
+        "Basic setup done",
+    ],
+)
+def test_an_engine_line_that_is_not_a_credential_is_shown_whole(line: str, tmp_path) -> None:
+    text = _death_text_for(f"{line}\nggml_vulkan: no device", tmp_path)
+    assert text.endswith(f"Its last output:\n{line}\nggml_vulkan: no device")
+
+
+@pytest.mark.parametrize("name", ["token", "password", "api_key"])
+def test_a_secret_name_at_a_line_end_does_not_hide_the_next_line(name: str, tmp_path) -> None:
+    text = _death_text_for(f"loading {name}:\ntokenizer failed", tmp_path)
+    assert text.endswith(f"Its last output:\nloading {name}:\ntokenizer failed")
+
+
+@pytest.mark.parametrize(
+    ("secret_line", "shown"),
+    [
+        ('{"api_key": "sk-abcdefghijklmnopqrstuv"}', "{[redacted]}"),
+        ('{"access_token": "abc123"}', "{[redacted]}"),
+        ("key sk-abcdefghijklmnopqrstuv end", "key [redacted] end"),
+        ("key ghp_abcdefghijklmnopqrstuvwx end", "key [redacted] end"),
+        ("key hf_abcdefghijkl end", "key [redacted] end"),
+        ("Authorization: Basic dXNlcjpwYXNzd29yZA==", "Authorization: [redacted]"),
+        ("fetch https://user:pw@host/x", "fetch https://[redacted]@host/x"),
+        ("jwt eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl end", "jwt [redacted] end"),
+        ("Authorization: Bearer", "Authorization: Bearer"),
+        ("token: abcdefghijklmnopqrstuv", "[redacted]"),
+        ("password=hunter2", "[redacted]"),
+    ],
+)
+def test_a_credential_in_the_engine_output_is_hidden(
+    secret_line: str, shown: str, tmp_path
+) -> None:
+    text = _death_text_for(secret_line, tmp_path)
+    assert text.endswith(f"Its last output:\n{shown}")
+
+
+def test_a_whitespace_only_engine_output_counts_as_no_output(tmp_path) -> None:
+    text = _death_text_for("\n  \n\t\n", tmp_path)
+    assert text.endswith(f"wrote no log to {tmp_path / 'none.log'} and printed no output.")
+
+
+def test_the_architecture_and_library_a_death_names_are_redacted(tmp_path) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    arch = client_mod._upstream_death_message(
+        ProviderErrorKind.UNSUPPORTED_ARCHITECTURE,
+        500,
+        "acme/m-GGUF/m.gguf",
+        None,
+        "unknown model architecture: 'sk-abcdefghijklmnopqrstuv'",
+    )
+    assert "sk-abcdefghijklmnopqrstuv" not in arch
+    assert "the architecture '[redacted]'" in arch
+    lib = client_mod._upstream_death_message(
+        ProviderErrorKind.MISSING_LIBRARY,
+        500,
+        "acme/m-GGUF/m.gguf",
+        None,
+        "error while loading shared libraries: hf_abcdefghijkl: cannot open shared object file",
+    )
+    assert lib == "The engine needs the library [redacted]."
+
+
+def test_a_one_byte_engine_log_counts_as_a_log(monkeypatch, tmp_path) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda resp: "")
+    log = tmp_path / "engine-chat-0.log"
+    log.write_text("x", encoding="utf-8")
+    client = LlamaServerClient(
+        "http://x",
+        "chat-0",
+        model_ref="acme/m-GGUF/m.gguf",
+        engine_log=log,
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        client._raise_for_status(_premature_exit_response())
+    assert str(excinfo.value).endswith(f"The full engine output is in {log}.")
+
+
+def _failed_request(body: bytes) -> httpx.Response:
+    request = httpx.Request("POST", "http://h:1/v1/chat/completions", content=body)
+    return httpx.Response(500, request=request)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"not json", id="body-is-not-json"),
+        pytest.param(b"{}", id="body-has-no-model"),
+        pytest.param(b"[1]", id="body-is-not-an-object"),
+    ],
+)
+def test_a_failure_tail_is_empty_when_the_request_names_no_model(monkeypatch, body: bytes) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url: "never read")
+    assert client_mod._upstream_failure_tail(_failed_request(body)) == ""
+
+
+def test_a_failure_tail_is_empty_when_the_log_stream_fails(monkeypatch) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    def refuse(url: str) -> str:
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", refuse)
+    assert client_mod._upstream_failure_tail(_failed_request(b'{"model": "m"}')) == ""
+
+
+def test_a_failure_tail_is_empty_when_the_log_stream_is_empty(monkeypatch) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url: "")
+    assert client_mod._upstream_failure_tail(_failed_request(b'{"model": "m"}')) == ""
+
+
+def test_the_failure_tail_of_a_native_route_reads_the_model_from_the_path(monkeypatch) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    asked: list[str] = []
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url: asked.append(url) or "out")
+    resp = httpx.Response(
+        500, request=httpx.Request("POST", "http://h:1/upstream/rerank-0/v1/rerank", json={"q": 1})
+    )
+    assert client_mod._upstream_failure_tail(resp) == "out"
+    assert asked == ["http://h:1/logs/stream/rerank-0"]
 
 
 _DEAD_MODEL_REF = "acme/m-GGUF/m.gguf"
@@ -2739,6 +3014,7 @@ def _drain(result: Iterable[object] | str) -> None:
 
 def _dead_engine_client(tmp_path, handler, **kwargs) -> tuple[LlamaServerClient, object]:
     log = tmp_path / "engine-chat-0.log"
+    log.write_text("engine output\n", encoding="utf-8")
     transport = httpx.MockTransport(handler)
     client = LlamaServerClient(
         "http://gpu0",
