@@ -298,13 +298,22 @@ def test_warm_up_pool_rechecks_warming_after_readiness_probe(monkeypatch) -> Non
 def _stub_warm_thread(monkeypatch) -> list[dict]:
     """Replace the warm-up daemon thread with a recorder; return the kicked list."""
     kicked: list[dict] = []
-    monkeypatch.setattr(
-        prov_mod.threading,
-        "Thread",
-        lambda **kw: SimpleNamespace(
-            start=lambda: kicked.append(kw), join=lambda timeout=None: None, is_alive=lambda: False
-        ),
-    )
+
+    def make(**kw):
+        thread = SimpleNamespace(
+            ident=None,
+            join=lambda timeout=None: None,
+            is_alive=lambda: False,
+        )
+
+        def start() -> None:
+            thread.ident = len(kicked) + 1
+            kicked.append(kw)
+
+        thread.start = start
+        return thread
+
+    monkeypatch.setattr(prov_mod.threading, "Thread", make)
     return kicked
 
 
@@ -323,6 +332,128 @@ def test_warm_up_pool_rewarms_when_fleet_up_but_role_unloaded(monkeypatch) -> No
 
     assert kicked, "warm_up_pool must re-warm a cold role even while its swap is up"
     assert p._warming is True
+
+
+class _FlagWatchingLock:
+    """A lock that records the warming flag on each entry and exit."""
+
+    def __init__(self, provider: FleetProvider) -> None:
+        self._provider = provider
+        self._inner = threading.RLock()
+        self.seen: list[tuple[str, bool]] = []
+
+    def __enter__(self) -> None:
+        self._inner.acquire()
+        self.seen.append(("enter", self._provider._warming))
+
+    def __exit__(self, *exc: object) -> None:
+        self.seen.append(("exit", self._provider._warming))
+        self._inner.release()
+
+
+def _thread_whose_start_raises_then_works(kicked: list[dict], failure: BaseException):
+    starts = iter([failure, None])
+
+    def make(**kw):
+        def start() -> None:
+            outcome = next(starts)
+            if outcome is not None:
+                raise outcome
+            kicked.append(kw)
+
+        return SimpleNamespace(ident=None, start=start)
+
+    return make
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("can't start new thread"), KeyboardInterrupt(), SystemExit(1)],
+    ids=["runtime-error", "keyboard-interrupt", "system-exit"],
+)
+def test_warm_up_pool_retries_after_the_warm_thread_fails_to_start(monkeypatch, failure) -> None:
+    p = FleetProvider()
+    lock = _FlagWatchingLock(p)
+    p._lock = lock
+    kicked: list[dict] = []
+    monkeypatch.setattr(
+        prov_mod.threading, "Thread", _thread_whose_start_raises_then_works(kicked, failure)
+    )
+
+    with pytest.raises(type(failure)):
+        p.warm_up_pool()
+    assert p.warm_pending() is False
+    # The hold that set the flag and saw the start fail is the one before the probe's hold.
+    assert lock.seen[-3] == ("exit", False)
+
+    p.warm_up_pool()
+
+    assert len(kicked) == 1
+    assert kicked[0]["daemon"] is True
+    assert p.warm_pending() is True
+
+
+def test_warm_up_pool_retries_after_a_failed_start_that_follows_an_earlier_warm(
+    monkeypatch,
+) -> None:
+    p = FleetProvider()
+    kicked: list[dict] = []
+    starts = iter([None, RuntimeError("can't start new thread"), None])
+
+    def make(**kw):
+        thread = SimpleNamespace(ident=None, join=lambda timeout=None: None)
+
+        def start() -> None:
+            outcome = next(starts)
+            if outcome is not None:
+                raise outcome
+            thread.ident = len(kicked) + 1
+            kicked.append(kw)
+
+        thread.start = start
+        return thread
+
+    monkeypatch.setattr(prov_mod.threading, "Thread", make)
+    p.warm_up_pool()
+    assert p._warm_thread is not None
+    p._warming = False  # the first warm ended and its thread cleared the flag
+
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        p.warm_up_pool()
+    assert p.warm_pending() is False
+
+    p.warm_up_pool()
+
+    assert len(kicked) == 2
+    assert p.warm_pending() is True
+
+
+def test_warm_up_pool_keeps_the_flag_when_the_thread_started_before_the_interrupt(
+    monkeypatch,
+) -> None:
+    p = FleetProvider()
+    kicked: list[dict] = []
+
+    def make(**kw):
+        thread = SimpleNamespace(ident=None)
+
+        def start() -> None:
+            thread.ident = 1234  # the thread is running when the interrupt lands
+            kicked.append(kw)
+            if len(kicked) == 1:
+                raise KeyboardInterrupt
+
+        thread.start = start
+        return thread
+
+    monkeypatch.setattr(prov_mod.threading, "Thread", make)
+
+    with pytest.raises(KeyboardInterrupt):
+        p.warm_up_pool()
+    p.warm_up_pool()
+
+    assert len(kicked) == 1, "a second warm thread started beside the running one"
+    assert p.warm_pending() is True
 
 
 def test_least_in_flight_picks_minimum() -> None:

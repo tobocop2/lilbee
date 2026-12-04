@@ -3529,7 +3529,14 @@ class FleetProvider:
             if self._warming or self._shut_down:
                 return
             self._warming = True
-            self._start_warm("fleet-warm-up", self._warm_up_blocking)
+            previous = self._warm_thread
+            try:
+                self._start_warm("fleet-warm-up", self._warm_up_blocking)
+            except BaseException:
+                # A thread that started keeps the flag and clears it when it ends.
+                if self._warm_thread is previous:
+                    self._warming = False
+                raise
 
     def _start_warm(self, name: str, target: Callable[[], None]) -> None:
         """Run *target* on a daemon thread after the previous warm ends; caller holds ``_lock``."""
@@ -3541,8 +3548,12 @@ class FleetProvider:
             name=name,
             daemon=True,
         )
-        thread.start()
-        self._warm_thread = thread
+        try:
+            thread.start()
+        finally:
+            # An interrupt can land after the thread is running; shutdown must still join it.
+            if thread.ident is not None:
+                self._warm_thread = thread
 
     def _run_after(self, previous: threading.Thread | None, target: Callable[[], None]) -> None:
         """Run *target* once *previous* ends, unless shutdown latched while it waited."""
