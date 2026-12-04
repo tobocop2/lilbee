@@ -980,6 +980,24 @@ def test_the_fallback_floor_reserves_the_vision_slots_the_launch_starts(
     assert seen["slots"] == 3
 
 
+def test_the_fallback_floor_reserves_the_rerank_slots_the_launch_starts(
+    monkeypatch, tmp_path
+) -> None:
+    cards = [_card(10 * 10**9)]
+    _vision_world(monkeypatch, tmp_path, cards)
+    monkeypatch.setattr(planning_mod, "_rerank_mode_for", lambda _m: RerankMode.LLM)
+    seen: dict = {}
+
+    def _floor(weights, *, role, meta, ctx, slots, engine) -> int:
+        seen.update(ctx=ctx, slots=slots)
+        return weights
+
+    monkeypatch.setattr(planning_mod, "_analytic_footprint_floor", _floor)
+    planning_mod._fallback_floor_for(WorkerRole.RERANK, "ref", 10**9, engine=LLAMA)
+    assert seen == {"ctx": 4096, "slots": _launch_slots(0, cards, WorkerRole.RERANK)}
+    assert seen["slots"] == 2
+
+
 def test_peak_estimator_returns_per_device_vector(monkeypatch) -> None:
     monkeypatch.setattr(
         "lilbee.providers.engine_params.resolve_model_path", lambda _r: Path("/m/c.gguf")
