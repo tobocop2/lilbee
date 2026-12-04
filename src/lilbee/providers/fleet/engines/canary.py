@@ -8,7 +8,7 @@ A fail refuses the role. Nothing falls back to llama.cpp without the operator's 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,7 +17,7 @@ import numpy as np
 from lilbee.data.store.canary import canary_distance
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import canary_serve
-from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName
+from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName, gates
 from lilbee.providers.fleet.engines.canary_serve import Answer, CanaryUnansweredError
 from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.roles import RoleTarget, WorkerRole
@@ -26,11 +26,6 @@ ENGINE_CANARY_MAX_DISTANCE = 2.5e-3
 """The largest cosine distance from llama.cpp that a passing engine keeps on every canary text."""
 RERANK_GAP_FLOOR = 0.02
 """Two candidates that llama.cpp scores further apart than this keep their order."""
-
-GATED_ROLES: Mapping[str, frozenset[WorkerRole]] = {
-    EngineName.OPENVINO: frozenset({WorkerRole.EMBED, WorkerRole.RERANK}),
-}
-"""The roles that an engine serves only after the canary passes, beside its served roles."""
 
 _REFERENCE_TARGET = RoleTarget.CPU
 _NOT_FOUND = "the model file was not found"
@@ -74,16 +69,6 @@ class CanaryResults:
 
 
 RESULTS = CanaryResults()
-
-
-def gates(name: str, role: WorkerRole) -> bool:
-    """True when engine *name* serves *role* only after the canary passes."""
-    return role in GATED_ROLES.get(name, frozenset())
-
-
-def serves(adapter: EngineAdapter, role: WorkerRole) -> bool:
-    """True when *adapter* serves *role* outright or through the canary."""
-    return role in adapter.served_roles or gates(adapter.name, role)
 
 
 def _usable(vector: Sequence[float]) -> bool:

@@ -56,7 +56,7 @@ from lilbee.providers.fleet.engine_store import (
     launch_uses_engine,
 )
 from lilbee.providers.fleet.engines import canary, choice
-from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName, UserInstalled
+from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName, UserInstalled, gates
 from lilbee.providers.fleet.engines.choice import (
     AUTO,
     LIST_HINT,
@@ -1043,7 +1043,7 @@ def use_for_role(
 def _require_serves(name: EngineName, role: WorkerRole, model: str) -> None:
     adapter = choice.ADAPTERS.get(name)
     if adapter is not None and role not in adapter.served_roles:
-        if not canary.gates(name, role):
+        if not gates(name, role):
             raise EngineRefusedError(unserved_role_message(name, role, adapter.served_roles))
         _require_canary(adapter, role, model)
     fmt = model_format(model)

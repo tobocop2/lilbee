@@ -19,8 +19,8 @@ from lilbee.providers.fleet.engines.base import (
     LaunchRequest,
     RequestProfile,
     ServerProcess,
+    gates,
 )
-from lilbee.providers.fleet.engines.canary import gates
 from lilbee.providers.fleet.engines.host_gate import PASS, PLATFORM_UNREAD, HostGate, npu_gate
 from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION as _LLAMA_PACK_VERSION
 from lilbee.providers.fleet.engines.llama import LLAMA

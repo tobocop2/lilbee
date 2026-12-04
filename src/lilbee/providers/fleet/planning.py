@@ -49,6 +49,7 @@ from lilbee.providers.fleet.engines.base import (
     SplitChecked,
     engine_label,
     role_meta,
+    serves,
 )
 from lilbee.providers.fleet.engines.choice import install_any_advice
 from lilbee.providers.fleet.engines.ik_llama import VERSION as IK_LLAMA_VERSION
@@ -5541,7 +5542,7 @@ def _launched_roles(engines: Mapping[WorkerRole, EngineAdapter]) -> tuple[Worker
     return tuple(
         role
         for role in ROLE_REGISTRY
-        if (role not in engines or canary.serves(engines[role], role))
+        if (role not in engines or serves(engines[role], role))
         and (role is not WorkerRole.VISION or vision_role_wanted(str(active_config().vision_model)))
     )
 

@@ -15,7 +15,7 @@ import pytest
 from lilbee.data.store.canary import CANARY_TEXTS
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines import canary, canary_serve
-from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.base import GATED_ROLES, EngineName, gates, serves
 from lilbee.providers.fleet.engines.canary import (
     ENGINE_CANARY_MAX_DISTANCE,
     CanaryResults,
@@ -133,10 +133,10 @@ class TestRerankVerdict:
 
 class TestGates:
     def test_openvino_is_gated_for_embed_and_rerank_only(self) -> None:
-        assert dict(canary.GATED_ROLES) == {
+        assert dict(GATED_ROLES) == {
             EngineName.OPENVINO: frozenset({WorkerRole.EMBED, WorkerRole.RERANK})
         }
-        assert [r for r in WorkerRole if canary.gates("openvino", r)] == [
+        assert [r for r in WorkerRole if gates("openvino", r)] == [
             WorkerRole.EMBED,
             WorkerRole.RERANK,
         ]
@@ -145,15 +145,15 @@ class TestGates:
         assert OPENVINO.served_roles == {WorkerRole.CHAT}
 
     def test_serves_counts_a_served_role_and_a_gated_one(self) -> None:
-        assert canary.serves(OPENVINO, WorkerRole.CHAT)
-        assert canary.serves(OPENVINO, WorkerRole.EMBED)
-        assert not canary.serves(OPENVINO, WorkerRole.VISION)
-        assert canary.serves(LLAMA, WorkerRole.EMBED)
+        assert serves(OPENVINO, WorkerRole.CHAT)
+        assert serves(OPENVINO, WorkerRole.EMBED)
+        assert not serves(OPENVINO, WorkerRole.VISION)
+        assert serves(LLAMA, WorkerRole.EMBED)
 
     def test_the_other_engines_are_not_gated(self) -> None:
         others = [n for n in EngineName if n is not EngineName.OPENVINO]
         assert others
-        assert not any(canary.gates(n, r) for n in others for r in WorkerRole)
+        assert not any(gates(n, r) for n in others for r in WorkerRole)
 
 
 @pytest.fixture
