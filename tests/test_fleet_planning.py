@@ -944,6 +944,19 @@ def test_placement_books_the_rerank_slots_the_launch_starts_on_each_card(
     assert booked == _launch_slots(placed_on, cards, WorkerRole.RERANK) == slots
 
 
+@pytest.mark.parametrize(
+    ("architecture", "slots"),
+    [("qwen3", 5), ("bert", planning_mod._AUX_SLOTS)],
+    ids=["llm", "cross-encoder"],
+)
+def test_placement_reads_the_rerank_mode_from_the_model_header(
+    monkeypatch, architecture, slots
+) -> None:
+    monkeypatch.setattr(cfg, "reranker_type", RerankerType.AUTO)
+    monkeypatch.setattr(planning_mod, "_resolve_llm_rerank_slots", lambda *_a, **_k: 5)
+    assert _slots_of(WorkerRole.RERANK, {"architecture": architecture}) == slots
+
+
 def test_placement_estimate_slots_of_an_unreadable_llm_rerank_model_is_one(monkeypatch) -> None:
     monkeypatch.setattr(planning_mod, "_rerank_mode_for", lambda _m: RerankMode.LLM)
     assert (
