@@ -42,7 +42,8 @@ pkill -f "hermes_cli" 2>/dev/null; sleep 2
 log "hermes TUI deps ready"
 
 # 2. Pre-seed ~/.hermes so the launcher's non-destructive merge adds lilbee on top
-#    and hermes opens straight to the TUI (no setup wizard). Mark onboarding seen.
+#    and hermes opens straight to the TUI (no setup wizard). Mark onboarding seen and
+#    answer the shared-metrics offer ("No thanks"): its dialog swallows typed keys.
 mkdir -p "$HOME/.hermes"
 # Custom rose-pine skin: the bordered response box + colored tool names give the
 # same visual structure opencode has (mono is monochrome, so the structure blends
@@ -89,6 +90,11 @@ display:
 onboarding:
   seen:
     welcome: true
+telemetry:
+  shared_metrics:
+    enabled: false
+    send: false
+    offer_version: 2
 HCFG
 
 # 3. Index is cached on the volume from the opencode run; ensure it exists.
@@ -128,10 +134,10 @@ Env LILBEE_DATA "$DATA"
 Env LILBEE_CHAT_MODEL "$REEL_MODEL"
 Env COLORTERM "truecolor"
 Sleep 2s
-Type "cd $REPO && lilbee launch hermes"
+Type "cd $REPO && lilbee launch hermes -y"
 Sleep 500ms
 Enter
-Sleep 30s
+Wait+Screen@240s /ready │/
 Type "$PROMPT"
 Sleep 1s
 Enter
