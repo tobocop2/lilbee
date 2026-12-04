@@ -1815,7 +1815,9 @@ def _sweep_calls(refuse_every: int, message: str = "refused") -> tuple[int, int]
 
     seen = {"asked": 0, "estimated": 0, "refused": 0}
 
-    def estimate(_role: WorkerRole, _ratio: tuple[int, ...]) -> tuple[int, ...]:
+    def estimate(
+        _role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
         seen["asked"] += 1
         if refuse_every and seen["asked"] % refuse_every == 0:
             seen["refused"] += 1
@@ -1852,7 +1854,9 @@ def test_a_refused_ratio_leaves_the_other_ratios_of_that_card_count_to_try() -> 
 
     asked: list[tuple[int, ...]] = []
 
-    def estimate(_role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+    def estimate(
+        _role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
         asked.append(ratio)
         if len(asked) == 1:
             raise SplitRefusedError("refused")
@@ -1946,7 +1950,9 @@ def test_a_manual_placement_does_not_hide_other_estimator_failures() -> None:
     from lilbee.providers.fleet.placement import placement_from_spec
     from lilbee.providers.fleet.placement_spec import PlacementSpec
 
-    def unsizable(_role: WorkerRole, _ratio: tuple[int, ...]) -> tuple[int, ...]:
+    def unsizable(
+        _role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
         raise ProviderError("the model cannot be sized")
 
     with pytest.raises(ProviderError, match="cannot be sized"):
@@ -2065,7 +2071,7 @@ def test_the_planner_sizes_an_equal_split_of_a_cached_gguf_instead_of_refusing_i
     read = _read_paths(monkeypatch, {**_HEADS, "block_count": "32"})
     monkeypatch.setattr(planning.engine_params, "resolve_model_path", lambda _ref: blob)
     estimate = planning._peak_estimator({WorkerRole.CHAT: "chat-ref"}, {WorkerRole.CHAT: MISTRAL})
-    per_device = estimate(WorkerRole.CHAT, (1, 1))
+    per_device = estimate(WorkerRole.CHAT, (1, 1), ())
     assert len(per_device) == 2
     assert per_device[0] == per_device[1] > 0
     assert set(read) == {entry}

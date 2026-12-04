@@ -232,7 +232,7 @@ class TestThePeakEstimator:
         (tmp_path / "config.json").write_text(_HEADS_CONFIG, encoding="utf-8")
         role = WorkerRole.CHAT
         peak = planning._peak_estimator({role: "ref"}, {role: _StatedEngine(estimate)})
-        return peak(role, ratio)
+        return peak(role, ratio, ())
 
     def test_one_card_with_no_breakdown_takes_the_device_bytes(self, tmp_path, monkeypatch) -> None:
         estimate = MemoryEstimate(
@@ -363,7 +363,7 @@ class TestOversizeModelOnSeveralCards:
         assert self._plan(tmp_path, monkeypatch, MemoryKind.SIZED) == (0, 1)
 
     def test_a_sized_share_that_overruns_keeps_the_group(self, tmp_path, monkeypatch) -> None:
-        def over(_role, _ratio):
+        def over(_role, _ratio, _cards):
             return (29 * GIB, 29 * GIB)
 
         assert self._plan(tmp_path, monkeypatch, MemoryKind.SIZED, over) == (0, 1)

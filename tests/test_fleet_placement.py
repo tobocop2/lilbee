@@ -30,7 +30,9 @@ _FOUR_24GB_CARDS = [(0, 24 * _GB), (1, 24 * _GB), (2, 24 * _GB), (3, 24 * _GB)]
 def _fits_any_count(model: ModelPlacementInput) -> PeakEstimator:
     """Estimator whose even per-device share fits a 24 GB card at every split count."""
 
-    def estimate_peak(role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+    def estimate_peak(
+        role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
         return tuple(model.est_vram_bytes // len(ratio) for _ in ratio)
 
     return estimate_peak
@@ -49,7 +51,7 @@ class _CtxByCount:
         return self._served_by_count[len(ratio)]
 
 
-def _never(_role: WorkerRole, _ratio: tuple[int, ...]) -> tuple[int, ...]:
+def _never(_role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]) -> tuple[int, ...]:
     """Estimator that fails if invoked: a placement that fits single cards never splits."""
     raise AssertionError(
         "estimate_peak called unexpectedly; this placement should not tensor-split"
@@ -60,7 +62,9 @@ def _even(*models: ModelPlacementInput) -> PeakEstimator:
     """Fake estimator: each model's footprint split evenly across the cards, no overhead."""
     by_role = {m.role: m.est_vram_bytes for m in models}
 
-    def estimate_peak(role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+    def estimate_peak(
+        role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
         return tuple(by_role[role] // len(ratio) for _ in ratio)
 
     return estimate_peak
@@ -246,7 +250,9 @@ class TestPerDeviceSplit:
         # only a 3-way split fits -> the per-device planner must reserve 3 cards.
         model = ModelPlacementInput(WorkerRole.CHAT, 32 * _GB)
 
-        def peak(_role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+        def peak(
+            _role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
             return tuple(18 * _GB // len(ratio) + 14 * _GB for _ in ratio)
 
         plan = plan_placement(
@@ -264,7 +270,9 @@ class TestPerDeviceSplit:
         chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
         vision = ModelPlacementInput(WorkerRole.VISION, 6 * _GB, replicas=2)
 
-        def peak(_role: WorkerRole, _ratio: tuple[int, ...]) -> tuple[int, ...]:
+        def peak(
+            _role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
             return (20 * _GB, 2 * _GB)
 
         plan = plan_placement(
@@ -279,7 +287,9 @@ class TestPerDeviceSplit:
     def test_loads_tight_when_per_device_never_fits(self) -> None:
         model = ModelPlacementInput(WorkerRole.CHAT, 40 * _GB)
 
-        def peak(_role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+        def peak(
+            _role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
             return tuple(30 * _GB for _ in ratio)  # 30 > 24*0.9 at any card count
 
         plan = plan_placement(
@@ -294,7 +304,9 @@ class TestPerDeviceSplit:
         # A malformed estimate (cardinality != device count) is skipped, not crashed.
         model = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
 
-        def peak(_role: WorkerRole, _ratio: tuple[int, ...]) -> tuple[int, ...]:
+        def peak(
+            _role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
             return (5 * _GB,)  # always one entry, never matching a 2-card split
 
         plan = plan_placement(
@@ -1052,7 +1064,9 @@ class TestUnsizableModelPlacement:
 
         model = ModelPlacementInput(WorkerRole.CHAT, 40 * _GB)
 
-        def boom(_role: WorkerRole, _ratio: tuple[int, ...]) -> tuple[int, ...]:
+        def boom(
+            _role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
             raise ProviderError("unparseable", kind=ProviderErrorKind.SERVER)
 
         plan = plan_placement([model], [(0, 24 * _GB), (1, 24 * _GB)], estimate_peak=boom)
@@ -1161,7 +1175,7 @@ class TestAFitMovedChatIsPlacedPastItsCard:
         plan = plan_placement(
             models,
             [(0, 24 * _GB), (1, 16 * _GB)],
-            estimate_peak=lambda _role, _ratio: (40 * _GB, 40 * _GB),
+            estimate_peak=lambda _role, _ratio, _cards: (40 * _GB, 40 * _GB),
             refuse_oversize=True,
         )
 
@@ -1244,7 +1258,7 @@ class TestTheRefusingPackerReportsTheRoomItLeft:
                 ModelPlacementInput(WorkerRole.EMBED, 5 * _GB, replicas=2),
             ],
             [(0, 24 * _GB), (1, 24 * _GB)],
-            estimate_peak=lambda _role, ratio: tuple(60 * _GB for _ in ratio),
+            estimate_peak=lambda _role, ratio, _cards: tuple(60 * _GB for _ in ratio),
             refuse_oversize=True,
         )
 

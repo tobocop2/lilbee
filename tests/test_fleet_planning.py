@@ -943,7 +943,7 @@ def test_placement_books_the_vision_slots_the_launch_starts_on_each_card(
     peak = planning_mod._peak_estimator(
         {WorkerRole.VISION: "ref"}, engines=engines_for_all_roles(LLAMA), devices=cards
     )
-    peak.sized(WorkerRole.VISION, (1,), (placed_on,))
+    peak(WorkerRole.VISION, (1,), (placed_on,))
     booked = asked[-1]
     assert booked == _launch_slots(placed_on, cards) == slots
 
@@ -955,7 +955,7 @@ def test_a_vision_role_split_over_cards_is_sized_against_the_smallest_card(
     asked = _vision_world(monkeypatch, tmp_path, cards)
     planning_mod._peak_estimator(
         {WorkerRole.VISION: "ref"}, engines=engines_for_all_roles(LLAMA), devices=cards
-    ).sized(WorkerRole.VISION, (1, 1), (0, 1))
+    )(WorkerRole.VISION, (1, 1), (0, 1))
     booked = asked[-1]
     plan = InstancePlan(role=WorkerRole.VISION, devices=(0, 1), tensor_split=(1, 1))
     launch = planning_mod._launch_for(plan, "ref", {c.index: c for c in cards}, engine=LLAMA)
@@ -972,7 +972,7 @@ def test_placement_books_the_rerank_slots_the_launch_starts_on_each_card(
     peak = planning_mod._peak_estimator(
         {WorkerRole.RERANK: "ref"}, engines=engines_for_all_roles(LLAMA), devices=cards
     )
-    peak.sized(WorkerRole.RERANK, (1,), (placed_on,))
+    peak(WorkerRole.RERANK, (1,), (placed_on,))
     booked = asked[-1]
     assert booked == _launch_slots(placed_on, cards, WorkerRole.RERANK) == slots
 
@@ -1005,7 +1005,7 @@ def test_placement_books_the_projector_in_the_vision_slot_fit(monkeypatch, tmp_p
     asked = _vision_world(monkeypatch, tmp_path, cards, mmproj=_VISION_MMPROJ)
     planning_mod._peak_estimator(
         {WorkerRole.VISION: "ref"}, engines=engines_for_all_roles(LLAMA), devices=cards
-    ).sized(WorkerRole.VISION, (1,), (0,))
+    )(WorkerRole.VISION, (1,), (0,))
     assert asked[-1] == _launch_slots(0, cards) == 3
 
 
@@ -1063,7 +1063,7 @@ def test_peak_estimator_returns_per_device_vector(monkeypatch) -> None:
     estimate = planning_mod._peak_estimator(
         {WorkerRole.CHAT: "ref"}, engines=engines_for_all_roles(LLAMA)
     )
-    assert estimate(WorkerRole.CHAT, (1, 1)) == (11, 22)
+    assert estimate(WorkerRole.CHAT, (1, 1), ()) == (11, 22)
     # Per-slot context in; the estimator turns it into a total for the parser.
     assert seen["ctx"] == 1000 and seen["slots"] == 2 and seen["ratio"] == (1, 1)
     assert seen["mmproj"] is None  # chat carries no projector
@@ -1087,7 +1087,7 @@ def test_peak_estimator_sizes_an_uneven_split_for_llama_cpp(monkeypatch) -> None
     estimate = planning_mod._peak_estimator(
         {WorkerRole.CHAT: "ref"}, engines=engines_for_all_roles(LLAMA)
     )
-    assert estimate(WorkerRole.CHAT, (3, 1)) == (33, 11)
+    assert estimate(WorkerRole.CHAT, (3, 1), ()) == (33, 11)
     assert seen["ratio"] == (3, 1)
 
 
@@ -1109,7 +1109,7 @@ def test_peak_estimator_vision_passes_mmproj(monkeypatch) -> None:
     estimate = planning_mod._peak_estimator(
         {WorkerRole.VISION: "ref"}, engines=engines_for_all_roles(LLAMA)
     )
-    assert estimate(WorkerRole.VISION, (1, 1)) == (5, 5)
+    assert estimate(WorkerRole.VISION, (1, 1), ()) == (5, 5)
     assert seen["mmproj"] == Path("/m/mmproj.gguf")
 
 
@@ -1134,7 +1134,7 @@ def test_peak_estimator_reserves_single_sequence_total_for_split_chat(monkeypatc
 
     monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _est)
     planning_mod._peak_estimator({WorkerRole.CHAT: "ref"}, engines=engines_for_all_roles(LLAMA))(
-        WorkerRole.CHAT, (1, 1, 1)
+        WorkerRole.CHAT, (1, 1, 1), ()
     )
     assert seen["slots"] == planning_mod._SPLIT_CHAT_SLOTS
     assert seen["ctx"] == 196608  # ceiling x 1, not ceiling x _CHAT_SLOTS
@@ -1566,7 +1566,7 @@ class TestBuildFleetWiring:
         plan = plan_placement(
             [chat],
             [(0, 24 * _GB)],
-            estimate_peak=lambda _role, _ratio: (44 * _GB,),
+            estimate_peak=lambda _role, _ratio, _cards: (44 * _GB,),
             refuse_oversize=True,
         )
 
@@ -3584,7 +3584,7 @@ class TestEstimateLaunchParity:
         is_chat = role is WorkerRole.CHAT
         ratio = (1, 1) if is_chat else ()
         planning_mod._peak_estimator({role: "ref"}, engines=engines_for_all_roles(LLAMA))(
-            role, ratio
+            role, ratio, ()
         )
         devices = (0, 1) if is_chat else (0,)
         by_index = {
@@ -5940,7 +5940,7 @@ class TestABusyUnifiedHostStillServesASmallModel:
         plan = plan_placement(
             [ModelPlacementInput(WorkerRole.CHAT, 40 * _GB)],
             [(0, 16 * _GB)],
-            estimate_peak=lambda _r, ratio: tuple(40 * _GB for _ in ratio),
+            estimate_peak=lambda _r, ratio, _cards: tuple(40 * _GB for _ in ratio),
             unified_budget=budget,
         )
 
@@ -6966,7 +6966,7 @@ class TestChatMicroBatchInTheSizingPaths:
         monkeypatch.setattr(cfg, "n_gpu_layers", 0)
         planning_mod._peak_estimator(
             {WorkerRole.CHAT: "ref"}, engines=engines_for_all_roles(LLAMA)
-        )(WorkerRole.CHAT, (1, 1))
+        )(WorkerRole.CHAT, (1, 1), ())
         assert sent == [None]
 
     def test_the_slot_fit_keeps_the_engine_micro_batch_for_a_cpu_target(
@@ -7120,7 +7120,7 @@ class TestChatProjector:
         monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", _est)
         planning_mod._peak_estimator(
             {WorkerRole.CHAT: "ref"}, engines=engines_for_all_roles(LLAMA)
-        )(WorkerRole.CHAT, (1, 1))
+        )(WorkerRole.CHAT, (1, 1), ())
         assert seen["mmproj"] == Path("/m/mmproj.gguf")
 
     def test_the_single_instance_estimate_of_a_chat_model_carries_its_projector(

@@ -68,7 +68,6 @@ from lilbee.providers.fleet.model_memory import (
     unknown_size_text,
 )
 from lilbee.providers.fleet.placement import (
-    CardSizedPeak,
     InstancePlan,
     LostCardWording,
     LowFreeMemory,
@@ -1343,7 +1342,7 @@ def _peak_estimator(
     model_refs: dict[WorkerRole, str],
     engines: Mapping[WorkerRole, EngineAdapter],
     devices: Sequence[FleetDevice] = (),
-) -> CardSizedPeak:
+) -> PeakEstimator:
     """Per-device VRAM-vector estimator for the planner, bound to the configured models.
 
     Estimates each role at its launch ceiling (ctx x slots) with the candidate
@@ -1392,7 +1391,7 @@ def _peak_estimator(
             return (est.device_bytes,)
         return est.per_device
 
-    return CardSizedPeak(estimate_peak)
+    return estimate_peak
 
 
 def _chat_split_ctx_objective(

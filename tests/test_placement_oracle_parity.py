@@ -59,7 +59,9 @@ def _budget(sc: Scenario) -> int:
 
 
 def _estimate(footprints: dict[WorkerRole, int]):
-    def estimate(role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+    def estimate(
+        role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+    ) -> tuple[int, ...]:
         denom = sum(ratio) or 1
         return tuple(int(footprints[role] * r / denom) for r in ratio)
 

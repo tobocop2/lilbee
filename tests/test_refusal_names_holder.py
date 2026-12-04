@@ -496,7 +496,7 @@ class TestARoleDrainsItsOwnCard:
                 spec,
                 (WorkerRole.EMBED,),
                 {0: 8 * GIB},
-                estimate_peak=lambda role, ratio: (5 * GIB,),
+                estimate_peak=lambda role, ratio, _cards: (5 * GIB,),
             )
         assert str(refused.value) == (
             "embed pinned to device 0 needs 5.0 GiB but device 0 has 2.2 GiB usable "
@@ -597,7 +597,7 @@ class TestTheProcessHoldingACardIsTheOneTheRefusalNames:
                 spec,
                 (WorkerRole.EMBED,),
                 {0: 7 * GIB, 1: 6 * GIB},
-                estimate_peak=lambda role, ratio: (7 * GIB,),
+                estimate_peak=lambda role, ratio, _cards: (7 * GIB,),
                 outside={0: GIB, 1: 2 * GIB},
             )
         assert str(refused.value).endswith("Another process (2.0 GiB) holds the rest.")
@@ -629,7 +629,7 @@ class TestTheReplicasOfOneRoleAreNamedOnce:
                 spec,
                 (WorkerRole.EMBED,),
                 {0: 8 * GIB},
-                estimate_peak=lambda role, ratio: (3 * GIB,),
+                estimate_peak=lambda role, ratio, _cards: (3 * GIB,),
                 model_refs={WorkerRole.EMBED: EMBED_REF},
             )
         assert str(refused.value) == (

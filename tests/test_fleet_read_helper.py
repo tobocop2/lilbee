@@ -184,7 +184,9 @@ class TestThePlanSearchKeepsItsEstimates:
     def test_every_packing_pass_reuses_the_size_of_a_split_it_has_asked_for(self) -> None:
         asked: Counter[tuple[WorkerRole, tuple[int, ...]]] = Counter()
 
-        def estimate(role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+        def estimate(
+            role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
             asked[(role, ratio)] += 1
             return tuple(6 * GIB for _ in ratio)
 

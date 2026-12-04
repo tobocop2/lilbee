@@ -54,7 +54,9 @@ class TestASplitFoundOnlyAtASecondRatio:
         model = ModelPlacementInput(WorkerRole.EMBED, 30 * _GB)
         seen: list[tuple[int, ...]] = []
 
-        def _peak(_role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+        def _peak(
+            _role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
             seen.append(ratio)
             total = sum(ratio)
             share = [30 * _GB * part / total for part in ratio]
@@ -71,7 +73,9 @@ class TestASplitFoundOnlyAtASecondRatio:
         monkeypatch.setattr(placement_mod, "_MAX_SPLIT_ESTIMATES", 3)
         calls = {"n": 0}
 
-        def _peak(_role: WorkerRole, ratio: tuple[int, ...]) -> tuple[int, ...]:
+        def _peak(
+            _role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
             calls["n"] += 1
             return tuple(999 * _GB for _ in ratio)  # never fits, so the sweep runs on
 
