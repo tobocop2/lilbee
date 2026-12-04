@@ -5294,6 +5294,18 @@ def _unusable_chat_ctx_reason(launch: InstanceLaunch, devices: list[FleetDevice]
     )
 
 
+def _embed_slots_reason(launch: InstanceLaunch) -> str | None:
+    """Reason to refuse an embed launch with more than one slot, else ``None``."""
+    # Measured on CPU only; GPU engines (CUDA, Vulkan, Metal, ROCm) are not measured.
+    if launch.role is not WorkerRole.EMBED or launch.slots == _AUX_SLOTS:
+        return None
+    return (
+        f"The embed model {launch.model} would run on {launch.slots} slots, and batched "
+        "requests then return different vectors for the same text. The embed server "
+        f"runs {_AUX_SLOTS} slot, so it will not be served."
+    )
+
+
 @_one_warning_per_plan()
 def plan_launches(
     roles: tuple[WorkerRole, ...] | None,
@@ -5472,7 +5484,7 @@ def _launches_and_refusals(
         launch.swap_class = class_label(plan.role, placement.swap_classes)
         reason = _unusable_chat_ctx_reason(
             launch, [by_index[i] for i in plan.devices if i in by_index] if clean_box else []
-        )
+        ) or _embed_slots_reason(launch)
         if plan.role in tight_fixed_chat:
             needed, device = charged[plan.role], plan.devices[0]
             room = needed - placement.tight_roles[plan.role]

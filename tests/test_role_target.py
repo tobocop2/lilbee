@@ -39,7 +39,7 @@ def _no_estimate(
 def _role_draft(plan: InstancePlan, _ref, _by, **_k) -> SimpleNamespace:
     """A plan-loop launch draft that only names its role and keeps no prompts."""
     return SimpleNamespace(
-        launch=SimpleNamespace(role=plan.role),
+        launch=SimpleNamespace(role=plan.role, slots=1),
         held_bytes=0,
         checkpoint_bytes=0,
         keeps_prompts=False,
