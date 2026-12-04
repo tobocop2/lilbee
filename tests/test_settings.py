@@ -74,6 +74,362 @@ class TestUpdateUnderTheSkipSwitch:
         assert appset.cfg.top_k == 9
 
 
+class TestRestoreSettingsKeepsNewerWrites:
+    """A rollback puts back only the keys that still hold what the failed update set."""
+
+    @pytest.fixture(autouse=True)
+    def _root(self, tmp_path, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
+        monkeypatch.setattr(appset, "_invalidate_caches", lambda keys: None)
+        monkeypatch.setattr(appset, "index_has_chunks", lambda: False)
+        monkeypatch.setattr(appset.cfg, "top_k", 5)
+        monkeypatch.setattr(appset.cfg, "chunk_size", 1024)
+        monkeypatch.setattr(appset.cfg, "chunk_overlap", 128)
+        settings.update_values(tmp_path, {"top_k": 5})
+
+    @pytest.fixture
+    def _skip_switch(self, monkeypatch):
+        monkeypatch.setenv("LILBEE_SKIP_TOML_CONFIG", "1")
+        monkeypatch.delenv("LILBEE_TOP_K", raising=False)
+        monkeypatch.delenv("LILBEE_CHUNK_SIZE", raising=False)
+
+    def _refuse_settle(self, appset, monkeypatch):
+        def _boom(*_a, **_k):
+            raise RuntimeError("store down")
+
+        monkeypatch.setattr(appset, "_settle", _boom)
+
+    def test_a_key_a_later_writer_changed_keeps_its_value(self, tmp_path):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"top_k": 7}).receipt
+        appset.apply_settings_update({"top_k": 9})
+        appset.restore_settings(receipt)
+        assert appset.cfg.top_k == 9
+        assert settings.load(tmp_path)["top_k"] == 9
+
+    def test_a_key_nobody_changed_goes_back(self, tmp_path):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"top_k": 7}).receipt
+        appset.restore_settings(receipt)
+        assert appset.cfg.top_k == 5
+        assert settings.load(tmp_path)["top_k"] == 5
+
+    def test_only_the_changed_key_of_a_batch_keeps_its_new_value(self, tmp_path):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"top_k": 7, "chunk_size": 512}).receipt
+        appset.apply_settings_update({"top_k": 9})
+        appset.restore_settings(receipt)
+        assert (appset.cfg.top_k, appset.cfg.chunk_size) == (9, 1024)
+        assert settings.load(tmp_path)["top_k"] == 9
+        assert "chunk_size" not in settings.load(tmp_path)
+
+    def test_a_key_the_update_wrote_is_removed_when_nobody_changed_it(self, tmp_path):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"chunk_size": 512}).receipt
+        appset.restore_settings(receipt)
+        assert appset.cfg.chunk_size == 1024
+        assert "chunk_size" not in settings.load(tmp_path)
+
+    def test_a_key_the_update_wrote_and_a_later_writer_changed_stays(self, tmp_path):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"chunk_size": 512}).receipt
+        appset.apply_settings_update({"chunk_size": 256})
+        appset.restore_settings(receipt)
+        assert appset.cfg.chunk_size == 256
+        assert settings.load(tmp_path)["chunk_size"] == 256
+
+    def test_a_file_edit_by_another_writer_stays_while_cfg_goes_back(self, tmp_path):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"top_k": 7}).receipt
+        settings.update_values(tmp_path, {"top_k": 11})
+        appset.restore_settings(receipt)
+        assert appset.cfg.top_k == 5
+        assert settings.load(tmp_path)["top_k"] == 11
+
+    def test_a_later_embedder_keeps_its_dimension(self, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "embedding_model", "old/Embed-GGUF")
+        monkeypatch.setattr(appset.cfg, "embedding_dim", 768)
+        monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
+        monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
+        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: 1024)
+        monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
+        receipt = appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}).receipt
+        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: 1536)
+        appset.apply_settings_update({"embedding_model": "later/Embed-GGUF"})
+        appset.restore_settings(receipt)
+        assert (appset.cfg.embedding_model, appset.cfg.embedding_dim) == ("later/Embed-GGUF", 1536)
+
+    def test_a_later_embedder_with_the_same_dimension_keeps_it(self, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "embedding_model", "old/Embed-GGUF")
+        monkeypatch.setattr(appset.cfg, "embedding_dim", 768)
+        monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
+        monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
+        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: 1024)
+        monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
+        receipt = appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}).receipt
+        appset.apply_settings_update({"embedding_model": "later/Embed-GGUF"})
+        appset.restore_settings(receipt)
+        assert (appset.cfg.embedding_model, appset.cfg.embedding_dim) == ("later/Embed-GGUF", 1024)
+
+    def test_a_failed_batch_that_sets_and_deletes_puts_both_back(self, tmp_path, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "seed", 42)
+        settings.update_values(tmp_path, {"seed": 42})
+        self._refuse_settle(appset, monkeypatch)
+        with pytest.raises(RuntimeError, match="store down"):
+            appset.apply_settings_update({"top_k": 7, "seed": None})
+        assert (appset.cfg.top_k, appset.cfg.seed) == (5, 42)
+        assert settings.load(tmp_path) == {"top_k": 5, "seed": 42}
+
+    def test_an_embedder_and_its_dimension_reach_cfg_together(self, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "embedding_model", "old/Embed-GGUF")
+        monkeypatch.setattr(appset.cfg, "embedding_dim", 768)
+        monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
+        monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
+        monkeypatch.setattr(
+            appset, "_embedder_dim", lambda ref, registry=None: 1024 if "new" in ref else 768
+        )
+        monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
+        seen: list[tuple[str, int]] = []
+
+        def _settle_sees_cfg(keys, **_k):
+            seen.append((appset.cfg.embedding_model, appset.cfg.embedding_dim))
+            return appset.SettingsUpdateResult(updated=sorted(keys), reindex_required=False)
+
+        monkeypatch.setattr(appset, "_settle", _settle_sees_cfg)
+        appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"})
+        assert seen == [("new/Embed-GGUF", 1024)]
+
+    def test_a_restored_embedder_takes_its_dimension_back(self, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "embedding_model", "old/Embed-GGUF")
+        monkeypatch.setattr(appset.cfg, "embedding_dim", 768)
+        monkeypatch.setattr(appset, "_pin_legacy_store_meta", lambda: None)
+        monkeypatch.setattr(appset, "_coerce_value", lambda key, value: value)
+        monkeypatch.setattr(appset, "_embedder_dim", lambda ref, registry=None: 1024)
+        monkeypatch.setattr(appset, "_run_deferred_provider_reset", lambda *a, **k: None)
+        receipt = appset.apply_settings_update({"embedding_model": "new/Embed-GGUF"}).receipt
+        appset.restore_settings(receipt)
+        assert (appset.cfg.embedding_model, appset.cfg.embedding_dim) == ("old/Embed-GGUF", 768)
+
+    @pytest.mark.usefixtures("_skip_switch")
+    def test_a_failed_update_puts_a_saved_key_back_in_the_file_under_the_skip_switch(
+        self, tmp_path, monkeypatch
+    ):
+        from lilbee.app import settings as appset
+
+        self._refuse_settle(appset, monkeypatch)
+        with pytest.raises(RuntimeError, match="store down"):
+            appset.apply_settings_update({"top_k": 7})
+        assert appset.cfg.top_k == 5
+        assert settings.load(tmp_path)["top_k"] == 5
+
+    @pytest.mark.usefixtures("_skip_switch")
+    def test_a_failed_update_removes_an_unsaved_key_from_the_file_under_the_skip_switch(
+        self, tmp_path, monkeypatch
+    ):
+        from lilbee.app import settings as appset
+
+        self._refuse_settle(appset, monkeypatch)
+        with pytest.raises(RuntimeError, match="store down"):
+            appset.apply_settings_update({"chunk_size": 512})
+        assert appset.cfg.chunk_size == 1024
+        assert settings.load(tmp_path) == {"top_k": 5}
+
+    @pytest.mark.usefixtures("_skip_switch")
+    def test_a_rollback_puts_the_file_back_under_the_skip_switch(self, tmp_path):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"top_k": 7}).receipt
+        appset.restore_settings(receipt)
+        assert appset.cfg.top_k == 5
+        assert settings.load(tmp_path)["top_k"] == 5
+
+    @pytest.mark.parametrize("skip", ["0", "1"], ids=["switch_off", "switch_on"])
+    def test_an_editor_save_during_the_read_refuses_the_update(self, tmp_path, monkeypatch, skip):
+        from lilbee.app import settings as appset
+        from tests._config_editor import editor_saves_during_first_read
+
+        monkeypatch.setenv("LILBEE_SKIP_TOML_CONFIG", skip)
+        monkeypatch.delenv("LILBEE_TOP_K", raising=False)
+        editor = b"top_k = 9\n"
+        editor_saves_during_first_read(monkeypatch, tmp_path / "config.toml", editor)
+        with pytest.raises(settings.ConfigChangedWhileReadError, match="changed while it was read"):
+            appset.apply_settings_update({"top_k": 21})
+        assert (tmp_path / "config.toml").read_bytes() == editor
+        assert appset.cfg.top_k == 5
+
+
+class TestAnUndoDropsTheCachesOfItsKeys:
+    """A put-back drops the caches of the keys it restores; a failed write never reached them."""
+
+    @pytest.fixture(autouse=True)
+    def _root(self, tmp_path, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
+        monkeypatch.setattr(appset.cfg, "include_uncensored", False)
+
+    @pytest.fixture
+    def picks_resets(self, monkeypatch) -> list[bool]:
+        from lilbee.catalog import picks
+
+        resets: list[bool] = []
+        monkeypatch.setattr(picks, "reset_picks", lambda: resets.append(True))
+        return resets
+
+    def test_a_rollback_drops_the_caches_of_the_keys_it_restores(self, picks_resets):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"include_uncensored": True}).receipt
+        picks_resets.clear()
+        appset.restore_settings(receipt)
+        assert appset.cfg.include_uncensored is False
+        assert picks_resets == [True]
+
+    def test_a_failed_settle_drops_the_caches_after_the_undo(self, picks_resets, monkeypatch):
+        from lilbee.app import settings as appset
+
+        def _boom(*_a, **_k):
+            raise RuntimeError("store down")
+
+        monkeypatch.setattr(appset, "_settle", _boom)
+        with pytest.raises(RuntimeError, match="store down"):
+            appset.apply_settings_update({"include_uncensored": True})
+        assert appset.cfg.include_uncensored is False
+        assert picks_resets == [True]
+
+    def test_a_failed_write_drops_no_cache(self, picks_resets, monkeypatch):
+        from lilbee.app import settings as appset
+
+        def _disk_full(*_a, **_k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(appset.persistent_settings, "update_values", _disk_full)
+        with pytest.raises(OSError, match="disk full"):
+            appset.apply_settings_update({"include_uncensored": True})
+        assert appset.cfg.include_uncensored is False
+        assert picks_resets == []
+
+
+class TestRestoreRunsTheProviderReset:
+    """A rollback of a provider switch tears the services down once; any other key does not."""
+
+    @pytest.fixture(autouse=True)
+    def _root(self, tmp_path, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
+        monkeypatch.setattr(appset, "_invalidate_caches", lambda keys: None)
+
+    @pytest.fixture
+    def resets(self, monkeypatch) -> list[bool]:
+        calls: list[bool] = []
+        monkeypatch.setattr("lilbee.app.services.reset_services", lambda: calls.append(True))
+        return calls
+
+    def test_restoring_a_provider_switch_resets_the_provider(self, resets):
+        from lilbee.app import settings as appset
+        from lilbee.core.config.enums import LlmProvider
+
+        before = appset.cfg.llm_provider
+        assert before != LlmProvider.REMOTE
+        receipt = appset.apply_settings_update({"llm_provider": LlmProvider.REMOTE.value}).receipt
+        assert resets == [True]
+        resets.clear()
+        appset.restore_settings(receipt)
+        assert appset.cfg.llm_provider == before
+        assert resets == [True]
+
+    def test_restoring_another_key_resets_nothing(self, resets):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"top_k": appset.cfg.top_k + 1}).receipt
+        appset.restore_settings(receipt)
+        assert resets == []
+
+
+class TestRevertValues:
+    def test_a_key_that_still_holds_the_written_entry_goes_back(self, tmp_path):
+        settings.update_values(tmp_path, {"a": 1, "b": 2})
+        receipt = settings.update_values(tmp_path, {"a": 2})
+        settings.revert_values(tmp_path, receipt)
+        assert settings.load(tmp_path) == {"a": 1, "b": 2}
+
+    def test_a_key_another_writer_changed_stays(self, tmp_path):
+        settings.update_values(tmp_path, {"a": 1})
+        receipt = settings.update_values(tmp_path, {"a": 2})
+        settings.update_values(tmp_path, {"a": 3})
+        settings.revert_values(tmp_path, receipt)
+        assert settings.load(tmp_path) == {"a": 3}
+
+    def test_a_key_the_write_added_is_removed(self, tmp_path):
+        receipt = settings.update_values(tmp_path, {"a": 2})
+        settings.revert_values(tmp_path, receipt)
+        assert settings.load(tmp_path) == {}
+
+    def test_a_key_the_write_added_and_another_writer_changed_stays(self, tmp_path):
+        receipt = settings.update_values(tmp_path, {"a": 2})
+        settings.update_values(tmp_path, {"a": 3})
+        settings.revert_values(tmp_path, receipt)
+        assert settings.load(tmp_path) == {"a": 3}
+
+    def test_a_key_the_write_deleted_comes_back(self, tmp_path):
+        settings.update_values(tmp_path, {"a": 1, "b": 2})
+        receipt = settings.delete_values(tmp_path, ["a"])
+        settings.revert_values(tmp_path, receipt)
+        assert settings.load(tmp_path) == {"a": 1, "b": 2}
+
+    def test_a_key_the_write_deleted_and_another_writer_set_stays(self, tmp_path):
+        settings.update_values(tmp_path, {"a": 1})
+        receipt = settings.delete_values(tmp_path, ["a"])
+        settings.update_values(tmp_path, {"a": 3})
+        settings.revert_values(tmp_path, receipt)
+        assert settings.load(tmp_path) == {"a": 3}
+
+    def test_a_path_entry_is_compared_as_the_text_it_was_saved_as(self, tmp_path):
+        receipt = settings.update_values(tmp_path, {"d": tmp_path / "docs"})
+        settings.revert_values(tmp_path, receipt)
+        assert settings.load(tmp_path) == {}
+
+    def test_a_write_that_changed_nothing_reverts_without_reading(self, tmp_path):
+        (tmp_path / "config.toml").write_bytes(b"top_k = [\n")
+        settings.revert_values(tmp_path, settings.WriteReceipt())
+        assert (tmp_path / "config.toml").read_bytes() == b"top_k = [\n"
+
+    def test_a_deleted_key_that_was_never_saved_gives_an_empty_receipt(self, tmp_path):
+        settings.update_values(tmp_path, {"b": 1})
+        assert settings.delete_values(tmp_path, ["a"]) == settings.WriteReceipt()
+
+    def test_a_key_that_was_never_saved_creates_no_file(self, tmp_path):
+        receipt = settings.WriteReceipt(frozenset({"a"}))
+        settings.revert_values(tmp_path, receipt)
+        assert not (tmp_path / "config.toml").exists()
+
+    def test_receipts_of_two_writes_join(self, tmp_path):
+        settings.update_values(tmp_path, {"a": 1, "b": 2})
+        first = settings.update_values(tmp_path, {"a": 5})
+        second = settings.delete_values(tmp_path, ["b"])
+        settings.revert_values(tmp_path, first.merged(second))
+        assert settings.load(tmp_path) == {"a": 1, "b": 2}
+
+
 class TestApplySettingsRollback:
     def test_parse_error_during_persist_restores_snapshot(self, monkeypatch):
         """A non-OSError (e.g. corrupt-toml parse) during persist must roll the
@@ -2290,24 +2646,34 @@ class TestResolverIsTheOnlyWriter:
         root = self._write_config("top_k = 7\nseed = 5\n")
         settings.overlay_persisted_settings(root)
         real_update = appset.persistent_settings.update_values
+        real_revert = appset.persistent_settings.revert_values
         writes: list[dict] = []
+        undone: list[dict] = []
 
         def _update(data_root, updates):
             writes.append(dict(updates))
-            if undo_fails and len(writes) > 1:
+            return real_update(data_root, updates)
+
+        def _revert(data_root, receipt):
+            undone.append(dict(receipt.before))
+            if undo_fails:
                 raise OSError("disk full")
-            real_update(data_root, updates)
+            real_revert(data_root, receipt)
 
         def _refuse_delete(_data_root, keys):
             if keys:
                 raise OSError("disk full")
 
         monkeypatch.setattr(appset.persistent_settings, "update_values", _update)
+        monkeypatch.setattr(appset.persistent_settings, "revert_values", _revert)
         monkeypatch.setattr(appset.persistent_settings, "delete_values", _refuse_delete)
         with pytest.raises(OSError, match="disk full"):
             appset.apply_settings_update({"top_k": 9, "seed": None})
         assert (cfg.top_k, cfg.seed) == (7, 5)
-        assert writes == [{"top_k": 9}, {"top_k": 7, "seed": 5}]
+        assert writes == [{"top_k": 9}]
+        assert undone == [{"top_k": 7}]
+        if not undo_fails:
+            assert settings.load(root) == {"top_k": 7, "seed": 5}
         saved = settings.load(cfg.data_root)
         assert (saved["top_k"], saved["seed"]) == ((9, 5) if undo_fails else (7, 5))
 

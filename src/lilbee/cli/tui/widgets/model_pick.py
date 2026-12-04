@@ -8,11 +8,10 @@ from typing import TYPE_CHECKING, cast
 
 from lilbee.app.services import get_services
 from lilbee.app.settings import (
-    SettingsSnapshot,
+    UpdateReceipt,
     embed_pick_needs_rebuild,
     index_has_chunks,
     restore_settings,
-    snapshot_settings,
 )
 from lilbee.app.settings_map import SETTINGS_MAP
 from lilbee.cli.tui import messages as msg
@@ -145,7 +144,6 @@ def _swap(
     back on the main thread. The write's verdict decides the rebuild: Yes
     (*asked*) starts it, and a swap with no question offers it.
     """
-    before = snapshot_settings([key])
     result = apply_active_model(app, key, ref)
     if result is None:
         return
@@ -175,7 +173,7 @@ def _swap(
             # the fleet has actually restarted, not before.
             get_services().reload_role(target_role, wait=True)
         except Exception as exc:  # any reload failure becomes a toast, never a crash
-            call_from_thread(app, _roll_back, lilbee_app, key, before, exc)
+            call_from_thread(app, _roll_back, lilbee_app, key, result.receipt, exc)
             return
         call_from_thread(app, _finish)
 
@@ -186,17 +184,28 @@ def _swap(
     app.run_worker(_runner, thread=True, exit_on_error=False, name=_PERSIST_WORKER_NAME)
 
 
-def _roll_back(app: LilbeeApp, key: str, before: SettingsSnapshot, error: Exception) -> None:
-    """Put the old model and its config entry back; the toast names the model now in use."""
+def _roll_back(
+    app: LilbeeApp,
+    key: str,
+    receipt: UpdateReceipt | None,
+    error: Exception,
+) -> None:
+    """Put the old model and its config entry back unless a later write changed them."""
+    if receipt is None:
+        # A write that reports no receipt changed nothing this rollback could put back.
+        app.notify(msg.MODEL_SWAP_FAILED.format(error=error), severity="error")
+        app.publish_settings([key])
+        return
     try:
-        restore_settings(before)
+        restore_settings(receipt)
     except STORE_ERRORS:
         log.warning("Could not restore %s after a failed reload", key, exc_info=True)
     in_use = getattr(cfg, key)
-    toast = (
-        msg.MODEL_SWAP_FAILED.format(error=error)
-        if in_use == before.values[key]
-        else msg.MODEL_SWAP_STUCK.format(error=error, name=in_use)
-    )
+    if in_use == receipt.before.values[key]:
+        toast = msg.MODEL_SWAP_FAILED.format(error=error)
+    elif in_use == receipt.applied.values[key]:
+        toast = msg.MODEL_SWAP_STUCK.format(error=error, name=in_use)
+    else:
+        toast = msg.MODEL_SWAP_REPLACED.format(error=error, name=in_use)
     app.notify(toast, severity="error")
     app.publish_settings([key])

@@ -138,9 +138,7 @@ def save(data_root: Path, settings: dict[str, Any]) -> None:
         # The atomic replace swaps the file through a temp file, which a read-only file
         # does not stop: refuse here, the one writer every surface goes through.
         raise ReadOnlyConfigError(f"{path} is read-only; make it writable and try again")
-    present = {
-        k: str(v) if isinstance(v, PurePath) else v for k, v in settings.items() if v is not None
-    }
+    present = {k: _entry(v) for k, v in settings.items() if v is not None}
     # config.toml can hold provider API keys, so it gets the same owner-only
     # treatment as the session token rather than a post-hoc chmod.
     text, newline = _merged_text(path, present)
@@ -215,24 +213,74 @@ def delete_value(data_root: Path, key: str) -> None:
         save(data_root, current)
 
 
-def update_values(data_root: Path, updates: dict[str, Any]) -> None:
-    """Batch update multiple keys in config.toml (single write)."""
+@dataclass(frozen=True)
+class WriteReceipt:
+    """What one write did to config.toml, per key: the entry it replaced and the entry it left."""
+
+    keys: frozenset[str] = frozenset()
+    before: Mapping[str, Any] = field(default_factory=dict)
+    left: Mapping[str, Any] = field(default_factory=dict)
+
+    def merged(self, other: "WriteReceipt") -> "WriteReceipt":
+        """The receipt of this write followed by *other*, which wrote other keys."""
+        return WriteReceipt(
+            self.keys | other.keys, {**self.before, **other.before}, {**self.left, **other.left}
+        )
+
+
+def update_values(data_root: Path, updates: dict[str, Any]) -> WriteReceipt:
+    """Batch update multiple keys in config.toml (single write); the receipt names what it set."""
     with _config_write_lock(data_root):
         current = load(data_root)
+        receipt = WriteReceipt(
+            frozenset(updates),
+            {key: current[key] for key in updates if key in current},
+            {key: _entry(value) for key, value in updates.items() if value is not None},
+        )
         current.update(updates)
         save(data_root, current)
+    return receipt
 
 
-def delete_values(data_root: Path, keys: list[str]) -> None:
-    """Batch delete multiple keys from config.toml (single write, none when no key is present)."""
+def delete_values(data_root: Path, keys: list[str]) -> WriteReceipt:
+    """Batch delete multiple keys in config.toml (single write, none when no key is present)."""
     with _config_write_lock(data_root):
         current = load(data_root)
         present = [key for key in dict.fromkeys(keys) if key in current]
         if not present:
-            return
+            return WriteReceipt()
+        receipt = WriteReceipt(frozenset(present), {key: current[key] for key in present})
         for key in present:
             del current[key]
         save(data_root, current)
+    return receipt
+
+
+def _entry(value: Any) -> Any:
+    """The entry that ``save`` writes for *value*."""
+    return str(value) if isinstance(value, PurePath) else value
+
+
+def revert_values(data_root: Path, receipt: WriteReceipt) -> None:
+    """Put back each key of *receipt* whose entry is still the one the write left; else no write.
+
+    A key goes back to the entry the write replaced, or is removed when the write added it.
+    A key that another writer changed since keeps its entry. A receipt with no key reads nothing.
+    """
+    if not receipt.keys:
+        return
+    with _config_write_lock(data_root):
+        current = load(data_root)
+        held = [
+            key
+            for key in receipt.keys
+            if (key in current) == (key in receipt.left)
+            and (key not in receipt.left or current[key] == receipt.left[key])
+        ]
+        restored = {key: value for key, value in current.items() if key not in held}
+        restored.update({key: receipt.before[key] for key in held if key in receipt.before})
+        if restored != current:
+            save(data_root, restored)
 
 
 def write_profile_table(

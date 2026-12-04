@@ -267,6 +267,9 @@ MODEL_SWAP_APPLYING = "Switching model, loading…"
 MODEL_SWAP_QUEUED = "Switching to {name} when this answer finishes"
 MODEL_SWAP_DONE = "Now using {name}"
 MODEL_SWAP_FAILED = "Could not switch model: {error}"
+MODEL_SWAP_REPLACED = (
+    "Could not switch model: {error}. {name} was chosen meanwhile and stays in use."
+)
 MODEL_SWAP_STUCK = (
     "Could not switch model: {error}. The old model could not be restored, so {name} is in use."
 )
