@@ -9,6 +9,7 @@ import itertools
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -1233,7 +1234,7 @@ class TestProcessTeardown:
     ) -> None:
         proc = _FakeProc(poll_result=None)
         monkeypatch.setattr(sm.sys, "platform", "linux")
-        monkeypatch.setattr(sm, "_swaps_for_config", lambda _cfg: [proc])
+        monkeypatch.setattr(sm, "_swaps_for_config", lambda cfg: {self._CFG: [proc]}.get(cfg, []))
         monkeypatch.setattr(sm, "_live_children", lambda _pid: [])
         monkeypatch.setattr(sm, "_find_orphan_servers", lambda ports: [])
         groups: list[object] = []
@@ -1248,13 +1249,17 @@ class TestProcessTeardown:
         # llama-swap puts each server in its own process group, so terminating
         # the swap misses them; both a captured descendant and a member-port
         # server the snapshot missed (a respawned upstream) must be swept.
+        # Each fake answers only for the config, swap pid and ports the stop passes on.
+        swap = _FakeProc(poll_result=None)
         child = _FakeChild(running=True)
         port_server = _FakeChild(running=True)
         reaped: list[object] = []
         monkeypatch.setattr(sm.sys, "platform", "linux")
-        monkeypatch.setattr(sm, "_swaps_for_config", lambda _cfg: [_FakeProc(poll_result=None)])
-        monkeypatch.setattr(sm, "_live_children", lambda _pid: [child])
-        monkeypatch.setattr(sm, "_find_orphan_servers", lambda ports: [port_server])
+        monkeypatch.setattr(sm, "_swaps_for_config", lambda cfg: {self._CFG: [swap]}.get(cfg, []))
+        monkeypatch.setattr(sm, "_live_children", lambda pid: {swap.pid: [child]}.get(pid, []))
+        monkeypatch.setattr(
+            sm, "_find_orphan_servers", lambda ports: {(1234,): [port_server]}.get(ports, [])
+        )
         monkeypatch.setattr(sm, "_terminate_proc_group", lambda p: None)
         monkeypatch.setattr(sm, "_reap_survivors", lambda procs: reaped.extend(procs))
         sm._stop_own_fleet(self._CFG, (1234,))
@@ -2278,11 +2283,11 @@ class TestOrphanServerReaping:
         _write_state(tmp_path, pid=7777)
         _patch_psutil_process(monkeypatch, {})
 
-        def _forbidden() -> object:
-            raise AssertionError("process_iter must not run without recorded ports")
-
-        monkeypatch.setattr(sm.psutil, "process_iter", _forbidden)
+        server = _FakeServerProc(1, ["/opt/llama-server", "-m", "x.gguf", "--port", "5001"])
+        monkeypatch.setattr(sm.psutil, "process_iter", lambda *a, **k: iter([server]))
+        monkeypatch.setattr(sm.psutil, "wait_procs", lambda procs, timeout: (list(procs), []))
         SwapManager(tmp_path, _GROUP).reap_stale()
+        assert server.terminated is False
         assert not (tmp_path / "llama-swap.state.json").exists()
 
 
@@ -3363,3 +3368,252 @@ class TestRouterHoldsItsBuilds:
             assert build_in_use(server) is True
         finally:
             self._stop_router(mgr)
+
+
+_posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake router is a link to the interpreter"
+)
+
+
+def _dead_pid() -> int:
+    """The pid of a process that has exited."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def _spawn_router(tmp_path: Path, config: Path) -> subprocess.Popen[bytes]:
+    """A process named llama-swap, in its own session, started with ``-config <config>``."""
+    router = tmp_path / "bin" / "llama-swap"
+    router.parent.mkdir(exist_ok=True)
+    # macOS names a process after the resolved path of its binary, so a symlink would show the
+    # interpreter's name. A hard link has its own name; a copy does when the link crosses a disk.
+    interpreter = os.path.realpath(sys.executable)
+    try:
+        os.link(interpreter, router)
+    except OSError:
+        shutil.copy2(interpreter, router)
+    proc = subprocess.Popen(
+        [str(router), "-c", "import time; time.sleep(300)", "-config", str(config)],
+        env={**os.environ, "PYTHONHOME": sys.base_prefix},
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if psutil.Process(proc.pid).name() == "llama-swap":
+            return proc
+        time.sleep(0.05)
+    proc.kill()
+    raise AssertionError("the fake router never took the name llama-swap")
+
+
+def _record_for(path: Path, pid: int) -> None:
+    path.write_text(json.dumps({"pid": pid}), encoding="utf-8")
+
+
+@_posix_only
+class TestRouterLeftByAKilledStarter:
+    """A starter killed between the router spawn and the state write leaves no record."""
+
+    @pytest.fixture
+    def data_dir(self, tmp_path: Path) -> Path:
+        data = tmp_path / "engine"
+        data.mkdir()
+        return data
+
+    @pytest.fixture
+    def leaked(self, tmp_path: Path, data_dir: Path):
+        config = data_dir / sm._config_filename(_dead_pid(), "chat")
+        config.write_text("{}", encoding="utf-8")
+        proc = _spawn_router(tmp_path, config)
+        yield proc
+        proc.kill()
+        proc.wait()
+
+    def test_the_next_reap_stops_a_router_that_no_record_names(
+        self, data_dir: Path, leaked: subprocess.Popen[bytes]
+    ) -> None:
+        assert not list(data_dir.glob("llama-swap.state.*"))
+        sm.reap_stale(data_dir)
+        assert leaked.poll() is not None
+
+    def test_the_stop_command_stops_a_router_that_no_record_names(
+        self, data_dir: Path, leaked: subprocess.Popen[bytes]
+    ) -> None:
+        sm.stop_engine(data_dir)
+        assert leaked.poll() is not None
+
+    def test_a_router_whose_starter_lives_is_left_running(
+        self, tmp_path: Path, data_dir: Path
+    ) -> None:
+        config = data_dir / sm._config_filename(os.getpid(), "chat")
+        proc = _spawn_router(tmp_path, config)
+        try:
+            sm.reap_stale(data_dir)
+            assert proc.poll() is None
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_a_router_that_a_record_names_is_not_taken_for_a_leak(
+        self, tmp_path: Path, data_dir: Path
+    ) -> None:
+        config = data_dir / sm._config_filename(_dead_pid(), "chat")
+        proc = _spawn_router(tmp_path, config)
+        try:
+            _record_for(data_dir / sm._state_filename(_dead_pid(), "chat"), proc.pid)
+            sm._reap_unrecorded_swaps(data_dir)
+            assert proc.poll() is None
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_a_router_beside_a_record_that_does_not_parse_is_left_running(
+        self, tmp_path: Path, data_dir: Path
+    ) -> None:
+        # The torn record may be this router's own, so no router of the dir is stopped.
+        config = data_dir / sm._config_filename(_dead_pid(), "chat")
+        proc = _spawn_router(tmp_path, config)
+        (data_dir / sm._state_filename(_dead_pid(), "chat")).write_text("{torn", encoding="utf-8")
+        try:
+            sm.reap_stale(data_dir)
+            sm.stop_engine(data_dir)
+            assert proc.poll() is None
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_a_torn_record_is_named_in_a_warning_and_a_clean_dir_logs_none(
+        self, data_dir: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger=sm.log.name):
+            sm._reap_unrecorded_swaps(data_dir)
+            assert not [r for r in caplog.records if "does not parse" in r.getMessage()]
+            torn = data_dir / sm._state_filename(_dead_pid(), "chat")
+            torn.write_text("{torn", encoding="utf-8")
+            sm._reap_unrecorded_swaps(data_dir)
+        warnings = [r.getMessage() for r in caplog.records if "does not parse" in r.getMessage()]
+        assert len(warnings) == 1
+        assert torn.name in warnings[0]
+
+    def test_a_router_of_another_data_dir_is_left_running(
+        self, tmp_path: Path, data_dir: Path
+    ) -> None:
+        other = tmp_path / "other-engine"
+        other.mkdir()
+        proc = _spawn_router(tmp_path, other / sm._config_filename(_dead_pid(), "chat"))
+        try:
+            sm.reap_stale(data_dir)
+            assert proc.poll() is None
+        finally:
+            proc.kill()
+            proc.wait()
+
+
+@_posix_only
+class TestOwnFleetStopByConfigPath:
+    """The fleet stop finds its router by the config path in the router's arguments."""
+
+    def test_the_router_at_the_config_stops_and_one_at_another_config_runs_on(
+        self, tmp_path: Path
+    ) -> None:
+        # Each router gets its own folder: a second link at one path would replace a running binary.
+        ours_config = tmp_path / sm._config_filename(os.getpid(), "chat")
+        other_config = tmp_path / sm._config_filename(os.getpid(), "embed")
+        (tmp_path / "ours").mkdir()
+        (tmp_path / "other").mkdir()
+        ours = _spawn_router(tmp_path / "ours", ours_config)
+        other = _spawn_router(tmp_path / "other", other_config)
+        try:
+            sm._stop_own_fleet(ours_config, ())
+            assert ours.poll() is not None
+            assert other.poll() is None
+        finally:
+            for proc in (ours, other):
+                proc.kill()
+                proc.wait()
+
+
+class TestUnrecordedOrphanSelection:
+    """What counts as a router with a dead starter, on arguments alone."""
+
+    @staticmethod
+    def _swap(pid: int, argv: list[str]) -> Any:
+        class _Proc:
+            info: ClassVar[dict[str, str]] = {"name": "llama-swap"}
+
+            def __init__(self) -> None:
+                self.pid = pid
+
+            def cmdline(self) -> list[str]:
+                return argv
+
+        return _Proc()
+
+    def _orphans(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        data_dir: Path,
+        argv: list[str],
+        *,
+        recorded: set[int] | None = None,
+    ) -> list[int]:
+        swap = self._swap(77, argv)
+        monkeypatch.setattr(sm.psutil, "process_iter", lambda *a, **k: [swap])
+        monkeypatch.setattr(sm.psutil, "pid_exists", lambda pid: pid == 1)
+        return [p.pid for p in sm._unrecorded_orphan_swaps(data_dir, recorded or set())]
+
+    def test_a_dead_owner_config_in_the_data_dir_is_an_orphan(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        argv = ["llama-swap", "-config", str(tmp_path / sm._config_filename(2, "chat"))]
+        assert self._orphans(monkeypatch, tmp_path, argv) == [77]
+
+    def test_a_live_owner_is_not(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        argv = ["llama-swap", "-config", str(tmp_path / sm._config_filename(1, "chat"))]
+        assert self._orphans(monkeypatch, tmp_path, argv) == []
+
+    def test_a_recorded_pid_is_not(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        argv = ["llama-swap", "-config", str(tmp_path / sm._config_filename(2, "chat"))]
+        assert self._orphans(monkeypatch, tmp_path, argv, recorded={77}) == []
+
+    def test_a_config_with_no_owner_pid_is_not(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        argv = ["llama-swap", "-config", str(tmp_path / "llama-swap-chat.json")]
+        assert self._orphans(monkeypatch, tmp_path, argv) == []
+
+    def test_a_config_that_is_not_a_fleet_config_is_not(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        argv = ["llama-swap", "-config", str(tmp_path / "custom.2.json")]
+        assert self._orphans(monkeypatch, tmp_path, argv) == []
+
+    def test_a_config_in_another_dir_is_not(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        elsewhere = tmp_path / "elsewhere"
+        argv = ["llama-swap", "-config", str(elsewhere / sm._config_filename(2, "chat"))]
+        assert self._orphans(monkeypatch, tmp_path / "engine", argv) == []
+
+    def test_a_router_with_no_config_argument_is_not(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        assert self._orphans(monkeypatch, tmp_path, ["llama-swap", "-listen", "x"]) == []
+
+    def test_an_orphan_listed_after_skipped_routers_is_still_found(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        dead_config = str(tmp_path / sm._config_filename(2, "chat"))
+        swaps = [
+            self._swap(75, ["llama-swap", "-listen", "x"]),
+            self._swap(76, ["llama-swap", "-config", dead_config]),
+            self._swap(77, ["llama-swap", "-config", dead_config]),
+        ]
+        monkeypatch.setattr(sm.psutil, "process_iter", lambda *a, **k: swaps)
+        monkeypatch.setattr(sm.psutil, "pid_exists", lambda pid: pid == 1)
+        assert [p.pid for p in sm._unrecorded_orphan_swaps(tmp_path, {76})] == [77]
+
+    def test_flag_value_reads_the_word_after_the_flag(self) -> None:
+        assert sm._flag_value(["a", "-config", "c.json", "-listen", "x"], "-config") == "c.json"
+        assert sm._flag_value(["a", "-listen", "x"], "-config") is None

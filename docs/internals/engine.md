@@ -488,7 +488,9 @@ kept or must be corrected.
   (guarded against pid reuse by create-time matches for both the swap and the owner,
   falling back to a command-line match for legacy files, and left alone while the
   owning lilbee is still alive; an unparseable file is skipped, never deleted, since
-  it may be a sibling's in-flight write). Servers that outlive a dead swap (each runs
+  it may be a sibling's in-flight write). A llama-swap that no state file names, and whose
+  starter (the pid in its config file name) is dead, is stopped too: a starter killed between
+  the spawn and the state write leaves exactly that. Servers that outlive a dead swap (each runs
   in its own process group) are matched by binary name plus recorded port and stopped
   the same way; force-killed processes are waited on so the VRAM probe sees their
   memory actually freed. Clean shutdown removes only the
