@@ -17,6 +17,7 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType, RerankerType
+from lilbee.providers import model_cache
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import model_memory as model_memory_mod
 from lilbee.providers.fleet import planning as planning_mod
@@ -51,8 +52,8 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     )
     monkeypatch.setattr(planning_mod, "_role_ctx", lambda _r, _p, _m, *_a, engine: 4096)
     monkeypatch.setattr(planning_mod, "_slots_for", lambda *_a, **_k: _SLOTS)
-    monkeypatch.setattr(planning_mod, "_system_memory_floor", lambda: 0)
-    monkeypatch.setattr(planning_mod, "loopback_reserve_bytes", lambda: 0)
+    monkeypatch.setattr(model_cache, "system_memory_floor", lambda: 0)
+    monkeypatch.setattr(model_cache, "loopback_reserve_bytes", lambda: 0)
     monkeypatch.setattr(planning_mod, "_plan_free_system_memory", lambda _e: 2 * _GIB)
     monkeypatch.setattr(model_memory_mod, "repacked_weight_bytes", lambda _p: 0)
     monkeypatch.setattr(model_memory_mod, "attention_shape", lambda _p: None)
@@ -130,6 +131,14 @@ class TestPromptCache:
         first = _launch().argv
         monkeypatch.setattr(planning_mod, "_plan_free_system_memory", lambda _e: 9 * _GIB)
         assert _launch().argv == first
+
+    def test_the_cache_room_is_installed_ram_less_the_os_floor_and_loopback_reserves(
+        self, host, monkeypatch
+    ) -> None:
+        host(total=_total_for(1000))
+        monkeypatch.setattr(model_cache, "system_memory_floor", lambda: 100 * _MIB)
+        monkeypatch.setattr(model_cache, "loopback_reserve_bytes", lambda: 300 * _MIB)
+        assert _flag(_launch(), "--cache-ram") == 800
 
     @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
     def test_a_pooled_role_gets_no_prompt_cache_and_no_checkpoint_flag(
@@ -297,10 +306,8 @@ class TestPlanWideRoom:
         assert [b.ctx_checkpoints for b in bounds] == [4, 0, 4]
         assert [b.cache_ram_mib for b in bounds] == [room // 2 // 2 // _MIB, 0, room // 4 // _MIB]
 
-    def test_the_plan_loop_sizes_every_launch_against_the_whole_plan(
-        self, host, monkeypatch
-    ) -> None:
-        host(total=_HELD * 2 + 2 * _SLOTS * 4 * _CHECKPOINT + 4 * 1000 * _MIB)
+    @staticmethod
+    def _plan_loop_launches(monkeypatch) -> list[InstanceLaunch]:
         monkeypatch.setattr(planning_mod, "_unusable_chat_ctx_reason", lambda *_a: None)
         roles = (WorkerRole.CHAT, WorkerRole.VISION)
         monkeypatch.setattr(planning_mod, "_text_only_vision_reason", lambda *_a: None)
@@ -321,8 +328,24 @@ class TestPlanWideRoom:
             clean_box=False,
         )
         assert refused == {}
+        return list(launches)
+
+    def test_the_plan_loop_sizes_every_launch_against_the_whole_plan(
+        self, host, monkeypatch
+    ) -> None:
+        host(total=_HELD * 2 + 2 * _SLOTS * 4 * _CHECKPOINT + 4 * 1000 * _MIB)
+        launches = self._plan_loop_launches(monkeypatch)
         assert [_flag(launch, "--cache-ram") for launch in launches] == [1000, 1000]
         assert [_flag(launch, "--ctx-checkpoints") for launch in launches] == [4, 4]
+
+    def test_the_plan_loop_room_is_installed_ram_less_the_os_floor_and_loopback_reserves(
+        self, host, monkeypatch
+    ) -> None:
+        host(total=_HELD * 2 + 2 * _SLOTS * 4 * _CHECKPOINT + 4 * 1000 * _MIB)
+        monkeypatch.setattr(model_cache, "system_memory_floor", lambda: 200 * _MIB)
+        monkeypatch.setattr(model_cache, "loopback_reserve_bytes", lambda: 200 * _MIB)
+        launches = self._plan_loop_launches(monkeypatch)
+        assert [_flag(launch, "--cache-ram") for launch in launches] == [900, 900]
 
 
 _GEMMA3_4B = {

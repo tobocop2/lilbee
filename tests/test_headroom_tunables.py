@@ -31,18 +31,18 @@ class TestTheSystemMemoryFloorIsTunable:
         assert cfg.system_memory_reserve_gb == pytest.approx(4.0)
 
     def test_lowering_it_frees_budget_on_a_small_host(self, monkeypatch) -> None:
-        from lilbee.providers.fleet import planning as planning_mod
+        from lilbee.providers import model_cache
 
         monkeypatch.setattr(cfg, "system_memory_reserve_gb", 1.0)
         monkeypatch.setattr(
             "lilbee.providers.model_cache.total_system_memory", lambda: 64 * 1024**3
         )
         # A quarter of RAM still caps it, so the cap is what moved.
-        assert planning_mod._system_memory_floor() == 1 * 1024**3
+        assert model_cache.system_memory_floor() == 1 * 1024**3
 
     def test_a_quarter_of_ram_still_caps_a_small_host(self, monkeypatch) -> None:
-        from lilbee.providers.fleet import planning as planning_mod
+        from lilbee.providers import model_cache
 
         monkeypatch.setattr(cfg, "system_memory_reserve_gb", 4.0)
         monkeypatch.setattr("lilbee.providers.model_cache.total_system_memory", lambda: 8 * 1024**3)
-        assert planning_mod._system_memory_floor() == 2 * 1024**3
+        assert model_cache.system_memory_floor() == 2 * 1024**3

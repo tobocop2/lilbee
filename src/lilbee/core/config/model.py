@@ -926,9 +926,9 @@ class Config(BaseSettings):
     # room. Raising it trades safety margin for the ability to serve at all.
     usable_vram_fraction: float = ConfigField(default=0.9, ge=0.5, le=1.0, writable=True)
 
-    # RAM held back for the OS when placing against system memory, in GiB. Capped
-    # at a quarter of total RAM either way, so a small host keeps its proportional
-    # reserve however this is set.
+    # RAM held back for the OS when placing against system memory or counting RAM
+    # for offloaded experts, in GiB. Capped at a quarter of total RAM either way,
+    # so a small host keeps its proportional reserve however this is set.
     system_memory_reserve_gb: float = ConfigField(default=4.0, ge=0.0, le=64.0, writable=True)
 
     # Data-parallel replicas of the embed / vision role across GPUs: N independent

@@ -232,30 +232,22 @@ def _probe_available_memory(fraction: float) -> CardMemory:
 
 
 def _expert_offload_headroom() -> int:
-    """System memory the fit budget may borrow when expert offload is configured.
+    """Host RAM a fit may add for offloaded experts: zero without offload or an NVIDIA GPU.
 
-    A sparse model's experts live in system RAM under offload, so a host whose
-    budget is discrete VRAM can run a model larger than that VRAM and must not
-    be told otherwise. Zero unless the budget really is device memory: every
-    other path (Apple unified memory, a non-NVIDIA or CPU-only host) already
-    reports system RAM, and adding it twice would invent capacity. Zero too for a
-    non-positive ``n_cpu_moe``, which offloads nothing. A row counts this room only when
-    its GGUF header names experts; the planner sizes the real placement at load time.
-
-    Scaled from installed RAM, not from what is free this instant, to match the
-    capacity basis of the VRAM budget it is added to. Mixing the two made a
-    catalog entry fit or not fit depending on whatever else the machine happened
-    to be doing when the page was drawn, and shrank the budget exactly when
-    another model was already resident.
+    A config.toml that cannot be read leaves the loopback reserves out of the budget.
     """
-    from lilbee.providers.model_cache import has_nvidia_gpu, total_system_memory
+    from lilbee.providers.model_cache import has_nvidia_gpu, host_memory_budget
+    from lilbee.providers.server_registry import ConfigReadError
 
     if not (cfg.cpu_moe or (cfg.n_cpu_moe is not None and cfg.n_cpu_moe >= 1)):
         return 0
     try:
         if not has_nvidia_gpu():
             return 0
-        return int(total_system_memory() * cfg.gpu_memory_fraction)
+        try:
+            return host_memory_budget()
+        except ConfigReadError:
+            return host_memory_budget(loopback_reserve=0)
     except Exception:
         return 0
 

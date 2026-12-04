@@ -567,7 +567,7 @@ async def models_catalog(
         )
     window = page_window(len(hosted), offset, limit)
 
-    budget = fit_budget()
+    budget = await asyncio.to_thread(fit_budget)
     probes = LayoutProbes(get_services().hf_client)
     # A listing filtered to one hosted source has no native part.
     result = CatalogResult(total=0, limit=0, offset=0, models=[])

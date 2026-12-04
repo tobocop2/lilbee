@@ -15,7 +15,7 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType, OcrMode, RerankerType
-from lilbee.providers import engine_params
+from lilbee.providers import engine_params, model_cache
 from lilbee.providers.fleet import adapters as adapters_mod
 from lilbee.providers.fleet import binary as binary_mod
 from lilbee.providers.fleet import model_memory as model_memory_mod
@@ -460,7 +460,7 @@ def test_unified_memory_budget_subtracts_os_floor_when_no_gpu(monkeypatch) -> No
     monkeypatch.setattr("lilbee.providers.model_cache.total_system_memory", lambda: 64 * 10**9)
     assert (
         planning_mod._unified_memory_budget([], engine=LLAMA)
-        == 20 * 10**9 - planning_mod._system_memory_floor()
+        == 20 * 10**9 - model_cache.system_memory_floor()
     )
 
 

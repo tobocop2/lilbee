@@ -3942,6 +3942,26 @@ class TestModelsCatalog:
         result = await handlers.models_catalog()
         assert result.models[0].fit is FitLevel.FITS
 
+    @patch("lilbee.server.handlers.models.get_catalog")
+    async def test_the_fit_budget_is_read_off_the_event_loop(self, mock_get_catalog, mock_svc):
+        """The budget reads the preset store from disk, so the handler runs it in a thread."""
+        import threading
+
+        from lilbee.catalog import CatalogResult
+
+        mock_get_catalog.return_value = CatalogResult(total=0, limit=20, offset=0, models=[])
+        mock_svc.registry.list_installed.return_value = []
+        threads: list[int] = []
+
+        def _budget_here() -> object:
+            threads.append(threading.get_ident())
+            return _budget(16)
+
+        with patch("lilbee.server.handlers.models.fit_budget", _budget_here):
+            await handlers.models_catalog()
+        assert threads
+        assert threads[0] != threading.get_ident()
+
     @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(4))
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_fit_set_for_native_not_installed_row(
