@@ -800,7 +800,7 @@ def _report_failed_sources(
 
 
 def _report_add_error(
-    exc: RuntimeError | ProviderError,
+    exc: Exception,
     failed: list[_FailedSource],
     page_failures: list[_FailedSource],
 ) -> NoReturn:
@@ -920,12 +920,12 @@ def add(
         cfg.ingest_processes = processes
 
     file_paths, urls = _partition_inputs(paths)
-    _validate_file_paths(file_paths)
 
     rollback = AddRollback(paths=file_paths, at_sync=False)
     outcome = _CrawlOutcome()
     sync_results: list[object] = []
     try:
+        _validate_file_paths(file_paths)
         with _ctrl_c_stops(rollback) as cancel_event:
             outcome = _crawl_urls_step(
                 urls,
@@ -950,6 +950,10 @@ def add(
                 raise asyncio.CancelledError
     except (RuntimeError, ProviderError) as exc:
         _report_add_error(exc, outcome.failed, outcome.page_failures)
+    except (ValueError, OSError) as exc:
+        if cfg.json_mode:
+            _report_add_error(exc, outcome.failed, outcome.page_failures)
+        raise
     _report_failed_sources(payload, outcome.failed, outcome.page_failures)
     for result in sync_results:
         _exit_if_failed(result)
