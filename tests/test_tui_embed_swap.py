@@ -300,6 +300,7 @@ async def test_a_failed_reload_restores_the_old_model_and_starts_no_rebuild(
     services.reload_role.side_effect = _fail_the_waited_reload
     done = mock.Mock()
     async with _Running(_ModelBarApp(), services) as run:
+        published = _watch_published(run)
         apply_model_pick(run.app.screen, key="embedding_model", ref=_NEW, on_done=done)
         await run.answer("y")
         await run.settle()
@@ -309,6 +310,8 @@ async def test_a_failed_reload_restores_the_old_model_and_starts_no_rebuild(
         assert len(run.dialogs) == 1
         assert run.toasted(msg.MODEL_SWAP_FAILED.format(error="fleet down"))
         assert not run.toasted(msg.MODEL_SWAP_DONE.split("{")[0])
+        assert await pump_until(run.pilot, lambda: _severities(run, "fleet down") == ["error"])
+        assert published == [("embedding_model", _NEW), ("embedding_model", _OLD)]
 
 
 _REFUSING_SITES = {name: site for name, site in _SITES.items() if name != "catalog_first_download"}
@@ -1027,6 +1030,18 @@ def _still_up(app: LilbeeAppHost) -> bool:
     return app.is_running and app.return_code is None
 
 
+def _severities(run: _Harness, text: str) -> list[str]:
+    """The severity of each toast on screen that holds *text*."""
+    return [str(n.severity) for n in run.app._notifications if text in n.message]
+
+
+def _watch_published(run: _Harness) -> list[Any]:
+    """Collect every (key, value) the settings screen is told about from now on."""
+    published: list[Any] = []
+    run.app.settings_changed_signal.subscribe(run.app, published.append, immediate=True)
+    return published
+
+
 @pytest.mark.parametrize("error", [RuntimeError, OSError, ValueError])
 async def test_a_store_error_at_the_question_toasts_and_keeps_the_tui(
     error: type[Exception], services: mock.MagicMock
@@ -1169,6 +1184,7 @@ async def test_a_failed_reload_keeps_a_model_another_writer_saved_meanwhile(
 
     services.reload_role.side_effect = _another_writer_then_fail
     async with _Running(_ModelBarApp(), services) as run:
+        published = _watch_published(run)
         apply_model_pick(run.app.screen, key="embedding_model", ref=_NEW, on_done=mock.Mock())
         await run.answer("y")
         await run.settle()
@@ -1177,6 +1193,8 @@ async def test_a_failed_reload_keeps_a_model_another_writer_saved_meanwhile(
         assert not run.toasted(msg.MODEL_SWAP_STUCK.format(error="fleet down", name=later))
         assert cfg.embedding_model == later
         assert _saved_embedder() == later
+        assert await pump_until(run.pilot, lambda: _severities(run, "fleet down") == ["error"])
+        assert published == [("embedding_model", _NEW), ("embedding_model", later)]
 
 
 async def test_a_failed_reload_keeps_a_later_embedder_and_its_dimension(
@@ -1232,11 +1250,14 @@ async def test_a_failed_rollback_names_the_model_now_in_use(
         with mock.patch(
             "lilbee.cli.tui.widgets.model_pick.restore_settings", side_effect=error("disk full")
         ):
+            published = _watch_published(run)
             apply_model_pick(run.app.screen, key="embedding_model", ref=_NEW, on_done=mock.Mock())
             await run.answer("y")
             await run.settle()
             stuck = msg.MODEL_SWAP_STUCK.format(error="fleet down", name=_NEW)
             assert await pump_until(run.pilot, lambda: run.toasted(stuck))
+        assert await pump_until(run.pilot, lambda: _severities(run, "fleet down") == ["error"])
+        assert published == [("embedding_model", _NEW)] * 2
         assert _still_up(run.app)
         assert cfg.embedding_model == _NEW
         assert _saved_embedder() == _NEW

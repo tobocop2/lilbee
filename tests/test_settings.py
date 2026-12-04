@@ -255,6 +255,95 @@ class TestRestoreSettingsKeepsNewerWrites:
         assert appset.cfg.top_k == 5
 
 
+class TestAnUndoDropsTheCachesOfItsKeys:
+    """A put-back drops the caches of the keys it restores; a failed write never reached them."""
+
+    @pytest.fixture(autouse=True)
+    def _root(self, tmp_path, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
+        monkeypatch.setattr(appset.cfg, "include_uncensored", False)
+
+    @pytest.fixture
+    def picks_resets(self, monkeypatch) -> list[bool]:
+        from lilbee.catalog import picks
+
+        resets: list[bool] = []
+        monkeypatch.setattr(picks, "reset_picks", lambda: resets.append(True))
+        return resets
+
+    def test_a_rollback_drops_the_caches_of_the_keys_it_restores(self, picks_resets):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"include_uncensored": True}).receipt
+        picks_resets.clear()
+        appset.restore_settings(receipt)
+        assert appset.cfg.include_uncensored is False
+        assert picks_resets == [True]
+
+    def test_a_failed_settle_drops_the_caches_after_the_undo(self, picks_resets, monkeypatch):
+        from lilbee.app import settings as appset
+
+        def _boom(*_a, **_k):
+            raise RuntimeError("store down")
+
+        monkeypatch.setattr(appset, "_settle", _boom)
+        with pytest.raises(RuntimeError, match="store down"):
+            appset.apply_settings_update({"include_uncensored": True})
+        assert appset.cfg.include_uncensored is False
+        assert picks_resets == [True]
+
+    def test_a_failed_write_drops_no_cache(self, picks_resets, monkeypatch):
+        from lilbee.app import settings as appset
+
+        def _disk_full(*_a, **_k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(appset.persistent_settings, "update_values", _disk_full)
+        with pytest.raises(OSError, match="disk full"):
+            appset.apply_settings_update({"include_uncensored": True})
+        assert appset.cfg.include_uncensored is False
+        assert picks_resets == []
+
+
+class TestRestoreRunsTheProviderReset:
+    """A rollback of a provider switch tears the services down once; any other key does not."""
+
+    @pytest.fixture(autouse=True)
+    def _root(self, tmp_path, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.cfg, "data_root", tmp_path)
+        monkeypatch.setattr(appset, "_invalidate_caches", lambda keys: None)
+
+    @pytest.fixture
+    def resets(self, monkeypatch) -> list[bool]:
+        calls: list[bool] = []
+        monkeypatch.setattr("lilbee.app.services.reset_services", lambda: calls.append(True))
+        return calls
+
+    def test_restoring_a_provider_switch_resets_the_provider(self, resets):
+        from lilbee.app import settings as appset
+        from lilbee.core.config.enums import LlmProvider
+
+        before = appset.cfg.llm_provider
+        assert before != LlmProvider.REMOTE
+        receipt = appset.apply_settings_update({"llm_provider": LlmProvider.REMOTE.value}).receipt
+        assert resets == [True]
+        resets.clear()
+        appset.restore_settings(receipt)
+        assert appset.cfg.llm_provider == before
+        assert resets == [True]
+
+    def test_restoring_another_key_resets_nothing(self, resets):
+        from lilbee.app import settings as appset
+
+        receipt = appset.apply_settings_update({"top_k": appset.cfg.top_k + 1}).receipt
+        appset.restore_settings(receipt)
+        assert resets == []
+
+
 class TestRevertValues:
     def test_a_key_that_still_holds_the_written_entry_goes_back(self, tmp_path):
         settings.update_values(tmp_path, {"a": 1, "b": 2})
