@@ -1,0 +1,106 @@
+ROW RED  FAIL A-grid ram=16G reserve=0G fraction=0.1: base_formula=1717986918 expected=17179869184 actual=1717986918
+ROW RED  FAIL A-grid ram=16G reserve=0G fraction=0.3: base_formula=5153960755 expected=17179869184 actual=5153960755
+ROW RED  FAIL A-grid ram=16G reserve=0G fraction=0.5: base_formula=8589934592 expected=17179869184 actual=8589934592
+ROW RED  FAIL A-grid ram=16G reserve=0G fraction=0.75: base_formula=12884901888 expected=17179869184 actual=12884901888
+ROW RED  FAIL A-grid ram=16G reserve=0G fraction=0.9: base_formula=15461882265 expected=17179869184 actual=15461882265
+ROW KEEP ok   A-grid ram=16G reserve=0G fraction=1.0: base_formula=17179869184 expected=17179869184 actual=17179869184
+ROW RED  FAIL A-grid ram=16G reserve=4G fraction=0.1: base_formula=1717986918 expected=12884901888 actual=1717986918
+ROW RED  FAIL A-grid ram=16G reserve=4G fraction=0.3: base_formula=5153960755 expected=12884901888 actual=5153960755
+ROW RED  FAIL A-grid ram=16G reserve=4G fraction=0.5: base_formula=8589934592 expected=12884901888 actual=8589934592
+ROW KEEP ok   A-grid ram=16G reserve=4G fraction=0.75: base_formula=12884901888 expected=12884901888 actual=12884901888
+ROW RED  FAIL A-grid ram=16G reserve=4G fraction=0.9: base_formula=15461882265 expected=12884901888 actual=15461882265
+ROW RED  FAIL A-grid ram=16G reserve=4G fraction=1.0: base_formula=17179869184 expected=12884901888 actual=17179869184
+ROW RED  FAIL A-grid ram=16G reserve=16G fraction=0.1: base_formula=1717986918 expected=12884901888 actual=1717986918
+ROW RED  FAIL A-grid ram=16G reserve=16G fraction=0.3: base_formula=5153960755 expected=12884901888 actual=5153960755
+ROW RED  FAIL A-grid ram=16G reserve=16G fraction=0.5: base_formula=8589934592 expected=12884901888 actual=8589934592
+ROW KEEP ok   A-grid ram=16G reserve=16G fraction=0.75: base_formula=12884901888 expected=12884901888 actual=12884901888
+ROW RED  FAIL A-grid ram=16G reserve=16G fraction=0.9: base_formula=15461882265 expected=12884901888 actual=15461882265
+ROW RED  FAIL A-grid ram=16G reserve=16G fraction=1.0: base_formula=17179869184 expected=12884901888 actual=17179869184
+ROW RED  FAIL A-grid ram=32G reserve=0G fraction=0.1: base_formula=3435973836 expected=34359738368 actual=3435973836
+ROW RED  FAIL A-grid ram=32G reserve=0G fraction=0.3: base_formula=10307921510 expected=34359738368 actual=10307921510
+ROW RED  FAIL A-grid ram=32G reserve=0G fraction=0.5: base_formula=17179869184 expected=34359738368 actual=17179869184
+ROW RED  FAIL A-grid ram=32G reserve=0G fraction=0.75: base_formula=25769803776 expected=34359738368 actual=25769803776
+ROW RED  FAIL A-grid ram=32G reserve=0G fraction=0.9: base_formula=30923764531 expected=34359738368 actual=30923764531
+ROW KEEP ok   A-grid ram=32G reserve=0G fraction=1.0: base_formula=34359738368 expected=34359738368 actual=34359738368
+ROW RED  FAIL A-grid ram=32G reserve=4G fraction=0.1: base_formula=3435973836 expected=30064771072 actual=3435973836
+ROW RED  FAIL A-grid ram=32G reserve=4G fraction=0.3: base_formula=10307921510 expected=30064771072 actual=10307921510
+ROW RED  FAIL A-grid ram=32G reserve=4G fraction=0.5: base_formula=17179869184 expected=30064771072 actual=17179869184
+ROW RED  FAIL A-grid ram=32G reserve=4G fraction=0.75: base_formula=25769803776 expected=30064771072 actual=25769803776
+ROW RED  FAIL A-grid ram=32G reserve=4G fraction=0.9: base_formula=30923764531 expected=30064771072 actual=30923764531
+ROW RED  FAIL A-grid ram=32G reserve=4G fraction=1.0: base_formula=34359738368 expected=30064771072 actual=34359738368
+ROW RED  FAIL A-grid ram=32G reserve=16G fraction=0.1: base_formula=3435973836 expected=25769803776 actual=3435973836
+ROW RED  FAIL A-grid ram=32G reserve=16G fraction=0.3: base_formula=10307921510 expected=25769803776 actual=10307921510
+ROW RED  FAIL A-grid ram=32G reserve=16G fraction=0.5: base_formula=17179869184 expected=25769803776 actual=17179869184
+ROW KEEP ok   A-grid ram=32G reserve=16G fraction=0.75: base_formula=25769803776 expected=25769803776 actual=25769803776
+ROW RED  FAIL A-grid ram=32G reserve=16G fraction=0.9: base_formula=30923764531 expected=25769803776 actual=30923764531
+ROW RED  FAIL A-grid ram=32G reserve=16G fraction=1.0: base_formula=34359738368 expected=25769803776 actual=34359738368
+ROW RED  FAIL A-grid ram=64G reserve=0G fraction=0.1: base_formula=6871947673 expected=68719476736 actual=6871947673
+ROW RED  FAIL A-grid ram=64G reserve=0G fraction=0.3: base_formula=20615843020 expected=68719476736 actual=20615843020
+ROW RED  FAIL A-grid ram=64G reserve=0G fraction=0.5: base_formula=34359738368 expected=68719476736 actual=34359738368
+ROW RED  FAIL A-grid ram=64G reserve=0G fraction=0.75: base_formula=51539607552 expected=68719476736 actual=51539607552
+ROW RED  FAIL A-grid ram=64G reserve=0G fraction=0.9: base_formula=61847529062 expected=68719476736 actual=61847529062
+ROW KEEP ok   A-grid ram=64G reserve=0G fraction=1.0: base_formula=68719476736 expected=68719476736 actual=68719476736
+ROW RED  FAIL A-grid ram=64G reserve=4G fraction=0.1: base_formula=6871947673 expected=64424509440 actual=6871947673
+ROW RED  FAIL A-grid ram=64G reserve=4G fraction=0.3: base_formula=20615843020 expected=64424509440 actual=20615843020
+ROW RED  FAIL A-grid ram=64G reserve=4G fraction=0.5: base_formula=34359738368 expected=64424509440 actual=34359738368
+ROW RED  FAIL A-grid ram=64G reserve=4G fraction=0.75: base_formula=51539607552 expected=64424509440 actual=51539607552
+ROW RED  FAIL A-grid ram=64G reserve=4G fraction=0.9: base_formula=61847529062 expected=64424509440 actual=61847529062
+ROW RED  FAIL A-grid ram=64G reserve=4G fraction=1.0: base_formula=68719476736 expected=64424509440 actual=68719476736
+ROW RED  FAIL A-grid ram=64G reserve=16G fraction=0.1: base_formula=6871947673 expected=51539607552 actual=6871947673
+ROW RED  FAIL A-grid ram=64G reserve=16G fraction=0.3: base_formula=20615843020 expected=51539607552 actual=20615843020
+ROW RED  FAIL A-grid ram=64G reserve=16G fraction=0.5: base_formula=34359738368 expected=51539607552 actual=34359738368
+ROW KEEP ok   A-grid ram=64G reserve=16G fraction=0.75: base_formula=51539607552 expected=51539607552 actual=51539607552
+ROW RED  FAIL A-grid ram=64G reserve=16G fraction=0.9: base_formula=61847529062 expected=51539607552 actual=61847529062
+ROW RED  FAIL A-grid ram=64G reserve=16G fraction=1.0: base_formula=68719476736 expected=51539607552 actual=68719476736
+ROW RED  FAIL A-grid ram=128G reserve=0G fraction=0.1: base_formula=13743895347 expected=137438953472 actual=13743895347
+ROW RED  FAIL A-grid ram=128G reserve=0G fraction=0.3: base_formula=41231686041 expected=137438953472 actual=41231686041
+ROW RED  FAIL A-grid ram=128G reserve=0G fraction=0.5: base_formula=68719476736 expected=137438953472 actual=68719476736
+ROW RED  FAIL A-grid ram=128G reserve=0G fraction=0.75: base_formula=103079215104 expected=137438953472 actual=103079215104
+ROW RED  FAIL A-grid ram=128G reserve=0G fraction=0.9: base_formula=123695058124 expected=137438953472 actual=123695058124
+ROW KEEP ok   A-grid ram=128G reserve=0G fraction=1.0: base_formula=137438953472 expected=137438953472 actual=137438953472
+ROW RED  FAIL A-grid ram=128G reserve=4G fraction=0.1: base_formula=13743895347 expected=133143986176 actual=13743895347
+ROW RED  FAIL A-grid ram=128G reserve=4G fraction=0.3: base_formula=41231686041 expected=133143986176 actual=41231686041
+ROW RED  FAIL A-grid ram=128G reserve=4G fraction=0.5: base_formula=68719476736 expected=133143986176 actual=68719476736
+ROW RED  FAIL A-grid ram=128G reserve=4G fraction=0.75: base_formula=103079215104 expected=133143986176 actual=103079215104
+ROW RED  FAIL A-grid ram=128G reserve=4G fraction=0.9: base_formula=123695058124 expected=133143986176 actual=123695058124
+ROW RED  FAIL A-grid ram=128G reserve=4G fraction=1.0: base_formula=137438953472 expected=133143986176 actual=137438953472
+ROW RED  FAIL A-grid ram=128G reserve=16G fraction=0.1: base_formula=13743895347 expected=120259084288 actual=13743895347
+ROW RED  FAIL A-grid ram=128G reserve=16G fraction=0.3: base_formula=41231686041 expected=120259084288 actual=41231686041
+ROW RED  FAIL A-grid ram=128G reserve=16G fraction=0.5: base_formula=68719476736 expected=120259084288 actual=68719476736
+ROW RED  FAIL A-grid ram=128G reserve=16G fraction=0.75: base_formula=103079215104 expected=120259084288 actual=103079215104
+ROW RED  FAIL A-grid ram=128G reserve=16G fraction=0.9: base_formula=123695058124 expected=120259084288 actual=123695058124
+ROW RED  FAIL A-grid ram=128G reserve=16G fraction=1.0: base_formula=137438953472 expected=120259084288 actual=137438953472
+ROW KEEP ok   A-cap ram=8G reserve=4G (cap 2G): base_formula=6442450944 expected=6442450944 actual=6442450944
+ROW RED  FAIL B-indep ram=16G distinct headrooms over 3 fractions: 3 (expected 1)
+ROW RED  FAIL B-indep ram=64G distinct headrooms over 3 fractions: 3 (expected 1)
+ROW RED  FAIL C-planner ram=16G fraction=0.5 (planner budget 12884901888): base_formula=8589934592 expected=12884901888 actual=8589934592
+ROW RED  FAIL C-planner ram=16G fraction=0.9 (planner budget 12884901888): base_formula=15461882265 expected=12884901888 actual=15461882265
+ROW RED  FAIL C-planner ram=64G fraction=0.5 (planner budget 64424509440): base_formula=34359738368 expected=64424509440 actual=34359738368
+ROW RED  FAIL C-planner ram=64G fraction=0.9 (planner budget 64424509440): base_formula=61847529062 expected=64424509440 actual=61847529062
+ROW KEEP ok   D-keep no NVIDIA GPU: base_formula=0 expected=0 actual=0
+ROW KEEP ok   D-keep offload not configured: base_formula=0 expected=0 actual=0
+ROW KEEP ok   D-keep n_cpu_moe=0: base_formula=0 expected=0 actual=0
+ROW KEEP ok   D-keep n_cpu_moe=-3: base_formula=0 expected=0 actual=0
+ROW RED  FAIL D-on n_cpu_moe=1 turns it on: base_formula=51539607552 expected=64424509440 actual=51539607552
+ROW KEEP ok   D-keep RAM probe raises: base_formula=0 expected=0 actual=0
+ROW KEEP ok   D-keep GPU probe raises: base_formula=0 expected=0 actual=0
+ROW RED  FAIL E-fit sparse 40G fraction=0.9: base=fits/+39.2G expected=fits/+41.6G actual=fits/+39.2G
+ROW RED  FAIL E-fit sparse 44G fraction=0.9: base=fits/+35.2G expected=fits/+37.6G actual=fits/+35.2G
+ROW RED  FAIL E-fit sparse 78G fraction=0.9: base=fits/+1.2G expected=fits/+3.6G actual=fits/+1.2G
+ROW RED  FAIL E-fit sparse 85G fraction=0.9: base=wont_run/-5.8G expected=wont_run/-3.4G actual=wont_run/-5.8G
+ROW RED  FAIL E-fit sparse 40G fraction=0.5: base=fits/+4.0G expected=fits/+32.0G actual=fits/+4.0G
+ROW RED  FAIL E-fit sparse 44G fraction=0.5: base=tight/+0.0G expected=fits/+28.0G actual=tight/+0.0G
+ROW RED  FAIL E-fit sparse 78G fraction=0.5: base=wont_run/-34.0G expected=wont_run/-6.0G actual=wont_run/-34.0G
+ROW RED  FAIL E-fit sparse 85G fraction=0.5: base=wont_run/-41.0G expected=wont_run/-13.0G actual=wont_run/-41.0G
+ROW RED  FAIL E-fit sparse 40G fraction=1.0: base=fits/+48.0G expected=fits/+44.0G actual=fits/+48.0G
+ROW RED  FAIL E-fit sparse 44G fraction=1.0: base=fits/+44.0G expected=fits/+40.0G actual=fits/+44.0G
+ROW RED  FAIL E-fit sparse 78G fraction=1.0: base=fits/+10.0G expected=fits/+6.0G actual=fits/+10.0G
+ROW RED  FAIL E-fit sparse 85G fraction=1.0: base=fits/+3.0G expected=wont_run/-1.0G actual=fits/+3.0G
+ROW KEEP ok   F-keep DENSE layout fraction=0.9 pool: base_formula=23192823398 expected=23192823398 actual=23192823398
+ROW KEEP ok   F-keep DENSE layout fraction=0.5 pool: base_formula=12884901888 expected=12884901888 actual=12884901888
+ROW KEEP ok   F-keep UNKNOWN layout fraction=0.9 pool: base_formula=23192823398 expected=23192823398 actual=23192823398
+ROW KEEP ok   F-keep UNKNOWN layout fraction=0.5 pool: base_formula=12884901888 expected=12884901888 actual=12884901888
+ROW KEEP ok   F-keep one-card engine fraction=0.9 pool: base_formula=23192823398 expected=23192823398 actual=23192823398
+ROW KEEP ok   F-keep one-card engine fraction=0.5 pool: base_formula=12884901888 expected=12884901888 actual=12884901888
+SUMMARY rows red=83 keep=21 failing=83
+FAILING-CELLS 83 first: A-grid ram=16G reserve=0G fraction=0.1; A-grid ram=16G reserve=0G fraction=0.3; A-grid ram=16G reserve=0G fraction=0.5; A-grid ram=16G reserve=0G fraction=0.75; A-grid ram=16G reserve=0G fraction=0.9
