@@ -220,15 +220,79 @@ class TestExpertOffloadFitBudget:
         self._nvidia(monkeypatch, present=True)
         assert hardware._expert_offload_headroom() == 0
 
-    def test_headroom_borrows_system_ram_on_a_discrete_gpu_host(self, monkeypatch) -> None:
+    def test_headroom_is_ram_less_the_os_reserve_on_a_discrete_gpu_host(self, monkeypatch) -> None:
         from lilbee.core.config import cfg
         from lilbee.runtime import hardware
 
         monkeypatch.setattr(cfg, "cpu_moe", True)
-        monkeypatch.setattr(cfg, "gpu_memory_fraction", 0.5)
+        monkeypatch.setattr(cfg, "system_memory_reserve_gb", 4.0)
         self._nvidia(monkeypatch, present=True)
         self._ram(monkeypatch, gib=64)
-        assert hardware._expert_offload_headroom() == 32 * 1024**3
+        assert hardware._expert_offload_headroom() == 60 * 1024**3
+
+    @pytest.mark.parametrize("fraction", [0.1, 0.5, 0.75, 1.0])
+    def test_headroom_ignores_the_gpu_memory_fraction(self, monkeypatch, fraction) -> None:
+        from lilbee.core.config import cfg
+        from lilbee.runtime import hardware
+
+        monkeypatch.setattr(cfg, "cpu_moe", True)
+        monkeypatch.setattr(cfg, "system_memory_reserve_gb", 4.0)
+        monkeypatch.setattr(cfg, "gpu_memory_fraction", fraction)
+        self._nvidia(monkeypatch, present=True)
+        self._ram(monkeypatch, gib=64)
+        assert hardware._expert_offload_headroom() == 60 * 1024**3
+
+    def test_headroom_follows_the_system_memory_reserve(self, monkeypatch) -> None:
+        from lilbee.core.config import cfg
+        from lilbee.runtime import hardware
+
+        monkeypatch.setattr(cfg, "cpu_moe", True)
+        monkeypatch.setattr(cfg, "system_memory_reserve_gb", 10.0)
+        self._nvidia(monkeypatch, present=True)
+        self._ram(monkeypatch, gib=64)
+        assert hardware._expert_offload_headroom() == 54 * 1024**3
+
+    def test_headroom_reserve_is_capped_at_a_quarter_of_a_small_host(self, monkeypatch) -> None:
+        from lilbee.core.config import cfg
+        from lilbee.runtime import hardware
+
+        monkeypatch.setattr(cfg, "cpu_moe", True)
+        monkeypatch.setattr(cfg, "system_memory_reserve_gb", 8.0)
+        self._nvidia(monkeypatch, present=True)
+        self._ram(monkeypatch, gib=8)
+        assert hardware._expert_offload_headroom() == 6 * 1024**3
+
+    def test_an_unreadable_config_toml_leaves_the_loopback_reserves_out_of_the_headroom(
+        self, monkeypatch
+    ) -> None:
+        from lilbee.core.config import cfg
+        from lilbee.providers.server_registry import ConfigReadError
+        from lilbee.runtime import hardware
+
+        def _unreadable() -> list:
+            raise ConfigReadError("cannot read config.toml")
+
+        monkeypatch.setattr(cfg, "cpu_moe", True)
+        monkeypatch.setattr(cfg, "system_memory_reserve_gb", 4.0)
+        monkeypatch.setattr("lilbee.providers.server_registry._readable_entries", _unreadable)
+        self._nvidia(monkeypatch, present=True)
+        self._ram(monkeypatch, gib=64)
+        assert hardware._expert_offload_headroom() == 60 * 1024**3
+
+    def test_headroom_equals_the_planner_host_budget(self, monkeypatch) -> None:
+        from lilbee.core.config import cfg
+        from lilbee.providers import model_cache
+        from lilbee.runtime import hardware
+
+        monkeypatch.setattr(cfg, "cpu_moe", True)
+        monkeypatch.setattr(cfg, "system_memory_reserve_gb", 6.0)
+        monkeypatch.setattr(
+            "lilbee.providers.model_cache.loopback_reserve_bytes", lambda: 2 * 1024**3
+        )
+        self._nvidia(monkeypatch, present=True)
+        self._ram(monkeypatch, gib=64)
+        assert hardware._expert_offload_headroom() == 56 * 1024**3
+        assert hardware._expert_offload_headroom() == model_cache.host_memory_budget()
 
     def test_layer_count_alone_enables_the_headroom(self, monkeypatch) -> None:
         from lilbee.core.config import cfg
@@ -236,10 +300,10 @@ class TestExpertOffloadFitBudget:
 
         monkeypatch.setattr(cfg, "cpu_moe", False)
         monkeypatch.setattr(cfg, "n_cpu_moe", 8)
-        monkeypatch.setattr(cfg, "gpu_memory_fraction", 1.0)
+        monkeypatch.setattr(cfg, "system_memory_reserve_gb", 4.0)
         self._nvidia(monkeypatch, present=True)
         self._ram(monkeypatch, gib=32)
-        assert hardware._expert_offload_headroom() == 32 * 1024**3
+        assert hardware._expert_offload_headroom() == 28 * 1024**3
 
     def test_no_double_count_without_a_discrete_gpu(self, monkeypatch) -> None:
         # Apple unified memory, a non-NVIDIA host, and a CPU-only host all report

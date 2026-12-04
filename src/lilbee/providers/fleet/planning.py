@@ -104,7 +104,6 @@ from lilbee.providers.roles import (
     RoleTarget,
     WorkerRole,
 )
-from lilbee.providers.server_registry import loopback_reserve_bytes
 from lilbee.runtime.progress.types import OcrBackendUsed
 
 log = logging.getLogger(__name__)
@@ -334,11 +333,6 @@ _VISION_VRAM_FRACTION = 0.5
 # slots; its per-slot ctx is tiny, so a normal GPU fits the full fan-out and a
 # small one steps down toward 1.
 _LLM_RERANK_VRAM_FRACTION = 0.5
-
-# RAM kept free for the OS when placing against system memory (no discrete GPU):
-# a quarter of total RAM, capped at 4 GiB. A fixed 4 GiB floor leaves a small
-# host (7-8 GB) with no budget at all, refusing to serve even tiny models.
-_SYSTEM_MEMORY_FLOOR_DIVISOR = 4
 
 # A network filesystem makes mmap dangerous (page faults served over the wire can
 # wedge the loader in uninterruptible I/O), so the chat server loads its weights
@@ -2433,17 +2427,6 @@ def _held_host_memory(
     return held, estimate.checkpoint_bytes
 
 
-def _host_cache_budget() -> int:
-    """System memory the plan's instances and their caches may hold.
-
-    Installed RAM less the OS reserve and the loopback reserves, as admission charges
-    one pool, without the device cap: the caches are host heap, never device memory.
-    Never live free RAM, so one plan writes one argv in every process.
-    """
-    held_back = _system_memory_floor() + loopback_reserve_bytes()
-    return max(0, model_cache.total_system_memory() - held_back)
-
-
 def _host_cache_bounds(drafts: Sequence[_LaunchDraft], budget: int) -> list[_HostCache]:
     """The bounds of each draft's caches, sized from the room the plan leaves free.
 
@@ -2551,7 +2534,7 @@ def _launch_for(
         model_path=model_path,
         engine=engine,
     )
-    return _finished_launch(draft, _host_cache_bounds([draft], _host_cache_budget())[0])
+    return _finished_launch(draft, _host_cache_bounds([draft], model_cache.host_memory_budget())[0])
 
 
 def _draft_launch(
@@ -3971,7 +3954,7 @@ def _unified_memory_budget(devices: list[FleetDevice], engine: EngineAdapter) ->
 
 def _free_system_budget(engine: EngineAdapter) -> int:
     """Free system memory less the OS floor: what a load into system memory may use."""
-    return max(0, _plan_free_system_memory(engine) - _system_memory_floor())
+    return max(0, _plan_free_system_memory(engine) - model_cache.system_memory_floor())
 
 
 def _unified_admission_budget(devices: list[FleetDevice], engine: EngineAdapter) -> int | None:
@@ -3991,20 +3974,7 @@ def _unified_admission_budget(devices: list[FleetDevice], engine: EngineAdapter)
     """
     if _unified_memory_budget(devices, engine) is None:
         return None
-    held_back = _system_memory_floor() + loopback_reserve_bytes()
-    return _capped_by_device_memory(max(0, model_cache.total_system_memory() - held_back), devices)
-
-
-def _system_memory_floor() -> int:
-    """RAM held back for the OS when placing against system memory.
-
-    ``cfg.system_memory_reserve_gb``, still capped at a quarter of installed RAM:
-    a fixed reserve leaves a 7-8 GB host with no budget at all and refuses even
-    tiny models, so the proportional cap holds however the reserve is set.
-    """
-    total = model_cache.total_system_memory()
-    reserve = int(active_config().system_memory_reserve_gb * 1024**3)
-    return min(reserve, total // _SYSTEM_MEMORY_FLOOR_DIVISOR)
+    return _capped_by_device_memory(model_cache.host_memory_budget(), devices)
 
 
 def _capped_by_device_memory(budget: int, devices: Sequence[FleetDevice]) -> int:
@@ -5433,7 +5403,7 @@ def _launches_and_refusals(
             continue
         drafts.append(draft)
     # Sized once every resident instance is known: the room is what all of them leave.
-    bounds = _host_cache_bounds(drafts, _host_cache_budget())
+    bounds = _host_cache_bounds(drafts, model_cache.host_memory_budget())
     return [_finished_launch(d, b) for d, b in zip(drafts, bounds, strict=True)], refused
 
 

@@ -8,8 +8,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from lilbee.core.config import active_config
 from lilbee.providers.fleet.gpu_backends.nvidia import CardTotal, card_totals
 from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR, cuda_visible_cards, gpu_environ
+from lilbee.providers.server_registry import loopback_reserve_bytes
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +31,9 @@ _KV_BYTES_PER_CTX_TOKEN = 2048
 
 # Metal/CUDA buffer overhead as fraction of model weight memory
 _BUFFER_OVERHEAD_FRACTION = 0.10
+
+# A fixed reserve leaves a 7-8 GB host no budget, so the OS floor is capped at 1/4 of RAM.
+_SYSTEM_MEMORY_FLOOR_DIVISOR = 4
 
 # Floor for the dynamic n_ctx computation (smaller is unusable for chat)
 _DYNAMIC_CTX_FLOOR = 512
@@ -192,6 +197,22 @@ def total_system_memory() -> int:
     from lilbee.core.system import capped_total_memory
 
     return capped_total_memory()
+
+
+def system_memory_floor() -> int:
+    """RAM held back for the OS: the reserve setting, capped at a quarter of installed RAM."""
+    reserve = int(active_config().system_memory_reserve_gb * 1024**3)
+    return min(reserve, total_system_memory() // _SYSTEM_MEMORY_FLOOR_DIVISOR)
+
+
+def host_memory_budget(*, loopback_reserve: int | None = None) -> int:
+    """Installed RAM less the OS floor and the loopback reserves, never live free RAM.
+
+    *loopback_reserve* replaces the reserve read from the preset store.
+    """
+    if loopback_reserve is None:
+        loopback_reserve = loopback_reserve_bytes()
+    return max(0, total_system_memory() - system_memory_floor() - loopback_reserve)
 
 
 def has_nvidia_gpu() -> bool:

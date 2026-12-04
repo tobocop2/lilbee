@@ -237,7 +237,7 @@ def test_expert_offload_headroom_is_capacity_not_free_right_now(monkeypatch) -> 
     # A machine busy right now must not shrink a capacity-based budget.
     monkeypatch.setattr(model_cache, "free_system_memory", lambda: 1 * 10**9)
 
-    assert hardware._expert_offload_headroom() == 32 * 10**9
+    assert hardware._expert_offload_headroom() == 64 * 10**9 - 4 * 1024**3
 
 
 def _count_probes(monkeypatch) -> dict[str, int]:

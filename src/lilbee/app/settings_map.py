@@ -1282,7 +1282,8 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.GENERATION,
         help_text=(
             "RAM held back for the OS in GiB when serving from system memory (no discrete "
-            "GPU). Capped at a quarter of total RAM either way."
+            "GPU), and when the catalog counts RAM for offloaded experts. Capped at a quarter "
+            "of total RAM either way."
         ),
         advanced=True,
     ),

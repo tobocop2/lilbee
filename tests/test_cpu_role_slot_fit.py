@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from lilbee.core.config import cfg
+from lilbee.providers import model_cache
 from lilbee.providers.fleet import model_memory as model_memory_mod
 from lilbee.providers.fleet import planning as planning_mod
 from lilbee.providers.fleet.devices import FleetDevice
@@ -40,7 +41,7 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         return GgufVramEstimate(vram_bytes=total, ram_bytes=0, unified_bytes=total)
 
     monkeypatch.setattr(model_memory_mod, "estimate_instance_footprint", estimate)
-    monkeypatch.setattr(planning_mod, "_system_memory_floor", lambda: 0)
+    monkeypatch.setattr(model_cache, "system_memory_floor", lambda: 0)
     # The CPU estimate reads the header for the repacked weight copy and the attention shape;
     # the fake file has no header, so both reads are stubbed as in test_cpu_repack_charge.py.
     monkeypatch.setattr(model_memory_mod, "repacked_weight_bytes", lambda _p: 0)
@@ -137,7 +138,7 @@ class TestCpuRoleSlotFit:
         self, host, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         host(card_bytes=100 * _GB, free_system=5 * _GB)
-        monkeypatch.setattr(planning_mod, "_system_memory_floor", lambda: _GB)
+        monkeypatch.setattr(model_cache, "system_memory_floor", lambda: _GB)
         assert _cpu_chat_charge() == _footprint(2)
 
 
