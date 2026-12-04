@@ -23,6 +23,7 @@ from lilbee.retrieval.entities import (
 )
 from lilbee.retrieval.entities.records import (
     FLIGHT,
+    FLIGHT_ROWS,
     DateParts,
     FlightKey,
     find_dates,
@@ -153,7 +154,7 @@ class TestFlightExtraction:
     def test_rows_carry_their_chunk_and_the_flight_type(self):
         rows = extract_entities([_chunk("2026-03-14 N123AB KSFO KLAX", "a.txt", 3)], NO_TYPES)
         assert [(r["type"], r["source"], r["chunk_index"], r["confidence"]) for r in rows] == [
-            (FLIGHT, "a.txt", 3, 1.0)
+            (FLIGHT_ROWS, "a.txt", 3, 1.0)
         ]
         assert rows[0]["entity"] == "2026-03-14 N123AB KSFO KLAX"
 
@@ -268,6 +269,20 @@ class TestParse:
     )
     def test_other_counts_are_not_flight_questions(self, text):
         assert parse_record_question(text, "") is None
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "How many flights of stairs does the hangar have?",
+            "How many times did the pilot fly?",
+            "How many times did the bird fly?",
+        ],
+    )
+    def test_a_flight_word_with_another_subject_is_no_flight_question(self, text):
+        assert parse_record_question(text, "") is None
+
+    def test_a_classifier_noun_that_is_a_unit_of_measure_is_no_flight_question(self):
+        assert parse_record_question("Count the flights of stairs", "flights of stairs") is None
 
     def test_the_classifier_noun_stands_in_when_the_question_has_no_how_many(self):
         parsed = _ask("Count the flights N123AB made in March 2026", noun="flights")
@@ -494,6 +509,16 @@ class TestCount:
         assert answer == MISSING_RECORDS
         assert "flight records" in answer
 
+    def test_the_advice_for_an_index_without_flight_rows_is_a_rebuild(self):
+        assert "`lilbee rebuild`" in MISSING_RECORDS
+        assert "Run a sync" not in MISSING_RECORDS
+
+    def test_an_untimed_mention_of_a_timed_flight_is_the_same_flight(self):
+        rows = [_row("2026-03-03", "N1", time="0800", chunk=0), _row("2026-03-03", "N1", chunk=0)]
+        answer = self._answer("How many flights did N1 make?", rows)
+        assert answer.splitlines()[0] == "1 flight for N1."
+        assert "no departure time" not in answer
+
     def test_every_answer_states_what_it_counts_from(self):
         assert self._answer("How many flights were flown?").splitlines()[-1] == DISCLOSURE
 
@@ -587,7 +612,7 @@ class TestEntityRecordsScan:
     def test_returns_rows_of_one_type_with_their_chunk(self, searcher):
         _, store = searcher
         _index(store, {"log.txt": LOGBOOK, "roster.txt": ROSTER}, EntitySchema(types=[TAIL]))
-        rows = store.entity_records(FLIGHT)
+        rows = store.entity_records(FLIGHT_ROWS)
         assert sorted(value for value, _, _ in rows) == [
             "2026-03-03|N123AB|KLAX|KSFO|1500",
             "2026-03-03|N123AB|KSFO|KLAX|0800",
@@ -598,4 +623,70 @@ class TestEntityRecordsScan:
 
     def test_no_table_gives_no_rows(self, searcher):
         _, store = searcher
-        assert store.entity_records(FLIGHT) == []
+        assert store.entity_records(FLIGHT_ROWS) == []
+
+
+FLIGHT_NUMBER = EntityType(
+    name="flight",
+    kind=ExtractorKind.REGEX,
+    pattern=r"\b[A-Z]{2}\d{3}\b",
+    synonyms=["flight number"],
+)
+FLIGHT_NUMBER_DOCS = {"ops.txt": "UA123 and UA456 were delayed.\n", "log.txt": LOGBOOK}
+
+
+class TestSchemaTypeNamedFlight:
+    """A schema type that is itself called flight keeps its own answers."""
+
+    def test_a_distinct_count_counts_the_schema_type(self, searcher):
+        route, store = searcher
+        _index(store, FLIGHT_NUMBER_DOCS, EntitySchema(types=[FLIGHT_NUMBER]))
+        answer = route.route_direct_answer("How many distinct flights are there?")
+        assert answer == (
+            "Exact scan of the extracted records: 2 distinct flight values, across 2 mentions."
+        )
+
+    @pytest.mark.parametrize("text", ["How many flights?", "How many flights did N123AB make?"])
+    def test_a_count_the_schema_type_cannot_answer_is_declined_as_before(self, searcher, text):
+        route, store = searcher
+        _index(store, FLIGHT_NUMBER_DOCS, EntitySchema(types=[FLIGHT_NUMBER]))
+        answer = route.route_direct_answer(text)
+        assert "Countable entity types in this index: flight." in answer
+        assert "flight records" not in answer
+
+    def test_flight_rows_never_join_the_schema_type_of_the_same_name(self, searcher):
+        _, store = searcher
+        _index(store, FLIGHT_NUMBER_DOCS, EntitySchema(types=[FLIGHT_NUMBER]))
+        assert store.entity_value_counts("flight") == (2, 2)
+        assert len(store.entity_records(FLIGHT_ROWS)) == 3
+
+    def test_a_type_named_flight_resolves_by_its_name(self):
+        assert EntitySchema(types=[FLIGHT_NUMBER]).type_for_noun("flights") is FLIGHT_NUMBER
+
+
+class TestOtherSubjectsGiveTheBaseAnswer:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "How many flights of stairs does the hangar have?",
+            "How many times did the pilot fly?",
+        ],
+    )
+    def test_the_question_is_declined_as_before(self, searcher, text):
+        route, store = searcher
+        _index(store, {"log.txt": LOGBOOK}, NO_TYPES)
+        answer = route.route_direct_answer(text)
+        assert answer.startswith("Answering that count needs structured records")
+
+
+class TestRowAndSentenceOfOneFlight:
+    def test_a_timed_row_and_its_summary_sentence_are_one_flight(self, searcher):
+        route, store = searcher
+        text = (
+            "2026-03-03 N123AB KSFO KLAX 0800\n"
+            "On 3 March 2026 aircraft N123AB departed KSFO for KLAX.\n"
+        )
+        _index(store, {"log.txt": text}, NO_TYPES)
+        answer = route.route_direct_answer("How many flights did N123AB make?")
+        assert answer.splitlines()[0] == "1 flight for N123AB."
+        assert "no departure time" not in answer

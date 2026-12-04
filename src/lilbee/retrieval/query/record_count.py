@@ -32,8 +32,8 @@ DISCLOSURE = (
 )
 MISSING_RECORDS = (
     "No flight records are extracted from this index, so flights cannot be counted. "
-    "Run a sync with entity extraction enabled; flights are read from logbook rows and "
-    "flight summary sentences. Counting aircraft is a different question: ask for "
+    "Turn on entity extraction and run `lilbee rebuild`; flights are read from logbook rows "
+    "and flight summary sentences. Counting aircraft is a different question: ask for "
     "distinct tail numbers."
 )
 
@@ -78,9 +78,17 @@ def _decline(text: str) -> RecordDecline:
 
 def _measure(question: str, noun: str, lang: QueryLanguage) -> Measure | None:
     counted = lang.records.counted_word_pattern.search(question)
-    word = (counted.group(1) if counted else (noun.split() or [""])[0]).lower()
+    if counted:
+        word, after = counted.group(1).lower(), question[counted.end() :]
+    else:
+        first, _, rest = noun.partition(" ")
+        word, after = first.lower(), " " + rest
+    if lang.records.unit_of_pattern.match(after):
+        return None
     flying = lang.records.flight_verb_pattern.search(question) is not None
-    if is_builtin_record_noun(word) or (word in _TIMES_WORDS and flying):
+    # "times" counts flights only for an aircraft that flew: "the pilot" is another subject.
+    times_of_aircraft = word in _TIMES_WORDS and flying and _AIRCRAFT_RE.search(question)
+    if is_builtin_record_noun(word) or times_of_aircraft:
         return Measure.FLIGHTS
     if word in AIRCRAFT_NOUNS and flying:
         return Measure.AIRCRAFT
@@ -257,14 +265,15 @@ def _matches(key: FlightKey, filters: FlightFilters) -> bool:
 def _leg_count(legs: list[tuple[str, tuple[str, int]]]) -> tuple[int, bool]:
     """(flights, legs without a time that were counted by row) for one route on one day.
 
-    Legs with a departure time are told apart by it. Legs without one are
-    told apart by row: the same flight told in two documents is one flight,
-    two rows of one chunk are two legs.
+    Legs with a departure time are told apart by it, and a leg without one
+    on a timed route is the same flight told again. With no time at all,
+    two rows of one chunk are two legs; the same flight in two documents is one.
     """
     timed = len({time for time, _ in legs if time})
+    if timed:
+        return timed, False
     rows_in_chunk = max(Counter(chunk for _, chunk in legs).values())
-    count = max(timed, rows_in_chunk)
-    return count, count > timed and count > 1
+    return rows_in_chunk, rows_in_chunk > 1
 
 
 def _scan(rows: list[tuple[str, str, int]], filters: FlightFilters) -> _Counts:

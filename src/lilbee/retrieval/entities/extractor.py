@@ -22,7 +22,7 @@ import regex
 
 from lilbee.core.llm_json import first_json_object, json_reply_format
 from lilbee.providers.base import aux_options
-from lilbee.retrieval.entities.records import record_types, record_value
+from lilbee.retrieval.entities.records import record_types, record_value, row_type
 from lilbee.retrieval.entities.schema import (
     EntitySchema,
     EntityType,
@@ -440,7 +440,7 @@ def _record_rows(
                 rows.append(
                     {
                         "entity": match.group(0),
-                        "type": entity_type.name,
+                        "type": row_type(entity_type.name),
                         "normalized_value": value,
                         "source": record["source"],
                         "page": int(record.get("page_start") or 0),

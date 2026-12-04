@@ -64,19 +64,15 @@ class EntitySchema(BaseModel):
     types: list[EntityType]
 
     def type_for_noun(self, noun: str) -> EntityType | None:
-        """Resolve a question noun (singular or plural) to a type, if any.
-
-        A noun that names a record ("flights") never resolves to a plain entity
-        type: counting the aircraft is not counting their flights.
-        """
+        """Resolve a question noun to a type; a record noun matches a type name, never a synonym."""
         from lilbee.retrieval.entities.records import is_builtin_record_noun
 
-        if is_builtin_record_noun(noun):
-            return None
+        by_name_only = is_builtin_record_noun(noun)
         candidates = noun_variants(noun)
         for entity_type in self.types:
             names = {entity_type.name, entity_type.name.replace("_", " ")}
-            names.update(entity_type.synonyms)
+            if not by_name_only:
+                names.update(entity_type.synonyms)
             expanded: set[str] = set()
             for name in names:
                 expanded |= noun_variants(name)

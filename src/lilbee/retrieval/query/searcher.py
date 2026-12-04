@@ -1622,7 +1622,8 @@ class Searcher:
         A flight is a record, never a tail-number entity; the typed entity path
         below would answer the number of aircraft instead.
         """
-        from lilbee.retrieval.entities.records import FLIGHT
+        from lilbee.retrieval.entities import load_schema
+        from lilbee.retrieval.entities.records import FLIGHT_ROWS, owns_record_noun
         from lilbee.retrieval.query.record_count import (
             RecordDecline,
             answer_record_question,
@@ -1630,12 +1631,15 @@ class Searcher:
             parse_record_question,
         )
 
+        schema = load_schema(self._store)
+        if schema is not None and owns_record_noun(schema):
+            return None
         parsed = parse_record_question(question, aggregate.noun)
         if parsed is None:
             return None
         if isinstance(parsed, RecordDecline):
             return decline_message(parsed)
-        return answer_record_question(self._store.entity_records(FLIGHT), parsed)
+        return answer_record_question(self._store.entity_records(FLIGHT_ROWS), parsed)
 
     def _decline_aggregate(self) -> str:
         """The honest no-capability answer, naming what IS countable."""

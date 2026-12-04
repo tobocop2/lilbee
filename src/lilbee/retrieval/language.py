@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,8 @@ class RecordLanguage:
     range_pattern: re.Pattern[str]
     # The first word after "how many [distinct]" is the thing counted.
     counted_word_pattern: re.Pattern[str]
+    # Text right after the counted word that makes it a unit of measure ("flights of stairs").
+    unit_of_pattern: re.Pattern[str]
     # A verb of flying: it turns "times" and "aircraft" into counts of flights.
     flight_verb_pattern: re.Pattern[str]
     # "each X" / "per X" names the group of a per-group count.
@@ -80,8 +82,7 @@ class QueryLanguage:
     # Spelling variants of a noun phrase (singular/plural) for entity-type
     # matching; morphology is the most language-specific piece of all.
     noun_variants: Callable[[str], set[str]]
-    # Optional so a pack written before records existed still builds.
-    records: RecordLanguage = field(default_factory=lambda: ENGLISH_RECORDS)
+    records: RecordLanguage
 
 
 # Plural forms the suffix rules below can't produce, mapped both ways.
@@ -169,6 +170,7 @@ ENGLISH_RECORDS: RecordLanguage = RecordLanguage(
         r"(?:(?:distinct|unique|different)\s+)?(\w+)",
         re.IGNORECASE,
     ),
+    unit_of_pattern=re.compile(r"^\s+of\b", re.IGNORECASE),
     flight_verb_pattern=re.compile(r"\b(?:fly|flies|flew|flown|flying)\b", re.IGNORECASE),
     group_pattern=re.compile(r"\b(?:each|per|every)\s+(\w+)", re.IGNORECASE),
     origin_cue_pattern=re.compile(

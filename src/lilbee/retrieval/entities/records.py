@@ -21,6 +21,8 @@ from lilbee.retrieval.entities.schema import EntitySchema, EntityType, Extractor
 from lilbee.retrieval.language import QueryLanguage, noun_variants, query_language
 
 FLIGHT = "flight"
+# Stored rows carry this prefix on the type name; a schema type name never holds a colon.
+ROW_TYPE_PREFIX = "record:"
 VALUE_SEPARATOR = "|"
 _MONTHS_IN_YEAR = 12
 _MAX_DAY = 31
@@ -137,6 +139,14 @@ class FlightKey(NamedTuple):
         return bool(self.origin and self.destination)
 
 
+def row_type(type_name: str) -> str:
+    """The type name a record type's rows are stored under, apart from any schema type."""
+    return f"{ROW_TYPE_PREFIX}{type_name}"
+
+
+FLIGHT_ROWS = row_type(FLIGHT)
+
+
 def parse_flight_value(value: str) -> FlightKey:
     """The flight fields stored in a normalized value."""
     return FlightKey(*value.split(VALUE_SEPARATOR))
@@ -178,6 +188,13 @@ def record_types(schema: EntitySchema) -> list[EntityType]:
     declared = [t for t in schema.types if t.kind is ExtractorKind.RECORD]
     names = {t.name for t in declared}
     return [*declared, *(t for t in BUILTIN_RECORDS if t.name not in names)]
+
+
+def owns_record_noun(schema: EntitySchema) -> bool:
+    """Whether a plain schema type is itself named by a record noun (a type called "flight")."""
+    return any(
+        is_builtin_record_noun(t.name) for t in schema.types if t.kind is not ExtractorKind.RECORD
+    )
 
 
 def is_builtin_record_noun(noun: str) -> bool:
