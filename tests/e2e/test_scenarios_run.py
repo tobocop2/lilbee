@@ -15,7 +15,8 @@ INSTALL_ENV = "LILBEE_E2E_INSTALL"
 FROZEN_ENV = "LILBEE_E2E_FROZEN"
 SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 OUT_ENV = "LILBEE_E2E_OUT"
-WANTED = os.environ.get(SCENARIO_ENV, "*")
+SCENARIO_TIMEOUT = 900
+WANTED =os.environ.get(SCENARIO_ENV, "*")
 
 pytestmark = pytest.mark.e2e
 
@@ -29,6 +30,7 @@ def _install() -> Install:
     pytest.skip(f"set {INSTALL_ENV} to source or frozen to run the scenarios")
 
 
+@pytest.mark.timeout(SCENARIO_TIMEOUT)
 @pytest.mark.parametrize(
     "scenario",
     [s for s in load_scenarios() if fnmatchcase(s.id, WANTED)],

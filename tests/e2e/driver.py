@@ -98,6 +98,7 @@ class Cli:
             env=self._env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=CLI_TIMEOUT,
             check=False,
             stdin=subprocess.DEVNULL,

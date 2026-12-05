@@ -19,7 +19,11 @@ SURFACES = {
     Kind.TUI_KEY: frozenset({"tui-key:S:q:quit"}),
     Kind.ENGINE: frozenset({"engine:e"}),
 }
-EVERY_KIND = [Waiver(surface=f"{kind.value}:*", issue="#1") for kind in Kind]
+WAIVE_ALL = [Waiver(surface=s, issue="#1") for items in SURFACES.values() for s in sorted(items)]
+
+
+def _waive_except(*skipped: str) -> list[Waiver]:
+    return [w for w in WAIVE_ALL if w.surface not in skipped]
 
 
 def _scenario(*covers: str) -> Scenario:
@@ -52,29 +56,41 @@ def test_a_new_cli_command_with_no_scenario_or_waiver_fails(
     @app.command("e2e-fake-command")
     def fake() -> None: ...
 
-    waivers = [w for w in load_waivers() if w.surface != "cli:*"]
-    problems = coverage_problems(inventory(), load_scenarios(), waivers)
-    assert "cli:e2e-fake-command has no scenario and no waiver" in problems
+    problems = coverage_problems(inventory(), load_scenarios(), load_waivers())
+    assert problems == ["cli:e2e-fake-command has no scenario and no waiver"]
 
 
-def test_a_waiver_glob_accepts_a_new_surface_of_its_kind(
+def test_a_new_cli_option_with_no_scenario_or_waiver_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(app, "registered_commands", list(app.registered_commands))
 
-    @app.command("e2e-fake-command")
-    def fake() -> None: ...
+    @app.command("version")
+    def fake(extra: bool = False) -> None: ...
 
-    assert coverage_problems(inventory(), load_scenarios(), load_waivers()) == []
+    problems = coverage_problems(inventory(), load_scenarios(), load_waivers())
+    assert "cli-opt:version:--extra has no scenario and no waiver" in problems
 
 
 def test_a_scenario_covers_its_surface() -> None:
-    problems = coverage_problems(SURFACES, [_scenario("cli:alpha")], EVERY_KIND)
+    problems = coverage_problems(SURFACES, [_scenario("cli:alpha")], _waive_except("cli:alpha"))
     assert problems == []
 
 
+def test_a_waiver_for_a_covered_surface_is_not_needed() -> None:
+    problems = coverage_problems(SURFACES, [_scenario("cli:alpha")], WAIVE_ALL)
+    assert problems == ["waiver cli:alpha is not needed: every match has a scenario"]
+
+
+def test_a_glob_is_no_waiver() -> None:
+    glob = [Waiver(surface="cli:*", issue="#1"), *_waive_except("cli:alpha", "cli:beta")]
+    problems = coverage_problems(SURFACES, [], glob)
+    assert "waiver cli:* matches no surface" in problems
+    assert "cli:alpha has no scenario and no waiver" in problems
+
+
 def test_an_uncovered_surface_without_a_waiver_fails() -> None:
-    problems = coverage_problems(SURFACES, [], EVERY_KIND[1:])
+    problems = coverage_problems(SURFACES, [], _waive_except("cli:alpha", "cli:beta"))
     assert problems == [
         "cli:alpha has no scenario and no waiver",
         "cli:beta has no scenario and no waiver",
@@ -87,24 +103,18 @@ def test_a_surface_with_a_scenario_needs_no_waiver() -> None:
 
 
 def test_a_waiver_that_matches_no_surface_fails() -> None:
-    stale = [*EVERY_KIND, Waiver(surface="cli:gone", issue="#1")]
+    stale = [*WAIVE_ALL, Waiver(surface="cli:gone", issue="#1")]
     assert coverage_problems(SURFACES, [], stale) == ["waiver cli:gone matches no surface"]
 
 
-def test_a_waiver_for_covered_surfaces_only_fails() -> None:
-    covering = _scenario("engine:e")
-    problems = coverage_problems(SURFACES, [covering], EVERY_KIND)
-    assert problems == ["waiver engine:* is not needed: every match has a scenario"]
-
-
 def test_a_scenario_that_names_no_surface_fails() -> None:
-    problems = coverage_problems(SURFACES, [_scenario("cli:missing")], EVERY_KIND)
+    problems = coverage_problems(SURFACES, [_scenario("cli:missing")], WAIVE_ALL)
     assert problems == ["scenario s covers cli:missing, which is no surface"]
 
 
 def test_a_kind_with_no_surfaces_fails() -> None:
     thin = {**SURFACES, Kind.ENGINE: frozenset()}
-    problems = coverage_problems(thin, [], EVERY_KIND[:-1])
+    problems = coverage_problems(thin, [], _waive_except("engine:e"))
     assert "the census found no engine surface" in problems
 
 

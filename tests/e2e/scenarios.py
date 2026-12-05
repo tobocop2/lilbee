@@ -6,7 +6,6 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from enum import StrEnum
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -130,7 +129,7 @@ class Scenario:
 
 @dataclass(frozen=True)
 class Waiver:
-    """A surface (or glob of surfaces) that has no scenario yet, with the reason."""
+    """A surface that has no scenario yet, with the reason; the id is matched whole."""
 
     surface: str
     issue: str | None = None
@@ -138,7 +137,7 @@ class Waiver:
 
     def matches(self, surface: str) -> bool:
         """True when the waiver names this surface id."""
-        return fnmatchcase(surface, self.surface)
+        return surface == self.surface
 
 
 def _reject_unknown(table: dict[str, Any], allowed: frozenset[str], where: str) -> None:

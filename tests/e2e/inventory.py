@@ -32,9 +32,7 @@ def surface_id(kind: Kind, rest: str) -> str:
     return f"{kind.value}:{rest}"
 
 
-def _walk_commands(
-    group: TyperCommand | TyperGroup, path: list[str]
-) -> tuple[set[str], set[str]]:
+def _walk_commands(group: TyperCommand | TyperGroup, path: list[str]) -> tuple[set[str], set[str]]:
     """Command paths and option ids of one Typer command and everything below it."""
     commands: set[str] = set()
     options: set[str] = set()
