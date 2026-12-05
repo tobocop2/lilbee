@@ -85,11 +85,17 @@ _LLAMA_SERVER_SAMPLING: dict[str, float | int] = {
 
 _DEVICE_PROGRAM = (
     "import json, mlx.core as mx\n"
-    "info = mx.device_info()\n"
-    "print(json.dumps({'metal': mx.metal.is_available(), 'name': info['device_name'],"
-    " 'working_set': info['max_recommended_working_set_size']}))"
+    "answer = {'metal': mx.metal.is_available()}\n"
+    "if answer['metal']:\n"
+    "    info = mx.device_info()\n"
+    "    answer['name'] = info['device_name']\n"
+    "    answer['working_set'] = info['max_recommended_working_set_size']\n"
+    "print(json.dumps(answer))"
 )
-"""The program that the pack interpreter runs to print the GPU that the runtime uses, as JSON."""
+"""The program that the pack interpreter runs to print the GPU that the runtime uses, as JSON.
+
+The CPU device has no working set, so the program reads the name and the working set only
+when Metal is available."""
 _DEVICE_TIMEOUT_S = 60.0
 _DEVICE_KILL_WAIT_S = 5.0
 _METAL_LABEL = "MTL"
@@ -311,13 +317,14 @@ class MlxAdapter:
         output = _read_pack_device(binary.parent.parent / "python" / "bin" / "python3")
         try:
             info = json.loads(output)
-            metal = bool(info["metal"])
+            if not info["metal"]:
+                return DeviceProbe([], output, spoke_protocol=True, backend=EngineBackend.CPU)
             name = str(info["name"])
             working_set = int(info["working_set"])
         except (ValueError, KeyError, TypeError) as exc:
             raise _device_error(f"unreadable answer {output.strip()[:200]!r}") from exc
-        if not metal:
-            return DeviceProbe([], output, spoke_protocol=True, backend=EngineBackend.CPU)
+        # The runtime reports no figure for the memory that other processes hold, so the free
+        # memory is the whole working set that the runtime recommends.
         device = FleetDevice(_METAL_LABEL, 0, name, working_set, working_set, unified=True)
         return DeviceProbe([device], output, spoke_protocol=True, backend=EngineBackend.METAL)
 

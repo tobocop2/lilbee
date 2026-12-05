@@ -77,7 +77,7 @@ def _guard(action: Callable[[], PlacementView]) -> None:
 
 
 def _backend_style(view: PlacementView) -> str:
-    return theme.WARNING if view.unanswered_engine else theme.MUTED
+    return theme.WARNING if view.unanswered_engine is not None else theme.MUTED
 
 
 def _render_view(view: PlacementView) -> None:

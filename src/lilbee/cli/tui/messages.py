@@ -23,6 +23,7 @@ from lilbee.data.types import (
     SyncResult,
     failed_page_message,
 )
+from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.gpu_backends import IntelHintKind, IntelUtilHint
 from lilbee.providers.roles import EngineBackend
 from lilbee.runtime.progress import OcrBackendUsed
@@ -830,10 +831,10 @@ FLEET_ENGINE_BACKEND_UNANSWERED = (
 )
 
 
-def backend_line(backend: EngineBackend, unanswered_engine: str) -> str:
+def backend_line(backend: EngineBackend, unanswered_engine: EngineName | None) -> str:
     """The line naming the engine backend; empty when the engine has no device listing."""
-    if unanswered_engine:
-        return FLEET_ENGINE_BACKEND_UNANSWERED.format(engine=unanswered_engine)
+    if unanswered_engine is not None:
+        return FLEET_ENGINE_BACKEND_UNANSWERED.format(engine=unanswered_engine.value)
     if backend is EngineBackend.UNKNOWN:
         return ""
     return FLEET_ENGINE_BACKEND.format(backend=backend.value)

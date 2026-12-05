@@ -12,10 +12,11 @@ from lilbee.cli import placement as cli_placement
 from lilbee.cli import theme
 from lilbee.cli.placement import placement_app
 from lilbee.core.config import cfg
+from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.roles import EngineBackend
 
 
-def _view(backend: EngineBackend, unanswered_engine: str = "") -> PlacementView:
+def _view(backend: EngineBackend, unanswered_engine: EngineName | None = None) -> PlacementView:
     return PlacementView(
         gpus=(),
         roles=(),
@@ -32,7 +33,7 @@ def _show(
     backend: EngineBackend,
     *,
     json_mode: bool = False,
-    unanswered_engine: str = "",
+    unanswered_engine: EngineName | None = None,
 ) -> str:
     view = _view(backend, unanswered_engine)
     monkeypatch.setattr(cli_placement, "get_placement", lambda: view)
@@ -49,7 +50,7 @@ def test_a_cpu_host_names_its_backend(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_an_unanswered_probe_names_its_engine_and_says_what_to_do(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    out = _show(monkeypatch, EngineBackend.UNKNOWN, unanswered_engine="llama.cpp")
+    out = _show(monkeypatch, EngineBackend.UNKNOWN, unanswered_engine=EngineName.LLAMA)
     assert "Engine backend: unknown. The device probe of llama.cpp did not answer." in out
     assert "lilbee engine install" in out
 
@@ -72,10 +73,16 @@ def test_json_output_keeps_its_shape_without_the_text_line(
 
 @pytest.mark.parametrize(
     ("backend", "unanswered", "style"),
-    [(EngineBackend.CPU, "", theme.MUTED), (EngineBackend.UNKNOWN, "llama.cpp", theme.WARNING)],
+    [
+        (EngineBackend.CPU, None, theme.MUTED),
+        (EngineBackend.UNKNOWN, EngineName.LLAMA, theme.WARNING),
+    ],
 )
 def test_the_backend_line_is_styled_by_whether_the_probe_answered(
-    monkeypatch: pytest.MonkeyPatch, backend: EngineBackend, unanswered: str, style: str
+    monkeypatch: pytest.MonkeyPatch,
+    backend: EngineBackend,
+    unanswered: EngineName | None,
+    style: str,
 ) -> None:
     printed: list[tuple[object, str | None]] = []
     monkeypatch.setattr(
