@@ -1,0 +1,330 @@
+"""Loads and checks the scenario files and the waiver file of the end-to-end harness."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from tests.e2e.inventory import Kind, surface_id
+
+HERE = Path(__file__).parent
+SCENARIO_DIR = HERE / "scenarios"
+WAIVER_FILE = HERE / "waivers.toml"
+ISSUE_REF = re.compile(r"#[1-9]\d*")
+ENGINE_CELL_RECIPE = "engine-cell"
+RECIPES = frozenset({ENGINE_CELL_RECIPE})
+SETUP_KEYS = frozenset({"data", "config", "env", "files"})
+SCENARIO_KEYS = frozenset(
+    {
+        "id",
+        "title",
+        "frame",
+        "host",
+        "device",
+        "engines",
+        "models",
+        "expect",
+        "covers",
+        "setup",
+        "steps",
+        "recipe",
+    }
+)
+CLI_STEP_KEYS = frozenset({"kind", "argv", "json", "expect"})
+TUI_STEP_KEYS = frozenset({"kind", "keys", "wait_for", "timeout", "size", "expect"})
+CLI_EXPECT_KEYS = frozenset({"rc", "stdout_contains", "stdout_not_contains", "json"})
+TUI_EXPECT_KEYS = frozenset({"screen_contains", "screen_not_contains", "exited"})
+JSON_CHECK_KEYS = frozenset({"path", "op", "value"})
+DEFAULT_TIMEOUT = 30.0
+DEFAULT_SIZE = (120, 40)
+FRAMES = range(1, 11)
+
+
+class ScenarioError(ValueError):
+    """A scenario or waiver file that breaks the schema."""
+
+
+class StepKind(StrEnum):
+    """What a step drives."""
+
+    CLI = "cli"
+    TUI = "tui"
+
+
+class JsonOp(StrEnum):
+    """How a JSON check compares the value at its path."""
+
+    EQUALS = "eq"
+    CONTAINS = "contains"
+    EXISTS = "exists"
+
+
+@dataclass(frozen=True)
+class JsonCheck:
+    """One check on a value inside the JSON a CLI step prints."""
+
+    path: str
+    op: JsonOp
+    value: Any = None
+
+
+@dataclass(frozen=True)
+class Step:
+    """One CLI call or one run of keys on the TUI."""
+
+    kind: StepKind
+    argv: tuple[str, ...] = ()
+    json: bool = False
+    rc: int = 0
+    stdout_contains: tuple[str, ...] = ()
+    stdout_not_contains: tuple[str, ...] = ()
+    json_checks: tuple[JsonCheck, ...] = ()
+    keys: tuple[str, ...] = ()
+    wait_for: str = ""
+    timeout: float = DEFAULT_TIMEOUT
+    size: tuple[int, int] = DEFAULT_SIZE
+    screen_contains: tuple[str, ...] = ()
+    screen_not_contains: tuple[str, ...] = ()
+    exited: bool = False
+
+
+@dataclass(frozen=True)
+class Setup:
+    """The state a scenario starts from."""
+
+    data: str = "clean"
+    config: dict[str, Any] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict)
+    files: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """One end-to-end scenario: steps to drive, or a named recipe."""
+
+    id: str
+    source: Path
+    title: str = ""
+    frame: int | None = None
+    host: str | None = None
+    device: str | None = None
+    engines: dict[str, str] = field(default_factory=dict)
+    models: dict[str, str] = field(default_factory=dict)
+    expect: dict[str, Any] = field(default_factory=dict)
+    declared_covers: tuple[str, ...] = ()
+    setup: Setup = field(default_factory=Setup)
+    steps: tuple[Step, ...] = ()
+    recipe: str | None = None
+
+    @property
+    def covers(self) -> frozenset[str]:
+        """The declared surfaces, plus one engine surface for each engine the scenario runs."""
+        engines = {surface_id(Kind.ENGINE, name) for name in self.engines.values()}
+        return frozenset(self.declared_covers) | engines
+
+
+@dataclass(frozen=True)
+class Waiver:
+    """A surface that has no scenario yet, with the reason; the id is matched whole."""
+
+    surface: str
+    issue: str | None = None
+    ruling: str | None = None
+
+    def matches(self, surface: str) -> bool:
+        """True when the waiver names this surface id."""
+        return surface == self.surface
+
+
+def _reject_unknown(table: dict[str, Any], allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(set(table) - allowed)
+    if unknown:
+        raise ScenarioError(f"{where}: unknown key {unknown[0]!r}")
+
+
+def _strings(value: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ScenarioError(f"{where}: must be a list of strings")
+    return tuple(value)
+
+
+def _json_check(raw: dict[str, Any], where: str) -> JsonCheck:
+    _reject_unknown(raw, JSON_CHECK_KEYS, where)
+    try:
+        op = JsonOp(raw["op"])
+        path = str(raw["path"])
+    except (KeyError, ValueError) as exc:
+        raise ScenarioError(f"{where}: needs a path and an op of eq, contains or exists") from exc
+    return JsonCheck(path=path, op=op, value=raw.get("value"))
+
+
+def _size(raw: Any, where: str) -> tuple[int, int]:
+    if not (isinstance(raw, list) and len(raw) == 2 and all(isinstance(n, int) for n in raw)):
+        raise ScenarioError(f"{where}: size must be [columns, rows]")
+    return (raw[0], raw[1])
+
+
+def _cli_step(raw: dict[str, Any], where: str) -> Step:
+    _reject_unknown(raw, CLI_STEP_KEYS, where)
+    expect = raw.get("expect", {})
+    _reject_unknown(expect, CLI_EXPECT_KEYS, f"{where}.expect")
+    argv = _strings(raw.get("argv", []), f"{where}.argv")
+    if not argv:
+        raise ScenarioError(f"{where}: a cli step needs argv")
+    return Step(
+        kind=StepKind.CLI,
+        argv=argv,
+        json=bool(raw.get("json", False)),
+        rc=int(expect.get("rc", 0)),
+        stdout_contains=_strings(expect.get("stdout_contains", []), f"{where}.expect"),
+        stdout_not_contains=_strings(expect.get("stdout_not_contains", []), f"{where}.expect"),
+        json_checks=tuple(_json_check(c, f"{where}.expect.json") for c in expect.get("json", [])),
+    )
+
+
+def _tui_step(raw: dict[str, Any], where: str) -> Step:
+    _reject_unknown(raw, TUI_STEP_KEYS, where)
+    expect = raw.get("expect", {})
+    _reject_unknown(expect, TUI_EXPECT_KEYS, f"{where}.expect")
+    keys = _strings(raw.get("keys", []), f"{where}.keys")
+    wait_for = str(raw.get("wait_for", ""))
+    if not keys and not wait_for:
+        raise ScenarioError(f"{where}: a tui step needs keys or wait_for")
+    return Step(
+        kind=StepKind.TUI,
+        keys=keys,
+        wait_for=wait_for,
+        timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
+        size=_size(raw["size"], where) if "size" in raw else DEFAULT_SIZE,
+        screen_contains=_strings(expect.get("screen_contains", []), f"{where}.expect"),
+        screen_not_contains=_strings(expect.get("screen_not_contains", []), f"{where}.expect"),
+        exited=bool(expect.get("exited", False)),
+    )
+
+
+def _step(raw: dict[str, Any], where: str) -> Step:
+    try:
+        kind = StepKind(raw.get("kind"))
+    except ValueError as exc:
+        raise ScenarioError(f"{where}: kind must be cli or tui") from exc
+    return _cli_step(raw, where) if kind is StepKind.CLI else _tui_step(raw, where)
+
+
+def _setup(raw: dict[str, Any], where: str) -> Setup:
+    _reject_unknown(raw, SETUP_KEYS, where)
+    data = str(raw.get("data", "clean"))
+    if data != "clean" and not data.startswith("fixture:"):
+        raise ScenarioError(f"{where}: data must be 'clean' or 'fixture:<name>'")
+    return Setup(
+        data=data,
+        config=dict(raw.get("config", {})),
+        env={str(k): str(v) for k, v in raw.get("env", {}).items()},
+        files=_strings(raw.get("files", []), f"{where}.files"),
+    )
+
+
+def _has_words(argv: tuple[str, ...], words: list[str]) -> bool:
+    """True when the command words appear one after the other among the non-flag arguments."""
+    positional = [a for a in argv if not a.startswith("-")]
+    size = len(words)
+    return any(positional[i : i + size] == words for i in range(len(positional) - size + 1))
+
+
+def _is_driven(cover: str, steps: tuple[Step, ...]) -> bool:
+    """True unless the cover names a CLI command or option that no CLI step runs.
+
+    Other kinds of surface are not checked yet.
+    """
+    kind, _, rest = cover.partition(":")
+    argvs = [step.argv for step in steps if step.kind is StepKind.CLI]
+    if kind == Kind.CLI_COMMAND:
+        return any(_has_words(argv, rest.split()) for argv in argvs)
+    if kind == Kind.CLI_OPTION:
+        owner, _, flag = rest.rpartition(":")
+        words = [] if owner == "lilbee" else owner.split()
+        return any(
+            any(a == flag or a.startswith(f"{flag}=") for a in argv) and _has_words(argv, words)
+            for argv in argvs
+        )
+    return True
+
+
+def parse_scenario(raw: dict[str, Any], source: Path) -> Scenario:
+    """Check one `[[scenario]]` table and build it."""
+    scenario_id = raw.get("id")
+    if not isinstance(scenario_id, str) or not scenario_id:
+        raise ScenarioError(f"{source.name}: a scenario has no id")
+    where = f"{source.name}:{scenario_id}"
+    _reject_unknown(raw, SCENARIO_KEYS, where)
+    steps = tuple(_step(s, f"{where}.steps[{i}]") for i, s in enumerate(raw.get("steps", [])))
+    engines = dict(raw.get("engines", {}))
+    recipe = raw.get("recipe", ENGINE_CELL_RECIPE if engines and not steps else None)
+    if recipe is not None and recipe not in RECIPES:
+        raise ScenarioError(f"{where}: unknown recipe {recipe!r}")
+    if bool(steps) == (recipe is not None):
+        raise ScenarioError(f"{where}: give steps or a recipe, one of the two")
+    frame = raw.get("frame")
+    if frame is not None and frame not in FRAMES:
+        raise ScenarioError(f"{where}: frame must be 1 to 10")
+    covers = _strings(raw.get("covers", []), f"{where}.covers")
+    if not covers and not engines:
+        raise ScenarioError(f"{where}: covers names no surface")
+    for cover in covers:
+        if not _is_driven(cover, steps):
+            raise ScenarioError(f"{where}: covers {cover!r}, but no step drives it")
+    return Scenario(
+        id=scenario_id,
+        source=source,
+        title=str(raw.get("title", "")),
+        frame=frame,
+        host=raw.get("host"),
+        device=raw.get("device"),
+        engines=engines,
+        models=dict(raw.get("models", {})),
+        expect=dict(raw.get("expect", {})),
+        declared_covers=covers,
+        setup=_setup(raw.get("setup", {}), f"{where}.setup"),
+        steps=steps,
+        recipe=recipe,
+    )
+
+
+def load_scenarios(directory: Path = SCENARIO_DIR) -> list[Scenario]:
+    """Every scenario in the `*.toml` files of a folder; ids are unique across files."""
+    found: dict[str, Scenario] = {}
+    for path in sorted(directory.glob("*.toml")):
+        table = tomllib.loads(path.read_text(encoding="utf-8"))
+        for raw in table.get("scenario", []):
+            scenario = parse_scenario(raw, path)
+            if scenario.id in found:
+                other = found[scenario.id].source.name
+                raise ScenarioError(f"{path.name}: id {scenario.id!r} is also in {other}")
+            found[scenario.id] = scenario
+    return list(found.values())
+
+
+def load_waivers(path: Path = WAIVER_FILE) -> list[Waiver]:
+    """Every waiver in the file; each names an issue number or a ruling file."""
+    table = tomllib.loads(path.read_text(encoding="utf-8"))
+    waivers: list[Waiver] = []
+    for raw in table.get("waiver", []):
+        _reject_unknown(raw, frozenset({"surface", "issue", "ruling"}), "waiver")
+        surface = raw.get("surface")
+        issue = raw.get("issue")
+        ruling = raw.get("ruling")
+        if not isinstance(surface, str) or not surface:
+            raise ScenarioError("waiver: no surface")
+        if (issue is None) == (ruling is None):
+            raise ScenarioError(f"waiver {surface!r}: give an issue or a ruling, one of the two")
+        if issue is not None and not ISSUE_REF.fullmatch(str(issue)):
+            raise ScenarioError(f"waiver {surface!r}: issue {issue!r} is not like #123")
+        if ruling is not None and not str(ruling).strip():
+            raise ScenarioError(f"waiver {surface!r}: the ruling is empty")
+        if surface in {w.surface for w in waivers}:
+            raise ScenarioError(f"waiver {surface!r}: listed twice")
+        waivers.append(Waiver(surface=surface, issue=issue, ruling=ruling))
+    return waivers
