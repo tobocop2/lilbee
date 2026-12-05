@@ -98,7 +98,7 @@ def test_the_planned_launch_drafts_for_chat_only(tmp_path, monkeypatch, role, ba
 
 
 def test_the_planner_gives_a_chat_engine_without_drafting_no_flag(tmp_path, monkeypatch):
-    monkeypatch.setattr(LLAMA, "spec_values", NO_SPEC_VALUES)
+    monkeypatch.setattr(type(LLAMA), "spec_values", NO_SPEC_VALUES)
     monkeypatch.setattr(cfg, SETTING, True)
     argv = _planned_argv(tmp_path, monkeypatch, WorkerRole.CHAT, "CUDA")
     assert FLAG not in argv

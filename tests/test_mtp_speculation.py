@@ -323,8 +323,7 @@ def settings(monkeypatch):
     """The launch settings text of a role, for a file with *layers* MTP layers (None: no key)."""
 
     def text(role: WorkerRole, layers: str | None, engine=LLAMA) -> str:
-        meta = {} if layers is None else {KEY: layers}
-        monkeypatch.setattr(engine, "model_meta", lambda _p: dict(meta))
+        _file_layers(monkeypatch, engine, layers)
         return planning_mod.launch_settings(role, None, None, _MODEL, engine=engine)
 
     return text
@@ -365,13 +364,14 @@ class TestWhatPeersCompare:
 
 
 def _file_layers(monkeypatch, engine, layers: str | None) -> None:
+    """Give every adapter of *engine*'s class a file with *layers* MTP layers (None: no key)."""
     meta = {} if layers is None else {KEY: layers}
-    monkeypatch.setattr(engine, "model_meta", lambda _p: dict(meta))
+    monkeypatch.setattr(type(engine), "model_meta", lambda _self, _p: dict(meta))
 
 
 class TestTheChoice:
     def test_an_engine_without_mtp_falls_back_to_the_ngram_type(self, monkeypatch) -> None:
-        monkeypatch.setattr(LLAMA, "spec_values", {SpecType.NGRAM_SIMPLE: NGRAM_VALUE})
+        monkeypatch.setattr(type(LLAMA), "spec_values", {SpecType.NGRAM_SIMPLE: NGRAM_VALUE})
         monkeypatch.setattr(cfg, "ngram_speculation", True)
         _file_layers(monkeypatch, LLAMA, "1")
         chosen = planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, LLAMA)
@@ -517,10 +517,6 @@ class TestTheMemoryCharge:
 
 
 class TestTheLayersAnEstimateCharges:
-    def _meta(self, monkeypatch, layers: str | None) -> None:
-        meta = {} if layers is None else {KEY: layers}
-        monkeypatch.setattr(LLAMA, "model_meta", lambda _p: dict(meta))
-
     @pytest.mark.parametrize(
         ("role", "layers", "mtp", "ngram", "want"),
         [
@@ -539,14 +535,14 @@ class TestTheLayersAnEstimateCharges:
     def test_only_a_chat_launch_that_sends_mtp_is_charged(
         self, monkeypatch, role, layers, mtp, ngram, want
     ) -> None:
-        self._meta(monkeypatch, layers)
+        _file_layers(monkeypatch, LLAMA, layers)
         monkeypatch.setattr(cfg, SETTING, mtp)
         monkeypatch.setattr(cfg, "ngram_speculation", ngram)
         assert planning_mod._role_mtp_layers(role, _MODEL, engine=LLAMA, slots=1) == want
 
     def test_an_engine_that_lists_no_type_is_charged_nothing(self, monkeypatch) -> None:
-        self._meta(monkeypatch, "2")
-        monkeypatch.setattr(LLAMA, "spec_values", NO_SPEC_VALUES)
+        _file_layers(monkeypatch, LLAMA, "2")
+        monkeypatch.setattr(type(LLAMA), "spec_values", NO_SPEC_VALUES)
         assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=LLAMA, slots=1) == 0
 
 
@@ -620,7 +616,7 @@ class TestAnEngineThatCannotDraftAtTheSlotCount:
 
     @pytest.fixture
     def one_slot_engine(self, monkeypatch):
-        monkeypatch.setattr(LLAMA, "max_spec_slots", 1)
+        monkeypatch.setattr(type(LLAMA), "max_spec_slots", 1)
 
     def test_a_launch_of_many_slots_has_no_mtp_charge_type_or_flag(
         self, monkeypatch, tmp_path, one_slot_engine
@@ -660,7 +656,7 @@ class TestAnEngineThatCannotDraftAtTheSlotCount:
         assert FLAG not in launched[0].argv
 
     def test_one_slot_keeps_the_charge_and_the_type(self, monkeypatch) -> None:
-        monkeypatch.setattr(LLAMA, "max_spec_slots", 1)
+        monkeypatch.setattr(type(LLAMA), "max_spec_slots", 1)
         _file_layers(monkeypatch, LLAMA, "2")
         at = planning_mod._speculation_at
         assert at(WorkerRole.CHAT, _MODEL, LLAMA, slots=1) is SpecType.DRAFT_MTP
@@ -719,7 +715,7 @@ class TestThePeerTextDoesNotFollowTheSlotCount:
     def test_two_plans_at_other_slot_counts_bind_one_engine_and_only_one_sends_the_flag(
         self, monkeypatch, tmp_path
     ) -> None:
-        monkeypatch.setattr(LLAMA, "max_spec_slots", 1)
+        monkeypatch.setattr(type(LLAMA), "max_spec_slots", 1)
         many: list = []
         one: list = []
         _probe_sites(monkeypatch, tmp_path, devices=1, launched=many, slots=3)
