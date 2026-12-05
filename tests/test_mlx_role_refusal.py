@@ -30,7 +30,7 @@ from lilbee.core.config.model import _build_cfg
 from lilbee.mcp_server import settings_set
 from lilbee.modelhub.role_validator import validate_model_task_assignment
 from lilbee.providers.config_rules import model_field_refusal
-from lilbee.providers.fleet.engines.mlx import role_refusal
+from lilbee.providers.mlx_roles import role_refusal
 from lilbee.providers.roles import WorkerRole
 from lilbee.server.handlers import models as handlers
 from tests._cli_text import plain_cli_text as _flat
