@@ -24,7 +24,9 @@ case "${sub}" in
     done
     case "${target}" in
       */jobs*)
-        case "${jqexpr}" in
+        # The per-job step count is a length per line, not a count of the result.
+        counted="${jqexpr//(.steps | length)/}"
+        case "${counted}" in
           *length*)
             [ "${paginate}" = "yes" ] && { echo "stub gh: --paginate with a jq count returns one line per page" >&2; exit 1; }
             ;;

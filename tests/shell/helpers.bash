@@ -3,8 +3,8 @@
 
 # Write the release-candidate job list the stubbed `gh api .../jobs` serves,
 # plus the check-run annotations each of those jobs carries.
-rc_jobs() {  # name:conclusion[:timeout|:user|:force] ...
-  local jobs="" entry name rest conclusion kind id=1000
+rc_jobs() {  # name:conclusion[:timeout|:user|:force|:stopped|:queued|:timeout0] ...
+  local jobs="" entry name rest conclusion kind steps id=1000
   mkdir -p "${FIXTURE}/annotations"
   rm -f "${FIXTURE}/annotations"/*
   for entry in "$@"; do
@@ -14,9 +14,14 @@ rc_jobs() {  # name:conclusion[:timeout|:user|:force] ...
     kind="none"
     [ "${rest}" != "${conclusion}" ] && kind="${rest#*:}"
     id=$(( id + 1 ))
-    jobs="${jobs}${jobs:+,}{\"id\":${id},\"name\":\"${name}\",\"conclusion\":\"${conclusion}\"}"
+    # A job that ran has steps. A queued job that a cancel took out never started, so it has none.
+    steps='[{"name":"Set up job"}]'
+    [ "${kind}" = "queued" ] && steps='[]'
+    [ "${kind}" = "timeout0" ] && steps='[]'
+    jobs="${jobs}${jobs:+,}{\"id\":${id},\"name\":\"${name}\",\"conclusion\":\"${conclusion}\",\"steps\":${steps}}"
     case "${kind}" in
-      timeout)
+      queued) : > "${FIXTURE}/annotations/${id}" ;;
+      timeout|timeout0)
         printf 'The job has exceeded the maximum execution time of 5h0m0s\nThe operation was canceled.\n' \
           > "${FIXTURE}/annotations/${id}"
         ;;

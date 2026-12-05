@@ -23,9 +23,12 @@ server_json="${1:?usage: publish_mcp_registry.sh [--validate] <server.json>}"
 registry_url="${MCP_REGISTRY_URL:-https://registry.modelcontextprotocol.io}"
 publisher_version="v1.8.7"
 
+workdir=""
+trap '[ -z "${workdir}" ] || rm -rf "${workdir}"' EXIT
+
 # Downloads the publisher, checks its signature bundle, and sets publisher to the binary.
 fetch_publisher() {
-  local workdir archive base_url
+  local archive base_url
   workdir=$(mktemp -d)
   archive="mcp-publisher_linux_amd64.tar.gz"
   base_url="https://github.com/modelcontextprotocol/registry/releases/download/${publisher_version}"

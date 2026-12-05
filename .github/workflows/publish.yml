@@ -50,6 +50,15 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
 
+      # A tag cut before the resolver existed has no copy of it, so the
+      # resolver comes from the commit this workflow file runs from.
+      - uses: actions/checkout@v7
+        with:
+          path: workflow-scripts
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/resolve_rc_run.sh
+          persist-credentials: false
+
       - name: Check tag matches pyproject version
         shell: bash
         env:
@@ -72,12 +81,12 @@ jobs:
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
           echo "${TAG} -> ${SHA}"
-          # scripts/resolve_rc_run.sh picks the run by its original creation
+          # resolve_rc_run.sh picks the run by its original creation
           # time among the uncancelled runs that built this commit. Any status
           # will do: we need the default wheels + sdist, which land well before
           # the executables / CUDA matrix / QA finish.
           export SHA
-          RC_ID=$(bash scripts/resolve_rc_run.sh)
+          RC_ID=$(bash workflow-scripts/scripts/resolve_rc_run.sh)
           echo "release-candidate run = ${RC_ID}"
           ART=$(gh api "repos/${REPO}/actions/runs/${RC_ID}/artifacts?per_page=100")
           # lilbee is a pure-Python package: build-default-wheels produces one

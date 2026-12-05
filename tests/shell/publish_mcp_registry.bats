@@ -65,6 +65,21 @@ STUB
   printf '{"name": "io.github.example/thing", "version": "1.2.3", "packages": [{"registryType": "npm", "identifier": "thing-pkg", "version": "1.2.3"}]}\n' > "${SERVER_JSON}"
 }
 
+# mktemp -d makes its folder under WORK_ROOT, which the test can then inspect.
+# BSD mktemp ignores TMPDIR, so a TMPDIR override would not work on macOS.
+stub_mktemp() {
+  WORK_ROOT="${FIXTURE}/work-root"
+  mkdir "${WORK_ROOT}"
+  export WORK_ROOT
+  cat > "${BIN}/mktemp" <<'STUB'
+#!/bin/sh
+d="${WORK_ROOT}/work.$$"
+mkdir "$d"
+echo "$d"
+STUB
+  chmod +x "${BIN}/mktemp"
+}
+
 publish() {
   FAKE_CALLS="${CALLS}" FAKE_ARCHIVE="${FIXTURE}/archive.tar.gz" \
   SLEEP_LOG="${SLEEP_LOG}" REGISTRY_CODE="${REGISTRY_CODE:-404}" PATH="${BIN}:${PATH}" \
@@ -77,6 +92,30 @@ publish() {
   grep -q '^cosign verify-blob' "${CALLS}"
   grep -q "^publisher validate ${SERVER_JSON}\$" "${CALLS}"
   ! grep -q -E '^(curl .*/v0\.1/|npm |publisher (login|publish))' "${CALLS}"
+}
+
+@test "validate mode removes its work folder when it ends" {
+  stub_mktemp
+  run publish --validate "${SERVER_JSON}"
+  [ "$status" -eq 0 ]
+  grep -q "^publisher validate" "${CALLS}"
+  [ -z "$(ls -A "${WORK_ROOT}")" ]
+}
+
+@test "publish mode removes its work folder after it lists the version" {
+  stub_mktemp
+  REGISTRY_CODE=404 run publish "${SERVER_JSON}"
+  [ "$status" -eq 0 ]
+  grep -q "^publisher publish" "${CALLS}"
+  [ -z "$(ls -A "${WORK_ROOT}")" ]
+}
+
+@test "a failed signature check still removes the work folder" {
+  stub_mktemp
+  COSIGN_RC=1 REGISTRY_CODE=404 run publish "${SERVER_JSON}"
+  [ "$status" -ne 0 ]
+  grep -q "^cosign verify-blob" "${CALLS}"
+  [ -z "$(ls -A "${WORK_ROOT}")" ]
 }
 
 @test "validate mode stops on a failed signature check before the validator runs" {
