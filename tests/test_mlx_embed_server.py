@@ -716,6 +716,25 @@ def test_the_device_answer_is_metal_only_when_the_default_device_has_a_working_s
     assert srv.device_answer(mx) == answer
 
 
+def test_the_real_runtime_answers_for_each_default_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runs only where mlx is installed and Metal is available, as on an Apple Silicon Mac."""
+    mx = pytest.importorskip("mlx.core")
+    if not mx.metal.is_available():
+        pytest.skip("this host has no Metal")
+    try:
+        gpu = srv.device_answer(mx)
+        mx.set_default_device(mx.cpu)
+        cpu = srv.device_answer(mx)
+    finally:
+        mx.set_default_device(mx.gpu)
+    monkeypatch.setattr(mx.metal, "is_available", lambda: False)
+    metal_off = srv.device_answer(mx)
+    assert (gpu["metal"], gpu["working_set"] > 0, bool(gpu["name"])) == (True, True, True)
+    assert (cpu, metal_off) == ({"metal": False}, {"metal": False})
+
+
 def test_list_devices_alone_prints_the_answer_and_loads_no_model(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -17,7 +17,7 @@ from lilbee.cli.launchers import hermes_mcp, hermes_probe
 
 def _run_by_path(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-I", str(hermes_mcp._PROBE), *args],
+        [sys.executable, str(hermes_mcp._PROBE), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -80,16 +80,22 @@ def test_an_unknown_probe_name_exits_with_usage(capsys: pytest.CaptureFixture[st
     assert "usage: hermes_probe.py" in capsys.readouterr().err
 
 
-def test_the_launcher_runs_the_probe_file_by_path_in_isolated_mode() -> None:
+def test_the_probe_folder_holds_no_module_that_an_import_could_pick_up() -> None:
+    folder = hermes_mcp._PROBE.parent
+    names = sorted(entry.name for entry in folder.iterdir() if entry.suffix == ".py")
+    assert names == ["__init__.py", "hermes_probe.py"]
+
+
+def test_the_launcher_runs_the_probe_file_by_path_and_keeps_the_user_site() -> None:
     with patch.object(
         hermes_mcp.subprocess, "run", return_value=SimpleNamespace(returncode=0)
     ) as run:
         hermes_mcp.has_http_mcp("/py")
-    assert run.call_args.args[0] == ["/py", "-I", str(hermes_mcp._PROBE), "http-mcp"]
+    assert run.call_args.args[0] == ["/py", str(hermes_mcp._PROBE), "http-mcp"]
 
 
-def test_the_launcher_reads_the_requirements_by_path_in_isolated_mode() -> None:
+def test_the_launcher_reads_the_requirements_by_path_and_keeps_the_user_site() -> None:
     answer = SimpleNamespace(stdout="[]")
     with patch.object(hermes_mcp.subprocess, "run", return_value=answer) as run:
         hermes_mcp._mcp_extra_requirements("/py")
-    assert run.call_args.args[0] == ["/py", "-I", str(hermes_mcp._PROBE), "mcp-requirements"]
+    assert run.call_args.args[0] == ["/py", str(hermes_mcp._PROBE), "mcp-requirements"]
