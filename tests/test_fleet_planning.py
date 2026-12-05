@@ -5606,6 +5606,7 @@ def test_engine_reporting_no_devices_is_believed_over_the_host_loader(monkeypatc
         spoke_protocol=True,
         refused_all=False,
         backend=EngineBackend.CPU,
+        has_listing=True,
     )
     monkeypatch.setattr(llama_mod, "probe_devices", lambda _b: probe)
     monkeypatch.setattr(planning_mod.model_cache, "has_nvidia_gpu", lambda: False)

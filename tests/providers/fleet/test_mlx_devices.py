@@ -97,12 +97,20 @@ def test_a_read_that_cannot_run_names_the_engine_and_the_repair(
     assert raised.value.kind is ProviderErrorKind.SERVER
 
 
-def test_a_missing_interpreter_is_a_provider_error(tmp_path: Path) -> None:
+def test_a_missing_interpreter_is_a_provider_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing(argv: list[str], **_kwargs: object) -> tuple[str, int]:
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(mlx_module, "run_bounded", missing)
     with pytest.raises(ProviderError, match="did not report its GPU"):
         MLX.discover_devices(_binary(tmp_path))
 
 
-@pytest.mark.parametrize("output", ["not json", "[]", "{}", json.dumps({"metal": True, "name": "x"})])
+@pytest.mark.parametrize(
+    "output", ["not json", "[]", "{}", json.dumps({"metal": True, "name": "x"})]
+)
 def test_an_unreadable_answer_names_what_was_printed(
     output: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
