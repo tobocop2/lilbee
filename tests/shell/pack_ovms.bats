@@ -29,10 +29,22 @@ setup() {
   done
 }
 
-@test "a computer that is not Linux builds no cell" {
-  RUNNER_OS=Windows run bash "${SCRIPT}"
+@test "a computer that is not Linux or Windows builds no cell" {
+  RUNNER_OS=macOS run bash "${SCRIPT}"
   [ "$status" -eq 2 ]
-  [[ "$output" == *"no cell builds on Windows"* ]]
+  [[ "$output" == *"no cell builds on macOS"* ]]
+}
+
+@test "a Windows computer builds the platform of the Windows archive only" {
+  RUNNER_OS=Windows PLATFORM=manylinux_2_35_x86_64 run bash "${SCRIPT}"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"the pin builds win_amd64, not manylinux_2_35_x86_64"* ]]
+}
+
+@test "a Linux computer refuses the Windows platform" {
+  PLATFORM=win_amd64 run bash "${SCRIPT}"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"the pin builds manylinux_2_35_x86_64, not win_amd64"* ]]
 }
 
 @test "a backend or a platform that the pin does not build is refused" {

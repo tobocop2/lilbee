@@ -94,6 +94,7 @@ WINDOWS_SYSTEM_DLLS = frozenset(
         "comctl32.dll",
         "comdlg32.dll",
         "crypt32.dll",
+        "d3d11.dll",
         "dbghelp.dll",
         "dxgi.dll",
         "gdi32.dll",
@@ -101,6 +102,9 @@ WINDOWS_SYSTEM_DLLS = frozenset(
         "iphlpapi.dll",
         "kernel32.dll",
         "kernelbase.dll",
+        "mf.dll",
+        "mfplat.dll",
+        "mfreadwrite.dll",
         "msvcrt.dll",
         "ncrypt.dll",
         "normaliz.dll",
@@ -108,6 +112,7 @@ WINDOWS_SYSTEM_DLLS = frozenset(
         "nvcuda.dll",
         "ole32.dll",
         "oleaut32.dll",
+        "opencl.dll",
         "pdh.dll",
         "powrprof.dll",
         "psapi.dll",
@@ -122,9 +127,12 @@ WINDOWS_SYSTEM_DLLS = frozenset(
         "userenv.dll",
         "version.dll",
         "vulkan-1.dll",
+        "winhttp.dll",
         "winmm.dll",
+        "wintrust.dll",
         "wldap32.dll",
         "ws2_32.dll",
+        "ze_loader.dll",
     }
 )
 # Windows maps these virtual names onto the system's own files.

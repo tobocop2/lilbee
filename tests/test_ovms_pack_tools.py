@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import importlib.util
 import io
 import os
@@ -10,6 +11,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -183,9 +185,9 @@ def test_repack_refuses_a_server_that_is_a_link(tmp_path: Path) -> None:
         repack.repack(archive, tmp_path / "tree")
 
 
-def test_repack_refuses_a_zip_archive(tmp_path: Path) -> None:
-    with pytest.raises(SystemExit, match="only the Linux tar archive"):
-        repack.repack(tmp_path / "ovms_windows.zip", tmp_path / "tree")
+def test_repack_refuses_an_archive_that_is_no_tar_or_zip(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="only a tar.gz or a zip archive"):
+        repack.repack(tmp_path / "ovms.7z", tmp_path / "tree")
 
 
 def test_main_prints_the_time_of_the_server(
@@ -323,19 +325,23 @@ def _pin(key: str) -> str:
     return line.split("=", 1)[1]
 
 
+def _linux_cell() -> dict[str, Any]:
+    (cell,) = (c for c in pack_cells("ovms") if c["platform"] == _pin("OVMS_PLATFORM"))
+    return cell
+
+
 def test_the_ovms_cell_builds_the_version_the_backend_and_the_platform_of_the_pin_file() -> None:
-    (cell,) = pack_cells("ovms")
+    cell = _linux_cell()
     assert pack_pins("ovms")["WHEEL_VERSION"] == _pin("OVMS_VERSION") == VERSION
     assert (cell["backend"], cell["platform"]) == (_pin("OVMS_BACKEND"), _pin("OVMS_PLATFORM"))
 
 
 def test_the_ovms_cell_declares_the_licence_expression_of_the_adapter() -> None:
-    (cell,) = pack_cells("ovms")
-    assert [cell["license"]] == ovms._LICENCES
+    assert [_linux_cell()["license"]] == ovms._LICENCES
 
 
 def test_the_ovms_cell_builds_no_number_below_a_published_wheel_of_its_name() -> None:
     """A cell with no row in the shipped record fails here: the publish makes the row."""
-    (cell,) = pack_cells("ovms")
+    cell = _linux_cell()
     builds = [(cell["cell"], cell["backend"], cell["platform"], cell["build_number"])]
     assert cells_below_the_record("lilbee_engine_ovms", VERSION, builds) == []

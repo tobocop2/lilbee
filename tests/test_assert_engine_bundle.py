@@ -837,6 +837,23 @@ def test_the_system_dlls_of_the_rust_runtime_need_no_bundled_copy(tmp_path: Path
     assert acb.check(wheel) == []
 
 
+def test_the_system_dlls_of_the_openvino_model_server_need_no_bundled_copy(
+    tmp_path: Path,
+) -> None:
+    system = (
+        "d3d11.dll",
+        "mf.dll",
+        "mfplat.dll",
+        "mfreadwrite.dll",
+        "OpenCL.dll",
+        "winhttp.dll",
+        "wintrust.dll",
+        "ze_loader.dll",
+    )
+    wheel = _windows_wheel(tmp_path, _windows_files(ggml_base=_pe(system)))
+    assert acb.check(wheel) == []
+
+
 @pytest.mark.parametrize("bundled", ["Zlib1.DLL", "sub/zlib1.dll"], ids=["case", "folder"])
 def test_a_bundled_dll_import_is_satisfied_whatever_its_case_or_folder(
     tmp_path: Path, bundled: str

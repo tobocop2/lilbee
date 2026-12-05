@@ -150,12 +150,31 @@ def test_a_role_the_engine_does_not_serve_is_refused(monkeypatch: pytest.MonkeyP
         OVMS.role_spec(WorkerRole.VISION, None, None)
 
 
-def test_the_gate_offers_linux_x86_64() -> None:
-    gate = OVMS.host_gate(_host())
+@pytest.mark.parametrize(("system", "machine"), [("Linux", "x86_64"), ("Windows", "AMD64")])
+def test_the_gate_offers_x86_64_on_linux_and_windows(system: str, machine: str) -> None:
+    gate = OVMS.host_gate(_host(system, machine))
     assert (gate.ok, gate.known) == (True, True)
 
 
-@pytest.mark.parametrize(("system", "machine"), [("Darwin", "arm64"), ("Windows", "AMD64")])
+def test_the_windows_pin_names_the_windows_licences_and_libraries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("Windows", "AMD64"))
+    record = OVMS.pin_record()
+    assert record["licenses"] == ovms._WINDOWS_LICENCES
+    assert record["libraries"] == ["openvino"]
+
+
+def test_the_linux_pin_names_the_linux_licences_and_libraries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    record = OVMS.pin_record()
+    assert record["licenses"] == ovms._LICENCES
+    assert record["libraries"] == ["openvino", "ovms_shared"]
+
+
+@pytest.mark.parametrize(("system", "machine"), [("Darwin", "arm64"), ("Windows", "ARM64")])
 def test_the_gate_refuses_another_platform_in_user_words(system: str, machine: str) -> None:
     gate = OVMS.host_gate(_host(system, machine))
     assert not gate.ok
