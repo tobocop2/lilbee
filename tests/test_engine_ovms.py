@@ -534,7 +534,13 @@ def test_the_memory_estimate_of_a_vision_ir_folder_sums_its_parts_not_the_reserv
 
 def test_the_proof_table_lists_every_device_but_the_cpu_as_not_run() -> None:
     devices = ("Intel integrated graphics", "Intel Arc graphics", "Intel NPU")
-    assert proof.experimental_devices("ovms") == devices
+    assert proof.experimental_devices("ovms", "linux-x86_64-openvino") == devices
+    assert proof.experimental_devices("ovms", "windows-x86_64-openvino") == (
+        "Intel CPU on Windows",
+        "Intel integrated graphics on Windows",
+        "Intel Arc graphics on Windows",
+        "Intel NPU on Windows",
+    )
     assert not proof.is_proven("ovms")
 
 
