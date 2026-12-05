@@ -1687,6 +1687,8 @@ issue = "#2070"
 surface = "tui-screen:CatalogScreen"
 issue = "#2070"
 
+# The smoke scenario does not cover ChatScreen: a clean data folder opens the catalog on a host
+# with no model. The driver leaves NO_COLOR unset because the TUI crashes at start with it (#2084).
 [[waiver]]
 surface = "tui-screen:ChatScreen"
 issue = "#2070"
