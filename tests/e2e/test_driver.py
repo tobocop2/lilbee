@@ -4,30 +4,50 @@ from __future__ import annotations
 
 import re
 import shutil
+import socket
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.e2e import driver
 from tests.e2e.driver import (
     TUI_ENV_KEYS,
     Cli,
     CliResult,
     Install,
     NotSupportedYet,
+    Server,
     StepFailure,
     Target,
     Tui,
+    apply_setup,
     cli_problems,
     guard_violations,
+    head_ref,
+    http_problems,
     json_problem,
+    observed_roles,
     process_env,
+    role_problems,
     run_scenario,
     screen_problems,
     tui_env,
 )
-from tests.e2e.scenarios import JsonCheck, JsonOp, Scenario, Setup, Step, StepKind, parse_scenario
+from tests.e2e.fake_install import fake_install
+from tests.e2e.scenarios import (
+    CORPUS_DIR,
+    JsonCheck,
+    JsonOp,
+    RoleCheck,
+    Scenario,
+    Setup,
+    Step,
+    StepKind,
+    load_scenarios,
+)
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 CAT = shutil.which("cat") or "cat"
@@ -276,12 +296,253 @@ def test_a_tui_step_that_fails_a_guard_or_a_wait_or_an_exit_is_a_failure(tmp_pat
     run_scenario(_scenario(settle), install, tmp_path)
 
 
-def test_a_recipe_or_unsupported_setup_is_refused(tmp_path: Path) -> None:
+def test_a_cell_for_a_windows_host_is_refused_until_it_has_a_terminal_backend(
+    tmp_path: Path,
+) -> None:
     install = Install(Target.SOURCE, Path(sys.executable))
-    cell = parse_scenario({"id": "c", "engines": {"chat": "llama.cpp"}}, Path("t.toml"))
-    with pytest.raises(NotSupportedYet, match="engine-cell recipe has no driver"):
-        run_scenario(cell, install, tmp_path)
-    step = Step(kind=StepKind.CLI, argv=("-c", "pass"))
-    for setup in (Setup(config={"a": 1}), Setup(files=("f",)), Setup(data="fixture:x")):
-        with pytest.raises(NotSupportedYet, match="only a clean data folder and env"):
-            run_scenario(_scenario(step, setup=setup), install, tmp_path)
+    windows = next(s for s in load_scenarios() if s.host == "windows-nvidia")
+    with pytest.raises(NotSupportedYet, match="windows-nvidia host has no terminal backend"):
+        run_scenario(windows, install, tmp_path)
+
+
+def test_the_json_ops_filled_and_includes() -> None:
+    doc = {"answer": "text", "empty": "", "none": [], "rows": [{"a": 1, "b": 2}, {"a": 3}]}
+    assert json_problem(doc, JsonCheck("answer", JsonOp.FILLED)) is None
+    assert json_problem(doc, JsonCheck("empty", JsonOp.FILLED)) == "json empty is empty"
+    assert json_problem(doc, JsonCheck("none", JsonOp.FILLED)) == "json none is empty"
+    assert json_problem(doc, JsonCheck("rows", JsonOp.INCLUDES, {"a": 3})) is None
+    assert json_problem(doc, JsonCheck("rows", JsonOp.INCLUDES, {"a": 1, "b": 2})) is None
+    expected = "json rows has no item with {'a': 1, 'b': 9}"
+    assert json_problem(doc, JsonCheck("rows", JsonOp.INCLUDES, {"a": 1, "b": 9})) == expected
+    not_a_list = json_problem(doc, JsonCheck("answer", JsonOp.INCLUDES, {"a": 1}))
+    assert not_a_list == "json answer has no item with {'a': 1}"
+
+
+def test_observed_roles_reads_each_role_and_ignores_a_document_without_them() -> None:
+    document = {"roles": [{"role": "chat", "engine": "tei", "model": "m", "format": "gguf"}, {}, 3]}
+    assert observed_roles(document) == {"chat": {"engine": "tei", "model": "m"}}
+    assert observed_roles({"roles": [{"role": "chat"}]}) == {
+        "chat": {"engine": None, "model": None}
+    }
+    assert observed_roles({"other": 1}) == {}
+    assert observed_roles(["not", "a", "document"]) == {}
+
+
+def test_role_problems_name_the_role_the_engine_and_the_model() -> None:
+    document = {"roles": [{"role": "chat", "engine": "llama.cpp", "model": "a"}]}
+    assert role_problems((RoleCheck("chat", "llama.cpp", "a"),), document) == []
+    wrong = (RoleCheck("chat", "tei", "b"), RoleCheck("embed", "tei", "c"))
+    assert role_problems(wrong, document) == [
+        "role chat runs on llama.cpp, not tei",
+        "role chat model is a, not b",
+        "role embed is missing from the engine roles",
+    ]
+
+
+def test_a_cli_step_runs_the_role_checks_on_its_json() -> None:
+    step = _cli_step(json=True, role_checks=(RoleCheck("chat", "tei", "m"),))
+    doc = {"roles": [{"role": "chat", "engine": "llama.cpp", "model": "m"}]}
+    problems = cli_problems(step, CliResult(0, "{}", "", doc))
+    assert problems == ["role chat runs on llama.cpp, not tei"]
+
+
+def test_http_problems() -> None:
+    step = Step(
+        kind=StepKind.HTTP, route="/x", status=200, json_checks=(JsonCheck("a", JsonOp.EXISTS),)
+    )
+    assert http_problems(step, 200, {"a": 1}) == []
+    assert http_problems(step, 500, {"a": 1}) == ["status is 500, expected 200"]
+    assert http_problems(step, 200, {"b": 1}) == ["json path a is missing"]
+    assert http_problems(step, 200, None) == ["the body is not JSON"]
+    bare = Step(kind=StepKind.HTTP, route="/x", status=204)
+    assert http_problems(bare, 204, None) == []
+
+
+def test_a_setup_writes_config_toml_copies_the_corpus_and_copies_fixture_data(
+    tmp_path: Path,
+) -> None:
+    fixtures = tmp_path / "fixtures"
+    (fixtures / "notes" / "documents").mkdir(parents=True)
+    (fixtures / "notes" / "documents" / "a.txt").write_text("a", encoding="utf-8")
+    (fixtures / "notes" / "config.toml").write_text("top_k = 1\n", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    config = {"chat_model": "org/m", "engine_choices": {"org/m": "tei"}}
+    setup = Setup(data="fixture:notes", config=config, files=("lighthouse-log.pdf",))
+    apply_setup(setup, data, fixtures, CORPUS_DIR)
+    assert tomllib.loads((data / "config.toml").read_text(encoding="utf-8")) == config
+    assert (data / "documents" / "a.txt").read_text(encoding="utf-8") == "a"
+    shipped = (CORPUS_DIR / "lighthouse-log.pdf").read_bytes()
+    assert (data / "documents" / "lighthouse-log.pdf").read_bytes() == shipped
+
+
+def test_a_clean_setup_leaves_the_data_folder_empty(tmp_path: Path) -> None:
+    apply_setup(Setup(), tmp_path, tmp_path, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_setup_that_names_a_missing_fixture_or_corpus_file_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(StepFailure, match="the fixture 'nope' is not a folder of"):
+        apply_setup(Setup(data="fixture:nope"), tmp_path, tmp_path, tmp_path)
+    with pytest.raises(StepFailure, match="the corpus file 'gone.pdf' is not in"):
+        apply_setup(Setup(files=("gone.pdf",)), tmp_path, tmp_path, tmp_path)
+
+
+def test_a_scenario_run_applies_its_setup_to_the_data_folder_the_command_sees(
+    tmp_path: Path,
+) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    script = (
+        "import os, pathlib; root = pathlib.Path(os.environ['LILBEE_DATA']); "
+        "print(sorted(p.name for p in (root / 'documents').iterdir()), "
+        "(root / 'config.toml').read_text())"
+    )
+    step = Step(
+        kind=StepKind.CLI,
+        argv=("-c", script),
+        stdout_contains=("['heron-sign.png']", "chat_model"),
+    )
+    setup = Setup(config={"chat_model": "m"}, files=("heron-sign.png",))
+    run_scenario(_scenario(step, setup=setup), install, tmp_path)
+
+
+def test_a_cli_step_that_runs_past_its_timeout_is_a_failure(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    step = Step(kind=StepKind.CLI, argv=("-c", "import time; time.sleep(30)"), timeout=1)
+    with pytest.raises(StepFailure, match=r"step 1: the command ran past 1 s"):
+        run_scenario(_scenario(step), install, tmp_path)
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in lilbee is a script")
+
+
+@posix_only
+def test_a_serve_step_and_an_http_step_ask_the_server_with_the_token_of_the_data_folder(
+    tmp_path: Path,
+) -> None:
+    install = fake_install(tmp_path)
+    steps = (
+        Step(kind=StepKind.CLI, argv=("--json", "sync"), json=True),
+        Step(kind=StepKind.SERVE, port=_free_port(), timeout=30),
+        Step(
+            kind=StepKind.HTTP,
+            method="POST",
+            route="/api/ask",
+            body={"question": "Marlowe"},
+            json_checks=(
+                JsonCheck("answer", JsonOp.FILLED),
+                JsonCheck("sources", JsonOp.INCLUDES, {"source": "lighthouse-log.pdf"}),
+            ),
+            timeout=30,
+        ),
+    )
+    setup = Setup(files=("lighthouse-log.pdf",))
+    run_scenario(_scenario(*steps, setup=setup), install, tmp_path / "out")
+    answer = (tmp_path / "out" / "unit_driver" / "3.response").read_text(encoding="utf-8")
+    assert "lighthouse-log.pdf" in answer
+
+
+@posix_only
+def test_an_http_answer_that_breaks_the_expectation_fails_the_step_and_stops_the_server(
+    tmp_path: Path,
+) -> None:
+    install = fake_install(tmp_path)
+    port = _free_port()
+    steps = (
+        Step(kind=StepKind.SERVE, port=port, timeout=30),
+        Step(kind=StepKind.HTTP, method="POST", route="/api/other", body={"question": "q"}),
+    )
+    with pytest.raises(StepFailure, match="step 2: status is 404, expected 200"):
+        run_scenario(_scenario(*steps), install, tmp_path / "out")
+    with pytest.raises(OSError, match="refused|Connection"):
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+
+
+@posix_only
+def test_an_http_step_without_a_serve_step_or_a_token_is_a_failure(tmp_path: Path) -> None:
+    install = fake_install(tmp_path)
+    ask = Step(kind=StepKind.HTTP, route="/api/ask", body={"question": "q"})
+    with pytest.raises(StepFailure, match="step 1: an http step needs a serve step before it"):
+        run_scenario(_scenario(ask), install, tmp_path / "out")
+    idle = tmp_path / "idle"
+    idle.write_text("#!/bin/sh\nexec sleep 60\n", encoding="utf-8")
+    idle.chmod(0o755)
+    server = Server(Install(Target.SOURCE, idle), tmp_path, {}, tmp_path / "serve.log")
+    port = _free_port()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
+        server.start(port, 30)
+        try:
+            with pytest.raises(StepFailure, match="the server token is not in"):
+                server.ask(ask)
+        finally:
+            server.stop()
+
+
+@posix_only
+def test_a_server_that_exits_or_never_listens_is_a_failure(tmp_path: Path) -> None:
+    exits = tmp_path / "exits"
+    exits.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    exits.chmod(0o755)
+    dead = Server(Install(Target.SOURCE, exits), tmp_path, {}, tmp_path / "dead.log")
+    with pytest.raises(StepFailure, match="the server exited with rc 3 before it took port"):
+        dead.start(_free_port(), 30)
+    sleeps = tmp_path / "sleeps"
+    sleeps.write_text("#!/bin/sh\nexec sleep 60\n", encoding="utf-8")
+    sleeps.chmod(0o755)
+    silent = Server(Install(Target.SOURCE, sleeps), tmp_path, {}, tmp_path / "silent.log")
+    try:
+        with pytest.raises(StepFailure, match="the server did not take port .* within 1 s"):
+            silent.start(_free_port(), 1)
+    finally:
+        silent.stop()
+    step = Step(kind=StepKind.SERVE, port=_free_port(), timeout=30)
+    with pytest.raises(StepFailure, match="step 1: the server exited with rc 3"):
+        run_scenario(_scenario(step), Install(Target.SOURCE, exits), tmp_path / "out")
+
+
+@posix_only
+def test_a_server_that_ignores_the_stop_signal_is_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(driver, "SERVER_STOP_TIMEOUT", 1.0)
+    stubborn = tmp_path / "stubborn"
+    stubborn.write_text(
+        "#!/bin/sh\ntrap '' TERM\nwhile true; do sleep 1; done\n", encoding="utf-8"
+    )
+    stubborn.chmod(0o755)
+    server = Server(Install(Target.SOURCE, stubborn), tmp_path, {}, tmp_path / "s.log")
+    port = _free_port()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", port))
+    listener.listen()
+    try:
+        server.start(port, 30)
+        server.stop()
+        assert server._process is not None
+        assert server._process.returncode is not None
+    finally:
+        listener.close()
+
+
+def test_stopping_a_server_that_never_started_does_nothing(tmp_path: Path) -> None:
+    Server(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, tmp_path / "x.log").stop()
+
+
+def test_the_head_comes_from_the_environment_or_from_the_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
+    assert head_ref() == "abc"
+    monkeypatch.delenv("LILBEE_E2E_HEAD")
+    assert re.fullmatch(r"[0-9a-f]{40}", head_ref())
+    monkeypatch.setattr(driver, "HERE", tmp_path)
+    with pytest.raises(StepFailure, match="set LILBEE_E2E_HEAD"):
+        head_ref()

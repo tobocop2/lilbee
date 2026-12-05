@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shlex
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -16,18 +19,33 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+import httpx
 import libtmux
+import tomli_w
 
+from tests.e2e.cells import CellPathName, expand
 from tests.e2e.scenarios import (
+    CLI_TIMEOUT,
+    CORPUS_DIR,
     ENGINE_CELL_RECIPE,
+    FIXTURE_DIR,
+    HERE,
     JsonCheck,
     JsonOp,
+    RoleCheck,
     Scenario,
+    Setup,
     Step,
     StepKind,
 )
 
-CLI_TIMEOUT = 120.0
+HEAD_ENV = "LILBEE_E2E_HEAD"
+CELL_FILE = "cell.json"
+LOOPBACK = "127.0.0.1"
+SERVER_STOP_TIMEOUT = 30.0
+TOKEN_FILE = Path("data") / "server.json"
+# Host kinds whose cells need a terminal that tmux cannot give.
+NO_TMUX_HOSTS = frozenset({"windows-nvidia"})
 KEY_PAUSE = 0.2
 POLL_PAUSE = 0.25
 SETTLE_PAUSE = 0.5
@@ -69,7 +87,7 @@ class StepFailure(AssertionError):
 
 
 class NotSupportedYet(StepFailure):
-    """A scenario that uses a setup key or recipe the driver does not run yet."""
+    """A scenario for a host that the driver has no terminal backend for yet."""
 
 
 @dataclass(frozen=True)
@@ -107,7 +125,9 @@ class Cli:
         self._install = install
         self._env = {**process_env(data), **env}
 
-    def run(self, argv: tuple[str, ...], *, json_output: bool = False) -> CliResult:
+    def run(
+        self, argv: tuple[str, ...], *, json_output: bool = False, timeout: float = CLI_TIMEOUT
+    ) -> CliResult:
         """Run one command; parse stdout as JSON when `json_output` is set."""
         done = subprocess.run(
             [str(self._install.executable), *argv],
@@ -115,7 +135,7 @@ class Cli:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=CLI_TIMEOUT,
+            timeout=timeout,
             check=False,
             stdin=subprocess.DEVNULL,
         )
@@ -227,6 +247,80 @@ class Tui:
             self._server.kill()
 
 
+def _listening(port: int) -> bool:
+    """True when something accepts a connection on the port of this host."""
+    try:
+        socket.create_connection((LOOPBACK, port), timeout=1).close()
+    except OSError:
+        return False
+    return True
+
+
+class Server:
+    """One `lilbee serve` child on a fixed port, asked over HTTP with its data folder's token."""
+
+    def __init__(self, install: Install, data: Path, env: dict[str, str], log: Path) -> None:
+        self._install = install
+        self._data = data
+        self._env = {**process_env(data), **env}
+        self._log = log
+        self._process: subprocess.Popen[bytes] | None = None
+        self.port = 0
+
+    def start(self, port: int, timeout: float) -> None:
+        """Start the server and wait until its port accepts a connection."""
+        self.port = port
+        with self._log.open("wb") as sink:
+            self._process = subprocess.Popen(
+                [str(self._install.executable), "serve", "--port", str(port)],
+                env=self._env,
+                stdin=subprocess.DEVNULL,
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+            )
+        deadline = time.monotonic() + timeout
+        while True:
+            code = self._process.poll()
+            if code is not None:
+                raise StepFailure(f"the server exited with rc {code} before it took port {port}")
+            if _listening(port):
+                return
+            if time.monotonic() >= deadline:
+                raise StepFailure(f"the server did not take port {port} within {timeout:g} s")
+            time.sleep(POLL_PAUSE)
+
+    def ask(self, step: Step) -> httpx.Response:
+        """Send the request of an HTTP step with the bearer token of the data folder."""
+        if self._process is None:
+            raise StepFailure("an http step needs a serve step before it")
+        try:
+            token = json.loads((self._data / TOKEN_FILE).read_text(encoding="utf-8"))["token"]
+        except (OSError, ValueError, KeyError) as exc:
+            raise StepFailure(f"the server token is not in {self._data / TOKEN_FILE}") from exc
+        try:
+            return httpx.request(
+                step.method,
+                f"http://{LOOPBACK}:{self.port}{step.route}",
+                json=step.body,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=step.timeout,
+                trust_env=False,
+            )
+        except httpx.HTTPError as exc:
+            raise StepFailure(f"{step.method} {step.route} failed: {exc!r}") from exc
+
+    def stop(self) -> None:
+        """Stop the server if it runs."""
+        if self._process is None:
+            return
+        self._process.terminate()
+        try:
+            self._process.wait(timeout=SERVER_STOP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+
+
 def guard_violations(screen: str) -> list[str]:
     """The global guards that a screen breaks."""
     return [f"the screen shows {name}" for name, found in GUARDS.items() if found.search(screen)]
@@ -248,11 +342,46 @@ def json_problem(document: Any, check: JsonCheck) -> str | None:
         return f"json path {check.path} is missing"
     if check.op is JsonOp.EXISTS:
         return None
+    if check.op is JsonOp.FILLED:
+        return None if value else f"json {check.path} is empty"
+    if check.op is JsonOp.INCLUDES:
+        wanted: dict[str, Any] = check.value
+        found = isinstance(value, list) and any(
+            isinstance(item, dict) and all(item.get(k) == v for k, v in wanted.items())
+            for item in value
+        )
+        return None if found else f"json {check.path} has no item with {wanted!r}"
     if check.op is JsonOp.EQUALS:
         wrong = f"json {check.path} is {value!r}, not {check.value!r}"
         return None if value == check.value else wrong
     missing = f"json {check.path} does not contain {check.value!r}"
     return None if check.value in value else missing
+
+
+def observed_roles(parsed: Any) -> dict[str, dict[str, Any]]:
+    """The engine and model of each role, as `lilbee --json engine roles` printed them."""
+    rows = parsed.get("roles", []) if isinstance(parsed, dict) else []
+    return {
+        str(row["role"]): {"engine": row.get("engine"), "model": row.get("model")}
+        for row in rows
+        if isinstance(row, dict) and "role" in row
+    }
+
+
+def role_problems(checks: tuple[RoleCheck, ...], parsed: Any) -> list[str]:
+    """Where the observed roles differ from the engine and model a step expects."""
+    seen = observed_roles(parsed)
+    problems: list[str] = []
+    for check in checks:
+        got = seen.get(check.role)
+        if got is None:
+            problems.append(f"role {check.role} is missing from the engine roles")
+            continue
+        if got["engine"] != check.engine:
+            problems.append(f"role {check.role} runs on {got['engine']}, not {check.engine}")
+        if got["model"] != check.model:
+            problems.append(f"role {check.role} model is {got['model']}, not {check.model}")
+    return problems
 
 
 def cli_problems(step: Step, result: CliResult) -> list[str]:
@@ -267,6 +396,19 @@ def cli_problems(step: Step, result: CliResult) -> list[str]:
             problems.append("stdout is not JSON")
         else:
             problems += [p for c in step.json_checks if (p := json_problem(result.parsed, c))]
+            problems += role_problems(step.role_checks, result.parsed)
+    return problems
+
+
+def http_problems(step: Step, status: int, document: Any) -> list[str]:
+    """What an HTTP answer gets wrong against the step's expectations."""
+    problems: list[str] = []
+    if status != step.status:
+        problems.append(f"status is {status}, expected {step.status}")
+    if step.json_checks and document is None:
+        problems.append("the body is not JSON")
+    elif document is not None:
+        problems += [p for c in step.json_checks if (p := json_problem(document, c))]
     return problems
 
 
@@ -279,17 +421,37 @@ def screen_problems(step: Step, screen: str) -> list[str]:
 
 
 class Run:
-    """The state of one scenario run: data folder, evidence folder, and the TUI once started."""
+    """The state of one run of steps: data folder, evidence folder, the TUI and the server.
 
-    def __init__(self, scenario: Scenario, install: Install, out: Path) -> None:
+    A run on the data folder of an earlier run (`data`) keeps that folder as it is. A run on a
+    new folder applies the setup to it first.
+    """
+
+    def __init__(
+        self,
+        scenario: Scenario,
+        install: Install,
+        evidence: Path,
+        setup: Setup,
+        *,
+        data: Path | None = None,
+        fixtures: Path = FIXTURE_DIR,
+        corpus: Path = CORPUS_DIR,
+    ) -> None:
         self.scenario = scenario
         self.install = install
-        self.evidence = out / re.sub(r"[^\w.-]", "_", scenario.id)
+        self.evidence = evidence
         self.evidence.mkdir(parents=True, exist_ok=True)
-        self.data = Path(tempfile.mkdtemp(prefix="lilbee-e2e-"))
-        self.cli = Cli(install, self.data, scenario.setup.env)
-        self.tui = Tui(install, self.data, scenario.setup.env, name=self.evidence.name)
+        if data is None:
+            data = Path(tempfile.mkdtemp(prefix="lilbee-e2e-"))
+            apply_setup(setup, data, fixtures, corpus)
+        self.data = data
+        self.cli = Cli(install, self.data, setup.env)
+        self.tui = Tui(install, self.data, setup.env, name=scenario_folder_name(scenario))
+        self.server = Server(install, self.data, setup.env, self.evidence / "serve.log")
         self.tui_started = False
+        self.observed_roles: dict[str, dict[str, Any]] = {}
+        self.last_screen = ""
 
     def fail(self, index: int, problems: list[str]) -> StepFailure:
         """A failure that names the step, the problems and the evidence folder."""
@@ -303,13 +465,56 @@ class Run:
     def cli_step(self, index: int, step: Step) -> None:
         """Run a CLI step and check it."""
         self.write(index, "cmd", shlex.join([str(self.install.executable), *step.argv]))
-        result = self.cli.run(step.argv, json_output=step.json)
+        try:
+            result = self.cli.run(step.argv, json_output=step.json, timeout=step.timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise self.fail(index, [f"the command ran past {step.timeout:g} s"]) from exc
         self.write(index, "stdout", result.stdout)
         self.write(index, "stderr", result.stderr)
         problems = cli_problems(step, result)
         self.write(index, "result.json", json.dumps({"rc": result.rc, "problems": problems}))
+        if step.role_checks:
+            self.observed_roles = observed_roles(result.parsed) or self.observed_roles
         if problems:
             raise self.fail(index, problems)
+
+    def serve_step(self, index: int, step: Step) -> None:
+        """Start the server of this run and wait for its port."""
+        self.write(index, "cmd", f"{self.install.executable} serve --port {step.port}")
+        try:
+            self.server.start(step.port, step.timeout)
+        except StepFailure as exc:
+            raise self.fail(index, [str(exc)]) from exc
+
+    def http_step(self, index: int, step: Step) -> None:
+        """Send one request to the server of this run and check the answer."""
+        self.write(index, "cmd", f"{step.method} {step.route} {json.dumps(step.body)}")
+        try:
+            answer = self.server.ask(step)
+        except StepFailure as exc:
+            raise self.fail(index, [str(exc)]) from exc
+        self.write(index, "response", answer.text)
+        try:
+            document = answer.json()
+        except ValueError:
+            document = None
+        problems = http_problems(step, answer.status_code, document)
+        outcome = {"status": answer.status_code, "problems": problems}
+        self.write(index, "result.json", json.dumps(outcome))
+        if problems:
+            raise self.fail(index, problems)
+
+    def run_steps(self, steps: tuple[Step, ...]) -> None:
+        """Run the steps in order; the first failure stops the run."""
+        for index, step in enumerate(steps, start=1):
+            if step.kind is StepKind.CLI:
+                self.cli_step(index, step)
+            elif step.kind is StepKind.TUI:
+                self.tui_step(index, step)
+            elif step.kind is StepKind.SERVE:
+                self.serve_step(index, step)
+            else:
+                self.http_step(index, step)
 
     def tui_step(self, index: int, step: Step) -> None:
         """Run a TUI step: send keys, wait, and check the settled screen."""
@@ -334,29 +539,126 @@ class Run:
             self.write(index, "screen.txt", str(exc))
             raise self.fail(index, [str(exc).splitlines()[0]]) from exc
         self.write(index, "screen.txt", screen)
+        self.last_screen = screen
         problems = screen_problems(step, screen)
         self.write(index, "result.json", json.dumps({"problems": problems}))
         if problems:
             raise self.fail(index, problems)
 
     def close(self) -> None:
-        """Stop the TUI if it runs."""
+        """Stop the server and the TUI if they run."""
+        self.server.stop()
         if self.tui_started:
             self.tui.quit()
 
 
-def run_scenario(scenario: Scenario, install: Install, out: Path) -> None:
+def scenario_folder_name(scenario: Scenario) -> str:
+    """The folder name of a scenario's evidence: its id with every odd character as `_`."""
+    return re.sub(r"[^\w.-]", "_", scenario.id)
+
+
+def apply_setup(setup: Setup, data: Path, fixtures: Path, corpus: Path) -> None:
+    """Fill a new data folder: the fixture data, then the corpus files, then config.toml."""
+    if setup.data != "clean":
+        name = setup.data.removeprefix("fixture:")
+        if not (fixtures / name).is_dir():
+            raise StepFailure(f"the fixture {name!r} is not a folder of {fixtures}")
+        shutil.copytree(fixtures / name, data, dirs_exist_ok=True)
+    documents = data / "documents"
+    for name in setup.files:
+        if not (corpus / name).is_file():
+            raise StepFailure(f"the corpus file {name!r} is not in {corpus}")
+        documents.mkdir(exist_ok=True)
+        shutil.copy2(corpus / name, documents / name)
+    if setup.config:
+        (data / "config.toml").write_text(tomli_w.dumps(setup.config), encoding="utf-8")
+
+
+def head_ref() -> str:
+    """The commit of lilbee under test: LILBEE_E2E_HEAD, else the commit of this checkout."""
+    given = os.environ.get(HEAD_ENV)
+    if given:
+        return given
+    done = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=HERE,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=CLI_TIMEOUT,
+    )
+    if done.returncode != 0:
+        raise StepFailure(f"set {HEAD_ENV}: this checkout has no commit to name")
+    return done.stdout.strip()
+
+
+def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, corpus: Path) -> None:
+    """Run the six paths of an engine cell, write its cell.json, and fail when a path failed."""
+    folder = out / scenario_folder_name(scenario)
+    paths: dict[str, str] = {}
+    failures: dict[str, str] = {}
+    roles: dict[str, dict[str, Any]] = {}
+    screen_hash = ""
+    data: Path | None = None
+    for cell_path in expand(scenario):
+        run = Run(
+            scenario,
+            install,
+            folder / cell_path.name,
+            cell_path.setup,
+            data=data if cell_path.continues else None,
+            fixtures=fixtures,
+            corpus=corpus,
+        )
+        data = run.data
+        try:
+            run.run_steps(cell_path.steps)
+            paths[cell_path.name] = "pass"
+        except StepFailure as failure:
+            paths[cell_path.name] = "fail"
+            failures[cell_path.name] = str(failure)
+        finally:
+            run.close()
+        roles = run.observed_roles or roles
+        if cell_path.name is CellPathName.CONFIG_START:
+            screen_hash = hashlib.sha256(run.last_screen.encode("utf-8")).hexdigest()
+    cell = {
+        "id": scenario.id,
+        "head": head_ref(),
+        "host_kind": scenario.host,
+        "roles": roles,
+        "paths": paths,
+        "failures": failures,
+        "screen_hash": screen_hash,
+    }
+    (folder / CELL_FILE).write_text(json.dumps(cell, indent=2), encoding="utf-8")
+    if failures:
+        raise StepFailure(f"{scenario.id}: {'; '.join(f'{n}: {m}' for n, m in failures.items())}")
+
+
+def run_scenario(
+    scenario: Scenario,
+    install: Install,
+    out: Path,
+    fixtures: Path = FIXTURE_DIR,
+    corpus: Path = CORPUS_DIR,
+) -> None:
     """Run every step of a scenario; raise a failure that names the evidence folder."""
+    if scenario.host in NO_TMUX_HOSTS:
+        raise NotSupportedYet(f"{scenario.id}: the {scenario.host} host has no terminal backend")
     if scenario.recipe == ENGINE_CELL_RECIPE:
-        raise NotSupportedYet(f"{scenario.id}: the {ENGINE_CELL_RECIPE} recipe has no driver yet")
-    if scenario.setup.config or scenario.setup.files or scenario.setup.data != "clean":
-        raise NotSupportedYet(f"{scenario.id}: only a clean data folder and env are supported")
-    run = Run(scenario, install, out)
+        run_cell(scenario, install, out, fixtures, corpus)
+        return
+    run = Run(
+        scenario,
+        install,
+        out / scenario_folder_name(scenario),
+        scenario.setup,
+        fixtures=fixtures,
+        corpus=corpus,
+    )
     try:
-        for index, step in enumerate(scenario.steps, start=1):
-            if step.kind is StepKind.CLI:
-                run.cli_step(index, step)
-            else:
-                run.tui_step(index, step)
+        run.run_steps(scenario.steps)
     finally:
         run.close()

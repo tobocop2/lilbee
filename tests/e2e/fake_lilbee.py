@@ -1,0 +1,236 @@
+"""A stand-in for the lilbee executable: the commands and screens that the engine-cell steps use.
+
+The sidecar file named by FAKE_LILBEE_SIDECAR holds the device label, models, keywords and picker.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+FIELDS = {
+    "chat": "chat_model",
+    "embed": "embedding_model",
+    "rerank": "reranker_model",
+    "vision": "vision_model",
+}
+DEFAULT_ENGINE = "llama.cpp"
+TOKEN = "fake-token"
+ANSWER = "The keeper logged 4182 ships."
+CHAT_ANSWER = "Answer: 42"
+DOWN = "\x1b[B"
+BELL = "\x07"
+INTERRUPT = "\x03"
+
+
+def sidecar() -> dict[str, Any]:
+    """The facts the fake needs about the scenario it stands in for."""
+    return json.loads(Path(os.environ["FAKE_LILBEE_SIDECAR"]).read_text(encoding="utf-8"))
+
+
+def data_root() -> Path:
+    """The data folder named by LILBEE_DATA."""
+    return Path(os.environ["LILBEE_DATA"])
+
+
+def read_state() -> dict[str, Any]:
+    """What the screens of this fake saved in the data folder."""
+    path = data_root() / "fake-state.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def write_state(state: dict[str, Any]) -> None:
+    """Save the picks of the screens, as the product saves them in its config."""
+    (data_root() / "fake-state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def roles() -> dict[str, dict[str, str]]:
+    """The model and engine of each role, from state, then environment, then config.toml."""
+    config_file = data_root() / "config.toml"
+    config = tomllib.loads(config_file.read_text(encoding="utf-8")) if config_file.is_file() else {}
+    state = read_state()
+    choices = {**config.get("engine_choices", {}), **state.get("engines", {})}
+    found: dict[str, dict[str, str]] = {}
+    for role, field in FIELDS.items():
+        model = state.get(field) or os.environ.get(f"LILBEE_{field.upper()}") or config.get(field)
+        if not model:
+            continue
+        engine = DEFAULT_ENGINE if sidecar().get("ignore_choices") else choices.get(model)
+        found[role] = {"model": model, "engine": engine or DEFAULT_ENGINE}
+    return found
+
+
+def synced_sources(query: str) -> list[dict[str, str]]:
+    """The synced corpus files whose keywords the query names."""
+    words = query.lower()
+    keywords: dict[str, list[str]] = sidecar()["keywords"]
+    synced = read_state().get("synced", [])
+    return [
+        {"source": name}
+        for name, hits in keywords.items()
+        if name in synced and any(word in words for word in hits)
+    ]
+
+
+def print_json(document: dict[str, Any]) -> None:
+    """Print one JSON document, as `lilbee --json` does."""
+    print(json.dumps(document))
+
+
+def run_command(argv: list[str]) -> int:
+    """Answer one CLI command."""
+    words = [a for a in argv if a != "--json"]
+    if words[:2] == ["engine", "roles"]:
+        rows = [{"role": r, **v, "format": "gguf", "notice": ""} for r, v in roles().items()]
+        print_json({"command": "engine roles", "roles": rows})
+    elif words[0] == "sync":
+        documents = data_root() / "documents"
+        names = sorted(p.name for p in documents.glob("*")) if documents.is_dir() else []
+        write_state({**read_state(), "synced": names})
+        print_json({"command": "sync", "added": names})
+    elif words[0] == "search":
+        print_json({"command": "search", "query": words[1], "results": synced_sources(words[1])})
+    elif words[0] == "ask":
+        found = synced_sources(words[1])
+        print_json({"command": "ask", "answer": ANSWER, "sources": found, "cited_sources": []})
+    elif words[0] == "serve":
+        return serve(int(words[words.index("--port") + 1]))
+    elif words[0] == "version":
+        print_json({"command": "version", "version": "0.0.0"})
+    else:
+        print(f"unknown command {words[0]}", file=sys.stderr)
+        return 2
+    return 0
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Answers POST /api/ask for a caller that holds the token."""
+
+    def do_POST(self) -> None:
+        """Answer the ask route; every other route is a 404."""
+        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+            self.send_response(401)
+            self.end_headers()
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        question = json.loads(self.rfile.read(length))["question"]
+        ok = self.path == "/api/ask"
+        found = synced_sources(question)
+        body = json.dumps({"answer": ANSWER, "sources": found, "cited_sources": []} if ok else {})
+        self.send_response(200 if ok else 404)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body.encode("utf-8"))
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the request log off the evidence."""
+
+
+def serve(port: int) -> int:
+    """Write the token file and serve until the process is stopped."""
+    folder = data_root() / "data"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "server.json").write_text(json.dumps({"token": TOKEN}), encoding="utf-8")
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    return 0
+
+
+class Screen:
+    """A terminal screen with a chat box, a model picker, an engine picker and a fleet panel."""
+
+    def __init__(self) -> None:
+        self.mode = "chat"
+        self.typed = ""
+        self.search = ""
+        self.downs = 0
+
+    def say(self, text: str) -> None:
+        """Print one line on the screen."""
+        sys.stdout.write(text + "\r\n")
+        sys.stdout.flush()
+
+    def panel(self) -> None:
+        """Print one row for each role: its engine and the device label."""
+        for role, found in roles().items():
+            self.say(f"{role}  ■ {found['engine']}  {sidecar()['device']}")
+
+    def submit(self) -> None:
+        """Handle the line typed so far, by the mode the screen is in."""
+        line, self.typed = self.typed, ""
+        self.say("")
+        if self.mode == "search":
+            self.search, self.mode, self.downs = line, "engine", 0
+            self.say("Engine for this model")
+        elif self.mode == "engine":
+            self.pick_engine()
+        elif line == "/model":
+            self.mode = "search"
+            self.say("Pick a chat model")
+        elif line.startswith("/engine use "):
+            role, model, engine = line.split()[2:5]
+            state = read_state()
+            engines = {**state.get("engines", {}), model: engine}
+            write_state({**state, "engines": engines})
+            self.say(f"{role} model {model} uses engine {engine}.")
+        else:
+            self.say(CHAT_ANSWER)
+
+    def pick_engine(self) -> None:
+        """Save the engine row that the Down presses reached, and the model that was searched."""
+        engine = sidecar()["picker_order"][self.downs - 1]
+        model = next(m for m in sidecar()["models"] if m.endswith(self.search))
+        state = read_state()
+        engines = {**state.get("engines", {}), model: engine}
+        write_state({**state, "chat_model": model, "engines": engines})
+        self.mode = "chat"
+        self.say(f"Using {engine}")
+
+    def feed(self, text: str) -> bool:
+        """Handle typed characters; False once the screen should quit."""
+        for token in re.split(f"({re.escape(DOWN)}|[\r\n]|{BELL}|{INTERRUPT})", text):
+            if token == INTERRUPT:
+                return False
+            if token == BELL:
+                self.panel()
+            elif token == DOWN:
+                self.downs += 1
+            elif token in {"\r", "\n"}:
+                self.submit()
+            elif token:
+                self.typed += token
+                sys.stdout.write(token)
+                sys.stdout.flush()
+        return True
+
+
+def run_screen() -> int:
+    """Run the screen until ctrl+c; it needs a POSIX terminal."""
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    tty.setraw(fd)
+    try:
+        screen = Screen()
+        screen.say("Catalog")
+        while screen.feed(os.read(fd, 64).decode("utf-8")):
+            pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    """Run a command, or the screen when there is none."""
+    return run_command(argv) if argv else run_screen()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
