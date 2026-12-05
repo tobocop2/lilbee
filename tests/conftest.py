@@ -3,6 +3,7 @@
 import gc
 import importlib.util
 import io
+import json
 import os
 import shutil
 import signal
@@ -321,6 +322,22 @@ def _sealed_host_cards(request, monkeypatch, tmp_path_factory) -> Generator[None
     if not request.node.get_closest_marker("real_windows_registry"):
         monkeypatch.setattr(gpu_hardware, "_windows_adapters", lambda: iter(()))
     yield
+
+
+@pytest.fixture(autouse=True)
+def _sealed_mlx_gpu(monkeypatch) -> Generator[None]:
+    """Run each test on a Mac whose mlx pack reports one Apple GPU, with no interpreter started.
+
+    A test that plans a role on the mlx engine reads its device, which would otherwise start
+    the pack interpreter of the fake pack folder. A test of the read patches the same call.
+    """
+    from lilbee.providers.fleet.engines import mlx
+
+    answer = json.dumps({"metal": True, "name": "Apple M3 Pro", "working_set": 30150672384})
+    mlx._read_pack_device.cache_clear()
+    monkeypatch.setattr(mlx, "run_bounded", lambda argv, **kwargs: (answer, 0))
+    yield
+    mlx._read_pack_device.cache_clear()
 
 
 @pytest.fixture(autouse=True)

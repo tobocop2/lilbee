@@ -10,7 +10,7 @@ from lilbee.app import placement as app_placement
 from lilbee.app.engine_choice import BookReading
 from lilbee.core.config import cfg
 from lilbee.providers.fleet import planning
-from lilbee.providers.fleet.engines.base import LaunchRequest
+from lilbee.providers.fleet.engines.base import EngineName, LaunchRequest
 from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.placement_spec import PlacementSpec, TargetRefusedError
 from lilbee.providers.roles import EngineBackend, RoleTarget, WorkerRole
@@ -57,7 +57,11 @@ def _engine(
 ) -> TargetsEngine:
     prepare_host(monkeypatch, tmp_path, ROLES, 64 * GIB)
     engine = TargetsEngine(
-        "engine-a", tmp_path / "engine-server", ROLES, cards_of(cards), targets=targets
+        EngineName.LLAMA.value,
+        tmp_path / "engine-server",
+        ROLES,
+        cards_of(cards),
+        targets=targets,
     )
     reading = BookReading(adapters=engines_for_all_roles(engine), notices={})
     monkeypatch.setattr(app_placement, "_planning_engines", lambda: reading)
@@ -217,7 +221,7 @@ class TestMovedRoleKeepsItsLowFreeMemoryWarning:
         monkeypatch.setattr(cfg, "n_gpu_layers", None)
         monkeypatch.setattr(planning, "_plan_free_system_memory", lambda _e: int(1.5 * GIB))
         engine = TargetsEngine(
-            "engine-a",
+            EngineName.LLAMA.value,
             tmp_path / "engine-server",
             small,
             [],

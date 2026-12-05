@@ -3089,6 +3089,9 @@ class DeviceReading:
     # The engine listed GPUs and lilbee rejected all of them, so the plan is
     # CPU-shaped while the engine would still choose one of those devices.
     refused_all: bool = False
+    # The engine has a device listing and did not answer it. An engine with no listing
+    # never sets this: its empty answer is not a failed probe.
+    unanswered: bool = False
 
 
 def _read_devices(binary: Path, engine: EngineAdapter) -> DeviceReading:
@@ -3168,7 +3171,12 @@ def _read_devices(binary: Path, engine: EngineAdapter) -> DeviceReading:
                 len(devices),
                 "LILBEE_ENGINE_DIR",
             )
-    return DeviceReading(devices, probe.backend, probe.refused_all)
+    return DeviceReading(
+        devices,
+        probe.backend,
+        probe.refused_all,
+        unanswered=probe.has_listing and not probe.spoke_protocol and not probe.devices,
+    )
 
 
 # One good probe of the llama.cpp CPU pack costs about 0.07 s (median of 10 on an idle
@@ -4963,6 +4971,8 @@ class ResolvedPlacement:
     # The backend the engine selected, which no surface may infer from ``devices``:
     # an empty list is a CPU host and a failed probe alike.
     engine_backend: EngineBackend = EngineBackend.UNKNOWN
+    # The engine whose device probe did not answer; empty when it answered or has no listing.
+    unanswered_engine: EngineName | None = None
     # Configured roles with no engine, left out of the plan (role -> model and notice).
     skipped_no_engine: dict[WorkerRole, NoEngineRole] = field(default_factory=dict)
     # The hardware the launch hides from the engine, so no row names it. ``None``
@@ -5099,6 +5109,7 @@ def _resolved_placement_plan(
             if role not in unlaunched
         },
         engine_backend=reading.backend,
+        unanswered_engine=EngineName(engine.name) if reading.unanswered else None,
         hidden=_hidden_choice(devices),
         size_unknown_roles=tuple(inp.role for inp in inputs if not inp.size_known),
         charged_bytes={

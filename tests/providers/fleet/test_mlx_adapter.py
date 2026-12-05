@@ -418,7 +418,6 @@ def test_the_memory_estimate_ignores_the_cache_type_setting(tmp_path: Path) -> N
 
 def test_the_probes_answer_without_running_the_binary(tmp_path: Path) -> None:
     binary = tmp_path / "absent"
-    assert MLX.discover_devices(binary).devices == []
     assert MLX.device_targets(binary) == frozenset({RoleTarget.GPU})
     assert not (
         MLX.check_readback(binary)
