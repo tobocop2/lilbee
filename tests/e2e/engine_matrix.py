@@ -35,6 +35,11 @@ class HostSpec:
     machine: str
     single_cells: bool = True
     """False for a host kind that runs only the mixed-fleet rows of its devices."""
+    cuda_classes: frozenset[str] = frozenset()
+    """The compute classes of the card of the host kind; empty means every class.
+
+    A host kind with classes runs only the CUDA rows that name one of them.
+    """
 
 
 HOSTS: Mapping[HostKind, HostSpec] = {
@@ -46,7 +51,11 @@ HOSTS: Mapping[HostKind, HostSpec] = {
     ),
     HostKind.LINUX_CPU: HostSpec("linux", "x86_64", frozenset({"cpu"}), "rented CPU-only host"),
     HostKind.LINUX_INTEL: HostSpec(
-        "linux", "x86_64", frozenset({"vulkan", "intel-igpu"}), "the owner's ThinkPad"
+        "linux",
+        "x86_64",
+        frozenset({"vulkan", "intel-igpu", "cuda"}),
+        "the owner's ThinkPad",
+        cuda_classes=frozenset({"sm75"}),
     ),
     HostKind.WINDOWS_NVIDIA: HostSpec(
         "windows", "x86_64", frozenset({"cuda", "cpu"}), "rented Windows GCP host"
@@ -57,6 +66,7 @@ HOSTS: Mapping[HostKind, HostSpec] = {
 _EXCLUDED = "excluded"
 _RANK = {"excluded": 0, "deferred": 1, "recorded": 2, "compared": 3}
 _CLASS = re.compile(r" \(sm\d+\)$")
+_CELL_CLASS = re.compile(r"-(sm\d+)$")
 
 
 @dataclass(frozen=True)
@@ -93,10 +103,17 @@ class MixedRow:
 
 def _row_host(row: Mapping[str, Any], host: HostKind) -> bool:
     spec = HOSTS[host]
+    card = _CELL_CLASS.search(row["cell"])
+    wrong_card = (
+        row["device"] == "cuda"
+        and bool(spec.cuda_classes)
+        and (card is None or card.group(1) not in spec.cuda_classes)
+    )
     return (
         row["status"] != _EXCLUDED
         and row["cell"].startswith(f"{spec.os}-{spec.arch}-")
         and row["device"] in spec.devices
+        and not wrong_card
     )
 
 

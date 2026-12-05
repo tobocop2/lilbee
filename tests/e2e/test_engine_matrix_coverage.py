@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import tomllib
 from collections import Counter
 from pathlib import Path
 
-import pytest
-
 from lilbee.providers.fleet.engines import proof
+from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
-from lilbee.providers.fleet.engines.mlx import SERVED_FAMILIES
 from tests.conformance.record_hw import _MODELS
 from tests.e2e.engine_matrix import HOSTS, build_cells, build_mixed
 
 SCENARIOS = Path(__file__).parent / "scenarios" / "engine_matrix.toml"
+MLX_RECORD = Path(__file__).parents[1] / "conformance" / "fixtures" / "engines" / "mlx-metal.json"
 
 SERVED = {str(name): frozenset(r.value for r in a.served_roles) for name, a in ADAPTERS.items()}
 CELLS = build_cells(proof.coverage(), SERVED)
@@ -23,18 +23,23 @@ MIXED = build_mixed(proof.coverage(), SERVED)
 
 def _entries() -> list[dict[str, str]]:
     assert SCENARIOS.is_file(), f"no scenario file at {SCENARIOS}"
-    return tomllib.loads(SCENARIOS.read_text(encoding="utf-8"))["scenario"]
+    entries: list[dict[str, str]] = tomllib.loads(SCENARIOS.read_text(encoding="utf-8"))["scenario"]
+    return entries
 
 
 def _small_model(engine: str, role: str) -> str | None:
-    """The repo of the small model of a cell; an engine with no table of its own that loads
-    GGUF files uses the table of llama.cpp. mlx has no chat model in the repository."""
-    if engine == "mlx" and role in {r.value for r in SERVED_FAMILIES}:
-        return next(ref for r, (_, ref) in SERVED_FAMILIES.items() if r.value == role)
-    own = _MODELS.get(engine)
-    gguf_only = {str(n): set(a.formats) == {"gguf"} for n, a in ADAPTERS.items()}
-    models = own if own is not None else _MODELS["llama.cpp"] if gguf_only[engine] else {}
-    return next((m.repo for r, m in models.items() if r.value == role), None)
+    """The repo of the small model of a cell.
+
+    mlx runs the models of its hardware record. An engine with no table of its own that loads
+    GGUF files uses the table of llama.cpp.
+    """
+    name = EngineName(engine)
+    if name is EngineName.MLX:
+        recorded: dict[str, str] = json.loads(MLX_RECORD.read_text(encoding="utf-8"))["models"]
+        return recorded.get(role)
+    gguf_only = set(ADAPTERS[name].formats) == {"gguf"}
+    own = _MODELS.get(name, _MODELS[EngineName.LLAMA] if gguf_only else {})
+    return next((m.repo for r, m in own.items() if r.value == role), None)
 
 
 def test_the_matrix_is_not_empty_for_any_host_kind() -> None:
