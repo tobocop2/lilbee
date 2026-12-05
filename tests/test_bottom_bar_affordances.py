@@ -113,6 +113,65 @@ async def test_a_long_project_label_ends_in_an_ellipsis_instead_of_the_screen_ed
         assert row.endswith("…"), row
 
 
+async def test_at_80_columns_the_engine_pill_stays_whole_and_the_lilbee_path_gives_way(
+    _patch_chat_setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import Static
+
+    from lilbee.app import engine_service
+    from lilbee.cli.tui.widgets.status_bar import ViewTab
+    from lilbee.providers.roles import WorkerRole
+
+    views = [
+        engine_service.RoleView(
+            role=role,
+            model="m",
+            format="gguf",
+            engine="llama.cpp" if role is WorkerRole.CHAT else None,
+            notice=None,
+        )
+        for role in WorkerRole
+    ]
+    monkeypatch.setattr(engine_service, "roles", lambda *a, **k: views)
+    label = "/home/someone/projects/a-long-project-folder"
+    app = LilbeeApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await await_chat(app, pilot)
+        tabs = app.screen.query_one(ViewTabs)
+        trailing = tabs.query_one("#view-tabs-trailing", Static)
+        tabs.active_view = "Status"
+        with mock.patch("lilbee.app.status.lilbee_label", return_value=label):
+            tabs._resolve_lilbee_label()
+            assert await wait_until(pilot, lambda: label in str(trailing.render()))
+        assert await wait_until(pilot, lambda: "llama.cpp" in str(trailing.render()))
+        await pilot.pause()
+        row = "".join(strip.text for strip in trailing.render_lines(trailing.size.region))
+        assert "■ llama.cpp" in row, row
+        assert label not in row, row
+        assert row.rstrip().endswith("…"), row
+        assert max(tab.region.right for tab in tabs.query(ViewTab) if tab.display) <= (
+            trailing.region.x
+        )
+        assert trailing.region.right <= tabs.region.right <= 80
+
+
+async def test_a_tab_label_keeps_one_space_each_side_when_the_screen_is_narrow(
+    _patch_chat_setup,
+) -> None:
+    from lilbee.cli.tui.widgets.status_bar import ViewTab
+
+    app = LilbeeApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await await_chat(app, pilot)
+        tabs = [tab for tab in app.screen.query_one(ViewTabs).query(ViewTab) if tab.display]
+        assert tabs
+        assert [tab.region.width for tab in tabs] == [len(tab.view_name) + 2 for tab in tabs]
+        await pilot.resize_terminal(140, 24)
+        assert await wait_until(
+            pilot, lambda: all(tab.region.width == len(tab.view_name) + 4 for tab in tabs)
+        )
+
+
 async def test_the_lilbee_pill_resolves_its_path_off_the_ui_thread(_patch_chat_setup) -> None:
     from lilbee.app import status
 
