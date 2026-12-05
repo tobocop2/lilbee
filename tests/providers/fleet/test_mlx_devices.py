@@ -124,26 +124,33 @@ _STUB_MLX = """
 class metal:
     @staticmethod
     def is_available():
-        return {metal}
+        return {available}
 
 def device_info():
     info = {{"device_name": "{name}", "architecture": "applegpu_g15s"}}
-    if {metal}:
+    if {gpu_default}:
         info["max_recommended_working_set_size"] = {working_set}
     return info
 """
 
 
 def _run_the_program_on_a_stub_mlx(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, metal: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, available: bool, gpu_default: bool
 ) -> None:
-    """Run the real device program in a child interpreter that imports a stub ``mlx.core``."""
+    """Run the real device program in a child interpreter that imports a stub ``mlx.core``.
+
+    ``gpu_default`` False stands for the CPU as the default device, which reports no working set
+    even while ``available`` is True, as the real runtime does.
+    """
     package = tmp_path / "stub" / "mlx"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("", encoding="utf-8")
-    name = "Apple M3 Pro" if metal else "cpu"
+    name = "Apple M3 Pro" if gpu_default else "cpu"
     (package / "core.py").write_text(
-        _STUB_MLX.format(metal=metal, name=name, working_set=_WORKING_SET), encoding="utf-8"
+        _STUB_MLX.format(
+            available=available, gpu_default=gpu_default, name=name, working_set=_WORKING_SET
+        ),
+        encoding="utf-8",
     )
     path_line = f"import sys; sys.path.insert(0, {str(tmp_path / 'stub')!r})\n"
 
@@ -163,7 +170,7 @@ def _run_the_program_on_a_stub_mlx(
 def test_the_real_program_reads_the_gpu_of_a_metal_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _run_the_program_on_a_stub_mlx(tmp_path, monkeypatch, metal=True)
+    _run_the_program_on_a_stub_mlx(tmp_path, monkeypatch, available=True, gpu_default=True)
     probe = MLX.discover_devices(_binary(tmp_path))
     (device,) = probe.devices
     assert (device.name, device.total_bytes, probe.backend) == (
@@ -173,9 +180,16 @@ def test_the_real_program_reads_the_gpu_of_a_metal_host(
     )
 
 
+@pytest.mark.parametrize(
+    ("available", "gpu_default"),
+    [(False, False), (True, False)],
+    ids=["no-metal", "metal-with-the-cpu-as-default-device"],
+)
 def test_the_real_program_answers_cpu_when_the_default_device_has_no_working_set(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, available: bool, gpu_default: bool
 ) -> None:
-    _run_the_program_on_a_stub_mlx(tmp_path, monkeypatch, metal=False)
+    _run_the_program_on_a_stub_mlx(
+        tmp_path, monkeypatch, available=available, gpu_default=gpu_default
+    )
     probe = MLX.discover_devices(_binary(tmp_path))
     assert (probe.devices, probe.spoke_protocol, probe.backend) == ([], True, EngineBackend.CPU)

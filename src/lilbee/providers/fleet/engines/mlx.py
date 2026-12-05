@@ -85,17 +85,18 @@ _LLAMA_SERVER_SAMPLING: dict[str, float | int] = {
 
 _DEVICE_PROGRAM = (
     "import json, mlx.core as mx\n"
-    "answer = {'metal': mx.metal.is_available()}\n"
-    "if answer['metal']:\n"
-    "    info = mx.device_info()\n"
+    "info = mx.device_info() if mx.metal.is_available() else {}\n"
+    "working_set = info.get('max_recommended_working_set_size')\n"
+    "answer = {'metal': working_set is not None}\n"
+    "if working_set is not None:\n"
     "    answer['name'] = info['device_name']\n"
-    "    answer['working_set'] = info['max_recommended_working_set_size']\n"
+    "    answer['working_set'] = working_set\n"
     "print(json.dumps(answer))"
 )
 """The program that the pack interpreter runs to print the GPU that the runtime uses, as JSON.
 
-The CPU device has no working set, so the program reads the name and the working set only
-when Metal is available."""
+The CPU device has no working set, and Metal can be available while the default device is
+the CPU. So the answer is Metal exactly when the default device reports a working set."""
 _DEVICE_TIMEOUT_S = 60.0
 _DEVICE_KILL_WAIT_S = 5.0
 _METAL_LABEL = "MTL"
