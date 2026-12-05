@@ -25,7 +25,6 @@ from lilbee.core.config import cfg
 from lilbee.providers.fleet.groups import swap_summary
 from lilbee.providers.fleet.model_memory import memory_size_text
 from lilbee.providers.fleet.placement_spec import PlacementSpec
-from lilbee.providers.roles import EngineBackend
 
 placement_app = typer.Typer(
     name="placement",
@@ -78,7 +77,7 @@ def _guard(action: Callable[[], PlacementView]) -> None:
 
 
 def _backend_style(view: PlacementView) -> str:
-    return theme.WARNING if view.engine_backend is EngineBackend.UNKNOWN else theme.MUTED
+    return theme.WARNING if view.unanswered_engine else theme.MUTED
 
 
 def _render_view(view: PlacementView) -> None:
@@ -103,7 +102,9 @@ def _render_view(view: PlacementView) -> None:
             Text(", ".join(placed.get(g.index, [])) or "-"),
         )
     console.print(table)
-    console.print(Text(f"  {backend_line(view.engine_backend)}"), style=_backend_style(view))
+    line = backend_line(view.engine_backend, view.unanswered_engine)
+    if line:
+        console.print(Text(f"  {line}"), style=_backend_style(view))
 
     for role_view in view.roles:
         split_info = f" split={list(role_view.tensor_split)}" if role_view.tensor_split else ""

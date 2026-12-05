@@ -821,19 +821,21 @@ FLEET_STATE_REBUILDING = "rebuilding fleet…"
 FLEET_SINGLE_GPU_NOTE = "One graphics card. Choose cpu to run a role on the processor."
 FLEET_GPU_PROBING = "probing GPUs…"
 FLEET_NO_GPUS = "(no GPUs detected)"
-# The backend the engine selected. UNKNOWN means the device probe never answered, which
-# is a broken engine install and not a CPU host, so it names the fix.
+# The backend the engine selected. An engine whose device probe never answered is a broken
+# install and not a CPU host, so the line names that engine and the fix.
 FLEET_ENGINE_BACKEND = "Engine backend: {backend}"
-FLEET_ENGINE_BACKEND_UNKNOWN = (
-    "Engine backend: unknown. The device probe did not answer. "
+FLEET_ENGINE_BACKEND_UNANSWERED = (
+    "Engine backend: unknown. The device probe of {engine} did not answer. "
     "Run `lilbee engine list`. Then run `lilbee engine install` to repair the engine."
 )
 
 
-def backend_line(backend: EngineBackend) -> str:
-    """The line naming the engine backend, with a repair step when the probe never answered."""
+def backend_line(backend: EngineBackend, unanswered_engine: str) -> str:
+    """The line naming the engine backend; empty when the engine has no device listing."""
+    if unanswered_engine:
+        return FLEET_ENGINE_BACKEND_UNANSWERED.format(engine=unanswered_engine)
     if backend is EngineBackend.UNKNOWN:
-        return FLEET_ENGINE_BACKEND_UNKNOWN
+        return ""
     return FLEET_ENGINE_BACKEND.format(backend=backend.value)
 
 

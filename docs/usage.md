@@ -1792,8 +1792,9 @@ lilbee placement show
 ```
 
 The output names the engine backend under the GPU table. If it says `unknown`,
-the device probe did not answer. Run `lilbee engine list`. Then run
-`lilbee engine install` to repair the engine. A host with no usable GPU says `cpu`.
+the device probe of the named engine did not answer. Run `lilbee engine list`.
+Then run `lilbee engine install` to repair the engine. A host with no usable GPU
+says `cpu`. An engine with no device listing prints no backend line.
 
 **To go back to automatic:**
 
