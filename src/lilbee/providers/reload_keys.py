@@ -24,6 +24,7 @@ ENGINE_TUNING_KEYS: frozenset[str] = frozenset(
         "n_cpu_moe",
         "flash_attention",
         "ngram_speculation",
+        "mtp_speculation",
         "gpu_memory_fraction",
         "usable_vram_fraction",
         "system_memory_reserve_gb",

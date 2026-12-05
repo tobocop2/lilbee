@@ -17,7 +17,7 @@ from lilbee.catalog.xdna import read_checkpoint, read_context_length
 from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.adapters import RoleServerSpec
+from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
 from lilbee.providers.fleet.engine_store import engines_root
@@ -205,7 +205,8 @@ class LemonadeAdapter:
     served_roles = frozenset(_ENDPOINTS)
     memory_kind = MemoryKind.FIXED_RESERVE
     takes_device_names = False
-    takes_ngram_speculation = False
+    spec_values = NO_SPEC_VALUES
+    max_spec_slots: int | None = None
     concatenates_pooling = False
     writes_own_log = False
     bundled = False

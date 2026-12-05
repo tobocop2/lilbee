@@ -27,6 +27,7 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import ctx as fleet_ctx
 from lilbee.providers.fleet import planning, replicas
 from lilbee.providers.fleet import provider as provider_module
+from lilbee.providers.fleet.adapters import LLAMA_SPEC_VALUES
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engines import LLAMA
@@ -419,6 +420,7 @@ class TestMemoryEstimates:
             on_cpu=False,
             ctx_ceiling=4096,
             expert_offload=(),
+            mtp_layers=0,
         )
         assert spy.sized
         assert ctx * BYTES_PER_CTX <= 2048 * BYTES_PER_CTX < (ctx + 2048) * BYTES_PER_CTX
@@ -439,6 +441,7 @@ class TestMemoryEstimates:
             kv_cache_type=cfg.kv_cache_type,
             ctx_ceiling=4096,
             expert_offload=(),
+            mtp_layers=0,
         )
         assert spy.sized
         assert all(r.tensor_split == (1, 1) for r in spy.sized)
@@ -655,6 +658,7 @@ class TestEveryEstimateNamesItsRole:
             on_cpu=False,
             ctx_ceiling=4096,
             expert_offload=(),
+            mtp_layers=0,
         )
         assert {request.role for request in spy.sized} == {WorkerRole.CHAT}
 
@@ -695,6 +699,7 @@ class TestEveryEstimateNamesItsRole:
             on_cpu=False,
             ctx_ceiling=4096,
             expert_offload=(),
+            mtp_layers=0,
         )
         assert {request.ubatch_size for request in spy.sized} == {ubatch}
 
@@ -714,6 +719,7 @@ class TestEveryEstimateNamesItsRole:
             kv_cache_type=cfg.kv_cache_type,
             ctx_ceiling=4096,
             expert_offload=(),
+            mtp_layers=0,
         )
         assert {request.ubatch_size for request in spy.sized} == {1024}
 
@@ -731,8 +737,88 @@ class TestEveryEstimateNamesItsRole:
             kv_cache_type=cfg.kv_cache_type,
             ctx_ceiling=4096,
             expert_offload=(),
+            mtp_layers=0,
         )
         assert {request.role for request in spy.sized} == {WorkerRole.CHAT}
+
+
+class MtpSpy(SpyEngine):
+    """A spy whose model file carries two MTP layers and whose build takes the MTP type."""
+
+    spec_values = LLAMA_SPEC_VALUES
+
+    def model_meta(self, path: Path) -> dict[str, str] | None:
+        return {**super().model_meta(path), "nextn_predict_layers": "2"}
+
+
+@pytest.fixture
+def mtp_spy(spy: SpyEngine) -> MtpSpy:
+    return MtpSpy(spy.binary())
+
+
+def _charged(role: WorkerRole) -> int:
+    """The MTP layers an estimate of *role* carries: the chat launch drafts with them."""
+    return 2 if role is WorkerRole.CHAT else 0
+
+
+class TestEveryEstimateChargesTheMtpLayers:
+    """Each planner site that sizes a chat instance hands the estimate the layers it drafts with."""
+
+    @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK])
+    def test_the_slot_fit(self, mtp_spy: MtpSpy, model_file: Path, role: WorkerRole) -> None:
+        planning._fit_slots(
+            4,
+            role,
+            model_file,
+            100,
+            mmproj_path=None,
+            unified=False,
+            budget=1 << 40,
+            engine=mtp_spy,
+        )
+        assert {request.mtp_layers for request in mtp_spy.sized} == {_charged(role)}
+
+    def test_the_chat_host_estimate(self, mtp_spy: MtpSpy, model_file: Path) -> None:
+        planning._chat_host_estimate(model_file, 100, 2, mtp_spy)
+        assert {request.mtp_layers for request in mtp_spy.sized} == {2}
+
+    @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK])
+    def test_the_placement_estimate(self, mtp_spy: MtpSpy, role: WorkerRole) -> None:
+        planning._estimate_role(role, "ref", engine=mtp_spy, slots=1)
+        assert mtp_spy.sized[-1].mtp_layers == _charged(role)
+
+    @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK])
+    def test_the_split_peak(self, mtp_spy: MtpSpy, role: WorkerRole) -> None:
+        planning._peak_estimator({role: "ref"}, engines_for_all_roles(mtp_spy))(role, (1, 1), ())
+        assert mtp_spy.sized[-1].mtp_layers == _charged(role)
+
+    @pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK])
+    def test_every_estimate_of_a_launch(self, mtp_spy: MtpSpy, role: WorkerRole) -> None:
+        plan = InstancePlan(role=role, devices=(SPY_DEVICE.index,))
+        planning._launch_for(plan, "ref", {SPY_DEVICE.index: SPY_DEVICE}, engine=mtp_spy)
+        assert len(mtp_spy.sized) >= 2
+        assert {request.mtp_layers for request in mtp_spy.sized} == {_charged(role)}
+
+    def test_the_chat_window_fit(self, mtp_spy: MtpSpy, model_file: Path) -> None:
+        planning.fit_chat_ctx(
+            model_file, dict(SPY_META), available_bytes=1 << 40, ctx_ceiling=4096, engine=mtp_spy
+        )
+        assert {request.mtp_layers for request in mtp_spy.sized} == {2}
+
+    def test_the_split_window_fit(self, mtp_spy: MtpSpy) -> None:
+        fitter, _target = planning._chat_split_ctx_objective(
+            {WorkerRole.CHAT: "chat-ref"}, engines_for_all_roles(mtp_spy)
+        )
+        assert fitter is not None
+        budget = 1024 * BYTES_PER_CTX
+        fitter((1, 1), [budget, budget])
+        assert mtp_spy.sized
+        assert {request.mtp_layers for request in mtp_spy.sized} == {2}
+
+    def test_a_plain_spy_charges_none_for_the_same_file(self, spy: SpyEngine) -> None:
+        plan = InstancePlan(role=WorkerRole.CHAT, devices=(SPY_DEVICE.index,))
+        planning._launch_for(plan, "ref", {SPY_DEVICE.index: SPY_DEVICE}, engine=spy)
+        assert {request.mtp_layers for request in spy.sized} == {0}
 
 
 class TestModelMeta:

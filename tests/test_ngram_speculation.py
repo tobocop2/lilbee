@@ -12,6 +12,7 @@ from lilbee.app.status import StatusConfig
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.keys import LOAD_AFFECTING_KEYS
 from lilbee.providers.fleet import planning as planning_mod
+from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, SpecType
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines import LLAMA, LaunchRequest
 from lilbee.providers.fleet.engines.base import RoleTarget
@@ -97,7 +98,7 @@ def test_the_planned_launch_drafts_for_chat_only(tmp_path, monkeypatch, role, ba
 
 
 def test_the_planner_gives_a_chat_engine_without_drafting_no_flag(tmp_path, monkeypatch):
-    monkeypatch.setattr(LLAMA, "takes_ngram_speculation", False)
+    monkeypatch.setattr(type(LLAMA), "spec_values", NO_SPEC_VALUES)
     monkeypatch.setattr(cfg, SETTING, True)
     argv = _planned_argv(tmp_path, monkeypatch, WorkerRole.CHAT, "CUDA")
     assert FLAG not in argv
@@ -108,9 +109,9 @@ def test_the_planner_gives_a_chat_engine_without_drafting_no_flag(tmp_path, monk
 def test_a_llama_family_engine_adds_the_pair_and_nothing_else(engine):
     spec = engine.role_spec(WorkerRole.CHAT, None, None)
     off = engine.launch_argv(spec, _request())
-    on = engine.launch_argv(spec, _request(ngram_speculation=True))
+    on = engine.launch_argv(spec, _request(speculation=SpecType.NGRAM_SIMPLE))
     assert FLAG not in off
-    assert engine.takes_ngram_speculation is True
+    assert engine.spec_values[SpecType.NGRAM_SIMPLE] == VALUE
     assert on.count(FLAG) == 1
     assert on[on.index(FLAG) + 1] == VALUE
     assert _without_pair(on) == off
@@ -118,17 +119,17 @@ def test_a_llama_family_engine_adds_the_pair_and_nothing_else(engine):
 
 @pytest.mark.parametrize("engine", _OTHER_ENGINES, ids=lambda e: e.name.value)
 def test_an_engine_without_drafting_keeps_the_capability_off(engine):
-    assert engine.takes_ngram_speculation is False
+    assert not engine.spec_values
 
 
 @pytest.mark.parametrize("listed", [True, False], ids=["help-lists-flag", "help-lacks-flag"])
 def test_a_build_whose_help_lacks_the_flag_drops_it_with_its_value(monkeypatch, listed):
     help_text = "options:\n  --flash-attn, -fa FLAG   flash attention\n"
     if listed:
-        help_text += f"  {FLAG} TYPE   speculative decoding type\n"
+        help_text += f"  {FLAG} none,{VALUE}   speculative decoding type\n"
     monkeypatch.setattr("lilbee.providers.fleet.adapters.engine_help", lambda _b: help_text)
     spec = LLAMA.role_spec(WorkerRole.CHAT, None, None)
-    on = LLAMA.launch_argv(spec, _request(ngram_speculation=True))
+    on = LLAMA.launch_argv(spec, _request(speculation=SpecType.NGRAM_SIMPLE))
     assert (FLAG in on) is listed
     assert (VALUE in on) is listed
 
@@ -138,15 +139,19 @@ def _plain_engine(tmp_path: Path) -> CardEngine:
     return CardEngine("plain", tmp_path / "plain-server", (Role(WorkerRole.CHAT, 1),), [])
 
 
+def _chat_choice(role: WorkerRole, engine) -> SpecType | None:
+    return planning_mod._chat_speculation(role, Path("/m/x.gguf"), engine, slots=1)
+
+
 def _settings(role: WorkerRole, engine=LLAMA) -> str:
     return planning_mod.launch_settings(role, None, None, Path("/m/x.gguf"), engine=engine)
 
 
 def test_the_launch_settings_of_chat_carry_the_setting_when_on(monkeypatch):
     off = {role: _settings(role) for role in _ROLES}
-    assert all(SETTING not in text for text in off.values())
+    assert all("speculation" not in text for text in off.values())
     monkeypatch.setattr(cfg, SETTING, True)
-    assert f"{SETTING}=True" in _settings(WorkerRole.CHAT)
+    assert f"speculation={VALUE}" in _settings(WorkerRole.CHAT)
     for role in _ROLES[1:]:
         assert _settings(role) == off[role]
 
@@ -164,8 +169,8 @@ def test_a_chat_engine_without_drafting_logs_one_line_per_plan(monkeypatch, capl
     engine = _plain_engine(tmp_path)
     monkeypatch.setattr(cfg, SETTING, True)
     with caplog.at_level("WARNING"), planning_mod._one_warning_per_plan():
-        assert planning_mod._chat_ngram_speculation(WorkerRole.CHAT, engine) is False
-        assert planning_mod._chat_ngram_speculation(WorkerRole.CHAT, engine) is False
+        assert _chat_choice(WorkerRole.CHAT, engine) is None
+        assert _chat_choice(WorkerRole.CHAT, engine) is None
     lines = [r.getMessage() for r in caplog.records if "no n-gram speculation" in r.getMessage()]
     assert lines == [
         "ngram_speculation is on, and engine plain has no n-gram speculation, so it is not used."
@@ -177,9 +182,9 @@ def test_the_off_setting_logs_nothing_and_a_role_other_than_chat_is_left_alone(
 ):
     engine = _plain_engine(tmp_path)
     with caplog.at_level("WARNING"):
-        assert planning_mod._chat_ngram_speculation(WorkerRole.CHAT, engine) is False
+        assert _chat_choice(WorkerRole.CHAT, engine) is None
         monkeypatch.setattr(cfg, SETTING, True)
-        assert planning_mod._chat_ngram_speculation(WorkerRole.EMBED, engine) is False
+        assert _chat_choice(WorkerRole.EMBED, engine) is None
     assert not [r for r in caplog.records if "n-gram" in r.getMessage()]
 
 

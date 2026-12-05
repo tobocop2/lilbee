@@ -30,6 +30,7 @@ LOAD_AFFECTING_KEYS: frozenset[str] = frozenset(
         "n_cpu_moe",
         "flash_attention",
         "ngram_speculation",
+        "mtp_speculation",
         "chat_model",
         "embedding_model",
         "vision_model",

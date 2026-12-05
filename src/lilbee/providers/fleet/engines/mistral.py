@@ -12,7 +12,7 @@ from typing import Any
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.adapters import ROLE_SPECS, RoleServerSpec
+from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, visible_nvidia_cards
 from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
 from lilbee.providers.fleet.engines.base import (
@@ -296,7 +296,8 @@ class MistralAdapter:
     memory_kind = MemoryKind.FIXED_RESERVE
     equal_split_only = True
     takes_device_names = False
-    takes_ngram_speculation = False
+    spec_values = NO_SPEC_VALUES
+    max_spec_slots: int | None = None
     concatenates_pooling = True
     writes_own_log = False
     bundled = False

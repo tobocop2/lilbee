@@ -63,6 +63,7 @@ def fit_single_ctx(
     on_cpu: bool,
     ctx_ceiling: int,
     expert_offload: tuple[str, ...],
+    mtp_layers: int,
 ) -> int:
     """Largest quantized n_ctx whose gguf-parser estimate fits *available_bytes*.
 
@@ -76,6 +77,7 @@ def fit_single_ctx(
     footprint on a host whose GPU memory is the system's memory.
     *expert_offload* names the tensors the launch moves to system memory, so a
     mixture-of-experts model is not charged VRAM for experts it will not hold.
+    *mtp_layers* is the count of MTP layers the launch drafts with, charged as a draft context.
     """
     if available_bytes <= 0:
         return _DYNAMIC_CTX_FLOOR
@@ -92,6 +94,7 @@ def fit_single_ctx(
                 kv_cache_type=kv_cache_type,
                 ubatch_size=chat_ubatch_size(gpu_layers=gpu_layers, one_pool=unified),
                 expert_offload=expert_offload,
+                mtp_layers=mtp_layers,
                 on_cpu=on_cpu,
                 role=WorkerRole.CHAT,
             )
@@ -114,6 +117,7 @@ def fit_split_ctx(
     kv_cache_type: KvCacheType,
     ctx_ceiling: int,
     expert_offload: tuple[str, ...],
+    mtp_layers: int,
 ) -> int:
     """Largest quantized per-slot n_ctx that fits every card, capped at *ctx_ceiling*.
 
@@ -165,6 +169,7 @@ def fit_split_ctx(
                 tensor_split=ratio,
                 ubatch_size=chat_ubatch_size(gpu_layers=gpu_layers, one_pool=False),
                 expert_offload=expert_offload,
+                mtp_layers=mtp_layers,
                 role=WorkerRole.CHAT,
             )
         )

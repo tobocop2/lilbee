@@ -11,7 +11,13 @@ from typing import Any
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.adapters import ROLE_SPECS, RoleServerSpec, build_server_argv
+from lilbee.providers.fleet.adapters import (
+    LLAMA_SPEC_VALUES,
+    ROLE_SPECS,
+    RoleServerSpec,
+    build_server_argv,
+    spec_type_value,
+)
 from lilbee.providers.fleet.devices import DeviceProbe, require_clean_probe_exit
 from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
 from lilbee.providers.fleet.engines.base import (
@@ -164,7 +170,8 @@ class OpenvinoAdapter:
     served_roles = frozenset({WorkerRole.CHAT})
     memory_kind = MemoryKind.SIZED
     takes_device_names = False
-    takes_ngram_speculation = True
+    spec_values = LLAMA_SPEC_VALUES
+    max_spec_slots: int | None = None
     concatenates_pooling = False
     writes_own_log = False
     bundled = False
@@ -244,7 +251,7 @@ class OpenvinoAdapter:
             no_mmap=request.no_mmap,
             cache_ram_mib=request.cache_ram_mib,
             ctx_checkpoints=request.ctx_checkpoints,
-            ngram_speculation=request.ngram_speculation,
+            spec_type=spec_type_value(self.spec_values, request.speculation),
         )
         return [_ENV, f"{_DEVICE_VAR}={device}", *argv]
 

@@ -15,7 +15,7 @@ from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, Memo
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 
 if TYPE_CHECKING:
-    from lilbee.providers.fleet.adapters import RoleServerSpec
+    from lilbee.providers.fleet.adapters import RoleServerSpec, SpecType
     from lilbee.providers.fleet.devices import DeviceProbe
     from lilbee.providers.fleet.engines.host_gate import HostGate
     from lilbee.providers.fleet.host_caps import HostCaps
@@ -93,7 +93,7 @@ class LaunchRequest:
     kv_unified_per_slot: int | None = None
     cache_ram_mib: int | None = None
     ctx_checkpoints: int | None = None
-    ngram_speculation: bool = False
+    speculation: SpecType | None = None
     target: RoleTarget = RoleTarget.GPU
     replica: int = 0
 
@@ -260,8 +260,13 @@ class EngineAdapter(Protocol, Hashable):
     """Whether the engine ships in the package, so it needs no build in the engine store."""
     takes_device_names: bool
     """Whether ``launch_argv`` puts ``LaunchRequest.device_names`` on the command line."""
-    takes_ngram_speculation: bool
-    """Whether ``launch_argv`` turns ``LaunchRequest.ngram_speculation`` into n-gram drafting."""
+    spec_values: Mapping[SpecType, str]
+    """The ``--spec-type`` value ``launch_argv`` sends for each ``LaunchRequest.speculation`` type.
+
+    A type the mapping does not list is never sent; an engine that drafts no tokens lists none.
+    """
+    max_spec_slots: int | None
+    """The most parallel slots at which the server drafts; None when no count stops it."""
     server_process: ServerProcess
     """How the orphan sweep recognises this engine's server after its llama-swap is gone."""
     writes_own_log: bool

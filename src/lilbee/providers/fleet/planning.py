@@ -31,6 +31,7 @@ from lilbee.providers.fleet.adapters import (
     NO_DEVICE,
     RankPoolingMissingError,
     RoleServerSpec,
+    SpecType,
     resolve_rerank_mode,
 )
 from lilbee.providers.fleet.binary import engine_binary_identity, engine_build_id
@@ -635,6 +636,7 @@ def _fit_slots(
                     mmproj_path=mmproj_path,
                     ubatch_size=_role_ubatch(role, gpu_layers=layers, one_pool=unified),
                     expert_offload=_role_expert_offload(model_path, engine=engine),
+                    mtp_layers=_role_mtp_layers(role, model_path, engine=engine, slots=slots),
                     role=role,
                 )
             )
@@ -679,6 +681,7 @@ def fit_chat_ctx(
         on_cpu=on_cpu,
         ctx_ceiling=ctx_ceiling,
         expert_offload=_role_expert_offload(model_path, engine=engine),
+        mtp_layers=_role_mtp_layers(WorkerRole.CHAT, model_path, engine=engine, slots=1),
     )
     needed = engine_params.min_usable_chat_ctx()
     if (
@@ -727,6 +730,9 @@ def _chat_host_estimate(model_path: Path, ctx: int, slots: int, engine: EngineAd
                 flash_attn=_role_flash(WorkerRole.CHAT, engine=engine),
                 kv_cache_type=_role_kv_cache_type(WorkerRole.CHAT, engine=engine),
                 expert_offload=_role_expert_offload(model_path, engine=engine),
+                mtp_layers=_role_mtp_layers(
+                    WorkerRole.CHAT, model_path, engine=engine, slots=slots
+                ),
                 role=WorkerRole.CHAT,
             )
         )
@@ -846,6 +852,8 @@ class _LaunchWarning(StrEnum):
     PCIE_SPLIT = "pcie_split"
     NO_PROMPT_CACHE = "no_prompt_cache"
     NO_NGRAM_SPECULATION = "no_ngram_speculation"
+    MTP_OVER_NGRAM = "mtp_over_ngram"
+    SPECULATION_SLOT_LIMIT = "speculation_slot_limit"
 
 
 _WarningKey: TypeAlias = tuple[object, ...]
@@ -1062,23 +1070,80 @@ def _role_kv_cache_type(role: WorkerRole, *, engine: EngineAdapter) -> KvCacheTy
     return KvCacheType.F16
 
 
-def _ngram_speculation_on() -> bool:
-    """Whether the n-gram speculation setting is on."""
-    return active_config().ngram_speculation
+def mtp_layer_count(meta: dict[str, str] | None) -> int:
+    """The multi-token-prediction layers a chat file carries; 0 for none or an unreadable count."""
+    raw = (meta or {}).get("nextn_predict_layers", "")
+    return int(raw) if raw.isdecimal() else 0
 
 
-def _chat_ngram_speculation(role: WorkerRole, engine: EngineAdapter) -> bool:
-    """Whether the chat launch drafts from the context; logs once per plan when it cannot."""
-    if role is not WorkerRole.CHAT or not _ngram_speculation_on():
-        return False
-    if engine.takes_ngram_speculation:
-        return True
-    if _first_warning(_LaunchWarning.NO_NGRAM_SPECULATION, engine.name):
+def _slot_limited(engine: EngineAdapter, slots: int) -> bool:
+    """Whether *engine* drafts nothing at *slots* parallel slots."""
+    return engine.max_spec_slots is not None and slots > engine.max_spec_slots
+
+
+def _chosen_speculation(
+    role: WorkerRole, model_path: Path, engine: EngineAdapter
+) -> SpecType | None:
+    """The speculation type that config and the file ask for: MTP over n-gram, else none."""
+    if role is not WorkerRole.CHAT or not engine.spec_values:
+        return None
+    wanted: list[SpecType] = []
+    if active_config().mtp_speculation and mtp_layer_count(engine.model_meta(model_path)) > 0:
+        wanted.append(SpecType.DRAFT_MTP)
+    if active_config().ngram_speculation:
+        wanted.append(SpecType.NGRAM_SIMPLE)
+    return next((kind for kind in wanted if kind in engine.spec_values), None)
+
+
+def _speculation_at(
+    role: WorkerRole, model_path: Path, engine: EngineAdapter, *, slots: int
+) -> SpecType | None:
+    """The type a launch of *slots* slots sends: the chosen one, none above the engine's limit."""
+    if _slot_limited(engine, slots):
+        return None
+    return _chosen_speculation(role, model_path, engine)
+
+
+def _chat_speculation(
+    role: WorkerRole, model_path: Path, engine: EngineAdapter, *, slots: int
+) -> SpecType | None:
+    """:func:`_speculation_at`, logging once per plan a setting the choice leaves unused."""
+    chosen = _speculation_at(role, model_path, engine, slots=slots)
+    if role is not WorkerRole.CHAT:
+        return chosen
+    if chosen is None and _chosen_speculation(role, model_path, engine) is not None:
+        if _first_warning(_LaunchWarning.SPECULATION_SLOT_LIMIT, engine.name, slots):
+            log.warning(
+                "%s drafts with %s server slot at most, and this launch has %d, "
+                "so it starts without speculation.",
+                engine.name,
+                engine.max_spec_slots,
+                slots,
+            )
+        return None
+    if not active_config().ngram_speculation:
+        return chosen
+    if chosen is SpecType.DRAFT_MTP and _first_warning(_LaunchWarning.MTP_OVER_NGRAM, model_path):
+        log.warning(
+            "ngram_speculation is on, and chat model %s carries MTP layers, "
+            "so MTP drafting is used instead.",
+            model_path.name,
+        )
+    if chosen is None and _first_warning(_LaunchWarning.NO_NGRAM_SPECULATION, engine.name):
         log.warning(
             "ngram_speculation is on, and engine %s has no n-gram speculation, so it is not used.",
             engine.name,
         )
-    return False
+    return chosen
+
+
+def _role_mtp_layers(
+    role: WorkerRole, model_path: Path, *, engine: EngineAdapter, slots: int
+) -> int:
+    """The MTP layers a launch of *role* at *slots* slots drafts with."""
+    if _speculation_at(role, model_path, engine, slots=slots) is SpecType.DRAFT_MTP:
+        return mtp_layer_count(engine.model_meta(model_path))
+    return 0
 
 
 def launch_settings(
@@ -1092,7 +1157,9 @@ def launch_settings(
     """The settings a launch of *role* bakes in, as the text two processes compare.
 
     Only what this role's launch asks for, resolved from config and the model's
-    metadata, never from a device probe. The text records the request: chat carries
+    metadata, never from a device probe, and never from the slot count. The text
+    records the request: chat names the speculation type that config and the file ask
+    for, and carries
     ``kv_cache_type`` whenever flash attention is not switched off, because whether
     the argv applies it depends on the probed backend. A cache type change under
     flash ``auto`` can restart a worker whose argv stays the same.
@@ -1118,8 +1185,9 @@ def launch_settings(
         "embed_window": _aux_role_ctx(role, model_path, meta) if role in _EMBED_ROLES else None,
         "model_file": model_path.resolve(),
     }
-    if role is WorkerRole.CHAT and engine.takes_ngram_speculation and _ngram_speculation_on():
-        values["ngram_speculation"] = True
+    speculation = _chosen_speculation(role, model_path, engine)
+    if speculation is not None:
+        values["speculation"] = speculation
     if role is WorkerRole.RERANK:
         # A record from before the pair layout was recorded serves no pair, so it must not bind.
         values["rerank_pair"] = _rerank_pair(role, rerank_mode, meta)
@@ -1271,6 +1339,7 @@ def _estimate_role(
             batch_size=_pooled_batch_size(role, rerank_mode, ctx),
             ubatch_size=_role_ubatch(role, gpu_layers=layers, one_pool=one_pool),
             expert_offload=_role_expert_offload(path, engine=engine),
+            mtp_layers=_role_mtp_layers(role, path, engine=engine, slots=slots),
             on_cpu=on_cpu,
             role=role,
         )
@@ -1462,6 +1531,7 @@ def _peak_estimator(
                 batch_size=_pooled_batch_size(role, rerank_mode, ctx),
                 ubatch_size=_role_ubatch(role, gpu_layers=_role_gpu_layers(role), one_pool=False),
                 expert_offload=_role_expert_offload(path, engine=engine),
+                mtp_layers=_role_mtp_layers(role, path, engine=engine, slots=slots),
                 role=role,
             )
         )
@@ -1501,6 +1571,9 @@ def _chat_split_ctx_objective(
             kv_cache_type=_role_kv_cache_type(WorkerRole.CHAT, engine=engine),
             ctx_ceiling=target,
             expert_offload=_role_expert_offload(path, engine=engine),
+            mtp_layers=_role_mtp_layers(
+                WorkerRole.CHAT, path, engine=engine, slots=_SPLIT_CHAT_SLOTS
+            ),
         )
 
     return fit, target
@@ -2706,6 +2779,9 @@ def _draft_launch(
                     WorkerRole.CHAT, model_path, meta, engine=engine
                 ),
                 expert_offload=_role_expert_offload(model_path, engine=engine),
+                mtp_layers=_role_mtp_layers(
+                    WorkerRole.CHAT, model_path, engine=engine, slots=slots
+                ),
             )
 
         split_slots, ctx = _resolve_split_chat_slots(_split_fit)
@@ -2784,7 +2860,7 @@ def _draft_launch(
         # The bounds of a plan with no room; _finished_launch writes the sized ones.
         cache_ram_mib=0,
         ctx_checkpoints=0 if keeps_prompts else None,
-        ngram_speculation=_chat_ngram_speculation(plan.role, engine),
+        speculation=_chat_speculation(plan.role, model_path, engine, slots=slots),
     )
     placed_estimate = est_vram_bytes
     if est_vram_bytes is None:
@@ -2800,6 +2876,7 @@ def _draft_launch(
                 mmproj_path=mmproj,
                 ubatch_size=ubatch,
                 expert_offload=_role_expert_offload(model_path, engine=engine),
+                mtp_layers=_role_mtp_layers(plan.role, model_path, engine=engine, slots=slots),
                 on_cpu=plan.target is RoleTarget.CPU,
                 role=plan.role,
             ),
@@ -2871,6 +2948,7 @@ def _draft_launch(
             batch_size=_pooled_batch_size(plan.role, rerank_mode, ctx),
             ubatch_size=ubatch,
             expert_offload=_role_expert_offload(model_path, engine=engine),
+            mtp_layers=_role_mtp_layers(plan.role, model_path, engine=engine, slots=slots),
             on_cpu=on_cpu,
             role=plan.role,
         ),

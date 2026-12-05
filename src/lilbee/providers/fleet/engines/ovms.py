@@ -14,7 +14,7 @@ from typing import Any
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.adapters import RoleServerSpec
+from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
 from lilbee.providers.fleet.engines.base import (
@@ -140,7 +140,8 @@ class OvmsAdapter:
     served_roles = frozenset(_TASKS)
     memory_kind = MemoryKind.SIZED
     takes_device_names = False
-    takes_ngram_speculation = False
+    spec_values = NO_SPEC_VALUES
+    max_spec_slots: int | None = None
     concatenates_pooling = False
     writes_own_log = False
     bundled = False

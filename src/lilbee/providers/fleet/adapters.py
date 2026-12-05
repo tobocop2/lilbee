@@ -11,14 +11,15 @@ from __future__ import annotations
 import functools
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 
 from lilbee.core.config.enums import RerankerType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.binary import engine_help, help_lists_option
+from lilbee.providers.fleet.binary import engine_help, help_lists_option, help_lists_value
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.runtime.cpu import engine_thread_count
 
@@ -45,9 +46,32 @@ SSE_PING_SECONDS = "30"
 # The host memory the engine may keep idle prompts in, in MiB, and the context
 # checkpoints each slot keeps. Both live in system memory, and the plan sizes both.
 FLAG_CACHE_RAM = "--cache-ram"
-# Drafts the next tokens from the text already in the context, so repeated text decodes faster.
+# Drafts the next tokens, so a chat answer decodes faster. One type runs at a time.
 FLAG_SPEC_TYPE = "--spec-type"
-SPEC_TYPE_NGRAM = "ngram-simple"
+
+
+class SpecType(StrEnum):
+    """A kind of speculative decoding a chat launch can ask for."""
+
+    NGRAM_SIMPLE = "ngram-simple"
+    """Drafts from the text already in the context."""
+    DRAFT_MTP = "draft-mtp"
+    """Drafts with the multi-token-prediction layers that the chat file carries."""
+
+
+LLAMA_SPEC_VALUES: Mapping[SpecType, str] = MappingProxyType(
+    {SpecType.NGRAM_SIMPLE: "ngram-simple", SpecType.DRAFT_MTP: "draft-mtp"}
+)
+"""The ``--spec-type`` value a llama.cpp build takes for each type."""
+NO_SPEC_VALUES: Mapping[SpecType, str] = MappingProxyType({})
+"""The value table of an engine that drafts no tokens."""
+
+
+def spec_type_value(values: Mapping[SpecType, str], speculation: SpecType | None) -> str | None:
+    """The ``--spec-type`` value *values* names for *speculation*; None when it names none."""
+    return None if speculation is None else values.get(speculation)
+
+
 FLAG_CTX_CHECKPOINTS = "--ctx-checkpoints"
 # The smallest chunk of a resent prompt that the engine moves in the KV cache instead of
 # reprocessing. The engine turns it off for a multimodal or non-shiftable context.
@@ -376,17 +400,30 @@ def _drop_unlisted_flags(binary: Path, args: list[str]) -> list[str]:
         return args
     kept: list[str] = []
     skip = 0
-    for arg in args:
+    for at, arg in enumerate(args):
         if skip:
             skip -= 1
             continue
         optional = _OPTIONAL_FLAGS.get(arg)
-        if optional is None or help_lists_option(help_text, arg):
+        if optional is None:
+            kept.append(arg)
+            continue
+        missing = _unlisted(help_text, arg, args[at + 1 : at + 1 + optional.values])
+        if missing is None:
             kept.append(arg)
             continue
         skip = optional.values
-        _warn_once(f"{binary} does not list {arg}; launching without it, so {optional.effect}")
+        _warn_once(f"{binary} does not list {missing}; launching without it, so {optional.effect}")
     return kept
+
+
+def _unlisted(help_text: str, flag: str, values: list[str]) -> str | None:
+    """What the help text lacks for *flag* and its *values*: the flag, the type, or nothing."""
+    if not help_lists_option(help_text, flag):
+        return flag
+    if flag == FLAG_SPEC_TYPE and not help_lists_value(help_text, flag, values[0].split(":", 1)[0]):
+        return f"{flag} {values[0]}"
+    return None
 
 
 class RankPoolingMissingError(ProviderError):
@@ -436,7 +473,7 @@ def build_server_argv(
     kv_unified_per_slot: int | None = None,
     cache_ram_mib: int | None = None,
     ctx_checkpoints: int | None = None,
-    ngram_speculation: bool = False,
+    spec_type: str | None = None,
 ) -> list[str]:
     """Assemble the llama-server command line for one instance, minus ``--port``.
 
@@ -457,7 +494,8 @@ def build_server_argv(
     ``ubatch_size`` raises only ``--ubatch-size``; ``batch_size`` raises both. The expert
     cache flag follows an expert offload only, and ``cache_reuse`` is one chunk size.
     Every argv carries ``--no-webui`` when the binary's ``--help`` lists it.
-    ``ngram_speculation`` adds ``--spec-type ngram-simple`` when the binary's ``--help`` lists it.
+    ``spec_type`` is the one ``--spec-type`` value to send; the pair stays out when the binary's
+    ``--help`` does not list the flag or the type.
     """
     argv = [
         str(binary),
@@ -511,8 +549,8 @@ def build_server_argv(
     optional += [FLAG_NO_CONTEXT_SHIFT]
     optional += list(spec.extra_args)
     optional += [FLAG_SSE_PING, SSE_PING_SECONDS]
-    if ngram_speculation:
-        optional += [FLAG_SPEC_TYPE, SPEC_TYPE_NGRAM]
+    if spec_type is not None:
+        optional += [FLAG_SPEC_TYPE, spec_type]
     optional += _reuse_and_ui_args(moe_cache_mib if expert_offload else None, cache_reuse)
     _require_rank_pooling(binary, spec)
     return argv + _drop_unlisted_flags(binary, optional)

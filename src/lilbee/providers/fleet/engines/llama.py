@@ -15,12 +15,15 @@ from lilbee.providers.fleet.adapters import (
     FLAG_DEVICE,
     FLAG_FIT_TARGET,
     FLAG_KV_UNIFIED_PER_SLOT,
+    LLAMA_SPEC_VALUES,
     NO_DEVICE,
     ROLE_SPECS,
     RoleServerSpec,
+    SpecType,
     build_server_argv,
     embed_spec,
     rerank_spec,
+    spec_type_value,
 )
 from lilbee.providers.fleet.binary import (
     EngineTool,
@@ -211,7 +214,8 @@ class LlamaCppAdapter:
     served_roles = frozenset(role for role, spec in ROLE_SPECS.items() if spec.server_capable)
     memory_kind = MemoryKind.SIZED
     takes_device_names = True
-    takes_ngram_speculation = True
+    spec_values = LLAMA_SPEC_VALUES
+    max_spec_slots: int | None = None
     concatenates_pooling = False
     writes_own_log = True
     bundled = True
@@ -273,6 +277,12 @@ class LlamaCppAdapter:
         return ROLE_SPECS[role]
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
+        return self.argv_with(spec, request, self.spec_values)
+
+    def argv_with(
+        self, spec: RoleServerSpec, request: LaunchRequest, spec_values: Mapping[SpecType, str]
+    ) -> list[str]:
+        """The command line of *request*, naming its speculation type by *spec_values*."""
         if request.target is RoleTarget.CPU:
             # Zero layers alone still opens the card (424 MiB measured), so the
             # adapter pairs them with the no-device name whatever the caller sent.
@@ -301,7 +311,7 @@ class LlamaCppAdapter:
             kv_unified_per_slot=request.kv_unified_per_slot,
             cache_ram_mib=request.cache_ram_mib,
             ctx_checkpoints=request.ctx_checkpoints,
-            ngram_speculation=request.ngram_speculation,
+            spec_type=spec_type_value(spec_values, request.speculation),
         )
 
     def discover_devices(self, binary: Path) -> DeviceProbe:
