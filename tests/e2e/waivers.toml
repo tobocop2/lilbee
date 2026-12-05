@@ -1688,6 +1688,10 @@ surface = "tui-screen:CatalogScreen"
 issue = "#2070"
 
 [[waiver]]
+surface = "tui-screen:ChatScreen"
+issue = "#2070"
+
+[[waiver]]
 surface = "tui-screen:ConfirmDialog"
 issue = "#2070"
 

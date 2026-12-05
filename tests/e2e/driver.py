@@ -114,8 +114,8 @@ class Cli:
 
 
 def process_env(data: Path) -> dict[str, str]:
-    """The environment of a scenario process: the parent's, with the data folder and no color."""
-    return {**os.environ, DATA_ENV: str(data), "NO_COLOR": "1"}
+    """The environment of a scenario process: the parent's, with the data folder."""
+    return {**os.environ, DATA_ENV: str(data)}
 
 
 class Tui:
