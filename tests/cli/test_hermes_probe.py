@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
-from lilbee.cli.launchers import hermes_mcp, hermes_probe
+from lilbee.cli.launchers import hermes_mcp
+from lilbee.cli.launchers.probes import hermes_probe
 
 
 def _run_by_path(*args: str) -> subprocess.CompletedProcess[str]:
