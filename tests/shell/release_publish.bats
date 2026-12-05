@@ -102,8 +102,8 @@ explicit_run() {  # id head-sha conclusion workflow-name event
   # Run the real step body in a scratch checkout. The resolver there is a
   # sentinel, so the output proves the step ran it and took its answer.
   work="${BATS_TEST_TMPDIR}/work"
-  mkdir -p "${work}/scripts" "${work}/bin"
-  printf '#!/usr/bin/env bash\necho ran >> "%s/resolver.log"\necho 4242\n' "${BATS_TEST_TMPDIR}" > "${work}/scripts/resolve_rc_run.sh"
+  mkdir -p "${work}/workflow-scripts/scripts" "${work}/bin"
+  printf '#!/usr/bin/env bash\necho ran >> "%s/resolver.log"\necho 4242\n' "${BATS_TEST_TMPDIR}" > "${work}/workflow-scripts/scripts/resolve_rc_run.sh"
   printf '#!/usr/bin/env bash\necho good\n' > "${work}/bin/git"
   printf '#!/usr/bin/env bash\necho "{\\"artifacts\\":[{\\"name\\":\\"wheel-default\\"},{\\"name\\":\\"sdist\\"}]}"\n' > "${work}/bin/gh"
   chmod +x "${work}/bin/git" "${work}/bin/gh"
@@ -114,6 +114,34 @@ explicit_run() {  # id head-sha conclusion workflow-name event
   [ "$status" -eq 0 ]
   [ "$(cat "${BATS_TEST_TMPDIR}/resolver.log")" = "ran" ]
   [ "$(cat "${work}/out")" = "rc_run_id=4242" ]
+}
+
+@test "publish.yml resolves a tag cut before the resolver existed, from the workflow's own commit" {
+  # The tag tree has no scripts/ folder. The resolver comes from a second
+  # checkout of the commit this workflow runs from.
+  work="${BATS_TEST_TMPDIR}/old-tag"
+  mkdir -p "${work}/workflow-scripts/scripts" "${work}/bin"
+  printf '#!/usr/bin/env bash\necho 4242\n' > "${work}/workflow-scripts/scripts/resolve_rc_run.sh"
+  printf '#!/usr/bin/env bash\necho good\n' > "${work}/bin/git"
+  printf '#!/usr/bin/env bash\necho "{\\"artifacts\\":[{\\"name\\":\\"wheel-default\\"},{\\"name\\":\\"sdist\\"}]}"\n' > "${work}/bin/gh"
+  chmod +x "${work}/bin/git" "${work}/bin/gh"
+  yq -r '.jobs.guard.steps[] | select(.id == "resolve") | .run' "${REPO_ROOT}/.github/workflows/publish.yml" > "${work}/step.sh"
+  : > "${work}/out"
+  [ ! -e "${work}/scripts" ]
+  cd "${work}"
+  GITHUB_OUTPUT="${work}/out" REPO=tobocop2/lilbee TAG=v0.1.0 PATH="${work}/bin:${PATH}" run bash step.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat "${work}/out")" = "rc_run_id=4242" ]
+}
+
+@test "publish.yml checks out the workflow's own commit for the resolver, with no credentials kept" {
+  step='.jobs.guard.steps[] | select(.with.path == "workflow-scripts")'
+  run yq -r "${step} | .with.ref" "${REPO_ROOT}/.github/workflows/publish.yml"
+  [ "$output" = '${{ github.sha }}' ]
+  run yq -r "${step} | .with[\"persist-credentials\"]" "${REPO_ROOT}/.github/workflows/publish.yml"
+  [ "$output" = "false" ]
+  run yq -r "${step} | .with[\"sparse-checkout\"]" "${REPO_ROOT}/.github/workflows/publish.yml"
+  [ "$output" = "scripts/resolve_rc_run.sh" ]
 }
 
 @test "the release candidate hands publish.yml its own run id" {
