@@ -397,11 +397,12 @@ class ModelGrid(Widget, can_focus=True):
 
     def render_line(self, y: int) -> Strip:
         """Compose one terminal line by stitching the per-column card slices."""
+        blank_style = self.visual_style.rich_style
         if y < 0:
-            return Strip.blank(self.size.width)
+            return Strip.blank(self.size.width, blank_style)
         grid_row, line_within = divmod(y, _ROW_HEIGHT)
         if grid_row >= self._total_rows() or line_within >= _CARD_HEIGHT:
-            return Strip.blank(self.size.width)
+            return Strip.blank(self.size.width, blank_style)
         col_width = max(1, self.size.width // max(1, self._cards_per_row))
         border_style = _FOCUSED_BORDER_STYLE if self.has_focus else _BLURRED_BORDER_STYLE
         segments: list[Content] = []

@@ -6894,6 +6894,11 @@ class TestModelGridLayoutEdges:
             strip = grid.render_line(-1)
             # Strip cell length cleanly maps onto the configured grid width.
             assert strip.cell_length == grid.size.width
+            # The blank line paints the widget style, so no segment is unstyled under NO_COLOR.
+            blank_style = grid.visual_style.rich_style
+            assert blank_style is not None
+            assert len(strip) > 0
+            assert all(segment.style == blank_style for segment in strip)
 
     async def test_render_line_blank_past_dataset(self) -> None:
         """Rendering a line past the last grid row returns blank padding."""
