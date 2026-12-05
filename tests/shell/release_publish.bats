@@ -20,6 +20,11 @@ runs() {  # the release-candidate list the stub serves
   printf '%s\n' "$1" > "${FIXTURE}/runs/release-candidate.yml.json"
 }
 
+explicit_run() {  # id head-sha conclusion workflow-name event
+  printf '{"headSha":"%s","conclusion":"%s","workflowName":"%s","event":"%s"}\n' "$2" "$3" "$4" "$5" \
+    > "${FIXTURE}/views/$1.json"
+}
+
 @test "the newest run by creation time wins" {
   runs '[{"databaseId":2,"createdAt":"2026-09-21T23:38:52Z","conclusion":"success","headSha":"good"},
          {"databaseId":1,"createdAt":"2026-09-21T22:05:08Z","conclusion":"success","headSha":"good"}]'
@@ -52,24 +57,38 @@ runs() {  # the release-candidate list the stub serves
 }
 
 @test "an explicit run that built another commit is refused" {
-  echo '{"headSha":"stale","conclusion":"success"}' > "${FIXTURE}/views/7.json"
+  explicit_run 7 stale success "Release candidate" push
   RC_RUN_ID=7 run resolve
   [ "$status" -eq 1 ]
   [[ "$output" == *"refusing to publish a different commit"* ]]
 }
 
 @test "an explicit cancelled run is refused" {
-  echo '{"headSha":"good","conclusion":"cancelled"}' > "${FIXTURE}/views/7.json"
+  explicit_run 7 good cancelled "Release candidate" push
   RC_RUN_ID=7 run resolve
   [ "$status" -eq 1 ]
   [[ "$output" == *"was cancelled"* ]]
 }
 
 @test "an explicit run of the tag commit is used" {
-  echo '{"headSha":"good","conclusion":"failure"}' > "${FIXTURE}/views/7.json"
+  explicit_run 7 good failure "Release candidate" push
   RC_RUN_ID=7 run resolve
   [ "$status" -eq 0 ]
   [ "$output" = "7" ]
+}
+
+@test "an explicit run of another workflow is refused even at the tag commit" {
+  explicit_run 7 good success "CI" push
+  RC_RUN_ID=7 run resolve
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"is not a 'Release candidate' run"* ]]
+}
+
+@test "an explicit release-candidate run that was not a push run is refused" {
+  explicit_run 7 good success "Release candidate" workflow_dispatch
+  RC_RUN_ID=7 run resolve
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"was started by workflow_dispatch, not by a tag push"* ]]
 }
 
 @test "publish.yml resolves the run through the script" {

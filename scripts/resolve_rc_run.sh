@@ -7,7 +7,8 @@
 # `run_started_at` moves to the newest attempt, so re-running an old run would
 # put it ahead of the right one. A run is a candidate only when it built the
 # commit the tag points at now and was not cancelled. An explicit RC_RUN_ID is
-# checked by the same two rules instead of being trusted.
+# checked by the same two rules, and must also be a push run of the
+# `Release candidate` workflow, instead of being trusted.
 #
 # Environment:
 #   REPO        owner/name (required)
@@ -23,9 +24,19 @@ SHA="${SHA:?SHA is required}"
 RC_RUN_ID="${RC_RUN_ID:-}"
 
 if [ -n "${RC_RUN_ID}" ]; then
-  run=$(gh run view "${RC_RUN_ID}" --repo "${REPO}" --json headSha,conclusion)
+  run=$(gh run view "${RC_RUN_ID}" --repo "${REPO}" --json headSha,conclusion,workflowName,event)
   built=$(jq -r '.headSha' <<< "${run}")
   conclusion=$(jq -r '.conclusion' <<< "${run}")
+  workflow=$(jq -r '.workflowName' <<< "${run}")
+  event=$(jq -r '.event' <<< "${run}")
+  if [ "${workflow}" != "Release candidate" ]; then
+    echo "run ${RC_RUN_ID} is not a 'Release candidate' run (it is '${workflow}'); refusing to publish from it" >&2
+    exit 1
+  fi
+  if [ "${event}" != "push" ]; then
+    echo "run ${RC_RUN_ID} was started by ${event}, not by a tag push; refusing to publish from it" >&2
+    exit 1
+  fi
   if [ "${built}" != "${SHA}" ]; then
     echo "run ${RC_RUN_ID} built ${built}, but ${TAG} points at ${SHA}; refusing to publish a different commit" >&2
     exit 1
