@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Iterable, Mapping
+import sys
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
+
+from lilbee.providers.fleet.engines import proof
+from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.choice import ADAPTERS
+from tests.conformance.record_hw import _MODELS
 
 SEATS = ("chat", "embed", "rerank", "vision")
 FLEET_SEATS = ("chat", "embed", "rerank")
 """The roles of a query: a fleet row names an engine for each; vision is run by its own cell."""
 BASELINE_ENGINE = "llama.cpp"
+MLX_RECORD = Path(__file__).parents[1] / "conformance" / "fixtures" / "engines" / "mlx-metal.json"
+SCENARIOS = Path(__file__).parent / "scenarios" / "engine_matrix.toml"
+SERVED = {str(name): frozenset(r.value for r in a.served_roles) for name, a in ADAPTERS.items()}
 
 
 class HostKind(StrEnum):
@@ -194,3 +205,158 @@ def build_mixed(
                         row = MixedRow(host, device, seats)
                         out[row.id] = row
     return tuple(out[key] for key in sorted(out))
+
+
+def small_model(engine: str, role: str) -> str | None:
+    """The repo of the small model of a cell.
+
+    mlx runs the models of its hardware record. An engine with no table of its own that loads
+    GGUF files uses the table of llama.cpp.
+    """
+    name = EngineName(engine)
+    if name is EngineName.MLX:
+        recorded: dict[str, str] = json.loads(MLX_RECORD.read_text(encoding="utf-8"))["models"]
+        return recorded.get(role)
+    gguf_only = set(ADAPTERS[name].formats) == {"gguf"}
+    own = _MODELS.get(name, _MODELS[EngineName.LLAMA] if gguf_only else {})
+    return next((m.repo for r, m in own.items() if r.value == role), None)
+
+
+ModelSource = Callable[[str, str], str | None]
+Scenario = dict[str, Any]
+
+
+def _scenario(
+    sid: str,
+    host: HostKind,
+    device: str,
+    engines: Mapping[str, str],
+    labels: Mapping[str, str],
+    model_of: ModelSource,
+) -> Scenario:
+    models = {role: model_of(engine, role) for role, engine in engines.items()}
+    missing = sorted(role for role, model in models.items() if model is None)
+    if missing:
+        raise ValueError(f"{sid}: no small model for {missing}")
+    panel = [
+        {"role": role, "engine": engine, "device": labels[engine]}
+        for role, engine in engines.items()
+    ]
+    return {
+        "id": sid,
+        "host": host.value,
+        "device": device,
+        "engines": dict(engines),
+        "models": models,
+        "expect": {"panel": panel},
+    }
+
+
+def cell_scenario(
+    cell: Cell,
+    coverage: Iterable[Mapping[str, Any]],
+    served: Mapping[str, frozenset[str]],
+    model_of: ModelSource,
+) -> Scenario:
+    """The scenario of one cell: its engine in its role, llama.cpp in the other roles."""
+    pairs = engine_devices(coverage, cell.host)
+    has_baseline = any(engine == BASELINE_ENGINE for engine, _ in pairs)
+    baseline_roles = served.get(BASELINE_ENGINE, frozenset())
+    engines: dict[str, str] = {}
+    for seat in FLEET_SEATS:
+        if cell.role == seat:
+            engines[seat] = cell.engine
+        elif has_baseline and seat in baseline_roles:
+            engines[seat] = BASELINE_ENGINE
+    if cell.role == "vision":
+        engines["vision"] = cell.engine
+    labels = {
+        engine: (
+            pairs[(engine, cell.device)][0]
+            if (engine, cell.device) in pairs
+            else next(label for (name, _), (label, _) in pairs.items() if name == engine)
+        )
+        for engine in engines.values()
+    }
+    return _scenario(cell.id, cell.host, cell.device, engines, labels, model_of)
+
+
+def mixed_scenario(
+    row: MixedRow, coverage: Iterable[Mapping[str, Any]], model_of: ModelSource
+) -> Scenario:
+    """The scenario of one mixed-fleet row."""
+    pairs = engine_devices(coverage, row.host)
+    engines = dict(row.seats)
+    labels = {engine: pairs[(engine, row.device)][0] for engine in engines.values()}
+    return _scenario(row.id, row.host, row.device, engines, labels, model_of)
+
+
+def build_scenarios(
+    coverage: Iterable[Mapping[str, Any]],
+    served: Mapping[str, frozenset[str]],
+    model_of: ModelSource,
+) -> tuple[Scenario, ...]:
+    """One scenario for each cell and mixed-fleet row, cells first."""
+    rows = tuple(coverage)
+    return (
+        *(cell_scenario(c, rows, served, model_of) for c in build_cells(rows, served)),
+        *(mixed_scenario(m, rows, model_of) for m in build_mixed(rows, served)),
+    )
+
+
+def engines_without_scenarios(
+    coverage: Iterable[Mapping[str, Any]], served: Mapping[str, frozenset[str]]
+) -> dict[str, str]:
+    """Each engine of the coverage table that no scenario runs, with the reason."""
+    rows = tuple(coverage)
+    used = {c.engine for c in build_cells(rows, served)}
+    used |= {engine for m in build_mixed(rows, served) for _, engine in m.seats}
+    out: dict[str, str] = {}
+    for engine in sorted({r["engine"] for r in rows} - used):
+        decisions = sorted({r["owner_decision"] for r in rows if r["engine"] == engine} - {""})
+        if engine not in served:
+            out[engine] = "no adapter"
+        else:
+            out[engine] = "; ".join(decisions) or "no host kind owns a device of its rows"
+    return out
+
+
+def _header(unrun: Mapping[str, str]) -> str:
+    lines = [
+        "# One scenario for each cell and mixed-fleet row of the engine matrix.",
+        "# tests/e2e/test_engine_matrix_coverage.py compares each scenario with the output of the",
+        "# generator in tests/e2e/engine_matrix.py. `engines` names the engine of each role,",
+        "# `models` the small model of each role, and `expect.panel` the engine and device label",
+        "# that the fleet panel shows for each role.",
+        "# Engines with no scenario, and why:",
+        *(f"#   {engine}: {reason}" for engine, reason in unrun.items()),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _render(scenario: Scenario) -> str:
+    panel = ", ".join(
+        f'{{ role = "{p["role"]}", engine = "{p["engine"]}", device = "{p["device"]}" }}'
+        for p in scenario["expect"]["panel"]
+    )
+    lines = ["[[scenario]]", f'id = "{scenario["id"]}"']
+    lines += [f'host = "{scenario["host"]}"', f'device = "{scenario["device"]}"']
+    lines += ["[scenario.engines]"]
+    lines += [f'{role} = "{engine}"' for role, engine in scenario["engines"].items()]
+    lines += ["[scenario.models]"]
+    lines += [f'{role} = "{model}"' for role, model in scenario["models"].items()]
+    lines += ["[scenario.expect]", f"panel = [{panel}]", ""]
+    return "\n".join(lines)
+
+
+def render_file() -> str:
+    """The text of the scenario file, from the coverage table and the adapters."""
+    rows = proof.coverage()
+    scenarios = build_scenarios(rows, SERVED, small_model)
+    unrun = engines_without_scenarios(rows, SERVED)
+    return "\n".join([_header(unrun), *(_render(s) for s in scenarios)])
+
+
+if __name__ == "__main__":
+    Path(sys.argv[1]).write_text(render_file(), encoding="utf-8")

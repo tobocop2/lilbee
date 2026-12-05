@@ -1,8 +1,11 @@
 # One scenario for each cell and mixed-fleet row of the engine matrix.
-# tests/e2e/test_engine_matrix_coverage.py checks the ids against the generator in
-# tests/e2e/engine_matrix.py. `engines` names the engine of each role, `models` the small
-# model of each role, and `expect.panel` the engine and device label that the fleet panel
-# shows for each role.
+# tests/e2e/test_engine_matrix_coverage.py compares each scenario with the output of the
+# generator in tests/e2e/engine_matrix.py. `engines` names the engine of each role,
+# `models` the small model of each role, and `expect.panel` the engine and device label
+# that the fleet panel shows for each role.
+# Engines with no scenario, and why:
+#   infinity: no adapter
+#   lemonade: owner: no NPU hardware, so NPU cells are excluded
 
 [[scenario]]
 id = "linux-cpu:ik_llama.cpp:cpu:chat"

@@ -1,45 +1,37 @@
-"""Every supported engine cell has one scenario, and no scenario names an unsupported cell."""
+"""Every supported engine cell has one scenario, and each scenario equals the generator output."""
 
 from __future__ import annotations
 
-import json
 import tomllib
 from collections import Counter
-from pathlib import Path
+from typing import Any
 
 from lilbee.providers.fleet.engines import proof
-from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.providers.fleet.engines.choice import ADAPTERS
-from tests.conformance.record_hw import _MODELS
-from tests.e2e.engine_matrix import HOSTS, build_cells, build_mixed
+from tests.e2e.engine_matrix import (
+    HOSTS,
+    SCENARIOS,
+    SERVED,
+    build_cells,
+    build_mixed,
+    build_scenarios,
+    engines_without_scenarios,
+    render_file,
+    small_model,
+)
 
-SCENARIOS = Path(__file__).parent / "scenarios" / "engine_matrix.toml"
-MLX_RECORD = Path(__file__).parents[1] / "conformance" / "fixtures" / "engines" / "mlx-metal.json"
-
-SERVED = {str(name): frozenset(r.value for r in a.served_roles) for name, a in ADAPTERS.items()}
 CELLS = build_cells(proof.coverage(), SERVED)
 MIXED = build_mixed(proof.coverage(), SERVED)
 
 
-def _entries() -> list[dict[str, str]]:
+def _entries() -> list[dict[str, Any]]:
     assert SCENARIOS.is_file(), f"no scenario file at {SCENARIOS}"
-    entries: list[dict[str, str]] = tomllib.loads(SCENARIOS.read_text(encoding="utf-8"))["scenario"]
+    parsed = tomllib.loads(SCENARIOS.read_text(encoding="utf-8"))
+    entries: list[dict[str, Any]] = parsed["scenario"]
     return entries
 
 
-def _small_model(engine: str, role: str) -> str | None:
-    """The repo of the small model of a cell.
-
-    mlx runs the models of its hardware record. An engine with no table of its own that loads
-    GGUF files uses the table of llama.cpp.
-    """
-    name = EngineName(engine)
-    if name is EngineName.MLX:
-        recorded: dict[str, str] = json.loads(MLX_RECORD.read_text(encoding="utf-8"))["models"]
-        return recorded.get(role)
-    gguf_only = set(ADAPTERS[name].formats) == {"gguf"}
-    own = _MODELS.get(name, _MODELS[EngineName.LLAMA] if gguf_only else {})
-    return next((m.repo for r, m in own.items() if r.value == role), None)
+def _generated() -> dict[str, dict[str, Any]]:
+    return {s["id"]: s for s in build_scenarios(proof.coverage(), SERVED, small_model)}
 
 
 def test_the_matrix_is_not_empty_for_any_host_kind() -> None:
@@ -71,4 +63,25 @@ def test_no_scenario_names_an_unsupported_cell() -> None:
 
 
 def test_every_cell_names_a_small_model_to_run() -> None:
-    assert {c.id for c in CELLS if _small_model(c.engine, c.role) is None} == set()
+    assert {c.id for c in CELLS if small_model(c.engine, c.role) is None} == set()
+
+
+def test_each_scenario_equals_the_generator_output() -> None:
+    generated = _generated()
+    entries = _entries()
+    assert generated
+    assert len(entries) == len(generated)
+    drift = {e["id"] for e in entries if e != generated.get(e["id"])}
+    assert drift == set()
+
+
+def test_the_scenario_file_is_the_generator_output_text() -> None:
+    assert SCENARIOS.read_text(encoding="utf-8") == render_file()
+
+
+def test_an_engine_with_no_scenario_is_listed_with_its_reason() -> None:
+    unrun = engines_without_scenarios(proof.coverage(), SERVED)
+    assert "no NPU hardware" in unrun["lemonade"]
+    assert unrun["infinity"] == "no adapter"
+    in_scenarios = {engine for e in _entries() for engine in e["engines"].values()}
+    assert in_scenarios.isdisjoint(unrun)
