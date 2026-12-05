@@ -156,7 +156,9 @@ class Tui:
     def start(self, size: tuple[int, int]) -> None:
         """Open the TUI in a new session of the given columns and rows."""
         assigns = [f"{key}={value}" for key, value in self._env.items()]
-        command = shlex.join(["env", *assigns, str(self._install.executable)])
+        # `env -i` drops what the tmux server inherited from this process, so the allowlist
+        # in `self._env` is the whole environment of the pane (NO_COLOR crashes the TUI, #2084).
+        command = shlex.join(["env", "-i", *assigns, str(self._install.executable)])
         session = self._server.new_session(
             session_name=SESSION,
             window_command=command,

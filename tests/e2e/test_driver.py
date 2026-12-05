@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -172,6 +173,29 @@ def test_a_scenario_cannot_put_no_color_on_the_tui(tmp_path: Path) -> None:
     tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {"NO_COLOR": "1", "A": "b"}, name="n")
     assert tui._env["A"] == "b"
     assert "NO_COLOR" not in tui._env
+
+
+@needs_tmux
+def test_the_pane_environment_is_the_allowlist_whatever_the_parent_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("E2E_SECRET_TOKEN", "hunter2")
+    printer = tmp_path / "print-env"
+    printer.write_text("#!/bin/sh\nenv\nexec cat\n", encoding="utf-8")
+    printer.chmod(0o755)
+    tui = Tui(Install(Target.SOURCE, printer), tmp_path, {"E2E_SCENARIO_VAR": "x"}, name="env")
+    try:
+        tui.start((300, 60))
+        screen = tui.wait_for("LILBEE_DATA=", 10)
+    finally:
+        tui.quit()
+    names = set(re.findall(r"^([A-Za-z_]\w*)=", screen, flags=re.MULTILINE))
+    assert {"LILBEE_DATA", "TERM", "E2E_SCENARIO_VAR"} <= names
+    assert "NO_COLOR" not in names
+    assert "E2E_SECRET_TOKEN" not in names
+    shell_added = {"PWD", "OLDPWD", "SHLVL", "_"}
+    assert names <= {*TUI_ENV_KEYS, "LILBEE_DATA", "TERM", "E2E_SCENARIO_VAR", *shell_added}
 
 
 def test_two_runs_of_one_scenario_get_their_own_tmux_socket(tmp_path: Path) -> None:
