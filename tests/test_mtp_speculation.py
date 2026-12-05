@@ -754,14 +754,14 @@ class TestTheRealIkAdapterAtEverySlotCountSite:
         """The memory requests the real ik_llama.cpp adapter hands to the llama.cpp estimate."""
         requests: list = []
 
-        def estimate(request) -> MemoryEstimate:
+        def estimate(_self, request) -> MemoryEstimate:
             requests.append(request)
             return MemoryEstimate(
                 kind=MemoryKind.SIZED, device_bytes=1, host_bytes=2, shared_bytes=1
             )
 
         _file_layers(monkeypatch, LLAMA, "2")
-        monkeypatch.setattr(LLAMA, "estimate_memory", estimate)
+        monkeypatch.setattr(type(LLAMA), "estimate_memory", estimate)
         monkeypatch.setattr(cfg, "num_ctx", None)
         monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: _MODEL)
         return requests
