@@ -1229,7 +1229,7 @@ def _cpu_only_host(
     monkeypatch.setattr(cfg, "n_gpu_layers", None)
     monkeypatch.setattr(planning, "_plan_free_system_memory", lambda _e: int(free_gib * GIB))
     return CardEngine(
-        "engine-a",
+        EngineName.LLAMA.value,
         tmp_path / "engine-server",
         CPU_ONLY_ROLES,
         [],

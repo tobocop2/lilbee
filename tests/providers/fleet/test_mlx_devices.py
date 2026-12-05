@@ -152,6 +152,7 @@ def _run_the_program_on_a_stub_mlx(
             [sys.executable, "-I", "-c", path_line + argv[-1]],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         return done.stdout, done.returncode
