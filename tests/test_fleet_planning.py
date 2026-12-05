@@ -6612,6 +6612,29 @@ class TestEnginePerRole:
             (LLAMA, WorkerRole.EMBED, Path("org/repo/embed.gguf"), RoleTarget.GPU)
         ]
 
+    def test_the_real_gate_sends_only_a_gated_engine_role_to_the_canary(self, monkeypatch) -> None:
+        from lilbee.providers.base import ProviderError
+        from lilbee.providers.fleet.engines.openvino import OPENVINO
+
+        asked: list[tuple[object, WorkerRole]] = []
+
+        def _refuse(engine, role, _model, _target) -> None:
+            asked.append((engine, role))
+            raise ProviderError("refused")
+
+        monkeypatch.setattr(planning_mod.canary, "require_pass", _refuse)
+        monkeypatch.setattr(engine_params, "resolve_model_path", lambda ref: Path(ref))
+        roles = (WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.RERANK)
+        placement = Placement(
+            instances=tuple(InstancePlan(role, (0,)) for role in roles), unplaceable_roles=()
+        )
+        engines = {WorkerRole.CHAT: LLAMA, WorkerRole.EMBED: OPENVINO, WorkerRole.RERANK: LLAMA}
+        refs = {role: f"org/repo/{role.value}.gguf" for role in roles}
+        kept, refused = planning_mod._without_failed_canaries(placement, refs, engines)
+        assert asked == [(OPENVINO, WorkerRole.EMBED)]
+        assert refused == {WorkerRole.EMBED: "refused"}
+        assert [inst.role for inst in kept.instances] == [WorkerRole.CHAT, WorkerRole.RERANK]
+
     def test_the_placement_view_keeps_a_role_whose_canary_is_never_run(self, gated_embed) -> None:
         resolved = planning_mod.resolve_placement_plan(None, engines=engines_for_all_roles(LLAMA))
         assert WorkerRole.EMBED in [inst.role for inst in resolved.instances]

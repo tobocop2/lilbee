@@ -464,6 +464,13 @@ class TestOpenvinoRoleSpec:
             WorkerRole.EMBED, None, None
         )
 
+    def test_embed_with_model_metadata_takes_the_llama_spec_for_that_metadata(self) -> None:
+        meta = {"pooling_type": "2"}
+        got = OPENVINO.role_spec(WorkerRole.EMBED, None, meta)
+        assert got == LLAMA.role_spec(WorkerRole.EMBED, None, meta)
+        assert got != LLAMA.role_spec(WorkerRole.EMBED, None, None)
+        assert got.extra_args[-2:] == ("--pooling", "cls")
+
     def test_a_cross_encoder_rerank_takes_the_llama_rerank_spec(self) -> None:
         got = OPENVINO.role_spec(WorkerRole.RERANK, RerankMode.CROSS_ENCODER, None)
         assert got == LLAMA.role_spec(WorkerRole.RERANK, RerankMode.CROSS_ENCODER, None)
@@ -669,6 +676,22 @@ class TestAsk:
         assert request.n_gpu_layers == canary_serve._ALL_LAYERS
         assert request.target is RoleTarget.GPU
 
+    def test_a_cpu_target_reaches_the_launch_request_with_no_gpu_layers(
+        self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[LaunchRequest] = []
+        real = type(FAKE).launch_argv
+
+        def _spy(adapter: Any, spec: Any, request: LaunchRequest) -> list[str]:
+            seen.append(request)
+            return real(adapter, spec, request)
+
+        monkeypatch.setattr(type(FAKE), "launch_argv", _spy)
+        canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU)
+        (request,) = seen
+        assert request.target is RoleTarget.CPU
+        assert request.n_gpu_layers == 0
+
     @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK])
     def test_the_role_spec_is_asked_for_the_role_the_mode_and_the_model_meta(
         self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch, role: WorkerRole
@@ -681,9 +704,11 @@ class TestAsk:
             return real(adapter, *args)
 
         monkeypatch.setattr(type(FAKE), "role_spec", _spy)
-        monkeypatch.setattr(type(FAKE), "model_meta", lambda _self, _path: {"k": "v"})
+        monkeypatch.setattr(
+            type(FAKE), "model_meta", lambda _self, path: {"read_from": path.as_posix()}
+        )
         canary_serve.ask(FAKE, role, model, RoleTarget.CPU)
-        assert asked == [(role, RerankMode.CROSS_ENCODER, {"k": "v"})]
+        assert asked == [(role, RerankMode.CROSS_ENCODER, {"read_from": model.as_posix()})]
 
     def test_the_runtime_environment_is_asked_for_the_binary_of_the_engine(
         self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
