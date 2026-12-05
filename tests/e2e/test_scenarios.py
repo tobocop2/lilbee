@@ -52,13 +52,15 @@ def test_covers_adds_the_engines_of_the_scenario() -> None:
 
 
 def test_defaults_for_a_tui_step() -> None:
-    raw = _raw(steps=[{"kind": "tui", "keys": ["Enter"]}])
+    raw = _raw(covers=["tui-screen:S"], steps=[{"kind": "tui", "keys": ["Enter"]}])
     step = parse_scenario(raw, SOURCE).steps[0]
     assert (step.size, step.timeout, step.wait_for) == ((120, 40), 30.0, "")
 
 
 def test_a_tui_step_takes_its_size() -> None:
-    raw = _raw(steps=[{"kind": "tui", "keys": ["Enter"], "size": [60, 20]}])
+    raw = _raw(
+        covers=["tui-screen:S"], steps=[{"kind": "tui", "keys": ["Enter"], "size": [60, 20]}]
+    )
     assert parse_scenario(raw, SOURCE).steps[0].size == (60, 20)
 
 
@@ -95,6 +97,31 @@ def test_a_tui_step_takes_its_size() -> None:
 def test_a_scenario_that_breaks_the_schema_is_refused(raw: dict[str, Any], message: str) -> None:
     with pytest.raises(ScenarioError, match=message):
         parse_scenario(raw, SOURCE)
+
+
+@pytest.mark.parametrize(
+    "cover",
+    ["cli:ask", "cli:model pull", "cli-opt:model ls:--top-k", "cli-opt:ask:--json"],
+)
+def test_a_cover_that_no_cli_step_drives_is_refused(cover: str) -> None:
+    steps = [{"kind": "cli", "argv": ["--json", "model", "ls", "version"]}]
+    with pytest.raises(ScenarioError, match="but no step drives it"):
+        parse_scenario(_raw(covers=[cover], steps=steps), SOURCE)
+
+
+@pytest.mark.parametrize(
+    "cover",
+    ["cli:version", "cli:model ls", "cli-opt:lilbee:--json", "cli-opt:model ls:--json"],
+)
+def test_a_cover_that_a_cli_step_drives_is_accepted(cover: str) -> None:
+    steps = [{"kind": "cli", "argv": ["--json", "model", "ls", "version"]}]
+    assert parse_scenario(_raw(covers=[cover], steps=steps), SOURCE).covers == {cover}
+
+
+def test_a_flag_given_with_a_value_drives_its_option() -> None:
+    steps = [{"kind": "cli", "argv": ["ask", "--top-k=3", "q"]}]
+    scenario = parse_scenario(_raw(covers=["cli-opt:ask:--top-k"], steps=steps), SOURCE)
+    assert scenario.covers == {"cli-opt:ask:--top-k"}
 
 
 def test_a_fixture_data_folder_is_accepted() -> None:

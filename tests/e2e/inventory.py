@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+import sys
 from enum import StrEnum
 
 import typer.main
@@ -84,8 +85,20 @@ def _subclasses(base: type) -> set[type]:
 
 def _lilbee_classes(base: type) -> list[type]:
     """The classes below `base` that lilbee itself defines, ordered by name."""
-    mine = [c for c in _subclasses(base) if c.__module__.startswith(f"{TUI_PACKAGE}.")]
+    mine = [c for c in _subclasses(base) if _is_defined_in_tui(c)]
     return sorted(mine, key=lambda c: (c.__module__, c.__qualname__))
+
+
+def _is_defined_in_tui(cls: type) -> bool:
+    """True when a TUI module holds the class under its own name.
+
+    A test stand-in copies the module name of the class it replaces but is not an attribute
+    of that module, so it does not count.
+    """
+    if not cls.__module__.startswith(f"{TUI_PACKAGE}."):
+        return False
+    module = sys.modules.get(cls.__module__)
+    return getattr(module, cls.__name__, None) is cls
 
 
 def tui_surfaces() -> dict[Kind, frozenset[str]]:

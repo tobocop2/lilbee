@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from tests.e2e.driver import (
+    TUI_ENV_KEYS,
     Cli,
     CliResult,
     Install,
@@ -20,8 +21,10 @@ from tests.e2e.driver import (
     cli_problems,
     guard_violations,
     json_problem,
+    process_env,
     run_scenario,
     screen_problems,
+    tui_env,
 )
 from tests.e2e.scenarios import JsonCheck, JsonOp, Scenario, Setup, Step, StepKind, parse_scenario
 
@@ -137,6 +140,58 @@ def test_the_tui_wait_fails_with_the_screen_when_the_text_never_shows(tmp_path: 
             tui.wait_for("absent", 1)
     finally:
         tui.quit()
+
+
+def test_the_cli_environment_drops_no_color(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("E2E_KEPT", "yes")
+    env = process_env(tmp_path)
+    assert "NO_COLOR" not in env
+    assert env["E2E_KEPT"] == "yes"
+    assert env["LILBEE_DATA"] == str(tmp_path)
+
+
+def test_the_tui_environment_holds_only_what_it_needs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("E2E_SECRET_TOKEN", "hunter2")
+    monkeypatch.setenv("HOME", "/home/e2e")
+    env = tui_env(tmp_path)
+    assert env["HOME"] == "/home/e2e"
+    assert env["TERM"] == "xterm-256color"
+    assert env["LILBEE_DATA"] == str(tmp_path)
+    assert "NO_COLOR" not in env
+    assert "E2E_SECRET_TOKEN" not in env
+    assert set(env) <= {*TUI_ENV_KEYS, "LILBEE_DATA", "TERM"}
+
+
+def test_a_scenario_cannot_put_no_color_on_the_tui(tmp_path: Path) -> None:
+    tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {"NO_COLOR": "1", "A": "b"}, name="n")
+    assert tui._env["A"] == "b"
+    assert "NO_COLOR" not in tui._env
+
+
+def test_two_runs_of_one_scenario_get_their_own_tmux_socket(tmp_path: Path) -> None:
+    first = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
+    second = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
+    assert first._server.socket_name != second._server.socket_name
+
+
+@needs_tmux
+def test_two_runs_of_one_scenario_can_hold_a_tui_at_once(tmp_path: Path) -> None:
+    first = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
+    second = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
+    try:
+        first.start((80, 24))
+        second.start((80, 24))
+        assert first.has_exited(0.5) is False
+        assert second.has_exited(0.5) is False
+    finally:
+        first.quit()
+        second.quit()
 
 
 def test_a_tui_that_was_never_started_has_no_pane(tmp_path: Path) -> None:

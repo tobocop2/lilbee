@@ -118,6 +118,24 @@ def test_a_kind_with_no_surfaces_fails() -> None:
     assert "the census found no engine surface" in problems
 
 
+def test_a_waiver_names_one_surface_whole_not_a_prefix() -> None:
+    ask = Waiver(surface="cli:ask", issue="#1")
+    assert ask.matches("cli:ask")
+    assert not ask.matches("cli:ask-more")
+    assert not ask.matches("cli:as")
+    surfaces = {**SURFACES, Kind.CLI_COMMAND: frozenset({"cli:ask", "cli:ask-more"})}
+    waivers = [w for w in WAIVE_ALL if not w.surface.startswith("cli:")] + [ask]
+    assert coverage_problems(surfaces, [], waivers) == ["cli:ask-more has no scenario and no waiver"]
+
+
+def test_the_same_surface_waived_twice_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "waivers.toml"
+    one = '[[waiver]]\nsurface = "cli:a"\nissue = "#1"\n'
+    path.write_text(one + one, encoding="utf-8")
+    with pytest.raises(ScenarioError, match="'cli:a': listed twice"):
+        load_waivers(path)
+
+
 def test_a_waiver_with_no_issue_or_ruling_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "waivers.toml"
     path.write_text('[[waiver]]\nsurface = "cli:*"\n', encoding="utf-8")

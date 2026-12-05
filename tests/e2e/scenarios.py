@@ -227,6 +227,32 @@ def _setup(raw: dict[str, Any], where: str) -> Setup:
     )
 
 
+def _has_words(argv: tuple[str, ...], words: list[str]) -> bool:
+    """True when the command words appear one after the other among the non-flag arguments."""
+    positional = [a for a in argv if not a.startswith("-")]
+    size = len(words)
+    return any(positional[i : i + size] == words for i in range(len(positional) - size + 1))
+
+
+def _is_driven(cover: str, steps: tuple[Step, ...]) -> bool:
+    """True unless the cover names a CLI command or option that no CLI step runs.
+
+    Other kinds of surface are not checked yet.
+    """
+    kind, _, rest = cover.partition(":")
+    argvs = [step.argv for step in steps if step.kind is StepKind.CLI]
+    if kind == Kind.CLI_COMMAND:
+        return any(_has_words(argv, rest.split()) for argv in argvs)
+    if kind == Kind.CLI_OPTION:
+        owner, _, flag = rest.rpartition(":")
+        words = [] if owner == "lilbee" else owner.split()
+        return any(
+            any(a == flag or a.startswith(f"{flag}=") for a in argv) and _has_words(argv, words)
+            for argv in argvs
+        )
+    return True
+
+
 def parse_scenario(raw: dict[str, Any], source: Path) -> Scenario:
     """Check one `[[scenario]]` table and build it."""
     scenario_id = raw.get("id")
@@ -247,6 +273,9 @@ def parse_scenario(raw: dict[str, Any], source: Path) -> Scenario:
     covers = _strings(raw.get("covers", []), f"{where}.covers")
     if not covers and not engines:
         raise ScenarioError(f"{where}: covers names no surface")
+    for cover in covers:
+        if not _is_driven(cover, steps):
+            raise ScenarioError(f"{where}: covers {cover!r}, but no step drives it")
     return Scenario(
         id=scenario_id,
         source=source,
@@ -295,5 +324,7 @@ def load_waivers(path: Path = WAIVER_FILE) -> list[Waiver]:
             raise ScenarioError(f"waiver {surface!r}: issue {issue!r} is not like #123")
         if ruling is not None and not str(ruling).strip():
             raise ScenarioError(f"waiver {surface!r}: the ruling is empty")
+        if surface in {w.surface for w in waivers}:
+            raise ScenarioError(f"waiver {surface!r}: listed twice")
         waivers.append(Waiver(surface=surface, issue=issue, ruling=ruling))
     return waivers

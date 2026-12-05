@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gc
+import sys
+import types
 from collections.abc import Iterator
 from typing import ClassVar
 
@@ -97,9 +99,13 @@ def fake_screen() -> Iterator[type[Screen[None]]]:
         BINDINGS: ClassVar[list[BindingType]] = [Binding("ctrl+y", "fake_action", "Fake")]
 
     FakeE2eScreen.__module__ = FAKE_MODULE
+    module = types.ModuleType(FAKE_MODULE)
+    module.FakeE2eScreen = FakeE2eScreen  # type: ignore[attr-defined]
+    sys.modules[FAKE_MODULE] = module
     try:
         yield FakeE2eScreen
     finally:
+        del sys.modules[FAKE_MODULE]
         FakeE2eScreen.__module__ = __name__
         del FakeE2eScreen
         gc.collect()
@@ -118,6 +124,21 @@ def test_a_screen_outside_lilbee_is_no_surface() -> None:
     found = tui_surfaces()
     assert "tui-screen:ForeignScreen" not in found[Kind.TUI_SCREEN]
     assert "tui-key:ForeignScreen:ctrl+y:foreign_action" not in found[Kind.TUI_KEY]
+
+
+def test_a_stand_in_that_copies_a_tui_module_name_is_no_surface() -> None:
+    from lilbee.cli.tui.screens.chat import ChatScreen
+
+    stand_in = type(
+        "ExitingChatScreen",
+        (ChatScreen,),
+        {"__module__": ChatScreen.__module__, "BINDINGS": [Binding("ctrl+y", "stand_in", "X")]},
+    )
+    found = tui_surfaces()
+    assert stand_in.__module__.startswith("lilbee.cli.tui.")
+    assert "tui-screen:ExitingChatScreen" not in found[Kind.TUI_SCREEN]
+    assert "tui-key:ExitingChatScreen:ctrl+y:stand_in" not in found[Kind.TUI_KEY]
+    assert "tui-screen:ChatScreen" in found[Kind.TUI_SCREEN]
 
 
 def test_every_engine_name_is_a_surface() -> None:

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -33,6 +34,20 @@ SETTLE_PAUSE = 0.5
 LITERAL_PREFIX = "literal:"
 DATA_ENV = "LILBEE_DATA"
 TUI_TERM = "xterm-256color"
+NO_COLOR = "NO_COLOR"
+TUI_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "HF_HOME",
+)
 SESSION = "e2e"
 RAW_REPR = re.compile(r"<[\w.]+ object at ")
 GUARDS = {
@@ -114,11 +129,18 @@ class Cli:
 
 
 def process_env(data: Path) -> dict[str, str]:
-    """The environment of a scenario process: the parent's, with the data folder.
+    """The environment of a CLI process: the parent's, with the data folder.
 
     NO_COLOR stays unset: the TUI crashes at start with it (#2084).
     """
-    return {**os.environ, DATA_ENV: str(data)}
+    kept = {key: value for key, value in os.environ.items() if key != NO_COLOR}
+    return {**kept, DATA_ENV: str(data)}
+
+
+def tui_env(data: Path) -> dict[str, str]:
+    """The environment of the TUI: only the variables it needs, never NO_COLOR."""
+    kept = {key: os.environ[key] for key in TUI_ENV_KEYS if key in os.environ}
+    return {**kept, DATA_ENV: str(data), "TERM": TUI_TERM}
 
 
 class Tui:
@@ -126,8 +148,9 @@ class Tui:
 
     def __init__(self, install: Install, data: Path, env: dict[str, str], name: str) -> None:
         self._install = install
-        self._env = {**process_env(data), "TERM": TUI_TERM, **env}
-        self._server = libtmux.Server(socket_name=f"lilbee-e2e-{name}")
+        merged = {**tui_env(data), **env}
+        self._env = {key: value for key, value in merged.items() if key != NO_COLOR}
+        self._server = libtmux.Server(socket_name=f"lilbee-e2e-{name}-{uuid.uuid4().hex[:12]}")
         self._pane: libtmux.Pane | None = None
 
     def start(self, size: tuple[int, int]) -> None:
