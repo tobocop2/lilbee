@@ -15,6 +15,7 @@ from lilbee.providers import gguf_meta
 from lilbee.providers.fleet import model_memory as model_memory_mod
 from lilbee.providers.fleet import planning as planning_mod
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, SpecType
+from lilbee.providers.fleet.contract import contract_matches
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines import LLAMA, LaunchRequest
 from lilbee.providers.fleet.engines.base import RoleTarget
@@ -25,8 +26,10 @@ from lilbee.providers.fleet.engines.mlx import MLX
 from lilbee.providers.fleet.engines.openvino import OPENVINO
 from lilbee.providers.fleet.engines.ovms import OVMS
 from lilbee.providers.fleet.engines.tei import TEI
-from lilbee.providers.fleet.memory_types import MemoryRequest
+from lilbee.providers.fleet.launch import InstanceLaunch
+from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
 from lilbee.providers.fleet.placement import InstancePlan
+from lilbee.providers.fleet.swap_manager import SwapState
 from lilbee.providers.fleet.vram import GgufVramEstimate
 from lilbee.providers.reload_keys import ENGINE_TUNING_KEYS, FLEET_RELOAD_KEYS
 from lilbee.providers.roles import WorkerRole
@@ -371,14 +374,14 @@ class TestTheChoice:
         monkeypatch.setattr(LLAMA, "spec_values", {SpecType.NGRAM_SIMPLE: NGRAM_VALUE})
         monkeypatch.setattr(cfg, "ngram_speculation", True)
         _file_layers(monkeypatch, LLAMA, "1")
-        chosen = planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=1)
+        chosen = planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, LLAMA)
         assert chosen is SpecType.NGRAM_SIMPLE
 
     def test_an_engine_that_lists_no_type_never_reads_the_file(self, monkeypatch, tmp_path) -> None:
         engine = CardEngine("plain", tmp_path / "plain-server", (Role(WorkerRole.CHAT, 1),), [])
         reads: list[Path] = []
         monkeypatch.setattr(engine, "model_meta", lambda path: reads.append(path))
-        assert planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, engine, slots=1) is None
+        assert planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, engine) is None
         assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=engine, slots=1) == 0
         assert reads == []
 
@@ -554,12 +557,15 @@ def _probe_sites(
     devices: int,
     launched: list | None = None,
     calls: list | None = None,
+    slots: int | None = None,
 ) -> dict[str, int]:
     """Launch a chat file with two MTP layers on *devices* cards; the layers each site is given.
 
     The launch is appended to *launched*, and each estimate as (site, slots, layers) to *calls*.
     """
     calls = [] if calls is None else calls
+    if slots is not None:
+        monkeypatch.setattr(planning_mod, "_slots_for", lambda *_a, **_k: slots)
     model = tmp_path / "mtp.gguf"
     model.write_bytes(b"x" * 2048)
     monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
@@ -610,7 +616,7 @@ def _probe_sites(
 
 
 class TestAnEngineThatCannotDraftAtTheSlotCount:
-    """The choice is made once, with the slot count of each estimate and of the launch."""
+    """Config and file choose the type once; each estimate and the launch apply the slot limit."""
 
     @pytest.fixture
     def one_slot_engine(self, monkeypatch):
@@ -626,7 +632,6 @@ class TestAnEngineThatCannotDraftAtTheSlotCount:
         launch = launched[0]
         assert launch.slots == 3
         assert FLAG not in launch.argv
-        assert "speculation=" not in launch.settings
         assert {("reserve", 3, 0), ("held", 3, 0)} <= set(calls)
         assert all(layers == 0 for _site, slots, layers in calls if slots > 1)
 
@@ -653,19 +658,13 @@ class TestAnEngineThatCannotDraftAtTheSlotCount:
         assert (1, 2) in split
         assert all(layers == 0 for slots, layers in split if slots > 1)
         assert FLAG not in launched[0].argv
-        assert "speculation=" not in launched[0].settings
 
-    def test_one_slot_keeps_the_type_in_the_settings_and_the_charge(self, monkeypatch) -> None:
+    def test_one_slot_keeps_the_charge_and_the_type(self, monkeypatch) -> None:
         monkeypatch.setattr(LLAMA, "max_spec_slots", 1)
         _file_layers(monkeypatch, LLAMA, "2")
-        at_one = planning_mod.launch_settings(
-            WorkerRole.CHAT, None, None, _MODEL, engine=LLAMA, slots=1
-        )
-        at_two = planning_mod.launch_settings(
-            WorkerRole.CHAT, None, None, _MODEL, engine=LLAMA, slots=2
-        )
-        assert "speculation=draft-mtp" in at_one
-        assert "speculation" not in at_two
+        at = planning_mod._speculation_at
+        assert at(WorkerRole.CHAT, _MODEL, LLAMA, slots=1) is SpecType.DRAFT_MTP
+        assert at(WorkerRole.CHAT, _MODEL, LLAMA, slots=2) is None
         assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=LLAMA, slots=1) == 2
         assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=LLAMA, slots=2) == 0
 
@@ -673,7 +672,7 @@ class TestAnEngineThatCannotDraftAtTheSlotCount:
         _file_layers(monkeypatch, LLAMA, "2")
         assert LLAMA.max_spec_slots is None
         for slots in (1, 2, 4):
-            chosen = planning_mod._chosen_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=slots)
+            chosen = planning_mod._speculation_at(WorkerRole.CHAT, _MODEL, LLAMA, slots=slots)
             assert chosen is SpecType.DRAFT_MTP
 
     def test_ik_llama_states_a_limit_of_one_slot(self) -> None:
@@ -700,6 +699,157 @@ class TestAnEngineThatCannotDraftAtTheSlotCount:
             chosen = planning_mod._chat_speculation(WorkerRole.CHAT, _MODEL, LLAMA, slots=1)
         assert chosen is SpecType.DRAFT_MTP
         assert not caplog.records
+
+
+class TestThePeerTextDoesNotFollowTheSlotCount:
+    """Slots change with occupancy, so two plans of one config compare equal at any count."""
+
+    @pytest.mark.parametrize("ngram,layers", [(False, "2"), (True, None)])
+    @pytest.mark.parametrize("engine", [IK_LLAMA, LLAMA], ids=["ik", "llama"])
+    def test_the_settings_of_an_engine_with_a_limit_name_the_type_and_bind_themselves(
+        self, monkeypatch, engine, ngram, layers
+    ) -> None:
+        monkeypatch.setattr(cfg, "ngram_speculation", ngram)
+        _file_layers(monkeypatch, LLAMA, layers)
+        text = planning_mod.launch_settings(WorkerRole.CHAT, None, None, _MODEL, engine=engine)
+        assert "speculation=" in text
+        state = _state(text)
+        assert contract_matches(state, (), "pin", {WorkerRole.CHAT: text})
+
+    def test_two_plans_at_other_slot_counts_bind_one_engine_and_only_one_sends_the_flag(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        monkeypatch.setattr(LLAMA, "max_spec_slots", 1)
+        many: list = []
+        one: list = []
+        _probe_sites(monkeypatch, tmp_path, devices=1, launched=many, slots=3)
+        _probe_sites(monkeypatch, tmp_path, devices=1, launched=one, slots=1)
+        assert (many[0].slots, one[0].slots) == (3, 1)
+        assert many[0].settings == one[0].settings
+        assert "speculation=draft-mtp" in one[0].settings
+        assert FLAG not in many[0].argv
+        assert FLAG in one[0].argv
+        state = SwapState(pid=1, pgid=1, launches=(many[0].to_state(),), engine_pin="pin")
+        assert contract_matches(state, (), "pin", {WorkerRole.CHAT: one[0].settings})
+
+    def test_a_setting_change_still_breaks_the_match(self, monkeypatch) -> None:
+        _file_layers(monkeypatch, LLAMA, "2")
+        on = planning_mod.launch_settings(WorkerRole.CHAT, None, None, _MODEL, engine=IK_LLAMA)
+        monkeypatch.setattr(cfg, SETTING, False)
+        off = planning_mod.launch_settings(WorkerRole.CHAT, None, None, _MODEL, engine=IK_LLAMA)
+        assert on != off
+        assert not contract_matches(_state(on), (), "pin", {WorkerRole.CHAT: off})
+
+
+def _state(text: str) -> SwapState:
+    launch = InstanceLaunch(WorkerRole.CHAT, ["x"], {}, "ref", settings=text)
+    return SwapState(pid=1, pgid=1, launches=(launch.to_state(),), engine_pin="pin")
+
+
+class TestTheRealIkAdapterAtEverySlotCountSite:
+    """Each site that sizes a slot count charges the layers its own request will run."""
+
+    @pytest.fixture
+    def asked(self, monkeypatch) -> list:
+        """The memory requests the real ik_llama.cpp adapter hands to the llama.cpp estimate."""
+        requests: list = []
+
+        def estimate(request) -> MemoryEstimate:
+            requests.append(request)
+            return MemoryEstimate(
+                kind=MemoryKind.SIZED, device_bytes=1, host_bytes=2, shared_bytes=1
+            )
+
+        _file_layers(monkeypatch, LLAMA, "2")
+        monkeypatch.setattr(LLAMA, "estimate_memory", estimate)
+        monkeypatch.setattr(cfg, "num_ctx", None)
+        monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: _MODEL)
+        return requests
+
+    @staticmethod
+    def _charged(requests: list) -> list[tuple[int, int]]:
+        return [(r.slots, r.mtp_layers) for r in requests]
+
+    def test_the_slot_fit_charges_nothing_above_one_slot(self, asked) -> None:
+        fit = planning_mod._fit_slots(
+            3,
+            WorkerRole.CHAT,
+            _MODEL,
+            4096,
+            mmproj_path=None,
+            unified=False,
+            budget=10**12,
+            engine=IK_LLAMA,
+        )
+        assert fit == 3
+        assert self._charged(asked) == [(3, 0)]
+
+    def test_the_slot_fit_that_steps_down_to_one_slot_charges_the_layers(self, asked) -> None:
+        fit = planning_mod._fit_slots(
+            3,
+            WorkerRole.CHAT,
+            _MODEL,
+            4096,
+            mmproj_path=None,
+            unified=False,
+            budget=0,
+            engine=IK_LLAMA,
+        )
+        assert fit == 1
+        assert self._charged(asked) == [(3, 0), (2, 0)]
+
+    def test_the_window_fit_sizes_one_slot_with_the_layers(self, monkeypatch, asked) -> None:
+        sized: list = []
+
+        def single(_path, *, slots, mtp_layers, **_k) -> int:
+            sized.append((slots, mtp_layers))
+            return 10**6
+
+        monkeypatch.setattr("lilbee.providers.fleet.ctx.fit_single_ctx", single)
+        planning_mod.fit_chat_ctx(
+            _MODEL, None, available_bytes=10**10, ctx_ceiling=8192, engine=IK_LLAMA
+        )
+        assert sized == [(1, 2)]
+
+    @pytest.mark.parametrize("slots,layers", [(1, 2), (3, 0)])
+    def test_the_host_estimate_charges_what_its_slot_count_runs(self, asked, slots, layers) -> None:
+        planning_mod._chat_host_estimate(_MODEL, 4096, slots, IK_LLAMA)
+        assert self._charged(asked) == [(slots, layers)]
+
+    @pytest.mark.parametrize("slots,layers", [(1, 2), (3, 0)])
+    def test_the_role_estimate_charges_what_its_slot_count_runs(self, asked, slots, layers) -> None:
+        planning_mod._estimate_role(WorkerRole.CHAT, "ref", engine=IK_LLAMA, slots=slots)
+        assert self._charged(asked) == [(slots, layers)]
+
+    @pytest.mark.parametrize("slots,layers", [(1, 2), (3, 0)])
+    def test_the_peak_estimate_charges_what_its_slot_count_runs(
+        self, monkeypatch, asked, slots, layers
+    ) -> None:
+        monkeypatch.setattr(planning_mod, "_placement_estimate_slots", lambda *_a, **_k: slots)
+        estimate = planning_mod._peak_estimator(
+            {WorkerRole.CHAT: "ref"}, {WorkerRole.CHAT: IK_LLAMA}
+        )
+        estimate(WorkerRole.CHAT, (1,), (0,))
+        assert self._charged(asked) == [(slots, layers)]
+
+    @pytest.mark.parametrize("slots,layers", [(1, 2), (3, 0)])
+    def test_the_split_objective_charges_what_its_slot_count_runs(
+        self, monkeypatch, asked, slots, layers
+    ) -> None:
+        sized: list = []
+
+        def split(_path, *, slots, mtp_layers, **_k) -> int:
+            sized.append((slots, mtp_layers))
+            return 4096
+
+        monkeypatch.setattr(planning_mod, "_SPLIT_CHAT_SLOTS", slots)
+        monkeypatch.setattr("lilbee.providers.fleet.ctx.fit_split_ctx", split)
+        fit, _target = planning_mod._chat_split_ctx_objective(
+            {WorkerRole.CHAT: "ref"}, {WorkerRole.CHAT: IK_LLAMA}
+        )
+        assert fit is not None
+        fit((1, 1), [10**10, 10**10])
+        assert sized == [(slots, layers)]
 
 
 class TestEveryLaunchEstimateChargesTheLayers:

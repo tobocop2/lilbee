@@ -1082,10 +1082,10 @@ def _slot_limited(engine: EngineAdapter, slots: int) -> bool:
 
 
 def _chosen_speculation(
-    role: WorkerRole, model_path: Path, engine: EngineAdapter, *, slots: int
+    role: WorkerRole, model_path: Path, engine: EngineAdapter
 ) -> SpecType | None:
-    """The one speculation type a chat launch of *slots* slots sends: MTP over n-gram, else none."""
-    if role is not WorkerRole.CHAT or not engine.spec_values or _slot_limited(engine, slots):
+    """The speculation type that config and the file ask for: MTP over n-gram, else none."""
+    if role is not WorkerRole.CHAT or not engine.spec_values:
         return None
     wanted: list[SpecType] = []
     if active_config().mtp_speculation and mtp_layer_count(engine.model_meta(model_path)) > 0:
@@ -1095,14 +1095,23 @@ def _chosen_speculation(
     return next((kind for kind in wanted if kind in engine.spec_values), None)
 
 
+def _speculation_at(
+    role: WorkerRole, model_path: Path, engine: EngineAdapter, *, slots: int
+) -> SpecType | None:
+    """The type a launch of *slots* slots sends: the chosen one, none above the engine's limit."""
+    if _slot_limited(engine, slots):
+        return None
+    return _chosen_speculation(role, model_path, engine)
+
+
 def _chat_speculation(
     role: WorkerRole, model_path: Path, engine: EngineAdapter, *, slots: int
 ) -> SpecType | None:
-    """:func:`_chosen_speculation`, logging once per plan a setting the choice leaves unused."""
-    chosen = _chosen_speculation(role, model_path, engine, slots=slots)
+    """:func:`_speculation_at`, logging once per plan a setting the choice leaves unused."""
+    chosen = _speculation_at(role, model_path, engine, slots=slots)
     if role is not WorkerRole.CHAT:
         return chosen
-    if chosen is None and _chosen_speculation(role, model_path, engine, slots=1) is not None:
+    if chosen is None and _chosen_speculation(role, model_path, engine) is not None:
         if _first_warning(_LaunchWarning.SPECULATION_SLOT_LIMIT, engine.name, slots):
             log.warning(
                 "%s drafts with %s server slot at most, and this launch has %d, "
@@ -1132,7 +1141,7 @@ def _role_mtp_layers(
     role: WorkerRole, model_path: Path, *, engine: EngineAdapter, slots: int
 ) -> int:
     """The MTP layers a launch of *role* at *slots* slots drafts with."""
-    if _chosen_speculation(role, model_path, engine, slots=slots) is SpecType.DRAFT_MTP:
+    if _speculation_at(role, model_path, engine, slots=slots) is SpecType.DRAFT_MTP:
         return mtp_layer_count(engine.model_meta(model_path))
     return 0
 
@@ -1144,13 +1153,13 @@ def launch_settings(
     model_path: Path,
     *,
     engine: EngineAdapter,
-    slots: int = 1,
 ) -> str:
-    """The settings a launch of *role* at *slots* parallel slots bakes in, as the text two
-    processes compare.
+    """The settings a launch of *role* bakes in, as the text two processes compare.
 
     Only what this role's launch asks for, resolved from config and the model's
-    metadata, never from a device probe. The text records the request: chat carries
+    metadata, never from a device probe, and never from the slot count. The text
+    records the request: chat names the speculation type that config and the file ask
+    for, and carries
     ``kv_cache_type`` whenever flash attention is not switched off, because whether
     the argv applies it depends on the probed backend. A cache type change under
     flash ``auto`` can restart a worker whose argv stays the same.
@@ -1176,7 +1185,7 @@ def launch_settings(
         "embed_window": _aux_role_ctx(role, model_path, meta) if role in _EMBED_ROLES else None,
         "model_file": model_path.resolve(),
     }
-    speculation = _chosen_speculation(role, model_path, engine, slots=slots)
+    speculation = _chosen_speculation(role, model_path, engine)
     if speculation is not None:
         values["speculation"] = speculation
     if role is WorkerRole.RERANK:
@@ -2917,9 +2926,7 @@ def _draft_launch(
         est_vram_by_device=_charge_by_device(chosen, plan.tensor_split, est_vram_bytes),
         est_unreported_bytes=_unreported_bytes(plan.role, mmproj),
         est_host_bytes=_chat_host_estimate(model_path, ctx, slots, engine) if fit_moves_chat else 0,
-        settings=launch_settings(
-            plan.role, rerank_mode, meta, model_path, engine=engine, slots=slots
-        ),
+        settings=launch_settings(plan.role, rerank_mode, meta, model_path, engine=engine),
         server_binary=str(binary),
         engine=str(engine.name),
         read_bytes_per_s=measured_read_rate(model_path),
