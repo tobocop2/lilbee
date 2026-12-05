@@ -170,7 +170,7 @@ uv run --no-sync python -m nuitka \
     --include-distribution-metadata=catalogue \
     --include-distribution-metadata=lancedb \
     --include-package-data=lilbee \
-    --include-data-files=src/lilbee/cli/launchers/hermes_probe.py=lilbee/cli/launchers/hermes_probe.py \
+    --include-data-files=src/lilbee/cli/launchers/probes/hermes_probe.py=lilbee/cli/launchers/probes/hermes_probe.py \
     --include-data-dir=plugins/lilbee/skills/lilbee-mcp=lilbee/skills/lilbee_mcp \
     --include-data-dir=packages/lilbee/plugin=lilbee/agent_plugin \
     "${CHILD_MODULE_FLAGS[@]}" \

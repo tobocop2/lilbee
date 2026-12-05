@@ -8,11 +8,13 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from lilbee.cli.launchers.hermes_probe import HTTP_MCP, MCP_REQUIREMENTS
+from lilbee.cli.launchers.probes.hermes_probe import HTTP_MCP, MCP_REQUIREMENTS
 
 # The probe module runs in hermes's interpreter; a missing Streamable-HTTP MCP
-# client is what produces "MCP Servers (0) connected".
-_PROBE = Path(__file__).with_name("hermes_probe.py")
+# client is what produces "MCP Servers (0) connected". Its folder holds no other
+# module, because the folder of a script is the first place that an import looks.
+# The run has no -I: that flag hides the user site, where a pip --user hermes keeps its client.
+_PROBE = Path(__file__).with_name("probes") / "hermes_probe.py"
 # hermes's own documented command (tools/mcp_tool.py); pins the mcp + starlette
 # versions hermes expects. Shown when we don't (or can't) auto-install.
 MCP_EXTRA_HINT = (
@@ -59,7 +61,7 @@ def has_http_mcp(interpreter: str) -> bool:
     try:
         return (
             subprocess.run(  # noqa: S603 - hermes's own resolved interpreter, fixed argv
-                [interpreter, "-I", str(_PROBE), HTTP_MCP],
+                [interpreter, str(_PROBE), HTTP_MCP],
                 capture_output=True,
                 check=False,
             ).returncode
@@ -73,7 +75,7 @@ def _mcp_extra_requirements(interpreter: str) -> list[str]:
     """hermes's pinned ``[mcp]`` extra requirements, or ``["mcp"]`` if unreadable."""
     try:
         result = subprocess.run(  # noqa: S603 - hermes's own resolved interpreter, fixed argv
-            [interpreter, "-I", str(_PROBE), MCP_REQUIREMENTS],
+            [interpreter, str(_PROBE), MCP_REQUIREMENTS],
             capture_output=True,
             text=True,
             encoding="utf-8",
