@@ -113,8 +113,9 @@ async def test_a_long_project_label_ends_in_an_ellipsis_instead_of_the_screen_ed
         assert row.endswith("…"), row
 
 
-async def test_at_80_columns_the_engine_pill_stays_whole_and_the_lilbee_path_gives_way(
-    _patch_chat_setup, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("width", [80, 100, 119, 120])
+async def test_the_engine_pill_stays_whole_and_the_lilbee_path_gives_way(
+    _patch_chat_setup, monkeypatch: pytest.MonkeyPatch, width: int
 ) -> None:
     from textual.widgets import Static
 
@@ -135,7 +136,7 @@ async def test_at_80_columns_the_engine_pill_stays_whole_and_the_lilbee_path_giv
     monkeypatch.setattr(engine_service, "roles", lambda *a, **k: views)
     label = "/home/someone/projects/a-long-project-folder"
     app = LilbeeApp()
-    async with app.run_test(size=(80, 24)) as pilot:
+    async with app.run_test(size=(width, 24)) as pilot:
         await await_chat(app, pilot)
         tabs = app.screen.query_one(ViewTabs)
         trailing = tabs.query_one("#view-tabs-trailing", Static)
@@ -152,7 +153,7 @@ async def test_at_80_columns_the_engine_pill_stays_whole_and_the_lilbee_path_giv
         assert max(tab.region.right for tab in tabs.query(ViewTab) if tab.display) <= (
             trailing.region.x
         )
-        assert trailing.region.right <= tabs.region.right <= 80
+        assert trailing.region.right <= tabs.region.right <= width
 
 
 async def test_a_tab_label_keeps_one_space_each_side_when_the_screen_is_narrow(
