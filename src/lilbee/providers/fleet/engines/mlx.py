@@ -83,20 +83,8 @@ _LLAMA_SERVER_SAMPLING: dict[str, float | int] = {
 }
 """llama-server's own sampling defaults, used for each key the model folder does not name."""
 
-_DEVICE_PROGRAM = (
-    "import json, mlx.core as mx\n"
-    "info = mx.device_info() if mx.metal.is_available() else {}\n"
-    "working_set = info.get('max_recommended_working_set_size')\n"
-    "answer = {'metal': working_set is not None}\n"
-    "if working_set is not None:\n"
-    "    answer['name'] = info['device_name']\n"
-    "    answer['working_set'] = working_set\n"
-    "print(json.dumps(answer))"
-)
-"""The program that the pack interpreter runs to print the GPU that the runtime uses, as JSON.
-
-The CPU device has no working set, and Metal can be available while the default device is
-the CPU. So the answer is Metal exactly when the default device reports a working set."""
+_LIST_DEVICES = "--list-devices"
+"""The flag that makes the server script print the GPU that the runtime uses, as JSON."""
 _DEVICE_TIMEOUT_S = 60.0
 _DEVICE_KILL_WAIT_S = 5.0
 _METAL_LABEL = "MTL"
@@ -112,14 +100,15 @@ def _device_error(reason: str) -> ProviderError:
 
 
 @functools.cache
-def _read_pack_device(interpreter: Path) -> str:
-    """The JSON that the pack interpreter prints for the GPU; read once for each pack.
+def _read_pack_device(pack: Path) -> str:
+    """The JSON that the pack's server script prints for its GPU; read once for each pack.
 
     The facts are fixed for the life of the process, and a failed read is not kept.
     """
+    interpreter = pack / "python" / "bin" / "python3"
     try:
         output, returncode = run_bounded(
-            [str(interpreter), "-I", "-c", _DEVICE_PROGRAM],
+            [str(interpreter), "-I", str(pack / _EMBED_SCRIPT), _LIST_DEVICES],
             timeout_s=_DEVICE_TIMEOUT_S,
             kill_wait_s=_DEVICE_KILL_WAIT_S,
             label=f"{interpreter.name} device read",
@@ -315,7 +304,7 @@ class MlxAdapter:
 
     def discover_devices(self, binary: Path) -> DeviceProbe:
         """The GPU that the pack's own runtime reports; its working set is the memory it may use."""
-        output = _read_pack_device(binary.parent.parent / "python" / "bin" / "python3")
+        output = _read_pack_device(binary.parent.parent)
         try:
             info = json.loads(output)
             if not info["metal"]:

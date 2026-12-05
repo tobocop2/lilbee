@@ -1,0 +1,95 @@
+"""The probe file that lilbee runs by path in hermes's interpreter."""
+
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from lilbee.cli.launchers import hermes_mcp, hermes_probe
+
+
+def _run_by_path(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", str(hermes_mcp._PROBE), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+def test_the_probe_file_is_the_module_that_the_tests_import() -> None:
+    assert hermes_mcp._PROBE == Path(hermes_probe.__file__)
+    assert hermes_mcp._PROBE.is_file()
+
+
+def test_the_http_client_probe_passes_in_an_interpreter_that_has_the_client() -> None:
+    done = _run_by_path(hermes_probe.HTTP_MCP)
+    assert (done.returncode, done.stderr) == (0, "")
+
+
+def test_the_http_client_probe_passes_in_process_when_the_client_imports() -> None:
+    assert hermes_probe.main([hermes_probe.HTTP_MCP]) == 0
+
+
+def test_the_http_client_probe_fails_when_the_client_is_missing() -> None:
+    with patch.object(hermes_probe.importlib, "import_module", side_effect=ImportError("none")):
+        assert hermes_probe.main([hermes_probe.HTTP_MCP]) == 1
+
+
+def test_the_requirements_probe_prints_an_empty_list_when_hermes_is_not_installed() -> None:
+    done = _run_by_path(hermes_probe.MCP_REQUIREMENTS)
+    assert (done.returncode, json.loads(done.stdout)) == (0, [])
+
+
+def test_the_requirements_probe_keeps_only_the_pins_of_the_mcp_extra(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    requirements = [
+        "httpx>=0.27",
+        "mcp==1.26.0; extra == 'mcp'",
+        "starlette==1.0.1 ; extra == 'mcp'",
+        "pytest>=8; extra == 'dev'",
+        "mcp-extras==1; extra == 'all'",
+    ]
+    with patch.object(importlib.metadata, "requires", return_value=requirements):
+        assert hermes_probe.main([hermes_probe.MCP_REQUIREMENTS]) == 0
+    assert json.loads(capsys.readouterr().out) == ["mcp==1.26.0", "starlette==1.0.1"]
+
+
+def test_the_requirements_probe_reads_a_package_without_requirements_as_empty() -> None:
+    with patch.object(importlib.metadata, "requires", return_value=None):
+        assert hermes_probe.mcp_requirements() == []
+
+
+def test_the_requirements_probe_reads_a_missing_package_as_empty() -> None:
+    missing = importlib.metadata.PackageNotFoundError("hermes-agent")
+    with patch.object(importlib.metadata, "requires", side_effect=missing):
+        assert hermes_probe.mcp_requirements() == []
+
+
+def test_an_unknown_probe_name_exits_with_usage(capsys: pytest.CaptureFixture[str]) -> None:
+    assert hermes_probe.main(["nope"]) == 2
+    assert "usage: hermes_probe.py" in capsys.readouterr().err
+
+
+def test_the_launcher_runs_the_probe_file_by_path_in_isolated_mode() -> None:
+    with patch.object(
+        hermes_mcp.subprocess, "run", return_value=SimpleNamespace(returncode=0)
+    ) as run:
+        hermes_mcp.has_http_mcp("/py")
+    assert run.call_args.args[0] == ["/py", "-I", str(hermes_mcp._PROBE), "http-mcp"]
+
+
+def test_the_launcher_reads_the_requirements_by_path_in_isolated_mode() -> None:
+    answer = SimpleNamespace(stdout="[]")
+    with patch.object(hermes_mcp.subprocess, "run", return_value=answer) as run:
+        hermes_mcp._mcp_extra_requirements("/py")
+    assert run.call_args.args[0] == ["/py", "-I", str(hermes_mcp._PROBE), "mcp-requirements"]

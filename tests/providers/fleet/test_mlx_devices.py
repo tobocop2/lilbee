@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,13 @@ from lilbee.providers.fleet.engines import mlx as mlx_module
 from lilbee.providers.fleet.engines.mlx import MLX
 from lilbee.providers.roles import EngineBackend
 
+_SERVER = (
+    Path(__file__).parents[3]
+    / "packaging"
+    / "engine-mlx"
+    / "lilbee_engine_mlx"
+    / "mlx_embed_server.py"
+)
 _WORKING_SET = 30150672384
 _ANSWER = json.dumps({"metal": True, "name": "Apple M3 Pro", "working_set": _WORKING_SET})
 
@@ -43,7 +51,12 @@ def test_the_gpu_comes_from_the_pack_interpreter_beside_the_launcher(
 ) -> None:
     calls = _answer(monkeypatch, _ANSWER)
     probe = MLX.discover_devices(_binary(tmp_path))
-    assert calls[0][:2] == [str(tmp_path / "pack" / "python" / "bin" / "python3"), "-I"]
+    assert calls[0] == [
+        str(tmp_path / "pack" / "python" / "bin" / "python3"),
+        "-I",
+        str(tmp_path / "pack" / "mlx_embed_server.py"),
+        "--list-devices",
+    ]
     (device,) = probe.devices
     assert (device.backend, device.index, device.name) == ("MTL", 0, "Apple M3 Pro")
     assert (device.total_bytes, device.free_bytes, device.unified) == (
@@ -137,7 +150,7 @@ def device_info():
 def _run_the_program_on_a_stub_mlx(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, available: bool, gpu_default: bool
 ) -> None:
-    """Run the real device program in a child interpreter that imports a stub ``mlx.core``.
+    """Run the real server script with ``--list-devices`` over a stub ``mlx.core``.
 
     ``gpu_default`` False stands for the CPU as the default device, which reports no working set
     even while ``available`` is True, as the real runtime does.
@@ -152,11 +165,14 @@ def _run_the_program_on_a_stub_mlx(
         ),
         encoding="utf-8",
     )
-    path_line = f"import sys; sys.path.insert(0, {str(tmp_path / 'stub')!r})\n"
+    script = tmp_path / "stub" / _SERVER.name
+    shutil.copy(_SERVER, script)
 
     def run_the_program(argv: list[str], **_kwargs: object) -> tuple[str, int]:
+        # The pack runs the script with -I; that mode drops the script folder from the path,
+        # which is where the stub mlx lives, so the stub run omits it and keeps the flag.
         done = subprocess.run(
-            [sys.executable, "-I", "-c", path_line + argv[-1]],
+            [sys.executable, str(script), argv[-1]],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -182,8 +198,12 @@ def test_the_real_program_reads_the_gpu_of_a_metal_host(
 
 @pytest.mark.parametrize(
     ("available", "gpu_default"),
-    [(False, False), (True, False)],
-    ids=["no-metal", "metal-with-the-cpu-as-default-device"],
+    [(False, False), (True, False), (False, True)],
+    ids=[
+        "no-metal",
+        "metal-with-the-cpu-as-default-device",
+        "metal-unavailable-though-the-device-reports-a-working-set",
+    ],
 )
 def test_the_real_program_answers_cpu_when_the_default_device_has_no_working_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, available: bool, gpu_default: bool

@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 from tools.qa.placement_matrix.cells import Cell
 from tools.qa.placement_matrix.oracles import Observation
+from tools.qa.placement_matrix.plan_cell import PLAN_MARKER
 
 
 @dataclass(frozen=True)
@@ -77,39 +78,7 @@ _FILLER = "The quick brown fox jumps over the lazy dog. "
 # A round has to occupy most of the window, or it is not evidence the window works.
 _MIN_WINDOW_FILL = 0.8
 
-_PLAN_SCRIPT = """
-import json, sys
-from lilbee.core.config import cfg
-cfg.chat_model = sys.argv[1]
-cfg.usable_vram_fraction = float(sys.argv[2])
-cfg.chat_n_ctx_target = int(sys.argv[3])
-if sys.argv[4] == "none":
-    cfg.embedding_model = "__absent__/__absent__.gguf"
-if sys.argv[5] != "none":
-    cfg.num_ctx = int(sys.argv[5])
-from lilbee.providers import engine_params
-from lilbee.providers.fleet import planning
-from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.roles import ROLE_REGISTRY
-plan = planning.plan_all_launches(engines=dict.fromkeys(ROLE_REGISTRY, LLAMA))
-chat = next((l for l in plan.launches if l.role.value == "chat"), None)
-devices = planning.resolve_devices(LLAMA.binary(), LLAMA)
-out = {
-    "refusal": next((v for k, v in plan.skipped_unusable_ctx.items() if k.value == "chat"), None),
-    "min_usable_ctx": engine_params.min_usable_chat_ctx(),
-    "total_free_bytes": sum(d.free_bytes for d in devices),
-    "device_count": len(devices),
-}
-if chat is not None:
-    out.update(
-        planned=True, ctx=chat.ctx, slots=chat.slots, argv=list(chat.argv),
-        env=chat.env_overrides, est_by_device=dict(chat.est_vram_by_device),
-        weights_bytes=chat.weights_bytes,
-    )
-else:
-    out["planned"] = False
-print("<<<PLAN>>>" + json.dumps(out))
-"""
+PLAN_CELL = Path(__file__).with_name("plan_cell.py")
 
 
 def _plan(cell: Cell, env: dict[str, str], *, force_ctx: int | None = None) -> PlanDecision:
@@ -117,8 +86,7 @@ def _plan(cell: Cell, env: dict[str, str], *, force_ctx: int | None = None) -> P
     result = subprocess.run(
         [
             sys.executable,
-            "-c",
-            _PLAN_SCRIPT,
+            str(PLAN_CELL),
             cell.model.ref,
             str(cell.usable_fraction),
             str(cell.ctx_target),
@@ -131,12 +99,12 @@ def _plan(cell: Cell, env: dict[str, str], *, force_ctx: int | None = None) -> P
         timeout=1800,
         check=False,
     )
-    marker = result.stdout.rfind("<<<PLAN>>>")
+    marker = result.stdout.rfind(PLAN_MARKER)
     if marker < 0:
         raise RuntimeError(
             f"planner produced no decision: {result.stdout[-2000:]}{result.stderr[-2000:]}"
         )
-    return PlanDecision.from_payload(json.loads(result.stdout[marker + len("<<<PLAN>>>") :]))
+    return PlanDecision.from_payload(json.loads(result.stdout[marker + len(PLAN_MARKER) :]))
 
 
 def _smi(field: str) -> list[str]:
