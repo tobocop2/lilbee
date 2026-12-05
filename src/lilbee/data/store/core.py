@@ -157,6 +157,20 @@ BATCH_LOCK_TIMEOUT = 120.0
 _READ_LOCK_TIMEOUT = 2.0
 # What makes a read-path index build skip rather than fail the query.
 _UPKEEP_SKIPPED = (LockTimeoutError, LockingUnsupportedError)
+# Small fragments a table gathers before an optimize pays for itself. One batched write adds one
+# fragment and two versions, so 10 fragments are the 20 modifications LanceDB advises to clear.
+_OPTIMIZE_MIN_SMALL_FRAGMENTS = 10
+
+
+def _optimize_when_due(table: LanceTable, *, force: bool = False) -> bool:
+    """Optimize *table* once enough small fragments piled up, or when *force*; say if it ran."""
+    # The binding returns plain dicts although it types them as dataclasses.
+    stats = cast("Mapping[str, Any]", table.stats())
+    small = stats["fragment_stats"]["num_small_fragments"]
+    if not force and small < _OPTIMIZE_MIN_SMALL_FRAGMENTS:
+        return False
+    prune_old_versions(table, keep_version=table.version)
+    return True
 
 
 def _drop_unsupported_far_rows(
@@ -2303,6 +2317,7 @@ class Store:
         window: 7 days). Work scales with recent deltas rather than total
         chunk count, so large corpora no longer pay the full
         ``create_index(config=FTS(), replace=True)`` rebuild cost on every sync.
+        The optimize runs once the table gathered 10 small fragments.
 
         ``blocking=False`` (the search path) marks an existing index ready
         without the lock and skips maintenance when another process holds it
@@ -2338,12 +2353,12 @@ class Store:
                 self._fts_ready = True
                 try:
                     # One optimize folds new rows into every index on the table.
-                    prune_old_versions(table, keep_version=table.version)
-                    log.debug("FTS index optimized on '%s'", CHUNKS_TABLE)
-                    if _index_registry(table, self._config.lancedb_dir) is None:
-                        # Suspected producer of an index without files; unconfirmed.
-                        self._repair_fts_registry(table)
-                        return
+                    if _optimize_when_due(table):
+                        log.debug("FTS index optimized on '%s'", CHUNKS_TABLE)
+                        if _index_registry(table, self._config.lancedb_dir) is None:
+                            # Suspected producer of an index without files; unconfirmed.
+                            self._repair_fts_registry(table)
+                            return
                 except Exception as exc:
                     if _is_fts_position_overflow(exc):
                         # Positional indexes overflow on optimize(); rebuild
@@ -2580,11 +2595,12 @@ class Store:
 
         Below ``cfg.ann_index_threshold`` (or when it is 0) the store keeps exact
         flat search, which is faster and exact for small vaults and is all a
-        laptop needs. Once an index exists, ``optimize()`` folds new rows in.
+        laptop needs. Once an index exists, ``optimize()`` folds new rows in once the
+        table gathered 10 small fragments, or at once with ``force=True``.
         Pass ``force=True`` to build regardless of the threshold (publish flow).
         An unusable index registry gets its FTS repair first, and a registered
         index whose files are gone is rebuilt instead of optimized. Returns
-        True when an index was created, refreshed, or rebuilt.
+        True when an index was created, refreshed, or rebuilt, False when none was.
         """
         with self._write_lock():
             table = self.open_table(CHUNKS_TABLE)
@@ -2598,15 +2614,20 @@ class Store:
             if _vector_index_dangling(table, indices, self._config.lancedb_dir):
                 return self._rebuild_dangling_vector_index(table)
             if _has_vector_index(indices):
-                prune_old_versions(table, keep_version=table.version)
-                log.debug("Vector index optimized on '%s'", CHUNKS_TABLE)
-                if _index_registry(table, self._config.lancedb_dir) is None:
-                    # Repair in the same step when the prune dropped FTS files.
-                    self._repair_fts_registry(table)
-                return True
+                return self._refresh_vector_index(table, force=force)
             if not force and not self._vector_index_due(table.count_rows()):
                 return False
             return self._build_vector_index(table)
+
+    def _refresh_vector_index(self, table: LanceTable, *, force: bool) -> bool:
+        """Optimize the chunks table when due; say if it ran. Caller holds the lock."""
+        if not _optimize_when_due(table, force=force):
+            return False
+        log.debug("Vector index optimized on '%s'", CHUNKS_TABLE)
+        if _index_registry(table, self._config.lancedb_dir) is None:
+            # Repair in the same step when the prune dropped FTS files.
+            self._repair_fts_registry(table)
+        return True
 
     def _rebuild_dangling_vector_index(self, table: LanceTable) -> bool:
         """Replace a registered vector index whose files are gone. Caller holds the lock."""
@@ -3932,13 +3953,13 @@ class Store:
         self._invalidate_source_cache()
 
     def optimize_sources(self) -> None:
-        """Compact the sources table; per-flush upserts otherwise accrete tiny versions."""
+        """Compact the sources table once its per-flush upserts piled up enough small fragments."""
         with self._write_lock():
             table = self.open_table(SOURCES_TABLE)
             if table is None:
                 return
             try:
-                prune_old_versions(table, keep_version=table.version)
+                _optimize_when_due(table)
             except Exception:
                 log.debug("Sources table optimize failed", exc_info=True)
 

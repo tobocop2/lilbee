@@ -1982,3 +1982,11 @@ def broken_crawlberg(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     availability.crawler_unavailable_reason.cache_clear()
     yield BROKEN_CRAWLBERG_REASON
     availability.crawler_unavailable_reason.cache_clear()
+
+
+@pytest.fixture
+def optimize_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every index pass optimize, as a table with many small fragments does."""
+    from lilbee.data.store import core
+
+    monkeypatch.setattr(core, "_OPTIMIZE_MIN_SMALL_FRAGMENTS", 0)

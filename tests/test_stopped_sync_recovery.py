@@ -76,6 +76,7 @@ async def test_a_sync_with_nothing_new_builds_no_index(store):
     assert build.call_count == 0
 
 
+@pytest.mark.usefixtures("optimize_due")
 async def test_a_file_indexed_after_the_pass_owes_the_indexes_again(store):
     _index(store, "a.md")
     await _pass(store, indexed_anything=True)
