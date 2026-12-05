@@ -294,6 +294,13 @@ def model_format(ref: str) -> ModelFormat:
         return ModelFormat.GGUF
 
 
+def without_format(ref: str) -> str:
+    """*ref* without a non-GGUF format qualifier: ``org/repo#mlx`` reads ``org/repo``."""
+    if model_format(ref) is ModelFormat.GGUF:
+        return ref
+    return parse_model_ref(ref).hf_repo
+
+
 def canonical_ref(ref: str) -> str:
     """The one string form of *ref*; a malformed qualifier reads as written.
 

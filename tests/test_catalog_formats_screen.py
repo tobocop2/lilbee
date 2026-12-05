@@ -15,12 +15,13 @@ from lilbee.app.engine_service import EngineOption
 from lilbee.catalog import query as _query
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.pull_fit import PullFit
+from lilbee.catalog.runnable import EngineOffer, EngineState
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
 from lilbee.cli.tui.widgets.catalog_detail import CatalogDetailDrawer
 from lilbee.cli.tui.widgets.format_picker import FormatPicker
-from lilbee.providers.fleet.engines import choice
+from lilbee.providers.fleet.engines import LLAMA, choice
 from lilbee.providers.fleet.engines.base import EngineName
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conformance.fake_adapter import BundledFakeAdapter
@@ -52,6 +53,13 @@ def safetensors_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(choice.ADAPTERS, EngineName.LLAMA, _SafetensorsEngine())  # type: ignore[arg-type]
 
 
+def _llama_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Offer llama.cpp alone, so a row of another format has no engine."""
+    monkeypatch.setattr(
+        _query, "default_offers", lambda: [EngineOffer(LLAMA, EngineState.INSTALLED)]
+    )
+
+
 def _row(repo: str, formats: frozenset[ModelFormat]) -> CatalogModel:
     return CatalogModel(
         hf_repo=repo,
@@ -71,6 +79,7 @@ def _screen_text(screen: CatalogScreen) -> str:
 
 
 def _hidden_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    _llama_only(monkeypatch)
     monkeypatch.setattr(_query, "get_picks", lambda **_: [])
     stub_hf_listing(
         monkeypatch,
@@ -301,6 +310,7 @@ async def test_detail_pane_lists_formats_only_when_there_is_a_choice(
 
 
 async def test_search_result_hides_count_in_the_same_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    _llama_only(monkeypatch)
     from lilbee.app.services import get_services
     from lilbee.catalog.models import HfPage
 

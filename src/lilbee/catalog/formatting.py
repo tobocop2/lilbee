@@ -6,11 +6,14 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 from lilbee.catalog.models import CatalogModel, CatalogResult
 from lilbee.catalog.refs import (
+    FORMAT_SEPARATOR,
     canonical_ref,
     hf_repo_from_ref,
     installed_keys,
     is_gguf_filename,
     is_native_gguf_shape,
+    model_format,
+    without_format,
 )
 from lilbee.catalog.types import ModelCompat, ModelFormat, ModelSource, ModelTask
 
@@ -87,8 +90,10 @@ def display_label_for_ref(ref: str) -> str:
     - Native HF ref (``<repo>/<file>.gguf``): cleaned repo name.
     - Provider-prefixed (``ollama/``, ``openai/`` ...): the part after the prefix.
     - Anything else: returned unchanged.
+
+    A format qualifier such as ``#mlx`` never shows: the engine pill names the engine.
     """
-    ref = canonical_ref(ref)
+    ref = without_format(canonical_ref(ref))
     if not ref:
         return ""
     if is_native_gguf_shape(ref):
@@ -112,7 +117,9 @@ def agent_model_id(ref: str) -> str:
     """
     if PurePosixPath(ref).is_absolute() or PureWindowsPath(ref).is_absolute():
         return ref
-    return display_label_for_ref(ref).replace(" ", "-")
+    fmt = model_format(ref)
+    qualifier = "" if fmt is ModelFormat.GGUF else f"{FORMAT_SEPARATOR}{fmt}"
+    return display_label_for_ref(ref).replace(" ", "-") + qualifier
 
 
 def extract_quant(filename: str) -> str:
