@@ -23,6 +23,7 @@ from textual.widget import Widget
 from textual.widgets import Footer, Input, Static, TabbedContent, TabPane
 from textual.worker import Worker, WorkerState
 
+from lilbee.app import engine_service
 from lilbee.app.services import get_services
 from lilbee.catalog import (
     CatalogModel,
@@ -367,6 +368,8 @@ class CatalogScreen(Screen[None]):
         self._families: list[ModelFamily] = []
         self._families_in_flight = True
         self._hf_models: list[CatalogModel] = []
+        # One read of the engines, taken by the worker that fetches a page of rows.
+        self._engine_reads: engine_service.EngineReads | None = None
         self._remote_models: list[RemoteModel] = []
         # Per-task pagination state. Each task tab tracks its own HF offset
         # and has-more flag so paginating in one tab (e.g. Chat) only fetches
@@ -955,6 +958,7 @@ class CatalogScreen(Screen[None]):
         )
         self._hf_has_more_by_task[task] = result.has_more
         self._hf_truncated_by_task[task] = result.truncated
+        self._engine_reads = engine_service.read_engines()
         self._note_hidden(result)
         existing_repos = {m.hf_repo for m in self._hf_models}
         return [m for m in result.models if not m.featured and m.hf_repo not in existing_repos]
@@ -1030,6 +1034,7 @@ class CatalogScreen(Screen[None]):
         )
         self._search_has_more = result.has_more
         self._search_truncated = result.truncated
+        self._engine_reads = engine_service.read_engines()
         self._note_hidden(result)
         return [m for m in result.models if not m.featured and m.hf_repo not in existing_repos]
 
@@ -1074,7 +1079,11 @@ class CatalogScreen(Screen[None]):
             return
         new_rows = self._sort_rows(
             [
-                catalog_to_row(m, installed=self._is_installed(m.ref, m.hf_repo, m.gguf_filename))
+                catalog_to_row(
+                    m,
+                    installed=self._is_installed(m.ref, m.hf_repo, m.gguf_filename),
+                    reads=self._engine_reads,
+                )
                 for m in new_models
             ]
         )
@@ -1269,7 +1278,7 @@ class CatalogScreen(Screen[None]):
         rows: list[LocalCatalogRow] = []
         for m in self._hf_models:
             installed = self._is_installed(m.ref, repo=m.hf_repo, filename=m.gguf_filename)
-            rows.append(catalog_to_row(m, installed))
+            rows.append(catalog_to_row(m, installed, self._engine_reads))
         self._stamp_fit(rows)
         self._hf_rows_cache = _RowCacheEntry(key=key, rows=rows)
         return rows

@@ -658,12 +658,20 @@ class FormatEngine:
 
 
 def format_engine(
-    ref: str, reads: EngineReads | None = None
+    ref: str, reads: EngineReads | None = None, role: WorkerRole | None = None
 ) -> tuple[str | None, EngineOption | None]:
-    """The engine that runs *ref*, and the option to install when that engine is missing."""
+    """The engine that runs *ref*, and the option to install when that engine is missing.
+
+    With *role*, only an engine that serves the role counts.
+    """
     auto, *options = engine_options(ref, reads)
-    if auto.auto_now is not None:
-        return auto.auto_now, None
+    auto_now = auto.auto_now
+    if role is not None:
+        serving = choice.serving_engines(model_format(ref), role)
+        options = [o for o in options if o.name in serving]
+        auto_now = auto_now if auto_now in serving else None
+    if auto_now is not None:
+        return auto_now, None
     pick = next((o for o in options if o.installed), options[0] if options else None)
     if pick is None:
         return None, None
