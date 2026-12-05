@@ -448,7 +448,9 @@ class FleetBody(MountWhenAttached, Widget):
         self._build_editor()
         self._refresh_title(dirty=False)
         self._update_fleet_panel(view)
-        self.query_one("#placement-backend", Static).update(msg.backend_line(view.engine_backend))
+        self.query_one("#placement-backend", Static).update(
+            msg.backend_line(view.engine_backend, view.unanswered_engine)
+        )
         self._render_skipped(view)
         if view.swap_classes:
             self.notify(swap_summary(view.swap_classes), severity="information")
@@ -500,7 +502,7 @@ class FleetBody(MountWhenAttached, Widget):
         """
         container = self.query_one(_EDITOR_ID, Vertical)
         container.remove_children()
-        if len(self._device_indices) <= 1:
+        if len(self._device_indices) == 1:
             container.mount(Label(msg.FLEET_SINGLE_GPU_NOTE, classes="single-gpu-note"))
         devices = self._page_devices()
         widgets: list[Horizontal] = [self._gpu_header_row(devices)]

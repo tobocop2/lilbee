@@ -1978,10 +1978,13 @@ async def test_a_clear_the_planner_cannot_read_names_the_models_still_running(mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("backend", "expected"),
-    [("cpu", "Engine backend: cpu"), ("unknown", "lilbee engine install")],
+    ("backend", "unanswered", "expected"),
+    [
+        ("cpu", "", "Engine backend: cpu"),
+        ("unknown", "llama.cpp", "The device probe of llama.cpp did not answer"),
+    ],
 )
-async def test_the_fleet_names_the_engine_backend(monkeypatch, backend, expected):
+async def test_the_fleet_names_the_engine_backend(monkeypatch, backend, unanswered, expected):
     """A CPU host and a probe that never answered no longer draw the same empty table."""
     from dataclasses import replace
 
@@ -1990,7 +1993,12 @@ async def test_the_fleet_names_the_engine_backend(monkeypatch, backend, expected
     from lilbee.cli.tui.widgets import fleet_body as fbm
     from lilbee.providers.roles import EngineBackend
 
-    view = replace(_make_view(), gpus=(), engine_backend=EngineBackend(backend))
+    view = replace(
+        _make_view(),
+        gpus=(),
+        engine_backend=EngineBackend(backend),
+        unanswered_engine=unanswered,
+    )
     monkeypatch.setattr(fbm, "get_placement", lambda: view)
 
     app = FleetTestApp()
@@ -2000,3 +2008,4 @@ async def test_the_fleet_names_the_engine_backend(monkeypatch, backend, expected
         await pilot.pause()
         line = app.screen.query_one("#placement-backend", Static)
         assert expected in str(line.render())
+        assert len(app.screen.query(".single-gpu-note")) == 0

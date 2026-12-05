@@ -645,3 +645,31 @@ async def test_single_gpu_keeps_the_grid_for_the_cpu_choice(monkeypatch) -> None
         assert body.query_one("#placement-commands").display is True
         note = body.query_one(".single-gpu-note", Label)
         assert "One graphics card" in str(note.render())
+
+
+async def test_the_single_card_note_wraps_inside_a_narrow_panel(monkeypatch) -> None:
+    """At 50 columns the note takes more than one line and ends inside its parent."""
+    from textual.widgets import Label
+
+    import lilbee.cli.tui.widgets.fleet_body as fbm
+    import lilbee.cli.tui.widgets.gpu_fleet_panel as gfp
+    from lilbee.app.placement import GpuInfo, PlacementView
+
+    GIB = 1024**3
+    view = PlacementView(
+        gpus=(GpuInfo(0, "CUDA", "CUDA0", "NVIDIA A40", 44 * GIB, 44 * GIB),),
+        roles=(),
+        manual=False,
+        unplaceable=(),
+        spec_json=None,
+    )
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+    monkeypatch.setattr(gfp, "probe_gpu_stats", lambda devices: {})
+    app = _DrawerApp()
+    async with app.run_test(size=(50, 40)) as pilot:
+        await pilot.press("ctrl+g")
+        await pilot.pause()
+        note = app.query_one(fbm.FleetBody).query_one(".single-gpu-note", Label)
+        assert note.size.height > 1
+        assert note.parent is not None
+        assert note.region.right <= note.parent.region.right

@@ -6,7 +6,10 @@ embed and rerank: one process for each role, chosen by ``--task``.
 
 from __future__ import annotations
 
+import functools
+import json
 import re
+import subprocess
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -17,7 +20,7 @@ from lilbee.catalog.refs import model_format, parse_model_ref
 from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
-from lilbee.providers.fleet.devices import DeviceProbe
+from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
@@ -32,9 +35,10 @@ from lilbee.providers.fleet.host_caps import HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
 from lilbee.providers.fleet.model_memory import estimate_memory
+from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.folder_embed_width import read_folder_config, read_generation_config
 from lilbee.providers.model_ref import routes_to_native_model
-from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
+from lilbee.providers.roles import EngineBackend, RerankMode, RoleTarget, WorkerRole
 
 _VERSION = "0.32.2"
 _TOOL = "mlx-lm-server"
@@ -88,6 +92,47 @@ _LLAMA_SERVER_SAMPLING: dict[str, float | int] = {
     "min_p": 0.05,
 }
 """llama-server's own sampling defaults, used for each key the model folder does not name."""
+
+_DEVICE_PROGRAM = (
+    "import json, mlx.core as mx\n"
+    "info = mx.device_info()\n"
+    "print(json.dumps({'metal': mx.metal.is_available(), 'name': info['device_name'],"
+    " 'working_set': info['max_recommended_working_set_size']}))"
+)
+"""The program that the pack interpreter runs to print the GPU that the runtime uses, as JSON."""
+_DEVICE_TIMEOUT_S = 60.0
+_DEVICE_KILL_WAIT_S = 5.0
+_METAL_LABEL = "MTL"
+
+
+def _device_error(reason: str) -> ProviderError:
+    """The error for a device read that did not answer, naming the engine and the repair."""
+    return ProviderError(
+        f"The mlx engine did not report its GPU ({reason}). "
+        "Run `lilbee engine list`. Then run `lilbee engine install` to repair the engine.",
+        kind=ProviderErrorKind.SERVER,
+    )
+
+
+@functools.cache
+def _read_pack_device(interpreter: Path) -> str:
+    """The JSON that the pack interpreter prints for the GPU; read once for each pack.
+
+    The facts are fixed for the life of the process, and a failed read is not kept.
+    """
+    try:
+        output, returncode = run_bounded(
+            [str(interpreter), "-I", "-c", _DEVICE_PROGRAM],
+            timeout_s=_DEVICE_TIMEOUT_S,
+            kill_wait_s=_DEVICE_KILL_WAIT_S,
+            label=f"{interpreter.name} device read",
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _device_error(str(exc)) from exc
+    if returncode != 0:
+        raise _device_error(f"exit {returncode}")
+    return output
+
 
 _PROFILE = RequestProfile(
     embed_fields={},
@@ -295,7 +340,19 @@ class MlxAdapter:
         ]
 
     def discover_devices(self, binary: Path) -> DeviceProbe:
-        return DeviceProbe(devices=[], output="", has_listing=False)
+        """The GPU that the pack's own runtime reports; its working set is the memory it may use."""
+        output = _read_pack_device(binary.parent.parent / "python" / "bin" / "python3")
+        try:
+            info = json.loads(output)
+            metal = bool(info["metal"])
+            name = str(info["name"])
+            working_set = int(info["working_set"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise _device_error(f"unreadable answer {output.strip()[:200]!r}") from exc
+        if not metal:
+            return DeviceProbe([], output, spoke_protocol=True, backend=EngineBackend.CPU)
+        device = FleetDevice(_METAL_LABEL, 0, name, working_set, working_set, unified=True)
+        return DeviceProbe([device], output, spoke_protocol=True, backend=EngineBackend.METAL)
 
     def device_targets(self, binary: Path) -> frozenset[RoleTarget]:
         return frozenset({RoleTarget.GPU})

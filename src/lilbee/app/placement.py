@@ -165,6 +165,8 @@ class PlacementView:
     # it off ``gpus``: an empty device list is a CPU host and a failed probe
     # alike, and only UNKNOWN says which one this is.
     engine_backend: EngineBackend = EngineBackend.UNKNOWN
+    # The engine whose device probe did not answer; empty when it answered or has no listing.
+    unanswered_engine: str = ""
     # Why the saved spec is not in use here, in words a user can act on: refused by
     # the planner, or waiting for an engine or a model. The spec itself is in
     # ``rejected_spec_json`` so it can be corrected.
@@ -273,6 +275,7 @@ def _view(
         swap_classes=resolved.swap_classes,
         rejected_spec_json=rejected_spec_json,
         engine_backend=resolved.engine_backend,
+        unanswered_engine=resolved.unanswered_engine,
         refusal=" ".join(
             filter(
                 None,
