@@ -90,7 +90,7 @@ An engine that is not bundled needs a pack. These packs are published:
 | `mlx` | macOS 14 on Apple Silicon (Metal) |
 | `ovms` | Linux x86_64 and Windows x86_64 (OpenVINO: CPU, Intel GPU, Intel NPU) |
 
-The `openvino` engine installs the OpenVINO pack of llama.cpp.
+The `openvino` engine installs the OpenVINO pack of llama.cpp. Its Intel NPU target is experimental, not verified on NPU hardware.
 
 No pack of `lemonade` is published yet, so that engine
 refuses to install and prints the no-pack text. A computer with no pack for its
@@ -224,6 +224,7 @@ OpenVINO Model Server (`ovms`) has a pack for Linux x86_64 and for Windows x86_6
 to install it. lilbee uses an installed pack before the `ovms` on `PATH`.
 The pack holds the 2026.4.1 server with its libraries and its NPU plugin. It needs glibc 2.35 or newer and these system
 libraries: libcurl, libxml2, OpenSSL 3, libuuid, zlib and, for the NPU, the Level Zero loader.
+The Intel NPU target of `ovms` is experimental, not verified on NPU hardware.
 Ubuntu 22.04 and 24.04 have them. The Windows pack holds the Microsoft Visual C++ runtime files
 that the server needs. It has no video library.
 

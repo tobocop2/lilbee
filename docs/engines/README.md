@@ -25,7 +25,7 @@ These pages explain the engines:
 | `tei` | `safetensors` | embed, rerank | Linux x86_64: CPU, and NVIDIA (CUDA); macOS on Apple Silicon: Metal | pack | no, opt-in | It serves embed and rerank from `safetensors` models. Recorded runs cover the CPU and NVIDIA cards from a T4 to a B200. The NVIDIA GPU (sm120) and the Apple GPU are not recorded. |
 | `mlx` | `mlx` | chat, embed, rerank | Apple Silicon, macOS 14 or newer | pack | yes, for `mlx` models on Apple Silicon | It is native on Apple Silicon. It is the default there for `mlx` models when installed, and GGUF models stay on llama.cpp. Recorded runs cover an Apple M3 Pro and macOS 15. |
 | `openvino` | `gguf` | chat | Linux x86_64 with an Intel GPU or an Intel NPU | pack | no, opt-in | It runs GGUF chat on an Intel GPU or an Intel NPU. Recorded runs are one chat request on the Intel CPU and one on the Intel integrated graphics. The Intel Arc graphics and the Intel NPU are not recorded. |
-| `ovms` | `openvino` | chat, embed, rerank, vision | Linux x86_64 and Windows x86_64: CPU, Intel GPU, Intel NPU | pack | no, opt-in | It is the one engine that offers embed and rerank on the Intel NPU. The recorded run covers all four roles on the Intel CPU. The Intel integrated graphics, the Intel Arc graphics and the Intel NPU are not recorded. |
+| `ovms` | `openvino` | chat, embed, rerank, vision | Linux x86_64 and Windows x86_64: CPU, Intel GPU, Intel NPU | pack | no, opt-in | It is the one engine that offers embed and rerank on the Intel NPU. The recorded run covers all four roles on the Intel CPU on Linux. The Intel integrated graphics, the Intel Arc graphics and the Intel NPU are not recorded. On Windows, the Intel CPU on Windows, the Intel integrated graphics on Windows, the Intel Arc graphics on Windows and the Intel NPU on Windows are not recorded. |
 | `lemonade` | `xdna` | chat, embed | AMD XDNA2 NPU, Linux or Windows x86_64 | you install it | no, opt-in | It runs chat and embed on an AMD XDNA2 NPU. The AMD XDNA2 NPU is not recorded, because no machine has run it. |
 
 The recorded results check the output of an engine, not its speed. The table makes no
@@ -100,6 +100,7 @@ with one slot and a context of at most 512 tokens. OpenVINO serves embed or rera
 when you choose it for that role and its answers match llama.cpp on the same model file.
 lilbee checks this with fixed texts before it serves the role. If the answers differ, lilbee
 refuses the role, keeps your stored choice, and tells you to choose llama.cpp for the role.
+The Intel NPU target of OpenVINO is experimental, not verified on NPU hardware.
 `auto` never picks OpenVINO. The OpenVINO pack carries the
 OpenVINO runtime, but not the Intel GPU compute runtime or the Intel NPU driver.
 Install those from your distribution or from Intel. The OpenVINO runtime in the pack
@@ -110,7 +111,8 @@ OpenVINO Model Server (`ovms`) serves chat, embed and rerank of OpenVINO IR mode
 (`org/repo#openvino`) on the CPU, an Intel GPU or an Intel NPU. It is the one engine
 that offers embed and rerank on the Intel NPU. lilbee offers the NPU target only on a
 computer with an Intel NPU. lilbee has a recorded run of OpenVINO Model Server on an
-Intel CPU, and none on an Intel GPU or an Intel NPU. To install it, run `lilbee engine install ovms`. See [Install an
+Intel CPU, and none on an Intel GPU or an Intel NPU. The Intel NPU target of OpenVINO Model Server is experimental,
+not verified on NPU hardware. To install it, run `lilbee engine install ovms`. See [Install an
 engine](install.md#install-an-engine).
 
 Lemonade serves chat and embed models on an AMD XDNA2 NPU, through its `flm` recipe. It
