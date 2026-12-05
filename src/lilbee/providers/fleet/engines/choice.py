@@ -35,6 +35,7 @@ from lilbee.providers.fleet.engines.base import (
     EngineName,
     RoleFormatChecked,
     UserInstalled,
+    gates,
 )
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
 from lilbee.providers.fleet.engines.proof import is_proven
@@ -352,7 +353,10 @@ def choose_engine(
         return _by_default(fmt, host, installed, role, of_model)
     name, kind = request
     loads = name in engines_loading(fmt, installed)
-    serves = _accepts(name, role, fmt)
+    # A gated role is served only for a choice made for that role; a preference skips it.
+    serves = _accepts(name, role, fmt) or (
+        kind is NoticeKind.OVERRIDE_UNUSABLE and role is not None and gates(name, role)
+    )
     answer = host_answer(name, host) if loads and serves else PASS
     if loads and serves and answer.ok:
         return EngineChoice(EngineName(name), None, None)

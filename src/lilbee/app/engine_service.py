@@ -32,6 +32,7 @@ from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import ProviderError
+from lilbee.providers.engine_params import resolve_model_path
 from lilbee.providers.fleet.binary import llama_server_ready
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
 from lilbee.providers.fleet.engine_store import (
@@ -54,8 +55,8 @@ from lilbee.providers.fleet.engine_store import (
     fetch_frozen,
     launch_uses_engine,
 )
-from lilbee.providers.fleet.engines import choice
-from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName, UserInstalled
+from lilbee.providers.fleet.engines import canary, choice
+from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName, UserInstalled, gates
 from lilbee.providers.fleet.engines.choice import (
     AUTO,
     LIST_HINT,
@@ -66,8 +67,9 @@ from lilbee.providers.fleet.engines.choice import (
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
 from lilbee.providers.fleet.engines.llama import LLAMA, pack_backend
 from lilbee.providers.fleet.engines.proof import experimental_clause, experimental_devices
+from lilbee.providers.fleet.placement_spec import PlacementSpec
 from lilbee.providers.fleet.router_install import ROUTER_REFUSALS, install_router
-from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole, unserved_role_message
+from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, WorkerRole, unserved_role_message
 from lilbee.retrieval.canary_probe import embedder_trigger
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
@@ -1041,13 +1043,35 @@ def use_for_role(
 def _require_serves(name: EngineName, role: WorkerRole, model: str) -> None:
     adapter = choice.ADAPTERS.get(name)
     if adapter is not None and role not in adapter.served_roles:
-        raise EngineRefusedError(unserved_role_message(name, role, adapter.served_roles))
+        if not gates(name, role):
+            raise EngineRefusedError(unserved_role_message(name, role, adapter.served_roles))
+        _require_canary(adapter, role, model)
     fmt = model_format(model)
     if choice.refuses_format_for_role(name, role, fmt):
         raise EngineRefusedError(
             f"Engine {name} cannot load the {fmt} format of {model} for {role}. "
             f"Choose an engine that loads {fmt} for {role}."
         )
+
+
+def _require_canary(adapter: EngineAdapter, role: WorkerRole, model: str) -> None:
+    """Refuse *role* on a gated engine unless its canary passes on the file of *model*."""
+    services = peek_services()
+    registry = services.registry if services is not None else ModelRegistry(cfg.models_dir)
+    try:
+        path = resolve_model_path(model, registry)
+    except ProviderError:
+        path = Path(model)
+    try:
+        canary.require_pass(adapter, role, path, _placed_target(role))
+    except ProviderError as exc:
+        raise EngineRefusedError(str(exc)) from exc
+
+
+def _placed_target(role: WorkerRole) -> RoleTarget:
+    """The device kind the placement names for *role*; the CPU when it names none."""
+    entry = PlacementSpec.from_json(cfg.placement).roles.get(role) if cfg.placement else None
+    return RoleTarget.CPU if entry is None else entry.device_target
 
 
 def use(model: str, name: str, confirmed: bool = False) -> str:

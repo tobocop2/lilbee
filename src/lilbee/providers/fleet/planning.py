@@ -43,12 +43,14 @@ from lilbee.providers.fleet.devices import (
     host_lacks_nvlink,
     visible_env,
 )
-from lilbee.providers.fleet.engines import EngineAdapter, LaunchRequest
+from lilbee.providers.fleet.engines import EngineAdapter, LaunchRequest, canary
 from lilbee.providers.fleet.engines.base import (
     EngineName,
     SplitChecked,
     engine_label,
+    gates,
     role_meta,
+    serves,
 )
 from lilbee.providers.fleet.engines.choice import install_any_advice
 from lilbee.providers.fleet.engines.ik_llama import VERSION as IK_LLAMA_VERSION
@@ -2594,6 +2596,32 @@ def _launch_for(
         engine=engine,
     )
     return _finished_launch(draft, _host_cache_bounds([draft], model_cache.host_memory_budget())[0])
+
+
+def _without_failed_canaries(
+    placement: Placement,
+    model_refs: Mapping[WorkerRole, str],
+    engines: Mapping[WorkerRole, EngineAdapter],
+) -> tuple[Placement, dict[WorkerRole, str]]:
+    """*placement* without the roles whose gated engine fails its canary, and each refusal text.
+
+    The canary starts engine servers, so only a launch calls this; a placement view does not.
+    """
+    refused: dict[WorkerRole, str] = {}
+    for inst in placement.instances:
+        if inst.role in refused or not gates(engines[inst.role].name, inst.role):
+            continue
+        try:
+            canary.require_pass(
+                engines[inst.role],
+                inst.role,
+                engine_params.resolve_model_path(model_refs[inst.role]),
+                inst.target,
+            )
+        except ProviderError as exc:
+            refused[inst.role] = str(exc)
+    kept = tuple(inst for inst in placement.instances if inst.role not in refused)
+    return replace(placement, instances=kept), refused
 
 
 def _draft_launch(
@@ -5371,6 +5399,7 @@ def _planned_launches(
             log.warning(
                 "%s", unknown_size_text(f"the {inp.role.value} model {model_refs[inp.role]}")
             )
+    placement, canary_refused = _without_failed_canaries(placement, model_refs, engines)
     launches, unlaunched = _launches_and_refusals(
         placement,
         inputs,
@@ -5382,6 +5411,7 @@ def _planned_launches(
         capacity=capacity,
         clean_box=clean_box,
     )
+    unlaunched = {**canary_refused, **unlaunched}
     for reason in unlaunched.values():
         log.warning(reason)
     return FleetPlan(
@@ -5528,7 +5558,7 @@ def _launched_roles(engines: Mapping[WorkerRole, EngineAdapter]) -> tuple[Worker
     return tuple(
         role
         for role in ROLE_REGISTRY
-        if (role not in engines or role in engines[role].served_roles)
+        if (role not in engines or serves(engines[role], role))
         and (role is not WorkerRole.VISION or vision_role_wanted(str(active_config().vision_model)))
     )
 

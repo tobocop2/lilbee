@@ -397,6 +397,22 @@ def role_meta(engine: EngineAdapter, role: WorkerRole, path: Path) -> dict[str, 
     return engine.model_meta(path)
 
 
+GATED_ROLES: Mapping[str, frozenset[WorkerRole]] = {
+    EngineName.OPENVINO: frozenset({WorkerRole.EMBED, WorkerRole.RERANK}),
+}
+"""The roles that an engine serves only after the canary passes, beside its served roles."""
+
+
+def gates(name: str, role: WorkerRole) -> bool:
+    """True when engine *name* serves *role* only after the canary passes."""
+    return role in GATED_ROLES.get(name, frozenset())
+
+
+def serves(adapter: EngineAdapter, role: WorkerRole) -> bool:
+    """True when *adapter* serves *role* outright or through the canary."""
+    return role in adapter.served_roles or gates(adapter.name, role)
+
+
 def runs_on_one_card(engine: EngineAdapter) -> bool:
     """Whether *engine* places a model on one card and never splits it over several.
 
