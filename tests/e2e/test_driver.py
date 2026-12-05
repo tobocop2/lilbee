@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import socket
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 
 from tests.e2e import driver
+from tests.e2e.cells import expand
 from tests.e2e.driver import (
     TUI_ENV_KEYS,
     Cli,
@@ -161,6 +163,15 @@ def test_the_tui_wait_fails_with_the_screen_when_the_text_never_shows(tmp_path: 
             tui.wait_for("absent", 1)
     finally:
         tui.quit()
+
+
+@needs_tmux
+def test_a_wait_text_that_was_already_on_the_screen_does_not_end_the_wait(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(CAT))
+    shown = Step(kind=StepKind.TUI, keys=("literal:done", "Enter"), wait_for="done", timeout=10)
+    again = Step(kind=StepKind.TUI, keys=("literal:other",), wait_for="done", timeout=2)
+    with pytest.raises(StepFailure, match="'done' is not on the screen after 2 s"):
+        run_scenario(_scenario(shown, again), install, tmp_path)
 
 
 def test_the_cli_environment_drops_no_color(
@@ -388,6 +399,27 @@ def test_a_setup_that_names_a_missing_fixture_or_corpus_file_is_refused(tmp_path
         apply_setup(Setup(files=("gone.pdf",)), tmp_path, tmp_path, tmp_path)
 
 
+def test_a_cell_whose_setup_fails_still_writes_its_cell_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
+    cell = next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
+    corpus_path = [p for p in expand(cell) if p.name == "sync-answer"]
+    monkeypatch.setattr(driver, "expand", lambda scenario: tuple(corpus_path))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    install = Install(Target.SOURCE, Path(CAT))
+    with pytest.raises(StepFailure, match="the corpus file 'lighthouse-log.pdf' is not in"):
+        run_scenario(cell, install, tmp_path / "out", corpus=empty)
+    document = json.loads(
+        (tmp_path / "out" / cell.id.replace(":", "_") / "cell.json").read_text(encoding="utf-8")
+    )
+    assert document["head"] == "abc"
+    assert document["version"] == ""
+    assert document["paths"]["sync-answer"] == "fail"
+    assert "the corpus file" in document["failures"]["sync-answer"]
+
+
 def test_a_scenario_run_applies_its_setup_to_the_data_folder_the_command_sees(
     tmp_path: Path,
 ) -> None:
@@ -537,10 +569,22 @@ def test_stopping_a_server_that_never_started_does_nothing(tmp_path: Path) -> No
 def test_the_head_comes_from_the_environment_or_from_the_checkout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    install = Install(Target.SOURCE, Path(CAT))
     monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
-    assert head_ref() == "abc"
+    assert head_ref(install) == "abc"
     monkeypatch.delenv("LILBEE_E2E_HEAD")
-    assert re.fullmatch(r"[0-9a-f]{40}", head_ref())
+    assert re.fullmatch(r"[0-9a-f]{40}", head_ref(install))
     monkeypatch.setattr(driver, "HERE", tmp_path)
     with pytest.raises(StepFailure, match="set LILBEE_E2E_HEAD"):
-        head_ref()
+        head_ref(install)
+
+
+def test_a_frozen_build_names_its_head_in_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frozen = Install(Target.FROZEN, Path(CAT))
+    monkeypatch.delenv("LILBEE_E2E_HEAD", raising=False)
+    with pytest.raises(StepFailure, match="a frozen build does not name its commit"):
+        head_ref(frozen)
+    monkeypatch.setenv("LILBEE_E2E_HEAD", "def")
+    assert head_ref(frozen) == "def"

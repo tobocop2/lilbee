@@ -1,4 +1,7 @@
-"""Builds an executable that stands in for lilbee, for the tests of the driver and the cells."""
+"""Builds an executable that stands in for lilbee, for the tests of the driver and the cells.
+
+It shares no constant with cells.py: its texts, rows and refs are its own.
+"""
 
 from __future__ import annotations
 
@@ -8,16 +11,34 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from tests.e2e.cells import CORPUS, ENGINE_PICKER_ORDER
+from lilbee.app import engine_service
 from tests.e2e.driver import Install, Target
 from tests.e2e.scenarios import Scenario
 
 FAKE = Path(__file__).parent / "fake_lilbee.py"
 KEYWORDS = {
-    CORPUS[0].name: ["marlowe"],
-    CORPUS[1].name: ["pellam"],
-    CORPUS[2].name: ["heron"],
+    "lighthouse-log.pdf": ["marlowe"],
+    "orchard-ledger.docx": ["pellam"],
+    "heron-sign.png": ["heron"],
 }
+DEVICE_ROWS = {
+    "cpu": "(no GPUs detected)",
+    "cuda": "CUDA0",
+    "metal": "MTL0",
+    "vulkan": "Vulkan0",
+}
+# The format qualifier that a ref needs for an engine that loads no GGUF file.
+QUALIFIERS = {"mlx": "#mlx", "ovms": "#openvino"}
+
+
+def _ref(engine: str, repo: str) -> str:
+    return repo + QUALIFIERS.get(engine, "")
+
+
+def _picker_rows(scenario: Scenario) -> list[str]:
+    """The engine names the picker lists for the chat model, from the product's own listing."""
+    ref = _ref(scenario.engines["chat"], scenario.models["chat"])
+    return [o.name for o in engine_service.engine_options(ref) if o.name != "auto"]
 
 
 def fake_install(folder: Path, scenario: Scenario | None = None, **extra: Any) -> Install:
@@ -25,12 +46,13 @@ def fake_install(folder: Path, scenario: Scenario | None = None, **extra: Any) -
 
     `extra` adds keys to the sidecar; `ignore_choices` makes the fake ignore engine choices.
     """
-    panel = scenario.expect.get("panel", []) if scenario else []
     sidecar = {
-        "devices": {row["role"]: row["device"] for row in panel},
-        "models": list(scenario.models.values()) if scenario else [],
+        "device_row": DEVICE_ROWS.get(scenario.device or "", "") if scenario else "",
+        "models": [_ref(scenario.engines[r], m) for r, m in scenario.models.items()]
+        if scenario
+        else [],
         "keywords": KEYWORDS,
-        "picker_order": list(ENGINE_PICKER_ORDER),
+        "picker_order": _picker_rows(scenario) if scenario else [],
         **extra,
     }
     sidecar_file = folder / "sidecar.json"

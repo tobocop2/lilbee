@@ -221,11 +221,11 @@ class Tui:
             last = current
         raise StepFailure(f"the screen did not settle within {timeout:g} s:\n{last}")
 
-    def wait_for(self, text: str, timeout: float) -> str:
-        """The settled screen once it holds `text`."""
+    def wait_for(self, text: str, timeout: float, seen: int = 0) -> str:
+        """The settled screen once `text` shows more than `seen` times."""
         deadline = time.monotonic() + timeout
         screen = self.screen()
-        while text not in screen:
+        while screen.count(text) <= seen:
             if time.monotonic() >= deadline:
                 raise StepFailure(f"{text!r} is not on the screen after {timeout:g} s:\n{screen}")
             time.sleep(POLL_PAUSE)
@@ -522,6 +522,7 @@ class Run:
             self.tui.start(step.size)
             self.tui_started = True
         self.write(index, "cmd", " ".join(step.keys))
+        seen = self.tui.screen().count(step.wait_for) if step.keys and step.wait_for else 0
         self.tui.send(step.keys)
         if step.exited:
             gone = self.tui.has_exited(step.timeout)
@@ -531,7 +532,7 @@ class Run:
             return
         try:
             screen = (
-                self.tui.wait_for(step.wait_for, step.timeout)
+                self.tui.wait_for(step.wait_for, step.timeout, seen)
                 if step.wait_for
                 else self.tui.settled_screen(step.timeout)
             )
@@ -574,11 +575,16 @@ def apply_setup(setup: Setup, data: Path, fixtures: Path, corpus: Path) -> None:
         (data / "config.toml").write_text(tomli_w.dumps(setup.config), encoding="utf-8")
 
 
-def head_ref() -> str:
-    """The commit of lilbee under test: LILBEE_E2E_HEAD, else the commit of this checkout."""
+def head_ref(install: Install) -> str:
+    """The commit of the lilbee under test: LILBEE_E2E_HEAD, else the checkout of a source install.
+
+    A frozen build holds no checkout, so it needs LILBEE_E2E_HEAD.
+    """
     given = os.environ.get(HEAD_ENV)
     if given:
         return given
+    if install.target is Target.FROZEN:
+        raise StepFailure(f"set {HEAD_ENV}: a frozen build does not name its commit")
     done = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=HERE,
@@ -593,6 +599,15 @@ def head_ref() -> str:
     return done.stdout.strip()
 
 
+def installed_version(install: Install, data: Path | None) -> str:
+    """The version the installed lilbee reports, or an empty string when it reports none."""
+    if data is None:
+        return ""
+    done = Cli(install, data, {}).run(("--json", "version"), json_output=True)
+    document = done.parsed
+    return str(document.get("version", "")) if isinstance(document, dict) else ""
+
+
 def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, corpus: Path) -> None:
     """Run the six paths of an engine cell, write its cell.json, and fail when a path failed."""
     folder = out / scenario_folder_name(scenario)
@@ -602,30 +617,35 @@ def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, co
     screen_hash = ""
     data: Path | None = None
     for cell_path in expand(scenario):
-        run = Run(
-            scenario,
-            install,
-            folder / cell_path.name,
-            cell_path.setup,
-            data=data if cell_path.continues else None,
-            fixtures=fixtures,
-            corpus=corpus,
-        )
-        data = run.data
+        run: Run | None = None
         try:
+            run = Run(
+                scenario,
+                install,
+                folder / cell_path.name,
+                cell_path.setup,
+                data=data if cell_path.continues else None,
+                fixtures=fixtures,
+                corpus=corpus,
+            )
+            data = run.data
             run.run_steps(cell_path.steps)
             paths[cell_path.name] = "pass"
         except StepFailure as failure:
             paths[cell_path.name] = "fail"
             failures[cell_path.name] = str(failure)
         finally:
-            run.close()
+            if run is not None:
+                run.close()
+        if run is None:
+            continue
         roles = run.observed_roles or roles
         if cell_path.name is CellPathName.CONFIG_START:
             screen_hash = hashlib.sha256(run.last_screen.encode("utf-8")).hexdigest()
     cell = {
         "id": scenario.id,
-        "head": head_ref(),
+        "head": head_ref(install),
+        "version": installed_version(install, data),
         "host_kind": scenario.host,
         "roles": roles,
         "paths": paths,

@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.cells import HOST_ENV, host_selected
 from tests.e2e.driver import Install, StepFailure, run_scenario
 from tests.e2e.scenarios import Scenario, load_scenarios
 
@@ -18,7 +17,6 @@ SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 OUT_ENV = "LILBEE_E2E_OUT"
 SCENARIO_TIMEOUT = 5400
 WANTED = os.environ.get(SCENARIO_ENV, "*")
-HOST = os.environ.get(HOST_ENV)
 
 pytestmark = pytest.mark.e2e
 
@@ -35,7 +33,7 @@ def _install() -> Install:
 @pytest.mark.timeout(SCENARIO_TIMEOUT)
 @pytest.mark.parametrize(
     "scenario",
-    [s for s in load_scenarios() if fnmatchcase(s.id, WANTED) and host_selected(s, HOST)],
+    [s for s in load_scenarios() if fnmatchcase(s.id, WANTED)],
     ids=lambda s: s.id,
 )
 def test_scenario(scenario: Scenario, tmp_path: Path) -> None:

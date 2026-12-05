@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from fnmatch import fnmatchcase
 
 import pytest
 
+from lilbee.app import engine_service
+from lilbee.providers.fleet.engines.base import EngineName
+from tests.e2e import cells
 from tests.e2e.cells import (
     CORPUS,
-    ENGINE_PICKER_ORDER,
     QUESTION_SOURCE,
     SERVE_PORT,
     CellPathName,
     engine_choices,
     expand,
-    host_selected,
+    model_ref,
 )
 from tests.e2e.scenarios import (
     CORPUS_DIR,
@@ -33,6 +36,19 @@ PATH_ORDER = [
     "sync-answer",
     "ask-serve",
 ]
+
+
+REAL_PICKER_ENGINES = cells.picker_engines
+
+
+@pytest.fixture(autouse=True)
+def every_engine_loads_every_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The picker rows depend on the host that runs the test; give each cell a fixed listing."""
+    monkeypatch.setattr(cells, "picker_engines", lambda ref: [e.value for e in EngineName])
+
+
+def _rows_are(monkeypatch: pytest.MonkeyPatch, rows: list[str]) -> None:
+    monkeypatch.setattr(cells, "picker_engines", lambda ref: rows)
 
 
 def _cells() -> list[Scenario]:
@@ -66,7 +82,7 @@ def test_config_start_writes_the_models_and_the_engine_of_each_model() -> None:
     assert path.setup.config["engine_choices"][scenario.models["embed"]] == "llama.cpp"
     assert path.setup.env == {}
     kinds = [s.kind for s in path.steps]
-    assert kinds == [StepKind.TUI, StepKind.TUI, StepKind.CLI, StepKind.TUI]
+    assert kinds == [StepKind.TUI, StepKind.TUI, StepKind.TUI, StepKind.CLI, StepKind.TUI]
 
 
 def test_env_start_names_the_models_in_environment_variables_and_keeps_only_the_engines() -> None:
@@ -87,23 +103,41 @@ def test_a_vision_cell_names_the_vision_model_in_every_start() -> None:
     assert env_start.setup.env["LILBEE_VISION_MODEL"] == vision.models["vision"]
 
 
-def test_the_panel_step_waits_for_the_first_engine_and_holds_each_engine_and_device() -> None:
-    panel = expand(_cell())[0].steps[1]
-    assert panel.wait_for == "ik_llama.cpp"
-    assert set(panel.screen_contains) == {"ik_llama.cpp", "llama.cpp", "CPU"}
-    assert len(panel.screen_contains) == 3
+def test_the_panel_opens_the_drawer_then_holds_each_engine_and_the_device_row() -> None:
+    open_drawer, settled = expand(_cell())[0].steps[1:3]
+    assert (open_drawer.keys, open_drawer.wait_for) == (("C-g",), "Placement")
+    assert settled.wait_for == "ik_llama.cpp"
+    assert settled.screen_contains == ("ik_llama.cpp", "llama.cpp", "(no GPUs detected)")
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "row"),
+    [
+        ("linux-nvidia:llama.cpp:cuda:chat", "CUDA0"),
+        ("macos-m3:mlx:metal:chat", "MTL0"),
+        ("linux-intel:openvino:intel-igpu:chat", None),
+    ],
+)
+def test_the_device_row_follows_the_device_of_the_cell(scenario_id: str, row: str | None) -> None:
+    scenario = next(s for s in _cells() if s.id == scenario_id)
+    contains = expand(scenario)[0].steps[2].screen_contains
+    engines = tuple(dict.fromkeys(scenario.engines.values()))
+    assert (row in contains) if row else (contains == engines)
 
 
 def test_the_roles_step_expects_the_engine_and_model_of_each_role() -> None:
     scenario = _cell()
-    roles = expand(scenario)[0].steps[2]
+    roles = expand(scenario)[0].steps[3]
     assert roles.argv == ("--json", "engine", "roles")
     assert {(c.role, c.engine, c.model) for c in roles.role_checks} == {
         (role, scenario.engines[role], scenario.models[role]) for role in scenario.engines
     }
 
 
-def test_tui_pick_sets_the_chat_model_in_the_picker_and_the_rest_with_the_engine_command() -> None:
+def test_tui_pick_sets_the_chat_model_in_the_picker_and_the_rest_with_the_engine_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _rows_are(monkeypatch, ["llama.cpp", "ik_llama.cpp", "mistral.rs"])
     scenario = _cell()
     path = expand(scenario)[2]
     assert path.setup.config == {
@@ -115,10 +149,50 @@ def test_tui_pick_sets_the_chat_model_in_the_picker_and_the_rest_with_the_engine
     assert "literal:Qwen3-1.7B-GGUF" in keys
     picks = [s.keys for s in path.steps if "Down" in s.keys]
     assert picks == [("Down", "Down", "Enter")]
-    assert ENGINE_PICKER_ORDER.index("ik_llama.cpp") == 1
     embed_use = f"literal:/engine use embed {scenario.models['embed']} llama.cpp --yes"
     assert embed_use in keys
+    waits = [s.wait_for for s in path.steps if "/engine use" in " ".join(s.keys)]
+    assert waits[0] == f"embed model {scenario.models['embed']} uses engine llama.cpp."
+    assert len(set(waits)) == len(waits)
     assert path.steps[-1].exited
+
+
+def test_the_down_count_follows_the_rows_the_picker_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    scenario = next(s for s in _cells() if s.id == "linux-intel:openvino:intel-igpu:chat")
+    _rows_are(monkeypatch, ["llama.cpp", "ik_llama.cpp", "mistral.rs", "openvino"])
+    keys = [s.keys for s in expand(scenario)[2].steps if "Down" in s.keys]
+    assert keys == [("Down",) * 4 + ("Enter",)]
+
+
+def test_a_format_with_one_engine_skips_the_engine_picker(monkeypatch: pytest.MonkeyPatch) -> None:
+    scenario = next(s for s in _cells() if s.id == "macos-m3:mlx:metal:chat")
+    _rows_are(monkeypatch, ["mlx"])
+    steps = expand(scenario)[2].steps
+    assert not [s for s in steps if "Down" in s.keys]
+    assert not [s for s in steps if s.wait_for == "Engine for this model"]
+    chat = scenario.models["chat"]
+    assert f"literal:/engine use chat {chat}#mlx mlx --yes" in [k for s in steps for k in s.keys]
+
+
+def test_an_engine_the_picker_does_not_list_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _rows_are(monkeypatch, ["llama.cpp", "mistral.rs"])
+    with pytest.raises(ScenarioError, match="the engine picker for .* lists"):
+        expand(_cell())
+
+
+def test_a_model_ref_names_the_format_of_an_engine_that_loads_no_gguf() -> None:
+    assert model_ref("llama.cpp", "org/Repo") == "org/Repo"
+    assert model_ref("openvino", "org/Repo") == "org/Repo"
+    assert model_ref("mlx", "org/Repo") == "org/Repo#mlx"
+    assert model_ref("ovms", "org/Repo") == "org/Repo#openvino"
+
+
+def test_the_picker_rows_are_the_engines_the_product_lists_after_auto(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listing = [engine_service.EngineOption(n) for n in ("auto", "llama.cpp", "openvino")]
+    monkeypatch.setattr(engine_service, "engine_options", lambda ref: listing)
+    assert REAL_PICKER_ENGINES("org/Repo") == ["llama.cpp", "openvino"]
 
 
 def test_restart_continues_the_data_folder_of_the_pick() -> None:
@@ -172,23 +246,7 @@ def test_no_cell_of_the_matrix_asks_one_model_to_run_on_two_engines() -> None:
         assert set(engine_choices(scenario)) == set(scenario.models.values())
 
 
-def test_every_engine_of_the_matrix_has_a_row_in_the_engine_picker_order() -> None:
-    engines = {e for s in _cells() for e in s.engines.values()}
-    assert engines
-    assert engines <= set(ENGINE_PICKER_ORDER)
-
-
-def test_a_scenario_runs_on_its_own_host_and_a_scenario_without_a_host_runs_anywhere() -> None:
-    cell = _cell()
-    assert host_selected(cell, "linux-cpu")
-    assert not host_selected(cell, "macos-m3")
-    assert not host_selected(cell, None)
-    smoke = next(s for s in load_scenarios() if s.host is None)
-    assert host_selected(smoke, None)
-    assert host_selected(smoke, "macos-m3")
-
-
-def test_one_host_selects_only_its_own_cells() -> None:
-    cells = _cells()
-    assert sum(1 for s in cells if host_selected(s, "linux-cpu")) == 29
-    assert sum(1 for s in cells if host_selected(s, None)) == 0
+def test_the_host_prefix_of_the_scenario_id_selects_one_host() -> None:
+    chosen = [s for s in _cells() if fnmatchcase(s.id, "linux-cpu:*")]
+    assert chosen
+    assert {s.host for s in chosen} == {"linux-cpu"}

@@ -21,7 +21,6 @@ FIELDS = {
     "vision": "vision_model",
 }
 DEFAULT_ENGINE = "llama.cpp"
-DEFAULT_DEVICE = "CPU"
 TOKEN = "fake-token"
 ANSWER = "The keeper logged 4182 ships."
 CHAT_ANSWER = "Answer: 42"
@@ -157,18 +156,23 @@ class Screen:
         sys.stdout.flush()
 
     def panel(self) -> None:
-        """Print one row for each role: its engine and the device label."""
+        """Print the drawer title, the device row, and one row for the engine of each role."""
+        self.say("Placement")
+        self.say(sidecar()["device_row"])
         for role, found in roles().items():
-            device = sidecar()["devices"].get(role, DEFAULT_DEVICE)
-            self.say(f"{role}  ■ {found['engine']}  {device}")
+            self.say(f"{role}  ■ {found['engine']}")
 
     def submit(self) -> None:
         """Handle the line typed so far, by the mode the screen is in."""
         line, self.typed = self.typed, ""
         self.say("")
         if self.mode == "search":
-            self.search, self.mode, self.downs = line, "engine", 0
-            self.say("Engine for this model")
+            self.search, self.downs = line, 0
+            if len(sidecar()["picker_order"]) < 2:
+                self.pick_model()
+            else:
+                self.mode = "engine"
+                self.say("Engine for this model")
         elif self.mode == "engine":
             self.pick_engine()
         elif line == "/model":
@@ -186,12 +190,18 @@ class Screen:
     def pick_engine(self) -> None:
         """Save the engine row that the Down presses reached, and the model that was searched."""
         engine = sidecar()["picker_order"][self.downs - 1]
-        model = next(m for m in sidecar()["models"] if m.endswith(self.search))
+        model = self.pick_model()
         state = read_state()
         engines = {**state.get("engines", {}), model: engine}
-        write_state({**state, "chat_model": model, "engines": engines})
-        self.mode = "chat"
+        write_state({**state, "engines": engines})
         self.say(f"Using {engine}")
+
+    def pick_model(self) -> str:
+        """Save the model that the search text names as the chat model, and go back to chat."""
+        model = next(m for m in sidecar()["models"] if self.search in m)
+        write_state({**read_state(), "chat_model": model})
+        self.mode = "chat"
+        return model
 
     def feed(self, text: str) -> bool:
         """Handle typed characters; False once the screen should quit."""
