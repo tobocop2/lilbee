@@ -161,8 +161,71 @@ def test_the_windows_pin_names_the_windows_licences_and_libraries(
 ) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: _host("Windows", "AMD64"))
     record = OVMS.pin_record()
-    assert record["licenses"] == ovms._WINDOWS_LICENCES
+    assert record["licenses"] == [f"{ovms._LICENCES[0]} AND LicenseRef-Microsoft-VC-Runtime"]
     assert record["libraries"] == ["openvino"]
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "licences", "libraries"),
+    [
+        ("Linux", "x86_64", ovms._LICENCES, ["openvino", "ovms_shared"]),
+        ("Windows", "AMD64", ovms._WINDOWS_LICENCES, ["openvino"]),
+    ],
+)
+def test_the_pin_record_holds_every_field_of_the_pin(
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    machine: str,
+    licences: list[str],
+    libraries: list[str],
+) -> None:
+    host = _host(system, machine)
+    asked: list[tuple[object, ...]] = []
+
+    def digest(*args: object) -> str:
+        asked.append(args)
+        return "ab" * 32
+
+    def platforms(*args: object) -> dict[str, object]:
+        asked.append(args)
+        return {"cell": {"url": "u"}}
+
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(ovms, "pack_digest", digest)
+    monkeypatch.setattr(ovms, "pack_platforms", platforms)
+    assert OVMS.pin_record() == {
+        "engine": "ovms",
+        "version": "2026.4.1",
+        "backend": "openvino",
+        "sha256": "ab" * 32,
+        "tool": "ovms",
+        "launch": [
+            "{binary}",
+            "--model_path",
+            "{model}",
+            "--model_name",
+            "default_model",
+            "--rest_port",
+            PORT_SLOT,
+        ],
+        "platforms": {"cell": {"url": "u"}},
+        "memory": {"sizing": None, "rule": None},
+        "licenses": licences,
+        "libraries": libraries,
+    }
+    assert asked == [("ovms", "2026.4.1", host, "openvino")] * 2
+
+
+def test_the_gate_names_the_platform_it_refuses_in_full() -> None:
+    assert OVMS.host_gate(_host("Darwin", "arm64")).reason == (
+        "OpenVINO Model Server is not offered on macos arm64."
+    )
+
+
+@pytest.mark.parametrize(("system", "machine"), [("Plan9", "x86_64"), ("Linux", "mips")])
+def test_a_host_with_one_unread_half_is_unknown(system: str, machine: str) -> None:
+    gate = OVMS.host_gate(_host(system, machine))
+    assert gate.known is False
 
 
 def test_the_linux_pin_names_the_linux_licences_and_libraries(

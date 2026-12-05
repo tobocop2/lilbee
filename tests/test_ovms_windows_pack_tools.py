@@ -264,7 +264,8 @@ def test_the_windows_expression_is_the_adapter_terms_and_the_runtime_term() -> N
 
 
 def test_the_checker_reads_the_windows_libraries_of_the_adapter() -> None:
-    assert check._pins(ADAPTER)["_WINDOWS_PACK_LIBRARIES"] == ovms._WINDOWS_PACK_LIBRARIES
+    assert check._pins(ADAPTER)["_WINDOWS_PACK_LIBRARIES"] == ["openvino"]
+    assert ovms._WINDOWS_PACK_LIBRARIES == ["openvino"]
 
 
 def test_main_prints_the_windows_expression_for_the_build(
