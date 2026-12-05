@@ -1,0 +1,27 @@
+# A surface with no scenario yet. Each waiver names an issue (`issue = "#123"`) or a
+# ruling file (`ruling = "<path>"`). The scenario pull requests delete these lines; a
+# waiver that matches no surface, or only covered surfaces, fails the coverage test.
+
+[[waiver]]
+surface = "cli:*"
+issue = "#2070"
+
+[[waiver]]
+surface = "cli-opt:*"
+issue = "#2070"
+
+[[waiver]]
+surface = "tui-slash:*"
+issue = "#2070"
+
+[[waiver]]
+surface = "tui-screen:*"
+issue = "#2070"
+
+[[waiver]]
+surface = "tui-key:*"
+issue = "#2070"
+
+[[waiver]]
+surface = "engine:lemonade"
+ruling = "owner: no NPU hardware, so NPU cells are excluded (header of tests/e2e/scenarios/engine_matrix.toml)"

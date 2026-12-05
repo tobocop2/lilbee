@@ -1,0 +1,120 @@
+"""The inventory reads each surface kind from the code, and a new surface shows up in it."""
+
+from __future__ import annotations
+
+import gc
+from collections.abc import Iterator
+
+import click
+import pytest
+from textual.binding import Binding
+from textual.screen import Screen
+
+from lilbee.cli import app
+from tests.e2e.inventory import (
+    Kind,
+    _walk_commands,
+    cli_surfaces,
+    engine_surfaces,
+    inventory,
+    surface_id,
+    tui_surfaces,
+)
+
+FAKE_MODULE = "lilbee.cli.tui.fake_e2e_screen"
+
+
+def test_every_kind_has_surfaces() -> None:
+    found = inventory()
+    assert set(found) == set(Kind)
+    assert {kind: len(items) for kind, items in found.items() if not items} == {}
+
+
+def test_every_id_starts_with_its_kind() -> None:
+    for kind, items in inventory().items():
+        assert items
+        assert {i for i in items if not i.startswith(f"{kind.value}:")} == set()
+
+
+def test_known_surfaces_are_listed() -> None:
+    found = inventory()
+    assert "cli:version" in found[Kind.CLI_COMMAND]
+    assert "cli-opt:lilbee:--json" in found[Kind.CLI_OPTION]
+    assert "tui-slash:/model" in found[Kind.TUI_SLASH]
+    assert "tui-screen:ChatScreen" in found[Kind.TUI_SCREEN]
+    assert "engine:llama.cpp" in found[Kind.ENGINE]
+    assert any(i.endswith(":j:cursor_down") for i in found[Kind.TUI_KEY])
+
+
+def test_nested_commands_carry_their_path() -> None:
+    assert any(" " in i for i in cli_surfaces()[Kind.CLI_COMMAND])
+
+
+def test_help_and_completion_flags_are_no_surface() -> None:
+    options = cli_surfaces()[Kind.CLI_OPTION]
+    assert options
+    assert {o for o in options if o.endswith(("--help", "-completion"))} == set()
+
+
+def test_hidden_commands_and_options_are_no_surface() -> None:
+    @click.group()
+    def root() -> None: ...
+
+    @root.command()
+    @click.option("--shown")
+    @click.option("--secret", hidden=True)
+    def visible() -> None: ...
+
+    @root.command(hidden=True)
+    def invisible() -> None: ...
+
+    commands, options = _walk_commands(root, [])
+    assert commands == {"cli:visible"}
+    assert options == {"cli-opt:visible:--shown"}
+
+
+def test_a_new_cli_command_shows_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = cli_surfaces()
+    monkeypatch.setattr(app, "registered_commands", list(app.registered_commands))
+
+    @app.command("e2e-fake-command")
+    def fake(flag: bool = False) -> None: ...
+
+    after = cli_surfaces()
+    assert after[Kind.CLI_COMMAND] - before[Kind.CLI_COMMAND] == {"cli:e2e-fake-command"}
+    assert "cli:e2e-fake-command" not in before[Kind.CLI_COMMAND]
+    assert after[Kind.CLI_OPTION] - before[Kind.CLI_OPTION] == {"cli-opt:e2e-fake-command:--flag"}
+
+
+@pytest.fixture
+def fake_screen() -> Iterator[type[Screen[None]]]:
+    class FakeE2eScreen(Screen[None]):
+        BINDINGS = [Binding("ctrl+y", "fake_action", "Fake")]
+
+    FakeE2eScreen.__module__ = FAKE_MODULE
+    yield FakeE2eScreen
+    del FakeE2eScreen
+    gc.collect()
+
+
+def test_a_new_screen_binding_shows_up(fake_screen: type[Screen[None]]) -> None:
+    found = tui_surfaces()
+    assert surface_id(Kind.TUI_SCREEN, "FakeE2eScreen") in found[Kind.TUI_SCREEN]
+    assert "tui-key:FakeE2eScreen:ctrl+y:fake_action" in found[Kind.TUI_KEY]
+
+
+def test_a_screen_outside_lilbee_is_no_surface() -> None:
+    class ForeignScreen(Screen[None]):
+        BINDINGS = [Binding("ctrl+y", "foreign_action", "Foreign")]
+
+    found = tui_surfaces()
+    assert "tui-screen:ForeignScreen" not in found[Kind.TUI_SCREEN]
+    assert "tui-key:ForeignScreen:ctrl+y:foreign_action" not in found[Kind.TUI_KEY]
+
+
+def test_every_engine_name_is_a_surface() -> None:
+    from lilbee.providers.fleet.engines.base import EngineName
+
+    expected = {surface_id(Kind.ENGINE, name.value) for name in EngineName}
+    assert expected
+    assert engine_surfaces()[Kind.ENGINE] == expected

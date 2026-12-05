@@ -1,0 +1,38 @@
+# Frame 1, first run on a clean machine: the CLI answers and the TUI opens its chat screen.
+
+[[scenario]]
+id = "smoke:first-run"
+title = "The CLI prints its version as JSON, and the TUI shows the chat screen and its help"
+frame = 1
+covers = ["cli:version", "cli-opt:lilbee:--json", "tui-screen:ChatScreen"]
+
+[scenario.setup]
+data = "clean"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "version"]
+json = true
+[scenario.steps.expect]
+rc = 0
+json = [{ path = "command", op = "eq", value = "version" }, { path = "version", op = "exists" }]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "? for keys"
+timeout = 90
+[scenario.steps.expect]
+screen_not_contains = ["Cursor left"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["?"]
+wait_for = "Cursor left"
+timeout = 20
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 10
+[scenario.steps.expect]
+exited = true
