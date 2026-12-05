@@ -7,6 +7,8 @@ import heapq
 import json
 import logging
 import math
+import re
+import tempfile
 import threading
 import time
 import uuid
@@ -140,8 +142,8 @@ if TYPE_CHECKING:
     from lancedb.db import LanceDBConnection
     from lancedb.expr import Expr
     from lancedb.index import FTS, IndexConfig
-    from lancedb.query import LanceFtsQueryBuilder, LanceQueryBuilder
-    from lancedb.table import LanceTable
+    from lancedb.query import FullTextQuery, LanceQueryBuilder, MatchQuery
+    from lancedb.table import LanceTable, Table
 
 log = logging.getLogger(__name__)
 
@@ -264,6 +266,105 @@ def _whole_rows(table: LanceTable, keys: list[dict[str, Any]], score: str) -> li
     ]
 
 
+def _match_clause(word: str, column: str, edits: int = 0, prefix: int = 0) -> MatchQuery:
+    """A ``MatchQuery`` for *word* on *column*: *edits* allowed, *prefix* first letters exact."""
+    from lancedb.query import MatchQuery
+
+    # lancedb's stubs read MatchQuery's kw-only defaults as required.
+    return MatchQuery(word, column, fuzziness=edits, prefix_length=prefix)  # type: ignore[call-arg]
+
+
+def _fts_search(table: Table, query: FullTextQuery) -> LanceQueryBuilder:
+    """A keyword search of *table* by *query*."""
+    # lancedb's stubs omit FullTextQuery from the fts overload; the call is the documented FTS form.
+    return table.search(query, query_type="fts")  # type: ignore[call-overload]
+
+
+def _match_query(
+    table: LanceTable,
+    query: FullTextQuery,
+    limit: int,
+    chunk_type: ChunkType | None,
+) -> list[dict[str, Any]]:
+    """Stable top rows of one full-text *query* over the chunks table."""
+    builder = _fts_search(table, query)
+    if chunk_type:
+        builder = builder.where(_chunk_type_predicate(chunk_type))
+    return _stable_top(table, builder, limit, _SCORE_COLUMN)
+
+
+def _exact_rows(
+    table: LanceTable,
+    query_text: str,
+    limit: int,
+    chunk_type: ChunkType | None,
+    column: str = _CHUNK_COLUMN,
+) -> list[dict[str, Any]]:
+    """Exact BM25 rows for *query_text* over a single FTS *column*.
+
+    ``MatchQuery`` pins the column and matches plain terms, so an unpinned search
+    cannot widen to the title index and a quoted span cannot reach LanceDB as a
+    phrase (which the positionless index rejects).
+    """
+    return _match_query(table, _match_clause(query_text, column), limit, chunk_type)
+
+
+def _fuzzy_edits(word: str) -> int:
+    """Edits a fuzzy clause allows for *word*, by its length."""
+    for longest, edits in _FUZZY_EDIT_STEPS:
+        if len(word) <= longest:
+            return edits
+    return _FUZZY_MAX_EDITS
+
+
+def _words_the_index_keeps(words: Iterable[str], fts: FTS) -> list[str]:
+    """The *words* the index analyzer keeps: each is found in a scratch index built with *fts*."""
+    import lancedb
+
+    candidates = list(words)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch_dir:
+        scratch = lancedb.connect(scratch_dir).create_table(
+            _SCRATCH_TABLE, pa.table({_SCRATCH_COLUMN: candidates})
+        )
+        scratch.create_index(_SCRATCH_COLUMN, config=fts)
+        return [
+            word
+            for word in candidates
+            if _fts_search(scratch, _match_clause(word, _SCRATCH_COLUMN)).limit(1).to_list()
+        ]
+
+
+def _index_analyzer(table: LanceTable, column: str) -> FTS:
+    """The analyzer settings of the FTS index on *column*, as an FTS config."""
+    from lancedb.index import FTS
+
+    index = next(idx for idx in table.list_indices() if _has_fts_index([idx], column))
+    # The stubs type the details as optional; every FTS index carries them.
+    details = cast("dict[str, Any]", index.index_details)
+    return FTS(**{key: details[key] for key in _ANALYZER_SETTINGS})
+
+
+def _fuzzy_rows(
+    table: LanceTable,
+    query_text: str,
+    limit: int,
+    chunk_type: ChunkType | None,
+    column: str,
+) -> list[dict[str, Any]]:
+    """Rows where every word the index keeps has a near neighbour in *column*."""
+    from lancedb.query import BooleanQuery, Occur
+
+    words = list(dict.fromkeys(_WORD_RUN.findall(query_text.lower())))
+    kept = _words_the_index_keeps(words, _index_analyzer(table, column)) if words else []
+    if not kept:
+        return []
+    clauses: list[tuple[Occur, FullTextQuery]] = [
+        (Occur.MUST, _match_clause(word, column, _fuzzy_edits(word), _FUZZY_PREFIX))
+        for word in kept
+    ]
+    return _match_query(table, BooleanQuery(clauses), limit, chunk_type)
+
+
 def _lexical_rows(
     table: LanceTable,
     query_text: str,
@@ -271,24 +372,11 @@ def _lexical_rows(
     chunk_type: ChunkType | None,
     column: str = _CHUNK_COLUMN,
 ) -> list[dict[str, Any]]:
-    """BM25 rows for *query_text* over a single FTS *column*.
-
-    ``MatchQuery`` pins the column and matches plain terms, so an unpinned search
-    cannot widen to the title index and a quoted span cannot reach LanceDB as a
-    phrase (which the positionless index rejects). This is the one place FTS
-    queries are built; every arm goes through it.
-    """
-    from lancedb.query import MatchQuery
-
-    # lancedb's stubs omit FullTextQuery from the fts overload and read MatchQuery's
-    # kw-only defaults as required; the call is the documented FTS query form.
-    query: LanceFtsQueryBuilder = table.search(  # type: ignore[call-overload]
-        MatchQuery(query_text, column),  # type: ignore[call-arg]
-        query_type="fts",
-    )
-    if chunk_type:
-        query = query.where(_chunk_type_predicate(chunk_type))
-    return _stable_top(table, query, limit, _SCORE_COLUMN)
+    """Exact BM25 rows, or a fuzzy match of the same column when the exact query has no row."""
+    rows = _exact_rows(table, query_text, limit, chunk_type, column)
+    if rows:
+        return rows
+    return _fuzzy_rows(table, query_text, limit, chunk_type, column)
 
 
 # Vector ANN index. IVF_PQ compresses vectors so search scales to millions;
@@ -325,6 +413,26 @@ _SOURCE_ID = "source_id"
 _CHUNK_INDEX = "chunk_index"
 # The columns LanceDB adds to a keyword row and to a vector row.
 _SCORE_COLUMN = "_score"
+# Edits a fuzzy clause allows by word length, as (longest word, edits). The first letter is exact.
+_FUZZY_EDIT_STEPS = ((2, 0), (5, 1))
+_FUZZY_MAX_EDITS = 2
+_FUZZY_PREFIX = 1
+# A query word is a run of letters and digits.
+_WORD_RUN = re.compile(r"[^\W_]+")
+# The index settings that decide which words an FTS index keeps.
+_ANALYZER_SETTINGS = (
+    "base_tokenizer",
+    "language",
+    "max_token_length",
+    "lower_case",
+    "stem",
+    "remove_stop_words",
+    "ascii_folding",
+    "custom_stop_words",
+)
+# The scratch index that tells which query words the index analyzer keeps.
+_SCRATCH_TABLE = "words"
+_SCRATCH_COLUMN = "word"
 _DISTANCE_COLUMN = "_distance"
 # The name of each thread an upgrade adds a table's id column on.
 _UPGRADE_THREAD_PREFIX = "library-upgrade"
@@ -2612,7 +2720,7 @@ class Store:
             return []
         try:
             results = self._with_paths(
-                _id_chunks(_lexical_rows(table, query_text, top_k, chunk_type))
+                _id_chunks(_exact_rows(table, query_text, top_k, chunk_type))
             )
             norms = normalized_bm25([r.bm25_score or 0.0 for r in results])
             return [
