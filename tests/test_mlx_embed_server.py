@@ -855,7 +855,7 @@ def test_the_inputs_of_a_batch_split_by_width(widths: list[int], groups: list[li
 
 
 def test_the_families_of_the_server_are_those_of_the_adapter() -> None:
-    from lilbee.providers.fleet.engines.mlx import SERVED_FAMILIES
+    from lilbee.providers.mlx_roles import SERVED_FAMILIES
 
     expected = {
         srv.TASK_EMBED: SERVED_FAMILIES[WorkerRole.EMBED][0],
