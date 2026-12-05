@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import calendar
 import importlib.util
 import io
 import os
@@ -186,7 +185,7 @@ def test_repack_refuses_a_server_that_is_a_link(tmp_path: Path) -> None:
 
 
 def test_repack_refuses_an_archive_that_is_no_tar_or_zip(tmp_path: Path) -> None:
-    with pytest.raises(SystemExit, match="only a tar.gz or a zip archive"):
+    with pytest.raises(SystemExit, match=r"only a tar\.gz or a zip archive"):
         repack.repack(tmp_path / "ovms.7z", tmp_path / "tree")
 
 
