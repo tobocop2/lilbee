@@ -20,7 +20,7 @@ from textual.widgets.option_list import Option
 
 from lilbee.catalog.types import ModelCompat
 from lilbee.cli.tui import messages as msg
-from lilbee.cli.tui.engine_mark import engine_mark
+from lilbee.cli.tui.engine_mark import engine_pill
 from lilbee.cli.tui.screens.catalog_utils import (
     NATIVE_BACKEND,
     CatalogRow,
@@ -184,7 +184,7 @@ def _engine_tag(row: LocalCatalogRow) -> list[Content]:
     label = Content.styled(f"    {msg.MODEL_PICKER_ENGINE_LABEL} ", "$text-muted")
     if not row.engine:
         return [label, Content.styled(msg.MODEL_PICKER_ENGINE_NONE, "$text-muted")]
-    parts = [label, engine_mark(row.engine)]
+    parts = [label, engine_pill(row.engine)]
     if row.engine_auto:
         parts.append(Content.styled(f" {msg.MODEL_PICKER_ENGINE_AUTO}", "$text-muted"))
     return parts

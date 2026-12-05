@@ -20,6 +20,8 @@ from textual.content import Content
 from lilbee.providers.fleet.engines.base import EngineName
 
 MARK = "■"
+# The fill of an engine pill: a neutral surface, never an engine color.
+PILL_FILL = "$panel"
 UNKNOWN_ENGINE_COLOR = "$text-muted"
 
 # One hue in degrees for each engine. Success sits at 60 to 190 in the built-in themes,
@@ -92,11 +94,22 @@ def engine_variables(theme_variables: dict[str, str]) -> dict[str, str]:
     }
 
 
+def _color_of(engine: str) -> str:
+    """The theme variable of the mark of *engine*, or the muted text color for an unknown one."""
+    return f"${variable_name(engine)}" if engine in set(EngineName) else UNKNOWN_ENGINE_COLOR
+
+
 def engine_dot(engine: str) -> Content:
     """The mark of *engine* alone, in the engine color."""
-    known = engine in set(EngineName)
-    color = f"${variable_name(engine)}" if known else UNKNOWN_ENGINE_COLOR
-    return Content.styled(MARK, color)
+    return Content.styled(MARK, _color_of(engine))
+
+
+def engine_pill(engine: str) -> Content:
+    """The mark and the name of *engine* on a neutral fill: the mark alone takes the color."""
+    style = f"$text on {PILL_FILL}"
+    return Content.assemble(
+        (" ", style), (MARK, f"{_color_of(engine)} on {PILL_FILL}"), (f" {engine} ", style)
+    )
 
 
 def engine_mark(engine: str) -> Content:

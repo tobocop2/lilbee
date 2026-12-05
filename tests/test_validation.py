@@ -585,8 +585,8 @@ def test_a_substitute_must_be_loadable_for_the_role_of_the_task(
     monkeypatch: pytest.MonkeyPatch, task: ModelTask, role: str
 ) -> None:
     """The substitute check asks the engines about the role of the wanted task."""
-    from lilbee.modelhub.model_manager import validation
     from lilbee.modelhub.install_state import InstallState
+    from lilbee.modelhub.model_manager import validation
 
     manifest = mock.Mock(task=task, ref="org/some-model")
     monkeypatch.setattr(

@@ -383,3 +383,33 @@ async def test_sync_theme_index_handles_non_dark_theme(_patch_chat_setup) -> Non
         app.theme = non_dark
         app._sync_theme_index_to_current()
         assert app._theme_index == 0
+
+
+@pytest.mark.parametrize(("engine", "shown"), [("mlx", True), (None, False)])
+async def test_the_view_tabs_pill_names_the_chat_engine(
+    _patch_chat_setup, monkeypatch: pytest.MonkeyPatch, engine: str | None, shown: bool
+) -> None:
+    from textual.widgets import Static
+
+    from lilbee.app import engine_service
+    from lilbee.providers.roles import WorkerRole
+
+    views = [
+        engine_service.RoleView(
+            role=role,
+            model="m",
+            format="gguf",
+            engine=engine if role is WorkerRole.CHAT else None,
+            notice=None,
+        )
+        for role in WorkerRole
+    ]
+    monkeypatch.setattr(engine_service, "roles", lambda *a, **k: views)
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await await_chat(app, pilot)
+        tabs = app.screen.query_one(ViewTabs)
+        trailing = tabs.query_one("#view-tabs-trailing", Static)
+        tabs.active_view = "Status"
+        tabs._resolve_chat_engine()
+        assert await wait_until(pilot, lambda: ("mlx" in str(trailing.render())) is shown)

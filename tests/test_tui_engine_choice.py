@@ -1274,7 +1274,8 @@ async def _fleet_ready(app: LilbeeAppHost, pilot) -> None:
 
 
 def _pill_text(app: LilbeeAppHost, selector: str) -> str:
-    return str(app.query_one(selector, Static).render())
+    """The cell text without the padding of the engine pill."""
+    return str(app.query_one(selector, Static).render()).strip()
 
 
 async def test_the_fleet_editor_puts_an_engine_cell_with_the_mark_in_each_role_row(

@@ -132,3 +132,18 @@ def test_a_row_of_an_engine_with_no_hub_format_says_so(monkeypatch: pytest.Monke
         dataclasses.replace(_model(ModelFormat.XDNA, ModelTask.CHAT), hf_repo="name:tag"), False
     )
     assert row.engine == str(EngineName.LEMONADE)
+
+
+def test_a_row_never_names_an_engine_that_does_not_serve_its_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lilbee.app import engine_service
+    from lilbee.providers.roles import WorkerRole
+
+    _world(monkeypatch, EngineName.TEI, installed=True)
+    monkeypatch.setattr(cfg, "preferred_engine", EngineSetting(str(EngineName.TEI)))
+    ref = "org/some-model#safetensors"
+    chat, _ = engine_service.format_engine(ref, None, WorkerRole.CHAT)
+    embed, _ = engine_service.format_engine(ref, None, WorkerRole.EMBED)
+    assert chat != str(EngineName.TEI)
+    assert embed == str(EngineName.TEI)

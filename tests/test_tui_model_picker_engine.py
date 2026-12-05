@@ -155,8 +155,8 @@ async def test_a_row_names_its_engine_and_says_when_lilbee_chose_it() -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         modal = await _open(app, pilot)
         first, second, browse = _rows(modal)
-        assert "Gemma" in first and "engine: ■ llama.cpp (auto)" in first
-        assert "Other" in second and "engine: ■ llama.cpp (auto)" in second
+        assert "Gemma" in first and "engine:  ■ llama.cpp  (auto)" in first
+        assert "Other" in second and "engine:  ■ llama.cpp  (auto)" in second
         assert "engine:" not in browse
 
 
@@ -165,7 +165,7 @@ async def test_a_saved_engine_shows_without_the_auto_tag() -> None:
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         first = _rows(await _open(app, pilot))[0]
-        assert "engine: ■ openvino" in first
+        assert "engine:  ■ openvino" in first
         assert "(auto)" not in first
 
 
@@ -174,7 +174,7 @@ async def test_a_preferred_engine_is_a_choice_so_it_shows_without_the_auto_tag()
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         first = _rows(await _open(app, pilot))[0]
-        assert "engine: ■ openvino" in first
+        assert "engine:  ■ openvino" in first
         assert "(auto)" not in first
 
 
@@ -330,7 +330,7 @@ async def test_e_opens_the_engine_step_and_saves_without_picking_the_model() -> 
         await pilot.press("enter")
         assert await wait_until(pilot, lambda: _stored() == {GGUF_REF: "openvino"})
         await _back_on_list(app, pilot)
-        assert await wait_until(pilot, lambda: "engine: ■ openvino" in _rows(modal)[0])
+        assert await wait_until(pilot, lambda: "engine:  ■ openvino" in _rows(modal)[0])
         assert app.results == []
         assert modal.query_one("#picker-list", ModelList).highlighted == 0
 
@@ -362,7 +362,7 @@ async def test_e_keeps_the_highlight_on_the_row_it_changed() -> None:
         await pilot.press("enter")
         assert await wait_until(pilot, lambda: _stored() == {OTHER_REF: "openvino"})
         await _back_on_list(app, pilot)
-        assert await wait_until(pilot, lambda: "engine: ■ openvino" in _rows(modal)[1])
+        assert await wait_until(pilot, lambda: "engine:  ■ openvino" in _rows(modal)[1])
         assert modal.query_one("#picker-list", ModelList).highlighted == 1
 
 
