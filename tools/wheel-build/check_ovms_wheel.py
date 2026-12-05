@@ -2,15 +2,19 @@
 
 Usage:
   check_ovms_wheel.py wheel <wheel> <version> <build> <platform> <adapter.py>
-  check_ovms_wheel.py expression <adapter.py>
+  check_ovms_wheel.py expression <adapter.py> [platform]
 
 ``wheel`` prints one line for each problem and exits 1, or prints ``OK``. The wheel must have the name that the
 version, the build and the platform give, an executable ``bin/ovms``, the libraries that the lilbee adapter requires,
-no link, no speech library, and no entry for a library that the pack leaves out. It must hold the notices that the
-install screen needs, by name, and a licence expression equal to the one that the adapter pins. The adapter file is
-parsed, not imported.
+no link, no speech library, no ffmpeg file, and no entry for a library that the pack leaves out. It must hold the
+notices that the install screen needs, by name, and a licence expression equal to the one that the adapter pins. The
+adapter file is parsed, not imported.
 
-``expression`` prints the licence expression that the adapter pins; the pack build stamps it into the wheel.
+A Windows wheel (a platform tag that starts with ``win``) holds ``bin/ovms.exe`` and its DLLs in ``bin/``, the notice
+of the Visual C++ runtime, and the licence expression of the adapter plus the Visual C++ runtime term.
+
+``expression`` prints the licence expression that the adapter pins; the pack build stamps it into the wheel. The
+optional platform tag, when it starts with ``win``, gives the expression of the Windows wheel.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from typing import Any
 
 PACKAGE = "lilbee_engine_ovms"
 TOOL = f"{PACKAGE}/bin/ovms"
+WINDOWS_TOOL = f"{TOOL}.exe"
 NOTICES = (
     "LICENSE-ovms",
     "NOTICE-libgit2",
@@ -33,13 +38,18 @@ NOTICES = (
     "NOTICE-INTEL-IPP",
     "NOTICE-OpenSSL",
 )
+WINDOWS_NOTICE = "NOTICE-MICROSOFT-VC-RUNTIME"
+WINDOWS_TERM = "LicenseRef-Microsoft-VC-Runtime"
 THIRD_PARTY = "licenses/THIRD-PARTY/ovms/"
-LEFT_OUT = re.compile(r"(?i).*(espeak|ngsolve).*")
+LEFT_OUT = re.compile(
+    r"(?i).*(espeak|ngsolve|ffmpeg"
+    r"|/(avcodec|avformat|avutil|avdevice|avfilter|swscale|swresample|postproc)-\d+\.dll).*"
+)
 
 
 def _pins(adapter: Path) -> dict[str, Any]:
-    """The literal values of the module-level names ``_VERSION``, ``_LICENCES`` and ``_PACK_LIBRARIES``."""
-    wanted = ("_VERSION", "_LICENCES", "_PACK_LIBRARIES")
+    """The literal values of the module-level names ``_VERSION``, ``_LICENCES`` and the two library lists."""
+    wanted = ("_VERSION", "_LICENCES", "_PACK_LIBRARIES", "_WINDOWS_PACK_LIBRARIES")
     values = {
         node.targets[0].id: node.value
         for node in ast.parse(adapter.read_text(encoding="utf-8")).body
@@ -51,17 +61,68 @@ def _pins(adapter: Path) -> dict[str, Any]:
     return {name: ast.literal_eval(values[name]) for name in wanted}
 
 
-def expression(adapter: Path) -> str:
-    """The one licence expression that the adapter pins."""
+def _is_windows(platform: str) -> bool:
+    return platform.startswith("win")
+
+
+def expression(adapter: Path, platform: str = "") -> str:
+    """The one licence expression that the adapter pins; a Windows wheel adds the runtime term."""
     (pinned,) = _pins(adapter)["_LICENCES"]
-    return str(pinned)
+    return f"{pinned} AND {WINDOWS_TERM}" if _is_windows(platform) else str(pinned)
 
 
-def _library_names(names: list[str], library: str) -> bool:
-    pattern = re.compile(rf"(lib)?{re.escape(library)}(\.[\d.]+)?\.so(\.[\d.]+)?")
+def _library_names(names: list[str], library: str, windows: bool) -> bool:
+    folder, suffix = ("bin", "dll") if windows else ("lib", r"so(\.[\d.]+)?")
+    pattern = re.compile(rf"(lib)?{re.escape(library)}(\.[\d.]+)?\.{suffix}")
     return any(
-        n.startswith(f"{PACKAGE}/lib/") and pattern.fullmatch(PurePosixPath(n).name) for n in names
+        n.startswith(f"{PACKAGE}/{folder}/") and pattern.fullmatch(PurePosixPath(n).name)
+        for n in names
     )
+
+
+def _server_problems(infos: dict[str, zipfile.ZipInfo], windows: bool) -> list[str]:
+    """The problems with the server file: absent, or no executable file (a Windows exe needs no mode)."""
+    tool = WINDOWS_TOOL if windows else TOOL
+    info = infos.get(tool)
+    if info is None:
+        return [f"no {tool}"]
+    mode = info.external_attr >> 16
+    if windows or (stat.S_ISREG(mode) and mode & stat.S_IXUSR):
+        return []
+    return [f"{tool} is not an executable file"]
+
+
+def _content_problems(
+    infos: dict[str, zipfile.ZipInfo], library_names: list[str], windows: bool
+) -> list[str]:
+    """The problems with the libraries, the links and the left-out files of the wheel."""
+    names = list(infos)
+    folder = "bin" if windows else "lib"
+    found = [
+        f"no library file for {library!r} in {PACKAGE}/{folder}"
+        for library in library_names
+        if not _library_names(names, library, windows)
+    ]
+    found.extend(
+        f"{name} is a link: a wheel entry cannot be one"
+        for name, info in infos.items()
+        if stat.S_ISLNK(info.external_attr >> 16)
+    )
+    found.extend(f"{name} is left out of the pack" for name in names if LEFT_OUT.fullmatch(name))
+    return found
+
+
+def _notice_problems(infos: dict[str, zipfile.ZipInfo], dist: str, windows: bool) -> list[str]:
+    """The licence files that the wheel lacks or holds empty."""
+    wanted = (*NOTICES, WINDOWS_NOTICE) if windows else NOTICES
+    found = [
+        f"no non-empty licenses/{notice}"
+        for notice in wanted
+        if (info := infos.get(f"{dist}/licenses/{notice}")) is None or info.file_size == 0
+    ]
+    if not any(n.startswith(f"{dist}/{THIRD_PARTY}") and infos[n].file_size for n in infos):
+        found.append(f"no non-empty file under {THIRD_PARTY}")
+    return found
 
 
 def problems(wheel: Path, version: str, build: str, platform: str, adapter: Path) -> list[str]:
@@ -78,39 +139,21 @@ def problems(wheel: Path, version: str, build: str, platform: str, adapter: Path
             return [*found, f"expected one METADATA file, found {len(metadata)}"]
         dist = metadata[0].removesuffix("/METADATA")
         declared = email.message_from_bytes(archive.read(metadata[0])).get("License-Expression")
-    names = list(infos)
+    windows = _is_windows(platform)
     if pins["_VERSION"] != version:
         found.append(f"the adapter pins version {pins['_VERSION']}, the wheel has {version}")
-    if declared != expression(adapter):
+    if declared != expression(adapter, platform):
         found.append(f"the wheel states the licence {declared!r}, the adapter pins another")
-    tool = infos.get(TOOL)
-    if tool is None:
-        found.append(f"no {TOOL}")
-    elif not (stat.S_ISREG(tool.external_attr >> 16) and tool.external_attr >> 16 & stat.S_IXUSR):
-        found.append(f"{TOOL} is not an executable file")
-    found.extend(
-        f"no library file for {library!r} in {PACKAGE}/lib"
-        for library in pins["_PACK_LIBRARIES"]
-        if not _library_names(names, library)
-    )
-    found.extend(
-        f"{name} is a link: a wheel entry cannot be one"
-        for name, info in infos.items()
-        if stat.S_ISLNK(info.external_attr >> 16)
-    )
-    found.extend(f"{name} is left out of the pack" for name in names if LEFT_OUT.fullmatch(name))
-    for notice in NOTICES:
-        info = infos.get(f"{dist}/licenses/{notice}")
-        if info is None or info.file_size == 0:
-            found.append(f"no non-empty licenses/{notice}")
-    if not any(n.startswith(f"{dist}/{THIRD_PARTY}") and infos[n].file_size for n in names):
-        found.append(f"no non-empty file under {THIRD_PARTY}")
+    found.extend(_server_problems(infos, windows))
+    libraries = pins["_WINDOWS_PACK_LIBRARIES" if windows else "_PACK_LIBRARIES"]
+    found.extend(_content_problems(infos, libraries, windows))
+    found.extend(_notice_problems(infos, dist, windows))
     return found
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) == 3 and argv[1] == "expression":
-        print(expression(Path(argv[2])))
+    if len(argv) in (3, 4) and argv[1] == "expression":
+        print(expression(Path(argv[2]), *argv[3:]))
         return 0
     if len(argv) != 7 or argv[1] != "wheel":
         raise SystemExit(__doc__)
