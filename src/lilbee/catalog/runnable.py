@@ -9,14 +9,23 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from lilbee.catalog.models import ListsModels
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.providers.fleet.host_caps import HostCaps, collect, detect
+from lilbee.providers.roles import WorkerRole
 
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from lilbee.providers.fleet.engines.base import EngineAdapter
+
+
+# The engine role that runs a model of each task.
+TASK_ROLE = {
+    ModelTask.CHAT: WorkerRole.CHAT,
+    ModelTask.EMBEDDING: WorkerRole.EMBED,
+    ModelTask.VISION: WorkerRole.VISION,
+    ModelTask.RERANK: WorkerRole.RERANK,
+}
 
 
 class EngineState(StrEnum):
@@ -51,17 +60,14 @@ class Hidden:
 
 
 def default_offers() -> list[EngineOffer]:
-    """llama.cpp, and each engine that publishes a model list of its own."""
+    """Every engine that this build ships, as the fleet planner reads them."""
     # circular: the engine modules import the catalog
-    from lilbee.providers.fleet.engines import LLAMA
     from lilbee.providers.fleet.engines.choice import ADAPTERS, installed_engines
 
     here = installed_engines()
-    # isinstance: only some engines publish a model list, so the offers are narrowed by capability
-    publishers = [a for a in ADAPTERS.values() if isinstance(a, ListsModels)]
-    return [EngineOffer(LLAMA, EngineState.INSTALLED)] + [
-        EngineOffer(a, EngineState.INSTALLED if a.name in here else EngineState.INSTALLABLE)
-        for a in publishers
+    return [
+        EngineOffer(a, EngineState.INSTALLED if name in here else EngineState.INSTALLABLE)
+        for name, a in ADAPTERS.items()
     ]
 
 

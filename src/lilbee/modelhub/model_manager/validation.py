@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import KeyStatus, ModelTask
 from lilbee.core.config import cfg
 from lilbee.modelhub.install_state import InstallState, install_state
@@ -33,18 +34,9 @@ from lilbee.providers.local_servers import LocalServerSpec
 from lilbee.providers.local_servers.config_urls import base_url_for
 from lilbee.providers.local_servers.registry import local_server_for_key
 from lilbee.providers.model_ref import ProviderModelRef, format_remote_ref, parse_model_ref
-from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
 
 log = logging.getLogger(__name__)
-
-# The engine role that runs a model of each task.
-_TASK_ROLE = {
-    ModelTask.CHAT: WorkerRole.CHAT,
-    ModelTask.EMBEDDING: WorkerRole.EMBED,
-    ModelTask.VISION: WorkerRole.VISION,
-    ModelTask.RERANK: WorkerRole.RERANK,
-}
 
 # User-facing reasons a persisted ref is unusable, shared across surfaces.
 REASON_PROVIDERS_MISSING = "the providers extra isn't installed"
@@ -166,7 +158,7 @@ def _first_installed_local_ref(want: ModelTask) -> str | None:
         if manifest.task != want:
             continue
         if install_state(manifest.ref, registry) is InstallState.REGISTERED and loadable_refs(
-            [manifest.ref], _TASK_ROLE[want]
+            [manifest.ref], TASK_ROLE[want]
         ):
             return manifest.ref
     return None

@@ -575,3 +575,30 @@ class TestUnreadableRegistry:
             pytest.raises(OSError),
         ):
             canonicalize_chat_model()
+
+
+@pytest.mark.parametrize(
+    ("task", "role"),
+    [(ModelTask.CHAT, "chat"), (ModelTask.EMBEDDING, "embed")],
+)
+def test_a_substitute_must_be_loadable_for_the_role_of_the_task(
+    monkeypatch: pytest.MonkeyPatch, task: ModelTask, role: str
+) -> None:
+    """The substitute check asks the engines about the role of the wanted task."""
+    from lilbee.modelhub.install_state import InstallState
+    from lilbee.modelhub.model_manager import validation
+
+    manifest = mock.Mock(task=task, ref="org/some-model")
+    monkeypatch.setattr(
+        validation, "ModelRegistry", lambda *_: mock.Mock(list_installed=lambda: [manifest])
+    )
+    monkeypatch.setattr(validation, "install_state", lambda *_: InstallState.REGISTERED)
+    asked: list[str] = []
+
+    def _loadable(refs: list[str], asked_role: object) -> list[str]:
+        asked.append(str(asked_role))
+        return refs
+
+    monkeypatch.setattr(validation, "loadable_refs", _loadable)
+    assert validation._first_installed_local_ref(task) == "org/some-model"
+    assert asked == [role]

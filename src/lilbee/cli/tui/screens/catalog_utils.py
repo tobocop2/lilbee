@@ -17,7 +17,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
 
+from lilbee.app import engine_service
 from lilbee.catalog import PARAM_COUNT_RE, CatalogModel, ModelFamily, ModelVariant, extract_quant
+from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import KeyStatus, ModelCompat, ModelTask
 from lilbee.modelhub.model_manager import RemoteModel
 from lilbee.providers.model_ref import format_remote_ref
@@ -290,9 +292,12 @@ def variant_to_row(v: ModelVariant, f: ModelFamily, installed: bool) -> LocalCat
     )
 
 
-def catalog_to_row(m: CatalogModel, installed: bool) -> LocalCatalogRow:
-    """Convert a CatalogModel to a LocalCatalogRow."""
+def catalog_to_row(
+    m: CatalogModel, installed: bool, reads: engine_service.EngineReads | None = None
+) -> LocalCatalogRow:
+    """Convert a CatalogModel to a LocalCatalogRow; *reads* is one read of the engines."""
     quant = extract_quant(m.gguf_filename)
+    engine, _missing = engine_service.format_engine(m.pull_ref, reads, TASK_ROLE.get(m.task))
     return LocalCatalogRow(
         name=m.display_name,
         task=m.task,
@@ -310,6 +315,8 @@ def catalog_to_row(m: CatalogModel, installed: bool) -> LocalCatalogRow:
         # An installed model demonstrably runs, whatever the catalog probe said.
         compat=ModelCompat.SUPPORTED if installed else m.compat,
         safety_stripped=m.safety_stripped,
+        engine=engine or "",
+        engine_auto=True,
     )
 
 

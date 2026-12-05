@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from pathlib import Path
@@ -123,7 +124,9 @@ def test_a_featured_browse_reads_no_engine_list_and_lists_no_npu_row(
 
 def test_the_hub_scan_never_asks_for_the_npu_format(listing: list[dict[str, object]]) -> None:
     get_catalog(task=ModelTask.CHAT, limit=100, hf_client=get_services().hf_client)
-    assert {call["fmt"] for call in listing} == {ModelFormat.GGUF}
+    asked = {call["fmt"] for call in listing}
+    assert ModelFormat.GGUF in asked
+    assert ModelFormat.XDNA not in asked
     assert ModelFormat.XDNA in LEMONADE.formats
 
 
@@ -252,13 +255,19 @@ def test_an_unknown_host_lists_the_rows(
     assert (len(result.models), result.hidden) == (43, ())
 
 
-def test_the_offers_carry_lemonade_after_llama(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_offers_carry_every_engine_the_fleet_planner_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lilbee.providers.fleet.engines.choice import ADAPTERS
+
     monkeypatch.setattr(lemonade.shutil, "which", lambda tool: None)
     offers = default_offers()
-    assert [(str(o.adapter.name), o.state) for o in offers] == [
-        ("llama.cpp", EngineState.INSTALLED),
-        ("lemonade", EngineState.INSTALLABLE),
-    ]
+    assert [o.adapter.name for o in offers] == list(ADAPTERS)
+    assert len(offers) > 2
+    state = {str(o.adapter.name): o.state for o in offers}
+    assert state["llama.cpp"] is EngineState.INSTALLED
+    assert state["lemonade"] is EngineState.INSTALLABLE
+    assert state["mlx"] is EngineState.INSTALLABLE
 
 
 def test_an_installed_lemond_makes_the_offer_installed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -403,3 +412,30 @@ def test_a_failed_list_read_leaves_the_hub_rows(
     result = get_catalog(task=ModelTask.CHAT, hf_client=get_services().hf_client)
     assert [m.hf_repo for m in result.models] == ["hub/one"]
     assert router.urls == [LEMONADE.models_url]
+
+
+def test_a_catalog_row_names_the_engine_that_runs_its_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lilbee.cli.tui.screens.catalog_utils import catalog_to_row
+    from lilbee.providers.fleet.engines import choice
+
+    mac = host_caps.collect(
+        system="Darwin", machine="arm64", cpu_info={}, nvidia=None, mac_ver="14.5"
+    )
+    monkeypatch.setattr(
+        choice, "_is_installed", lambda name, adapter, store: bool(adapter.bundled) or name == "mlx"
+    )
+    monkeypatch.setattr(runnable, "session_host", lambda: mac)
+    monkeypatch.setattr(runnable, "_read_host", lambda: mac)
+    mlx = dataclasses.replace(
+        _hub_row("mlx-community/Qwen3-4B-4bit"),
+        gguf_filename="model.safetensors",
+        format=ModelFormat.MLX,
+        formats=frozenset({ModelFormat.MLX}),
+    )
+    gguf = _hub_row("Qwen/Qwen3-4B-GGUF")
+    assert (catalog_to_row(mlx, False).engine, catalog_to_row(gguf, False).engine) == (
+        "mlx",
+        "llama.cpp",
+    )

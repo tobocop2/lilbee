@@ -17,7 +17,6 @@ from lilbee.catalog.runnable import (
     EngineOffer,
     EngineState,
     HiddenReason,
-    default_offers,
     explain,
     hidden_reason,
     hidden_summary,
@@ -26,6 +25,8 @@ from lilbee.catalog.runnable import (
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.providers.fleet import host_caps
 from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.choice import ADAPTERS
 from lilbee.providers.fleet.engines.host_gate import HostGate, gate_on
 from lilbee.providers.fleet.host_caps import Feature, HostCaps, NvidiaGpu
 from tests.conformance.fake_adapter import FakeAdapter
@@ -147,8 +148,12 @@ def test_every_engine_refusal_reason_shows_once_in_order() -> None:
     )
 
 
+def _llama_only_offers() -> list[EngineOffer]:
+    return [EngineOffer(LLAMA, EngineState.INSTALLED)]
+
+
 def test_no_engine_for_the_format_hides_it() -> None:
-    hidden = explain({ModelFormat.MLX}, _host(), default_offers())
+    hidden = explain({ModelFormat.MLX}, _host(), _llama_only_offers())
     assert hidden is not None
     assert hidden.reason is HiddenReason.NO_ENGINE
     assert "mlx" in hidden.text
@@ -163,7 +168,7 @@ def test_unavailable_engine_does_not_count() -> None:
 
 def test_runnable_formats_drops_what_no_engine_runs() -> None:
     both = {ModelFormat.GGUF, ModelFormat.MLX}
-    assert runnable_formats(both, _host(), default_offers()) == {ModelFormat.GGUF}
+    assert runnable_formats(both, _host(), _llama_only_offers()) == {ModelFormat.GGUF}
 
 
 def test_summary_counts_and_dedupes_reasons() -> None:
@@ -190,6 +195,7 @@ def _row(repo: str, formats: frozenset[ModelFormat]) -> CatalogModel:
 def test_catalog_hides_a_row_and_lists_one_row_with_runnable_formats(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(_query, "default_offers", _llama_only_offers)
     monkeypatch.setattr(_query, "get_picks", lambda **_: [])
     stub_hf_listing(
         monkeypatch,
@@ -206,6 +212,7 @@ def test_catalog_hides_a_row_and_lists_one_row_with_runnable_formats(
 
 
 def test_every_surface_shows_the_same_hidden_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_query, "default_offers", _llama_only_offers)
     monkeypatch.setattr(_query, "get_picks", lambda **_: [])
     stub_hf_listing(
         monkeypatch, {"text-generation": [_row("b/mlx-only", frozenset({ModelFormat.MLX}))]}
@@ -221,6 +228,7 @@ def test_every_surface_shows_the_same_hidden_text(monkeypatch: pytest.MonkeyPatc
 async def test_server_and_mcp_lists_carry_the_same_hidden_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(_query, "default_offers", _llama_only_offers)
     from lilbee import mcp_server
     from lilbee.server import handlers
 
@@ -484,3 +492,35 @@ def test_the_gguf_qualifier_resolves_like_no_qualifier(
 )
 def test_the_gguf_qualifier_on_a_bad_ref_has_no_target(ref: str) -> None:
     assert resolve_pull_target(ref, hf_client=get_services().hf_client) is None
+
+
+def _mac() -> HostCaps:
+    return host_caps.collect(
+        system="Darwin", machine="arm64", cpu_info={}, nvidia=None, mac_ver="14.5"
+    )
+
+
+def _linux() -> HostCaps:
+    return host_caps.collect(
+        system="Linux", machine="x86_64", cpu_info={"flags": ["avx2"]}, nvidia=None
+    )
+
+
+def _llama_and_mlx(state: EngineState) -> list[EngineOffer]:
+    return [EngineOffer(LLAMA, EngineState.INSTALLED), EngineOffer(ADAPTERS[EngineName.MLX], state)]
+
+
+@pytest.mark.parametrize(
+    ("state", "host", "expected"),
+    [
+        (EngineState.INSTALLED, _mac(), [ModelFormat.GGUF, ModelFormat.MLX]),
+        (EngineState.INSTALLED, _linux(), [ModelFormat.GGUF]),
+        (EngineState.INSTALLABLE, _mac(), [ModelFormat.GGUF, ModelFormat.MLX]),
+        (EngineState.UNAVAILABLE, _mac(), [ModelFormat.GGUF]),
+    ],
+    ids=["installed-on-mac", "installed-on-linux", "installable-on-mac", "unavailable-on-mac"],
+)
+def test_the_hub_scan_asks_for_the_formats_of_the_engines_that_run_here(
+    state: EngineState, host: HostCaps, expected: list[ModelFormat]
+) -> None:
+    assert _query._scan_formats(_llama_and_mlx(state), host, ModelTask.CHAT) == expected

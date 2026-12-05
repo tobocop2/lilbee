@@ -33,11 +33,11 @@ from lilbee.app.placement import (
     set_placement,
     wait_chat_ready,
 )
-from lilbee.catalog.refs import canonical_ref
+from lilbee.catalog.refs import canonical_ref, without_format
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_commands import ENGINE_SETTING_KEYS, chips_text
 from lilbee.cli.tui.engine_install_flow import choose_for_model
-from lilbee.cli.tui.engine_mark import engine_dot, engine_mark
+from lilbee.cli.tui.engine_mark import engine_dot, engine_pill
 from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.gpu_fleet_panel import Badge, GpuFleetPanel
@@ -61,7 +61,7 @@ def _clean_model_name(ref: str) -> str:
 
     "Qwen/Qwen3-235B-A22B-GGUF/Q4_K_M/...-00001-of-00005.gguf" -> "Qwen3-235B-A22B".
     """
-    parts = canonical_ref(ref).split("/")
+    parts = without_format(canonical_ref(ref)).split("/")
     for component in parts[1:]:  # skip the org; the repo name is the friendly one
         if component.endswith(_GGUF_REPO_SUFFIXES):
             return component.rsplit("-", 1)[0]
@@ -194,7 +194,7 @@ def _engine_cell(edit: _RoleEdit) -> Content:
         return Content.styled(msg.FLEET_ENGINE_UNSET, "$text-muted")
     if not edit.engine:
         return Content.styled(msg.ENGINE_NEEDS, "$warning")
-    return engine_mark(edit.engine)
+    return engine_pill(edit.engine)
 
 
 def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:

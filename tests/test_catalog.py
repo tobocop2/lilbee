@@ -68,6 +68,7 @@ from lilbee.catalog.refs import (
     quant_label,
     rank_gguf_candidates,
 )
+from lilbee.catalog.runnable import EngineOffer, EngineState
 from lilbee.catalog.types import CatalogSize, CatalogSort, ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines import LLAMA
@@ -337,6 +338,15 @@ class TestEstimateSizeGb:
         from lilbee.catalog.models import estimate_size_gb
 
         assert estimate_size_gb(0, "m-Q4_K_M.gguf") == 0.0
+
+
+def _llama_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Offer llama.cpp alone, so the Hub scan reads one stream."""
+    from lilbee.catalog import query as _query
+
+    monkeypatch.setattr(
+        _query, "default_offers", lambda: [EngineOffer(LLAMA, EngineState.INSTALLED)]
+    )
 
 
 class TestFetchHfModels:
@@ -733,6 +743,7 @@ class TestFetchHfModels:
         self, monkeypatch: pytest.MonkeyPatch, link: str
     ) -> None:
         """A next link with no usable cursor is the last page, not an error or a loop."""
+        _llama_only(monkeypatch)
         data = [{"id": "user/model", "downloads": 100, "siblings": []}]
         calls: list[object] = []
 
@@ -997,6 +1008,7 @@ class TestGetCatalog:
 
     def test_picks_count_against_the_page_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The first browse page holds the picks and only as many HF rows as fit after them."""
+        _llama_only(monkeypatch)
         upstream = [make_test_catalog_model(name=f"Hf{i}") for i in range(10)]
         calls = stub_hf_listing(monkeypatch, {"text-generation": upstream})
         result = get_catalog(

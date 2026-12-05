@@ -26,6 +26,7 @@ from lilbee.catalog.refs import (
     parse_model_ref,
 )
 from lilbee.catalog.runnable import (
+    TASK_ROLE,
     EngineOffer,
     EngineState,
     default_offers,
@@ -117,12 +118,7 @@ def get_catalog(
         )
     wanted = offset + limit + 1 - len(leading)
     hf_matches: list[CatalogModel] = []
-    scan = _HfScan(
-        task,
-        search,
-        sorted({ModelFormat(f) for o in offers for f in o.adapter.formats} - {ModelFormat.XDNA}),
-        hf_client=hf_client,
-    )
+    scan = _HfScan(task, search, _scan_formats(offers, host, task), hf_client=hf_client)
     if not featured and wanted > 0:
         pick_repos = {m.hf_repo for m in all_picks}
         rows = (
@@ -144,6 +140,31 @@ def get_catalog(
         truncated=scan.truncated,
         hidden=tuple({h.hf_repo: h for m, h in hidden_rows if id(m) in shown}.values()),
     )
+
+
+def _scan_formats(
+    offers: Sequence[EngineOffer], host: HostCaps, task: ModelTask | None
+) -> list[ModelFormat]:
+    """The formats the Hub scan asks for: those of an engine that serves *task* and is ready.
+
+    An engine is ready when it is installed, or when this host can install it.
+    """
+    # circular: the engine modules import the catalog
+    from lilbee.providers.fleet.engines.base import serves
+    from lilbee.providers.fleet.engines.choice import install_offer
+
+    role = TASK_ROLE[task or ModelTask.CHAT]
+    ready = [
+        o
+        for o in offers
+        if serves(o.adapter, role)
+        and (
+            o.state is EngineState.INSTALLED
+            or (o.state is EngineState.INSTALLABLE and install_offer(o.adapter, host).ok)
+        )
+    ]
+    wanted = {f for o in ready for f in o.adapter.formats}
+    return sorted(runnable_formats(wanted, host, ready) - {ModelFormat.XDNA})
 
 
 def _engine_rows(offers: Sequence[EngineOffer], *, hf_client: HfClient) -> list[CatalogModel]:

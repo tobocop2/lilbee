@@ -19,10 +19,12 @@ from textual.widgets import Label, Static
 from textual.worker import Worker, get_current_worker
 
 from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.engine_mark import engine_pill
 from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.pill import DOT_SEP, pill
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.core.config import cfg
+from lilbee.providers.roles import WorkerRole
 
 _CSS_FILE = Path(__file__).parent / "status_bar.tcss"
 
@@ -35,6 +37,8 @@ _DEFAULT_MODE_COLOR = "$error"
 
 # Settings keys that trigger a model-pill refresh.
 _TRAILING_PILL_KEYS = frozenset({"chat_model"})
+# Settings keys that change the engine of the chat role, which a thread resolves.
+_ENGINE_PILL_KEYS = frozenset({"chat_model", "engine_choices", "preferred_engine"})
 # Settings keys that change the lilbee pill text, which a thread resolves.
 _LILBEE_PILL_KEYS = frozenset({"lilbee_name", "show_lilbee_path"})
 
@@ -118,11 +122,14 @@ class ViewTabs(MountWhenAttached, Widget):
         super().__init__()
         # The text of the lilbee pill; None until the thread that resolves the path ends.
         self._lilbee_text: str | None = None
+        # The engine of the chat role; None until the thread that resolves it ends.
+        self._chat_engine: str | None = None
 
     def on_mount(self) -> None:
         self.active_view = self.app.active_view
         self.app.settings_changed_signal.subscribe(self, self._on_settings_changed)
         self._resolve_lilbee_label()
+        self._resolve_chat_engine()
         self._apply_wiki_visibility()
         # The initial paint is deferred: query() during on_mount can no-op while
         # ViewTab children are still completing their mount cycle.
@@ -140,6 +147,8 @@ class ViewTabs(MountWhenAttached, Widget):
         if key == "wiki":
             self._apply_wiki_visibility()
             return
+        if key in _ENGINE_PILL_KEYS:
+            self._resolve_chat_engine()
         if key in _LILBEE_PILL_KEYS:
             self._resolve_lilbee_label()
         elif key in _TRAILING_PILL_KEYS:
@@ -152,6 +161,21 @@ class ViewTabs(MountWhenAttached, Widget):
 
         worker = get_current_worker()
         call_from_thread(self, self._take_lilbee_label, worker, lilbee_label())
+
+    @work(thread=True, group="chat-engine", exclusive=True, exit_on_error=False)
+    def _resolve_chat_engine(self) -> None:
+        """Resolve the engine of the chat role in a thread: the plan reads the engines on disk."""
+        from lilbee.app import engine_service
+
+        worker = get_current_worker()
+        chat = next(v for v in engine_service.roles() if v.role is WorkerRole.CHAT)
+        call_from_thread(self, self._take_chat_engine, worker, chat.engine)
+
+    def _take_chat_engine(self, worker: Worker[None], engine: str | None) -> None:
+        if worker.is_cancelled or engine == self._chat_engine:
+            return
+        self._chat_engine = engine
+        self._refresh()
 
     def _take_lilbee_label(self, worker: Worker[None], text: str) -> None:
         if worker.is_cancelled or text == self._lilbee_text:
@@ -180,6 +204,9 @@ class ViewTabs(MountWhenAttached, Widget):
             label = display_label_for_ref(cfg.chat_model) or cfg.chat_model
             parts.append("  ")
             parts.append(pill(label, "$accent", "$text"))
+            if self._chat_engine:
+                parts.append(" ")
+                parts.append(engine_pill(self._chat_engine))
         if self.mode_text:
             color = _MODE_COLORS.get(self.mode_text, _DEFAULT_MODE_COLOR)
             parts.append("  ")
