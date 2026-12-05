@@ -76,6 +76,7 @@ from lilbee.providers.fleet.groups import SwapGroup, group_for
 from lilbee.providers.fleet.ingest_warmth import ingest_keep_warm
 from lilbee.providers.fleet.launch import MEASURED_STATE_KEYS, CtxStep, InstanceLaunch
 from lilbee.providers.fleet.readback import engine_log_of
+from lilbee.providers.fleet.repeat_guard import RepeatedLineGuard
 from lilbee.providers.fleet.swap_config import cold_load_timeout_s
 from lilbee.providers.fleet.swap_manager import (
     EngineLifetime,
@@ -204,6 +205,10 @@ _VISION_GATEWAY_RETRIES = 18
 # the last window, which stops a page looping one line to the token cap.
 _VISION_REPEAT_PENALTY = 1.1
 _VISION_REPEAT_LAST_N = 64
+# A page that repeats one line this many times in a row has looped (a blank ruled page
+# repeats one empty table row to the token cap); shorter lines are never counted.
+_VISION_REPEAT_LINES = 8
+_VISION_REPEAT_LINE_MIN_CHARS = 8
 # How often a waiter blocked on full replicas re-polls their health: an
 # unhealthy replica re-admits itself by cool-down expiry, which notifies nobody.
 _DISPATCH_HEALTH_RECHECK_S = 0.5
@@ -1179,9 +1184,10 @@ def _vision_call(
 ) -> str:
     """Run a vision chat on *client*, bounded by a total *timeout* (``None`` or 0: no limit).
 
-    The repeat penalty stops a page looping one line; ``cfg.vision_ocr_max_tokens``
-    caps generation if a loop still escapes it. A timeout or a reply cut at that cap
-    surfaces as a ``ProviderError`` so the page-level OCR caller can fail just that page.
+    The repeat penalty damps a page looping one line, and the stream ends after a run of
+    identical lines; ``cfg.vision_ocr_max_tokens`` caps generation if a loop still escapes.
+    A timeout or a reply cut at that cap surfaces as a ``ProviderError`` so the page-level
+    OCR caller can fail just that page.
     Callers hold a dispatcher slot, so queue time isn't billed against the timeout.
     A set *cancel* aborts the request at once, before or after its first token.
     """
@@ -1193,7 +1199,13 @@ def _vision_call(
     deadline_s = timeout if timeout and timeout > 0 else None
     try:
         result = client.chat_abortable(
-            messages, options=options, deadline_s=deadline_s, cancel=cancel
+            messages,
+            options=options,
+            deadline_s=deadline_s,
+            cancel=cancel,
+            repeat_guard=RepeatedLineGuard(
+                run_length=_VISION_REPEAT_LINES, min_chars=_VISION_REPEAT_LINE_MIN_CHARS
+            ),
         )
     except ChatDeadlineError:
         raise ProviderError(

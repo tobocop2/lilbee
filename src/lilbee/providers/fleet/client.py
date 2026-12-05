@@ -47,6 +47,7 @@ from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engines.base import RequestProfile, UpstreamCheck
 from lilbee.providers.fleet.normalize import ChatMessage, to_alternating
 from lilbee.providers.fleet.redact import redact_output
+from lilbee.providers.fleet.repeat_guard import RepeatedLineGuard
 from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import RUNNING_PATH, UNLOAD_PATH, ready_model_ids
 from lilbee.providers.reasoning import ThinkInliner, inline_reasoning
@@ -1353,6 +1354,7 @@ class LlamaServerClient:
         options: dict[str, Any] | None = None,
         deadline_s: float | None = None,
         cancel: CancelSignal | None = None,
+        repeat_guard: RepeatedLineGuard | None = None,
     ) -> ChatResult:
         """Stream a chat completion and return its text and finish reason, or abort it.
 
@@ -1364,9 +1366,13 @@ class LlamaServerClient:
         The messages are reshaped as on every chat call (see
         :meth:`_prepare_chat_messages`); the template probe and the window count of that
         reshape run under the same deadline and cancel as the request.
+        A *repeat_guard* that sees its run of identical lines ends the stream there: the
+        connection closes and the text stops before the run's last line, finish reason ``stop``.
         """
         with self._track(cancel):
-            return run_main(self._chat_until_stopped(messages, options, deadline_s, cancel))
+            return run_main(
+                self._chat_until_stopped(messages, options, deadline_s, cancel, repeat_guard)
+            )
 
     def _abortable_payload(
         self,
@@ -1394,6 +1400,7 @@ class LlamaServerClient:
         messages: Sequence[Mapping[str, Any]],
         options: dict[str, Any] | None,
         abandoned: threading.Event,
+        repeat_guard: RepeatedLineGuard | None,
     ) -> ChatResult:
         """Build the body on a daemon thread, then stream it; one task, so one watch covers both.
 
@@ -1413,7 +1420,7 @@ class LlamaServerClient:
 
         call = DaemonCall(build, name="lilbee-chat-probe")
         await built.wait()
-        return await self._stream_text(http, call.result())
+        return await self._stream_text(http, call.result(), repeat_guard)
 
     async def _chat_until_stopped(
         self,
@@ -1421,6 +1428,7 @@ class LlamaServerClient:
         options: dict[str, Any] | None,
         deadline_s: float | None,
         cancel: CancelSignal | None,
+        repeat_guard: RepeatedLineGuard | None,
     ) -> ChatResult:
         async with httpx.AsyncClient(
             base_url=self._base,
@@ -1430,7 +1438,7 @@ class LlamaServerClient:
         ) as http:
             abandoned = threading.Event()
             chat = asyncio.ensure_future(
-                self._prepare_and_stream(http, messages, options, abandoned)
+                self._prepare_and_stream(http, messages, options, abandoned, repeat_guard)
             )
             try:
                 async with asyncio.timeout(deadline_s):
@@ -1448,7 +1456,12 @@ class LlamaServerClient:
                 await asyncio.gather(chat, return_exceptions=True)
             return chat.result()
 
-    async def _stream_text(self, http: httpx.AsyncClient, payload: dict[str, Any]) -> ChatResult:
+    async def _stream_text(
+        self,
+        http: httpx.AsyncClient,
+        payload: dict[str, Any],
+        repeat_guard: RepeatedLineGuard | None,
+    ) -> ChatResult:
         inliner = ThinkInliner(enabled=self._inline_reasoning)
         parts: list[str] = []
         finish = FinishReason.STOP
@@ -1471,6 +1484,12 @@ class LlamaServerClient:
                     parts.append(text)
                     if reason is not None:
                         finish = reason
+                    if repeat_guard is not None and repeat_guard.feed(text):
+                        return ChatResult(
+                            text="".join(parts)[: repeat_guard.cut_at],
+                            tool_calls=(),
+                            finish_reason=FinishReason.STOP,
+                        )
         except httpx.TransportError as exc:
             _raise_stream_failure(exc, started=any(parts), bounded=bounded)
             raise
