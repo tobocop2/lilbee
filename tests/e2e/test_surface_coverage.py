@@ -125,7 +125,8 @@ def test_a_waiver_names_one_surface_whole_not_a_prefix() -> None:
     assert not ask.matches("cli:as")
     surfaces = {**SURFACES, Kind.CLI_COMMAND: frozenset({"cli:ask", "cli:ask-more"})}
     waivers = [w for w in WAIVE_ALL if not w.surface.startswith("cli:")] + [ask]
-    assert coverage_problems(surfaces, [], waivers) == ["cli:ask-more has no scenario and no waiver"]
+    problems = coverage_problems(surfaces, [], waivers)
+    assert problems == ["cli:ask-more has no scenario and no waiver"]
 
 
 def test_the_same_surface_waived_twice_is_refused(tmp_path: Path) -> None:
