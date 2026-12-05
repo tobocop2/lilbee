@@ -411,5 +411,40 @@ async def test_the_view_tabs_pill_names_the_chat_engine(
         tabs = app.screen.query_one(ViewTabs)
         trailing = tabs.query_one("#view-tabs-trailing", Static)
         tabs.active_view = "Status"
-        tabs._resolve_chat_engine()
         assert await wait_until(pilot, lambda: ("mlx" in str(trailing.render())) is shown)
+
+
+@pytest.mark.parametrize("key", ["engine_choices", "preferred_engine"])
+async def test_a_change_of_engine_settings_refreshes_the_chat_pill(
+    _patch_chat_setup, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    from textual.widgets import Static
+
+    from lilbee.app import engine_service
+    from lilbee.providers.roles import WorkerRole
+
+    def _views(engine: str | None) -> list[engine_service.RoleView]:
+        return [
+            engine_service.RoleView(
+                role=role,
+                model="m",
+                format="gguf",
+                engine=engine if role is WorkerRole.CHAT else None,
+                notice=None,
+            )
+            for role in WorkerRole
+        ]
+
+    current = [_views(None)]
+    monkeypatch.setattr(engine_service, "roles", lambda *a, **k: current[0])
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await await_chat(app, pilot)
+        tabs = app.screen.query_one(ViewTabs)
+        trailing = tabs.query_one("#view-tabs-trailing", Static)
+        tabs.active_view = "Status"
+        await pilot.pause()
+        assert "mlx" not in str(trailing.render())
+        current[0] = _views("mlx")
+        app.settings_changed_signal.publish((key, None))
+        assert await wait_until(pilot, lambda: "mlx" in str(trailing.render()))
