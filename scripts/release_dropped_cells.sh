@@ -7,7 +7,9 @@
 # timeout-minutes drops out with conclusion `cancelled`, and so does every cell
 # of a run a person cancelled. The runner records a person's cancel in the
 # job's annotations ("The run was canceled by @user." or "...canceled
-# forcefully by @user."), and the time limit it exceeded in another. A run with
+# forcefully by @user."), and the time limit it exceeded in another. A cancelled
+# cell with no steps never started, so only a cancel of the run took it out:
+# it counts as a person's cancel without an annotation read. A run with
 # any person-cancelled cell prints nothing: `gh run rerun --failed` reruns every
 # cancelled cell, so one failed cell would otherwise bring the cancelled ones
 # back. An unrecognized annotation heals nothing, which is the behavior a
@@ -38,15 +40,19 @@ annotations() {  # job-id -> the annotation messages, one per line
 
 # --paginate is safe here: the filter emits one line per job, not a count.
 jobs=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
-  --paginate -q '.jobs[] | [.conclusion, .id, .name] | @tsv') || exit 1
+  --paginate -q '.jobs[] | [.conclusion, .id, (.steps | length), .name] | @tsv') || exit 1
 
 dropped=""
 cancelled_by_person=false
 # Read on fd 3: the gh call inside the loop would take the job list off stdin.
-while IFS=$'\t' read -r conclusion job_id name <&3; do
+while IFS=$'\t' read -r conclusion job_id steps name <&3; do
   case "${conclusion}" in
     failure) dropped="${dropped}${name}"$'\n' ;;
     cancelled)
+      if [ "${steps}" -eq 0 ]; then
+        cancelled_by_person=true
+        continue
+      fi
       notes=$(annotations "${job_id}") || exit 1
       if grep -q "^${CANCEL_ANNOTATION}" <<< "${notes}"; then
         cancelled_by_person=true

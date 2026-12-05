@@ -25,7 +25,7 @@ case "${sub}" in
     case "${target}" in
       */jobs*)
         case "${jqexpr}" in
-          *length*)
+          *"] | length"*)
             [ "${paginate}" = "yes" ] && { echo "stub gh: --paginate with a jq count returns one line per page" >&2; exit 1; }
             ;;
         esac
