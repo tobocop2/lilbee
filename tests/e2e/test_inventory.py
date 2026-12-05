@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Iterator
+from typing import ClassVar
 
-import click
 import pytest
-from textual.binding import Binding
+import typer
+import typer.main
+from textual.binding import Binding, BindingType
 from textual.screen import Screen
 
 from lilbee.cli import app
@@ -57,19 +59,22 @@ def test_help_and_completion_flags_are_no_surface() -> None:
 
 
 def test_hidden_commands_and_options_are_no_surface() -> None:
-    @click.group()
-    def root() -> None: ...
+    sample = typer.Typer()
 
-    @root.command()
-    @click.option("--shown")
-    @click.option("--secret", hidden=True)
-    def visible() -> None: ...
+    @sample.command()
+    def visible(
+        shown: str = typer.Option("", "--shown"),
+        secret: str = typer.Option("", "--secret", hidden=True),
+    ) -> None: ...
 
-    @root.command(hidden=True)
+    @sample.command(hidden=True)
     def invisible() -> None: ...
 
-    commands, options = _walk_commands(root, [])
-    assert commands == {"cli:visible"}
+    @sample.command()
+    def other() -> None: ...
+
+    commands, options = _walk_commands(typer.main.get_command(sample), [])
+    assert commands == {"cli:visible", "cli:other"}
     assert options == {"cli-opt:visible:--shown"}
 
 
@@ -89,7 +94,7 @@ def test_a_new_cli_command_shows_up(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def fake_screen() -> Iterator[type[Screen[None]]]:
     class FakeE2eScreen(Screen[None]):
-        BINDINGS = [Binding("ctrl+y", "fake_action", "Fake")]
+        BINDINGS: ClassVar[list[BindingType]] = [Binding("ctrl+y", "fake_action", "Fake")]
 
     FakeE2eScreen.__module__ = FAKE_MODULE
     yield FakeE2eScreen
@@ -105,7 +110,7 @@ def test_a_new_screen_binding_shows_up(fake_screen: type[Screen[None]]) -> None:
 
 def test_a_screen_outside_lilbee_is_no_surface() -> None:
     class ForeignScreen(Screen[None]):
-        BINDINGS = [Binding("ctrl+y", "foreign_action", "Foreign")]
+        BINDINGS: ClassVar[list[BindingType]] = [Binding("ctrl+y", "foreign_action", "Foreign")]
 
     found = tui_surfaces()
     assert "tui-screen:ForeignScreen" not in found[Kind.TUI_SCREEN]

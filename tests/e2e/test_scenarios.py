@@ -110,7 +110,7 @@ def test_the_same_id_in_two_files_is_refused(tmp_path: Path) -> None:
     )
     (tmp_path / "a.toml").write_text(body, encoding="utf-8")
     (tmp_path / "b.toml").write_text(body, encoding="utf-8")
-    with pytest.raises(ScenarioError, match="id 'dup' is also in a.toml"):
+    with pytest.raises(ScenarioError, match=r"id 'dup' is also in a\.toml"):
         load_scenarios(tmp_path)
 
 

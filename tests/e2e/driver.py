@@ -1,4 +1,4 @@
-"""Runs end-to-end scenarios against an installed lilbee: the CLI by subprocess, the TUI over tmux."""
+"""Runs end-to-end scenarios on an installed lilbee: the CLI by subprocess, the TUI over tmux."""
 
 from __future__ import annotations
 
@@ -199,17 +199,14 @@ class Tui:
 
 def guard_violations(screen: str) -> list[str]:
     """The global guards that a screen breaks."""
-    return [f"the screen shows {label}" for label, pattern in GUARDS.items() if pattern.search(screen)]
+    return [f"the screen shows {name}" for name, found in GUARDS.items() if found.search(screen)]
 
 
 def _lookup(document: Any, path: str) -> Any:
     """The value at a dotted path of keys and list indexes."""
     value = document
     for part in path.split("."):
-        if isinstance(value, list):
-            value = value[int(part)]
-        else:
-            value = value[part]
+        value = value[int(part)] if isinstance(value, list) else value[part]
     return value
 
 
@@ -222,8 +219,10 @@ def json_problem(document: Any, check: JsonCheck) -> str | None:
     if check.op is JsonOp.EXISTS:
         return None
     if check.op is JsonOp.EQUALS:
-        return None if value == check.value else f"json {check.path} is {value!r}, not {check.value!r}"
-    return None if check.value in value else f"json {check.path} does not contain {check.value!r}"
+        wrong = f"json {check.path} is {value!r}, not {check.value!r}"
+        return None if value == check.value else wrong
+    missing = f"json {check.path} does not contain {check.value!r}"
+    return None if check.value in value else missing
 
 
 def cli_problems(step: Step, result: CliResult) -> list[str]:
@@ -264,8 +263,8 @@ class Run:
 
     def fail(self, index: int, problems: list[str]) -> StepFailure:
         """A failure that names the step, the problems and the evidence folder."""
-        listing = "; ".join(problems)
-        return StepFailure(f"{self.scenario.id} step {index}: {listing} (evidence: {self.evidence})")
+        head = f"{self.scenario.id} step {index}: {'; '.join(problems)}"
+        return StepFailure(f"{head} (evidence: {self.evidence})")
 
     def write(self, index: int, name: str, text: str) -> None:
         """Keep one piece of evidence for a step."""

@@ -6,11 +6,11 @@ import importlib
 import pkgutil
 from enum import StrEnum
 
-import click
 import typer.main
 from textual.binding import Binding
 from textual.dom import DOMNode
 from textual.screen import Screen
+from typer.core import TyperCommand, TyperGroup, TyperOption
 
 NOT_A_SURFACE_OPTIONS = frozenset({"--help", "--install-completion", "--show-completion"})
 TUI_PACKAGE = "lilbee.cli.tui"
@@ -32,18 +32,20 @@ def surface_id(kind: Kind, rest: str) -> str:
     return f"{kind.value}:{rest}"
 
 
-def _walk_commands(group: click.Command, path: list[str]) -> tuple[set[str], set[str]]:
-    """Command paths and option ids of one click command and everything below it."""
+def _walk_commands(
+    group: TyperCommand | TyperGroup, path: list[str]
+) -> tuple[set[str], set[str]]:
+    """Command paths and option ids of one Typer command and everything below it."""
     commands: set[str] = set()
     options: set[str] = set()
     owner = " ".join(path) or "lilbee"
     for param in group.params:
-        if not isinstance(param, click.Option) or param.hidden:
+        if not isinstance(param, TyperOption) or param.hidden:
             continue
         flags = [flag for flag in param.opts if flag.startswith("--")]
         if flags and flags[0] not in NOT_A_SURFACE_OPTIONS:
             options.add(surface_id(Kind.CLI_OPTION, f"{owner}:{flags[0]}"))
-    if isinstance(group, click.Group):
+    if isinstance(group, TyperGroup):
         for name, sub in sorted(group.commands.items()):
             if sub.hidden:
                 continue

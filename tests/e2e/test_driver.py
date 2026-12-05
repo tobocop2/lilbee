@@ -183,7 +183,8 @@ def test_a_scenario_run_drives_a_tui_step_to_the_end(tmp_path: Path) -> None:
 @needs_tmux
 def test_a_tui_step_that_fails_a_guard_or_a_wait_or_an_exit_is_a_failure(tmp_path: Path) -> None:
     install = Install(Target.SOURCE, Path(CAT))
-    bad = Step(kind=StepKind.TUI, keys=("literal:value None", "Enter"), wait_for="value", timeout=10)
+    keys = ("literal:value None", "Enter")
+    bad = Step(kind=StepKind.TUI, keys=keys, wait_for="value", timeout=10)
     with pytest.raises(StepFailure, match="the screen shows the word None"):
         run_scenario(_scenario(bad), install, tmp_path)
     missing = Step(kind=StepKind.TUI, keys=("literal:x",), wait_for="never", timeout=1)
