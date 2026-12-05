@@ -97,9 +97,12 @@ def fake_screen() -> Iterator[type[Screen[None]]]:
         BINDINGS: ClassVar[list[BindingType]] = [Binding("ctrl+y", "fake_action", "Fake")]
 
     FakeE2eScreen.__module__ = FAKE_MODULE
-    yield FakeE2eScreen
-    del FakeE2eScreen
-    gc.collect()
+    try:
+        yield FakeE2eScreen
+    finally:
+        FakeE2eScreen.__module__ = __name__
+        del FakeE2eScreen
+        gc.collect()
 
 
 def test_a_new_screen_binding_shows_up(fake_screen: type[Screen[None]]) -> None:

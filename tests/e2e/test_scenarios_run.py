@@ -16,7 +16,7 @@ FROZEN_ENV = "LILBEE_E2E_FROZEN"
 SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 OUT_ENV = "LILBEE_E2E_OUT"
 SCENARIO_TIMEOUT = 900
-WANTED =os.environ.get(SCENARIO_ENV, "*")
+WANTED = os.environ.get(SCENARIO_ENV, "*")
 
 pytestmark = pytest.mark.e2e
 

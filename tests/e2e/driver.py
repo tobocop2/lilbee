@@ -32,6 +32,7 @@ POLL_PAUSE = 0.25
 SETTLE_PAUSE = 0.5
 LITERAL_PREFIX = "literal:"
 DATA_ENV = "LILBEE_DATA"
+TUI_TERM = "xterm-256color"
 SESSION = "e2e"
 RAW_REPR = re.compile(r"<[\w.]+ object at ")
 GUARDS = {
@@ -122,7 +123,7 @@ class Tui:
 
     def __init__(self, install: Install, data: Path, env: dict[str, str], name: str) -> None:
         self._install = install
-        self._env = {**process_env(data), **env}
+        self._env = {**process_env(data), "TERM": TUI_TERM, **env}
         self._server = libtmux.Server(socket_name=f"lilbee-e2e-{name}")
         self._pane: libtmux.Pane | None = None
 
