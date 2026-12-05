@@ -6,6 +6,7 @@ import pathlib
 import re
 
 import pytest
+import yaml
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 _REELS = _ROOT / "tools/qa/lilbee_reels"
@@ -65,11 +66,19 @@ def test_the_yes_flag_must_stand_alone(flags: str, expected: bool) -> None:
 def test_the_hermes_tape_waits_for_the_input_line_before_typing() -> None:
     text = (_REELS / "run-hermes.sh").read_text(encoding="utf-8")
     tape = text.split("Enter\n", 1)[1].split('Type "$PROMPT"', 1)[0]
-    assert "Wait+Screen" in tape
     assert "Sleep 30s" not in tape
+    wait = re.search(r"^Wait\+Screen@(\d+)s /(.+)/$", tape, re.MULTILINE)
+    assert wait, "the tape has no Wait+Screen line"
+    assert int(wait[1]) >= 60
+    assert wait[2] == "ready │"
+    assert re.search(wait[2], " ─ ready │ Qwen3 4B │ 0s │ voice off")
 
 
 def test_the_hermes_seed_answers_the_telemetry_offer() -> None:
     text = (_REELS / "run-hermes.sh").read_text(encoding="utf-8")
-    seed = text.split("config.yaml\" <<'HCFG'", 1)[1].split("\nHCFG", 1)[0]
-    assert "shared_metrics" in seed
+    seed = yaml.safe_load(text.split("config.yaml\" <<'HCFG'", 1)[1].split("\nHCFG", 1)[0])
+    assert seed["telemetry"]["shared_metrics"] == {
+        "enabled": False,
+        "send": False,
+        "offer_version": 2,
+    }
