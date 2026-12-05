@@ -3,6 +3,7 @@
 import gc
 import importlib.util
 import io
+import json
 import os
 import shutil
 import signal
@@ -330,8 +331,6 @@ def _sealed_mlx_gpu(monkeypatch) -> Generator[None]:
     A test that plans a role on the mlx engine reads its device, which would otherwise start
     the pack interpreter of the fake pack folder. A test of the read patches the same call.
     """
-    import json
-
     from lilbee.providers.fleet.engines import mlx
 
     answer = json.dumps({"metal": True, "name": "Apple M3 Pro", "working_set": 30150672384})

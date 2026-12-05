@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -72,7 +73,7 @@ def test_a_second_pack_is_read_on_its_own(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_a_host_without_metal_answers_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _answer(monkeypatch, json.dumps({"metal": False, "name": "", "working_set": 0}))
+    _answer(monkeypatch, json.dumps({"metal": False}))
     probe = MLX.discover_devices(_binary(tmp_path))
     assert (probe.devices, probe.spoke_protocol, probe.backend) == ([], True, EngineBackend.CPU)
 
@@ -117,3 +118,63 @@ def test_an_unreadable_answer_names_what_was_printed(
     _answer(monkeypatch, output)
     with pytest.raises(ProviderError, match="unreadable answer"):
         MLX.discover_devices(_binary(tmp_path))
+
+
+_STUB_MLX = """
+class metal:
+    @staticmethod
+    def is_available():
+        return {metal}
+
+def device_info():
+    info = {{"device_name": "{name}", "architecture": "applegpu_g15s"}}
+    if {metal}:
+        info["max_recommended_working_set_size"] = {working_set}
+    return info
+"""
+
+
+def _run_the_program_on_a_stub_mlx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, metal: bool
+) -> None:
+    """Run the real device program in a child interpreter that imports a stub ``mlx.core``."""
+    package = tmp_path / "stub" / "mlx"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    name = "Apple M3 Pro" if metal else "cpu"
+    (package / "core.py").write_text(
+        _STUB_MLX.format(metal=metal, name=name, working_set=_WORKING_SET), encoding="utf-8"
+    )
+    path_line = f"import sys; sys.path.insert(0, {str(tmp_path / 'stub')!r})\n"
+
+    def run_the_program(argv: list[str], **_kwargs: object) -> tuple[str, int]:
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", path_line + argv[-1]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.stdout, done.returncode
+
+    monkeypatch.setattr(mlx_module, "run_bounded", run_the_program)
+
+
+def test_the_real_program_reads_the_gpu_of_a_metal_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_the_program_on_a_stub_mlx(tmp_path, monkeypatch, metal=True)
+    probe = MLX.discover_devices(_binary(tmp_path))
+    (device,) = probe.devices
+    assert (device.name, device.total_bytes, probe.backend) == (
+        "Apple M3 Pro",
+        _WORKING_SET,
+        EngineBackend.METAL,
+    )
+
+
+def test_the_real_program_answers_cpu_when_the_default_device_has_no_working_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_the_program_on_a_stub_mlx(tmp_path, monkeypatch, metal=False)
+    probe = MLX.discover_devices(_binary(tmp_path))
+    assert (probe.devices, probe.spoke_protocol, probe.backend) == ([], True, EngineBackend.CPU)

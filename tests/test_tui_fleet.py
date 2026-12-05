@@ -1980,7 +1980,7 @@ async def test_a_clear_the_planner_cannot_read_names_the_models_still_running(mo
 @pytest.mark.parametrize(
     ("backend", "unanswered", "expected"),
     [
-        ("cpu", "", "Engine backend: cpu"),
+        ("cpu", None, "Engine backend: cpu"),
         ("unknown", "llama.cpp", "The device probe of llama.cpp did not answer"),
     ],
 )
@@ -1991,13 +1991,14 @@ async def test_the_fleet_names_the_engine_backend(monkeypatch, backend, unanswer
     from textual.widgets import Static
 
     from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.providers.fleet.engines.base import EngineName
     from lilbee.providers.roles import EngineBackend
 
     view = replace(
         _make_view(),
         gpus=(),
         engine_backend=EngineBackend(backend),
-        unanswered_engine=unanswered,
+        unanswered_engine=None if unanswered is None else EngineName(unanswered),
     )
     monkeypatch.setattr(fbm, "get_placement", lambda: view)
 

@@ -361,10 +361,11 @@ class TestDeviceReads:
         resolved = planning.resolve_placement_plan(None, engines=engines_for_all_roles(spy))
         assert resolved.engine_backend is EngineBackend.CUDA
         assert [d.name for d in resolved.devices] == ["spy-gpu"]
+        assert resolved.unanswered_engine is None
 
     @pytest.mark.parametrize(
         ("spoke", "has_listing", "named"),
-        [(False, True, "spy-engine"), (True, True, ""), (False, False, "")],
+        [(False, True, EngineName.LLAMA), (True, True, None), (False, False, None)],
         ids=["silent-probe", "answered", "no-listing"],
     )
     def test_the_plan_names_an_engine_whose_listing_did_not_answer(
@@ -373,12 +374,14 @@ class TestDeviceReads:
         monkeypatch: pytest.MonkeyPatch,
         spoke: bool,
         has_listing: bool,
-        named: str,
+        named: EngineName | None,
     ) -> None:
         import lilbee.providers.fleet.gpu_hardware as gpu_hardware
         from lilbee.providers.fleet import gpu_select
 
         class Listing(SpyEngine):
+            name = EngineName.LLAMA.value
+
             def discover_devices(self, binary: Path) -> DeviceProbe:
                 return DeviceProbe([], "", spoke_protocol=spoke, has_listing=has_listing)
 

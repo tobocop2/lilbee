@@ -14,7 +14,7 @@ from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.engines.base import EngineAdapter
+from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import class_roles
 from lilbee.providers.fleet.model_memory import tight_memory_text, unknown_size_text
@@ -166,7 +166,7 @@ class PlacementView:
     # alike, and only UNKNOWN says which one this is.
     engine_backend: EngineBackend = EngineBackend.UNKNOWN
     # The engine whose device probe did not answer; empty when it answered or has no listing.
-    unanswered_engine: str = ""
+    unanswered_engine: EngineName | None = None
     # Why the saved spec is not in use here, in words a user can act on: refused by
     # the planner, or waiting for an engine or a model. The spec itself is in
     # ``rejected_spec_json`` so it can be corrected.

@@ -3175,7 +3175,7 @@ def _read_devices(binary: Path, engine: EngineAdapter) -> DeviceReading:
         devices,
         probe.backend,
         probe.refused_all,
-        unanswered=probe.has_listing and not probe.spoke_protocol,
+        unanswered=probe.has_listing and not probe.spoke_protocol and not probe.devices,
     )
 
 
@@ -4972,7 +4972,7 @@ class ResolvedPlacement:
     # an empty list is a CPU host and a failed probe alike.
     engine_backend: EngineBackend = EngineBackend.UNKNOWN
     # The engine whose device probe did not answer; empty when it answered or has no listing.
-    unanswered_engine: str = ""
+    unanswered_engine: EngineName | None = None
     # Configured roles with no engine, left out of the plan (role -> model and notice).
     skipped_no_engine: dict[WorkerRole, NoEngineRole] = field(default_factory=dict)
     # The hardware the launch hides from the engine, so no row names it. ``None``
@@ -5109,7 +5109,7 @@ def _resolved_placement_plan(
             if role not in unlaunched
         },
         engine_backend=reading.backend,
-        unanswered_engine=str(engine.name) if reading.unanswered else "",
+        unanswered_engine=EngineName(engine.name) if reading.unanswered else None,
         hidden=_hidden_choice(devices),
         size_unknown_roles=tuple(inp.role for inp in inputs if not inp.size_known),
         charged_bytes={
