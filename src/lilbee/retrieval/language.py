@@ -68,7 +68,7 @@ _EN_IRREGULAR_SINGULARS = {plural: singular for singular, plural in _EN_IRREGULA
 
 def _english_noun_variants(noun: str) -> set[str]:
     """Normalized spelling variants of a noun phrase: itself plus
-    singular/plural forms of its last word ("tail numbers" ~ "tail number",
+    singular/plural forms of its last word ("street names" ~ "street name",
     "people" ~ "person"). Over-generated junk forms match nothing; a missed
     form only fails to resolve, never resolves wrongly.
     """
@@ -94,7 +94,7 @@ def _english_noun_variants(noun: str) -> set[str]:
 
 # Nouns that name the corpus's units rather than entities within them. A
 # count over these is a document scan; a count over an entity noun (people,
-# aircraft) needs extracted records and must NOT route to the scan, because
+# authors) needs extracted records and must NOT route to the scan, because
 # the scan answers "N documents", a different question than the one asked.
 _EN_CORPUS_NOUNS = (
     r"(?:documents|sources|files|pages|chunks|passages|books|novels|texts|works"

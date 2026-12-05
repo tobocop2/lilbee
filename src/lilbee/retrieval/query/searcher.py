@@ -1662,7 +1662,7 @@ class Searcher:
         )
         if asked_for and not _noun_names_type(asked_for, type_name):
             # A synonym resolved the question's noun to a proxy type; counting
-            # one is not counting the other (one aircraft flies many flights),
+            # one is not counting the other (one author writes many books),
             # so the answer must say which quantity it actually measured.
             answer += (
                 f" Note: this counts {pretty} values, the closest extracted type to "
