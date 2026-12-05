@@ -27,7 +27,7 @@ def fake_install(folder: Path, scenario: Scenario | None = None, **extra: Any) -
     """
     panel = scenario.expect.get("panel", []) if scenario else []
     sidecar = {
-        "device": panel[0]["device"] if panel else "CPU",
+        "devices": {row["role"]: row["device"] for row in panel},
         "models": list(scenario.models.values()) if scenario else [],
         "keywords": KEYWORDS,
         "picker_order": list(ENGINE_PICKER_ORDER),

@@ -1,6 +1,6 @@
 """A stand-in for the lilbee executable: the commands and screens that the engine-cell steps use.
 
-The sidecar file named by FAKE_LILBEE_SIDECAR holds the device label, models, keywords and picker.
+The sidecar file named by FAKE_LILBEE_SIDECAR holds the role devices, models, keywords and picker.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ FIELDS = {
     "vision": "vision_model",
 }
 DEFAULT_ENGINE = "llama.cpp"
+DEFAULT_DEVICE = "CPU"
 TOKEN = "fake-token"
 ANSWER = "The keeper logged 4182 ships."
 CHAT_ANSWER = "Answer: 42"
@@ -158,7 +159,8 @@ class Screen:
     def panel(self) -> None:
         """Print one row for each role: its engine and the device label."""
         for role, found in roles().items():
-            self.say(f"{role}  ■ {found['engine']}  {sidecar()['device']}")
+            device = sidecar()["devices"].get(role, DEFAULT_DEVICE)
+            self.say(f"{role}  ■ {found['engine']}  {device}")
 
     def submit(self) -> None:
         """Handle the line typed so far, by the mode the screen is in."""

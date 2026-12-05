@@ -384,7 +384,7 @@ def test_a_clean_setup_leaves_the_data_folder_empty(tmp_path: Path) -> None:
 def test_a_setup_that_names_a_missing_fixture_or_corpus_file_is_refused(tmp_path: Path) -> None:
     with pytest.raises(StepFailure, match="the fixture 'nope' is not a folder of"):
         apply_setup(Setup(data="fixture:nope"), tmp_path, tmp_path, tmp_path)
-    with pytest.raises(StepFailure, match="the corpus file 'gone.pdf' is not in"):
+    with pytest.raises(StepFailure, match=r"the corpus file 'gone.pdf' is not in"):
         apply_setup(Setup(files=("gone.pdf",)), tmp_path, tmp_path, tmp_path)
 
 
@@ -460,7 +460,7 @@ def test_an_http_answer_that_breaks_the_expectation_fails_the_step_and_stops_the
     )
     with pytest.raises(StepFailure, match="step 2: status is 404, expected 200"):
         run_scenario(_scenario(*steps), install, tmp_path / "out")
-    with pytest.raises(OSError, match="refused|Connection"):
+    with pytest.raises(OSError, match=r"refused|Connection"):
         socket.create_connection(("127.0.0.1", port), timeout=1).close()
 
 
@@ -499,7 +499,7 @@ def test_a_server_that_exits_or_never_listens_is_a_failure(tmp_path: Path) -> No
     sleeps.chmod(0o755)
     silent = Server(Install(Target.SOURCE, sleeps), tmp_path, {}, tmp_path / "silent.log")
     try:
-        with pytest.raises(StepFailure, match="the server did not take port .* within 1 s"):
+        with pytest.raises(StepFailure, match=r"the server did not take port .* within 1 s"):
             silent.start(_free_port(), 1)
     finally:
         silent.stop()
@@ -514,9 +514,7 @@ def test_a_server_that_ignores_the_stop_signal_is_killed(
 ) -> None:
     monkeypatch.setattr(driver, "SERVER_STOP_TIMEOUT", 1.0)
     stubborn = tmp_path / "stubborn"
-    stubborn.write_text(
-        "#!/bin/sh\ntrap '' TERM\nwhile true; do sleep 1; done\n", encoding="utf-8"
-    )
+    stubborn.write_text("#!/bin/sh\ntrap '' TERM\nwhile true; do sleep 1; done\n", encoding="utf-8")
     stubborn.chmod(0o755)
     server = Server(Install(Target.SOURCE, stubborn), tmp_path, {}, tmp_path / "s.log")
     port = _free_port()

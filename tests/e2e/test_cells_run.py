@@ -17,6 +17,8 @@ from tests.e2e.scenarios import Scenario, load_scenarios
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in lilbee is a script")
+# Every cell serves on the same fixed port, so these tests share one xdist worker.
+pytestmark = pytest.mark.xdist_group("cell-serve-port")
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 PATHS = {"config-start", "env-start", "tui-pick", "restart", "sync-answer", "ask-serve"}
 
@@ -71,7 +73,7 @@ def test_a_product_that_ignores_the_engine_choices_fails_the_paths_that_read_the
     scenario = _scenario("linux-cpu:ik_llama.cpp:cpu:chat")
     install = fake_install(tmp_path, scenario, ignore_choices=True)
     out = tmp_path / "out"
-    with pytest.raises(StepFailure, match="config-start: .*'ik_llama.cpp' is not on the screen"):
+    with pytest.raises(StepFailure, match=r"config-start: .*'ik_llama.cpp' is not on the screen"):
         run_scenario(scenario, install, out)
     cell = _cell_json(out, scenario)
     assert {name for name, result in cell["paths"].items() if result == "fail"} == {
@@ -98,7 +100,7 @@ def test_a_product_that_serves_no_corpus_sources_fails_the_corpus_paths(
     scenario = _scenario("linux-cpu:llama.cpp:cpu:embed")
     install = fake_install(tmp_path, scenario, keywords={})
     out = tmp_path / "out"
-    with pytest.raises(StepFailure, match="sync-answer: .*has no item with"):
+    with pytest.raises(StepFailure, match=r"sync-answer: .*has no item with"):
         run_scenario(scenario, install, out)
     cell = _cell_json(out, scenario)
     assert cell["paths"]["sync-answer"] == "fail"
