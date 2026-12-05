@@ -658,7 +658,8 @@ class TestTheDeathPipe:
         child_guard._watch_via_death_pipe(4242)
 
         (read_fd, write_fd), kw = ends[0], recorded["kw"]
-        assert recorded["argv"][:2] == ["/bin/sh", "-c"]
+        assert recorded["argv"] == ["/bin/sh", str(child_guard._DEATH_PIPE_WATCHER), "4242"]
+        assert child_guard._DEATH_PIPE_WATCHER.is_file()
         assert set(kw) == {"stdin", "start_new_session", "stdout", "stderr"}
         assert kw["stdin"] == read_fd
         assert held[4242] == write_fd

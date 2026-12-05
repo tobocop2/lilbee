@@ -99,7 +99,7 @@ def launch_opencode_in_tmux(workspace: Path, session: str) -> None:
     tmux_kill(session)
     workspace_data = workspace / ".lilbee"
     env_flags = ["-e", f"LILBEE_DATA={workspace_data}"]
-    # The session runs a NON-login `bash -c`. A login shell (`-lc`) re-runs the
+    # The session runs `uv` directly, with no shell. A login shell (`-lc`) re-runs the
     # system profile, which resets PATH to a fixed system value and drops
     # $HOME/.opencode/bin, so `lilbee launch opencode` could not find the opencode
     # binary and the pane died instantly ('opencode binary not found on PATH'),
@@ -136,10 +136,15 @@ def launch_opencode_in_tmux(workspace: Path, session: str) -> None:
             str(_TMUX_WINDOW_COLS),
             "-y",
             str(_TMUX_WINDOW_ROWS),
-            *env_flags,
-            "bash",
             "-c",
-            f"cd {workspace} && exec uv run lilbee launch opencode --no-prompt",
+            str(workspace),
+            *env_flags,
+            "uv",
+            "run",
+            "lilbee",
+            "launch",
+            "opencode",
+            "--no-prompt",
         ],
         check=True,
     )

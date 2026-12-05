@@ -684,6 +684,52 @@ def test_the_device_line_is_the_default_device_and_the_name_that_mlx_reports(
     assert backend.device_line() == line
 
 
+class _DeviceMx:
+    """The part of mlx.core that answers ``--list-devices``."""
+
+    def __init__(self, *, available: bool, info: dict[str, Any]) -> None:
+        self.metal = type("Metal", (), {"is_available": staticmethod(lambda: available)})()
+        self._info = info
+
+    def device_info(self) -> dict[str, Any]:
+        return self._info
+
+
+_GPU_INFO = {"device_name": "Apple M3 Pro", "max_recommended_working_set_size": 30150672384}
+
+
+@pytest.mark.parametrize(
+    ("mx", "answer"),
+    [
+        (
+            _DeviceMx(available=True, info=_GPU_INFO),
+            {"metal": True, "name": "Apple M3 Pro", "working_set": 30150672384},
+        ),
+        (_DeviceMx(available=True, info={"device_name": "cpu"}), {"metal": False}),
+        (_DeviceMx(available=False, info=_GPU_INFO), {"metal": False}),
+    ],
+    ids=["gpu-default", "cpu-default", "metal-unavailable"],
+)
+def test_the_device_answer_is_metal_only_when_the_default_device_has_a_working_set(
+    mx: _DeviceMx, answer: dict[str, Any]
+) -> None:
+    assert srv.device_answer(mx) == answer
+
+
+def test_list_devices_alone_prints_the_answer_and_loads_no_model(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(sys.modules, "mlx", ModuleType("mlx"))
+    monkeypatch.setitem(sys.modules, "mlx.core", _DeviceMx(available=True, info=_GPU_INFO))
+    monkeypatch.setattr(srv, "check_model", lambda *_args: pytest.fail("the model was checked"))
+    srv.main([srv.LIST_DEVICES])
+    assert json.loads(capsys.readouterr().out) == {
+        "metal": True,
+        "name": "Apple M3 Pro",
+        "working_set": 30150672384,
+    }
+
+
 def test_the_server_binds_to_the_loopback_address_unless_told_otherwise() -> None:
     assert srv.parse_args(_server_args(5800)).host == "127.0.0.1"
 
