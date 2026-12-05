@@ -144,6 +144,18 @@ explicit_run() {  # id head-sha conclusion workflow-name event
   [ "$output" = "scripts/resolve_rc_run.sh" ]
 }
 
+@test "publish.yml checks out the resolver before the step that runs it" {
+  wf="${REPO_ROOT}/.github/workflows/publish.yml"
+  run yq -r '.jobs.guard.steps | to_entries | .[] | select(.value.with.path == "workflow-scripts") | .key' "${wf}"
+  [ "$status" -eq 0 ]
+  checkout="$output"
+  run yq -r '.jobs.guard.steps | to_entries | .[] | select(.value.id == "resolve") | .key' "${wf}"
+  [ "$status" -eq 0 ]
+  [[ "${checkout}" =~ ^[0-9]+$ ]]
+  [[ "$output" =~ ^[0-9]+$ ]]
+  [ "${checkout}" -lt "$output" ]
+}
+
 @test "the release candidate hands publish.yml its own run id" {
   run yq -r '.jobs["dispatch-publish"].steps[0].run' "${REPO_ROOT}/.github/workflows/release-candidate.yml"
   [ "$status" -eq 0 ]

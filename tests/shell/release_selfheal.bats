@@ -139,6 +139,28 @@ summary() { cat "${FIXTURE}/summary.md"; }
   [[ "$output" == *"a person cancelled this run"* ]]
 }
 
+@test "a cell with no steps that hit its time limit is rerun" {
+  rc_jobs "build-binaries (ubuntu):cancelled:timeout0"
+  run heal
+  [ "$status" -eq 0 ]
+  grep -q "^rerun 900" "${FIXTURE}/actions.log"
+}
+
+@test "a time-out cell with no steps beside a failed cell heals both" {
+  rc_jobs "build-binaries (ubuntu):failure" "build-binaries (macos):cancelled:timeout0"
+  run heal
+  [ "$status" -eq 0 ]
+  grep -q "^rerun 900" "${FIXTURE}/actions.log"
+  [[ "$(cat "${FIXTURE}/summary.md")" == *"build-binaries (macos)"* ]]
+}
+
+@test "a time-out cell with no steps beside a cell a person cancelled heals nothing" {
+  rc_jobs "build-binaries (ubuntu):cancelled:timeout0" "build-binaries (macos):cancelled:user"
+  run heal
+  [ "$status" -eq 0 ]
+  [ ! -s "${FIXTURE}/actions.log" ]
+}
+
 @test "a time-out beside a cell that ran and was stopped still heals" {
   rc_jobs "build-binaries (ubuntu):cancelled:timeout" "build-binaries (macos):cancelled:stopped"
   run heal

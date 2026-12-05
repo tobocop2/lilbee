@@ -497,8 +497,9 @@ closure. These rules exist because each one shipped a broken artifact once.
   per run, so one timed-out cell reruns every cancelled cell beside it. For that
   reason a run with any cell that carries the runner's "The run was canceled
   by @user" or "canceled forcefully by @user" annotation heals nothing, as does
-  a run with a cancelled cell that has no steps (it never started, so only a
-  cancel of the run took it out), and
+  a run with a cancelled cell that has no steps and no time-limit annotation (it
+  never started, so only a cancel of the run took it out; a no-step cell with
+  the time-limit annotation is still a dropped cell), and
   `release_selfheal.sh` also skips a run whose tag now points at another commit. An
   annotation list that cannot be read is unknown, not clean. The script names
   the job id and exits non-zero, so `release_selfheal.sh` stops instead of
