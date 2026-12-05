@@ -409,7 +409,7 @@ def test_a_cell_whose_setup_fails_still_writes_its_cell_json(
     empty = tmp_path / "empty"
     empty.mkdir()
     install = Install(Target.SOURCE, Path(CAT))
-    with pytest.raises(StepFailure, match="the corpus file 'lighthouse-log.pdf' is not in"):
+    with pytest.raises(StepFailure, match=r"the corpus file 'lighthouse-log.pdf' is not in"):
         run_scenario(cell, install, tmp_path / "out", corpus=empty)
     document = json.loads(
         (tmp_path / "out" / cell.id.replace(":", "_") / "cell.json").read_text(encoding="utf-8")

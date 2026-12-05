@@ -176,7 +176,7 @@ def test_a_format_with_one_engine_skips_the_engine_picker(monkeypatch: pytest.Mo
 
 def test_an_engine_the_picker_does_not_list_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     _rows_are(monkeypatch, ["llama.cpp", "mistral.rs"])
-    with pytest.raises(ScenarioError, match="the engine picker for .* lists"):
+    with pytest.raises(ScenarioError, match=r"the engine picker for .* lists"):
         expand(_cell())
 
 
@@ -243,7 +243,8 @@ def test_no_cell_of_the_matrix_asks_one_model_to_run_on_two_engines() -> None:
     cells = _cells()
     assert cells
     for scenario in cells:
-        assert set(engine_choices(scenario)) == set(scenario.models.values())
+        refs = {model_ref(e, scenario.models[r]) for r, e in scenario.engines.items()}
+        assert set(engine_choices(scenario)) == refs
 
 
 def test_the_host_prefix_of_the_scenario_id_selects_one_host() -> None:
