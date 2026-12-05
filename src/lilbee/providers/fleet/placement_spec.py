@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from lilbee.providers.roles import RoleTarget, WorkerRole
 
@@ -192,3 +193,19 @@ def _replica_count(role: WorkerRole, entry: Mapping[str, object]) -> int:
     if replicas < 1:
         raise PlacementError(f"{role.value}: replicas must be >= 1")
     return replicas
+
+
+def normalize_placement(value: Any) -> str | None:
+    """Blank/None -> None; validate a JSON string or PlacementSpec; return JSON."""
+    if value is None:
+        return None
+    if isinstance(value, PlacementSpec):
+        json_str = value.to_json()
+        PlacementSpec.from_json(json_str)  # re-validate a directly-built spec
+        return json_str
+    if isinstance(value, str):
+        if value.strip() == "":
+            return None
+        PlacementSpec.from_json(value)
+        return value
+    raise PlacementError("placement must be a JSON string or PlacementSpec")

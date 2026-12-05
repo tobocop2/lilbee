@@ -76,6 +76,10 @@ _shrink_hf_download_chunk_size()
 # Must follow HF environment / constants setup above.
 from typing import TYPE_CHECKING  # noqa: E402
 
+# Core sits below the providers, so the root hands core the provider rules its
+# config validators call. Every lilbee.core.config import runs this first.
+from lilbee import _provider_rules  # noqa: E402, F401
+
 if TYPE_CHECKING:
     from lilbee.api import Lilbee
 

@@ -3230,6 +3230,19 @@ class TestEmbedPickNeedsRebuild:
             model="not-a-model", dim=appset.cfg.embedding_dim
         )
 
+    def test_a_gguf_qualifier_is_dropped_before_the_store_is_asked(self):
+        from lilbee.app import settings as appset
+        from lilbee.app.services import set_services
+
+        store = mock.MagicMock()
+        store.index_mismatch.return_value = None
+        set_services(mock.MagicMock(store=store))
+        with mock.patch.object(appset, "_embedder_dim", return_value=None):
+            appset.embed_pick_needs_rebuild("org/repo/f.gguf#gguf")
+        store.index_mismatch.assert_called_once_with(
+            model="org/repo/f.gguf", dim=appset.cfg.embedding_dim
+        )
+
 
 HEADER_SECRET_KEYS = sorted([*PROVIDER_API_KEYS, "hf_token"])
 

@@ -11,9 +11,9 @@ from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo
 from lilbee.catalog.types import ModelTask
 from lilbee.core.config import Config, cfg
-from lilbee.core.config.model import mlx_role_refusal
 from lilbee.modelhub.install_state import InstallState, install_state
 from lilbee.modelhub.registry import ModelRegistry
+from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.model_ref import is_native_gguf_ref
 from lilbee.providers.roles import MODEL_ROLE_FIELDS
 from lilbee.providers.server_registry import BUILTIN_PREFIXES, route_for
@@ -138,7 +138,7 @@ def validate_model_task_assignment(
     ``ValueError`` when the model is neither a pick nor installed, or when the mlx
     engine cannot run it for that role.
     """
-    refusal = mlx_role_refusal(field_name, ref)
+    refusal = model_field_refusal(field_name, ref)
     if refusal is not None:
         raise ValueError(refusal)
     if _skips_catalog_check(ref, allow_bypass=allow_bypass):

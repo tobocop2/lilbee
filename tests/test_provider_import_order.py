@@ -49,24 +49,26 @@ def _absolute_module(node: ast.ImportFrom, package: str) -> str:
     return ".".join([*base, module] if module else base)
 
 
-def _reaches_app(node: ast.AST, package: str) -> bool:
-    """True for ``import lilbee.app``, ``from lilbee.app import x``, ``from lilbee import app``.
+def _reaches(node: ast.AST, package: str, target: str) -> bool:
+    """True for ``import lilbee.<target>``, ``from lilbee.<target> import x`` and the like.
 
-    A relative import counts when it resolves to the same place from *package*.
+    ``from lilbee import <target>`` counts too. A relative import counts when it
+    resolves to the same place from *package*.
     """
+    dotted = f"lilbee.{target}"
     if isinstance(node, ast.Import):
-        return any(a.name.startswith("lilbee.app") for a in node.names)
+        return any(a.name.startswith(dotted) for a in node.names)
     if isinstance(node, ast.ImportFrom):
         module = _absolute_module(node, package)
-        return module.startswith("lilbee.app") or (
-            module == "lilbee" and any(a.name == "app" for a in node.names)
+        return module.startswith(dotted) or (
+            module == "lilbee" and any(a.name == target for a in node.names)
         )
     return False
 
 
-def _upward_import_lines(source: str, package: str) -> list[int]:
-    """Lines of every app import in *source*; every node counts, so a function body too."""
-    return [node.lineno for node in ast.walk(ast.parse(source)) if _reaches_app(node, package)]
+def _upward_import_lines(source: str, package: str, target: str = "app") -> list[int]:
+    """Lines of every *target* import in *source*; every node counts, so a function body too."""
+    return [node.lineno for node in ast.walk(ast.parse(source)) if _reaches(node, package, target)]
 
 
 def _package_of(path: Path) -> str:
@@ -120,6 +122,34 @@ def test_catalog_module_imports_nothing_from_app(path: Path) -> None:
 def test_core_module_imports_nothing_from_app(path: Path) -> None:
     """core sits below app, so a caller passes app's objects in, also inside a function."""
     assert _upward_import_lines(path.read_text(encoding="utf-8"), _package_of(path)) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "package"),
+    [
+        ("import lilbee.providers", "lilbee.core.config"),
+        ("from lilbee.providers.roles import WorkerRole", "lilbee.core.config"),
+        ("from lilbee import providers", "lilbee.core.config"),
+        ("def f():\n    from lilbee.providers import model_ref\n", "lilbee.core.config"),
+        ("def f():\n    from ...providers import roles\n", "lilbee.core.config"),
+    ],
+)
+def test_the_rule_catches_each_way_to_reach_providers(source: str, package: str) -> None:
+    assert _upward_import_lines(source, package, "providers") != []
+
+
+@pytest.mark.parametrize("path", sorted(_CORE_DIR.rglob("*.py")), ids=lambda p: p.name)
+def test_core_module_imports_nothing_from_providers(path: Path) -> None:
+    """core sits below providers, so the package root hands core what it needs from them.
+
+    Every node counts, so an import inside a function is an upward import too.
+    """
+    source = path.read_text(encoding="utf-8")
+    assert _upward_import_lines(source, _package_of(path), "providers") == []
+
+
+def test_the_core_census_finds_the_config_modules() -> None:
+    assert {p.name for p in _CORE_DIR.rglob("*.py")} >= {"model.py", "provider_rules.py"}
 
 
 @pytest.mark.parametrize(
