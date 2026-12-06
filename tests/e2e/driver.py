@@ -41,6 +41,7 @@ from tests.e2e.scenarios import (
 )
 
 HEAD_ENV = "LILBEE_E2E_HEAD"
+SOCKET_NAME_CHARS = 24
 CELL_FILE = "cell.json"
 LOOPBACK = "127.0.0.1"
 SERVER_STOP_TIMEOUT = 30.0
@@ -171,7 +172,9 @@ class Tui:
         self._install = install
         merged = {**tui_env(data), **env}
         self._env = {key: value for key, value in merged.items() if key != NO_COLOR}
-        self._server = libtmux.Server(socket_name=f"lilbee-e2e-{name}-{uuid.uuid4().hex[:12]}")
+        # A socket path holds at most 107 bytes, and a mixed cell id is longer than that.
+        short = name[:SOCKET_NAME_CHARS]
+        self._server = libtmux.Server(socket_name=f"lilbee-e2e-{short}-{uuid.uuid4().hex[:12]}")
         self._pane: libtmux.Pane | None = None
 
     def start(self, size: tuple[int, int]) -> None:

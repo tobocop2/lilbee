@@ -236,6 +236,14 @@ def test_two_runs_of_one_scenario_get_their_own_tmux_socket(tmp_path: Path) -> N
     assert first._server.socket_name != second._server.socket_name
 
 
+def test_the_tmux_socket_path_of_every_scenario_fits_in_107_bytes(tmp_path: Path) -> None:
+    folder = "/tmp/tmux-1000/"
+    for scenario in load_scenarios():
+        name = driver.scenario_folder_name(scenario)
+        socket = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name=name)._server.socket_name
+        assert len(folder + str(socket)) <= 107, scenario.id
+
+
 @needs_tmux
 def test_two_runs_of_one_scenario_can_hold_a_tui_at_once(tmp_path: Path) -> None:
     first = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
