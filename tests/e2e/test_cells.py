@@ -8,6 +8,7 @@ from fnmatch import fnmatchcase
 import pytest
 
 from lilbee.app import engine_service
+from lilbee.providers.fleet.engines import proof
 from lilbee.providers.fleet.engines.base import EngineName
 from tests.e2e import cells
 from tests.e2e.cells import (
@@ -19,6 +20,7 @@ from tests.e2e.cells import (
     expand,
     model_ref,
 )
+from tests.e2e.engine_matrix import SERVED, build_cells, build_mixed
 from tests.e2e.scenarios import (
     CORPUS_DIR,
     JsonOp,
@@ -61,7 +63,10 @@ def _cell() -> Scenario:
 
 def test_every_cell_of_the_matrix_expands_into_the_six_paths_in_order() -> None:
     cells = _cells()
-    assert len(cells) == 106
+    wanted = {c.id for c in build_cells(proof.coverage(), SERVED)}
+    wanted |= {m.id for m in build_mixed(proof.coverage(), SERVED)}
+    assert wanted
+    assert {s.id for s in cells} == wanted
     for scenario in cells:
         assert [str(p.name) for p in expand(scenario)] == PATH_ORDER
 
