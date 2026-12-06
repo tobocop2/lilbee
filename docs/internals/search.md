@@ -221,7 +221,7 @@ way it replaces its chunks.
 - **Date source**: the creation date the extractor reports (preferred) or the ingestion time (fallback); a date with no zone is local time
 - **Bounds**: inclusive by calendar day in the time zone of the lilbee process (the `TZ` variable, else the OS zone); an end after now stops at now
 - **Fails open**: a reply with no range, a malformed range, a reversed range, a start after today or a provider error leaves the results unchanged. A source with no usable date is kept. A range that matches no dated source leaves the results unchanged
-- **Cost**: one model call for each searched question; routing and the filter share it
+- **Cost**: one model call for each searched question, made fresh for every search. When `intent_llm` is on, routing asks once more for the same turn
 - **When it helps**: queries like "what changed last week?" or "notes from March"
 
 #### Structured Query Modes

@@ -2727,7 +2727,61 @@ class TestTemporalFilter:
         )
         assert kept == ["utc-day.md", "local-day.md"]
 
-    def test_routing_and_the_filter_share_one_model_call(self, mock_svc, monkeypatch):
+    def test_a_repeated_question_in_a_later_search_asks_again_with_a_fresh_now(
+        self, mock_svc, frozen_clock
+    ):
+        from datetime import UTC, datetime
+
+        reply = self._reply("2026-03-22", "2026-03-22")
+        dates = {
+            "early.md": ("2026-03-22T08:00:00+00:00", ""),
+            "later.md": ("2026-03-22T15:00:00+00:00", ""),
+        }
+        question = "what changed today?"
+        frozen_clock(datetime(2026, 3, 22, 9, 0, tzinfo=UTC))
+        morning = self._kept(mock_svc, reply, dates, question=question)
+        frozen_clock(datetime(2026, 3, 22, 15, 30, tzinfo=UTC))
+        afternoon = self._kept(mock_svc, reply, dates, question=question)
+        assert morning == ["early.md"]
+        assert afternoon == ["early.md", "later.md"]
+        assert mock_svc.provider.chat.call_count == 2
+
+    def test_a_failed_classification_is_asked_again_in_the_next_search(self, mock_svc):
+        dates = {"old.md": ("2020-01-01", ""), "in.md": ("2026-03-10", "")}
+        mock_svc.provider.chat.side_effect = [
+            RuntimeError("model unavailable"),
+            _text_result(self._reply("2026-03-09", "2026-03-15")),
+        ]
+        mock_svc.store.dates_of.return_value = dates
+        searcher = get_services().searcher
+        results = [_make_result(source=s) for s in dates]
+        first = searcher._apply_temporal_filter(results, "what changed last week?")
+        second = searcher._apply_temporal_filter(results, "what changed last week?")
+        assert [r.source for r in first] == ["old.md", "in.md"]
+        assert [r.source for r in second] == ["in.md"]
+        assert mock_svc.provider.chat.call_count == 2
+
+    def test_with_the_filter_off_routing_asks_the_model_every_time(self, mock_svc, monkeypatch):
+        monkeypatch.setattr(cfg, "temporal_filtering", False)
+        monkeypatch.setattr(cfg, "intent_llm", True)
+        monkeypatch.setattr(cfg, "intent_routing", True)
+        mock_svc.store.count_term_mentions.return_value = (12, 5)
+        searcher = get_services().searcher
+        question = "count the books that mention blood"
+        mock_svc.provider.chat.return_value = _text_result('{"kind": "topical"}')
+        first = searcher.route_direct_answer(question)
+        mock_svc.provider.chat.return_value = _text_result(
+            '{"kind": "term_mentions", "term": "blood"}'
+        )
+        second = searcher.route_direct_answer(question)
+        assert first is None
+        assert second is not None
+        assert "5 documents" in second
+        assert mock_svc.provider.chat.call_count == 2
+
+    def test_routing_and_the_filter_each_ask_the_model_for_their_own_search(
+        self, mock_svc, monkeypatch
+    ):
         monkeypatch.setattr(cfg, "intent_llm", True)
         monkeypatch.setattr(cfg, "intent_routing", True)
         searcher = get_services().searcher
@@ -2736,7 +2790,7 @@ class TestTemporalFilter:
         question = "how many tomes mention blood?"
         searcher.route_direct_answer(question)
         searcher._apply_temporal_filter([_make_result(source="old.md")], question)
-        assert mock_svc.provider.chat.call_count == 1
+        assert mock_svc.provider.chat.call_count == 2
 
     def test_the_date_prompt_replaces_the_plain_one_when_the_filter_turns_on(
         self, mock_svc, monkeypatch
@@ -2756,16 +2810,6 @@ class TestTemporalFilter:
         plain, dated = (c.args[0][0]["content"] for c in mock_svc.provider.chat.call_args_list)
         assert "YYYY-MM-DD" not in plain
         assert "YYYY-MM-DD" in dated
-
-    def test_the_memo_forgets_the_oldest_question_when_full(self, mock_svc, monkeypatch):
-        from lilbee.retrieval.query import searcher as searcher_module
-
-        monkeypatch.setattr(searcher_module, "_INTENT_MEMO_SIZE", 2)
-        mock_svc.provider.chat.return_value = _text_result(self._reply(None, None))
-        searcher = get_services().searcher
-        for question in ("first?", "second?", "third?", "first?"):
-            searcher._intent(question)
-        assert mock_svc.provider.chat.call_count == 4
 
     def test_bare_search_applies_temporal_filter(self, mock_svc, monkeypatch):
         """The bare search() path runs the temporal filter, matching chat/ask."""

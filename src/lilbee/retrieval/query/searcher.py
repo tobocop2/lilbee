@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import math
 import re
-import threading
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
@@ -137,9 +136,6 @@ _KNOWN_ITEM_CANDIDATES = 50
 # fallback conservative, since a number cited across many filings spreads.
 _KNOWN_ITEM_PROBE_K = 6
 _KNOWN_ITEM_PROBE_MAJORITY = 0.75
-
-# Classified questions kept so routing and the date filter share one model call.
-_INTENT_MEMO_SIZE = 64
 
 
 # Structured-query mode names (the ``mode:`` prefix shortcut). Single source for
@@ -459,8 +455,6 @@ class Searcher:
         self._embedder = embedder
         self._reranker = reranker
         self._concepts = concepts
-        self._intent_memo: dict[tuple[str, bool], QueryIntent] = {}
-        self._intent_lock = threading.Lock()
 
     def _embed_query(self, text: str) -> Vector:
         """Embed *text* for a search, once the index is known to answer cfg's embedder."""
@@ -1722,19 +1716,9 @@ class Searcher:
         return self._answer_aggregate(aggregate)
 
     def _intent(self, question: str) -> QueryIntent:
-        """The classification of *question*; routing and the date filter share one model call."""
-        dated = self._config.temporal_filtering
-        key = (question, dated)
-        with self._intent_lock:
-            known = self._intent_memo.get(key)
-        if known is not None:
-            return known
-        intent = self._classify_intent(question, local_now() if dated else None)
-        with self._intent_lock:
-            if len(self._intent_memo) >= _INTENT_MEMO_SIZE:
-                del self._intent_memo[next(iter(self._intent_memo))]
-            self._intent_memo[key] = intent
-        return intent
+        """A fresh classification of *question*; it asks for dates when the filter is on."""
+        now = local_now() if self._config.temporal_filtering else None
+        return self._classify_intent(question, now)
 
     def _classify_intent(self, question: str, now: datetime | None) -> QueryIntent:
         """One short classification call, mapped conservatively to a route and a date range.
