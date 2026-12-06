@@ -44,7 +44,7 @@ VERSION = f"0+git{IK_LLAMA_COMMIT[:_VERSION_HEX_DIGITS]}"
 _CUDA_DRIVER_FLOOR = (12, 4)
 _CUDA_MIN_COMPUTE = (7, 5)
 _CUDA_LICENCES = ["MIT AND LicenseRef-NVIDIA-CUDA-EULA AND Apache-2.0 AND MIT-0 AND Unlicense"]
-_CPU_LICENCES = ["MIT AND Apache-2.0 AND MIT-0 AND Unlicense"]
+_CPU_LICENCES = ["MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"]
 # The MTP type is named `mtp`, and its draft length stays at llama.cpp's default of three: the
 # server's default length costs about three times the memory (measured on one L4).
 _SPEC_VALUES: Mapping[SpecType, str] = MappingProxyType(

@@ -59,6 +59,52 @@ assert_libraries_resolve() {  # binary [host-library-pattern]
   [ -z "${missing}" ] || { echo "${1##*/} has an unresolved library" >&2; echo "${missing}"; return 1; }
 }
 
+# Refuse a shared library that the list of allowed names lacks. stdin holds `readelf -d` text; each NEEDED line names one
+# library. A pack must carry or declare every library that its server loads, so a new import stops the build.
+assert_needed_allowed() {  # allowed-name...
+  local line name candidate count=0 refused=() found
+  while IFS= read -r line; do
+    [[ "${line}" == *"(NEEDED)"* ]] || continue
+    name="${line#*\[}"
+    name="${name%\]*}"
+    count=$((count + 1))
+    # Each NEEDED name is compared as a whole with each allowed name, so a part of a name or a name that holds a space
+    # cannot match.
+    found=0
+    for candidate in "$@"; do
+      if [ "${name}" = "${candidate}" ]; then found=1; break; fi
+    done
+    [ "${found}" -eq 1 ] || refused+=("${name}")
+  done
+  [ "${count}" -gt 0 ] || { echo "assert_needed_allowed: no NEEDED line to check" >&2; return 1; }
+  [ "${#refused[@]}" -eq 0 ] || { echo "the server needs a library that no pack carries: ${refused[*]}" >&2; return 1; }
+}
+
+# The libraries that the first-party files of an ik pack may import. The build image holds libraries that a host may lack
+# (libgomp.so.1 is one), so a resolved library proves nothing. The files may import the libraries of every Linux host (the
+# manylinux policy), the files of the pack and, for CUDA, the driver library of the host. Any other import stops the build.
+assert_pack_imports_allowed() {  # backend bin-dir file...
+  local backend="$1" bin_dir="$2" f
+  local allowed=(libc.so.6 libm.so.6 libgcc_s.so.1 libstdc++.so.6 ld-linux-x86-64.so.2)
+  shift 2
+  if [ "${backend}" = cuda ]; then allowed+=(libcuda.so.1); fi
+  for f in "${bin_dir}"/*; do allowed+=("${f##*/}"); done
+  for f in "$@"; do assert_needed_allowed "${allowed[@]}" < <(readelf -d "${f}"); done
+}
+
+# Write the notice of a CPU pack, which links the OpenMP runtime of GCC statically. The text of the runtime exception comes
+# from the toolchain, and a notice without it stops the build.
+write_runtime_notice() {  # notice-file gcc-binary-dir doc-dir
+  {
+    echo "libgomp, the OpenMP runtime of $("$2/gcc" --version | head -1), is linked into llama-server."
+    echo "It is under GPL-3.0-or-later with the GCC Runtime Library Exception, version 3.1, which follows."
+    echo "The source is at https://gcc.gnu.org/git/gcc.git (the libgomp folder of the GCC 13 release)."
+    echo
+    cat "$3/COPYING.RUNTIME"
+  } > "$1"
+  grep -q 'GCC RUNTIME LIBRARY EXCEPTION' "$1"
+}
+
 # Print one file of the dist-info folder of a wheel with LF line ends: a Windows build writes CRLF. The folder of the
 # wheel is at the top of the archive; a bundled interpreter holds more dist-info folders below it.
 dist_info() {  # wheel file

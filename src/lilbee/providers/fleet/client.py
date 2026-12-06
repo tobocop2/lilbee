@@ -303,10 +303,6 @@ _BROKEN_FILE_MARKERS: tuple[str, ...] = (
 )
 
 
-# Packages that hold a shared library the engine packs leave out, by library name.
-_LIBRARY_INSTALL_HINTS: dict[str, str] = {
-    "libgomp.so.1": "Install libgomp1 (Debian, Ubuntu) or libgomp (Fedora).",
-}
 # The dynamic loader's line when a shared library is absent at process start.
 _MISSING_LIBRARY_PATTERN = re.compile(
     r"error while loading shared libraries: (\S+): cannot open shared object file"
@@ -377,10 +373,8 @@ def _fixed_death_message(kind: ProviderErrorKind, model: str | None, tail: str =
 
 
 def _missing_library_message(library: str) -> str:
-    """The plain line that names a missing library and, when known, the package."""
-    message = f"The engine needs the library {redact_output(library)}."
-    hint = _LIBRARY_INSTALL_HINTS.get(library)
-    return message if hint is None else f"{message} {hint}"
+    """The plain line that names a missing library."""
+    return f"The engine needs the library {redact_output(library)}."
 
 
 def _upstream_death_message(

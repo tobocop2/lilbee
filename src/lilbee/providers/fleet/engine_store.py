@@ -146,6 +146,12 @@ NOTICE_RULES: Mapping[str, NoticeRule] = {
         "NOTICE-INTEL-IPP",
         _holds(r"(?s)(?=.*Intel Simplified Software License)(?=.*Redistributions must reproduce)"),
     ),
+    # The OpenMP runtime of GCC is GPL-3.0-or-later with an exception that lets any program link it
+    # statically and be shared. The notice carries the text of the exception, not of the GPL.
+    "LicenseRef-libgomp-exception": NoticeRule(
+        "NOTICE-libgomp",
+        _holds(r"(?s)(?=.*libgomp)(?=.*GCC RUNTIME LIBRARY EXCEPTION)"),
+    ),
     # libgit2 is GPL-2.0 with a linking exception that lets any program link it and be shared.
     "LicenseRef-libgit2-linking-exception": NoticeRule(
         "NOTICE-libgit2",
