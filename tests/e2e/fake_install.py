@@ -52,6 +52,16 @@ def fake_install(folder: Path, scenario: Scenario | None = None, **extra: Any) -
     }
     sidecar_file = folder / "sidecar.json"
     sidecar_file.write_text(json.dumps(sidecar), encoding="utf-8")
+    if sys.platform == "win32":
+        # Windows cannot run a shebang script; it runs a .cmd file by its path.
+        script = folder / "lilbee.cmd"
+        script.write_text(
+            "@echo off\r\n"
+            f'set "FAKE_LILBEE_SIDECAR={sidecar_file}"\r\n'
+            f'"{sys.executable}" "{FAKE}" %*\r\n',
+            encoding="utf-8",
+        )
+        return Install(Target.SOURCE, script)
     script = folder / "lilbee"
     script.write_text(
         "#!/bin/sh\n"
