@@ -236,7 +236,8 @@ def _use_engine(scenario: Scenario, role: str) -> Step:
     return Step(
         kind=StepKind.TUI,
         keys=(f"literal:/engine use {role} {model} {engine} --yes", "Enter"),
-        wait_for=msg.ENGINE_USE_DONE.format(role=role, model=model, engine=engine),
+        # The notice wraps in its toast, so the wait is for its first words, which name the role.
+        wait_for=f"{role} model",
         timeout=ENGINE_TIMEOUT,
     )
 
@@ -275,8 +276,10 @@ def _pick_chat(scenario: Scenario) -> list[Step]:
             Step(
                 kind=StepKind.TUI,
                 keys=(*downs, "Enter"),
-                # The picker saves the file it lists, so the notice names a file of the repo.
-                wait_for=f"uses engine {engine}.",
+                # The notice "Model <file> uses engine <engine>." sits in a toast of about 60
+                # columns, and it wraps at spaces. The engine name with its full stop is a
+                # token that no wrap splits and no other text of the screen holds.
+                wait_for=f"{engine}.",
                 timeout=ENGINE_TIMEOUT,
             ),
         ]

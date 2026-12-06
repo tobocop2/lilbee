@@ -157,7 +157,9 @@ def test_tui_pick_sets_the_chat_model_in_the_picker_and_the_rest_with_the_engine
     embed_use = f"literal:/engine use embed {scenario.models['embed']} llama.cpp --yes"
     assert embed_use in keys
     waits = [s.wait_for for s in path.steps if "/engine use" in " ".join(s.keys)]
-    assert waits[0] == f"embed model {scenario.models['embed']} uses engine llama.cpp."
+    assert waits[0] == "embed model"
+    pick = next(s for s in path.steps if s.keys == ("Down", "Down", "Enter"))
+    assert pick.wait_for == "llama.cpp."
     assert len(set(waits)) == len(waits)
     assert path.steps[-1].exited
 
