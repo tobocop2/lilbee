@@ -8,7 +8,12 @@ import pytest
 
 from lilbee.app.services import get_services, set_services
 from lilbee.core.config import cfg
-from lilbee.retrieval.query.intent import QueryIntent, RequestIntent
+from lilbee.retrieval.query.intent import (
+    INTENT_CLASSIFY_DATE_MAX_TOKENS,
+    INTENT_CLASSIFY_MAX_TOKENS,
+    QueryIntent,
+    RequestIntent,
+)
 from lilbee.server.handlers import rag as rag_handlers
 from tests.test_query import _make_result, _text_result
 
@@ -35,11 +40,13 @@ def svc():
 
     services = make_mock_services()
     classified: list[str] = []
+    budgets: list[int] = []
 
     def chat(messages, **kwargs):
         content = messages[0]["content"]
         if "Classify this question for a document-search engine" in content:
             classified.append(content)
+            budgets.append(kwargs["options"]["num_predict"])
             return _text_result(RANGE_REPLY)
         return iter(["answer"]) if kwargs.get("stream") else _text_result("answer")
 
@@ -47,7 +54,7 @@ def svc():
     services.store.search.return_value = [_make_result(source="in.md")]
     services.store.dates_of.return_value = {"in.md": ("2026-03-12", "")}
     set_services(services)
-    yield SimpleNamespace(classified=classified, provider=services.provider)
+    yield SimpleNamespace(classified=classified, budgets=budgets, provider=services.provider)
     set_services(None)
 
 
@@ -113,6 +120,20 @@ class TestOneCallPerRequest:
         searcher.ask_raw(QUESTION)
         searcher.ask_raw(QUESTION)
         assert len(svc.classified) == 2
+
+
+class TestTokenBudgetSentToTheProvider:
+    """A dated reply cut short loses its end date and applies no filter, so the budget is pinned."""
+
+    def test_the_filter_on_sends_the_dated_budget(self, svc):
+        get_services().searcher.build_rag_context(QUESTION)
+        assert svc.budgets == [INTENT_CLASSIFY_DATE_MAX_TOKENS]
+
+    def test_the_filter_off_sends_the_plain_budget(self, svc, monkeypatch):
+        monkeypatch.setattr(cfg, "temporal_filtering", False)
+        get_services().searcher.route_direct_answer(QUESTION)
+        assert svc.budgets == [INTENT_CLASSIFY_MAX_TOKENS]
+        assert INTENT_CLASSIFY_MAX_TOKENS == 96
 
 
 class TestRequestIntent:
