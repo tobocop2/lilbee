@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
@@ -82,17 +83,19 @@ from lilbee.retrieval.query.formatting import (
 )
 from lilbee.retrieval.query.history_window import estimate_text_tokens
 from lilbee.retrieval.query.intent import (
+    INTENT_CLASSIFY_DATE_MAX_TOKENS,
     INTENT_CLASSIFY_MAX_TOKENS,
-    INTENT_CLASSIFY_PROMPT,
     AggregateKind,
     AggregateQuery,
+    QueryIntent,
     contains_reference,
     document_references,
+    intent_prompt,
     matches_reference,
     matches_stored_title,
     matches_title,
     parse_aggregate,
-    parse_llm_aggregate,
+    parse_llm_intent,
     refers_to_history,
     title_candidates,
 )
@@ -109,8 +112,11 @@ from lilbee.retrieval.reasoning import (
     strip_reasoning,
 )
 from lilbee.retrieval.rerank_failure import rerank_failure
+from lilbee.runtime.temporal import document_instant, local_now
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from lilbee.retrieval.concepts import ConceptGraph
     from lilbee.retrieval.reranker import Reranker
 
@@ -131,6 +137,9 @@ _KNOWN_ITEM_CANDIDATES = 50
 # fallback conservative, since a number cited across many filings spreads.
 _KNOWN_ITEM_PROBE_K = 6
 _KNOWN_ITEM_PROBE_MAJORITY = 0.75
+
+# Classified questions kept so routing and the date filter share one model call.
+_INTENT_MEMO_SIZE = 64
 
 
 # Structured-query mode names (the ``mode:`` prefix shortcut). Single source for
@@ -450,6 +459,8 @@ class Searcher:
         self._embedder = embedder
         self._reranker = reranker
         self._concepts = concepts
+        self._intent_memo: dict[tuple[str, bool], QueryIntent] = {}
+        self._intent_lock = threading.Lock()
 
     def _embed_query(self, text: str) -> Vector:
         """Embed *text* for a search, once the index is known to answer cfg's embedder."""
@@ -461,17 +472,14 @@ class Searcher:
     ) -> list[SearchChunk]:
         if not self._config.temporal_filtering:
             return results
-        from lilbee.runtime.temporal import detect_temporal, document_instant, resolve_date_range
-
-        keyword = detect_temporal(question)
-        if keyword is None:
+        date_range = self._intent(question).date_range
+        if date_range is None:
             return results
-        date_range = resolve_date_range(keyword)
         source_dates = self._store.dates_of({r.source for r in results})
         filtered: list[SearchChunk] = []
         for r in results:
             instant = document_instant(*source_dates.get(r.source, ("", "")))
-            if instant is None or date_range.start <= instant <= date_range.end:
+            if instant is None or date_range.contains(instant):
                 filtered.append(r)
         return filtered if filtered else results
 
@@ -908,13 +916,13 @@ class Searcher:
         A ``mode:`` prefix (``term:``/``vec:``/``hyde:``/``wiki:``/``raw:``)
         forces a single explicit retrieval strategy and so skips expansion and
         concept boost, but the temporal date-range filter still applies -- it is
-        a filter, not a re-ranking, and a "recent" query must be honored in any
+        a filter, not a re-ranking, and a dated query must be honored in any
         mode.
         """
         mode, clean_query = self._parse_structured_query(question)
         if mode is not None:
             structured = self._search_structured(mode, clean_query, top_k, chunk_type=chunk_type)
-            return self._apply_temporal_filter(structured, clean_query)
+            return self._apply_temporal_filter(structured, question)
         if self._refuse_wiki_scope(chunk_type):
             return []
         chunk_type = self._retrieval_scope(chunk_type)
@@ -944,7 +952,7 @@ class Searcher:
         # over the canonical score rather than insertion order.
         results = order_by_fusion(results)
         # Apply the date-range filter here so the bare search() path (e.g. /api/search)
-        # honors a "recent"/"today" query, matching the chat/ask path.
+        # honors a dated query, matching the chat/ask path.
         results = self._apply_temporal_filter(results, question)
         # One relevance cutoff for every surface. The rule lives here (with
         # the lexical-support exemption) rather than per surface: the CLI,
@@ -1221,7 +1229,7 @@ class Searcher:
         mode, clean_query = self._parse_structured_query(question)
         if mode is not None:
             typed = self._search_structured(mode, clean_query, top_k, chunk_type=chunk_type)
-            return self._apply_temporal_filter(typed, clean_query)
+            return self._apply_temporal_filter(typed, question)
         if self._refuse_wiki_scope(chunk_type):
             return []
         typed = self._store.search(
@@ -1707,34 +1715,48 @@ class Searcher:
             # the chat model classify phrasings (and languages) they miss. A
             # ``None`` here keeps whatever the patterns concluded, so an LLM
             # failure can never lose a deterministic decline.
-            aggregate = self._llm_classify_aggregate(question) or aggregate
+            aggregate = self._intent(question).aggregate or aggregate
         if aggregate is None:
             return None
         log.info("Aggregate route: %s for %r", aggregate.kind.value, question)
         return self._answer_aggregate(aggregate)
 
-    def _llm_classify_aggregate(self, question: str) -> AggregateQuery | None:
-        """One short classification call, mapped conservatively to a route.
+    def _intent(self, question: str) -> QueryIntent:
+        """The classification of *question*; routing and the date filter share one model call."""
+        dated = self._config.temporal_filtering
+        key = (question, dated)
+        with self._intent_lock:
+            known = self._intent_memo.get(key)
+        if known is not None:
+            return known
+        intent = self._classify_intent(question, local_now() if dated else None)
+        with self._intent_lock:
+            if len(self._intent_memo) >= _INTENT_MEMO_SIZE:
+                del self._intent_memo[next(iter(self._intent_memo))]
+            self._intent_memo[key] = intent
+        return intent
 
-        Any provider failure or malformed reply means no route -- the same
-        harmless degrade to topical retrieval as a deterministic miss.
+    def _classify_intent(self, question: str, now: datetime | None) -> QueryIntent:
+        """One short classification call, mapped conservatively to a route and a date range.
+
+        Any provider failure or malformed reply means no route and no range -- the
+        same harmless degrade as a deterministic miss.
         """
-        prompt = INTENT_CLASSIFY_PROMPT.format(question=question)
+        dated = now is not None
+        max_tokens = INTENT_CLASSIFY_DATE_MAX_TOKENS if dated else INTENT_CLASSIFY_MAX_TOKENS
         try:
             response = self._provider.chat(
-                [{"role": "user", "content": prompt}],
+                [{"role": "user", "content": intent_prompt(question, now)}],
                 stream=False,
-                options=self._repeatable_options(
-                    INTENT_CLASSIFY_MAX_TOKENS, response_format=json_reply_format()
-                ),
+                options=self._repeatable_options(max_tokens, response_format=json_reply_format()),
                 internal=True,
             )
         except Exception:
             log.debug("LLM intent classification failed; using pattern result", exc_info=True)
-            return None
-        parsed = parse_llm_aggregate(strip_reasoning(response.text))
-        if parsed is not None:
-            log.info("LLM intent route: %s for %r", parsed.kind.value, question)
+            return QueryIntent()
+        parsed = parse_llm_intent(strip_reasoning(response.text), now)
+        if parsed.aggregate is not None:
+            log.info("LLM intent route: %s for %r", parsed.aggregate.kind.value, question)
         return parsed
 
     def skip_retrieval(self) -> bool:

@@ -3276,9 +3276,13 @@ class TestDatesOf:
         table = store.open_table(SOURCES_TABLE)
         table.update(where="path = 'old.md'", values={"ingested_at": "2020-01-01T00:00:00+00:00"})
         store._invalidate_source_cache()
+        test_config.temporal_filtering = True
+        provider = mock.MagicMock()
+        reply = '{"kind": "topical", "start": "2021-01-01"}'
+        provider.chat.return_value = mock.MagicMock(text=reply)
         searcher = Searcher(
             test_config,
-            mock.MagicMock(),
+            provider,
             store,
             mock.MagicMock(),
             mock.MagicMock(),
@@ -3303,7 +3307,7 @@ class TestDatesOf:
             mock.patch.object(Store, "get_sources") as get_sources,
             mock.patch.object(Store, "source_ingested_at_map") as whole_map,
         ):
-            kept = searcher._apply_temporal_filter(results, "what changed recently")
+            kept = searcher._apply_temporal_filter(results, "what changed since 2021")
         assert [r.source for r in kept] == ["new.md"]
         assert record.call_count + get_sources.call_count + whole_map.call_count == 0
 

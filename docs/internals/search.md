@@ -214,13 +214,15 @@ way it replaces its chunks.
 **Always on.** Each context block opens with a one-line header naming its source and page or line span (`[3] (survey_report.pdf, pages 3-4)`), so the answering model can attribute claims to a named document, notice two chunks share a source, and confirm it is reading the document the user asked about. Citation markers in answers are parsed as `[1]`, `[1, 2]`, and bounded ranges like `[1-3]`.
 
 #### Temporal Filtering
-**On by default, activates only when temporal keywords are detected in the query.**
+**Off by default. Turn it on with `temporal_filtering`.**
 
-- **Keywords detected**: "recent", "latest", "today", "yesterday", "this week", "last week", "this month", "last month"
+- **Range source**: the chat model, in the same call that classifies the question, in any language. The prompt states today's date. The reply carries `start` and `end` as `YYYY-MM-DD`; a null end is open
+- **No phrase table**: no word list in lilbee decides what a date phrase means
 - **Date source**: the creation date the extractor reports (preferred) or the ingestion time (fallback); a date with no zone is local time
-- **Ranges**: day, week and month boundaries follow the time zone of the lilbee process (the `TZ` variable, else the OS zone); `recent` is the last 30 days
-- **Behavior**: when active, retrieves 3x candidates (compensating for filtering loss) and sorts by recency
-- **When it helps**: queries like "what changed recently?" or "latest notes about X"
+- **Bounds**: inclusive by calendar day in the time zone of the lilbee process (the `TZ` variable, else the OS zone); an end after now stops at now
+- **Fails open**: a reply with no range, a malformed range, a reversed range, a start after today or a provider error leaves the results unchanged. A source with no usable date is kept. A range that matches no dated source leaves the results unchanged
+- **Cost**: one model call for each searched question; routing and the filter share it
+- **When it helps**: queries like "what changed last week?" or "notes from March"
 
 #### Structured Query Modes
 **Always available.** Power-user feature for direct control over the retrieval pipeline.

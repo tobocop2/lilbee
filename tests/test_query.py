@@ -1,5 +1,6 @@
 """Tests for the RAG query pipeline (mocked: no live server needed)."""
 
+import json
 from typing import ClassVar
 from unittest import mock
 
@@ -2510,33 +2511,261 @@ class TestHydeSearch:
 
 
 class TestTemporalFilter:
-    def test_filters_by_date(self, mock_svc):
-        from datetime import UTC, datetime, timedelta
+    """The date filter keeps what the chat model's range names and fails open."""
 
-        recent = (datetime.now(UTC) - timedelta(days=5)).isoformat()
-        mock_svc.store.dates_of.return_value = {
-            "old.md": ("", "2020-01-01T00:00:00+00:00"),
-            "new.md": ("", recent),
-        }
-        results = [
-            _make_result(source="old.md"),
-            _make_result(source="new.md"),
+    @pytest.fixture(autouse=True)
+    def _filter_on(self, monkeypatch, frozen_clock, process_zone):
+        from datetime import UTC, datetime
+
+        monkeypatch.setattr(cfg, "temporal_filtering", True)
+        process_zone("UTC0")
+        frozen_clock(datetime(2026, 3, 22, 15, 30, tzinfo=UTC))
+
+    @staticmethod
+    def _reply(start, end) -> str:
+        return json.dumps({"kind": "topical", "start": start, "end": end})
+
+    @staticmethod
+    def _kept(mock_svc, reply, dates, question="what changed last week?", sources=None):
+        mock_svc.provider.chat.return_value = _text_result(reply)
+        mock_svc.store.dates_of.return_value = dates
+        results = [_make_result(source=s) for s in (sources or list(dates))]
+        filtered = get_services().searcher._apply_temporal_filter(results, question)
+        return [r.source for r in filtered]
+
+    def test_keeps_sources_dated_in_the_models_range(self, mock_svc):
+        kept = self._kept(
+            mock_svc,
+            self._reply("2026-03-09", "2026-03-15"),
+            {
+                "old.md": ("", "2020-01-01T00:00:00+00:00"),
+                "in.md": ("", "2026-03-12T10:00:00+00:00"),
+                "after.md": ("", "2026-03-16T10:00:00+00:00"),
+            },
+        )
+        assert kept == ["in.md"]
+
+    def test_the_range_works_for_a_question_in_another_language(self, mock_svc):
+        question = "Quels contrats ont ete signes la semaine derniere ?"
+        kept = self._kept(
+            mock_svc,
+            self._reply("2026-03-09", "2026-03-15"),
+            {"old.md": ("2020-01-01", ""), "in.md": ("2026-03-10", "")},
+            question=question,
+        )
+        assert kept == ["in.md"]
+        assert f"Question: {question}" in mock_svc.provider.chat.call_args.args[0][0]["content"]
+
+    def test_the_prompt_states_today_and_the_weekday(self, mock_svc):
+        self._kept(mock_svc, self._reply(None, None), {"a.md": ("", "")})
+        prompt = mock_svc.provider.chat.call_args.args[0][0]["content"]
+        assert "2026-03-22 (Sunday)" in prompt
+
+    def test_filter_off_asks_no_model_and_keeps_everything(self, mock_svc, monkeypatch):
+        monkeypatch.setattr(cfg, "temporal_filtering", False)
+        kept = self._kept(
+            mock_svc,
+            self._reply("2026-03-09", "2026-03-15"),
+            {"old.md": ("2020-01-01", ""), "in.md": ("2026-03-10", "")},
+        )
+        assert kept == ["old.md", "in.md"]
+        mock_svc.provider.chat.assert_not_called()
+
+    def test_a_trigger_word_without_a_range_keeps_everything(self, mock_svc):
+        dates = {"old.md": ("2020-01-01", ""), "new.md": ("2026-03-20", "")}
+        kept = self._kept(
+            mock_svc, '{"kind": "topical"}', dates, question="what is the latest release?"
+        )
+        assert kept == ["old.md", "new.md"]
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "The range is last week.",
+            '{"kind": "topical", "start": "yesterday", "end": "today"}',
+            '{"kind": "topical", "start": "2026-03-15", "end": "2026-03-09"}',
+            '{"kind": "topical", "start": null, "end": null}',
+            '{"kind": "topical", "start": "", "end": ""}',
+            '{"kind": "topical", "start": 20260309, "end": 20260315}',
+            '{"kind": "topical", "start": ["2026-03-09"], "end": "2026-03-15"}',
+            '{"kind": "topical", "start": "20260309", "end": "20260315"}',
+            '{"kind": "topical", "start": "2026-W11", "end": "2026-W12"}',
+            '{"kind": "topical", "start": "2026-03-09T00:00:00", "end": "2026-03-15"}',
+            '{"kind": "topical", "start": "2026-03-09", "end": "soon"}',
+            '{"kind": "topical", "start": "2026-02-30", "end": "2026-03-15"}',
+            '{"kind": "topical", "start": "2999-01-01", "end": "2999-02-01"}',
+        ],
+    )
+    def test_a_malformed_range_leaves_the_results_unchanged(self, mock_svc, reply):
+        dates = {"old.md": ("2020-01-01", ""), "in.md": ("2026-03-10", "")}
+        assert self._kept(mock_svc, reply, dates) == ["old.md", "in.md"]
+
+    def test_a_provider_error_leaves_the_results_unchanged(self, mock_svc):
+        mock_svc.provider.chat.side_effect = RuntimeError("model unavailable")
+        mock_svc.store.dates_of.return_value = {"old.md": ("2020-01-01", "")}
+        results = [_make_result(source="old.md")]
+        filtered = get_services().searcher._apply_temporal_filter(results, "last week")
+        assert filtered == results
+
+    def test_a_source_absent_from_the_date_map_is_kept(self, mock_svc):
+        kept = self._kept(
+            mock_svc, self._reply("2026-03-09", "2026-03-15"), {}, sources=["mystery.md"]
+        )
+        assert kept == ["mystery.md"]
+
+    def test_an_undated_source_is_kept_beside_dated_matches(self, mock_svc):
+        kept = self._kept(
+            mock_svc,
+            self._reply("2026-03-09", "2026-03-15"),
+            {
+                "new.md": ("", "2026-03-12T10:00:00+00:00"),
+                "old.md": ("", "2020-01-01T00:00:00+00:00"),
+                "undated.md": ("", ""),
+                "garbled.md": ("", "not-a-date"),
+            },
+        )
+        assert kept == ["new.md", "undated.md", "garbled.md"]
+
+    def test_falls_back_to_all_results_when_nothing_matches(self, mock_svc):
+        dates = {"old.md": ("", "2020-01-01T00:00:00+00:00")}
+        kept = self._kept(mock_svc, self._reply("2026-03-09", "2026-03-15"), dates)
+        assert kept == ["old.md"]
+
+    def test_created_at_beats_ingest_time(self, mock_svc):
+        kept = self._kept(
+            mock_svc,
+            self._reply("2026-03-09", "2026-03-15"),
+            {
+                "fresh.md": ("2026-03-11", "2020-01-01T00:00:00+00:00"),
+                "stale.md": ("2020-01-01", "2026-03-11T00:00:00+00:00"),
+            },
+        )
+        assert kept == ["fresh.md"]
+
+    def test_a_naive_created_at_is_compared_as_local_time(self, mock_svc):
+        kept = self._kept(
+            mock_svc,
+            self._reply("2026-03-09", "2026-03-15"),
+            {
+                "new.md": ("2026-03-12T08:00:00", "2001-01-01T00:00:00+00:00"),
+                "old.md": ("2026-02-12T08:00:00", "2026-03-12T08:00:00+00:00"),
+            },
+        )
+        assert kept == ["new.md"]
+
+    def test_both_days_are_inclusive_to_the_last_second(self, mock_svc):
+        kept = self._kept(
+            mock_svc,
+            self._reply("2026-03-09", "2026-03-15"),
+            {
+                "before.md": ("2026-03-08T23:59:59+00:00", ""),
+                "first.md": ("2026-03-09T00:00:00+00:00", ""),
+                "last.md": ("2026-03-15T23:59:59+00:00", ""),
+                "after.md": ("2026-03-16T00:00:00+00:00", ""),
+            },
+        )
+        assert kept == ["first.md", "last.md"]
+
+    @pytest.mark.parametrize(
+        ("start", "end", "want"),
+        [
+            ("2026-03-10", None, ["first.md", "last.md", "ingest.md"]),
+            ("2026-03-10", "", ["first.md", "last.md", "ingest.md"]),
+            (None, "2026-03-10", ["before.md", "first.md"]),
+        ],
+    )
+    def test_an_open_end_is_unbounded(self, mock_svc, start, end, want):
+        kept = self._kept(
+            mock_svc,
+            self._reply(start, end),
+            {
+                "before.md": ("2026-03-09T23:59:59+00:00", ""),
+                "first.md": ("2026-03-10T00:00:00+00:00", ""),
+                "last.md": ("2026-03-21T09:00:00+00:00", ""),
+                "ingest.md": ("", "2026-03-12T08:00:00+00:00"),
+            },
+        )
+        assert kept == want
+
+    def test_an_end_after_today_stops_at_now(self, mock_svc):
+        kept = self._kept(
+            mock_svc,
+            self._reply("2026-03-20", "2999-01-01"),
+            {
+                "past.md": ("2026-03-22T15:00:00+00:00", ""),
+                "later.md": ("2026-03-22T16:00:00+00:00", ""),
+                "older.md": ("2026-03-01T00:00:00+00:00", ""),
+            },
+        )
+        assert kept == ["past.md"]
+
+    def test_a_range_start_the_platform_cannot_convert_is_no_filter(self, mock_svc, monkeypatch):
+        from lilbee.runtime import temporal
+
+        def refuse(day):
+            raise OverflowError("out of range")
+
+        monkeypatch.setattr(temporal, "_local_midnight", refuse)
+        dates = {"old.md": ("2020-01-01", ""), "in.md": ("2026-03-10", "")}
+        assert self._kept(mock_svc, self._reply("2026-03-09", "2026-03-15"), dates) == [
+            "old.md",
+            "in.md",
         ]
-        filtered = get_services().searcher._apply_temporal_filter(results, "recent changes")
-        assert any(r.source == "new.md" for r in filtered)
-        assert not any(r.source == "old.md" for r in filtered)
 
-    def test_result_without_ingested_at_passes_through(self, mock_svc):
-        """Sources absent from the ingested_at map are kept (no date info = don't filter)."""
-        mock_svc.store.dates_of.return_value = {}
-        results = [_make_result(source="mystery.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "recent changes")
-        assert [r.source for r in filtered] == ["mystery.md"]
+    @needs_tzset
+    def test_the_days_follow_the_process_zone(self, mock_svc, process_zone):
+        """In UTC+14 the day of 10 March starts at 10:00 UTC on 9 March."""
+        process_zone("LINT-14")
+        kept = self._kept(
+            mock_svc,
+            self._reply("2026-03-10", "2026-03-10"),
+            {
+                "utc-day.md": ("2026-03-10T05:00:00+00:00", ""),
+                "local-day.md": ("2026-03-09T11:00:00+00:00", ""),
+                "next-day.md": ("2026-03-10T11:00:00+00:00", ""),
+            },
+        )
+        assert kept == ["utc-day.md", "local-day.md"]
 
-    def test_no_temporal_keyword_passes_through(self, mock_svc):
-        results = [_make_result()]
+    def test_routing_and_the_filter_share_one_model_call(self, mock_svc, monkeypatch):
+        monkeypatch.setattr(cfg, "intent_llm", True)
+        monkeypatch.setattr(cfg, "intent_routing", True)
         searcher = get_services().searcher
-        assert searcher._apply_temporal_filter(results, "how does auth work") == results
+        mock_svc.provider.chat.return_value = _text_result(self._reply("2026-03-09", "2026-03-15"))
+        mock_svc.store.dates_of.return_value = {"old.md": ("2020-01-01", "")}
+        question = "how many tomes mention blood?"
+        searcher.route_direct_answer(question)
+        searcher._apply_temporal_filter([_make_result(source="old.md")], question)
+        assert mock_svc.provider.chat.call_count == 1
+
+    def test_the_date_prompt_replaces_the_plain_one_when_the_filter_turns_on(
+        self, mock_svc, monkeypatch
+    ):
+        monkeypatch.setattr(cfg, "temporal_filtering", False)
+        monkeypatch.setattr(cfg, "intent_llm", True)
+        monkeypatch.setattr(cfg, "intent_routing", True)
+        searcher = get_services().searcher
+        mock_svc.provider.chat.return_value = _text_result(self._reply("2026-03-09", "2026-03-15"))
+        mock_svc.store.dates_of.return_value = {"old.md": ("2020-01-01", "")}
+        mock_svc.store.count_term_mentions.return_value = (0, 0)
+        question = "count the books that mention blood"
+        searcher.route_direct_answer(question)
+        monkeypatch.setattr(cfg, "temporal_filtering", True)
+        searcher._apply_temporal_filter([_make_result(source="old.md")], question)
+        assert mock_svc.provider.chat.call_count == 2
+        plain, dated = (c.args[0][0]["content"] for c in mock_svc.provider.chat.call_args_list)
+        assert "YYYY-MM-DD" not in plain
+        assert "YYYY-MM-DD" in dated
+
+    def test_the_memo_forgets_the_oldest_question_when_full(self, mock_svc, monkeypatch):
+        from lilbee.retrieval.query import searcher as searcher_module
+
+        monkeypatch.setattr(searcher_module, "_INTENT_MEMO_SIZE", 2)
+        mock_svc.provider.chat.return_value = _text_result(self._reply(None, None))
+        searcher = get_services().searcher
+        for question in ("first?", "second?", "third?", "first?"):
+            searcher._intent(question)
+        assert mock_svc.provider.chat.call_count == 4
 
     def test_bare_search_applies_temporal_filter(self, mock_svc, monkeypatch):
         """The bare search() path runs the temporal filter, matching chat/ask."""
@@ -2567,154 +2796,30 @@ class TestTemporalFilter:
 
             monkeypatch.setattr(searcher, "_apply_temporal_filter", _temporal)
             searcher.search("wiki: recent changes")
-            assert seen == ["recent changes"]  # prefix stripped, filter applied
+            assert seen == ["wiki: recent changes"]  # the original question keys the memo
         finally:
             cfg.wiki = False
 
-    def test_disabled_via_config(self, mock_svc):
-        old = cfg.temporal_filtering
-        cfg.temporal_filtering = False
-        try:
-            results = [_make_result()]
-            assert get_services().searcher._apply_temporal_filter(results, "recent") == results
-        finally:
-            cfg.temporal_filtering = old
-
-    def test_keeps_results_without_dates(self, mock_svc):
-        mock_svc.store.dates_of.return_value = {"a.md": ("", "")}
-        results = [_make_result(source="a.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "today's notes")
-        assert len(filtered) == 1
-
-    def test_falls_back_when_nothing_matches(self, mock_svc):
-        mock_svc.store.dates_of.return_value = {"old.md": ("", "2020-01-01T00:00:00+00:00")}
-        results = [_make_result(source="old.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "today's notes")
-        assert len(filtered) == 1
-
-    def test_created_at_beats_ingest_time(self, mock_svc):
-        from datetime import UTC, datetime, timedelta
-
-        now = datetime.now(UTC)
-        mock_svc.store.dates_of.return_value = {
-            "fresh.md": (
-                (now - timedelta(days=3)).isoformat(),
-                (now - timedelta(days=400)).isoformat(),
-            ),
-            "stale.md": (
-                (now - timedelta(days=400)).isoformat(),
-                (now - timedelta(days=1)).isoformat(),
-            ),
-        }
-        results = [_make_result(source="fresh.md"), _make_result(source="stale.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "what changed recently")
-        assert [r.source for r in filtered] == ["fresh.md"]
-
-    def test_old_created_at_new_ingest_is_dropped(self, mock_svc):
-        from datetime import UTC, datetime, timedelta
-
-        today = datetime.now().date()
-        mock_svc.store.dates_of.return_value = {
-            "old.md": ((today - timedelta(days=400)).isoformat(), datetime.now(UTC).isoformat()),
-            "new.md": (today.isoformat(), "2001-01-01T00:00:00+00:00"),
-        }
-        results = [_make_result(source="old.md"), _make_result(source="new.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "recent notes")
-        assert [r.source for r in filtered] == ["new.md"]
-
-    def test_naive_created_at_is_compared_as_local(self, mock_svc):
-        from datetime import datetime, timedelta
-
-        now = datetime.now()
-        mock_svc.store.dates_of.return_value = {
-            "new.md": ((now - timedelta(days=2)).isoformat(), "2001-01-01T00:00:00+00:00"),
-            "old.md": ((now - timedelta(days=200)).isoformat(), now.astimezone().isoformat()),
-        }
-        results = [_make_result(source="new.md"), _make_result(source="old.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "recent notes")
-        assert [r.source for r in filtered] == ["new.md"]
-
-    def test_extreme_created_at_falls_back_to_ingest(self, mock_svc):
-        from datetime import UTC, datetime, timedelta
-
-        fresh = (datetime.now(UTC) - timedelta(days=2)).isoformat()
-        stale = (datetime.now(UTC) - timedelta(days=400)).isoformat()
-        mock_svc.store.dates_of.return_value = {
-            "low.md": ("0001-01-01T00:00:00", fresh),
-            "high.md": ("9999-12-31T23:59:59", stale),
-            "aware.md": ("9999-12-31T23:59:59-05:00", fresh),
-        }
-        results = [_make_result(source=s) for s in ("low.md", "high.md", "aware.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "recent notes")
-        assert [r.source for r in filtered] == ["low.md"]
-
-    def test_handles_invalid_date(self, mock_svc):
-        mock_svc.store.dates_of.return_value = {"a.md": ("", "not-a-date")}
-        results = [_make_result(source="a.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "recent")
-        assert len(filtered) == 1
-
-    def test_a_document_at_either_bound_is_kept(self, mock_svc, frozen_clock):
-        """Both ends of a range are inclusive: yesterday's first instant and today's."""
-        from datetime import UTC, datetime, timedelta
-
-        from lilbee.runtime.temporal import resolve_date_range
-
-        frozen_clock(datetime(2026, 3, 22, 15, 30, tzinfo=UTC))
-        bounds = resolve_date_range("yesterday")
-        mock_svc.store.dates_of.return_value = {
-            "start.md": (bounds.start.isoformat(), ""),
-            "end.md": (bounds.end.isoformat(), ""),
-            "after.md": ((bounds.end + timedelta(seconds=1)).isoformat(), ""),
-        }
-        results = [_make_result(source=s) for s in ("start.md", "end.md", "after.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "yesterday's notes")
-        assert [r.source for r in filtered] == ["start.md", "end.md"]
-
-    def test_an_undated_source_is_kept_beside_dated_matches(self, mock_svc):
-        """A source with no usable date stays when the range keeps other sources."""
-        from datetime import UTC, datetime, timedelta
-
-        mock_svc.store.dates_of.return_value = {
-            "new.md": ("", (datetime.now(UTC) - timedelta(days=2)).isoformat()),
-            "old.md": ("", "2020-01-01T00:00:00+00:00"),
-            "undated.md": ("", ""),
-        }
-        results = [_make_result(source=s) for s in ("new.md", "old.md", "undated.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "recent notes")
-        assert [r.source for r in filtered] == ["new.md", "undated.md"]
-
-    @needs_tzset
-    def test_the_search_filters_by_the_process_zone(self, mock_svc, frozen_clock, process_zone):
-        """At 02:00 on 11 March in UTC+14, "today" starts at 10:00 UTC on 10 March,
-        so a document from 05:00 UTC that day is yesterday's."""
-        from datetime import UTC, datetime
-
-        process_zone("LINT-14")
-        frozen_clock(datetime(2026, 3, 10, 12, 0, tzinfo=UTC))
-        mock_svc.store.dates_of.return_value = {
-            "utc-today.md": ("2026-03-10T05:00:00+00:00", ""),
-            "local-today.md": ("2026-03-10T11:00:00+00:00", ""),
-        }
-        results = [_make_result(source="utc-today.md"), _make_result(source="local-today.md")]
-        filtered = get_services().searcher._apply_temporal_filter(results, "today's notes")
-        assert [r.source for r in filtered] == ["local-today.md"]
-
-    @pytest.mark.parametrize("question", ["recent notes", "vec: recent notes"])
+    @pytest.mark.parametrize("question", ["notes from last week", "vec: notes from last week"])
     def test_the_typed_arm_applies_the_date_filter(self, mock_svc, question):
         """The typed question's own search, plain or with a mode prefix, drops old sources."""
-        from datetime import UTC, datetime, timedelta
-
+        mock_svc.provider.chat.return_value = _text_result(self._reply("2026-03-09", "2026-03-15"))
         mock_svc.store.search.return_value = [
             _make_result(source="old.md"),
             _make_result(source="new.md"),
         ]
         mock_svc.store.dates_of.return_value = {
             "old.md": ("", "2020-01-01T00:00:00+00:00"),
-            "new.md": ("", (datetime.now(UTC) - timedelta(days=2)).isoformat()),
+            "new.md": ("", "2026-03-12T10:00:00+00:00"),
         }
         typed = get_services().searcher._search_typed_arm(question, 5, None)
         assert [r.source for r in typed] == ["new.md"]
+        assert f"Question: {question}" in mock_svc.provider.chat.call_args.args[0][0]["content"]
+
+    def test_filter_is_off_by_default(self):
+        from lilbee.core.config import Config
+
+        assert Config().temporal_filtering is False
 
 
 def _memory_fact(text: str) -> MemoryRow:

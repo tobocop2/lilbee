@@ -55,7 +55,7 @@ def test_summarizing_history_is_internal() -> None:
 
 def test_intent_classification_is_internal() -> None:
     provider = _provider()
-    _searcher(provider)._llm_classify_aggregate("how many files")
+    _searcher(provider)._classify_intent("how many files", None)
     assert _was_internal(provider)
 
 
