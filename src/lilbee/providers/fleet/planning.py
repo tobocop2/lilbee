@@ -101,7 +101,7 @@ from lilbee.providers.fleet.placement_spec import (
 from lilbee.providers.fleet.read_rate import measured_read_rate
 from lilbee.providers.fleet.replicas import resolve_replica_count
 from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
-from lilbee.providers.fleet.vram import usable_vram_fraction
+from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
 from lilbee.providers.gguf_meta import declares_vision_config, needs_sidecar_projector
 from lilbee.providers.model_cache import total_system_memory
 from lilbee.providers.model_ref import parse_model_ref
@@ -123,8 +123,6 @@ if TYPE_CHECKING:
 
 # Fleet-only concurrency: continuous-batching slots (--parallel) per server.
 _CHAT_SLOTS = 4
-# The free memory llama-server's own fit leaves on a card when ``--fit-target`` is not given.
-ENGINE_FIT_MARGIN_MIB = 1024
 # Roles the warm-up loads before chat on a card they share (provider._warm_chains).
 # Their memory is gone from the card's free memory when chat's fit runs.
 _LOADED_BEFORE_CHAT = frozenset({WorkerRole.EMBED, WorkerRole.RERANK})
@@ -2408,7 +2406,7 @@ def _reservation_past_the_card(
         device: charged[WorkerRole.CHAT] * weight // sum(weights)
         for device, weight in zip(chat.devices, weights, strict=True)
     }
-    margin = ENGINE_FIT_MARGIN_MIB * MIB
+    margin = fit_target_mib() * MIB
 
     def short(device: int) -> bool:
         needed = chat_by_device.get(device, 0) + reserved_by_device.get(device, 0) + margin
@@ -2472,9 +2470,7 @@ def _chat_fit_target_mib(
     """
     if any(device.unified for device in chosen) or not engine.supports_fit_target(binary):
         return ()
-    return tuple(
-        ENGINE_FIT_MARGIN_MIB + -(-reserved.get(device.index, 0) // MIB) for device in chosen
-    )
+    return tuple(fit_target_mib(reserved.get(device.index, 0)) for device in chosen)
 
 
 def _moe_cache_mib(
@@ -2496,7 +2492,7 @@ def _moe_cache_mib(
         int(device.free_bytes * usable_vram_fraction())
         - est_vram_bytes
         - held_bytes
-        - ENGINE_FIT_MARGIN_MIB * MIB
+        - fit_target_mib() * MIB
     )
     return spare // MIB if spare >= MIB else None
 

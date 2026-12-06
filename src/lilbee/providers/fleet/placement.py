@@ -31,7 +31,7 @@ from lilbee.providers.fleet.placement_spec import (
     RolePlacement,
     TargetRefusedError,
 )
-from lilbee.providers.fleet.vram import usable_vram_fraction
+from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
 from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, WorkerRole
 
 log = logging.getLogger(__name__)
@@ -41,6 +41,8 @@ _POOL = 0
 # Float slack when a merged class is tested against the room left: charges are whole bytes
 # summed as floats, so an exact fit can read a rounding error short.
 _ROUNDING_BYTES = 1.0
+# The free memory the engine's fit leaves on a card, which it fills with layers otherwise.
+_FIT_MARGIN_BYTES = fit_target_mib() * 1024**2
 
 # (role, per-device tensor-split ratio, device indexes of the placement) -> the instance's
 # per-device VRAM footprint vector aligned to that ratio. A split is accepted only when every
@@ -216,6 +218,7 @@ def plan_placement(
         return _place_ungated(models)
     usable = usable_vram_fraction()
     cards: dict[int, float] = {idx: vram * usable for idx, vram in devices}
+    fit_slack = {idx: vram - cards[idx] - _FIT_MARGIN_BYTES for idx, vram in devices}
     misses: dict[WorkerRole, SplitMiss] = {}
     basis = {**dict(devices), **(budget_basis or {})}
     shard_fit = (
@@ -232,6 +235,7 @@ def plan_placement(
                 chat_ctx_target=chat_ctx_target,
                 misses=misses,
                 spill_ok=refuse_oversize,
+                fit_slack=fit_slack,
             )
 
         return place
@@ -251,7 +255,7 @@ def plan_placement(
     ]
 
     instances, swap_classes, tight = _place_persistent(
-        persistent_singles, placer(remaining), remaining
+        persistent_singles, placer(remaining), remaining, fit_slack
     )
     instances.extend(_place_elastic(replicated, instances, remaining, class_roles(swap_classes)))
 
@@ -260,8 +264,13 @@ def plan_placement(
         unplaceable_roles=(),
         swap_classes=swap_classes,
         tight_roles=tight,
-        room_left=dict(remaining),
+        room_left=_room_left(remaining),
     )
+
+
+def _room_left(remaining: Mapping[int, float]) -> dict[int, float]:
+    """Each card's usable bytes left; a fit-placed chat that drew past the usable share leaves 0."""
+    return {idx: max(0.0, room) for idx, room in remaining.items()}
 
 
 def _place_ungated(models: list[ModelPlacementInput]) -> Placement:
@@ -312,7 +321,7 @@ def _place_refusing(
         instances=(*packed.instances, *elastic, *unpinned.instances),
         unplaceable_roles=tuple(packed.refused),
         swap_classes=classes,
-        room_left=dict(packed.remaining),
+        room_left=_room_left(packed.remaining),
     )
 
 
@@ -363,6 +372,7 @@ def _place_persistent(
     persistent_singles: list[ModelPlacementInput],
     place: Callable[[ModelPlacementInput], _Placed | None],
     remaining: dict[int, float],
+    fit_slack: Mapping[int, float],
 ) -> tuple[list[InstancePlan], tuple[frozenset[WorkerRole], ...], dict[WorkerRole, int]]:
     """Charge every persistent single in ``placement_rank`` order.
 
@@ -384,7 +394,7 @@ def _place_persistent(
         else:
             placed = _place_beside_disjoint(model, place, remaining, charges, swap)
         if placed is None:
-            placed, tight[model.role] = _place_tight(model, remaining, charges, swap)
+            placed, tight[model.role] = _place_tight(model, remaining, charges, swap, fit_slack)
         instances.append(placed.plan)
     swap.merge(remaining)
     return instances, swap.classes, tight
@@ -622,12 +632,15 @@ def _place_tight(
     remaining: dict[int, float],
     charges: dict[WorkerRole, dict[int, float]],
     swap: _SwapGroup,
+    fit_slack: Mapping[int, float],
 ) -> tuple[_Placed, int]:
     """Place an oversize *model* best-effort instead of refusing it.
 
     Refunds every phase-disjoint charged role (they become *model*'s swap group),
     then gives *model* the widest set of cards that helps, and drains them so the
     elastic tier places nothing there. Returns the estimated shortfall in bytes.
+    A *model* the engine fit places is charged what the fit places on those cards
+    (:func:`_fit_charges`), and only that is drained.
 
     Widest rather than the single most-free card. Pinned to one card with the
     others excluded by that pin, a model too big for it has nowhere to go and the
@@ -641,10 +654,15 @@ def _place_tight(
     devices = _tight_device_group(model.est_vram_bytes, remaining)
     if model.kind is MemoryKind.FIXED_RESERVE:
         devices = devices[:1]
-    claimed = {idx: remaining[idx] for idx in devices}
+    if model.engine_fits:
+        claimed = _fit_charges(model.est_vram_bytes, devices, remaining, fit_slack)
+        for idx in devices:
+            remaining[idx] -= claimed[idx]
+    else:
+        claimed = {idx: remaining[idx] for idx in devices}
+        for idx in devices:
+            remaining[idx] = 0.0
     available = sum(claimed.values())
-    for idx in devices:
-        remaining[idx] = 0.0
     swap.tight.add(model.role)
     if freed:
         _regroup(model.role, claimed, freed, remaining, charges, swap)
@@ -652,6 +670,26 @@ def _place_tight(
         charges[model.role] = claimed
     placed = _Placed(plan=InstancePlan(role=model.role, devices=devices), charges=claimed)
     return placed, ceil(model.est_vram_bytes - available)
+
+
+def _fit_charges(
+    footprint: int,
+    devices: Sequence[int],
+    remaining: Mapping[int, float],
+    fit_slack: Mapping[int, float],
+) -> dict[int, float]:
+    """What the engine fit places of *footprint* on each of *devices*, roomiest first.
+
+    The fit fills a card up to its free memory less the fit margin, so a card holds
+    what the packer left it plus *fit_slack*; the rest of the footprint runs from system memory.
+    """
+    left = float(footprint)
+    charges: dict[int, float] = {}
+    for idx in devices:
+        take = min(left, max(0.0, remaining[idx] + fit_slack[idx]))
+        charges[idx] = take
+        left -= take
+    return charges
 
 
 def _phase_disjoint(a: WorkerRole, b: WorkerRole) -> bool:
@@ -703,6 +741,7 @@ def _place_single(
     chat_ctx_target: int = 0,
     misses: dict[WorkerRole, SplitMiss],
     spill_ok: bool,
+    fit_slack: Mapping[int, float],
 ) -> _Placed | None:
     """Place one instance: a single GPU when it fits, else a tensor-split, else None.
 
@@ -725,21 +764,22 @@ def _place_single(
         misses=misses,
     )
     if split is None and spill_ok and model.engine_fits:
-        return _place_spilling(model, remaining)
+        return _place_spilling(model, remaining, fit_slack)
     return split
 
 
-def _place_spilling(model: ModelPlacementInput, remaining: dict[int, float]) -> _Placed | None:
-    """Place *model* on the roomiest card, charging the room it has, or None on a full card.
+def _place_spilling(
+    model: ModelPlacementInput, remaining: dict[int, float], fit_slack: Mapping[int, float]
+) -> _Placed | None:
+    """Place *model* on the roomiest card, charging what the fit places, or None on a full card.
 
     The engine's fit keeps on the card the layers that fit and runs the rest from system
     memory, so the full-offload footprint is not what the card holds.
     """
     device = max(remaining, key=lambda idx: remaining[idx])
-    room = remaining[device]
-    if room <= 0:
+    charged = _fit_charges(model.est_vram_bytes, (device,), remaining, fit_slack)[device]
+    if charged <= 0:
         return None
-    charged = min(float(model.est_vram_bytes), room)
     remaining[device] -= charged
     return _Placed(plan=InstancePlan(role=model.role, devices=(device,)), charges={device: charged})
 

@@ -112,6 +112,17 @@ _CACHE_SIZE = 256
 # its free VRAM, leaving headroom for allocator fragmentation and driver overhead.
 # The default for cfg.usable_vram_fraction, which is what callers should read.
 USABLE_VRAM_FRACTION = 0.9
+# The free memory llama-server's own fit leaves on a card when ``--fit-target`` is not given.
+_ENGINE_FIT_MARGIN_MIB = 1024
+
+
+def fit_target_mib(reserved_bytes: int = 0) -> int:
+    """MiB the engine's fit leaves free on a card, given *reserved_bytes* of later roles on it.
+
+    The launch passes it as ``--fit-target``; placement reads it with no reserve as the margin
+    a fit-placed chat leaves, so the two cannot drift.
+    """
+    return _ENGINE_FIT_MARGIN_MIB + -(-reserved_bytes // (1024 * 1024))
 
 
 def usable_vram_fraction() -> float:
