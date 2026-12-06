@@ -45,6 +45,7 @@ from tests.e2e.scenarios import (
     JsonOp,
     RoleCheck,
     Scenario,
+    ScenarioError,
     Setup,
     Step,
     StepKind,
@@ -418,6 +419,26 @@ def test_a_cell_whose_setup_fails_still_writes_its_cell_json(
     assert document["version"] == ""
     assert document["paths"]["sync-answer"] == "fail"
     assert "the corpus file" in document["failures"]["sync-answer"]
+
+
+def test_a_cell_whose_expansion_fails_still_writes_its_cell_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
+    cell = next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
+
+    def refuse(scenario: Scenario) -> tuple[Any, ...]:
+        raise ScenarioError(f"{scenario.id}: the engine picker lists nothing")
+
+    monkeypatch.setattr(driver, "expand", refuse)
+    install = Install(Target.SOURCE, Path(CAT))
+    with pytest.raises(StepFailure, match=r"the engine picker lists nothing"):
+        run_scenario(cell, install, tmp_path / "out", corpus=tmp_path)
+    document = json.loads(
+        (tmp_path / "out" / cell.id.replace(":", "_") / "cell.json").read_text(encoding="utf-8")
+    )
+    assert document["paths"] == {}
+    assert "the engine picker lists nothing" in document["failures"]["expand"]
 
 
 def test_a_scenario_run_applies_its_setup_to_the_data_folder_the_command_sees(

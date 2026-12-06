@@ -34,6 +34,7 @@ from tests.e2e.scenarios import (
     JsonOp,
     RoleCheck,
     Scenario,
+    ScenarioError,
     Setup,
     Step,
     StepKind,
@@ -616,7 +617,13 @@ def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, co
     roles: dict[str, dict[str, Any]] = {}
     screen_hash = ""
     data: Path | None = None
-    for cell_path in expand(scenario):
+    try:
+        cell_paths = expand(scenario)
+    except ScenarioError as error:
+        cell_paths = ()
+        failures["expand"] = str(error)
+        folder.mkdir(parents=True, exist_ok=True)
+    for cell_path in cell_paths:
         run: Run | None = None
         try:
             run = Run(
