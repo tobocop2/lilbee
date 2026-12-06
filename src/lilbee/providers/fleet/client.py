@@ -714,7 +714,9 @@ def _upstream_failure_tail(resp: httpx.Response) -> str:
             model = json.loads(resp.request.content)["model"]
         tail = _fetch_log_tail(f"{base}/logs/stream/{model}")
         if tail:
-            log.warning("%s exited prematurely; recent server output:\n%s", model, tail)
+            log.warning(
+                "%s exited prematurely; recent server output:\n%s", model, redact_output(tail)
+            )
             return tail
     return ""
 
@@ -1980,8 +1982,9 @@ class LlamaServerClient:
     def _raise_for_side_route(self, resp: httpx.Response) -> None:
         """Raise for a failed side-route answer; a 404 says the router has no such route."""
         if resp.status_code == httpx.codes.NOT_FOUND:
+            shown = redact_output(resp.text.strip())[:200]
             raise ProviderError(
-                f"{self._profile.label} has no such route (HTTP 404): {resp.text.strip()[:200]}",
+                f"{self._profile.label} has no such route (HTTP 404): {shown}",
                 kind=ProviderErrorKind.NOT_FOUND,
             )
         try:
@@ -2087,7 +2090,8 @@ class LlamaServerClient:
         self._raise_for_side_route(resp)
         counts = resp.json()
         if not isinstance(counts, list) or not all(isinstance(tokens, list) for tokens in counts):
-            raise ValueError(f"the body is not a list of token lists: {resp.text.strip()[:200]}")
+            shown = redact_output(resp.text.strip())[:200]
+            raise ValueError(f"the body is not a list of token lists: {shown}")
         return counts
 
     def _route_token_counts(self, path: str, texts: list[str]) -> list[int]:

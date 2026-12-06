@@ -1199,3 +1199,11 @@ def test_the_error_for_a_probe_that_timed_out_hides_credentials(
     with pytest.raises(ProviderError, match="did not respond") as caught:
         dev_mod._run_list_devices(Path("/bin/llama-server"), 1.0)
     _assert_no_probe_secret(str(caught.value))
+
+
+def test_a_credential_straddling_the_start_of_the_probe_tail_is_hidden() -> None:
+    url = "https://user:hunter2pass@host/x"
+    start = len("https://user:hu")
+    shown = dev_mod._probe_tail(url + "b" * (dev_mod._PROBE_TAIL_CHARS + start - len(url)))
+    assert "nter2pass" not in shown
+    assert "redacted]@host" in shown

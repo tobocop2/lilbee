@@ -352,3 +352,31 @@ def test_the_debug_log_of_a_probe_that_failed_once_hides_credentials(
         assert assert_engine_can_load(_REPO, _FILE) is None
     assert "failed once" in caplog.text
     _assert_log_hides_secrets(caplog.text)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "password: connection refused",
+        "password: hunter2pass connection refused",
+    ],
+)
+def test_a_network_failure_that_prints_a_credential_is_still_not_a_verdict(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, output: str
+) -> None:
+    calls = _returns(monkeypatch, output, 1)
+    with caplog.at_level("DEBUG", logger="lilbee.providers.fleet.loadability"):
+        assert assert_engine_can_load(_REPO, _FILE) is None
+    assert len(calls) == 1
+    assert "could not reach" in caplog.text
+    assert "hunter2pass" not in caplog.text
+
+
+def test_the_reason_in_a_refusal_hides_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    reason = "read tensor info 0: bad type via https://user:hunter2pass@models.example/m"
+    _returns(monkeypatch, f"failed to parse GGUF file: {reason} Bearer abc123tokenvalue", 1)
+    with pytest.raises(UnsupportedQuantError) as excinfo:
+        assert_engine_can_load(_REPO, _FILE)
+    assert "hunter2pass" not in str(excinfo.value)
+    assert "abc123tokenvalue" not in str(excinfo.value)
+    assert "[redacted]" in str(excinfo.value)

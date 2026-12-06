@@ -962,14 +962,14 @@ class SwapManager:
                 data = handle.read()
         except OSError:
             return ""
-        return data.decode(errors="replace").strip()[-_BOOT_LOG_TAIL_CHARS:]
+        return redact_output(data.decode(errors="replace").strip())[-_BOOT_LOG_TAIL_CHARS:]
 
     def _fail(self, message: str) -> None:
         """Tear down and raise a user-facing engine-start error carrying the boot log."""
         self.shutdown()
         tail = self._boot_log_tail()
         if tail:
-            message = f"{message} Engine log ({self._log_path}):\n{redact_output(tail)}"
+            message = f"{message} Engine log ({self._log_path}):\n{tail}"
         raise ProviderError(message, kind=ProviderErrorKind.SERVER)
 
 
@@ -1540,7 +1540,7 @@ def _log_tail_since(path: Path, offset: int) -> str:
             data = handle.read()
     except OSError:
         return ""
-    text = data.decode(errors="replace").strip()[-_BOOT_LOG_TAIL_CHARS:]
+    text = redact_output(data.decode(errors="replace").strip())[-_BOOT_LOG_TAIL_CHARS:]
     return f"\n{text}" if text else ""
 
 
