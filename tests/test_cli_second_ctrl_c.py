@@ -115,6 +115,8 @@ async def fake_crawl(url, **kwargs):
 
 async def fake_analysis(*args, **kwargs):
     await held(kwargs["cancel"])
+    # The real analysis stops on the cancel by raising; returning no report would crash the command.
+    raise TaskCancelledError
 
 
 def native_stuck():
@@ -314,6 +316,22 @@ def test_the_first_ctrl_c_stops_at_the_poll_point_and_closes_the_store(
     tmp_path: Path, command: str
 ) -> None:
     run = _Command(tmp_path, command, "polling")
+    try:
+        run.read_until("READY")
+        run.press_ctrl_c()
+        status = run.status()
+    finally:
+        run.end()
+    assert status == _INTERRUPTED, run.output
+    assert "cancelled" in run.output.lower(), run.output
+    assert any(line.strip() == "STORE CLOSED" for line in run.lines), run.output
+
+
+@posix_only
+def test_the_first_ctrl_c_stops_an_analyze_at_its_poll_point_with_status_130(
+    tmp_path: Path,
+) -> None:
+    run = _Command(tmp_path, "analyze", "polling")
     try:
         run.read_until("READY")
         run.press_ctrl_c()

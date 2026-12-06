@@ -17,7 +17,7 @@ from lilbee.app.analyze import hide_tip, tip_state
 from lilbee.app.profiles import file_failure_message
 from lilbee.cli import theme
 from lilbee.cli.app import apply_overrides, console, data_dir_option, global_option
-from lilbee.cli.commands._shared import MAX_FAILURES_SHOWN, fail, line
+from lilbee.cli.commands._shared import MAX_FAILURES_SHOWN, exit_interrupted, fail, line
 from lilbee.cli.commands.profile import render_changes
 from lilbee.cli.helpers import json_output
 from lilbee.core.config import cfg
@@ -205,7 +205,7 @@ def _analyze(request: AnalyzeRequest) -> AnalyzeResponse:
             )
     # Ctrl+C cancels the run's task as it sets the token, so either one ends the run.
     except (TaskCancelledError, asyncio.CancelledError):
-        fail(CANCELLED_MESSAGE)
+        exit_interrupted(CANCELLED_MESSAGE)
     except ValueError as exc:
         fail(str(exc))
     except OSError as exc:
