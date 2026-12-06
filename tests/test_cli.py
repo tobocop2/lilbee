@@ -1387,7 +1387,7 @@ class TestIndexCommand:
         result = runner.invoke(app, ["index"])
         assert result.exit_code == 0
         assert "built" in result.output.lower()
-        mock_svc.store.ensure_fts_index.assert_called_once()
+        mock_svc.store.ensure_fts_index.assert_called_once_with(force=True)
         mock_svc.store.ensure_vector_index.assert_called_once_with(force=True)
 
     def test_index_reports_when_vector_index_skipped(self, mock_svc):
