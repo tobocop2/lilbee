@@ -1451,6 +1451,26 @@ class TestAFitMovedChatIsPlacedPastItsCard:
         assert plan.instances == (InstancePlan(WorkerRole.CHAT, (0,)),)
         assert plan.tight_roles == {}
 
+    def test_a_chat_the_fit_places_whole_shares_a_class_with_the_rerank_it_runs_with(self) -> None:
+        # Rerank 4 and vision 6 share a swap group. The 10 GiB chat takes the group's
+        # room, and the fit places all of it, so the merge joins it to rerank's class.
+        swap = _SwapGroup()
+        remaining = {0: 20.0 * _GB}
+        swap.form(
+            {WorkerRole.RERANK: {0: 4.0 * _GB}, WorkerRole.VISION: {0: 6.0 * _GB}},
+            WorkerRole.VISION,
+            remaining,
+        )
+
+        _placed, shortfall = _place_tight(
+            self._chat(10 * _GB, engine_fits=True), remaining, {}, swap, {0: 1.4 * _GB}
+        )
+        swap.merge(remaining)
+
+        assert shortfall is None
+        assert WorkerRole.CHAT not in swap.tight
+        assert swap.classes == (_CHAT_RERANK, _VISION)
+
     def test_the_same_chat_without_an_engine_fit_is_still_tight(self) -> None:
         plan = plan_placement(
             [self._chat(22 * _GB, engine_fits=False)],
