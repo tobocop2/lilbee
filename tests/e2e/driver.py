@@ -619,6 +619,11 @@ def installed_version(install: Install, data: Path | None) -> str:
     return str(document.get("version", "")) if isinstance(document, dict) else ""
 
 
+def _tail(done: CliResult) -> str:
+    """The end of what a failed command printed; the JSON mode prints its error on stdout."""
+    return (done.stderr.strip() or done.stdout.strip())[-300:]
+
+
 def provision(scenario: Scenario, install: Install, folder: Path) -> None:
     """Install the engines and pull the models of a cell through the commands of the product.
 
@@ -640,11 +645,11 @@ def provision(scenario: Scenario, install: Install, folder: Path) -> None:
         )
         if refused:
             raise CellSkipped(str(done.parsed.get("error", "")))
-        raise StepFailure(f"engine install {engine}: rc is {done.rc}: {done.stderr[-300:]}")
+        raise StepFailure(f"engine install {engine}: rc is {done.rc}: {_tail(done)}")
     for model in plan.models:
         done = cli.run(("--json", "model", "pull", model), timeout=PULL_TIMEOUT)
         if done.rc != 0:
-            raise StepFailure(f"model pull {model}: rc is {done.rc}: {done.stderr[-300:]}")
+            raise StepFailure(f"model pull {model}: rc is {done.rc}: {_tail(done)}")
 
 
 def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, corpus: Path) -> None:
