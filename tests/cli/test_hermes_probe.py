@@ -15,6 +15,7 @@ import pytest
 
 from lilbee.cli.launchers import hermes_mcp
 from lilbee.cli.launchers.probes import hermes_probe
+from tests.conftest import child_pythonpath
 
 
 def _run_by_path(*args: str) -> subprocess.CompletedProcess[str]:
@@ -28,7 +29,7 @@ def _run_by_path(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_the_probe_file_is_the_module_that_the_tests_import() -> None:
-    assert hermes_mcp._PROBE == Path(hermes_probe.__file__)
+    assert Path(hermes_probe.__file__) == hermes_mcp._PROBE
     assert hermes_mcp._PROBE.is_file()
 
 
@@ -90,7 +91,7 @@ def test_metadata_that_is_not_utf8_reads_as_empty_without_a_traceback(
         text=True,
         encoding="utf-8",
         check=False,
-        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        env={**os.environ, "PYTHONPATH": child_pythonpath(tmp_path)},
     )
     assert (done.returncode, json.loads(done.stdout), done.stderr) == (0, [], "")
 
