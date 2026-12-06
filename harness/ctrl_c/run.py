@@ -14,6 +14,15 @@ Modes, by the way the event reaches the child:
   Ctrl+C off for the group, so the event is expected to be lost.
 - group-break: as group-ctrl-c, with CTRL_BREAK_EVENT, which Python reports as
   SIGBREAK and the fix does not handle.
+
+The console mode starts with a positive control: a plain Python child that gets
+the same event through the same path and must end by KeyboardInterrupt. If it
+does not, the console path is broken and the run is a HARNESS-BUG (exit 2), so
+a hang of a real cell proves nothing. A real cell passes when it exits 130
+within five seconds of an event, and a polling cell does so after one event.
+Any other real cell fails the run (exit 1). With --stub the cells are a negative
+control: the run fails (exit 2) if one of them shows 130. With --informational
+the exit status is always 0.
 """
 
 from __future__ import annotations
@@ -21,6 +30,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,6 +51,12 @@ _STUB = (
     "_s.signal = lambda n, h: _s.getsignal(n) if n == _s.SIGINT else _real_signal(n, h)\n"
 )
 _CTRL_BREAK_EVENT = 1
+_CONTROL = "control"
+_EXIT_FINDING = 1
+_EXIT_HARNESS_BUG = 2
+_DIAG_PREFIX = (
+    f"import sys\nsys.path.insert(0, {str(_HERE)!r})\nimport console_diag\nconsole_diag.install()\n"
+)
 
 
 @dataclass
@@ -104,7 +120,9 @@ def _one_run(mode: str, command: str, hold: str, stub: bool, number: int) -> Out
     data.mkdir()
     (data / "wiki").mkdir()
     entry = work / "entry.py"
-    entry.write_text((_STUB if stub else "") + _ENTRY, encoding="utf-8")
+    entry.write_text((_STUB if stub else "") + _DIAG_PREFIX + _ENTRY, encoding="utf-8")
+    argv = [] if command == _CONTROL else _argv(command, data)
+    script = _HERE / "control_child.py" if command == _CONTROL else entry
     out = work / "out.txt"
     out.write_text("", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("LILBEE_")}
@@ -121,7 +139,7 @@ def _one_run(mode: str, command: str, hold: str, stub: bool, number: int) -> Out
     )
     with out.open("wb") as sink:
         process = subprocess.Popen(
-            [sys.executable, "-u", str(entry), *_argv(command, data)],
+            [sys.executable, "-u", str(script), *argv],
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=sink,
@@ -153,6 +171,50 @@ def _one_run(mode: str, command: str, hold: str, stub: bool, number: int) -> Out
     )
 
 
+def _cell_ok(row: Outcome) -> bool:
+    """A cell is right when it exits 130 within the wait, after one event if it polls."""
+    in_time = row.status == str(_INTERRUPTED) and row.from_last_s <= _EVENT_WAIT_S + 0.5
+    return in_time and (row.hold != "polling" or row.events == 1)
+
+
+def _verdict(rows: list[Outcome], stub: bool) -> int:
+    """Return 0, _EXIT_FINDING (a real cell failed) or _EXIT_HARNESS_BUG (a control failed)."""
+    controls = [r for r in rows if r.command == _CONTROL]
+    cells = [r for r in rows if r.command != _CONTROL]
+    if any(not _cell_ok(r) for r in controls):
+        print("HARNESS-BUG: the positive control did not end by KeyboardInterrupt", flush=True)
+        return _EXIT_HARNESS_BUG
+    if stub:
+        shown = [r for r in cells if r.status == str(_INTERRUPTED)]
+        if shown:
+            print(f"HARNESS-BUG: {len(shown)} stubbed cell(s) showed 130", flush=True)
+            return _EXIT_HARNESS_BUG
+        print("CONTROL OK: no stubbed cell showed 130", flush=True)
+        return 0
+    failed = [r for r in cells if not _cell_ok(r)]
+    for r in failed:
+        print(f"FINDING {r.command} {r.hold} run {r.run}: {r.status}", flush=True)
+    if failed:
+        print(f"FINDING: {len(failed)} of {len(cells)} cells did not show 130", flush=True)
+        return _EXIT_FINDING
+    print(f"PROVEN: {len(cells)} of {len(cells)} cells showed 130 within the wait", flush=True)
+    return 0
+
+
+def _lilbee_commit() -> str:
+    """Name the last commit that changed src: the lilbee code the rows measure."""
+    last = subprocess.run(
+        ["git", "log", "-1", "--format=%H %s", "--", "src"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8"
+    )
+    return f"head={head.stdout.strip()} last_src_commit={last.stdout.strip()}"
+
+
 def _table(rows: list[Outcome]) -> str:
     head = (
         "| mode | stub | command | hold | run | events | status | s from last | s from first |\n"
@@ -173,9 +235,15 @@ def main() -> int:
     ap.add_argument("--stub", action="store_true")
     ap.add_argument("--commands", default="sync,add,analyze")
     ap.add_argument("--holds", default="polling,stuck")
+    ap.add_argument("--informational", action="store_true")
     args = ap.parse_args()
+    print(f"LILBEE UNDER TEST {_lilbee_commit()}", flush=True)
+    print(f"harness SIGINT disposition {signal.getsignal(signal.SIGINT)!r}", flush=True)
     rows: list[Outcome] = []
-    for command in args.commands.split(","):
+    commands = args.commands.split(",")
+    if args.mode == "console" and not args.stub:
+        commands = [_CONTROL, *commands]
+    for command in commands:
         for hold in args.holds.split(","):
             for number in range(1, args.runs + 1):
                 print(f"RUN {args.mode} stub={args.stub} {command} {hold} #{number}", flush=True)
@@ -194,7 +262,8 @@ def main() -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(table + "\n")
-    return 0
+    code = _verdict(rows, args.stub)
+    return 0 if args.informational else code
 
 
 if __name__ == "__main__":
