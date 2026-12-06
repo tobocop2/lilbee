@@ -162,15 +162,26 @@ _UPKEEP_SKIPPED = (LockTimeoutError, LockingUnsupportedError)
 _OPTIMIZE_MIN_SMALL_FRAGMENTS = 10
 
 
+# Rows an index may miss before an optimize runs; one large write adds a single fragment.
+_OPTIMIZE_MIN_UNINDEXED_ROWS = 1000
+
+
 def _optimize_when_due(table: LanceTable, *, force: bool = False) -> bool:
-    """Optimize *table* once enough small fragments piled up, or when *force*; say if it ran."""
-    # The binding returns plain dicts although it types them as dataclasses.
-    stats = cast("Mapping[str, Any]", table.stats())
-    small = stats["fragment_stats"]["num_small_fragments"]
-    if not force and small < _OPTIMIZE_MIN_SMALL_FRAGMENTS:
+    """Optimize *table* once it piled up small fragments or unindexed rows, or when *force*."""
+    if not force and not _optimize_is_due(table):
         return False
     prune_old_versions(table, keep_version=table.version)
     return True
+
+
+def _optimize_is_due(table: LanceTable) -> bool:
+    """Whether *table* holds enough small fragments, or rows outside an index, to optimize."""
+    # The binding returns plain dicts although it types them as dataclasses.
+    stats = cast("Mapping[str, Any]", table.stats())
+    if stats["fragment_stats"]["num_small_fragments"] >= _OPTIMIZE_MIN_SMALL_FRAGMENTS:
+        return True
+    behind = (_unindexed_rows(table, index.name) for index in table.list_indices())
+    return max(behind, default=0) >= _OPTIMIZE_MIN_UNINDEXED_ROWS
 
 
 def _drop_unsupported_far_rows(
@@ -2309,7 +2320,7 @@ class Store:
         """Open a table if it exists, otherwise return None."""
         return open_committed(self.get_db(), name)
 
-    def ensure_fts_index(self, *, blocking: bool = True) -> None:
+    def ensure_fts_index(self, *, blocking: bool = True, force: bool = False) -> None:
         """Create the chunks FTS index, or run ``optimize()`` once it exists.
 
         ``optimize()`` folds newly added rows into the FTS index and also
@@ -2317,7 +2328,8 @@ class Store:
         window: 7 days). Work scales with recent deltas rather than total
         chunk count, so large corpora no longer pay the full
         ``create_index(config=FTS(), replace=True)`` rebuild cost on every sync.
-        The optimize runs once the table gathered 10 small fragments.
+        The optimize runs once the table gathered 10 small fragments or 1000 unindexed rows,
+        or at once with ``force=True`` (publish flow).
 
         ``blocking=False`` (the search path) marks an existing index ready
         without the lock and skips maintenance when another process holds it
@@ -2333,13 +2345,13 @@ class Store:
             self._fts_ready = True
         try:
             with self._index_build_lock(blocking):
-                self._ensure_fts_index_unlocked()
+                self._ensure_fts_index_unlocked(force=force)
         except _UPKEEP_SKIPPED as exc:
             if blocking:
                 raise
             log.debug("Skipped FTS index maintenance: %s", exc)
 
-    def _ensure_fts_index_unlocked(self) -> None:
+    def _ensure_fts_index_unlocked(self, *, force: bool = False) -> None:
         """Body of ``ensure_fts_index``. Caller holds ``write_lock()``."""
         table = self.open_table(CHUNKS_TABLE)
         if table is None:
@@ -2353,7 +2365,7 @@ class Store:
                 self._fts_ready = True
                 try:
                     # One optimize folds new rows into every index on the table.
-                    if _optimize_when_due(table):
+                    if _optimize_when_due(table, force=force):
                         log.debug("FTS index optimized on '%s'", CHUNKS_TABLE)
                         if _index_registry(table, self._config.lancedb_dir) is None:
                             # Suspected producer of an index without files; unconfirmed.
@@ -2596,7 +2608,7 @@ class Store:
         Below ``cfg.ann_index_threshold`` (or when it is 0) the store keeps exact
         flat search, which is faster and exact for small vaults and is all a
         laptop needs. Once an index exists, ``optimize()`` folds new rows in once the
-        table gathered 10 small fragments, or at once with ``force=True``.
+        table gathered 10 small fragments or 1000 unindexed rows, or at once with ``force=True``.
         Pass ``force=True`` to build regardless of the threshold (publish flow).
         An unusable index registry gets its FTS repair first, and a registered
         index whose files are gone is rebuilt instead of optimized. Returns

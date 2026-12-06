@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
@@ -45,6 +46,82 @@ def _add_chunks(store: Store) -> Callable[[int], None]:
 
 def _upsert_source(store: Store) -> Callable[[int], None]:
     return lambda step: store.upsert_source(f"doc{step}.md", f"hash{step}", 1)
+
+
+_UNINDEXED_DUE = store_core._OPTIMIZE_MIN_UNINDEXED_ROWS
+
+
+def _unindexed(store: Store) -> set[int]:
+    """The rows each chunks index misses, one entry per distinct count."""
+    table = store.open_table(CHUNKS_TABLE)
+    assert table is not None
+    counts = {table.index_stats(i.name).num_unindexed_rows for i in table.list_indices()}
+    assert counts
+    return counts
+
+
+class _FakeTable:
+    """A table that answers the two stats calls the optimize trigger reads."""
+
+    def __init__(self, *, fragments: int, small: int, unindexed: dict[str, int]) -> None:
+        self._stats = {"fragment_stats": {"num_fragments": fragments, "num_small_fragments": small}}
+        self._unindexed = unindexed
+
+    def stats(self) -> dict[str, Any]:
+        return self._stats
+
+    def list_indices(self) -> list[Any]:
+        return [SimpleNamespace(name=name) for name in self._unindexed]
+
+    def index_stats(self, name: str) -> Any:
+        return SimpleNamespace(num_unindexed_rows=self._unindexed[name])
+
+
+class TestUnindexedRows:
+    def test_the_due_count_of_unindexed_rows_is_one_thousand(self):
+        assert _UNINDEXED_DUE == 1000
+
+    def test_one_large_write_optimizes_the_index_pass(self, store):
+        store.add_chunks(_make_records())
+        store.ensure_fts_index()
+        store.add_chunks(_make_records(_UNINDEXED_DUE))
+        assert _small_fragments(store, CHUNKS_TABLE) < _DUE
+        store.ensure_fts_index()
+        assert _unindexed(store) == {0}
+
+    def test_one_write_just_below_the_unindexed_count_is_skipped(self, store):
+        store.add_chunks(_make_records())
+        store.ensure_fts_index()
+        store.add_chunks(_make_records(_UNINDEXED_DUE - 1))
+        with mock.patch.object(LanceTable, "optimize", autospec=True) as optimize:
+            store.ensure_fts_index()
+        optimize.assert_not_called()
+        assert _unindexed(store) == {_UNINDEXED_DUE - 1}
+
+    def test_a_table_with_no_index_is_not_due_by_unindexed_rows(self):
+        table = _FakeTable(fragments=1, small=1, unindexed={})
+        assert store_core._optimize_is_due(cast("LanceTable", table)) is False
+
+    def test_the_small_fragment_stat_decides_not_the_fragment_total(self):
+        table = _FakeTable(fragments=_DUE * 5, small=_DUE - 1, unindexed={"a": 0})
+        assert store_core._optimize_is_due(cast("LanceTable", table)) is False
+        table = _FakeTable(fragments=_DUE, small=_DUE, unindexed={"a": 0})
+        assert store_core._optimize_is_due(cast("LanceTable", table)) is True
+
+    def test_one_index_behind_makes_the_table_due(self):
+        table = _FakeTable(fragments=1, small=1, unindexed={"a": 0, "b": _UNINDEXED_DUE})
+        assert store_core._optimize_is_due(cast("LanceTable", table)) is True
+
+
+class TestForcedFtsPass:
+    def test_force_folds_rows_into_an_index_with_no_vector_index(self, store):
+        store.add_chunks(_make_records())
+        store.ensure_fts_index()
+        for _ in range(3):
+            store.add_chunks(_make_records(2))
+        assert _unindexed(store) == {6}
+        store.ensure_fts_index(force=True)
+        assert _unindexed(store) == {0}
 
 
 class TestChunksFts:
