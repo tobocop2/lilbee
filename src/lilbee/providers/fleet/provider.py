@@ -101,6 +101,7 @@ from lilbee.providers.roles import (
     configured_model_message,
 )
 from lilbee.providers.warm_progress import (
+    WarmLease,
     WarmPhase,
     WarmProgress,
     WarmProgressTracker,
@@ -1655,17 +1656,15 @@ class FleetProvider:
         # Why the last acquisition left this process without a fleet because the
         # private dir has a live user; shown before any generic no-server line.
         self._engine_refusal: str | None = None
-        # Single-flight guard for the off-thread warm-up: True from the moment a
-        # warm thread is dispatched until it finishes, so a second warm_up_pool
-        # never starts a second swap and double-allocates GPU memory.
-        self._warming = False
+        # The thread of the off-thread warm-up. It is the single-flight guard: a second
+        # warm_up_pool while it lives never starts a second swap and double-allocates
+        # GPU memory. A thread that ends is no guard, so no cleanup clears it.
+        # Guarded by ``_lock``.
+        self._eager_warm: threading.Thread | None = None
         # The roles a caller has asked this provider for. Every plan covers these and
         # no other role, so a command that never chats neither sizes nor books chat.
         # A role asked for after the fleet is up replans once. Guarded by ``_lock``.
         self._asked_roles: set[WorkerRole] = set()
-        # Request-triggered lazy-warm single-flight: one request begins the warm
-        # cycle, concurrent siblings share it instead of each resetting.
-        self._lazy_warm_owner: object | None = None
         # The running fleet work, set exactly while work is in flight: one daemon
         # loop runs every build and reload pass. Guarded by ``_lock``.
         self._fleet_work: DaemonCall[None] | None = None
@@ -2920,7 +2919,11 @@ class FleetProvider:
         not-yet-started warm from no warm at all.
         """
         with self._lock:
-            return self._warming
+            return self._eager_warm_running()
+
+    def _eager_warm_running(self) -> bool:
+        """Whether the off-thread warm-up thread lives; caller holds ``_lock``."""
+        return self._eager_warm is not None and self._eager_warm.is_alive()
 
     def warm_progress(self) -> WarmProgress | None:
         """Live cold-load progress for the chat role, or None before warm begins."""
@@ -3571,7 +3574,7 @@ class FleetProvider:
         (or once the fleet is up) is a no-op.
         """
         with self._lock:
-            if self._warming or self._shut_down:
+            if self._eager_warm_running() or self._shut_down:
                 return
             # A fleet planned for fewer roles than the warm covers is not yet warm.
             fleet_up = bool(self._swaps) and self._asked_roles >= _ALL_ROLES
@@ -3584,17 +3587,15 @@ class FleetProvider:
         if fleet_up and self._roles_ready():
             return
         with self._lock:
-            if self._warming or self._shut_down:
+            if self._eager_warm_running() or self._shut_down:
                 return
-            self._warming = True
             previous = self._warm_thread
             try:
                 self._start_warm("fleet-warm-up", self._warm_up_blocking)
-            except BaseException:
-                # A thread that started keeps the flag and clears it when it ends.
-                if self._warm_thread is previous:
-                    self._warming = False
-                raise
+            finally:
+                # An interrupt can land after the thread runs; it still guards the next call.
+                if self._warm_thread is not previous:
+                    self._eager_warm = self._warm_thread
 
     def _start_warm(self, name: str, target: Callable[[], None]) -> None:
         """Run *target* on a daemon thread after the previous warm ends; caller holds ``_lock``."""
@@ -3640,8 +3641,8 @@ class FleetProvider:
         ERROR with the real reason when the warm fails before the chat warm
         proper begins.
         """
+        lease = self._warm_tracker.begin(str(active_config().chat_model))
         try:
-            self._warm_tracker.begin(str(active_config().chat_model))
             self._ensure_fleet(_ALL_ROLES, bounded=False)
             self._preload_roles()
             self._finalize_warm_if_chat_never_ran()
@@ -3659,8 +3660,7 @@ class FleetProvider:
                 log.debug("Engine warm-up failure detail.", exc_info=True)
             self._fail_warm_unless_ready(str(exc))
         finally:
-            with self._lock:
-                self._warming = False
+            lease.release()
 
     def _fail_warm_unless_ready(self, message: str) -> None:
         """Stamp the warm tracker ERROR unless the chat warm already finished.
@@ -3852,17 +3852,20 @@ class FleetProvider:
         successful load). The terminal phase is stamped in ``finally`` so an
         unexpected error mid-warm still ends the launcher's progress stream.
         """
-        self._warm_tracker.begin(str(active_config().chat_model))
+        lease = self._warm_tracker.begin(str(active_config().chat_model))
         warmed = False
         try:
             self._prewarm_chat_weights()
             self._warm_tracker.loading_engine()
             warmed = self._warm_role_clients(WorkerRole.CHAT, clients)
         finally:
-            if warmed:
-                self._warm_tracker.ready()
-            else:
-                self._warm_tracker.fail(self._chat_load_failure())
+            try:
+                if warmed:
+                    self._warm_tracker.ready()
+                else:
+                    self._warm_tracker.fail(self._chat_load_failure())
+            finally:
+                lease.release()
         return warmed
 
     @contextmanager
@@ -3870,84 +3873,49 @@ class FleetProvider:
         """Report a request-triggered chat load on the warm tracker.
 
         The request that finds the chat role cold with no warm in flight owns
-        the warm: it stamps STARTING on entry and READY or ERROR on exit, on
-        every exit path. An interrupt ends the warm with no report. Concurrent
-        requests share the load and touch nothing. The owner reads the report
-        of each chat replica that answered it.
+        the warm: its lease holds the report, and it stamps READY or ERROR when
+        the request ends. An interrupt unwinds the scope, the lease is released and
+        the report shows no warm. Concurrent requests share the load and touch
+        nothing. The owner reads the report of each chat replica that answered it.
         """
-        claim = object()
-        answered: list[LlamaServerClient] = []
-        token: contextvars.Token[list[LlamaServerClient] | None] | None = None
-        failure: str | None = None
-        interrupted = True
-        try:
-            if self._begin_lazy_warm(claim):
-                token = _answered_replicas.set(answered)
+        lease = self._begin_lazy_warm()
+        if lease is None:
             yield
-            interrupted = False
-        except Exception as exc:
-            failure = str(exc)
-            interrupted = False
-            raise
-        finally:
-            if token is not None:
-                _answered_replicas.reset(token)
-            self._settle_lazy_warm(claim, failure, interrupted, answered)
-
-    def _begin_lazy_warm(self, claim: object) -> bool:
-        """Begin a warm for *claim* when the chat role is cold; True when it owns the warm."""
-        with self._lock:
-            if self._lazy_warm_owner is not None or self._warming:
-                return False
-        if is_active_warm(self._warm_tracker.snapshot()) or self.role_ready(WorkerRole.CHAT):
-            return False
-        with self._lock:
-            if self._lazy_warm_owner is not None:
-                return False
-            self._lazy_warm_owner = claim
-        self._warm_tracker.begin(str(active_config().chat_model))
-        return True
-
-    def _settle_lazy_warm(
-        self,
-        claim: object,
-        error: str | None,
-        interrupted: bool,
-        answered: list[LlamaServerClient],
-    ) -> None:
-        """End the warm that *claim* owns; do nothing when it owns none.
-
-        Only the owner on its failure path runs the role check, before the
-        lock, and a failure in it counts as an interrupt. One critical section
-        then frees the warm and stamps its report, so no interrupt leaves the
-        report STARTING with the warm free.
-        """
-        served = False
-        raised: BaseException | None = None
-        # Only this scope can release its own claim, so the unlocked read is stable.
-        if self._lazy_warm_owner is claim and error is not None:
+            return
+        answered: list[LlamaServerClient] = []
+        try:
+            token = _answered_replicas.set(answered)
             try:
-                served = self.role_ready(WorkerRole.CHAT)
-            except BaseException as exc:
-                interrupted, raised = True, exc
-        loaded: list[LlamaServerClient] = []
-        with self._lock:
-            if self._lazy_warm_owner is claim:
-                self._lazy_warm_owner = None
                 try:
-                    if interrupted:
-                        self._warm_tracker.clear()
-                    elif error is None or served:
-                        self._warm_tracker.ready()
-                        chat = self._clients.get(WorkerRole.CHAT, [])
-                        loaded = [client for client in chat if client in answered]
-                    else:
-                        self._warm_tracker.fail(error)
-                except BaseException:
-                    self._warm_tracker.clear()
+                    yield
+                except Exception as exc:
+                    self._settle_lazy_warm(str(exc), answered)
                     raise
-        if raised is not None:
-            raise raised
+                else:
+                    self._settle_lazy_warm(None, answered)
+            finally:
+                _answered_replicas.reset(token)
+        finally:
+            lease.release()
+
+    def _begin_lazy_warm(self) -> WarmLease | None:
+        """Claim the warm when the chat role is cold and none runs; None when none is owned."""
+        with self._lock:
+            if self._eager_warm_running():
+                return None
+        if is_active_warm(self._warm_tracker.snapshot()) or self.role_ready(WorkerRole.CHAT):
+            return None
+        return self._warm_tracker.claim(str(active_config().chat_model))
+
+    def _settle_lazy_warm(self, error: str | None, answered: list[LlamaServerClient]) -> None:
+        """Stamp the end of a warm that ran to its end, then read the replicas that answered."""
+        if error is not None and not self.role_ready(WorkerRole.CHAT):
+            self._warm_tracker.fail(error)
+            return
+        self._warm_tracker.ready()
+        with self._lock:
+            chat = list(self._clients.get(WorkerRole.CHAT, ()))
+        loaded = [client for client in chat if client in answered]
         self._read_reports(WorkerRole.CHAT, loaded)
 
     def _chat_load_failure(self) -> str:
