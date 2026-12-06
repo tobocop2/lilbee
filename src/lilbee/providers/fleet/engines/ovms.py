@@ -6,7 +6,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -189,6 +189,9 @@ class OvmsAdapter:
     def identity(self, binary: Path) -> str:
         return f"{self.name.value} {_VERSION} {binary}"
 
+    def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
+        return _WINDOWS_PACK_LIBRARIES if host_os is HostOS.WINDOWS else _PACK_LIBRARIES
+
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host
 
@@ -204,7 +207,7 @@ class OvmsAdapter:
             "platforms": pack_platforms(self.name.value, _VERSION, host, _BACKEND),
             "memory": {"sizing": None, "rule": None},
             "licenses": _WINDOWS_LICENCES if windows else _LICENCES,
-            "libraries": _WINDOWS_PACK_LIBRARIES if windows else _PACK_LIBRARIES,
+            "libraries": self.pack_libraries(host.os),
         }
 
     def role_spec(

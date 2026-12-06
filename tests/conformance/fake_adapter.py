@@ -6,7 +6,7 @@ import functools
 import re
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe
 from lilbee.providers.fleet.engines.base import LaunchRequest, RequestProfile, ServerProcess
 from lilbee.providers.fleet.engines.host_gate import HostGate, gate_on
-from lilbee.providers.fleet.host_caps import Feature, HostCaps
+from lilbee.providers.fleet.host_caps import Feature, HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import MemoryEstimate, MemoryKind, MemoryRequest
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
@@ -75,6 +75,9 @@ class FakeAdapter:
 
     def identity(self, binary: Path) -> str:
         return f"fake-engine@{binary.name}"
+
+    def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
+        return ()
 
     def pin_record(self) -> Mapping[str, Any]:
         return {

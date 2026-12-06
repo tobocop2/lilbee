@@ -37,6 +37,7 @@ from lilbee.providers.fleet.engine_store import (
     licence_permitted,
 )
 from lilbee.providers.fleet.engines.choice import shipped_adapter
+from lilbee.providers.fleet.host_caps import HostOS
 
 EVERY_NOTICE = frozenset(rule.file for rule in NOTICE_RULES.values())
 WHEEL_GLOB = "lilbee_engine_*.whl"
@@ -66,10 +67,10 @@ def wheel_lock(wheel: Path) -> PinLock:
     adapter = shipped_adapter(cell.engine)
     if adapter is None:
         raise PackRefusedError(f"lilbee ships no adapter for the engine {cell.engine}.")
-    pin = adapter.pin_record()
-    backend = cell.key.split("-", 2)[2]
+    host_os, _, backend = cell.key.split("-", 2)
+    libraries = tuple(adapter.pack_libraries(HostOS(host_os)))
     return PinLock(
-        cell.engine, cell.version, backend, {}, (), "", pin["tool"], tuple(pin.get("libraries", ()))
+        cell.engine, cell.version, backend, {}, (), "", adapter.pin_record()["tool"], libraries
     )
 
 

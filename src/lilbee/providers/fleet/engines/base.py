@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from lilbee.providers.fleet.adapters import RoleServerSpec, SpecType
     from lilbee.providers.fleet.devices import DeviceProbe
     from lilbee.providers.fleet.engines.host_gate import HostGate
-    from lilbee.providers.fleet.host_caps import HostCaps
+    from lilbee.providers.fleet.host_caps import HostCaps, HostOS
     from lilbee.providers.fleet.launch import InstanceLaunch
 
 
@@ -293,6 +293,13 @@ class EngineAdapter(Protocol, Hashable):
         ...
 
     def identity(self, binary: Path) -> str: ...
+
+    def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
+        """The shared libraries, by name, that the wheel of this engine for *host_os* must hold.
+
+        The answer depends on the operating system of the wheel, not on the machine that asks.
+        """
+        ...
 
     def pin_record(self) -> Mapping[str, Any]: ...
 
