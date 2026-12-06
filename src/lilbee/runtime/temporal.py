@@ -52,6 +52,21 @@ def _day_or_open(value: object) -> tuple[bool, date | None]:
         return False, None
 
 
+def _read_days(data: dict, today: date) -> tuple[date | None, date | None] | None:
+    """The start and end days of a reply, or ``None`` when they do not make a usable range."""
+    start_ok, start_day = _day_or_open(data.get("start"))
+    end_ok, end_day = _day_or_open(data.get("end"))
+    if not (start_ok and end_ok):
+        return None
+    if start_day is None and end_day is None:
+        return None
+    if start_day and end_day and start_day > end_day:
+        return None
+    if start_day and start_day > today:
+        return None
+    return start_day, end_day
+
+
 def parse_llm_date_range(text: str, now: datetime) -> DateRange | None:
     """The date range in a model reply, or ``None`` when it names none or is malformed.
 
@@ -61,17 +76,11 @@ def parse_llm_date_range(text: str, now: datetime) -> DateRange | None:
     data = first_json_object(text)
     if data is None:
         return None
-    start_ok, start_day = _day_or_open(data.get("start"))
-    end_ok, end_day = _day_or_open(data.get("end"))
-    if not (start_ok and end_ok):
+    days = _read_days(data, now.date())
+    if days is None:
         return None
-    if start_day is None and end_day is None:
-        return None
-    if start_day and end_day and start_day > end_day:
-        return None
+    start_day, end_day = days
     today = now.date()
-    if start_day and start_day > today:
-        return None
     try:
         start = _local_midnight(start_day) if start_day else None
         end = None
