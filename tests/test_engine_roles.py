@@ -6,6 +6,7 @@ role runs on the mlx adapter. A site that asks for the wrong role receives the w
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -368,10 +369,12 @@ async def test_the_catalog_install_of_an_embedding_model_resolves_a_file_with_th
         pilot.app.task_bar.queue = TaskQueue()
         monkeypatch.setattr(screen, "_enqueue_download", lambda m: None)
         monkeypatch.setattr(screen, "notify", lambda message, **_kw: None)
-        monkeypatch.setattr(
-            "lilbee.cli.tui.screens.catalog.get_services",
-            lambda: SimpleNamespace(engines=EngineBook(_config(WorkerRole.CHAT))),
+        # The mount-time grid refresh can still run after this patch and reads the other
+        # services, so the stand-in keeps every service and swaps only the engines.
+        services = dataclasses.replace(
+            services_mod.get_services(), engines=EngineBook(_config(WorkerRole.CHAT))
         )
+        monkeypatch.setattr("lilbee.cli.tui.screens.catalog.get_services", lambda: services)
         screen._install_model(_row(ModelTask.EMBEDDING))
         await wait_for_pull_check(screen.app)
     assert seen == ["gguf"]

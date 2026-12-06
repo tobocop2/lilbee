@@ -1472,7 +1472,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         bool,
         nullable=False,
         group=SettingGroup.RETRIEVAL,
-        help_text="Detect date words in a query and keep results from that date range",
+        help_text=(
+            "Ask the chat model for the date range of a question and keep results from that range"
+        ),
     ),
     "hyde": SettingDef(
         bool,

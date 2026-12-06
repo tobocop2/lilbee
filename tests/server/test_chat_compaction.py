@@ -542,7 +542,7 @@ class TestStreamKeepsTheLoopFree:
         ticked_during_retrieval = False
         released = False
 
-        def _slow_context_signalling(question, top_k=0, history=None, chunk_type=None):
+        def _slow_context_signalling(question, top_k=0, history=None, chunk_type=None, intent=None):
             from lilbee.retrieval.query.searcher import RagContext
 
             loop.call_soon_threadsafe(entered.set)

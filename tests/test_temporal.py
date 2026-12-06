@@ -1,201 +1,167 @@
-"""Tests for temporal keyword detection and date range resolution."""
+"""Tests for the model's date range and document dates."""
 
-import re
-from datetime import UTC, datetime, timedelta, timezone
-from datetime import time as dtime
+import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from lilbee.runtime import temporal
 from lilbee.runtime.temporal import (
     DateRange,
-    TemporalRange,
-    detect_temporal,
     document_instant,
-    resolve_date_range,
+    local_now,
+    parse_llm_date_range,
 )
-from tests._clock import FrozenClock, needs_tzset
+from tests._clock import needs_tzset
 
 PACIFIC = "PST8PDT,M3.2.0,M11.1.0"
 INDIA = "IST-5:30"
+NOW = datetime(2026, 3, 22, 15, 30, tzinfo=UTC)
 
 
-class TestDetectTemporal:
-    def test_detects_today(self):
-        assert detect_temporal("what changed today") == "today"
-
-    def test_detects_yesterday(self):
-        assert detect_temporal("notes from yesterday") == "yesterday"
-
-    def test_detects_this_week(self):
-        assert detect_temporal("this week's updates") == "this_week"
-
-    def test_detects_last_week(self):
-        assert detect_temporal("last week meeting notes") == "last_week"
-
-    def test_detects_this_month(self):
-        assert detect_temporal("this month progress") == "this_month"
-
-    def test_detects_last_month(self):
-        assert detect_temporal("last month report") == "last_month"
-
-    def test_detects_recent(self):
-        assert detect_temporal("recent changes to auth") == "recent"
-
-    def test_detects_recently(self):
-        assert detect_temporal("what was recently added") == "recent"
-
-    def test_detects_latest(self):
-        assert detect_temporal("latest documentation") == "recent"
-
-    def test_no_temporal(self):
-        assert detect_temporal("how does authentication work") is None
-
-    def test_case_insensitive(self):
-        assert detect_temporal("RECENT updates") == "recent"
+def _reply(start, end) -> str:
+    return json.dumps({"kind": "topical", "start": start, "end": end})
 
 
-class TestResolveDateRange:
-    def test_today(self):
-        now = datetime(2026, 3, 22, 15, 30, 0, tzinfo=UTC)
-        dr = resolve_date_range("today", now=now)
-        assert dr.start.day == 22
-        assert dr.end == now
-
-    def test_yesterday(self):
-        now = datetime(2026, 3, 22, 15, 30, 0, tzinfo=UTC)
-        dr = resolve_date_range("yesterday", now=now)
-        assert dr.start.day == 21
-        assert dr.end.day == 22
-
-    def test_this_week(self):
-        # March 22 2026 is a Sunday, weekday=6
-        now = datetime(2026, 3, 22, 15, 30, 0, tzinfo=UTC)
-        dr = resolve_date_range("this_week", now=now)
-        assert dr.start.weekday() == 0  # Monday
-        assert dr.start.day == 16
-
-    def test_last_week(self):
-        now = datetime(2026, 3, 22, 15, 30, 0, tzinfo=UTC)
-        dr = resolve_date_range("last_week", now=now)
-        assert dr.start.day == 9
-        assert dr.end.day == 16
-
-    def test_this_month(self):
-        now = datetime(2026, 3, 22, 15, 30, 0, tzinfo=UTC)
-        dr = resolve_date_range("this_month", now=now)
-        assert dr == DateRange(start=datetime(2026, 3, 1, tzinfo=UTC), end=now)
-
-    def test_last_month(self):
-        now = datetime(2026, 3, 22, 15, 30, 0, tzinfo=UTC)
-        dr = resolve_date_range("last_month", now=now)
-        assert dr.start.month == 2
-        assert dr.end.month == 3
-
-    def test_recent_is_30_days(self):
-        now = datetime(2026, 3, 22, 15, 30, 0, tzinfo=UTC)
-        dr = resolve_date_range("recent", now=now)
-        delta = dr.end - dr.start
-        assert delta.days == 30
-
-    def test_defaults_to_now(self):
-        dr = resolve_date_range("today")
-        assert isinstance(dr, DateRange)
-        assert dr.start <= dr.end
-
-    def test_defaults_to_local_midnight(self, frozen_clock):
-        frozen_clock(datetime(2026, 3, 22, 15, 30, tzinfo=UTC))
-        dr = resolve_date_range("today")
-        assert dr.end.utcoffset() == dr.start.utcoffset()
-        assert dr.start.timetz().replace(tzinfo=None) == dtime.min
-        assert dr.start.date() == dr.end.date()
-        assert dr.end.timestamp() == FrozenClock.frozen.timestamp()
-
-
-class TestDefaultClockZone:
+class TestParseLlmDateRange:
     @needs_tzset
-    def test_default_clock_uses_the_process_zone(self, frozen_clock, process_zone):
-        process_zone(INDIA)
-        frozen_clock(datetime(2026, 3, 22, 20, 0, tzinfo=UTC))
-        dr = resolve_date_range("today")
-        assert dr.start == datetime(2026, 3, 22, 18, 30, tzinfo=UTC)
-        assert dr.end == datetime(2026, 3, 22, 20, 0, tzinfo=UTC)
+    def test_a_range_is_inclusive_by_calendar_day(self, process_zone):
+        process_zone("UTC0")
+        got = parse_llm_date_range(_reply("2026-03-09", "2026-03-15"), NOW)
+        assert got == DateRange(
+            start=datetime(2026, 3, 9, tzinfo=UTC),
+            end=datetime(2026, 3, 16, tzinfo=UTC) - timedelta(microseconds=1),
+        )
 
     @needs_tzset
+    def test_an_open_end_is_none(self, process_zone):
+        process_zone("UTC0")
+        assert parse_llm_date_range(_reply("2026-03-09", None), NOW) == DateRange(
+            start=datetime(2026, 3, 9, tzinfo=UTC), end=None
+        )
+        assert parse_llm_date_range(_reply("", "2026-03-09"), NOW) == DateRange(
+            start=None, end=datetime(2026, 3, 10, tzinfo=UTC) - timedelta(microseconds=1)
+        )
+
+    def test_an_absent_key_is_an_open_end(self):
+        got = parse_llm_date_range('{"kind": "topical", "start": "2026-03-09"}', NOW)
+        assert got is not None
+        assert got.end is None
+
+    def test_the_end_day_of_today_stops_at_now(self):
+        got = parse_llm_date_range(_reply("2026-03-20", "2026-03-22"), NOW)
+        assert got is not None
+        assert got.end == NOW
+
+    def test_an_end_after_today_stops_at_now(self):
+        got = parse_llm_date_range(_reply("2026-03-20", "2999-01-01"), NOW)
+        assert got is not None
+        assert got.end == NOW
+
+    def test_an_end_only_future_range_runs_from_the_start_of_time_to_now(self):
+        got = parse_llm_date_range(_reply(None, "2999-01-01"), NOW)
+        assert got == DateRange(start=None, end=NOW)
+
+    def test_a_reply_with_two_objects_reads_only_the_first(self):
+        first = _reply("2026-03-09", "2026-03-15")
+        second = _reply("2020-01-01", "2020-01-02")
+        got = parse_llm_date_range(f"{first} {second}", NOW)
+        assert got is not None
+        assert got.start is not None
+        assert got.start.date().isoformat() == "2026-03-09"
+
+    def test_reads_the_object_inside_prose(self):
+        text = f"Here you go: {_reply('2026-03-09', '2026-03-15')} done"
+        assert parse_llm_date_range(text, NOW) is not None
+
     @pytest.mark.parametrize(
-        ("now_utc", "keyword", "start_utc", "end_utc"),
+        "text",
         [
-            (
-                datetime(2026, 3, 8, 20, 0, tzinfo=UTC),
-                "this_week",
-                datetime(2026, 3, 2, 8, 0, tzinfo=UTC),
-                datetime(2026, 3, 8, 20, 0, tzinfo=UTC),
-            ),
-            (
-                datetime(2026, 3, 8, 20, 0, tzinfo=UTC),
-                "yesterday",
-                datetime(2026, 3, 7, 8, 0, tzinfo=UTC),
-                datetime(2026, 3, 8, 8, 0, tzinfo=UTC),
-            ),
-            (
-                datetime(2026, 3, 8, 20, 0, tzinfo=UTC),
-                "last_month",
-                datetime(2026, 2, 1, 8, 0, tzinfo=UTC),
-                datetime(2026, 3, 1, 8, 0, tzinfo=UTC),
-            ),
-            (
-                datetime(2026, 11, 1, 20, 0, tzinfo=UTC),
-                "this_week",
-                datetime(2026, 10, 26, 7, 0, tzinfo=UTC),
-                datetime(2026, 11, 1, 20, 0, tzinfo=UTC),
-            ),
-            (
-                datetime(2026, 11, 1, 20, 0, tzinfo=UTC),
-                "last_month",
-                datetime(2026, 10, 1, 7, 0, tzinfo=UTC),
-                datetime(2026, 11, 1, 7, 0, tzinfo=UTC),
-            ),
+            "no object here",
+            "[1, 2]",
+            '{"kind": "topical"}',
+            _reply(None, None),
+            _reply("", ""),
+            _reply("yesterday", "today"),
+            _reply(20260309, 20260315),
+            _reply(["2026-03-09"], "2026-03-15"),
+            _reply(True, "2026-03-15"),
+            _reply("20260309", "20260315"),
+            _reply("2026-W11", "2026-W12"),
+            _reply("2026-03-09T00:00:00", "2026-03-15"),
+            _reply("2026-03-09", "soon"),
+            _reply("2026-02-30", "2026-03-15"),
+            _reply("2026-03-15", "2026-03-09"),
+            _reply("2999-01-01", "2999-02-01"),
+            _reply("2999-01-01", None),
+            _reply("٢٠٢٦-03-09", "2026-03-15"),
         ],
     )
-    def test_default_clock_midnight_follows_dst_offset(
-        self, frozen_clock, process_zone, now_utc, keyword, start_utc, end_utc
-    ):
-        process_zone(PACIFIC)
-        frozen_clock(now_utc)
-        dr = resolve_date_range(keyword)
-        assert (dr.start, dr.end) == (start_utc, end_utc)
+    def test_a_reply_without_a_valid_range_gives_none(self, text):
+        assert parse_llm_date_range(text, NOW) is None
 
     @needs_tzset
-    def test_recent_is_an_absolute_span_across_dst(self, frozen_clock, process_zone):
+    def test_a_same_day_range_is_one_whole_day(self, process_zone):
+        process_zone("UTC0")
+        got = parse_llm_date_range(_reply("2026-03-10", "2026-03-10"), NOW)
+        assert got is not None
+        assert got.contains(datetime(2026, 3, 10, tzinfo=UTC))
+        assert got.contains(datetime(2026, 3, 10, 23, 59, 59, tzinfo=UTC))
+        assert not got.contains(datetime(2026, 3, 11, tzinfo=UTC))
+        assert not got.contains(datetime(2026, 3, 9, 23, 59, 59, tzinfo=UTC))
+
+    @needs_tzset
+    def test_days_follow_the_process_zone(self, process_zone):
+        process_zone(INDIA)
+        got = parse_llm_date_range(_reply("2026-03-10", "2026-03-10"), NOW)
+        assert got is not None
+        assert got.start == datetime(2026, 3, 9, 18, 30, tzinfo=UTC)
+
+    @needs_tzset
+    def test_day_start_follows_the_dst_offset(self, process_zone):
         process_zone(PACIFIC)
-        frozen_clock(datetime(2026, 3, 20, 20, 0, tzinfo=UTC))
-        dr = resolve_date_range("recent")
-        assert dr.end - dr.start == timedelta(days=30)
+        got = parse_llm_date_range(_reply("2026-03-08", "2026-03-09"), NOW)
+        assert got is not None
+        assert got.start == datetime(2026, 3, 8, 8, 0, tzinfo=UTC)
+        assert got.end == datetime(2026, 3, 10, 7, 0, tzinfo=UTC) - timedelta(microseconds=1)
 
-    def test_aware_now_keeps_its_zone(self):
-        zone = timezone(timedelta(hours=5, minutes=30))
-        now = datetime(2026, 3, 22, 1, 0, tzinfo=zone)
-        dr = resolve_date_range("today", now=now)
-        assert dr.start == datetime(2026, 3, 22, 0, 0, tzinfo=zone)
-        assert dr.start.utcoffset() == timedelta(hours=5, minutes=30)
+    @pytest.mark.parametrize("error", [OverflowError, OSError, ValueError])
+    def test_a_day_the_platform_cannot_convert_gives_none(self, monkeypatch, error):
+        def refuse(day):
+            raise error("out of range")
+
+        monkeypatch.setattr(temporal, "_local_midnight", refuse)
+        assert parse_llm_date_range(_reply("2026-03-09", "2026-03-15"), NOW) is None
+        assert parse_llm_date_range(_reply(None, "2026-03-15"), NOW) is None
 
 
-class TestKeywords:
-    def test_unknown_keyword_raises_naming_it(self):
-        for word in ("fortnight", "", "Recent", "this week"):
-            with pytest.raises(ValueError, match=re.escape(repr(word))):
-                resolve_date_range(word)
+class TestDateRangeContains:
+    def test_both_ends_are_inclusive(self):
+        rng = DateRange(start=NOW - timedelta(days=1), end=NOW)
+        assert rng.contains(NOW - timedelta(days=1))
+        assert rng.contains(NOW)
+        assert not rng.contains(NOW + timedelta(seconds=1))
+        assert not rng.contains(NOW - timedelta(days=1, seconds=1))
 
-    def test_every_detected_keyword_resolves(self):
-        phrases = list(temporal._TEMPORAL_PHRASES)
-        assert phrases
-        for phrase in phrases:
-            keyword = detect_temporal(f"what about {phrase}")
-            assert isinstance(keyword, TemporalRange)
-            assert isinstance(resolve_date_range(keyword), DateRange)
+    def test_an_open_end_has_no_bound(self):
+        assert DateRange(start=NOW, end=None).contains(NOW + timedelta(days=9999))
+        assert not DateRange(start=NOW, end=None).contains(NOW - timedelta(seconds=1))
+        assert DateRange(start=None, end=NOW).contains(NOW - timedelta(days=9999))
+        assert not DateRange(start=None, end=NOW).contains(NOW + timedelta(seconds=1))
 
-    def test_every_range_has_a_resolver(self):
-        assert set(temporal._RESOLVERS) == set(TemporalRange)
+
+class TestLocalNow:
+    def test_is_aware_and_follows_the_clock(self, frozen_clock):
+        frozen_clock(NOW)
+        got = local_now()
+        assert got.tzinfo is not None
+        assert got == NOW
+
+    @needs_tzset
+    def test_uses_the_process_zone(self, frozen_clock, process_zone):
+        process_zone(INDIA)
+        frozen_clock(NOW)
+        assert local_now().utcoffset() == timedelta(hours=5, minutes=30)
 
 
 class TestDocumentInstant:

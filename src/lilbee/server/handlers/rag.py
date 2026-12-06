@@ -678,14 +678,15 @@ def _prepare_chat_turn(
         messages = searcher.direct_messages(question, history)
         return _ChatGrounding(None, [], messages, None, [], notes, compaction)
     # The searcher's own pre-retrieval ladder, so surfaces cannot drift.
-    pre_answer = searcher.pre_retrieval_answer(question)
+    intent = searcher.begin_intent(question)
+    pre_answer = searcher.pre_retrieval_answer(question, intent)
     if pre_answer is not None:
         early = AskResponse(
             answer=pre_answer, sources=[], cited_sources=[], compaction=compaction, warnings=notes
         )
         return _ChatGrounding(early, [], [], None, [], notes, compaction)
     rag = searcher.build_rag_context(
-        question, top_k=top_k or 0, history=history, chunk_type=chunk_type
+        question, top_k=top_k or 0, history=history, chunk_type=chunk_type, intent=intent
     )
     warnings = [*rag.degraded, *notes]
     if rag.refused:
@@ -1065,7 +1066,8 @@ def _resolve_stream_context(
         return _StreamResolution([], searcher.direct_messages(question, history), [])
     # The searcher's own pre-retrieval ladder (empty library, count routing,
     # memory-awareness), so the stream surfaces cannot drift from ask_raw.
-    pre_answer = searcher.pre_retrieval_answer(question)
+    intent = searcher.begin_intent(question)
+    pre_answer = searcher.pre_retrieval_answer(question, intent)
     if pre_answer is not None:
         frames = [
             sse_event(SseEvent.TOKEN, {"token": pre_answer}),
@@ -1075,7 +1077,7 @@ def _resolve_stream_context(
         return _StreamResolution([], None, frames)
     try:
         rag = searcher.build_rag_context(
-            question, top_k=top_k or 0, history=history, chunk_type=chunk_type
+            question, top_k=top_k or 0, history=history, chunk_type=chunk_type, intent=intent
         )
     except EmbeddingModelMismatchError as mismatch:
         # detail carries the index's embedder so the client can offer to adopt it.

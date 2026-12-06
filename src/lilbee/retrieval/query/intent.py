@@ -22,12 +22,15 @@ splitting) are defined in this module.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
 from lilbee.core.llm_json import first_json_object
 from lilbee.retrieval.language import QueryLanguage, query_language
+from lilbee.runtime.temporal import DateRange, parse_llm_date_range
 
 
 class AggregateKind(Enum):
@@ -251,7 +254,7 @@ INTENT_CLASSIFY_MAX_TOKENS = 96
 
 # The classifier prompt is intentionally language-agnostic about the QUESTION
 # (the model reads any language); only the label vocabulary is fixed.
-INTENT_CLASSIFY_PROMPT = """Classify this question for a document-search engine.
+_INTENT_CLASSIFY_HEAD = """Classify this question for a document-search engine.
 Respond with ONLY a JSON object, no other text:
 {{"kind": "...", "term": "", "noun": "", "group_noun": ""}}
 
@@ -267,8 +270,63 @@ the type noun in "noun"
 
 When unsure, use "topical".
 
-Question: {question}
 """
+
+_INTENT_QUESTION_LINE = "Question: {question}\n"
+
+INTENT_CLASSIFY_PROMPT = _INTENT_CLASSIFY_HEAD + _INTENT_QUESTION_LINE
+
+# Added to the classifier prompt when the date filter is on.
+INTENT_DATE_CLAUSE = """Also give the dates the question asks about. Today is \
+{today} ({weekday}). Add "start" and "end" to the JSON object, each as \
+YYYY-MM-DD. Use null for an end the question leaves open. Use null for both \
+when the question names no period of time.
+
+"""
+
+INTENT_CLASSIFY_DATE_PROMPT = _INTENT_CLASSIFY_HEAD + INTENT_DATE_CLAUSE + _INTENT_QUESTION_LINE
+
+# The reply carries two more fields when the date filter is on.
+INTENT_CLASSIFY_DATE_MAX_TOKENS = 160
+
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+@dataclass(frozen=True)
+class QueryIntent:
+    """What one classification reply says about a question."""
+
+    aggregate: AggregateQuery | None = None
+    date_range: DateRange | None = None
+
+
+class RequestIntent:
+    """One question's classification, asked on first use and held by the request that made it."""
+
+    def __init__(self, classify: Callable[[], QueryIntent]) -> None:
+        self._classify = classify
+        self._intent: QueryIntent | None = None
+
+    def get(self) -> QueryIntent:
+        """The classification; the first call asks the model and later calls reuse it."""
+        if self._intent is None:
+            self._intent = self._classify()
+        return self._intent
+
+
+def intent_prompt(question: str, now: datetime | None) -> str:
+    """The classifier prompt; it asks for a date range only when *now* is given."""
+    if now is None:
+        return INTENT_CLASSIFY_PROMPT.format(question=question)
+    return INTENT_CLASSIFY_DATE_PROMPT.format(
+        question=question, today=now.date().isoformat(), weekday=_WEEKDAYS[now.weekday()]
+    )
+
+
+def parse_llm_intent(text: str, now: datetime | None) -> QueryIntent:
+    """Map the classifier's reply to a route and, when *now* is given, a date range."""
+    date_range = None if now is None else parse_llm_date_range(text, now)
+    return QueryIntent(aggregate=parse_llm_aggregate(text), date_range=date_range)
 
 
 _LLM_KINDS = {

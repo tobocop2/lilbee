@@ -1,15 +1,23 @@
 """Tests for query intent detection and routing."""
 
+import re
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from lilbee.retrieval.query.intent import (
+    INTENT_CLASSIFY_DATE_MAX_TOKENS,
+    INTENT_CLASSIFY_MAX_TOKENS,
+    INTENT_CLASSIFY_PROMPT,
     AggregateKind,
     AggregateQuery,
     contains_reference,
     document_references,
+    intent_prompt,
     matches_reference,
     parse_aggregate,
     parse_llm_aggregate,
+    parse_llm_intent,
     refers_to_history,
 )
 
@@ -169,6 +177,75 @@ class TestParseLlmAggregate:
 
     def test_llm_never_returns_unsupported(self):
         assert parse_llm_aggregate('{"kind": "unsupported"}') is None
+
+    def test_date_fields_never_change_the_route(self):
+        plain = parse_llm_aggregate('{"kind": "term_mentions", "term": "vault"}')
+        dated = parse_llm_aggregate(
+            '{"kind": "term_mentions", "term": "vault", "start": "2025-03-10", "end": null}'
+        )
+        assert plain is not None
+        assert plain == dated
+
+
+class TestIntentPrompt:
+    NOW = datetime(2026, 3, 22, 15, 30, tzinfo=UTC)
+
+    def test_without_a_date_the_prompt_is_the_plain_classifier(self):
+        assert intent_prompt("how many files?", None) == INTENT_CLASSIFY_PROMPT.format(
+            question="how many files?"
+        )
+
+    def test_with_a_date_the_prompt_states_today_and_asks_for_start_and_end(self):
+        prompt = intent_prompt("what changed last week?", self.NOW)
+        assert "Today is 2026-03-22 (Sunday)." in prompt
+        assert '"start" and "end"' in prompt
+        assert prompt.endswith("Question: what changed last week?\n")
+
+    def test_the_question_is_not_read_as_a_template(self):
+        assert "{today}" in intent_prompt("what is {today}?", self.NOW)
+
+    def test_the_date_prompt_keeps_every_plain_instruction(self):
+        plain = INTENT_CLASSIFY_PROMPT.format(question="q")
+        dated = intent_prompt("q", self.NOW)
+        assert dated.startswith(plain.removesuffix("Question: q\n"))
+
+    def test_every_weekday_has_its_english_name(self):
+        prompts = [intent_prompt("q", self.NOW + timedelta(days=n)) for n in range(7)]
+        found = [re.search(r"Today is [\d-]+ \((\w+)\)", p) for p in prompts]
+        names = [m.group(1) if m else None for m in found]
+        assert names == [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+        ]
+
+    def test_the_date_reply_gets_a_larger_budget(self):
+        assert INTENT_CLASSIFY_DATE_MAX_TOKENS > INTENT_CLASSIFY_MAX_TOKENS
+
+
+class TestParseLlmIntent:
+    NOW = datetime(2026, 3, 22, 15, 30, tzinfo=UTC)
+    REPLY = '{"kind": "total_sources", "start": "2026-03-09", "end": "2026-03-15"}'
+
+    def test_reads_the_route_and_the_range_from_one_reply(self):
+        got = parse_llm_intent(self.REPLY, self.NOW)
+        assert got.aggregate == AggregateQuery(AggregateKind.TOTAL_SOURCES)
+        assert got.date_range is not None
+        assert got.date_range.start is not None
+
+    def test_ignores_the_range_when_no_date_was_asked_for(self):
+        got = parse_llm_intent(self.REPLY, None)
+        assert got.aggregate == AggregateQuery(AggregateKind.TOTAL_SOURCES)
+        assert got.date_range is None
+
+    def test_a_reply_with_no_route_can_still_carry_a_range(self):
+        got = parse_llm_intent('{"kind": "topical", "start": "2026-03-09"}', self.NOW)
+        assert got.aggregate is None
+        assert got.date_range is not None
 
 
 class TestMatchesReference:
