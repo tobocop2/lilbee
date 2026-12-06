@@ -25,7 +25,7 @@ def test_fleet_reports_a_pending_warm_before_any_phase_is_stamped():
     provider = FleetProvider.__new__(FleetProvider)
     provider._lock = threading.RLock()
     provider._swaps = {}
-    provider._warming = False
+    provider._eager_warm = None
     provider._shut_down = False
     provider._warm_thread = None
     provider._warm_tracker = mock.MagicMock()
