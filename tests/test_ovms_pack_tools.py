@@ -272,6 +272,14 @@ def test_the_pin_file_agrees_with_the_adapter_and_the_wheel_name() -> None:
             "left out of the pack",
         ),
         ({"extra": {"lilbee_engine_ovms/lib/libx.so": (b"libovms", _LINK)}}, "is a link"),
+        (
+            {"extra": {"lilbee_engine_ovms/lib/libavcodec.so.61": (b"x", _PLAIN)}},
+            "libavcodec.so.61 is left out of the pack",
+        ),
+        (
+            {"extra": {"lilbee_engine_ovms/lib/libswresample.so": (b"x", _PLAIN)}},
+            "libswresample.so is left out of the pack",
+        ),
     ],
 )
 def test_a_wheel_that_lacks_something_is_named_by_the_problem(
@@ -295,7 +303,7 @@ def test_a_wheel_with_no_metadata_is_one_problem(tmp_path: Path) -> None:
 def test_an_adapter_without_the_pins_is_refused(tmp_path: Path) -> None:
     adapter = tmp_path / "adapter.py"
     adapter.write_text("_VERSION = '1'\n", encoding="utf-8")
-    with pytest.raises(SystemExit, match="_LICENCES, _PACK_LIBRARIES"):
+    with pytest.raises(SystemExit, match="_LICENCES, _WINDOWS_TERM, _PACK_LIBRARIES"):
         check.expression(adapter)
 
 

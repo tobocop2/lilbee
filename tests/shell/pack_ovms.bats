@@ -62,3 +62,24 @@ setup() {
   [ "$status" -eq 2 ]
   [[ "$output" == *"an earlier build used this checkout"* ]]
 }
+
+@test "the Windows pack asks the runtime step for the two extra Visual C++ files" {
+  printf '%s\n' '#!/bin/sh' 'echo "extra: ${VC_EXTRA_DLLS-unset}"' > "${ROOT}/tools/wheel-build/bundle_windows_runtime.sh"
+  RUNNER_OS=Windows run bash -c 'cd "$1" && . tools/wheel-build/pack_ovms.sh && add_windows_runtime' _ "${ROOT}"
+  [ "$status" -eq 0 ]
+  [ "$output" = "extra: concrt140.dll msvcp140_codecvt_ids.dll" ]
+}
+
+@test "the licence expression is read for the platform of the wheel" {
+  printf '%s\n' '#!/bin/sh' \
+    'if [ "$2" = expression ]; then echo "expression-for-$4"; else echo "$*" >> "${PYTHON_LOG}"; fi' \
+    > "${BIN}/python"
+  chmod +x "${BIN}/python"
+  printf 'text\n' > "${ROOT}/packaging/engine-wheel-ovms/LICENSE-ovms"
+  printf 'text\n' > "${ROOT}/packaging/engine-wheel-ovms/NOTICE-libgit2"
+  export PYTHON_LOG="${BATS_TEST_TMPDIR}/python.log"
+  PLATFORM=win_amd64 run bash -c 'cd "$1" && . engines/ovms.env && . tools/wheel-build/pack_ovms.sh && stamp_project' _ "${ROOT}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"License-Expression: expression-for-win_amd64"* ]]
+  grep -qF "expression-for-win_amd64" "${PYTHON_LOG}"
+}

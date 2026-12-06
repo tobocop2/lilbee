@@ -260,7 +260,8 @@ def test_the_windows_expression_is_the_adapter_terms_and_the_runtime_term() -> N
     assert check.expression(ADAPTER, "win_amd64") == ovms._WINDOWS_LICENCES[0]
     assert check.expression(ADAPTER, "manylinux_2_35_x86_64") == ovms._LICENCES[0]
     assert ovms._WINDOWS_LICENCES[0].startswith(ovms._LICENCES[0])
-    assert ovms._WINDOWS_LICENCES[0].endswith(check.WINDOWS_TERM)
+    assert ovms._WINDOWS_LICENCES[0].endswith(ovms._WINDOWS_TERM)
+    assert check._pins(ADAPTER)["_WINDOWS_TERM"] == ovms._WINDOWS_TERM
 
 
 def test_the_checker_reads_the_windows_libraries_of_the_adapter() -> None:

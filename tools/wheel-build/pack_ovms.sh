@@ -104,7 +104,8 @@ check_windows_imports() {
   [ "$(host_os)" = Windows ] || return 0
   # A relative path: Windows Python does not read a Git Bash path.
   python ../../tools/qa/assert_engine_bundle.py --prune-runtime lilbee_engine_ovms/bin
-  python ../../tools/qa/assert_engine_bundle.py --imports-only lilbee_engine_ovms/bin
+  # ze_loader.dll is the Level Zero loader of the Intel GPU and NPU driver; only this pack may import it.
+  python ../../tools/qa/assert_engine_bundle.py --imports-only --allow ze_loader.dll lilbee_engine_ovms/bin
   ls lilbee_engine_ovms/bin
 }
 

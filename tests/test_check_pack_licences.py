@@ -260,6 +260,23 @@ def test_each_engine_names_the_libraries_of_its_wheel_for_each_platform(
     assert list(ADAPTERS[name].pack_libraries(host_os)) == _LIBRARIES.get((name, host_os), [])
 
 
+@pytest.mark.parametrize("host", [_host("Linux", "x86_64"), _host("Windows", "AMD64")])
+@pytest.mark.parametrize("name", [EngineName.LLAMA, EngineName.OVMS])
+def test_the_pin_of_an_engine_lists_what_the_engine_answers_for_the_os_of_the_host(
+    monkeypatch: pytest.MonkeyPatch, name: EngineName, host: HostCaps
+) -> None:
+    asked: list[HostOS | None] = []
+
+    def answer(self: object, host_os: HostOS | None) -> tuple[str, ...]:
+        asked.append(host_os)
+        return ("libs-of-the-answer",)
+
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(type(ADAPTERS[name]), "pack_libraries", answer)
+    assert list(ADAPTERS[name].pin_record()["libraries"]) == ["libs-of-the-answer"]
+    assert asked == [host.os]
+
+
 def test_an_unknown_platform_gets_the_libraries_of_the_default_pack() -> None:
     assert list(ADAPTERS[EngineName.OVMS].pack_libraries(None)) == ["openvino", "ovms_shared"]
 

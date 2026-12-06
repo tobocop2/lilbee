@@ -55,7 +55,9 @@ _LICENCES = [
     "AND LicenseRef-libgit2-linking-exception AND LicenseRef-ittnotify-GPL-2.0-option"
 ]
 """The licence expression of the Linux pack; the wheel of the pack states the same one."""
-_WINDOWS_LICENCES = [f"{_LICENCES[0]} AND LicenseRef-Microsoft-VC-Runtime"]
+_WINDOWS_TERM = "LicenseRef-Microsoft-VC-Runtime"
+"""The licence term of the Windows pack's Visual C++ runtime files; the pack tools read it here."""
+_WINDOWS_LICENCES = [f"{_LICENCES[0]} AND {_WINDOWS_TERM}"]
 """The licence expression of the Windows pack: the Linux terms and the Visual C++ runtime."""
 _SUPPORTED_HOSTS = frozenset({(HostOS.LINUX, HostArch.X86_64), (HostOS.WINDOWS, HostArch.X86_64)})
 _HOST = "127.0.0.1"

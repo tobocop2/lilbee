@@ -39,17 +39,23 @@ NOTICES = (
     "NOTICE-OpenSSL",
 )
 WINDOWS_NOTICE = "NOTICE-MICROSOFT-VC-RUNTIME"
-WINDOWS_TERM = "LicenseRef-Microsoft-VC-Runtime"
 THIRD_PARTY = "licenses/THIRD-PARTY/ovms/"
 LEFT_OUT = re.compile(
     r"(?i).*(espeak|ngsolve|ffmpeg"
-    r"|/(avcodec|avformat|avutil|avdevice|avfilter|swscale|swresample|postproc)-\d+\.dll).*"
+    r"|/(lib)?(avcodec|avformat|avutil|avdevice|avfilter|swscale|swresample|postproc)"
+    r"(-\d+\.dll|\.so(\.\d+)*)).*"
 )
 
 
 def _pins(adapter: Path) -> dict[str, Any]:
-    """The literal values of the module-level names ``_VERSION``, ``_LICENCES`` and the two library lists."""
-    wanted = ("_VERSION", "_LICENCES", "_PACK_LIBRARIES", "_WINDOWS_PACK_LIBRARIES")
+    """The literal values of the module-level names that the adapter pins for the pack."""
+    wanted = (
+        "_VERSION",
+        "_LICENCES",
+        "_WINDOWS_TERM",
+        "_PACK_LIBRARIES",
+        "_WINDOWS_PACK_LIBRARIES",
+    )
     values = {
         node.targets[0].id: node.value
         for node in ast.parse(adapter.read_text(encoding="utf-8")).body
@@ -67,8 +73,9 @@ def _is_windows(platform: str) -> bool:
 
 def expression(adapter: Path, platform: str = "") -> str:
     """The one licence expression that the adapter pins; a Windows wheel adds the runtime term."""
-    (pinned,) = _pins(adapter)["_LICENCES"]
-    return f"{pinned} AND {WINDOWS_TERM}" if _is_windows(platform) else str(pinned)
+    pins = _pins(adapter)
+    (pinned,) = pins["_LICENCES"]
+    return f"{pinned} AND {pins['_WINDOWS_TERM']}" if _is_windows(platform) else str(pinned)
 
 
 def _library_names(names: list[str], library: str, windows: bool) -> bool:
