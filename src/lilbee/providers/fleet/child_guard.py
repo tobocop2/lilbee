@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import Future
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -58,6 +59,9 @@ _PROCESS_TERMINATE = 0x0001
 # GC never closes, so this is the only handle to close one deliberately (on child
 # stop) or leave for the kernel to close on our death (which fires the binding).
 _death_pipe_write_fds: dict[int, int] = {}
+
+_DEATH_PIPE_WATCHER = Path(__file__).with_name("death_pipe_watch.sh")
+"""The watcher script; it takes the pid as its argument, never as script text."""
 
 
 def bind_lifetime_to_parent(parent_pid: int) -> None:
@@ -219,7 +223,7 @@ def _assign_to_kill_on_close_job(pid: int) -> None:  # pragma: no cover - Window
 
 
 def _watch_via_death_pipe(pid: int) -> None:
-    """Signal *pid* from a detached ``sh`` watcher once a pipe reaches EOF.
+    """Signal *pid* from a detached ``sh`` watcher script once a pipe reaches EOF.
 
     Portable stand-in for prctl/job objects: we hold the pipe's write end until the
     child stops or we die, and the watcher (reading the read end as its stdin)
@@ -236,10 +240,9 @@ def _watch_via_death_pipe(pid: int) -> None:
     except OSError:
         log.info("Could not bind the engine to this process; the next launch reaps it.")
         return
-    script = f"read -r _; kill -0 {pid} 2>/dev/null && kill {pid}"
     try:
         _spawner.spawn(
-            ["/bin/sh", "-c", script],
+            ["/bin/sh", str(_DEATH_PIPE_WATCHER), str(pid)],
             stdin=read_fd,
             start_new_session=True,
             stdout=subprocess.DEVNULL,

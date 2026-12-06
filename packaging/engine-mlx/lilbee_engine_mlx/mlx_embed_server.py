@@ -15,6 +15,10 @@ so the client can cut an input to the window by exact token counts.
 After the load, the server prints one line to stderr that names the MLX device, for example
 ``mlx device: Device(gpu, 0) (Apple M3 Pro)``.
 
+``--list-devices`` alone prints the GPU that the runtime uses as one JSON line and exits, as
+llama-server does: ``{"metal": true, "name": ..., "working_set": ...}`` when the default device
+reports a working set, else ``{"metal": false}``. It loads no model.
+
 ``GET /health`` answers once the model is loaded; the port opens only then. SIGTERM stops the
 server. The server imports mlx, mlx-lm, numpy and the standard library, and never
 mlx-embeddings, whose licence is GPL-3.0.
@@ -440,8 +444,30 @@ def _model_name(folder: Path) -> str:
     return folder.name
 
 
+LIST_DEVICES = "--list-devices"
+
+
+def device_answer(mx: Any) -> dict[str, Any]:
+    """The GPU that the runtime *mx* uses, as the JSON that ``--list-devices`` prints.
+
+    The CPU device has no working set, and Metal can be available while the default device is
+    the CPU. So the answer is Metal exactly when the default device reports a working set.
+    """
+    info = mx.device_info() if mx.metal.is_available() else {}
+    working_set = info.get("max_recommended_working_set_size")
+    if working_set is None:
+        return {"metal": False}
+    return {"metal": True, "name": info["device_name"], "working_set": working_set}
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if list(argv) == [LIST_DEVICES]:
+        import mlx.core as mx
+
+        print(json.dumps(device_answer(mx)))
+        return
+    args = parse_args(argv)
     check_model(args.model, args.task)
     backend = MlxBackend(args.model)
     print(backend.device_line(), file=sys.stderr, flush=True)
