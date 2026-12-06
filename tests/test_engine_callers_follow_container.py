@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +12,7 @@ import pytest
 from litestar.exceptions import HTTPException
 
 from lilbee.app.engine_choice import EngineBook
+from lilbee.app.services import get_services
 from lilbee.catalog import runnable
 from lilbee.catalog.compat import UnsupportedArchError
 from lilbee.catalog.models import CatalogModel
@@ -135,9 +137,10 @@ async def test_the_catalog_screen_resolves_the_file_with_the_container_engine(
             return PullPlan(entry.hf_repo)
 
         monkeypatch.setattr(catalog_screen, "plan_pull", _plan)
-        monkeypatch.setattr(
-            catalog_screen, "get_services", lambda: SimpleNamespace(engines=library_book)
-        )
+        # The screen's mount-time grid refresh can still run after this patch, and it reads
+        # the other services too, so the stand-in keeps every service and swaps only the engines.
+        services = dataclasses.replace(get_services(), engines=library_book)
+        monkeypatch.setattr(catalog_screen, "get_services", lambda: services)
         monkeypatch.setattr(screen, "_enqueue_download", lambda _m: None)
         monkeypatch.setattr(screen, "notify", lambda *_a, **_kw: None)
         screen._install_model(model)
