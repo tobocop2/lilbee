@@ -6269,6 +6269,25 @@ def test_the_refusal_message_names_the_engine_and_holds_600_characters_of_the_bo
     assert str(refused.value) == f"{label} refused the JSON schema: {body[:600]}"
 
 
+_BODY_SECRETS = "fetched https://user:hunter2pass@models.example/m Bearer abc123tokenvalue "
+
+
+def test_the_error_text_for_a_failed_answer_hides_credentials_in_its_body() -> None:
+    message = _refusal_text(httpx.Response(500, text=_BODY_SECRETS + "x" * 700))
+    assert "hunter2pass" not in message
+    assert "abc123tokenvalue" not in message
+    assert "[redacted]" in message
+
+
+def test_the_error_text_for_a_schema_refusal_hides_credentials_in_its_body() -> None:
+    body = "invalid schema " + _BODY_SECRETS
+    with pytest.raises(StructuredOutputRefusedError) as refused:
+        _ask_for_schema(_replying_client(LLAMA, 400, body))
+    assert "hunter2pass" not in str(refused.value)
+    assert "abc123tokenvalue" not in str(refused.value)
+    assert "[redacted]" in str(refused.value)
+
+
 _NOTE_CONVO = [
     {"role": "system", "content": "be brief"},
     {"role": "user", "content": "first"},
