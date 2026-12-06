@@ -1,10 +1,10 @@
 #!/bin/bash
-# Run the #2040 acceptance script in this tree. Usage: run_2040.sh <result file> <marker>
+# Run the #2040 acceptance script in this tree. Usage: run_2040.sh (no arguments)
 # The tree is a clone under /home/jobs/a-design-2040/tree; its Python is the lane's own.
 export PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 J=/home/jobs/a-design-2040
-RESULT=$1
-MARKER=$2
+RESULT=$J/out/accept-$(git -C "$J/tree" rev-parse --short HEAD).txt
+MARKER=A-DESIGN-2040-DONE
 export UV_PYTHON_INSTALL_DIR=$J/python
 export UV_PYTHON_PREFERENCE=only-managed
 export TMPDIR=$J/tmp
