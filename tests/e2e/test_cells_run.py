@@ -73,7 +73,7 @@ def test_a_product_that_ignores_the_engine_choices_fails_the_paths_that_read_the
     scenario = _scenario("linux-cpu:ik_llama.cpp:cpu:chat")
     install = fake_install(tmp_path, scenario, ignore_choices=True)
     out = tmp_path / "out"
-    with pytest.raises(StepFailure, match=r"config-start: .*'ik_llama.cpp' is not on the screen"):
+    with pytest.raises(StepFailure, match=r"config-start: .*screen lacks 'ik_llama.cpp'"):
         run_scenario(scenario, install, out)
     cell = _cell_json(out, scenario)
     assert {name for name, result in cell["paths"].items() if result == "fail"} == {

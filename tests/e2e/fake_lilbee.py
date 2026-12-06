@@ -211,7 +211,7 @@ class Screen:
         state = read_state()
         engines = {**state.get("engines", {}), model: engine}
         write_state({**state, "engines": engines})
-        self.say(f"chat model {model} uses engine {engine}.")
+        self.say(f"Model {model} uses engine {engine}.")
 
     def pick_model(self) -> str:
         """Save the model that the search text names as the chat model, and go back to chat."""
