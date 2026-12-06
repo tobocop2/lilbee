@@ -141,12 +141,15 @@ def test_tui_pick_sets_the_chat_model_in_the_picker_and_the_rest_with_the_engine
     scenario = _cell()
     path = expand(scenario)[2]
     assert path.setup.config == {
+        "chat_model": scenario.models["chat"],
         "embedding_model": scenario.models["embed"],
         "reranker_model": scenario.models["rerank"],
     }
     keys = [key for step in path.steps for key in step.keys]
-    assert "literal:/model" in keys
-    assert "literal:Qwen3-1.7B-GGUF" in keys
+    assert keys[:2] == ["F6", "Enter"]
+    assert "literal:/model" not in keys
+    assert keys[2:4] == ["literal:/", "literal:Qwen3-1.7B-GGUF"]
+    assert path.steps[0].wait_for == "Ask…   /  commands   ?  keys   F2  all commands"
     picks = [s.keys for s in path.steps if "Down" in s.keys]
     assert picks == [("Down", "Down", "Enter")]
     embed_use = f"literal:/engine use embed {scenario.models['embed']} llama.cpp --yes"
@@ -193,6 +196,17 @@ def test_the_picker_rows_are_the_engines_the_product_lists_after_auto(
     listing = [engine_service.EngineOption(n) for n in ("auto", "llama.cpp", "openvino")]
     monkeypatch.setattr(engine_service, "engine_options", lambda ref: listing)
     assert REAL_PICKER_ENGINES("org/Repo") == ["llama.cpp", "openvino"]
+
+
+def test_a_cell_installs_each_engine_that_does_not_ship_with_lilbee_and_pulls_each_model() -> None:
+    plan = cells.provision_plan(_cell())
+    assert plan.engines == ("ik_llama.cpp",)
+    scenario = _cell()
+    assert plan.models == tuple(dict.fromkeys(scenario.models.values()))
+    mixed = next(s for s in _cells() if s.id.endswith("chat=llama.cpp+embed=tei+rerank=llama.cpp"))
+    assert cells.provision_plan(mixed).engines == ("tei",)
+    ovms = next(s for s in _cells() if s.id == "linux-cpu:ovms:cpu:chat")
+    assert cells.provision_plan(ovms).models[0].endswith("#openvino")
 
 
 def test_restart_continues_the_data_folder_of_the_pick() -> None:

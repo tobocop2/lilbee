@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.driver import Install, StepFailure, run_scenario
+from tests.e2e.driver import CellSkipped, Install, StepFailure, run_scenario
 from tests.e2e.scenarios import Scenario, load_scenarios
 
 INSTALL_ENV = "LILBEE_E2E_INSTALL"
@@ -40,5 +40,7 @@ def test_scenario(scenario: Scenario, tmp_path: Path) -> None:
     out = Path(os.environ.get(OUT_ENV, str(tmp_path)))
     try:
         run_scenario(scenario, _install(), out)
+    except CellSkipped as skipped:
+        pytest.skip(str(skipped))
     except StepFailure as failure:
         pytest.fail(str(failure), pytrace=False)

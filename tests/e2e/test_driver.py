@@ -415,6 +415,7 @@ def test_a_cell_whose_setup_fails_still_writes_its_cell_json(
     cell = next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
     corpus_path = [p for p in expand(cell) if p.name == "sync-answer"]
     monkeypatch.setattr(driver, "expand", lambda scenario: tuple(corpus_path))
+    monkeypatch.setattr(driver, "provision", lambda *args: None)
     empty = tmp_path / "empty"
     empty.mkdir()
     install = Install(Target.SOURCE, Path(CAT))
@@ -429,6 +430,44 @@ def test_a_cell_whose_setup_fails_still_writes_its_cell_json(
     assert "the corpus file" in document["failures"]["sync-answer"]
 
 
+def _cell_of(scenario_id: str) -> Scenario:
+    return next(s for s in load_scenarios() if s.id == scenario_id)
+
+
+def test_provision_installs_the_engines_and_pulls_the_models_of_a_cell(tmp_path: Path) -> None:
+    scenario = _cell_of("linux-cpu:tei:cpu:embed")
+    install = fake_install(tmp_path, scenario)
+    driver.provision(scenario, install, tmp_path / "cell")
+    state = json.loads((tmp_path / "cell" / "provision-data" / "fake-state.json").read_text())
+    assert sorted(state["pulled"]) == [
+        "Qwen/Qwen3-1.7B-GGUF",
+        "Qwen/Qwen3-Embedding-0.6B#safetensors",
+        "gpustack/bge-reranker-v2-m3-GGUF",
+    ]
+
+
+def test_an_engine_that_the_product_refuses_skips_the_cell_with_its_notice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
+    scenario = _cell_of("linux-cpu:ovms:cpu:chat")
+    install = fake_install(tmp_path, scenario, no_pack=["ovms"])
+    with pytest.raises(driver.CellSkipped, match=r"No pack of ovms is published yet"):
+        run_scenario(scenario, install, tmp_path / "out")
+    document = json.loads(
+        (tmp_path / "out" / scenario.id.replace(":", "_") / "cell.json").read_text(encoding="utf-8")
+    )
+    assert set(document["paths"].values()) == {"skip"}
+    assert "No pack of ovms" in document["skipped"]
+
+
+def test_an_install_that_fails_for_another_reason_is_a_failure(tmp_path: Path) -> None:
+    scenario = _cell_of("linux-cpu:ik_llama.cpp:cpu:chat")
+    install = Install(Target.SOURCE, Path(CAT))
+    with pytest.raises(StepFailure, match=r"engine install ik_llama.cpp: rc is"):
+        driver.provision(scenario, install, tmp_path / "cell")
+
+
 def test_a_cell_whose_expansion_fails_still_writes_its_cell_json(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -439,6 +478,7 @@ def test_a_cell_whose_expansion_fails_still_writes_its_cell_json(
         raise ScenarioError(f"{scenario.id}: the engine picker lists nothing")
 
     monkeypatch.setattr(driver, "expand", refuse)
+    monkeypatch.setattr(driver, "provision", lambda *args: None)
     install = Install(Target.SOURCE, Path(CAT))
     with pytest.raises(StepFailure, match=r"the engine picker lists nothing"):
         run_scenario(cell, install, tmp_path / "out", corpus=tmp_path)
