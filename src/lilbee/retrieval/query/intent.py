@@ -22,6 +22,7 @@ splitting) are defined in this module.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -297,6 +298,20 @@ class QueryIntent:
 
     aggregate: AggregateQuery | None = None
     date_range: DateRange | None = None
+
+
+class RequestIntent:
+    """One question's classification, asked on first use and held by the request that made it."""
+
+    def __init__(self, classify: Callable[[], QueryIntent]) -> None:
+        self._classify = classify
+        self._intent: QueryIntent | None = None
+
+    def get(self) -> QueryIntent:
+        """The classification; the first call asks the model and later calls reuse it."""
+        if self._intent is None:
+            self._intent = self._classify()
+        return self._intent
 
 
 def intent_prompt(question: str, now: datetime | None) -> str:

@@ -2779,7 +2779,7 @@ class TestTemporalFilter:
         assert "5 documents" in second
         assert mock_svc.provider.chat.call_count == 2
 
-    def test_routing_and_the_filter_each_ask_the_model_for_their_own_search(
+    def test_routing_and_the_filter_ask_separately_when_no_classification_is_passed(
         self, mock_svc, monkeypatch
     ):
         monkeypatch.setattr(cfg, "intent_llm", True)
@@ -2791,6 +2791,22 @@ class TestTemporalFilter:
         searcher.route_direct_answer(question)
         searcher._apply_temporal_filter([_make_result(source="old.md")], question)
         assert mock_svc.provider.chat.call_count == 2
+
+    def test_routing_and_the_filter_share_one_call_through_a_passed_classification(
+        self, mock_svc, monkeypatch
+    ):
+        monkeypatch.setattr(cfg, "intent_llm", True)
+        monkeypatch.setattr(cfg, "intent_routing", True)
+        searcher = get_services().searcher
+        mock_svc.provider.chat.return_value = _text_result(self._reply("2026-03-09", "2026-03-15"))
+        mock_svc.store.dates_of.return_value = {"old.md": ("2020-01-01", ""), "in.md": ("", "")}
+        question = "how many tomes mention blood?"
+        intent = searcher.begin_intent(question)
+        searcher.route_direct_answer(question, intent)
+        results = [_make_result(source="old.md"), _make_result(source="in.md")]
+        kept = searcher._apply_temporal_filter(results, question, intent)
+        assert [r.source for r in kept] == ["in.md"]
+        assert mock_svc.provider.chat.call_count == 1
 
     def test_the_date_prompt_replaces_the_plain_one_when_the_filter_turns_on(
         self, mock_svc, monkeypatch
@@ -2818,7 +2834,7 @@ class TestTemporalFilter:
         monkeypatch.setattr(searcher, "_should_skip_expansion", lambda *a, **k: True)
         seen: list[str] = []
 
-        def _temporal(results, question):
+        def _temporal(results, question, intent):
             seen.append(question)
             return results
 
@@ -2834,13 +2850,13 @@ class TestTemporalFilter:
             mock_svc.store.search.return_value = [_make_result()]
             seen: list[str] = []
 
-            def _temporal(results, question):
+            def _temporal(results, question, intent):
                 seen.append(question)
                 return results
 
             monkeypatch.setattr(searcher, "_apply_temporal_filter", _temporal)
             searcher.search("wiki: recent changes")
-            assert seen == ["wiki: recent changes"]  # the original question keys the memo
+            assert seen == ["wiki: recent changes"]
         finally:
             cfg.wiki = False
 

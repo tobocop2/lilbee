@@ -288,7 +288,7 @@ class TestSearchAppliesReranker:
     def _isolate(self, monkeypatch, searcher):
         monkeypatch.setattr(cfg, "intent_routing", False)
         monkeypatch.setattr(searcher, "_should_skip_expansion", lambda *a, **k: True)
-        monkeypatch.setattr(searcher, "_apply_temporal_filter", lambda r, q: r)
+        monkeypatch.setattr(searcher, "_apply_temporal_filter", lambda r, q, i: r)
         monkeypatch.setattr(searcher, "_apply_concept_boost", lambda r, q, degraded: r)
 
     @staticmethod
@@ -431,7 +431,7 @@ class TestSearchAppliesReranker:
         reranker = mock.MagicMock()
         searcher, _ = self._searcher(reranker)
         monkeypatch.setattr(searcher, "_search_structured", lambda *a, **k: [_chunk("a.md", "A")])
-        monkeypatch.setattr(searcher, "_apply_temporal_filter", lambda r, q: r)
+        monkeypatch.setattr(searcher, "_apply_temporal_filter", lambda r, q, i: r)
         searcher.search("vec:plain query", top_k=5)
         reranker.rerank.assert_not_called()
 
