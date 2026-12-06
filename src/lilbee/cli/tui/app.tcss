@@ -2,11 +2,13 @@
 
 /* Under 120 columns the tab strip gives up width in a fixed order, so the pills at its right
  * end keep room: it drops its dots, then trims the space around each tab label. */
-Screen.-narrow .view-tab-sep {
+Screen.-narrow .view-tab-sep,
+Screen.-medium .view-tab-sep {
     display: none;
 }
 
-Screen.-narrow .view-tab {
+Screen.-narrow .view-tab,
+Screen.-medium .view-tab {
     padding: 0 1;
 }
 
