@@ -1,116 +1,38 @@
-"""Temporal keyword detection and date range resolution for search results.
+"""Date ranges the chat model reports for a question, and document dates.
 
-Detects natural language temporal expressions (e.g., "recent", "last week",
-"yesterday") and converts them to date ranges in the process time zone.
-The filter compares each range with the document's creation date, or its
+The range arrives as ISO dates in the model's reply and is read in the process
+time zone. The filter compares it with a document's creation date, or its
 ingestion time when no creation date is stored.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
-from enum import StrEnum
 from typing import NamedTuple
+
+from lilbee.core.llm_json import first_json_object
 
 
 class DateRange(NamedTuple):
-    """A date range for temporal filtering."""
+    """A date range for temporal filtering; a ``None`` end is unbounded."""
 
-    start: datetime
-    end: datetime
+    start: datetime | None
+    end: datetime | None
 
-
-class TemporalRange(StrEnum):
-    """The named date ranges a query can ask for."""
-
-    TODAY = "today"
-    YESTERDAY = "yesterday"
-    THIS_WEEK = "this_week"
-    LAST_WEEK = "last_week"
-    THIS_MONTH = "this_month"
-    LAST_MONTH = "last_month"
-    RECENT = "recent"
+    def contains(self, instant: datetime) -> bool:
+        """Whether *instant* lies within the range, ends included."""
+        return (self.start is None or self.start <= instant) and (
+            self.end is None or instant <= self.end
+        )
 
 
-_RECENT_DAYS = 30
-
-_TEMPORAL_PHRASES: dict[str, TemporalRange] = {
-    "today": TemporalRange.TODAY,
-    "yesterday": TemporalRange.YESTERDAY,
-    "this week": TemporalRange.THIS_WEEK,
-    "last week": TemporalRange.LAST_WEEK,
-    "this month": TemporalRange.THIS_MONTH,
-    "last month": TemporalRange.LAST_MONTH,
-    "recent": TemporalRange.RECENT,
-    "recently": TemporalRange.RECENT,
-    "latest": TemporalRange.RECENT,
-    "newest": TemporalRange.RECENT,
-}
-
-_PHRASE_PATTERN = re.compile(
-    r"\b(" + "|".join(re.escape(k) for k in _TEMPORAL_PHRASES) + r")\b",
-    re.IGNORECASE,
-)
+_ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
-def detect_temporal(query: str) -> TemporalRange | None:
-    """Detect a temporal phrase in a query. Returns its range name or None."""
-    match = _PHRASE_PATTERN.search(query)
-    if match:
-        return _TEMPORAL_PHRASES[match.group(1).lower()]
-    return None
-
-
-_Midnight = Callable[[date], datetime]
-
-
-def _today(now: datetime, midnight: _Midnight) -> DateRange:
-    return DateRange(start=midnight(now.date()), end=now)
-
-
-def _yesterday(now: datetime, midnight: _Midnight) -> DateRange:
-    today = now.date()
-    return DateRange(start=midnight(today - timedelta(days=1)), end=midnight(today))
-
-
-def _this_week(now: datetime, midnight: _Midnight) -> DateRange:
-    return DateRange(start=midnight(_week_start(now)), end=now)
-
-
-def _last_week(now: datetime, midnight: _Midnight) -> DateRange:
-    this_week = _week_start(now)
-    return DateRange(start=midnight(this_week - timedelta(weeks=1)), end=midnight(this_week))
-
-
-def _this_month(now: datetime, midnight: _Midnight) -> DateRange:
-    return DateRange(start=midnight(now.date().replace(day=1)), end=now)
-
-
-def _last_month(now: datetime, midnight: _Midnight) -> DateRange:
-    this_month = now.date().replace(day=1)
-    last_month = (this_month - timedelta(days=1)).replace(day=1)
-    return DateRange(start=midnight(last_month), end=midnight(this_month))
-
-
-def _recent(now: datetime, midnight: _Midnight) -> DateRange:
-    return DateRange(start=now - timedelta(days=_RECENT_DAYS), end=now)
-
-
-def _week_start(now: datetime) -> date:
-    return now.date() - timedelta(days=now.weekday())
-
-
-_RESOLVERS: dict[TemporalRange, Callable[[datetime, _Midnight], DateRange]] = {
-    TemporalRange.TODAY: _today,
-    TemporalRange.YESTERDAY: _yesterday,
-    TemporalRange.THIS_WEEK: _this_week,
-    TemporalRange.LAST_WEEK: _last_week,
-    TemporalRange.THIS_MONTH: _this_month,
-    TemporalRange.LAST_MONTH: _last_month,
-    TemporalRange.RECENT: _recent,
-}
+def local_now() -> datetime:
+    """The current instant in the process zone."""
+    return datetime.now().astimezone()
 
 
 def _local_midnight(day: date) -> datetime:
@@ -118,16 +40,59 @@ def _local_midnight(day: date) -> datetime:
     return datetime.combine(day, time.min).astimezone()
 
 
-def resolve_date_range(keyword: str, now: datetime | None = None) -> DateRange:
-    """Convert a range name to a date range; default clock and zone are the process's."""
+def _day_or_open(value: object) -> tuple[bool, date | None]:
+    """Read one bound as ``(valid, day)``; ``None`` and ``""`` are an open end."""
+    if value is None or value == "":
+        return True, None
+    if not isinstance(value, str) or not _ISO_DAY.fullmatch(value):
+        return False, None
     try:
-        resolver = _RESOLVERS[TemporalRange(keyword)]
+        return True, date.fromisoformat(value)
     except ValueError:
-        raise ValueError(f"Unknown temporal keyword: {keyword!r}") from None
-    if now is None:
-        return resolver(datetime.now().astimezone(), _local_midnight)
-    zone = now.tzinfo
-    return resolver(now, lambda day: datetime.combine(day, time.min, tzinfo=zone))
+        return False, None
+
+
+def _read_days(data: dict, today: date) -> tuple[date | None, date | None] | None:
+    """The start and end days of a reply, or ``None`` when they do not make a usable range."""
+    start_ok, start_day = _day_or_open(data.get("start"))
+    end_ok, end_day = _day_or_open(data.get("end"))
+    if not (start_ok and end_ok):
+        return None
+    if start_day is None and end_day is None:
+        return None
+    if start_day and end_day and start_day > end_day:
+        return None
+    if start_day and start_day > today:
+        return None
+    return start_day, end_day
+
+
+def parse_llm_date_range(text: str, now: datetime) -> DateRange | None:
+    """The date range in a model reply, or ``None`` when it names none or is malformed.
+
+    Each bound is an ISO calendar day or an open end. The range is inclusive by
+    calendar day in the process zone; an end after *now* is clamped to *now*.
+    """
+    data = first_json_object(text)
+    if data is None:
+        return None
+    days = _read_days(data, now.date())
+    if days is None:
+        return None
+    start_day, end_day = days
+    today = now.date()
+    try:
+        start = _local_midnight(start_day) if start_day else None
+        end = None
+        if end_day:
+            end = (
+                now
+                if end_day >= today
+                else _local_midnight(end_day + timedelta(days=1)) - timedelta(microseconds=1)
+            )
+    except (ValueError, OverflowError, OSError):
+        return None
+    return DateRange(start=start, end=end)
 
 
 def _instant(text: str) -> datetime | None:

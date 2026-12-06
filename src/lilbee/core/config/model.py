@@ -793,9 +793,9 @@ class Config(BaseSettings):
         default=None, writable=True, profile=ProfileScope.RETRIEVAL, public=True
     )
 
-    # Date-range filter; only fires when a temporal keyword is detected.
+    # Date-range filter; the intent call reports the range, one model call per question.
     temporal_filtering: bool = ConfigField(
-        default=True, writable=True, profile=ProfileScope.RETRIEVAL
+        default=False, writable=True, profile=ProfileScope.RETRIEVAL
     )
 
     # If True, emit <think>…</think> content as separate SSE reasoning events;

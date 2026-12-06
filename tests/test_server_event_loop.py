@@ -327,7 +327,7 @@ class TestChatStreamWarmsBeforeRetrieval:
         release = threading.Event()
         retrieval_waited: list[bool] = []
 
-        def retrieve(question: str) -> str:
+        def retrieve(question: str, intent=None) -> str:
             # The notice must reach the client while retrieval is still to run.
             retrieval_waited.append(release.wait(timeout=5))
             return "canned"
