@@ -82,17 +82,20 @@ from lilbee.retrieval.query.formatting import (
 )
 from lilbee.retrieval.query.history_window import estimate_text_tokens
 from lilbee.retrieval.query.intent import (
+    INTENT_CLASSIFY_DATE_MAX_TOKENS,
     INTENT_CLASSIFY_MAX_TOKENS,
-    INTENT_CLASSIFY_PROMPT,
     AggregateKind,
     AggregateQuery,
+    QueryIntent,
+    RequestIntent,
     contains_reference,
     document_references,
+    intent_prompt,
     matches_reference,
     matches_stored_title,
     matches_title,
     parse_aggregate,
-    parse_llm_aggregate,
+    parse_llm_intent,
     refers_to_history,
     title_candidates,
 )
@@ -109,8 +112,11 @@ from lilbee.retrieval.reasoning import (
     strip_reasoning,
 )
 from lilbee.retrieval.rerank_failure import rerank_failure
+from lilbee.runtime.temporal import document_instant, local_now
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from lilbee.retrieval.concepts import ConceptGraph
     from lilbee.retrieval.reranker import Reranker
 
@@ -457,21 +463,18 @@ class Searcher:
         return self._embedder.embed_query(text)
 
     def _apply_temporal_filter(
-        self, results: list[SearchChunk], question: str
+        self, results: list[SearchChunk], question: str, intent: RequestIntent | None = None
     ) -> list[SearchChunk]:
         if not self._config.temporal_filtering:
             return results
-        from lilbee.runtime.temporal import detect_temporal, document_instant, resolve_date_range
-
-        keyword = detect_temporal(question)
-        if keyword is None:
+        date_range = (intent or self.begin_intent(question)).get().date_range
+        if date_range is None:
             return results
-        date_range = resolve_date_range(keyword)
         source_dates = self._store.dates_of({r.source for r in results})
         filtered: list[SearchChunk] = []
         for r in results:
             instant = document_instant(*source_dates.get(r.source, ("", "")))
-            if instant is None or date_range.start <= instant <= date_range.end:
+            if instant is None or date_range.contains(instant):
                 filtered.append(r)
         return filtered if filtered else results
 
@@ -891,6 +894,7 @@ class Searcher:
         top_k: int,
         chunk_type: ChunkType | None,
         degraded: list[HealthWarning],
+        intent: RequestIntent | None = None,
     ) -> list[SearchChunk]:
         """Embed question and search with expansion, HyDE, and concept boost.
         Returns up to top_k*2 candidates for the caller to filter and cut.
@@ -908,13 +912,13 @@ class Searcher:
         A ``mode:`` prefix (``term:``/``vec:``/``hyde:``/``wiki:``/``raw:``)
         forces a single explicit retrieval strategy and so skips expansion and
         concept boost, but the temporal date-range filter still applies -- it is
-        a filter, not a re-ranking, and a "recent" query must be honored in any
+        a filter, not a re-ranking, and a dated query must be honored in any
         mode.
         """
         mode, clean_query = self._parse_structured_query(question)
         if mode is not None:
             structured = self._search_structured(mode, clean_query, top_k, chunk_type=chunk_type)
-            return self._apply_temporal_filter(structured, clean_query)
+            return self._apply_temporal_filter(structured, question, intent)
         if self._refuse_wiki_scope(chunk_type):
             return []
         chunk_type = self._retrieval_scope(chunk_type)
@@ -944,8 +948,8 @@ class Searcher:
         # over the canonical score rather than insertion order.
         results = order_by_fusion(results)
         # Apply the date-range filter here so the bare search() path (e.g. /api/search)
-        # honors a "recent"/"today" query, matching the chat/ask path.
-        results = self._apply_temporal_filter(results, question)
+        # honors a dated query, matching the chat/ask path.
+        results = self._apply_temporal_filter(results, question, intent)
         # One relevance cutoff for every surface. The rule lives here (with
         # the lexical-support exemption) rather than per surface: the CLI,
         # HTTP, and MCP copies of a bare distance cutoff dropped both-arm
@@ -1211,7 +1215,11 @@ class Searcher:
         return None
 
     def _search_typed_arm(
-        self, question: str, top_k: int, chunk_type: ChunkType | None
+        self,
+        question: str,
+        top_k: int,
+        chunk_type: ChunkType | None,
+        intent: RequestIntent | None = None,
     ) -> list[SearchChunk]:
         """Direct retrieval for the typed question.
 
@@ -1221,7 +1229,7 @@ class Searcher:
         mode, clean_query = self._parse_structured_query(question)
         if mode is not None:
             typed = self._search_structured(mode, clean_query, top_k, chunk_type=chunk_type)
-            return self._apply_temporal_filter(typed, clean_query)
+            return self._apply_temporal_filter(typed, question, intent)
         if self._refuse_wiki_scope(chunk_type):
             return []
         typed = self._store.search(
@@ -1230,7 +1238,7 @@ class Searcher:
             query_text=question,
             chunk_type=self._retrieval_scope(chunk_type),
         )
-        return self._drop_structural(self._apply_temporal_filter(typed, question))
+        return self._drop_structural(self._apply_temporal_filter(typed, question, intent))
 
     def build_rag_context(
         self,
@@ -1239,13 +1247,18 @@ class Searcher:
         history: list[ChatMessage] | None = None,
         *,
         chunk_type: ChunkType | None = None,
+        intent: RequestIntent | None = None,
     ) -> RagContext:
         """Build RAG context from search results; a context with no messages is a refusal.
+
+        ``intent`` is the classification the route already asked for in this
+        request; without it the context build classifies once for itself.
 
         ``chunk_type`` restricts the pool to ``"raw"`` (which covers table
         chunks too) or ``"wiki"`` rows; ``None`` (default) searches the
         mixed pool, or document chunks alone while the wiki is disabled.
         """
+        intent = intent or self.begin_intent(question)
         retrieval_query = question
         if history and self._config.history_rewrite and refers_to_history(question):
             retrieval_query = self._condense_question(question, history)
@@ -1277,10 +1290,10 @@ class Searcher:
             retrieve_k = top_k or self._config.top_k
             if self._config.reranker_model:
                 retrieve_k = max(retrieve_k, self._config.rerank_candidates)
-            results = self._candidates(retrieval_query, retrieve_k, chunk_type, degraded)
+            results = self._candidates(retrieval_query, retrieve_k, chunk_type, degraded, intent)
             _note_install_warnings(degraded)
             if rewrite is not None:
-                typed_results = self._search_typed_arm(question, retrieve_k, chunk_type)
+                typed_results = self._search_typed_arm(question, retrieve_k, chunk_type, intent)
                 results = fuse_ranked_lists([results, typed_results])
             results = filter_results(
                 results, self._config.max_distance, self._config.min_relevance_score
@@ -1688,7 +1701,7 @@ class Searcher:
             f"per {grouped_pretty}, by shared passage):\n{lines}{suffix}"
         )
 
-    def route_direct_answer(self, question: str) -> str | None:
+    def route_direct_answer(self, question: str, intent: RequestIntent | None = None) -> str | None:
         """The exact-scan answer for a count-shaped question, else ``None``.
 
         Every retrieval entry point must consult this before building RAG
@@ -1707,34 +1720,42 @@ class Searcher:
             # the chat model classify phrasings (and languages) they miss. A
             # ``None`` here keeps whatever the patterns concluded, so an LLM
             # failure can never lose a deterministic decline.
-            aggregate = self._llm_classify_aggregate(question) or aggregate
+            aggregate = (intent or self.begin_intent(question)).get().aggregate or aggregate
         if aggregate is None:
             return None
         log.info("Aggregate route: %s for %r", aggregate.kind.value, question)
         return self._answer_aggregate(aggregate)
 
-    def _llm_classify_aggregate(self, question: str) -> AggregateQuery | None:
-        """One short classification call, mapped conservatively to a route.
+    def begin_intent(self, question: str) -> RequestIntent:
+        """A classification of *question* for one request; it asks when first used."""
+        return RequestIntent(lambda: self._intent(question))
 
-        Any provider failure or malformed reply means no route -- the same
-        harmless degrade to topical retrieval as a deterministic miss.
+    def _intent(self, question: str) -> QueryIntent:
+        """A fresh classification of *question*; it asks for dates when the filter is on."""
+        now = local_now() if self._config.temporal_filtering else None
+        return self._classify_intent(question, now)
+
+    def _classify_intent(self, question: str, now: datetime | None) -> QueryIntent:
+        """One short classification call, mapped conservatively to a route and a date range.
+
+        Any provider failure or malformed reply means no route and no range -- the
+        same harmless degrade as a deterministic miss.
         """
-        prompt = INTENT_CLASSIFY_PROMPT.format(question=question)
+        dated = now is not None
+        max_tokens = INTENT_CLASSIFY_DATE_MAX_TOKENS if dated else INTENT_CLASSIFY_MAX_TOKENS
         try:
             response = self._provider.chat(
-                [{"role": "user", "content": prompt}],
+                [{"role": "user", "content": intent_prompt(question, now)}],
                 stream=False,
-                options=self._repeatable_options(
-                    INTENT_CLASSIFY_MAX_TOKENS, response_format=json_reply_format()
-                ),
+                options=self._repeatable_options(max_tokens, response_format=json_reply_format()),
                 internal=True,
             )
         except Exception:
             log.debug("LLM intent classification failed; using pattern result", exc_info=True)
-            return None
-        parsed = parse_llm_aggregate(strip_reasoning(response.text))
-        if parsed is not None:
-            log.info("LLM intent route: %s for %r", parsed.kind.value, question)
+            return QueryIntent()
+        parsed = parse_llm_intent(strip_reasoning(response.text), now)
+        if parsed.aggregate is not None:
+            log.info("LLM intent route: %s for %r", parsed.aggregate.kind.value, question)
         return parsed
 
     def skip_retrieval(self) -> bool:
@@ -1793,7 +1814,9 @@ class Searcher:
         raw = result.text
         return raw if self._config.show_reasoning else strip_reasoning(raw)
 
-    def pre_retrieval_answer(self, question: str) -> str | None:
+    def pre_retrieval_answer(
+        self, question: str, intent: RequestIntent | None = None
+    ) -> str | None:
         """The canned answer a grounded turn gives before retrieval runs:
         the empty-library guidance, or a count question's exact scan.
         ``None`` means retrieval should proceed. One ladder shared by every
@@ -1805,7 +1828,7 @@ class Searcher:
         """
         if self.library_empty() and not self._memory_facts(question):
             return self._empty_library_answer()
-        return self.route_direct_answer(question)
+        return self.route_direct_answer(question, intent)
 
     def _empty_library_answer(self) -> str:
         """The empty-library guidance, or the count of failed ingests and an engine cause."""
@@ -1832,10 +1855,13 @@ class Searcher:
             return AskResult(answer=SEARCH_NEEDS_EMBEDDER, sources=[])
         if self.skip_retrieval():
             return AskResult(answer=self._direct_chat(question, history, options), sources=[])
-        pre_answer = self.pre_retrieval_answer(question)
+        intent = self.begin_intent(question)
+        pre_answer = self.pre_retrieval_answer(question, intent)
         if pre_answer is not None:
             return AskResult(answer=pre_answer, sources=[])
-        rag = self.build_rag_context(question, top_k=top_k, history=history, chunk_type=chunk_type)
+        rag = self.build_rag_context(
+            question, top_k=top_k, history=history, chunk_type=chunk_type, intent=intent
+        )
         if rag.refused:
             return AskResult(answer=GROUNDED_REFUSAL, sources=[], degraded=list(rag.degraded))
         results, messages = rag.results, rag.messages
@@ -1920,12 +1946,15 @@ class Searcher:
         if self.skip_retrieval():
             yield from self._stream_direct(question, history, options)
             return
-        pre_answer = self.pre_retrieval_answer(question)
+        intent = self.begin_intent(question)
+        pre_answer = self.pre_retrieval_answer(question, intent)
         if pre_answer is not None:
             yield StreamToken(content=pre_answer, is_reasoning=False)
             return
 
-        rag = self.build_rag_context(question, top_k=top_k, history=history, chunk_type=chunk_type)
+        rag = self.build_rag_context(
+            question, top_k=top_k, history=history, chunk_type=chunk_type, intent=intent
+        )
         if rag.retrieval_query or rag.degraded:
             yield RetrievalNotice(query=rag.retrieval_query, degraded=rag.degraded)
         if rag.refused:

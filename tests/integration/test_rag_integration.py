@@ -367,21 +367,12 @@ class TestTemporalFilter:
         cfg.temporal_filtering = original
 
     def test_temporal_query_returns_results(self, rag_pipeline):
-        """A temporal query like 'recent changes' still returns results.
-        All test docs were ingested at the same time (now), so temporal
-        filtering keeps them all. The key assertion is that the filter
-        runs without error and does not discard everything.
+        """A dated query still returns results.
+        The filter fails open: a reply with no usable range, or a range that
+        matches no source, leaves the results unchanged.
         """
         results = search_context("recent changes", top_k=10)
         assert len(results) > 0, "Temporal query returned no results"
-
-    def test_temporal_keywords_detected(self, rag_pipeline):
-        """Temporal keywords are detected in queries."""
-        from lilbee.runtime.temporal import detect_temporal
-
-        assert detect_temporal("recent changes") is not None
-        assert detect_temporal("latest updates") is not None
-        assert detect_temporal("engine specifications") is None
 
 
 class TestStructuredQueries:
