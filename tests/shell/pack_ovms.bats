@@ -83,3 +83,14 @@ setup() {
   [[ "$output" == *"License-Expression: expression-for-win_amd64"* ]]
   grep -qF "expression-for-win_amd64" "${PYTHON_LOG}"
 }
+
+@test "the Windows import audit allows the Level Zero loader and no other missing library" {
+  printf '%s\n' '#!/bin/sh' 'echo "$*" >> "${PYTHON_LOG}"' > "${BIN}/python"
+  chmod +x "${BIN}/python"
+  export PYTHON_LOG="${BATS_TEST_TMPDIR}/python.log"
+  mkdir -p "${ROOT}/tools/wheel-build/tree/lilbee_engine_ovms/bin"
+  RUNNER_OS=Windows run bash -c 'cd "$1/tools/wheel-build/tree" && . ../pack_ovms.sh && check_windows_imports' _ "${ROOT}"
+  [ "$status" -eq 0 ]
+  grep -qF -e "--imports-only --allow ze_loader.dll lilbee_engine_ovms/bin" "${PYTHON_LOG}"
+  [ "$(grep -c -e '--allow' "${PYTHON_LOG}")" -eq 1 ]
+}
