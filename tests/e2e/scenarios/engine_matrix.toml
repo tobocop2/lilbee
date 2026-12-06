@@ -6,6 +6,8 @@
 # Engines with no scenario, and why:
 #   infinity: no adapter
 #   lemonade: owner: no NPU hardware, so NPU cells are excluded
+# Rows of the coverage table with no scenario, and why:
+#   openvino on cpu: no host kind runs openvino on cpu; linux-intel lists gpu only
 
 [[scenario]]
 id = "linux-cpu:ik_llama.cpp:cpu:chat"
@@ -145,21 +147,6 @@ rerank = "gpustack/bge-reranker-v2-m3-GGUF"
 vision = "HuggingFaceTB/SmolVLM-256M-Instruct"
 [scenario.expect]
 panel = [{ role = "chat", engine = "llama.cpp", device = "CPU" }, { role = "embed", engine = "llama.cpp", device = "CPU" }, { role = "rerank", engine = "llama.cpp", device = "CPU" }, { role = "vision", engine = "mistral.rs", device = "CPU" }]
-
-[[scenario]]
-id = "linux-cpu:openvino:cpu:chat"
-host = "linux-cpu"
-device = "cpu"
-[scenario.engines]
-chat = "openvino"
-embed = "llama.cpp"
-rerank = "llama.cpp"
-[scenario.models]
-chat = "Qwen/Qwen3-1.7B-GGUF"
-embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
-rerank = "gpustack/bge-reranker-v2-m3-GGUF"
-[scenario.expect]
-panel = [{ role = "chat", engine = "openvino", device = "Intel CPU" }, { role = "embed", engine = "llama.cpp", device = "CPU" }, { role = "rerank", engine = "llama.cpp", device = "CPU" }]
 
 [[scenario]]
 id = "linux-cpu:ovms:cpu:chat"
@@ -1110,21 +1097,6 @@ embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
 rerank = "gpustack/bge-reranker-v2-m3-GGUF"
 [scenario.expect]
 panel = [{ role = "chat", engine = "mistral.rs", device = "CPU" }, { role = "embed", engine = "llama.cpp", device = "CPU" }, { role = "rerank", engine = "llama.cpp", device = "CPU" }]
-
-[[scenario]]
-id = "linux-cpu:mixed:cpu:chat=openvino+embed=llama.cpp+rerank=llama.cpp"
-host = "linux-cpu"
-device = "cpu"
-[scenario.engines]
-chat = "openvino"
-embed = "llama.cpp"
-rerank = "llama.cpp"
-[scenario.models]
-chat = "Qwen/Qwen3-1.7B-GGUF"
-embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
-rerank = "gpustack/bge-reranker-v2-m3-GGUF"
-[scenario.expect]
-panel = [{ role = "chat", engine = "openvino", device = "Intel CPU" }, { role = "embed", engine = "llama.cpp", device = "CPU" }, { role = "rerank", engine = "llama.cpp", device = "CPU" }]
 
 [[scenario]]
 id = "linux-cpu:mixed:cpu:chat=ovms+embed=llama.cpp+rerank=llama.cpp"

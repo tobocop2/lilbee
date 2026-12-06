@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -14,6 +15,8 @@ from tests.e2e.inventory import Kind, surface_id
 HERE = Path(__file__).parent
 SCENARIO_DIR = HERE / "scenarios"
 WAIVER_FILE = HERE / "waivers.toml"
+CORPUS_DIR = HERE / "fixtures" / "corpus"
+FIXTURE_DIR = HERE / "fixtures" / "data"
 ISSUE_REF = re.compile(r"#[1-9]\d*")
 ENGINE_CELL_RECIPE = "engine-cell"
 RECIPES = frozenset({ENGINE_CELL_RECIPE})
@@ -34,12 +37,18 @@ SCENARIO_KEYS = frozenset(
         "recipe",
     }
 )
-CLI_STEP_KEYS = frozenset({"kind", "argv", "json", "expect"})
+CLI_STEP_KEYS = frozenset({"kind", "argv", "json", "timeout", "expect"})
 TUI_STEP_KEYS = frozenset({"kind", "keys", "wait_for", "timeout", "size", "expect"})
-CLI_EXPECT_KEYS = frozenset({"rc", "stdout_contains", "stdout_not_contains", "json"})
+SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout"})
+HTTP_STEP_KEYS = frozenset({"kind", "method", "route", "body", "timeout", "expect"})
+CLI_EXPECT_KEYS = frozenset({"rc", "stdout_contains", "stdout_not_contains", "json", "roles"})
 TUI_EXPECT_KEYS = frozenset({"screen_contains", "screen_not_contains", "exited"})
+HTTP_EXPECT_KEYS = frozenset({"status", "json"})
 JSON_CHECK_KEYS = frozenset({"path", "op", "value"})
+ROLE_CHECK_KEYS = frozenset({"role", "engine", "model"})
 DEFAULT_TIMEOUT = 30.0
+CLI_TIMEOUT = 120.0
+HTTP_METHODS = frozenset({"GET", "POST"})
 DEFAULT_SIZE = (120, 40)
 FRAMES = range(1, 11)
 
@@ -53,6 +62,8 @@ class StepKind(StrEnum):
 
     CLI = "cli"
     TUI = "tui"
+    SERVE = "serve"
+    HTTP = "http"
 
 
 class JsonOp(StrEnum):
@@ -61,6 +72,8 @@ class JsonOp(StrEnum):
     EQUALS = "eq"
     CONTAINS = "contains"
     EXISTS = "exists"
+    FILLED = "filled"
+    INCLUDES = "includes"
 
 
 @dataclass(frozen=True)
@@ -73,8 +86,17 @@ class JsonCheck:
 
 
 @dataclass(frozen=True)
+class RoleCheck:
+    """The engine and model that `lilbee engine roles` must report for one role."""
+
+    role: str
+    engine: str
+    model: str
+
+
+@dataclass(frozen=True)
 class Step:
-    """One CLI call or one run of keys on the TUI."""
+    """One CLI call, one run of keys on the TUI, a server start, or one HTTP request."""
 
     kind: StepKind
     argv: tuple[str, ...] = ()
@@ -83,6 +105,14 @@ class Step:
     stdout_contains: tuple[str, ...] = ()
     stdout_not_contains: tuple[str, ...] = ()
     json_checks: tuple[JsonCheck, ...] = ()
+    role_checks: tuple[RoleCheck, ...] = ()
+    # Seconds in which to repeat a CLI call until its checks hold; 0 runs it once.
+    poll: float = 0.0
+    port: int = 0
+    method: str = "GET"
+    route: str = ""
+    body: dict[str, Any] | None = None
+    status: int = 200
     keys: tuple[str, ...] = ()
     wait_for: str = ""
     timeout: float = DEFAULT_TIMEOUT
@@ -158,8 +188,21 @@ def _json_check(raw: dict[str, Any], where: str) -> JsonCheck:
         op = JsonOp(raw["op"])
         path = str(raw["path"])
     except (KeyError, ValueError) as exc:
-        raise ScenarioError(f"{where}: needs a path and an op of eq, contains or exists") from exc
-    return JsonCheck(path=path, op=op, value=raw.get("value"))
+        raise ScenarioError(
+            f"{where}: needs a path and an op of eq, contains, exists, filled or includes"
+        ) from exc
+    value = raw.get("value")
+    if op is JsonOp.INCLUDES and not isinstance(value, dict):
+        raise ScenarioError(f"{where}: includes needs a table of fields as its value")
+    return JsonCheck(path=path, op=op, value=value)
+
+
+def _role_check(raw: dict[str, Any], where: str) -> RoleCheck:
+    _reject_unknown(raw, ROLE_CHECK_KEYS, where)
+    try:
+        return RoleCheck(role=str(raw["role"]), engine=str(raw["engine"]), model=str(raw["model"]))
+    except KeyError as exc:
+        raise ScenarioError(f"{where}: needs a role, an engine and a model") from exc
 
 
 def _size(raw: Any, where: str) -> tuple[int, int]:
@@ -175,6 +218,8 @@ def _cli_step(raw: dict[str, Any], where: str) -> Step:
     argv = _strings(raw.get("argv", []), f"{where}.argv")
     if not argv:
         raise ScenarioError(f"{where}: a cli step needs argv")
+    if expect.get("roles") and not raw.get("json", False):
+        raise ScenarioError(f"{where}: a roles check needs json = true")
     return Step(
         kind=StepKind.CLI,
         argv=argv,
@@ -183,6 +228,8 @@ def _cli_step(raw: dict[str, Any], where: str) -> Step:
         stdout_contains=_strings(expect.get("stdout_contains", []), f"{where}.expect"),
         stdout_not_contains=_strings(expect.get("stdout_not_contains", []), f"{where}.expect"),
         json_checks=tuple(_json_check(c, f"{where}.expect.json") for c in expect.get("json", [])),
+        role_checks=tuple(_role_check(r, f"{where}.expect.roles") for r in expect.get("roles", [])),
+        timeout=float(raw.get("timeout", CLI_TIMEOUT)),
     )
 
 
@@ -206,12 +253,52 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
     )
 
 
+def _serve_step(raw: dict[str, Any], where: str) -> Step:
+    _reject_unknown(raw, SERVE_STEP_KEYS, where)
+    port = raw.get("port")
+    if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+        raise ScenarioError(f"{where}: a serve step needs a port from 1 to 65535")
+    return Step(kind=StepKind.SERVE, port=port, timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)))
+
+
+def _http_step(raw: dict[str, Any], where: str) -> Step:
+    _reject_unknown(raw, HTTP_STEP_KEYS, where)
+    expect = raw.get("expect", {})
+    _reject_unknown(expect, HTTP_EXPECT_KEYS, f"{where}.expect")
+    method = str(raw.get("method", "GET"))
+    if method not in HTTP_METHODS:
+        raise ScenarioError(f"{where}: method must be GET or POST")
+    route = str(raw.get("route", ""))
+    if not route.startswith("/"):
+        raise ScenarioError(f"{where}: an http step needs a route that starts with /")
+    body = raw.get("body")
+    if body is not None and not isinstance(body, dict):
+        raise ScenarioError(f"{where}: body must be a table")
+    return Step(
+        kind=StepKind.HTTP,
+        method=method,
+        route=route,
+        body=body,
+        status=int(expect.get("status", 200)),
+        json_checks=tuple(_json_check(c, f"{where}.expect.json") for c in expect.get("json", [])),
+        timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
+    )
+
+
+_STEP_PARSERS: dict[StepKind, Callable[[dict[str, Any], str], Step]] = {
+    StepKind.CLI: _cli_step,
+    StepKind.TUI: _tui_step,
+    StepKind.SERVE: _serve_step,
+    StepKind.HTTP: _http_step,
+}
+
+
 def _step(raw: dict[str, Any], where: str) -> Step:
     try:
         kind = StepKind(raw.get("kind"))
     except ValueError as exc:
-        raise ScenarioError(f"{where}: kind must be cli or tui") from exc
-    return _cli_step(raw, where) if kind is StepKind.CLI else _tui_step(raw, where)
+        raise ScenarioError(f"{where}: kind must be cli, tui, serve or http") from exc
+    return _STEP_PARSERS[kind](raw, where)
 
 
 def _setup(raw: dict[str, Any], where: str) -> Setup:
@@ -219,11 +306,16 @@ def _setup(raw: dict[str, Any], where: str) -> Setup:
     data = str(raw.get("data", "clean"))
     if data != "clean" and not data.startswith("fixture:"):
         raise ScenarioError(f"{where}: data must be 'clean' or 'fixture:<name>'")
+    files = _strings(raw.get("files", []), f"{where}.files")
+    names = [*files, *([data.removeprefix("fixture:")] if data != "clean" else [])]
+    for name in names:
+        if not name or Path(name).name != name or name in {".", ".."}:
+            raise ScenarioError(f"{where}: {name!r} must be a file or folder name, not a path")
     return Setup(
         data=data,
         config=dict(raw.get("config", {})),
         env={str(k): str(v) for k, v in raw.get("env", {}).items()},
-        files=_strings(raw.get("files", []), f"{where}.files"),
+        files=files,
     )
 
 

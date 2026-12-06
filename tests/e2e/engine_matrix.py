@@ -11,6 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from lilbee.catalog.types import ModelFormat
 from lilbee.providers.fleet.engines import proof
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
@@ -74,6 +75,15 @@ HOSTS: Mapping[HostKind, HostSpec] = {
     HostKind.MACOS_M3: HostSpec("macos", "arm64", frozenset({"metal"}), "the owner's M3 (ssh m3)"),
 }
 
+UNRUN: Mapping[tuple[str, str], str] = {
+    ("openvino", "cpu"): "no host kind runs openvino on cpu; linux-intel lists gpu only",
+}
+"""Each ``(engine, device)`` row of the coverage table that no scenario runs, with the reason.
+
+A row of a host kind is a cell or a row of this table. ``test_engine_matrix_coverage.py`` fails on
+any other row.
+"""
+
 _EXCLUDED = "excluded"
 _RANK = {"excluded": 0, "deferred": 1, "recorded": 2, "compared": 3}
 _CLASS = re.compile(r" \(sm\d+\)$")
@@ -112,6 +122,11 @@ class MixedRow:
         )
 
 
+def host_rows(coverage: Iterable[Mapping[str, Any]], host: HostKind) -> list[Mapping[str, Any]]:
+    """The coverage rows that the host kind could run, before the ``UNRUN`` table applies."""
+    return [row for row in coverage if _row_host(row, host)]
+
+
 def _row_host(row: Mapping[str, Any], host: HostKind) -> bool:
     spec = HOSTS[host]
     card = _CELL_CLASS.search(row["cell"])
@@ -138,10 +153,10 @@ def engine_devices(
     the host runs depends on its card.
     """
     found: dict[tuple[str, str], tuple[str, str]] = {}
-    for row in coverage:
-        if not _row_host(row, host):
-            continue
+    for row in host_rows(coverage, host):
         key = (row["engine"], row["device"])
+        if key in UNRUN:
+            continue
         label = _CLASS.sub("", row["device_label"])
         status = row["status"]
         if key in found and _RANK[found[key][1]] >= _RANK[status]:
@@ -220,6 +235,15 @@ def small_model(engine: str, role: str) -> str | None:
     gguf_only = set(ADAPTERS[name].formats) == {"gguf"}
     own = _MODELS.get(name, _MODELS[EngineName.LLAMA] if gguf_only else {})
     return next((m.repo for r, m in own.items() if r.value == role), None)
+
+
+def small_model_format(engine: str, repo: str) -> ModelFormat | None:
+    """The format of the weights of `repo` in the table of `engine`, or None if it is not there."""
+    for model in _MODELS.get(EngineName(engine), {}).values():
+        if model.repo == repo:
+            safetensors = model.file.endswith(".safetensors")
+            return ModelFormat.SAFETENSORS if safetensors else ModelFormat.GGUF
+    return None
 
 
 ModelSource = Callable[[str, str], str | None]
@@ -330,6 +354,8 @@ def _header(unrun: Mapping[str, str]) -> str:
         "# that the fleet panel shows for each role.",
         "# Engines with no scenario, and why:",
         *(f"#   {engine}: {reason}" for engine, reason in unrun.items()),
+        "# Rows of the coverage table with no scenario, and why:",
+        *(f"#   {engine} on {device}: {reason}" for (engine, device), reason in UNRUN.items()),
         "",
     ]
     return "\n".join(lines)
