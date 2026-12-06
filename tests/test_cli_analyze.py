@@ -302,10 +302,21 @@ def test_ctrl_c_cancels_between_batches_and_saves_nothing(project, notes, monkey
 
     monkeypatch.setattr(analyze, "collect_signals", _interrupted)
     result = _invoke(project, str(notes), "--apply")
-    assert result.exit_code == 1
+    assert result.exit_code == 130
     assert CANCELLED_MESSAGE in result.output
     assert not (project / STATE_FILE_NAME).exists()
     assert "profile" not in _stored(project)
+
+
+def test_ctrl_c_under_json_prints_one_error_and_exits_130(project, notes, monkeypatch):
+    async def _interrupted(files, *, on_progress, cancel):
+        signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+        raise TaskCancelledError
+
+    monkeypatch.setattr(analyze, "collect_signals", _interrupted)
+    result = _invoke(project, str(notes), json_mode=True)
+    assert result.exit_code == 130
+    assert json.loads(result.stdout) == {"error": CANCELLED_MESSAGE}
 
 
 def test_a_failed_profile_write_exits_1(project, notes, monkeypatch):

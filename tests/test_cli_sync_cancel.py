@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from lilbee.cli.commands import ingest_sync
+from lilbee.cli.commands import _shared, ingest_sync
 from lilbee.runtime.cancellation import SignalFlag, TaskCancelledError
 from lilbee.runtime.progress import EventType, FileStartEvent
 from tests._signals import press_ctrl_c_in_a_run
@@ -200,7 +200,8 @@ def test_a_second_ctrl_c_in_a_sync_stops_it_where_it_is(monkeypatch) -> None:
         steps.append("rollback")
 
     monkeypatch.setattr(ingest_sync, "cfg", mock.MagicMock(json_mode=True))
-    monkeypatch.setattr(ingest_sync, "json_output", lambda payload: steps.append(payload["error"]))
+    monkeypatch.setattr(_shared, "cfg", mock.MagicMock(json_mode=True))
+    monkeypatch.setattr(_shared, "json_output", lambda payload: steps.append(payload["error"]))
     monkeypatch.setattr(ingest_sync.AddRollback, "forget_unfinished", _forget)
     monkeypatch.setattr("lilbee.app.services.force_quit", lambda: steps.append("force quit"))
     monkeypatch.setattr("lilbee.data.ingest.sync", _fake_sync)
