@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -149,6 +149,9 @@ class IkLlamaAdapter:
 
     def identity(self, binary: Path) -> str:
         return LLAMA.identity(binary)
+
+    def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
+        return ()
 
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host

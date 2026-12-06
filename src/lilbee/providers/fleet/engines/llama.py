@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -233,6 +233,9 @@ class LlamaCppAdapter:
     def identity(self, binary: Path) -> str:
         return engine_binary_identity(binary)
 
+    def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
+        return _PIN_LIBRARIES
+
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host
         from lilbee.providers.fleet.engine_manifest import cell_key, pack_platforms
@@ -246,7 +249,7 @@ class LlamaCppAdapter:
             "upstream_ref": ENGINE_LLAMA_CPP_REF,
             "backend": None,
             "tool": EngineTool.LLAMA_SERVER.value,
-            "libraries": _PIN_LIBRARIES,
+            "libraries": self.pack_libraries(host.os),
             "launch": _PIN_LAUNCH,
             "platforms": platforms,
             "memory": {"sizing": _PIN_SIZING, "rule": None},

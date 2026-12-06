@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -328,6 +328,9 @@ class MistralAdapter:
         if os is HostOS.WINDOWS:
             return BuildPick(_CPU, "The release has no CUDA archive for Windows.")
         return _linux_pick(host)
+
+    def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
+        return ()
 
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host

@@ -10,6 +10,8 @@
 #   VSWHERE           the vswhere.exe path (default: the Visual Studio Installer copy)
 #   VS_LICENSE_URL    the Visual Studio Community licence .docx for the notice (default: the 2022 file)
 #   VS_LICENSE_SHA256 the digest that file must have (default: the digest of the 2022 file)
+#   VC_EXTRA_DLLS     more CRT files to copy, space separated (default: none). The OpenVINO Model Server pack
+#                     sets "concrt140.dll msvcp140_codecvt_ids.dll".
 #   PYTHON            the interpreter that reads the licence (default: python)
 # Argument:
 #   the wheel's bin/ directory, holding the freshly built engine
@@ -53,8 +55,12 @@ omp_dir="$(find_redist_subdir OpenMP)"
 # The CRT is newer than the copy a fresh Windows image ships in System32 (Server 2025
 # has 14.22), and the engine faults inside the old DLL. vcomp140 is the OpenMP runtime
 # ggml-base and ggml-cpu import; it lives in its own redist directory.
-for dll in "${crt_dir}/msvcp140.dll" "${crt_dir}/vcruntime140.dll" \
-  "${crt_dir}/vcruntime140_1.dll" "${omp_dir}/vcomp140.dll"; do
+dlls=("${crt_dir}/msvcp140.dll" "${crt_dir}/vcruntime140.dll" \
+  "${crt_dir}/vcruntime140_1.dll" "${omp_dir}/vcomp140.dll")
+# An engine whose files import more of the CRT folder names the extra files in VC_EXTRA_DLLS.
+# shellcheck disable=SC2086
+for name in ${VC_EXTRA_DLLS:-}; do dlls+=("${crt_dir}/${name}"); done
+for dll in "${dlls[@]}"; do
   [ -f "${dll}" ] || { echo "no ${dll##*/} under ${dll%/*}: the Windows bundle is incomplete" >&2; exit 1; }
   cp -L "${dll}" "${pkg_bin_dir}/"
 done
@@ -91,6 +97,7 @@ if [ -n "${notice_file}" ]; then
     echo "vcruntime140_1.dll and vcomp140.dll that the wheel holds. They are distributable code"
     echo "under the Microsoft Visual Studio Community 2022 licence terms ${license_url}"
     echo "The files are not modified."
+    [ -z "${VC_EXTRA_DLLS:-}" ] || echo "The same terms cover these files of the wheel: ${VC_EXTRA_DLLS}."
     echo
     echo "Distributable Code section of those terms:"
     echo

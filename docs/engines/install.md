@@ -88,11 +88,12 @@ An engine that is not bundled needs a pack. These packs are published:
 | `mistral.rs` | Linux x86_64 (CPU, CUDA on Ampere to Blackwell cards), Windows x86_64 (CPU), macOS 15 on Apple Silicon (Metal) |
 | `tei` | Linux x86_64 (CPU, and CUDA for each card generation from compute capability 7.5), macOS 14 on Apple Silicon (Metal) |
 | `mlx` | macOS 14 on Apple Silicon (Metal) |
+| `ovms` | Linux x86_64 and Windows x86_64 (OpenVINO: CPU, Intel GPU, Intel NPU) |
 
-The `openvino` engine installs the OpenVINO pack of llama.cpp.
+The `openvino` engine installs the OpenVINO pack of llama.cpp. Its Intel NPU target is experimental, not verified on NPU hardware.
 
-No pack of `lemonade` or `ovms` is published yet, so those engines
-refuse to install and print the no-pack text. A computer with no pack for its
+No pack of `lemonade` is published yet, so that engine
+refuses to install and prints the no-pack text. A computer with no pack for its
 platform gets the same text. Nothing is installed, and llama.cpp stays in use.
 
 If the install refuses an engine it knows, for example because no pack of the
@@ -219,13 +220,15 @@ Lemonade or FastFlowLM, so you accept these terms yourself. The AMD `ryzenai-ser
 end user licence agreement (EULA) that bars distribution of the software (section 3).
 lilbee does not ship it for that reason.
 
-No pack of OpenVINO Model Server (`ovms`) is published yet, so you install it yourself.
-When a pack is published, lilbee installs it for you and uses it before the `ovms` on `PATH`.
+OpenVINO Model Server (`ovms`) has a pack for Linux x86_64 and for Windows x86_64. Run `lilbee engine install ovms`
+to install it. lilbee uses an installed pack before the `ovms` on `PATH`.
 The pack holds the 2026.4.1 server with its libraries and its NPU plugin. It needs glibc 2.35 or newer and these system
 libraries: libcurl, libxml2, OpenSSL 3, libuuid, zlib and, for the NPU, the Level Zero loader.
-Ubuntu 22.04 and 24.04 have them.
+The Intel NPU target of `ovms` is experimental, not verified on NPU hardware.
+Ubuntu 22.04 and 24.04 have them. The Windows pack holds the Microsoft Visual C++ runtime files
+that the server needs. It has no video library.
 
-To install `ovms` yourself, put `ovms/bin` on `PATH`. Follow the
+A computer with no pack installs `ovms` by hand. Put `ovms/bin` on `PATH`. Follow the
 [OpenVINO Model Server install guide](https://docs.openvino.ai/2026/model-server/ovms_docs_deploying_server_baremetal.html)
 and take the 2026.4.1 archive from the
 [2026.4.1 release](https://github.com/openvinotoolkit/model_server/releases/tag/v2026.4.1).

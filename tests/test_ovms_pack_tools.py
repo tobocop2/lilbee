@@ -10,10 +10,12 @@ import tarfile
 import zipfile
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
 from lilbee.providers.fleet.engines import ovms
+from tests._pack_workflow import cells_below_the_record, pack_cells, pack_pins
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools" / "wheel-build"
 ADAPTER = Path(ovms.__file__)
@@ -182,9 +184,9 @@ def test_repack_refuses_a_server_that_is_a_link(tmp_path: Path) -> None:
         repack.repack(archive, tmp_path / "tree")
 
 
-def test_repack_refuses_a_zip_archive(tmp_path: Path) -> None:
-    with pytest.raises(SystemExit, match="only the Linux tar archive"):
-        repack.repack(tmp_path / "ovms_windows.zip", tmp_path / "tree")
+def test_repack_refuses_an_archive_that_is_no_tar_or_zip(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match=r"only a tar\.gz or a zip archive"):
+        repack.repack(tmp_path / "ovms.7z", tmp_path / "tree")
 
 
 def test_main_prints_the_time_of_the_server(
@@ -270,6 +272,14 @@ def test_the_pin_file_agrees_with_the_adapter_and_the_wheel_name() -> None:
             "left out of the pack",
         ),
         ({"extra": {"lilbee_engine_ovms/lib/libx.so": (b"libovms", _LINK)}}, "is a link"),
+        (
+            {"extra": {"lilbee_engine_ovms/lib/libavcodec.so.61": (b"x", _PLAIN)}},
+            "libavcodec.so.61 is left out of the pack",
+        ),
+        (
+            {"extra": {"lilbee_engine_ovms/lib/libswresample.so": (b"x", _PLAIN)}},
+            "libswresample.so is left out of the pack",
+        ),
     ],
 )
 def test_a_wheel_that_lacks_something_is_named_by_the_problem(
@@ -293,7 +303,7 @@ def test_a_wheel_with_no_metadata_is_one_problem(tmp_path: Path) -> None:
 def test_an_adapter_without_the_pins_is_refused(tmp_path: Path) -> None:
     adapter = tmp_path / "adapter.py"
     adapter.write_text("_VERSION = '1'\n", encoding="utf-8")
-    with pytest.raises(SystemExit, match="_LICENCES, _PACK_LIBRARIES"):
+    with pytest.raises(SystemExit, match="_LICENCES, _WINDOWS_TERM, _PACK_LIBRARIES"):
         check.expression(adapter)
 
 
@@ -315,3 +325,30 @@ def test_main_prints_the_expression_for_the_build(capsys: pytest.CaptureFixture[
 def test_main_refuses_a_wrong_call() -> None:
     with pytest.raises(SystemExit, match="Usage"):
         check.main(["x", "wheel"])
+
+
+def _pin(key: str) -> str:
+    (line,) = (line for line in PIN.splitlines() if line.startswith(f"{key}="))
+    return line.split("=", 1)[1]
+
+
+def _linux_cell() -> dict[str, Any]:
+    (cell,) = (c for c in pack_cells("ovms") if c["platform"] == _pin("OVMS_PLATFORM"))
+    return cell
+
+
+def test_the_ovms_cell_builds_the_version_the_backend_and_the_platform_of_the_pin_file() -> None:
+    cell = _linux_cell()
+    assert pack_pins("ovms")["WHEEL_VERSION"] == _pin("OVMS_VERSION") == VERSION
+    assert (cell["backend"], cell["platform"]) == (_pin("OVMS_BACKEND"), _pin("OVMS_PLATFORM"))
+
+
+def test_the_ovms_cell_declares_the_licence_expression_of_the_adapter() -> None:
+    assert [_linux_cell()["license"]] == ovms._LICENCES
+
+
+def test_the_ovms_cell_builds_no_number_below_a_published_wheel_of_its_name() -> None:
+    """A cell with no row in the shipped record fails here: the publish makes the row."""
+    cell = _linux_cell()
+    builds = [(cell["cell"], cell["backend"], cell["platform"], cell["build_number"])]
+    assert cells_below_the_record("lilbee_engine_ovms", VERSION, builds) == []

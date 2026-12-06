@@ -6,7 +6,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -45,14 +45,21 @@ _INSTALL_HINT = (
     f"then put the folder with {_TOOL} on PATH and set {_LIBRARY_PATH_VAR} to its lib folder."
 )
 _PACK_LIBRARIES = ["openvino", "ovms_shared"]
-"""Libraries that the pack must hold, by name without prefix or suffix."""
+"""Libraries that the Linux pack must hold, by name without prefix or suffix."""
+_WINDOWS_PACK_LIBRARIES = ["openvino"]
+"""Libraries that the Windows pack must hold: its server file has no separate shared library."""
 _LICENCES = [
     "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND BSL-1.0 "
     "AND Unicode-3.0 AND curl AND libpng-2.0 AND IJG AND OpenSSL "
     "AND LicenseRef-Intel-Simplified-Software-License "
     "AND LicenseRef-libgit2-linking-exception AND LicenseRef-ittnotify-GPL-2.0-option"
 ]
-"""The licence expression of the pack; the wheel of the pack states the same one."""
+"""The licence expression of the Linux pack; the wheel of the pack states the same one."""
+_WINDOWS_TERM = "LicenseRef-Microsoft-VC-Runtime"
+"""The licence term of the Windows pack's Visual C++ runtime files; the pack tools read it here."""
+_WINDOWS_LICENCES = [f"{_LICENCES[0]} AND {_WINDOWS_TERM}"]
+"""The licence expression of the Windows pack: the Linux terms and the Visual C++ runtime."""
+_SUPPORTED_HOSTS = frozenset({(HostOS.LINUX, HostArch.X86_64), (HostOS.WINDOWS, HostArch.X86_64)})
 _HOST = "127.0.0.1"
 _INTEL_PCI_VENDOR = 0x8086
 _SERVED_NAME = "default_model"
@@ -130,8 +137,7 @@ class OvmsAdapter:
     text-generation model whose IR folder holds a vision encoder; it takes an image as a data
     URI in the chat request.
 
-    An installed pack comes first and an ``ovms`` that the user put on PATH second. No pack is
-    published yet, so today the engine row says the user installs it.
+    An installed pack comes first and an ``ovms`` that the user put on PATH second.
     """
 
     name = EngineName.OVMS
@@ -153,10 +159,10 @@ class OvmsAdapter:
         return True
 
     def host_gate(self, host: HostCaps) -> HostGate:
-        """Linux on x86_64 only. The CPU device runs on any x86 CPU."""
+        """Linux or Windows on x86_64 only. The CPU device runs on any x86 CPU."""
         if host.os is None or host.arch is None:
             return PLATFORM_UNREAD
-        if (host.os, host.arch) != (HostOS.LINUX, HostArch.X86_64):
+        if (host.os, host.arch) not in _SUPPORTED_HOSTS:
             return HostGate(
                 False, f"OpenVINO Model Server is not offered on {host.os.value} {host.arch.value}."
             )
@@ -185,10 +191,14 @@ class OvmsAdapter:
     def identity(self, binary: Path) -> str:
         return f"{self.name.value} {_VERSION} {binary}"
 
+    def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
+        return _WINDOWS_PACK_LIBRARIES if host_os is HostOS.WINDOWS else _PACK_LIBRARIES
+
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host
 
         host = session_host()
+        windows = host.os is HostOS.WINDOWS
         return {
             "engine": self.name.value,
             "version": _VERSION,
@@ -198,8 +208,8 @@ class OvmsAdapter:
             "launch": _PIN_LAUNCH,
             "platforms": pack_platforms(self.name.value, _VERSION, host, _BACKEND),
             "memory": {"sizing": None, "rule": None},
-            "licenses": _LICENCES,
-            "libraries": _PACK_LIBRARIES,
+            "licenses": _WINDOWS_LICENCES if windows else _LICENCES,
+            "libraries": self.pack_libraries(host.os),
         }
 
     def role_spec(

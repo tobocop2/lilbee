@@ -183,6 +183,34 @@ def test_a_missing_redist_file_fails(tree) -> None:
     assert "vcomp140.dll" in result.stderr
 
 
+_EXTRA = ("concrt140.dll", "msvcp140_codecvt_ids.dll")
+
+
+def _run_with_extra(tree: pathlib.Path, names: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "VCToolsRedistDir": str(tree / "redist"), "VC_EXTRA_DLLS": names}
+    return _launch(tree, env)
+
+
+def test_ships_the_extra_runtime_files_that_an_engine_names(tree) -> None:
+    for name in _EXTRA:
+        (tree / "redist/x64/Microsoft.VC143.CRT" / name).write_bytes(b"extra")
+    result = _run_with_extra(tree, " ".join(_EXTRA))
+    assert result.returncode == 0, result.stderr
+    assert {p.name for p in (tree / "bin").iterdir()} >= set(_EXTRA)
+
+
+def test_an_extra_runtime_file_that_the_install_lacks_fails(tree) -> None:
+    result = _run_with_extra(tree, "concrt140.dll")
+    assert result.returncode != 0
+    assert "no concrt140.dll under" in result.stderr
+
+
+def test_ships_no_extra_runtime_file_when_none_is_named(tree) -> None:
+    (tree / "redist/x64/Microsoft.VC143.CRT/concrt140.dll").write_bytes(b"extra")
+    assert _run(tree).returncode == 0
+    assert "concrt140.dll" not in {p.name for p in (tree / "bin").iterdir()}
+
+
 # The real terms hold curly quotes (U+2018, U+2019, U+201C, U+201D): Windows-1252 encodes
 # each as one byte that is not valid UTF-8.
 _LSQ, _RSQ, _LDQ, _RDQ = (chr(code) for code in (0x2018, 0x2019, 0x201C, 0x201D))

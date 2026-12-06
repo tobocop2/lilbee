@@ -837,6 +837,38 @@ def test_the_system_dlls_of_the_rust_runtime_need_no_bundled_copy(tmp_path: Path
     assert acb.check(wheel) == []
 
 
+def test_the_system_dlls_of_the_openvino_model_server_need_no_bundled_copy(
+    tmp_path: Path,
+) -> None:
+    system = (
+        "d3d11.dll",
+        "mf.dll",
+        "mfplat.dll",
+        "mfreadwrite.dll",
+        "OpenCL.dll",
+        "winhttp.dll",
+        "wintrust.dll",
+    )
+    wheel = _windows_wheel(tmp_path, _windows_files(ggml_base=_pe(system)))
+    assert acb.check(wheel) == []
+
+
+def test_the_level_zero_loader_is_no_system_dll_of_every_engine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wheel = _windows_wheel(tmp_path, _windows_files(ggml_base=_pe(("ze_loader.dll",))))
+    problems = acb.check(wheel)
+    assert any("ggml-base.dll imports ze_loader.dll" in p for p in problems)
+    root = _mistral_bin(tmp_path, {"ovms.exe": _pe(("kernel32.dll", "ze_loader.dll"))})
+    assert acb.main(["--imports-only", str(root)]) == 1
+    assert "ovms.exe imports ze_loader.dll" in capsys.readouterr().err
+
+
+def test_an_engine_can_allow_the_level_zero_loader_of_the_gpu_driver(tmp_path: Path) -> None:
+    root = _mistral_bin(tmp_path, {"ovms.exe": _pe(("kernel32.dll", "ze_loader.dll"))})
+    assert acb.main(["--imports-only", "--allow", "ZE_Loader.dll", str(root)]) == 0
+
+
 @pytest.mark.parametrize("bundled", ["Zlib1.DLL", "sub/zlib1.dll"], ids=["case", "folder"])
 def test_a_bundled_dll_import_is_satisfied_whatever_its_case_or_folder(
     tmp_path: Path, bundled: str

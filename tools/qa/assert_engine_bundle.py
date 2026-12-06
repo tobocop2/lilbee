@@ -27,11 +27,13 @@ Usage:
     assert_engine_bundle.py [--backend <flavor>] [--tool <server> [--library <name> ...]]
         <wheel> [<wheel> ...]
     assert_engine_bundle.py [--backend <flavor>] --platform <runner OS> <bin dir>
-    assert_engine_bundle.py --imports-only <folder> [<folder> ...]
+    assert_engine_bundle.py --imports-only [--allow <dll> ...] <folder> [<folder> ...]
     assert_engine_bundle.py --prune-runtime <folder> [<folder> ...]
 
 ``--imports-only`` runs the import check of a Windows bundle alone, on any folder of
 Windows files. The mistral.rs wheel check uses it on the folder its wheel installs.
+``--allow`` names a DLL that a GPU or NPU driver provides, for the engine that imports it;
+the OpenVINO Model Server pack allows ``ze_loader.dll``.
 
 ``--prune-runtime`` deletes each Visual C++ runtime DLL of a folder that no file of the
 folder imports, read from the same import tables. The Windows packs run it before the build.
@@ -94,6 +96,7 @@ WINDOWS_SYSTEM_DLLS = frozenset(
         "comctl32.dll",
         "comdlg32.dll",
         "crypt32.dll",
+        "d3d11.dll",
         "dbghelp.dll",
         "dxgi.dll",
         "gdi32.dll",
@@ -101,6 +104,9 @@ WINDOWS_SYSTEM_DLLS = frozenset(
         "iphlpapi.dll",
         "kernel32.dll",
         "kernelbase.dll",
+        "mf.dll",
+        "mfplat.dll",
+        "mfreadwrite.dll",
         "msvcrt.dll",
         "ncrypt.dll",
         "normaliz.dll",
@@ -108,6 +114,7 @@ WINDOWS_SYSTEM_DLLS = frozenset(
         "nvcuda.dll",
         "ole32.dll",
         "oleaut32.dll",
+        "opencl.dll",
         "pdh.dll",
         "powrprof.dll",
         "psapi.dll",
@@ -122,7 +129,9 @@ WINDOWS_SYSTEM_DLLS = frozenset(
         "userenv.dll",
         "version.dll",
         "vulkan-1.dll",
+        "winhttp.dll",
         "winmm.dll",
+        "wintrust.dll",
         "wldap32.dll",
         "ws2_32.dll",
     }
@@ -363,9 +372,14 @@ def _pe_imports(data: bytes, file: str) -> list[str]:
         pe.close()
 
 
-def _unbundled_imports(imports: dict[str, list[str]], entries: list[str]) -> dict[str, list[str]]:
-    """Map each file of *imports* to the imported DLLs that neither the bundle nor Windows holds."""
-    bundled = {e.rsplit("/", 1)[-1].lower() for e in entries}
+def _unbundled_imports(
+    imports: dict[str, list[str]], entries: list[str], allowed: frozenset[str] = frozenset()
+) -> dict[str, list[str]]:
+    """Map each file of *imports* to the imported DLLs that neither the bundle nor Windows holds.
+
+    *allowed* names more DLLs that a driver provides, for one engine only.
+    """
+    bundled = {e.rsplit("/", 1)[-1].lower() for e in entries} | allowed
     return {
         file: missing
         for file, names in imports.items()
@@ -381,7 +395,9 @@ def _unbundled_imports(imports: dict[str, list[str]], entries: list[str]) -> dic
     }
 
 
-def _import_problems(bundle: Path, name: str, entries: list[str], kind: str) -> list[str]:
+def _import_problems(
+    bundle: Path, name: str, entries: list[str], kind: str, allowed: frozenset[str] = frozenset()
+) -> list[str]:
     """The problems with a Windows *bundle* importing a DLL it does not carry."""
     imports: dict[str, list[str]] = {}
     archive = None if bundle.is_dir() else zipfile.ZipFile(bundle)
@@ -401,7 +417,7 @@ def _import_problems(bundle: Path, name: str, entries: list[str], kind: str) -> 
     return [
         f"{name}: windows {kind} {file} imports {', '.join(missing)}, which the bundle does not "
         "carry and Windows does not provide (a machine without it cannot start the engine)"
-        for file, missing in _unbundled_imports(imports, entries).items()
+        for file, missing in _unbundled_imports(imports, entries, allowed).items()
     ]
 
 
@@ -569,16 +585,24 @@ def _prune_runtime(folders: list[str]) -> int:
 
 def _imports_only(folders: list[str]) -> int:
     """Check each folder of Windows files for an import that neither it nor Windows holds."""
+    allowed: set[str] = set()
+    while folders[:1] == ["--allow"] and len(folders) > 1:
+        allowed.add(folders[1].lower())
+        folders = folders[2:]
     paths = [Path(f) for f in folders]
     if not paths or not all(p.is_dir() for p in paths):
         print(
-            "usage: assert_engine_bundle.py --imports-only <folder> [<folder> ...]", file=sys.stderr
+            "usage: assert_engine_bundle.py --imports-only [--allow <dll> ...] "
+            "<folder> [<folder> ...]",
+            file=sys.stderr,
         )
         return 2
     problems = [
         problem
         for path in paths
-        for problem in _import_problems(path, str(path), _bin_entries(path), "executable")
+        for problem in _import_problems(
+            path, str(path), _bin_entries(path), "executable", frozenset(allowed)
+        )
     ]
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)

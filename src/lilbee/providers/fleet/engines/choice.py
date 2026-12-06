@@ -506,7 +506,9 @@ def store_tool(pin: Mapping[str, Any], tool: str, host: HostCaps) -> Path | None
         raise ProviderError(str(exc)) from exc
     except BUILD_UNREADABLE:
         return None
-    return next(iter(build.glob(f"*/bin/{tool}*")), None) if build else None
+    if build is None:
+        return None
+    return next((p for p in sorted(build.glob("*/bin/*")) if p.name in (tool, f"{tool}.exe")), None)
 
 
 def release_pins(builds: Sequence[tuple[str, str, str, Path]]) -> set[tuple[str, str, str]]:
