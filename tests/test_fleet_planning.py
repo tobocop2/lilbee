@@ -3173,6 +3173,18 @@ class TestBuildFleetWiring:
         )
         assert result == {0: 2 * _GB}
 
+    def test_reservation_past_the_card_counts_the_engine_margin(self) -> None:
+        # Chat 6.5 GiB plus 1 GiB reserved fits an 8 GiB card, but not with the 1 GiB margin.
+        chat = InstancePlan(WorkerRole.CHAT, (0,))
+        result = planning_mod._reservation_past_the_card(
+            {0: _GB},
+            (chat,),
+            {WorkerRole.CHAT: int(6.5 * _GB)},
+            {0: _GB},
+            {0: 8 * _GB},
+        )
+        assert result == {0: _GB}
+
     def test_reservation_past_the_card_keeps_the_charge_without_a_chat_role(self) -> None:
         after = {0: 2 * _GB}
         assert planning_mod._reservation_past_the_card(after, (), {}, {}, {0: 24 * _GB}) == after

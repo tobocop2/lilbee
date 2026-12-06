@@ -14,7 +14,9 @@ from lilbee.providers.fleet.placement import (
     PeakEstimator,
     Placement,
     _equalized_ratio,
+    _fit_charges,
     _place_spilling,
+    _place_tight,
     _ratios_to_try,
     _split_ratio_candidates,
     _SwapGroup,
@@ -1348,37 +1350,210 @@ class TestAFitMovedChatIsPlacedPastItsCard:
         by_role = {inst.role: inst.devices for inst in plan.instances}
         assert by_role == {WorkerRole.EMBED: (0,), WorkerRole.CHAT: (1,)}
 
+    # A 24 GiB card: the fit may fill 2.4 GiB past the packer's usable share, less its 1 GiB margin.
+    FIT_ROOM_PAST_USABLE = 1.4 * _GB
+    SLACK: ClassVar[dict[int, float]] = {0: 1.4 * _GB, 1: 1.4 * _GB}
+
     def test_a_chat_that_fits_a_card_is_charged_its_footprint_not_the_whole_card(self) -> None:
         remaining = {0: 20.0 * _GB, 1: 5.0 * _GB}
-        placed = _place_spilling(self._chat(8 * _GB, engine_fits=True), remaining)
+        placed = _place_spilling(self._chat(8 * _GB, engine_fits=True), remaining, self.SLACK)
 
         assert placed is not None
         assert placed.charges == {0: float(8 * _GB)}
         assert remaining == {0: 12.0 * _GB, 1: 5.0 * _GB}
 
-    def test_a_chat_past_the_roomiest_card_takes_the_room_that_card_has(self) -> None:
+    def test_a_chat_past_the_roomiest_card_is_charged_the_bytes_the_fit_places(self) -> None:
         remaining = {0: 6.0 * _GB, 1: 9.0 * _GB}
-        placed = _place_spilling(self._chat(self.SEVENTY_B, engine_fits=True), remaining)
+        placed = _place_spilling(
+            self._chat(self.SEVENTY_B, engine_fits=True), remaining, self.SLACK
+        )
 
         assert placed is not None
         assert placed.plan.devices == (1,)
-        assert placed.charges == {1: 9.0 * _GB}
-        assert remaining == {0: 6.0 * _GB, 1: 0.0}
+        assert placed.charges == {1: pytest.approx(9.0 * _GB + self.FIT_ROOM_PAST_USABLE)}
+        assert remaining == {0: 6.0 * _GB, 1: pytest.approx(-self.FIT_ROOM_PAST_USABLE)}
 
-    def test_a_card_with_no_room_left_places_nothing(self) -> None:
-        remaining = {0: 0.0}
+    def test_a_chat_between_the_usable_room_and_the_fit_room_is_charged_in_full(self) -> None:
+        remaining = {0: 9.0 * _GB}
+        placed = _place_spilling(self._chat(10 * _GB, engine_fits=True), remaining, self.SLACK)
 
-        assert _place_spilling(self._chat(self.SEVENTY_B, engine_fits=True), remaining) is None
-        assert remaining == {0: 0.0}
+        assert placed is not None
+        assert placed.charges == {0: float(10 * _GB)}
 
-    def test_the_non_refusing_plan_still_places_the_chat_tight(self) -> None:
+    def test_a_small_card_charges_less_than_its_room_because_the_fit_keeps_its_margin(self) -> None:
+        remaining = {0: 5.0 * _GB}
+        placed = _place_spilling(
+            self._chat(self.SEVENTY_B, engine_fits=True), remaining, {0: -0.2 * _GB}
+        )
+
+        assert placed is not None
+        assert placed.charges == {0: pytest.approx(4.8 * _GB)}
+
+    def test_a_card_the_fit_leaves_no_room_places_nothing(self) -> None:
+        remaining = {0: -self.FIT_ROOM_PAST_USABLE}
+
+        assert (
+            _place_spilling(self._chat(self.SEVENTY_B, engine_fits=True), remaining, self.SLACK)
+            is None
+        )
+        assert remaining == {0: -self.FIT_ROOM_PAST_USABLE}
+
+    def test_a_spilled_chat_on_a_real_card_reports_no_negative_room(self) -> None:
+        plan = plan_placement(
+            [self._chat(22 * _GB, engine_fits=True)],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == ()
+        assert plan.room_left == {0: 0.0}
+
+    def test_a_spilled_chat_on_an_8_gib_card_leaves_the_room_the_fit_does_not_fill(self) -> None:
+        # The fit fills 7 GiB of the 8 GiB card; the packer's share is 7.2 GiB.
+        plan = plan_placement(
+            [self._chat(self.SEVENTY_B, engine_fits=True)],
+            [(0, 8 * _GB)],
+            estimate_peak=_never,
+            refuse_oversize=True,
+        )
+
+        assert plan.unplaceable_roles == ()
+        assert plan.room_left == {0: pytest.approx(0.2 * _GB)}
+
+    def test_the_non_refusing_plan_charges_the_tight_chat_what_the_fit_places(self) -> None:
         plan = plan_placement(
             [self._chat(self.SEVENTY_B, engine_fits=True)],
             [(0, 24 * _GB)],
             estimate_peak=_never,
         )
 
-        assert plan.tight_roles == {WorkerRole.CHAT: ceil(self.SEVENTY_B - 24 * _GB * 0.9)}
+        assert plan.tight_roles == {WorkerRole.CHAT: pytest.approx(21 * _GB, abs=2)}
+
+    def test_the_non_refusing_plan_charges_a_tight_chat_on_two_cards_the_fit_room_of_each(
+        self,
+    ) -> None:
+        chat = self._chat(100 * _GB, engine_fits=True)
+        plan = plan_placement(
+            [chat],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=_even(chat),
+        )
+
+        assert plan.tight_roles == {WorkerRole.CHAT: pytest.approx(54 * _GB, abs=2)}
+
+    def test_a_chat_the_fit_places_whole_is_placed_and_not_tight(self) -> None:
+        plan = plan_placement(
+            [self._chat(22 * _GB, engine_fits=True)],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+        )
+
+        assert plan.instances == (InstancePlan(WorkerRole.CHAT, (0,)),)
+        assert plan.tight_roles == {}
+
+    def test_a_chat_the_fit_places_whole_shares_a_class_with_the_rerank_it_runs_with(self) -> None:
+        # Rerank 4 and vision 6 share a swap group. The 10 GiB chat takes the group's
+        # room, and the fit places all of it, so the merge joins it to rerank's class.
+        swap = _SwapGroup()
+        remaining = {0: 20.0 * _GB}
+        swap.form(
+            {WorkerRole.RERANK: {0: 4.0 * _GB}, WorkerRole.VISION: {0: 6.0 * _GB}},
+            WorkerRole.VISION,
+            remaining,
+        )
+
+        _placed, shortfall = _place_tight(
+            self._chat(10 * _GB, engine_fits=True), remaining, {}, swap, {0: 1.4 * _GB}
+        )
+        swap.merge(remaining)
+
+        assert shortfall is None
+        assert WorkerRole.CHAT not in swap.tight
+        assert swap.classes == (_CHAT_RERANK, _VISION)
+
+    def test_the_same_chat_without_an_engine_fit_is_still_tight(self) -> None:
+        plan = plan_placement(
+            [self._chat(22 * _GB, engine_fits=False)],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+        )
+
+        assert plan.tight_roles == {WorkerRole.CHAT: pytest.approx(0.4 * _GB, abs=2)}
+
+    def test_a_tight_card_with_less_room_than_the_fit_margin_is_charged_nothing(self) -> None:
+        # Card 1 has 0.5 GiB left and the fit keeps 1 GiB free there: it takes no layer.
+        remaining = {0: 10.0 * _GB, 1: 0.5 * _GB}
+        slack = {0: 1.4 * _GB, 1: -1.0 * _GB}
+        placed, shortfall = _place_tight(
+            self._chat(100 * _GB, engine_fits=True), remaining, {}, _SwapGroup(), slack
+        )
+
+        assert placed.charges == {0: pytest.approx(11.4 * _GB), 1: 0.0}
+        assert remaining[1] == 0.5 * _GB
+        assert shortfall == pytest.approx(88.6 * _GB, abs=2)
+
+    def test_the_fit_fills_cards_in_turn_and_carries_the_rest_to_the_next(self) -> None:
+        # 30 GiB over two 24 GiB cards: the first takes 24, the second takes the 6 left.
+        charges = _fit_charges(30 * _GB, (0, 1), {0: 24.0 * _GB, 1: 24.0 * _GB}, {0: 0.0, 1: 0.0})
+
+        assert charges == {0: 24.0 * _GB, 1: 6.0 * _GB}
+
+    def test_a_fit_placed_tight_chat_leaves_the_rest_of_its_card_unclaimed(self) -> None:
+        remaining = {0: 12.0 * _GB}
+        placed, shortfall = _place_tight(
+            self._chat(10 * _GB, engine_fits=True), remaining, {}, _SwapGroup(), {0: 1.4 * _GB}
+        )
+
+        assert placed.charges == {0: 10.0 * _GB}
+        assert remaining == {0: 2.0 * _GB}
+        assert shortfall is None
+
+    def test_a_tight_chat_with_no_engine_fit_drains_every_card_it_takes(self) -> None:
+        remaining = {0: 10.0 * _GB, 1: 5.0 * _GB}
+        swap = _SwapGroup()
+        placed, shortfall = _place_tight(
+            self._chat(24 * _GB, engine_fits=False), remaining, {}, swap, {0: 0.0, 1: 0.0}
+        )
+
+        assert placed.charges == {0: 10.0 * _GB, 1: 5.0 * _GB}
+        assert remaining == {0: 0.0, 1: 0.0}
+        assert shortfall == 9 * _GB
+        assert swap.tight == {WorkerRole.CHAT}
+
+    def test_a_short_fit_chat_is_tight_and_leaves_the_swap_classes(self) -> None:
+        swap = _SwapGroup()
+        _placed, shortfall = _place_tight(
+            self._chat(100 * _GB, engine_fits=True), {0: 10.0 * _GB}, {}, swap, {0: 1.4 * _GB}
+        )
+
+        assert shortfall == pytest.approx(88.6 * _GB, abs=2)
+        assert swap.tight == {WorkerRole.CHAT}
+
+    @pytest.mark.parametrize(
+        ("missing_bytes", "shortfall"),
+        [(1.0, None), (2.0, 2)],
+    )
+    def test_a_fit_chat_one_byte_short_is_whole_and_two_bytes_short_is_tight(
+        self, missing_bytes: float, shortfall: int | None
+    ) -> None:
+        # The fit places the footprint less *missing_bytes*; one byte is the rounding slack.
+        slack = {0: 1.0 * _GB - missing_bytes}
+        _placed, got = _place_tight(
+            self._chat(10 * _GB, engine_fits=True), {0: 9.0 * _GB}, {}, _SwapGroup(), slack
+        )
+
+        assert got == shortfall
+
+    def test_a_spill_of_a_fraction_of_a_byte_is_still_placed(self) -> None:
+        remaining = {0: 10.0 * _GB}
+        placed = _place_spilling(
+            self._chat(5 * _GB, engine_fits=True), remaining, {0: 0.5 - 10.0 * _GB}
+        )
+
+        assert placed is not None
+        assert placed.charges == {0: 0.5}
+        assert remaining == {0: 10.0 * _GB - 0.5}
 
 
 class TestTheRefusingPackerReportsTheRoomItLeft:

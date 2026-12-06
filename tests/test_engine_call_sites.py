@@ -25,7 +25,7 @@ from lilbee.data.ingest import adaptive
 from lilbee.providers import engine_params
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import ctx as fleet_ctx
-from lilbee.providers.fleet import planning, replicas
+from lilbee.providers.fleet import placement, planning, replicas
 from lilbee.providers.fleet import provider as provider_module
 from lilbee.providers.fleet.adapters import LLAMA_SPEC_VALUES
 from lilbee.providers.fleet.client import LlamaServerClient
@@ -914,6 +914,21 @@ class TestEngineCapabilities:
         assert not planning._chat_fit_target_mib(
             spy.binary(), card, {}, engine=_NoFitSpy(spy._binary)
         )
+
+    def test_the_launch_fit_target_with_no_reserve_is_the_margin_placement_uses(
+        self, spy: SpyEngine
+    ) -> None:
+        launch_target = planning._chat_fit_target_mib(spy.binary(), (SPY_DEVICE,), {}, engine=spy)
+
+        assert launch_target == (placement._FIT_MARGIN_BYTES // (1 << 20),)
+        assert launch_target == (1024,)
+
+    def test_the_launch_fit_target_adds_the_reserve_in_whole_mib(self, spy: SpyEngine) -> None:
+        reserved = {SPY_DEVICE.index: (2 << 30) + 1}
+
+        target = planning._chat_fit_target_mib(spy.binary(), (SPY_DEVICE,), reserved, engine=spy)
+
+        assert target == (1024 + 2048 + 1,)
 
     def test_chat_offload_fit_follows_the_engine(
         self, spy: SpyEngine, model_file: Path, monkeypatch: pytest.MonkeyPatch

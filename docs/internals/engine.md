@@ -387,7 +387,9 @@ kept or must be corrected.
   backend, or takes neither the visible-devices variable nor device names), the role
   is larger than the largest card and no split holds it, or no card has room beside
   the other roles. A chat whose engine fit moves layers off the card is not refused for
-  size: it takes the card with the most room left, and the plan charges it that room.
+  size: it takes the card with the most room left, and the plan charges it the bytes the
+  fit places there, which are the card's free memory less the fit target. The tight
+  placement of the same chat in a plan with one engine charges the same bytes.
   If small roles spread over the cards block a large one, a second
   pass places the largest role first, and it wins only when it refuses a strict
   subset of the roles. The warning names the engine and the cause. A plan with

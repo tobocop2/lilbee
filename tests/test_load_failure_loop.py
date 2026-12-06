@@ -68,7 +68,8 @@ class TestATightRolePlacesAcrossCardsNotOntoOne:
         from lilbee.providers.fleet.placement import _place_tight, _SwapGroup
 
         remaining = {0: 10.0 * _GB, 1: 9.0 * _GB, 2: 8.0 * _GB}
-        placed, shortfall = _place_tight(_oversize(24 * _GB), remaining, {}, _SwapGroup())
+        flat = dict.fromkeys(remaining, 0.0)
+        placed, shortfall = _place_tight(_oversize(24 * _GB), remaining, {}, _SwapGroup(), flat)
         assert placed.plan.devices == (0, 1, 2)
         assert shortfall <= 0  # across the three it fits; on any one of them it does not
 
@@ -76,7 +77,8 @@ class TestATightRolePlacesAcrossCardsNotOntoOne:
         from lilbee.providers.fleet.placement import _place_tight, _SwapGroup
 
         remaining = {0: 10.0 * _GB, 1: 9.0 * _GB}
-        placed, shortfall = _place_tight(_oversize(40 * _GB), remaining, {}, _SwapGroup())
+        flat = dict.fromkeys(remaining, 0.0)
+        placed, shortfall = _place_tight(_oversize(40 * _GB), remaining, {}, _SwapGroup(), flat)
         assert placed.plan.devices == (0, 1)
         assert shortfall == 21 * _GB
 
@@ -84,7 +86,8 @@ class TestATightRolePlacesAcrossCardsNotOntoOne:
         from lilbee.providers.fleet.placement import _place_tight, _SwapGroup
 
         remaining = {0: 30.0 * _GB, 1: 9.0 * _GB}
-        placed, _shortfall = _place_tight(_oversize(24 * _GB), remaining, {}, _SwapGroup())
+        flat = dict.fromkeys(remaining, 0.0)
+        placed, _shortfall = _place_tight(_oversize(24 * _GB), remaining, {}, _SwapGroup(), flat)
         assert placed.plan.devices == (0,)
 
 
