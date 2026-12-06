@@ -11075,13 +11075,10 @@ class TestAskedRoles:
             p._require_clients(WorkerRole.EMBED)
         assert asked == [(WorkerRole.EMBED,), (WorkerRole.EMBED,)]
 
-    def test_a_live_embed_only_fleet_does_not_serve_a_peer_that_wants_every_role(
+    def test_a_live_embed_only_fleet_covers_part_of_a_peer_that_wants_every_role(
         self, monkeypatch, tmp_path: Path
     ) -> None:
-        """Pins a known limit: a peer binds a live fleet only when it covers every wanted pair.
-
-        An embed-only fleet leaves a peer that also wants chat to build elsewhere.
-        """
+        """The whole-dir bind leaves a partial cover alone; the cover names what is missing."""
         embed_pair = (WorkerRole.EMBED, "model-embed")
         chat_pair = (WorkerRole.CHAT, "model-chat")
         launch = _fake_launch(WorkerRole.EMBED)
@@ -11091,6 +11088,11 @@ class TestAskedRoles:
         demand = prov_mod._EngineDemand({embed_pair, chat_pair}, 0, {}, {})
         p = FleetProvider()
         states: Any = {SwapGroup.EMBED: SimpleNamespace(pid=1)}
+        found = prov_mod._live_cover(states, "pin", demand)
+        assert found is not None
+        candidates, covered = found
+        assert [candidate.group for candidate in candidates] == [SwapGroup.EMBED]
+        assert demand.pairs - covered == {chat_pair}
         assert p._bind_all_in_dir(tmp_path, states, "pin", demand) is False
         assert p._swaps == {}
 

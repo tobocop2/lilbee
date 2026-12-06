@@ -590,6 +590,55 @@ def _bindable_group(
     return (state, launches, pairs) if pairs else None
 
 
+class _Candidate(NamedTuple):
+    """A live group this process can bind: its record, launches and the demanded pairs it serves."""
+
+    group: SwapGroup
+    state: SwapState
+    launches: list[InstanceLaunch]
+    pairs: set[tuple[WorkerRole, str]]
+
+
+class _PlannedFleet(NamedTuple):
+    """A plan with the origin it is stamped with and the engines it was sized for."""
+
+    plan: planning.FleetPlan
+    origin: PlanOrigin
+    engines: Mapping[WorkerRole, EngineAdapter]
+
+
+def _live_cover(
+    states: dict[SwapGroup, SwapState], pin: str, demand: _EngineDemand
+) -> tuple[list[_Candidate], set[tuple[WorkerRole, str]]] | None:
+    """The bindable live groups and the demanded pairs they cover; ``None`` when one is too small.
+
+    A live chat window or vision slot count below the demand makes the group unusable.
+    """
+    candidates: list[_Candidate] = []
+    covered: set[tuple[WorkerRole, str]] = set()
+    for group, state in states.items():
+        found = _bindable_group(state, pin, demand)
+        if found is None:
+            continue
+        bindable, launches, pairs = found
+        if not chat_ctx_covers(launches, demand.chat_ctx) or not vision_slots_cover(
+            launches, demand.vision_slots
+        ):
+            return None
+        candidates.append(_Candidate(group, bindable, launches, pairs))
+        covered |= pairs
+    return candidates, covered
+
+
+def _serves_a_role_of(states: dict[SwapGroup, SwapState], roles: Collection[WorkerRole]) -> bool:
+    """Whether any live group in *states* serves one of *roles*, whatever its model."""
+    return any(
+        launch.role in roles
+        for state in states.values()
+        for launch in decoded_launches(state) or ()
+    )
+
+
 def _adopted_engines(
     launches: Iterable[InstanceLaunch],
     book: Callable[[], Mapping[WorkerRole, EngineAdapter]],
@@ -611,13 +660,15 @@ def _adopted_engines(
 
 
 def _log_adopted_launches(
-    candidates: list[tuple[SwapGroup, SwapState, list[InstanceLaunch]]],
+    candidates: list[_Candidate],
     book: Callable[[], Mapping[WorkerRole, EngineAdapter]],
 ) -> None:
     """Name the engine every bound instance now runs on, and the pid that owns it."""
-    for _group, state, launches in candidates:
+    for candidate in candidates:
         planning.log_role_launches(
-            launches, engines=_adopted_engines(launches, book), owner_pid=state.pid
+            candidate.launches,
+            engines=_adopted_engines(candidate.launches, book),
+            owner_pid=candidate.state.pid,
         )
 
 
@@ -1966,10 +2017,11 @@ class FleetProvider:
 
         Machine slot first. An incumbent is replaced in place only when no live
         user holds it, and a matching fleet in the private dir is bound before
-        any build in a free slot. An engine with a live user that this process cannot bind
-        sends the build to the config root's private overflow dir. Per-dir the
-        step is all-or-nothing: every configured (role, model) pair bound, or
-        built fresh. Runs under the cross-process build lock, so two starts
+        any build in a free slot. A live engine that serves part of the demand is
+        extended in place: its groups are bound and the missing roles start beside
+        them. A live engine that conflicts with the demand sends the build to the
+        config root's private overflow dir. A dir with no live user is bound whole
+        or built fresh. Runs under the cross-process build lock, so two starts
         never both build and stop-if-last never races an arrival.
         """
         pin = engine_pin()
@@ -2067,10 +2119,11 @@ class FleetProvider:
         is decided by kernel-refcounted membership, not the proxy HTTP probe: an
         engine with a live user is never reaped or stopped, so a transient probe
         failure (fd exhaustion, host thrash) cannot kill a busy engine. Replace in
-        place only when no live user holds it. An engine with a live user that this
-        process cannot bind is never evicted or stacked on: on the machine slot it
-        returns ``None`` (overflow), and in the overflow dir it serves nothing rather
-        than duplicate weights beside it. Before building, any recorded engine is
+        place only when no live user holds it. An engine with a live user that serves
+        part of the demand is extended with the missing roles. An engine with a live
+        user that conflicts with the demand is never evicted or stacked on: on the
+        machine slot it returns ``None`` (overflow), and in the overflow dir it serves
+        nothing rather than duplicate weights beside it. Before building, any recorded engine is
         cleared -- keyed on the state file, not the probe -- so an unprobeable
         incumbent is stopped rather than double-built beside. The stop is gated on
         ``_can_build_engine`` so a process that can serve nothing never destroys a
@@ -2088,7 +2141,7 @@ class FleetProvider:
             if in_use:
                 if may_wait and _owner_owes_the_file(states):
                     return _SlotOwed(states)
-                return self._refuse_live_engine(engine_dir, overflow_dir, states)
+                return self._serve_beside_live(engine_dir, overflow_dir, pin, demand, states)
             if overflow_dir is not None:
                 # Lock order: the slot's build lock, then the private dir's. No
                 # path takes the slot's build lock while it holds a private one.
@@ -2206,47 +2259,157 @@ class FleetProvider:
         Binding never touches groups serving models outside the demand; the dir
         matches only when healthy, contract-equal groups cover every wanted pair and
         the served chat window covers the demanded per-slot ctx. (Whether an
-        unmatched dir's engine is then replaced or overflowed around is the
+        unmatched dir's engine is then replaced, extended or overflowed around is the
         ladder's call, based on live users.)
         """
-        wanted = demand.pairs
-        candidates: list[tuple[SwapGroup, SwapState, list[InstanceLaunch]]] = []
-        covered: set[tuple[WorkerRole, str]] = set()
-        for group, state in states.items():
-            found = _bindable_group(state, pin, demand)
-            if found is None:
-                continue
-            bindable, launches, pairs = found
-            if not chat_ctx_covers(launches, demand.chat_ctx) or not vision_slots_cover(
-                launches, demand.vision_slots
-            ):
-                # The live chat window or vision slots are below this process's need.
-                return False
-            candidates.append((group, bindable, launches))
-            covered |= pairs
-        if covered != wanted:
+        found = _live_cover(states, pin, demand)
+        if found is None or found[1] != demand.pairs:
             return False
+        bound = self._bind_candidates(engine_dir, found[0])
+        if bound is None:
+            return False
+        self._adopt_bound(engine_dir, bound, found[0])
+        return True
+
+    def _bind_candidates(
+        self, engine_dir: Path, candidates: list[_Candidate]
+    ) -> dict[SwapGroup, tuple[SwapManager, list[InstanceLaunch]]] | None:
+        """Bind each of *candidates* without adopting it; ``None`` leaves nothing bound."""
         bound: dict[SwapGroup, tuple[SwapManager, list[InstanceLaunch]]] = {}
-        for group, state, launches in candidates:
-            swap = SwapManager(engine_dir, group)
-            if not swap.bind(state):
+        for candidate in candidates:
+            swap = SwapManager(engine_dir, candidate.group)
+            if not swap.bind(candidate.state):
                 for prior, _launches in bound.values():
                     prior.shutdown()
-                return False
-            bound[group] = (swap, launches)
+                return None
+            bound[candidate.group] = (swap, candidate.launches)
+        return bound
+
+    def _adopt_bound(
+        self,
+        engine_dir: Path,
+        bound: dict[SwapGroup, tuple[SwapManager, list[InstanceLaunch]]],
+        candidates: list[_Candidate],
+    ) -> None:
+        """Serve the bound groups of *engine_dir* from this process."""
         with self._lock:
             for group, (swap, launches) in bound.items():
                 self._adopt_group(group, swap, launches)
                 self._set_group_dir(group, engine_dir)
         log.info("Bound to the running engine at %s", engine_dir)
         _log_adopted_launches(candidates, self._engines)
+
+    def _bind_live_peer(
+        self, engine_dir: Path, group: SwapGroup, launches: list[InstanceLaunch]
+    ) -> bool:
+        """Bind a peer's live *group* in *engine_dir* when it serves all of *launches*.
+
+        Caller holds the dir's build lock. A late role of this process joins the group
+        a peer started, so the dir never holds two groups of one name.
+        """
+        state = _healthy_states(engine_dir, in_use=True).get(group)
+        if state is None:
+            return False
+        pairs = {(launch.role, launch.model) for launch in launches}
+        demand = _EngineDemand(
+            pairs, 0, {}, {}, settings={launch.role: launch.settings for launch in launches}
+        )
+        found = _bindable_group(state, engine_pin(), demand)
+        if found is None or found[2] != pairs:
+            return False
+        candidate = _Candidate(group, *found)
+        bound = self._bind_candidates(engine_dir, [candidate])
+        if bound is None:
+            return False
+        self._adopt_bound(engine_dir, bound, [candidate])
+        return True
+
+    def _serve_beside_live(
+        self,
+        engine_dir: Path,
+        overflow_dir: Path | None,
+        pin: str,
+        demand: _EngineDemand,
+        states: dict[SwapGroup, SwapState],
+    ) -> bool | None:
+        """Serve the demand beside a live user's engine: extend it, else refuse or overflow."""
+        extended = self._extend_live_fleet(engine_dir, pin, demand, states)
+        if extended is not None:
+            return extended
+        return self._refuse_live_engine(engine_dir, overflow_dir, states)
+
+    def _extend_live_fleet(
+        self,
+        engine_dir: Path,
+        pin: str,
+        demand: _EngineDemand,
+        states: dict[SwapGroup, SwapState],
+    ) -> bool | None:
+        """Bind the live groups that serve part of the demand and start the roles none serves.
+
+        Caller holds the dir's build lock and a live user holds the dir. ``None`` when
+        the live groups conflict with the demand (another model or setting for a
+        needed role, a group name already live, a window below the need): the caller
+        overflows. ``False`` when a missing role does not fit beside the live groups.
+        The missing roles are planned alone, against the memory as read now, so the
+        resident groups are charged once.
+        """
+        found = _live_cover(states, pin, demand)
+        if found is None or not found[0]:
+            return None
+        candidates, covered = found
+        missing = {role for role, _model in demand.pairs - covered}
+        if not missing or _serves_a_role_of(states, missing):
+            return None
+        try:
+            planned = self._plan_fleet(missing)
+            if planned is None or missing - {launch.role for launch in planned.plan.launches}:
+                self._engine_refusal = _ENGINES_IN_USE_MESSAGE
+                return False
+            if _launches_by_group(planned.plan).keys() & states.keys():
+                return None
+            return self._start_beside_live(engine_dir, candidates, planned)
+        finally:
+            # The snapshot holds the resident groups' memory as used, and a later plan
+            # of every role would charge them a second time.
+            planning.clear_plan_probe()
+
+    def _start_beside_live(
+        self, engine_dir: Path, candidates: list[_Candidate], planned: _PlannedFleet
+    ) -> bool | None:
+        """Start *planned*'s groups in *engine_dir* and bind *candidates* beside them.
+
+        ``None`` when a live group no longer answers a bind. A start that fails
+        leaves the live groups as they were and raises.
+        """
+        use = self._hold_and_use(engine_dir)
+        try:
+            bound = self._bind_candidates(engine_dir, candidates)
+            if bound is None:
+                return None
+            live = [launch for candidate in candidates for launch in candidate.launches]
+            try:
+                started = self._spawn_planned(engine_dir, planned, live=live)
+            except BaseException:
+                for swap, _launches in bound.values():
+                    swap.shutdown()
+                raise
+            if not started:
+                for swap, _launches in bound.values():
+                    swap.shutdown()
+                return False
+            self._adopt_bound(engine_dir, bound, candidates)
+            self._hold_membership(engine_dir)
+        finally:
+            use.end()
+        _watch_bound_engine(engine_dir)
         return True
 
     def _reload_dir(self) -> Path:
         """The engine dir a reload rebuilds into: where our groups already live.
 
-        All this provider's groups share one dir by construction (the ladder is
-        all-or-nothing per dir); an empty provider rebuilds into the machine slot.
+        All this provider's groups share one dir by construction (the ladder serves
+        one dir); an empty provider rebuilds into the machine slot.
         """
         with self._lock:
             dirs = set(self._group_dirs.values())
@@ -2375,41 +2538,54 @@ class FleetProvider:
         Caller holds the build lock. False when the engine binary is missing or
         nothing is installed/configured, so the provider serves nothing.
         """
+        planned = self._plan_fleet(self._asked())
+        # No plan (no engine binary) keeps the demand-time record from
+        # _acquire_engine instead of wiping it.
+        if planned is not None:
+            self._skipped_not_installed = dict(planned.plan.skipped_not_installed)
+            self._refused_roles = dict(planned.plan.refused_roles)
+        if planned is None or not planned.plan.launches:
+            # No engine binary, or no installed/configured model: serve nothing.
+            return False
+        return self._spawn_planned(data_dir, planned)
+
+    def _plan_fleet(self, roles: Collection[WorkerRole]) -> _PlannedFleet | None:
+        """Plan *roles* against a fresh snapshot of the box; ``None`` without an engine binary.
+
+        The snapshot is what every later reload sizes against. Capturing resolves the
+        engine binary, and a binary-less host serves nothing instead of raising. Any
+        other planning failure (a wedged GPU probe, an unusable CUDA runtime) raises,
+        so the warm tracker and the caller report the real reason (#540).
+        """
         try:
-            # Snapshot the clean box; this plan and every later reload size
-            # ctx, slots, and budgets against it (a live probe under a loaded
-            # fleet would report our own residency as unavailable). Inside the
-            # try: capturing resolves the engine binary, and a binary-less
-            # host must serve nothing, not raise. Every other planning failure
-            # (a wedged GPU probe, an unusable CUDA runtime) propagates so the
-            # warm tracker and the caller report the real reason instead of a
-            # silent never-ready fleet.
             origin = self._stamp_origin()
             engines = self._engines()
             planning.capture_plan_probe(engines)
-            plan = planning.plan_all_launches(engines=engines, roles=self._asked())
+            plan = planning.plan_all_launches(engines=engines, roles=roles)
         except ProviderError as exc:
-            # Only a genuinely-missing engine binary keeps the quiet no-fleet path;
-            # any other planning failure (a wedged GPU probe, an unusable CUDA
-            # runtime) must surface to the warm tracker and on-demand callers
-            # rather than silently serving nothing (#540).
             if exc.kind is not ProviderErrorKind.NOT_FOUND:
                 raise
             log.debug("Engine binary unavailable; no swap started")
-            plan = None
-        # plan None (no engine binary) keeps the demand-time record from
-        # _acquire_engine instead of wiping it.
-        if plan is not None:
-            self._skipped_not_installed = dict(plan.skipped_not_installed)
-            self._refused_roles = dict(plan.refused_roles)
-        if plan is None or not plan.launches:
-            # No engine binary, or no installed/configured model: serve nothing.
-            return False
+            return None
+        return _PlannedFleet(plan, origin, engines)
+
+    def _spawn_planned(
+        self,
+        data_dir: Path,
+        planned: _PlannedFleet,
+        *,
+        live: Sequence[InstanceLaunch] = (),
+    ) -> bool:
+        """Start one swap per group of *planned* in *data_dir*; *live* load beside them.
+
+        False when a shutdown ran while the start planned. A group that fails to start
+        stops the groups this call started, and the failure raises.
+        """
         with self._lock:
             if self._shut_down:
                 # A shutdown ran while this start planned: spawn nothing for it.
                 return False
-        by_group = _launches_by_group(plan)
+        by_group = _launches_by_group(planned.plan)
         started: dict[SwapGroup, SwapManager] = {}
         try:
             lifetime = _engine_lifetime(data_dir)
@@ -2420,11 +2596,11 @@ class FleetProvider:
                 swap = SwapManager(data_dir, group)
                 swap.start(
                     list(group_launches),
-                    engines=engines,
+                    engines=planned.engines,
                     ttl_seconds=ttl_seconds,
                     lifetime=lifetime,
-                    origin=origin,
-                    peers=_peer_launches(by_group, group),
+                    origin=planned.origin,
+                    peers=[*_peer_launches(by_group, group), *live],
                 )
                 started[group] = swap
         except BaseException:
@@ -4226,27 +4402,21 @@ class FleetProvider:
                                 # A shutdown during the drain: a server started now has no owner.
                                 return []
                         group_launches = list(new[group])
-                        swap = SwapManager(reload_dir, group)
-                        lifetime = _engine_lifetime(reload_dir)
                         try:
-                            swap.start(
-                                group_launches,
-                                engines=engines,
-                                ttl_seconds=_warm_ttl_seconds(
-                                    lifetime,
+                            if group in running or not self._bind_live_peer(
+                                reload_dir, group, group_launches
+                            ):
+                                self._start_reloaded_group(
                                     reload_dir,
-                                    hold_warm_for_session=self._hold_warm_for_session,
-                                ),
-                                lifetime=lifetime,
-                                origin=origin,
-                                peers=_peer_launches(new, group),
-                            )
+                                    group,
+                                    group_launches,
+                                    engines=engines,
+                                    origin=origin,
+                                    peers=_peer_launches(new, group),
+                                )
                         except Exception as exc:
                             self._record_failed_starts(to_start[index:], new, exc)
                             raise
-                        with self._lock:
-                            self._adopt_group(group, swap, group_launches)
-                            self._set_group_dir(group, reload_dir)
                         restarted.extend(_by_role(group_launches))
                     self._restamp_kept(running - changed, origin)
                     return restarted
@@ -4296,6 +4466,35 @@ class FleetProvider:
                 use.end()
             raise
         return stopped
+
+    def _start_reloaded_group(
+        self,
+        reload_dir: Path,
+        group: SwapGroup,
+        launches: list[InstanceLaunch],
+        *,
+        engines: Mapping[WorkerRole, EngineAdapter],
+        origin: PlanOrigin,
+        peers: list[InstanceLaunch],
+    ) -> None:
+        """Start *group* in *reload_dir* with its own server and adopt it."""
+        swap = SwapManager(reload_dir, group)
+        lifetime = _engine_lifetime(reload_dir)
+        swap.start(
+            launches,
+            engines=engines,
+            ttl_seconds=_warm_ttl_seconds(
+                lifetime,
+                reload_dir,
+                hold_warm_for_session=self._hold_warm_for_session,
+            ),
+            lifetime=lifetime,
+            origin=origin,
+            peers=peers,
+        )
+        with self._lock:
+            self._adopt_group(group, swap, launches)
+            self._set_group_dir(group, reload_dir)
 
     def _record_failed_starts(
         self,
