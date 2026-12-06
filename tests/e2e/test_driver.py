@@ -438,7 +438,7 @@ def test_provision_installs_the_engines_and_pulls_the_models_of_a_cell(tmp_path:
     scenario = _cell_of("linux-cpu:tei:cpu:embed")
     install = fake_install(tmp_path, scenario)
     driver.provision(scenario, install, tmp_path / "cell")
-    state = json.loads((tmp_path / "cell" / "provision-data" / "fake-state.json").read_text())
+    state = json.loads((tmp_path / "cell" / "provision-data" / "fake-state.json").read_text(encoding="utf-8"))
     assert sorted(state["pulled"]) == [
         "Qwen/Qwen3-1.7B-GGUF",
         "Qwen/Qwen3-Embedding-0.6B#safetensors",

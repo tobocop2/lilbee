@@ -633,18 +633,18 @@ def provision(scenario: Scenario, install: Install, folder: Path) -> None:
     for engine in plan.engines:
         argv = ("--json", "engine", "install", engine)
         done = cli.run(argv, json_output=True, timeout=INSTALL_TIMEOUT)
-        if done.returncode == 0:
+        if done.rc == 0:
             continue
         refused = isinstance(done.parsed, dict) and done.parsed.get("code") == str(
             SseErrorCode.ENGINE_INSTALL_REFUSED
         )
         if refused:
             raise CellSkipped(str(done.parsed.get("error", "")))
-        raise StepFailure(f"engine install {engine}: rc is {done.returncode}: {done.stderr[-300:]}")
+        raise StepFailure(f"engine install {engine}: rc is {done.rc}: {done.stderr[-300:]}")
     for model in plan.models:
         done = cli.run(("--json", "model", "pull", model), timeout=PULL_TIMEOUT)
-        if done.returncode != 0:
-            raise StepFailure(f"model pull {model}: rc is {done.returncode}: {done.stderr[-300:]}")
+        if done.rc != 0:
+            raise StepFailure(f"model pull {model}: rc is {done.rc}: {done.stderr[-300:]}")
 
 
 def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, corpus: Path) -> None:
