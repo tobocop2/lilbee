@@ -259,6 +259,17 @@ def _executable_package_data(script: str, files: set[str]) -> set[str]:
     return {name for name in files if any(name.startswith(f"{folder}/") for folder in folders)}
 
 
+def test_the_executable_ships_the_probe_file_that_hermes_runs_by_path() -> None:
+    from lilbee.cli.launchers import hermes_mcp
+
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+    source = hermes_mcp._PROBE.relative_to(_ROOT).as_posix()
+    shipped = source.removeprefix("src/")
+
+    assert hermes_mcp._PROBE.is_file()
+    assert f"--include-data-files={source}={shipped}" in _nuitka_flags(script)
+
+
 @pytest.mark.no_mutation_copy
 def test_the_executable_ships_every_data_file_the_wheel_ships() -> None:
     script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")

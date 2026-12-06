@@ -26,7 +26,7 @@ def mcp_requirements() -> list[str]:
     """The requirements that hermes's metadata pins for its ``mcp`` extra, or an empty list."""
     try:
         requirements = importlib.metadata.requires("hermes-agent") or []
-    except importlib.metadata.PackageNotFoundError:
+    except (importlib.metadata.PackageNotFoundError, UnicodeDecodeError):
         return []
     pinned = []
     for requirement in requirements:
