@@ -66,20 +66,29 @@ class Injector:
         self.target = target
         self.count = 0
         self.site: tuple[str, int, str] | None = None
+        self.previous: dict[int, str] = {}
+        self.covered: Counter[str] = Counter()
 
     def global_trace(self, frame: types.FrameType, event: str, arg: object):  # type: ignore[no-untyped-def]
         if event == "call" and frame.f_code.co_filename.endswith(WATCHED):
             frame.f_trace_opcodes = True
+            self.previous[id(frame)] = ""
             return self.local_trace
         return None
 
     def local_trace(self, frame: types.FrameType, event: str, arg: object):  # type: ignore[no-untyped-def]
         if event == "opcode":
-            self.count += 1
-            if self.count == self.target:
-                op = dis.opname[frame.f_code.co_code[frame.f_lasti]]
-                self.site = (frame.f_code.co_qualname, frame.f_lineno, op)
-                raise KeyboardInterrupt
+            op = dis.opname[frame.f_code.co_code[frame.f_lasti]]
+            # The opcode after BEFORE_WITH sits outside the with block's handler: the
+            # interpreter checks for signals nowhere near it, so no real interrupt lands there.
+            after_enter = self.previous.get(id(frame)) == "BEFORE_WITH"
+            self.previous[id(frame)] = op
+            if not after_enter:
+                self.count += 1
+                self.covered[frame.f_code.co_qualname] += 1
+                if self.count == self.target:
+                    self.site = (frame.f_code.co_qualname, frame.f_lineno, op)
+                    raise KeyboardInterrupt
         return self.local_trace
 
 
@@ -278,7 +287,7 @@ def sweep(name: str, runner: Runner, judge: Judge) -> int:
     print(f"START {name}", flush=True)
     control, control_defects = attempt(runner, judge, 0)
     points = control.count
-    print(f"CONTROL {name} points={points} defects={control_defects}", flush=True)
+    print(f"CONTROL {name} points={points} defects={control_defects} covered={dict(control.covered)}", flush=True)
     red: Counter[tuple[str, tuple[str, int, str] | None]] = Counter()
     for target in range(1, points + 1):
         injector, defects = attempt(runner, judge, target)
@@ -293,7 +302,7 @@ def sweep(name: str, runner: Runner, judge: Judge) -> int:
 
 
 def main() -> int:
-    faulthandler.dump_traceback_later(900, exit=True)
+    faulthandler.dump_traceback_later(600, exit=True)
     print(f"python {sys.version.split()[0]} head-under-test={prov.__file__}", flush=True)
     total = 0
     for name, runner, judge in SCENARIOS:
