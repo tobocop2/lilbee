@@ -16,8 +16,15 @@ uv sync --python "$PY" > "$J/out/sync.log" 2>&1
 echo "STEP_RESULT name=sync rc=$?"
 echo "VENV $(readlink -f .venv/bin/python)"
 echo "TREE $T HEAD $(git rev-parse HEAD) src $(git rev-parse HEAD:src | head -c 12) main-src $(git rev-parse origin/main:src | head -c 12)"
-PYTHONPATH="$T/src" .venv/bin/python design/2040/accept_2040.py > "$RESULT" 2>&1
-echo "STEP_RESULT name=accept rc=$?"
+export PYTHONPATH="$T/src"
+: > "$RESULT"
+# One process for each scenario: a crash of the interpreter costs one scenario, not the run.
+for name in $(.venv/bin/python design/2040/accept_2040.py --list | tail -n +2); do
+  .venv/bin/python design/2040/accept_2040.py "$name" >> "$RESULT" 2>&1
+  rc=$?
+  echo "SCENARIO-EXIT $name rc=$rc" >> "$RESULT"
+done
+echo "STEP_RESULT name=accept rc=done"
 echo "RESULT $RESULT"
-grep -E '^(python|ROW|TOTAL)' "$RESULT" | cut -c1-200
+grep -E '^(ROW|TOTAL|SCENARIO-EXIT)' "$RESULT" | cut -c1-200
 echo "$MARKER rc=0"
