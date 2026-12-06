@@ -35,10 +35,13 @@ ANSWER_TIMEOUT = 900.0
 SYNC_TIMEOUT = 1800.0
 QUIT_TIMEOUT = 30.0
 CELL_SIZE = (200, 50)
-TUI_READY = "Catalog"
+# The prompt of the Chat screen: the screen shows it once the chat model is installed and loads.
+TUI_READY = msg.CHAT_INPUT_PLACEHOLDER_DEFAULT
 FLEET_KEY = "C-g"
 QUIT_KEY = "C-c"
-MODEL_COMMAND = "/model"
+# F6 puts the cursor on the first pill of the model bar; Enter on a pill opens its picker.
+MODEL_BAR_KEYS = ("F6", "Enter")
+SEARCH_KEY = "literal:/"
 MODEL_PICKER_TITLE = msg.MODEL_PICKER_TITLE_CHAT
 ENGINE_PICKER_TITLE = msg.MODEL_INFO_PICKER_TITLE
 FLEET_TITLE = msg.FLEET_TITLE
@@ -108,6 +111,25 @@ def model_ref(engine: str, repo: str) -> str:
     if ModelFormat.GGUF in formats:
         return repo
     return ModelRef(repo, "", sorted(formats)[0]).canonical
+
+
+@dataclass(frozen=True)
+class Provision:
+    """What a cell needs on the host before its paths run."""
+
+    engines: tuple[str, ...]
+    models: tuple[str, ...]
+
+
+def provision_plan(scenario: Scenario) -> Provision:
+    """The engines to install and the models to pull, each once, in the order of the roles.
+
+    An engine that ships with lilbee needs no install.
+    """
+    engines = dict.fromkeys(
+        engine for engine in scenario.engines.values() if not ADAPTERS[EngineName(engine)].bundled
+    )
+    return Provision(tuple(engines), tuple(dict.fromkeys(_models(scenario).values())))
 
 
 def picker_engines(ref: str) -> list[str]:
@@ -230,11 +252,11 @@ def _pick_chat(scenario: Scenario) -> list[Step]:
         _start(),
         Step(
             kind=StepKind.TUI,
-            keys=(f"literal:{MODEL_COMMAND}", "Enter"),
+            keys=MODEL_BAR_KEYS,
             wait_for=MODEL_PICKER_TITLE,
             timeout=PICK_TIMEOUT,
         ),
-        Step(kind=StepKind.TUI, keys=(f"literal:{search}",), screen_contains=(search,)),
+        Step(kind=StepKind.TUI, keys=(SEARCH_KEY, f"literal:{search}"), screen_contains=(search,)),
     ]
     if len(rows) >= 2:
         if engine not in rows:
@@ -247,7 +269,12 @@ def _pick_chat(scenario: Scenario) -> list[Step]:
                 wait_for=ENGINE_PICKER_TITLE,
                 timeout=PICK_TIMEOUT,
             ),
-            Step(kind=StepKind.TUI, keys=(*downs, "Enter"), timeout=ENGINE_TIMEOUT),
+            Step(
+                kind=StepKind.TUI,
+                keys=(*downs, "Enter"),
+                wait_for=msg.ENGINE_USE_DONE.format(role="chat", model=ref, engine=engine),
+                timeout=ENGINE_TIMEOUT,
+            ),
         ]
     else:
         steps += [
@@ -270,7 +297,9 @@ def _tui_pick(scenario: Scenario) -> CellPath:
         _roles_step(scenario),
         _quit(),
     ]
-    setup = Setup(config=_model_config(scenario, tuple(r for r in ROLE_FIELDS if r != "chat")))
+    # The chat model is set, so the app opens on the Chat screen; the picker then picks it again
+    # with the engine of the cell. No engine is saved before the picker does.
+    setup = Setup(config=_model_config(scenario, tuple(ROLE_FIELDS)))
     return CellPath(CellPathName.TUI_PICK, setup, tuple(steps))
 
 

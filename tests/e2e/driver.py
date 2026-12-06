@@ -23,7 +23,8 @@ import httpx
 import libtmux
 import tomli_w
 
-from tests.e2e.cells import CellPathName, expand
+from lilbee.runtime.progress.types import SseErrorCode
+from tests.e2e.cells import CellPathName, expand, provision_plan
 from tests.e2e.scenarios import (
     CLI_TIMEOUT,
     CORPUS_DIR,
@@ -42,6 +43,8 @@ from tests.e2e.scenarios import (
 
 HEAD_ENV = "LILBEE_E2E_HEAD"
 SOCKET_NAME_CHARS = 24
+INSTALL_TIMEOUT = 1800.0
+PULL_TIMEOUT = 3600.0
 CELL_FILE = "cell.json"
 LOOPBACK = "127.0.0.1"
 SERVER_STOP_TIMEOUT = 30.0
@@ -86,6 +89,10 @@ class Target(StrEnum):
 
 class StepFailure(AssertionError):
     """A step whose result broke an expectation; the message names the evidence folder."""
+
+
+class CellSkipped(Exception):
+    """A cell that the host cannot run; the message is the notice of the product."""
 
 
 class NotSupportedYet(StepFailure):
@@ -612,6 +619,34 @@ def installed_version(install: Install, data: Path | None) -> str:
     return str(document.get("version", "")) if isinstance(document, dict) else ""
 
 
+def provision(scenario: Scenario, install: Install, folder: Path) -> None:
+    """Install the engines and pull the models of a cell through the commands of the product.
+
+    The engines folder and the models folder are shared by every data folder, so a second cell
+    finds what the first one installed. The product refuses an engine that has no pack for this
+    host, or that the host cannot run; that refusal skips the cell with the product's own words.
+    """
+    plan = provision_plan(scenario)
+    data = folder / "provision-data"
+    data.mkdir(parents=True, exist_ok=True)
+    cli = Cli(install, data, {})
+    for engine in plan.engines:
+        argv = ("--json", "engine", "install", engine)
+        done = cli.run(argv, json_output=True, timeout=INSTALL_TIMEOUT)
+        if done.returncode == 0:
+            continue
+        refused = isinstance(done.parsed, dict) and done.parsed.get("code") == str(
+            SseErrorCode.ENGINE_INSTALL_REFUSED
+        )
+        if refused:
+            raise CellSkipped(str(done.parsed.get("error", "")))
+        raise StepFailure(f"engine install {engine}: rc is {done.returncode}: {done.stderr[-300:]}")
+    for model in plan.models:
+        done = cli.run(("--json", "model", "pull", model), timeout=PULL_TIMEOUT)
+        if done.returncode != 0:
+            raise StepFailure(f"model pull {model}: rc is {done.returncode}: {done.stderr[-300:]}")
+
+
 def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, corpus: Path) -> None:
     """Run the six paths of an engine cell, write its cell.json, and fail when a path failed."""
     folder = out / scenario_folder_name(scenario)
@@ -620,12 +655,27 @@ def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, co
     roles: dict[str, dict[str, Any]] = {}
     screen_hash = ""
     data: Path | None = None
+    folder.mkdir(parents=True, exist_ok=True)
     try:
         cell_paths = expand(scenario)
+        provision(scenario, install, folder)
     except ScenarioError as error:
         cell_paths = ()
         failures["expand"] = str(error)
-        folder.mkdir(parents=True, exist_ok=True)
+    except CellSkipped as skipped:
+        names = [str(path.name) for path in expand(scenario)]
+        cell = {
+            "id": scenario.id,
+            "head": head_ref(install),
+            "host_kind": scenario.host,
+            "paths": dict.fromkeys(names, "skip"),
+            "skipped": str(skipped),
+        }
+        (folder / CELL_FILE).write_text(json.dumps(cell, indent=2), encoding="utf-8")
+        raise
+    except StepFailure as failure:
+        cell_paths = ()
+        failures["provision"] = str(failure)
     for cell_path in cell_paths:
         run: Run | None = None
         try:

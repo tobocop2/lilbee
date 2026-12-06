@@ -25,6 +25,8 @@ TOKEN = "fake-token"
 ANSWER = "The keeper logged 4182 ships."
 CHAT_ANSWER = "Answer: 42"
 DOWN = "\x1b[B"
+F6 = "\x1b[17~"
+READY = "Ask…   /  commands   ?  keys   F2  all commands"
 BELL = "\x07"
 INTERRUPT = "\x03"
 
@@ -83,12 +85,27 @@ def print_json(document: dict[str, Any]) -> None:
     print(json.dumps(document))
 
 
+def install_engine(name: str) -> int:
+    """Install an engine, or refuse it the way the product refuses one with no pack."""
+    if name in sidecar().get("no_pack", []):
+        text = f"No pack of {name} is published yet. llama.cpp stays in use."
+        print_json({"command": "engine install", "error": text, "code": "engine_install_refused"})
+        return 1
+    print_json({"command": "engine install", "installed": name})
+    return 0
+
+
 def run_command(argv: list[str]) -> int:
     """Answer one CLI command."""
     words = [a for a in argv if a != "--json"]
     if words[:2] == ["engine", "roles"]:
         rows = [{"role": r, **v, "format": "gguf", "notice": ""} for r, v in roles().items()]
         print_json({"command": "engine roles", "roles": rows})
+    elif words[:2] == ["engine", "install"]:
+        return install_engine(words[2])
+    elif words[:2] == ["model", "pull"]:
+        write_state({**read_state(), "pulled": [*read_state().get("pulled", []), words[2]]})
+        print_json({"event": "done", "ref": words[2]})
     elif words[0] == "sync":
         documents = data_root() / "documents"
         names = sorted(p.name for p in documents.glob("*")) if documents.is_dir() else []
@@ -166,8 +183,11 @@ class Screen:
         """Handle the line typed so far, by the mode the screen is in."""
         line, self.typed = self.typed, ""
         self.say("")
-        if self.mode == "search":
-            self.search, self.downs = line, 0
+        if self.mode == "bar":
+            self.mode = "search"
+            self.say("Pick a chat model")
+        elif self.mode == "search":
+            self.search, self.downs = line.removeprefix("/"), 0
             if len(sidecar()["picker_order"]) < 2:
                 self.pick_model()
             else:
@@ -175,9 +195,6 @@ class Screen:
                 self.say("Engine for this model")
         elif self.mode == "engine":
             self.pick_engine()
-        elif line == "/model":
-            self.mode = "search"
-            self.say("Pick a chat model")
         elif line.startswith("/engine use "):
             role, model, engine = line.split()[2:5]
             state = read_state()
@@ -194,7 +211,7 @@ class Screen:
         state = read_state()
         engines = {**state.get("engines", {}), model: engine}
         write_state({**state, "engines": engines})
-        self.say(f"Using {engine}")
+        self.say(f"chat model {model} uses engine {engine}.")
 
     def pick_model(self) -> str:
         """Save the model that the search text names as the chat model, and go back to chat."""
@@ -205,11 +222,14 @@ class Screen:
 
     def feed(self, text: str) -> bool:
         """Handle typed characters; False once the screen should quit."""
-        for token in re.split(f"({re.escape(DOWN)}|[\r\n]|{BELL}|{INTERRUPT})", text):
+        keys = f"({re.escape(DOWN)}|{re.escape(F6)}|[\r\n]|{BELL}|{INTERRUPT})"
+        for token in re.split(keys, text):
             if token == INTERRUPT:
                 return False
             if token == BELL:
                 self.panel()
+            elif token == F6:
+                self.mode = "bar"
             elif token == DOWN:
                 self.downs += 1
             elif token in {"\r", "\n"}:
@@ -231,7 +251,7 @@ def run_screen() -> int:
     tty.setraw(fd)
     try:
         screen = Screen()
-        screen.say("Catalog")
+        screen.say(READY)
         while screen.feed(os.read(fd, 64).decode("utf-8")):
             pass
     finally:
