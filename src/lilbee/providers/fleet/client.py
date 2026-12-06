@@ -708,7 +708,9 @@ def _upstream_failure_tail(resp: httpx.Response) -> str:
             model = json.loads(resp.request.content)["model"]
         tail = _fetch_log_tail(f"{base}/logs/stream/{model}")
         if tail:
-            log.warning("%s exited prematurely; recent server output:\n%s", model, tail)
+            log.warning(
+                "%s exited prematurely; recent server output:\n%s", model, redact_output(tail)
+            )
             return tail
     return ""
 

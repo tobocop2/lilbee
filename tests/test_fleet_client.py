@@ -2410,6 +2410,28 @@ def test_raise_for_status_surfaces_upstream_tail_on_premature_exit(monkeypatch, 
     )
 
 
+def test_the_log_warning_for_a_dead_engine_hides_credentials_in_its_output(
+    monkeypatch, caplog
+) -> None:
+    import lilbee.providers.fleet.client as client_mod
+    from lilbee.providers.fleet.client import _upstream_failure_tail
+
+    output = (
+        "srv load: fetching https://user:hunter2pass@models.example/m.gguf\n"
+        "request header Authorization: Bearer abc123tokenvalue\n"
+        "E srv start: couldn't bind HTTP server socket, port: 5801\n"
+    )
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda _url: output)
+    with caplog.at_level("WARNING"):
+        tail = _upstream_failure_tail(_premature_exit_response())
+    assert "hunter2pass" not in caplog.text
+    assert "abc123tokenvalue" not in caplog.text
+    assert "couldn't bind HTTP server socket" in caplog.text
+    assert "[redacted]" in caplog.text
+    # The returned tail stays raw: death classification reads it.
+    assert tail == output
+
+
 def test_raise_for_status_bind_race_death_is_a_port_conflict(monkeypatch) -> None:
     # A member that died because it lost the pick-then-bind port race is not a
     # dead server: llama-swap re-spawns it on the next request and the port is
