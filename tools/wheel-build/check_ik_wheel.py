@@ -4,7 +4,7 @@ Usage: check_ik_wheel.py <wheel> <backend> <licence-expression> <upstream-commit
 
 The wheel must hold each notice of the code that the server carries, with its text, one copy of the
 Apache-2.0 text, and the licence expression that the build stated. A CUDA wheel also holds the
-NVIDIA EULA. The expression and the commit must be the ones that the lilbee adapter pins; the
+NVIDIA EULA, and a CPU wheel also holds the notice of the OpenMP runtime. The expression and the commit must be the ones that the lilbee adapter pins; the
 adapter file is parsed, not imported. Prints one line for each problem to stderr and exits 1.
 """
 
@@ -19,6 +19,8 @@ GRANT = "Permission is hereby granted"
 THIRD = "dist-info/licenses/THIRD-PARTY/ik_llama.cpp/"
 NVIDIA_NOTICE = "dist-info/licenses/NOTICE-NVIDIA-CUDA"
 NVIDIA_TEXTS = ["Attachment A", "libcublasLt", "libcudart", "libcublas"]
+LIBGOMP_NOTICE = "dist-info/licenses/NOTICE-libgomp"
+LIBGOMP_TEXTS = ["libgomp", "GCC RUNTIME LIBRARY EXCEPTION"]
 MIN_EULA_CHARS = 20000
 APACHE_PHRASE = "TERMS AND CONDITIONS FOR USE, REPRODUCTION"
 NOTICES = {
@@ -43,6 +45,8 @@ def notice_problems(files: list[tuple[str, bytes]], backend: str) -> list[str]:
     wanted = dict(NOTICES)
     if backend == "cuda":
         wanted[NVIDIA_NOTICE] = NVIDIA_TEXTS
+    else:
+        wanted[LIBGOMP_NOTICE] = LIBGOMP_TEXTS
     found = []
     for suffix, phrases in wanted.items():
         hits = [data for name, data in files if name.endswith(suffix)]

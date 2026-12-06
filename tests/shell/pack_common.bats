@@ -495,6 +495,137 @@ real_ldd() {
   done
 }
 
+# assert_needed_allowed: the allow-list of the libraries that a server may import.
+readelf_text() {  # name...
+  local name
+  for name in "$@"; do printf ' 0x0000000000000001 (NEEDED)             Shared library: [%s]\n' "${name}"; done
+}
+
+@test "assert_needed_allowed passes a server that imports only the allowed libraries" {
+  readelf_text libc.so.6 libm.so.6 libgcc_s.so.1 libstdc++.so.6 libggml.so > needed.txt
+  run strict assert_needed_allowed libc.so.6 libm.so.6 libgcc_s.so.1 libstdc++.so.6 libggml.so < needed.txt
+  [ "$status" -eq 0 ]
+}
+
+@test "assert_needed_allowed refuses an OpenMP runtime that the list lacks" {
+  readelf_text libc.so.6 libgomp.so.1 libm.so.6 > needed.txt
+  run strict assert_needed_allowed libc.so.6 libm.so.6 libgcc_s.so.1 libstdc++.so.6 < needed.txt
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the server needs a library that no pack carries: libgomp.so.1"* ]]
+}
+
+@test "assert_needed_allowed names every refused library and none that passes" {
+  readelf_text libc.so.6 libgomp.so.1 libnuma.so.1 > needed.txt
+  run strict assert_needed_allowed libc.so.6 < needed.txt
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"libgomp.so.1 libnuma.so.1"* ]]
+  [[ "$output" != *"libc.so.6"* ]]
+}
+
+@test "assert_needed_allowed refuses a name that is a part of an allowed name" {
+  # A substring match of the name against the allowed names accepts each of these. An exact match refuses them.
+  local part
+  for part in libm.so libm so.6 "libm.so.6 libc.so.6"; do
+    readelf_text "${part}" > needed.txt
+    run strict assert_needed_allowed libm.so.6 libc.so.6 < needed.txt
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no pack carries: ${part}"* ]]
+  done
+}
+
+@test "assert_needed_allowed refuses text with no NEEDED line, so a failed readelf cannot pass" {
+  run strict assert_needed_allowed libc.so.6 < /dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no NEEDED line to check"* ]]
+  # The name of a SONAME line is allowed, so only the missing NEEDED line can refuse it.
+  printf 'Dynamic section at offset 0x1 contains 3 entries:\n 0x000000000000000e (SONAME) Library soname: [libc.so.6]\n' > soname.txt
+  run strict assert_needed_allowed libc.so.6 < soname.txt
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no NEEDED line to check"* ]]
+}
+
+# assert_pack_imports_allowed: the allow-list of an ik pack, with a readelf that prints the text of a `<file>.needed` file.
+imports_fixture() {  # name...
+  mkdir -p pack
+  : > pack/llama-server
+  : > pack/libggml.so
+  readelf_text "$@" > pack/llama-server.needed
+  readelf_text libc.so.6 > pack/libggml.so.needed
+  printf '#!/bin/sh\ncat "$2.needed"\n' > "${BIN}/readelf"
+  chmod +x "${BIN}/readelf"
+}
+
+@test "assert_pack_imports_allowed passes the libraries of every Linux host and the files of the pack" {
+  imports_fixture libc.so.6 libm.so.6 libgcc_s.so.1 libstdc++.so.6 ld-linux-x86-64.so.2 libggml.so
+  run strict assert_pack_imports_allowed cpu pack pack/llama-server pack/libggml.so
+  [ "$status" -eq 0 ]
+}
+
+@test "assert_pack_imports_allowed refuses an OpenMP runtime, in any file of the pack" {
+  imports_fixture libc.so.6 libggml.so
+  readelf_text libc.so.6 libgomp.so.1 > pack/libggml.so.needed
+  run strict assert_pack_imports_allowed cpu pack pack/llama-server pack/libggml.so
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no pack carries: libgomp.so.1"* ]]
+  imports_fixture libc.so.6 libomp.so.5
+  run strict assert_pack_imports_allowed cpu pack pack/llama-server pack/libggml.so
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no pack carries: libomp.so.5"* ]]
+}
+
+@test "assert_pack_imports_allowed allows the driver library of the host for CUDA only" {
+  imports_fixture libc.so.6 libcuda.so.1
+  run strict assert_pack_imports_allowed cuda pack pack/llama-server pack/libggml.so
+  [ "$status" -eq 0 ]
+  run strict assert_pack_imports_allowed cpu pack pack/llama-server pack/libggml.so
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no pack carries: libcuda.so.1"* ]]
+}
+
+@test "assert_pack_imports_allowed refuses a library of the pack that the folder lacks" {
+  imports_fixture libc.so.6 libother.so
+  run strict assert_pack_imports_allowed cpu pack pack/llama-server pack/libggml.so
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no pack carries: libother.so"* ]]
+}
+
+@test "the ik build calls the allow-list of the pack with its backend, folder and first-party files" {
+  local script="${REPO_ROOT}/tools/wheel-build/ik_llama_manylinux.sh"
+  grep -Fx 'assert_pack_imports_allowed "${BACKEND}" "${BIN_DIR}" "${first_party[@]}"' "${script}"
+  run grep -E 'libgomp|libomp' <<< "$(grep -v '^ *#' "${REPO_ROOT}/tools/wheel-build/pack_common.sh" | grep -E 'allowed=')"
+  [ "$status" -eq 1 ]
+}
+
+# write_runtime_notice: the notice of a CPU pack holds the exception text of the toolchain.
+notice_fixture() {  # exception-text
+  mkdir -p gccbin gccdoc
+  printf '#!/bin/sh\necho "gcc (GCC) 13.3.1"\n' > gccbin/gcc
+  chmod +x gccbin/gcc
+  printf '%s\n' "$1" > gccdoc/COPYING.RUNTIME
+}
+
+@test "write_runtime_notice writes the runtime, its terms and the exception text" {
+  notice_fixture "GCC RUNTIME LIBRARY EXCEPTION Version 3.1"
+  run strict write_runtime_notice NOTICE-libgomp gccbin gccdoc
+  [ "$status" -eq 0 ]
+  grep -q 'libgomp, the OpenMP runtime of gcc (GCC) 13.3.1, is linked into llama-server.' NOTICE-libgomp
+  grep -q 'GPL-3.0-or-later with the GCC Runtime Library Exception' NOTICE-libgomp
+  grep -q 'GCC RUNTIME LIBRARY EXCEPTION Version 3.1' NOTICE-libgomp
+}
+
+@test "write_runtime_notice stops when the toolchain text lacks the exception" {
+  notice_fixture "some other licence text"
+  run strict write_runtime_notice NOTICE-libgomp gccbin gccdoc
+  [ "$status" -ne 0 ]
+}
+
+@test "write_runtime_notice stops when the toolchain has no runtime text" {
+  notice_fixture "GCC RUNTIME LIBRARY EXCEPTION"
+  mv "${BATS_TEST_TMPDIR}/gccdoc/COPYING.RUNTIME" "${BATS_TEST_TMPDIR}/gccdoc/elsewhere"
+  run strict write_runtime_notice NOTICE-libgomp gccbin gccdoc
+  [ "$status" -ne 0 ]
+}
+
 @test "assert_libraries_resolve refuses another missing library beside a host library" {
   ldd_stub "libcuda.so.1 => not found
 libggml.so => not found" 0

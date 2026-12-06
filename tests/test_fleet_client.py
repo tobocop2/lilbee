@@ -5824,24 +5824,22 @@ def _log_stream_returning(monkeypatch, chunks: list[str]) -> None:
     monkeypatch.setattr(client_mod.httpx, "stream", lambda method, url, timeout: _FakeStream())
 
 
-def test_a_missing_libgomp_is_named_with_its_install_hint_and_no_log_path(monkeypatch) -> None:
+@pytest.mark.parametrize("library", ["libfoo.so.3", "libgomp.so.1"])
+def test_a_missing_library_is_named_without_a_package_hint(monkeypatch, library: str) -> None:
     from pathlib import Path
 
     from lilbee.providers.base import ProviderErrorKind
 
-    _log_stream_returning(monkeypatch, [_LOADER_LINE.format(lib="libgomp.so.1")])
+    _log_stream_returning(monkeypatch, [_LOADER_LINE.format(lib=library)])
     client = _unprobed_client()
     client.engine_log = Path("/logs/embed-0.log")
     with pytest.raises(ProviderError) as excinfo:
         client._raise_for_status(_premature_exit_response())
     assert excinfo.value.kind is ProviderErrorKind.MISSING_LIBRARY
-    assert str(excinfo.value) == (
-        "The engine needs the library libgomp.so.1. "
-        "Install libgomp1 (Debian, Ubuntu) or libgomp (Fedora)."
-    )
+    assert str(excinfo.value) == f"The engine needs the library {library}."
 
 
-def test_another_missing_library_is_named_without_a_package_hint(monkeypatch) -> None:
+def test_a_missing_library_is_named_when_the_client_has_no_engine_log(monkeypatch) -> None:
     from lilbee.providers.base import ProviderErrorKind
 
     _log_stream_returning(monkeypatch, [_LOADER_LINE.format(lib="libfoo.so.3")])

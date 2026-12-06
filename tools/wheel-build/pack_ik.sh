@@ -11,7 +11,7 @@
 #   MANYLINUX_IMAGE                  the build image
 #   OUT                              the folder that receives the checked wheel and its sha256 file
 #
-# The script needs Linux, Python 3.12, git, docker, ldd and objdump. The build writes into the wheel project, so the
+# The script needs Linux, Python 3.12, git, docker and objdump. The build writes into the wheel project, so the
 # script refuses a checkout that an earlier build used.
 
 set -euo pipefail
@@ -25,6 +25,9 @@ umask 022
 WHEEL_TREE=packaging/engine-wheel-ik-llama-cpp
 PACKAGE=lilbee_engine_ik_llama_cpp
 ADAPTER=src/lilbee/providers/fleet/engines/ik_llama.py
+# The server starts in this image, which holds no OpenMP runtime. The runner and the build image do hold one.
+MINIMAL_IMAGE=debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+LIBGOMP_TERM=LicenseRef-libgomp-exception
 
 require_inputs() {
   local os name
@@ -33,7 +36,7 @@ require_inputs() {
   for name in UPSTREAM_REPO UPSTREAM_COMMIT BACKEND PLATFORM BUILD_NUMBER LICENSE_TERMS MANYLINUX_IMAGE OUT; do
     [ -n "${!name:-}" ] || { echo "pack_ik: ${name} is not set" >&2; return 2; }
   done
-  for name in git docker ldd objdump; do
+  for name in git docker objdump; do
     command -v "${name}" > /dev/null || { echo "pack_ik: ${name} is not installed" >&2; return 2; }
   done
   for name in ik-src cuda-libs.sha256 cuda-stub vendored-terms.txt wheel pack-venv check-venv \
@@ -51,12 +54,13 @@ build_server() {
     -e "BIN_DIR=/work/${WHEEL_TREE}/${PACKAGE}/bin" \
     -e SRC_DIR=/work/ik-src \
     -e SHA_FILE=/work/cuda-libs.sha256 \
-    -e "NOTICE_FILE=/work/${WHEEL_TREE}/NOTICE-NVIDIA-CUDA" \
+    -e "NOTICE_FILE=/work/${WHEEL_TREE}/${NOTICE_NAME}" \
     -e "OWNER=$(id -u):$(id -g)" \
     "${MANYLINUX_IMAGE}" \
     bash /work/tools/wheel-build/ik_llama_manylinux.sh
   ls -l "${WHEEL_TREE}/${PACKAGE}/bin"
   if [ "${BACKEND}" = cuda ]; then cat cuda-libs.sha256; fi
+  [ -s "${WHEEL_TREE}/${NOTICE_NAME}" ] || { echo "pack_ik: the build wrote no ${NOTICE_NAME}" >&2; return 1; }
   df -h / | tail -1
 }
 
@@ -73,7 +77,12 @@ collect_licences() {
     --ship examples/server/sqlite_modern_cpp \
     ik-src "${lic}/THIRD-PARTY/ik_llama.cpp" vendored-terms.txt
   # The wheel states every licence it carries: the terms of the cell, then the vendored terms.
-  LICENSE_EXPRESSION="$({ printf '%s\n' "${LICENSE_TERMS// AND /${newline}}"; tr -d '\r' < vendored-terms.txt | sort -u; } | merge_terms)"
+  # A CPU server carries the OpenMP runtime of GCC, and the notice of that runtime states its term.
+  LICENSE_EXPRESSION="$({
+    printf '%s\n' "${LICENSE_TERMS// AND /${newline}}"
+    tr -d '\r' < vendored-terms.txt | sort -u
+    if [ "${BACKEND}" = cpu ]; then printf '%s\n' "${LIBGOMP_TERM}"; fi
+  } | merge_terms)"
   echo "License-Expression: ${LICENSE_EXPRESSION}"
   for file in "${lic}"/LICENSE-*; do
     [ -s "${file}" ] || { echo "pack_ik: empty licence file ${file}" >&2; return 1; }
@@ -114,7 +123,7 @@ fetch_driver_stub() {
   ls -l cuda-stub
 }
 
-# Install the wheel, check the libraries of its server and start it. The subshell keeps the library path here.
+# Install the wheel, check the libraries of its server and start it in the minimal image. The subshell keeps the variables here.
 start_server() (  # wheel
   root="${PWD}"
   python -m venv check-venv
@@ -123,24 +132,27 @@ start_server() (  # wheel
   echo "llama-server: ${exe}"
   bindir="$(dirname "${exe}")"
   ls -l "${bindir}"
-  # A library path of this computer must not hide a library that the pack lacks.
-  unset LD_LIBRARY_PATH
+  # The server runs in a container with no OpenMP runtime and no library path of this computer: a library that the
+  # pack lacks stays missing there, where the runner and the build image would supply it.
+  mounts=(-v "${bindir}:/pack:ro" -v "${root}/tools/wheel-build/check_server_minimal.sh:/check.sh:ro")
+  paths=()
   if [ "${BACKEND}" = cuda ]; then
     # The NVIDIA files must match the files of the toolkit byte for byte (EULA 2.3).
     (cd "${bindir}" && sha256sum -c "${root}/cuda-libs.sha256")
-    export LD_LIBRARY_PATH="${root}/cuda-stub"
+    mounts+=(-v "${root}/cuda-stub:/stub:ro")
+    paths=(-e LD_LIBRARY_PATH=/stub)
   fi
-  libraries="$(ldd "${exe}")"
-  if grep 'not found' <<< "${libraries}"; then echo "pack_ik: llama-server has an unresolved library" >&2; exit 1; fi
   bash tools/wheel-build/check_glibc_floor.sh "${bindir}"
-  cd /
-  "${exe}" --version
+  docker run --rm "${mounts[@]}" "${paths[@]}" "${MINIMAL_IMAGE}" bash /check.sh /pack/llama-server
 )
 
 main() {
   local wheel
   cd "$(dirname "${BASH_SOURCE[0]}")/../.."
   require_inputs
+  # The licence notice of the build: the NVIDIA EULA for CUDA, the runtime exception of libgomp for CPU.
+  NOTICE_NAME=NOTICE-libgomp
+  if [ "${BACKEND}" = cuda ]; then NOTICE_NAME=NOTICE-NVIDIA-CUDA; fi
   use_build_python
   # A checkout that another umask made holds other modes.
   chmod -R u=rwX,go=rX "${WHEEL_TREE}"
