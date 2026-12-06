@@ -18,6 +18,8 @@ from tests.e2e.scenarios import (
 
 SOURCE = Path("t.toml")
 CLI_STEP = {"kind": "cli", "argv": ["version"]}
+HTTP_STEP: dict[str, Any] = {"kind": "http", "route": "/api/ask"}
+ROLE = {"role": "chat", "engine": "llama.cpp", "model": "m"}
 
 
 def _raw(**changes: Any) -> dict[str, Any]:
@@ -75,7 +77,7 @@ def test_a_tui_step_takes_its_size() -> None:
         (_raw(frame=11), "frame must be 1 to 10"),
         (_raw(covers=[]), "covers names no surface"),
         (_raw(covers="cli:version"), "must be a list of strings"),
-        (_raw(steps=[{"kind": "web"}]), "kind must be cli or tui"),
+        (_raw(steps=[{"kind": "web"}]), "kind must be cli, tui, serve or http"),
         (_raw(steps=[{"kind": "cli"}]), "a cli step needs argv"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "tab": 1}]), "unknown key 'tab'"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "expect": {"x": 1}}]), "unknown key 'x'"),
@@ -92,6 +94,34 @@ def test_a_tui_step_takes_its_size() -> None:
         ),
         (_raw(setup={"data": "dirty"}), "data must be 'clean'"),
         (_raw(setup={"colour": 1}), "unknown key 'colour'"),
+        (_raw(setup={"files": ["../up.pdf"]}), "must be a file or folder name, not a path"),
+        (_raw(setup={"files": [""]}), "must be a file or folder name, not a path"),
+        (_raw(setup={"data": "fixture:a/b"}), "must be a file or folder name, not a path"),
+        (_raw(steps=[{"kind": "serve"}]), "a serve step needs a port"),
+        (_raw(steps=[{"kind": "serve", "port": 0}]), "a serve step needs a port"),
+        (_raw(steps=[{"kind": "serve", "port": True}]), "a serve step needs a port"),
+        (_raw(steps=[{"kind": "serve", "port": 80, "host": "x"}]), "unknown key 'host'"),
+        (_raw(steps=[HTTP_STEP | {"method": "PUT"}]), "method must be GET or POST"),
+        (_raw(steps=[HTTP_STEP | {"route": "api"}]), "needs a route that starts with /"),
+        (_raw(steps=[{"kind": "http"}]), "needs a route that starts with /"),
+        (_raw(steps=[HTTP_STEP | {"body": [1]}]), "body must be a table"),
+        (_raw(steps=[HTTP_STEP | {"expect": {"code": 1}}]), "unknown key 'code'"),
+        (
+            _raw(steps=[{**CLI_STEP, "expect": {"json": [{"path": "a", "op": "includes"}]}}]),
+            "includes needs a table",
+        ),
+        (
+            _raw(steps=[{**CLI_STEP, "expect": {"roles": [{"role": "chat"}]}, "json": True}]),
+            "needs a role, an engine and a model",
+        ),
+        (
+            _raw(steps=[{**CLI_STEP, "expect": {"roles": [ROLE | {"tab": 1}]}, "json": True}]),
+            "unknown key 'tab'",
+        ),
+        (
+            _raw(steps=[{**CLI_STEP, "expect": {"roles": [ROLE]}}]),
+            "a roles check needs json = true",
+        ),
     ],
 )
 def test_a_scenario_that_breaks_the_schema_is_refused(raw: dict[str, Any], message: str) -> None:
@@ -128,6 +158,49 @@ def test_a_fixture_data_folder_is_accepted() -> None:
     scenario = parse_scenario(_raw(setup={"data": "fixture:notes", "env": {"A": 1}}), SOURCE)
     assert scenario.setup.data == "fixture:notes"
     assert scenario.setup.env == {"A": "1"}
+
+
+def test_serve_and_http_steps_and_role_checks_parse_with_their_fields() -> None:
+    steps = [
+        {
+            **CLI_STEP,
+            "json": True,
+            "timeout": 7,
+            "expect": {
+                "roles": [ROLE],
+                "json": [{"path": "r", "op": "includes", "value": {"source": "a.pdf"}}],
+            },
+        },
+        {"kind": "serve", "port": 18000, "timeout": 5},
+        {
+            **HTTP_STEP,
+            "method": "POST",
+            "body": {"question": "q"},
+            "timeout": 9,
+            "expect": {"status": 404, "json": [{"path": "answer", "op": "filled"}]},
+        },
+        HTTP_STEP,
+    ]
+    cli, serve, post, get = parse_scenario(_raw(steps=steps), SOURCE).steps
+    assert (cli.timeout, [(r.role, r.engine, r.model) for r in cli.role_checks]) == (
+        7.0,
+        [("chat", "llama.cpp", "m")],
+    )
+    assert cli.json_checks[0].op is JsonOp.INCLUDES
+    assert cli.json_checks[0].value == {"source": "a.pdf"}
+    assert (serve.kind, serve.port, serve.timeout) == (StepKind.SERVE, 18000, 5.0)
+    assert (post.kind, post.method, post.route, post.body) == (
+        StepKind.HTTP,
+        "POST",
+        "/api/ask",
+        {"question": "q"},
+    )
+    assert (post.status, post.timeout, post.json_checks[0].op) == (404, 9.0, JsonOp.FILLED)
+    assert (get.method, get.body, get.status, get.timeout) == ("GET", None, 200, 30.0)
+
+
+def test_a_cli_step_waits_two_minutes_unless_it_names_its_timeout() -> None:
+    assert parse_scenario(_raw(), SOURCE).steps[0].timeout == 120.0
 
 
 def test_the_same_id_in_two_files_is_refused(tmp_path: Path) -> None:
