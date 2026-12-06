@@ -274,6 +274,39 @@ def _scenario(*steps: Step, setup: Setup | None = None) -> Scenario:
     )
 
 
+COUNTER = (
+    "import json, os, pathlib; "
+    "p = pathlib.Path(os.environ['LILBEE_DATA'], 'n'); "
+    "n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n)); "
+    "print(json.dumps({'n': n}))"
+)
+
+
+def test_a_polled_step_repeats_until_its_checks_hold(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    reached = JsonCheck("n", JsonOp.EQUALS, 3)
+    step = Step(kind=StepKind.CLI, argv=("-c", COUNTER), json=True, json_checks=(reached,), poll=20)
+    run_scenario(_scenario(step), install, tmp_path)
+    assert (tmp_path / "unit_driver" / "1.stdout").read_text(encoding="utf-8").strip() == '{"n": 3}'
+
+
+def test_a_polled_step_that_never_holds_fails_with_its_last_output(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    never = JsonCheck("n", JsonOp.EQUALS, 999)
+    step = Step(kind=StepKind.CLI, argv=("-c", COUNTER), json=True, json_checks=(never,), poll=1)
+    with pytest.raises(StepFailure, match=r"after 1 s of polling; last output: \{\"n\": \d+\}"):
+        run_scenario(_scenario(step), install, tmp_path)
+
+
+def test_a_step_without_polling_runs_once(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    never = JsonCheck("n", JsonOp.EQUALS, 999)
+    step = Step(kind=StepKind.CLI, argv=("-c", COUNTER), json=True, json_checks=(never,))
+    with pytest.raises(StepFailure, match=r"json n is 1, not 999") as failure:
+        run_scenario(_scenario(step), install, tmp_path)
+    assert "polling" not in str(failure.value)
+
+
 def test_a_scenario_run_keeps_evidence_and_names_it_on_failure(tmp_path: Path) -> None:
     install = Install(Target.SOURCE, Path(sys.executable))
     step = Step(kind=StepKind.CLI, argv=("-c", "print('hi')"), stdout_contains=("hi",))

@@ -56,7 +56,7 @@ def test_a_cell_passes_its_six_paths_and_records_what_the_product_reported(
         for role, engine in scenario.engines.items()
     }
     assert len(cell["screen_hash"]) == len(hashlib.sha256().hexdigest())
-    screen = (out / scenario.id.replace(":", "_") / "config-start" / "2.screen.txt").read_text(
+    screen = (out / scenario.id.replace(":", "_") / "config-start" / "1.screen.txt").read_text(
         encoding="utf-8"
     )
     assert hashlib.sha256(screen.encode("utf-8")).hexdigest() == cell["screen_hash"]
@@ -69,11 +69,12 @@ def test_a_product_that_ignores_the_engine_choices_fails_the_paths_that_read_the
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("LILBEE_E2E_HEAD", HEAD)
-    monkeypatch.setattr(cells, "ENGINE_TIMEOUT", 3.0)
+    monkeypatch.setattr(cells, "POLL_TIMEOUT", 2.0)
     scenario = _scenario("linux-cpu:ik_llama.cpp:cpu:chat")
     install = fake_install(tmp_path, scenario, ignore_choices=True)
     out = tmp_path / "out"
-    with pytest.raises(StepFailure, match=r"config-start: .*screen lacks 'ik_llama.cpp'"):
+    match = r"config-start: .*role chat runs on llama.cpp, not ik_llama.cpp.*after 2 s of polling"
+    with pytest.raises(StepFailure, match=match):
         run_scenario(scenario, install, out)
     cell = _cell_json(out, scenario)
     assert {name for name, result in cell["paths"].items() if result == "fail"} == {

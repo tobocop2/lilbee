@@ -1,6 +1,6 @@
 """A stand-in for the lilbee executable: the commands and screens that the engine-cell steps use.
 
-The sidecar file named by FAKE_LILBEE_SIDECAR holds the role devices, models, keywords and picker.
+The sidecar file named by FAKE_LILBEE_SIDECAR holds the cards, models, keywords and picker rows.
 """
 
 from __future__ import annotations
@@ -23,11 +23,9 @@ FIELDS = {
 DEFAULT_ENGINE = "llama.cpp"
 TOKEN = "fake-token"
 ANSWER = "The keeper logged 4182 ships."
-CHAT_ANSWER = "Answer: 42"
 DOWN = "\x1b[B"
 F6 = "\x1b[17~"
 READY = "Ask…   /  commands   ?  keys   F2  all commands"
-BELL = "\x07"
 INTERRUPT = "\x03"
 
 
@@ -103,6 +101,13 @@ def run_command(argv: list[str]) -> int:
         print_json({"command": "engine roles", "roles": rows})
     elif words[:2] == ["engine", "install"]:
         return install_engine(words[2])
+    elif words[:2] == ["engine", "use"]:
+        role, model, engine = words[2:5]
+        state = read_state()
+        write_state({**state, "engines": {**state.get("engines", {}), model: engine}})
+        print_json({"command": "engine use", "role": role, "model": model, "engine": engine})
+    elif words[:2] == ["placement", "show"]:
+        print_json({"gpus": sidecar()["gpus"], "roles": []})
     elif words[:2] == ["model", "pull"]:
         write_state({**read_state(), "pulled": [*read_state().get("pulled", []), words[2]]})
         print_json({"event": "done", "ref": words[2]})
@@ -159,7 +164,7 @@ def serve(port: int) -> int:
 
 
 class Screen:
-    """A terminal screen with a chat box, a model picker, an engine picker and a fleet panel."""
+    """A terminal screen with a chat box, a model picker and an engine picker."""
 
     def __init__(self) -> None:
         self.mode = "chat"
@@ -171,13 +176,6 @@ class Screen:
         """Print one line on the screen."""
         sys.stdout.write(text + "\r\n")
         sys.stdout.flush()
-
-    def panel(self) -> None:
-        """Print the drawer title, the device row, and one row for the engine of each role."""
-        self.say("Placement")
-        self.say(sidecar()["device_row"])
-        for role, found in roles().items():
-            self.say(f"{role}  ■ {found['engine']}")
 
     def submit(self) -> None:
         """Handle the line typed so far, by the mode the screen is in."""
@@ -195,14 +193,8 @@ class Screen:
                 self.say("Engine for this model")
         elif self.mode == "engine":
             self.pick_engine()
-        elif line.startswith("/engine use "):
-            role, model, engine = line.split()[2:5]
-            state = read_state()
-            engines = {**state.get("engines", {}), model: engine}
-            write_state({**state, "engines": engines})
-            self.say(f"{role} model {model} uses engine {engine}.")
         else:
-            self.say(CHAT_ANSWER)
+            self.say(line)
 
     def pick_engine(self) -> None:
         """Save the engine row that the Down presses reached, and the model that was searched."""
@@ -222,13 +214,11 @@ class Screen:
 
     def feed(self, text: str) -> bool:
         """Handle typed characters; False once the screen should quit."""
-        keys = f"({re.escape(DOWN)}|{re.escape(F6)}|[\r\n]|{BELL}|{INTERRUPT})"
+        keys = f"({re.escape(DOWN)}|{re.escape(F6)}|[\r\n]|{INTERRUPT})"
         for token in re.split(keys, text):
             if token == INTERRUPT:
                 return False
-            if token == BELL:
-                self.panel()
-            elif token == F6:
+            if token == F6:
                 self.mode = "bar"
             elif token == DOWN:
                 self.downs += 1

@@ -82,7 +82,7 @@ def test_config_start_writes_the_models_and_the_engine_of_each_model() -> None:
     assert path.setup.config["engine_choices"][scenario.models["embed"]] == "llama.cpp"
     assert path.setup.env == {}
     kinds = [s.kind for s in path.steps]
-    assert kinds == [StepKind.TUI, StepKind.TUI, StepKind.TUI, StepKind.CLI, StepKind.TUI]
+    assert kinds == [StepKind.TUI, StepKind.CLI, StepKind.CLI, StepKind.TUI]
 
 
 def test_env_start_names_the_models_in_environment_variables_and_keeps_only_the_engines() -> None:
@@ -103,37 +103,50 @@ def test_a_vision_cell_names_the_vision_model_in_every_start() -> None:
     assert env_start.setup.env["LILBEE_VISION_MODEL"] == vision.models["vision"]
 
 
-def test_the_panel_opens_the_drawer_then_holds_each_engine_and_the_device_row() -> None:
-    open_drawer, settled = expand(_cell())[0].steps[1:3]
-    assert (open_drawer.keys, open_drawer.wait_for) == (("C-g",), "Placement")
-    # The wait is for the device row: the drawer says "probing GPUs..." until the probe ends.
-    assert settled.wait_for == "(no GPUs detected)"
-    assert settled.screen_contains == ("ik_llama.cpp", "llama.cpp")
+def test_a_start_checks_the_cards_of_the_placement_json_by_polling() -> None:
+    placement = expand(_cell())[0].steps[2]
+    assert placement.argv == ("--json", "placement", "show")
+    assert placement.poll > 0
+    assert [(c.path, c.op, c.value) for c in placement.json_checks] == [("gpus", JsonOp.EQUALS, [])]
 
 
 @pytest.mark.parametrize(
-    ("scenario_id", "row"),
+    ("scenario_id", "has_checks"),
     [
-        ("linux-nvidia:llama.cpp:cuda:chat", "CUDA0"),
-        ("macos-m3:mlx:metal:chat", "MTL0"),
-        ("linux-intel:openvino:intel-igpu:chat", None),
+        ("linux-nvidia:llama.cpp:cuda:chat", True),
+        ("macos-m3:mlx:metal:chat", True),
+        ("linux-intel:openvino:intel-igpu:chat", False),
     ],
 )
-def test_the_device_row_follows_the_device_of_the_cell(scenario_id: str, row: str | None) -> None:
+def test_the_card_check_follows_the_device_of_the_cell(scenario_id: str, has_checks: bool) -> None:
     scenario = next(s for s in _cells() if s.id == scenario_id)
-    settled = expand(scenario)[0].steps[2]
-    engines = tuple(dict.fromkeys(scenario.engines.values()))
-    assert settled.screen_contains == engines
-    assert settled.wait_for == (row or scenario.engines["chat"])
+    steps = expand(scenario)[0].steps
+    placed = [s for s in steps if s.argv[-2:] == ("placement", "show")]
+    assert bool(placed) is has_checks
+    if placed:
+        assert placed[0].json_checks[0].op is JsonOp.FILLED
 
 
-def test_the_roles_step_expects_the_engine_and_model_of_each_role() -> None:
+def test_the_roles_step_polls_for_the_engine_and_model_of_each_role() -> None:
     scenario = _cell()
-    roles = expand(scenario)[0].steps[3]
+    roles = expand(scenario)[0].steps[1]
     assert roles.argv == ("--json", "engine", "roles")
+    assert roles.poll > 0
     assert {(c.role, c.engine, c.model) for c in roles.role_checks} == {
         (role, scenario.engines[role], scenario.models[role]) for role in scenario.engines
     }
+
+
+def test_no_path_reads_a_toast_a_title_or_a_notice_from_the_screen() -> None:
+    waits = {
+        step.wait_for
+        for scenario in _cells()
+        for path in expand(scenario)
+        for step in path.steps
+        if step.kind is StepKind.TUI and step.wait_for
+    }
+    assert waits == {cells.TUI_READY}
+    assert not any(step.screen_contains for path in expand(_cell()) for step in path.steps)
 
 
 def test_tui_pick_sets_the_chat_model_in_the_picker_and_the_rest_with_the_engine_command(
@@ -147,21 +160,25 @@ def test_tui_pick_sets_the_chat_model_in_the_picker_and_the_rest_with_the_engine
         "embedding_model": scenario.models["embed"],
         "reranker_model": scenario.models["rerank"],
     }
-    keys = [key for step in path.steps for key in step.keys]
-    assert keys[:2] == ["F6", "Enter"]
-    assert "literal:/model" not in keys
-    assert keys[2:4] == ["literal:/", "literal:Qwen3-1.7B-GGUF"]
-    assert path.steps[0].wait_for == "Ask…   /  commands   ?  keys   F2  all commands"
-    picks = [s.keys for s in path.steps if "Down" in s.keys]
-    assert picks == [("Down", "Down", "Enter")]
-    embed_use = f"literal:/engine use embed {scenario.models['embed']} llama.cpp --yes"
-    assert embed_use in keys
-    waits = [s.wait_for for s in path.steps if "/engine use" in " ".join(s.keys)]
-    assert waits[0] == "embed model"
-    pick = next(s for s in path.steps if s.keys == ("Down", "Down", "Enter"))
-    assert pick.wait_for == "llama.cpp."
-    assert len(set(waits)) == len(waits)
-    assert path.steps[-1].exited
+    tui_keys = [step.keys for step in path.steps if step.kind is StepKind.TUI and step.keys]
+    assert tui_keys == [
+        ("F6", "Enter"),
+        ("literal:/", "literal:Qwen3-1.7B-GGUF"),
+        ("Enter",),
+        # The picker lists llama.cpp first after auto, so ik_llama.cpp is the second Down.
+        ("Down", "Down", "Enter"),
+        ("C-c",),
+    ]
+    assert path.steps[0].wait_for == cells.TUI_READY
+    saved = [step.argv for step in path.steps if step.argv[:3] == ("--json", "engine", "use")]
+    assert saved == [
+        ("--json", "engine", "use", "embed", scenario.models["embed"], "llama.cpp", "--yes"),
+        ("--json", "engine", "use", "rerank", scenario.models["rerank"], "llama.cpp", "--yes"),
+    ]
+    assert path.steps[-1].argv == ("--json", "engine", "roles")
+    assert path.steps[-1].poll > 0
+    chat_poll = next(s for s in path.steps if s.argv == ("--json", "engine", "roles"))
+    assert [(c.role, c.engine) for c in chat_poll.role_checks] == [("chat", "ik_llama.cpp")]
 
 
 def test_the_down_count_follows_the_rows_the_picker_lists(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -176,9 +193,9 @@ def test_a_format_with_one_engine_skips_the_engine_picker(monkeypatch: pytest.Mo
     _rows_are(monkeypatch, ["mlx"])
     steps = expand(scenario)[2].steps
     assert not [s for s in steps if "Down" in s.keys]
-    assert not [s for s in steps if s.wait_for == "Engine for this model"]
     chat = scenario.models["chat"]
-    assert f"literal:/engine use chat {chat}#mlx mlx --yes" in [k for s in steps for k in s.keys]
+    use = ("--json", "engine", "use", "chat", f"{chat}#mlx", "mlx", "--yes")
+    assert use in [s.argv for s in steps]
 
 
 def test_an_engine_the_picker_does_not_list_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
