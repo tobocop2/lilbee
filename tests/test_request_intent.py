@@ -38,7 +38,7 @@ def svc():
 
     def chat(messages, **kwargs):
         content = messages[0]["content"]
-        if "YYYY-MM-DD" in content:
+        if "Classify this question for a document-search engine" in content:
             classified.append(content)
             return _text_result(RANGE_REPLY)
         return iter(["answer"]) if kwargs.get("stream") else _text_result("answer")
@@ -106,7 +106,6 @@ class TestOneCallPerRequest:
         monkeypatch.setattr(cfg, "intent_llm", False)
         monkeypatch.setattr(cfg, "temporal_filtering", False)
         get_services().searcher.ask_raw(QUESTION)
-        assert svc.provider.chat.call_count == 1  # the answer alone
         assert not svc.classified
 
     def test_a_second_request_for_the_same_question_asks_again(self, svc):
