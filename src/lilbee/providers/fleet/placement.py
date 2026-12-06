@@ -394,7 +394,9 @@ def _place_persistent(
         else:
             placed = _place_beside_disjoint(model, place, remaining, charges, swap)
         if placed is None:
-            placed, tight[model.role] = _place_tight(model, remaining, charges, swap, fit_slack)
+            placed, shortfall = _place_tight(model, remaining, charges, swap, fit_slack)
+            if shortfall is not None:
+                tight[model.role] = shortfall
         instances.append(placed.plan)
     swap.merge(remaining)
     return instances, swap.classes, tight
@@ -633,14 +635,15 @@ def _place_tight(
     charges: dict[WorkerRole, dict[int, float]],
     swap: _SwapGroup,
     fit_slack: Mapping[int, float],
-) -> tuple[_Placed, int]:
+) -> tuple[_Placed, int | None]:
     """Place an oversize *model* best-effort instead of refusing it.
 
     Refunds every phase-disjoint charged role (they become *model*'s swap group),
     then gives *model* the widest set of cards that helps, and drains them so the
     elastic tier places nothing there. Returns the estimated shortfall in bytes.
     A *model* the engine fit places is charged what the fit places on those cards
-    (:func:`_fit_charges`), and only that is drained.
+    (:func:`_fit_charges`), and only that is drained. When the fit places all of it
+    the shortfall is None and the role is not tight.
 
     Widest rather than the single most-free card. Pinned to one card with the
     others excluded by that pin, a model too big for it has nowhere to go and the
@@ -663,13 +666,15 @@ def _place_tight(
         for idx in devices:
             remaining[idx] = 0.0
     available = sum(claimed.values())
-    swap.tight.add(model.role)
+    placed_whole = model.engine_fits and available >= model.est_vram_bytes - _ROUNDING_BYTES
+    if not placed_whole:
+        swap.tight.add(model.role)
     if freed:
         _regroup(model.role, claimed, freed, remaining, charges, swap)
     else:
         charges[model.role] = claimed
     placed = _Placed(plan=InstancePlan(role=model.role, devices=devices), charges=claimed)
-    return placed, ceil(model.est_vram_bytes - available)
+    return placed, None if placed_whole else ceil(model.est_vram_bytes - available)
 
 
 def _fit_charges(

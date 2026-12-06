@@ -15,6 +15,7 @@ from lilbee.providers.fleet.placement import (
     Placement,
     _equalized_ratio,
     _place_spilling,
+    _place_tight,
     _ratios_to_try,
     _split_ratio_candidates,
     _SwapGroup,
@@ -1440,14 +1441,36 @@ class TestAFitMovedChatIsPlacedPastItsCard:
 
         assert plan.tight_roles == {WorkerRole.CHAT: pytest.approx(54 * _GB, abs=2)}
 
-    def test_a_tight_chat_the_fit_places_whole_is_short_of_nothing(self) -> None:
+    def test_a_chat_the_fit_places_whole_is_placed_and_not_tight(self) -> None:
         plan = plan_placement(
             [self._chat(22 * _GB, engine_fits=True)],
             [(0, 24 * _GB)],
             estimate_peak=_never,
         )
 
-        assert plan.tight_roles == {WorkerRole.CHAT: 0}
+        assert plan.instances == (InstancePlan(WorkerRole.CHAT, (0,)),)
+        assert plan.tight_roles == {}
+
+    def test_the_same_chat_without_an_engine_fit_is_still_tight(self) -> None:
+        plan = plan_placement(
+            [self._chat(22 * _GB, engine_fits=False)],
+            [(0, 24 * _GB)],
+            estimate_peak=_never,
+        )
+
+        assert plan.tight_roles == {WorkerRole.CHAT: pytest.approx(0.4 * _GB, abs=2)}
+
+    def test_a_tight_card_with_less_room_than_the_fit_margin_is_charged_nothing(self) -> None:
+        # Card 1 has 0.5 GiB left and the fit keeps 1 GiB free there: it takes no layer.
+        remaining = {0: 10.0 * _GB, 1: 0.5 * _GB}
+        slack = {0: 1.4 * _GB, 1: -1.0 * _GB}
+        placed, shortfall = _place_tight(
+            self._chat(100 * _GB, engine_fits=True), remaining, {}, _SwapGroup(), slack
+        )
+
+        assert placed.charges == {0: pytest.approx(11.4 * _GB), 1: 0.0}
+        assert remaining[1] == 0.5 * _GB
+        assert shortfall == pytest.approx(88.6 * _GB, abs=2)
 
 
 class TestTheRefusingPackerReportsTheRoomItLeft:
