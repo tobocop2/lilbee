@@ -79,9 +79,9 @@ run_copy() {  # folder variable=value
 
 @test "a computer without a tool of the checks is refused before the build" {
   local bare="${BATS_TEST_TMPDIR}/bare" name missing
-  for missing in git docker ldd objdump; do
+  for missing in git docker objdump; do
     mkdir -p "${bare}-${missing}"
-    for name in bash dirname uname git docker ldd objdump; do
+    for name in bash dirname uname git docker objdump; do
       [ "${name}" = "${missing}" ] || ln -s "$(command -v "${name}")" "${bare}-${missing}/${name}"
     done
     PATH="${bare}-${missing}" run "${bare}-${missing}/bash" "${SCRIPT}"
@@ -122,10 +122,15 @@ run_copy() {  # folder variable=value
   [ ! -e "${DOCKER_LOG}" ]
 }
 
+# Print the arguments of one call of the docker stub, counted from 1.
+docker_call() {  # number
+  awk -v want="$1" '/^== call$/ { n++ } n == want' "${DOCKER_LOG}"
+}
+
 @test "a cell builds in the pinned image with the checkout at /work" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [ "$(cat "${DOCKER_LOG}")" = "== call
+  [ "$(docker_call 1)" = "== call
 run
 --rm
 -v
@@ -145,7 +150,7 @@ SRC_DIR=/work/ik-src
 -e
 SHA_FILE=/work/cuda-libs.sha256
 -e
-NOTICE_FILE=/work/packaging/engine-wheel-ik-llama-cpp/NOTICE-NVIDIA-CUDA
+NOTICE_FILE=/work/packaging/engine-wheel-ik-llama-cpp/NOTICE-libgomp
 -e
 OWNER=$(id -u):$(id -g)
 ${MANYLINUX_IMAGE}
@@ -227,7 +232,7 @@ vendor/stb/stb_image_resize2.h.NOTICE" ]
 @test "the wheel states the terms of the cell, then the vendored terms, each one time" {
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [[ "$(wheel_file "${INFO}/METADATA")" == *"License-Expression: MIT AND Apache-2.0 AND MIT-0 AND Unlicense"* ]]
+  [[ "$(wheel_file "${INFO}/METADATA")" == *"License-Expression: MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"* ]]
 }
 
 @test "the CUDA wheel states the NVIDIA term of its cell" {
@@ -243,7 +248,7 @@ vendor/stb/stb_image_resize2.h.NOTICE" ]
   # LC_ALL stays unset here: bash exports a local of a name that the shell exports.
   LANG=en_US.UTF-8 LICENSE_EXPRESSION=other run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
-  [[ "$(wheel_file "${INFO}/METADATA")" == *"License-Expression: MIT AND Apache-2.0 AND MIT-0 AND Unlicense"* ]]
+  [[ "$(wheel_file "${INFO}/METADATA")" == *"License-Expression: MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"* ]]
   [ "$(wheel_file "${INFO}/licenses/THIRD-PARTY/ik_llama.cpp/MANIFEST" | head -n 1)" = LICENSE-Apache-2.0 ]
 }
 
@@ -291,20 +296,24 @@ ${ROOT}/pack-venv/bin/python -m wheel tags --remove --platform-tag manylinux_2_3
 # cmake ends with status 9.
 run_server_build() {
   local script="${ROOT}/tools/wheel-build/ik_llama_manylinux.sh"
-  export IMAGE="${BATS_TEST_TMPDIR}/image" STEPS="${BATS_TEST_TMPDIR}/steps.log"
+  export IMAGE="${BATS_TEST_TMPDIR}/image" STEPS="${BATS_TEST_TMPDIR}/steps.log" CMAKE_ARGS="${BATS_TEST_TMPDIR}/cmake.args"
   mkdir -p "${IMAGE}/opt/python/cp312-cp312/bin" "${IMAGE}/opt/rh/gcc-toolset-13/root/usr/bin" "${IMAGE}/tmp"
   cp "${BIN}/python" "${IMAGE}/opt/python/cp312-cp312/bin/python"
   tool g++ 'echo "g++ 13"'
   cp "${BIN}/g++" "${IMAGE}/opt/rh/gcc-toolset-13/root/usr/bin/g++"
+  # gcc prints the path of the static runtime library that it finds; the file is there unless LIBGOMP_MISSING is set.
+  tool gcc 'echo "${IMAGE}/libgomp.a"'
+  cp "${BIN}/gcc" "${IMAGE}/opt/rh/gcc-toolset-13/root/usr/bin/gcc"
+  [ -n "${LIBGOMP_MISSING-}" ] || : > "${IMAGE}/libgomp.a"
   tool nproc 'echo 1'
   tool dnf 'echo "dnf $*" >> "${STEPS}"'
   tool git 'case "$*" in *" rev-parse HEAD") echo "${UPSTREAM_COMMIT}" ;; esac'
-  tool cmake 'echo "cmake ${PATH%%:*}" >> "${STEPS}"' 'exit 9'
+  tool cmake 'echo "cmake ${PATH%%:*}" >> "${STEPS}"' 'printf "%s\n" "$@" > "${CMAKE_ARGS}"' 'exit 9'
   # The git stub fetches nothing; the build removes -lineinfo from this file of the source.
   mkdir -p "${BATS_TEST_TMPDIR}/ik-src/ggml/src"
   echo 'set(CUDA_FLAGS ${CUDA_FLAGS} -use_fast_math -lineinfo)' > "${BATS_TEST_TMPDIR}/ik-src/ggml/src/CMakeLists.txt"
   sed -e "s#=/tmp/#=${IMAGE}/tmp/#" -e "s#/opt/#${IMAGE}/opt/#g" "${REPO_ROOT}/tools/wheel-build/ik_llama_manylinux.sh" > "${script}"
-  BIN_DIR="${BATS_TEST_TMPDIR}/out-bin" SRC_DIR="${BATS_TEST_TMPDIR}/ik-src" OWNER=1:1 run bash "${script}"
+  BIN_DIR="${BATS_TEST_TMPDIR}/out-bin" SRC_DIR="${BATS_TEST_TMPDIR}/ik-src" OWNER=1:1 NOTICE_FILE="${BATS_TEST_TMPDIR}/notice" run bash "${script}"
 }
 
 @test "the server builds with the pinned tools of a new venv first on PATH" {
@@ -313,8 +322,23 @@ run_server_build() {
   [ "$(cat "${BATS_TEST_TMPDIR}/ik-src/ggml/src/CMakeLists.txt")" = 'set(CUDA_FLAGS ${CUDA_FLAGS} -use_fast_math)' ]
   [ "$(sed 's/ | epoch=.*//' "${PYTHON_CALLS}")" = "${IMAGE}/opt/python/cp312-cp312/bin/python -m venv ${IMAGE}/tmp/build-venv
 ${IMAGE}/tmp/build-venv/bin/python -m pip install --require-hashes --force-reinstall -r ${ROOT}/tools/wheel-build/ik-tools.constraints" ]
-  [ "$(cat "${STEPS}")" = "dnf install -y gcc-toolset-13-gcc-c++
+  [ "$(cat "${STEPS}")" = "dnf install -y --setopt=tsflags= gcc-toolset-13-gcc-c++
 cmake ${IMAGE}/tmp/build-venv/bin" ]
+}
+
+@test "the CPU server build turns OpenMP on and links the static runtime library of the toolchain" {
+  run_server_build
+  [ "$status" -eq 9 ]
+  grep -qxF -e '-DGGML_OPENMP=ON' "${CMAKE_ARGS}"
+  grep -qxF -e "-DOpenMP_gomp_LIBRARY=${IMAGE}/libgomp.a" "${CMAKE_ARGS}"
+  grep -qxF -e '-DBUILD_SHARED_LIBS=OFF' "${CMAKE_ARGS}"
+}
+
+@test "a toolchain without a static runtime library stops the CPU server build before cmake" {
+  LIBGOMP_MISSING=1 run_server_build
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no static libgomp at ${IMAGE}/libgomp.a"* ]]
+  [ ! -e "${CMAKE_ARGS}" ]
 }
 
 @test "a venv of an earlier build stops the server build" {
@@ -329,7 +353,7 @@ cmake ${IMAGE}/tmp/build-venv/bin" ]
 @test "an install of the build tools that fails stops the server build" {
   PIP_STATUS=5 run_server_build
   [ "$status" -eq 5 ]
-  [ "$(cat "${STEPS}")" = "dnf install -y gcc-toolset-13-gcc-c++" ]
+  [ "$(cat "${STEPS}")" = "dnf install -y --setopt=tsflags= gcc-toolset-13-gcc-c++" ]
 }
 
 @test "a requirements file that pins no tool stops the server build" {
@@ -337,7 +361,7 @@ cmake ${IMAGE}/tmp/build-venv/bin" ]
   run_server_build
   [ "$status" -eq 2 ]
   [[ "$output" == *"ik-tools.constraints pins no tool"* ]]
-  [ "$(cat "${STEPS}")" = "dnf install -y gcc-toolset-13-gcc-c++" ]
+  [ "$(cat "${STEPS}")" = "dnf install -y --setopt=tsflags= gcc-toolset-13-gcc-c++" ]
 }
 
 @test "the install of the wheel reads no constraint" {
@@ -403,12 +427,52 @@ cmake ${IMAGE}/tmp/build-venv/bin" ]
   [ ! -e "${SERVER_LOG}" ]
 }
 
-@test "a CPU server starts from the installed wheel outside the checkout, without a library path of the computer" {
+@test "a CPU server starts from the installed wheel in the minimal image, without a library path of the computer" {
   LD_LIBRARY_PATH=/other run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
   [ "$(cat "${SERVER_LOG}")" = "ldd llama-server | libraries=unset
 server --version | libraries=unset cwd=/" ]
-  [ "$(grep -c '^== call$' "${DOCKER_LOG}")" -eq 1 ]
+  [ "$(grep -c '^== call$' "${DOCKER_LOG}")" -eq 2 ]
+  local call
+  call="$(docker_call 2 | tr '\n' ' ')"
+  [[ "${call}" == "== call run --rm -v "*"/pack:ro -v ${ROOT}/tools/wheel-build/check_server_minimal.sh:/check.sh:ro debian:12-slim@sha256:"*" bash /check.sh /pack/llama-server " ]]
+  [[ "${call}" != *"-e "* ]]
+}
+
+@test "a server that finds an OpenMP runtime in its check container is refused" {
+  ROOTFS_WITH=libgomp.so.1 run bash "${SCRIPT}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the container holds an OpenMP runtime"*"libgomp.so.1"* ]]
+  [ ! -e "${SERVER_LOG}" ]
+  [ ! -e "${OUT}" ]
+}
+
+@test "a check container with no C library is refused, so an empty search cannot pass" {
+  MINIMAL_ROOT="${BATS_TEST_TMPDIR}" run bash "${ROOT}/tools/wheel-build/check_server_minimal.sh" /x/llama-server
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the control found no libc.so.6"* ]]
+}
+
+@test "a CPU build that leaves no notice for the runtime stops the pack" {
+  NO_NOTICE=1 run bash "${SCRIPT}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the build wrote no NOTICE-libgomp"* ]]
+  [ ! -e "${OUT}" ]
+}
+
+@test "the CPU wheel names the term of the runtime and carries its notice" {
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [[ "$(wheel_file "${INFO}/METADATA")" == *"License-Expression: MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"* ]]
+  [[ "$(wheel_file "${INFO}/licenses/NOTICE-libgomp")" == *"GCC RUNTIME LIBRARY EXCEPTION"* ]]
+}
+
+@test "the CUDA build gets the NVIDIA notice name and its wheel names no runtime term" {
+  cuda
+  run bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [[ "$(docker_call 1)" == *"NOTICE_FILE=/work/packaging/engine-wheel-ik-llama-cpp/NOTICE-NVIDIA-CUDA"* ]]
+  [[ "$(wheel_file "${INFO}/METADATA")" != *"libgomp"* ]]
 }
 
 @test "a server that does not start is refused" {
@@ -421,6 +485,7 @@ server --version | libraries=unset cwd=/" ]
   LDD_TEXT='libgomp.so.1 => not found' run bash "${SCRIPT}"
   [ "$status" -eq 1 ]
   [[ "$output" == *"llama-server has an unresolved library"* ]]
+  [[ "$output" == *"libgomp.so.1 => not found"* ]]
   [ ! -e "${OUT}" ]
 }
 
@@ -443,7 +508,8 @@ server --version | libraries=unset cwd=/" ]
   [ "$status" -eq 0 ]
   [ "$(cat "${SERVER_LOG}")" = "ldd llama-server | libraries=${ROOT}/cuda-stub
 server --version | libraries=${ROOT}/cuda-stub cwd=/" ]
-  [ "$(grep -c '^== call$' "${DOCKER_LOG}")" -eq 2 ]
+  [ "$(grep -c '^== call$' "${DOCKER_LOG}")" -eq 3 ]
+  [[ "$(docker_call 3 | tr '\n' ' ')" == *"-v ${ROOT}/cuda-stub:/stub:ro -e LD_LIBRARY_PATH=/stub debian:12-slim@sha256:"* ]]
   local call
   call="$(sed '1,/ik_llama_manylinux.sh$/d' "${DOCKER_LOG}")"
   [[ "${call}" == *"${ROOT}/cuda-stub:/stub
@@ -460,8 +526,8 @@ pipefail
   run bash "${SCRIPT}"
   [ "$status" -eq 0 ]
   local build="${ROOT}/tools/wheel-build/ik_llama_manylinux.sh" log="${BATS_TEST_TMPDIR}/stub.log" command url folder name
-  # The container runs the last argument of the call.
-  command="$(tail -n 1 "${DOCKER_LOG}")"
+  # The container runs the last argument of the second call.
+  command="$(docker_call 2 | tail -n 1)"
   url="$(grep -oE 'https://developer\.download\.nvidia\.com/[^ ]+\.repo' "${build}")"
   folder="$(sed -n 's/^cuda_dir=//p' "${build}")"
   [ -n "${url}" ]

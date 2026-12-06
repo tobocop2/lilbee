@@ -122,7 +122,9 @@ def test_the_pin_names_the_commit_by_its_first_twelve_digits() -> None:
     assert pin["upstream_ref"] == COMMIT
     assert pin["memory"] == {"sizing": ["gguf-parser", "--model", "{model}"], "rule": None}
     assert (pin["engine"], pin["backend"]) == ("ik_llama.cpp", "cpu")
-    assert pin["licenses"] == ["MIT AND Apache-2.0 AND MIT-0 AND Unlicense"]
+    assert pin["licenses"] == [
+        "MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"
+    ]
     assert _pin_licences_are_permitted(pin)
     assert choice.pin_lock({**pin, "sha256": "a" * 64}).version == "0+git13cffc006b82"
 
@@ -1107,6 +1109,11 @@ def test_publish_with_no_release_yet_creates_the_release(tmp_path: Path) -> None
     assert (tmp_path / "created.txt").exists()
 
 
+_LIBGOMP_NOTICE = (
+    "libgomp is linked into llama-server.\nGCC RUNTIME LIBRARY EXCEPTION\nVersion 3.1\n"
+)
+
+
 def _notice_entries(backend: str) -> dict[str, str]:
     """A wheel that holds every notice the check wants, each with the text it wants."""
     apache = (_BUILD_SCRIPT.parent / "LICENSE-Apache-2.0").read_text(encoding="utf-8")
@@ -1126,6 +1133,8 @@ def _notice_entries(backend: str) -> dict[str, str]:
     if backend == "cuda":
         eula = "Attachment A: libcudart libcublas libcublasLt\n" + "EULA text. " * 3000
         entries["licenses/NOTICE-NVIDIA-CUDA"] = eula
+    else:
+        entries["licenses/NOTICE-libgomp"] = _LIBGOMP_NOTICE
     return entries
 
 
@@ -1291,6 +1300,42 @@ def test_the_wheel_check_refuses_a_cuda_notice_without_the_eula(tmp_path: Path) 
     assert "NOTICE-NVIDIA-CUDA lacks the text: Attachment A" in done.stderr
     assert "NOTICE-NVIDIA-CUDA is shorter than the EULA" in done.stderr
     assert _run_wheel_check(tmp_path, "cuda", drop="NOTICE-NVIDIA-CUDA").returncode != 0
+
+
+def test_the_wheel_check_wants_the_runtime_notice_in_a_cpu_wheel_only(tmp_path: Path) -> None:
+    missing = _run_wheel_check(tmp_path, "cpu", drop="NOTICE-libgomp")
+    assert missing.returncode == 1
+    assert "the wheel holds 0 entries that end with dist-info/licenses/NOTICE-libgomp" in (
+        missing.stderr
+    )
+    bare = _run_wheel_check(tmp_path, "cpu", text={"licenses/NOTICE-libgomp": "libgomp\n"})
+    assert bare.returncode == 1
+    assert bare.stderr.splitlines() == [
+        "dist-info/licenses/NOTICE-libgomp lacks the text: GCC RUNTIME LIBRARY EXCEPTION"
+    ]
+    assert "licenses/NOTICE-libgomp" not in _notice_entries("cuda")
+    assert _run_wheel_check(tmp_path, "cuda").returncode == 0
+
+
+def test_the_cpu_pin_names_the_term_that_the_install_matches_to_the_runtime_notice() -> None:
+    from lilbee.providers.fleet.engine_store import NOTICE_RULES
+
+    term = "LicenseRef-libgomp-exception"
+    assert ik_llama._CPU_LICENCES[0].endswith(f" AND {term}")
+    assert term not in ik_llama._CUDA_LICENCES[0]
+    rule = NOTICE_RULES[term]
+    assert rule.file == "NOTICE-libgomp"
+    assert rule.accepts(_LIBGOMP_NOTICE)
+    assert not rule.accepts("libgomp\n")
+
+
+def test_the_build_script_turns_openmp_off_for_cuda_only() -> None:
+    text = _active_script()
+    assert text.count("-DGGML_OPENMP=") == 1
+    assert '"-DGGML_OPENMP=${openmp}"' in text
+    assert re.search(
+        r'^openmp=ON\nif \[ "\$\{BACKEND\}" = cuda \]; then openmp=OFF; fi$', text, re.M
+    )
 
 
 def test_the_wheel_check_wants_the_apache_text_once(tmp_path: Path) -> None:

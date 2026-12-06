@@ -10,20 +10,23 @@
 #   BIN_DIR                         the wheel bin/ directory (bind mounted)
 #   OWNER                           uid:gid that owns the files left behind
 #   SHA_FILE                        cuda only: where to write the sha256 of the three toolkit libraries
-#   NOTICE_FILE                     cuda only: where to write NOTICE-NVIDIA-CUDA (beside the wheel project)
+#   NOTICE_FILE                     where to write the notice of the build (beside the wheel project): NOTICE-NVIDIA-CUDA
+#                                   for cuda, NOTICE-libgomp for cpu
 #   SRC_DIR                         where to leave the source checkout for the licence collector
 # Writes BIN_DIR/*, SHA_FILE (the byte check compares the wheel against it), NOTICE_FILE and SRC_DIR.
 #
 # The NVIDIA files are copied as they are: no strip, no patchelf, no auditwheel graft (EULA 2.3).
+# The CPU server links the OpenMP runtime of GCC (libgomp) statically, so the pack needs no OpenMP library on the host.
+# The CUDA server has OpenMP off. The build stops when the server needs a shared library that the pack does not carry.
 
 set -euo pipefail
 
-: "${UPSTREAM_REPO:?}" "${UPSTREAM_COMMIT:?}" "${BACKEND:?}" "${BIN_DIR:?}" "${OWNER:?}" "${SRC_DIR:?}"
+: "${UPSTREAM_REPO:?}" "${UPSTREAM_COMMIT:?}" "${BACKEND:?}" "${BIN_DIR:?}" "${OWNER:?}" "${SRC_DIR:?}" "${NOTICE_FILE:?}"
 case "${BACKEND}" in
   cpu | cuda) ;;
   *) echo "BACKEND must be cpu or cuda, not ${BACKEND}" >&2; exit 1 ;;
 esac
-if [ "${BACKEND}" = cuda ]; then : "${SHA_FILE:?}" "${NOTICE_FILE:?}"; fi
+if [ "${BACKEND}" = cuda ]; then : "${SHA_FILE:?}"; fi
 cuda_dash=12-4
 cuda_full=12.4.1
 cuda_dir=/usr/local/cuda-12.4
@@ -42,7 +45,10 @@ if [ "${BACKEND}" = cuda ]; then
   packages+=("cuda-nvcc-${cuda_dash}" "cuda-cudart-devel-${cuda_dash}" "libcublas-devel-${cuda_dash}"
     "cuda-driver-devel-${cuda_dash}")
 fi
-dnf install -y "${packages[@]}"
+# The image drops documentation files (tsflags=nodocs), and the licence text of the GCC runtime is one of them.
+doc_flags=()
+if [ "${BACKEND}" = cpu ]; then doc_flags=(--setopt=tsflags=); fi
+dnf install -y "${doc_flags[@]}" "${packages[@]}"
 /opt/python/cp312-cp312/bin/python -m venv "${venv}"
 install_build_tools "${venv}/bin/python" "$(dirname "${BASH_SOURCE[0]}")/ik-tools.constraints"
 export PATH="${venv}/bin:${PATH}"
@@ -72,14 +78,20 @@ fi
 # .eh_frame, .eh_frame_hdr, .rela.dyn) may differ. Wheel digests come from the release asset, never from a rebuild.
 
 # One CPU baseline for every host: AVX2, FMA and F16C, no -march=native. NCCL is off: the engine
-# links it when the image has it, and the wheel must not need it.
+# links it when the image has it, and the wheel must not need it. OpenMP threads the CPU server only.
+openmp=ON
+if [ "${BACKEND}" = cuda ]; then openmp=OFF; fi
 args=(-G Ninja -DCMAKE_BUILD_TYPE=Release
   -DCMAKE_C_COMPILER="${gcc13}/gcc" -DCMAKE_CXX_COMPILER="${gcc13}/g++"
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=ON -DLLAMA_BUILD_SERVER=ON
   -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_NCCL=OFF
-  -DGGML_VULKAN=OFF -DGGML_BLAS=OFF -DGGML_METAL=OFF)
+  -DGGML_VULKAN=OFF -DGGML_BLAS=OFF -DGGML_METAL=OFF "-DGGML_OPENMP=${openmp}")
 if [ "${BACKEND}" = cpu ]; then
-  args+=(-DBUILD_SHARED_LIBS=OFF)
+  # OpenMP stays on for the CPU threads. The static archive of the runtime goes into the server, so no libgomp.so.1
+  # is needed on the host that runs the pack. CMake takes the library from OpenMP_gomp_LIBRARY.
+  libgomp_a="$("${gcc13}/gcc" -print-file-name=libgomp.a)"
+  [ -f "${libgomp_a}" ] || { echo "ik_llama_manylinux: no static libgomp at ${libgomp_a}" >&2; exit 1; }
+  args+=(-DBUILD_SHARED_LIBS=OFF "-DOpenMP_gomp_LIBRARY=${libgomp_a}")
 else
   export PATH="${cuda_dir}/bin:${PATH}"
   nvcc --version | tail -2
@@ -88,7 +100,7 @@ else
   # real architectures runs the PTX of the highest virtual one (9.0), compiled by the driver at the
   # first start, and the host code of the engine picks its kernels for that same architecture. A
   # virtual architecture below a real one would make the host pick kernels that the PTX lacks.
-  args+=(-DBUILD_SHARED_LIBS=ON -DGGML_CUDA=ON -DGGML_OPENMP=OFF
+  args+=(-DBUILD_SHARED_LIBS=ON -DGGML_CUDA=ON
     "-DCMAKE_CUDA_ARCHITECTURES=75-virtual;80-real;90-virtual"
     -DCMAKE_CUDA_COMPILER="${cuda_dir}/bin/nvcc" -DCMAKE_CUDA_HOST_COMPILER="${gcc13}/g++")
 fi
@@ -145,6 +157,13 @@ elif grep -q 'libcudart\|libcublas' <<< "${needed}"; then
 fi
 # The NVIDIA driver library comes from the host, so the container does not have it.
 assert_libraries_resolve "${BIN_DIR}/llama-server" '^[[:space:]]*libcuda\.so\.1 '
+assert_pack_imports_allowed "${BACKEND}" "${BIN_DIR}" "${first_party[@]}"
+
+if [ "${BACKEND}" = cpu ]; then
+  # The static runtime is under the GCC Runtime Library Exception. The notice carries the text of the exception.
+  write_runtime_notice "${NOTICE_FILE}" "${gcc13}" /opt/rh/gcc-toolset-13/root/usr/share/doc/gcc-toolset-13-gcc
+fi
 
 chown -R "${OWNER}" "${BIN_DIR}" "${SRC_DIR}"
-if [ "${BACKEND}" = cuda ]; then chown "${OWNER}" "${SHA_FILE}" "${NOTICE_FILE}"; fi
+if [ "${BACKEND}" = cuda ]; then chown "${OWNER}" "${SHA_FILE}"; fi
+chown "${OWNER}" "${NOTICE_FILE}"
