@@ -390,7 +390,8 @@ def role_problems(checks: tuple[RoleCheck, ...], parsed: Any) -> list[str]:
             continue
         if got["engine"] != check.engine:
             problems.append(f"role {check.role} runs on {got['engine']}, not {check.engine}")
-        if got["model"] != check.model:
+        # The model picker saves the file of a repo that it lists: "repo/file.gguf" for "repo".
+        if got["model"] != check.model and not got["model"].startswith(f"{check.model}/"):
             problems.append(f"role {check.role} model is {got['model']}, not {check.model}")
     return problems
 

@@ -359,6 +359,13 @@ def test_role_problems_name_the_role_the_engine_and_the_model() -> None:
     ]
 
 
+def test_a_role_model_may_be_a_file_of_the_repo_that_the_cell_names() -> None:
+    document = {"roles": [{"role": "chat", "engine": "llama.cpp", "model": "r/m/f.gguf"}]}
+    assert role_problems((RoleCheck("chat", "llama.cpp", "r/m"),), document) == []
+    other = (RoleCheck("chat", "llama.cpp", "r/mm"),)
+    assert role_problems(other, document) == ["role chat model is r/m/f.gguf, not r/mm"]
+
+
 def test_a_cli_step_runs_the_role_checks_on_its_json() -> None:
     step = _cli_step(json=True, role_checks=(RoleCheck("chat", "tei", "m"),))
     doc = {"roles": [{"role": "chat", "engine": "llama.cpp", "model": "m"}]}
