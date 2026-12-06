@@ -211,6 +211,20 @@ def test_a_model_ref_names_the_format_of_an_engine_that_loads_no_gguf() -> None:
     assert model_ref("ovms", "org/Repo") == "org/Repo#openvino"
 
 
+@pytest.mark.parametrize(
+    ("repo", "ref"),
+    [
+        ("Qwen/Qwen3-1.7B-GGUF", "Qwen/Qwen3-1.7B-GGUF"),
+        ("Qwen/Qwen3-Embedding-0.6B", "Qwen/Qwen3-Embedding-0.6B#safetensors"),
+        ("HuggingFaceTB/SmolVLM-256M-Instruct", "HuggingFaceTB/SmolVLM-256M-Instruct#safetensors"),
+    ],
+)
+def test_mistral_rs_pulls_the_safetensors_repos_of_its_table_with_their_format(
+    repo: str, ref: str
+) -> None:
+    assert model_ref("mistral.rs", repo) == ref
+
+
 def test_the_picker_rows_are_the_engines_the_product_lists_after_auto(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
