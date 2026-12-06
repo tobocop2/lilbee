@@ -52,6 +52,8 @@ class HostSpec:
 
     A host kind with classes runs only the CUDA rows that name one of them.
     """
+    unsupported_engines: frozenset[str] = frozenset()
+    """Engines that the host kind cannot serve although the coverage table has a row for them."""
 
 
 HOSTS: Mapping[HostKind, HostSpec] = {
@@ -61,7 +63,14 @@ HOSTS: Mapping[HostKind, HostSpec] = {
     HostKind.LINUX_NVIDIA_X2: HostSpec(
         "linux", "x86_64", frozenset({"cuda"}), "rented two-GPU host", single_cells=False
     ),
-    HostKind.LINUX_CPU: HostSpec("linux", "x86_64", frozenset({"cpu"}), "rented CPU-only host"),
+    # The product refuses the OpenVINO engine on a host with no Intel graphics device.
+    HostKind.LINUX_CPU: HostSpec(
+        "linux",
+        "x86_64",
+        frozenset({"cpu"}),
+        "rented CPU-only host",
+        unsupported_engines=frozenset({"openvino"}),
+    ),
     HostKind.LINUX_INTEL: HostSpec(
         "linux",
         "x86_64",
@@ -125,6 +134,7 @@ def _row_host(row: Mapping[str, Any], host: HostKind) -> bool:
         row["status"] != _EXCLUDED
         and row["cell"].startswith(f"{spec.os}-{spec.arch}-")
         and row["device"] in spec.devices
+        and row["engine"] not in spec.unsupported_engines
         and not wrong_card
     )
 

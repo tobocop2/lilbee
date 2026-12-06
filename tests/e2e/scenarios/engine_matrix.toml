@@ -147,21 +147,6 @@ vision = "HuggingFaceTB/SmolVLM-256M-Instruct"
 panel = [{ role = "chat", engine = "llama.cpp", device = "CPU" }, { role = "embed", engine = "llama.cpp", device = "CPU" }, { role = "rerank", engine = "llama.cpp", device = "CPU" }, { role = "vision", engine = "mistral.rs", device = "CPU" }]
 
 [[scenario]]
-id = "linux-cpu:openvino:cpu:chat"
-host = "linux-cpu"
-device = "cpu"
-[scenario.engines]
-chat = "openvino"
-embed = "llama.cpp"
-rerank = "llama.cpp"
-[scenario.models]
-chat = "Qwen/Qwen3-1.7B-GGUF"
-embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
-rerank = "gpustack/bge-reranker-v2-m3-GGUF"
-[scenario.expect]
-panel = [{ role = "chat", engine = "openvino", device = "Intel CPU" }, { role = "embed", engine = "llama.cpp", device = "CPU" }, { role = "rerank", engine = "llama.cpp", device = "CPU" }]
-
-[[scenario]]
 id = "linux-cpu:ovms:cpu:chat"
 host = "linux-cpu"
 device = "cpu"
@@ -1110,21 +1095,6 @@ embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
 rerank = "gpustack/bge-reranker-v2-m3-GGUF"
 [scenario.expect]
 panel = [{ role = "chat", engine = "mistral.rs", device = "CPU" }, { role = "embed", engine = "llama.cpp", device = "CPU" }, { role = "rerank", engine = "llama.cpp", device = "CPU" }]
-
-[[scenario]]
-id = "linux-cpu:mixed:cpu:chat=openvino+embed=llama.cpp+rerank=llama.cpp"
-host = "linux-cpu"
-device = "cpu"
-[scenario.engines]
-chat = "openvino"
-embed = "llama.cpp"
-rerank = "llama.cpp"
-[scenario.models]
-chat = "Qwen/Qwen3-1.7B-GGUF"
-embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
-rerank = "gpustack/bge-reranker-v2-m3-GGUF"
-[scenario.expect]
-panel = [{ role = "chat", engine = "openvino", device = "Intel CPU" }, { role = "embed", engine = "llama.cpp", device = "CPU" }, { role = "rerank", engine = "llama.cpp", device = "CPU" }]
 
 [[scenario]]
 id = "linux-cpu:mixed:cpu:chat=ovms+embed=llama.cpp+rerank=llama.cpp"
