@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import threading
 import time
+import weakref
 from enum import StrEnum
 
 from pydantic import BaseModel
@@ -59,6 +60,12 @@ def is_active_warm(snapshot: WarmProgress | None) -> bool:
     return snapshot is not None and snapshot.phase in ACTIVE_WARM_PHASES
 
 
+class WarmLease:
+    """The hold of the code that runs a warm; the report shows the warm only while it lives."""
+
+    __slots__ = ("__weakref__",)
+
+
 class WarmProgressTracker:
     """Thread-safe warm-state holder: the warm thread writes, handlers read.
 
@@ -72,12 +79,32 @@ class WarmProgressTracker:
         self._lock = threading.Lock()
         self._snapshot: WarmProgress | None = None
         self._started_at: float | None = None
+        self._lease: weakref.ref[WarmLease] | None = None
 
-    def begin(self, model_ref: str | None) -> None:
-        """Mark the start of a cold load; resets elapsed and clears prior state."""
+    def begin(self, model_ref: str | None) -> WarmLease:
+        """Mark the start of a cold load; the caller keeps the lease until the warm ends."""
         with self._lock:
-            self._started_at = time.monotonic()
-            self._snapshot = WarmProgress(phase=WarmPhase.STARTING, model_ref=model_ref)
+            return self._start(model_ref)
+
+    def claim(self, model_ref: str | None) -> WarmLease | None:
+        """Begin a warm unless one is running; None when a lease already holds it."""
+        with self._lock:
+            if self._running():
+                return None
+            return self._start(model_ref)
+
+    def _start(self, model_ref: str | None) -> WarmLease:
+        lease = WarmLease()
+        self._lease = weakref.ref(lease)
+        self._started_at = time.monotonic()
+        self._snapshot = WarmProgress(phase=WarmPhase.STARTING, model_ref=model_ref)
+        return lease
+
+    def _running(self) -> bool:
+        """Whether an active phase has a live lease; caller holds the lock."""
+        return (
+            is_active_warm(self._snapshot) and self._lease is not None and self._lease() is not None
+        )
 
     def reading(self, bytes_done: int, bytes_total: int, detail: str | None = None) -> None:
         """Report read-phase progress in bytes."""
@@ -109,7 +136,7 @@ class WarmProgressTracker:
     def snapshot(self) -> WarmProgress | None:
         """Return a copy of the current state with live ``elapsed_s``, or None."""
         with self._lock:
-            if self._snapshot is None:
+            if self._snapshot is None or (is_active_warm(self._snapshot) and not self._running()):
                 return None
             elapsed = time.monotonic() - self._started_at if self._started_at is not None else 0.0
             return self._snapshot.model_copy(update={"elapsed_s": elapsed})
