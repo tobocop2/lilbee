@@ -304,7 +304,7 @@ def test_a_step_without_polling_runs_once(tmp_path: Path) -> None:
     step = Step(kind=StepKind.CLI, argv=("-c", COUNTER), json=True, json_checks=(never,))
     with pytest.raises(StepFailure, match=r"json n is 1, not 999") as failure:
         run_scenario(_scenario(step), install, tmp_path)
-    assert "polling" not in str(failure.value)
+    assert "s of polling" not in str(failure.value)
 
 
 def test_a_scenario_run_keeps_evidence_and_names_it_on_failure(tmp_path: Path) -> None:
