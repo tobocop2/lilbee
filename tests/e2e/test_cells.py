@@ -106,8 +106,9 @@ def test_a_vision_cell_names_the_vision_model_in_every_start() -> None:
 def test_the_panel_opens_the_drawer_then_holds_each_engine_and_the_device_row() -> None:
     open_drawer, settled = expand(_cell())[0].steps[1:3]
     assert (open_drawer.keys, open_drawer.wait_for) == (("C-g",), "Placement")
-    assert settled.wait_for == "ik_llama.cpp"
-    assert settled.screen_contains == ("ik_llama.cpp", "llama.cpp", "(no GPUs detected)")
+    # The wait is for the device row: the drawer says "probing GPUs..." until the probe ends.
+    assert settled.wait_for == "(no GPUs detected)"
+    assert settled.screen_contains == ("ik_llama.cpp", "llama.cpp")
 
 
 @pytest.mark.parametrize(
@@ -120,9 +121,10 @@ def test_the_panel_opens_the_drawer_then_holds_each_engine_and_the_device_row() 
 )
 def test_the_device_row_follows_the_device_of_the_cell(scenario_id: str, row: str | None) -> None:
     scenario = next(s for s in _cells() if s.id == scenario_id)
-    contains = expand(scenario)[0].steps[2].screen_contains
+    settled = expand(scenario)[0].steps[2]
     engines = tuple(dict.fromkeys(scenario.engines.values()))
-    assert (row in contains) if row else (contains == engines)
+    assert settled.screen_contains == engines
+    assert settled.wait_for == (row or scenario.engines["chat"])
 
 
 def test_the_roles_step_expects_the_engine_and_model_of_each_role() -> None:

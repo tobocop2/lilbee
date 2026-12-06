@@ -101,7 +101,8 @@ CORPUS = (
     CorpusFile("orchard-ledger.docx", "Pellam orchard quince crates"),
     CorpusFile("heron-sign.png", "COPPER HERON"),
 )
-QUESTION = "How many ships did the Marlowe lighthouse keeper log?"
+# A question that asks for a count goes to the structured-records route and cites no source.
+QUESTION = "What does the log of the Marlowe lighthouse keeper say about ships?"
 QUESTION_SOURCE = "lighthouse-log.pdf"
 
 
@@ -183,10 +184,12 @@ def _quit() -> Step:
 
 
 def _panel(scenario: Scenario) -> tuple[Step, ...]:
-    """Open the fleet drawer, then wait for the engine of the first role and the device row.
+    """Open the fleet drawer, then wait for the device row and check the engine names.
 
-    The drawer text shows an engine name, so llama.cpp and ik_llama.cpp look alike on it. The
-    engine roles step that follows tells them apart.
+    The drawer shows "probing GPUs..." until the probe ends, and the model bar names the engines
+    from the start, so the wait is for the device row. The drawer text shows an engine name, so
+    llama.cpp and ik_llama.cpp look alike on it. The engine roles step that follows tells them
+    apart.
     """
     engines = tuple(dict.fromkeys(scenario.engines.values()))
     device = DEVICE_ROWS.get(scenario.device or "")
@@ -194,9 +197,9 @@ def _panel(scenario: Scenario) -> tuple[Step, ...]:
         Step(kind=StepKind.TUI, keys=(FLEET_KEY,), wait_for=FLEET_TITLE, timeout=ENGINE_TIMEOUT),
         Step(
             kind=StepKind.TUI,
-            wait_for=scenario.engines["chat"],
+            wait_for=device or scenario.engines["chat"],
             timeout=ENGINE_TIMEOUT,
-            screen_contains=(*engines, *((device,) if device else ())),
+            screen_contains=engines,
         ),
     )
 
@@ -272,7 +275,8 @@ def _pick_chat(scenario: Scenario) -> list[Step]:
             Step(
                 kind=StepKind.TUI,
                 keys=(*downs, "Enter"),
-                wait_for=msg.ENGINE_USE_DONE.format(role="chat", model=ref, engine=engine),
+                # The picker saves the file it lists, so the notice names a file of the repo.
+                wait_for=f"uses engine {engine}.",
                 timeout=ENGINE_TIMEOUT,
             ),
         ]
