@@ -1,0 +1,29 @@
+name: Harness 2088w
+
+on:
+  push:
+    branches: [ci/a-impl-2088w-win]
+  workflow_dispatch:
+
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: true
+      - run: uv python install ${{ matrix.python-version }}
+      - uses: ./.github/actions/checkout-engine-packs
+      - run: uv sync --locked
+      - name: Driver tests
+        shell: bash
+        run: uv run pytest tests/e2e/test_driver.py tests/e2e/test_cells_run.py -p no:xdist -p no:cacheprovider -v -rs
+        env:
+          LILBEE_DATA: ${{ runner.temp }}/lilbee
