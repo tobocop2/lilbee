@@ -21,7 +21,9 @@ does not, the console path is broken and the run is a HARNESS-BUG (exit 2), so
 a hang of a real cell proves nothing. A real cell passes when it exits 130
 within five seconds of an event, and a polling cell does so after one event.
 Any other real cell fails the run (exit 1). With --stub the cells are a negative
-control: the run fails (exit 2) if one of them shows 130. With --informational
+control: the run fails (exit 2) if one of them prints CANCEL SET, the marker of
+the lilbee handler. The exit status cannot judge it: Python's default handler
+also ends a stubbed cell with 130. With --informational
 the exit status is always 0.
 """
 
@@ -72,6 +74,7 @@ class Outcome:
     status: str
     from_last_s: float
     from_first_s: float
+    cancel_set: bool = False
 
 
 def _kernel32() -> ctypes.WinDLL:
@@ -169,9 +172,19 @@ def _one_run(mode: str, command: str, hold: str, stub: bool, number: int) -> Out
         if process.poll() is None:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
             process.wait()
-    print("  output:", " | ".join(out.read_text(errors="replace").split()), flush=True)
+    text = out.read_text(errors="replace")
+    print("  output:", " | ".join(text.split()), flush=True)
     return Outcome(
-        mode, command, hold, stub, number, events, status, ended - last_at, ended - first_at
+        mode,
+        command,
+        hold,
+        stub,
+        number,
+        events,
+        status,
+        ended - last_at,
+        ended - first_at,
+        cancel_set="CANCEL SET" in text,
     )
 
 
@@ -190,11 +203,16 @@ def _verdict(rows: list[Outcome], stub: bool) -> int:
         print(f"HARNESS-BUG: {broken} did not end by KeyboardInterrupt", flush=True)
         return _EXIT_HARNESS_BUG
     if stub:
-        shown = [r for r in cells if r.status == str(_INTERRUPTED)]
-        if shown:
-            print(f"HARNESS-BUG: {len(shown)} stubbed cell(s) showed 130", flush=True)
+        # Python's default handler also ends the child with 130, so the exit status
+        # cannot tell a stubbed cell from a real one; the lilbee handler's marker can.
+        shown = [r for r in cells if r.cancel_set]
+        if not cells or shown:
+            print(
+                f"HARNESS-BUG: {len(shown)} of {len(cells)} stubbed cell(s) set the cancel",
+                flush=True,
+            )
             return _EXIT_HARNESS_BUG
-        print("CONTROL OK: no stubbed cell showed 130", flush=True)
+        print(f"CONTROL OK: 0 of {len(cells)} stubbed cells set the cancel", flush=True)
         return 0
     failed = [r for r in cells if not _cell_ok(r)]
     for r in failed:
