@@ -11,6 +11,7 @@ from lilbee.catalog.hf_client import HfToken
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.binary import resolve_gguf_parser
 from lilbee.providers.fleet.proc import run_bounded
+from lilbee.providers.fleet.redact import redact_output
 
 log = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ def assert_engine_can_load(hf_repo: str, filename: str, token: HfToken = None) -
     output, returncode = first
     if returncode == 0:
         return
-    detail = output.strip()
+    detail = redact_output(output.strip())
     if any(marker in detail for marker in _ACCESS_FAILURE_MARKERS):
         log.debug("Loadability probe could not reach %s/%s: %s", hf_repo, filename, detail)
         return

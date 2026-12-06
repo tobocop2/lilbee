@@ -23,6 +23,7 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.gpu_select import USABLE_VULKAN_TYPES, VkDeviceType
 from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.proc import run_bounded
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import EngineBackend
 from lilbee.runtime.vc_runtime import STATUS_DLL_NOT_FOUND, VC_REDIST_URL
 
@@ -430,7 +431,7 @@ def _decoded_output(output: object) -> str:
 
 def _probe_tail(output: str) -> str:
     """The tail of what the probe printed, for a message that has to stay readable."""
-    text = output.strip()
+    text = redact_output(output.strip())
     return text[-_PROBE_TAIL_CHARS:] if text else "(nothing)"
 
 

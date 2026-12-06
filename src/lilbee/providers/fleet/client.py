@@ -1121,7 +1121,7 @@ class LlamaServerClient:
             and _request_asked_for_schema(resp)
         ):
             raise StructuredOutputRefusedError(
-                f"{self._profile.label} refused the JSON schema: {body[:600]}"
+                f"{self._profile.label} refused the JSON schema: {redact_output(body)[:600]}"
             )
         kind = _classify_error(resp.status_code, body, self._profile)
         if kind is ProviderErrorKind.WARM_TIMEOUT:
@@ -1145,7 +1145,7 @@ class LlamaServerClient:
                 ),
                 kind=kind,
             )
-        detail = f": {body[:600]}" if body else ""
+        detail = f": {redact_output(body)[:600]}" if body else ""
         raise ProviderError(
             f"{self._profile.label} returned HTTP {resp.status_code}{detail}",
             kind=kind,

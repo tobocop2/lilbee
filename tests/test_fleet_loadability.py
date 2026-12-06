@@ -321,3 +321,34 @@ class TestAgainstARealParserProcess:
         assert first == second
         assert first[first.index("--hf-repo") + 1] == _REPO
         assert first[first.index("--token") + 1] == "hf_secret"
+
+
+_SECRETS = (
+    "open https://user:hunter2pass@models.example/m.gguf\nAuthorization: Bearer abc123tokenvalue\n"
+)
+
+
+def _assert_log_hides_secrets(text: str) -> None:
+    assert "hunter2pass" not in text
+    assert "abc123tokenvalue" not in text
+    assert "[redacted]" in text
+
+
+def test_the_debug_log_of_an_unreachable_repo_hides_credentials(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _returns(monkeypatch, _SECRETS + _MISSING_FILE, 1)
+    with caplog.at_level("DEBUG", logger="lilbee.providers.fleet.loadability"):
+        assert assert_engine_can_load(_REPO, _FILE) is None
+    assert "could not reach" in caplog.text
+    _assert_log_hides_secrets(caplog.text)
+
+
+def test_the_debug_log_of_a_probe_that_failed_once_hides_credentials(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _returns_each(monkeypatch, (_SECRETS, 1), ("{}", 0))
+    with caplog.at_level("DEBUG", logger="lilbee.providers.fleet.loadability"):
+        assert assert_engine_can_load(_REPO, _FILE) is None
+    assert "failed once" in caplog.text
+    _assert_log_hides_secrets(caplog.text)
