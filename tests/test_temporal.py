@@ -56,6 +56,18 @@ class TestParseLlmDateRange:
         assert got is not None
         assert got.end == NOW
 
+    def test_an_end_only_future_range_runs_from_the_start_of_time_to_now(self):
+        got = parse_llm_date_range(_reply(None, "2999-01-01"), NOW)
+        assert got == DateRange(start=None, end=NOW)
+
+    def test_a_reply_with_two_objects_reads_only_the_first(self):
+        first = _reply("2026-03-09", "2026-03-15")
+        second = _reply("2020-01-01", "2020-01-02")
+        got = parse_llm_date_range(f"{first} {second}", NOW)
+        assert got is not None
+        assert got.start is not None
+        assert got.start.date().isoformat() == "2026-03-09"
+
     def test_reads_the_object_inside_prose(self):
         text = f"Here you go: {_reply('2026-03-09', '2026-03-15')} done"
         assert parse_llm_date_range(text, NOW) is not None

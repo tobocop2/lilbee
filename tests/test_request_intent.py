@@ -96,6 +96,19 @@ class TestOneCallPerRequest:
         searcher.build_rag_context(QUESTION, intent=intent)
         assert len(svc.classified) == 1
 
+    def test_with_intent_llm_off_the_filter_alone_adds_one_call(self, svc, monkeypatch):
+        """Main makes no model call here; the filter adds the one and routing adds none."""
+        monkeypatch.setattr(cfg, "intent_llm", False)
+        get_services().searcher.ask_raw(QUESTION)
+        assert len(svc.classified) == 1
+
+    def test_with_the_filter_off_and_intent_llm_off_no_call_is_made(self, svc, monkeypatch):
+        monkeypatch.setattr(cfg, "intent_llm", False)
+        monkeypatch.setattr(cfg, "temporal_filtering", False)
+        get_services().searcher.ask_raw(QUESTION)
+        assert svc.provider.chat.call_count == 1  # the answer alone
+        assert not svc.classified
+
     def test_a_second_request_for_the_same_question_asks_again(self, svc):
         searcher = get_services().searcher
         searcher.ask_raw(QUESTION)
