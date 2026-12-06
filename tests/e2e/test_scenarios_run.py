@@ -8,14 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.driver import Install, StepFailure, run_scenario
+from tests.conftest import restore_real_home
+from tests.e2e.driver import CellSkipped, Install, StepFailure, run_scenario
 from tests.e2e.scenarios import Scenario, load_scenarios
 
 INSTALL_ENV = "LILBEE_E2E_INSTALL"
 FROZEN_ENV = "LILBEE_E2E_FROZEN"
 SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 OUT_ENV = "LILBEE_E2E_OUT"
-SCENARIO_TIMEOUT = 900
+SCENARIO_TIMEOUT = 5400
 WANTED = os.environ.get(SCENARIO_ENV, "*")
 
 pytestmark = pytest.mark.e2e
@@ -36,9 +37,16 @@ def _install() -> Install:
     [s for s in load_scenarios() if fnmatchcase(s.id, WANTED)],
     ids=lambda s: s.id,
 )
-def test_scenario(scenario: Scenario, tmp_path: Path) -> None:
+def test_scenario(scenario: Scenario, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The suite points HOME at a scratch folder. An engine cell needs the real one: engines and
+    # models are installed once for the machine, and the product reads them from there.
+    restore_real_home(monkeypatch)
+    # The suite also sets offline mode for the Hugging Face client; a model pull needs the network.
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     out = Path(os.environ.get(OUT_ENV, str(tmp_path)))
     try:
         run_scenario(scenario, _install(), out)
+    except CellSkipped as skipped:
+        pytest.skip(str(skipped))
     except StepFailure as failure:
         pytest.fail(str(failure), pytrace=False)

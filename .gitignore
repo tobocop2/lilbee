@@ -21,6 +21,8 @@ htmlcov/
 !tools/qa/**/*.txt
 !tools/qa/**/*.pdf
 !tools/qa/**/*.html
+# The end-to-end corpus (a PDF, an Office file and an image) must be tracked.
+!tests/e2e/fixtures/corpus/*.pdf
 # The mlx pack's pinned requirements and licence texts must be tracked.
 !packaging/engine-mlx/**/*.txt
 # Site files served by GitHub Pages must be tracked.
