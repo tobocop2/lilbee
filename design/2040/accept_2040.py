@@ -59,6 +59,10 @@ class Swap:
         return lambda: None
 
 
+CHECK_AT = {"RESUME", "JUMP_BACKWARD"}
+CHECK_AFTER = {"CALL", "CALL_FUNCTION_EX"}
+
+
 class Injector:
     """Counts the watched bytecodes and raises KeyboardInterrupt before number *target*."""
 
@@ -79,11 +83,13 @@ class Injector:
     def local_trace(self, frame: types.FrameType, event: str, arg: object):  # type: ignore[no-untyped-def]
         if event == "opcode":
             op = dis.opname[frame.f_code.co_code[frame.f_lasti]]
-            # The opcode after BEFORE_WITH sits outside the with block's handler: the
-            # interpreter checks for signals nowhere near it, so no real interrupt lands there.
-            after_enter = self.previous.get(id(frame)) == "BEFORE_WITH"
+            # CPython 3.12 checks for a signal or a thread stop at RESUME, at JUMP_BACKWARD and at
+            # the end of a call. Between those points no interrupt lands, so no point is injected
+            # there (an injection at the opcode after BEFORE_WITH, or before the with block's
+            # exit call, would leak a lock that no real interrupt can leak).
+            after_call = self.previous.get(id(frame)) in CHECK_AFTER
             self.previous[id(frame)] = op
-            if not after_enter:
+            if after_call or op in CHECK_AT:
                 self.count += 1
                 self.covered[frame.f_code.co_qualname] += 1
                 if self.count == self.target:
@@ -280,11 +286,21 @@ def attempt(runner: Runner, judge: Judge, target: int) -> tuple[Injector, list[s
     injector = Injector(target)
     runner(p, swap, client, Window(injector))
     gc.collect()
-    return injector, judge(p)
+    verdict: list[list[str]] = []
+    checker = threading.Thread(target=lambda: verdict.append(judge(p)), daemon=True)
+    checker.start()
+    checker.join(20)
+    if not verdict:
+        return injector, ["a lock stayed held: the check could not run"]
+    return injector, verdict[0]
 
 
 def sweep(name: str, runner: Runner, judge: Judge) -> int:
     print(f"START {name}", flush=True)
+    # One untraced pass first: the first traced run of a code object misses its early events.
+    warm_p, warm_swap, warm_client = fresh()
+    runner(warm_p, warm_swap, warm_client, contextlib.nullcontext())  # type: ignore[arg-type]
+    gc.collect()
     control, control_defects = attempt(runner, judge, 0)
     points = control.count
     print(f"CONTROL {name} points={points} defects={control_defects} covered={dict(control.covered)}", flush=True)
