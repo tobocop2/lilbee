@@ -217,9 +217,9 @@ def test_the_pin_record_holds_every_field_of_the_pin(
 
 
 def test_the_gate_names_the_platform_it_refuses_in_full() -> None:
-    assert OVMS.host_gate(_host("Darwin", "arm64")).reason == (
-        "OpenVINO Model Server is not offered on macos arm64."
-    )
+    gate = OVMS.host_gate(_host("Darwin", "arm64"))
+    assert (gate.ok, gate.known) == (False, True)
+    assert gate.reason == "OpenVINO Model Server is not offered on macos arm64."
 
 
 @pytest.mark.parametrize(("system", "machine"), [("Plan9", "x86_64"), ("Linux", "mips")])
