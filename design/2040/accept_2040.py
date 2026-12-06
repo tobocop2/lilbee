@@ -127,10 +127,14 @@ def fresh() -> tuple[FleetProvider, Swap, SimpleNamespace]:
 
 
 def owns_a_fresh_warm(p: FleetProvider) -> bool:
-    """True when a new request that finds the chat role cold owns the warm (it stamps starting)."""
+    """True when a new request that finds the chat role cold owns the warm.
+
+    The owner stamps ready when its scope ends; a request that shares a running warm stamps nothing.
+    """
     with p._lazy_warm_scope():
-        snapshot = p.warm_progress()
-        return snapshot is not None and snapshot.phase is WarmPhase.STARTING
+        pass
+    snapshot = p.warm_progress()
+    return snapshot is not None and snapshot.phase is WarmPhase.READY
 
 
 def phase_of(p: FleetProvider) -> str:
@@ -231,10 +235,14 @@ def warm_thread(
         threading.excepthook = lambda args: None
         try:
             with contextlib.suppress(KeyboardInterrupt), window:
-                p.warm_up_pool()
-            thread = p._warm_thread
-            if thread is not None:
-                thread.join(30)
+                try:
+                    p.warm_up_pool()
+                finally:
+                    # The thread ends before the window disarms: tracing is switched off
+                    # only when no traced thread runs.
+                    thread = p._warm_thread
+                    if thread is not None:
+                        thread.join(30)
         finally:
             threading.excepthook = swallow
 
@@ -285,6 +293,7 @@ def attempt(runner: Runner, judge: Judge, target: int) -> tuple[Injector, list[s
     p, swap, client = fresh()
     injector = Injector(target)
     runner(p, swap, client, Window(injector))
+    swap.ready.clear()  # a role the scenario loaded is evicted again before the check
     gc.collect()
     verdict: list[list[str]] = []
     checker = threading.Thread(target=lambda: verdict.append(judge(p)), daemon=True)
@@ -301,8 +310,13 @@ def sweep(name: str, runner: Runner, judge: Judge) -> int:
     warm_p, warm_swap, warm_client = fresh()
     runner(warm_p, warm_swap, warm_client, contextlib.nullcontext())  # type: ignore[arg-type]
     gc.collect()
+    # Two traced passes that never fire: the first traced runs of a code object miss events.
+    attempt(runner, judge, -1)
+    first, _ = attempt(runner, judge, -1)
     control, control_defects = attempt(runner, judge, 0)
     points = control.count
+    if first.count != points:
+        control_defects.append(f"the trace is unstable: {first.count} points, then {points}")
     print(f"CONTROL {name} points={points} defects={control_defects} covered={dict(control.covered)}", flush=True)
     red: Counter[tuple[str, tuple[str, int, str] | None]] = Counter()
     for target in range(1, points + 1):
@@ -320,9 +334,14 @@ def sweep(name: str, runner: Runner, judge: Judge) -> int:
 def main() -> int:
     faulthandler.dump_traceback_later(600, exit=True)
     print(f"python {sys.version.split()[0]} head-under-test={prov.__file__}", flush=True)
+    if len(sys.argv) == 2 and sys.argv[1] == "--list":
+        print("\n".join(name for name, _r, _j in SCENARIOS))
+        return 0
+    chosen = sys.argv[1:] or [name for name, _r, _j in SCENARIOS]
     total = 0
     for name, runner, judge in SCENARIOS:
-        total += sweep(name, runner, judge)
+        if name in chosen:
+            total += sweep(name, runner, judge)
     print(f"TOTAL red={total}")
     return 1 if total else 0
 
