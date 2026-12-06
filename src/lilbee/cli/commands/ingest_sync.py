@@ -43,6 +43,7 @@ from lilbee.cli.app import (
 from lilbee.cli.commands._shared import (
     CHUNK_PREVIEW_LEN,
     MAX_FAILURES_SHOWN,
+    exit_interrupted,
     fail_json_or_raise,
 )
 from lilbee.cli.commands.analyze import print_tip_if_shown
@@ -63,7 +64,6 @@ from lilbee.crawler.url_filter import without_userinfo
 from lilbee.providers.base import ProviderError
 from lilbee.runtime.asyncio_loop import run_interruptible
 from lilbee.runtime.cancellation import (
-    INTERRUPTED_EXIT_STATUS,
     CancelSignal,
     SignalFlag,
     sigint_cancel,
@@ -393,20 +393,15 @@ def _exit_cancelled(
     rollback: AddRollback, nothing_dropped: str = _SYNC_CANCELLED_MESSAGE
 ) -> NoReturn:
     """Report a cancelled command and exit with the Ctrl+C status."""
-    message = rollback.message(nothing_dropped)
-    if cfg.json_mode:
-        payload: dict[str, object] = {"error": message}
-        if rollback.not_added:
-            payload["not_added"] = rollback.not_added
-        if rollback.absorbed_into:
-            payload["copied"] = list(rollback.absorbed_into)
-            payload["absorbed"] = [
-                label for labels in rollback.absorbed_into.values() for label in labels
-            ]
-        json_output(payload)
-    else:
-        console.print(Text(message, style=theme.WARNING))
-    raise SystemExit(INTERRUPTED_EXIT_STATUS) from None
+    details: dict[str, object] = {}
+    if rollback.not_added:
+        details["not_added"] = rollback.not_added
+    if rollback.absorbed_into:
+        details["copied"] = list(rollback.absorbed_into)
+        details["absorbed"] = [
+            label for labels in rollback.absorbed_into.values() for label in labels
+        ]
+    exit_interrupted(rollback.message(nothing_dropped), details)
 
 
 @contextmanager

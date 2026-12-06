@@ -16,6 +16,7 @@ from lilbee.cli.app import console
 from lilbee.cli.helpers import json_output, print_prefixed
 from lilbee.core.config import cfg
 from lilbee.providers.server_registry import ConfigReadError
+from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
 
 CHUNK_PREVIEW_LEN = 80  # characters shown in human-readable search output
 MAX_FAILURES_SHOWN = 5  # file names shown before "and N more"
@@ -45,6 +46,15 @@ def fail(message: str) -> NoReturn:
     else:
         print_prefixed(console, "Error: ", message, style=theme.ERROR)
     raise typer.Exit(1)
+
+
+def exit_interrupted(message: str, details: dict[str, object] | None = None) -> NoReturn:
+    """Report a command that Ctrl+C stopped, as JSON or text, and exit with the Ctrl+C status."""
+    if cfg.json_mode:
+        json_output({"error": message, **(details or {})})
+    else:
+        console.print(Text(message, style=theme.WARNING))
+    raise SystemExit(INTERRUPTED_EXIT_STATUS) from None
 
 
 def fail_json_or_raise(exc: Exception) -> NoReturn:
