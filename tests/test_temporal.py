@@ -24,6 +24,7 @@ def _reply(start, end) -> str:
 
 
 class TestParseLlmDateRange:
+    @needs_tzset
     def test_a_range_is_inclusive_by_calendar_day(self, process_zone):
         process_zone("UTC0")
         got = parse_llm_date_range(_reply("2026-03-09", "2026-03-15"), NOW)
@@ -32,6 +33,7 @@ class TestParseLlmDateRange:
             end=datetime(2026, 3, 16, tzinfo=UTC) - timedelta(microseconds=1),
         )
 
+    @needs_tzset
     def test_an_open_end_is_none(self, process_zone):
         process_zone("UTC0")
         assert parse_llm_date_range(_reply("2026-03-09", None), NOW) == DateRange(
@@ -98,6 +100,7 @@ class TestParseLlmDateRange:
     def test_a_reply_without_a_valid_range_gives_none(self, text):
         assert parse_llm_date_range(text, NOW) is None
 
+    @needs_tzset
     def test_a_same_day_range_is_one_whole_day(self, process_zone):
         process_zone("UTC0")
         got = parse_llm_date_range(_reply("2026-03-10", "2026-03-10"), NOW)

@@ -203,15 +203,23 @@ def frozen_clock(monkeypatch) -> Callable[[datetime], None]:
 
 @pytest.fixture
 def process_zone(monkeypatch) -> Generator[Callable[[str], None]]:
-    """Set the process zone from a POSIX TZ string; restore it afterwards."""
+    """Set the process zone from a POSIX TZ string; restore it afterwards.
+
+    An OS with no ``time.tzset`` (Windows) keeps its own zone. A test that needs a
+    zone other than that one carries ``needs_tzset``.
+    """
+
+    def reload() -> None:
+        if hasattr(time, "tzset"):
+            time.tzset()
 
     def use(spec: str) -> None:
         monkeypatch.setenv("TZ", spec)
-        time.tzset()
+        reload()
 
     yield use
     monkeypatch.undo()
-    time.tzset()
+    reload()
 
 
 CALLER_THREAD = "work-order-caller"
