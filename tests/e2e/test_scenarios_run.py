@@ -41,7 +41,9 @@ def test_scenario(scenario: Scenario, tmp_path: Path, monkeypatch: pytest.Monkey
     # The suite points HOME at a scratch folder. An engine cell needs the real one: engines and
     # models are installed once for the machine, and the product reads them from there.
     restore_real_home(monkeypatch)
-    out =Path(os.environ.get(OUT_ENV, str(tmp_path)))
+    # The suite also sets offline mode for the Hugging Face client; a model pull needs the network.
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    out = Path(os.environ.get(OUT_ENV, str(tmp_path)))
     try:
         run_scenario(scenario, _install(), out)
     except CellSkipped as skipped:
