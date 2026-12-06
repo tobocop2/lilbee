@@ -8,6 +8,9 @@
 #   SOURCE_WITHOUT  a file of the source tree to leave out
 #   EMPTY_LICENSE   when set, the LICENSE file of the source is empty
 #   CHANGED_LIB     when set, libcublas.so.12 differs from the file that cuda-libs.sha256 lists
+#   NO_NOTICE       when set, the CPU build leaves an empty NOTICE-libgomp
+#   ROOTFS_WITH     a library file name that the root folder of the check container holds besides libc.so.6
+# The call that mounts the server at /pack runs the real check_server_minimal.sh on this computer.
 # and BACKEND, as the container does.
 
 set -euo pipefail
@@ -19,10 +22,24 @@ for arg in "$@"; do
   case "${arg}" in
     *:/work) mount="${arg%:/work}" ;;
     *:/stub) stub="${arg%:/stub}" ;;
+    *:/pack:ro) pack="${arg%:/pack:ro}" ;;
+    *:/check.sh:ro) check="${arg%:/check.sh:ro}" ;;
+    *:/stub:ro) stub_ro="${arg%:/stub:ro}" ;;
+    LD_LIBRARY_PATH=*) ldpath="${arg#*=}" ;;
     BIN_DIR=/work/* | SRC_DIR=/work/* | SHA_FILE=/work/* | NOTICE_FILE=/work/*) declare "${arg%%=*}=${mount}/${arg#*=/work/}" ;;
     */ik_llama_manylinux.sh) build=1 ;;
   esac
 done
+if [ -n "${check-}" ]; then
+  # The check of the server runs the real script on this computer, with a root folder in place of the container root.
+  [ "${DOCKER_FAIL-}" != check ] || { echo "stub docker: failed" >&2; exit 1; }
+  rootfs="${DOCKER_LOG}.rootfs"
+  mkdir -p "${rootfs}/lib"
+  : > "${rootfs}/lib/libc.so.6"
+  [ -z "${ROOTFS_WITH-}" ] || : > "${rootfs}/lib/${ROOTFS_WITH}"
+  if [ -n "${ldpath-}" ]; then export LD_LIBRARY_PATH="${ldpath/#\/stub/${stub_ro:-}}"; else unset LD_LIBRARY_PATH; fi
+  MINIMAL_ROOT="${rootfs}" exec bash "${check}" "${pack:?}/llama-server"
+fi
 if [ "${build}" -eq 0 ]; then
   [ "${DOCKER_FAIL-}" != stub ] || { echo "stub docker: failed" >&2; exit 1; }
   : > "${stub:?}/libcuda.so.1"
@@ -68,6 +85,9 @@ if [ "${BACKEND:?}" = cuda ]; then
   (cd "${BIN_DIR}" && sha256sum -b libcudart.so.12 libcublas.so.12 libcublasLt.so.12) > "${SHA_FILE:?}"
   [ -z "${CHANGED_LIB-}" ] || echo changed >> "${BIN_DIR}/libcublas.so.12"
   { echo "Attachment A: libcudart libcublas libcublasLt"; printf 'EULA text %s.\n' {1..2000}; } > "${NOTICE_FILE:?}"
+else
+  { echo "libgomp is linked into llama-server."; echo "GCC RUNTIME LIBRARY EXCEPTION"; } > "${NOTICE_FILE:?}"
+  [ -z "${NO_NOTICE-}" ] || : > "${NOTICE_FILE}"
 fi
 # A check at the end of the build fails when every file is in place.
 [ "${DOCKER_FAIL-}" != build ] || { echo "stub docker: failed" >&2; exit 1; }

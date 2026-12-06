@@ -636,6 +636,9 @@ def test_a_pypi_package_name_with_a_dot_or_a_dash_is_a_listed_source() -> None:
         ("NOTICE-OpenSSL", _OPENSSL_TEXT, True),
         ("NOTICE-OpenSSL", "software developed by the OpenSSL Project", False),
         ("NOTICE-OpenSSL", "cryptographic software written by Eric Young", False),
+        ("NOTICE-libgomp", "libgomp is linked.\nGCC RUNTIME LIBRARY EXCEPTION\n", True),
+        ("NOTICE-libgomp", "GCC RUNTIME LIBRARY EXCEPTION", False),
+        ("NOTICE-libgomp", "libgomp is linked.", False),
         ("NOTICE-Other", "notice", False),
     ],
 )
@@ -1150,6 +1153,7 @@ def test_a_wheel_that_holds_its_metadata_entry_twice_is_refused(
         "OpenSSL",
         "LicenseRef-Microsoft-VC-Runtime",
         "LicenseRef-Intel-Simplified-Software-License",
+        "LicenseRef-libgomp-exception",
         "LicenseRef-libgit2-linking-exception",
         "LicenseRef-ittnotify-GPL-2.0-option",
     ],
@@ -2918,6 +2922,33 @@ def test_the_intel_ipp_term_passes_with_its_notice_and_fails_with_another_text(
     good = tmp_path / "good.whl"
     sha = _cuda_wheel(
         good, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text=_IPP_TEXT
+    )
+    store.install_from_wheel(pin(sha), good)
+    assert len(store.installed()) == 1
+    bad = tmp_path / "bad.whl"
+    sha = _cuda_wheel(
+        bad, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text="MIT"
+    )
+    with pytest.raises(LicenceRefusedError, match=re.escape(term)):
+        store.install_from_wheel(pin(sha, version="2"), bad)
+
+
+_LIBGOMP_TEXT = (
+    "libgomp, the OpenMP runtime of GCC, is linked into llama-server.\n\n"
+    "GCC RUNTIME LIBRARY EXCEPTION\n\nVersion 3.1, 31 March 2009\n\n"
+    'This GCC Runtime Library Exception ("Exception") is an additional permission under\n'
+    'section 7 of the GNU General Public License, version 3 ("GPLv3").\n'
+)
+
+
+def test_the_libgomp_term_passes_with_the_exception_text_and_fails_without_it(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    term = "LicenseRef-libgomp-exception"
+    notice = _DIST_LICENSES + "NOTICE-libgomp"
+    good = tmp_path / "good.whl"
+    sha = _cuda_wheel(
+        good, notice=True, licence=f"MIT AND {term}", notice_path=notice, notice_text=_LIBGOMP_TEXT
     )
     store.install_from_wheel(pin(sha), good)
     assert len(store.installed()) == 1
