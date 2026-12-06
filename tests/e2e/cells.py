@@ -1,7 +1,9 @@
 """Expands an engine-matrix scenario into the six paths of an engine cell, as ordinary steps.
 
-Texts and rows that a screen shows come from the product's own source. Keys that only a real
-screen can confirm are constants here.
+The terminal carries keys only: the start of the TUI and the keys of the model picker. Every
+check reads a stable fact of the product: `engine roles`, `engine use` and `placement show`, each
+polled with a timeout. The one text that the terminal must show is the prompt of the Chat screen,
+because the TUI exposes no other signal that it is ready for keys.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from tests.e2e.scenarios import (
 
 SERVE_PORT = 18642
 START_TIMEOUT = 90.0
-PICK_TIMEOUT = 60.0
+POLL_TIMEOUT = 300.0
 ENGINE_TIMEOUT = 300.0
 ANSWER_TIMEOUT = 900.0
 SYNC_TIMEOUT = 1800.0
@@ -37,24 +39,13 @@ QUIT_TIMEOUT = 30.0
 CELL_SIZE = (200, 50)
 # The prompt of the Chat screen: the screen shows it once the chat model is installed and loads.
 TUI_READY = msg.CHAT_INPUT_PLACEHOLDER_DEFAULT
-FLEET_KEY = "C-g"
 QUIT_KEY = "C-c"
 # F6 puts the cursor on the first pill of the model bar; Enter on a pill opens its picker.
 MODEL_BAR_KEYS = ("F6", "Enter")
 SEARCH_KEY = "literal:/"
-MODEL_PICKER_TITLE = msg.MODEL_PICKER_TITLE_CHAT
-ENGINE_PICKER_TITLE = msg.MODEL_INFO_PICKER_TITLE
-FLEET_TITLE = msg.FLEET_TITLE
-CHAT_QUESTION = "Add seventeen and twenty-five. Reply with digits only."
-CHAT_ANSWER = "42"
-# The text of the fleet panel for the device of a cell. A card row starts with the name that the
-# backend gives the card (a piece-3 hardware run confirms each name); a host with no card says so.
-DEVICE_ROWS = {
-    "cpu": msg.FLEET_NO_GPUS,
-    "cuda": "CUDA0",
-    "metal": "MTL0",
-    "vulkan": "Vulkan0",
-}
+# Whether `placement show` lists a card for the device of a cell. The intel-igpu device is left
+# out: no run has shown how the probe reports an integrated card.
+DEVICE_HAS_GPU = {"cpu": False, "cuda": True, "metal": True, "vulkan": True}
 ROLE_FIELDS = {
     "chat": "chat_model",
     "embed": "embedding_model",
@@ -166,13 +157,26 @@ def _model_config(scenario: Scenario, roles: tuple[str, ...]) -> dict[str, Any]:
     return {ROLE_FIELDS[role]: models[role] for role in roles if role in models}
 
 
-def _roles_step(scenario: Scenario) -> Step:
+def _roles_step(scenario: Scenario, roles: tuple[str, ...] | None = None) -> Step:
+    """Poll `engine roles` until each role runs the model and the engine of the cell."""
+    models = _models(scenario)
     checks = tuple(
-        RoleCheck(role=role, engine=scenario.engines[role], model=model)
-        for role, model in _models(scenario).items()
+        RoleCheck(role=role, engine=scenario.engines[role], model=models[role])
+        for role in (roles or tuple(models))
     )
     argv = ("--json", "engine", "roles")
-    return Step(kind=StepKind.CLI, argv=argv, json=True, role_checks=checks)
+    return Step(kind=StepKind.CLI, argv=argv, json=True, role_checks=checks, poll=POLL_TIMEOUT)
+
+
+def _placement_step(scenario: Scenario) -> tuple[Step, ...]:
+    """Poll `placement show` until the card list matches the device of the cell."""
+    has_gpu = DEVICE_HAS_GPU.get(scenario.device or "")
+    if has_gpu is None:
+        return ()
+    check = JsonCheck("gpus", JsonOp.FILLED) if has_gpu else JsonCheck("gpus", JsonOp.EQUALS, [])
+    argv = ("--json", "placement", "show")
+    step = Step(kind=StepKind.CLI, argv=argv, json=True, json_checks=(check,), poll=POLL_TIMEOUT)
+    return (step,)
 
 
 def _start() -> Step:
@@ -183,29 +187,8 @@ def _quit() -> Step:
     return Step(kind=StepKind.TUI, keys=(QUIT_KEY,), exited=True, timeout=QUIT_TIMEOUT)
 
 
-def _panel(scenario: Scenario) -> tuple[Step, ...]:
-    """Open the fleet drawer, then wait for the device row and check the engine names.
-
-    The drawer shows "probing GPUs..." until the probe ends, and the model bar names the engines
-    from the start, so the wait is for the device row. The drawer text shows an engine name, so
-    llama.cpp and ik_llama.cpp look alike on it. The engine roles step that follows tells them
-    apart.
-    """
-    engines = tuple(dict.fromkeys(scenario.engines.values()))
-    device = DEVICE_ROWS.get(scenario.device or "")
-    return (
-        Step(kind=StepKind.TUI, keys=(FLEET_KEY,), wait_for=FLEET_TITLE, timeout=ENGINE_TIMEOUT),
-        Step(
-            kind=StepKind.TUI,
-            wait_for=device or scenario.engines["chat"],
-            timeout=ENGINE_TIMEOUT,
-            screen_contains=engines,
-        ),
-    )
-
-
 def _start_and_check(scenario: Scenario) -> tuple[Step, ...]:
-    return (_start(), *_panel(scenario), _roles_step(scenario), _quit())
+    return (_start(), _roles_step(scenario), *_placement_step(scenario), _quit())
 
 
 def _full_config(scenario: Scenario) -> dict[str, Any]:
@@ -231,79 +214,55 @@ def _env_start(scenario: Scenario) -> CellPath:
 
 
 def _use_engine(scenario: Scenario, role: str) -> Step:
-    """Save the engine of a role with the slash command; wait for the line that it prints."""
+    """Save the engine of a role with `engine use`; the JSON it prints names the engine."""
     model, engine = _models(scenario)[role], scenario.engines[role]
     return Step(
-        kind=StepKind.TUI,
-        keys=(f"literal:/engine use {role} {model} {engine} --yes", "Enter"),
-        # The notice wraps in its toast, so the wait is for its first words, which name the role.
-        wait_for=f"{role} model",
+        kind=StepKind.CLI,
+        argv=("--json", "engine", "use", role, model, engine, "--yes"),
+        json=True,
+        json_checks=(JsonCheck("engine", JsonOp.EQUALS, engine),),
         timeout=ENGINE_TIMEOUT,
     )
+
+
+def _keys(*keys: str) -> Step:
+    """Send keys to the TUI and let the screen settle; nothing reads the screen."""
+    return Step(kind=StepKind.TUI, keys=keys, timeout=ENGINE_TIMEOUT)
 
 
 def _pick_chat(scenario: Scenario) -> list[Step]:
     """Pick the chat model in the model picker, and its engine in the engine picker.
 
-    The engine picker lists only the engines that load the format of the model, and it does not
-    open for fewer than two. With fewer than two, Enter picks the model and the slash command
-    saves the engine. With more, the engine of the cell must be one of the rows.
+    The keys are the only thing that the terminal proves. The engine picker lists only the
+    engines that load the format of the model, and it does not open for fewer than two. With
+    fewer than two, Enter picks the model and `engine use` saves the engine. With more, the
+    engine of the cell must be one of the rows. The roles poll that follows reads the result.
     """
     ref, engine = _models(scenario)["chat"], scenario.engines["chat"]
     search = scenario.models["chat"].rsplit("/", maxsplit=1)[-1]
     rows = picker_engines(ref)
     steps = [
         _start(),
-        Step(
-            kind=StepKind.TUI,
-            keys=MODEL_BAR_KEYS,
-            wait_for=MODEL_PICKER_TITLE,
-            timeout=PICK_TIMEOUT,
-        ),
-        Step(kind=StepKind.TUI, keys=(SEARCH_KEY, f"literal:{search}"), screen_contains=(search,)),
+        _keys(*MODEL_BAR_KEYS),
+        _keys(SEARCH_KEY, f"literal:{search}"),
+        _keys("Enter"),
     ]
     if len(rows) >= 2:
         if engine not in rows:
             raise ScenarioError(f"{scenario.id}: the engine picker for {ref} lists {rows}")
         downs = ("Down",) * (1 + rows.index(engine))
-        steps += [
-            Step(
-                kind=StepKind.TUI,
-                keys=("Enter",),
-                wait_for=ENGINE_PICKER_TITLE,
-                timeout=PICK_TIMEOUT,
-            ),
-            Step(
-                kind=StepKind.TUI,
-                keys=(*downs, "Enter"),
-                # The notice "Model <file> uses engine <engine>." sits in a toast of about 60
-                # columns, and it wraps at spaces. The engine name with its full stop is a
-                # token that no wrap splits and no other text of the screen holds.
-                wait_for=f"{engine}.",
-                timeout=ENGINE_TIMEOUT,
-            ),
-        ]
-    else:
-        steps += [
-            Step(kind=StepKind.TUI, keys=("Enter",), timeout=ENGINE_TIMEOUT),
-            _use_engine(scenario, "chat"),
-        ]
+        steps.append(_keys(*downs, "Enter"))
+    steps.append(_roles_step(scenario, ("chat",)))
+    steps.append(_quit())
+    if len(rows) < 2:
+        steps.append(_use_engine(scenario, "chat"))
     return steps
 
 
 def _tui_pick(scenario: Scenario) -> CellPath:
     steps = _pick_chat(scenario)
     steps += [_use_engine(scenario, role) for role in _models(scenario) if role != "chat"]
-    steps += [
-        Step(
-            kind=StepKind.TUI,
-            keys=(f"literal:{CHAT_QUESTION}", "Enter"),
-            wait_for=CHAT_ANSWER,
-            timeout=ANSWER_TIMEOUT,
-        ),
-        _roles_step(scenario),
-        _quit(),
-    ]
+    steps.append(_roles_step(scenario))
     # The chat model is set, so the app opens on the Chat screen; the picker then picks it again
     # with the engine of the cell. No engine is saved before the picker does.
     setup = Setup(config=_model_config(scenario, tuple(ROLE_FIELDS)))

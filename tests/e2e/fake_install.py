@@ -21,12 +21,7 @@ KEYWORDS = {
     "orchard-ledger.docx": ["pellam"],
     "heron-sign.png": ["heron"],
 }
-DEVICE_ROWS = {
-    "cpu": "(no GPUs detected)",
-    "cuda": "CUDA0",
-    "metal": "MTL0",
-    "vulkan": "Vulkan0",
-}
+CARDS = {"cuda": [{"label": "CUDA0"}], "metal": [{"label": "MTL0"}], "vulkan": [{"label": "V0"}]}
 # The format qualifier that a ref needs for an engine that loads no GGUF file.
 QUALIFIERS = {"mlx": "#mlx", "ovms": "#openvino"}
 
@@ -47,7 +42,7 @@ def fake_install(folder: Path, scenario: Scenario | None = None, **extra: Any) -
     `extra` adds keys to the sidecar; `ignore_choices` makes the fake ignore engine choices.
     """
     sidecar = {
-        "device_row": DEVICE_ROWS.get(scenario.device or "", "") if scenario else "",
+        "gpus": CARDS.get(scenario.device or "", []) if scenario else [],
         "models": [_ref(scenario.engines[r], m) for r, m in scenario.models.items()]
         if scenario
         else [],

@@ -475,20 +475,29 @@ class Run:
         (self.evidence / f"{index}.{name}").write_text(text, encoding="utf-8")
 
     def cli_step(self, index: int, step: Step) -> None:
-        """Run a CLI step and check it."""
+        """Run a CLI step and check it; a polled step repeats until its checks hold."""
         self.write(index, "cmd", shlex.join([str(self.install.executable), *step.argv]))
-        try:
-            result = self.cli.run(step.argv, json_output=step.json, timeout=step.timeout)
-        except subprocess.TimeoutExpired as exc:
-            raise self.fail(index, [f"the command ran past {step.timeout:g} s"]) from exc
-        self.write(index, "stdout", result.stdout)
-        self.write(index, "stderr", result.stderr)
-        problems = cli_problems(step, result)
-        self.write(index, "result.json", json.dumps({"rc": result.rc, "problems": problems}))
-        if step.role_checks:
-            self.observed_roles = observed_roles(result.parsed) or self.observed_roles
-        if problems:
-            raise self.fail(index, problems)
+        deadline = time.monotonic() + step.poll
+        while True:
+            try:
+                result = self.cli.run(step.argv, json_output=step.json, timeout=step.timeout)
+            except subprocess.TimeoutExpired as exc:
+                raise self.fail(index, [f"the command ran past {step.timeout:g} s"]) from exc
+            self.write(index, "stdout", result.stdout)
+            self.write(index, "stderr", result.stderr)
+            problems = cli_problems(step, result)
+            self.write(index, "result.json", json.dumps({"rc": result.rc, "problems": problems}))
+            if step.role_checks:
+                self.observed_roles = observed_roles(result.parsed) or self.observed_roles
+            if not problems:
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(POLL_PAUSE)
+        if step.poll:
+            last = (result.stdout.strip() or result.stderr.strip())[-300:]
+            problems = [*problems, f"after {step.poll:g} s of polling; last output: {last}"]
+        raise self.fail(index, problems)
 
     def serve_step(self, index: int, step: Step) -> None:
         """Start the server of this run and wait for its port."""

@@ -106,6 +106,8 @@ class Step:
     stdout_not_contains: tuple[str, ...] = ()
     json_checks: tuple[JsonCheck, ...] = ()
     role_checks: tuple[RoleCheck, ...] = ()
+    # Seconds in which to repeat a CLI call until its checks hold; 0 runs it once.
+    poll: float = 0.0
     port: int = 0
     method: str = "GET"
     route: str = ""
