@@ -126,6 +126,18 @@
     "size": 116168296
   },
   {
+    "file": "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261206-ovms/lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl",
+    "sha256": "f129ed040dfe14ed36099de01f473ca9bb2222965af1292cd5a6e1ca87f2c40d",
+    "size": 208660397
+  },
+  {
+    "file": "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-win_amd64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261206-ovms/lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-win_amd64.whl",
+    "sha256": "d5fc875d08ba7d5671a66123cc3136686c3db469e07fafc84baa3773b376eb42",
+    "size": 114525433
+  },
+  {
     "file": "lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl",
     "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261118/lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl",
     "sha256": "a92f666c0cdc825f173c3e29486c409a4b5435d037f57d3a60f970844eaf09b8",
