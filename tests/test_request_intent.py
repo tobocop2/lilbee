@@ -3,22 +3,40 @@
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from lilbee.app.services import get_services, set_services
 from lilbee.core.config import cfg
+from lilbee.core.llm_json import json_reply_format
+from lilbee.data.store.types import ChunkType
 from lilbee.retrieval.query.intent import (
     INTENT_CLASSIFY_DATE_MAX_TOKENS,
     INTENT_CLASSIFY_MAX_TOKENS,
     QueryIntent,
     RequestIntent,
+    intent_prompt,
 )
+from lilbee.runtime.temporal import local_now
 from lilbee.server.handlers import rag as rag_handlers
 from tests.test_query import _make_result, _text_result
 
 QUESTION = "what changed last week?"
 RANGE_REPLY = json.dumps({"kind": "topical", "start": "2026-03-09", "end": "2026-03-15"})
+HISTORY = [{"role": "user", "content": "earlier"}]
+ENTRY_POINTS = {
+    "ask_raw": lambda searcher: searcher.ask_raw(QUESTION),
+    "ask_stream": lambda searcher: list(searcher.ask_stream(QUESTION)),
+    "route_direct_answer": lambda searcher: searcher.route_direct_answer(QUESTION),
+    "build_rag_context": lambda searcher: searcher.build_rag_context(QUESTION),
+    "chat handler": lambda searcher: rag_handlers._prepare_chat_turn(
+        searcher, QUESTION, [], "", None, None, None
+    ),
+    "stream handler": lambda searcher: rag_handlers._resolve_stream_context(
+        searcher, QUESTION, None, None, None, retrieval_off=False
+    ),
+}
 
 
 @pytest.fixture(autouse=True)
@@ -41,12 +59,14 @@ def svc():
     services = make_mock_services()
     classified: list[str] = []
     budgets: list[int] = []
+    sent: list[tuple[list[dict[str, str]], dict[str, Any]]] = []
 
     def chat(messages, **kwargs):
         content = messages[0]["content"]
         if "Classify this question for a document-search engine" in content:
             classified.append(content)
             budgets.append(kwargs["options"]["num_predict"])
+            sent.append((messages, kwargs["options"]))
             return _text_result(RANGE_REPLY)
         return iter(["answer"]) if kwargs.get("stream") else _text_result("answer")
 
@@ -54,8 +74,33 @@ def svc():
     services.store.search.return_value = [_make_result(source="in.md")]
     services.store.dates_of.return_value = {"in.md": ("2026-03-12", "")}
     set_services(services)
-    yield SimpleNamespace(classified=classified, budgets=budgets, provider=services.provider)
+    yield SimpleNamespace(
+        classified=classified, budgets=budgets, sent=sent, provider=services.provider
+    )
     set_services(None)
+
+
+@pytest.fixture
+def rewritten(svc, monkeypatch):
+    """The searcher, set to condense every question with history, so the typed arm runs."""
+    searcher = get_services().searcher
+    monkeypatch.setattr(cfg, "history_rewrite", True)
+    monkeypatch.setattr("lilbee.retrieval.query.searcher.refers_to_history", lambda question: True)
+    monkeypatch.setattr(searcher, "_condense_question", lambda q, h: "condensed question")
+    return searcher
+
+
+def _spy(monkeypatch, target: object, name: str) -> list[tuple[tuple, dict]]:
+    """Record each call to *target*.*name* and pass it through unchanged."""
+    calls: list[tuple[tuple, dict]] = []
+    real = getattr(target, name)
+
+    def record(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, record)
+    return calls
 
 
 class TestOneCallPerRequest:
@@ -85,15 +130,9 @@ class TestOneCallPerRequest:
         get_services().searcher.build_rag_context(QUESTION)
         assert len(svc.classified) == 1
 
-    def test_a_rewritten_question_still_asks_once(self, svc, monkeypatch):
+    def test_a_rewritten_question_still_asks_once(self, svc, rewritten):
         """The typed arm and the condensed search both filter, and share the one call."""
-        searcher = get_services().searcher
-        monkeypatch.setattr(cfg, "history_rewrite", True)
-        monkeypatch.setattr(
-            "lilbee.retrieval.query.searcher.refers_to_history", lambda question: True
-        )
-        monkeypatch.setattr(searcher, "_condense_question", lambda q, h: "condensed question")
-        searcher.build_rag_context(QUESTION, history=[{"role": "user", "content": "earlier"}])
+        rewritten.build_rag_context(QUESTION, history=HISTORY)
         assert len(svc.classified) == 1
 
     def test_the_context_build_reuses_the_classification_it_is_given(self, svc):
@@ -134,6 +173,93 @@ class TestTokenBudgetSentToTheProvider:
         get_services().searcher.route_direct_answer(QUESTION)
         assert svc.budgets == [INTENT_CLASSIFY_MAX_TOKENS]
         assert INTENT_CLASSIFY_MAX_TOKENS == 96
+
+
+class TestTheIntentCallTheProviderReceives:
+    def test_the_dated_call_sends_one_user_message_and_asks_for_json(self, svc):
+        get_services().searcher.build_rag_context(QUESTION)
+        [(messages, options)] = svc.sent
+        assert messages == [{"role": "user", "content": intent_prompt(QUESTION, local_now())}]
+        assert options["response_format"] == json_reply_format()
+
+    def test_the_plain_call_sends_one_user_message_and_asks_for_json(self, svc, monkeypatch):
+        monkeypatch.setattr(cfg, "temporal_filtering", False)
+        get_services().searcher.route_direct_answer(QUESTION)
+        [(messages, options)] = svc.sent
+        assert messages == [{"role": "user", "content": intent_prompt(QUESTION, None)}]
+        assert options["response_format"] == json_reply_format()
+
+    @pytest.mark.parametrize("entry", ENTRY_POINTS.values(), ids=ENTRY_POINTS.keys())
+    def test_every_entry_point_classifies_the_question_it_was_asked(self, svc, entry):
+        entry(get_services().searcher)
+        assert svc.classified == [intent_prompt(QUESTION, local_now())]
+
+
+class TestAPassedClassificationIsNotAskedAgain:
+    """The route reads the classification first, so a filter that dropped it asks twice."""
+
+    def test_a_structured_question_asks_once(self, svc):
+        question = f"vec: {QUESTION}"
+        get_services().searcher.ask_raw(question)
+        assert svc.classified == [intent_prompt(question, local_now())]
+
+    def test_a_structured_question_on_the_typed_arm_asks_once(self, svc, rewritten):
+        question = f"vec: {QUESTION}"
+        rewritten.ask_raw(question, history=HISTORY)
+        assert svc.classified == [intent_prompt(question, local_now())]
+
+
+class TestTheContextBuildReceivesTheCallersArguments:
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            lambda searcher: searcher.ask_raw(
+                QUESTION, top_k=7, history=HISTORY, chunk_type=ChunkType.RAW
+            ),
+            lambda searcher: list(
+                searcher.ask_stream(QUESTION, top_k=7, history=HISTORY, chunk_type=ChunkType.RAW)
+            ),
+        ],
+        ids=["ask_raw", "ask_stream"],
+    )
+    def test_the_searcher_passes_top_k_history_and_scope(self, svc, monkeypatch, entry):
+        searcher = get_services().searcher
+        calls = _spy(monkeypatch, searcher, "build_rag_context")
+        entry(searcher)
+        [(args, kwargs)] = calls
+        assert args == (QUESTION,)
+        assert kwargs["top_k"] == 7
+        assert kwargs["history"] is HISTORY
+        assert kwargs["chunk_type"] is ChunkType.RAW
+        assert isinstance(kwargs["intent"], RequestIntent)
+
+    @pytest.mark.parametrize(("top_k", "expected"), [(5, 5), (None, 0)])
+    def test_the_stream_handler_passes_top_k_history_and_scope(
+        self, svc, monkeypatch, top_k, expected
+    ):
+        searcher = get_services().searcher
+        calls = _spy(monkeypatch, searcher, "build_rag_context")
+        rag_handlers._resolve_stream_context(
+            searcher, QUESTION, HISTORY, top_k, ChunkType.RAW, retrieval_off=False
+        )
+        [(args, kwargs)] = calls
+        assert args == (QUESTION,)
+        assert kwargs["top_k"] == expected
+        assert kwargs["history"] is HISTORY
+        assert kwargs["chunk_type"] is ChunkType.RAW
+        assert isinstance(kwargs["intent"], RequestIntent)
+
+
+class TestTheTypedArmReceivesTheRetrievalDepth:
+    def test_the_typed_arm_gets_the_depth_and_the_same_classification(self, rewritten, monkeypatch):
+        monkeypatch.setattr(cfg, "reranker_model", "")
+        calls = _spy(monkeypatch, rewritten, "_search_typed_arm")
+        intent = rewritten.begin_intent(QUESTION)
+        rewritten.build_rag_context(QUESTION, top_k=7, history=HISTORY, intent=intent)
+        [((typed_question, depth, scope, passed_intent), kwargs)] = calls
+        assert (typed_question, depth, scope) == (QUESTION, 7, None)
+        assert passed_intent is intent
+        assert kwargs == {}
 
 
 class TestRequestIntent:
