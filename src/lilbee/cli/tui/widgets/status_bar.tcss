@@ -26,7 +26,7 @@ ViewTabs #view-tabs-trailing {
 
 .view-tab {
     width: auto;
-    padding: 0;
+    padding: 0 2;
 }
 
 .view-tab:hover {

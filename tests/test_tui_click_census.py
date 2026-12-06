@@ -383,7 +383,7 @@ async def test_settle_waits_for_an_animation() -> None:
 def test_a_view_tab_is_as_wide_as_its_label_before_it_mounts() -> None:
     tab = ViewTab("Catalog")
     width = tab.get_content_width(Size(80, 1), Size(80, 24))
-    assert width == len("  Catalog  ")
+    assert width == len("Catalog")
 
 
 @pytest.mark.asyncio
@@ -401,8 +401,8 @@ def _shown(screen: Any, selector: str) -> list[str | None]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("width", "dots"), [(80, False), (99, False), (100, True), (120, True)])
-async def test_the_tab_dots_show_from_100_columns_and_hide_below(width: int, dots: bool) -> None:
+@pytest.mark.parametrize(("width", "dots"), [(80, False), (100, False), (119, False), (120, True)])
+async def test_the_tab_dots_show_from_120_columns_and_hide_below(width: int, dots: bool) -> None:
     cfg.wiki = True
     app = SurfaceApp(ChatScreen)
     async with app.run_test(size=(width, 24)) as pilot:
@@ -434,7 +434,7 @@ async def test_the_wiki_tab_and_its_dot_follow_the_wiki_setting(width: int, wiki
     async with app.run_test(size=(width, 24)) as pilot:
         screen: Any = await open_surface(pilot, app)
         assert ("view-tab-wiki" in _shown(screen, ".view-tab")) is wiki
-        if width >= 100:
+        if width >= 120:
             assert ("view-tab-sep-wiki" in _shown(screen, ".view-tab-sep")) is wiki
             assert _shown(screen, ".view-tab-sep")
 

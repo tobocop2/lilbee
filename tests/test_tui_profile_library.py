@@ -254,6 +254,17 @@ async def test_at_80x24_the_library_shows_the_list_only_and_fits() -> None:
         assert "s" not in {binding.key for binding in ProfileLibrary.BINDINGS}
 
 
+@pytest.mark.parametrize("width", [100, 110, 119, 120])
+async def test_from_100_columns_the_library_shows_its_detail_pane(width: int) -> None:
+    app = _SettingsApp()
+    async with app.run_test(size=(width, 30)) as pilot:
+        library = await _open(app, pilot)
+        detail = library.query_one("#library-detail")
+        assert not library.has_class("-narrow")
+        assert detail.display
+        assert detail.region.width > 0
+
+
 async def test_narrow_layout_shows_the_selected_profiles_credit() -> None:
     _write_global("legal-discovery", _LEGAL)
     app = _SettingsApp()

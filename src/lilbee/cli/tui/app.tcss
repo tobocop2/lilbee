@@ -1,8 +1,15 @@
 /* lilbee TUI layout — colors come from Textual's built-in theme system */
 
-/* Under 100 columns the tab strip drops its dots so all eight tabs fit in 80. */
-Screen.-narrow .view-tab-sep {
+/* Under 120 columns the tab strip gives up width in a fixed order, so the pills at its right
+ * end keep room: it drops its dots, then trims the space around each tab label. */
+Screen.-narrow .view-tab-sep,
+Screen.-medium .view-tab-sep {
     display: none;
+}
+
+Screen.-narrow .view-tab,
+Screen.-medium .view-tab {
+    padding: 0 1;
 }
 
 ViewTabs.-wiki-off #view-tab-wiki,

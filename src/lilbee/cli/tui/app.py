@@ -186,8 +186,9 @@ class LilbeeApp(App[None]):
     # where the terminal needs it; see __init__.
     SAFE_CSS_PATH = Path(__file__).parent / "app_safe.tcss"
     ENABLE_COMMAND_PALETTE = True
-    # Under 100 columns the screen gets "-narrow"; app.tcss drops the tab dots by it.
-    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (100, "-wide")]  # noqa: RUF012
+    # Under 100 columns a screen gets "-narrow" and from 100 to 119 "-medium"; app.tcss shortens
+    # the tab strip by either class. Other screens read only "-narrow".
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (100, "-medium"), (120, "-wide")]  # noqa: RUF012
     COMMANDS = {LilbeeCommandProvider}  # noqa: RUF012
 
     # The app row is [ and ] to move between views, plus Help and Quit. Every

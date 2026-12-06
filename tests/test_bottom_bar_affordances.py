@@ -8,6 +8,7 @@ from unittest import mock
 import pytest
 
 from conftest import TEST_EMBED_REF, TEST_LOCAL_REF
+from lilbee.app.engine_service import RoleView
 from lilbee.catalog import display_label_for_ref
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.screens.chat import ChatScreen
@@ -111,6 +112,139 @@ async def test_a_long_project_label_ends_in_an_ellipsis_instead_of_the_screen_ed
         assert trailing.region.width < len(label), "the label fits, so the test shows nothing"
         row = "".join(strip.text for strip in trailing.render_lines(trailing.size.region)).rstrip()
         assert row.endswith("…"), row
+
+
+@pytest.mark.parametrize("width", [80, 100, 119, 120])
+async def test_the_engine_pill_stays_whole_and_the_lilbee_path_gives_way(
+    _patch_chat_setup, monkeypatch: pytest.MonkeyPatch, width: int
+) -> None:
+    from textual.widgets import Static
+
+    from lilbee.app import engine_service
+    from lilbee.cli.tui.widgets.status_bar import ViewTab
+    from lilbee.providers.roles import WorkerRole
+
+    views = [
+        engine_service.RoleView(
+            role=role,
+            model="m",
+            format="gguf",
+            engine="llama.cpp" if role is WorkerRole.CHAT else None,
+            notice=None,
+        )
+        for role in WorkerRole
+    ]
+    monkeypatch.setattr(engine_service, "roles", lambda *a, **k: views)
+    label = "/home/someone/projects/a-long-project-folder"
+    app = LilbeeApp()
+    async with app.run_test(size=(width, 24)) as pilot:
+        await await_chat(app, pilot)
+        tabs = app.screen.query_one(ViewTabs)
+        trailing = tabs.query_one("#view-tabs-trailing", Static)
+        tabs.active_view = "Status"
+        with mock.patch("lilbee.app.status.lilbee_label", return_value=label):
+            tabs._resolve_lilbee_label()
+            assert await wait_until(pilot, lambda: label in str(trailing.render()))
+        assert await wait_until(pilot, lambda: "llama.cpp" in str(trailing.render()))
+        await pilot.pause()
+        row = "".join(strip.text for strip in trailing.render_lines(trailing.size.region))
+        assert "■ llama.cpp" in row, row
+        assert label not in row, row
+        assert row.rstrip().endswith("…"), row
+        assert max(tab.region.right for tab in tabs.query(ViewTab) if tab.display) <= (
+            trailing.region.x
+        )
+        assert trailing.region.right <= tabs.region.right <= width
+
+
+async def test_a_tab_label_keeps_one_space_each_side_when_the_screen_is_narrow(
+    _patch_chat_setup,
+) -> None:
+    from lilbee.cli.tui.widgets.status_bar import ViewTab
+
+    app = LilbeeApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await await_chat(app, pilot)
+        tabs = [tab for tab in app.screen.query_one(ViewTabs).query(ViewTab) if tab.display]
+        assert tabs
+        assert [tab.region.width for tab in tabs] == [len(tab.view_name) + 2 for tab in tabs]
+        await pilot.resize_terminal(140, 24)
+        assert await wait_until(
+            pilot, lambda: all(tab.region.width == len(tab.view_name) + 4 for tab in tabs)
+        )
+
+
+@pytest.mark.parametrize(("width", "pad"), [(80, 2), (100, 2), (119, 2), (120, 4), (140, 4)])
+async def test_a_tab_is_its_label_plus_the_padding_of_its_width_band(
+    _patch_chat_setup, width: int, pad: int
+) -> None:
+    from lilbee.cli.tui.widgets.status_bar import ViewTab
+
+    app = LilbeeApp()
+    async with app.run_test(size=(width, 24)) as pilot:
+        await await_chat(app, pilot)
+        tabs = [tab for tab in app.screen.query_one(ViewTabs).query(ViewTab) if tab.display]
+        assert tabs
+        assert await wait_until(
+            pilot, lambda: all(tab.region.width == len(tab.view_name) + pad for tab in tabs)
+        )
+        assert [tab.region.width for tab in tabs] == [len(tab.view_name) + pad for tab in tabs]
+
+
+def _chat_role_views(engine: str | None) -> list[RoleView]:
+    from lilbee.providers.roles import WorkerRole
+
+    return [
+        RoleView(
+            role=role,
+            model="m",
+            format="gguf",
+            engine=engine if role is WorkerRole.CHAT else None,
+            notice=None,
+        )
+        for role in WorkerRole
+    ]
+
+
+async def test_the_strip_shows_the_model_when_the_chat_model_has_no_engine(
+    _patch_chat_setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import Static
+
+    from lilbee.app import engine_service
+
+    monkeypatch.setattr(engine_service, "roles", lambda *a, **k: _chat_role_views(None))
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 24)) as pilot:
+        await await_chat(app, pilot)
+        tabs = app.screen.query_one(ViewTabs)
+        trailing = tabs.query_one("#view-tabs-trailing", Static)
+        tabs.active_view = "Status"
+        assert await wait_until(pilot, lambda: _TEST_LOCAL_LABEL in str(trailing.render()))
+        assert "■" not in str(trailing.render())
+
+
+async def test_one_blank_column_separates_the_engine_pill_and_the_model_pill(
+    _patch_chat_setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import re
+
+    from textual.widgets import Static
+
+    from lilbee.app import engine_service
+
+    monkeypatch.setattr(engine_service, "roles", lambda *a, **k: _chat_role_views("mlx"))
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 24)) as pilot:
+        await await_chat(app, pilot)
+        tabs = app.screen.query_one(ViewTabs)
+        trailing = tabs.query_one("#view-tabs-trailing", Static)
+        tabs.active_view = "Status"
+        assert await wait_until(pilot, lambda: "mlx" in str(trailing.render()))
+        # Each pill holds one space of its own fill at both ends, so one blank column between
+        # the pills reads as three spaces between the engine name and the model label.
+        gap = re.compile(rf"■ mlx {{3}}{re.escape(_TEST_LOCAL_LABEL)}")
+        assert gap.search(str(trailing.render())), str(trailing.render())
 
 
 async def test_the_lilbee_pill_resolves_its_path_off_the_ui_thread(_patch_chat_setup) -> None:

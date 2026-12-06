@@ -63,7 +63,7 @@ class ViewTab(Label, can_focus=True):
         # The label is there from the first layout: a tab built empty measures zero wide,
         # and the layout pass that already ran does not always measure it again.
         super().__init__(
-            Content.assemble((f"  {view_name}  ", "dim")),
+            Content.styled(view_name, "dim"),
             id=f"view-tab-{view_name.lower()}",
             classes="view-tab",
         )
@@ -76,9 +76,9 @@ class ViewTab(Label, can_focus=True):
             # Settings sub-tab aesthetic (#settings-tabs Tab.-active in
             # screens/settings.tcss). Background comes from the .-active
             # CSS class so the pill fills the padded label region.
-            self.update(Content.styled(f"  {self.view_name}  ", "bold $primary"))
+            self.update(Content.styled(self.view_name, "bold $primary"))
         else:
-            self.update(Content.assemble((f"  {self.view_name}  ", "dim")))
+            self.update(Content.styled(self.view_name, "dim"))
 
     def on_click(self) -> None:
         self._switch()
@@ -203,10 +203,12 @@ class ViewTabs(MountWhenAttached, Widget):
         if cfg.chat_model and self.active_view != msg.DEFAULT_VIEW:
             label = display_label_for_ref(cfg.chat_model) or cfg.chat_model
             parts.append("  ")
-            parts.append(pill(label, "$accent", "$text"))
+            # The strip ends in an ellipsis on the right, so the pills sit in the order in which
+            # they give way: the engine last, then the model, the mode and the lilbee path.
             if self._chat_engine:
-                parts.append(" ")
                 parts.append(engine_pill(self._chat_engine))
+                parts.append(" ")
+            parts.append(pill(label, "$accent", "$text"))
         if self.mode_text:
             color = _MODE_COLORS.get(self.mode_text, _DEFAULT_MODE_COLOR)
             parts.append("  ")
