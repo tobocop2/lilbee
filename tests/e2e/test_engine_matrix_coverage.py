@@ -10,12 +10,15 @@ from lilbee.providers.fleet.engines import proof
 from tests.e2e.engine_matrix import (
     HOSTS,
     SCENARIOS,
+    SEATS,
     SERVED,
+    UNRUN,
     HostKind,
     build_cells,
     build_mixed,
     build_scenarios,
     engines_without_scenarios,
+    host_rows,
     render_file,
     small_model,
 )
@@ -59,7 +62,44 @@ def test_a_host_kind_without_intel_graphics_runs_no_openvino_cell() -> None:
 
     assert HostKind.LINUX_INTEL in hosts_of_openvino()
     assert HostKind.LINUX_CPU not in hosts_of_openvino()
-    assert HOSTS[HostKind.LINUX_CPU].unsupported_engines == {"openvino"}
+
+
+def test_every_coverage_row_of_a_host_kind_is_a_cell_or_a_named_unrun_row() -> None:
+    """A host kind that runs single cells has one cell for each role of each row it could run."""
+    rows = proof.coverage()
+    checked = 0
+    for host, spec in HOSTS.items():
+        if not spec.single_cells:
+            continue
+        wanted = {
+            f"{host.value}:{row['engine']}:{row['device']}:{role}"
+            for row in host_rows(rows, host)
+            if (row["engine"], row["device"]) not in UNRUN and row["engine"] in SERVED
+            for role in SEATS
+            if role in SERVED[row["engine"]]
+        }
+        generated = {c.id for c in CELLS if c.host is host}
+        assert wanted, host
+        assert wanted - generated == set(), f"{host}: coverage rows with no cell"
+        assert generated - wanted == set(), f"{host}: cells with no coverage row"
+        checked += 1
+    assert checked
+
+
+def test_every_unrun_row_names_a_coverage_row_a_reason_and_no_cell() -> None:
+    rows = proof.coverage()
+    covered = {(r["engine"], r["device"]) for host in HOSTS for r in host_rows(rows, host)}
+    assert UNRUN
+    assert set(UNRUN) <= covered
+    assert all(reason.strip() for reason in UNRUN.values())
+    assert {(c.engine, c.device) for c in CELLS}.isdisjoint(UNRUN)
+    assert {(e, m.device) for m in MIXED for _, e in m.seats}.isdisjoint(UNRUN)
+
+
+def test_an_engine_with_no_adapter_in_a_host_kind_row_is_listed_as_unrun() -> None:
+    rows = proof.coverage()
+    unserved = {r["engine"] for host in HOSTS for r in host_rows(rows, host)} - set(SERVED)
+    assert unserved <= set(engines_without_scenarios(rows, SERVED))
 
 
 def test_every_cell_and_mixed_row_has_exactly_one_scenario() -> None:

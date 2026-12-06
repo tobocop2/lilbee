@@ -52,8 +52,6 @@ class HostSpec:
 
     A host kind with classes runs only the CUDA rows that name one of them.
     """
-    unsupported_engines: frozenset[str] = frozenset()
-    """Engines that the host kind cannot serve although the coverage table has a row for them."""
 
 
 HOSTS: Mapping[HostKind, HostSpec] = {
@@ -63,14 +61,7 @@ HOSTS: Mapping[HostKind, HostSpec] = {
     HostKind.LINUX_NVIDIA_X2: HostSpec(
         "linux", "x86_64", frozenset({"cuda"}), "rented two-GPU host", single_cells=False
     ),
-    # The product refuses the OpenVINO engine on a host with no Intel graphics device.
-    HostKind.LINUX_CPU: HostSpec(
-        "linux",
-        "x86_64",
-        frozenset({"cpu"}),
-        "rented CPU-only host",
-        unsupported_engines=frozenset({"openvino"}),
-    ),
+    HostKind.LINUX_CPU: HostSpec("linux", "x86_64", frozenset({"cpu"}), "rented CPU-only host"),
     HostKind.LINUX_INTEL: HostSpec(
         "linux",
         "x86_64",
@@ -83,6 +74,15 @@ HOSTS: Mapping[HostKind, HostSpec] = {
     ),
     HostKind.MACOS_M3: HostSpec("macos", "arm64", frozenset({"metal"}), "the owner's M3 (ssh m3)"),
 }
+
+UNRUN: Mapping[tuple[str, str], str] = {
+    ("openvino", "cpu"): "no host kind runs openvino on cpu; linux-intel lists gpu only",
+}
+"""Each ``(engine, device)`` row of the coverage table that no scenario runs, with the reason.
+
+A row of a host kind is a cell or a row of this table. ``test_engine_matrix_coverage.py`` fails on
+any other row.
+"""
 
 _EXCLUDED = "excluded"
 _RANK = {"excluded": 0, "deferred": 1, "recorded": 2, "compared": 3}
@@ -122,6 +122,11 @@ class MixedRow:
         )
 
 
+def host_rows(coverage: Iterable[Mapping[str, Any]], host: HostKind) -> list[Mapping[str, Any]]:
+    """The coverage rows that the host kind could run, before the ``UNRUN`` table applies."""
+    return [row for row in coverage if _row_host(row, host)]
+
+
 def _row_host(row: Mapping[str, Any], host: HostKind) -> bool:
     spec = HOSTS[host]
     card = _CELL_CLASS.search(row["cell"])
@@ -134,7 +139,6 @@ def _row_host(row: Mapping[str, Any], host: HostKind) -> bool:
         row["status"] != _EXCLUDED
         and row["cell"].startswith(f"{spec.os}-{spec.arch}-")
         and row["device"] in spec.devices
-        and row["engine"] not in spec.unsupported_engines
         and not wrong_card
     )
 
@@ -149,10 +153,10 @@ def engine_devices(
     the host runs depends on its card.
     """
     found: dict[tuple[str, str], tuple[str, str]] = {}
-    for row in coverage:
-        if not _row_host(row, host):
-            continue
+    for row in host_rows(coverage, host):
         key = (row["engine"], row["device"])
+        if key in UNRUN:
+            continue
         label = _CLASS.sub("", row["device_label"])
         status = row["status"]
         if key in found and _RANK[found[key][1]] >= _RANK[status]:
@@ -350,6 +354,8 @@ def _header(unrun: Mapping[str, str]) -> str:
         "# that the fleet panel shows for each role.",
         "# Engines with no scenario, and why:",
         *(f"#   {engine}: {reason}" for engine, reason in unrun.items()),
+        "# Rows of the coverage table with no scenario, and why:",
+        *(f"#   {engine} on {device}: {reason}" for (engine, device), reason in UNRUN.items()),
         "",
     ]
     return "\n".join(lines)
