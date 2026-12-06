@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -63,6 +64,35 @@ def test_the_requirements_probe_keeps_only_the_pins_of_the_mcp_extra(
     with patch.object(importlib.metadata, "requires", return_value=requirements):
         assert hermes_probe.main([hermes_probe.MCP_REQUIREMENTS]) == 0
     assert json.loads(capsys.readouterr().out) == ["mcp==1.26.0", "starlette==1.0.1"]
+
+
+def test_the_requirements_probe_reads_the_metadata_of_hermes_agent() -> None:
+    with patch.object(importlib.metadata, "requires", return_value=[]) as read:
+        hermes_probe.mcp_requirements()
+    read.assert_called_once_with("hermes-agent")
+
+
+def test_a_requirement_with_two_semicolons_is_judged_by_its_first_marker() -> None:
+    requirements = ["mcp==1.26.0; extra == 'mcp'; python_version >= '3.10'"]
+    with patch.object(importlib.metadata, "requires", return_value=requirements):
+        assert hermes_probe.mcp_requirements() == ["mcp==1.26.0"]
+
+
+def test_metadata_that_is_not_utf8_reads_as_empty_without_a_traceback(
+    tmp_path: Path,
+) -> None:
+    dist = tmp_path / "hermes_agent-1.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_bytes(b"Name: hermes-agent\nSummary: \xff\xfe\n")
+    done = subprocess.run(
+        [sys.executable, str(hermes_mcp._PROBE), hermes_probe.MCP_REQUIREMENTS],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+    )
+    assert (done.returncode, json.loads(done.stdout), done.stderr) == (0, [], "")
 
 
 def test_the_requirements_probe_reads_a_package_without_requirements_as_empty() -> None:
