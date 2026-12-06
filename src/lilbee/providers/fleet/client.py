@@ -1199,9 +1199,9 @@ class LlamaServerClient:
 
     def _enter(self) -> None:
         """Count one request in flight and hold the Mac awake for it."""
+        PROCESS_HOLD.acquire()
         with self._in_flight_lock:
             self.in_flight += 1
-        PROCESS_HOLD.acquire()
 
     def release(self) -> None:
         """Release a reservation taken by :meth:`reserve`."""
@@ -2077,7 +2077,8 @@ class LlamaServerClient:
 
     def _read_input_limit(self, path: str) -> int:
         if self._max_input is None:
-            resp = self._http.get(self._native_route(path), timeout=_TRUNCATION_CHECK_TIMEOUT_S)
+            with PROCESS_HOLD.held():
+                resp = self._http.get(self._native_route(path), timeout=_TRUNCATION_CHECK_TIMEOUT_S)
             self._raise_for_side_route(resp)
             self._max_input = int(resp.json()["max_input_length"])
         return self._max_input
@@ -2641,9 +2642,10 @@ class LlamaServerClient:
         )
 
         def _call() -> str:
-            resp = self._http.post(
-                self._native_route(self._profile.apply_template_path), json=payload
-            )
+            with PROCESS_HOLD.held():
+                resp = self._http.post(
+                    self._native_route(self._profile.apply_template_path), json=payload
+                )
             if _route_is_absent(resp):
                 raise NotImplementedError(
                     f"This inference engine has no {self._profile.apply_template_path} route."

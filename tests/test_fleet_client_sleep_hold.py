@@ -13,6 +13,7 @@ import pytest
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
+from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.sleep_hold import AssertionKind, SleepHold
 from tests.test_fleet_client import _client, _embed_body, _handler, _pair_client
@@ -118,20 +119,76 @@ def test_reserve_holds_until_release(power: LivePower) -> None:
 
 
 def test_an_http_error_drops_the_hold(power: LivePower) -> None:
+    seen: list[int] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(power.live)
         return httpx.Response(500, text="boom")
 
     with pytest.raises(ProviderError):
         _client(handler).chat(_MESSAGES)
+    assert seen == [2]
     assert power.live == 0
 
 
 def test_a_transport_error_drops_the_hold(power: LivePower) -> None:
+    seen: list[int] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(power.live)
         raise httpx.ConnectError("refused")
 
     with pytest.raises(httpx.ConnectError, match="refused"):
         _client(handler).chat(_MESSAGES)
+    assert seen == [2]
+    assert power.live == 0
+
+
+def test_a_refused_hold_does_not_leak_the_request_count(power: LivePower) -> None:
+    power.refuse = {AssertionKind.IDLE}
+    client = _client()
+    client.chat(_MESSAGES)
+    assert client.in_flight == 0
+
+
+def test_an_interrupted_hold_leaves_no_request_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Interrupted(LivePower):
+        def create(self, kind: AssertionKind) -> int | None:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("lilbee.providers.fleet.client.PROCESS_HOLD", SleepHold(Interrupted()))
+    client = _client()
+    with pytest.raises(KeyboardInterrupt):
+        client.reserve()
+    assert client.in_flight == 0
+
+
+def test_the_input_limit_read_holds_while_the_request_is_in_flight(power: LivePower) -> None:
+    seen: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(power.live)
+        return httpx.Response(200, json={"max_input_length": 512})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://cpu0")
+    profile = TEI.request_profile(WorkerRole.EMBED)
+    client = LlamaServerClient("http://cpu0", "m", http=http, profile=profile)
+    assert client.input_limit() == 512
+    assert seen == [2]
+    assert power.live == 0
+
+
+def test_the_template_render_holds_while_the_request_is_in_flight(power: LivePower) -> None:
+    seen: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(power.live)
+        return httpx.Response(200, json={"prompt": "rendered"})
+
+    assert _client(handler)._render_chat_prompt(_MESSAGES, None, None, None) == "rendered"
+    assert seen == [2]
     assert power.live == 0
 
 

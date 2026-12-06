@@ -136,12 +136,14 @@ class FakeCf:
 
     def __init__(self) -> None:
         self.made: list[bytes] = []
+        self.encodings: list[int] = []
         self.freed: list[int] = []
         self.CFStringCreateWithCString = CFunc(self._make)
         self.CFRelease = CFunc(self._free)
 
     def _make(self, alloc: object, text: bytes, encoding: int) -> int:
         self.made.append(text)
+        self.encodings.append(encoding)
         return len(self.made)
 
     def _free(self, ref: int) -> None:
@@ -253,3 +255,69 @@ def test_the_loader_reports_a_missing_library_as_none(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(sleep_hold.ctypes, "CDLL", refuse)
     assert sleep_hold._load_macos_libraries() is None
+
+
+def test_the_loader_opens_the_two_system_frameworks_by_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[str | None] = []
+
+    def fake_cdll(path: str | None) -> str:
+        opened.append(path)
+        return f"lib:{path}"
+
+    monkeypatch.setattr(sleep_hold.ctypes, "CDLL", fake_cdll)
+    assert sleep_hold._load_macos_libraries() == (
+        "lib:/System/Library/Frameworks/IOKit.framework/IOKit",
+        "lib:/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    )
+    assert opened == [
+        "/System/Library/Frameworks/IOKit.framework/IOKit",
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    ]
+
+
+def test_iokit_backend_hands_the_kind_and_the_name_to_the_create_call_in_order() -> None:
+    iokit, cf = FakeIokit(), FakeCf()
+    IokitBackend(iokit, cf).create(AssertionKind.IDLE)
+    ((kind_ref, _level, name_ref),) = iokit.created
+    assert cf.made[kind_ref - 1] == b"PreventUserIdleSystemSleep"
+    assert cf.made[name_ref - 1] == b"lilbee: model load or generation"
+
+
+def test_iokit_backend_makes_its_strings_as_utf8() -> None:
+    cf = FakeCf()
+    IokitBackend(FakeIokit(), cf).create(AssertionKind.SYSTEM)
+    assert cf.encodings == [0x08000100, 0x08000100]
+
+
+def test_a_create_that_raises_is_a_refusal_and_the_hold_stays_balanced(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Raising(FakePower):
+        def create(self, kind: AssertionKind) -> int | None:
+            if kind is AssertionKind.IDLE:
+                raise ctypes.ArgumentError("bad argument")
+            return super().create(kind)
+
+    power = Raising()
+    hold = SleepHold(power)
+    with caplog.at_level(logging.WARNING, logger="lilbee.runtime.sleep_hold"):
+        hold.acquire()
+    assert power.calls == [("create", AssertionKind.SYSTEM), ("release", 1)]
+    assert "Cannot hold the Mac awake" in caplog.text
+    hold.release()
+    with pytest.raises(ValueError, match="no one holds"):
+        hold.release()
+
+
+def test_a_take_that_is_interrupted_leaves_the_count_where_it_was() -> None:
+    class Interrupted(FakePower):
+        def create(self, kind: AssertionKind) -> int | None:
+            raise KeyboardInterrupt
+
+    hold = SleepHold(Interrupted())
+    with pytest.raises(KeyboardInterrupt):
+        hold.acquire()
+    with pytest.raises(ValueError, match="no one holds"):
+        hold.release()

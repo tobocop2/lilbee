@@ -130,9 +130,9 @@ class SleepHold:
     def acquire(self) -> None:
         """Add a holder; the first one takes both assertions."""
         with self._lock:
-            self._count += 1
-            if self._count == 1:
+            if self._count == 0:
                 self._handles = self._take_all()
+            self._count += 1
 
     def release(self) -> None:
         """Remove a holder; the last one drops both assertions."""
@@ -158,7 +158,10 @@ class SleepHold:
         """Both assertions, or none: a refused one drops the one already taken."""
         handles: list[int] = []
         for kind in AssertionKind:
-            handle = self._backend.create(kind)
+            try:
+                handle = self._backend.create(kind)
+            except (OSError, ValueError, ctypes.ArgumentError):
+                handle = None
             if handle is None:
                 if not self._warned:
                     self._warned = True
