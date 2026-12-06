@@ -2,7 +2,8 @@
 
 Usage: repack_ovms.py <archive> <wheel tree>
 
-The archive is the Linux tar file of a release. The wheel tree is the folder of the wheel project. The script writes:
+The archive is the Linux tar file or the Windows zip file of a release. The wheel tree is the folder of the wheel
+project. The Linux script writes:
 
 - ``lilbee_engine_ovms/bin/ovms`` and ``lilbee_engine_ovms/lib/``: the server and its libraries.
 - ``LICENSE-ovms``: the licence of the server.
@@ -11,17 +12,24 @@ The archive is the Linux tar file of a release. The wheel tree is the folder of 
 
 A wheel entry cannot be a link, so each link of ``lib/`` becomes a copy, except a development link (see
 ``is_development_link``). The script drops what lilbee does not run (see ``DROPPED``). Any other entry stops the copy.
+
+The Windows script writes the server and every library of the archive to ``lilbee_engine_ovms/bin/``, and the licence
+files as above. It drops what ``WINDOWS_DROPPED`` names. It stops at an ffmpeg library (see ``FFMPEG_LIBRARY``): the
+pack ships no ffmpeg code.
+
 The script prints ``SOURCE_DATE_EPOCH=<seconds>``, the time of the server in the archive. The wheel build reads that
 variable and stamps every wheel entry with it, so one archive gives one wheel.
 """
 
 from __future__ import annotations
 
+import calendar
 import re
 import shutil
 import sys
 import tarfile
 import tempfile
+import zipfile
 from pathlib import Path, PurePosixPath
 
 PACKAGE = "lilbee_engine_ovms"
@@ -36,8 +44,27 @@ NOTICES = {
     "libgt2.LICENSE.txt": "NOTICE-libgit2",
     "ittnotify-GPL-2.0-only.txt": "NOTICE-ittnotify-GPL-2.0",
     "ippicv-EULA.txt": "NOTICE-INTEL-IPP",
+    "ippicv-EULA.rtf": "NOTICE-INTEL-IPP",
     "boringssl.LICENSE.txt": "NOTICE-OpenSSL",
 }
+WINDOWS_TOOL = "ovms.exe"
+# What the Windows pack leaves out: the speech library and its data, the service and environment scripts, and the
+# licence texts of the speech library, of ngsolve and of ffmpeg. The archive holds no ffmpeg library, and the engine
+# store refuses the ffmpeg licence text.
+WINDOWS_DROPPED = (
+    re.compile(r"espeak-ng\.dll", re.IGNORECASE),
+    re.compile(r"espeak-ng-data/.*", re.IGNORECASE),
+    re.compile(r"install_ovms_service\.bat", re.IGNORECASE),
+    re.compile(r"setupvars\.(bat|ps1)", re.IGNORECASE),
+    re.compile(
+        rf"{LICENCE_DIR}/(espeak-ng|ngsolve|ffmpeg-license|ffmpeg-readme)\..*", re.IGNORECASE
+    ),
+)
+FFMPEG_LIBRARY = re.compile(
+    r"(avcodec|avformat|avutil|avdevice|avfilter|swscale|swresample|postproc)-\d+\.dll"
+    r"|opencv_videoio_ffmpeg\d+_64\.dll",
+    re.IGNORECASE,
+)
 # What the pack leaves out. The speech library and its data: no file of the archive lists the library as a dependency,
 # lilbee serves no speech, and the licence file named for it holds the Apache text, not the GPL text of the library.
 # The ngsolve licence file: no file of the archive holds that library. The headers and the build metadata: no
@@ -96,10 +123,57 @@ def _entries(scratch: Path) -> list[tuple[str, bool]]:
     )
 
 
+def _windows_target(rel: str) -> tuple[str, int]:
+    """The wheel path of the Windows archive file *rel*, and its mode."""
+    path = PurePosixPath(rel)
+    if rel == "LICENSE":
+        return "LICENSE-ovms", FILE_MODE
+    if len(path.parts) == 2 and path.parts[0] == LICENCE_DIR:
+        name = NOTICES.get(path.name)
+        return name or f"THIRD-PARTY/{ROOT}/{path.name}", FILE_MODE
+    if len(path.parts) == 1:
+        return f"{PACKAGE}/bin/{rel}", TOOL_MODE if rel == WINDOWS_TOOL else FILE_MODE
+    raise SystemExit(f"{rel} is not a file of the server, its libraries or its licences")
+
+
+def _windows_rel(name: str) -> str:
+    """The path of the zip entry *name* under the root folder of the archive."""
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts or path.parts[0] != ROOT:
+        raise SystemExit(f"{name} is not under {ROOT}/ in the archive")
+    return PurePosixPath(*path.parts[1:]).as_posix()
+
+
+def _repack_zip(archive: Path, tree: Path) -> int:
+    """The Windows repack: fill *tree* from the zip *archive*."""
+    stamp = None
+    with zipfile.ZipFile(archive) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            rel = _windows_rel(info.filename)
+            if FFMPEG_LIBRARY.fullmatch(PurePosixPath(rel).name):
+                raise SystemExit(f"{rel} is an ffmpeg library: the pack ships none")
+            if any(rule.fullmatch(rel) for rule in WINDOWS_DROPPED):
+                continue
+            target, mode = _windows_target(rel)
+            out = tree / target
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(zf.read(info))
+            out.chmod(mode)
+            if rel == WINDOWS_TOOL:
+                stamp = calendar.timegm((*info.date_time, 0, 0, 0))
+    if stamp is None:
+        raise SystemExit(f"{archive.name}: no {WINDOWS_TOOL}")
+    return stamp
+
+
 def repack(archive: Path, tree: Path) -> int:
     """Fill *tree* from *archive* and return the time of the server in the archive."""
+    if archive.suffix == ".zip":
+        return _repack_zip(archive, tree)
     if archive.suffix != ".gz":
-        raise SystemExit(f"{archive.name}: only the Linux tar archive is repacked")
+        raise SystemExit(f"{archive.name}: only a tar.gz or a zip archive is repacked")
     with tempfile.TemporaryDirectory() as scratch_name:
         scratch = Path(scratch_name)
         with tarfile.open(archive) as tar:

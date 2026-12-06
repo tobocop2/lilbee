@@ -947,6 +947,68 @@ vision = "HuggingFaceTB/SmolVLM-256M-Instruct"
 panel = [{ role = "chat", engine = "llama.cpp", device = "CPU on Windows" }, { role = "embed", engine = "llama.cpp", device = "CPU on Windows" }, { role = "rerank", engine = "llama.cpp", device = "CPU on Windows" }, { role = "vision", engine = "mistral.rs", device = "CPU on Windows" }]
 
 [[scenario]]
+id = "windows-nvidia:ovms:cpu:chat"
+host = "windows-nvidia"
+device = "cpu"
+[scenario.engines]
+chat = "ovms"
+embed = "llama.cpp"
+rerank = "llama.cpp"
+[scenario.models]
+chat = "OpenVINO/Qwen3-1.7B-int4-ov"
+embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+rerank = "gpustack/bge-reranker-v2-m3-GGUF"
+[scenario.expect]
+panel = [{ role = "chat", engine = "ovms", device = "Intel CPU on Windows" }, { role = "embed", engine = "llama.cpp", device = "CPU on Windows" }, { role = "rerank", engine = "llama.cpp", device = "CPU on Windows" }]
+
+[[scenario]]
+id = "windows-nvidia:ovms:cpu:embed"
+host = "windows-nvidia"
+device = "cpu"
+[scenario.engines]
+chat = "llama.cpp"
+embed = "ovms"
+rerank = "llama.cpp"
+[scenario.models]
+chat = "Qwen/Qwen3-1.7B-GGUF"
+embed = "OpenVINO/Qwen3-Embedding-0.6B-int8-ov"
+rerank = "gpustack/bge-reranker-v2-m3-GGUF"
+[scenario.expect]
+panel = [{ role = "chat", engine = "llama.cpp", device = "CPU on Windows" }, { role = "embed", engine = "ovms", device = "Intel CPU on Windows" }, { role = "rerank", engine = "llama.cpp", device = "CPU on Windows" }]
+
+[[scenario]]
+id = "windows-nvidia:ovms:cpu:rerank"
+host = "windows-nvidia"
+device = "cpu"
+[scenario.engines]
+chat = "llama.cpp"
+embed = "llama.cpp"
+rerank = "ovms"
+[scenario.models]
+chat = "Qwen/Qwen3-1.7B-GGUF"
+embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+rerank = "OpenVINO/bge-reranker-base-int8-ov"
+[scenario.expect]
+panel = [{ role = "chat", engine = "llama.cpp", device = "CPU on Windows" }, { role = "embed", engine = "llama.cpp", device = "CPU on Windows" }, { role = "rerank", engine = "ovms", device = "Intel CPU on Windows" }]
+
+[[scenario]]
+id = "windows-nvidia:ovms:cpu:vision"
+host = "windows-nvidia"
+device = "cpu"
+[scenario.engines]
+chat = "llama.cpp"
+embed = "llama.cpp"
+rerank = "llama.cpp"
+vision = "ovms"
+[scenario.models]
+chat = "Qwen/Qwen3-1.7B-GGUF"
+embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+rerank = "gpustack/bge-reranker-v2-m3-GGUF"
+vision = "OpenVINO/Qwen3-VL-2B-Instruct-int4-ov"
+[scenario.expect]
+panel = [{ role = "chat", engine = "llama.cpp", device = "CPU on Windows" }, { role = "embed", engine = "llama.cpp", device = "CPU on Windows" }, { role = "rerank", engine = "llama.cpp", device = "CPU on Windows" }, { role = "vision", engine = "ovms", device = "Intel CPU on Windows" }]
+
+[[scenario]]
 id = "linux-cpu:mixed:cpu:chat=ik_llama.cpp+embed=ik_llama.cpp+rerank=llama.cpp"
 host = "linux-cpu"
 device = "cpu"
@@ -1577,6 +1639,21 @@ rerank = "gpustack/bge-reranker-v2-m3-GGUF"
 panel = [{ role = "chat", engine = "mlx", device = "Apple GPU" }, { role = "embed", engine = "llama.cpp", device = "Apple GPU" }, { role = "rerank", engine = "llama.cpp", device = "Apple GPU" }]
 
 [[scenario]]
+id = "windows-nvidia:mixed:cpu:chat=llama.cpp+embed=llama.cpp+rerank=ovms"
+host = "windows-nvidia"
+device = "cpu"
+[scenario.engines]
+chat = "llama.cpp"
+embed = "llama.cpp"
+rerank = "ovms"
+[scenario.models]
+chat = "Qwen/Qwen3-1.7B-GGUF"
+embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+rerank = "OpenVINO/bge-reranker-base-int8-ov"
+[scenario.expect]
+panel = [{ role = "chat", engine = "llama.cpp", device = "CPU on Windows" }, { role = "embed", engine = "llama.cpp", device = "CPU on Windows" }, { role = "rerank", engine = "ovms", device = "Intel CPU on Windows" }]
+
+[[scenario]]
 id = "windows-nvidia:mixed:cpu:chat=llama.cpp+embed=mistral.rs+rerank=llama.cpp"
 host = "windows-nvidia"
 device = "cpu"
@@ -1590,6 +1667,36 @@ embed = "Qwen/Qwen3-Embedding-0.6B"
 rerank = "gpustack/bge-reranker-v2-m3-GGUF"
 [scenario.expect]
 panel = [{ role = "chat", engine = "llama.cpp", device = "CPU on Windows" }, { role = "embed", engine = "mistral.rs", device = "CPU on Windows" }, { role = "rerank", engine = "llama.cpp", device = "CPU on Windows" }]
+
+[[scenario]]
+id = "windows-nvidia:mixed:cpu:chat=llama.cpp+embed=mistral.rs+rerank=ovms"
+host = "windows-nvidia"
+device = "cpu"
+[scenario.engines]
+chat = "llama.cpp"
+embed = "mistral.rs"
+rerank = "ovms"
+[scenario.models]
+chat = "Qwen/Qwen3-1.7B-GGUF"
+embed = "Qwen/Qwen3-Embedding-0.6B"
+rerank = "OpenVINO/bge-reranker-base-int8-ov"
+[scenario.expect]
+panel = [{ role = "chat", engine = "llama.cpp", device = "CPU on Windows" }, { role = "embed", engine = "mistral.rs", device = "CPU on Windows" }, { role = "rerank", engine = "ovms", device = "Intel CPU on Windows" }]
+
+[[scenario]]
+id = "windows-nvidia:mixed:cpu:chat=llama.cpp+embed=ovms+rerank=llama.cpp"
+host = "windows-nvidia"
+device = "cpu"
+[scenario.engines]
+chat = "llama.cpp"
+embed = "ovms"
+rerank = "llama.cpp"
+[scenario.models]
+chat = "Qwen/Qwen3-1.7B-GGUF"
+embed = "OpenVINO/Qwen3-Embedding-0.6B-int8-ov"
+rerank = "gpustack/bge-reranker-v2-m3-GGUF"
+[scenario.expect]
+panel = [{ role = "chat", engine = "llama.cpp", device = "CPU on Windows" }, { role = "embed", engine = "ovms", device = "Intel CPU on Windows" }, { role = "rerank", engine = "llama.cpp", device = "CPU on Windows" }]
 
 [[scenario]]
 id = "windows-nvidia:mixed:cpu:chat=mistral.rs+embed=llama.cpp+rerank=llama.cpp"
@@ -1607,6 +1714,21 @@ rerank = "gpustack/bge-reranker-v2-m3-GGUF"
 panel = [{ role = "chat", engine = "mistral.rs", device = "CPU on Windows" }, { role = "embed", engine = "llama.cpp", device = "CPU on Windows" }, { role = "rerank", engine = "llama.cpp", device = "CPU on Windows" }]
 
 [[scenario]]
+id = "windows-nvidia:mixed:cpu:chat=mistral.rs+embed=llama.cpp+rerank=ovms"
+host = "windows-nvidia"
+device = "cpu"
+[scenario.engines]
+chat = "mistral.rs"
+embed = "llama.cpp"
+rerank = "ovms"
+[scenario.models]
+chat = "Qwen/Qwen3-1.7B-GGUF"
+embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+rerank = "OpenVINO/bge-reranker-base-int8-ov"
+[scenario.expect]
+panel = [{ role = "chat", engine = "mistral.rs", device = "CPU on Windows" }, { role = "embed", engine = "llama.cpp", device = "CPU on Windows" }, { role = "rerank", engine = "ovms", device = "Intel CPU on Windows" }]
+
+[[scenario]]
 id = "windows-nvidia:mixed:cpu:chat=mistral.rs+embed=mistral.rs+rerank=llama.cpp"
 host = "windows-nvidia"
 device = "cpu"
@@ -1620,3 +1742,18 @@ embed = "Qwen/Qwen3-Embedding-0.6B"
 rerank = "gpustack/bge-reranker-v2-m3-GGUF"
 [scenario.expect]
 panel = [{ role = "chat", engine = "mistral.rs", device = "CPU on Windows" }, { role = "embed", engine = "mistral.rs", device = "CPU on Windows" }, { role = "rerank", engine = "llama.cpp", device = "CPU on Windows" }]
+
+[[scenario]]
+id = "windows-nvidia:mixed:cpu:chat=ovms+embed=llama.cpp+rerank=llama.cpp"
+host = "windows-nvidia"
+device = "cpu"
+[scenario.engines]
+chat = "ovms"
+embed = "llama.cpp"
+rerank = "llama.cpp"
+[scenario.models]
+chat = "OpenVINO/Qwen3-1.7B-int4-ov"
+embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+rerank = "gpustack/bge-reranker-v2-m3-GGUF"
+[scenario.expect]
+panel = [{ role = "chat", engine = "ovms", device = "Intel CPU on Windows" }, { role = "embed", engine = "llama.cpp", device = "CPU on Windows" }, { role = "rerank", engine = "llama.cpp", device = "CPU on Windows" }]

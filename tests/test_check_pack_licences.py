@@ -14,8 +14,11 @@ from typing import Any
 import pytest
 import yaml
 
+from lilbee.catalog import runnable
+from lilbee.providers.fleet import host_caps
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
+from lilbee.providers.fleet.host_caps import HostCaps, HostOS
 from tests._pack_workflow import pack_cells, pack_workflow
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "check_pack_licences.py"
@@ -34,6 +37,19 @@ cpl = _load()
 _IK_VERSION = ADAPTERS[EngineName.IK_LLAMA].pin_record()["version"]
 _LLAMA_VERSION = ADAPTERS[EngineName.LLAMA].pin_record()["version"]
 _LINUX = "py3-none-manylinux_2_34_x86_64.whl"
+_WINDOWS = "py3-none-win_amd64.whl"
+_LIBRARIES = {
+    (EngineName.LLAMA, HostOS.LINUX): ["ggml-base"],
+    (EngineName.LLAMA, HostOS.MACOS): ["ggml-base"],
+    (EngineName.LLAMA, HostOS.WINDOWS): ["ggml-base"],
+    (EngineName.OVMS, HostOS.LINUX): ["openvino", "ovms_shared"],
+    (EngineName.OVMS, HostOS.MACOS): ["openvino", "ovms_shared"],
+    (EngineName.OVMS, HostOS.WINDOWS): ["openvino"],
+}
+
+
+def _host(system: str, machine: str) -> HostCaps:
+    return host_caps.collect(system=system, machine=machine, cpu_info={}, nvidia=None)
 
 
 def _wheel(
@@ -100,7 +116,7 @@ def test_the_screen_runs_with_every_notice_present() -> None:
 
 
 def test_every_licence_that_the_cells_file_declares_passes_the_screen() -> None:
-    engines = ("llama", "mistralrs", "tei", "ik")
+    engines = ("llama", "mistralrs", "tei", "ik", "ovms")
     plan = {engine: pack_cells(engine) for engine in engines}
     assert any("license" in cell for cells in plan.values() for cell in cells)
     assert cpl.refused_terms(plan) == []
@@ -234,6 +250,58 @@ def test_main_wheels_checks_the_folder(tmp_path: Path, capsys: pytest.CaptureFix
     out, err = capsys.readouterr()
     assert "'AGPL-3.0-only'" in err
     assert out == ""
+
+
+@pytest.mark.parametrize("host_os", list(HostOS))
+@pytest.mark.parametrize("name", list(ADAPTERS))
+def test_each_engine_names_the_libraries_of_its_wheel_for_each_platform(
+    name: EngineName, host_os: HostOS
+) -> None:
+    assert list(ADAPTERS[name].pack_libraries(host_os)) == _LIBRARIES.get((name, host_os), [])
+
+
+@pytest.mark.parametrize("host", [_host("Linux", "x86_64"), _host("Windows", "AMD64")])
+@pytest.mark.parametrize("name", [EngineName.LLAMA, EngineName.OVMS])
+def test_the_pin_of_an_engine_lists_what_the_engine_answers_for_the_os_of_the_host(
+    monkeypatch: pytest.MonkeyPatch, name: EngineName, host: HostCaps
+) -> None:
+    asked: list[HostOS | None] = []
+
+    def answer(self: object, host_os: HostOS | None) -> tuple[str, ...]:
+        asked.append(host_os)
+        return ("libs-of-the-answer",)
+
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(type(ADAPTERS[name]), "pack_libraries", answer)
+    assert list(ADAPTERS[name].pin_record()["libraries"]) == ["libs-of-the-answer"]
+    assert asked == [host.os]
+
+
+def test_an_unknown_platform_gets_the_libraries_of_the_default_pack() -> None:
+    assert list(ADAPTERS[EngineName.OVMS].pack_libraries(None)) == ["openvino", "ovms_shared"]
+
+
+@pytest.mark.parametrize("runner", [_host("Linux", "x86_64"), _host("Windows", "AMD64")])
+def test_the_lock_of_a_wheel_lists_the_libraries_of_the_wheel_platform_not_the_runner(
+    monkeypatch: pytest.MonkeyPatch, runner: HostCaps
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: runner)
+    version = ADAPTERS[EngineName.OVMS].pin_record()["version"]
+    linux = cpl.wheel_lock(Path(f"lilbee_engine_ovms-{version}-1.openvino-{_LINUX}"))
+    windows = cpl.wheel_lock(Path(f"lilbee_engine_ovms-{version}-1.openvino-{_WINDOWS}"))
+    assert linux.libraries == ("openvino", "ovms_shared")
+    assert windows.libraries == ("openvino",)
+
+
+def test_a_windows_ovms_wheel_passes_the_check_on_a_linux_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("Linux", "x86_64"))
+    version = ADAPTERS[EngineName.OVMS].pin_record()["version"]
+    name = f"lilbee_engine_ovms-{version}-1.openvino-{_WINDOWS}"
+    package = name.split("-", 1)[0]
+    _wheel(tmp_path, name, tool="ovms.exe", extras=((f"{package}/bin/openvino.dll", "x"),))
+    assert cpl.refused_wheels(tmp_path) == []
 
 
 def test_main_needs_a_check() -> None:

@@ -33,11 +33,12 @@ the same behavior, so a developer can reproduce a CI build off-runner.
 - `pack_mistralrs.sh` — builds and checks the mistral.rs engine pack of one cell. The
   engine-packs repository runs it through its `scripts/pack.sh`, which sets the variables
   the script names at its top.
-- `pack_ovms.sh` — builds and checks the OpenVINO Model Server engine pack of the one Linux
-  cell that `engines/ovms.env` pins. It repacks the Ubuntu 22 release archive
-  (`repack_ovms.py`: links become files, the headers and the speech library are left
-  out), stamps the project and runs `check_ovms_wheel.py` and the server (`ovms --version`).
-  The engine-packs repository does not run it yet, so no ovms pack is published.
+- `pack_ovms.sh` — builds and checks the OpenVINO Model Server engine pack of the Linux or
+  Windows cell that `engines/ovms.env` pins. It repacks the Ubuntu 22 release archive or the
+  Windows zip (`repack_ovms.py`: links become files, the headers and the speech library are left
+  out, and a Windows archive with an ffmpeg library is refused), adds the Visual C++ runtime on
+  Windows, stamps the project and runs `check_ovms_wheel.py` and the server (`ovms --version`).
+  The engine-packs repository runs it through its `scripts/pack.sh`.
 - `check_mistralrs_wheel.sh` — checks a built mistral.rs pack: the tag, the macOS floor of
   the Metal libraries (`metal_floor.py`), the licences, that each DLL and exe of a Windows
   wheel imports only a DLL that the wheel holds or Windows provides

@@ -14,6 +14,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import host_caps, planning
+from lilbee.providers.fleet.engine_record import PACKAGES_URL
 from lilbee.providers.fleet.engines import choice, ovms, proof
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
@@ -149,12 +150,94 @@ def test_a_role_the_engine_does_not_serve_is_refused(monkeypatch: pytest.MonkeyP
         OVMS.role_spec(WorkerRole.VISION, None, None)
 
 
-def test_the_gate_offers_linux_x86_64() -> None:
-    gate = OVMS.host_gate(_host())
+@pytest.mark.parametrize(("system", "machine"), [("Linux", "x86_64"), ("Windows", "AMD64")])
+def test_the_gate_offers_x86_64_on_linux_and_windows(system: str, machine: str) -> None:
+    gate = OVMS.host_gate(_host(system, machine))
     assert (gate.ok, gate.known) == (True, True)
 
 
-@pytest.mark.parametrize(("system", "machine"), [("Darwin", "arm64"), ("Windows", "AMD64")])
+def test_the_windows_pin_names_the_windows_licences_and_libraries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("Windows", "AMD64"))
+    record = OVMS.pin_record()
+    assert record["licenses"] == [f"{ovms._LICENCES[0]} AND LicenseRef-Microsoft-VC-Runtime"]
+    assert record["libraries"] == ["openvino"]
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "licences", "libraries"),
+    [
+        ("Linux", "x86_64", ovms._LICENCES, ["openvino", "ovms_shared"]),
+        ("Windows", "AMD64", ovms._WINDOWS_LICENCES, ["openvino"]),
+    ],
+)
+def test_the_pin_record_holds_every_field_of_the_pin(
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    machine: str,
+    licences: list[str],
+    libraries: list[str],
+) -> None:
+    host = _host(system, machine)
+    asked: list[tuple[object, ...]] = []
+
+    def digest(*args: object) -> str:
+        asked.append(args)
+        return "ab" * 32
+
+    def platforms(*args: object) -> dict[str, object]:
+        asked.append(args)
+        return {"cell": {"url": "u"}}
+
+    monkeypatch.setattr(runnable, "session_host", lambda: host)
+    monkeypatch.setattr(ovms, "pack_digest", digest)
+    monkeypatch.setattr(ovms, "pack_platforms", platforms)
+    assert OVMS.pin_record() == {
+        "engine": "ovms",
+        "version": "2026.4.1",
+        "backend": "openvino",
+        "sha256": "ab" * 32,
+        "tool": "ovms",
+        "launch": [
+            "{binary}",
+            "--model_path",
+            "{model}",
+            "--model_name",
+            "default_model",
+            "--rest_port",
+            PORT_SLOT,
+        ],
+        "platforms": {"cell": {"url": "u"}},
+        "memory": {"sizing": None, "rule": None},
+        "licenses": licences,
+        "libraries": libraries,
+    }
+    assert asked == [("ovms", "2026.4.1", host, "openvino")] * 2
+
+
+def test_the_gate_names_the_platform_it_refuses_in_full() -> None:
+    gate = OVMS.host_gate(_host("Darwin", "arm64"))
+    assert (gate.ok, gate.known) == (False, True)
+    assert gate.reason == "OpenVINO Model Server is not offered on macos arm64."
+
+
+@pytest.mark.parametrize(("system", "machine"), [("Plan9", "x86_64"), ("Linux", "mips")])
+def test_a_host_with_one_unread_half_is_unknown(system: str, machine: str) -> None:
+    gate = OVMS.host_gate(_host(system, machine))
+    assert gate.known is False
+
+
+def test_the_linux_pin_names_the_linux_licences_and_libraries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
+    record = OVMS.pin_record()
+    assert record["licenses"] == ovms._LICENCES
+    assert record["libraries"] == ["openvino", "ovms_shared"]
+
+
+@pytest.mark.parametrize(("system", "machine"), [("Darwin", "arm64"), ("Windows", "ARM64")])
 def test_the_gate_refuses_another_platform_in_user_words(system: str, machine: str) -> None:
     gate = OVMS.host_gate(_host(system, machine))
     assert not gate.ok
@@ -194,7 +277,49 @@ def test_the_other_roles_have_no_rerank_route() -> None:
     assert OVMS.request_profile(WorkerRole.CHAT).rerank_path is None
 
 
-def test_the_pin_record_without_a_table_row_has_no_digest_but_names_its_licences() -> None:
+@pytest.fixture
+def no_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record holds no ovms row for the host."""
+    monkeypatch.setattr(ovms, "pack_digest", lambda *a: None)
+    monkeypatch.setattr(ovms, "pack_platforms", lambda *a: {})
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "cells", "platform_tag", "min_os"),
+    [
+        ("Linux", "x86_64", ["linux-x86_64-openvino"], "manylinux_2_35_x86_64", "2.35"),
+        ("Windows", "AMD64", ["windows-x86_64-openvino"], "win_amd64", None),
+        ("Linux", "aarch64", [], None, None),
+        ("Darwin", "arm64", [], None, None),
+        ("Windows", "ARM64", [], None, None),
+    ],
+)
+def test_the_shipped_record_names_the_ovms_pack_for_linux_and_windows_x86_64_hosts_only(
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    machine: str,
+    cells: list[str],
+    platform_tag: str | None,
+    min_os: str | None,
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host(system, machine))
+    record = OVMS.pin_record()
+    assert list(record["platforms"]) == cells
+    if not cells:
+        assert record["sha256"] is None
+        return
+    (row,) = record["platforms"].values()
+    assert row["url"].rsplit("/", 1)[1] == (
+        f"lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-{platform_tag}.whl"
+    )
+    assert row["url"].startswith(PACKAGES_URL)
+    assert record["sha256"] == row["sha256"]
+    assert row["min_os"] == min_os
+
+
+def test_the_pin_record_without_a_table_row_has_no_digest_but_names_its_licences(
+    no_pack: None,
+) -> None:
     record = OVMS.pin_record()
     assert (record["sha256"], record["platforms"]) == (None, {})
     assert record["licenses"] == ovms._LICENCES
@@ -257,10 +382,10 @@ def test_a_pack_in_the_store_is_the_binary_before_one_on_path(
     assert at is host
 
 
-def test_a_host_with_no_pack_falls_back_to_the_binary_on_path(
+def test_a_host_with_no_installed_pack_falls_back_to_the_binary_on_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The real store lookup finds no pack, so the server on PATH answers."""
+    """The real store lookup finds no installed pack, so the server on PATH answers."""
     monkeypatch.setattr(cfg, "models_dir", tmp_path)
     monkeypatch.setattr(runnable, "session_host", lambda: _host())
     monkeypatch.setattr(ovms.shutil, "which", lambda name: str(BINARY))
@@ -274,7 +399,10 @@ def test_the_lookup_asks_for_ovms(monkeypatch: pytest.MonkeyPatch) -> None:
     assert asked == ["ovms"]
 
 
-def test_a_missing_install_says_where_to_get_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_missing_install_says_where_to_get_the_server(
+    monkeypatch: pytest.MonkeyPatch, no_pack: None
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host())
     monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
     with pytest.raises(ProviderError) as exc:
         OVMS.binary()
@@ -313,7 +441,9 @@ def test_an_ovms_on_path_counts_as_installed(monkeypatch: pytest.MonkeyPatch) ->
     assert EngineName.OVMS not in choice.installed_engines()
 
 
-def test_install_refuses_with_the_user_install_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_install_refuses_with_the_user_install_steps(
+    monkeypatch: pytest.MonkeyPatch, no_pack: None
+) -> None:
     monkeypatch.setattr(engine_service, "refresh_session_host", lambda: _host())
     with pytest.raises(engine_service.EngineRefusedError) as exc:
         engine_service.install("ovms")
@@ -323,7 +453,7 @@ def test_install_refuses_with_the_user_install_steps(monkeypatch: pytest.MonkeyP
 
 
 def test_the_engine_row_says_install_it_yourself_with_its_docs_link(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, no_pack: None
 ) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: _host())
     monkeypatch.setattr(ovms.shutil, "which", lambda name: None)
@@ -473,7 +603,13 @@ def test_the_memory_estimate_of_a_vision_ir_folder_sums_its_parts_not_the_reserv
 
 def test_the_proof_table_lists_every_device_but_the_cpu_as_not_run() -> None:
     devices = ("Intel integrated graphics", "Intel Arc graphics", "Intel NPU")
-    assert proof.experimental_devices("ovms") == devices
+    assert proof.experimental_devices("ovms", "linux-x86_64-openvino") == devices
+    assert proof.experimental_devices("ovms", "windows-x86_64-openvino") == (
+        "Intel CPU on Windows",
+        "Intel integrated graphics on Windows",
+        "Intel Arc graphics on Windows",
+        "Intel NPU on Windows",
+    )
     assert not proof.is_proven("ovms")
 
 

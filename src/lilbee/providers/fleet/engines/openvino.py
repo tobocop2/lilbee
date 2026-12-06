@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -203,6 +203,9 @@ class OpenvinoAdapter:
 
     def identity(self, binary: Path) -> str:
         return f"{self.name.value} {_VERSION} {binary}"
+
+    def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
+        return ()
 
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host

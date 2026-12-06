@@ -98,6 +98,14 @@ PUBLISHED = {
         "3fc3a9edc0799f03c63b042c309e432b903abcd8229158b19d33afa894d15764",
         116168296,
     ),
+    "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl": (
+        "f129ed040dfe14ed36099de01f473ca9bb2222965af1292cd5a6e1ca87f2c40d",
+        208660397,
+    ),
+    "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-win_amd64.whl": (
+        "d5fc875d08ba7d5671a66123cc3136686c3db469e07fafc84baa3773b376eb42",
+        114525433,
+    ),
     "lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl": (
         "a92f666c0cdc825f173c3e29486c409a4b5435d037f57d3a60f970844eaf09b8",
         13045675,
@@ -172,6 +180,7 @@ def test_the_mlx_row_is_the_apple_silicon_wheel_of_its_release() -> None:
 
 
 def test_the_openvino_row_names_the_release_that_holds_its_wheel() -> None:
-    rows = [r for r in RECORD if ".openvino-" in str(r["file"])]
+    rows = [r for r in RECORD if str(r["file"]).startswith("lilbee_engine_llama_cpp-")]
+    rows = [r for r in rows if ".openvino-" in str(r["file"])]
     assert len(rows) == 1
     assert str(rows[0]["url"]).rsplit("/", 2)[1] == "engine-packs-20261130-openvino"
