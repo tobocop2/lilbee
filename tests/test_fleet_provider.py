@@ -298,6 +298,24 @@ def test_warm_up_pool_rechecks_warming_after_readiness_probe(monkeypatch) -> Non
     assert not kicked, "the re-check must abandon this dispatch, not start a second warm"
 
 
+def test_warm_up_pool_skips_the_readiness_probe_while_a_warm_thread_lives(monkeypatch) -> None:
+    # The probe may reach the proxy, so a live warm thread ends the call before it runs.
+    p = FleetProvider()
+    group = SwapGroup(WorkerRole.CHAT.value)
+    p._role_group = {WorkerRole.CHAT: group}
+    p._asked_roles = set(WorkerRole)
+    p._swaps = {group: _FakeSwap()}  # fleet up, role cold: only the guard stops a probe
+    p._eager_warm = _running_warm_thread()
+    kicked = _stub_warm_thread(monkeypatch)
+    probes: list[bool] = []
+    monkeypatch.setattr(p, "_roles_ready", lambda: probes.append(True) or False)
+
+    p.warm_up_pool()
+
+    assert probes == [], "a live warm thread must end the call before the readiness probe"
+    assert not kicked
+
+
 def _stub_warm_thread(monkeypatch) -> list[dict]:
     """Replace the warm-up daemon thread with a recorder; return the kicked list."""
     kicked: list[dict] = []
@@ -466,7 +484,7 @@ def test_chat_resets_stale_tracker_after_eviction(monkeypatch) -> None:
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
     # Simulate eviction: tracker holds a terminal READY for a different model,
     # role reports not loaded.
-    p._warm_tracker.begin("stale-model")
+    p._warm_tracker.begin(WarmLease(), "stale-model")
     p._warm_tracker.ready()
     assert p._warm_tracker.snapshot().model_ref == "stale-model"
     # The fake swap reports the role as not ready (no `ready` set).
@@ -478,9 +496,9 @@ def test_chat_resets_stale_tracker_after_eviction(monkeypatch) -> None:
     claims: list[str] = []
     real_claim = p._warm_tracker.claim
 
-    def _record_claim(model_ref, *args, **kw):
+    def _record_claim(lease, model_ref):
         claims.append(model_ref)
-        return real_claim(model_ref, *args, **kw)
+        return real_claim(lease, model_ref)
 
     monkeypatch.setattr(p._warm_tracker, "claim", _record_claim)
 
@@ -495,20 +513,21 @@ def test_chat_resets_stale_tracker_after_eviction(monkeypatch) -> None:
     assert snap.model_ref == cfg.chat_model
 
 
-def test_begin_lazy_warm_owns_a_fresh_warm_when_evicted() -> None:
-    """_begin_lazy_warm claims the warm and returns its lease when the role is unloaded."""
+def test_claim_lazy_warm_owns_a_fresh_warm_when_evicted() -> None:
+    """_claim_lazy_warm stamps the warm under the lease when the role is unloaded."""
     from lilbee.providers.warm_progress import WarmPhase
 
     client = _fake_client()
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
     # Simulate eviction: terminal READY snapshot, role reports not loaded.
-    p._warm_tracker.begin("stale-model")
+    p._warm_tracker.begin(WarmLease(), "stale-model")
     p._warm_tracker.ready()
     assert not p.role_ready(WorkerRole.CHAT)
 
-    lease = p._begin_lazy_warm()
+    lease = WarmLease()
 
-    assert lease is not None
+    assert p._claim_lazy_warm(lease)
+    assert lease.held
     snap = p._warm_tracker.snapshot()
     assert snap is not None
     assert snap.phase is WarmPhase.STARTING
@@ -520,7 +539,7 @@ def test_chat_ends_the_lazy_warm_when_the_pool_check_refuses(monkeypatch) -> Non
     from lilbee.providers.warm_progress import WarmPhase
 
     p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-    p._warm_tracker.begin("stale-model")
+    p._warm_tracker.begin(WarmLease(), "stale-model")
     p._warm_tracker.ready()
 
     def _refuse(role):
@@ -535,7 +554,7 @@ def test_chat_ends_the_lazy_warm_when_the_pool_check_refuses(monkeypatch) -> Non
     assert snap.phase is WarmPhase.ERROR
     assert snap.error == "the planner refused the launch"
     # The next request may begin a fresh warm instead of bailing on a leaked claim.
-    assert p._begin_lazy_warm() is not None
+    assert p._claim_lazy_warm(WarmLease())
 
 
 def test_chat_marks_tracker_ready_when_the_request_fails_but_the_role_loaded(
@@ -547,7 +566,7 @@ def test_chat_marks_tracker_ready_when_the_request_fails_but_the_role_loaded(
 
     client = _fake_client()
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
-    p._warm_tracker.begin("stale-model")
+    p._warm_tracker.begin(WarmLease(), "stale-model")
     p._warm_tracker.ready()
     swap = next(iter(p._swaps.values()))
 
@@ -564,24 +583,24 @@ def test_chat_marks_tracker_ready_when_the_request_fails_but_the_role_loaded(
     assert snap.phase is WarmPhase.READY
 
 
-def test_begin_lazy_warm_skips_when_a_boot_warm_is_in_flight(monkeypatch) -> None:
+def test_claim_lazy_warm_skips_when_a_boot_warm_is_in_flight(monkeypatch) -> None:
     """A boot/reload warm thread that lives owns the warm, so the request claims nothing."""
     client = _fake_client()
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
-    p._warm_tracker.begin("stale-model")
+    p._warm_tracker.begin(WarmLease(), "stale-model")
     p._warm_tracker.ready()
     p._eager_warm = _running_warm_thread()
 
     claims: list[str] = []
     real_claim = p._warm_tracker.claim
 
-    def _record_claim(model_ref, *args, **kw):
+    def _record_claim(lease, model_ref):
         claims.append(model_ref)
-        return real_claim(model_ref, *args, **kw)
+        return real_claim(lease, model_ref)
 
     monkeypatch.setattr(p._warm_tracker, "claim", _record_claim)
 
-    assert p._begin_lazy_warm() is None
+    assert not p._claim_lazy_warm(WarmLease())
 
     assert claims == []
 
@@ -593,7 +612,7 @@ def test_chat_marks_tracker_failed_on_error(monkeypatch) -> None:
     client = _fake_client()
     client.chat_result.side_effect = RuntimeError("engine exploded")
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
-    p._warm_tracker.begin("old-model")
+    p._warm_tracker.begin(WarmLease(), "old-model")
     p._warm_tracker.ready()
 
     with pytest.raises(RuntimeError, match="engine exploded"):
@@ -605,7 +624,7 @@ def test_chat_marks_tracker_failed_on_error(monkeypatch) -> None:
     assert snap.error == "engine exploded"
 
 
-def test_begin_lazy_warm_is_noop_when_role_ready() -> None:
+def test_claim_lazy_warm_is_noop_when_role_ready() -> None:
     """no reset when the chat role is already loaded."""
     from lilbee.providers.warm_progress import WarmPhase
 
@@ -616,15 +635,15 @@ def test_begin_lazy_warm_is_noop_when_role_ready() -> None:
     swap.ready.add(WorkerRole.CHAT)  # role_ready returns True
     p._swaps = {group: swap}
     p._clients = {WorkerRole.CHAT: [_fake_client()]}
-    p._warm_tracker.begin("m")
+    p._warm_tracker.begin(WarmLease(), "m")
     p._warm_tracker.ready()
 
-    assert p._begin_lazy_warm() is None
+    assert not p._claim_lazy_warm(WarmLease())
 
     assert p._warm_tracker.snapshot().phase is WarmPhase.READY
 
 
-def test_begin_lazy_warm_is_noop_when_warm_in_flight() -> None:
+def test_claim_lazy_warm_is_noop_when_warm_in_flight() -> None:
     """no reset when a warm is already active (boot/reload warm)."""
     from lilbee.providers.warm_progress import WarmPhase
 
@@ -633,11 +652,12 @@ def test_begin_lazy_warm_is_noop_when_warm_in_flight() -> None:
     p._role_group = {WorkerRole.CHAT: group}
     p._swaps = {group: _FakeSwap()}  # role_ready False (empty ready set)
     p._clients = {WorkerRole.CHAT: [_fake_client()]}
-    lease = p._warm_tracker.begin("m")
+    lease = WarmLease()
+    p._warm_tracker.begin(lease, "m")
     p._warm_tracker.loading_engine()
 
-    assert lease is not None
-    assert p._begin_lazy_warm() is None
+    assert lease.held
+    assert not p._claim_lazy_warm(WarmLease())
 
     # Tracker unchanged: still mid-warm, no second claim.
     assert p._warm_tracker.snapshot().phase is WarmPhase.LOADING_ENGINE
@@ -6892,7 +6912,8 @@ class TestWarmProgressTracking:
         monkeypatch.setattr(cfg, "chat_model", "repo/model-00001.gguf")
 
         p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-        _lease = p._warm_tracker.begin("repo/model-00001.gguf")
+        _lease = WarmLease()
+        p._warm_tracker.begin(_lease, "repo/model-00001.gguf")
         p._prewarm_chat_weights()
 
         snap = p._warm_tracker.snapshot()
@@ -6912,7 +6933,8 @@ class TestWarmProgressTracking:
         monkeypatch.setattr(cfg, "chat_model", "repo/solo.gguf")
 
         p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-        _lease = p._warm_tracker.begin("repo/solo.gguf")
+        _lease = WarmLease()
+        p._warm_tracker.begin(_lease, "repo/solo.gguf")
         p._prewarm_chat_weights()
         snap = p._warm_tracker.snapshot()
         assert snap.phase is WarmPhase.READING_WEIGHTS
@@ -6926,7 +6948,8 @@ class TestWarmProgressTracking:
         registry.shard_paths.side_effect = KeyError("not registered")
         self._patch_registry(monkeypatch, registry)
         p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-        _lease = p._warm_tracker.begin("ghost/model.gguf")
+        _lease = WarmLease()
+        p._warm_tracker.begin(_lease, "ghost/model.gguf")
         p._prewarm_chat_weights()
         # Returned before the read phase: the tracker stays at STARTING.
         assert p._warm_tracker.snapshot().phase is WarmPhase.STARTING
@@ -6938,7 +6961,8 @@ class TestWarmProgressTracking:
         registry.shard_paths.return_value = []  # nothing to size -> total 0
         self._patch_registry(monkeypatch, registry)
         p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-        _lease = p._warm_tracker.begin("repo/m.gguf")
+        _lease = WarmLease()
+        p._warm_tracker.begin(_lease, "repo/m.gguf")
         p._prewarm_chat_weights()
         assert p._warm_tracker.snapshot().phase is WarmPhase.STARTING
 
@@ -6959,7 +6983,8 @@ class TestWarmProgressTracking:
         monkeypatch.setattr(cfg, "chat_model", "repo/m.gguf")
 
         p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-        _lease = p._warm_tracker.begin("repo/m.gguf")
+        _lease = WarmLease()
+        p._warm_tracker.begin(_lease, "repo/m.gguf")
         p._prewarm_chat_weights()  # must not raise
         snap = p._warm_tracker.snapshot()
         assert snap.phase is WarmPhase.READING_WEIGHTS
@@ -6992,7 +7017,7 @@ class TestWarmProgressTracking:
 
         p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
         assert p.warm_progress() is None  # nothing warming yet
-        p._warm_tracker.begin("repo/m.gguf")
+        p._warm_tracker.begin(WarmLease(), "repo/m.gguf")
         p._warm_tracker.ready()
         assert p.warm_progress().phase is WarmPhase.READY
 
@@ -9673,16 +9698,16 @@ def test_chat_with_tools_resets_stale_tracker_after_eviction(monkeypatch) -> Non
     client = _fake_client()
     client.chat_tools.return_value = "tools-ok"
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
-    p._warm_tracker.begin("stale-model")
+    p._warm_tracker.begin(WarmLease(), "stale-model")
     p._warm_tracker.ready()
     assert not p.role_ready(WorkerRole.CHAT)
 
     claims: list[str] = []
     real_claim = p._warm_tracker.claim
 
-    def _record_claim(model_ref, *args, **kw):
+    def _record_claim(lease, model_ref):
         claims.append(model_ref)
-        return real_claim(model_ref, *args, **kw)
+        return real_claim(lease, model_ref)
 
     monkeypatch.setattr(p._warm_tracker, "claim", _record_claim)
 
@@ -10514,7 +10539,7 @@ class TestReportsReadAfterTheLoad:
     def _cold(self, *clients: MagicMock) -> tuple[FleetProvider, _FakeSwap]:
         """A provider whose chat role was unloaded, so the next chat request owns the load."""
         p = _provider_with_clients({WorkerRole.CHAT: list(clients)})
-        p._warm_tracker.begin("stale-model")
+        p._warm_tracker.begin(WarmLease(), "stale-model")
         p._warm_tracker.ready()
         return p, next(iter(p._swaps.values()))
 
@@ -10684,11 +10709,11 @@ class TestReportsReadAfterTheLoad:
         real_claim = p._warm_tracker.claim
         calls: list[str | None] = []
 
-        def _interrupted_once(model_ref: str | None) -> WarmLease | None:
+        def _interrupted_once(lease: WarmLease, model_ref: str | None) -> bool:
             calls.append(model_ref)
             if len(calls) == 1:
                 raise KeyboardInterrupt
-            return real_claim(model_ref)
+            return real_claim(lease, model_ref)
 
         monkeypatch.setattr(p._warm_tracker, "claim", _interrupted_once)
         with pytest.raises(KeyboardInterrupt), p._lazy_warm_scope():

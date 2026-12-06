@@ -78,9 +78,9 @@ def _record_chat_warm(provider: FleetProvider, monkeypatch: pytest.MonkeyPatch) 
     seen: list[str] = []
     real_begin = provider._warm_tracker.begin
 
-    def _begin(label: str | None) -> WarmLease:
+    def _begin(lease: WarmLease, label: str | None) -> None:
         seen.append(f"label:{label}")
-        return real_begin(label)
+        real_begin(lease, label)
 
     monkeypatch.setattr(provider._warm_tracker, "begin", _begin)
     monkeypatch.setattr(

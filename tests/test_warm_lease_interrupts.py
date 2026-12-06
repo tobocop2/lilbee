@@ -199,18 +199,64 @@ class TestTheChatWarm:
         assert kept.value.__traceback__ is not None  # the kept error holds the warm's frame
         _assert_no_warm_left(provider)
 
-    def test_an_interrupt_just_after_the_report_begins_leaves_no_report_active(
+
+def _interrupt_after_the_stamp(provider: FleetProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the tracker's lock interrupt once, as it exits the critical section of a stamp.
+
+    This is the point where the stamp is done, the lock is free and the call has not returned.
+    """
+    tracker = provider._warm_tracker
+    real_lock = tracker._lock
+    real_stamp = tracker._stamp
+    stamps: list[bool] = []
+    fired: list[bool] = []
+
+    class _Lock:
+        def __enter__(self) -> None:
+            real_lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            real_lock.release()
+            if stamps and not fired:
+                fired.append(True)
+                raise KeyboardInterrupt
+
+    def _stamp(*args: object) -> None:
+        real_stamp(*args)  # type: ignore[arg-type]
+        stamps.append(True)
+
+    monkeypatch.setattr(tracker, "_lock", _Lock())
+    monkeypatch.setattr(tracker, "_stamp", _stamp)
+
+
+class TestAnInterruptAfterTheStamp:
+    """The error is kept, so its traceback holds every frame that ran the stamp."""
+
+    def test_the_chat_warm_leaves_no_report_active(
         self, provider: FleetProvider, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real_begin = provider._warm_tracker.begin
-
-        def _begin_then_interrupted(model_ref: str | None) -> None:
-            real_begin(model_ref)
-            raise KeyboardInterrupt
-
-        with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
-            patched.setattr(provider._warm_tracker, "begin", _begin_then_interrupted)
+        _interrupt_after_the_stamp(provider, monkeypatch)
+        with pytest.raises(KeyboardInterrupt) as kept:
             provider._warm_chat_role([])
+        assert kept.value.__traceback__ is not None
+        _assert_no_warm_left(provider)
+
+    def test_the_warm_up_thread_body_leaves_no_report_active(
+        self, provider: FleetProvider, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _interrupt_after_the_stamp(provider, monkeypatch)
+        with pytest.raises(KeyboardInterrupt) as kept:
+            provider._warm_up_blocking()
+        assert kept.value.__traceback__ is not None
+        _assert_no_warm_left(provider)
+
+    def test_the_lazy_scope_claim_leaves_the_next_request_the_warm(
+        self, provider: FleetProvider, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _interrupt_after_the_stamp(provider, monkeypatch)
+        with pytest.raises(KeyboardInterrupt) as kept, provider._lazy_warm_scope():
+            pytest.fail("the scope ran its body after the interrupt")
+        assert kept.value.__traceback__ is not None
         _assert_no_warm_left(provider)
 
 

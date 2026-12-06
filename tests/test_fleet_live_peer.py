@@ -623,7 +623,9 @@ def _warming_process(
     )
     monkeypatch.setattr(provider, "_unusable_engine_reason", lambda: None)
     provider._engine_refusal = prov_mod._ENGINES_IN_USE_MESSAGE
-    return provider, provider._warm_tracker.begin(chat_ref)
+    lease = WarmLease()
+    provider._warm_tracker.begin(lease, chat_ref)
+    return provider, lease
 
 
 def test_a_remote_chat_warm_ignores_the_engines_in_use_refusal(monkeypatch) -> None:

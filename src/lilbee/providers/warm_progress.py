@@ -61,12 +61,12 @@ def is_active_warm(snapshot: WarmProgress | None) -> bool:
 
 
 class WarmLease:
-    """The hold of the code that runs a warm; released in a finally or when its frame dies."""
+    """The hold of one warm run: inert until the tracker stamps it, ended by ``release``."""
 
     __slots__ = ("__weakref__", "held")
 
     def __init__(self) -> None:
-        self.held = True
+        self.held = False
 
     def release(self) -> None:
         """End the hold, even while a stored traceback keeps the runner's frame alive."""
@@ -81,9 +81,10 @@ class WarmProgressTracker:
     ``elapsed_s`` is stamped at read time from the ``begin`` monotonic mark so
     callers always see a live elapsed without the writer ticking a clock.
 
-    The code that runs a warm keeps the ``WarmLease`` from ``begin`` or ``claim`` in
-    a local and releases it in a ``finally``. An active phase shows only while that
-    lease is held and alive, so a stored exception cannot keep a finished warm active.
+    The code that runs a warm creates an inert ``WarmLease``, hands it to ``begin`` or
+    ``claim`` inside a ``try`` and releases it in the ``finally``. A lease holds nothing
+    before the stamp, so no interrupt strands one. An active phase shows only while its
+    lease is held and alive.
     """
 
     def __init__(self) -> None:
@@ -92,24 +93,22 @@ class WarmProgressTracker:
         self._started_at: float | None = None
         self._lease: weakref.ref[WarmLease] | None = None
 
-    def begin(self, model_ref: str | None) -> WarmLease:
-        """Mark the start of a cold load; the caller keeps the lease until the warm ends."""
-        lease = WarmLease()
+    def begin(self, lease: WarmLease, model_ref: str | None) -> None:
+        """Mark the start of a cold load under *lease*."""
         with self._lock:
             self._stamp(lease, model_ref)
-        return lease
 
-    def claim(self, model_ref: str | None) -> WarmLease | None:
-        """Begin a warm unless one is running; None when a lease already holds it."""
-        lease = WarmLease()
+    def claim(self, lease: WarmLease, model_ref: str | None) -> bool:
+        """Begin a warm under *lease* unless one is running; False when a lease holds it."""
         with self._lock:
             if self._running():
-                return None
+                return False
             self._stamp(lease, model_ref)
-        return lease
+        return True
 
     def _stamp(self, lease: WarmLease, model_ref: str | None) -> None:
         """Stamp STARTING under *lease*; caller holds the lock."""
+        lease.held = True
         self._lease = weakref.ref(lease)
         self._started_at = time.monotonic()
         self._snapshot = WarmProgress(phase=WarmPhase.STARTING, model_ref=model_ref)

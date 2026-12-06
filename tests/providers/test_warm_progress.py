@@ -2,16 +2,32 @@
 
 from __future__ import annotations
 
-from lilbee.providers.warm_progress import WarmPhase, WarmProgress, WarmProgressTracker
+from lilbee.providers.warm_progress import (
+    WarmLease,
+    WarmPhase,
+    WarmProgress,
+    WarmProgressTracker,
+)
+
+
+def _begun(tracker: WarmProgressTracker, model_ref: str = "m") -> WarmLease:
+    """Begin a warm on *tracker*; the caller keeps the lease for as long as the warm runs."""
+    lease = WarmLease()
+    tracker.begin(lease, model_ref)
+    return lease
 
 
 def test_snapshot_is_none_before_begin() -> None:
     assert WarmProgressTracker().snapshot() is None
 
 
+def test_a_new_lease_holds_nothing() -> None:
+    assert not WarmLease().held
+
+
 def test_reading_reports_byte_progress() -> None:
     tracker = WarmProgressTracker()
-    _lease = tracker.begin("repo/Model-Q4.gguf")
+    _lease = _begun(tracker, "repo/Model-Q4.gguf")
     tracker.reading(25, 100, detail="shard 1/3")
     snap = tracker.snapshot()
     assert snap is not None
@@ -25,7 +41,7 @@ def test_reading_reports_byte_progress() -> None:
 
 def test_phase_transitions_carry_model_ref() -> None:
     tracker = WarmProgressTracker()
-    _lease = tracker.begin("m")
+    _lease = _begun(tracker)
     tracker.reading(150, 100)
     tracker.loading_engine("on 3 GPUs")
     engine = tracker.snapshot()
@@ -36,7 +52,7 @@ def test_phase_transitions_carry_model_ref() -> None:
 
 def test_ready_and_error_phases() -> None:
     tracker = WarmProgressTracker()
-    tracker.begin("m")
+    _begun(tracker)
     tracker.ready()
     assert tracker.snapshot().phase is WarmPhase.READY
     tracker.fail("out of memory")
@@ -47,14 +63,15 @@ def test_ready_and_error_phases() -> None:
 
 def test_clear_drops_recorded_state() -> None:
     tracker = WarmProgressTracker()
-    tracker.begin("m")
+    _begun(tracker)
     tracker.clear()
     assert tracker.snapshot() is None
 
 
 def test_an_active_phase_shows_only_while_its_lease_lives() -> None:
     tracker = WarmProgressTracker()
-    lease = tracker.begin("m")
+    lease = _begun(tracker)
+    assert lease.held
     assert tracker.snapshot().phase is WarmPhase.STARTING
     tracker.reading(10, 100)
     assert tracker.snapshot().phase is WarmPhase.READING_WEIGHTS
@@ -64,26 +81,36 @@ def test_an_active_phase_shows_only_while_its_lease_lives() -> None:
 
 def test_a_released_lease_hides_an_active_phase_while_the_lease_object_lives() -> None:
     tracker = WarmProgressTracker()
-    lease = tracker.begin("m")
+    lease = _begun(tracker)
     lease.release()
     assert tracker.snapshot() is None
-    assert tracker.claim("m") is not None
+    assert tracker.claim(WarmLease(), "m")
+
+
+def test_a_lease_that_was_never_stamped_hides_and_blocks_nothing() -> None:
+    tracker = WarmProgressTracker()
+    idle = WarmLease()
+    assert tracker.snapshot() is None
+    owner = WarmLease()
+    assert tracker.claim(owner, "m")
+    idle.release()
+    assert tracker.snapshot().phase is WarmPhase.STARTING
 
 
 def test_a_progress_write_after_the_lease_died_stays_hidden() -> None:
     tracker = WarmProgressTracker()
-    tracker.begin("m")
+    _begun(tracker)
     tracker.loading_engine()
     assert tracker.snapshot() is None
 
 
 def test_a_terminal_phase_outlives_its_lease() -> None:
     tracker = WarmProgressTracker()
-    lease = tracker.begin("m")
+    lease = _begun(tracker)
     tracker.ready()
     del lease
     assert tracker.snapshot().phase is WarmPhase.READY
-    other = tracker.begin("m")
+    other = _begun(tracker)
     tracker.fail("out of memory")
     del other
     assert tracker.snapshot().phase is WarmPhase.ERROR
@@ -91,38 +118,39 @@ def test_a_terminal_phase_outlives_its_lease() -> None:
 
 def test_a_live_lease_blocks_a_claim() -> None:
     tracker = WarmProgressTracker()
-    first = tracker.claim("first")
-    assert first is not None
-    assert tracker.claim("second") is None
+    first = WarmLease()
+    assert tracker.claim(first, "first")
+    second = WarmLease()
+    assert not tracker.claim(second, "second")
+    assert not second.held
     assert tracker.snapshot().model_ref == "first"
 
 
 def test_a_claim_succeeds_after_the_lease_died() -> None:
     tracker = WarmProgressTracker()
-    first = tracker.claim("first")
-    assert first is not None
+    first = WarmLease()
+    assert tracker.claim(first, "first")
     del first
-    second = tracker.claim("second")
-    assert second is not None
+    second = WarmLease()
+    assert tracker.claim(second, "second")
     assert tracker.snapshot().model_ref == "second"
 
 
 def test_a_claim_succeeds_after_a_terminal_phase_while_the_old_lease_lives() -> None:
     tracker = WarmProgressTracker()
-    old = tracker.claim("first")
+    old = WarmLease()
+    assert tracker.claim(old, "first")
     tracker.ready()
-    new = tracker.claim("second")
-    assert old is not None
-    assert new is not None
+    new = WarmLease()
+    assert tracker.claim(new, "second")
     assert tracker.snapshot().phase is WarmPhase.STARTING
 
 
 def test_begin_replaces_a_live_lease() -> None:
     tracker = WarmProgressTracker()
-    first = tracker.begin("first")
-    second = tracker.begin("second")
-    assert first is not second
-    assert tracker.claim("third") is None
+    first = _begun(tracker, "first")
+    second = _begun(tracker, "second")
+    assert not tracker.claim(WarmLease(), "third")
     del first
     assert tracker.snapshot().model_ref == "second"
     del second
