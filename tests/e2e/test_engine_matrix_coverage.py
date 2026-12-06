@@ -11,6 +11,7 @@ from tests.e2e.engine_matrix import (
     HOSTS,
     SCENARIOS,
     SERVED,
+    HostKind,
     build_cells,
     build_mixed,
     build_scenarios,
@@ -48,6 +49,17 @@ def test_every_host_kind_with_two_engines_has_a_mixed_row() -> None:
     two = {h for h, engines in engines_per_host.items() if len(engines) >= 2}
     assert two, "no host kind has two engines"
     assert two <= {m.host for m in MIXED}
+
+
+def test_a_host_kind_without_intel_graphics_runs_no_openvino_cell() -> None:
+    def hosts_of_openvino() -> set[object]:
+        cells = {c.host for c in CELLS if c.engine == "openvino"}
+        mixed = {m.host for m in MIXED if "openvino" in {e for _, e in m.seats}}
+        return cells | mixed
+
+    assert HostKind.LINUX_INTEL in hosts_of_openvino()
+    assert HostKind.LINUX_CPU not in hosts_of_openvino()
+    assert HOSTS[HostKind.LINUX_CPU].unsupported_engines == {"openvino"}
 
 
 def test_every_cell_and_mixed_row_has_exactly_one_scenario() -> None:
