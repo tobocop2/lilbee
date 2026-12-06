@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -252,6 +252,9 @@ class LemonadeAdapter:
 
     def identity(self, binary: Path) -> str:
         return f"{self.name.value} {_VERSION} {binary}"
+
+    def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
+        return ()
 
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host
