@@ -18,11 +18,12 @@ from lilbee.retrieval.query.intent import (
     RequestIntent,
     intent_prompt,
 )
-from lilbee.runtime.temporal import local_now
 from lilbee.server.handlers import rag as rag_handlers
 from tests.test_query import _make_result, _text_result
 
 QUESTION = "what changed last week?"
+NOW = datetime(2026, 3, 22, 15, 30, tzinfo=UTC)
+TODAY_LINE = "Today is 2026-03-22 (Sunday)."
 RANGE_REPLY = json.dumps({"kind": "topical", "start": "2026-03-09", "end": "2026-03-15"})
 HISTORY = [{"role": "user", "content": "earlier"}]
 ENTRY_POINTS = {
@@ -48,7 +49,7 @@ def _filter_and_routing_on(monkeypatch, frozen_clock, process_zone):
     monkeypatch.setattr(cfg, "concept_graph", False)
     monkeypatch.setattr(cfg, "chat_mode", "search")
     process_zone("UTC0")
-    frozen_clock(datetime(2026, 3, 22, 15, 30, tzinfo=UTC))
+    frozen_clock(NOW)
 
 
 @pytest.fixture
@@ -178,8 +179,9 @@ class TestTokenBudgetSentToTheProvider:
 class TestTheIntentCallTheProviderReceives:
     def test_the_dated_call_sends_one_user_message_and_asks_for_json(self, svc):
         get_services().searcher.build_rag_context(QUESTION)
-        [(messages, options)] = svc.sent
-        assert messages == [{"role": "user", "content": intent_prompt(QUESTION, local_now())}]
+        [([message], options)] = svc.sent
+        assert message == {"role": "user", "content": intent_prompt(QUESTION, NOW)}
+        assert TODAY_LINE in message["content"]
         assert options["response_format"] == json_reply_format()
 
     def test_the_plain_call_sends_one_user_message_and_asks_for_json(self, svc, monkeypatch):
@@ -192,7 +194,7 @@ class TestTheIntentCallTheProviderReceives:
     @pytest.mark.parametrize("entry", ENTRY_POINTS.values(), ids=ENTRY_POINTS.keys())
     def test_every_entry_point_classifies_the_question_it_was_asked(self, svc, entry):
         entry(get_services().searcher)
-        assert svc.classified == [intent_prompt(QUESTION, local_now())]
+        assert svc.classified == [intent_prompt(QUESTION, NOW)]
 
 
 class TestAPassedClassificationIsNotAskedAgain:
@@ -201,12 +203,12 @@ class TestAPassedClassificationIsNotAskedAgain:
     def test_a_structured_question_asks_once(self, svc):
         question = f"vec: {QUESTION}"
         get_services().searcher.ask_raw(question)
-        assert svc.classified == [intent_prompt(question, local_now())]
+        assert svc.classified == [intent_prompt(question, NOW)]
 
     def test_a_structured_question_on_the_typed_arm_asks_once(self, svc, rewritten):
         question = f"vec: {QUESTION}"
         rewritten.ask_raw(question, history=HISTORY)
-        assert svc.classified == [intent_prompt(question, local_now())]
+        assert svc.classified == [intent_prompt(question, NOW)]
 
 
 class TestTheContextBuildReceivesTheCallersArguments:
