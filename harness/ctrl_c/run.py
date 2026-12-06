@@ -52,6 +52,8 @@ _STUB = (
 )
 _CTRL_BREAK_EVENT = 1
 _CONTROL = "control"
+_CONTROL_RESET = "control-reset"
+_CONTROLS = (_CONTROL, _CONTROL_RESET)
 _EXIT_FINDING = 1
 _EXIT_HARNESS_BUG = 2
 _DIAG_PREFIX = (
@@ -121,8 +123,10 @@ def _one_run(mode: str, command: str, hold: str, stub: bool, number: int) -> Out
     (data / "wiki").mkdir()
     entry = work / "entry.py"
     entry.write_text((_STUB if stub else "") + _DIAG_PREFIX + _ENTRY, encoding="utf-8")
-    argv = [] if command == _CONTROL else _argv(command, data)
-    script = _HERE / "control_child.py" if command == _CONTROL else entry
+    argv = _argv(command, data) if command not in _CONTROLS else []
+    if command == _CONTROL_RESET:
+        argv = ["reset"]
+    script = _HERE / "control_child.py" if command in _CONTROLS else entry
     out = work / "out.txt"
     out.write_text("", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("LILBEE_")}
@@ -179,10 +183,11 @@ def _cell_ok(row: Outcome) -> bool:
 
 def _verdict(rows: list[Outcome], stub: bool) -> int:
     """Return 0, _EXIT_FINDING (a real cell failed) or _EXIT_HARNESS_BUG (a control failed)."""
-    controls = [r for r in rows if r.command == _CONTROL]
-    cells = [r for r in rows if r.command != _CONTROL]
-    if any(not _cell_ok(r) for r in controls):
-        print("HARNESS-BUG: the positive control did not end by KeyboardInterrupt", flush=True)
+    controls = [r for r in rows if r.command in _CONTROLS]
+    cells = [r for r in rows if r.command not in _CONTROLS]
+    broken = sorted({r.command for r in controls if not _cell_ok(r)})
+    if broken:
+        print(f"HARNESS-BUG: {broken} did not end by KeyboardInterrupt", flush=True)
         return _EXIT_HARNESS_BUG
     if stub:
         shown = [r for r in cells if r.status == str(_INTERRUPTED)]
@@ -239,12 +244,15 @@ def main() -> int:
     args = ap.parse_args()
     print(f"LILBEE UNDER TEST {_lilbee_commit()}", flush=True)
     print(f"harness SIGINT disposition {signal.getsignal(signal.SIGINT)!r}", flush=True)
+    # A child inherits "ignore Ctrl+C" from an ancestor that set it; the runner may have.
+    _kernel32().SetConsoleCtrlHandler(None, False)
     rows: list[Outcome] = []
     commands = args.commands.split(",")
     if args.mode == "console" and not args.stub:
-        commands = [_CONTROL, *commands]
+        commands = [*_CONTROLS, *commands]
     for command in commands:
-        for hold in args.holds.split(","):
+        holds = ["polling"] if command in _CONTROLS else args.holds.split(",")
+        for hold in holds:
             for number in range(1, args.runs + 1):
                 print(f"RUN {args.mode} stub={args.stub} {command} {hold} #{number}", flush=True)
                 row = _one_run(args.mode, command, hold, args.stub, number)
