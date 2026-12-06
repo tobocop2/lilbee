@@ -18,6 +18,7 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.cli.tui import messages as msg
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS, AUTO
+from tests.e2e.engine_matrix import small_model_format
 from tests.e2e.scenarios import (
     JsonCheck,
     JsonOp,
@@ -98,8 +99,15 @@ QUESTION_SOURCE = "lighthouse-log.pdf"
 
 
 def model_ref(engine: str, repo: str) -> str:
-    """The ref that names `repo` in the format `engine` loads; GGUF stays a bare repo."""
+    """The ref that names `repo` in the format `engine` loads; GGUF stays a bare repo.
+
+    An engine that loads more than one format runs the format its table of small models holds
+    for `repo`: mistral.rs embeds with a safetensors repo, which a bare ref cannot pull.
+    """
     formats = ADAPTERS[EngineName(engine)].formats
+    stored = small_model_format(engine, repo)
+    if stored is ModelFormat.SAFETENSORS and stored in formats:
+        return ModelRef(repo, "", stored).canonical
     if ModelFormat.GGUF in formats:
         return repo
     return ModelRef(repo, "", sorted(formats)[0]).canonical

@@ -11,6 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from lilbee.catalog.types import ModelFormat
 from lilbee.providers.fleet.engines import proof
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
@@ -220,6 +221,15 @@ def small_model(engine: str, role: str) -> str | None:
     gguf_only = set(ADAPTERS[name].formats) == {"gguf"}
     own = _MODELS.get(name, _MODELS[EngineName.LLAMA] if gguf_only else {})
     return next((m.repo for r, m in own.items() if r.value == role), None)
+
+
+def small_model_format(engine: str, repo: str) -> ModelFormat | None:
+    """The format of the weights of `repo` in the table of `engine`, or None if it is not there."""
+    for model in _MODELS.get(EngineName(engine), {}).values():
+        if model.repo == repo:
+            safetensors = model.file.endswith(".safetensors")
+            return ModelFormat.SAFETENSORS if safetensors else ModelFormat.GGUF
+    return None
 
 
 ModelSource = Callable[[str, str], str | None]
