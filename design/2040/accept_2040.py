@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import dis
+import faulthandler
 import gc
 import sys
 import threading
@@ -274,8 +275,10 @@ def attempt(runner: Runner, judge: Judge, target: int) -> tuple[Injector, list[s
 
 
 def sweep(name: str, runner: Runner, judge: Judge) -> int:
+    print(f"START {name}", flush=True)
     control, control_defects = attempt(runner, judge, 0)
     points = control.count
+    print(f"CONTROL {name} points={points} defects={control_defects}", flush=True)
     red: Counter[tuple[str, tuple[str, int, str] | None]] = Counter()
     for target in range(1, points + 1):
         injector, defects = attempt(runner, judge, target)
@@ -290,7 +293,8 @@ def sweep(name: str, runner: Runner, judge: Judge) -> int:
 
 
 def main() -> int:
-    print(f"python {sys.version.split()[0]} head-under-test={prov.__file__}")
+    faulthandler.dump_traceback_later(900, exit=True)
+    print(f"python {sys.version.split()[0]} head-under-test={prov.__file__}", flush=True)
     total = 0
     for name, runner, judge in SCENARIOS:
         total += sweep(name, runner, judge)
