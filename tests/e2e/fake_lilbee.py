@@ -93,42 +93,86 @@ def install_engine(name: str) -> int:
     return 0
 
 
-def run_command(argv: list[str]) -> int:
-    """Answer one CLI command."""
-    words = [a for a in argv if a != "--json"]
-    if words[:2] == ["engine", "roles"]:
-        rows = [{"role": r, **v, "format": "gguf", "notice": ""} for r, v in roles().items()]
-        print_json({"command": "engine roles", "roles": rows})
-    elif words[:2] == ["engine", "install"]:
-        return install_engine(words[2])
-    elif words[:2] == ["engine", "use"]:
-        role, model, engine = words[2:5]
-        state = read_state()
-        write_state({**state, "engines": {**state.get("engines", {}), model: engine}})
-        print_json({"command": "engine use", "role": role, "model": model, "engine": engine})
-    elif words[:2] == ["placement", "show"]:
-        print_json({"gpus": sidecar()["gpus"], "roles": []})
-    elif words[:2] == ["model", "pull"]:
-        write_state({**read_state(), "pulled": [*read_state().get("pulled", []), words[2]]})
-        print_json({"event": "done", "ref": words[2]})
-    elif words[0] == "sync":
-        documents = data_root() / "documents"
-        names = sorted(p.name for p in documents.glob("*")) if documents.is_dir() else []
-        write_state({**read_state(), "synced": names})
-        print_json({"command": "sync", "added": names})
-    elif words[0] == "search":
-        print_json({"command": "search", "query": words[1], "results": synced_sources(words[1])})
-    elif words[0] == "ask":
-        found = synced_sources(words[1])
-        print_json({"command": "ask", "answer": ANSWER, "sources": found, "cited_sources": []})
-    elif words[0] == "serve":
-        return serve(int(words[words.index("--port") + 1]))
-    elif words[0] == "version":
-        print_json({"command": "version", "version": "0.0.0"})
-    else:
-        print(f"unknown command {words[0]}", file=sys.stderr)
-        return 2
+def cmd_engine_roles(words: list[str]) -> int:
+    """Print the model and engine of each role."""
+    rows = [{"role": r, **v, "format": "gguf", "notice": ""} for r, v in roles().items()]
+    print_json({"command": "engine roles", "roles": rows})
     return 0
+
+
+def cmd_engine_use(words: list[str]) -> int:
+    """Save the engine of a model, as the product saves it in its config."""
+    role, model, engine = words[2:5]
+    state = read_state()
+    write_state({**state, "engines": {**state.get("engines", {}), model: engine}})
+    print_json({"command": "engine use", "role": role, "model": model, "engine": engine})
+    return 0
+
+
+def cmd_placement_show(words: list[str]) -> int:
+    """Print the cards of the host."""
+    print_json({"gpus": sidecar()["gpus"], "roles": []})
+    return 0
+
+
+def cmd_model_pull(words: list[str]) -> int:
+    """Record a pulled model."""
+    write_state({**read_state(), "pulled": [*read_state().get("pulled", []), words[2]]})
+    print_json({"event": "done", "ref": words[2]})
+    return 0
+
+
+def cmd_sync(words: list[str]) -> int:
+    """Record the files of the documents folder as synced."""
+    documents = data_root() / "documents"
+    names = sorted(p.name for p in documents.glob("*")) if documents.is_dir() else []
+    write_state({**read_state(), "synced": names})
+    print_json({"command": "sync", "added": names})
+    return 0
+
+
+def cmd_search(words: list[str]) -> int:
+    """Print the synced files whose keywords the query names."""
+    print_json({"command": "search", "query": words[1], "results": synced_sources(words[1])})
+    return 0
+
+
+def cmd_ask(words: list[str]) -> int:
+    """Print the fixed answer and the sources of the question."""
+    found = synced_sources(words[1])
+    print_json({"command": "ask", "answer": ANSWER, "sources": found, "cited_sources": []})
+    return 0
+
+
+def cmd_version(words: list[str]) -> int:
+    """Print the version."""
+    print_json({"command": "version", "version": "0.0.0"})
+    return 0
+
+
+COMMANDS = {
+    ("engine", "roles"): cmd_engine_roles,
+    ("engine", "install"): lambda words: install_engine(words[2]),
+    ("engine", "use"): cmd_engine_use,
+    ("placement", "show"): cmd_placement_show,
+    ("model", "pull"): cmd_model_pull,
+    ("sync",): cmd_sync,
+    ("search",): cmd_search,
+    ("ask",): cmd_ask,
+    ("serve",): lambda words: serve(int(words[words.index("--port") + 1])),
+    ("version",): cmd_version,
+}
+
+
+def run_command(argv: list[str]) -> int:
+    """Answer one CLI command: the longest command name that starts the words."""
+    words = [a for a in argv if a != "--json"]
+    for size in (2, 1):
+        handler = COMMANDS.get(tuple(words[:size]))
+        if handler:
+            return handler(words)
+    print(f"unknown command {words[0]}", file=sys.stderr)
+    return 2
 
 
 class Handler(BaseHTTPRequestHandler):
