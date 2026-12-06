@@ -56,6 +56,7 @@ from lilbee.providers.truncation import note_cut_to_limit, note_truncated
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.daemon_call import DaemonCall
+from lilbee.runtime.sleep_hold import PROCESS_HOLD
 from lilbee.runtime.vc_runtime import VC_REDIST_URL, dll_not_found_status
 
 # Shown when a stream breaks after its first frame. The client cannot know why.
@@ -1190,6 +1191,11 @@ class LlamaServerClient:
         cards idle). Reserving at selection makes the assignment visible to the
         next picker so requests spread across replicas. Paired with :meth:`release`.
         """
+        self._enter()
+
+    def _enter(self) -> None:
+        """Count one request in flight and hold the Mac awake for it."""
+        PROCESS_HOLD.acquire()
         with self._in_flight_lock:
             self.in_flight += 1
 
@@ -1220,6 +1226,7 @@ class LlamaServerClient:
             if self.in_flight == 0:
                 self._idle.notify_all()
                 callback = self._on_idle
+        PROCESS_HOLD.release()
         if callback is not None:
             callback()
 
@@ -2066,7 +2073,8 @@ class LlamaServerClient:
 
     def _read_input_limit(self, path: str) -> int:
         if self._max_input is None:
-            resp = self._http.get(self._native_route(path), timeout=_TRUNCATION_CHECK_TIMEOUT_S)
+            with PROCESS_HOLD.held():
+                resp = self._http.get(self._native_route(path), timeout=_TRUNCATION_CHECK_TIMEOUT_S)
             self._raise_for_side_route(resp)
             self._max_input = int(resp.json()["max_input_length"])
         return self._max_input
@@ -2079,7 +2087,8 @@ class LlamaServerClient:
         Without a *timeout* the request waits as long as the client's own timeout.
         """
         extra: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
-        resp = self._http.post(self._native_route(path), json={"inputs": inputs}, **extra)
+        with PROCESS_HOLD.held():
+            resp = self._http.post(self._native_route(path), json={"inputs": inputs}, **extra)
         self._raise_for_side_route(resp)
         counts = resp.json()
         if not isinstance(counts, list) or not all(isinstance(tokens, list) for tokens in counts):
@@ -2554,14 +2563,15 @@ class LlamaServerClient:
         path = self._require_route(self._profile.tokenize_path, "tokenize")
 
         def _call() -> list[int]:
-            resp = self._http.post(
-                self._native_route(path),
-                json={
-                    "content": text,
-                    "add_special": add_special,
-                    "parse_special": parse_special,
-                },
-            )
+            with PROCESS_HOLD.held():
+                resp = self._http.post(
+                    self._native_route(path),
+                    json={
+                        "content": text,
+                        "add_special": add_special,
+                        "parse_special": parse_special,
+                    },
+                )
             self._raise_for_status(resp)
             return list(resp.json()["tokens"])
 
@@ -2628,9 +2638,10 @@ class LlamaServerClient:
         )
 
         def _call() -> str:
-            resp = self._http.post(
-                self._native_route(self._profile.apply_template_path), json=payload
-            )
+            with PROCESS_HOLD.held():
+                resp = self._http.post(
+                    self._native_route(self._profile.apply_template_path), json=payload
+                )
             if _route_is_absent(resp):
                 raise NotImplementedError(
                     f"This inference engine has no {self._profile.apply_template_path} route."
@@ -2645,7 +2656,8 @@ class LlamaServerClient:
         path = self._require_route(self._profile.detokenize_path, "detokenize")
 
         def _call() -> str:
-            resp = self._http.post(self._native_route(path), json={"tokens": tokens})
+            with PROCESS_HOLD.held():
+                resp = self._http.post(self._native_route(path), json={"tokens": tokens})
             self._raise_for_status(resp)
             return str(resp.json()["content"])
 
@@ -2713,8 +2725,7 @@ class _InFlight:
         self._client = client
 
     def __enter__(self) -> None:
-        with self._client._in_flight_lock:
-            self._client.in_flight += 1
+        self._client._enter()
 
     def __exit__(self, *_exc: object) -> None:
         self._client._leave()
