@@ -14,6 +14,7 @@ from lilbee.providers.fleet.placement import (
     PeakEstimator,
     Placement,
     _equalized_ratio,
+    _fit_charges,
     _place_spilling,
     _place_tight,
     _ratios_to_try,
@@ -1491,6 +1492,68 @@ class TestAFitMovedChatIsPlacedPastItsCard:
         assert placed.charges == {0: pytest.approx(11.4 * _GB), 1: 0.0}
         assert remaining[1] == 0.5 * _GB
         assert shortfall == pytest.approx(88.6 * _GB, abs=2)
+
+    def test_the_fit_fills_cards_in_turn_and_carries_the_rest_to_the_next(self) -> None:
+        # 30 GiB over two 24 GiB cards: the first takes 24, the second takes the 6 left.
+        charges = _fit_charges(30 * _GB, (0, 1), {0: 24.0 * _GB, 1: 24.0 * _GB}, {0: 0.0, 1: 0.0})
+
+        assert charges == {0: 24.0 * _GB, 1: 6.0 * _GB}
+
+    def test_a_fit_placed_tight_chat_leaves_the_rest_of_its_card_unclaimed(self) -> None:
+        remaining = {0: 12.0 * _GB}
+        placed, shortfall = _place_tight(
+            self._chat(10 * _GB, engine_fits=True), remaining, {}, _SwapGroup(), {0: 1.4 * _GB}
+        )
+
+        assert placed.charges == {0: 10.0 * _GB}
+        assert remaining == {0: 2.0 * _GB}
+        assert shortfall is None
+
+    def test_a_tight_chat_with_no_engine_fit_drains_every_card_it_takes(self) -> None:
+        remaining = {0: 10.0 * _GB, 1: 5.0 * _GB}
+        swap = _SwapGroup()
+        placed, shortfall = _place_tight(
+            self._chat(24 * _GB, engine_fits=False), remaining, {}, swap, {0: 0.0, 1: 0.0}
+        )
+
+        assert placed.charges == {0: 10.0 * _GB, 1: 5.0 * _GB}
+        assert remaining == {0: 0.0, 1: 0.0}
+        assert shortfall == 9 * _GB
+        assert swap.tight == {WorkerRole.CHAT}
+
+    def test_a_short_fit_chat_is_tight_and_leaves_the_swap_classes(self) -> None:
+        swap = _SwapGroup()
+        _placed, shortfall = _place_tight(
+            self._chat(100 * _GB, engine_fits=True), {0: 10.0 * _GB}, {}, swap, {0: 1.4 * _GB}
+        )
+
+        assert shortfall == pytest.approx(88.6 * _GB, abs=2)
+        assert swap.tight == {WorkerRole.CHAT}
+
+    @pytest.mark.parametrize(
+        ("missing_bytes", "shortfall"),
+        [(1.0, None), (2.0, 2)],
+    )
+    def test_a_fit_chat_one_byte_short_is_whole_and_two_bytes_short_is_tight(
+        self, missing_bytes: float, shortfall: int | None
+    ) -> None:
+        # The fit places the footprint less *missing_bytes*; one byte is the rounding slack.
+        slack = {0: 1.0 * _GB - missing_bytes}
+        _placed, got = _place_tight(
+            self._chat(10 * _GB, engine_fits=True), {0: 9.0 * _GB}, {}, _SwapGroup(), slack
+        )
+
+        assert got == shortfall
+
+    def test_a_spill_of_a_fraction_of_a_byte_is_still_placed(self) -> None:
+        remaining = {0: 10.0 * _GB}
+        placed = _place_spilling(
+            self._chat(5 * _GB, engine_fits=True), remaining, {0: 0.5 - 10.0 * _GB}
+        )
+
+        assert placed is not None
+        assert placed.charges == {0: 0.5}
+        assert remaining == {0: 10.0 * _GB - 0.5}
 
 
 class TestTheRefusingPackerReportsTheRoomItLeft:
