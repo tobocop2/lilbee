@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -45,9 +46,8 @@ def svc():
     services.provider.chat.side_effect = chat
     services.store.search.return_value = [_make_result(source="in.md")]
     services.store.dates_of.return_value = {"in.md": ("2026-03-12", "")}
-    services.classified = classified
     set_services(services)
-    yield services
+    yield SimpleNamespace(classified=classified, provider=services.provider)
     set_services(None)
 
 

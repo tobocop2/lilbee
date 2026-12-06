@@ -1814,7 +1814,9 @@ class Searcher:
         raw = result.text
         return raw if self._config.show_reasoning else strip_reasoning(raw)
 
-    def pre_retrieval_answer(self, question: str, intent: RequestIntent | None = None) -> str | None:
+    def pre_retrieval_answer(
+        self, question: str, intent: RequestIntent | None = None
+    ) -> str | None:
         """The canned answer a grounded turn gives before retrieval runs:
         the empty-library guidance, or a count question's exact scan.
         ``None`` means retrieval should proceed. One ladder shared by every
