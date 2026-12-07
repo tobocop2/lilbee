@@ -6,8 +6,11 @@ import tomllib
 from collections import Counter
 from typing import Any
 
+import pytest
+
 from lilbee.providers.fleet.engines import proof
 from tests.e2e.engine_matrix import (
+    FLEET_SEATS,
     HOSTS,
     SCENARIOS,
     SEATS,
@@ -84,6 +87,45 @@ def test_every_coverage_row_of_a_host_kind_is_a_cell_or_a_named_unrun_row() -> N
         assert generated - wanted == set(), f"{host}: cells with no coverage row"
         checked += 1
     assert checked
+
+
+def _expected_mixed_seats(host: HostKind) -> set[tuple[str, str, str]]:
+    """The (device, seat, engine) of a host kind whose device holds a partner for another seat."""
+    on_device: dict[str, set[str]] = {}
+    for row in host_rows(proof.coverage(), host):
+        if (row["engine"], row["device"]) not in UNRUN and row["engine"] in SERVED:
+            on_device.setdefault(row["device"], set()).add(row["engine"])
+    fleet = set(FLEET_SEATS)
+    wanted: set[tuple[str, str, str]] = set()
+    for device, engines in on_device.items():
+        for engine in engines:
+            for seat in FLEET_SEATS:
+                has_partner = any(SERVED[other] & (fleet - {seat}) for other in engines - {engine})
+                if seat in SERVED[engine] and has_partner:
+                    wanted.add((device, seat, engine))
+    return wanted
+
+
+def _generated_mixed_seats(host: HostKind) -> set[tuple[str, str, str]]:
+    return {
+        (s["device"], seat, engine)
+        for s in _generated().values()
+        if s["host"] == host.value and ":mixed:" in s["id"]
+        for seat, engine in s["engines"].items()
+    }
+
+
+@pytest.mark.parametrize("host", list(HOSTS), ids=lambda h: h.value)
+def test_a_host_kind_runs_each_engine_in_each_seat_beside_another_engine(host: HostKind) -> None:
+    wanted = _expected_mixed_seats(host)
+    generated = _generated_mixed_seats(host)
+    assert wanted - generated == set(), f"{host}: mixed fleets lack these (device, seat, engine)"
+    assert generated - wanted == set(), f"{host}: mixed fleets run seats the table does not allow"
+
+
+def test_the_two_gpu_host_and_the_one_gpu_host_both_have_mixed_seats_to_pin() -> None:
+    assert _expected_mixed_seats(HostKind.LINUX_NVIDIA_X2)
+    assert _expected_mixed_seats(HostKind.LINUX_NVIDIA)
 
 
 def test_every_unrun_row_names_a_coverage_row_a_reason_and_no_cell() -> None:
