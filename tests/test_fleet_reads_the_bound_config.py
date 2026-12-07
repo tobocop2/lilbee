@@ -20,6 +20,7 @@ from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.fleet.swap_manager import SwapGroup
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
+from lilbee.providers.warm_progress import WarmLease
 
 _INSTANCE_CHAT = "org/instance-chat/chat.gguf"
 _INSTANCE_EMBED = "org/instance-embed/embed.gguf"
@@ -75,9 +76,13 @@ def test_the_routing_provider_refuses_an_instance_with_no_embedding_model(
 def _record_chat_warm(provider: FleetProvider, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Stand in for the engine calls of the chat warm; return the models it saw, in order."""
     seen: list[str] = []
-    monkeypatch.setattr(
-        provider._warm_tracker, "begin", lambda label: seen.append(f"label:{label}")
-    )
+    real_begin = provider._warm_tracker.begin
+
+    def _begin(lease: WarmLease, label: str | None) -> None:
+        seen.append(f"label:{label}")
+        real_begin(lease, label)
+
+    monkeypatch.setattr(provider._warm_tracker, "begin", _begin)
     monkeypatch.setattr(
         provider,
         "_prewarm_chat_weights",

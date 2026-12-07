@@ -33,6 +33,7 @@ from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.provider import FleetProvider, _launches_by_group
 from lilbee.providers.fleet.swap_manager import SwapManager, SwapState
 from lilbee.providers.roles import WorkerRole
+from lilbee.providers.warm_progress import WarmLease
 from lilbee.runtime.engine_lock import _user_lock_path, hold_user_lock, live_users_exist
 from tests._fleet_engines import engines_for_all_roles
 from tests.test_fleet_provider import _connection_error, _fake_client, _FakeSwap
@@ -610,8 +611,10 @@ def test_a_subset_process_that_leaves_last_stops_the_engine(
     assert box.stopped == [_SLOT]
 
 
-def _warming_process(monkeypatch: pytest.MonkeyPatch, chat_ref: str) -> FleetProvider:
-    """A process whose chat warm has started, with every local role refused."""
+def _warming_process(
+    monkeypatch: pytest.MonkeyPatch, chat_ref: str
+) -> tuple[FleetProvider, WarmLease]:
+    """A process whose chat warm has started, with every local role refused; the lease keeps it."""
     provider = FleetProvider()
     monkeypatch.setattr(
         prov_mod,
@@ -620,12 +623,13 @@ def _warming_process(monkeypatch: pytest.MonkeyPatch, chat_ref: str) -> FleetPro
     )
     monkeypatch.setattr(provider, "_unusable_engine_reason", lambda: None)
     provider._engine_refusal = prov_mod._ENGINES_IN_USE_MESSAGE
-    provider._warm_tracker.begin(chat_ref)
-    return provider
+    lease = WarmLease()
+    provider._warm_tracker.begin(lease, chat_ref)
+    return provider, lease
 
 
 def test_a_remote_chat_warm_ignores_the_engines_in_use_refusal(monkeypatch) -> None:
-    provider = _warming_process(monkeypatch, "openai/gpt-x")
+    provider, _lease = _warming_process(monkeypatch, "openai/gpt-x")
     provider._finalize_warm_if_chat_never_ran()
     assert provider._warm_tracker.snapshot() is None
 
@@ -633,7 +637,7 @@ def test_a_remote_chat_warm_ignores_the_engines_in_use_refusal(monkeypatch) -> N
 def test_a_local_chat_warm_names_the_engines_in_use_refusal(monkeypatch) -> None:
     from lilbee.providers.warm_progress import WarmPhase
 
-    provider = _warming_process(monkeypatch, "Org/chat-GGUF/chat-Q4_K_M.gguf")
+    provider, _lease = _warming_process(monkeypatch, "Org/chat-GGUF/chat-Q4_K_M.gguf")
     provider._finalize_warm_if_chat_never_ran()
     snapshot = provider._warm_tracker.snapshot()
     assert snapshot is not None
