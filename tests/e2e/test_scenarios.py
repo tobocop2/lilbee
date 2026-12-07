@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from tests.e2e.scenarios import (
+    FileCheck,
     JsonOp,
     Scenario,
     ScenarioError,
@@ -148,6 +149,13 @@ def test_a_cover_that_a_cli_step_drives_is_accepted(cover: str) -> None:
     assert parse_scenario(_raw(covers=[cover], steps=steps), SOURCE).covers == {cover}
 
 
+def test_a_serve_step_drives_the_serve_command_and_no_other() -> None:
+    steps = [{"kind": "serve", "port": 8123}]
+    assert parse_scenario(_raw(covers=["cli:serve"], steps=steps), SOURCE).covers == {"cli:serve"}
+    with pytest.raises(ScenarioError, match="but no step drives it"):
+        parse_scenario(_raw(covers=["cli:ask"], steps=steps), SOURCE)
+
+
 def test_a_flag_given_with_a_value_drives_its_option() -> None:
     steps = [{"kind": "cli", "argv": ["ask", "--top-k=3", "q"]}]
     scenario = parse_scenario(_raw(covers=["cli-opt:ask:--top-k"], steps=steps), SOURCE)
@@ -197,6 +205,40 @@ def test_serve_and_http_steps_and_role_checks_parse_with_their_fields() -> None:
     )
     assert (post.status, post.timeout, post.json_checks[0].op) == (404, 9.0, JsonOp.FILLED)
     assert (get.method, get.body, get.status, get.timeout) == ("GET", None, 200, 30.0)
+
+
+def test_a_cli_step_takes_a_stderr_check() -> None:
+    step = {**CLI_STEP, "expect": {"stderr_contains": ["oops"]}}
+    assert parse_scenario(_raw(steps=[step]), SOURCE).steps[0].stderr_contains == ("oops",)
+
+
+def test_a_cli_step_takes_stdin_text() -> None:
+    step = {**CLI_STEP, "stdin": "line\n"}
+    assert parse_scenario(_raw(steps=[step]), SOURCE).steps[0].stdin == "line\n"
+    assert parse_scenario(_raw(), SOURCE).steps[0].stdin == ""
+
+
+def test_a_cli_step_takes_file_checks() -> None:
+    files = [{"path": "a/b.txt", "contains": ["x"]}, {"path": "c.txt", "absent": True}]
+    step = {**CLI_STEP, "expect": {"files": files}}
+    checks = parse_scenario(_raw(steps=[step]), SOURCE).steps[0].file_checks
+    assert checks == (FileCheck("a/b.txt", ("x",)), FileCheck("c.txt", absent=True))
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"path": "/etc/passwd"},
+        {"path": "../outside.txt"},
+        {"path": ""},
+        {"path": "a.txt", "absent": True, "contains": ["x"]},
+        {"path": "a.txt", "mode": "r"},
+    ],
+)
+def test_a_file_check_must_stay_inside_the_data_folder(check: dict[str, Any]) -> None:
+    step = {**CLI_STEP, "expect": {"files": [check]}}
+    with pytest.raises(ScenarioError):
+        parse_scenario(_raw(steps=[step]), SOURCE)
 
 
 def test_a_cli_step_waits_two_minutes_unless_it_names_its_timeout() -> None:

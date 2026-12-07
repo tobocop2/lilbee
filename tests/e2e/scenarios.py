@@ -37,11 +37,14 @@ SCENARIO_KEYS = frozenset(
         "recipe",
     }
 )
-CLI_STEP_KEYS = frozenset({"kind", "argv", "json", "timeout", "expect"})
+CLI_STEP_KEYS = frozenset({"kind", "argv", "stdin", "json", "timeout", "expect"})
 TUI_STEP_KEYS = frozenset({"kind", "keys", "wait_for", "timeout", "size", "expect"})
 SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout"})
 HTTP_STEP_KEYS = frozenset({"kind", "method", "route", "body", "timeout", "expect"})
-CLI_EXPECT_KEYS = frozenset({"rc", "stdout_contains", "stdout_not_contains", "json", "roles"})
+CLI_EXPECT_KEYS = frozenset(
+    {"rc", "stdout_contains", "stdout_not_contains", "stderr_contains", "json", "roles", "files"}
+)
+FILE_CHECK_KEYS = frozenset({"path", "contains", "absent"})
 TUI_EXPECT_KEYS = frozenset({"screen_contains", "screen_not_contains", "exited"})
 HTTP_EXPECT_KEYS = frozenset({"status", "json"})
 JSON_CHECK_KEYS = frozenset({"path", "op", "value"})
@@ -95,15 +98,28 @@ class RoleCheck:
 
 
 @dataclass(frozen=True)
+class FileCheck:
+    """A file in the data folder after a CLI step: it holds the texts, or it is gone."""
+
+    path: str
+    contains: tuple[str, ...] = ()
+    absent: bool = False
+
+
+@dataclass(frozen=True)
 class Step:
     """One CLI call, one run of keys on the TUI, a server start, or one HTTP request."""
 
     kind: StepKind
     argv: tuple[str, ...] = ()
+    # Text that a CLI step writes to the standard input of the command, then closes it.
+    stdin: str = ""
     json: bool = False
     rc: int = 0
     stdout_contains: tuple[str, ...] = ()
     stdout_not_contains: tuple[str, ...] = ()
+    stderr_contains: tuple[str, ...] = ()
+    file_checks: tuple[FileCheck, ...] = ()
     json_checks: tuple[JsonCheck, ...] = ()
     role_checks: tuple[RoleCheck, ...] = ()
     # Seconds in which to repeat a CLI call until its checks hold; 0 runs it once.
@@ -182,6 +198,18 @@ def _strings(value: Any, where: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _file_check(raw: dict[str, Any], where: str) -> FileCheck:
+    _reject_unknown(raw, FILE_CHECK_KEYS, where)
+    path = str(raw.get("path", ""))
+    if not path or Path(path).is_absolute() or ".." in Path(path).parts:
+        raise ScenarioError(f"{where}: path must be a relative path inside the data folder")
+    contains = _strings(raw.get("contains", []), where)
+    absent = bool(raw.get("absent", False))
+    if absent and contains:
+        raise ScenarioError(f"{where}: a file that must be absent cannot hold text")
+    return FileCheck(path=path, contains=contains, absent=absent)
+
+
 def _json_check(raw: dict[str, Any], where: str) -> JsonCheck:
     _reject_unknown(raw, JSON_CHECK_KEYS, where)
     try:
@@ -227,8 +255,11 @@ def _cli_step(raw: dict[str, Any], where: str) -> Step:
         rc=int(expect.get("rc", 0)),
         stdout_contains=_strings(expect.get("stdout_contains", []), f"{where}.expect"),
         stdout_not_contains=_strings(expect.get("stdout_not_contains", []), f"{where}.expect"),
+        stderr_contains=_strings(expect.get("stderr_contains", []), f"{where}.expect"),
+        file_checks=tuple(_file_check(c, f"{where}.expect.files") for c in expect.get("files", [])),
         json_checks=tuple(_json_check(c, f"{where}.expect.json") for c in expect.get("json", [])),
         role_checks=tuple(_role_check(r, f"{where}.expect.roles") for r in expect.get("roles", [])),
+        stdin=str(raw.get("stdin", "")),
         timeout=float(raw.get("timeout", CLI_TIMEOUT)),
     )
 
@@ -334,7 +365,8 @@ def _is_driven(cover: str, steps: tuple[Step, ...]) -> bool:
     kind, _, rest = cover.partition(":")
     argvs = [step.argv for step in steps if step.kind is StepKind.CLI]
     if kind == Kind.CLI_COMMAND:
-        return any(_has_words(argv, rest.split()) for argv in argvs)
+        starts_server = rest == "serve" and any(step.kind is StepKind.SERVE for step in steps)
+        return starts_server or any(_has_words(argv, rest.split()) for argv in argvs)
     if kind == Kind.CLI_OPTION:
         owner, _, flag = rest.rpartition(":")
         words = [] if owner == "lilbee" else owner.split()
