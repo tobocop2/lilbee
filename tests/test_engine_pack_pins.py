@@ -18,9 +18,9 @@ PUBLISHED = {
         "4407cb7986ceb42ce2c1c2c743be5f074317af37ab88f0f33ab17ab589142d1d",
         961177649,
     ),
-    "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-3.cpu-py3-none-manylinux_2_34_x86_64.whl": (
-        "96d7a448b522bde5c970767094cb4d8c0e6add596e9ed5f9bb681dfde97e734c",
-        14951773,
+    "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-4.cpu-py3-none-manylinux_2_34_x86_64.whl": (
+        "f4b08ab2cbf90f5cd06c98be56e90d0594671de15b0aa4d8ab1a626b3bd97466",
+        14654476,
     ),
     "lilbee_engine_llama_cpp-1.12032.1-1.openvino-py3-none-manylinux_2_34_x86_64.whl": (
         "99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c",
