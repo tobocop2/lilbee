@@ -269,6 +269,28 @@ def test_a_422_shows_only_the_reason_of_the_reply(
     str(error).encode("utf-8")
 
 
+def test_a_422_reason_hides_a_credential_the_server_echoed(sdk: fakes.FakeSdk) -> None:
+    body = '{"error":"bad header Authorization: Token s3cr3tvalue9876 and ?key=AIzaSyD4mple"}'
+    error = _embed_error(sdk, sdk.error("BadRequestError", body, status=422))
+    assert str(error) == _quoted("bad header [redacted] and ?[redacted]")
+
+
+def test_a_credential_at_the_cap_edge_is_hidden_before_the_cut(sdk: fakes.FakeSdk) -> None:
+    """The cap leaves 15 characters of the key, too few to match once the text is cut."""
+    body = "a" * 181 + " sk-" + "x" * 20
+    error = _embed_error(sdk, sdk.error("BadRequestError", body, status=422))
+    assert str(error) == _quoted("a" * 181 + " [redacted]")
+
+
+def test_an_unreadable_reply_detail_hides_a_credential(sdk: fakes.FakeSdk) -> None:
+    raw = "serialization error: expected value at line 1 near Bearer s3cr3tvalue9876"
+    error = _provider_error("Chat failed", sdk.error("SerializationError", raw), "m")
+    assert str(error) == (
+        "lilbee could not read the reply of the server for m: "
+        f"expected value at line 1 near [redacted]. {_OPENAI_FORMAT}"
+    )
+
+
 @pytest.mark.parametrize(
     ("length", "shown"),
     [(199, 199), (200, 200), (201, 203)],
@@ -512,6 +534,18 @@ def test_a_schema_400_stays_plain_when_the_request_carried_no_schema(
 def _refusal_of(sdk: fakes.FakeSdk, body: str) -> ProviderError:
     exc = sdk.error("BadRequestError", body, status=400)
     return _provider_error("Chat failed", exc, "model-x", schema_requested=True)
+
+
+def test_a_schema_refusal_hides_a_credential_the_server_echoed(sdk: fakes.FakeSdk) -> None:
+    error = _refusal_of(sdk, "schema refused for Bearer s3cr3tvalue9876")
+    assert str(error) == "model-x refused the JSON schema: schema refused for [redacted]"
+
+
+def test_the_fallback_message_of_an_unknown_error_hides_a_credential(sdk: fakes.FakeSdk) -> None:
+    raised = sdk.error("InternalError", "sent Bearer s3cr3tvalue")
+    error = _provider_error("Chat failed", raised, "m")
+    assert error.kind is ProviderErrorKind.UNKNOWN
+    assert str(error) == "Chat failed: sent [redacted]"
 
 
 @pytest.mark.parametrize(
