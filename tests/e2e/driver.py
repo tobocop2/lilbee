@@ -128,14 +128,20 @@ class CliResult:
 
 
 class Cli:
-    """Runs lilbee commands as subprocesses on one data folder."""
+    """Runs lilbee commands as subprocesses; the data folder is also their working folder."""
 
     def __init__(self, install: Install, data: Path, env: dict[str, str]) -> None:
         self._install = install
+        self._data = data
         self._env = {**process_env(data), **env}
 
     def run(
-        self, argv: tuple[str, ...], *, json_output: bool = False, timeout: float = CLI_TIMEOUT
+        self,
+        argv: tuple[str, ...],
+        *,
+        json_output: bool = False,
+        timeout: float = CLI_TIMEOUT,
+        stdin: str = "",
     ) -> CliResult:
         """Run one command; parse stdout as JSON when `json_output` is set."""
         done = subprocess.run(
@@ -146,7 +152,8 @@ class Cli:
             encoding="utf-8",
             timeout=timeout,
             check=False,
-            stdin=subprocess.DEVNULL,
+            input=stdin,
+            cwd=self._data,
         )
         parsed = None
         if json_output:
@@ -403,12 +410,29 @@ def cli_problems(step: Step, result: CliResult) -> list[str]:
         problems.append(f"rc is {result.rc}, expected {step.rc}")
     problems += [f"stdout lacks {t!r}" for t in step.stdout_contains if t not in result.stdout]
     problems += [f"stdout holds {t!r}" for t in step.stdout_not_contains if t in result.stdout]
+    problems += [f"stderr lacks {t!r}" for t in step.stderr_contains if t not in result.stderr]
     if step.json:
         if result.parsed is None:
             problems.append("stdout is not JSON")
         else:
             problems += [p for c in step.json_checks if (p := json_problem(result.parsed, c))]
             problems += role_problems(step.role_checks, result.parsed)
+    return problems
+
+
+def file_problems(step: Step, data: Path) -> list[str]:
+    """What the data folder gets wrong against the step's file checks."""
+    problems: list[str] = []
+    for check in step.file_checks:
+        path = data / check.path
+        if check.absent:
+            if path.exists():
+                problems.append(f"file {check.path} exists")
+        elif not path.is_file():
+            problems.append(f"file {check.path} is missing")
+        else:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            problems += [f"file {check.path} lacks {t!r}" for t in check.contains if t not in text]
     return problems
 
 
@@ -458,9 +482,12 @@ class Run:
             data = Path(tempfile.mkdtemp(prefix="lilbee-e2e-"))
             apply_setup(setup, data, fixtures, corpus)
         self.data = data
-        self.cli = Cli(install, self.data, setup.env)
-        self.tui = Tui(install, self.data, setup.env, name=scenario_folder_name(scenario))
-        self.server = Server(install, self.data, setup.env, self.evidence / "serve.log")
+        # {data} in an env value is the data folder, so a scenario can move a folder that a
+        # command writes outside it (the profile folder) into the scratch area.
+        env = {key: value.replace("{data}", str(data)) for key, value in setup.env.items()}
+        self.cli = Cli(install, self.data, env)
+        self.tui = Tui(install, self.data, env, name=scenario_folder_name(scenario))
+        self.server = Server(install, self.data, env, self.evidence / "serve.log")
         self.tui_started = False
         self.observed_roles: dict[str, dict[str, Any]] = {}
         self.last_screen = ""
@@ -480,12 +507,14 @@ class Run:
         deadline = time.monotonic() + step.poll
         while True:
             try:
-                result = self.cli.run(step.argv, json_output=step.json, timeout=step.timeout)
+                result = self.cli.run(
+                    step.argv, json_output=step.json, timeout=step.timeout, stdin=step.stdin
+                )
             except subprocess.TimeoutExpired as exc:
                 raise self.fail(index, [f"the command ran past {step.timeout:g} s"]) from exc
             self.write(index, "stdout", result.stdout)
             self.write(index, "stderr", result.stderr)
-            problems = cli_problems(step, result)
+            problems = [*cli_problems(step, result), *file_problems(step, self.data)]
             self.write(index, "result.json", json.dumps({"rc": result.rc, "problems": problems}))
             if step.role_checks:
                 self.observed_roles = observed_roles(result.parsed) or self.observed_roles

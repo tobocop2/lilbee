@@ -41,6 +41,7 @@ from tests.e2e.driver import (
 from tests.e2e.fake_install import fake_install
 from tests.e2e.scenarios import (
     CORPUS_DIR,
+    FileCheck,
     JsonCheck,
     JsonOp,
     RoleCheck,
@@ -126,6 +127,25 @@ def test_cli_runs_a_program_and_parses_its_json(tmp_path: Path) -> None:
     result = cli.run(("-c", script), json_output=True)
     assert result.rc == 0
     assert result.parsed == {"data": str(tmp_path), "probe": "1"}
+
+
+def test_cli_problems_check_stderr() -> None:
+    step = _cli_step(stderr_contains=("no engine",))
+    assert cli_problems(step, CliResult(0, "", "no engine here", None)) == []
+    assert cli_problems(step, CliResult(0, "no engine", "", None)) == ["stderr lacks 'no engine'"]
+
+
+def test_cli_runs_in_the_data_folder(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    result = cli.run(("-c", "import os; print(os.getcwd())"))
+    assert Path(result.stdout.strip()).resolve() == tmp_path.resolve()
+
+
+def test_cli_writes_the_stdin_text_and_then_closes_it(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    script = "import sys; print(sys.stdin.read().upper())"
+    assert cli.run(("-c", script), stdin="abc").stdout.strip() == "ABC"
+    assert cli.run(("-c", script)).stdout.strip() == ""
 
 
 def test_cli_leaves_unparsable_output_unparsed(tmp_path: Path) -> None:
@@ -280,6 +300,41 @@ COUNTER = (
     "n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n)); "
     "print(json.dumps({'n': n}))"
 )
+
+
+WRITE_FILE = "open('note.txt', 'w').write('lamp')"
+
+
+def _file_step(*checks: FileCheck, code: str = WRITE_FILE) -> Step:
+    return Step(kind=StepKind.CLI, argv=("-c", code), file_checks=checks)
+
+
+@pytest.mark.parametrize(
+    ("check", "message"),
+    [
+        (FileCheck("note.txt", ("lamp",)), None),
+        (FileCheck("gone.txt", absent=True), None),
+        (FileCheck("note.txt", ("bell",)), "file note.txt lacks 'bell'"),
+        (FileCheck("missing.txt"), "file missing.txt is missing"),
+        (FileCheck("note.txt", absent=True), "file note.txt exists"),
+    ],
+)
+def test_a_file_check_reads_the_data_folder_after_the_step(
+    tmp_path: Path, check: FileCheck, message: str | None
+) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    if message is None:
+        run_scenario(_scenario(_file_step(check)), install, tmp_path)
+        return
+    with pytest.raises(StepFailure, match=re.escape(message)):
+        run_scenario(_scenario(_file_step(check)), install, tmp_path)
+
+
+def test_data_in_a_scenario_env_value_is_the_data_folder(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    code = "import os; print(os.environ['E2E_WHERE'] == os.getcwd() + '/moved')"
+    step = Step(kind=StepKind.CLI, argv=("-c", code), stdout_contains=("True",))
+    run_scenario(_scenario(step, setup=Setup(env={"E2E_WHERE": "{data}/moved"})), install, tmp_path)
 
 
 def test_a_polled_step_repeats_until_its_checks_hold(tmp_path: Path) -> None:

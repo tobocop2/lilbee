@@ -1,0 +1,475 @@
+# Frame 2, the commands that need no model: each runs on its own data folder through the CLI.
+# Profile commands write to the profile folder of the user, so each scenario deletes what it made.
+
+[[scenario]]
+id = "cli-local:settings"
+title = "Settings are read, changed, listed and put back"
+frame = 2
+covers = ["cli:settings", "cli:settings get", "cli:settings list", "cli:settings set", "cli:settings unset"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 12", "source: built in"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "settings", "get", "top_k"]
+json = true
+expect = { json = [{ path = "key", op = "eq", value = "top_k" }, { path = "value", op = "eq", value = 12 }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "top_k", "7"]
+expect = { stdout_contains = ["Set top_k to 7."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 7", "source: user"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "settings", "list"]
+json = true
+expect = { json = [{ path = "settings", op = "includes", value = { key = "top_k", value = 7 } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "unset", "top_k"]
+expect = { stdout_contains = ["top_k = 12 (built in)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "no_such_setting"]
+expect = { rc = 1, stdout_contains = ["Unknown or read-only setting: no_such_setting"] }
+
+[[scenario]]
+id = "cli-local:profiles"
+title = "A profile is made, applied, saved, copied, renamed, exported, checked and deleted"
+frame = 2
+covers = [
+  "cli:profile", "cli:profile list", "cli:profile show", "cli:profile new", "cli:profile apply",
+  "cli:profile diff", "cli:profile update", "cli:profile discard", "cli:profile save",
+  "cli:profile duplicate", "cli:profile rename", "cli:profile export", "cli:profile validate",
+  "cli:profile import", "cli:profile delete",
+]
+
+# The profile commands write to the user's own profile folder; the scenario moves that folder into
+# its data folder (XDG_DATA_HOME on Linux, HOME on macOS).
+[scenario.setup.env]
+XDG_DATA_HOME = "{data}/xdg"
+HOME = "{data}/home"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "profile", "list"]
+json = true
+expect = { json = [{ path = "profiles", op = "includes", value = { name = "Default", folder = "builtin" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "show"]
+expect = { stdout_contains = ["Profile: Default"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "new", "e2e-alpha"]
+expect = { stdout_contains = ["Wrote e2e-alpha"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "profile", "list"]
+json = true
+expect = { json = [{ path = "profiles", op = "includes", value = { name = "e2e-alpha" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "show", "e2e-alpha"]
+expect = { stdout_contains = ["e2e-alpha"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "apply", "e2e-alpha"]
+expect = { stdout_contains = ["Applied e2e-alpha."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "top_k", "9"]
+expect = { stdout_contains = ["Set top_k to 9."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "diff", "e2e-alpha"]
+expect = { stdout_contains = ["Applying e2e-alpha:"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "update"]
+expect = { stdout_contains = ["Updated e2e-alpha", "top_k"], files = [{ path = "xdg/lilbee/profiles/e2e-alpha.toml", contains = ["top_k = 9"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 9", "source: profile"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "new", "e2e-empty"]
+expect = { stdout_contains = ["Wrote e2e-empty"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "apply", "e2e-empty"]
+expect = { stdout_contains = ["Applied e2e-empty."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 12", "source: built in"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "apply", "e2e-alpha"]
+expect = { stdout_contains = ["Applied e2e-alpha."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "settings", "get", "top_k"]
+json = true
+expect = { json = [{ path = "value", op = "eq", value = 9 }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 9", "source: profile"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "top_k", "4"]
+expect = { stdout_contains = ["Set top_k to 4."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "discard"]
+expect = { stdout_contains = ["Removed your values of: top_k"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 9", "source: profile"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "save", "e2e-beta"]
+expect = { stdout_contains = ["Saved e2e-beta"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "duplicate", "e2e-alpha", "e2e-gamma"]
+expect = { stdout_contains = ["Wrote e2e-gamma"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "rename", "e2e-gamma", "e2e-delta"]
+expect = { stdout_contains = ["Renamed to e2e-delta"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "export", "e2e-alpha", "alpha.toml"]
+expect = { stdout_contains = ["Exported e2e-alpha"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "validate", "alpha.toml"]
+expect = { stdout_contains = ["e2e-alpha is a valid profile."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "import", "alpha.toml"]
+expect = { rc = 1, stdout_contains = ["A profile named e2e-alpha already exists"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "delete", "e2e-delta"]
+expect = { stdout_contains = ["Deleted e2e-delta"], files = [{ path = "xdg/lilbee/profiles/e2e-delta.toml", absent = true }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "delete", "e2e-beta"]
+expect = { stdout_contains = ["Deleted e2e-beta"], files = [{ path = "xdg/lilbee/profiles/e2e-beta.toml", absent = true }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "delete", "e2e-alpha"]
+expect = { stdout_contains = ["Deleted e2e-alpha"], files = [{ path = "xdg/lilbee/profiles/e2e-alpha.toml", absent = true }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "delete", "e2e-empty"]
+expect = { stdout_contains = ["Deleted e2e-empty"], files = [{ path = "xdg/lilbee/profiles/e2e-empty.toml", absent = true }] }
+
+[[scenario]]
+id = "cli-local:presets"
+title = "A server preset is added, listed, edited and removed"
+frame = 2
+covers = ["cli:preset", "cli:preset list", "cli:preset add", "cli:preset edit", "cli:preset remove"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "list"]
+expect = { stdout_contains = ["No server presets."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "add", "e2e-box", "http://127.0.0.1:9/v1", "--roles", "chat"]
+expect = { stdout_contains = ["e2e-box"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "list"]
+json = true
+expect = { json = [{ path = "presets", op = "includes", value = { name = "e2e-box", base_url = "http://127.0.0.1:9/v1" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "edit", "e2e-box", "--url", "http://127.0.0.1:8/v1"]
+expect = { stdout_contains = ["e2e-box"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "list"]
+json = true
+expect = { json = [{ path = "presets", op = "includes", value = { name = "e2e-box", base_url = "http://127.0.0.1:8/v1" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "remove", "e2e-box", "--yes"]
+expect = { stdout_contains = ["e2e-box"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "list"]
+expect = { stdout_contains = ["No server presets."] }
+
+[[scenario]]
+id = "cli-local:placement"
+title = "A manual placement is previewed, shown and cleared"
+frame = 2
+covers = ["cli:placement", "cli:placement show", "cli:placement clear"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "placement", "show"]
+json = true
+expect = { json = [{ path = "manual", op = "eq", value = false }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "clear"]
+expect = { stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "placement", "show"]
+json = true
+expect = { json = [{ path = "manual", op = "eq", value = false }] }
+
+[[scenario]]
+id = "cli-local:sessions"
+title = "A saved chat is listed, shown, renamed, forked, exported and deleted"
+frame = 2
+covers = [
+  "cli:sessions", "cli:sessions list", "cli:sessions show", "cli:sessions rename",
+  "cli:sessions fork", "cli:sessions export", "cli:sessions delete",
+]
+[scenario.setup]
+data = "fixture:saved-chat"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { id = "c0ffee00c0ffee00c0ffee00c0ffee00", title = "Lighthouse keeper", message_count = 2 } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "show", "c0ffee"]
+expect = { stdout_contains = ["Lighthouse keeper", "Who keeps the lighthouse log?", "The keeper writes it each night."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "rename", "c0ffee", "Night log"]
+expect = { stdout_contains = ["Night log"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "fork", "c0ffee", "--messages", "1"]
+expect = { stdout_contains = ["Forked to Night log (fork 1)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { title = "Night log", message_count = 2 } }, { path = "sessions", op = "includes", value = { message_count = 1 } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "export", "c0ffee"]
+expect = { stdout_contains = ["Night log", "Who keeps the lighthouse log?"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "export", "c0ffee", "--output", "night-log.md"]
+expect = { stdout_contains = ["night-log.md"], files = [{ path = "night-log.md", contains = ["Night log", "Who keeps the lighthouse log?"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "delete", "c0ffee", "--yes"]
+expect = { stdout_contains = ["c0ffee"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "show", "c0ffee"]
+expect = { rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario]]
+id = "cli-local:engines"
+title = "The engine commands list builds and roles, set the preferred engine and refuse a missing build"
+frame = 2
+covers = [
+  "cli:engine", "cli:engine list", "cli:engine roles", "cli:engine prefer", "cli:engine stop",
+  "cli:engine remove",
+]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "list"]
+expect = { stdout_contains = ["llama.cpp", "Engines folder:"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "engine", "roles"]
+json = true
+expect = { json = [{ path = "roles", op = "includes", value = { role = "chat", engine = "llama.cpp" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "prefer", "llama.cpp"]
+expect = { stdout_contains = ["The preferred engine is llama.cpp."], files = [{ path = "config.toml", contains = ['preferred_engine = "llama.cpp"'] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "prefer", "auto"]
+expect = { stdout_contains = ["The preferred engine is auto."], files = [{ path = "config.toml", contains = ['preferred_engine = "auto"'] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "stop"]
+expect = { stdout_contains = ["No engine is running."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "remove", "llama.cpp", "0", "cpu"]
+expect = { rc = 1, stderr_contains = ["Engine llama.cpp 0 (cpu) is not installed."] }
+
+[[scenario]]
+id = "cli-local:status"
+title = "Status and token report a clean data folder"
+frame = 2
+covers = ["cli:status", "cli:token"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status"]
+expect = { stdout_contains = ["Documents:", "No documents indexed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "status"]
+json = true
+expect = { json = [{ path = "command", op = "eq", value = "status" }, { path = "config.ocr", op = "eq", value = "auto" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["token"]
+expect = { rc = 1, stdout_contains = ["No running server found"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "token"]
+json = true
+expect = { rc = 1, json = [{ path = "error", op = "eq", value = "No running server found" }] }
+
+[[scenario]]
+id = "cli-local:launchers"
+title = "Each launcher says which program it needs when that program is missing"
+frame = 2
+covers = ["cli:launch", "cli:launch claude", "cli:launch hermes", "cli:launch opencode", "cli:launch pi", "cli:self-check-extras"]
+[scenario.setup.env]
+PATH = "/nonexistent"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["launch", "claude"]
+expect = { rc = 1, stderr_contains = ["claude binary not found on PATH"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["launch", "hermes"]
+expect = { rc = 1, stderr_contains = ["hermes binary not found on PATH"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["launch", "opencode"]
+expect = { rc = 1, stderr_contains = ["opencode binary not found on PATH"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["launch", "pi"]
+expect = { rc = 1, stderr_contains = ["pi binary not found on PATH"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["self-check-extras"]
+expect = { stdout_contains = ["providers: ok"] }
+
+[[scenario]]
+id = "cli-local:init-and-reset"
+title = "A project folder is initialized and then reset"
+frame = 2
+covers = ["cli:init", "cli:reset"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["init"]
+expect = { stdout_contains = ["Initialized local knowledge base at"], files = [{ path = ".lilbee/.gitignore", contains = ["data/"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["init"]
+expect = { stdout_contains = ["Already initialized:"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["reset", "--yes"]
+expect = { stdout_contains = ["Reset complete"] }
+
+[[scenario]]
+id = "cli-local:tools"
+title = "The MCP server answers an initialize request and the crawler installs its browser"
+frame = 2
+covers = ["cli:mcp", "cli:setup", "cli:setup crawler"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["mcp"]
+stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2024-11-05\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"e2e\", \"version\": \"0\"}}}\n"
+timeout = 120
+expect = { stdout_contains = ["serverInfo"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["setup", "crawler"]
+timeout = 900
+expect = { stdout_contains = ["Chromium installed."] }

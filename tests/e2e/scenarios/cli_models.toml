@@ -1,0 +1,475 @@
+# Frame 3, the commands that read a real model: Qwen3-0.6B for chat and Qwen3-Embedding-0.6B for
+# vectors, on the llama.cpp engine. The pulls and the engine install are steps of the scenario.
+# Not covered: `chat` and `model browse` need a terminal, and a CLI step has none.
+
+[[scenario]]
+id = "cli-models:knowledge-base"
+title = "Models are pulled and chosen, documents are indexed, searched, asked about and removed"
+frame = 3
+covers = [
+  "cli:model", "cli:model pull", "cli:model list", "cli:model show", "cli:model use", "cli:model rm",
+  "cli:use-embedder", "cli:engine install", "cli:engine use", "cli:self-check", "cli:sync",
+  "cli:status", "cli:add", "cli:search", "cli:ask", "cli:chunks", "cli:analyze", "cli:index",
+  "cli:placement preview", "cli:reset", "cli:export", "cli:import", "cli:rebuild", "cli:remove",
+  "cli:memory", "cli:memory add",
+  "cli:memory list", "cli:memory recall", "cli:memory remove",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox"
+files = ["lighthouse-log.pdf"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+expect = { stdout_contains = ["llama.cpp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "model", "list"]
+json = true
+expect = { json = [{ path = "models", op = "includes", value = { name = "Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf", task = "chat" } }, { path = "models", op = "includes", value = { name = "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf", task = "embedding" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "show", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["Qwen/Qwen3-0.6B-GGUF", "installed:    True"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with Qwen/Qwen3-Embedding-0.6B-GGUF."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "use", "chat", "Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf", "llama.cpp", "--yes"]
+expect = { stdout_contains = ["uses engine llama.cpp."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "engine", "roles"]
+json = true
+expect = { roles = [{ role = "chat", engine = "llama.cpp", model = "Qwen/Qwen3-0.6B-GGUF" }, { role = "embed", engine = "llama.cpp", model = "Qwen/Qwen3-Embedding-0.6B-GGUF" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "preview", "--spec", '{"chat": {"target": "cpu"}, "embed": {"target": "cpu"}}']
+expect = { stdout_contains = ["Placement (manual)", "embed: target=cpu", "chat: target=cpu"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "preview", "--spec", '{"chat": {"target": "nonsense"}, "embed": {"target": "cpu"}}']
+expect = { rc = 1, stdout_contains = ["chat: unknown target 'nonsense'; choose auto, cpu, gpu, npu"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "placement", "show"]
+json = true
+expect = { json = [{ path = "manual", op = "eq", value = false }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["self-check"]
+timeout = 600
+expect = { stdout_contains = ["Embedding dims: 1024", "SELF-CHECK PASSED"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync"]
+timeout = 900
+expect = { stdout_contains = ["Syncing [1/1]: lighthouse-log.pdf", "Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stdout_contains = ["Registered 1 source(s)", "Syncing [1/1]: harbor-notes.md", "Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status", "--list-sources"]
+expect = { stdout_contains = ["lighthouse-log.pdf", "harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status"]
+expect = { stdout_contains = ["2 documents", "harbor-notes.md"], stdout_not_contains = ["No documents indexed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["search", "Greywick pier bell"]
+timeout = 600
+expect = { stdout_contains = ["Search Results", "harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "--no-sync", "What rings twice at low tide?"]
+timeout = 900
+expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["chunks", "harbor-notes.md"]
+expect = { stdout_contains = ["Greywick"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["analyze"]
+expect = { stdout_contains = ["Read 2 of 2 documents."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["index"]
+expect = { stdout_contains = ["Search indexes built"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["export", "kb.jsonl"]
+timeout = 600
+expect = { stdout_contains = ["source(s) to kb.jsonl"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["remove", "harbor-notes.md", "--yes"]
+expect = { stdout_contains = ["Removed harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status", "--list-sources"]
+expect = { stdout_contains = ["lighthouse-log.pdf"], stdout_not_contains = ["harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["import", "kb.jsonl"]
+timeout = 600
+expect = { stdout_contains = ["Imported 2 source(s)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status", "--list-sources"]
+expect = { stdout_contains = ["harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["rebuild"]
+timeout = 900
+expect = { stdout_contains = ["Rebuilt: 1 documents ingested"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["search", "Greywick pier bell"]
+timeout = 600
+expect = { stdout_contains = ["Search Results", "harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "list"]
+expect = { rc = 1, stdout_contains = ["Memory is off."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "memory_enabled", "true"]
+expect = { stdout_contains = ["Set memory_enabled to true."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "add", "The ferry captain is called Ada."]
+timeout = 600
+expect = { stdout_contains = ["Remembered (fact)."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "list"]
+expect = { stdout_contains = ["The ferry captain is called Ada."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "recall", "ferry captain"]
+timeout = 600
+expect = { stdout_contains = ["- The ferry captain is called Ada."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "remove", "no-such-memory"]
+expect = { rc = 1, stdout_contains = ["No memory no-such-memory found."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "rm", "nobody/never-pulled-GGUF", "--yes"]
+expect = { rc = 1, stdout_contains = ["Not found: nobody/never-pulled-GGUF"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "reset", "--yes"]
+json = true
+expect = { json = [{ path = "deleted_data", op = "exists" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status"]
+expect = { stdout_contains = ["No documents indexed."], stdout_not_contains = ["harbor-notes.md"] }
+
+[[scenario]]
+id = "cli-models:server"
+title = "The server starts, and the client commands read its token and print a config block"
+frame = 3
+covers = [
+  "cli:serve", "cli:token", "cli:agent-config", "cli:agent-config claude",
+  "cli:agent-config hermes", "cli:agent-config litellm", "cli:agent-config opencode",
+]
+
+[[scenario.steps]]
+kind = "serve"
+port = 18437
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "token"]
+json = true
+expect = { json = [{ path = "token", op = "filled" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "claude"]
+expect = { stdout_contains = ["mcpServers", "http://127.0.0.1:18437/mcp", "Bearer "] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "opencode"]
+expect = { stdout_contains = ["https://opencode.ai/config.json", "http://127.0.0.1:18437/v1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "hermes"]
+expect = { stdout_contains = ["providers:", "api: http://127.0.0.1:18437/v1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "litellm"]
+expect = { stdout_contains = ["model_list:", "api_base: http://127.0.0.1:18437/v1"] }
+
+
+# The wiki commands run on seeded pages and drafts (fixture harbor-wiki), so each one changes files
+# the scenario then reads back. The commands that write pages from entities run in the scenario
+# cli-models:wiki-write.
+[[scenario]]
+id = "cli-models:wiki"
+title = "Wiki pages are listed, read and checked, and drafts are diffed, accepted and rejected"
+frame = 3
+covers = [
+  "cli:wiki", "cli:wiki status", "cli:wiki build", "cli:wiki list", "cli:wiki lint",
+  "cli:wiki prune", "cli:wiki citations", "cli:wiki read", "cli:wiki wipe", "cli:wiki drafts",
+  "cli:wiki drafts list", "cli:wiki drafts diff", "cli:wiki drafts accept",
+  "cli:wiki drafts reject",
+]
+
+[scenario.setup]
+data = "fixture:harbor-wiki"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "status"]
+expect = { stdout_contains = ["Wiki: disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "wiki", "true"]
+expect = { stdout_contains = ["Set wiki to true."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stdout_contains = ["Registered 1 source(s)", "Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "status"]
+expect = { stdout_contains = ["Wiki: enabled", "Summaries: 1", "Drafts:    3"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "build", "--dry-run"]
+timeout = 900
+expect = { stdout_contains = ["LLM-curated concepts are not part of a dry run."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "list"]
+expect = { stdout_contains = ["Wiki Pages (2)", "summaries/harbor-notes", "concepts/pier-bell"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "read", "summaries/harbor-notes"]
+expect = { stdout_contains = ["# Harbor notes", "The pier bell rings twice at low tide and the ferry waits."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "read", "no-such-page"]
+expect = { rc = 1, stdout_contains = ["wiki page not found: no-such-page"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "lint"]
+expect = { stdout_contains = ["wiki/summaries/harbor-notes.md", "Unmarked claim: The pier bell", "Orphan: no inbound [[pier-bell]]"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "list"]
+expect = { stdout_contains = ["ferry-schedule", "harbor-notes", "old-ferry"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "diff", "harbor-notes"]
+expect = { stdout_contains = ["-The pier bell rings twice at low tide and the ferry waits.", "+The harbor master logs every tide"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "reject", "old-ferry"]
+expect = { stdout_contains = ["Rejected old-ferry"], files = [{ path = "wiki/drafts/old-ferry.md", absent = true }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "accept", "ferry-schedule"]
+timeout = 900
+expect = { stdout_contains = ["Accepted ferry-schedule", "1 chunks re-indexed"], files = [{ path = "wiki/summaries/ferry-schedule.md", contains = ["The ferry leaves Greywick pier after the bell stops."] }, { path = "wiki/drafts/ferry-schedule.md", absent = true }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "list"]
+expect = { stdout_contains = ["Wiki Pages (3)", "summaries/ferry-schedule"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "list"]
+expect = { stdout_contains = ["harbor-notes"], stdout_not_contains = ["ferry-schedule", "old-ferry"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "diff", "no-such-draft"]
+expect = { rc = 1, stdout_contains = ["draft not found: no-such-draft"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "accept", "no-such-draft"]
+expect = { rc = 1, stdout_contains = ["draft not found: no-such-draft"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "reject", "no-such-draft"]
+expect = { rc = 1, stdout_contains = ["draft not found: no-such-draft"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "citations", "--source", "ferry-schedule.md"]
+expect = { stdout_contains = ["No citations found for ferry-schedule.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "prune"]
+expect = { stdout_contains = ["No pages pruned."], files = [{ path = "wiki/summaries/harbor-notes.md", contains = ["rings twice at low tide"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "wipe", "--yes"]
+expect = { stdout_contains = ["Removed 4 pages"], files = [{ path = "wiki/summaries/harbor-notes.md", absent = true }, { path = "wiki/summaries/ferry-schedule.md", absent = true }, { path = "wiki/concepts/pier-bell.md", absent = true }] }
+
+# These wiki commands read entities that the spaCy model finds, so the host needs the model
+# `en_core_web_sm` in the environment of the install under test. CI installs it the same way (the
+# "Install spacy model" step of ci.yml). The 0.6B chat model never returns a valid citation, so
+# `generate` and `synthesize` write no page here; the scenario pins what they report instead.
+[[scenario]]
+id = "cli-models:wiki-write"
+title = "The wiki index, update, generate and synthesize commands act on a corpus about one pier"
+frame = 3
+covers = ["cli:wiki generate", "cli:wiki synthesize", "cli:wiki update", "cli:wiki index"]
+
+[scenario.setup]
+data = "fixture:harbor-corpus"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "wiki", "true"]
+expect = { stdout_contains = ["Set wiki to true."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md", "inbox/greywick-dawn.md", "inbox/ferry-crossing.md", "inbox/fish-market.md"]
+timeout = 900
+expect = { stdout_contains = ["Added: 4"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "index"]
+expect = { stdout_contains = ["Wiki index: 1 page(s) the corpus names"], files = [{ path = "wiki/stubs.json", contains = ["\"slug\": \"greywick\"", "\"label\": \"Greywick\""] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "wiki", "index"]
+json = true
+expect = { json = [{ path = "entries", op = "eq", value = 1 }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "generate", "no-such-page"]
+expect = { rc = 1, stdout_contains = ["no indexed page named 'no-such-page'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "generate", "greywick"]
+timeout = 900
+expect = { rc = 1, stdout_contains = ["Nothing left in the index for greywick"], files = [{ path = "wiki/entities/greywick.md", absent = true }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "wiki", "generate", "greywick"]
+timeout = 900
+json = true
+expect = { rc = 1, json = [{ path = "error", op = "exists" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "update"]
+timeout = 1500
+expect = { stdout_contains = ["Gates:"], files = [{ path = "wiki/archive/concepts/pier-bell.md", contains = ["The pier bell marks low tide at Greywick."] }, { path = "wiki/concepts/pier-bell.md", absent = true }, { path = "wiki/index.md" , contains = [""] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "synthesize"]
+timeout = 1500
+expect = { stdout_contains = ["No synthesis pages generated", "citations verified"] }
