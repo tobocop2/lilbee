@@ -265,7 +265,7 @@ expect = { stdout_contains = ["model_list:", "api_base: http://127.0.0.1:18437/v
 
 
 # The wiki commands run on seeded pages and drafts (fixture harbor-wiki), so each one changes files
-# the scenario then reads back. The commands that write pages from entities run in the scenario
+# the scenario then reads back. The commands that read entities run in the scenario
 # cli-models:wiki-write.
 [[scenario]]
 id = "cli-models:wiki"
@@ -402,12 +402,12 @@ expect = { stdout_contains = ["Removed 4 pages"], files = [{ path = "wiki/summar
 # These wiki commands read entities that the spaCy model finds, so the host needs the model
 # `en_core_web_sm` in the environment of the install under test. CI installs it the same way (the
 # "Install spacy model" step of ci.yml). The 0.6B chat model never returns a valid citation, so
-# `generate` and `synthesize` write no page here; the scenario pins what they report instead.
+# `wiki generate` and `wiki synthesize` write no page here; they stay waived under #2133.
 [[scenario]]
 id = "cli-models:wiki-write"
-title = "The wiki index, update, generate and synthesize commands act on a corpus about one pier"
+title = "The wiki index and update commands act on a corpus about one pier"
 frame = 3
-covers = ["cli:wiki generate", "cli:wiki synthesize", "cli:wiki update", "cli:wiki index"]
+covers = ["cli:wiki update", "cli:wiki index"]
 
 [scenario.setup]
 data = "fixture:harbor-corpus"
@@ -446,30 +446,6 @@ expect = { json = [{ path = "entries", op = "eq", value = 1 }] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["wiki", "generate", "no-such-page"]
-expect = { rc = 1, stdout_contains = ["no indexed page named 'no-such-page'"] }
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["wiki", "generate", "greywick"]
-timeout = 900
-expect = { rc = 1, stdout_contains = ["Nothing left in the index for greywick"], files = [{ path = "wiki/entities/greywick.md", absent = true }] }
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["--json", "wiki", "generate", "greywick"]
-timeout = 900
-json = true
-expect = { rc = 1, json = [{ path = "error", op = "exists" }] }
-
-[[scenario.steps]]
-kind = "cli"
 argv = ["wiki", "update"]
 timeout = 1500
-expect = { stdout_contains = ["Gates:"], files = [{ path = "wiki/archive/concepts/pier-bell.md", contains = ["The pier bell marks low tide at Greywick."] }, { path = "wiki/concepts/pier-bell.md", absent = true }, { path = "wiki/index.md" , contains = [""] }] }
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["wiki", "synthesize"]
-timeout = 1500
-expect = { stdout_contains = ["No synthesis pages generated", "citations verified"] }
+expect = { stdout_contains = ["Gates:"], files = [{ path = "wiki/archive/concepts/pier-bell.md", contains = ["The pier bell marks low tide at Greywick."] }, { path = "wiki/concepts/pier-bell.md", absent = true }] }

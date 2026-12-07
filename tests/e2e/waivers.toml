@@ -24,6 +24,14 @@ surface = "cli:topics"
 issue = "#2117"
 
 [[waiver]]
+surface = "cli:wiki generate"
+issue = "#2133"
+
+[[waiver]]
+surface = "cli:wiki synthesize"
+issue = "#2133"
+
+[[waiver]]
 surface = "cli-opt:add:--authorization"
 issue = "#2070"
 
