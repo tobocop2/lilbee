@@ -302,14 +302,16 @@ SHIPPED_IK = {
     "cpu": (
         None,
         "linux-x86_64-cpu",
-        "96d7a448b522bde5c970767094cb4d8c0e6add596e9ed5f9bb681dfde97e734c",
-        "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-3.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "f4b08ab2cbf90f5cd06c98be56e90d0594671de15b0aa4d8ab1a626b3bd97466",
+        "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "engine-packs-20261207-ik4-mlx2",
     ),
     "cuda": (
         _IK_L4,
         "linux-x86_64-cuda",
         "4407cb7986ceb42ce2c1c2c743be5f074317af37ab88f0f33ab17ab589142d1d",
         "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-2.cuda-py3-none-manylinux_2_34_x86_64.whl",
+        "engine-packs-20261119-ik2",
     ),
 }
 
@@ -318,7 +320,7 @@ SHIPPED_IK = {
 def test_each_linux_host_resolves_its_own_ik_pack_from_the_shipped_table(
     build: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    nvidia, cell, digest, file = SHIPPED_IK[build]
+    nvidia, cell, digest, file, release = SHIPPED_IK[build]
     cpu_info = {"flags": ["avx2"], "brand_raw": "Test CPU"}
     host = host_caps.collect(system="Linux", machine="x86_64", cpu_info=cpu_info, nvidia=nvidia)
     monkeypatch.setattr(runnable, "session_host", lambda: host)
@@ -326,7 +328,7 @@ def test_each_linux_host_resolves_its_own_ik_pack_from_the_shipped_table(
     assert pin["backend"] == build
     assert pin["sha256"] == digest
     assert list(pin["platforms"]) == [cell]
-    assert pin["platforms"][cell]["url"] == f"{PACKAGES_URL}engine-packs-20261119-ik2/{file}"
+    assert pin["platforms"][cell]["url"] == f"{PACKAGES_URL}{release}/{file}"
 
 
 def test_ik_llama_pin_record_does_not_read_the_llama_record(
