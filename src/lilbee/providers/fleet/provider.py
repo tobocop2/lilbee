@@ -1124,6 +1124,10 @@ class _VisionReplica(NamedTuple):
     slots: int
 
 
+class _BoundGroupChanged(Exception):  # noqa: N818 - internal control flow, not an error API
+    """A reload plan changes a group this process only binds, which it cannot restart."""
+
+
 class _PageBudgetExhausted(Exception):  # noqa: N818 - internal control flow, not an error API
     """A page's document-wide OCR budget ran out before its slot came up."""
 
@@ -4278,9 +4282,10 @@ class FleetProvider:
                 return
             running = set(self._swaps)
             old = dict(self._launches)
-            # All groups share one dir and one ownership by construction, so any
-            # bound manager means this provider rides another process's engine.
-            bound = any(swap.bound for swap in self._swaps.values())
+            # A provider that only binds rides another process's engine. One that also
+            # started groups (an extension) restarts those in place; a change to a group
+            # it only binds ends the pass early and takes the rebind step.
+            bound = bool(self._swaps) and all(swap.bound for swap in self._swaps.values())
         if bound:
             # Cannot restart a shared engine's groups in place (that duplicates
             # the fleet into the slot); drop the bindings and re-acquire.
@@ -4296,6 +4301,9 @@ class FleetProvider:
         drained = self._drain_stuck_groups(force, owned)
         try:
             restarted = self._restart_changed(reload_dir, running, old, force, drained, owned)
+        except _BoundGroupChanged:
+            self._give_back_clients(drained)
+            restarted = self._rebind_or_overflow()
         except BaseException:
             self._give_back_clients(drained)
             raise
@@ -4372,6 +4380,9 @@ class FleetProvider:
                 changed = (
                     replanned | {group_for(role, plan.co_tenants) for role in force} | set(owned)
                 )
+                with self._lock:
+                    if changed & {g for g, swap in self._swaps.items() if swap.bound}:
+                        raise _BoundGroupChanged
                 with self._lock:
                     self._reload_owed = frozenset(
                         role for group in changed & set(new) for role in _by_role(list(new[group]))

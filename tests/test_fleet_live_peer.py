@@ -869,6 +869,8 @@ def test_a_role_that_does_not_fit_beside_the_live_fleet_is_refused_and_nothing_i
     assert joiner._swaps == {}
     assert joiner._engine_holds == {}
     assert box.stopped == []
+    # No group was bound, so the snapshot read beside the live groups is dropped.
+    assert planning_mod._plan_probe_store.captured() is False
     assert peer_hold.release_and_check_last() is True
 
 
@@ -1022,3 +1024,97 @@ def test_the_missing_roles_are_planned_alone_against_the_memory_read_now(
     assert planning_mod._plan_probe_store.captured() is False
     joiner.shutdown()
     assert peer_hold.release_and_check_last() is True
+
+
+def _resident_bytes(machine: _Box) -> int:
+    return sum(
+        launch.est_vram_bytes
+        for records in machine.records.values()
+        for state in records.values()
+        for launch in prov_mod.decoded_launches(state) or ()
+    )
+
+
+def _modelled_card(monkeypatch, machine: _Box, total: int) -> None:
+    """A card whose free memory is its total less what the recorded groups charge."""
+
+    def probe(_binary):
+        free = max(total - _resident_bytes(machine), 0)
+        card = FleetDevice("CUDA", 0, "gpu", total, free)
+        return DeviceProbe([card], "Available devices:\n", spoke_protocol=True)
+
+    monkeypatch.setattr(llama_mod, "probe_devices", probe)
+    planning_mod.clear_read_device_cache()
+
+
+def _full_need(monkeypatch, tmp_path: Path) -> int:
+    """What a plan of every role with a reranker charges the card."""
+    _pick_reranker(monkeypatch, tmp_path)
+    plan = planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA))
+    monkeypatch.setattr(cfg, "reranker_model", "")
+    return sum(launch.est_vram_bytes for launch in plan.launches)
+
+
+@pytest.mark.parametrize("slack_gb", [0.5, 1, 2, 4, 6, 10])
+def test_a_reranker_added_by_the_extender_keeps_the_groups_it_started(
+    real_planner, box: _Box, monkeypatch, tmp_path: Path, slack_gb: float
+) -> None:
+    full = _full_need(monkeypatch, tmp_path)
+    _modelled_card(monkeypatch, box, int(full + slack_gb * 1024**3))
+    _embed_pids, peer_hold = _live_embed_only_fleet(box)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    before = box.pids(box.slot)
+    assert set(before) == {SwapGroup.EMBED, SwapGroup.CHAT}
+    _pick_reranker(monkeypatch, tmp_path)
+    _apply_settings_write(monkeypatch, joiner, {"reranker_model"})
+    _join_fleet_threads()
+    after = box.pids(box.slot)
+    assert {group: after[group] for group in before} == before
+    assert box.stopped == []
+    joiner.shutdown()
+    peer_hold.release_and_check_last()
+
+
+@pytest.mark.parametrize("slack_gb", [0.5, 1, 2])
+def test_a_reranker_added_by_a_process_that_built_the_fleet_keeps_its_groups(
+    real_planner, box: _Box, monkeypatch, tmp_path: Path, slack_gb: float
+) -> None:
+    full = _full_need(monkeypatch, tmp_path)
+    _modelled_card(monkeypatch, box, int(full + slack_gb * 1024**3))
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    before = box.pids(box.slot)
+    assert set(before) == {SwapGroup.EMBED, SwapGroup.CHAT}
+    _pick_reranker(monkeypatch, tmp_path)
+    _apply_settings_write(monkeypatch, joiner, {"reranker_model"})
+    _join_fleet_threads()
+    after = box.pids(box.slot)
+    assert {group: after[group] for group in before} == before
+    joiner.shutdown()
+
+
+def test_a_setting_that_changes_a_bound_group_of_the_extender_rebinds_and_leaves_the_peer_running(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    peer_pids, peer_hold = _live_embed_only_fleet(box)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert {swap.bound for swap in joiner._swaps.values()} == {True, False}
+    rebinds: list[None] = []
+    rebind = FleetProvider._rebind_or_overflow
+
+    def counted(self: FleetProvider) -> list[WorkerRole]:
+        rebinds.append(None)
+        return rebind(self)
+
+    monkeypatch.setattr(FleetProvider, "_rebind_or_overflow", counted)
+    cfg.chunk_size = _NOTES_CHUNK_SIZE
+    _apply_settings_write(monkeypatch, joiner, {"chunk_size"})
+    _join_fleet_threads()
+    assert rebinds == [None]
+    assert box.stopped == []
+    assert box.pids(box.slot)[SwapGroup.EMBED] == peer_pids[SwapGroup.EMBED]
+    assert set(joiner._role_group) >= {WorkerRole.EMBED, WorkerRole.CHAT}
+    joiner.shutdown()
+    peer_hold.release_and_check_last()
