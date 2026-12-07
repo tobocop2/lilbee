@@ -13,6 +13,7 @@ from typing import Protocol
 from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.proc import run_bounded
+from lilbee.providers.fleet.redact import redact_output
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ def run_smi(tool: str, args: Sequence[str], timeout: float = _SMI_TIMEOUT_S) -> 
             tool,
             returncode,
             "keeping the rows it printed" if outcome[1] else "it printed no rows",
-            "".join(stderr).strip() or "(none)",
+            redact_output("".join(stderr).strip()) or "(none)",
         )
     return stdout
 

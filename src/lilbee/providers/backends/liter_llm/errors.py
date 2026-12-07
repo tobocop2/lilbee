@@ -14,6 +14,7 @@ from lilbee.providers.base import (
     StructuredOutputRefusedError,
     is_prompt_length_overflow,
 )
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.model_ref import ProviderModelRef
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import RerankWire
@@ -184,14 +185,11 @@ def _reason_text(body: str) -> str | None:
 
 
 def _reason(body: str) -> str | None:
-    """The reason of a reply body on one line, safe to encode, capped at the reason limit.
-
-    A reason that echoes the request still shows, up to the cap.
-    """
+    """The reason of a reply body on one line, redacted before the cap cuts it."""
     found = _reason_text(body)
     if found is None:
         return None
-    flat = " ".join(found.split()).encode("utf-8", "replace").decode("utf-8")
+    flat = redact_output(" ".join(found.split()).encode("utf-8", "replace").decode("utf-8"))
     return flat if len(flat) <= _REASON_LIMIT else flat[:_REASON_LIMIT].rstrip() + "..."
 
 
@@ -201,7 +199,7 @@ def _serialization_message(exc: Exception, model: str) -> str | None:
         return None
     first = exc.args[0] if exc.args else None
     text = first if isinstance(first, str) else str(exc)
-    detail = " ".join(text.removeprefix(_SERIALIZATION_PREFIX).split())
+    detail = redact_output(" ".join(text.removeprefix(_SERIALIZATION_PREFIX).split()))
     missing = _MISSING_FIELD.search(detail)
     if missing is not None:
         return _MISSING_FIELD_MESSAGE.format(model=model, field=missing.group(1))
@@ -295,5 +293,8 @@ def _provider_error(
     if unreadable is not None:
         return ProviderError(unreadable, kind=kind)
     template = _TYPE_MESSAGES.get(type(exc).__name__) or _KIND_MESSAGES.get(kind)
-    message = template.format(model=model) if template is not None else f"{fallback}: {exc}"
+    if template is not None:
+        message = template.format(model=model)
+    else:
+        message = f"{fallback}: {redact_output(str(exc))}"
     return ProviderError(message, kind=kind)

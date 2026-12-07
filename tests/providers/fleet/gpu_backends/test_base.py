@@ -98,6 +98,55 @@ def test_run_smi_keeps_the_output_of_a_non_zero_exit(monkeypatch: pytest.MonkeyP
     assert run_smi("nvidia-smi", []) == "output\n"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_warning_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """run_smi warns once per outcome; each test starts with nothing warned."""
+    monkeypatch.setattr(base_mod, "_warned", {})
+
+
+def test_the_run_smi_warning_says_none_for_an_empty_stderr(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(base_mod, "run_bounded", lambda *_a, **_k: ("", 9))
+    monkeypatch.setattr(base_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
+    with caplog.at_level("WARNING", logger=base_mod.__name__):
+        run_smi("silent-probe-smi", [])
+    assert caplog.records[0].getMessage().endswith("it printed no rows; stderr: (none)")
+
+
+def test_the_run_smi_warning_hides_a_credential_in_the_stderr(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _fails(*_a: object, stderr_sink: list[str], **_k: object) -> tuple[str, int]:
+        stderr_sink.append("fetch https://user:hunter2pass@models.example/m Bearer abc123token\n")
+        return "", 9
+
+    monkeypatch.setattr(base_mod, "run_bounded", _fails)
+    monkeypatch.setattr(base_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
+    with caplog.at_level("WARNING", logger=base_mod.__name__):
+        assert run_smi("redact-probe-smi", []) == ""
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    shown = "exit code 9, it printed no rows; stderr: fetch https://[redacted]@models.example/m"
+    assert shown in text
+    assert "hunter2pass" not in text
+    assert "abc123token" not in text
+
+
+def test_the_run_smi_warning_keeps_ordinary_stderr(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _fails(*_a: object, stderr_sink: list[str], **_k: object) -> tuple[str, int]:
+        stderr_sink.append("NVIDIA-SMI has failed because it could not talk to the driver\n")
+        return "", 9
+
+    monkeypatch.setattr(base_mod, "run_bounded", _fails)
+    monkeypatch.setattr(base_mod.shutil, "which", lambda name: f"/usr/bin/{name}")
+    with caplog.at_level("WARNING", logger=base_mod.__name__):
+        run_smi("ordinary-probe-smi", [])
+    shown = caplog.records[0].getMessage()
+    assert shown.endswith("stderr: NVIDIA-SMI has failed because it could not talk to the driver")
+
+
 def test_run_smi_returns_empty_on_oserror(monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(*_a: object, **_k: object) -> tuple[str, int]:
         raise OSError("no such file")
