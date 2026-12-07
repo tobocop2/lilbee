@@ -38,7 +38,7 @@ SCENARIO_KEYS = frozenset(
     }
 )
 CLI_STEP_KEYS = frozenset({"kind", "argv", "stdin", "json", "timeout", "expect"})
-TUI_STEP_KEYS = frozenset({"kind", "keys", "wait_for", "timeout", "size", "expect"})
+TUI_STEP_KEYS = frozenset({"kind", "argv", "keys", "wait_for", "timeout", "size", "expect"})
 SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout"})
 HTTP_STEP_KEYS = frozenset({"kind", "method", "route", "body", "timeout", "expect"})
 CLI_EXPECT_KEYS = frozenset(
@@ -111,6 +111,7 @@ class Step:
     """One CLI call, one run of keys on the TUI, a server start, or one HTTP request."""
 
     kind: StepKind
+    # The words after `lilbee`. A TUI step with argv runs that command in the terminal.
     argv: tuple[str, ...] = ()
     # Text that a CLI step writes to the standard input of the command, then closes it.
     stdin: str = ""
@@ -274,6 +275,7 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
         raise ScenarioError(f"{where}: a tui step needs keys or wait_for")
     return Step(
         kind=StepKind.TUI,
+        argv=_strings(raw.get("argv", []), f"{where}.argv"),
         keys=keys,
         wait_for=wait_for,
         timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
@@ -363,7 +365,7 @@ def _is_driven(cover: str, steps: tuple[Step, ...]) -> bool:
     Other kinds of surface are not checked yet.
     """
     kind, _, rest = cover.partition(":")
-    argvs = [step.argv for step in steps if step.kind is StepKind.CLI]
+    argvs = [step.argv for step in steps if step.kind in {StepKind.CLI, StepKind.TUI}]
     if kind == Kind.CLI_COMMAND:
         starts_server = rest == "serve" and any(step.kind is StepKind.SERVE for step in steps)
         return starts_server or any(_has_words(argv, rest.split()) for argv in argvs)
@@ -391,6 +393,9 @@ def parse_scenario(raw: dict[str, Any], source: Path) -> Scenario:
         raise ScenarioError(f"{where}: unknown recipe {recipe!r}")
     if bool(steps) == (recipe is not None):
         raise ScenarioError(f"{where}: give steps or a recipe, one of the two")
+    terminal = [step for step in steps if step.kind is StepKind.TUI]
+    if any(step.argv for step in terminal[1:]):
+        raise ScenarioError(f"{where}: only the first tui step may have argv")
     frame = raw.get("frame")
     if frame is not None and frame not in FRAMES:
         raise ScenarioError(f"{where}: frame must be 1 to 10")

@@ -67,10 +67,39 @@ def test_a_tui_step_takes_its_size() -> None:
     assert parse_scenario(raw, SOURCE).steps[0].size == (60, 20)
 
 
+def test_a_tui_step_takes_the_command_that_the_terminal_runs() -> None:
+    steps = [
+        {"kind": "tui", "argv": ["model", "browse"], "wait_for": "Catalog"},
+        {"kind": "tui", "keys": ["C-c"]},
+    ]
+    scenario = parse_scenario(_raw(covers=["cli:model browse"], steps=steps), SOURCE)
+    assert [step.argv for step in scenario.steps] == [("model", "browse"), ()]
+
+
+def test_a_cover_is_driven_by_the_command_of_the_terminal_and_by_no_other() -> None:
+    steps = [{"kind": "tui", "argv": ["chat"], "wait_for": "Ask"}]
+    assert parse_scenario(_raw(covers=["cli:chat"], steps=steps), SOURCE).covers == {"cli:chat"}
+    with pytest.raises(ScenarioError, match="covers 'cli:model browse', but no step drives it"):
+        parse_scenario(_raw(covers=["cli:model browse"], steps=steps), SOURCE)
+
+
+def test_only_the_first_tui_step_may_name_the_terminal_command() -> None:
+    steps = [
+        {"kind": "tui", "keys": ["a"]},
+        {"kind": "tui", "argv": ["chat"], "keys": ["b"]},
+    ]
+    with pytest.raises(ScenarioError, match="a: only the first tui step may have argv"):
+        parse_scenario(_raw(covers=["cli:chat"], steps=steps), SOURCE)
+
+
 @pytest.mark.parametrize(
     ("raw", "message"),
     [
         ({"covers": ["a"]}, "a scenario has no id"),
+        (
+            _raw(steps=[{"kind": "tui", "argv": "chat", "wait_for": "Ask"}]),
+            r"steps\[0\]\.argv: must be a list of strings",
+        ),
         (_raw(color="red"), "unknown key 'color'"),
         (_raw(steps=[]), "give steps or a recipe"),
         (_raw(recipe="engine-cell"), "give steps or a recipe"),

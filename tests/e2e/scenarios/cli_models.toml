@@ -1,6 +1,6 @@
 # Frame 3, the commands that read a real model: Qwen3-0.6B for chat and Qwen3-Embedding-0.6B for
 # vectors, on the llama.cpp engine. The pulls and the engine install are steps of the scenario.
-# Not covered: `chat` and `model browse` need a terminal, and a CLI step has none.
+# The `chat` and `model-browse` scenarios run `lilbee chat` and `lilbee model browse` in a terminal.
 
 [[scenario]]
 id = "cli-models:knowledge-base"
@@ -449,3 +449,126 @@ kind = "cli"
 argv = ["wiki", "update"]
 timeout = 1500
 expect = { stdout_contains = ["Gates:"], files = [{ path = "wiki/archive/concepts/pier-bell.md", contains = ["The pier bell marks low tide at Greywick."] }, { path = "wiki/concepts/pier-bell.md", absent = true }] }
+
+[[scenario]]
+id = "cli-models:chat"
+title = "A question typed in the chat terminal gets an answer with its source, and the chat is saved"
+frame = 3
+covers = ["cli:chat"]
+[scenario.setup]
+data = "fixture:harbor-inbox"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stdout_contains = ["Added: 1"] }
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["chat"]
+wait_for = "Ask…"
+size = [200, 50]
+timeout = 180
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:What rings twice at low tide?", "Enter"]
+wait_for = "Sources:"
+timeout = 300
+expect = { screen_contains = ["What rings twice at low tide?", "1. harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 30
+expect = { exited = true }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { title = "What rings twice at low tide?", message_count = 2 } }] }
+
+# The scenario has one session, so the empty id prefix names it.
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "show", ""]
+json = true
+expect = { json = [{ path = "messages.1.source_refs", op = "includes", value = { source = "harbor-notes.md", citation_number = 1 } }] }
+
+[[scenario]]
+id = "cli-models:model-browse"
+title = "The model catalog opens in a terminal, lists the pulled model under Installed, shows model details and quits"
+frame = 3
+covers = ["cli:model browse"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "nomic-ai/nomic-embed-text-v1.5-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["model", "browse"]
+wait_for = "Picks"
+size = [200, 50]
+timeout = 90
+expect = { screen_contains = ["Picks", "fits"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down", "i"]
+wait_for = "View on HuggingFace"
+timeout = 30
+expect = { screen_contains = ["Download size:", "Quantization:", "Esc / i / q to close"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+expect = { screen_not_contains = ["Esc / i / q to close"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["3"]
+wait_for = "Nomic Text v1.5"
+timeout = 60
+expect = { screen_contains = ["Nomic Text v1.5", "embedding"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["6"]
+wait_for = "Installed"
+timeout = 30
+expect = { screen_contains = ["Installed", "Nomic Text v1.5", "installed"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 30
+expect = { exited = true }
