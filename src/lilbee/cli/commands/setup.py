@@ -9,6 +9,7 @@ import json
 import shutil
 import signal
 import ssl
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -444,7 +445,21 @@ def token(
     console.print(tok, soft_wrap=True)
 
 
-def login() -> None:
+_HF_SETTINGS_PAGE = "https://huggingface.co/settings/tokens"
+
+_login_open_option = typer.Option(
+    None,
+    "--open/--no-open",
+    help="Open the token page in the browser. Defaults to yes on a terminal, no otherwise.",
+)
+
+
+def _is_interactive_terminal() -> bool:
+    """True when stdin and stdout are both a terminal."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def login(open_browser: bool | None = _login_open_option) -> None:
     """Log in to HuggingFace for access to gated models (Mistral, Llama, etc.)."""
     import webbrowser
 
@@ -456,9 +471,10 @@ def login() -> None:
         if not typer.confirm("Log in again?", default=False):
             return
 
-    typer.echo("Opening HuggingFace token page in your browser...")
+    typer.echo(f"HuggingFace token page: {_HF_SETTINGS_PAGE}")
     typer.echo("Create a token with 'Read' access, then paste it below.\n")
-    webbrowser.open("https://huggingface.co/settings/tokens")
+    if _is_interactive_terminal() if open_browser is None else open_browser:
+        webbrowser.open(_HF_SETTINGS_PAGE)
 
     token = typer.prompt("Paste your HuggingFace token", hide_input=True)
     if not token.strip():

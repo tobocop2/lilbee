@@ -473,3 +473,26 @@ kind = "cli"
 argv = ["setup", "crawler"]
 timeout = 900
 expect = { stdout_contains = ["Chromium installed."] }
+
+[[scenario]]
+id = "cli-local:login"
+title = "Login prints the token page address and opens the browser only when asked"
+frame = 2
+covers = ["cli:login", "cli-opt:login:--open"]
+# BROWSER names a command that writes the opened address into the data folder, so the scenario sees an
+# open and starts no real browser. HF_HOME and an empty HF_TOKEN keep a stored token out of the run.
+[scenario.setup]
+data = "clean"
+env = { BROWSER = "sh -c 'echo %s >> opened.txt'", HF_HOME = "{data}/hf", HF_TOKEN = "" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["login"]
+stdin = "\n"
+expect = { rc = 1, stdout_contains = ["https://huggingface.co/settings/tokens"], stderr_contains = ["Aborted."], files = [{ path = "opened.txt", absent = true }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["login", "--open"]
+stdin = "\n"
+expect = { rc = 1, stdout_contains = ["https://huggingface.co/settings/tokens"], stderr_contains = ["Aborted."], files = [{ path = "opened.txt", contains = ["https://huggingface.co/settings/tokens"] }] }

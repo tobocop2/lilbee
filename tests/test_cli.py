@@ -8170,12 +8170,55 @@ class TestLoginCommand:
             mock.patch("huggingface_hub.get_token", return_value="existing-token"),
             mock.patch("webbrowser.open") as opened,
         ):
-            result = runner.invoke(app, ["login"], input="y\nhf_new_token_456\n")
+            result = runner.invoke(app, ["login", "--open"], input="y\nhf_new_token_456\n")
             assert result.exit_code == 0, result.output
             assert "Already logged in" in result.output
             assert "Logged in!" in result.output
             opened.assert_called_once()
             assert mock_hf_login.call_args.kwargs["token"] == "hf_new_token_456"
+
+    @pytest.mark.parametrize(
+        ("flags", "on_terminal", "browser_opens"),
+        [
+            ([], False, False),
+            ([], True, True),
+            (["--open"], False, True),
+            (["--no-open"], True, False),
+        ],
+        ids=["no-terminal", "terminal", "open-flag-no-terminal", "no-open-flag-terminal"],
+    )
+    def test_login_opens_the_browser_by_terminal_or_flag(
+        self, monkeypatch, flags, on_terminal, browser_opens
+    ):
+        monkeypatch.setattr(
+            "lilbee.cli.commands.setup._is_interactive_terminal", lambda: on_terminal
+        )
+        with (
+            mock.patch("huggingface_hub.login") as mock_hf_login,
+            mock.patch("huggingface_hub.get_token", return_value=None),
+            mock.patch("webbrowser.open") as opened,
+        ):
+            result = runner.invoke(app, ["login", *flags], input="hf_test_token_123\n")
+        assert result.exit_code == 0, result.output
+        assert "https://huggingface.co/settings/tokens" in result.output
+        assert mock_hf_login.call_args.kwargs["token"] == "hf_test_token_123"
+        if browser_opens:
+            opened.assert_called_once_with("https://huggingface.co/settings/tokens")
+        else:
+            opened.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("stdin_tty", "stdout_tty", "expected"),
+        [(True, True, True), (True, False, False), (False, True, False), (False, False, False)],
+    )
+    def test_interactive_terminal_needs_stdin_and_stdout_ttys(
+        self, monkeypatch, stdin_tty, stdout_tty, expected
+    ):
+        from lilbee.cli.commands.setup import _is_interactive_terminal
+
+        monkeypatch.setattr("sys.stdin", mock.Mock(isatty=lambda: stdin_tty))
+        monkeypatch.setattr("sys.stdout", mock.Mock(isatty=lambda: stdout_tty))
+        assert _is_interactive_terminal() is expected
 
     def test_login_fresh(self):
         """Login with fresh token."""
