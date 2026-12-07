@@ -943,6 +943,26 @@ def test_ensure_fleet_records_refused_roles_from_plan(monkeypatch, tmp_path: Pat
     assert p._refused_roles == {WorkerRole.CHAT: "chat model serves only 512 tokens"}
 
 
+def test_a_first_build_records_both_the_refused_and_the_skipped_roles(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # One plan that both refuses chat and skips a missing rerank model: the build
+    # records each against its own field, replacing the demand-time records.
+    plan = planning_mod.FleetPlan(
+        (_fake_launch(WorkerRole.EMBED),),
+        skipped_not_installed={WorkerRole.RERANK: "org/repo/missing-rerank.gguf"},
+        refused_roles={WorkerRole.CHAT: "chat model serves only 512 tokens"},
+    )
+    p = FleetProvider()
+    p._skipped_not_installed = {WorkerRole.CHAT: "stale"}
+    p._refused_roles = {WorkerRole.RERANK: "stale"}
+    monkeypatch.setattr(p, "_plan_fleet", lambda _roles: prov_mod._PlannedFleet(plan, object(), {}))
+    monkeypatch.setattr(p, "_spawn_planned", lambda _d, _planned: True)
+    assert p._plan_and_spawn(tmp_path) is True
+    assert p._skipped_not_installed == {WorkerRole.RERANK: "org/repo/missing-rerank.gguf"}
+    assert p._refused_roles == {WorkerRole.CHAT: "chat model serves only 512 tokens"}
+
+
 def test_reload_propagates_a_probe_failure_on_the_resurrect_path(monkeypatch) -> None:
     # A reload with nothing running recaptures the probe like a first build; a
     # wedged probe there must fail loud, not silently leave the box empty. The

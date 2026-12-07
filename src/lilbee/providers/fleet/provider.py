@@ -4227,8 +4227,9 @@ class FleetProvider:
     def _rebind_or_overflow(self) -> list[WorkerRole]:
         """Re-acquire a bound engine after a config change; runs as a step of the fleet work.
 
-        A provider that rode another process's engine owns none of its groups and
-        cannot restart them. Restarting "in place" would spawn a duplicate fleet
+        A provider that only binds owns none of its groups and cannot restart them; so
+        does one whose reload changes a group it binds (it may own other groups, which
+        this step drops too). Restarting "in place" would spawn a duplicate fleet
         into the shared slot (a bound manager's ``shutdown`` only detaches, leaving
         the incumbent resident) and size it blind against VRAM the incumbent still
         holds. Instead drop every binding and this process's membership, then re-run

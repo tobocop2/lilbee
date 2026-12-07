@@ -1118,3 +1118,49 @@ def test_a_setting_that_changes_a_bound_group_of_the_extender_rebinds_and_leaves
     assert set(joiner._role_group) >= {WorkerRole.EMBED, WorkerRole.CHAT}
     joiner.shutdown()
     peer_hold.release_and_check_last()
+
+
+def test_a_stuck_bound_group_of_the_extender_rebinds_and_leaves_the_peer_running(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    # A server that stopped answering forces its group into the changed set. When
+    # this process only binds that group, the pass drains it, cannot stop it, and
+    # takes the rebind step; the peer's server keeps running.
+    peer_pids, peer_hold = _live_embed_only_fleet(box)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert joiner._swaps[SwapGroup.EMBED].bound
+    rebinds: list[None] = []
+    rebind = FleetProvider._rebind_or_overflow
+
+    def counted(self: FleetProvider) -> list[WorkerRole]:
+        rebinds.append(None)
+        return rebind(self)
+
+    monkeypatch.setattr(FleetProvider, "_rebind_or_overflow", counted)
+    joiner._forced_roles[WorkerRole.EMBED] = True
+    joiner._reload_pass(force=frozenset({WorkerRole.EMBED}))
+    _join_fleet_threads()
+    assert rebinds == [None]
+    assert joiner._stuck_roles == frozenset()
+    assert box.stopped == []
+    assert box.pids(box.slot)[SwapGroup.EMBED] == peer_pids[SwapGroup.EMBED]
+    joiner.shutdown()
+    peer_hold.release_and_check_last()
+
+
+def test_the_extender_records_its_warm_opt_in_against_the_slot(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    # The peer's hold must stay referenced: a dropped hold frees the lock, and the
+    # joiner then builds fresh instead of extending, which marks through another call.
+    _peer_pids, peer_hold = _live_embed_only_fleet(box)
+    monkeypatch.setattr(cfg, "keep_engine_warm", True)
+    marked: list[object] = []
+    monkeypatch.setattr(prov_mod, "request_keep_warm", lambda d, *_a, **_k: marked.append(d))
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert {swap.bound for swap in joiner._swaps.values()} == {True, False}
+    assert box.slot in marked
+    joiner.shutdown()
+    peer_hold.release_and_check_last()
