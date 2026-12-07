@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import _thread
+import asyncio
 import errno
 import json
 import threading
@@ -16,6 +17,7 @@ from lilbee.app import services as svc_mod
 from lilbee.cli import app
 from lilbee.core.config import active_config, cfg
 from lilbee.data.store import Store
+from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.lock import ResetRefusedError, _no_sync_running
 from tests.conftest import (
     ctrl_c_reaches_python,
@@ -97,21 +99,41 @@ class TestExportCommand:
         assert "Wrote 2 pages" in result.output
         assert out.exists()
 
-    def test_a_cancelled_export_reports_it_and_leaves_no_file(self, store, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("cancel_error", [TaskCancelledError, asyncio.CancelledError])
+    def test_a_cancelled_export_exits_130_with_one_line(
+        self, store, tmp_path, monkeypatch, cancel_error
+    ):
         """Ctrl-C stops between row groups; half a dataset must not be left behind."""
-        from lilbee.runtime.cancellation import TaskCancelledError
-
         _seed(store)
         out = tmp_path / "pages.parquet"
 
         def cancelled_export(*_args, **_kwargs):
-            raise TaskCancelledError
+            raise cancel_error
 
         monkeypatch.setattr("lilbee.app.dataset.export_to_path", cancelled_export)
         result = runner.invoke(app, ["export", str(out)])
 
-        assert result.exit_code == 1
-        assert "cancelled" in result.output.lower()
+        assert result.exit_code == 130
+        assert result.output.strip() == "Export cancelled; the partial file was removed."
+        assert not out.exists()
+
+    @pytest.mark.parametrize("cancel_error", [TaskCancelledError, asyncio.CancelledError])
+    def test_a_cancelled_export_under_json_prints_one_error_object(
+        self, store, tmp_path, monkeypatch, cancel_error
+    ):
+        _seed(store)
+        out = tmp_path / "pages.parquet"
+
+        def cancelled_export(*_args, **_kwargs):
+            raise cancel_error
+
+        monkeypatch.setattr("lilbee.app.dataset.export_to_path", cancelled_export)
+        result = runner.invoke(app, ["--json", "export", str(out)])
+
+        assert result.exit_code == 130
+        assert json.loads(result.output) == {
+            "error": "Export cancelled; the partial file was removed."
+        }
         assert not out.exists()
 
     def test_export_to_a_missing_folder_fails_with_a_plain_message(self, store, tmp_path):

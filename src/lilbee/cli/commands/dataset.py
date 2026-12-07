@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import typer
@@ -9,7 +10,7 @@ from rich.text import Text
 
 from lilbee.cli import theme
 from lilbee.cli.app import apply_overrides, console, data_dir_option, global_option
-from lilbee.cli.commands._shared import fail
+from lilbee.cli.commands._shared import exit_interrupted, fail
 from lilbee.cli.helpers import json_output
 from lilbee.core.config import cfg
 from lilbee.runtime.asyncio_loop import run_blocking_interruptible, run_main
@@ -52,8 +53,9 @@ def export_cmd(
             summary = run_blocking_interruptible(
                 export_to_path, cancel, output, fmt, source, cancel=cancel
             )
-    except TaskCancelledError:
-        fail("Export cancelled; the partial file was removed.")
+    # Ctrl+C cancels the run's task as it sets the token, so either one ends the run.
+    except (TaskCancelledError, asyncio.CancelledError):
+        exit_interrupted("Export cancelled; the partial file was removed.")
     except (DatasetError, OSError) as exc:  # OSError: output path unwritable or library unreadable
         fail(str(exc))
 
