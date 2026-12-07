@@ -344,7 +344,10 @@ machine, or a saved spec does not fit the hardware: for that last case `refusal`
 holds the planner's sentence and `refusal_kind` is `refused`, and the reply also
 carries `rejected_spec_json`. The field is null when there is no refusal.
 A client reads `refusal_kind`, not the sentence, to decide whether the spec is
-kept or must be corrected.
+kept or must be corrected. A spec that places no role is saved by `placement set`,
+and `placement show` reports it in `rejected_spec_json` with `manual` false. The
+preview saves nothing: its `refusal` says that the placement would not be used, and
+the CLI and the TUI print no hint to clear it.
 
 - **Resident tiers and the elastic ingest pool**: placement charges roles in the
   registry's `placement_rank` order. The pinned tier goes first: one embed server
