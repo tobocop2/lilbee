@@ -22,6 +22,7 @@ from lilbee.cli.app import (
     data_dir_option,
     global_option,
 )
+from lilbee.cli.commands._shared import fail
 from lilbee.cli.helpers import json_output
 from lilbee.core.config import cfg
 from lilbee.data.store import MemoryKind
@@ -29,14 +30,6 @@ from lilbee.data.store import MemoryKind
 memory_app = typer.Typer(help="Manage your local long-term memory (off unless enabled).")
 
 _ID_PREVIEW_CHARS = 8
-
-
-def _disabled() -> None:
-    """Report that memory is off, as JSON or a console line."""
-    if cfg.json_mode:
-        json_output({"error": MEMORY_DISABLED_HINT})
-    else:
-        console.print(MEMORY_DISABLED_HINT)
 
 
 @memory_app.command(name="add")
@@ -52,8 +45,7 @@ def memory_add(
     """Remember a fact (or preference) in your local memory."""
     apply_overrides(data_dir=data_dir, use_global=use_global)
     if not memory_enabled():
-        _disabled()
-        return
+        fail(MEMORY_DISABLED_HINT)
     kind = MemoryKind.PREFERENCE if preference else MemoryKind.FACT
     memory_id = remember(text, kind=kind, shared=shared)
     if cfg.json_mode:
@@ -72,8 +64,7 @@ def memory_list_cmd(
     # Listing memories is a pure store read; don't warm the inference fleet.
     cfg.worker_pool_eager_start = False
     if not memory_enabled():
-        _disabled()
-        return
+        fail(MEMORY_DISABLED_HINT)
     memories = list_memories()
     if cfg.json_mode:
         json_output(
@@ -110,8 +101,7 @@ def memory_recall_cmd(
     """Recall facts relevant to a query."""
     apply_overrides(data_dir=data_dir, use_global=use_global)
     if not memory_enabled():
-        _disabled()
-        return
+        fail(MEMORY_DISABLED_HINT)
     memories = recall(query)
     if cfg.json_mode:
         json_output({"memories": [{"id": m.id, "text": m.text} for m in memories]})
@@ -132,8 +122,7 @@ def memory_remove(
     """Delete a memory by id."""
     apply_overrides(data_dir=data_dir, use_global=use_global)
     if not memory_enabled():
-        _disabled()
-        return
+        fail(MEMORY_DISABLED_HINT)
     deleted = forget(memory_id)
     if cfg.json_mode:
         json_output({"id": memory_id, "deleted": deleted})
