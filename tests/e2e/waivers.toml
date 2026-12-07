@@ -4,16 +4,8 @@
 # entries; a waiver that matches no surface, or only covered surfaces, fails the test.
 
 [[waiver]]
-surface = "cli:chat"
-issue = "#2121"
-
-[[waiver]]
 surface = "cli:login"
 issue = "#2119"
-
-[[waiver]]
-surface = "cli:model browse"
-issue = "#2121"
 
 [[waiver]]
 surface = "cli:placement set"

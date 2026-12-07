@@ -191,12 +191,15 @@ class Tui:
         self._server = libtmux.Server(socket_name=f"lilbee-e2e-{short}-{uuid.uuid4().hex[:12]}")
         self._pane: libtmux.Pane | None = None
 
-    def start(self, size: tuple[int, int]) -> None:
-        """Open the TUI in a new session of the given columns and rows."""
+    def start(self, size: tuple[int, int], argv: tuple[str, ...] = ()) -> None:
+        """Run `lilbee <argv>` in a new terminal of the given columns and rows.
+
+        Without `argv` this is the TUI that a bare `lilbee` opens.
+        """
         assigns = [f"{key}={value}" for key, value in self._env.items()]
         # `env -i` drops what the tmux server inherited from this process, so the allowlist
         # in `self._env` is the whole environment of the pane (NO_COLOR crashes the TUI, #2084).
-        command = shlex.join(["env", "-i", *assigns, str(self._install.executable)])
+        command = shlex.join(["env", "-i", *assigns, str(self._install.executable), *argv])
         session = self._server.new_session(
             session_name=SESSION,
             window_command=command,
@@ -569,7 +572,8 @@ class Run:
     def tui_step(self, index: int, step: Step) -> None:
         """Run a TUI step: send keys, wait, and check the settled screen."""
         if not self.tui_started:
-            self.tui.start(step.size)
+            self.write(index, "terminal", shlex.join([str(self.install.executable), *step.argv]))
+            self.tui.start(step.size, step.argv)
             self.tui_started = True
         self.write(index, "cmd", " ".join(step.keys))
         seen = self.tui.screen().count(step.wait_for) if step.keys and step.wait_for else 0

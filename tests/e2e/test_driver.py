@@ -195,6 +195,43 @@ def test_a_wait_text_that_was_already_on_the_screen_does_not_end_the_wait(tmp_pa
         run_scenario(_scenario(shown, again), install, tmp_path)
 
 
+TERMINAL_PROGRAM = (
+    "import sys; print('terminal', sys.stdin.isatty() and sys.stdout.isatty(), 6 * 7); input()"
+)
+
+
+@needs_tmux
+def test_a_terminal_runs_the_command_that_its_step_names_with_a_tty(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    start = Step(
+        kind=StepKind.TUI,
+        argv=("-c", TERMINAL_PROGRAM),
+        wait_for="terminal True 42",
+        screen_contains=("terminal True 42",),
+        timeout=20,
+    )
+    end = Step(kind=StepKind.TUI, keys=("Enter",), exited=True, timeout=20)
+    run_scenario(_scenario(start, end), install, tmp_path)
+    folder = tmp_path / "unit_driver"
+    shown = (folder / "1.terminal").read_text(encoding="utf-8")
+    assert shown.startswith(f"{sys.executable} -c ")
+    assert "6 * 7" in shown
+    assert "terminal True 42" in (folder / "1.screen.txt").read_text(encoding="utf-8")
+
+
+@needs_tmux
+def test_a_terminal_command_that_prints_other_text_fails_the_wait(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    step = Step(
+        kind=StepKind.TUI,
+        argv=("-c", "print('nothing useful'); input()"),
+        wait_for="answer",
+        timeout=2,
+    )
+    with pytest.raises(StepFailure, match="'answer' is not on the screen"):
+        run_scenario(_scenario(step), install, tmp_path)
+
+
 def test_the_cli_environment_drops_no_color(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
