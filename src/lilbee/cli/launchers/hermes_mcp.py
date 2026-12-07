@@ -8,25 +8,19 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-# The module hermes imports to enable Streamable-HTTP MCP; its absence is what
-# produces "MCP Servers (0) connected".
-_HTTP_MCP_PROBE = "import mcp.client.streamable_http"
+from lilbee.cli.launchers.probes.hermes_probe import HTTP_MCP, MCP_REQUIREMENTS
+
+# The probe module runs in hermes's interpreter; a missing Streamable-HTTP MCP
+# client is what produces "MCP Servers (0) connected". Its folder holds no other
+# module, because the folder of a script is the first place that an import looks.
+# The run has no -I: that flag hides the user site, where a pip --user hermes keeps its client.
+_PROBE = Path(__file__).with_name("probes") / "hermes_probe.py"
 # hermes's own documented command (tools/mcp_tool.py); pins the mcp + starlette
 # versions hermes expects. Shown when we don't (or can't) auto-install.
 MCP_EXTRA_HINT = (
     "Enable lilbee's search in hermes by installing hermes's MCP extra:\n"
     "  pip install 'hermes-agent[mcp]'\n"
     "(or `uv tool install 'hermes-agent[mcp]'` / `pipx inject hermes-agent mcp`)."
-)
-# Reads hermes's pinned `[mcp]` extra requirements from its own metadata, so we
-# install exactly what hermes expects rather than an unpinned `mcp`.
-_EXTRA_REQS_SNIPPET = (
-    "import importlib.metadata as m, json\n"
-    "try: reqs = m.requires('hermes-agent') or []\n"
-    "except Exception: reqs = []\n"
-    "out = [r.split(';')[0].strip() for r in reqs\n"
-    '       if len(r.split(";")) > 1 and "extra" in r.split(";")[1] and "mcp" in r.split(";")[1]]\n'
-    "print(json.dumps(out))"
 )
 
 
@@ -67,7 +61,7 @@ def has_http_mcp(interpreter: str) -> bool:
     try:
         return (
             subprocess.run(  # noqa: S603 - hermes's own resolved interpreter, fixed argv
-                [interpreter, "-c", _HTTP_MCP_PROBE],
+                [interpreter, str(_PROBE), HTTP_MCP],
                 capture_output=True,
                 check=False,
             ).returncode
@@ -81,7 +75,7 @@ def _mcp_extra_requirements(interpreter: str) -> list[str]:
     """hermes's pinned ``[mcp]`` extra requirements, or ``["mcp"]`` if unreadable."""
     try:
         result = subprocess.run(  # noqa: S603 - hermes's own resolved interpreter, fixed argv
-            [interpreter, "-c", _EXTRA_REQS_SNIPPET],
+            [interpreter, str(_PROBE), MCP_REQUIREMENTS],
             capture_output=True,
             text=True,
             encoding="utf-8",

@@ -9,11 +9,13 @@ on a pod.
 
 from __future__ import annotations
 
-import ast
+import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from tools.qa.placement_matrix import observe, oracles
+from tools.qa.placement_matrix import observe, oracles, plan_cell
 from tools.qa.placement_matrix.cells import (
     Cell,
     ModelSpec,
@@ -22,6 +24,8 @@ from tools.qa.placement_matrix.cells import (
     pair_by_room,
 )
 from tools.qa.placement_matrix.oracles import Observation, compare, judge
+
+from lilbee.providers.roles import WorkerRole
 
 _GB = 1024**3
 _MODEL = ModelSpec(key="m", ref="org/repo/m.gguf", probes="test")
@@ -218,55 +222,82 @@ class TestTheMatrixReachesEveryBranch:
         assert Observation.from_json(observation.to_json()) == observation
 
 
-class TestThePlanScriptStaysInSyncWithLilbee:
-    """The planner is driven as source text in a child process, so a renamed
-    lilbee symbol would surface as a failed pod run rather than a red test."""
+class TestThePlanIsDecidedByAFileRunByPath:
+    """The planner runs from plan_cell.py, a file that lint and the type check read."""
 
     @staticmethod
-    def _attributes_of(root: str) -> set[str]:
-        tree = ast.parse(observe._PLAN_SCRIPT)
-        return {
-            node.attr
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id == root
-        }
+    def _stub_planner(
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        launches: tuple[object, ...],
+        refused: dict[WorkerRole, str],
+    ) -> None:
+        monkeypatch.setattr(
+            plan_cell.planning,
+            "plan_all_launches",
+            lambda **_kw: SimpleNamespace(launches=launches, refused_roles=refused),
+        )
+        monkeypatch.setattr(
+            plan_cell.planning,
+            "resolve_devices",
+            lambda *_a: [SimpleNamespace(free_bytes=3 * _GB), SimpleNamespace(free_bytes=5 * _GB)],
+        )
+        monkeypatch.setattr(plan_cell, "LLAMA", SimpleNamespace(binary=lambda: Path("llama")))
+        monkeypatch.setattr(plan_cell, "cfg", SimpleNamespace())
 
-    def test_the_script_compiles(self) -> None:
-        compile(observe._PLAN_SCRIPT, "<plan>", "exec")
+    def test_a_planned_chat_launch_is_reported_with_its_fields(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        chat = SimpleNamespace(
+            role=WorkerRole.CHAT,
+            ctx=8192,
+            slots=2,
+            argv=["llama-server", "-c", "16384"],
+            env_overrides={"CUDA_VISIBLE_DEVICES": "0"},
+            est_vram_by_device={"CUDA0": 7 * _GB},
+            weights_bytes=4 * _GB,
+        )
+        embed = SimpleNamespace(role=WorkerRole.EMBED)
+        self._stub_planner(monkeypatch, launches=(embed, chat), refused={})
+        out = plan_cell.decide(["org/model.gguf", "0.9", "8192", "embed", "none"])
+        assert out["planned"] is True
+        assert (out["ctx"], out["slots"], out["weights_bytes"]) == (8192, 2, 4 * _GB)
+        assert (out["argv"], out["env"]) == (
+            ["llama-server", "-c", "16384"],
+            {"CUDA_VISIBLE_DEVICES": "0"},
+        )
+        assert out["est_by_device"] == {"CUDA0": 7 * _GB}
+        assert (out["total_free_bytes"], out["device_count"], out["refusal"]) == (8 * _GB, 2, None)
+        assert observe.PlanDecision.from_payload(out).planned is True
 
-    def test_every_config_field_it_sets_exists(self) -> None:
-        from lilbee.core.config import cfg
+    def test_a_refused_chat_role_carries_its_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._stub_planner(
+            monkeypatch, launches=(), refused={WorkerRole.CHAT: "window below the floor"}
+        )
+        out = plan_cell.decide(["org/model.gguf", "0.9", "8192", "none", "4096"])
+        assert (out["planned"], out["refusal"]) == (False, "window below the floor")
+        assert observe.PlanDecision.from_payload(out).refusal == "window below the floor"
+        assert plan_cell.cfg.num_ctx == 4096
+        assert plan_cell.cfg.embedding_model == "__absent__/__absent__.gguf"
 
-        named = self._attributes_of("cfg")
-        assert named
-        assert not [field for field in named if not hasattr(cfg, field)]
+    def test_the_cell_is_planned_by_running_the_file_by_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        payload = {**_PLANNED_PAYLOAD, "refusal": None}
+        seen: list[list[str]] = []
 
-    def test_every_planner_function_it_calls_exists(self) -> None:
-        from lilbee.providers.fleet import planning
+        def fake_run(argv: list[str], **_kw: object) -> SimpleNamespace:
+            seen.append(argv)
+            return SimpleNamespace(
+                stdout="noise\n" + plan_cell.PLAN_MARKER + json.dumps(payload), stderr=""
+            )
 
-        named = self._attributes_of("planning")
-        assert named
-        assert not [name for name in named if not hasattr(planning, name)]
-
-    def test_every_engine_params_function_it_calls_exists(self) -> None:
-        from lilbee.providers import engine_params
-
-        named = self._attributes_of("engine_params")
-        assert named
-        assert not [name for name in named if not hasattr(engine_params, name)]
-
-    def test_the_launch_fields_it_reads_exist(self) -> None:
-        from lilbee.providers.fleet.launch import InstanceLaunch
-
-        read = {"ctx", "slots", "argv", "env_overrides", "est_vram_by_device", "weights_bytes"}
-        assert read <= set(InstanceLaunch.__dataclass_fields__)
-
-    def test_the_plan_fields_it_reads_exist(self) -> None:
-        from lilbee.providers.fleet.planning import FleetPlan
-
-        assert {"launches", "refused_roles"} <= set(FleetPlan.__dataclass_fields__)
+        monkeypatch.setattr(observe.subprocess, "run", fake_run)
+        decision = observe._plan(Cell(model=_MODEL, cards=1), {})
+        assert decision.planned is True
+        assert seen[0][:2] == [sys.executable, str(observe.PLAN_CELL)]
+        assert observe.PLAN_CELL.is_file()
+        assert "-c" not in seen[0]
 
 
 class TestTheHarnessCannotReportGreenOnNothing:

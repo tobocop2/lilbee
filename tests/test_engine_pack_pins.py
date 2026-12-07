@@ -94,9 +94,9 @@ PUBLISHED = {
         "f21ef879a4072e4ba3a98910eb87908ae7a219c8d8c0cfbe4a715de3e5f1019a",
         50923670,
     ),
-    "lilbee_engine_mlx-0.32.2-1.metal-py3-none-macosx_14_0_arm64.whl": (
-        "3fc3a9edc0799f03c63b042c309e432b903abcd8229158b19d33afa894d15764",
-        116168296,
+    "lilbee_engine_mlx-0.32.2-2.metal-py3-none-macosx_14_0_arm64.whl": (
+        "4575ae20ba50b79b738fccd1cc0502afc3b2402e1c2c1042b7087499df8c1d22",
+        116249530,
     ),
     "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl": (
         "f129ed040dfe14ed36099de01f473ca9bb2222965af1292cd5a6e1ca87f2c40d",
@@ -174,9 +174,9 @@ def test_every_llama_row_names_the_release_built_with_the_bumped_helpers() -> No
 def test_the_mlx_row_is_the_apple_silicon_wheel_of_its_release() -> None:
     rows = [r for r in RECORD if str(r["file"]).startswith("lilbee_engine_mlx-")]
     assert [r["file"] for r in rows] == [
-        "lilbee_engine_mlx-0.32.2-1.metal-py3-none-macosx_14_0_arm64.whl"
+        "lilbee_engine_mlx-0.32.2-2.metal-py3-none-macosx_14_0_arm64.whl"
     ]
-    assert str(rows[0]["url"]).rsplit("/", 2)[1] == "engine-packs-20261127"
+    assert str(rows[0]["url"]).rsplit("/", 2)[1] == "engine-packs-20261207-ik4-mlx2"
 
 
 def test_the_openvino_row_names_the_release_that_holds_its_wheel() -> None:
