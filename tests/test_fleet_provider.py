@@ -943,6 +943,26 @@ def test_ensure_fleet_records_refused_roles_from_plan(monkeypatch, tmp_path: Pat
     assert p._refused_roles == {WorkerRole.CHAT: "chat model serves only 512 tokens"}
 
 
+def test_a_first_build_records_both_the_refused_and_the_skipped_roles(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # One plan that both refuses chat and skips a missing rerank model: the build
+    # records each against its own field, replacing the demand-time records.
+    plan = planning_mod.FleetPlan(
+        (_fake_launch(WorkerRole.EMBED),),
+        skipped_not_installed={WorkerRole.RERANK: "org/repo/missing-rerank.gguf"},
+        refused_roles={WorkerRole.CHAT: "chat model serves only 512 tokens"},
+    )
+    p = FleetProvider()
+    p._skipped_not_installed = {WorkerRole.CHAT: "stale"}
+    p._refused_roles = {WorkerRole.RERANK: "stale"}
+    monkeypatch.setattr(p, "_plan_fleet", lambda _roles: prov_mod._PlannedFleet(plan, object(), {}))
+    monkeypatch.setattr(p, "_spawn_planned", lambda _d, _planned: True)
+    assert p._plan_and_spawn(tmp_path) is True
+    assert p._skipped_not_installed == {WorkerRole.RERANK: "org/repo/missing-rerank.gguf"}
+    assert p._refused_roles == {WorkerRole.CHAT: "chat model serves only 512 tokens"}
+
+
 def test_reload_propagates_a_probe_failure_on_the_resurrect_path(monkeypatch) -> None:
     # A reload with nothing running recaptures the probe like a first build; a
     # wedged probe there must fail loud, not silently leave the box empty. The
@@ -11075,13 +11095,10 @@ class TestAskedRoles:
             p._require_clients(WorkerRole.EMBED)
         assert asked == [(WorkerRole.EMBED,), (WorkerRole.EMBED,)]
 
-    def test_a_live_embed_only_fleet_does_not_serve_a_peer_that_wants_every_role(
+    def test_a_live_embed_only_fleet_covers_part_of_a_peer_that_wants_every_role(
         self, monkeypatch, tmp_path: Path
     ) -> None:
-        """Pins a known limit: a peer binds a live fleet only when it covers every wanted pair.
-
-        An embed-only fleet leaves a peer that also wants chat to build elsewhere.
-        """
+        """The whole-dir bind leaves a partial cover alone; the cover names what is missing."""
         embed_pair = (WorkerRole.EMBED, "model-embed")
         chat_pair = (WorkerRole.CHAT, "model-chat")
         launch = _fake_launch(WorkerRole.EMBED)
@@ -11091,6 +11108,11 @@ class TestAskedRoles:
         demand = prov_mod._EngineDemand({embed_pair, chat_pair}, 0, {}, {})
         p = FleetProvider()
         states: Any = {SwapGroup.EMBED: SimpleNamespace(pid=1)}
+        found = prov_mod._live_cover(states, "pin", demand)
+        assert found is not None
+        candidates, covered = found
+        assert [candidate.group for candidate in candidates] == [SwapGroup.EMBED]
+        assert demand.pairs - covered == {chat_pair}
         assert p._bind_all_in_dir(tmp_path, states, "pin", demand) is False
         assert p._swaps == {}
 

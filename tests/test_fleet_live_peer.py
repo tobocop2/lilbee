@@ -9,7 +9,6 @@ engine. A peer is a user lock under another pid.
 from __future__ import annotations
 
 import dataclasses
-import logging
 import os
 import threading
 from pathlib import Path
@@ -26,6 +25,7 @@ from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet import swap_manager as swap_mod
 from lilbee.providers.fleet.binary import engine_pin
 from lilbee.providers.fleet.client import LlamaServerClient
+from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines import llama as llama_mod
 from lilbee.providers.fleet.groups import SwapGroup
@@ -34,12 +34,20 @@ from lilbee.providers.fleet.provider import FleetProvider, _launches_by_group
 from lilbee.providers.fleet.swap_manager import SwapManager, SwapState
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.warm_progress import WarmLease
-from lilbee.runtime.engine_lock import _user_lock_path, hold_user_lock, live_users_exist
+from lilbee.runtime.engine_lock import (
+    UserLockHold,
+    _user_lock_path,
+    hold_user_lock,
+    live_users_exist,
+)
 from tests._fleet_engines import engines_for_all_roles
 from tests.test_fleet_provider import _connection_error, _fake_client, _FakeSwap
 from tests.test_fleet_reload_plan import (
+    _CHAT_REF,
     _NOTES_CHUNK_SIZE,
+    _OTHER_CHAT_REF,
     _apply_settings_write,
+    _join_fleet_threads,
     real_planner,
 )
 
@@ -80,6 +88,17 @@ class _Box:
         for group, launches in _launches_by_group(
             planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA))
         ).items():
+            self.record(engine_dir, group, list(launches))
+        return self.pids(engine_dir)
+
+    def seed_roles(
+        self, engine_dir: Path, roles: tuple[WorkerRole, ...], *, chat_ref: str = _CHAT_REF
+    ) -> dict[SwapGroup, int]:
+        """Start a plan of only *roles* in *engine_dir* as another process; return its pids."""
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(cfg, "chat_model", chat_ref)
+            plan = planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA), roles=roles)
+        for group, launches in _launches_by_group(plan).items():
             self.record(engine_dir, group, list(launches))
         return self.pids(engine_dir)
 
@@ -162,6 +181,18 @@ def _process(monkeypatch: pytest.MonkeyPatch) -> FleetProvider:
     return provider
 
 
+def _process_asking(monkeypatch: pytest.MonkeyPatch, roles: set[WorkerRole]) -> FleetProvider:
+    provider = FleetProvider()
+    provider._asked_roles = set(roles)
+    monkeypatch.setattr(provider, "_preload_roles", lambda roles=None: None)
+    return provider
+
+
+def _seed_other_chat(box: _Box, engine_dir: Path) -> dict[SwapGroup, int]:
+    """A live full fleet whose chat model is not the configured one."""
+    return box.seed_roles(engine_dir, tuple(WorkerRole), chat_ref=_OTHER_CHAT_REF)
+
+
 def _assert_serves_all_from_private(provider: FleetProvider, box: _Box) -> None:
     """The process owns a private fleet with a client for each planned role."""
     assert set(provider._group_dirs.values()) == {box.private}
@@ -176,25 +207,28 @@ def _assert_serves_all_from_private(provider: FleetProvider, box: _Box) -> None:
     assert set(box.records[_PRIVATE]) == set(provider._swaps)
 
 
-def test_a_process_that_adds_a_role_leaves_a_live_peer_running(
-    real_planner, box: _Box, monkeypatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+def test_a_process_that_adds_a_role_extends_the_live_peer_fleet_in_place(
+    real_planner, box: _Box, monkeypatch, tmp_path: Path
 ) -> None:
     peer_pids = box.seed_fleet(box.slot)
     peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
     _pick_reranker(monkeypatch, tmp_path)
     joiner = _process(monkeypatch)
-    with caplog.at_level(logging.INFO, logger=prov_mod.log.name):
-        assert joiner._acquire_engine(box.root) is True
-    assert f"The engine at {box.slot} has a live user" in caplog.text
+    assert joiner._acquire_engine(box.root) is True
     assert box.stopped == []
-    assert box.pids(box.slot) == peer_pids
+    slot = box.pids(box.slot)
+    assert {group: slot[group] for group in peer_pids} == peer_pids
+    assert set(slot) == {*peer_pids, SwapGroup.RERANK}
+    assert box.records[_PRIVATE] == {}
+    assert {group for group, swap in joiner._swaps.items() if swap.bound} == set(peer_pids)
+    assert set(joiner._group_dirs.values()) == {box.slot}
     assert WorkerRole.RERANK in joiner._clients
-    _assert_serves_all_from_private(joiner, box)
+    assert joiner._engine_refusal is None
     joiner.shutdown()
     assert peer_hold.release_and_check_last() is True
 
 
-def test_a_setting_write_that_adds_a_role_leaves_a_live_peer_running(
+def test_a_setting_write_that_adds_a_role_extends_the_live_peer_fleet_in_place(
     real_planner, box: _Box, monkeypatch, tmp_path: Path
 ) -> None:
     peer_pids = box.seed_fleet(box.slot)
@@ -205,14 +239,16 @@ def test_a_setting_write_that_adds_a_role_leaves_a_live_peer_running(
     _pick_reranker(monkeypatch, tmp_path)
     _apply_settings_write(monkeypatch, joiner, {"reranker_model"})
     assert box.stopped == []
-    assert box.pids(box.slot) == peer_pids
+    slot = box.pids(box.slot)
+    assert {group: slot[group] for group in peer_pids} == peer_pids
+    assert SwapGroup.RERANK in slot
+    assert box.records[_PRIVATE] == {}
     assert WorkerRole.RERANK in joiner._clients
-    _assert_serves_all_from_private(joiner, box)
     joiner.shutdown()
     assert peer_hold.release_and_check_last() is True
 
 
-def test_a_dead_group_beside_a_live_peer_leaves_the_healthy_groups_running(
+def test_a_dead_group_beside_a_live_peer_is_started_again_beside_the_healthy_groups(
     real_planner, box: _Box, monkeypatch
 ) -> None:
     box.seed_fleet(box.slot)
@@ -222,8 +258,10 @@ def test_a_dead_group_beside_a_live_peer_leaves_the_healthy_groups_running(
     joiner = _process(monkeypatch)
     assert joiner._acquire_engine(box.root) is True
     assert box.stopped == []
-    assert box.pids(box.slot) == peer_pids
-    _assert_serves_all_from_private(joiner, box)
+    slot = box.pids(box.slot)
+    assert {group: slot[group] for group in peer_pids} == peer_pids
+    assert SwapGroup.CHAT in slot
+    assert box.records[_PRIVATE] == {}
     joiner.shutdown()
     assert peer_hold.release_and_check_last() is True
 
@@ -231,10 +269,9 @@ def test_a_dead_group_beside_a_live_peer_leaves_the_healthy_groups_running(
 def test_a_full_private_dir_with_a_live_user_serves_nothing_and_stops_nothing(
     real_planner, box: _Box, monkeypatch, tmp_path: Path
 ) -> None:
-    slot_pids = box.seed_fleet(box.slot)
-    private_pids = box.seed_fleet(box.private)
+    slot_pids = _seed_other_chat(box, box.slot)
+    private_pids = _seed_other_chat(box, box.private)
     holds = [hold_user_lock(d, pid=_PEER_PID) for d in (box.slot, box.private)]
-    _pick_reranker(monkeypatch, tmp_path)
     joiner = _process(monkeypatch)
     assert joiner._acquire_engine(box.root) is False
     assert box.stopped == []
@@ -244,29 +281,32 @@ def test_a_full_private_dir_with_a_live_user_serves_nothing_and_stops_nothing(
         hold.release_and_check_last()
 
 
-def test_a_dead_group_in_a_private_dir_with_a_live_user_names_the_cause(
-    real_planner, box: _Box, monkeypatch, tmp_path: Path
+def test_a_dead_group_in_a_private_dir_with_a_live_user_is_started_again_there(
+    real_planner, box: _Box, monkeypatch
 ) -> None:
-    box.seed_fleet(box.slot)
+    _seed_other_chat(box, box.slot)
     box.seed_fleet(box.private)
     del box.records[_PRIVATE][SwapGroup.CHAT]
+    private_pids = box.pids(box.private)
     holds = [hold_user_lock(d, pid=_PEER_PID) for d in (box.slot, box.private)]
-    _pick_reranker(monkeypatch, tmp_path)
     joiner = _process(monkeypatch)
-    assert joiner._acquire_engine(box.root) is False
+    assert joiner._acquire_engine(box.root) is True
     assert box.stopped == []
-    _assert_every_request_names_the_engines_in_use(joiner)
+    private = box.pids(box.private)
+    assert {group: private[group] for group in private_pids} == private_pids
+    assert SwapGroup.CHAT in private
+    assert set(joiner._group_dirs.values()) == {box.private}
+    joiner.shutdown()
     for hold in holds:
         hold.release_and_check_last()
 
 
 def test_a_later_acquisition_that_succeeds_drops_the_engines_in_use_message(
-    real_planner, box: _Box, monkeypatch, tmp_path: Path
+    real_planner, box: _Box, monkeypatch
 ) -> None:
-    box.seed_fleet(box.slot)
-    box.seed_fleet(box.private)
+    _seed_other_chat(box, box.slot)
+    _seed_other_chat(box, box.private)
     holds = [hold_user_lock(d, pid=_PEER_PID) for d in (box.slot, box.private)]
-    _pick_reranker(monkeypatch, tmp_path)
     joiner = _process(monkeypatch)
     assert joiner._acquire_engine(box.root) is False
     assert joiner._engine_refusal == prov_mod._ENGINES_IN_USE_MESSAGE
@@ -422,11 +462,10 @@ def test_with_the_slot_free_a_dead_private_fleet_leads_to_a_slot_build(
 
 
 def test_an_overflowed_process_that_writes_a_setting_leaves_the_owner_running(
-    real_planner, box: _Box, monkeypatch, tmp_path: Path
+    real_planner, box: _Box, monkeypatch
 ) -> None:
-    peer_pids = box.seed_fleet(box.slot)
+    peer_pids = _seed_other_chat(box, box.slot)
     peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
-    _pick_reranker(monkeypatch, tmp_path)
     joiner = _process(monkeypatch)
     assert joiner._acquire_engine(box.root) is True
     moved = box.pids(box.private)[SwapGroup.EMBED]
@@ -515,8 +554,10 @@ def test_a_stream_in_flight_through_a_rediscover_keeps_a_peer_from_ending_its_en
     frames = stream.chat_stream_items([{"role": "user", "content": "hi"}])
     assert next(frames) == "He"
     assert stream.in_flight == 1
-    # The embed group died; the peer keeps the slot, so the retry overflows.
+    # The embed group died and the slot's chat now serves another model; the peer keeps the
+    # slot, so the retry overflows.
     del box.records[_SLOT][SwapGroup.EMBED]
+    box.seed_roles(box.slot, (WorkerRole.CHAT,), chat_ref=_OTHER_CHAT_REF)
     assert _blip_then(process, WorkerRole.EMBED)
     assert set(process._group_dirs.values()) == {box.private}
     assert stream in process._retiring_clients
@@ -649,9 +690,9 @@ def test_a_remote_chat_model_still_refuses_an_embed_request_with_the_cause(
     real_planner, box: _Box, monkeypatch, tmp_path: Path
 ) -> None:
     box.seed_fleet(box.slot)
-    box.seed_fleet(box.private)
-    holds = [hold_user_lock(d, pid=_PEER_PID) for d in (box.slot, box.private)]
+    holds = [hold_user_lock(box.slot, pid=_PEER_PID)]
     _pick_reranker(monkeypatch, tmp_path)
+    _nothing_fits_beside_the_live_fleet(monkeypatch)
     monkeypatch.setattr(cfg, "chat_model", "openai/gpt-x")
     joiner = _process(monkeypatch)
     assert joiner._acquire_engine(box.root) is False
@@ -660,3 +701,466 @@ def test_a_remote_chat_model_still_refuses_an_embed_request_with_the_cause(
     assert str(raised.value) == prov_mod._ENGINES_IN_USE_MESSAGE
     for hold in holds:
         hold.release_and_check_last()
+
+
+def _nothing_fits_beside_the_live_fleet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plan of the missing roles alone places nothing, as on a card the live groups fill."""
+    real = planning_mod.plan_all_launches
+
+    def plan(*, engines, roles=None):
+        if roles is not None and set(roles) != set(WorkerRole):
+            return planning_mod.FleetPlan(launches=())
+        return real(engines=engines, roles=roles)
+
+    monkeypatch.setattr(planning_mod, "plan_all_launches", plan)
+
+
+def _live_embed_only_fleet(box: _Box) -> tuple[dict[SwapGroup, int], UserLockHold]:
+    """An embed-only fleet in the slot with a live peer user."""
+    pids = box.seed_roles(box.slot, (WorkerRole.EMBED,))
+    return pids, hold_user_lock(box.slot, pid=_PEER_PID)
+
+
+def test_a_full_process_beside_a_live_embed_only_fleet_loads_the_embedder_once(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    embed_pids, peer_hold = _live_embed_only_fleet(box)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert box.stopped == []
+    slot = box.pids(box.slot)
+    assert slot[SwapGroup.EMBED] == embed_pids[SwapGroup.EMBED]
+    assert set(slot) == {SwapGroup.EMBED, SwapGroup.CHAT}
+    assert box.records[_PRIVATE] == {}
+    assert joiner._swaps[SwapGroup.EMBED].bound
+    assert not joiner._swaps[SwapGroup.CHAT].bound
+    assert set(joiner._group_dirs.values()) == {box.slot}
+    assert set(joiner._clients) == {WorkerRole.CHAT, WorkerRole.EMBED}
+    # The new chat group loads beside the live embedder and counts it as a peer.
+    (chat_peers,) = joiner._swaps[SwapGroup.CHAT].peers_given
+    assert [launch.role for launch in chat_peers] == [WorkerRole.EMBED]
+    joiner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_the_narrow_owner_leaving_does_not_stop_the_slot_under_the_full_process(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    _embed_pids, owner_hold = _live_embed_only_fleet(box)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert owner_hold.release_and_check_last() is False
+    assert box.stopped == []
+    assert set(box.pids(box.slot)) == {SwapGroup.EMBED, SwapGroup.CHAT}
+    joiner.shutdown()
+    assert box.stopped == [_SLOT]
+
+
+def test_a_full_process_after_the_extender_died_binds_every_group_and_starts_none(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    _embed_pids, peer_hold = _live_embed_only_fleet(box)
+    extender = _process(monkeypatch)
+    assert extender._acquire_engine(box.root) is True
+    # The extender dies: the kernel drops its user locks, its engines stay up.
+    for engine_dir in list(extender._engine_holds):
+        extender._engine_holds.pop(engine_dir).release_and_check_last()
+    before = box.pids(box.slot)
+    newcomer = _process(monkeypatch)
+    assert newcomer._acquire_engine(box.root) is True
+    assert box.pids(box.slot) == before
+    assert box.records[_PRIVATE] == {}
+    assert all(swap.bound for swap in newcomer._swaps.values())
+    assert set(newcomer._clients) == {WorkerRole.CHAT, WorkerRole.EMBED}
+    newcomer.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_late_role_binds_the_group_a_peer_already_started(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    owner = _process_asking(monkeypatch, {WorkerRole.EMBED})
+    assert owner._acquire_engine(box.root) is True
+    chat_pid = box.seed_roles(box.slot, (WorkerRole.CHAT,))[SwapGroup.CHAT]
+    peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
+    owner._ensure_fleet((WorkerRole.CHAT,))
+    _join_fleet_threads()
+    assert box.pids(box.slot)[SwapGroup.CHAT] == chat_pid
+    assert owner._swaps[SwapGroup.CHAT].bound
+    assert not owner._swaps[SwapGroup.EMBED].bound
+    assert set(owner._clients) == {WorkerRole.CHAT, WorkerRole.EMBED}
+    owner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_late_role_starts_its_own_group_when_the_peer_group_serves_another_model(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    owner = _process_asking(monkeypatch, {WorkerRole.EMBED})
+    assert owner._acquire_engine(box.root) is True
+    peer_chat = box.seed_roles(box.slot, (WorkerRole.CHAT,), chat_ref=_OTHER_CHAT_REF)
+    peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
+    owner._ensure_fleet((WorkerRole.CHAT,))
+    _join_fleet_threads()
+    assert box.pids(box.slot)[SwapGroup.CHAT] != peer_chat[SwapGroup.CHAT]
+    assert not owner._swaps[SwapGroup.CHAT].bound
+    owner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_late_role_starts_its_own_group_when_the_peer_group_cannot_be_bound(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    owner = _process_asking(monkeypatch, {WorkerRole.EMBED})
+    assert owner._acquire_engine(box.root) is True
+    peer_chat = box.seed_roles(box.slot, (WorkerRole.CHAT,))[SwapGroup.CHAT]
+    peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
+    real_bind = prov_mod.SwapManager.bind
+    monkeypatch.setattr(
+        prov_mod.SwapManager,
+        "bind",
+        lambda self, state: False if self._group is SwapGroup.CHAT else real_bind(self, state),
+    )
+    owner._ensure_fleet((WorkerRole.CHAT,))
+    _join_fleet_threads()
+    assert box.pids(box.slot)[SwapGroup.CHAT] != peer_chat
+    owner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_live_group_of_another_chat_model_still_sends_a_full_process_to_a_private_fleet(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    peer_pids = _seed_other_chat(box, box.slot)
+    peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert box.pids(box.slot) == peer_pids
+    _assert_serves_all_from_private(joiner, box)
+    joiner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_live_chat_window_below_the_need_sends_a_full_process_to_a_private_fleet(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    monkeypatch.setattr(cfg, "num_ctx", 2048)
+    peer_pids = box.seed_fleet(box.slot)
+    monkeypatch.setattr(cfg, "num_ctx", None)
+    peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert box.pids(box.slot) == peer_pids
+    _assert_serves_all_from_private(joiner, box)
+    joiner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_role_that_does_not_fit_beside_the_live_fleet_is_refused_and_nothing_is_started(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    embed_pids, peer_hold = _live_embed_only_fleet(box)
+    _nothing_fits_beside_the_live_fleet(monkeypatch)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is False
+    assert joiner._engine_refusal == prov_mod._ENGINES_IN_USE_MESSAGE
+    assert box.pids(box.slot) == embed_pids
+    assert box.records[_PRIVATE] == {}
+    assert joiner._swaps == {}
+    assert joiner._engine_holds == {}
+    assert box.stopped == []
+    # No group was bound, so the snapshot read beside the live groups is dropped.
+    assert planning_mod._plan_probe_store.captured() is False
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_failed_start_of_the_missing_group_leaves_the_live_group_and_holds_nothing(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    embed_pids, peer_hold = _live_embed_only_fleet(box)
+    real_start = prov_mod.SwapManager.start
+
+    def fail_chat(self, launches, **kwargs):
+        if self._group is SwapGroup.CHAT:
+            raise RuntimeError("chat start failed")
+        real_start(self, launches, **kwargs)
+
+    monkeypatch.setattr(prov_mod.SwapManager, "start", fail_chat)
+    joiner = _process(monkeypatch)
+    with pytest.raises(RuntimeError, match="chat start failed"):
+        joiner._acquire_engine(box.root)
+    assert box.pids(box.slot) == embed_pids
+    assert box.records[_PRIVATE] == {}
+    assert joiner._swaps == {}
+    assert joiner._engine_holds == {}
+    assert box.stopped == []
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_bind_that_fails_before_the_extension_leaves_the_live_group_alone(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    embed_pids, peer_hold = _live_embed_only_fleet(box)
+    monkeypatch.setattr(prov_mod.SwapManager, "bind", lambda self, state: False)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert box.pids(box.slot)[SwapGroup.EMBED] == embed_pids[SwapGroup.EMBED]
+    assert joiner._engine_refusal is None
+    joiner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_shutdown_while_the_missing_group_plans_starts_nothing(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    embed_pids, peer_hold = _live_embed_only_fleet(box)
+    joiner = _process(monkeypatch)
+    real = planning_mod.plan_all_launches
+
+    def plan_then_shut_down(*, engines, roles=None):
+        joiner._shut_down = True
+        return real(engines=engines, roles=roles)
+
+    monkeypatch.setattr(planning_mod, "plan_all_launches", plan_then_shut_down)
+    assert joiner._acquire_engine(box.root) is False
+    assert box.pids(box.slot) == embed_pids
+    assert joiner._swaps == {}
+    assert peer_hold.release_and_check_last() is True
+
+
+def _plan_with_chat_in_a_shared_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plan of chat alone puts it in the co-tenant group, as a plan of a tight card does."""
+    real = planning_mod.plan_all_launches
+
+    def plan(*, engines, roles=None):
+        planned = real(engines=engines, roles=roles)
+        if roles is not None and set(roles) == {WorkerRole.CHAT}:
+            return dataclasses.replace(planned, swap_classes=(frozenset({WorkerRole.CHAT}),))
+        return planned
+
+    monkeypatch.setattr(planning_mod, "plan_all_launches", plan)
+
+
+def test_a_missing_role_planned_into_a_free_co_tenant_group_starts_it_beside_the_live_group(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    embed_pids, peer_hold = _live_embed_only_fleet(box)
+    _plan_with_chat_in_a_shared_group(monkeypatch)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    slot = box.pids(box.slot)
+    assert slot[SwapGroup.EMBED] == embed_pids[SwapGroup.EMBED]
+    assert set(slot) == {SwapGroup.EMBED, SwapGroup.CO_TENANT}
+    assert joiner._role_group[WorkerRole.CHAT] is SwapGroup.CO_TENANT
+    assert box.records[_PRIVATE] == {}
+    joiner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_a_missing_role_planned_into_a_co_tenant_group_that_is_live_overflows(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    embed_launches = _launches_by_group(
+        planning_mod.plan_all_launches(
+            engines=engines_for_all_roles(LLAMA), roles=(WorkerRole.EMBED,)
+        )
+    )[SwapGroup.EMBED]
+    box.record(box.slot, SwapGroup.CO_TENANT, list(embed_launches))
+    live = box.pids(box.slot)
+    peer_hold = hold_user_lock(box.slot, pid=_PEER_PID)
+    _plan_with_chat_in_a_shared_group(monkeypatch)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert box.pids(box.slot) == live
+    assert set(box.pids(box.private)) == {SwapGroup.CHAT, SwapGroup.EMBED}
+    assert box.stopped == []
+    joiner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def test_the_missing_roles_are_planned_alone_against_the_memory_read_now(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    _embed_pids, peer_hold = _live_embed_only_fleet(box)
+    resident = sum(
+        launch.est_vram_bytes
+        for launch in planning_mod.plan_all_launches(
+            engines=engines_for_all_roles(LLAMA), roles=(WorkerRole.EMBED,)
+        ).launches
+    )
+    assert resident > 0
+    live_free = 20 * 1024**3
+    live_card = FleetDevice("CUDA", 0, "gpu", 24 * 1024**3, live_free)
+    monkeypatch.setattr(
+        llama_mod,
+        "probe_devices",
+        lambda _binary: DeviceProbe([live_card], "Available devices:\n", spoke_protocol=True),
+    )
+    planning_mod.clear_read_device_cache()
+    real = planning_mod.plan_all_launches
+    seen: list[tuple[frozenset[WorkerRole], int, planning_mod.FleetPlan]] = []
+
+    def spy(*, engines, roles=None):
+        plan = real(engines=engines, roles=roles)
+        snapshot = planning_mod._plan_probe_store.get(LLAMA.name)
+        assert snapshot is not None
+        seen.append((frozenset(roles or ()), snapshot.devices[0].free_bytes, plan))
+        return plan
+
+    monkeypatch.setattr(planning_mod, "plan_all_launches", spy)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    (extension,) = [entry for entry in seen if entry[0] == {WorkerRole.CHAT}]
+    _roles, planned_free, plan = extension
+    # The plan sized against the card as the probe read it, with the embedder resident.
+    assert planned_free == live_free
+    assert [launch.role for launch in plan.launches] == [WorkerRole.CHAT]
+    both = real(engines=engines_for_all_roles(LLAMA), roles=(WorkerRole.CHAT, WorkerRole.EMBED))
+    charged = {launch.role: launch.est_vram_bytes for launch in both.launches}
+    # Chat is charged what a plan of both charges it, and the embedder not at all.
+    assert plan.launches[0].est_vram_bytes == charged[WorkerRole.CHAT]
+    assert charged[WorkerRole.EMBED] == resident
+    # The snapshot of the extension is gone, so a later plan of every role reads the box fresh.
+    assert planning_mod._plan_probe_store.captured() is False
+    joiner.shutdown()
+    assert peer_hold.release_and_check_last() is True
+
+
+def _resident_bytes(machine: _Box) -> int:
+    return sum(
+        launch.est_vram_bytes
+        for records in machine.records.values()
+        for state in records.values()
+        for launch in prov_mod.decoded_launches(state) or ()
+    )
+
+
+def _modelled_card(monkeypatch, machine: _Box, total: int) -> None:
+    """A card whose free memory is its total less what the recorded groups charge."""
+
+    def probe(_binary):
+        free = max(total - _resident_bytes(machine), 0)
+        card = FleetDevice("CUDA", 0, "gpu", total, free)
+        return DeviceProbe([card], "Available devices:\n", spoke_protocol=True)
+
+    monkeypatch.setattr(llama_mod, "probe_devices", probe)
+    planning_mod.clear_read_device_cache()
+
+
+def _full_need(monkeypatch, tmp_path: Path) -> int:
+    """What a plan of every role with a reranker charges the card."""
+    _pick_reranker(monkeypatch, tmp_path)
+    plan = planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA))
+    monkeypatch.setattr(cfg, "reranker_model", "")
+    return sum(launch.est_vram_bytes for launch in plan.launches)
+
+
+@pytest.mark.parametrize("slack_gb", [0.5, 1, 2, 4, 6, 10])
+def test_a_reranker_added_by_the_extender_keeps_the_groups_it_started(
+    real_planner, box: _Box, monkeypatch, tmp_path: Path, slack_gb: float
+) -> None:
+    full = _full_need(monkeypatch, tmp_path)
+    _modelled_card(monkeypatch, box, int(full + slack_gb * 1024**3))
+    _embed_pids, peer_hold = _live_embed_only_fleet(box)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    before = box.pids(box.slot)
+    assert set(before) == {SwapGroup.EMBED, SwapGroup.CHAT}
+    _pick_reranker(monkeypatch, tmp_path)
+    _apply_settings_write(monkeypatch, joiner, {"reranker_model"})
+    _join_fleet_threads()
+    after = box.pids(box.slot)
+    assert {group: after[group] for group in before} == before
+    assert box.stopped == []
+    joiner.shutdown()
+    peer_hold.release_and_check_last()
+
+
+@pytest.mark.parametrize("slack_gb", [0.5, 1, 2])
+def test_a_reranker_added_by_a_process_that_built_the_fleet_keeps_its_groups(
+    real_planner, box: _Box, monkeypatch, tmp_path: Path, slack_gb: float
+) -> None:
+    full = _full_need(monkeypatch, tmp_path)
+    _modelled_card(monkeypatch, box, int(full + slack_gb * 1024**3))
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    before = box.pids(box.slot)
+    assert set(before) == {SwapGroup.EMBED, SwapGroup.CHAT}
+    _pick_reranker(monkeypatch, tmp_path)
+    _apply_settings_write(monkeypatch, joiner, {"reranker_model"})
+    _join_fleet_threads()
+    after = box.pids(box.slot)
+    assert {group: after[group] for group in before} == before
+    joiner.shutdown()
+
+
+def test_a_setting_that_changes_a_bound_group_of_the_extender_rebinds_and_leaves_the_peer_running(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    peer_pids, peer_hold = _live_embed_only_fleet(box)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert {swap.bound for swap in joiner._swaps.values()} == {True, False}
+    rebinds: list[None] = []
+    rebind = FleetProvider._rebind_or_overflow
+
+    def counted(self: FleetProvider) -> list[WorkerRole]:
+        rebinds.append(None)
+        return rebind(self)
+
+    monkeypatch.setattr(FleetProvider, "_rebind_or_overflow", counted)
+    cfg.chunk_size = _NOTES_CHUNK_SIZE
+    _apply_settings_write(monkeypatch, joiner, {"chunk_size"})
+    _join_fleet_threads()
+    assert rebinds == [None]
+    assert box.stopped == []
+    assert box.pids(box.slot)[SwapGroup.EMBED] == peer_pids[SwapGroup.EMBED]
+    assert set(joiner._role_group) >= {WorkerRole.EMBED, WorkerRole.CHAT}
+    joiner.shutdown()
+    peer_hold.release_and_check_last()
+
+
+def test_a_stuck_bound_group_of_the_extender_rebinds_and_leaves_the_peer_running(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    # A server that stopped answering forces its group into the changed set. When
+    # this process only binds that group, the pass drains it, cannot stop it, and
+    # takes the rebind step; the peer's server keeps running.
+    peer_pids, peer_hold = _live_embed_only_fleet(box)
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert joiner._swaps[SwapGroup.EMBED].bound
+    rebinds: list[None] = []
+    rebind = FleetProvider._rebind_or_overflow
+
+    def counted(self: FleetProvider) -> list[WorkerRole]:
+        rebinds.append(None)
+        return rebind(self)
+
+    monkeypatch.setattr(FleetProvider, "_rebind_or_overflow", counted)
+    joiner._forced_roles[WorkerRole.EMBED] = True
+    joiner._reload_pass(force=frozenset({WorkerRole.EMBED}))
+    _join_fleet_threads()
+    assert rebinds == [None]
+    assert joiner._stuck_roles == frozenset()
+    assert box.stopped == []
+    assert box.pids(box.slot)[SwapGroup.EMBED] == peer_pids[SwapGroup.EMBED]
+    joiner.shutdown()
+    peer_hold.release_and_check_last()
+
+
+def test_the_extender_records_its_warm_opt_in_against_the_slot(
+    real_planner, box: _Box, monkeypatch
+) -> None:
+    # The peer's hold must stay referenced: a dropped hold frees the lock, and the
+    # joiner then builds fresh instead of extending, which marks through another call.
+    _peer_pids, peer_hold = _live_embed_only_fleet(box)
+    monkeypatch.setattr(cfg, "keep_engine_warm", True)
+    marked: list[object] = []
+    monkeypatch.setattr(prov_mod, "request_keep_warm", lambda d, *_a, **_k: marked.append(d))
+    joiner = _process(monkeypatch)
+    assert joiner._acquire_engine(box.root) is True
+    assert {swap.bound for swap in joiner._swaps.values()} == {True, False}
+    assert box.slot in marked
+    joiner.shutdown()
+    peer_hold.release_and_check_last()
