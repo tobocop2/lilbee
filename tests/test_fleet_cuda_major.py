@@ -59,3 +59,15 @@ class TestTheGuardNamesMIG:
         with pytest.raises(ProviderError) as excinfo:
             cuda_runtime.assert_cuda_devices_usable(Path("/bin/x"), [], "no CUDA devices found")
         assert "MIG" in str(excinfo.value)
+
+    def test_the_message_hides_credentials_in_the_probe_output(self, monkeypatch) -> None:
+        from lilbee.providers.base import ProviderError
+
+        monkeypatch.setattr(cuda_runtime.sys, "platform", "linux")
+        monkeypatch.setattr(cuda_runtime, "_links_cuda_runtime", lambda _b, _e: True)
+        monkeypatch.setattr(cuda_runtime.model_cache, "has_nvidia_gpu", lambda: True)
+        probe = "CUDA error: https://user:hunter2pass@models.example/m Bearer abc123tokenvalue"
+        with pytest.raises(ProviderError, match="The engine reported: CUDA error: https") as err:
+            cuda_runtime.assert_cuda_devices_usable(Path("/bin/x"), [], probe)
+        assert "hunter2pass" not in str(err.value)
+        assert "abc123tokenvalue" not in str(err.value)

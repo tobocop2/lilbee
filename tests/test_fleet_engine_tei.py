@@ -999,6 +999,23 @@ def test_rerank_over_the_limit_warns_once_and_is_sent_again_for_the_server_to_tr
     assert "must have less than 24 tokens. Given: 31" in record.getMessage()
 
 
+def test_the_rerank_overflow_warning_hides_credentials_in_the_body(caplog) -> None:
+    echoed = _OVER_LIMIT["error"] + " https://user:hunter2pass@models.example/m Bearer abc123token"
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if json.loads(req.content).get("truncate") is False:
+            return httpx.Response(422, json={"error": echoed})
+        return httpx.Response(200, json=[{"index": 0, "score": 0.25}])
+
+    with caplog.at_level("WARNING"):
+        assert _tei_client(handler).rerank("q", ["a"]) == [0.25]
+    [record] = caplog.records
+    assert "must have less than 24 tokens. Given: 31" in record.getMessage()
+    assert "hunter2pass" not in record.getMessage()
+    assert "abc123token" not in record.getMessage()
+    assert "[redacted]" in record.getMessage()
+
+
 def test_rerank_over_the_character_limit_is_sent_again_for_the_server_to_truncate() -> None:
     bodies: list[dict] = []
 

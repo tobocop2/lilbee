@@ -59,6 +59,39 @@ def test_rocm_build_enumerating_nothing_on_an_amd_host_fails_loud(monkeypatch, t
     assert "this computer has an AMD GPU" in str(err.value)
 
 
+_ROCM_PROBE_CREDENTIALS = (
+    "rocBLAS error: fetch https://user:hunter2pass@models.example/m Bearer abc123tokenvalue"
+)
+
+
+def test_the_rocm_error_hides_credentials_in_the_probe_output(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(rocm_runtime, "_links_hip_runtime", lambda *_a: True)
+    monkeypatch.setattr(rocm_runtime, "_amd_gpu_present", lambda: True)
+    monkeypatch.setattr(rocm_runtime, "_amd_discrete_gpu_proven", lambda: True)
+
+    with pytest.raises(ProviderError, match="The engine reported: rocBLAS error: fetch") as err:
+        assert_rocm_devices_usable(tmp_path / "llama-server", [], _ROCM_PROBE_CREDENTIALS)
+    assert "hunter2pass" not in str(err.value)
+    assert "abc123tokenvalue" not in str(err.value)
+
+
+def test_the_rocm_apu_warning_hides_credentials_in_the_probe_output(
+    monkeypatch, tmp_path, caplog
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(rocm_runtime, "_links_hip_runtime", lambda *_a: True)
+    monkeypatch.setattr(rocm_runtime, "_amd_gpu_present", lambda: True)
+    monkeypatch.setattr(rocm_runtime, "_amd_discrete_gpu_proven", lambda: False)
+
+    with caplog.at_level("WARNING", logger=rocm_runtime.__name__):
+        assert_rocm_devices_usable(tmp_path / "llama-server", [], _ROCM_PROBE_CREDENTIALS)
+
+    assert "The engine reported: rocBLAS error: fetch" in caplog.text
+    assert "hunter2pass" not in caplog.text
+    assert "abc123tokenvalue" not in caplog.text
+
+
 def test_rocm_build_is_silent_when_the_host_has_no_amd_gpu(monkeypatch, tmp_path) -> None:
     """A ROCm build on a machine without an AMD card is just a CPU host."""
     monkeypatch.setattr(sys, "platform", "linux")

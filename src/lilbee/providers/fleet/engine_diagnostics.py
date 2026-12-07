@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from lilbee.providers.fleet.redact import redact_output
+
 _LDD_TIMEOUT_S = 10
 # Substrings that mark a device-init failure in the probe output. The HIP
 # backend is compiled from ggml-cuda, so its error lines also say "cuda".
@@ -45,8 +47,8 @@ def links_any(binary: Path, env: dict[str, str], sonames: tuple[str, ...]) -> bo
 
 
 def device_probe_diagnostic(probe_output: str) -> str:
-    """The probe's device-init error line, or a short tail of its output."""
-    out = probe_output.strip()
+    """The probe's device-init error line or output tail, with credentials hidden."""
+    out = redact_output(probe_output.strip())
     for line in out.splitlines():
         lowered = line.lower()
         if "cuda" in lowered and any(marker in lowered for marker in _ERROR_MARKERS):

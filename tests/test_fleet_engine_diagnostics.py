@@ -67,3 +67,32 @@ def test_device_probe_diagnostic_when_no_output() -> None:
         engine_diagnostics.device_probe_diagnostic("")
         == "(the engine's device probe printed nothing)"
     )
+
+
+_PROBE_CREDENTIALS = "fetch https://user:hunter2pass@models.example/m Bearer abc123tokenvalue"
+
+
+def test_device_probe_diagnostic_hides_credentials_in_the_error_line() -> None:
+    out = engine_diagnostics.device_probe_diagnostic(
+        f"ggml_cuda_init: CUDA error: {_PROBE_CREDENTIALS}\n"
+    )
+    assert out.startswith("ggml_cuda_init: CUDA error: fetch")
+    assert "hunter2pass" not in out
+    assert "abc123tokenvalue" not in out
+    assert "[redacted]" in out
+
+
+def test_device_probe_diagnostic_hides_credentials_in_the_output_tail() -> None:
+    out = engine_diagnostics.device_probe_diagnostic(f"{_PROBE_CREDENTIALS}\nno devices\n")
+    assert "no devices" in out
+    assert "hunter2pass" not in out
+    assert "abc123tokenvalue" not in out
+
+
+def test_a_credential_straddling_the_cut_of_the_output_tail_is_hidden() -> None:
+    url = "https://user:hunter2pass@models.example/m"
+    # The 300-character tail starts inside the password.
+    probe = url + "z" * (300 - len(url) + len("https://user:hun"))
+    out = engine_diagnostics.device_probe_diagnostic(probe)
+    assert "ter2pass" not in out
+    assert "@models.example/m" in out
