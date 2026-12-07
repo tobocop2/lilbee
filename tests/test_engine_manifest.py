@@ -462,11 +462,12 @@ def test_an_apple_silicon_host_resolves_the_mlx_pack_from_the_shipped_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pin = _pin(monkeypatch, EngineName.MLX, "Darwin", "arm64")
-    assert pin["sha256"] == "3fc3a9edc0799f03c63b042c309e432b903abcd8229158b19d33afa894d15764"
+    assert pin["sha256"] == "4575ae20ba50b79b738fccd1cc0502afc3b2402e1c2c1042b7087499df8c1d22"
     assert list(pin["platforms"]) == ["macos-arm64-metal"]
     row = pin["platforms"]["macos-arm64-metal"]
     assert row["url"].startswith(
-        "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261127/"
+        "https://github.com/tobocop2/lilbee-engine-packs/releases/download/"
+        "engine-packs-20261207-ik4-mlx2/"
     )
     assert row["min_os"] == "14.0"
 

@@ -120,10 +120,10 @@
     "size": 50923670
   },
   {
-    "file": "lilbee_engine_mlx-0.32.2-1.metal-py3-none-macosx_14_0_arm64.whl",
-    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261127/lilbee_engine_mlx-0.32.2-1.metal-py3-none-macosx_14_0_arm64.whl",
-    "sha256": "3fc3a9edc0799f03c63b042c309e432b903abcd8229158b19d33afa894d15764",
-    "size": 116168296
+    "file": "lilbee_engine_mlx-0.32.2-2.metal-py3-none-macosx_14_0_arm64.whl",
+    "url": "https://github.com/tobocop2/lilbee-engine-packs/releases/download/engine-packs-20261207-ik4-mlx2/lilbee_engine_mlx-0.32.2-2.metal-py3-none-macosx_14_0_arm64.whl",
+    "sha256": "4575ae20ba50b79b738fccd1cc0502afc3b2402e1c2c1042b7087499df8c1d22",
+    "size": 116249530
   },
   {
     "file": "lilbee_engine_ovms-2026.4.1-1.openvino-py3-none-manylinux_2_35_x86_64.whl",
