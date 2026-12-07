@@ -3009,6 +3009,21 @@ def test_the_failure_tail_of_a_native_route_reads_the_model_from_the_path(monkey
     assert asked == ["http://h:1/logs/stream/rerank-0"]
 
 
+def test_the_warning_for_a_dead_upstream_hides_credentials_and_the_tail_stays_raw(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import lilbee.providers.fleet.client as client_mod
+
+    raw = "fetch https://user:hunter2pass@host/x failed"
+    monkeypatch.setattr(client_mod, "_fetch_log_tail", lambda url: raw)
+    with caplog.at_level("WARNING", logger=client_mod.__name__):
+        tail = client_mod._upstream_failure_tail(_failed_request(b'{"model": "m"}'))
+    assert tail == raw
+    assert "exited prematurely" in caplog.text
+    assert "hunter2pass" not in caplog.text
+    assert "[redacted]" in caplog.text
+
+
 _DEAD_MODEL_REF = "acme/m-GGUF/m.gguf"
 _CHAT_MESSAGES = [{"role": "user", "content": "hi"}]
 _TOOLS = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
@@ -6287,6 +6302,63 @@ def test_the_refusal_message_names_the_engine_and_holds_600_characters_of_the_bo
         _ask_for_schema(_replying_client(LLAMA, 400, body))
     label = LLAMA.request_profile(WorkerRole.CHAT).label
     assert str(refused.value) == f"{label} refused the JSON schema: {body[:600]}"
+
+
+_BODY_SECRETS = "fetched https://user:hunter2pass@models.example/m Bearer abc123tokenvalue "
+
+
+def test_the_error_text_for_a_failed_answer_hides_credentials_in_its_body() -> None:
+    message = _refusal_text(httpx.Response(500, text=_BODY_SECRETS + "x" * 700))
+    assert "hunter2pass" not in message
+    assert "abc123tokenvalue" not in message
+    assert "[redacted]" in message
+
+
+def test_the_error_text_for_a_schema_refusal_hides_credentials_in_its_body() -> None:
+    body = "invalid schema " + _BODY_SECRETS
+    with pytest.raises(StructuredOutputRefusedError) as refused:
+        _ask_for_schema(_replying_client(LLAMA, 400, body))
+    assert "hunter2pass" not in str(refused.value)
+    assert "abc123tokenvalue" not in str(refused.value)
+    assert "[redacted]" in str(refused.value)
+
+
+def _credential_at(cut: int, lead: str = "") -> str:
+    """Text after *lead* whose URL password sits just before the at-sign at index *cut*."""
+    prefix = "https://user:hunter2pass"
+    return lead + "a" * (cut - len(lead) - len(prefix)) + prefix + "@models.example/m"
+
+
+def test_a_credential_straddling_the_cut_of_a_failed_answer_is_hidden() -> None:
+    message = _refusal_text(httpx.Response(500, text=_credential_at(600)))
+    assert "hunter2pass" not in message
+    assert "[redacted]" in message
+
+
+def test_a_credential_straddling_the_cut_of_a_schema_refusal_is_hidden() -> None:
+    lead = "invalid schema "
+    with pytest.raises(StructuredOutputRefusedError) as refused:
+        _ask_for_schema(_replying_client(LLAMA, 400, _credential_at(600, lead)))
+    assert "hunter2pass" not in str(refused.value)
+    assert "[redacted]" in str(refused.value)
+
+
+def test_a_credential_straddling_the_cut_of_a_missing_route_answer_is_hidden() -> None:
+    client = _tei_client(lambda _request: httpx.Response(200))
+    with pytest.raises(ProviderError, match="no such route") as refused:
+        client._raise_for_side_route(httpx.Response(404, text=_credential_at(200)))
+    assert "hunter2pass" not in str(refused.value)
+    assert "[redacted]" in str(refused.value)
+
+
+def test_a_credential_straddling_the_cut_of_an_unexpected_token_body_is_hidden() -> None:
+    lead = '{"note": "'
+    body = _credential_at(200, lead) + '"}'
+    client = _tei_client(lambda _request: httpx.Response(200, text=body))
+    with pytest.raises(ValueError, match="not a list of token lists") as refused:
+        client.count_text_tokens("hi")
+    assert "hunter2pass" not in str(refused.value)
+    assert "[redacted]" in str(refused.value)
 
 
 _NOTE_CONVO = [

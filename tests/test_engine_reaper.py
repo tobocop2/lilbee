@@ -576,6 +576,17 @@ class TestEnsureEngineReaper:
         assert sm._log_tail_since(path, len(b"old run\n")) == "\nnew failure"
         assert sm._log_tail_since(path, path.stat().st_size) == ""
 
+    def test_a_credential_straddling_the_start_of_the_log_tail_is_hidden(
+        self, tmp_path: Path
+    ) -> None:
+        url = "https://user:hunter2pass@host/x"
+        start = len("https://user:hu")
+        path = tmp_path / "reaper.log"
+        path.write_text(url + "b" * (sm._BOOT_LOG_TAIL_CHARS + start - len(url)), encoding="utf-8")
+        shown = sm._log_tail_since(path, 0)
+        assert "nter2pass" not in shown
+        assert "redacted]@host" in shown
+
     def test_a_reaper_that_cannot_start_is_reported(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:

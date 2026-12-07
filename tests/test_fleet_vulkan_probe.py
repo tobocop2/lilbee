@@ -202,3 +202,14 @@ class TestTheChildSpawnItself:
         assert seen["argv"][1:] == ["-m", "lilbee.providers.fleet.vulkan_probe"]
         assert seen["timeout_s"] > 0
         assert seen["label"] == "vulkan-probe"
+
+
+def test_the_debug_log_of_a_failed_vulkan_child_hides_credentials(monkeypatch, caplog) -> None:
+    stderr = "GET https://user:hunter2pass@icd.example/x\nAuthorization: Bearer abc123tokenvalue\n"
+    monkeypatch.setattr(gpu_select, "_run_probe_child", lambda: ("", 1, stderr))
+    with caplog.at_level(logging.DEBUG, logger="lilbee.providers.fleet.gpu_select"):
+        assert gpu_select._enumerate_vulkan_devices() is None
+    assert "Vulkan probe child exited 1" in caplog.text
+    assert "hunter2pass" not in caplog.text
+    assert "abc123tokenvalue" not in caplog.text
+    assert "[redacted]" in caplog.text

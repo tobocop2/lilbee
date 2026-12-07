@@ -11,6 +11,7 @@ from lilbee.catalog.hf_client import HfToken
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.binary import resolve_gguf_parser
 from lilbee.providers.fleet.proc import run_bounded
+from lilbee.providers.fleet.redact import redact_output
 
 log = logging.getLogger(__name__)
 
@@ -106,13 +107,19 @@ def assert_engine_can_load(hf_repo: str, filename: str, token: HfToken = None) -
         return
     detail = output.strip()
     if any(marker in detail for marker in _ACCESS_FAILURE_MARKERS):
-        log.debug("Loadability probe could not reach %s/%s: %s", hf_repo, filename, detail)
+        log.debug(
+            "Loadability probe could not reach %s/%s: %s", hf_repo, filename, redact_output(detail)
+        )
         return
     # A header runs to megabytes and a read cut short partway through reports as
     # a parse failure, indistinguishable by its wording from a real refusal. A
     # verdict is a property of the file and repeats; a truncated read does not.
     second = _run_parser(argv)
     if second is None or second[1] == 0:
-        log.debug("Loadability probe failed once for %s/%s: %s", hf_repo, filename, detail)
+        log.debug(
+            "Loadability probe failed once for %s/%s: %s", hf_repo, filename, redact_output(detail)
+        )
         return
-    raise UnsupportedQuantError(f"{hf_repo}/{filename}", _named_quant(second[0].strip()))
+    raise UnsupportedQuantError(
+        f"{hf_repo}/{filename}", redact_output(_named_quant(second[0].strip()))
+    )

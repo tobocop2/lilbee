@@ -1118,7 +1118,7 @@ class LlamaServerClient:
             and _request_asked_for_schema(resp)
         ):
             raise StructuredOutputRefusedError(
-                f"{self._profile.label} refused the JSON schema: {body[:600]}"
+                f"{self._profile.label} refused the JSON schema: {redact_output(body)[:600]}"
             )
         kind = _classify_error(resp.status_code, body, self._profile)
         if kind is ProviderErrorKind.WARM_TIMEOUT:
@@ -1142,7 +1142,7 @@ class LlamaServerClient:
                 ),
                 kind=kind,
             )
-        detail = f": {body[:600]}" if body else ""
+        detail = f": {redact_output(body)[:600]}" if body else ""
         raise ProviderError(
             f"{self._profile.label} returned HTTP {resp.status_code}{detail}",
             kind=kind,
@@ -1983,8 +1983,9 @@ class LlamaServerClient:
     def _raise_for_side_route(self, resp: httpx.Response) -> None:
         """Raise for a failed side-route answer; a 404 says the router has no such route."""
         if resp.status_code == httpx.codes.NOT_FOUND:
+            shown = redact_output(resp.text.strip())[:200]
             raise ProviderError(
-                f"{self._profile.label} has no such route (HTTP 404): {resp.text.strip()[:200]}",
+                f"{self._profile.label} has no such route (HTTP 404): {shown}",
                 kind=ProviderErrorKind.NOT_FOUND,
             )
         try:
@@ -2092,7 +2093,8 @@ class LlamaServerClient:
         self._raise_for_side_route(resp)
         counts = resp.json()
         if not isinstance(counts, list) or not all(isinstance(tokens, list) for tokens in counts):
-            raise ValueError(f"the body is not a list of token lists: {resp.text.strip()[:200]}")
+            shown = redact_output(resp.text.strip())[:200]
+            raise ValueError(f"the body is not a list of token lists: {shown}")
         return counts
 
     def _route_token_counts(self, path: str, texts: list[str]) -> list[int]:

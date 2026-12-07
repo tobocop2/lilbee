@@ -1147,3 +1147,63 @@ def test_a_killed_probe_is_not_replaced_by_the_host_vulkan_loader(
     with pytest.raises(ProviderError, match="stopped by signal 15"):
         planning._read_devices(Path("llama-server"), LLAMA)
     assert asked == []
+
+
+_PROBE_SECRETS = (
+    "fetching https://user:hunter2pass@models.example/m.gguf\n"
+    "request header Authorization: Bearer abc123tokenvalue\n"
+)
+
+
+def _assert_no_probe_secret(text: str) -> None:
+    assert "hunter2pass" not in text
+    assert "abc123tokenvalue" not in text
+    assert "[redacted]" in text
+
+
+def test_the_error_for_a_probe_ended_before_any_device_hides_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dev_mod, "run_bounded", lambda *_a, **_k: (_PROBE_SECRETS, -9))
+    with pytest.raises(ProviderError, match="before it listed any device") as caught:
+        probe_devices(Path("llama-server"))
+    _assert_no_probe_secret(str(caught.value))
+
+
+def test_the_warning_for_a_probe_that_crashed_after_its_header_hides_credentials(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    output = "Available devices:\n  CUDA0: gpu (1 MiB, 1 MiB free)\n" + _PROBE_SECRETS
+    monkeypatch.setattr(dev_mod, "run_bounded", lambda *_a, **_k: (output, 139))
+    with caplog.at_level("WARNING", logger="lilbee.providers.fleet.devices"):
+        probe_devices(Path("llama-server"))
+    assert "crashed" in caplog.text
+    _assert_no_probe_secret(caplog.text)
+
+
+def test_the_error_for_a_probe_with_an_unclean_exit_hides_credentials() -> None:
+    with pytest.raises(ProviderError, match="so its device list may be incomplete") as caught:
+        dev_mod.require_clean_probe_exit(Path("llama-server"), 3, _PROBE_SECRETS)
+    _assert_no_probe_secret(str(caught.value))
+
+
+def test_the_error_for_a_probe_that_timed_out_hides_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _timeout(*_a: object, **_k: object) -> tuple[str, int]:
+        raise subprocess.TimeoutExpired(
+            cmd="llama-server --list-devices", timeout=1.0, output=_PROBE_SECRETS.encode()
+        )
+
+    monkeypatch.setattr(dev_mod, "run_bounded", _timeout)
+    with pytest.raises(ProviderError, match="did not respond") as caught:
+        dev_mod._run_list_devices(Path("/bin/llama-server"), 1.0)
+    _assert_no_probe_secret(str(caught.value))
+
+
+def test_a_credential_straddling_the_start_of_the_probe_tail_is_hidden() -> None:
+    url = "https://user:hunter2pass@host/x"
+    start = len("https://user:hu")
+    shown = dev_mod._probe_tail(url + "b" * (dev_mod._PROBE_TAIL_CHARS + start - len(url)))
+    assert "nter2pass" not in shown
+    assert "redacted]@host" in shown

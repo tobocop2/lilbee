@@ -32,6 +32,7 @@ from functools import lru_cache
 
 from lilbee.providers.fleet.gpu_hardware import installed_gpu_vendor_ids
 from lilbee.providers.fleet.pci import PciAddress
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.fleet.vulkan_icd_discovery import (
     iter_vulkan_manifest_paths,
 )
@@ -636,7 +637,11 @@ def _enumerate_vulkan_devices() -> list[VulkanDevice] | None:
         log.debug("Vulkan probe child could not be run: %s", exc)
         return None
     if returncode != 0:
-        log.debug("Vulkan probe child exited %s: %s", returncode, stderr.strip() or stdout.strip())
+        log.debug(
+            "Vulkan probe child exited %s: %s",
+            returncode,
+            redact_output(stderr.strip() or stdout.strip()),
+        )
         return None
     try:
         return from_json(json.loads(stdout))

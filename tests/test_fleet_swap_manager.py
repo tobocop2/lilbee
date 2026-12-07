@@ -630,6 +630,21 @@ class TestBootFailureLog:
         assert "fetch https://[redacted]@host/x\nbind: address already in use" in message
         assert "pw@" not in message
 
+    def test_a_credential_straddling_the_start_of_the_boot_log_tail_is_hidden(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        url = "https://user:hunter2pass@host/x"
+        start = len("https://user:hu")
+        log_text = url + "b" * (sm._BOOT_LOG_TAIL_CHARS + start - len(url))
+        self._spawn_writing(monkeypatch, _FakeProc(poll_result=1), log_text.encode())
+        _patch_http(monkeypatch, lambda _url: _fake_response(status=503))
+        with pytest.raises(ProviderError) as excinfo:
+            SwapManager(tmp_path, _GROUP).start(
+                [_launch(WorkerRole.CHAT)], engines=engines_for_all_roles(LLAMA)
+            )
+        assert "nter2pass" not in str(excinfo.value)
+        assert "redacted]@host" in str(excinfo.value)
+
     def test_tail_covers_only_the_current_boot(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
