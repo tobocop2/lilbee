@@ -33,6 +33,8 @@ from lilbee.cli.app import (
 from lilbee.cli.commands._shared import CHUNK_PREVIEW_LEN, REBUILD_HINT, fail_json_or_raise
 from lilbee.cli.commands.ingest_sync import default_progress, run_sync_with_signal_cancel
 from lilbee.cli.helpers import (
+    GRAPH_NOT_BUILT_MESSAGE,
+    NO_DOCUMENTS_MESSAGE,
     announce_cold_start,
     announce_degraded,
     announce_ready,
@@ -504,10 +506,12 @@ def topics(
         raise SystemExit(1)
 
     if not get_services().concepts.get_graph():
+        empty = get_services().store.source_summary(0).document_count == 0
+        message = NO_DOCUMENTS_MESSAGE if empty else GRAPH_NOT_BUILT_MESSAGE
         if cfg.json_mode:
-            json_output({"error": "Concept graph not available"})
+            json_output({"error": message})
             raise SystemExit(1)
-        console.print(styled(("Concept graph not available.", theme.ERROR)))
+        console.print(styled((message, theme.ERROR)))
         raise SystemExit(1)
 
     if query:

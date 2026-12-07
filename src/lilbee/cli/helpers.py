@@ -191,9 +191,7 @@ def render_status_result(status: StatusResult) -> Generator[RenderableType, None
     yield from _render_partly_read(status)
 
     if not status.document_count:
-        yield (
-            "No documents indexed. Drop files into the documents directory and run 'lilbee sync'."
-        )
+        yield NO_DOCUMENTS_MESSAGE
         return
 
     table = Table(title="Newest Documents")
@@ -275,6 +273,12 @@ SEARCHING_FOR = "Searching for: {query}"
 """The stderr line ``ask`` prints when retrieval ran on a rewritten follow-up."""
 PARTLY_READ_RETRY_HINT = " partly read{more}; 'lilbee sync --retry-skipped' reads them again"
 """Follows the count under the partly read table of ``status``."""
+NO_DOCUMENTS_MESSAGE = (
+    "No documents indexed. Drop files into the documents directory and run 'lilbee sync'."
+)
+"""The line ``status`` and ``topics`` print when the store holds no documents."""
+GRAPH_NOT_BUILT_MESSAGE = "Concept graph not built yet. Run 'lilbee sync' to build it."
+"""The line ``topics`` prints when documents are indexed and the concept graph is missing."""
 
 
 def print_prefixed(con: PlainConsole, prefix: str, detail: object, *, style: str) -> None:
