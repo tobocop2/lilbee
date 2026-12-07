@@ -376,8 +376,8 @@ def test_the_first_ctrl_c_stops_a_command_at_its_poll_point(tmp_path: Path, comm
         status = run.status()
     finally:
         run.end()
-    # An export ends cancelled; a wiki command reports what it finished and exits 0.
-    assert status == (1 if command == "export" else 0), run.output
+    # An export ends cancelled and exits 130; a wiki command reports what it finished and exits 0.
+    assert status == (_INTERRUPTED if command == "export" else 0), run.output
     assert any(line.strip() == "STORE CLOSED" for line in run.lines), run.output
 
 
