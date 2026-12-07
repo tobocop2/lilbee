@@ -183,6 +183,8 @@ class PlacementView:
     hidden_note: str | None = None
     # Roles placed on the unknown-size reserve, so a surface can say the figure is a guess.
     size_unknown: tuple[SizeUnknownRole, ...] = ()
+    # True for a dry run: nothing is saved, so no surface offers to clear a placement.
+    previewed: bool = False
 
     @property
     def co_tenants(self) -> tuple[WorkerRole, ...]:
@@ -193,7 +195,9 @@ class PlacementView:
     def clear_instruction(self) -> str:
         """The next step for a saved spec that is not in use; empty when the spec is kept."""
         waiting = self.refusal_kind is not None and self.refusal_kind.is_waiting
-        return CLEAR_INSTRUCTION if self.rejected_spec_json and not waiting else ""
+        if self.previewed or waiting:
+            return ""
+        return CLEAR_INSTRUCTION if self.rejected_spec_json else ""
 
 
 def _active_spec() -> PlacementSpec | None:
@@ -222,6 +226,7 @@ def _view(
     refusal: str | None = None,
     refusal_kind: PlacementRefusal | None = None,
     pins_dropped: str = "",
+    previewed: bool = False,
 ) -> PlacementView:
     refused_roles = resolved.unlaunched_roles or resolved.unplaceable_reasons
     if refused_roles and (refusal_kind is None or refusal_kind.is_waiting):
@@ -289,6 +294,7 @@ def _view(
         or None,
         refusal_kind=refusal_kind,
         pins_dropped=pins_dropped,
+        previewed=previewed,
         hidden_gpus=tuple(v.label for v in resolved.hidden.hidden) if resolved.hidden else (),
         hidden_note=resolved.hidden.note() if resolved.hidden else None,
         size_unknown=tuple(
@@ -336,6 +342,10 @@ SAVED_PLACEMENT_WAITS_FOR_A_MODEL = (
 SAVED_PLACEMENT_PLACES_NO_ROLE = (
     "The saved placement is kept but not used: it places no role on this machine."
 )
+PREVIEW_WAITS_FOR_A_MODEL = (
+    "This placement would not be used: no model is installed for any role it names."
+)
+PREVIEW_PLACES_NO_ROLE = "This placement would not be used: it places no role on this machine."
 
 
 def get_placement() -> PlacementView:
@@ -423,15 +433,21 @@ def _read_placement(reading: BookReading) -> PlacementView:
 
 
 def _spec_view(
-    resolved: ResolvedPlacement, engines: Mapping[WorkerRole, EngineAdapter], spec: PlacementSpec
+    resolved: ResolvedPlacement,
+    engines: Mapping[WorkerRole, EngineAdapter],
+    spec: PlacementSpec,
+    *,
+    previewed: bool = False,
 ) -> PlacementView:
-    """The view of an applied *spec*: manual when it places a role, else kept with its reason."""
+    """The view of an applied *spec*: manual when it places a role, else its reason."""
     if resolved.instances:
-        return _view(resolved, engines, manual=True, spec_json=spec.to_json())
+        return _view(resolved, engines, manual=True, spec_json=spec.to_json(), previewed=previewed)
     if spec.roles.keys() & resolved.skipped_not_installed.keys():
-        refusal, kind = SAVED_PLACEMENT_WAITS_FOR_A_MODEL, PlacementRefusal.WAITING_FOR_MODEL
+        refusal = PREVIEW_WAITS_FOR_A_MODEL if previewed else SAVED_PLACEMENT_WAITS_FOR_A_MODEL
+        kind = PlacementRefusal.WAITING_FOR_MODEL
     else:
-        refusal, kind = SAVED_PLACEMENT_PLACES_NO_ROLE, PlacementRefusal.REFUSED
+        refusal = PREVIEW_PLACES_NO_ROLE if previewed else SAVED_PLACEMENT_PLACES_NO_ROLE
+        kind = PlacementRefusal.REFUSED
     return _view(
         resolved,
         engines,
@@ -440,6 +456,7 @@ def _spec_view(
         rejected_spec_json=spec.to_json(),
         refusal=refusal,
         refusal_kind=kind,
+        previewed=previewed,
     )
 
 
@@ -465,7 +482,7 @@ def preview_placement(spec: PlacementSpec | None = None) -> PlacementView:
     resolved = _resolve(spec, reading)
     if spec is None:
         return _view(resolved, reading.adapters, manual=False, spec_json=None)
-    return _spec_view(resolved, reading.adapters, spec)
+    return _spec_view(resolved, reading.adapters, spec, previewed=True)
 
 
 def placement_refused_message() -> str:

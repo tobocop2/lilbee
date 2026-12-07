@@ -72,14 +72,14 @@ def test_the_planner_gives_the_refusal_the_set_path_raises() -> None:
 
 
 @pytest.mark.usefixtures("host")
-def test_with_no_model_installed_the_read_gives_the_text_the_preview_gives(
+def test_with_no_model_installed_the_read_says_kept_and_the_preview_says_would_not_be_used(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(engine_params, "resolve_model_path", _not_installed)
     previewed = app_placement.preview_placement(PlacementSpec.from_json("{}"))
     view = app_placement.get_placement()
-    assert previewed.refusal == app_placement.SAVED_PLACEMENT_PLACES_NO_ROLE
-    assert view.refusal == previewed.refusal
+    assert previewed.refusal == app_placement.PREVIEW_PLACES_NO_ROLE
+    assert view.refusal == app_placement.SAVED_PLACEMENT_PLACES_NO_ROLE
     assert view.refusal_kind is previewed.refusal_kind
     assert view.manual is False
 

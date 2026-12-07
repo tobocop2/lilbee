@@ -36,6 +36,10 @@ WAITS_FOR_A_MODEL = (
     "It applies once a model is installed."
 )
 PLACES_NO_ROLE = "The saved placement is kept but not used: it places no role on this machine."
+PREVIEW_WAITS_FOR_A_MODEL = (
+    "This placement would not be used: no model is installed for any role it names."
+)
+PREVIEW_PLACES_NO_ROLE = "This placement would not be used: it places no role on this machine."
 NO_ENTRY_FOR_CHAT = "chat has a model but the placement has no entry for it"
 CLI = CliRunner()
 
@@ -71,11 +75,11 @@ def no_model_installed(engine_host: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(engine_params, "resolve_model_path", _not_installed)
 
 
-def _assert_waits(view: app_placement.PlacementView) -> None:
+def _assert_waits(view: app_placement.PlacementView, refusal: str = WAITS_FOR_A_MODEL) -> None:
     assert view.manual is False
     assert view.spec_json is None
     assert view.rejected_spec_json == SPEC.to_json()
-    assert view.refusal == WAITS_FOR_A_MODEL
+    assert view.refusal == refusal
     assert view.refusal_kind is app_placement.PlacementRefusal.WAITING_FOR_MODEL
     assert view.roles == ()
     assert [skip.role for skip in view.skipped_not_installed] == [WorkerRole.CHAT]
@@ -87,8 +91,10 @@ def test_show_with_no_model_installed_reports_auto_and_why() -> None:
 
 
 @pytest.mark.usefixtures("no_model_installed")
-def test_preview_with_no_model_installed_reports_auto_and_why() -> None:
-    _assert_waits(app_placement.preview_placement(SPEC))
+def test_preview_with_no_model_installed_reports_auto_and_why_without_saying_saved() -> None:
+    view = app_placement.preview_placement(SPEC)
+    _assert_waits(view, PREVIEW_WAITS_FOR_A_MODEL)
+    assert "saved" not in (view.refusal or "")
 
 
 @pytest.mark.usefixtures("no_model_installed")
@@ -211,15 +217,16 @@ def test_the_cli_preview_of_an_empty_spec_with_a_model_refuses_the_same_way(
 def test_preview_of_an_empty_spec_with_no_model_refuses_because_it_names_no_role() -> None:
     view = app_placement.preview_placement(PlacementSpec({}))
     assert view.manual is False
-    assert view.refusal == PLACES_NO_ROLE
+    assert view.refusal == PREVIEW_PLACES_NO_ROLE
     assert view.rejected_spec_json == "{}"
+    assert view.clear_instruction == ""
 
 
 @pytest.mark.usefixtures("no_model_installed")
 def test_the_mcp_preview_of_an_empty_spec_with_no_model_refuses_like_the_library() -> None:
     body = preview_placement_tool({})
     assert body["manual"] is False
-    assert body["refusal"] == PLACES_NO_ROLE
+    assert body["refusal"] == PREVIEW_PLACES_NO_ROLE
     assert body["rejected_spec_json"] == "{}"
 
 
@@ -228,16 +235,32 @@ def test_the_http_preview_of_an_empty_spec_with_no_model_refuses_the_same_way() 
     with create_test_client(route_handlers=[placement_preview_route]) as client:
         response = client.post("/api/placement/preview", json={"spec": {}})
     assert response.status_code == 200
-    assert response.json()["refusal"] == PLACES_NO_ROLE
+    assert response.json()["refusal"] == PREVIEW_PLACES_NO_ROLE
 
 
 @pytest.mark.usefixtures("no_model_installed")
-def test_the_cli_preview_of_an_empty_spec_with_no_model_refuses_the_same_way(
+def test_the_cli_preview_of_an_empty_spec_with_no_model_says_nothing_is_saved_or_to_clear(
     engine_host: Path,
 ) -> None:
     result = CLI.invoke(placement_app, ["preview", "--spec", "{}", "--data-dir", str(engine_host)])
     assert result.exit_code == 0
-    assert PLACES_NO_ROLE in " ".join(result.output.split())
+    shown = " ".join(result.output.split())
+    assert PREVIEW_PLACES_NO_ROLE in shown
+    assert "saved" not in shown
+    assert "placement clear" not in shown
+
+
+@pytest.mark.usefixtures("no_model_installed")
+def test_the_cli_set_of_a_spec_that_places_no_role_says_kept_and_show_agrees(
+    engine_host: Path,
+) -> None:
+    set_result = CLI.invoke(placement_app, ["set", "--spec", "{}", "--data-dir", str(engine_host)])
+    show_result = CLI.invoke(placement_app, ["show", "--data-dir", str(engine_host)])
+    assert set_result.exit_code == 0
+    assert show_result.exit_code == 0
+    assert PLACES_NO_ROLE in " ".join(set_result.output.split())
+    assert PLACES_NO_ROLE in " ".join(show_result.output.split())
+    assert cfg.placement == "{}"
 
 
 @pytest.mark.usefixtures("engine_host")

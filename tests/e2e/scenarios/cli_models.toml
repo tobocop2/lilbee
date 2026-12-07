@@ -10,7 +10,7 @@ covers = [
   "cli:model", "cli:model pull", "cli:model list", "cli:model show", "cli:model use", "cli:model rm",
   "cli:use-embedder", "cli:engine install", "cli:engine use", "cli:self-check", "cli:sync",
   "cli:status", "cli:add", "cli:search", "cli:ask", "cli:chunks", "cli:analyze", "cli:index",
-  "cli:placement preview", "cli:reset", "cli:export", "cli:import", "cli:rebuild", "cli:remove",
+  "cli:placement preview", "cli:placement set", "cli:reset", "cli:export", "cli:import", "cli:rebuild", "cli:remove",
   "cli:memory", "cli:memory add",
   "cli:memory list", "cli:memory recall", "cli:memory remove",
 ]
@@ -23,6 +23,35 @@ kind = "cli"
 argv = ["engine", "install"]
 timeout = 1800
 expect = { stdout_contains = ["llama.cpp"] }
+
+# No model is installed yet, so a spec that names the chat role places no role: set keeps it and
+# says so, show reports the kept spec, and preview saves nothing and says so.
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "set", "--spec", '{"chat": {"target": "cpu"}}']
+expect = { stdout_contains = ["The saved placement is kept but not used", "places no role on this machine"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "placement", "show"]
+json = true
+expect = { json = [{ path = "manual", op = "eq", value = false }, { path = "rejected_spec_json", op = "eq", value = '{"chat": {"target": "cpu"}}' }, { path = "refusal_kind", op = "eq", value = "refused" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "clear"]
+expect = { stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "preview", "--spec", '{"chat": {"target": "cpu"}}']
+expect = { stdout_contains = ["This placement would not be used"], stdout_not_contains = ["saved", "placement clear"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "placement", "show"]
+json = true
+expect = { stdout_contains = ['"rejected_spec_json": null'], json = [{ path = "manual", op = "eq", value = false }] }
 
 [[scenario.steps]]
 kind = "cli"

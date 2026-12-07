@@ -8,10 +8,6 @@ surface = "cli:login"
 issue = "#2119"
 
 [[waiver]]
-surface = "cli:placement set"
-issue = "#2120"
-
-[[waiver]]
 surface = "cli:topics"
 issue = "#2117"
 

@@ -2010,3 +2010,29 @@ async def test_the_fleet_names_the_engine_backend(monkeypatch, backend, unanswer
         line = app.screen.query_one("#placement-backend", Static)
         assert expected in str(line.render())
         assert len(app.screen.query(".single-gpu-note")) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("previewed", [False, True], ids=["saved", "previewed"])
+async def test_a_refused_spec_offers_the_clear_hint_only_when_it_is_saved(monkeypatch, previewed):
+    from dataclasses import replace
+
+    from textual.widgets import Static
+
+    from lilbee.app.placement import PREVIEW_PLACES_NO_ROLE, PlacementRefusal
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from tests._async_wait import wait_until
+
+    view = replace(
+        _make_view(rejected_spec_json="{}"),
+        refusal=PREVIEW_PLACES_NO_ROLE,
+        refusal_kind=PlacementRefusal.REFUSED,
+        previewed=previewed,
+    )
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        skipped = app.screen.query_one("#placement-skipped", Static)
+        assert await wait_until(pilot, lambda: PREVIEW_PLACES_NO_ROLE in str(skipped.render()))
+        assert (CLEAR_INSTRUCTION in str(skipped.render())) is (not previewed)
