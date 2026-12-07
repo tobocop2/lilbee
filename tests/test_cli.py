@@ -6142,7 +6142,10 @@ class TestTopicsCommand:
         mock_svc.store.source_summary.return_value = SourceSummary(3, 9, {}, [])
         result = runner.invoke(app, ["topics"])
         assert result.exit_code == 1
-        assert "not available" in result.output.lower()
+        assert " ".join(result.output.split()) == (
+            "Concept graph not built yet. Run 'lilbee sync' to build it."
+        )
+        mock_svc.store.source_summary.assert_called_once_with(0)
 
     @mock.patch("lilbee.retrieval.concepts.concepts_available", return_value=True)
     def test_graph_none_json_mode(self, _mock_avail, mock_svc):
@@ -6152,18 +6155,19 @@ class TestTopicsCommand:
         result = runner.invoke(app, ["--json", "topics"])
         assert result.exit_code == 1
         output = json.loads(result.output)
-        assert output == {"error": "Concept graph not available"}
+        assert output == {"error": "Concept graph not built yet. Run 'lilbee sync' to build it."}
 
     @mock.patch("lilbee.retrieval.concepts.concepts_available", return_value=True)
     def test_empty_store_names_the_cause_and_the_fix(self, _mock_avail, mock_svc):
-        from lilbee.cli.helpers import NO_DOCUMENTS_MESSAGE
-
         cfg.concept_graph = True
         mock_svc.concepts.get_graph.return_value = False
         mock_svc.store.source_summary.return_value = SourceSummary(0, 0, {}, [])
         result = runner.invoke(app, ["topics"])
         assert result.exit_code == 1
-        assert " ".join(result.output.split()) == NO_DOCUMENTS_MESSAGE
+        assert " ".join(result.output.split()) == (
+            "No documents indexed. Drop files into the documents directory and run 'lilbee sync'."
+        )
+        mock_svc.store.source_summary.assert_called_once_with(0)
 
     @mock.patch("lilbee.retrieval.concepts.concepts_available", return_value=True)
     def test_empty_store_json_error_carries_the_same_text(self, _mock_avail, mock_svc):

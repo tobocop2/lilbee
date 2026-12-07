@@ -277,6 +277,8 @@ NO_DOCUMENTS_MESSAGE = (
     "No documents indexed. Drop files into the documents directory and run 'lilbee sync'."
 )
 """The line ``status`` and ``topics`` print when the store holds no documents."""
+GRAPH_NOT_BUILT_MESSAGE = "Concept graph not built yet. Run 'lilbee sync' to build it."
+"""The line ``topics`` prints when documents are indexed and the concept graph is missing."""
 
 
 def print_prefixed(con: PlainConsole, prefix: str, detail: object, *, style: str) -> None:
