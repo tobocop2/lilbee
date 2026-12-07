@@ -63,27 +63,37 @@ def isolated_env(tmp_path, monkeypatch):
 
 
 class TestDisabled:
-    def test_add_disabled_shows_hint(self):
+    def test_add_disabled_exits_1_with_hint(self, mock_svc):
         result = runner.invoke(app, ["memory", "add", "hi"])
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         assert "Memory is off." in result.output  # Rich may wrap the full line
+        mock_svc.store.add_memory.assert_not_called()
 
     def test_add_disabled_json(self):
         result = runner.invoke(app, ["--json", "memory", "add", "hi"])
+        assert result.exit_code == 1
         assert json.loads(result.output)["error"] == MEMORY_DISABLED_HINT
 
-    def test_list_disabled_shows_hint(self, mock_svc):
+    def test_list_disabled_exits_1_with_hint(self, mock_svc):
         result = runner.invoke(app, ["memory", "list"])
+        assert result.exit_code == 1
         assert "Memory is off." in result.output
         mock_svc.store.get_memories.assert_not_called()
 
-    def test_recall_disabled_shows_hint(self, mock_svc):
+    def test_list_disabled_json(self):
+        result = runner.invoke(app, ["--json", "memory", "list"])
+        assert result.exit_code == 1
+        assert json.loads(result.output)["error"] == MEMORY_DISABLED_HINT
+
+    def test_recall_disabled_exits_1_with_hint(self, mock_svc):
         result = runner.invoke(app, ["memory", "recall", "q"])
+        assert result.exit_code == 1
         assert "Memory is off." in result.output
         mock_svc.store.search_memories.assert_not_called()
 
-    def test_remove_disabled_shows_hint(self, mock_svc):
+    def test_remove_disabled_exits_1_with_hint(self, mock_svc):
         result = runner.invoke(app, ["memory", "remove", "abc"])
+        assert result.exit_code == 1
         assert "Memory is off." in result.output
         mock_svc.store.delete_memory.assert_not_called()
 
