@@ -2221,7 +2221,7 @@ class LlamaServerClient:
                 "batches; the server truncates the input (%s)",
                 len(overflows),
                 batches,
-                overflows[0],
+                redact_output(overflows[0]),
             )
         return scores
 
