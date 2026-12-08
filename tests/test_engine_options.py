@@ -97,6 +97,22 @@ def test_an_engine_with_no_published_pack_has_no_size(monkeypatch: pytest.Monkey
     assert row.offers_download is False
 
 
+@pytest.mark.parametrize(
+    ("installed", "route", "selectable"),
+    [
+        (True, engine_service.InstallRoute.NO_PACK, True),
+        (False, engine_service.InstallRoute.DOWNLOAD, True),
+        (False, engine_service.InstallRoute.NO_PACK, False),
+        (False, engine_service.InstallRoute.BY_HAND, False),
+    ],
+)
+def test_a_row_is_selectable_when_installed_or_downloadable(
+    installed: bool, route: engine_service.InstallRoute, selectable: bool
+) -> None:
+    option = engine_service.EngineOption("x", installed=installed, route=route)
+    assert option.selectable is selectable
+
+
 def test_an_engine_with_a_pack_offers_a_download(monkeypatch: pytest.MonkeyPatch) -> None:
     _linux_cpu_host(monkeypatch)
     row = _rows(GGUF)["ik_llama.cpp"]

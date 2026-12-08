@@ -41,16 +41,18 @@ PATH_ORDER = [
 
 
 REAL_PICKER_ENGINES = cells.picker_engines
+REAL_SELECTABLE_ENGINES = cells.selectable_engines
 
 
 @pytest.fixture(autouse=True)
 def every_engine_loads_every_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """The picker rows depend on the host that runs the test; give each cell a fixed listing."""
-    monkeypatch.setattr(cells, "picker_engines", lambda ref: [e.value for e in EngineName])
+    _rows_are(monkeypatch, [e.value for e in EngineName])
 
 
 def _rows_are(monkeypatch: pytest.MonkeyPatch, rows: list[str]) -> None:
     monkeypatch.setattr(cells, "picker_engines", lambda ref: rows)
+    monkeypatch.setattr(cells, "selectable_engines", lambda ref: rows)
 
 
 def _cells() -> list[Scenario]:
@@ -191,6 +193,34 @@ def test_the_down_count_follows_the_rows_the_picker_lists(monkeypatch: pytest.Mo
     _rows_are(monkeypatch, ["llama.cpp", "ik_llama.cpp", "mistral.rs", "openvino"])
     keys = [s.keys for s in expand(scenario)[2].steps if "Down" in s.keys]
     assert keys == [("Down",) * 4 + ("Enter",)]
+
+
+def test_the_down_count_skips_a_row_the_picker_cursor_cannot_stop_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cells, "picker_engines", REAL_PICKER_ENGINES)
+    monkeypatch.setattr(cells, "selectable_engines", REAL_SELECTABLE_ENGINES)
+    no_build = engine_service.EngineOption(
+        "ik_llama.cpp", installed=False, route=engine_service.InstallRoute.NO_PACK
+    )
+    listing = [
+        engine_service.EngineOption("auto"),
+        engine_service.EngineOption("llama.cpp"),
+        no_build,
+        engine_service.EngineOption("mistral.rs"),
+    ]
+    monkeypatch.setattr(engine_service, "engine_options", lambda ref: listing)
+    scenario = next(s for s in _cells() if s.id == "macos-m3:mistral.rs:metal:chat")
+    keys = [s.keys for s in expand(scenario)[2].steps if "Down" in s.keys]
+    assert keys == [("Down", "Down", "Enter")]
+
+
+def test_an_engine_the_picker_cursor_cannot_stop_on_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cells, "selectable_engines", lambda ref: ["llama.cpp", "mistral.rs"])
+    with pytest.raises(ScenarioError, match=r"the engine picker for .* stops on"):
+        expand(_cell())
 
 
 def test_a_format_with_one_engine_skips_the_engine_picker(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -137,6 +137,15 @@ def picker_engines(ref: str) -> list[str]:
     return [option.name for option in engine_service.engine_options(ref) if option.name != AUTO]
 
 
+def selectable_engines(ref: str) -> list[str]:
+    """The engines the picker cursor stops on, in row order; a disabled row is skipped."""
+    return [
+        option.name
+        for option in engine_service.engine_options(ref)
+        if option.name != AUTO and option.selectable
+    ]
+
+
 def _models(scenario: Scenario) -> dict[str, str]:
     """The model ref of each role of a cell, checked against the roles the recipe knows."""
     for role in REQUIRED_ROLES:
@@ -244,7 +253,8 @@ def _pick_chat(scenario: Scenario) -> list[Step]:
     The keys are the only thing that the terminal proves. The engine picker lists only the
     engines that load the format of the model, and it does not open for fewer than two. With
     fewer than two, Enter picks the model and `engine use` saves the engine. With more, the
-    engine of the cell must be one of the rows. The roles poll that follows reads the result.
+    engine of the cell must be a row that the cursor stops on: Down skips a row that is not
+    installed and has no download. The roles poll that follows reads the result.
     """
     ref, engine = _models(scenario)["chat"], scenario.engines["chat"]
     search = scenario.models["chat"].rsplit("/", maxsplit=1)[-1]
@@ -256,9 +266,12 @@ def _pick_chat(scenario: Scenario) -> list[Step]:
         _keys("Enter"),
     ]
     if len(rows) >= 2:
-        if engine not in rows:
-            raise ScenarioError(f"{scenario.id}: the engine picker for {ref} lists {rows}")
-        downs = ("Down",) * (1 + rows.index(engine))
+        stops = selectable_engines(ref)
+        if engine not in stops:
+            raise ScenarioError(
+                f"{scenario.id}: the engine picker for {ref} lists {rows} and stops on {stops}"
+            )
+        downs = ("Down",) * (1 + stops.index(engine))
         steps.append(_keys(*downs, "Enter"))
     steps.append(_roles_step(scenario, ("chat",)))
     steps.append(_quit())

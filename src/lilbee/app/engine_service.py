@@ -562,6 +562,11 @@ class EngineOption:
         """True when the row is an engine with no build that lilbee can download."""
         return not self.installed and self.route is InstallRoute.DOWNLOAD
 
+    @property
+    def selectable(self) -> bool:
+        """True when a user can choose the row: the engine is installed or lilbee downloads it."""
+        return self.installed or self.offers_download
+
 
 @dataclass(frozen=True)
 class EngineReads:
