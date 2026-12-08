@@ -289,13 +289,13 @@ class OfflineDownloadError(RuntimeError):
 
 
 OFFLINE_SWITCHES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
-"""The environment variables that turn the hub's offline mode on, in the order the hub reads them."""
+"""The environment variables that turn the hub's offline mode on."""
 
 _SWITCH_ON_VALUES = frozenset({"1", "ON", "YES", "TRUE"})
 
 
 def offline_switches_set() -> tuple[str, ...]:
-    """The offline variables that are on now, or the first one when a test sets the hub flag."""
+    """The offline variables that are on now, or the first one when none reads as on."""
     on = tuple(
         name for name in OFFLINE_SWITCHES if os.environ.get(name, "").upper() in _SWITCH_ON_VALUES
     )
