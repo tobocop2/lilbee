@@ -1,8 +1,10 @@
 from lilbee.app import engine_service
 from tests.e2e import cells
+from tests.e2e.scenarios import load_scenarios
 
 ref = "Qwen/Qwen3-1.7B-GGUF"
-for o in engine_service.engine_options(ref):
-    print(o.name, "installed=", o.installed, "route=", o.route, "bytes=", o.download_bytes, "offers=", o.offers_download, "selectable=", o.selectable)
-print("picker", cells.picker_engines(ref))
-print("selectable", cells.selectable_engines(ref))
+print("selectable", cells.selectable_engines(ref), "file", cells.__file__)
+sc = next(s for s in load_scenarios() if s.id == "macos-m3:mistral.rs:metal:chat")
+for path in cells.expand(sc):
+    keys = [s.keys for s in path.steps if "Down" in s.keys]
+    print(path.name, keys)
