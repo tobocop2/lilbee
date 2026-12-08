@@ -1,0 +1,573 @@
+# Frame 2, the options that need no model: root flags, refused values, presets and profiles.
+
+[[scenario]]
+id = "cli-options:validation"
+title = "Each option with no model reads its refusal, its output or its stored value"
+frame = 2
+covers = [
+  "cli-opt:add:--authorization",
+  "cli-opt:add:--cookie",
+  "cli-opt:add:--depth",
+  "cli-opt:add:--max-cpus",
+  "cli-opt:add:--max-pages",
+  "cli-opt:add:--ocr",
+  "cli-opt:add:--password",
+  "cli-opt:add:--processes",
+  "cli-opt:add:--username",
+  "cli-opt:ask:--num-ctx",
+  "cli-opt:ask:--repeat-penalty",
+  "cli-opt:ask:--scope",
+  "cli-opt:ask:--seed",
+  "cli-opt:ask:--temperature",
+  "cli-opt:ask:--top-k-sampling",
+  "cli-opt:ask:--top-p",
+  "cli-opt:engine install:--wheel",
+  "cli-opt:engine prefer:--yes",
+  "cli-opt:engine remove:--yes",
+  "cli-opt:engine use:--yes",
+  "cli-opt:export:--format",
+  "cli-opt:export:--source",
+  "cli-opt:import:--format",
+  "cli-opt:lilbee:--data-dir",
+  "cli-opt:lilbee:--global",
+  "cli-opt:lilbee:--log-level",
+  "cli-opt:lilbee:--model",
+  "cli-opt:lilbee:--version",
+  "cli-opt:memory add:--preference",
+  "cli-opt:memory add:--shared",
+  "cli-opt:model list:--source",
+  "cli-opt:model list:--task",
+  "cli-opt:model pull:--source",
+  "cli-opt:model rm:--source",
+  "cli-opt:model rm:--yes",
+  "cli-opt:rebuild:--max-cpus",
+  "cli-opt:rebuild:--ocr",
+  "cli-opt:rebuild:--processes",
+  "cli-opt:search:--scope",
+  "cli-opt:search:--top-k",
+  "cli-opt:self-check:--chat-model-path",
+  "cli-opt:sessions export:--output",
+  "cli-opt:sessions fork:--messages",
+  "cli-opt:settings list:--advanced",
+  "cli-opt:settings list:--group",
+  "cli-opt:sync:--max-cpus",
+  "cli-opt:sync:--ocr",
+  "cli-opt:sync:--processes",
+  "cli-opt:topics:--top-k",
+  "cli-opt:wiki build:--dry-run",
+  "cli-opt:wiki citations:--source",
+]
+
+[scenario.setup]
+data = "clean"
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--model", "e2e/override-chat", "settings", "get", "chat_model"]
+expect = { stdout_contains = ["chat_model = \"e2e/override-chat\"", "source: user"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "chat_model"]
+expect = { stdout_contains = ["source:"], stdout_not_contains = ["e2e/override-chat"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--log-level", "DEBUG", "settings", "get", "top_k"]
+expect = { stderr_contains = ["DEBUG"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--version"]
+expect = { stdout_contains = ["lilbee "] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--data-dir", "alt", "settings", "set", "top_k", "4"]
+expect = { stdout_contains = ["Set top_k to 4."], files = [{ path = "alt/config.toml", contains = ["top_k = 4"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--data-dir", "alt", "settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 4"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 12", "source: built in"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--global", "settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 12", "source: built in"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--global", "--data-dir", "alt", "settings", "get", "top_k"]
+expect = { rc = 2, stderr_contains = ["--global"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "list", "--group", "Retrieval"]
+expect = { stdout_contains = ["top_k", "Retrieval"], stdout_not_contains = ["Generation"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "list", "--group", "Nonsense"]
+expect = { rc = 1, stdout_contains = ["Unknown setting group: 'Nonsense'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "settings", "list"]
+json = true
+expect = { json = [{ path = "settings", op = "includes", value = { key = "top_k" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "list", "--advanced"]
+expect = { stdout_contains = ["Key"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "x.md", "--ocr", "nonsense"]
+expect = { rc = 2, stderr_contains = ["--ocr"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "x.md", "--max-cpus", "0"]
+expect = { rc = 2, stderr_contains = ["--max-cpus"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "x.md", "--processes", "-1"]
+expect = { rc = 2, stderr_contains = ["--processes"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "x.md", "--depth", "99999"]
+expect = { rc = 2, stderr_contains = ["--depth"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "x.md", "--max-pages", "0"]
+expect = { rc = 2, stderr_contains = ["--max-pages"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "https://example.invalid/", "--password", "pw"]
+expect = { rc = 2, stderr_contains = ["username"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "https://example.invalid/", "--authorization", "Bearer x", "--username", "u"]
+expect = { rc = 2, stderr_contains = ["authorization header or a username, not both"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "https://example.invalid/", "--cookie", "a=b\nc"]
+expect = { rc = 2, stderr_contains = ["control character"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync", "--ocr", "nonsense"]
+expect = { rc = 2, stderr_contains = ["--ocr"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync", "--max-cpus", "0"]
+expect = { rc = 2, stderr_contains = ["--max-cpus"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync", "--processes", "-1"]
+expect = { rc = 2, stderr_contains = ["--processes"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["rebuild", "--ocr", "nonsense"]
+expect = { rc = 2, stderr_contains = ["--ocr"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["rebuild", "--max-cpus", "0"]
+expect = { rc = 2, stderr_contains = ["--max-cpus"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["rebuild", "--processes", "-1"]
+expect = { rc = 2, stderr_contains = ["--processes"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["search", "q", "--top-k", "0"]
+expect = { rc = 2, stderr_contains = ["--top-k"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["search", "q", "--scope", "nonsense"]
+expect = { rc = 2, stderr_contains = ["--scope"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["topics", "--top-k", "0"]
+expect = { rc = 2, stderr_contains = ["--top-k"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "q", "--top-p", "7"]
+expect = { rc = 2, stderr_contains = ["--top-p"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "q", "--temperature", "-1"]
+expect = { rc = 2, stderr_contains = ["--temperature"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "q", "--num-ctx", "-3"]
+expect = { rc = 2, stderr_contains = ["--num-ctx"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "q", "--repeat-penalty", "-1"]
+expect = { rc = 2, stderr_contains = ["--repeat-penalty"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "q", "--top-k-sampling", "-4"]
+expect = { rc = 2, stderr_contains = ["--top-k-sampling"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "q", "--seed", "abc"]
+expect = { rc = 2, stderr_contains = ["--seed"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "q", "--scope", "nonsense"]
+expect = { rc = 2, stderr_contains = ["--scope"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list", "--source", "nonsense"]
+expect = { rc = 2, stderr_contains = ["invalid source 'nonsense'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "x/y", "--source", "nonsense"]
+expect = { rc = 2, stderr_contains = ["invalid source 'nonsense'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "rm", "x/y", "--source", "nonsense", "--yes"]
+expect = { rc = 2, stderr_contains = ["invalid source 'nonsense'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list", "--task", "nonsense"]
+expect = { rc = 2, stderr_contains = ["--task"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list", "--task", "chat"]
+expect = { stdout_contains = ["No models installed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list", "--source", "native"]
+expect = { stdout_contains = ["No models installed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install", "llama.cpp", "--wheel", "nothing.whl"]
+expect = { rc = 1, stdout_contains = ["nothing.whl is not a file"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "prefer", "llama.cpp", "--yes"]
+expect = { stdout_contains = ["The preferred engine is llama.cpp."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "remove", "llama.cpp", "0", "cpu", "--yes"]
+expect = { rc = 1, stdout_contains = ["is not installed"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "use", "chat", "nothing", "llama.cpp", "--yes"]
+expect = { rc = 1, stdout_contains = ["Choose the engine for"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "add", "x", "--preference"]
+expect = { rc = 1, stdout_contains = ["Memory is off"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "add", "x", "--shared"]
+expect = { rc = 1, stdout_contains = ["Memory is off"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["export", "a.jsonl", "--format", "jsonl", "--source", "x.md"]
+expect = { rc = 1, stdout_contains = ["Source not found: x.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["import", "a.jsonl", "--format", "jsonl"]
+expect = { rc = 1, stdout_contains = ["Dataset not found: a.jsonl"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "export", "c0ffee", "--output", "chat.md"]
+expect = { rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "fork", "c0ffee", "--messages", "2"]
+expect = { rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "citations", "--source", "x.md"]
+expect = { rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "build", "--dry-run"]
+expect = { rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["self-check", "--chat-model-path", "nothing.gguf"]
+expect = { rc = 1, stdout_contains = ["Loading chat model nothing.gguf", "SELF-CHECK FAILED"] }
+
+[[scenario]]
+id = "cli-options:presets"
+title = "The preset options set a wire, a reserve and a key, and clear them"
+frame = 2
+covers = [
+  "cli-opt:preset add:--key-stdin",
+  "cli-opt:preset add:--reserve",
+  "cli-opt:preset add:--roles",
+  "cli-opt:preset add:--wire",
+  "cli-opt:preset edit:--clear-key",
+  "cli-opt:preset edit:--clear-reserve",
+  "cli-opt:preset edit:--key-stdin",
+  "cli-opt:preset edit:--reserve",
+  "cli-opt:preset edit:--roles",
+  "cli-opt:preset edit:--wire",
+  "cli-opt:preset remove:--yes",
+]
+
+[scenario.setup]
+data = "clean"
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "add", "ranker", "http://127.0.0.1:9/v1", "--roles", "rerank", "--wire", "tei", "--reserve", "2", "--key-stdin"]
+stdin = "sekret\n"
+json = true
+expect = { json = [{ path = "rerank_wire", op = "eq", value = "tei" }, { path = "memory_reserve_gb", op = "eq", value = 2 }, { path = "has_key", op = "eq", value = true }, { path = "roles", op = "contains", value = "rerank" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "list"]
+expect = { stdout_contains = ["ranker", "tei", "2 GiB", "set"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "add", "bad", "http://127.0.0.1:9/v1", "--roles", "rerank", "--wire", "nonsense"]
+expect = { rc = 1, stdout_contains = ["Unknown rerank wire 'nonsense'. Valid wires: v1, tei."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "add", "bad", "http://127.0.0.1:9/v1", "--roles", "chat", "--reserve", "99"]
+expect = { rc = 1, stdout_contains = ["The memory reserve 99 is out of range. Use 0 to 64 GiB."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "edit", "ranker", "--wire", "v1"]
+json = true
+expect = { json = [{ path = "rerank_wire", op = "eq", value = "v1" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "edit", "ranker", "--reserve", "4"]
+json = true
+expect = { json = [{ path = "memory_reserve_gb", op = "eq", value = 4 }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "edit", "ranker", "--roles", "chat,rerank"]
+json = true
+expect = { json = [{ path = "roles", op = "contains", value = "chat" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "edit", "ranker", "--clear-key"]
+json = true
+expect = { json = [{ path = "has_key", op = "eq", value = false }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "edit", "ranker", "--key-stdin"]
+stdin = "other\n"
+json = true
+expect = { json = [{ path = "has_key", op = "eq", value = true }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "list"]
+expect = { stdout_contains = ["ranker", "4 GiB"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "edit", "ranker", "--clear-reserve"]
+expect = { stdout_contains = ["Updated server preset 'ranker'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "list"]
+expect = { stdout_contains = ["ranker"], stdout_not_contains = ["GiB"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "edit", "ranker", "--wire", "nonsense"]
+expect = { rc = 1, stdout_contains = ["Unknown rerank wire 'nonsense'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "edit", "ranker", "--reserve", "99"]
+expect = { rc = 1, stdout_contains = ["out of range"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "add", "chatty", "http://127.0.0.1:9/v1", "--roles", "chat", "--key-stdin"]
+stdin = "k\n"
+json = true
+expect = { json = [{ path = "has_key", op = "eq", value = true }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "remove", "chatty", "--yes"]
+json = true
+expect = { json = [{ path = "removed", op = "eq", value = "chatty" }] }
+
+[[scenario]]
+id = "cli-options:profiles"
+title = "The profile options pick a folder, a source and an overwrite, and apply with a reindex"
+frame = 2
+covers = [
+  "cli-opt:profile apply:--reindex",
+  "cli-opt:profile discard:--reindex",
+  "cli-opt:profile duplicate:--target",
+  "cli-opt:profile export:--overwrite",
+  "cli-opt:profile import:--overwrite",
+  "cli-opt:profile import:--target",
+  "cli-opt:profile new:--from",
+  "cli-opt:profile new:--target",
+  "cli-opt:profile save:--target",
+  "cli-opt:profile validate:--folder",
+]
+
+[scenario.setup]
+data = "clean"
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["init"]
+expect = { stdout_contains = ["Initialized local knowledge base"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "new", "p1", "--target", "project"]
+expect = { stdout_contains = ["Wrote p1"], files = [{ path = "profiles/p1.toml", contains = ["name = \"p1\""] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "new", "p2", "--target", "global"]
+expect = { stdout_contains = ["Wrote p2"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "new", "p3", "--target", "builtin"]
+expect = { rc = 1, stdout_contains = ["Profiles are saved to this project or to all projects"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "chunk_size", "300"]
+expect = { stdout_contains = ["Set chunk_size to 300."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "save", "p4", "--target", "project"]
+expect = { stdout_contains = ["Saved p4"], files = [{ path = "profiles/p4.toml", contains = ["chunk_size = 300"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "new", "p5", "--from", "p4"]
+expect = { stdout_contains = ["Wrote p5"], files = [{ path = "profiles/p5.toml", contains = ["chunk_size = 300"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "duplicate", "p4", "p6", "--target", "project"]
+expect = { stdout_contains = ["Wrote p6"], files = [{ path = "profiles/p6.toml", contains = ["chunk_size = 300"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "export", "p4", "p4.toml"]
+expect = { stdout_contains = ["Exported p4"], files = [{ path = "p4.toml", contains = ["chunk_size = 300"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "export", "p4", "p4.toml"]
+expect = { rc = 1, stdout_contains = ["already exists"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "export", "p4", "p4.toml", "--overwrite"]
+expect = { stdout_contains = ["Exported p4"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "validate", "p4.toml", "--folder", "project"]
+expect = { stdout_contains = ["p4 is a valid profile."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "validate", "p4.toml", "--folder", "nonsense"]
+expect = { rc = 2, stderr_contains = ["--folder"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "import", "p4.toml", "--target", "project", "--overwrite"]
+expect = { stdout_contains = ["Imported p4"], files = [{ path = "profiles/p4.toml", contains = ["chunk_size = 300"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "unset", "chunk_size"]
+expect = { stdout_contains = ["(built in)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "apply", "p4", "--reindex"]
+expect = { stdout_contains = ["Applied p4."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "chunk_size"]
+expect = { stdout_contains = ["chunk_size = 300"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "discard", "--reindex"]
+expect = { stdout_contains = ["Removed"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "chunk_size"]
+expect = { stdout_contains = ["source: built in"] }

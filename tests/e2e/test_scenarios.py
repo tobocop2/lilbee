@@ -56,16 +56,20 @@ def test_covers_adds_the_engines_of_the_scenario() -> None:
     assert scenario.covers == {"cli:version", "engine:mlx"}
 
 
+SEES_S = {"screen_contains": ["S"]}
+
+
 def test_defaults_for_a_tui_step() -> None:
-    raw = _raw(covers=["tui-screen:S"], steps=[{"kind": "tui", "keys": ["Enter"]}])
+    raw = _raw(
+        covers=["tui-screen:S"], steps=[{"kind": "tui", "keys": ["Enter"], "expect": SEES_S}]
+    )
     step = parse_scenario(raw, SOURCE).steps[0]
     assert (step.size, step.timeout, step.wait_for) == ((120, 40), 30.0, "")
 
 
 def test_a_tui_step_takes_its_size() -> None:
-    raw = _raw(
-        covers=["tui-screen:S"], steps=[{"kind": "tui", "keys": ["Enter"], "size": [60, 20]}]
-    )
+    steps = [{"kind": "tui", "keys": ["Enter"], "size": [60, 20], "expect": SEES_S}]
+    raw = _raw(covers=["tui-screen:S"], steps=steps)
     assert parse_scenario(raw, SOURCE).steps[0].size == (60, 20)
 
 
@@ -161,23 +165,91 @@ def test_a_scenario_that_breaks_the_schema_is_refused(raw: dict[str, Any], messa
         parse_scenario(raw, SOURCE)
 
 
+SEES_TEXT = {"stdout_contains": ["x"]}
+LISTS_MODELS = {"kind": "cli", "argv": ["--json", "model", "ls", "--top-k", "3"], "expect": SEES_TEXT}
+
+
 @pytest.mark.parametrize(
     "cover",
-    ["cli:ask", "cli:model pull", "cli-opt:model ls:--top-k", "cli-opt:ask:--json"],
+    [
+        "cli:ask",
+        "cli:model pull",
+        "cli-opt:model ls:--limit",
+        "cli-opt:ask:--json",
+        "cli-opt:model ls:--json",
+        "cli-opt:lilbee:--top-k",
+        "cli-opt:ls:--top-k",
+        "cli-opt:model:--top-k",
+    ],
 )
 def test_a_cover_that_no_cli_step_drives_is_refused(cover: str) -> None:
-    steps = [{"kind": "cli", "argv": ["--json", "model", "ls", "version"]}]
     with pytest.raises(ScenarioError, match="but no step drives it"):
-        parse_scenario(_raw(covers=[cover], steps=steps), SOURCE)
+        parse_scenario(_raw(covers=[cover], steps=[LISTS_MODELS]), SOURCE)
 
 
 @pytest.mark.parametrize(
     "cover",
-    ["cli:version", "cli:model ls", "cli-opt:lilbee:--json", "cli-opt:model ls:--json"],
+    ["cli:model ls", "cli-opt:lilbee:--json", "cli-opt:model ls:--top-k"],
 )
 def test_a_cover_that_a_cli_step_drives_is_accepted(cover: str) -> None:
-    steps = [{"kind": "cli", "argv": ["--json", "model", "ls", "version"]}]
-    assert parse_scenario(_raw(covers=[cover], steps=steps), SOURCE).covers == {cover}
+    assert parse_scenario(_raw(covers=[cover], steps=[LISTS_MODELS]), SOURCE).covers == {cover}
+
+
+def test_a_flag_of_the_command_is_not_driven_by_the_command_below_it() -> None:
+    steps = [{"kind": "cli", "argv": ["preset", "remove", "box", "--yes"], "expect": SEES_TEXT}]
+    with pytest.raises(ScenarioError, match="covers 'cli-opt:remove:--yes', but no step drives it"):
+        parse_scenario(_raw(covers=["cli-opt:remove:--yes"], steps=steps), SOURCE)
+    assert parse_scenario(_raw(covers=["cli-opt:preset remove:--yes"], steps=steps), SOURCE)
+
+
+def test_a_root_flag_after_the_command_is_the_flag_of_the_command() -> None:
+    steps = [{"kind": "cli", "argv": ["--data-dir", "d", "status", "--global"], "expect": SEES_TEXT}]
+    assert parse_scenario(_raw(covers=["cli-opt:lilbee:--data-dir"], steps=steps), SOURCE)
+    assert parse_scenario(_raw(covers=["cli-opt:status:--global"], steps=steps), SOURCE)
+    with pytest.raises(ScenarioError, match="but no step drives it"):
+        parse_scenario(_raw(covers=["cli-opt:lilbee:--global"], steps=steps), SOURCE)
+    with pytest.raises(ScenarioError, match="but no step drives it"):
+        parse_scenario(_raw(covers=["cli-opt:status:--data-dir"], steps=steps), SOURCE)
+
+
+@pytest.mark.parametrize(
+    "expect",
+    [{}, {"rc": 1}, {"stdout_not_contains": ["x"]}],
+)
+def test_an_option_whose_step_reads_no_effect_is_refused(expect: dict[str, Any]) -> None:
+    steps = [{"kind": "cli", "argv": ["model", "ls", "--top-k", "3"], "expect": expect}]
+    with pytest.raises(ScenarioError, match="covers 'cli-opt:model ls:--top-k', but no step reads"):
+        parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=steps), SOURCE)
+
+
+@pytest.mark.parametrize(
+    "expect",
+    [
+        {"stdout_contains": ["x"]},
+        {"stderr_contains": ["x"]},
+        {"files": [{"path": "f", "absent": True}]},
+        {"files": [{"path": "f", "contains": ["x"]}]},
+    ],
+)
+def test_an_option_whose_step_reads_an_effect_is_accepted(expect: dict[str, Any]) -> None:
+    steps = [{"kind": "cli", "argv": ["model", "ls", "--top-k", "3"], "expect": expect}]
+    assert parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=steps), SOURCE)
+
+
+def test_an_option_is_read_by_the_step_that_gives_it_not_by_another_step() -> None:
+    steps = [
+        {"kind": "cli", "argv": ["model", "ls", "--top-k", "3"]},
+        {"kind": "cli", "argv": ["model", "ls"], "expect": SEES_TEXT},
+    ]
+    with pytest.raises(ScenarioError, match="but no step reads its effect"):
+        parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=steps), SOURCE)
+
+
+def test_a_json_check_reads_an_effect() -> None:
+    check = {"path": "k", "op": "exists"}
+    steps = [{"kind": "cli", "argv": ["model", "ls", "--top-k", "3"], "json": True}]
+    steps[0]["expect"] = {"json": [check]}
+    assert parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=steps), SOURCE)
 
 
 def test_a_serve_step_drives_the_serve_command_and_no_other() -> None:
@@ -188,9 +260,23 @@ def test_a_serve_step_drives_the_serve_command_and_no_other() -> None:
 
 
 def test_a_flag_given_with_a_value_drives_its_option() -> None:
-    steps = [{"kind": "cli", "argv": ["ask", "--top-k=3", "q"]}]
+    steps = [{"kind": "cli", "argv": ["ask", "--top-k=3", "q"], "expect": SEES_TEXT}]
     scenario = parse_scenario(_raw(covers=["cli-opt:ask:--top-k"], steps=steps), SOURCE)
     assert scenario.covers == {"cli-opt:ask:--top-k"}
+
+
+def test_a_serve_step_drives_the_options_it_starts_the_server_with() -> None:
+    steps = [{"kind": "serve", "port": 18000, "args": ["--host", "127.0.0.1"]}]
+    scenario = parse_scenario(
+        _raw(covers=["cli-opt:serve:--host", "cli-opt:serve:--port"], steps=steps), SOURCE
+    )
+    assert scenario.steps[0].argv == ("serve", "--port", "18000", "--host", "127.0.0.1")
+
+
+def test_a_serve_step_does_not_drive_an_option_it_was_not_started_with() -> None:
+    steps = [{"kind": "serve", "port": 18000}]
+    with pytest.raises(ScenarioError, match="no step drives it"):
+        parse_scenario(_raw(covers=["cli-opt:serve:--host"], steps=steps), SOURCE)
 
 
 def test_a_fixture_data_folder_is_accepted() -> None:

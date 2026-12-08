@@ -1,0 +1,576 @@
+# Frame 3, the options that need the pulled models.
+
+[[scenario]]
+id = "cli-options:models"
+title = "The options of the indexing and question commands change what the models and the store show"
+frame = 3
+covers = [
+  "cli-opt:add:--force",
+  "cli-opt:add:--max-cpus",
+  "cli-opt:add:--ocr",
+  "cli-opt:add:--ocr-timeout",
+  "cli-opt:add:--processes",
+  "cli-opt:analyze:--apply",
+  "cli-opt:analyze:--off",
+  "cli-opt:analyze:--save",
+  "cli-opt:analyze:--target",
+  "cli-opt:ask:--model",
+  "cli-opt:ask:--num-ctx",
+  "cli-opt:ask:--repeat-penalty",
+  "cli-opt:ask:--scope",
+  "cli-opt:ask:--seed",
+  "cli-opt:ask:--temperature",
+  "cli-opt:ask:--top-k-sampling",
+  "cli-opt:ask:--top-p",
+  "cli-opt:export:--format",
+  "cli-opt:export:--source",
+  "cli-opt:import:--format",
+  "cli-opt:lilbee:--model",
+  "cli-opt:memory add:--preference",
+  "cli-opt:memory add:--shared",
+  "cli-opt:model list:--source",
+  "cli-opt:model list:--task",
+  "cli-opt:model pull:--allow-unsupported",
+  "cli-opt:model pull:--data-dir",
+  "cli-opt:model pull:--source",
+  "cli-opt:model rm:--source",
+  "cli-opt:model rm:--yes",
+  "cli-opt:rebuild:--max-cpus",
+  "cli-opt:rebuild:--ocr",
+  "cli-opt:rebuild:--ocr-timeout",
+  "cli-opt:rebuild:--processes",
+  "cli-opt:remove:--yes",
+  "cli-opt:search:--scope",
+  "cli-opt:search:--top-k",
+  "cli-opt:self-check:--embed-model-path",
+  "cli-opt:self-check:--max-tokens",
+  "cli-opt:self-check:--skip-embedding",
+  "cli-opt:status:--list-sources",
+  "cli-opt:sync:--max-cpus",
+  "cli-opt:sync:--ocr",
+  "cli-opt:sync:--ocr-timeout",
+  "cli-opt:sync:--processes",
+  "cli-opt:sync:--prune-ignored",
+  "cli-opt:sync:--retry-skipped",
+  "cli-opt:topics:--top-k",
+]
+
+[scenario.setup]
+data = "fixture:harbor-inbox"
+files = ["lighthouse-log.pdf"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+expect = { stdout_contains = ["llama.cpp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md", "--ocr", "off", "--max-cpus", "1", "--processes", "0"]
+timeout = 900
+expect = { stdout_contains = ["Registered 1 source(s)", "Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md", "--force", "--ocr-timeout", "60"]
+timeout = 900
+expect = { stdout_contains = ["Registered 1 source(s)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status", "--list-sources"]
+expect = { stdout_contains = ["harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["search", "Greywick pier bell", "--scope", "raw", "--top-k", "1"]
+timeout = 600
+expect = { stdout_contains = ["Search Results", "harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["search", "Greywick pier bell", "--scope", "wiki"]
+timeout = 600
+expect = { stdout_contains = ["No results"], stdout_not_contains = ["harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "--no-sync", "--scope", "raw", "--temperature", "0", "--seed", "7", "--top-p", "0.9", "--top-k-sampling", "20", "--repeat-penalty", "1.1", "--num-ctx", "2048", "--model", "Qwen/Qwen3-0.6B-GGUF", "What rings twice at low tide?"]
+timeout = 900
+expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--model", "Qwen/Qwen3-0.6B-GGUF", "ask", "--no-sync", "What rings twice at low tide?"]
+timeout = 900
+expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "add", "The ferry captain is called Ada.", "--preference"]
+timeout = 300
+expect = { stdout_contains = ["Added"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "add", "The pier clock runs five minutes late.", "--shared"]
+timeout = 300
+expect = { stdout_contains = ["Added"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["topics", "--top-k", "3"]
+expect = { rc = 1, stdout_contains = ["Concept graph requires"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["export", "kb.jsonl", "--format", "jsonl", "--source", "harbor-notes.md"]
+timeout = 600
+expect = { stdout_contains = ["1 source(s) to kb.jsonl"], files = [{ path = "kb.jsonl", contains = ["harbor-notes.md"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["export", "kb.parquet", "--format", "parquet"]
+timeout = 600
+expect = { stdout_contains = ["source(s) to kb.parquet"], files = [{ path = "kb.parquet", contains = [""] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["remove", "harbor-notes.md", "--yes"]
+expect = { stdout_contains = ["Removed harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["import", "kb.jsonl", "--format", "jsonl"]
+timeout = 600
+expect = { stdout_contains = ["Imported 1 source(s)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status", "--list-sources"]
+expect = { stdout_contains = ["harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["analyze", "--save", "mine", "--target", "project"]
+expect = { stdout_contains = ["Read 1 of 1 documents."], files = [{ path = "profiles/mine.toml", contains = ["name = \"mine\""] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["analyze", "--apply", "--target", "project"]
+expect = { stdout_contains = ["Read 1 of 1 documents."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["analyze", "--off"]
+expect = { stdout_contains = ["The analyze tip is hidden for this project."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync", "--prune-ignored", "--retry-skipped", "--ocr", "auto", "--ocr-timeout", "60", "--max-cpus", "1", "--processes", "0"]
+timeout = 900
+expect = { stdout_contains = ["Added: 0"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["rebuild", "--ocr", "off", "--ocr-timeout", "60", "--max-cpus", "1", "--processes", "0"]
+timeout = 900
+expect = { stdout_contains = ["Rebuilt: 1 documents ingested"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["self-check", "--skip-embedding", "--max-tokens", "3"]
+timeout = 600
+expect = { stdout_contains = ["SELF-CHECK PASSED"], stdout_not_contains = ["Embedding dims"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["self-check", "--embed-model-path", "nothing.gguf"]
+timeout = 600
+expect = { rc = 1, stdout_contains = ["SELF-CHECK FAILED"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF", "--data-dir", "alt"]
+timeout = 600
+expect = { stdout_contains = ["Qwen3-0.6B"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list", "--task", "chat", "--source", "native"]
+expect = { stdout_contains = ["Qwen3-0.6B"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list", "--task", "embedding"]
+expect = { stdout_contains = ["Qwen3-Embedding"], stdout_not_contains = ["Qwen3-0.6B-GGUF "] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF", "--source", "native", "--allow-unsupported"]
+timeout = 3600
+expect = { stdout_contains = ["Qwen3-0.6B"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "rm", "Qwen/Qwen3-Embedding-0.6B-GGUF", "--source", "native", "--yes"]
+expect = { stdout_contains = ["Removed"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list"]
+expect = { stdout_contains = ["Qwen3-0.6B"], stdout_not_contains = ["Qwen3-Embedding"] }
+
+[[scenario]]
+id = "cli-options:chat"
+title = "The chat options set the sampling of an answer"
+frame = 3
+covers = [
+  "cli-opt:chat:--model",
+  "cli-opt:chat:--num-ctx",
+  "cli-opt:chat:--repeat-penalty",
+  "cli-opt:chat:--seed",
+  "cli-opt:chat:--temperature",
+  "cli-opt:chat:--top-k-sampling",
+  "cli-opt:chat:--top-p",
+]
+
+[scenario.setup]
+data = "fixture:harbor-inbox"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+expect = { stdout_contains = ["llama.cpp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stdout_contains = ["Added: 1"] }
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["chat", "--model", "Qwen/Qwen3-0.6B-GGUF", "--temperature", "0", "--seed", "7", "--top-p", "0.9", "--top-k-sampling", "20", "--repeat-penalty", "1.1", "--num-ctx", "2048"]
+wait_for = "Ask…"
+size = [200, 50]
+timeout = 180
+expect = { screen_contains = ["Ask…"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:What rings twice at low tide?", "Enter"]
+wait_for = "Sources:"
+timeout = 300
+expect = { screen_contains = ["1. harbor-notes.md"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 30
+expect = { exited = true }
+
+[[scenario]]
+id = "cli-options:chat-data-dir"
+title = "A chat run with --data-dir saves its session in that folder only"
+frame = 3
+covers = [
+  "cli-opt:chat:--data-dir",
+  "cli-opt:sessions list:--data-dir",
+]
+
+[scenario.setup]
+data = "fixture:harbor-inbox"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+expect = { stdout_contains = ["llama.cpp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stdout_contains = ["Added: 1"] }
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["chat", "--data-dir", "alt"]
+wait_for = "Ask…"
+size = [200, 50]
+timeout = 180
+expect = { screen_contains = ["Ask…"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:Say hello.", "Enter"]
+wait_for = "Say hello."
+timeout = 300
+expect = { screen_contains = ["Say hello."] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 30
+expect = { exited = true }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list", "--data-dir", "alt"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { title = "Say hello.", message_count = 2 } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "list"]
+expect = { stdout_contains = ["No saved sessions."] }
+
+[[scenario]]
+id = "cli-options:chat-global"
+title = "A chat run with --global saves its session in the global folder only"
+frame = 3
+host = "linux-cpu"
+covers = [
+  "cli-opt:chat:--global",
+  "cli-opt:model pull:--global",
+  "cli-opt:sessions list:--global",
+]
+
+[scenario.setup]
+data = "fixture:harbor-inbox"
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+expect = { stdout_contains = ["llama.cpp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stdout_contains = ["Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF", "--global"]
+timeout = 600
+expect = { stdout_contains = ["Qwen3-0.6B"] }
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["chat", "--global"]
+wait_for = "Ask…"
+size = [200, 50]
+timeout = 180
+expect = { screen_contains = ["Ask…"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:Say hello.", "Enter"]
+wait_for = "Say hello."
+timeout = 300
+expect = { screen_contains = ["Say hello."] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 30
+expect = { exited = true }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list", "--global"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { title = "Say hello.", message_count = 2 } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "list"]
+expect = { stdout_contains = ["No saved sessions."] }
+
+[[scenario]]
+id = "cli-options:serve-data-dir"
+title = "The server started with --host and --data-dir writes its token in that folder"
+frame = 2
+covers = [
+  "cli-opt:agent-config claude:--data-dir",
+  "cli-opt:serve:--data-dir",
+  "cli-opt:serve:--host",
+  "cli-opt:serve:--port",
+  "cli-opt:token:--data-dir",
+]
+
+[scenario.setup]
+data = "clean"
+
+[[scenario.steps]]
+kind = "serve"
+port = 18451
+args = ["--host", "127.0.0.1", "--data-dir", "srv"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "token", "--data-dir", "srv"]
+json = true
+expect = { json = [{ path = "token", op = "filled" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["token"]
+expect = { rc = 1, stdout_contains = ["No running server found"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "claude", "--data-dir", "srv"]
+expect = { stdout_contains = ["http://127.0.0.1:18451/mcp"] }
+
+[[scenario]]
+id = "cli-options:serve-global"
+title = "The server started with --global writes its token in the global folder"
+frame = 2
+host = "linux-cpu"
+covers = [
+  "cli-opt:serve:--global",
+  "cli-opt:serve:--port",
+  "cli-opt:token:--global",
+]
+
+[scenario.setup]
+data = "clean"
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg" }
+
+[[scenario.steps]]
+kind = "serve"
+port = 18452
+args = ["--global"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "token", "--global"]
+json = true
+expect = { json = [{ path = "token", op = "filled" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["token"]
+expect = { rc = 1, stdout_contains = ["No running server found"] }
+
+[[scenario]]
+id = "cli-options:crawl"
+title = "A page of the local server is crawled with its depth, page limit, subdomains and credentials"
+frame = 3
+covers = [
+  "cli-opt:add:--authorization",
+  "cli-opt:add:--cookie",
+  "cli-opt:add:--crawl",
+  "cli-opt:add:--depth",
+  "cli-opt:add:--include-subdomains",
+  "cli-opt:add:--max-pages",
+  "cli-opt:add:--password",
+  "cli-opt:add:--username",
+  "cli-opt:serve:--port",
+]
+
+[scenario.setup]
+data = "clean"
+
+[[scenario.steps]]
+kind = "serve"
+port = 18453
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "http://127.0.0.1:18453/api/health", "--crawl", "--depth", "0", "--max-pages", "1", "--include-subdomains", "--authorization", "Bearer e2e", "--cookie", "e2e=1"]
+timeout = 300
+expect = { stdout_contains = ["Registered"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "http://127.0.0.1:18453/api/health", "--username", "u", "--password", "p"]
+timeout = 300
+expect = { stdout_contains = ["Registered"] }
