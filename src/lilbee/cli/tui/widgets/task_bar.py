@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
+from textual import work
 from textual.app import ComposeResult
 from textual.content import Content
 from textual.timer import Timer
@@ -16,6 +17,7 @@ from textual.widgets import Label, Static
 from lilbee.catalog.formatting import display_label_for_ref
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.task_queue import Task, TaskQueue, TaskStatus
+from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress
 
@@ -140,6 +142,9 @@ class TaskBar(Static):
         # the fingerprint cache short-circuits the render path. Flips
         # back on the first non-idle event.
         self._idle_mode: bool = True
+        # Answer of the last engine probe; the tick reads it, a worker refreshes it.
+        self._engine_ready = False
+        self._engine_probing = False
 
     def compose(self) -> ComposeResult:
         yield Label("", id="task-status-label")
@@ -343,12 +348,36 @@ class TaskBar(Static):
             return "$text-muted", Content.from_markup(template.format(count=pending))
         return self._compose_segments(active, queued, cancelling or [])
 
-    def _warm_line(self) -> str | None:
-        """The cold-start chat warm line, or None when chat isn't warming."""
-        from lilbee.app.placement import active_chat_warm_progress
+    @work(thread=True, group="engine-probe", exit_on_error=False)
+    def _probe_engine(self) -> None:
+        """Ask the engine whether chat is ready, off the UI thread."""
+        from lilbee.app.placement import chat_engine_ready
 
-        progress = active_chat_warm_progress()
-        detail = _warm_detail(progress, self._tick_count)
+        ready = False
+        try:
+            ready = chat_engine_ready()
+        finally:
+            call_from_thread(self, self._apply_engine_probe, ready)
+
+    def _apply_engine_probe(self, ready: bool) -> None:
+        self._engine_ready = ready
+        self._engine_probing = False
+
+    def _warm_line(self) -> str | None:
+        """The cold-start chat warm line, or None when chat isn't warming.
+
+        Reads the answer of the last engine probe; a worker refreshes it, so the UI
+        thread never waits on the engine.
+        """
+        from lilbee.app.placement import active_chat_warm_snapshot
+
+        progress = active_chat_warm_snapshot()
+        if progress is None:
+            self._engine_ready = False
+        elif not self._engine_probing:
+            self._engine_probing = True
+            self._probe_engine()
+        detail = _warm_detail(None if self._engine_ready else progress, self._tick_count)
         if detail is None:
             return None
         name = (
