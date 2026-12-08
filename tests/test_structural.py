@@ -164,8 +164,49 @@ class TestPageListings:
         contents = "Poisonous Plants\t14-10\nDangers in Rivers\t11-8\nBasic Fire Principles\t7-1"
         assert is_structural_chunk(contents) is False
 
-    def test_running_header_ending_in_a_page_number_is_structural(self):
-        assert is_structural_chunk("Hydraulic Service Manual chapter 4 118") is True
+    def test_running_header_repeating_the_document_title_is_structural(self):
+        header = "Hydraulic Service Manual chapter 4 118"
+        assert is_structural_chunk(header, "Hydraulic Service Manual") is True
+        assert is_structural_chunk(header, "hydraulic-service-manual") is True
+
+    def test_one_line_ending_in_a_number_is_content_without_the_title(self):
+        header = "Hydraulic Service Manual chapter 4 118"
+        assert is_structural_chunk(header) is False
+        assert is_structural_chunk(header, "Garden Almanac") is False
+
+    def test_a_titled_line_with_a_leader_before_the_number_is_not_a_header(self):
+        line = "Hydraulic Service Manual ........ 118"
+        assert is_structural_chunk(line, "Hydraulic Service Manual") is False
+
+    def test_one_line_chunks_ending_in_a_digit_are_content(self):
+        assert is_structural_chunk("Meeting moved to room 204") is False
+        assert is_structural_chunk("return retries + 42") is False
+        assert is_structural_chunk("Meeting moved to room 204", "Team notes") is False
+
+    def test_csv_rows_ending_in_integers_are_content(self):
+        rows = "wrench,4,12\npliers,7,3\nhammer,2,19\nchisel,8,31"
+        assert is_structural_chunk(rows) is False
+
+    def test_csv_rows_with_a_header_line_are_content(self):
+        rows = "item,qty,bin\nwrench,4,12\npliers,7,13\nhammer,2,19\nchisel,8,31"
+        assert is_structural_chunk(rows) is False
+
+    def test_coordinates_are_content(self):
+        assert is_structural_chunk("51,0\n48,2\n40,74\n35,139") is False
+
+    def test_an_aligned_price_list_with_rising_numbers_is_content(self):
+        prices = "valve gasket\t12\nflange bolt\t18\npump seal\t45\nhose clamp\t90"
+        gaps = "valve gasket    12\nflange bolt    18\npump seal    45\nhose clamp    90"
+        assert is_structural_chunk(prices) is False
+        assert is_structural_chunk(gaps) is False
+
+    def test_page_lists_that_fall_are_not_an_index(self):
+        entries = "alpha, 9, 3\nbeta, 8, 2\ngamma, 7, 1\ndelta, 6, 5"
+        assert is_structural_chunk(entries) is False
+
+    def test_numbered_contents_in_a_gap_layout_is_structural(self):
+        contents = "1.1  Overview  7\n1.2  Methods  21\n2.1  Results  35"
+        assert is_structural_chunk(contents) is True
 
     def test_prose_that_ends_its_sentences_is_not_a_listing(self):
         text = (

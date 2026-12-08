@@ -96,7 +96,7 @@ def test_a_table_of_numbers_is_written_unmarked_and_keeps_its_rank(tmp_path: Pat
 def test_the_exact_probe_ranks_content_above_the_contents_that_matches_better_alone(
     store: Store,
 ) -> None:
-    with mock.patch.object(core, "_demoting_marked", side_effect=lambda _t, query: query):
+    with mock.patch.object(core, "_demoting_marked", side_effect=lambda query: query):
         assert _chunk_texts(store.bm25_probe(_QUERY))[0] == _TOC
     assert _chunk_texts(store.bm25_probe(_QUERY))[0] == _BODY
 
@@ -111,7 +111,7 @@ def test_the_hybrid_full_text_arm_ranks_content_above_the_contents(store: Store)
 def test_the_fuzzy_fallback_ranks_content_above_the_contents(store: Store) -> None:
     table = store.open_table(CHUNKS_TABLE)
     assert core._exact_rows(table, "gaskit", 5, None) == []
-    rows = core._lexical_rows(table, "gaskit", 5, None)
+    rows = core._lexical_rows(table, "gaskit", 5, None, demote=True)
     assert next(row["chunk"] for row in rows) == _GASKET_BODY
     assert _TOC in [row["chunk"] for row in rows]
 
@@ -119,7 +119,7 @@ def test_the_fuzzy_fallback_ranks_content_above_the_contents(store: Store) -> No
 def test_the_title_arm_search_goes_through_the_demoting_query(store: Store) -> None:
     table = store.open_table(CHUNKS_TABLE)
     with mock.patch.object(core, "_demoting_marked", wraps=core._demoting_marked) as demoting:
-        core._lexical_rows(table, "manual", 5, None, column=core._TITLE_COLUMN)
+        store._title_arm(table, "manual", 5, None, indices=table.list_indices())
     assert demoting.call_count == 1
 
 
@@ -170,12 +170,43 @@ def test_the_chunk_type_scope_holds_with_the_demotion(store: Store) -> None:
     assert [row.source for row in wiki] == ["wiki.md"]
 
 
-def test_a_table_without_a_mark_index_is_searched_undemoted(store: Store) -> None:
-    table = store.open_table(CHUNKS_TABLE)
-    query = core._match_clause(_QUERY, core._CHUNK_COLUMN)
-    with mock.patch.object(core, "_listed_indices", return_value=[]):
-        assert core._demoting_marked(table, query) is query
-    assert core._demoting_marked(table, query) is not query
+def test_a_store_that_knows_of_no_mark_index_searches_undemoted(store: Store) -> None:
+    store._mark_fts_ready = False
+    assert _chunk_texts(store.bm25_probe(_QUERY))[0] == _TOC
+
+
+def test_a_query_lists_no_indices_to_find_the_mark_index(store: Store) -> None:
+    with mock.patch.object(core, "_listed_indices", side_effect=AssertionError("listed")):
+        assert _chunk_texts(store.bm25_probe(_QUERY))[0] == _BODY
+        assert _chunk_texts(store._fts_arm(store.open_table(CHUNKS_TABLE), _QUERY, 5, None))[0] == (
+            _BODY
+        )
+
+
+def test_a_reopened_store_knows_of_the_mark_index_before_its_first_query(store: Store) -> None:
+    reopened = Store(store._config)
+    assert reopened._mark_fts_ready is False
+    reopened.ensure_fts_index()
+    assert reopened._mark_fts_ready is True
+    reopened.close()
+    assert reopened._mark_fts_ready is False
+
+
+def test_numeric_data_stays_content_and_keeps_its_rank(tmp_path: Path) -> None:
+    """A price list that is the only answer ranks above chunks that match fewer of its words."""
+    prices = "Item\tPrice\nvalve gasket\t12\nflange bolt\t18\npump seal\t45\nhose clamp\t90"
+    csv_rows = "item,qty,bin\nvalve gasket,4,12\nflange bolt,7,3\npump seal,2,19\nhose clamp,8,31"
+    one_line = "valve gasket price moved to room 204"
+    texts = [_TOC, _GASKET_BODY, _BODY, prices, csv_rows, one_line, *([_FILLER] * 3)]
+    store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb"}))
+    store.add_chunks([_record("manual.md", i, text) for i, text in enumerate(texts)])
+    store.ensure_fts_index()
+    rows = store.open_table(CHUNKS_TABLE).search().limit(None).to_list()
+    marks = {row["chunk"]: row[core._STRUCTURE_COLUMN] for row in rows}
+    assert marks[_TOC] == core._STRUCTURAL_MARK
+    assert [marks[text] for text in (prices, csv_rows, one_line)] == [None, None, None]
+    ranked = _chunk_texts(store.bm25_probe("valve gasket price", top_k=4))
+    assert set(ranked[:2]) == {one_line, prices}
 
 
 def _without_the_mark(store: Store) -> Store:
@@ -197,6 +228,26 @@ def test_a_table_built_before_the_mark_gets_the_column_and_the_marks(store: Stor
     assert _chunk_texts(older.bm25_probe(_QUERY))[0] == _BODY
 
 
+def test_the_backfill_writes_once_for_the_table_however_many_sources_hold_marks(
+    tmp_path: Path,
+) -> None:
+    store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb"}))
+    texts = [_TOC, _BODY]
+    store.add_chunks(
+        [_record(f"manual{n}.md", i, text) for n in range(4) for i, text in enumerate(texts)]
+    )
+    store.ensure_fts_index()
+    older = _without_the_mark(store)
+    table_type = type(older.open_table(CHUNKS_TABLE))
+    with mock.patch.object(table_type, "update", autospec=True, side_effect=table_type.update) as w:
+        older.ensure_fts_index()
+    assert w.call_count == 1
+    rows = older.open_table(CHUNKS_TABLE).search().limit(None).to_list()
+    marked = [row for row in rows if row[core._STRUCTURE_COLUMN]]
+    assert len({row[core._SOURCE_ID] for row in marked}) == 4
+    assert [row["chunk"] for row in marked] == [_TOC] * 4
+
+
 def test_a_failed_marking_leaves_the_rows_unmarked_and_searchable(
     store: Store, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -214,12 +265,14 @@ def test_a_failed_mark_index_leaves_marked_chunks_ranked_by_the_library(
 ) -> None:
     table = store.open_table(CHUNKS_TABLE)
     table.drop_index(f"{core._STRUCTURE_COLUMN}_idx")
+    store._mark_fts_ready = False
     with (
         mock.patch.object(core, "_mark_fts_config", side_effect=RuntimeError("boom")),
         store._write_lock(),
     ):
         store._ensure_mark_fts_unlocked(table)
     assert "Structure FTS index creation failed" in caplog.text
+    assert store._mark_fts_ready is False
     assert _chunk_texts(store.bm25_probe(_QUERY))[0] == _TOC
 
 
@@ -257,6 +310,17 @@ def test_a_repair_of_the_fts_registry_rebuilds_the_mark_index(store: Store) -> N
     assert core._STRUCTURE_COLUMN in columns
     assert store._fts_ready
     assert _chunk_texts(store.bm25_probe(_QUERY))[0] == _BODY
+
+
+def test_a_failed_rebuild_of_the_mark_index_stops_the_demotion(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    table = store.open_table(CHUNKS_TABLE)
+    assert store._mark_fts_ready
+    with mock.patch.object(core, "_mark_fts_config", side_effect=RuntimeError("boom")):
+        store._repair_fts_registry(table)
+    assert store._mark_fts_ready is False
+    assert "Could not rebuild the FTS index" in caplog.text
 
 
 def test_a_repair_of_a_table_without_the_mark_column_rebuilds_only_the_text_index(
