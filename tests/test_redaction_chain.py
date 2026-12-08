@@ -325,7 +325,7 @@ class _FailsOnDelete:
 
 
 def _unraisable_args_type() -> type[sys.UnraisableHookArgs]:
-    """The args type the interpreter passes to ``sys.unraisablehook``; ``sys`` does not export it."""
+    """The args type the interpreter passes to ``sys.unraisablehook``; ``sys`` hides it."""
     seen: list[sys.UnraisableHookArgs] = []
     previous = sys.unraisablehook
     sys.unraisablehook = seen.append
