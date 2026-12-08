@@ -174,7 +174,9 @@ def test_cli_keeps_the_last_poll_of_a_watch_that_never_shows_the_text(tmp_path: 
     result = cli.run(("-c", "import time; time.sleep(0.5)"), watch=watch)
     assert result.watched.strip() == "quiet"
     step = _cli_step(watch=watch)
-    assert cli_problems(step, result) == ["the watch command never showed 'lamp' while the command ran"]
+    assert cli_problems(step, result) == [
+        "the watch command never showed 'lamp' while the command ran"
+    ]
     assert cli_problems(step, CliResult(0, "", "", None, "a lamp")) == []
 
 
@@ -211,14 +213,18 @@ def test_a_scenario_for_the_m3_is_skipped_on_any_other_machine(
         run_scenario(scenario, Install(Target.SOURCE, Path(sys.executable)), tmp_path)
 
 
-def test_a_scenario_for_the_m3_runs_on_the_m3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_a_scenario_for_the_m3_runs_on_the_m3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     _on(monkeypatch, "macos", "arm64")
     step = Step(kind=StepKind.CLI, argv=("-c", "print('lamp')"), stdout_contains=("lamp",))
     scenario = replace(_scenario(step), host="macos-m3")
     run_scenario(scenario, Install(Target.SOURCE, Path(sys.executable)), tmp_path)
 
 
-def test_this_host_names_the_system_and_chip_of_a_host_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_this_host_names_the_system_and_chip_of_a_host_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(driver.sys, "platform", "darwin")
     monkeypatch.setattr(driver.platform, "machine", lambda: "arm64")
     assert this_host() == ("macos", "arm64")
