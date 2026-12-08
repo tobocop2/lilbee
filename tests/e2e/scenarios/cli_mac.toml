@@ -42,6 +42,12 @@ expect = { stdout_contains = ["Pulled mlx-community/Qwen3-0.6B-4bit#mlx"] }
 
 [[scenario.steps]]
 kind = "cli"
+argv = ["--json", "model", "list"]
+json = true
+expect = { json = [{ path = "models", op = "includes", value = { name = "mlx-community/Qwen3-0.6B-4bit#mlx", task = "chat" } }] }
+
+[[scenario.steps]]
+kind = "cli"
 argv = ["model", "use", "chat", "mlx-community/Qwen3-0.6B-4bit#mlx"]
 expect = { stdout_contains = ["chat model is now mlx-community/Qwen3-0.6B-4bit#mlx."] }
 
@@ -159,8 +165,9 @@ HOME = "{data}/home"
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["status", "--global"]
-expect = { stdout_contains = ["home/Library/Application Support/lilbee/documents", "home/Library/Application Support/lilbee/data"] }
+argv = ["--json", "status", "--global"]
+json = true
+expect = { json = [{ path = "config.documents_dir", op = "contains", value = "home/Library/Application Support/lilbee/documents" }, { path = "config.data_dir", op = "contains", value = "home/Library/Application Support/lilbee/data" }] }
 
 [[scenario.steps]]
 kind = "cli"
