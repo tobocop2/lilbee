@@ -384,22 +384,19 @@ def test_an_uncaught_provider_error_prints_no_secret(mode: str) -> None:
     assert "RuntimeError" in shown
 
 
-def test_the_hook_is_not_installed_over_a_hook_that_another_part_set(
+def test_a_hook_that_another_part_set_first_receives_the_hidden_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def other(*_args: object) -> None:
-        return None
+    seen: list[tuple[type[BaseException], BaseException]] = []
+
+    def other(kind: type[BaseException], exc: BaseException, _trace: object) -> None:
+        seen.append((kind, exc))
 
     monkeypatch.setattr(sys, "excepthook", other)
     install_redacting_excepthook()
-    assert sys.excepthook is other
-
-
-def test_the_hook_prints_a_line_when_the_traceback_cannot_be_formatted(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
-    install_redacting_excepthook()
-    with mock.patch("traceback.format_exception", side_effect=RuntimeError("no")):
-        sys.excepthook(ValueError, ValueError(_TEXT), None)
-    assert "ValueError" in capsys.readouterr().err
+    sys.excepthook(ValueError, ValueError(_TEXT), None)
+    [(kind, exc)] = seen
+    assert kind is ValueError
+    assert isinstance(exc, ValueError)
+    assert str(exc) == redact_output(_TEXT)
+    assert _SECRET not in str(exc)

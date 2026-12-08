@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 import threading
-import traceback
+from collections.abc import Callable
 from types import TracebackType
 from typing import Any
 
@@ -13,6 +13,8 @@ from lilbee.providers.fleet.redact import redact_output, text_only
 
 # What a record shows when its redaction itself fails: the stdlib reports a bad record the same way.
 _UNREADABLE = "[a log record that could not be redacted]"
+_ExceptHook = Callable[[type[BaseException], BaseException, TracebackType | None], object]
+_ThreadHook = Callable[[threading.ExceptHookArgs], object]
 
 
 def _redact_fields(record: logging.LogRecord) -> None:
@@ -67,42 +69,38 @@ def install_redacting_record_factory() -> None:
         logging.setLogRecordFactory(RedactingRecordFactory(current))
 
 
-def _uncaught_text(
-    exc_type: type[BaseException], exc: BaseException | None, trace: TracebackType | None
-) -> str:
-    """The traceback text of an uncaught exception and its chain, with the credentials hidden."""
-    try:
-        text = "".join(traceback.format_exception(exc_type, exc, trace))
-    except Exception:
-        text = f"{exc_type.__qualname__}: {_UNREADABLE}\n"
-    return redact_output(text)
+class RedactingExceptHook:
+    """Hands the wrapped ``sys.excepthook`` a text-only copy of the uncaught exception."""
+
+    def __init__(self, inner: _ExceptHook) -> None:
+        self._inner = inner
+
+    def __call__(
+        self, exc_type: type[BaseException], exc: BaseException, trace: TracebackType | None
+    ) -> None:
+        self._inner(exc_type, text_only(exc), trace)
 
 
-def _write_stderr(text: str) -> None:
-    """Write *text* to stderr; a process with no stderr shows nothing."""
-    if sys.stderr is not None:
-        sys.stderr.write(text)
+class RedactingThreadHook:
+    """Hands the wrapped ``threading.excepthook`` a text-only copy of the thread's exception."""
 
+    def __init__(self, inner: _ThreadHook) -> None:
+        self._inner = inner
 
-def _redacting_excepthook(
-    exc_type: type[BaseException], exc: BaseException, trace: TracebackType | None
-) -> None:
-    """Print an uncaught exception and its chain to stderr with the credentials hidden."""
-    _write_stderr(_uncaught_text(exc_type, exc, trace))
-
-
-def _redacting_thread_hook(args: threading.ExceptHookArgs) -> None:
-    """Print an exception that ended a thread, as the default thread hook does, redacted."""
-    if args.exc_type is SystemExit:
-        return
-    name = args.thread.name if args.thread is not None else str(threading.get_ident())
-    _write_stderr(f"Exception in thread {name}:\n")
-    _write_stderr(_uncaught_text(args.exc_type, args.exc_value, args.exc_traceback))
+    def __call__(self, args: threading.ExceptHookArgs) -> None:
+        clean = text_only(args.exc_value)
+        self._inner(
+            threading.ExceptHookArgs((args.exc_type, clean, args.exc_traceback, args.thread))
+        )
 
 
 def install_redacting_excepthook() -> None:
-    """Make an uncaught exception, in the main thread or another, print redacted. Idempotent."""
-    if sys.excepthook is sys.__excepthook__:
-        sys.excepthook = _redacting_excepthook
-    if threading.excepthook is threading.__excepthook__:
-        threading.excepthook = _redacting_thread_hook
+    """Wrap the present main-thread and thread hooks so each sees redacted text.
+
+    A hook installed before or after this one is wrapped or wraps it, so the order does not
+    matter. A hook that is already ours is not wrapped again.
+    """
+    if not isinstance(sys.excepthook, RedactingExceptHook):
+        sys.excepthook = RedactingExceptHook(sys.excepthook)
+    if not isinstance(threading.excepthook, RedactingThreadHook):
+        threading.excepthook = RedactingThreadHook(threading.excepthook)

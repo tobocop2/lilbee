@@ -14,11 +14,10 @@ from lilbee.cli import app
 from lilbee.cli.commands import serve_logging
 from lilbee.cli.log_redaction import (
     RedactingRecordFactory,
-    _redacting_excepthook,
     install_redacting_record_factory,
 )
 from lilbee.cli.log_routing import attach_rotating_file_handler, detach_rotating_file_handler
-from lilbee.providers.fleet.redact import UpstreamError
+from lilbee.providers.fleet.redact import UpstreamError, redact_output
 
 _SECRET = "9jYg7SjjPvttfbfMLZuPjI9R"
 _TEXT = f"GET http://admin:{_SECRET}@models.example.com:8080/v1/models failed"
@@ -150,9 +149,18 @@ def test_the_real_rotating_file_handler_writes_no_secret(
     assert "[redacted]" in written
     assert _SECRET not in written
 
+def _uncaught_stderr(capsys: pytest.CaptureFixture[str]) -> str:
+    """What the installed main-thread hook prints for an error that holds a credential."""
+    capsys.readouterr()
+    try:
+        raise RuntimeError(_TEXT)
+    except RuntimeError as exc:
+        sys.excepthook(RuntimeError, exc, exc.__traceback__)
+    return capsys.readouterr().err
+
 
 def test_serve_logging_installs_the_factory(
-    plain_factory: None, monkeypatch: pytest.MonkeyPatch
+    plain_factory: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     for name in ("setup_server_log_file", "_show_info_on_console", "enable_fault_log"):
         monkeypatch.setattr(serve_logging, name, lambda *args: None)
@@ -160,14 +168,18 @@ def test_serve_logging_installs_the_factory(
     monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
     serve_logging.setup_server_logging()
     assert isinstance(logging.getLogRecordFactory(), RedactingRecordFactory)
-    assert sys.excepthook is _redacting_excepthook
+    shown = _uncaught_stderr(capsys)
+    assert shown.splitlines()[-1] == f"RuntimeError: {redact_output(_TEXT)}"
+    assert _SECRET not in shown
 
 
 def test_the_cli_callback_installs_the_factory(
-    plain_factory: None, monkeypatch: pytest.MonkeyPatch
+    plain_factory: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
     result = CliRunner().invoke(app, ["--log-level=WARNING", "status"])
     assert result.exit_code == 0
     assert isinstance(logging.getLogRecordFactory(), RedactingRecordFactory)
-    assert sys.excepthook is _redacting_excepthook
+    shown = _uncaught_stderr(capsys)
+    assert shown.splitlines()[-1] == f"RuntimeError: {redact_output(_TEXT)}"
+    assert _SECRET not in shown

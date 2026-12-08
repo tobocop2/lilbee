@@ -16,8 +16,15 @@ import pytest
 
 from lilbee.cli import log_redaction
 from lilbee.cli.log_redaction import install_redacting_excepthook, install_redacting_record_factory
+from lilbee.data.store import install_lancedb_thread_error_suppressor
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.redact import REDACTED, UpstreamError, redact_output, text_only
+from lilbee.providers.fleet.redact import (
+    _MAX_CHAIN_DEPTH,
+    REDACTED,
+    UpstreamError,
+    redact_output,
+    text_only,
+)
 
 _SECRET = "9jYg7SjjPvttfbfMLZuPjI9R"
 _TEXT = f"GET http://admin:{_SECRET}@models.example.com:8080/v1/models failed"
@@ -154,6 +161,62 @@ def test_a_group_cut_by_the_depth_limit_keeps_its_class_name_and_hidden_text() -
     assert _SECRET not in str(clean)
 
 
+def test_the_cut_link_keeps_its_traceback_frames() -> None:
+    try:
+        raise ValueError("frames")
+    except ValueError as caught:
+        frames = caught.__traceback__
+    top = _chain(frozenset({_FIRST_CUT_LINK}))
+    link: BaseException | None = top
+    while link is not None:
+        link.with_traceback(frames)
+        link = link.__cause__
+    copy_link = text_only(top)
+    for _ in range(_LINKS - 1 - _FIRST_CUT_LINK):
+        assert copy_link is not None
+        copy_link = copy_link.__cause__
+    assert copy_link is not None
+    assert str(copy_link) == f"link {_FIRST_CUT_LINK} {redact_output(_TEXT)}"
+    assert copy_link.__cause__ is None
+    assert copy_link.__traceback__ is frames
+
+
+def test_one_exception_under_two_parents_becomes_one_copy() -> None:
+    shared = RuntimeError(_TEXT)
+    by_cause = ValueError("by cause")
+    by_cause.__cause__ = shared
+    by_context = KeyError("by context")
+    by_context.__context__ = shared
+    clean = text_only(ExceptionGroup("top", [by_cause, by_context, shared, shared]))
+    assert isinstance(clean, BaseExceptionGroup)
+    cause_parent, context_parent, first, second = clean.exceptions
+    assert first is not shared
+    assert cause_parent.__cause__ is first
+    assert context_parent.__context__ is first
+    assert second is first
+    assert str(first) == redact_output(_TEXT)
+    assert _SECRET not in "".join(traceback.format_exception(clean))
+
+
+def test_a_wide_group_under_the_depth_limit_keeps_every_member_whole() -> None:
+    members: list[Exception] = []
+    for index in range(_MAX_CHAIN_DEPTH + 6):
+        member = ValueError(f"member {index} {_TEXT}" if index == 0 else f"member {index}")
+        member.__cause__ = KeyError(f"cause {index}")
+        members.append(member)
+    clean = text_only(ExceptionGroup("wide", members))
+    assert isinstance(clean, BaseExceptionGroup)
+    causes = [str(member.__cause__) for member in clean.exceptions]
+    assert causes == [str(KeyError(f"cause {index}")) for index in range(len(members))]
+    assert _SECRET not in "".join(traceback.format_exception(clean))
+
+
+def test_a_clean_exception_with_a_clean_note_stays_itself() -> None:
+    plain = ValueError("plain")
+    plain.add_note("a plain note")
+    assert text_only(plain) is plain
+
+
 # -- what the copy keeps ------------------------------------------------------------------------
 
 
@@ -281,54 +344,121 @@ def default_hooks(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
 
 
-def _args(exc: BaseException, thread: threading.Thread | None) -> threading.ExceptHookArgs:
-    return threading.ExceptHookArgs((type(exc), exc, exc.__traceback__, thread))
+def _raised(exc: BaseException) -> BaseException:
+    """*exc* after it was raised and caught, so it carries a traceback with one frame."""
+    try:
+        raise exc
+    except BaseException as caught:
+        return caught
 
 
-def test_the_install_sets_the_thread_hook_once(default_hooks: None) -> None:
+def _args(exc: BaseException | None, thread: threading.Thread | None) -> threading.ExceptHookArgs:
+    kind = RuntimeError if exc is None else type(exc)
+    trace = None if exc is None else exc.__traceback__
+    return threading.ExceptHookArgs((kind, exc, trace, thread))
+
+
+def _assert_a_hidden_traceback(lines: list[str]) -> None:
+    """*lines* are a whole traceback of ``RuntimeError(_TEXT)`` with the credential hidden."""
+    assert lines[0] == "Traceback (most recent call last):"
+    assert lines[1].startswith(f'  File "{__file__}", line ')
+    assert lines[-1] == f"RuntimeError: {redact_output(_TEXT)}"
+    assert _SECRET not in "\n".join(lines)
+
+
+def test_the_install_wraps_each_hook_once(default_hooks: None) -> None:
     install_redacting_excepthook()
-    assert threading.excepthook is log_redaction._redacting_thread_hook
+    main_hook, thread_hook = sys.excepthook, threading.excepthook
+    assert isinstance(main_hook, log_redaction.RedactingExceptHook)
+    assert isinstance(thread_hook, log_redaction.RedactingThreadHook)
     install_redacting_excepthook()
-    assert threading.excepthook is log_redaction._redacting_thread_hook
+    assert sys.excepthook is main_hook
+    assert threading.excepthook is thread_hook
 
 
-def test_the_install_leaves_a_thread_hook_that_another_part_set(
-    default_hooks: None, monkeypatch: pytest.MonkeyPatch
+def test_the_main_hook_prints_the_whole_traceback_with_the_credential_hidden(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def other(_args: object) -> None:
-        return None
-
-    monkeypatch.setattr(threading, "excepthook", other)
     install_redacting_excepthook()
-    assert threading.excepthook is other
+    exc = _raised(RuntimeError(_TEXT))
+    sys.excepthook(RuntimeError, exc, exc.__traceback__)
+    _assert_a_hidden_traceback(capsys.readouterr().err.splitlines())
 
 
-def test_the_thread_hook_names_the_thread_and_hides_the_credential(
-    capsys: pytest.CaptureFixture[str],
+def test_the_thread_hook_prints_the_thread_and_the_whole_traceback_with_the_credential_hidden(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    thread = threading.Thread(name="loader-3")
-    log_redaction._redacting_thread_hook(_args(RuntimeError(_TEXT), thread))
+    install_redacting_excepthook()
+    threading.excepthook(_args(_raised(RuntimeError(_TEXT)), threading.Thread(name="loader-3")))
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == "Exception in thread loader-3:"
+    _assert_a_hidden_traceback(lines[1:])
+
+
+@pytest.mark.parametrize("store_first", [True, False], ids=["store-first", "ours-first"])
+def test_the_thread_hook_redacts_in_either_install_order_with_the_store_hook(
+    default_hooks: None, capsys: pytest.CaptureFixture[str], store_first: bool
+) -> None:
+    installs = [install_lancedb_thread_error_suppressor, install_redacting_excepthook]
+    for install in installs if store_first else installs[::-1]:
+        install()
+    threading.excepthook(_args(_raised(RuntimeError(_TEXT)), threading.Thread(name="worker-7")))
+    threading.excepthook(_args(_raised(RuntimeError(_TEXT)), threading.Thread(name="LanceDB-1")))
     shown = capsys.readouterr().err
-    assert shown.startswith("Exception in thread loader-3:\n")
-    assert _SECRET not in shown
-    assert "RuntimeError" in shown
+    assert "LanceDB-1" not in shown
+    lines = shown.splitlines()
+    assert lines[0] == "Exception in thread worker-7:"
+    _assert_a_hidden_traceback(lines[1:])
 
 
 def test_the_thread_hook_names_the_thread_id_when_the_thread_is_gone(
-    capsys: pytest.CaptureFixture[str],
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    log_redaction._redacting_thread_hook(_args(RuntimeError("plain"), None))
-    assert f"Exception in thread {threading.get_ident()}:" in capsys.readouterr().err
+    install_redacting_excepthook()
+    threading.excepthook(_args(_raised(RuntimeError(_TEXT)), None))
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == f"Exception in thread {threading.get_ident()}:"
+    _assert_a_hidden_traceback(lines[1:])
 
 
-def test_the_thread_hook_ignores_a_system_exit(capsys: pytest.CaptureFixture[str]) -> None:
-    log_redaction._redacting_thread_hook(_args(SystemExit(1), None))
+def test_the_thread_hook_passes_an_empty_exception_on(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_redacting_excepthook()
+    threading.excepthook(_args(None, threading.Thread(name="loader-3")))
+    assert capsys.readouterr().err.startswith("Exception in thread loader-3:\n")
+
+
+class _Unprintable(Exception):
+    def __str__(self) -> str:
+        raise ValueError(_TEXT)
+
+
+def test_the_thread_hook_prints_the_class_of_an_exception_whose_text_cannot_be_read(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_redacting_excepthook()
+    threading.excepthook(_args(_raised(_Unprintable()), threading.Thread(name="loader-3")))
+    shown = capsys.readouterr().err
+    last = shown.splitlines()[-1]
+    assert last == f"{__name__}._Unprintable: <exception str() failed>"
+    assert _SECRET not in shown
+
+
+def test_the_thread_hook_stays_silent_for_a_system_exit_that_holds_a_credential(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_redacting_excepthook()
+    threading.excepthook(_args(_raised(SystemExit(_TEXT)), threading.Thread(name="loader-3")))
     assert capsys.readouterr().err == ""
 
 
 def test_the_hooks_write_nothing_and_do_not_raise_when_there_is_no_stderr(
-    monkeypatch: pytest.MonkeyPatch,
+    default_hooks: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    install_redacting_excepthook()
     monkeypatch.setattr(sys, "stderr", None)
-    log_redaction._redacting_thread_hook(_args(RuntimeError(_TEXT), None))
-    log_redaction._redacting_excepthook(RuntimeError, RuntimeError(_TEXT), None)
+    exc = _raised(RuntimeError(_TEXT))
+    threading.excepthook(_args(exc, None))
+    sys.excepthook(RuntimeError, exc, exc.__traceback__)
+    assert sys.stderr is None

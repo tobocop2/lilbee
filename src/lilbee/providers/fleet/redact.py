@@ -6,6 +6,7 @@ import re
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import overload
 
 REDACTED = "[redacted]"
 
@@ -324,6 +325,18 @@ def _rebuild(exc: BaseException, walk: _Walk) -> BaseException:
     for note in notes:
         copy.add_note(note)
     return copy
+
+
+@overload
+def text_only(exc: BaseException) -> BaseException: ...
+
+
+@overload
+def text_only(exc: None) -> None: ...
+
+
+@overload
+def text_only(exc: BaseException | None) -> BaseException | None: ...
 
 
 def text_only(exc: BaseException | None) -> BaseException | None:
