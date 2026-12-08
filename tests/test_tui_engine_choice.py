@@ -1520,3 +1520,30 @@ async def test_the_picker_list_is_built_on_the_saved_engine() -> None:
         assert app.screen.query_one("#engine-picker-list", OptionList).highlighted == (
             _OPENVINO_ROW
         )
+
+
+async def test_the_picker_disables_a_row_that_is_not_installed_and_has_no_download() -> None:
+    from textual.compose import compose
+
+    no_build = engine_service.EngineOption(
+        "ik_llama.cpp", installed=False, route=engine_service.InstallRoute.NO_PACK
+    )
+    options = [
+        engine_service.EngineOption("auto"),
+        engine_service.EngineOption("llama.cpp"),
+        no_build,
+        engine_service.EngineOption("mistral.rs"),
+    ]
+    app = _BarApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        modal = EnginePickerModal("title", "subtitle", GGUF_REF, None, options)
+        await app.screen.mount_all(compose(modal))
+        await pilot.pause()
+        rows = app.screen.query_one("#engine-picker-list", OptionList)
+        states = {str(o.id): o.disabled for o in map(rows.get_option_at_index, range(4))}
+        assert states == {
+            "auto": False,
+            "llama.cpp": False,
+            "ik_llama.cpp": True,
+            "mistral.rs": False,
+        }
