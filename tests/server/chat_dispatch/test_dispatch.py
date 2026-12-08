@@ -1516,8 +1516,110 @@ class TestImageWire:
         assert wire[0]["tool_calls"][0]["id"] == "t1"
 
 
+def _tool_msg(tool_use_id: str, *content: Any) -> CanonicalMessage:
+    return CanonicalMessage(
+        role="tool", content=[ToolResultBlock(tool_use_id=tool_use_id, content=list(content))]
+    )
+
+
+class TestToolResultImageWire:
+    """Tool-result images ride in one labelled user message after the run of tool messages."""
+
+    def test_the_images_follow_the_last_tool_message_with_a_label_each_result(self) -> None:
+        messages = [
+            _tool_msg("t1", TextBlock(text="seen"), _PNG),
+            _tool_msg("t2", _PNG, _PNG),
+            CanonicalMessage(role="user", content=[TextBlock(text="and?")]),
+        ]
+        wire = _provider_messages(_req(messages=messages))
+        assert [m["role"] for m in wire] == ["tool", "tool", "user", "user"]
+        assert [m["content"] for m in wire[:2]] == ["seen", ""]
+        parts = wire[2]["content"]
+        assert [p["type"] for p in parts] == ["text", "image_url", "text", "image_url", "image_url"]
+        assert "t1" in parts[0]["text"]
+        assert "t2" in parts[2]["text"]
+        assert parts[1] == parts[3] == parts[4] == _PNG_PART
+        assert wire[3] == {"role": "user", "content": "and?"}
+
+    def test_images_keep_their_input_order_within_and_across_results(self) -> None:
+        jpeg = ImageBlock(media_type=ImageMediaType.JPEG, data="d29ybGQ=")
+        gif = ImageBlock(media_type=ImageMediaType.GIF, data="Zm9v")
+        messages = [_tool_msg("t1", _PNG, jpeg), _tool_msg("t2", gif, _PNG)]
+        parts = _provider_messages(_req(messages=messages))[2]["content"]
+        urls = [p["image_url"]["url"] for p in parts if p["type"] == "image_url"]
+        assert urls == [
+            "data:image/png;base64,aGVsbG8=",
+            "data:image/jpeg;base64,d29ybGQ=",
+            "data:image/gif;base64,Zm9v",
+            "data:image/png;base64,aGVsbG8=",
+        ]
+        assert [p["type"] for p in parts] == ["text", "image_url", "image_url"] * 2
+        assert "t1" in parts[0]["text"]
+        assert "t2" in parts[3]["text"]
+
+    def test_a_run_of_tool_results_ending_the_request_still_gets_its_image_message(self) -> None:
+        wire = _provider_messages(_req(messages=[_tool_msg("t1", _PNG)]))
+        assert [m["role"] for m in wire] == ["tool", "user"]
+        assert wire[1]["content"][1] == _PNG_PART
+
+    def test_a_result_without_images_adds_no_message_and_no_label(self) -> None:
+        messages = [_tool_msg("t1", TextBlock(text="a")), _tool_msg("t2", _PNG)]
+        wire = _provider_messages(_req(messages=messages))
+        assert [m["role"] for m in wire] == ["tool", "tool", "user"]
+        assert "t1" not in json.dumps(wire[2])
+
+    def test_two_runs_of_tool_results_each_get_their_own_message(self) -> None:
+        assistant = CanonicalMessage(role="assistant", content=[TextBlock(text="next")])
+        messages = [_tool_msg("t1", _PNG), assistant, _tool_msg("t2", _PNG)]
+        wire = _provider_messages(_req(messages=messages))
+        assert [m["role"] for m in wire] == ["tool", "user", "assistant", "tool", "user"]
+        assert "t1" in wire[1]["content"][0]["text"]
+        assert "t2" in wire[4]["content"][0]["text"]
+
+
+class TestToolResultImageAdmission:
+    def test_a_text_model_loses_the_tool_result_images_and_counts_them(
+        self, services_with_model
+    ) -> None:
+        req = _req(messages=[_tool_msg("t1", TextBlock(text="seen"), _PNG, _PNG)])
+        admitted = admit_images(req, "vendor/model::Q4")
+        assert admitted.dropped_images == 2
+        assert [m["role"] for m in _provider_messages(admitted)] == ["tool"]
+
+    def test_a_vision_model_keeps_the_tool_result_images(self, services_with_model) -> None:
+        services_with_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        req = _req(messages=[_tool_msg("t1", _PNG)])
+        assert admit_images(req, "vendor/model::Q4") is req
+
+    def test_a_text_model_refuses_a_request_of_only_a_tool_result_image(
+        self, services_with_model
+    ) -> None:
+        from lilbee.providers.base import ProviderError
+
+        with pytest.raises(ProviderError, match="holds only image content"):
+            admit_images(_req(messages=[_tool_msg("t1", _PNG)]), "vendor/model::Q4")
+
+
 class TestImageTokenEstimate:
     """An image costs a fixed estimate; its bytes never reach the count."""
+
+    def test_a_tool_result_image_adds_the_fixed_cost_and_is_an_estimate(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.count_chat_prompt_tokens.return_value = 100
+        req = _req(messages=[_tool_msg("t1", TextBlock(text="x"), _PNG, _PNG)])
+        count = count_request_tokens(req, canonical_model="vendor/model::Q4")
+        assert count == PromptTokenCount(
+            tokens=100 + 2 * IMAGE_TOKEN_ESTIMATE, accuracy=TokenCountAccuracy.ESTIMATED
+        )
+
+    def test_the_fallback_estimate_charges_a_tool_result_image(self, services_with_model) -> None:
+        services_with_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError
+        plain = _req(messages=[_tool_msg("t1", TextBlock(text="x"))])
+        pictured = _req(messages=[_tool_msg("t1", TextBlock(text="x"), _PNG)])
+        base = count_request_tokens(plain, canonical_model="vendor/model::Q4").tokens
+        got = count_request_tokens(pictured, canonical_model="vendor/model::Q4").tokens
+        assert got - base >= IMAGE_TOKEN_ESTIMATE
 
     def _estimate(self, services_with_model, *images: ImageBlock) -> int:
         services_with_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError

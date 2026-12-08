@@ -17,8 +17,7 @@ from lilbee.cli.tui.engine_install_flow import choose_for_model
 from lilbee.cli.tui.engine_mark import engine_mark
 from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
 from lilbee.cli.tui.screens.engine_picker import (
-    EnginePickerModal,
-    engine_picker_open,
+    open_engine_picker,
     option_detail,
 )
 from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
@@ -129,21 +128,17 @@ class ModelInfoModal(Dialog[None]):
 
     def action_pick_engine(self) -> None:
         """Open the engine picker for this model."""
-        if engine_picker_open(self.app):
-            return
         ref = self._row.ref
-        options = engine_service.engine_options(ref)
-        if len(options) <= 1:
-            self.notify(msg.MODEL_INFO_NO_ENGINE_CHOICE, severity="warning")
-            return
-        modal = EnginePickerModal(
-            msg.MODEL_INFO_PICKER_TITLE,
-            ref,
-            ref,
-            _current_engine(ref),
-            options,
+        open_engine_picker(
+            self.app,
+            title=msg.MODEL_INFO_PICKER_TITLE,
+            subtitle=ref,
+            model=ref,
+            current=_current_engine(ref),
+            options=engine_service.engine_options(ref),
+            picked=self._on_engine_picked,
+            notice=msg.MODEL_INFO_NO_ENGINE_CHOICE,
         )
-        self.app.push_screen(modal, self._on_engine_picked)
 
     def _on_engine_picked(self, option: engine_service.EngineOption | None) -> None:
         if option is None:

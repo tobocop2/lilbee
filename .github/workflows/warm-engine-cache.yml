@@ -27,3 +27,23 @@ jobs:
       required: true
       mirror: true
     secrets: inherit
+
+  # A separate step after the publish, never inside a fetch. It lists what the
+  # mirror would lose and deletes nothing: the script deletes only under
+  # --delete, which this workflow does not pass.
+  prune-list:
+    needs: warm
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: List the mirror assets that no supported ref asks for
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/wheel-build/prune_mirror.sh

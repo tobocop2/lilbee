@@ -9,9 +9,16 @@ setup() {
   touch "${FIXTURE}/models/Qwen3-0.6B-Q8_0.gguf" \
         "${FIXTURE}/models/nomic-embed-text-v1.5.Q4_K_M.gguf"
   cp "${BATS_TEST_DIRNAME}/stubs/lilbee-smoke" "${FIXTURE}/bin/lilbee"
-  chmod +x "${FIXTURE}/bin/lilbee"
+  cp "${BATS_TEST_DIRNAME}/stubs/curl-smoke" "${FIXTURE}/bin/curl"
+  cp "${BATS_TEST_DIRNAME}/stubs/sleep" "${FIXTURE}/bin/sleep"
+  cp "${BATS_TEST_DIRNAME}/stubs/timeout-smoke" "${FIXTURE}/bin/timeout"
+  chmod +x "${FIXTURE}/bin/lilbee" "${FIXTURE}/bin/curl" "${FIXTURE}/bin/sleep" "${FIXTURE}/bin/timeout"
   CALLS="${FIXTURE}/calls"
+  CURL_CALLS="${FIXTURE}/curl-calls"
+  SLEEPS="${FIXTURE}/sleeps"
   : > "${CALLS}"
+  : > "${CURL_CALLS}"
+  : > "${SLEEPS}"
 }
 
 smoke() {
@@ -19,6 +26,8 @@ smoke() {
   SMOKE_CALLS="${CALLS}" SMOKE_CRAWL_INDEXED="${SMOKE_CRAWL_INDEXED:-1}" \
   SMOKE_FAIL_LEG="${SMOKE_FAIL_LEG:-}" SMOKE_BROWSER_INDEXED="${SMOKE_BROWSER_INDEXED:-1}" \
   SMOKE_NO_BROWSER="${SMOKE_NO_BROWSER:-0}" SMOKE_BROWSER_URL_ONLY="${SMOKE_BROWSER_URL_ONLY:-0}" \
+  SMOKE_CURL_CALLS="${CURL_CALLS}" SMOKE_RESOLVE_FAILS="${SMOKE_RESOLVE_FAILS:-0}" \
+  SMOKE_CURL_EXIT="${SMOKE_CURL_EXIT:-}" SLEEP_LOG="${SLEEPS}" \
   SKIP_CRAWL="${SKIP_CRAWL:-0}" PATH="${FIXTURE}/bin:${PATH}" \
   bash "${SCRIPT}"
 }
@@ -186,4 +195,105 @@ none_left_with() {
   [[ "$(cat "${CALLS}")" != *"add https://example.com"* ]]
   [ "$(grep -c 'render=browser' "${CALLS}")" -eq 0 ]
   [[ "$output" == *"(extras and crawl skipped)"* ]]
+}
+
+# Total seconds the script asked sleep for.
+slept() {
+  awk '{ total += $1 } END { print total + 0 }' "${SLEEPS}"
+}
+
+@test "a host name that never resolves skips both crawl legs with a warning" {
+  SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::"*"example.com"* ]]
+  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, crawl skipped: example.com did not resolve"* ]]
+  [[ "$output" != *"browser crawl"* ]]
+  [[ "$(cat "${CALLS}")" != *"add https://"* ]]
+}
+
+@test "a host name that never resolves still runs extras, ingest, search and ask" {
+  SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [[ "$(cat "${CALLS}")" == *"self-check-extras"* ]]
+  [[ "$(cat "${CALLS}")" == *"search blue quartz resonator"* ]]
+  [[ "$(cat "${CALLS}")" == *"ask What frequency"* ]]
+}
+
+@test "the name probe retries at least three times within 300 seconds" {
+  SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${CURL_CALLS}")" -ge 3 ]
+  [ "$(slept)" -lt 300 ]
+}
+
+@test "every name probe call limits its own run time to 30 seconds or less" {
+  SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [ -s "${CURL_CALLS}" ]
+  while read -r line; do
+    [[ "${line}" =~ --max-time\ ([0-9]+) ]]
+    [ "${BASH_REMATCH[1]}" -le 30 ]
+  done < "${CURL_CALLS}"
+}
+
+@test "the name probe waits longer after each failed attempt" {
+  SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${SLEEPS}")" -ge 2 ]
+  [ "$(slept)" -gt 0 ]
+  prev=0
+  while read -r secs; do
+    [ "${secs}" -gt "${prev}" ]
+    prev="${secs}"
+  done < "${SLEEPS}"
+}
+
+@test "a curl exit other than could-not-resolve counts as a name that resolved" {
+  for code in 7 28; do
+    : > "${CALLS}"; : > "${CURL_CALLS}"
+    SMOKE_CURL_EXIT="${code}" run smoke
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "${CURL_CALLS}")" -eq 1 ]
+    [[ "$(cat "${CALLS}")" == *"add https://example.com [render=browser]"* ]]
+    [[ "$output" != *"::warning::"* ]]
+  done
+}
+
+@test "a host name that resolves on a retry runs both crawl legs" {
+  SMOKE_RESOLVE_FAILS=2 run smoke
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${CURL_CALLS}")" -eq 3 ]
+  [[ "$(cat "${CALLS}")" == *"add https://example.com [render=]"* ]]
+  [[ "$(cat "${CALLS}")" == *"add https://example.com [render=browser]"* ]]
+  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, browser crawl"* ]]
+  [[ "$output" != *"::warning::"* ]]
+}
+
+@test "a host name that resolves on the first try is probed once" {
+  run smoke
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${CURL_CALLS}")" -eq 1 ]
+  [ -z "$(cat "${SLEEPS}")" ]
+}
+
+@test "a crawl that fails after the name resolved still fails the gate" {
+  SMOKE_FAIL_LEG=crawl SMOKE_RESOLVE_FAILS=1 run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: crawl search exited 3"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "a probe tool that cannot run fails the gate instead of skipping" {
+  SMOKE_CURL_EXIT=127 run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: the name probe could not run curl"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "SKIP_CRAWL runs no name probe" {
+  SKIP_CRAWL=1 SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [ ! -s "${CURL_CALLS}" ]
+  [[ "$output" == *"ask (extras and crawl skipped)"* ]]
+  [[ "$output" != *"::warning::"* ]]
 }

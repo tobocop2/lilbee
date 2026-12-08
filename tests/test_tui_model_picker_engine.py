@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 from unittest import mock
 
 import pytest
-from textual.widgets import Checkbox, DataTable, Input, OptionList, TabbedContent
+from textual.widgets import Checkbox, DataTable, Input, OptionList, Static, TabbedContent
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineRow, EngineState
@@ -423,7 +423,7 @@ async def test_e_on_the_list_is_a_letter_of_the_search_after_the_user_started_ty
         assert isinstance(app.screen, ModelPickerModal)
 
 
-async def test_e_with_the_saved_engine_picked_again_writes_nothing() -> None:
+async def test_e_with_the_saved_engine_picked_again_takes_the_normal_save_path() -> None:
     cfg.engine_choices = json.dumps({GGUF_REF: "openvino"})
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
@@ -433,21 +433,44 @@ async def test_e_with_the_saved_engine_picked_again_writes_nothing() -> None:
         with mock.patch("lilbee.cli.tui.screens.model_picker.choose_for_model") as save:
             await pilot.press("enter")
             await _back_on_list(app, pilot)
-        save.assert_not_called()
-        assert _stored() == {GGUF_REF: "openvino"}
-        assert not _toasts()
+        save.assert_called_once()
+        assert save.call_args.args[1] == GGUF_REF
+        assert save.call_args.args[2].name == "openvino"
 
 
-async def test_e_says_so_when_one_engine_loads_the_model_or_no_model_is_highlighted() -> None:
+async def test_e_opens_the_picker_with_the_model_label_and_marks_the_saved_engine() -> None:
+    cfg.engine_choices = json.dumps({GGUF_REF: "openvino"})
+    app = _PickerApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _open(app, pilot)
+        await pilot.press("ctrl+l")
+        step = await _engine_step(app, pilot)
+        assert await wait_until(pilot, lambda: bool(step.query("#engine-picker-model")))
+        subtitle = step.query_one("#engine-picker-model", Static)
+        assert str(subtitle.content) == "Gemma"
+        options = step.query_one(OptionList)
+        labels = {
+            str(options.get_option_at_index(i).id): str(options.get_option_at_index(i).prompt)
+            for i in range(options.option_count)
+        }
+        assert "(now)" in labels["openvino"]
+        assert "(now)" not in labels["llama.cpp"]
+
+
+async def test_e_saves_the_one_engine_that_loads_the_model() -> None:
     _PickerApp.options = [ModelOption("Gemma", MLX_REF)]
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         modal = await _open(app, pilot)
         await pilot.press("ctrl+l")
-        assert await wait_until(pilot, lambda: msg.MODEL_INFO_NO_ENGINE_CHOICE in _toasts())
+        assert await wait_until(
+            pilot, lambda: any(t.endswith("uses engine mlx.") for t in _toasts())
+        )
         assert isinstance(app.screen, ModelPickerModal)
+        assert msg.MODEL_INFO_NO_ENGINE_CHOICE not in _toasts()
         modal.query_one("#picker-list", ModelList).highlighted = None
         await pilot.press("ctrl+l")
+        assert await wait_until(pilot, lambda: msg.MODEL_INFO_NO_ENGINE_CHOICE in _toasts())
         assert not isinstance(app.screen, EnginePickerModal)
 
 
