@@ -30,7 +30,7 @@ def _load() -> ModuleType:
 bpi = _load()
 
 _TEI = "lilbee_engine_tei-1.9.4-1.cpu-py3-none-manylinux_2_34_x86_64.whl"
-_IK = "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-1.cpu-py3-none-manylinux_2_34_x86_64.whl"
+_IK = "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-1.cpu-py3-none-manylinux_2_34_x86_64.whl"
 _SHA_A = "a" * 64
 _SHA_B = "b" * 64
 _BASE = "https://github.com/tobocop2/lilbee/releases/download"
