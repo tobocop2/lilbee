@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from lilbee.cli.launchers.probes.hermes_probe import HTTP_MCP, MCP_REQUIREMENTS
+from lilbee.providers.fleet.redact import redact_output
 
 # The probe module runs in hermes's interpreter; a missing Streamable-HTTP MCP
 # client is what produces "MCP Servers (0) connected". Its folder holds no other
@@ -131,7 +132,7 @@ def ensure_hermes_http_mcp(
             check=False,
         )
     except OSError as exc:
-        echo(f"Could not run hermes's pip to install the mcp extra: {exc}")
+        echo(f"Could not run hermes's pip to install the mcp extra: {redact_output(str(exc))}")
         echo(MCP_EXTRA_HINT)
         return False
     if has_http_mcp(interpreter):

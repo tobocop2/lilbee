@@ -263,6 +263,19 @@ def _serve_never_ends_the_test_process(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _record_factory_stays_in_the_test():
+    """Put the log record factory and the excepthook back after a test that installed ours."""
+    import logging
+    import sys
+
+    factory = logging.getLogRecordFactory()
+    hook = sys.excepthook
+    yield
+    logging.setLogRecordFactory(factory)
+    sys.excepthook = hook
+
+
+@pytest.fixture(autouse=True)
 def _collector_settings_stay_in_the_test():
     """Put the collector thresholds back after a run of the startup gate's boot worker."""
     thresholds = gc.get_threshold()

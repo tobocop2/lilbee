@@ -19,7 +19,7 @@ from lilbee.app.placement import (
 )
 from lilbee.cli import theme
 from lilbee.cli.app import apply_overrides, console, data_dir_option, global_option
-from lilbee.cli.helpers import json_output
+from lilbee.cli.helpers import json_output, print_error_text
 from lilbee.cli.tui.messages import backend_line
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.groups import swap_summary
@@ -65,7 +65,7 @@ def _guard(action: Callable[[], PlacementView]) -> None:
         if cfg.json_mode:
             json_output({"error": str(exc)})
         else:
-            console.print(Text(str(exc), style=theme.ERROR), soft_wrap=True)
+            print_error_text(console, exc)
         raise typer.Exit(code=1) from exc
     if cfg.json_mode:
         # The same canonical shape the HTTP and MCP surfaces return.

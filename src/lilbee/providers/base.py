@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.vectors import Vector
+from lilbee.providers.fleet.redact import RedactedError, redact_output, text_only
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -196,11 +197,20 @@ class ProviderErrorKind(StrEnum):
     UNKNOWN = "unknown"
 
 
-class ProviderError(Exception):
+# The C-level slots behind ``__cause__`` and ``__context__``; ``raise from`` writes them directly.
+_RAW_CAUSE: Any = BaseException.__dict__["__cause__"]
+_RAW_CONTEXT: Any = BaseException.__dict__["__context__"]
+# The instance-dict keys under which a provider error keeps the copies of its cause and context.
+_COPY_SLOTS = frozenset({"_cause_copy", "_context_copy"})
+
+
+class ProviderError(RedactedError):
     """Raised when an LLM provider operation fails.
 
     ``kind`` is the provider-agnostic category; backends that can't classify a
-    failure leave it ``UNKNOWN``.
+    failure leave it ``UNKNOWN``. The message is redacted when the error is built.
+    ``__cause__`` and ``__context__`` read as text-only copies of an upstream exception
+    that holds a credential, so no traceback or log of this error shows one.
     """
 
     def __init__(
@@ -210,7 +220,39 @@ class ProviderError(Exception):
         kind: ProviderErrorKind = ProviderErrorKind.UNKNOWN,
     ) -> None:
         self.kind = kind
-        super().__init__(message)
+        super().__init__(redact_output(message))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Pickle and copy the error without the cached copies of its cause and context."""
+        state = {k: v for k, v in self.__dict__.items() if k not in _COPY_SLOTS}
+        return (type(self), self.args, state) if state else (type(self), self.args)
+
+    def _copy_of(self, raw: BaseException | None, slot: str) -> BaseException | None:
+        """The text-only copy of *raw*, made once and kept under *slot*."""
+        if raw is None:
+            return None
+        cached = self.__dict__.get(slot)
+        if cached is None or cached[0] is not raw:
+            cached = (raw, text_only(raw))
+            self.__dict__[slot] = cached
+        copy: BaseException | None = cached[1]
+        return copy
+
+    @property  # type: ignore[override]
+    def __cause__(self) -> BaseException | None:
+        return self._copy_of(_RAW_CAUSE.__get__(self), "_cause_copy")
+
+    @__cause__.setter
+    def __cause__(self, value: BaseException | None) -> None:
+        _RAW_CAUSE.__set__(self, value)
+
+    @property  # type: ignore[override]
+    def __context__(self) -> BaseException | None:
+        return self._copy_of(_RAW_CONTEXT.__get__(self), "_context_copy")
+
+    @__context__.setter
+    def __context__(self, value: BaseException | None) -> None:
+        _RAW_CONTEXT.__set__(self, value)
 
     @property
     def repeats_on_retry(self) -> bool:
