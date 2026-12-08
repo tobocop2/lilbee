@@ -24,10 +24,10 @@ from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from lilbee.catalog.download import (
-    OFFLINE_SWITCH,
     OfflineDownloadError,
     RetryCallback,
     download_url,
+    offline_switches_set,
     pack_shortfall,
 )
 from lilbee.catalog.download_progress import ProgressCallback
@@ -244,10 +244,13 @@ def missing_pack_text(subject: str, pack: Path, cause: BaseException) -> str:
     """
     copy = f"{pack.name} into {pack.parent} and run the install again."
     if isinstance(cause, OfflineDownloadError):
+        switches = offline_switches_set()
+        names = " and ".join(switches)
+        state, action = ("is set", names) if len(switches) == 1 else ("are set", "both")
         return (
             f"{subject} is not installed and cannot be downloaded, because offline mode "
-            f"is on ({OFFLINE_SWITCH} is set). Unset {OFFLINE_SWITCH} and run the install "
-            f"again. Or copy {copy}"
+            f"is on ({names} {state}). Unset {action} and run the install again. "
+            f"Or copy {copy}"
         )
     return f"{subject} is not installed and cannot be downloaded. Copy {copy}"
 

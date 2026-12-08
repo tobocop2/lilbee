@@ -288,8 +288,18 @@ class OfflineDownloadError(RuntimeError):
     """The hub's offline switch refused a download before any request was sent."""
 
 
-OFFLINE_SWITCH = "HF_HUB_OFFLINE"
-"""The environment variable that turns the hub's offline mode on."""
+OFFLINE_SWITCHES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+"""The environment variables that turn the hub's offline mode on, in the order the hub reads them."""
+
+_SWITCH_ON_VALUES = frozenset({"1", "ON", "YES", "TRUE"})
+
+
+def offline_switches_set() -> tuple[str, ...]:
+    """The offline variables that are on now, or the first one when a test sets the hub flag."""
+    on = tuple(
+        name for name in OFFLINE_SWITCHES if os.environ.get(name, "").upper() in _SWITCH_ON_VALUES
+    )
+    return on or OFFLINE_SWITCHES[:1]
 
 
 def refused_by_offline_mode(refusal: BaseException) -> bool:

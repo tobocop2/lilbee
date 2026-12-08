@@ -967,6 +967,9 @@ class TestResolve:
     def test_a_refusal_that_offline_mode_causes_names_it_and_drops_the_install_command(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+
         def switched_off(*_a: object, **_k: object) -> Path:
             raise OfflineDownloadError("Downloads are switched off")
 
@@ -985,6 +988,9 @@ class TestResolve:
     def test_the_explicit_install_gives_the_same_offline_text(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+
         def switched_off(*_a: object, **_k: object) -> Path:
             raise OfflineDownloadError("Downloads are switched off")
 

@@ -187,6 +187,8 @@ def test_a_lazy_install_that_offline_mode_refuses_names_it_and_drops_the_install
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     publish(monkeypatch, make_pack(tmp_path / "w.whl"))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
 
     def switched_off(*_args: object, **_kwargs: object) -> Path:
         raise OfflineDownloadError("Downloads are switched off")
