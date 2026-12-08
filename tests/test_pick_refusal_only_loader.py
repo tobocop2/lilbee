@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
 from lilbee.app import engine_choice
+from lilbee.app import settings as appset
+from lilbee.cli.tui.app import LilbeeApp
 from lilbee.app.engine_choice import pick_refusal
 from lilbee.catalog import runnable
 from lilbee.core.config import cfg
@@ -92,3 +98,32 @@ def test_a_field_that_is_no_role_and_a_blank_ref_are_never_refused(
     _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
     assert pick_refusal("chunk_size", OPENVINO_REF, cfg) is None
     assert pick_refusal("chat_model", "", cfg) is None
+
+
+def test_the_settings_update_refuses_the_pick_and_keeps_the_role(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    monkeypatch.setattr(cfg, "data_root", tmp_path)
+    before = cfg.chat_model
+    with pytest.raises(ValueError, match="Run lilbee engine prefer ovms"):
+        appset.apply_settings_update({"chat_model": OPENVINO_REF})
+    assert cfg.chat_model == before
+    assert not (tmp_path / "config.toml").exists()
+
+
+def test_the_tui_toasts_the_refusal_and_keeps_the_role(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    monkeypatch.setattr(cfg, "data_root", tmp_path)
+    toasts: list[str] = []
+    host = SimpleNamespace(
+        _reject_if_downloading=lambda value: False,
+        notify=lambda message, severity: toasts.append(message),
+    )
+    set_active_model: Any = LilbeeApp.set_active_model
+    before = cfg.chat_model
+    assert set_active_model(host, "chat_model", OPENVINO_REF) is None
+    assert "Run lilbee engine prefer ovms" in toasts[0]
+    assert cfg.chat_model == before
