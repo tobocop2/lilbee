@@ -17,10 +17,15 @@ from lilbee.app.services import (
 )
 from lilbee.app.version import get_version
 from lilbee.cli.helpers import json_output as json_out
+from lilbee.cli.log_redaction import (
+    install_redacting_excepthook,
+    install_redacting_record_factory,
+)
 from lilbee.cli.upgrade_line import UpgradeLine
 from lilbee.core.config import RefusedVariableError, cfg, refuse_environment
 from lilbee.core.config.model import export_download_environment
 from lilbee.core.settings import overlay_persisted_settings
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.runtime.console import PlainConsole
 from lilbee.runtime.onefile_cache import cleanup_stale_onefile_caches
 
@@ -193,7 +198,7 @@ def _refuse_environment(json_output: bool) -> None:
         if json_output:
             json_out({"error": str(exc)})
         else:
-            typer.echo(f"Error: {exc}", err=True)
+            typer.echo(f"Error: {redact_output(str(exc))}", err=True)
         raise SystemExit(1) from None
 
 
@@ -248,6 +253,8 @@ def _default(
         "ERROR": logging.ERROR,
     }
     level = _log_levels.get(level_str, logging.WARNING)
+    install_redacting_record_factory()
+    install_redacting_excepthook()
     logging.basicConfig(
         level=level, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr
     )

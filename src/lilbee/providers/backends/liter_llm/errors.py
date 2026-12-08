@@ -293,8 +293,5 @@ def _provider_error(
     if unreadable is not None:
         return ProviderError(unreadable, kind=kind)
     template = _TYPE_MESSAGES.get(type(exc).__name__) or _KIND_MESSAGES.get(kind)
-    if template is not None:
-        message = template.format(model=model)
-    else:
-        message = f"{fallback}: {redact_output(str(exc))}"
+    message = template.format(model=model) if template is not None else f"{fallback}: {exc}"
     return ProviderError(message, kind=kind)

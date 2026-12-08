@@ -26,6 +26,7 @@ from lilbee.cli import theme
 from lilbee.cli.app import apply_overrides, console, data_dir_option, global_option
 from lilbee.cli.helpers import json_output
 from lilbee.core.config import cfg
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import RerankWire
 from lilbee.server.models import PresetListResponse, PresetRemovedResponse, PresetResponse
@@ -58,7 +59,7 @@ def _guard(action: Callable[[], _T]) -> _T:
     try:
         return action()
     except (ValueError, OSError) as exc:
-        text = failure_text(exc)
+        text = redact_output(failure_text(exc))
         if cfg.json_mode:
             json_output({"error": text})
         else:

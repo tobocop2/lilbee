@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from lilbee.providers.fleet.redact import redact_output
+from lilbee.providers.fleet.redact import REDACTED, SHAPES, redact_output
 
 _HEX40 = "0123456789abcdef0123456789abcdef01234567"
 
@@ -61,3 +63,168 @@ def test_a_url_password_with_an_at_sign_keeps_the_host() -> None:
 )
 def test_ordinary_diagnostic_text_is_unchanged(text: str) -> None:
     assert redact_output(text) == text
+
+
+_SHAPE_SAMPLES: list[tuple[str, str, str]] = [
+    (
+        "pem-private-key",
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq9w0B\n-----END PRIVATE KEY-----",
+        "MIIEvQIBADANBgkq9w0B",
+    ),
+    ("bearer", "Authorization: Bearer abc123def456", "abc123def456"),
+    ("basic", "Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", "dXNlcjpwYXNzd29yZDEyMw"),
+    ("authorization-scheme", "Authorization: Token s3cr3tvalue9876", "s3cr3tvalue9876"),
+    ("cookie", '{"Cookie": "session=abcd1234efgh"}', "abcd1234efgh"),
+    ("hf-token", "using hf_AbCdEf123456", "AbCdEf123456"),
+    ("github-token", "ghp_a1a1a1a1a1a1a1a1a1a1a1", "a1a1a1a1a1a1a1a1a1a1a1"),
+    ("openai-key", "key sk-abcdefghij0123456789", "abcdefghij0123456789"),
+    ("aws-key-id", "id AKIAABCDEFGHIJKLMNOP", "AKIAABCDEFGHIJKLMNOP"),
+    ("slack-token", "xoxb-1234567890-abcdefghijk", "abcdefghijk"),
+    ("jwt", "jwt eyJhbGciOi.eyJzdWIiOi.sigpart12", "sigpart12"),
+    ("url-password", "GET https://user:hunter2pass@host.example/m", "hunter2pass"),
+    ("query-named-secret", "GET /v1/models?key=AIzaSyD4mple9876", "AIzaSyD4mple9876"),
+    ("query-sensitive-name", "GET /o?X-Goog-Signature=0f1e2d3c4b5a6978", "0f1e2d3c4b5a6978"),
+    ("named-secret", "password=hunter2", "hunter2"),
+    (
+        "sensitive-name-with-credential",
+        "X-Session-Id: 9f8e7d6c5b4a39281706",
+        "9f8e7d6c5b4a39281706",
+    ),
+    ("hex40", f"leaked {_HEX40} here", _HEX40),
+]
+
+
+def test_every_shape_has_a_sample_row() -> None:
+    names = [shape.name for shape in SHAPES]
+    sampled = {name for name, _text, _secret in _SHAPE_SAMPLES}
+    assert names
+    assert len(names) == len(set(names))
+    assert sampled == set(names)
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "secret"), [pytest.param(*row, id=row[0]) for row in _SHAPE_SAMPLES]
+)
+def test_each_shape_hides_its_sample(name: str, text: str, secret: str) -> None:
+    shape = next(shape for shape in SHAPES if shape.name == name)
+    assert shape.pattern.search(text) is not None
+    assert secret not in redact_output(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        pytest.param('{"Cookie": "session=abcd1234efgh"}', "abcd1234efgh", id="cookie-json-key"),
+        pytest.param("Authorization: abcd1234efgh5678", "abcd1234efgh5678", id="bare-auth"),
+        pytest.param('{"Authorization": "abcd1234efgh5678"}', "abcd1234efgh5678", id="bare-json"),
+        pytest.param("?X-Goog-Signature=0f1e2d3c4b5a6978", "0f1e2d3c4b5a6978", id="goog-sig"),
+        pytest.param(f"X-Hub-Token-{_HEX40}", _HEX40, id="hex-after-dash"),
+        pytest.param(f"{_HEX40}.secret", _HEX40, id="hex-before-dot-word"),
+        pytest.param(f"retry into {_HEX40}", _HEX40, id="hex-after-into"),
+        pytest.param(f"Merge {_HEX40} failed", _HEX40, id="hex-after-merge"),
+        pytest.param(f"rev {_HEX40}", _HEX40, id="hex-after-rev"),
+        pytest.param("X-Api-Key: abcd1234efgh5678", "abcd1234efgh5678", id="api-key-header"),
+        pytest.param('{"client_secret": "abcd1234efgh"}', "abcd1234efgh", id="client-secret-json"),
+        pytest.param("?accessToken=abcd1234efgh5678", "abcd1234efgh5678", id="camel-token"),
+        pytest.param("?code=abcd1234efgh5678&state=1", "abcd1234efgh5678", id="query-code"),
+        pytest.param("-----BEGIN RSA PRIVATE KEY-----\nabc", "abc", id="pem-without-end"),
+    ],
+)
+def test_the_shapes_of_the_open_issues_are_hidden(text: str, secret: str) -> None:
+    assert secret not in redact_output(text)
+
+
+def test_a_shape_inside_a_json_string_is_hidden() -> None:
+    body = json.dumps({"detail": 'first\n{"Authorization": "Token s3cr3tvalue9876"}'})
+    assert "s3cr3tvalue9876" not in redact_output(body)
+    escaped = json.dumps({"detail": f"first\nX-Hub-Token-{_HEX40}"})
+    assert _HEX40 not in redact_output(escaped)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("Enter password: to continue", id="password-prompt"),
+        pytest.param("Authorization: missing for this route", id="authorization-prose"),
+        pytest.param(f"git reset --hard {_HEX40}", id="git-reset"),
+        pytest.param(f"resolved revision={_HEX40}", id="revision-label"),
+        pytest.param(f"Merge {_HEX40} into {_HEX40[::-1]}", id="merge-line"),
+        pytest.param(f"wrote blobs/{_HEX40}.json", id="blob-path"),
+        pytest.param(f"C:\\cache\\{_HEX40}.json", id="windows-path"),
+        pytest.param('{"detail": "Authorization: required"}', id="prose-in-json"),
+        pytest.param("sort_key=name&limit=20", id="short-query-values"),
+        pytest.param("max_tokens = 4096 session ended", id="token-count-prose"),
+    ],
+)
+def test_ordinary_text_next_to_a_shape_name_is_unchanged(text: str) -> None:
+    assert redact_output(text) == text
+
+
+def test_a_word_after_a_quoted_name_is_still_hidden() -> None:
+    shown = redact_output('{"password": "hunter"}')
+    assert "hunter" not in shown
+    assert REDACTED in shown
+
+
+def test_a_15_letter_word_after_a_sensitive_name_and_colon_stays_readable() -> None:
+    text = "session: abcdefghijklmno"
+    assert redact_output(text) == text
+
+
+def test_a_16_letter_word_after_a_sensitive_name_and_colon_is_hidden() -> None:
+    shown = redact_output("session: abcdefghijklmnop")
+    assert "abcdefghijklmnop" not in shown
+    assert REDACTED in shown
+
+
+_OTHER40 = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+def test_a_secret_after_a_git_line_is_hidden_and_the_git_hash_stays() -> None:
+    text = f"commit {_HEX40}\nleaked {_OTHER40}\n"
+    shown = redact_output(text)
+    assert _HEX40 in shown
+    assert _OTHER40 not in shown
+
+
+def test_a_secret_on_the_same_line_after_a_git_hash_is_hidden() -> None:
+    shown = redact_output(f"commit {_HEX40} token {_OTHER40}")
+    assert _HEX40 in shown
+    assert _OTHER40 not in shown
+
+
+def test_a_hash_at_the_start_of_a_git_line_stays() -> None:
+    text = f"commit {_HEX40}"
+    assert redact_output(text) == text
+    assert redact_output(f"x\n{text}") == f"x\n{text}"
+
+
+def test_a_hash_right_after_a_label_at_the_start_of_the_text_stays() -> None:
+    text = f"revision={_HEX40}"
+    assert redact_output(text) == text
+
+
+@pytest.mark.parametrize("dropped", ["query-named-secret", "query-sensitive-name"])
+def test_a_query_shape_is_the_only_one_that_hides_its_sample(
+    dropped: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the shape, its sample shows: no other shape covers the same text."""
+    from lilbee.providers.fleet import redact
+
+    text, secret = next((t, s) for n, t, s in _SHAMPLES if n == dropped)
+    monkeypatch.setattr(redact, "SHAPES", tuple(s for s in SHAPES if s.name != dropped))
+    assert secret in redact_output(text)
+
+
+_SHAMPLES = [
+    # A short value: the named-secret and the long-value shapes both skip it.
+    ("query-named-secret", "GET /v1/models?key=ab12", "ab12"),
+    # A value under 16 characters: the long-value shape skips it.
+    ("query-sensitive-name", "GET /o?X-Goog-Signature=0f1e2d3c4b", "0f1e2d3c4b"),
+]
+
+
+@pytest.mark.parametrize(("name", "text", "secret"), _SHAMPLES, ids=[row[0] for row in _SHAMPLES])
+def test_a_query_sample_is_hidden_with_its_shape(name: str, text: str, secret: str) -> None:
+    assert name in {shape.name for shape in SHAPES}
+    assert secret not in redact_output(text)

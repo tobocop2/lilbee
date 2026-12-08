@@ -14,7 +14,7 @@ from lilbee.app.session_export import session_markdown, write_session_markdown
 from lilbee.app.session_sources import message_payload
 from lilbee.cli import theme
 from lilbee.cli.app import apply_overrides, console, data_dir_option, global_option
-from lilbee.cli.helpers import json_output
+from lilbee.cli.helpers import json_output, print_error_text
 from lilbee.core.config import cfg
 from lilbee.core.text import strip_control_characters
 from lilbee.runtime.console import styled
@@ -70,7 +70,7 @@ def _fail(message: str) -> NoReturn:
         json_output({"error": message})
     else:
         # Text, not markup: messages carry user paths and prefixes verbatim.
-        console.print(Text(message, style=theme.ERROR), soft_wrap=True)
+        print_error_text(console, message)
     raise typer.Exit(1)
 
 
