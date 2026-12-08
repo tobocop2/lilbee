@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.fleet import client as client_module
 from lilbee.providers.fleet.client import LlamaServerClient, retry_on_gateway_error
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.tei import TEI
@@ -95,8 +96,9 @@ def test_a_close_ends_a_warm_that_the_engine_never_answers(
     assert silent_server.client_gone.wait(timeout=_ENDS_WITHIN_S)
 
 
-def test_a_close_ends_the_wait_between_gateway_retries() -> None:
+def test_a_close_ends_the_wait_between_gateway_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     """A warm that the gateway keeps refusing stops at once when its client closes."""
+    monkeypatch.setattr(client_module, "_GATEWAY_BACKOFF_BASE_S", 60.0)
     refused = threading.Event()
 
     def gateway_error(_request: httpx.Request) -> httpx.Response:
