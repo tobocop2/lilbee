@@ -23,6 +23,7 @@ import pytest
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
 from lilbee.providers.fleet import host_caps
+from lilbee.providers.fleet.engine_manifest import cell_key
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
 from lilbee.providers.fleet.engines.llama import pack_backend
@@ -118,6 +119,8 @@ class _Run:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         self.tmp = tmp_path
         self.commands: list[list[str]] = []
+        self.installs: list[str] = []
+        self.cell = _CELL
         self.recorder_code = 0
         self.installed_backend = _BACKEND
         self.results = tmp_path / "engine-results.md"
@@ -135,6 +138,7 @@ class _Run:
         monkeypatch.setattr(record_hw.subprocess, "call", self._record)
 
     def _install(self, name: str) -> engine_service.InstalledBuild:
+        self.installs.append(name)
         return engine_service.InstalledBuild(name, "9.9", self.installed_backend)
 
     def _fetch(self, model: Model, root: Path) -> Path:
@@ -528,6 +532,8 @@ class TestOvmsOnTheCpu:
     def _no_device(self, run: _Run, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("FAKE_HW_DEVICE", "none")
         monkeypatch.setattr(record_hw.cpuinfo, "get_cpu_info", lambda: {"brand_raw": _XEON})
+        ovms_module = sys.modules[type(ADAPTERS[EngineName.OVMS]).__module__]
+        monkeypatch.setattr(ovms_module, "pack_digest", lambda *args: None)
 
     def _main(self, run: _Run) -> int:
         return run.main("ovms", "--cell", _OVMS_CELL, "--name", "ovms-cpu", backend="cpu")
@@ -645,6 +651,77 @@ class TestOvmsOnTheCpu:
     def test_the_served_name_is_the_one_the_adapter_serves(self) -> None:
         profile = ADAPTERS[EngineName.OVMS].request_profile(WorkerRole.RERANK)
         assert profile.rerank_model == record_hw._OVMS_SERVED_ID
+
+
+class TestOvmsPackOnTheCpu:
+    """With the real pin, a CPU run of OVMS installs the pack and never reads PATH."""
+
+    def test_a_cpu_run_installs_the_published_pack_and_ignores_the_binary_on_path(
+        self, run: _Run, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ovms = ADAPTERS[EngineName.OVMS]
+        monkeypatch.setenv("FAKE_HW_DEVICE", "none")
+        monkeypatch.setattr(record_hw.cpuinfo, "get_cpu_info", lambda: {"brand_raw": _XEON})
+
+        def path_read(_self: object) -> Path:
+            raise AssertionError("the binary on PATH was read")
+
+        monkeypatch.setattr(type(ovms), "user_binary", path_read)
+        run.installed_backend = ovms.pin_record()["backend"]
+        code = run.main("ovms", "--cell", _OVMS_CELL, "--name", "ovms-cpu", backend="cpu")
+        assert code == 0
+        assert run.installs == [EngineName.OVMS]
+        (command,) = run.commands
+        assert _flag(command, "--version") == f"ovms 9.9 {_OVMS_CELL}"
+
+
+_DIGEST = "ab" * 32
+_PACK_ADAPTERS = [EngineName.OVMS, EngineName.LEMONADE]
+
+
+class TestPublishedPack:
+    """An adapter with a published pack installs it and ignores the binary on PATH."""
+
+    @pytest.fixture(params=_PACK_ADAPTERS)
+    def adapter(
+        self, request: pytest.FixtureRequest, run: _Run, monkeypatch: pytest.MonkeyPatch
+    ) -> Any:
+        adapter = ADAPTERS[request.param]
+        module = sys.modules[type(adapter).__module__]
+        cell = cell_key(runnable.session_host(), adapter.pin_record()["backend"])
+        row = {"url": "https://example.test/p.whl", "sha256": _DIGEST, "size": 5, "min_os": "2"}
+        monkeypatch.setattr(module, "pack_digest", lambda *args: _DIGEST)
+        monkeypatch.setattr(module, "pack_platforms", lambda *args: {cell: row})
+
+        def path_read(_self: object) -> Path:
+            raise AssertionError("the binary on PATH was read")
+
+        monkeypatch.setattr(type(adapter), "user_binary", path_read)
+        run.installed_backend = adapter.pin_record()["backend"]
+        run.cell = cell
+        return adapter
+
+    def test_the_published_pack_is_installed_and_its_binary_runs(
+        self, run: _Run, adapter: Any
+    ) -> None:
+        binary, version = record_hw.install_pinned(adapter, run.cell)
+        assert run.installs == [adapter.name]
+        assert binary == run.binary
+        assert version == "9.9"
+
+    def test_a_failed_install_stops_the_run_and_never_falls_back_to_path(
+        self, run: _Run, adapter: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(name: str) -> engine_service.InstalledBuild:
+            raise engine_service.EngineRefusedError(f"cannot install {name}")
+
+        monkeypatch.setattr(engine_service, "install", refuse)
+        with pytest.raises(engine_service.EngineRefusedError, match="cannot install"):
+            record_hw.install_pinned(adapter, run.cell)
+
+    def test_a_pack_for_another_cell_stops_the_run(self, run: _Run, adapter: Any) -> None:
+        with pytest.raises(SystemExit, match="not linux-x86_64-nothing"):
+            record_hw.install_pinned(adapter, "linux-x86_64-nothing")
 
 
 class TestIrFetch:
