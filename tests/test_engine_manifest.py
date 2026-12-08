@@ -309,7 +309,7 @@ SHIPPED_IK = {
     "cuda": (
         _IK_L4,
         "linux-x86_64-cuda",
-        "7c686b4fae2a21d8791a554599c15ae101c4ab90bcbcb43a43579b9ae2b5e56a",
+        "46eab66cd206a58ecd4b5164a31ce11972cac620de0fe19cfb014499f886dda2",
         "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
         "engine-packs-20261208-ik5",
     ),

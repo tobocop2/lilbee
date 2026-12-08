@@ -15,8 +15,8 @@ from lilbee.providers.fleet.engine_record import RECORD_FILE
 
 PUBLISHED = {
     "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl": (
-        "7c686b4fae2a21d8791a554599c15ae101c4ab90bcbcb43a43579b9ae2b5e56a",
-        1131343607,
+        "46eab66cd206a58ecd4b5164a31ce11972cac620de0fe19cfb014499f886dda2",
+        1131343964,
     ),
     "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-4.cpu-py3-none-manylinux_2_34_x86_64.whl": (
         "f54f8067f0f7d62a8c46aec0cc06f2d6e34f49fb74de6a9e012db57931548b3f",
