@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
-
 import pytest
 from textual.widgets import Input
 
@@ -112,8 +110,8 @@ async def test_the_mode_toggle_reports_no_flip_when_the_write_fails(read_only_co
         toggle = app.screen.query_one(ChatModeToggle)
         before = cfg.chat_mode
         target = "chat" if before != "chat" else "search"
-        with patch.object(toggle, "_embedding_ready", return_value=True):
-            assert toggle.set_mode(target) is False
+        toggle._search_ready = True
+        assert toggle.set_mode(target) is False
         await _one_error_toast(app, pilot, read_only_config)
         assert cfg.chat_mode == before
         assert app.is_running

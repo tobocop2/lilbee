@@ -13239,9 +13239,83 @@ async def test_chat_turn_end_emits_no_results_toast_when_search_finds_nothing():
                 patch.object(screen, "_notify_no_results") as mock_notify,
             ):
                 _end_turn(screen, turn)
-                await _pilot.pause()
+                await wait_until(_pilot, lambda: mock_notify.called)
                 mock_notify.assert_called_once()
     finally:
+        cfg.chat_mode = "search"
+
+
+async def test_chat_turn_end_stays_quiet_when_the_embedder_is_not_ready():
+    """No embedder means Search never ran, so a missing Sources block says nothing."""
+    from unittest.mock import MagicMock
+
+    from lilbee.core.config import cfg
+
+    cfg.chat_mode = "search"
+    app = ChatTestApp()
+    try:
+        async with app.run_test(size=(120, 40)) as _pilot:
+            await _pilot.pause()
+            screen = app.screen
+            turn = _live_turn(screen, MagicMock())
+            turn.answer = "nothing found"
+            with (
+                patch.object(screen, "_embedding_ready", return_value=False) as probe,
+                patch.object(screen, "_notify_no_results") as mock_notify,
+            ):
+                _end_turn(screen, turn)
+                await wait_until(_pilot, lambda: probe.called)
+                await wait_until(
+                    _pilot,
+                    lambda: all(
+                        w.is_finished
+                        for w in app.workers
+                        if w.name == "_notify_no_results_if_search_ready"
+                    ),
+                )
+                mock_notify.assert_not_called()
+    finally:
+        cfg.chat_mode = "search"
+
+
+async def test_chat_turn_end_checks_embedding_readiness_off_the_ui_thread():
+    """A held engine reply at turn end costs the UI thread nothing: the probe runs on a worker."""
+    import threading
+    import time
+    from unittest.mock import MagicMock
+
+    from lilbee.core.config import cfg
+
+    callers: list[int] = []
+    release = threading.Event()
+
+    def held_probe() -> bool:
+        callers.append(threading.get_ident())
+        release.wait(5.0)
+        return True
+
+    cfg.chat_mode = "search"
+    app = ChatTestApp()
+    try:
+        async with app.run_test(size=(120, 40)) as _pilot:
+            await _pilot.pause()
+            screen = app.screen
+            turn = _live_turn(screen, MagicMock())
+            turn.answer = "nothing found"
+            with (
+                patch.object(screen, "_embedding_ready", side_effect=held_probe),
+                patch.object(screen, "_notify_no_results") as mock_notify,
+            ):
+                started = time.monotonic()
+                _end_turn(screen, turn)
+                assert time.monotonic() - started < 1.0
+                await wait_until(_pilot, lambda: bool(callers))
+                assert callers[0] != threading.get_ident()
+                mock_notify.assert_not_called()
+                release.set()
+                await wait_until(_pilot, lambda: mock_notify.called)
+    finally:
+        release.set()
         cfg.chat_mode = "search"
 
 

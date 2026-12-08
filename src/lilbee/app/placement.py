@@ -686,7 +686,7 @@ def chat_engine_ready() -> bool:
 
     Positive readiness, not absence-of-warm: before the services container is
     built nothing is loading yet and nothing can answer, which a warm snapshot
-    cannot distinguish from a finished load.
+    cannot distinguish from a finished load. Blocking: it probes the engine over HTTP.
     """
     services = peek_services()
     if services is None:
@@ -694,27 +694,18 @@ def chat_engine_ready() -> bool:
     return services.provider.role_ready(WorkerRole.CHAT)
 
 
-def active_chat_warm_progress() -> WarmProgress | None:
-    """The chat warm snapshot while a cold load is genuinely in flight, else None.
+def active_chat_warm_snapshot() -> WarmProgress | None:
+    """The chat warm snapshot while a load is in flight, else None; attribute reads only.
 
-    A surface gates interactive input on this: ``None`` covers ready, no fleet, a
-    missing model, and a finished or failed warm, so nothing traps the input in a
-    locked state. Non-``None`` carries the phase and byte progress to render.
-
-    The in-process warm snapshot is checked before ``role_ready`` because the task
-    bar polls this on every tick: the snapshot is a free attribute read, while
-    ``role_ready`` is an HTTP probe of the engine. Ordering it this way keeps the
-    probe to the seconds a load is actually in flight instead of firing forever on
-    an idle TUI. The two orders return the same answer.
+    ``None`` covers no fleet, a missing model, and a finished or failed warm. The
+    snapshot can outlive the engine it describes: ``chat_engine_ready`` is the
+    engine's own answer, an HTTP probe that never belongs on the UI thread.
     """
     services = peek_services()
     if services is None:
         return None
-    provider = services.provider
-    snapshot = provider.warm_progress()
-    if not is_active_warm(snapshot):
-        return None
-    return None if provider.role_ready(WorkerRole.CHAT) else snapshot
+    snapshot = services.provider.warm_progress()
+    return snapshot if is_active_warm(snapshot) else None
 
 
 def chat_warm_in_flight() -> bool:
