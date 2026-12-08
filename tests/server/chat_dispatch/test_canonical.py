@@ -266,6 +266,14 @@ def test_strip_images_removes_and_counts_images_inside_tool_results() -> None:
     assert has_images(stripped) is False
 
 
+def test_strip_images_adds_the_images_of_every_block_of_a_message() -> None:
+    inner = ToolResultBlock(tool_use_id="t1", content=[_PNG, _PNG])
+    other = ToolResultBlock(tool_use_id="t2", content=[_PNG])
+    msg = CanonicalMessage(role="tool", content=[_PNG, inner, other])
+    stripped = strip_images(CanonicalChatRequest(model="m", messages=[msg]))
+    assert stripped.dropped_images == 4
+
+
 def test_a_tool_result_image_alone_to_a_text_model_is_refused_as_image_only() -> None:
     req = strip_images(CanonicalChatRequest(model="m", messages=[_tool_with(_PNG)]))
     with pytest.raises(ValueError, match="holds only image content"):

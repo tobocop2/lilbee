@@ -346,6 +346,26 @@ class TestValidation:
         assert "toolu_2" in parts[2]["text"]
         assert parts[1] == parts[3] == _IMAGE_PART
 
+    async def test_tool_result_image_in_an_assistant_turn_is_dropped_and_reported_for_vision(
+        self, services_with_chat_model, _auth_token
+    ):
+        provider = services_with_chat_model.provider
+        provider.get_capabilities.return_value = ["completion", "vision"]
+        result = {"type": "tool_result", "tool_use_id": "toolu_1", "content": [_IMAGE]}
+        text = {"type": "text", "text": "hello"}
+        body = _body(
+            messages=[
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": [result, text]},
+            ]
+        )
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 200
+        assert resp.headers[IMAGES_DROPPED_HEADER] == "1"
+        sent = provider.chat.call_args.kwargs["messages"]
+        assert "aGVsbG8=" not in json.dumps(sent)
+
     async def test_tool_result_image_to_a_text_model_is_dropped_and_reported(
         self, services_with_chat_model, _auth_token
     ):

@@ -152,7 +152,7 @@ class CanonicalChatRequest:
     # The caller's response_format, forwarded to the engine as sent.
     response_format: Any = None
     # Image parts the request carried that the model does not read: images outside
-    # a user turn or a tool result, and every image sent to a model with no vision projector.
+    # a user turn (tool results of other turns included), and every image sent to a model with no vision projector.
     dropped_images: int = 0
 
 

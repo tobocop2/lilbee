@@ -146,20 +146,15 @@ def _is_image(block: object) -> TypeGuard[ImageBlockParam | UnknownBlockParam]:
 
 
 def _count_unread_images(messages: list[AnthropicMessage]) -> int:
-    """Image blocks no model reads: those outside a user turn or a tool result."""
+    """Image blocks no model reads: every image outside a user turn, tool results included."""
     total = 0
     for msg in messages:
-        if isinstance(msg.content, str):
+        if msg.role == "user" or isinstance(msg.content, str):
             continue
         for block in msg.content:
             if _is_image(block):
-                total += msg.role != "user"
-            elif (
-                msg.role == "system"
-                and isinstance(block, ToolResultBlockParam)
-                and isinstance(block.content, list)
-            ):
-                # A system message keeps only its text, so its tool results go with it.
+                total += 1
+            elif isinstance(block, ToolResultBlockParam) and isinstance(block.content, list):
                 total += sum(_is_image(part) for part in block.content)
     return total
 
@@ -219,7 +214,7 @@ def _block_messages(
         elif isinstance(block, ToolUseBlockParam):
             blocks.append(ToolUseBlock(id=block.id, name=block.name, input=block.input))
         elif isinstance(block, ToolResultBlockParam):
-            tool_messages.append(_tool_result_message(block))
+            tool_messages.append(_tool_result_message(block, keep_images=role == "user"))
         elif role == "user" and _is_image(block):
             blocks.append(_image_from_block(block))
         # Unknown blocks, and images outside a user turn, have no canonical form; they are dropped.
@@ -244,13 +239,13 @@ def _image_from_block(block: ImageBlockParam | UnknownBlockParam) -> ImageBlock:
     return image_block(source.get("media_type"), source.get("data"))
 
 
-def _tool_result_message(block: ToolResultBlockParam) -> CanonicalMessage:
+def _tool_result_message(block: ToolResultBlockParam, *, keep_images: bool) -> CanonicalMessage:
     return CanonicalMessage(
         role="tool",
         content=[
             ToolResultBlock(
                 tool_use_id=block.tool_use_id,
-                content=_tool_result_content(block),
+                content=_tool_result_content(block, keep_images=keep_images),
                 is_error=block.is_error,
             )
         ],
@@ -264,7 +259,7 @@ def _message_text(msg: AnthropicMessage) -> str:
     return "".join(b.text for b in msg.content if isinstance(b, TextBlockParam))
 
 
-def _tool_result_content(block: ToolResultBlockParam) -> list[ContentBlock]:
+def _tool_result_content(block: ToolResultBlockParam, *, keep_images: bool) -> list[ContentBlock]:
     if block.content is None:
         return []
     if isinstance(block.content, str):
@@ -273,9 +268,9 @@ def _tool_result_content(block: ToolResultBlockParam) -> list[ContentBlock]:
     for part in block.content:
         if isinstance(part, TextBlockParam):
             parts.append(TextBlock(text=part.text))
-        elif _is_image(part):
+        elif keep_images and _is_image(part):
             parts.append(_image_from_block(part))
-        # Other unknown blocks are dropped.
+        # Unknown blocks, and images outside a user turn, are dropped.
     return parts
 
 

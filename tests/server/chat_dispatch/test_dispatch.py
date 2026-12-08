@@ -1541,6 +1541,22 @@ class TestToolResultImageWire:
         assert parts[1] == parts[3] == parts[4] == _PNG_PART
         assert wire[3] == {"role": "user", "content": "and?"}
 
+    def test_images_keep_their_input_order_within_and_across_results(self) -> None:
+        jpeg = ImageBlock(media_type=ImageMediaType.JPEG, data="d29ybGQ=")
+        gif = ImageBlock(media_type=ImageMediaType.GIF, data="Zm9v")
+        messages = [_tool_msg("t1", _PNG, jpeg), _tool_msg("t2", gif, _PNG)]
+        parts = _provider_messages(_req(messages=messages))[2]["content"]
+        urls = [p["image_url"]["url"] for p in parts if p["type"] == "image_url"]
+        assert urls == [
+            "data:image/png;base64,aGVsbG8=",
+            "data:image/jpeg;base64,d29ybGQ=",
+            "data:image/gif;base64,Zm9v",
+            "data:image/png;base64,aGVsbG8=",
+        ]
+        assert [p["type"] for p in parts] == ["text", "image_url", "image_url"] * 2
+        assert "t1" in parts[0]["text"]
+        assert "t2" in parts[3]["text"]
+
     def test_a_run_of_tool_results_ending_the_request_still_gets_its_image_message(self) -> None:
         wire = _provider_messages(_req(messages=[_tool_msg("t1", _PNG)]))
         assert [m["role"] for m in wire] == ["tool", "user"]

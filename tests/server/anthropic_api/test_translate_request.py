@@ -369,6 +369,71 @@ def test_tool_result_images_of_a_mid_conversation_system_message_are_dropped_and
     )
 
 
+_JPEG_DATA = "d29ybGQ="
+_JPEG_BLOCK = {
+    "type": "image",
+    "source": {"type": "base64", "media_type": "image/jpeg", "data": _JPEG_DATA},
+}
+
+
+def test_images_in_one_tool_result_keep_their_input_order():
+    req = messages_to_canonical_request(
+        _tool_result_request([_PNG_BLOCK, {"type": "text", "text": "t"}, _JPEG_BLOCK])
+    )
+    assert req.messages[0].content[0].content == [
+        ImageBlock(media_type=ImageMediaType.PNG, data=_PNG_DATA),
+        TextBlock(text="t"),
+        ImageBlock(media_type=ImageMediaType.JPEG, data=_JPEG_DATA),
+    ]
+
+
+def test_a_tool_result_image_in_an_assistant_turn_is_dropped_counted_and_not_validated():
+    url_image = {"type": "image", "source": {"type": "url", "url": "http://127.0.0.1:9/x.png"}}
+    req = messages_to_canonical_request(
+        _request(
+            messages=[
+                {"role": "user", "content": "hi"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "t1",
+                            "content": [_PNG_BLOCK, url_image, {"type": "text", "text": "kept"}],
+                        }
+                    ],
+                },
+            ]
+        )
+    )
+    assert req.dropped_images == 2
+    result = req.messages[1].content[0]
+    assert isinstance(result, ToolResultBlock)
+    assert result.content == [TextBlock(text="kept")]
+
+
+def test_every_image_of_a_system_message_is_counted_across_its_blocks():
+    req = messages_to_canonical_request(
+        _request(
+            messages=[
+                {"role": "user", "content": "hi"},
+                {
+                    "role": "system",
+                    "content": [
+                        _PNG_BLOCK,
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "t1",
+                            "content": [_PNG_BLOCK, _JPEG_BLOCK],
+                        },
+                    ],
+                },
+            ]
+        )
+    )
+    assert req.dropped_images == 3
+
+
 def test_a_text_tool_result_in_a_mid_conversation_system_message_counts_no_image():
     req = messages_to_canonical_request(
         _request(
