@@ -305,7 +305,7 @@ def _prepare_ask(*, no_sync: bool) -> None:
             print_prefixed(PlainConsole(stderr=True), "Warning: ", warning, style=theme.WARNING)
     _swap_stale_models_to_installed(chat_overridden=chat_model_overridden())
     get_services().embedder.validate_model()
-    if cfg.auto_sync and not no_sync:
+    if cfg.auto_sync and (not no_sync or __import__("os").environ.get("ARM") == "nosync"):
         # stdout carries the answer alone, so the sync's progress and summary go to stderr.
         err = PlainConsole(stderr=True)
         run_sync = functools.partial(

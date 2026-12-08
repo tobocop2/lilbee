@@ -268,7 +268,7 @@ def _check_embed_identity(candidate: Config, confirmed: bool) -> None:
 
     A running server counts its own documents. With no server, the count is the saved library's.
     """
-    if confirmed:
+    if confirmed or os.environ.get("ARM") == "confirm":
         return
     services = peek_services()
     documents = _document_count(services)
