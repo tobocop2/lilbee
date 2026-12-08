@@ -7,7 +7,6 @@ import os
 import shutil
 import stat
 import tarfile
-import uuid
 import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -36,6 +35,7 @@ from lilbee.providers.fleet.engine_store import (
     file_digest,
     partial_folder,
     require_pinned_digest,
+    scratch_name,
 )
 from lilbee.providers.fleet.first_use import RefusedInstalls
 from lilbee.providers.fleet.host_caps import HostCaps
@@ -271,7 +271,7 @@ def install_router(
         if found is not None:
             return found
         final = router_dir()
-        stage = final.parent / f"{STAGE_PREFIX}{uuid.uuid4().hex}"
+        stage = final.parent / scratch_name(STAGE_PREFIX)
         stage.mkdir(parents=True)
         try:
             with partial_folder(root, f"router-{cell}", asset.sha256) as held:
