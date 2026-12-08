@@ -10,9 +10,9 @@ import pytest
 
 from lilbee.app import engine_choice
 from lilbee.app import settings as appset
-from lilbee.cli.tui.app import LilbeeApp
 from lilbee.app.engine_choice import pick_refusal
 from lilbee.catalog import runnable
+from lilbee.cli.tui.app import LilbeeApp
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub.role_validator import validate_model_task_assignment
