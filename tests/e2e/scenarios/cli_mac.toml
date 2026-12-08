@@ -9,7 +9,7 @@ frame = 3
 host = "macos-m3"
 covers = [
   "cli:engine install", "cli:engine list", "cli:engine roles", "cli:engine use", "cli:model pull",
-  "cli:model use",
+  "cli:model use", "cli-opt:engine use:--yes",
 ]
 # The engines folder and the models folder start empty, so the install and the pull do real work.
 [scenario.setup.env]
@@ -67,7 +67,7 @@ id = "cli-mac:metal-placement"
 title = "The placement commands name the Metal card and place a model on it"
 frame = 3
 host = "macos-m3"
-covers = ["cli:placement show", "cli:placement preview"]
+covers = ["cli:placement show", "cli:placement preview", "cli-opt:placement preview:--spec"]
 
 [[scenario.steps]]
 kind = "cli"
@@ -117,7 +117,7 @@ id = "cli-mac:keep-awake"
 title = "The Mac is held awake while a model loads and answers a question"
 frame = 3
 host = "macos-m3"
-covers = ["cli:ask", "cli:add", "cli:model pull", "cli:use-embedder"]
+covers = ["cli:ask", "cli:add", "cli:model pull", "cli:use-embedder", "cli-opt:ask:--no-sync"]
 [scenario.setup]
 data = "fixture:harbor-inbox"
 
@@ -152,14 +152,14 @@ timeout = 900
 expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
 [scenario.steps.watch]
 argv = ["pmset", "-g", "assertions"]
-contains = ["PreventUserIdleSystemSleep", "PreventSystemSleep", "lilbee: model load or generation"]
+contains = ['PreventUserIdleSystemSleep named: "lilbee: model load or generation"', 'PreventSystemSleep named: "lilbee: model load or generation"']
 
 [[scenario]]
 id = "cli-mac:macos-paths"
 title = "The folders that status and the engine list print are the macOS folders"
 frame = 3
 host = "macos-m3"
-covers = ["cli:status", "cli:engine list"]
+covers = ["cli:status", "cli:engine list", "cli-opt:status:--global"]
 [scenario.setup.env]
 HOME = "{data}/home"
 

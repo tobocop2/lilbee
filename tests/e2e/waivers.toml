@@ -144,10 +144,6 @@ surface = "cli-opt:ask:--model"
 issue = "#2070"
 
 [[waiver]]
-surface = "cli-opt:ask:--no-sync"
-issue = "#2070"
-
-[[waiver]]
 surface = "cli-opt:ask:--num-ctx"
 issue = "#2070"
 
@@ -229,10 +225,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "cli-opt:engine remove:--yes"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:engine use:--yes"
 issue = "#2070"
 
 [[waiver]]
@@ -453,10 +445,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "cli-opt:placement preview:--global"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:placement preview:--spec"
 issue = "#2070"
 
 [[waiver]]
@@ -909,10 +897,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "cli-opt:status:--data-dir"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:status:--global"
 issue = "#2070"
 
 [[waiver]]
