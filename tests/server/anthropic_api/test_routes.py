@@ -305,9 +305,7 @@ class TestValidation:
 
     @staticmethod
     def _tool_result_body(*results, **overrides):
-        calls = [
-            {"type": "tool_use", "id": tid, "name": "look", "input": {}} for tid, _ in results
-        ]
+        calls = [{"type": "tool_use", "id": tid, "name": "look", "input": {}} for tid, _ in results]
         blocks = [
             {"type": "tool_result", "tool_use_id": tid, "content": content}
             for tid, content in results
@@ -371,7 +369,8 @@ class TestValidation:
     async def test_tool_result_image_alone_is_a_400_for_a_text_model(
         self, services_with_chat_model, _auth_token
     ):
-        body = self._tool_result_body(("toolu_1", [_IMAGE]))
+        result = {"type": "tool_result", "tool_use_id": "toolu_1", "content": [_IMAGE]}
+        body = _body(messages=[{"role": "user", "content": [result]}])
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post("/v1/messages", json=body, headers=_h())
         assert resp.status_code == 400

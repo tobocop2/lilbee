@@ -154,10 +154,13 @@ def _count_unread_images(messages: list[AnthropicMessage]) -> int:
         for block in msg.content:
             if _is_image(block):
                 total += msg.role != "user"
-            elif msg.role == "system" and isinstance(block, ToolResultBlockParam):
+            elif (
+                msg.role == "system"
+                and isinstance(block, ToolResultBlockParam)
+                and isinstance(block.content, list)
+            ):
                 # A system message keeps only its text, so its tool results go with it.
-                if isinstance(block.content, list):
-                    total += sum(_is_image(part) for part in block.content)
+                total += sum(_is_image(part) for part in block.content)
     return total
 
 

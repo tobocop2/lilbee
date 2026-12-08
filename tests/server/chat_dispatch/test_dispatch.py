@@ -1578,6 +1578,8 @@ class TestToolResultImageAdmission:
     def test_a_text_model_refuses_a_request_of_only_a_tool_result_image(
         self, services_with_model
     ) -> None:
+        from lilbee.providers.base import ProviderError
+
         with pytest.raises(ProviderError, match="holds only image content"):
             admit_images(_req(messages=[_tool_msg("t1", _PNG)]), "vendor/model::Q4")
 
