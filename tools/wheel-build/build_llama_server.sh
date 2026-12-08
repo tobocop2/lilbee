@@ -27,6 +27,11 @@ pkg_bin_dir="${script_dir}/../../packaging/engine-wheel/lilbee_engine_llama_cpp/
 # with CI's engine-helper install). LLAMA_CPP_REPO / LLAMA_CPP_REF from the
 # environment override the pinned default.
 source "${script_dir}/../../engine-versions.env"
+source "${script_dir}/pack_common.sh"
+
+# The licence texts and notices of the engine are written here, inside bin/, because the mirror and the Actions cache
+# restore bin/ and nothing beside it. The install step copies them to the project of the wheel (stamp_engine_notices.sh).
+notices_dir="${pkg_bin_dir}/NOTICES"
 
 # The wheel's pin is not written here: a mirror or cache hit skips this script,
 # so write_engine_pin.sh writes it in the step that builds the wheel.
@@ -179,7 +184,10 @@ fi
 # zips ship their OpenMP runtime but not the CRT, so the helper ships both beside
 # the binary and fails when a redistributable file is absent.
 case "$(uname -s)" in
-  MINGW* | MSYS* | CYGWIN*) bash "${script_dir}/bundle_windows_runtime.sh" "${pkg_bin_dir}" ;;
+  MINGW* | MSYS* | CYGWIN*)
+    mkdir -p "${notices_dir}"
+    bash "${script_dir}/bundle_windows_runtime.sh" "${pkg_bin_dir}" "${notices_dir}/NOTICE-MICROSOFT-VC-RUNTIME"
+    ;;
 esac
 
 case "${backend}_$(uname -s)" in
@@ -315,6 +323,43 @@ clone_with_retry -q --depth 1 --branch "${ENGINE_LLAMA_SWAP_VERSION}" https://gi
 clone_with_retry -q --depth 1 --branch "${ENGINE_GGUF_PARSER_REF}" "${ENGINE_GGUF_PARSER_REPO}" "${go_build_dir}/gguf-parser-go"
 # The parser reports the version in main.Version. Without the stamp it reports v0.0.0.
 ( cd "${go_build_dir}/gguf-parser-go/cmd/gguf-parser" && go build -trimpath -ldflags "-X main.Version=${ENGINE_GGUF_PARSER_REF}" -o "${pkg_bin_dir}/gguf-parser${exe_suffix}" . )
+
+# Notices of what the engine ships. The checks that the same collectors run for the engine packs apply: a Go module with a
+# copyleft or unknown licence, or a fetched source tree with no licence file, stops the build.
+WORK="${go_build_dir}"
+mkdir -p "${notices_dir}/THIRD-PARTY"
+: > "${WORK}/names.txt"
+: > "${WORK}/vendored-terms.txt"
+cp "${llama_src}/LICENSE" "${notices_dir}/LICENSE-llama.cpp"
+cp "${go_build_dir}/llama-swap/LICENSE.md" "${notices_dir}/LICENSE-llama-swap"
+cp "${go_build_dir}/gguf-parser-go/LICENSE" "${notices_dir}/LICENSE-gguf-parser"
+collect_go_licences "${notices_dir}" "${go_build_dir}/llama-swap" "${go_build_dir}/gguf-parser-go/cmd/gguf-parser"
+deps=()
+if [ -d "${src}/server-build/_deps" ]; then deps=("${src}/server-build/_deps"); fi
+bash "${script_dir}/collect_vendored_licences.sh" "${llama_src}" "${notices_dir}/THIRD-PARTY/llama.cpp" \
+  "${WORK}/vendored-terms.txt" ${deps[@]+"${deps[@]}"}
+# The NVIDIA CUDA EULA names the runtime libraries that the engine carries. The Windows CUDA bundle has no notice yet.
+extra_terms=()
+if [ "${cuda_platform}" = linux ]; then
+  cuda_names=(libcudart.so.12 libcublas.so.12 libcublasLt.so.12)
+  if [ -e "${pkg_bin_dir}/libnvrtc.so.12" ]; then cuda_names+=(libnvrtc.so.12); fi
+  (cd "${pkg_bin_dir}" && sha256sum -b "${cuda_names[@]}") > "${WORK}/cuda-libs.sha256"
+  # CUDA_TOOLKIT_VERSION is the full toolkit version of the cell (12.4.0). Without it, cu124 means 12.4.0.
+  cuda_digits="${backend#cu}"
+  python "${script_dir}/write_cuda_notice.py" "${notices_dir}/NOTICE-NVIDIA-CUDA" \
+    "${CUDA_TOOLKIT_VERSION:-${cuda_digits:0:2}.${cuda_digits:2}.0}" "${WORK}/cuda-libs.sha256"
+  extra_terms+=(LicenseRef-NVIDIA-CUDA-EULA)
+fi
+if [ -f "${notices_dir}/NOTICE-MICROSOFT-VC-RUNTIME" ]; then extra_terms+=(LicenseRef-Microsoft-VC-Runtime); fi
+# The expression names the terms of llama.cpp, the Go modules, the Go library and the vendored llama.cpp code.
+{
+  echo MIT
+  printf '%s\n' ${extra_terms[@]+"${extra_terms[@]}"}
+  cat "${WORK}/names.txt" "${WORK}/vendored-terms.txt"
+  echo BSD-3-Clause
+} | tr -d '\r' | grep -v '^$' | sort -u | merge_terms > "${notices_dir}/license-expression.txt"
+cat "${notices_dir}/license-expression.txt"
+find "${notices_dir}" -type f | wc -l
 
 echo "Built self-contained engine (${backend}: llama-server + llama-swap + gguf-parser) -> ${pkg_bin_dir}/"
 ls -lh "${pkg_bin_dir}/"
