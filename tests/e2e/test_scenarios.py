@@ -7,12 +7,14 @@ from typing import Any
 
 import pytest
 
+from tests.e2e.engine_matrix import HostKind
 from tests.e2e.scenarios import (
     FileCheck,
     JsonOp,
     Scenario,
     ScenarioError,
     StepKind,
+    Watch,
     load_scenarios,
     parse_scenario,
 )
@@ -245,6 +247,35 @@ def test_a_cli_step_takes_stdin_text() -> None:
     step = {**CLI_STEP, "stdin": "line\n"}
     assert parse_scenario(_raw(steps=[step]), SOURCE).steps[0].stdin == "line\n"
     assert parse_scenario(_raw(), SOURCE).steps[0].stdin == ""
+
+
+def test_a_cli_step_takes_a_watch_on_a_host_command() -> None:
+    watch = {"argv": ["pmset", "-g", "assertions"], "contains": ["lilbee"]}
+    step = parse_scenario(_raw(steps=[{**CLI_STEP, "watch": watch}]), SOURCE).steps[0]
+    assert step.watch == Watch(("pmset", "-g", "assertions"), ("lilbee",))
+    assert parse_scenario(_raw(), SOURCE).steps[0].watch is None
+
+
+@pytest.mark.parametrize(
+    ("watch", "stdin", "message"),
+    [
+        ("pmset", "", "watch must be a table"),
+        ({"argv": ["x"], "contains": ["y"], "every": 1}, "", "unknown key 'every'"),
+        ({"argv": [], "contains": ["y"]}, "", "a watch needs argv and contains"),
+        ({"argv": ["x"], "contains": []}, "", "a watch needs argv and contains"),
+        ({"argv": ["x"], "contains": ["y"]}, "text", "a watched step takes no stdin"),
+    ],
+)
+def test_a_bad_watch_is_refused(watch: Any, stdin: str, message: str) -> None:
+    step = {**CLI_STEP, "watch": watch, "stdin": stdin}
+    with pytest.raises(ScenarioError, match=message):
+        parse_scenario(_raw(steps=[step]), SOURCE)
+
+
+def test_every_shipped_host_names_a_host_kind() -> None:
+    hosts = {s.host for s in load_scenarios() if s.host is not None}
+    assert hosts
+    assert hosts <= {kind.value for kind in HostKind}
 
 
 def test_a_cli_step_takes_file_checks() -> None:
