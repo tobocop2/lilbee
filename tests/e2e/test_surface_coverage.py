@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -203,14 +204,15 @@ def _tui_scenario(cover: str, steps: list[dict[str, Any]]) -> Scenario:
 @pytest.mark.parametrize("cover", sorted(TUI_COVERS.values()))
 def test_a_tui_surface_with_no_step_that_sends_keys_fails(cover: str) -> None:
     steps = [{"kind": "tui", "wait_for": "Catalog", "expect": SEES_TEXT}]
-    with pytest.raises(ScenarioError, match=f"covers '{cover}', but no step drives it"):
+    with pytest.raises(ScenarioError, match=re.escape(f"covers '{cover}', but no step drives it")):
         _tui_scenario(cover, steps)
 
 
 @pytest.mark.parametrize("cover", sorted(TUI_COVERS.values()))
 def test_a_tui_surface_whose_scenario_reads_no_effect_fails(cover: str) -> None:
     steps = [{"kind": "tui", "keys": ["literal:/model", "C-r", "Enter"], "wait_for": "x"}]
-    with pytest.raises(ScenarioError, match=f"covers '{cover}', but no step reads its effect"):
+    wanted = re.escape(f"covers '{cover}', but no step reads its effect")
+    with pytest.raises(ScenarioError, match=wanted):
         _tui_scenario(cover, steps)
 
 

@@ -142,22 +142,22 @@ expect = { rc = 1, stdout_contains = ["No running server found"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["agent-config", "claude", "--data-dir", "alt"]
-expect = { rc = 1, stdout_contains = ["Start `lilbee serve"] }
+expect = { rc = 1, stderr_contains = ["Start `lilbee serve"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["agent-config", "hermes", "--data-dir", "alt"]
-expect = { rc = 1, stdout_contains = ["Start `lilbee serve"] }
+expect = { rc = 1, stderr_contains = ["Start `lilbee serve"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["agent-config", "litellm", "--data-dir", "alt"]
-expect = { rc = 1, stdout_contains = ["Start `lilbee serve"] }
+expect = { rc = 1, stderr_contains = ["Start `lilbee serve"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["agent-config", "opencode", "--data-dir", "alt"]
-expect = { rc = 1, stdout_contains = ["Start `lilbee serve"] }
+expect = { rc = 1, stderr_contains = ["Start `lilbee serve"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -696,22 +696,22 @@ expect = { rc = 1, stdout_contains = ["No running server found"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["agent-config", "claude", "--global"]
-expect = { rc = 1, stdout_contains = ["Start `lilbee serve"] }
+expect = { rc = 1, stderr_contains = ["Start `lilbee serve"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["agent-config", "hermes", "--global"]
-expect = { rc = 1, stdout_contains = ["Start `lilbee serve"] }
+expect = { rc = 1, stderr_contains = ["Start `lilbee serve"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["agent-config", "litellm", "--global"]
-expect = { rc = 1, stdout_contains = ["Start `lilbee serve"] }
+expect = { rc = 1, stderr_contains = ["Start `lilbee serve"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["agent-config", "opencode", "--global"]
-expect = { rc = 1, stdout_contains = ["Start `lilbee serve"] }
+expect = { rc = 1, stderr_contains = ["Start `lilbee serve"] }
 
 [[scenario.steps]]
 kind = "cli"

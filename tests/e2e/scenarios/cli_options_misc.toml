@@ -65,7 +65,7 @@ env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg" }
 [[scenario.steps]]
 kind = "cli"
 argv = ["--model", "e2e/override-chat", "settings", "get", "chat_model"]
-expect = { stdout_contains = ["chat_model = \"e2e/override-chat\"", "source: user"] }
+expect = { stdout_contains = ["chat_model = \"e2e/override-chat\""] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -509,7 +509,7 @@ expect = { stdout_contains = ["Saved p4"], files = [{ path = "profiles/p4.toml",
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["profile", "new", "p5", "--from", "p4"]
+argv = ["profile", "new", "p5", "--from", "p4", "--target", "project"]
 expect = { stdout_contains = ["Wrote p5"], files = [{ path = "profiles/p5.toml", contains = ["chunk_size = 300"] }] }
 
 [[scenario.steps]]

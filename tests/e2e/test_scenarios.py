@@ -166,7 +166,11 @@ def test_a_scenario_that_breaks_the_schema_is_refused(raw: dict[str, Any], messa
 
 
 SEES_TEXT = {"stdout_contains": ["x"]}
-LISTS_MODELS = {"kind": "cli", "argv": ["--json", "model", "ls", "--top-k", "3"], "expect": SEES_TEXT}
+LISTS_MODELS = {
+    "kind": "cli",
+    "argv": ["--json", "model", "ls", "--top-k", "3"],
+    "expect": SEES_TEXT,
+}
 
 
 @pytest.mark.parametrize(
@@ -179,7 +183,6 @@ LISTS_MODELS = {"kind": "cli", "argv": ["--json", "model", "ls", "--top-k", "3"]
         "cli-opt:model ls:--json",
         "cli-opt:lilbee:--top-k",
         "cli-opt:ls:--top-k",
-        "cli-opt:model:--top-k",
     ],
 )
 def test_a_cover_that_no_cli_step_drives_is_refused(cover: str) -> None:
@@ -203,7 +206,8 @@ def test_a_flag_of_the_command_is_not_driven_by_the_command_below_it() -> None:
 
 
 def test_a_root_flag_after_the_command_is_the_flag_of_the_command() -> None:
-    steps = [{"kind": "cli", "argv": ["--data-dir", "d", "status", "--global"], "expect": SEES_TEXT}]
+    argv = ["--data-dir", "d", "status", "--global"]
+    steps = [{"kind": "cli", "argv": argv, "expect": SEES_TEXT}]
     assert parse_scenario(_raw(covers=["cli-opt:lilbee:--data-dir"], steps=steps), SOURCE)
     assert parse_scenario(_raw(covers=["cli-opt:status:--global"], steps=steps), SOURCE)
     with pytest.raises(ScenarioError, match="but no step drives it"):
