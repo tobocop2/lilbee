@@ -134,3 +134,99 @@ def test_the_retry_wait_ends_when_its_close_event_is_set() -> None:
         retry_on_gateway_error(refused, closing=closing)
 
     assert tries == [1]
+
+
+class _Stopped(Exception):
+    """Raised by a handler after it records the request that the test wants to see."""
+
+
+def _recording_client(
+    build: Callable[[str], LlamaServerClient], sent: list[tuple[str, bytes]], answer: bool
+) -> LlamaServerClient:
+    """A client of *build*'s shape whose transports record each POST and then answer or stop."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            sent.append((request.url.path, request.content))
+            if not answer:
+                raise _Stopped
+        return httpx.Response(200, json={})
+
+    client = build("http://gpu0")
+    client._http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
+    client._async_transport = httpx.MockTransport(handler)
+    return client
+
+
+_ORACLES: list[tuple[Callable[[str], LlamaServerClient], Callable[[LlamaServerClient], object]]] = [
+    (_embed_client, lambda client: client.embed(["warm"])),
+    (_route_rerank_client, lambda client: client.rerank("warm", ["warm"])),
+    (_pair_rerank_client, lambda client: client.rerank("warm", ["warm"])),
+    (_llm_rerank_client, lambda client: client.rerank("warm", ["warm"])),
+]
+_WARMS: list[Callable[[LlamaServerClient], None]] = [
+    lambda client: client.warm_embed("warm"),
+    lambda client: client.warm_rerank("warm", "warm"),
+    lambda client: client.warm_rerank("warm", "warm"),
+    lambda client: client.warm_rerank("warm", "warm"),
+]
+
+
+@pytest.mark.parametrize(
+    "case", range(len(_WARMS)), ids=["embed", "rerank-route", "rerank-cross-encoder", "rerank-llm"]
+)
+def test_a_warm_sends_the_first_request_of_the_call_it_replaces(case: int) -> None:
+    """The warm of each role posts what ``embed`` or ``rerank`` posts first, to the same route."""
+    build, call = _ORACLES[case]
+    expected: list[tuple[str, bytes]] = []
+    with pytest.raises(_Stopped):
+        call(_recording_client(build, expected, answer=False))
+    sent: list[tuple[str, bytes]] = []
+
+    _WARMS[case](_recording_client(build, sent, answer=True))
+
+    assert len(expected) == 1
+    assert sent == expected
+
+
+def test_a_warm_that_the_engine_answers_marks_the_first_answer_of_the_launch() -> None:
+    sent: list[tuple[str, bytes]] = []
+    client = _recording_client(_embed_client, sent, answer=True)
+
+    client.warm_embed("warm")
+
+    assert client._answered
+
+
+def test_a_warm_that_the_engine_refuses_raises_the_engine_error() -> None:
+    client = _embed_client("http://gpu0")
+    refuse = httpx.MockTransport(lambda _request: httpx.Response(400, text="no such model"))
+    client._http = httpx.Client(transport=refuse, base_url="http://gpu0")
+    client._async_transport = refuse
+
+    with pytest.raises(ProviderError, match="no such model"):
+        client.warm_embed("warm")
+
+
+def test_a_cross_encoder_without_its_special_tokens_cannot_warm() -> None:
+    profile = dataclasses.replace(LLAMA.request_profile(WorkerRole.RERANK), rerank_path=None)
+    client = LlamaServerClient("http://gpu0", "rerank-m", profile=profile)
+
+    with pytest.raises(ProviderError, match="names no start or end token"):
+        client.warm_rerank("warm", "warm")
+
+
+def test_the_retry_wait_goes_on_to_the_next_try_while_its_close_event_is_clear(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gateway error that clears before the close is retried, and the retry returns."""
+    monkeypatch.setattr("lilbee.providers.fleet.client._GATEWAY_BACKOFF_BASE_S", 0.01)
+    answers = iter([ProviderError("bad gateway", kind=ProviderErrorKind.SERVER), None])
+
+    def flaky() -> str:
+        failure = next(answers)
+        if failure is not None:
+            raise failure
+        return "answered"
+
+    assert retry_on_gateway_error(flaky, closing=threading.Event()) == "answered"
