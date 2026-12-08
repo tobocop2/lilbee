@@ -4457,6 +4457,28 @@ def test_a_client_that_does_not_lift_drops_the_reasoning_field_in_a_stream() -> 
     assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == ["4"]
 
 
+def _content_stream_handler(*contents: str):
+    def handler(request: httpx.Request) -> httpx.Response:
+        frames = [
+            f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}\n\n" for c in contents
+        ]
+        return httpx.Response(200, text="".join(frames) + "data: [DONE]\n\n")
+
+    return handler
+
+
+def test_an_abortable_stream_of_a_client_that_does_not_lift_keeps_literal_think_tags() -> None:
+    handler = _content_stream_handler("<think>table</think>", "cell text")
+    result = _plain_client(handler).chat_abortable([{"role": "user", "content": "q"}])
+    assert result.text == "<think>table</think>cell text"
+
+
+def test_an_abortable_stream_sends_the_tail_the_splitter_holds_at_the_end() -> None:
+    handler = _content_stream_handler("The answer is <thi")
+    result = _reasoning_client(handler).chat_abortable([{"role": "user", "content": "q"}])
+    assert result.text == "The answer is <thi"
+
+
 def test_chat_result_drops_the_blank_line_after_the_reasoning_field() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         message = {"content": "\n\nThe answer.", "reasoning_content": "\nplan\n"}

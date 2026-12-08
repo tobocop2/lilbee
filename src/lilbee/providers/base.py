@@ -23,9 +23,6 @@ if TYPE_CHECKING:
 
 T_co = TypeVar("T_co", covariant=True)
 
-# The inline reasoning markers lilbee's pipeline speaks. A provider whose server
-# extracts reasoning into a separate field re-inlines it with these tags at the
-# client boundary, so every downstream consumer parses one format.
 # What every provider holds back from the context window for the answer it is
 # about to generate, plus a small margin for the chat template's own framing.
 # One owner for both numbers: the fleet ENFORCES this default budget (rejecting a
