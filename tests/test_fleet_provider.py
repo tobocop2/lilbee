@@ -5473,7 +5473,6 @@ def test_warm_up_blocking_swallows_interpreter_shutdown_race(monkeypatch, caplog
 
 def test_preload_roles_warms_each_role_and_fires_listeners(monkeypatch) -> None:
     chat, embed = _fake_client(), _fake_client()
-    embed.embed.return_value = [[0.1]]
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     # Keep the unit hermetic: the chat warm path's shard prewarm reads cfg.chat_model
     # off disk, which this test isn't exercising.
@@ -5483,7 +5482,7 @@ def test_preload_roles_warms_each_role_and_fires_listeners(monkeypatch) -> None:
     p.add_spawn_listener(on_spawning=spawning.append, on_spawned=spawned.append)
     p._preload_roles()
     chat.chat_abortable.assert_called_once()  # chat warmed with a minimal completion
-    embed.embed.assert_called_once()  # embed warmed
+    embed.warm_embed.assert_called_once()  # embed warmed
     assert set(spawning) == {WorkerRole.CHAT, WorkerRole.EMBED}
     assert set(spawned) == {WorkerRole.CHAT, WorkerRole.EMBED}
 
@@ -5501,15 +5500,15 @@ def test_preload_roles_without_clients_for_requested_roles_starts_nothing(monkey
     assert started == []  # no warm-up thread
     ensure.assert_not_called()  # no engine spawned
     assert spawning == []
-    embed.embed.assert_not_called()
+    embed.warm_embed.assert_not_called()
 
 
 def test_preload_roles_skips_failing_role(monkeypatch) -> None:
     embed = _fake_client()
-    embed.embed.side_effect = RuntimeError("not loaded")
+    embed.warm_embed.side_effect = RuntimeError("not loaded")
     p = _provider_with_clients({WorkerRole.EMBED: [embed]})
     p._preload_roles()  # a per-role warm failure must not raise
-    embed.embed.assert_called_once()
+    embed.warm_embed.assert_called_once()
 
 
 def test_preload_roles_warms_roles_concurrently(monkeypatch) -> None:
@@ -5527,7 +5526,7 @@ def test_preload_roles_warms_roles_concurrently(monkeypatch) -> None:
         return MagicMock()
 
     chat.chat_abortable.side_effect = _blocked_chat
-    embed.embed.side_effect = lambda *a, **k: (embed_warmed.set(), [[0.1]])[1]
+    embed.warm_embed.side_effect = lambda *a, **k: embed_warmed.set()
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     monkeypatch.setattr(p, "_prewarm_chat_weights", lambda: None)
     preload = threading.Thread(target=p._preload_roles, daemon=True)
@@ -5621,7 +5620,7 @@ def test_preload_serializes_roles_sharing_a_device(monkeypatch) -> None:
     order: list[str] = []
     chat, embed = _fake_client(), _fake_client()
     chat.chat_abortable.side_effect = lambda *a, **k: (order.append("chat"), MagicMock())[1]
-    embed.embed.side_effect = lambda *a, **k: (order.append("embed"), [[0.1]])[1]
+    embed.warm_embed.side_effect = lambda *a, **k: order.append("embed")
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     p._launches = {
         SwapGroup.CHAT: (_pinned_launch(WorkerRole.CHAT, "0"),),
@@ -5642,9 +5641,8 @@ def test_preload_starts_chat_only_after_the_card_mate_finished_loading(monkeypat
         events.append("embed-start")
         time.sleep(0.05)
         events.append("embed-ready")
-        return [[0.1]]
 
-    embed.embed.side_effect = _embed
+    embed.warm_embed.side_effect = _embed
     chat.chat_abortable.side_effect = lambda *a, **k: (events.append("chat-start"), MagicMock())[1]
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     p._launches = {
@@ -5734,7 +5732,7 @@ def test_preload_runs_chains_in_parallel_and_waits_for_them(monkeypatch) -> None
         return value
 
     chat.chat_abortable.side_effect = lambda *a, **k: _meet(WorkerRole.CHAT, MagicMock())
-    embed.embed.side_effect = lambda *a, **k: _meet(WorkerRole.EMBED, [[0.1]])
+    embed.warm_embed.side_effect = lambda *a, **k: _meet(WorkerRole.EMBED, None)
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     monkeypatch.setattr(p, "_prewarm_chat_weights", lambda: None)
     p._preload_roles()
@@ -5748,7 +5746,6 @@ def test_preload_raises_first_chains_error_after_every_chain_finishes(monkeypatc
     never_set = threading.Event()
     chat_finished = threading.Event()
     chat, embed = _fake_client(), _fake_client()
-    embed.embed.return_value = [[0.1]]
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     monkeypatch.setattr(p, "_prewarm_chat_weights", lambda: None)
 
@@ -5770,10 +5767,7 @@ def test_preload_raises_first_chains_error_after_every_chain_finishes(monkeypatc
 def test_preload_names_each_warm_thread_for_its_chain(monkeypatch) -> None:
     names: list[str] = []
     embed = _fake_client()
-    embed.embed.side_effect = lambda *a, **k: (
-        names.append(threading.current_thread().name),
-        [[0.1]],
-    )[1]
+    embed.warm_embed.side_effect = lambda *a, **k: names.append(threading.current_thread().name)
     p = _provider_with_clients({WorkerRole.EMBED: [embed]})
     p._preload_roles()
     assert names == ["fleet-preload-embed"]
@@ -5857,8 +5851,8 @@ def test_warm_role_dispatches_per_role() -> None:
     prov_mod._warm_role(WorkerRole.RERANK, rerank)
     prov_mod._warm_role(WorkerRole.VISION, vision)  # vision warms lazily -> no call
     chat.chat_abortable.assert_called_once()
-    embed.embed.assert_called_once_with([prov_mod._WARM_PROMPT])
-    rerank.rerank.assert_called_once()
+    embed.warm_embed.assert_called_once_with(prov_mod._WARM_PROMPT)
+    rerank.warm_rerank.assert_called_once_with(prov_mod._WARM_PROMPT, prov_mod._WARM_PROMPT)
     vision.chat.assert_not_called()
     vision.embed.assert_not_called()
 
@@ -6042,7 +6036,6 @@ class TestLifecycleMethods:
 
     def test_every_added_spawn_listener_hears_each_role_load(self) -> None:
         embed = _fake_client()
-        embed.embed.return_value = [[0.1]]
         p = _provider_with_clients({WorkerRole.EMBED: [embed]})
         first_spawning: list[WorkerRole] = []
         first_spawned: list[WorkerRole] = []
@@ -6065,7 +6058,6 @@ class TestLifecycleMethods:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         embed = _fake_client()
-        embed.embed.return_value = [[0.1]]
         p = _provider_with_clients({WorkerRole.EMBED: [embed]})
         second_spawning: list[WorkerRole] = []
         second_spawned: list[WorkerRole] = []
@@ -6079,7 +6071,7 @@ class TestLifecycleMethods:
             p._preload_roles()
 
         assert second_spawning == [WorkerRole.EMBED]
-        embed.embed.assert_called_once()
+        embed.warm_embed.assert_called_once()
         assert second_spawned == [WorkerRole.EMBED]
         assert caplog.text.count("A spawn listener failed for the embed role") == 2
 

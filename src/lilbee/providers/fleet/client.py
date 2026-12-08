@@ -921,7 +921,7 @@ def retry_on_gateway_error(
             if closing is None:
                 time.sleep(delay)
             elif closing.wait(delay):
-                raise TaskCancelledError
+                raise TaskCancelledError from None
             delay = min(delay * 2, _GATEWAY_BACKOFF_MAX_S)
 
 
@@ -1436,7 +1436,7 @@ class LlamaServerClient:
     async def _until_stopped(
         self, task: asyncio.Future[Any], cancel: CancelSignal | None = None
     ) -> None:
-        """Wait for *task*; raise ``TaskCancelledError`` once *cancel* is set or the client closes."""
+        """Wait for *task*; raise ``TaskCancelledError`` once *cancel* is set or this closes."""
         while not task.done():
             if self._closing.is_set() or (cancel is not None and cancel.is_set()):
                 raise TaskCancelledError
