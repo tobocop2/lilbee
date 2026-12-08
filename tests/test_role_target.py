@@ -396,10 +396,14 @@ class _OffersNothing:
         return Path("/engines/server")
 
 
-@pytest.mark.parametrize("target", ["cpu", "gpu", "npu"])
-def test_an_engine_that_offers_no_device_refuses_a_role_without_advising_one(target: str) -> None:
+@pytest.mark.parametrize(
+    "entry",
+    ['{"target": "cpu"}', '{"devices": [0], "target": "gpu"}', '{"target": "npu"}'],
+    ids=["cpu", "gpu", "npu"],
+)
+def test_an_engine_that_offers_no_device_refuses_a_role_without_advising_one(entry: str) -> None:
     refused = planning._unusable_targets(
-        PlacementSpec.from_json(f'{{"embed": {{"target": "{target}"}}}}'),
+        PlacementSpec.from_json(f'{{"embed": {entry}}}'),
         {WorkerRole.EMBED: "ref"},
         {WorkerRole.EMBED: _OffersNothing()},
     )
