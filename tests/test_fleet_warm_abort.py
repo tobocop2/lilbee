@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import json
 import threading
 from collections.abc import Callable, Iterator
 
 import httpx
 import pytest
 
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import ProviderError, ProviderErrorKind, WarmTimeoutError
 from lilbee.providers.fleet import client as client_module
 from lilbee.providers.fleet.client import LlamaServerClient, retry_on_gateway_error
 from lilbee.providers.fleet.engines import LLAMA
@@ -232,3 +234,144 @@ def test_the_retry_wait_goes_on_to_the_next_try_while_its_close_event_is_clear(
         return "answered"
 
     assert retry_on_gateway_error(flaky, closing=threading.Event()) == "answered"
+
+
+_LLM_PROMPT = (
+    "Judge whether the document is relevant to the query. "
+    "Answer with only 'yes' or 'no'.\n\nQuery: {query}\nDocument: {document}"
+)
+
+
+def _llm_body(query: str, candidate: str) -> dict[str, object]:
+    content = _LLM_PROMPT.format(query=query, document=candidate)
+    return {
+        "model": "rerank-m",
+        "messages": [{"role": "user", "content": content}],
+        "max_tokens": 1,
+        "temperature": 0,
+        "logprobs": True,
+        "top_logprobs": 20,
+        "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+
+
+@pytest.mark.parametrize(
+    ("build", "warm", "path", "body"),
+    [
+        (
+            _embed_client,
+            lambda client: client.warm_embed("some text"),
+            "/v1/embeddings",
+            {
+                "model": "embed-m",
+                "input": ["some text"],
+                "embd_normalize": -1,
+                "encoding_format": "base64",
+            },
+        ),
+        (
+            _route_rerank_client,
+            lambda client: client.warm_rerank("the query", "the candidate"),
+            "/upstream/rerank-m/rerank",
+            {"query": "the query", "texts": ["the candidate"], "truncate": False},
+        ),
+        (
+            _pair_rerank_client,
+            lambda client: client.warm_rerank("the query", "the candidate"),
+            "/upstream/rerank-m/tokenize",
+            {"content": "the query", "add_special": False, "parse_special": False},
+        ),
+        (
+            _llm_rerank_client,
+            lambda client: client.warm_rerank("the query", "the candidate"),
+            "/v1/chat/completions",
+            _llm_body("the query", "the candidate"),
+        ),
+    ],
+    ids=["embed", "rerank-route", "rerank-cross-encoder", "rerank-llm"],
+)
+def test_a_warm_sends_this_route_and_body(
+    build: Callable[[str], LlamaServerClient],
+    warm: Callable[[LlamaServerClient], None],
+    path: str,
+    body: dict[str, object],
+) -> None:
+    """The route and every field of the warm request are pinned, query and candidate apart."""
+    sent: list[tuple[str, bytes]] = []
+
+    warm(_recording_client(build, sent, answer=True))
+
+    assert [(route, json.loads(content)) for route, content in sent] == [(path, body)]
+
+
+def test_the_llm_rerank_request_body_is_pinned_field_by_field() -> None:
+    client = _llm_rerank_client("http://gpu0")
+
+    body = client._llm_rerank_payload(_LLM_PROMPT, "the query", "the candidate")
+
+    assert body == _llm_body("the query", "the candidate")
+
+
+def test_a_close_cancels_the_pending_warm_request_before_its_http_client_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pending request is cancelled first; the http client is not closed under a live task."""
+    started = threading.Event()
+    seen: list[bool] = []
+
+    async def never_answers(self: httpx.AsyncClient, *_args: object, **_kwargs: object) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            seen.append(self.is_closed)
+            raise
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", never_answers)
+    client = _embed_client("http://gpu0")
+    warm, caught = _run_in_thread(lambda: client.warm_embed("warm"))
+    assert started.wait(timeout=_ENDS_WITHIN_S)
+
+    client.close()
+
+    warm.join(timeout=_ENDS_WITHIN_S)
+    assert not warm.is_alive()
+    assert [type(exc) for exc in caught] == [TaskCancelledError]
+    assert seen == [False]
+
+
+def test_a_rerank_warm_that_the_engine_never_answers_is_a_warm_timeout(
+    silent_server: SilentServer,
+) -> None:
+    """A silent engine ends the rerank warm with the warm timeout, as the embed warm does."""
+    client = LlamaServerClient(
+        silent_server.url,
+        "rerank-m",
+        timeout=0.3,
+        profile=TEI.request_profile(WorkerRole.RERANK),
+    )
+
+    with pytest.raises(WarmTimeoutError):
+        client.warm_rerank("warm", "warm")
+
+
+@pytest.mark.parametrize("case", [0, 1], ids=["embed", "rerank-route"])
+def test_a_warm_retries_one_gateway_error_and_returns(
+    monkeypatch: pytest.MonkeyPatch, case: int
+) -> None:
+    """A single 502 on the first warm request is retried; the warm then returns."""
+    monkeypatch.setattr(client_module, "_GATEWAY_BACKOFF_BASE_S", 0.01)
+    answers = iter([502, 200])
+    posts: list[int] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        posts.append(1)
+        return httpx.Response(next(answers), json={})
+
+    client = (_embed_client, _route_rerank_client)[case]("http://gpu0")
+    client._async_transport = httpx.MockTransport(handler)
+
+    _WARMS[case](client)
+
+    assert len(posts) == 2
