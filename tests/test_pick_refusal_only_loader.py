@@ -41,7 +41,8 @@ def test_the_pick_names_the_engine_and_the_command_that_selects_it(
     refusal = pick_refusal("chat_model", OPENVINO_REF, cfg)
     assert refusal == (
         f"Engine ovms is the only engine that loads the openvino format of {OPENVINO_REF}, "
-        "and auto never chooses it. Run lilbee engine prefer ovms, then choose the chat model again."
+        "and auto never chooses it. "
+        "Run lilbee engine prefer ovms, then choose the chat model again."
     )
 
 
