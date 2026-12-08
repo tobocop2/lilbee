@@ -653,6 +653,31 @@ class TestOvmsOnTheCpu:
         assert profile.rerank_model == record_hw._OVMS_SERVED_ID
 
 
+class TestOvmsPackOnTheCpu:
+    """With the real pin, a CPU run of OVMS installs the pack and never reads PATH."""
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="the stand-in binary is a POSIX executable script"
+    )
+    def test_a_cpu_run_installs_the_published_pack_and_ignores_the_binary_on_path(
+        self, run: _Run, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ovms = ADAPTERS[EngineName.OVMS]
+        monkeypatch.setenv("FAKE_HW_DEVICE", "none")
+        monkeypatch.setattr(record_hw.cpuinfo, "get_cpu_info", lambda: {"brand_raw": _XEON})
+
+        def path_read(_self: object) -> Path:
+            raise AssertionError("the binary on PATH was read")
+
+        monkeypatch.setattr(type(ovms), "user_binary", path_read)
+        run.installed_backend = ovms.pin_record()["backend"]
+        code = run.main("ovms", "--cell", _OVMS_CELL, "--name", "ovms-cpu", backend="cpu")
+        assert code == 0
+        assert run.installs == [EngineName.OVMS]
+        (command,) = run.commands
+        assert _flag(command, "--version") == f"ovms 9.9 {_OVMS_CELL}"
+
+
 _DIGEST = "ab" * 32
 _PACK_ADAPTERS = [EngineName.OVMS, EngineName.LEMONADE]
 
