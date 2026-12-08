@@ -305,14 +305,34 @@ def _fts_search(table: Table, query: FullTextQuery) -> LanceQueryBuilder:
     return table.search(query, query_type="fts")  # type: ignore[call-overload]
 
 
+def _mark_fts_config() -> FTS:
+    """The FTS settings of the mark index: the mark is one literal token, kept as written."""
+    from lancedb.index import FTS
+
+    return FTS(with_position=False, remove_stop_words=False, stem=False, lower_case=False)
+
+
+def _demoting_marked(table: LanceTable, query: FullTextQuery) -> FullTextQuery:
+    """*query*, with the score of each marked chunk lowered, when the table has a mark index."""
+    from lancedb.query import BoostQuery
+
+    if not _has_fts_index(_listed_indices(table) or [], _STRUCTURE_COLUMN):
+        return query
+    mark = _match_clause(_STRUCTURAL_MARK, _STRUCTURE_COLUMN)
+    return BoostQuery(query, mark, negative_boost=_STRUCTURAL_PENALTY)
+
+
 def _match_query(
     table: LanceTable,
     query: FullTextQuery,
     limit: int,
     chunk_type: ChunkType | None,
 ) -> list[dict[str, Any]]:
-    """Stable top rows of one full-text *query* over the chunks table."""
-    builder = _fts_search(table, query)
+    """Stable top rows of one full-text *query* over the chunks table.
+
+    Every full-text path ends here, so a marked chunk is demoted, never dropped, on all of them.
+    """
+    builder = _fts_search(table, _demoting_marked(table, query))
     if chunk_type:
         builder = builder.where(_chunk_type_predicate(chunk_type))
     return _stable_top(table, builder, limit, _SCORE_COLUMN)
@@ -455,6 +475,15 @@ _ANALYZER_SETTINGS = (
     "ascii_folding",
     "custom_stop_words",
 )
+# Structure column of the chunks table: the mark text of a chunk that lists page references
+# (contents, index, running header), NULL for any other chunk. Its own full-text index lets a
+# query lower the score of a marked chunk. The mark is never a word of any document.
+_STRUCTURE_COLUMN = "structure"
+_STRUCTURAL_MARK = "structural"
+# Score taken from a marked chunk: the mark's own BM25 score times this factor.
+_STRUCTURAL_PENALTY = 64.0
+# Chunk rows read per batch when marking the rows of a pre-mark table.
+_MARK_BACKFILL_BATCH_ROWS = 10_000
 # The scratch index that tells which query words the index analyzer keeps.
 _SCRATCH_TABLE = "words"
 _SCRATCH_COLUMN = "word"
@@ -813,13 +842,18 @@ def _new_source_id() -> str:
 
 
 def _chunk_rows(table: LanceTable, rows: list[dict]) -> pa.Table:
-    """*rows* as an Arrow table of the chunk table's own schema.
+    """*rows* as an Arrow table of the chunk table's own schema, each marked by its shape.
 
     LanceDB takes the columns of a list of dicts from the first dict. Built
     against the schema, a row that lacks an optional column gets NULL for that
-    row only, and never decides the columns of the rows after it.
+    row only, and never decides the columns of the rows after it. The mark is
+    computed here, once, for every writer of chunk rows.
     """
-    return pa.Table.from_pylist(rows, schema=table.schema)
+    marks = {True: _STRUCTURAL_MARK, False: None}
+    marked = [
+        {**row, _STRUCTURE_COLUMN: marks[is_structural_chunk(row[_CHUNK_COLUMN])]} for row in rows
+    ]
+    return pa.Table.from_pylist(marked, schema=table.schema)
 
 
 def _keyed(rows: Iterable[Mapping[str, Any]], key: str, ids: Mapping[str, str]) -> list[dict]:
@@ -1524,17 +1558,50 @@ class Store:
                 pa.field("chunk", pa.utf8()),
                 pa.field(_CHUNK_INDEX, pa.int32()),
                 pa.field(_TITLE_COLUMN, pa.utf8()),
+                pa.field(_STRUCTURE_COLUMN, pa.utf8()),
                 pa.field("vector", pa.list_(pa.float32(), self._config.embedding_dim)),
             ]
         )
 
     def _chunks_table(self) -> LanceTable:
-        """Open/create the chunks table, adding the title column to pre-title tables."""
+        """Open/create the chunks table, adding the title and structure columns to older tables."""
         table = ensure_table(self.get_db(), CHUNKS_TABLE, self._chunks_schema())
         if _TITLE_COLUMN not in table.schema.names:
             table.add_columns({_TITLE_COLUMN: _NULL_TEXT_SQL})
             self._backfill_stem_titles_unlocked(table)
+        if _STRUCTURE_COLUMN not in table.schema.names:
+            table.add_columns({_STRUCTURE_COLUMN: _NULL_TEXT_SQL})
+            self._mark_structural_rows_unlocked(table)
         return table
+
+    def _mark_structural_rows_unlocked(self, table: LanceTable) -> None:
+        """Mark the structural rows of a pre-mark table. Caller holds ``write_lock()``.
+
+        Failure leaves the rows unmarked, so they rank as before until ``lilbee rebuild``.
+        """
+        try:
+            arrow = (
+                table.search()
+                .select([_SOURCE_ID, _CHUNK_INDEX, _CHUNK_COLUMN])
+                .limit(None)
+                .to_arrow()
+            )
+            marked: dict[str, list[int]] = {}
+            for batch in arrow.to_batches(max_chunksize=_MARK_BACKFILL_BATCH_ROWS):
+                for row in batch.to_pylist():
+                    if is_structural_chunk(row[_CHUNK_COLUMN] or ""):
+                        marked.setdefault(row[_SOURCE_ID], []).append(row[_CHUNK_INDEX])
+            for source_id, indexes in marked.items():
+                table.update(
+                    where=f"{_SOURCE_ID} = '{escape_sql_string(source_id)}'"
+                    f" AND {_CHUNK_INDEX} IN ({', '.join(map(str, indexes))})",
+                    values={_STRUCTURE_COLUMN: _STRUCTURAL_MARK},
+                )
+        except Exception:
+            log.warning(
+                "Structure marking failed; pre-upgrade rows stay unmarked until `lilbee rebuild`",
+                exc_info=True,
+            )
 
     def _backfill_stem_titles_unlocked(self, table: LanceTable) -> None:
         """Backfill filename-stem titles for pre-upgrade rows. Caller holds ``write_lock()``.
@@ -2357,6 +2424,8 @@ class Store:
         if table is None:
             return
         try:
+            if _STRUCTURE_COLUMN not in table.schema.names:
+                table = self._chunks_table()
             indices = _index_registry(table, self._config.lancedb_dir)
             if indices is None:
                 self._repair_fts_registry(table)
@@ -2390,8 +2459,26 @@ class Store:
             # Only the opt-in title arm needs the title index.
             if self._config.title_search:
                 self._ensure_title_fts_unlocked(table)
+            self._ensure_mark_fts_unlocked(table)
         except Exception:
             log.debug("FTS index ensure failed (empty table?)", exc_info=True)
+
+    def _ensure_mark_fts_unlocked(self, table: LanceTable) -> None:
+        """Create the structure-mark FTS index when the column has none. Caller holds the lock.
+
+        Failure leaves the table without the index, so a query ranks marked chunks as any other.
+        """
+        indices = _listed_indices(table)
+        if indices is None or _has_fts_index(indices, _STRUCTURE_COLUMN):
+            return
+        try:
+            table.create_index(_STRUCTURE_COLUMN, config=_mark_fts_config(), replace=False)
+            log.debug("Structure FTS index created on '%s'", CHUNKS_TABLE)
+        except Exception:
+            log.warning(
+                "Structure FTS index creation failed; marked chunks keep their full-text rank",
+                exc_info=True,
+            )
 
     def _ensure_title_fts_unlocked(self, table: LanceTable) -> None:
         """Create the title FTS index when the column exists. Caller holds ``write_lock()``.
@@ -2453,6 +2540,7 @@ class Store:
             table.create_index(_CHUNK_COLUMN, config=self._fts_config(), replace=True)
             if self._config.title_search and _TITLE_COLUMN in table.schema.names:
                 table.create_index(_TITLE_COLUMN, config=self._fts_config(), replace=True)
+            table.create_index(_STRUCTURE_COLUMN, config=_mark_fts_config(), replace=True)
             log.warning("Rebuilt the FTS index because %s", reason)
         except Exception:
             log.warning(
@@ -2475,9 +2563,12 @@ class Store:
         columns = [_CHUNK_COLUMN]
         if self._config.title_search and _TITLE_COLUMN in table.schema.names:
             columns.append(_TITLE_COLUMN)
+        if _STRUCTURE_COLUMN in table.schema.names:
+            columns.append(_STRUCTURE_COLUMN)
         for column in columns:
             try:
-                table.create_index(column, config=self._fts_config(), replace=True)
+                config = _mark_fts_config() if column == _STRUCTURE_COLUMN else self._fts_config()
+                table.create_index(column, config=config, replace=True)
             except Exception:
                 log.warning(
                     "Could not rebuild the FTS index on '%s.%s'", table.name, column, exc_info=True
@@ -2490,7 +2581,7 @@ class Store:
             )
             if column == _CHUNK_COLUMN:
                 self._fts_ready = True
-            else:
+            elif column == _TITLE_COLUMN:
                 self._title_fts_ready = True
         indices = _index_registry(table, self._config.lancedb_dir)
         if indices is None:
