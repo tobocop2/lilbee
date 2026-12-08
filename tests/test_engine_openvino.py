@@ -681,6 +681,33 @@ def test_gate_a_runtime_installed_after_a_refusal_is_read_again_within_a_ttl(
     assert len(runs) == 2
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [ProviderError("exited with status 139"), subprocess.TimeoutExpired("llama-server", 60.0)],
+    ids=["exit-status", "timeout"],
+)
+def test_a_cpu_launch_whose_device_list_fails_still_starts(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    def crashed(_binary: Path) -> tuple[ListedDevice, ...]:
+        raise failure
+
+    monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(crashed))
+    assert _argv(RoleTarget.CPU)[1] == "GGML_OPENVINO_DEVICE=CPU"
+
+
+def test_a_cpu_launch_reads_the_list_that_the_gate_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = _build(tmp_path)
+    runs = _installed(monkeypatch, binary, ONE_GPU_LIST)
+    assert OPENVINO.host_gate(_host("no-accel-linux")).ok
+    request = replace(_request(RoleTarget.CPU), binary=binary)
+    spec = OPENVINO.role_spec(WorkerRole.CHAT, None, None)
+    assert OPENVINO.launch_argv(spec, request)[1] == "GGML_OPENVINO_DEVICE=CPU"
+    assert runs == [binary]
+
+
 def test_gate_a_list_that_fails_runs_once_within_a_ttl(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

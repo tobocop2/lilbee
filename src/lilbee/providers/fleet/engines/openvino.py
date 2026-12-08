@@ -273,6 +273,11 @@ class OpenvinoAdapter:
             binary = self.binary()
         except (ProviderError, OSError):
             return None
+        return self._known_listing(binary)
+
+    @staticmethod
+    def _known_listing(binary: Path) -> tuple[ListedDevice, ...] | None:
+        """The kept device list of *binary*, or None when its run fails; never raises."""
         try:
             info = binary.stat()
         except OSError:
@@ -351,12 +356,15 @@ class OpenvinoAdapter:
 
     def _device_for(self, request: LaunchRequest) -> tuple[str, LaunchRequest]:
         """The device name of the process, and the request with the limits of that device."""
+        if request.target is RoleTarget.CPU:
+            known = self._known_listing(request.binary)
+            if known is not None and not self.offered_targets(*_listed_presence(known)):
+                raise ProviderError(NO_INTEL_DEVICE_LISTED)
+            return _CPU_DEVICE, replace(request, n_gpu_layers=0, fit_target_mib=())
         listed = self._listed(request.binary)
         targets = self.offered_targets(*_listed_presence(listed))
         if not targets:
             raise ProviderError(NO_INTEL_DEVICE_LISTED)
-        if request.target is RoleTarget.CPU:
-            return _CPU_DEVICE, replace(request, n_gpu_layers=0, fit_target_mib=())
         if request.target is RoleTarget.NPU:
             if RoleTarget.NPU not in targets:
                 raise ProviderError(NPU_MISSING)
