@@ -284,6 +284,29 @@ class _TransientDownloadError(RuntimeError):
     """A transfer fault another attempt can clear: a network or an I/O error."""
 
 
+class OfflineDownloadError(RuntimeError):
+    """The hub's offline switch refused a download before any request was sent."""
+
+
+OFFLINE_SWITCHES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+"""The environment variables that turn the hub's offline mode on."""
+
+_SWITCH_ON_VALUES = frozenset({"1", "ON", "YES", "TRUE"})
+
+
+def offline_switches_set() -> tuple[str, ...]:
+    """The offline variables that are on now, or the first one when none reads as on."""
+    on = tuple(
+        name for name in OFFLINE_SWITCHES if os.environ.get(name, "").upper() in _SWITCH_ON_VALUES
+    )
+    return on or OFFLINE_SWITCHES[:1]
+
+
+def refused_by_offline_mode(refusal: BaseException) -> bool:
+    """True when *refusal* was raised from an ``OfflineDownloadError``."""
+    return isinstance(refusal.__cause__, OfflineDownloadError)
+
+
 RetryCallback = Callable[[int, int, str], None]
 """Receives (attempt, attempts, cause) when a failed attempt is about to repeat."""
 
@@ -401,7 +424,9 @@ def download_url(
                 ) from exc
             raise _TransientDownloadError(f"Transfer failed: {exc}") from None
         except OfflineModeIsEnabled as exc:
-            raise RuntimeError(f"Downloads are switched off, so {url} was not fetched.") from exc
+            raise OfflineDownloadError(
+                f"Downloads are switched off, so {url} was not fetched."
+            ) from exc
         except (httpx2.RequestError, OSError) as exc:
             raise _TransientDownloadError(f"Transfer failed: {exc}") from None
         if done != size:

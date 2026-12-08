@@ -34,6 +34,7 @@ from lilbee.providers.fleet.engine_store import (
     discard_build,
     engines_root,
     file_digest,
+    missing_pack_text,
     partial_folder,
     require_pinned_digest,
 )
@@ -239,8 +240,7 @@ def _fetch(
         )
     except (OSError, RuntimeError) as exc:
         raise RouterDownloadError(
-            f"The llama-swap router {ROUTER_VERSION} is not installed and cannot be downloaded. "
-            f"Copy {asset.filename} into {pack.parent} and run the install again."
+            missing_pack_text(f"The llama-swap router {ROUTER_VERSION}", pack, exc)
         ) from exc
     return downloaded, file_digest(downloaded), None
 
