@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from fnmatch import fnmatchcase
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from lilbee.app import engine_service
 from lilbee.providers.fleet.engines import proof
 from lilbee.providers.fleet.engines.base import EngineName
-from tests.e2e import cells
+from tests.e2e import cells, picker_rows
 from tests.e2e.cells import (
     CORPUS,
     QUESTION_SOURCE,
@@ -200,16 +203,8 @@ def test_the_down_count_skips_a_row_the_picker_cursor_cannot_stop_on(
 ) -> None:
     monkeypatch.setattr(cells, "picker_engines", REAL_PICKER_ENGINES)
     monkeypatch.setattr(cells, "selectable_engines", REAL_SELECTABLE_ENGINES)
-    no_build = engine_service.EngineOption(
-        "ik_llama.cpp", installed=False, route=engine_service.InstallRoute.NO_PACK
-    )
-    listing = [
-        engine_service.EngineOption("auto"),
-        engine_service.EngineOption("llama.cpp"),
-        no_build,
-        engine_service.EngineOption("mistral.rs"),
-    ]
-    monkeypatch.setattr(engine_service, "engine_options", lambda ref: listing)
+    rows = [("llama.cpp", True), ("ik_llama.cpp", False), ("mistral.rs", True)]
+    monkeypatch.setattr(cells, "_picker_rows", lambda ref: rows)
     scenario = next(s for s in _cells() if s.id == "macos-m3:mistral.rs:metal:chat")
     keys = [s.keys for s in expand(scenario)[2].steps if "Down" in s.keys]
     assert keys == [("Down", "Down", "Enter")]
@@ -260,12 +255,48 @@ def test_mistral_rs_pulls_the_safetensors_repos_of_its_table_with_their_format(
     assert model_ref("mistral.rs", repo) == ref
 
 
-def test_the_picker_rows_are_the_engines_the_product_lists_after_auto(
+def test_the_picker_rows_script_prints_the_engines_the_product_lists_after_auto(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    no_build = engine_service.EngineOption(
+        "ik_llama.cpp", installed=False, route=engine_service.InstallRoute.NO_PACK
+    )
+    listing = [engine_service.EngineOption("auto"), engine_service.EngineOption("llama.cpp")]
+    monkeypatch.setattr(engine_service, "engine_options", lambda ref: [*listing, no_build])
+    picker_rows.main("org/Repo")
+    assert json.loads(capsys.readouterr().out) == [["llama.cpp", True], ["ik_llama.cpp", False]]
+
+
+def test_the_rows_come_from_a_fresh_interpreter_that_runs_the_script() -> None:
+    rows = cells._picker_rows("org/Repo-GGUF")
+    assert rows
+    assert all(isinstance(name, str) and isinstance(flag, bool) for name, flag in rows)
+    assert len({name for name, _ in rows}) == len(rows)
+
+
+def test_the_fresh_interpreter_gets_no_coverage_variables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    listing = [engine_service.EngineOption(n) for n in ("auto", "llama.cpp", "openvino")]
-    monkeypatch.setattr(engine_service, "engine_options", lambda ref: listing)
-    assert REAL_PICKER_ENGINES("org/Repo") == ["llama.cpp", "openvino"]
+    seen: dict[str, str] = {}
+
+    def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        seen.update(kwargs["env"])
+        return SimpleNamespace(stdout="[]")
+
+    monkeypatch.setenv("COV_CORE_SOURCE", "x")
+    monkeypatch.setenv("KEEP_ME", "1")
+    monkeypatch.setattr(cells.subprocess, "run", run)
+    assert cells._picker_rows("org/Repo") == []
+    assert seen["KEEP_ME"] == "1"
+    assert not [key for key in seen if key.startswith("COV_CORE")]
+
+
+def test_the_rows_are_split_into_the_listed_engines_and_the_ones_the_cursor_stops_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cells, "_picker_rows", lambda ref: [("a", True), ("b", False)])
+    assert REAL_PICKER_ENGINES("org/Repo") == ["a", "b"]
+    assert REAL_SELECTABLE_ENGINES("org/Repo") == ["a"]
 
 
 def test_a_cell_installs_each_engine_that_does_not_ship_with_lilbee_and_pulls_each_model() -> None:

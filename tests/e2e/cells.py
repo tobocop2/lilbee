@@ -8,16 +8,20 @@ because the TUI exposes no other signal that it is ready for keys.
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
-from lilbee.app import engine_service
 from lilbee.catalog.refs import ModelRef
 from lilbee.catalog.types import ModelFormat
 from lilbee.cli.tui import messages as msg
 from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.providers.fleet.engines.choice import ADAPTERS, AUTO
+from lilbee.providers.fleet.engines.choice import ADAPTERS
 from tests.e2e.engine_matrix import small_model_format
 from tests.e2e.scenarios import (
     JsonCheck,
@@ -30,6 +34,8 @@ from tests.e2e.scenarios import (
     StepKind,
 )
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ROWS_TIMEOUT = 120.0
 SERVE_PORT = 18642
 START_TIMEOUT = 90.0
 POLL_TIMEOUT = 300.0
@@ -132,18 +138,34 @@ def provision_plan(scenario: Scenario) -> Provision:
     return Provision(tuple(engines), tuple(dict.fromkeys(_models(scenario).values())))
 
 
+def _picker_rows(ref: str) -> list[tuple[str, bool]]:
+    """The name and selectable flag of each engine row the picker lists for `ref`, after auto.
+
+    A fresh interpreter reads them: the test process runs with a fake host and data folder,
+    which list other engines than the product lists on the real host. The coverage variables
+    stay out of its environment: it would write statement data that cannot combine with ours.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("COV_CORE")}
+    done = subprocess.run(
+        [sys.executable, "-m", "tests.e2e.picker_rows", ref],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+        timeout=ROWS_TIMEOUT,
+    )
+    return [(name, selectable) for name, selectable in json.loads(done.stdout)]
+
+
 def picker_engines(ref: str) -> list[str]:
     """The engines the engine picker lists for `ref` on this host, in row order after auto."""
-    return [option.name for option in engine_service.engine_options(ref) if option.name != AUTO]
+    return [name for name, _ in _picker_rows(ref)]
 
 
 def selectable_engines(ref: str) -> list[str]:
     """The engines the picker cursor stops on, in row order; a disabled row is skipped."""
-    return [
-        option.name
-        for option in engine_service.engine_options(ref)
-        if option.name != AUTO and option.selectable
-    ]
+    return [name for name, selectable in _picker_rows(ref) if selectable]
 
 
 def _models(scenario: Scenario) -> dict[str, str]:
