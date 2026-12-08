@@ -4,6 +4,7 @@ import gc
 import importlib.util
 import io
 import json
+import logging
 import os
 import shutil
 import signal
@@ -52,6 +53,7 @@ os.environ.setdefault("LILBEE_SKIP_TOML_CONFIG", "1")
 from lilbee.catalog import CatalogModel
 from lilbee.catalog.refs import format_native_gguf_ref
 from lilbee.catalog.types import ModelCompat, ModelTask
+from lilbee.cli import log_redaction
 from lilbee.cli.app import clear_overrides
 from lilbee.core import profile_files
 from lilbee.core.config import cfg
@@ -264,18 +266,14 @@ def _serve_never_ends_the_test_process(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _record_factory_stays_in_the_test():
-    """Put the log record factory and both excepthooks back after a test that installed ours."""
-    import logging
-    import sys
-    import threading
-
+    """Put the log record factory and the three exception hooks back after a test."""
     factory = logging.getLogRecordFactory()
-    hook = sys.excepthook
-    thread_hook = threading.excepthook
+    hooks = (sys.excepthook, threading.excepthook, sys.unraisablehook)
+    installed = log_redaction._printers.installed
     yield
     logging.setLogRecordFactory(factory)
-    sys.excepthook = hook
-    threading.excepthook = thread_hook
+    sys.excepthook, threading.excepthook, sys.unraisablehook = hooks
+    log_redaction._printers.installed = installed
 
 
 @pytest.fixture(autouse=True)

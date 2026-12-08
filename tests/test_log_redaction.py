@@ -10,14 +10,14 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from lilbee.cli import app
+from lilbee.cli import app, log_redaction
 from lilbee.cli.commands import serve_logging
 from lilbee.cli.log_redaction import (
     RedactingRecordFactory,
     install_redacting_record_factory,
 )
 from lilbee.cli.log_routing import attach_rotating_file_handler, detach_rotating_file_handler
-from lilbee.providers.fleet.redact import UpstreamError, redact_output
+from lilbee.providers.fleet.redact import redact_output
 
 _SECRET = "9jYg7SjjPvttfbfMLZuPjI9R"
 _TEXT = f"GET http://admin:{_SECRET}@models.example.com:8080/v1/models failed"
@@ -94,13 +94,14 @@ def test_the_traceback_of_a_raw_exception_is_formatted_without_the_secret(
     collector: _Collector,
 ) -> None:
     install_redacting_record_factory()
+    raw = RuntimeError(_TEXT)
     try:
-        raise RuntimeError(_TEXT)
+        raise raw
     except RuntimeError:
         _LOGGER.error("call failed", exc_info=True)
     [record] = collector.records
     assert record.exc_info is not None
-    assert isinstance(record.exc_info[1], UpstreamError)
+    assert record.exc_info[1] is raw
     shown = logging.Formatter().format(record)
     assert "RuntimeError" in shown
     assert _SECRET not in shown
@@ -167,6 +168,7 @@ def test_serve_logging_installs_the_factory(
         monkeypatch.setattr(serve_logging, name, lambda *args: None)
     monkeypatch.setattr(serve_logging, "install_excepthook", lambda: None)
     monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
+    monkeypatch.setattr(log_redaction._printers, "installed", False)
     serve_logging.setup_server_logging()
     assert isinstance(logging.getLogRecordFactory(), RedactingRecordFactory)
     shown = _uncaught_stderr(capsys)
@@ -178,6 +180,7 @@ def test_the_cli_callback_installs_the_factory(
     plain_factory: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
+    monkeypatch.setattr(log_redaction._printers, "installed", False)
     result = CliRunner().invoke(app, ["--log-level=WARNING", "status"])
     assert result.exit_code == 0
     assert isinstance(logging.getLogRecordFactory(), RedactingRecordFactory)

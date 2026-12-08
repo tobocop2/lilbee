@@ -1,4 +1,4 @@
-"""A provider error hides credentials in its message and in the exception it wraps."""
+"""A provider error hides credentials in its message, and its printed chain hides them too."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import ast
 import importlib
 import inspect
 import json
-import traceback
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,11 +20,12 @@ import lilbee.cli.sessions as sessions_cli
 import lilbee.mcp_server as mcp_server
 from lilbee.cli import theme
 from lilbee.cli.helpers import json_output, print_error_text, print_prefixed
+from lilbee.cli.log_redaction import redacted_trace
 from lilbee.providers import base as provider_base
 from lilbee.providers.backends.liter_llm import backend as liter_backend
 from lilbee.providers.backends.liter_llm import errors as liter_errors
 from lilbee.providers.base import ProviderError, ProviderErrorKind
-from lilbee.providers.fleet.redact import UpstreamError
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.model_ref import ProviderModelRef
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 from lilbee.runtime.console import PlainConsole
@@ -48,7 +48,8 @@ def _raised_from(raw: Exception, build: Callable[[], ProviderError]) -> Provider
 
 
 def _shown(err: BaseException) -> str:
-    return "".join(traceback.format_exception(err))
+    """The text that the process prints for *err*."""
+    return redacted_trace(type(err), err, err.__traceback__)
 
 
 def test_the_message_is_redacted_when_the_error_is_built() -> None:
@@ -59,79 +60,25 @@ def test_the_message_is_redacted_when_the_error_is_built() -> None:
     assert err.kind is ProviderErrorKind.BAD_REQUEST
 
 
-def test_the_cause_is_a_text_only_copy_with_the_frames_kept() -> None:
+@pytest.mark.parametrize("link", ["cause", "context"])
+def test_the_chain_stays_the_raised_exception_and_prints_without_the_credential(
+    link: str,
+) -> None:
     raw = httpx.ConnectError(_TEXT)
-    err = _raised_from(raw, lambda: ProviderError(f"Chat failed: {raw}"))
-    cause = err.__cause__
-    assert isinstance(cause, UpstreamError)
-    assert isinstance(cause, httpx.ConnectError)
-    assert type(cause).__name__ == "ConnectError"
-    assert _SECRET not in str(cause)
-    assert cause.__traceback__ is raw.__traceback__
-    assert _SECRET in str(raw)
-    assert "_raised_from" in _shown(err)
-    assert _SECRET not in _shown(err)
-
-
-def test_a_builtin_cause_keeps_its_class() -> None:
-    err = _raised_from(RuntimeError(_TEXT), lambda: ProviderError("failed"))
-    assert isinstance(err.__cause__, RuntimeError)
-    assert "RuntimeError" in _shown(err)
-
-
-def test_the_copy_is_made_once_and_follows_a_new_cause() -> None:
-    err = _raised_from(RuntimeError(_TEXT), lambda: ProviderError("failed"))
-    assert err.__cause__ is err.__cause__
-    err.__cause__ = RuntimeError("other " + _TEXT)
-    assert "other" in str(err.__cause__)
-    err.__cause__ = None
-    assert err.__cause__ is None
-
-
-def test_a_cause_without_a_credential_stays_the_same_object() -> None:
-    raw = httpx.ReadTimeout("read timed out")
-    err = _raised_from(raw, lambda: ProviderError("failed"))
-    assert err.__cause__ is raw
-
-
-def test_a_clean_cause_over_a_credential_is_copied() -> None:
     try:
         try:
-            raise ValueError(f"inner {_TEXT}")
-        except ValueError as inner:
-            raise RuntimeError("outer is clean") from inner
-    except RuntimeError as outer:
-        err = _raised_from(outer, lambda: ProviderError("failed"))
-    assert isinstance(err.__cause__, UpstreamError)
-    assert "outer is clean" in str(err.__cause__)
-    assert _SECRET not in _shown(err)
-
-
-def test_the_chain_of_the_cause_is_copied_too() -> None:
-    try:
-        try:
-            raise ValueError(f"inner {_TEXT}")
-        except ValueError as inner:
-            raise RuntimeError(f"outer {_TEXT}") from inner
-    except RuntimeError as outer:
-        err = _raised_from(outer, lambda: ProviderError("failed"))
-    assert "inner" in _shown(err)
-    assert _SECRET not in _shown(err)
-
-
-def test_an_implicit_context_is_a_copy_without_a_from_clause() -> None:
-    try:
-        try:
-            raise RuntimeError(_TEXT)
-        except RuntimeError:
+            raise raw
+        except httpx.ConnectError as exc:
+            if link == "cause":
+                raise ProviderError("failed") from exc
             raise ProviderError("failed")  # noqa: B904 - the implicit chain is the case under test
     except ProviderError as err:
+        chained = err.__cause__ if link == "cause" else err.__context__
         shown = _shown(err)
-        assert isinstance(err.__context__, UpstreamError)
-        err.__context__ = None
-        assert err.__context__ is None
-    assert "RuntimeError" in shown
+    assert chained is raw
+    assert _SECRET in str(chained)
     assert _SECRET not in shown
+    assert f"httpx.ConnectError: {redact_output(_TEXT)}" in shown
 
 
 def test_from_none_keeps_the_chain_empty() -> None:
@@ -144,12 +91,6 @@ def test_from_none_keeps_the_chain_empty() -> None:
         assert err.__cause__ is None
         assert err.__suppress_context__
         assert _SECRET not in _shown(err)
-
-
-def test_a_provider_error_as_cause_stays_itself() -> None:
-    inner = ProviderError(f"inner {_TEXT}")
-    err = _raised_from(inner, lambda: ProviderError("outer"))
-    assert err.__cause__ is inner
 
 
 def _error_subclasses(base: type[ProviderError]) -> set[type[ProviderError]]:
