@@ -9,9 +9,11 @@ frame = 3
 host = "macos-m3"
 covers = [
   "cli:engine install", "cli:engine list", "cli:engine roles", "cli:engine use", "cli:model pull",
-  "cli:model use", "cli-opt:engine use:--yes",
+  "cli:model use", "cli:use-embedder", "cli:add", "cli-opt:engine use:--yes",
 ]
 # The engines folder and the models folder start empty, so the install and the pull do real work.
+[scenario.setup]
+data = "fixture:harbor-inbox"
 [scenario.setup.env]
 LILBEE_ENGINE_DIR = "{data}/engines"
 LILBEE_MODELS_DIR = "{data}/models"
@@ -53,7 +55,7 @@ expect = { stdout_contains = ["chat model is now mlx-community/Qwen3-0.6B-4bit#m
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["engine", "use", "chat", "mlx-community/Qwen3-0.6B-4bit#mlx", "mlx", "--yes"]
+argv = ["engine", "use", "chat", "mlx-community/Qwen3-0.6B-4bit#mlx", "mlx"]
 expect = { stdout_contains = ["uses engine mlx."], files = [{ path = "config.toml", contains = ['engine_choices = "{\"mlx-community/Qwen3-0.6B-4bit#mlx\": \"mlx\"}"'] }] }
 
 [[scenario.steps]]
@@ -61,6 +63,45 @@ kind = "cli"
 argv = ["--json", "engine", "roles"]
 json = true
 expect = { roles = [{ role = "chat", engine = "mlx", model = "mlx-community/Qwen3-0.6B-4bit#mlx" }] }
+
+# The index holds a document that the llama.cpp embedder made. A change of the embed engine can make
+# its vectors unusable, so the command refuses without --yes and changes nothing; with --yes it runs.
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stdout_contains = ["Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "use", "embed", "Qwen/Qwen3-Embedding-0.6B-GGUF", "mlx"]
+expect = { rc = 1, stderr_contains = ["Run the command again with --yes."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "engine", "roles"]
+json = true
+expect = { roles = [{ role = "embed", engine = "llama.cpp", model = "Qwen/Qwen3-Embedding-0.6B-GGUF" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "use", "embed", "Qwen/Qwen3-Embedding-0.6B-GGUF", "mlx", "--yes"]
+expect = { stdout_contains = ["embed model Qwen/Qwen3-Embedding-0.6B-GGUF uses engine mlx."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "engine", "roles"]
+json = true
+expect = { roles = [{ role = "embed", engine = "mlx", model = "Qwen/Qwen3-Embedding-0.6B-GGUF" }] }
 
 [[scenario]]
 id = "cli-mac:metal-placement"
@@ -117,9 +158,14 @@ id = "cli-mac:keep-awake"
 title = "The Mac is held awake while a model loads and answers a question"
 frame = 3
 host = "macos-m3"
-covers = ["cli:ask", "cli:add", "cli:model pull", "cli:use-embedder", "cli-opt:ask:--no-sync"]
+covers = [
+  "cli:ask", "cli:add", "cli:model pull", "cli:use-embedder", "cli:status", "cli:sync",
+  "cli-opt:ask:--no-sync", "cli-opt:status:--list-sources",
+]
+# The corpus file is in the documents folder before the first command, and nothing has synced it.
 [scenario.setup]
 data = "fixture:harbor-inbox"
+files = ["lighthouse-log.pdf"]
 
 [[scenario.steps]]
 kind = "cli"
@@ -153,6 +199,18 @@ expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
 [scenario.steps.watch]
 argv = ["pmset", "-g", "assertions"]
 contains = ['PreventUserIdleSystemSleep named: "lilbee: model load or generation"', 'PreventSystemSleep named: "lilbee: model load or generation"']
+
+# --no-sync skipped the sync: the unsynced document is not in the index yet, and a sync adds it.
+[[scenario.steps]]
+kind = "cli"
+argv = ["status", "--list-sources"]
+expect = { stdout_contains = ["harbor-notes.md"], stdout_not_contains = ["lighthouse-log.pdf"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync"]
+timeout = 900
+expect = { stdout_contains = ["Syncing [1/1]: lighthouse-log.pdf", "Added: 1"] }
 
 [[scenario]]
 id = "cli-mac:macos-paths"
