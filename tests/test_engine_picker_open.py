@@ -298,6 +298,25 @@ async def test_one_choice_is_saved_without_a_picker(
 
 
 @pytest.mark.parametrize(("name", "app_cls", "trigger"), EXPLICIT_SITES, ids=SITE_IDS)
+async def test_one_choice_that_is_already_saved_still_tells_the_user(
+    name: str,
+    app_cls: type[LilbeeAppHost],
+    trigger: Callable[[Any, Any], Awaitable[None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg.engine_choices = json.dumps({GGUF_REF: "llama.cpp"})
+    app = app_cls()
+    rows = _rows(LLAMA, LEMONADE_BY_HAND)
+    async with await _drive(app, trigger, rows, monkeypatch) as pilot:
+        await pilot.pause()
+        await trigger(app, pilot)
+        assert await wait_until(
+            pilot, lambda: any("uses engine llama.cpp." in t for t in _toasts())
+        )
+        assert _picker_count(app) == 0
+
+
+@pytest.mark.parametrize(("name", "app_cls", "trigger"), EXPLICIT_SITES, ids=SITE_IDS)
 async def test_one_downloadable_choice_asks_to_download_without_a_picker(
     name: str,
     app_cls: type[LilbeeAppHost],

@@ -355,8 +355,7 @@ class ModelPickerModal(Dialog[str | None]):
         )
 
     def _save_engine(self, ref: str, option: engine_service.EngineOption) -> None:
-        if option.name != (engine_service.saved_engine(ref) or AUTO):
-            choose_for_model(self.app, ref, option, self._repaint)
+        choose_for_model(self.app, ref, option, self._repaint)
 
     def _repaint(self) -> None:
         """Show the new engines in the rows and keep the highlight where it was."""
