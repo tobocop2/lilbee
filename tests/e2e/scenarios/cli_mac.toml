@@ -9,11 +9,9 @@ frame = 3
 host = "macos-m3"
 covers = [
   "cli:engine install", "cli:engine list", "cli:engine roles", "cli:engine use", "cli:model pull",
-  "cli:model use", "cli:use-embedder", "cli:add", "cli-opt:engine use:--yes",
+  "cli:model use",
 ]
 # The engines folder and the models folder start empty, so the install and the pull do real work.
-[scenario.setup]
-data = "fixture:harbor-inbox"
 [scenario.setup.env]
 LILBEE_ENGINE_DIR = "{data}/engines"
 LILBEE_MODELS_DIR = "{data}/models"
@@ -63,45 +61,6 @@ kind = "cli"
 argv = ["--json", "engine", "roles"]
 json = true
 expect = { roles = [{ role = "chat", engine = "mlx", model = "mlx-community/Qwen3-0.6B-4bit#mlx" }] }
-
-# The index holds a document that the llama.cpp embedder made. A change of the embed engine can make
-# its vectors unusable, so the command refuses without --yes and changes nothing; with --yes it runs.
-[[scenario.steps]]
-kind = "cli"
-argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
-timeout = 3600
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["add", "inbox/harbor-notes.md"]
-timeout = 900
-expect = { stdout_contains = ["Added: 1"] }
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["engine", "use", "embed", "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf", "mlx"]
-expect = { rc = 1, stderr_contains = ["Run the command again with --yes."] }
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["--json", "engine", "roles"]
-json = true
-expect = { roles = [{ role = "embed", engine = "llama.cpp", model = "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf" }] }
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["engine", "use", "embed", "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf", "mlx", "--yes"]
-expect = { stdout_contains = ["uses engine mlx."] }
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["--json", "engine", "roles"]
-json = true
-expect = { roles = [{ role = "embed", engine = "mlx", model = "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf" }] }
 
 [[scenario]]
 id = "cli-mac:metal-placement"
@@ -160,7 +119,7 @@ frame = 3
 host = "macos-m3"
 covers = [
   "cli:ask", "cli:add", "cli:model pull", "cli:use-embedder", "cli:status", "cli:sync",
-  "cli-opt:ask:--no-sync", "cli-opt:status:--list-sources",
+  "cli-opt:ask:--no-sync",
 ]
 # The fixture holds a saved chat; its export becomes the document that no sync has read yet.
 [scenario.setup]

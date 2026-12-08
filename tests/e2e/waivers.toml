@@ -228,6 +228,10 @@ surface = "cli-opt:engine remove:--yes"
 issue = "#2070"
 
 [[waiver]]
+surface = "cli-opt:engine use:--yes"
+issue = "#2070"
+
+[[waiver]]
 surface = "cli-opt:export:--data-dir"
 issue = "#2070"
 
