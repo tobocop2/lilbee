@@ -74,13 +74,37 @@ argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["placement", "show"]
-expect = { stdout_contains = ["MTL0", "Engine backend: metal"] }
+argv = ["--json", "placement", "show"]
+json = true
+expect = { json = [{ path = "engine_backend", op = "eq", value = "metal" }, { path = "gpus", op = "includes", value = { label = "MTL0", backend = "MTL" } }] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["placement", "preview", "--spec", '{"chat": {"target": "gpu"}}']
-expect = { stdout_contains = ["chat: target=gpu"] }
+argv = ["placement", "show"]
+expect = { stdout_contains = ["MTL0", "Apple M", "Engine backend: metal"] }
+
+# The preview puts the chat model on the card that the Metal probe lists, and it saves nothing.
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "preview", "--spec", '{"chat": {"target": "gpu", "devices": [0]}}']
+expect = { stdout_contains = ["Placement (manual)", "MTL0", "chat: target=gpu devices=[0]"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "placement", "preview", "--spec", '{"chat": {"target": "gpu", "devices": [0]}}']
+json = true
+expect = { json = [{ path = "roles", op = "includes", value = { role = "chat", target = "gpu", devices = [0] } }, { path = "gpus", op = "includes", value = { label = "MTL0" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "preview", "--spec", '{"chat": {"target": "gpu", "devices": [1]}}']
+expect = { rc = 1, stdout_contains = ["this machine lists only device 0"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "placement", "show"]
+json = true
+expect = { json = [{ path = "manual", op = "eq", value = false }] }
 
 [[scenario]]
 id = "cli-mac:keep-awake"
