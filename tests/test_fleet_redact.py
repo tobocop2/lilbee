@@ -166,6 +166,17 @@ def test_a_word_after_a_quoted_name_is_still_hidden() -> None:
     assert REDACTED in shown
 
 
+def test_a_15_letter_word_after_a_sensitive_name_and_colon_stays_readable() -> None:
+    text = "session: abcdefghijklmno"
+    assert redact_output(text) == text
+
+
+def test_a_16_letter_word_after_a_sensitive_name_and_colon_is_hidden() -> None:
+    shown = redact_output("session: abcdefghijklmnop")
+    assert "abcdefghijklmnop" not in shown
+    assert REDACTED in shown
+
+
 _OTHER40 = "fedcba9876543210fedcba9876543210fedcba98"
 
 
