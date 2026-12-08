@@ -418,6 +418,7 @@ async def test_the_picker_of_a_role_is_titled_with_its_model_and_format(
         assert await wait_until(pilot, lambda: _picker_count(app) == 1)
         view = next(v for v in engine_service.roles() if v.role is WorkerRole.CHAT)
         assert view.format
+        assert await wait_until(pilot, lambda: bool(app.screen.query("#engine-picker-model")))
         subtitle = app.screen.query_one("#engine-picker-model", Static)
         assert str(subtitle.content) == msg.ENGINE_PICKER_SUBTITLE.format(
             model=GGUF_REF, format=view.format

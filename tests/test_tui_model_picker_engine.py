@@ -445,6 +445,7 @@ async def test_e_opens_the_picker_with_the_model_label_and_marks_the_saved_engin
         await _open(app, pilot)
         await pilot.press("ctrl+l")
         step = await _engine_step(app, pilot)
+        assert await wait_until(pilot, lambda: bool(step.query("#engine-picker-model")))
         subtitle = step.query_one("#engine-picker-model", Static)
         assert str(subtitle.content) == "Gemma"
         options = step.query_one(OptionList)
