@@ -438,16 +438,20 @@ async def test_e_with_the_saved_engine_picked_again_writes_nothing() -> None:
         assert not _toasts()
 
 
-async def test_e_says_so_when_one_engine_loads_the_model_or_no_model_is_highlighted() -> None:
+async def test_e_saves_the_one_engine_that_loads_the_model() -> None:
     _PickerApp.options = [ModelOption("Gemma", MLX_REF)]
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         modal = await _open(app, pilot)
         await pilot.press("ctrl+l")
-        assert await wait_until(pilot, lambda: msg.MODEL_INFO_NO_ENGINE_CHOICE in _toasts())
+        assert await wait_until(
+            pilot, lambda: any(t.endswith("uses engine mlx.") for t in _toasts())
+        )
         assert isinstance(app.screen, ModelPickerModal)
+        assert msg.MODEL_INFO_NO_ENGINE_CHOICE not in _toasts()
         modal.query_one("#picker-list", ModelList).highlighted = None
         await pilot.press("ctrl+l")
+        assert await wait_until(pilot, lambda: msg.MODEL_INFO_NO_ENGINE_CHOICE in _toasts())
         assert not isinstance(app.screen, EnginePickerModal)
 
 

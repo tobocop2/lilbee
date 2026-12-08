@@ -29,7 +29,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     CatalogRow,
     LocalCatalogRow,
 )
-from lilbee.cli.tui.screens.engine_picker import EnginePickerModal, engine_picker_open
+from lilbee.cli.tui.screens.engine_picker import open_engine_picker
 from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
 from lilbee.cli.tui.widgets.model_bar import ModelOption
 from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
@@ -48,9 +48,6 @@ PickerScope = Literal["chat", "embed", "vision", "rerank"]
 # to download" row. apply_model_pick intercepts it and navigates to the
 # Catalog focused on the role's task tab; it is never persisted as a real ref.
 BROWSE_CATALOG_REF = "__browse_catalog__"
-
-# The engine step asks only when at least this many engines can load the model file.
-_MIN_ENGINES_TO_ASK = 2
 
 
 def _pick_if_newest(
@@ -285,7 +282,7 @@ class ModelPickerModal(Dialog[str | None]):
         event.stop()
         ref = event.row.ref
         if cfg.choose_engine_on_pick and self._open_engine_picker(
-            ref, lambda option: self._use_with_engine(ref, option)
+            ref, lambda option: self._use_with_engine(ref, option), notice=None
         ):
             return
         self._pick_now(ref)
@@ -297,34 +294,32 @@ class ModelPickerModal(Dialog[str | None]):
         self.dismiss(ref)
 
     def _open_engine_picker(
-        self, ref: str, picked: Callable[[engine_service.EngineOption], object]
+        self,
+        ref: str,
+        picked: Callable[[engine_service.EngineOption], object],
+        notice: str | None,
     ) -> bool:
-        """Open the engine picker for *ref*; False when fewer than two engines can load it.
+        """Open the engine picker for *ref* when two engines can be chosen; see the opener.
 
         The saved engine, or auto when none is saved, is the highlighted row. Esc leaves
         the picker and the model list stays as it was.
         """
-        if engine_picker_open(self.app):
-            return True
-        if not ref or not routes_to_native_model(ref):
-            return False
-        options = engine_service.engine_options(ref)
-        if sum(option.name != AUTO for option in options) < _MIN_ENGINES_TO_ASK:
-            return False
-        modal = EnginePickerModal(
-            msg.MODEL_INFO_PICKER_TITLE,
-            self._options.labels[ref],
-            ref,
-            self._options.engines[ref][0] or None,
-            options,
-        )
+        native = bool(ref) and routes_to_native_model(ref)
 
         def answered(option: engine_service.EngineOption | None) -> None:
             if option is not None:
                 picked(option)
 
-        self.app.push_screen(modal, answered)
-        return True
+        return open_engine_picker(
+            self.app,
+            title=msg.MODEL_INFO_PICKER_TITLE,
+            subtitle=self._options.labels.get(ref, ref),
+            model=ref,
+            current=self._options.engines.get(ref, (None, False))[0] or None,
+            options=engine_service.engine_options(ref) if native else [],
+            picked=answered,
+            notice=notice,
+        )
 
     def _use_with_engine(self, ref: str, option: engine_service.EngineOption) -> None:
         """Return the model; a new engine is saved first, outside the picker.
@@ -353,8 +348,11 @@ class ModelPickerModal(Dialog[str | None]):
         """Open the engine picker for the highlighted model; the model stays unchanged."""
         row = self.query_one("#picker-list", ModelList).highlighted_row()
         ref = row.ref if row is not None else ""
-        if not self._open_engine_picker(ref, lambda option: self._save_engine(ref, option)):
-            self.notify(msg.MODEL_INFO_NO_ENGINE_CHOICE)
+        self._open_engine_picker(
+            ref,
+            lambda option: self._save_engine(ref, option),
+            notice=msg.MODEL_INFO_NO_ENGINE_CHOICE,
+        )
 
     def _save_engine(self, ref: str, option: engine_service.EngineOption) -> None:
         if option.name != (engine_service.saved_engine(ref) or AUTO):
