@@ -5,8 +5,8 @@
 
 The run installs the pinned pack, stops if the pack is not the build of --cell, and starts
 one server for each role of the engine with the adapter's own command line on the GPU, or on
-the CPU for --backend cpu. An engine with no pack runs the binary on PATH, which must be the
-pinned version. It checks that every server reports a device of --backend, then runs
+the CPU for --backend cpu. An engine with no published pack runs the binary on PATH, which
+must be the pinned version. It checks that every server reports a device of --backend, then runs
 tests.conformance.record_presets with --strict against them and stops the servers. Without
 a device of --backend, no recording is written. A recording with every step passed gets its
 row in the results page and the name of the card or the CPU in its log. Arguments that this
@@ -45,7 +45,7 @@ from lilbee.providers.fleet.engines.base import (
     LaunchRequest,
     UserInstalled,
 )
-from lilbee.providers.fleet.engines.choice import ADAPTERS
+from lilbee.providers.fleet.engines.choice import ADAPTERS, NoPublishedPackError, pin_lock
 from lilbee.providers.fleet.gpu_select import PCIVendorID
 from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.fleet.readback import MEMORY_FLAG, load_report_env
@@ -246,10 +246,11 @@ def presented_as(host: HostCaps | None) -> Iterator[None]:
 def install_pinned(adapter: EngineAdapter, cell: str) -> tuple[Path, str]:
     """Install the pack of *adapter*; stop unless it is the build of *cell*.
 
-    An engine with no pack runs the binary on PATH, which must be the pinned version.
-    Returns the server binary and the build version.
+    An engine with a published pack installs it and runs its binary; a failed install stops
+    the run. An engine with no published pack runs the binary on PATH, which must be the
+    pinned version. Returns the server binary and the build version.
     """
-    if isinstance(adapter, UserInstalled):
+    if isinstance(adapter, UserInstalled) and not _pack_published(adapter):
         pin = adapter.pin_record()
         binary = _user_binary(adapter, pin["version"])
         version, backend = pin["version"], pin["backend"]
@@ -263,6 +264,15 @@ def install_pinned(adapter: EngineAdapter, cell: str) -> tuple[Path, str]:
             "this host does not run that cell, so nothing is recorded"
         )
     return binary, version
+
+
+def _pack_published(adapter: EngineAdapter) -> bool:
+    """Whether the pin of *adapter* has a pack for the live host, as ``engine install`` asks."""
+    try:
+        pin_lock(adapter.pin_record())
+    except NoPublishedPackError:
+        return False
+    return True
 
 
 def _user_binary(adapter: EngineAdapter, version: str) -> Path:
