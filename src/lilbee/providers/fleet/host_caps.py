@@ -8,17 +8,16 @@ from __future__ import annotations
 
 import platform
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Collection, Sequence
 from ctypes.util import find_library
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from lilbee.providers.fleet.gpu_backends.nvidia import CUDA_MAJOR_UNIT, CUDA_MINOR_UNIT, host_facts
 from lilbee.providers.fleet.gpu_hardware import installed_gpu_vendor_ids
-
-T = TypeVar("T")
+from lilbee.runtime import cpu_features
 
 NO_NVIDIA_DRIVER = "no NVIDIA driver"
 NVIDIA_UNREADABLE = "the NVIDIA driver answers could not be read"
@@ -141,14 +140,6 @@ class HostCaps:
     """True when the Vulkan loader library is installed."""
     libnuma: bool = False
     """True when the NUMA library is installed."""
-
-
-def _read_or_none(read: Callable[[], T]) -> T | None:
-    """The value ``read`` returns, or ``None`` when the driver or binding fails the call."""
-    try:
-        return read()
-    except Exception:
-        return None
 
 
 def _cuda_version(code: object) -> tuple[int, int] | None:
@@ -331,10 +322,9 @@ def _has_library(name: str) -> bool:
 
 
 def _cpu_info() -> dict[str, Any]:
-    import cpuinfo
-
-    info: dict[str, Any] = cpuinfo.get_cpu_info()
-    return info
+    """The CPU flags the OS reports: ``avx2`` when present, none when absent, no key when unread."""
+    present = cpu_features.avx2_present()
+    return {} if present is None else {"flags": ["avx2"] if present else []}
 
 
 def detect() -> HostCaps:
@@ -343,7 +333,7 @@ def detect() -> HostCaps:
     return collect(
         system=system,
         machine=platform.machine(),
-        cpu_info=_read_or_none(_cpu_info) or {},
+        cpu_info=_cpu_info(),
         nvidia=host_facts(),
         mac_ver=platform.mac_ver()[0],
         accel_devices=_accel_devices() if system == "Linux" else None,
