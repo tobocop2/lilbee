@@ -26,7 +26,6 @@ from tests.e2e.driver import (
     Server,
     StepFailure,
     Target,
-    Tui,
     apply_setup,
     cli_problems,
     guard_violations,
@@ -38,6 +37,7 @@ from tests.e2e.driver import (
     role_problems,
     run_scenario,
     screen_problems,
+    terminal_env,
     this_host,
     tui_env,
 )
@@ -56,9 +56,19 @@ from tests.e2e.scenarios import (
     Watch,
     load_scenarios,
 )
+from tests.e2e.terminal import runs_windows_cells
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 CAT = shutil.which("cat") or "cat"
+
+
+def _recipe_cell() -> Scenario:
+    """A cell with a recipe from a host kind that this machine runs."""
+    return next(
+        s
+        for s in load_scenarios()
+        if s.recipe and (s.host == "windows-nvidia") == runs_windows_cells()
+    )
 
 
 def _cli_step(**changes: Any) -> Step:
@@ -234,35 +244,36 @@ def test_this_host_names_the_system_and_chip_of_a_host_kind(
 
 
 def test_the_source_install_points_next_to_the_interpreter() -> None:
-    assert Install.source().executable == Path(sys.executable).parent / "lilbee"
+    suffix = ".exe" if sys.platform == "win32" else ""
+    assert Install.source().executable == Path(sys.executable).parent / f"lilbee{suffix}"
     assert Install.frozen(Path("/x/lilbee")).target is Target.FROZEN
 
 
-@needs_tmux
-def test_the_tui_reads_what_a_program_prints_and_sees_it_exit(tmp_path: Path) -> None:
-    tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="driver-cat")
-    try:
-        tui.start((80, 24))
-        tui.send(("literal:hello e2e", "Enter"))
-        screen = tui.wait_for("hello e2e", 10)
-        assert "hello e2e" in screen
-        assert tui.has_exited(0.5) is False
-        tui.send(("C-d",))
-        assert tui.has_exited(10) is True
-    finally:
-        tui.quit()
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows machine runs these cells")
+def test_a_cell_for_a_windows_host_is_refused_on_another_machine(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    windows = next(s for s in load_scenarios() if s.host == "windows-nvidia")
+    with pytest.raises(NotSupportedYet, match="windows-nvidia cells run on a Windows host"):
+        run_scenario(windows, install, tmp_path)
 
 
-@needs_tmux
-def test_the_tui_wait_fails_with_the_screen_when_the_text_never_shows(tmp_path: Path) -> None:
-    tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="driver-wait")
-    try:
-        tui.start((80, 24))
-        tui.send(("literal:present",))
-        with pytest.raises(StepFailure, match="'absent' is not on the screen after 1 s"):
-            tui.wait_for("absent", 1)
-    finally:
-        tui.quit()
+def test_a_scenario_cannot_put_no_color_on_the_terminal(tmp_path: Path) -> None:
+    env = terminal_env(tmp_path, {"NO_COLOR": "1", "A": "b"})
+    assert env["A"] == "b"
+    assert env["LILBEE_DATA"] == str(tmp_path)
+    assert "NO_COLOR" not in env
+
+
+def test_the_terminal_environment_keeps_the_windows_variables_that_a_process_needs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SYSTEMROOT", "C:\\Windows")
+    monkeypatch.setenv("LOCALAPPDATA", "C:\\Users\\e2e\\AppData\\Local")
+    env = tui_env(tmp_path)
+    assert (env["SYSTEMROOT"], env["LOCALAPPDATA"]) == (
+        "C:\\Windows",
+        "C:\\Users\\e2e\\AppData\\Local",
+    )
 
 
 @needs_tmux
@@ -335,69 +346,6 @@ def test_the_tui_environment_holds_only_what_it_needs(
     assert "NO_COLOR" not in env
     assert "E2E_SECRET_TOKEN" not in env
     assert set(env) <= {*TUI_ENV_KEYS, "LILBEE_DATA", "TERM"}
-
-
-def test_a_scenario_cannot_put_no_color_on_the_tui(tmp_path: Path) -> None:
-    tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {"NO_COLOR": "1", "A": "b"}, name="n")
-    assert tui._env["A"] == "b"
-    assert "NO_COLOR" not in tui._env
-
-
-@needs_tmux
-def test_the_pane_environment_is_the_allowlist_whatever_the_parent_holds(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("NO_COLOR", "1")
-    monkeypatch.setenv("E2E_SECRET_TOKEN", "hunter2")
-    printer = tmp_path / "print-env"
-    printer.write_text("#!/bin/sh\nenv\nexec cat\n", encoding="utf-8")
-    printer.chmod(0o755)
-    tui = Tui(Install(Target.SOURCE, printer), tmp_path, {"E2E_SCENARIO_VAR": "x"}, name="env")
-    try:
-        tui.start((300, 60))
-        screen = tui.wait_for("LILBEE_DATA=", 10)
-    finally:
-        tui.quit()
-    names = set(re.findall(r"^([A-Za-z_]\w*)=", screen, flags=re.MULTILINE))
-    assert {"LILBEE_DATA", "TERM", "E2E_SCENARIO_VAR"} <= names
-    assert "NO_COLOR" not in names
-    assert "E2E_SECRET_TOKEN" not in names
-    shell_added = {"PWD", "OLDPWD", "SHLVL", "_"}
-    assert names <= {*TUI_ENV_KEYS, "LILBEE_DATA", "TERM", "E2E_SCENARIO_VAR", *shell_added}
-
-
-def test_two_runs_of_one_scenario_get_their_own_tmux_socket(tmp_path: Path) -> None:
-    first = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
-    second = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
-    assert first._server.socket_name != second._server.socket_name
-
-
-def test_the_tmux_socket_path_of_every_scenario_fits_in_107_bytes(tmp_path: Path) -> None:
-    folder = "/tmp/tmux-1000/"
-    for scenario in load_scenarios():
-        name = driver.scenario_folder_name(scenario)
-        socket = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name=name)._server.socket_name
-        assert len(folder + str(socket)) <= 107, scenario.id
-
-
-@needs_tmux
-def test_two_runs_of_one_scenario_can_hold_a_tui_at_once(tmp_path: Path) -> None:
-    first = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
-    second = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
-    try:
-        first.start((80, 24))
-        second.start((80, 24))
-        assert first.has_exited(0.5) is False
-        assert second.has_exited(0.5) is False
-    finally:
-        first.quit()
-        second.quit()
-
-
-def test_a_tui_that_was_never_started_has_no_pane(tmp_path: Path) -> None:
-    tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="driver-none")
-    with pytest.raises(StepFailure, match="not started"):
-        tui.screen()
 
 
 def _scenario(*steps: Step, setup: Setup | None = None) -> Scenario:
@@ -520,15 +468,6 @@ def test_a_tui_step_that_fails_a_guard_or_a_wait_or_an_exit_is_a_failure(tmp_pat
     run_scenario(_scenario(settle), install, tmp_path)
 
 
-def test_a_cell_for_a_windows_host_is_refused_until_it_has_a_terminal_backend(
-    tmp_path: Path,
-) -> None:
-    install = Install(Target.SOURCE, Path(sys.executable))
-    windows = next(s for s in load_scenarios() if s.host == "windows-nvidia")
-    with pytest.raises(NotSupportedYet, match="windows-nvidia host has no terminal backend"):
-        run_scenario(windows, install, tmp_path)
-
-
 def test_the_json_ops_filled_and_includes() -> None:
     doc = {"answer": "text", "empty": "", "none": [], "rows": [{"a": 1, "b": 2}, {"a": 3}]}
     assert json_problem(doc, JsonCheck("answer", JsonOp.FILLED)) is None
@@ -623,7 +562,7 @@ def test_a_cell_whose_setup_fails_still_writes_its_cell_json(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
-    cell = next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
+    cell = _recipe_cell()
     corpus_path = [p for p in expand(cell) if p.name == "sync-answer"]
     monkeypatch.setattr(driver, "expand", lambda scenario: tuple(corpus_path))
     monkeypatch.setattr(driver, "provision", lambda *args: None)
@@ -684,7 +623,7 @@ def test_a_cell_whose_expansion_fails_still_writes_its_cell_json(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
-    cell = next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
+    cell = _recipe_cell()
 
     def refuse(scenario: Scenario) -> tuple[Any, ...]:
         raise ScenarioError(f"{scenario.id}: the engine picker lists nothing")
