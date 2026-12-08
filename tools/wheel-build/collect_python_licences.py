@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Copy the licence texts of a frozen Python tree and name its terms.
 
-Usage: collect_python_licences.py [--mpl <mpl>] <site-packages> <out> <terms> [<supplied>]
+Usage: collect_python_licences.py [--mpl <mpl>] [--allow-gnu-text <names>] [--index <index>]
+                                  <site-packages> <out> <terms> [<supplied>]
        collect_python_licences.py --interpreter <metadata> <tree> <out> <terms>
 
 Each ``*.dist-info`` of <site-packages> is read. Its licence files (the ``licenses`` folder and the
@@ -21,6 +22,14 @@ MPL-2.0: the terms file states them, and the store reads the wheel metadata.
 
 With ``--mpl <mpl>`` the script also writes the ``<name>-<version>`` of each package whose terms hold
 MPL-2.0 to <mpl>, one for each line, for mpl_pypi_notice.py. The file is empty when no package does.
+
+With ``--allow-gnu-text <names>`` a licence file of a package that <names> lists may hold a GNU
+licence text: the file of a wheel that bundles libraries under the GCC runtime exception. <names> holds
+one package name for each line, and ``#`` starts a comment. The option does not touch the copyleft
+test of the declared licence, so a package that names a GPL-family licence still stops the script.
+
+With ``--index <index>`` the script writes the ``<name>-<version>`` of each package that it collected
+to <index>, one for each line, under a heading line.
 
 The ``--interpreter`` mode reads the licences of the libraries that the bundled interpreter holds.
 <metadata> is the ``python`` folder of the python-build-standalone ``full`` archive of the
@@ -65,6 +74,7 @@ NAMES = {
     "2-clause bsd license": "BSD-2-Clause",
     "isc license": "ISC",
     "isc license (iscl)": "ISC",
+    "mozilla public license 2.0 (mpl 2.0)": "MPL-2.0",
 }
 BSD_CLASSIFIER = "bsd license"
 
@@ -139,12 +149,27 @@ def _target(dist: Path, out: Path, name: str, path: Path) -> Path:
     return out / name / path.name
 
 
+def _normal(name: str) -> str:
+    """A package name in the form of PEP 503."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _allowed(path: Path | None) -> frozenset[str]:
+    """The package names that <path> lists, in the form of PEP 503."""
+    if path is None:
+        return frozenset()
+    lines = (line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return frozenset(_normal(line) for line in lines if line)
+
+
 def _problems(
     dist: Path,
     out: Path,
+    collected: list[str],
     terms: set[str],
     mpl: set[str],
     supplied: dict[str, tuple[Path, str | None]],
+    allowed_gnu: frozenset[str],
 ) -> list[str]:
     name = dist.name.removesuffix(".dist-info")
     metadata = dist / "METADATA"
@@ -173,12 +198,14 @@ def _problems(
         problems.append(f"{name}: names no licence that this script reads")
     if not files:
         problems.append(f"{name}: ships no licence file")
-    problems += [
-        f"{name}: {path.name} holds a GNU licence text"
-        for path, text in zip(files, texts, strict=True)
-        if GNU_HEADING.search(text) or _store_refuses(path)
-    ]
+    if _normal(name.rsplit("-", 1)[0]) not in allowed_gnu:
+        problems += [
+            f"{name}: {path.name} holds a GNU licence text"
+            for path, text in zip(files, texts, strict=True)
+            if GNU_HEADING.search(text) or _store_refuses(path)
+        ]
     if not problems:
+        collected.append(name)
         terms.update(found)
         if MPL_TERM in found:
             mpl.add(name)
@@ -204,24 +231,30 @@ def _interpreter_problems(site: Path) -> list[str]:
 
 
 def collect(
-    site: Path, out: Path, supplied: Path | None = None
-) -> tuple[set[str], set[str], list[str]]:
-    """The terms and MPL-2.0 packages of the tree, and the problems found.
+    site: Path,
+    out: Path,
+    supplied: Path | None = None,
+    allowed_gnu: frozenset[str] = frozenset(),
+) -> tuple[set[str], set[str], list[str], list[str]]:
+    """The terms, MPL-2.0 packages and collected packages of the tree, and the problems found.
 
     The copies are written only for clean packages.
     """
     dists = sorted(site.glob("*.dist-info"))
     if not dists:
-        return set(), set(), [f"{site} holds no package"]
+        return set(), set(), [], [f"{site} holds no package"]
     terms: set[str] = set()
     mpl: set[str] = set()
+    collected: list[str] = []
     named = _supplied(supplied)
-    problems = [p for dist in dists for p in _problems(dist, out, terms, mpl, named)]
+    problems = [
+        p for dist in dists for p in _problems(dist, out, collected, terms, mpl, named, allowed_gnu)
+    ]
     problems += [f"{package}: a licence file is supplied for a package the tree does not hold" for package in named]
     interpreter = _interpreter_problems(site)
     if not interpreter:
         terms.add("PSF-2.0")
-    return terms, mpl, problems + interpreter
+    return terms, mpl, collected, problems + interpreter
 
 
 def _tree_version(tree: Path) -> str | None:
@@ -285,11 +318,16 @@ def interpreter_licences(
     return terms, problems
 
 
-def _take_option(argv: list[str], name: str) -> tuple[Path | None, list[str]]:
-    """The value of the leading option *name*, and the other arguments."""
-    if argv[:1] == [name] and len(argv) >= 2:
-        return Path(argv[1]), argv[2:]
-    return None, argv
+OPTIONS = ("--mpl", "--allow-gnu-text", "--index")
+
+
+def _take_options(argv: list[str]) -> tuple[dict[str, Path], list[str]]:
+    """The values of the leading options, and the other arguments."""
+    found: dict[str, Path] = {}
+    while len(argv) >= 2 and argv[0] in OPTIONS:
+        found[argv[0]] = Path(argv[1])
+        argv = argv[2:]
+    return found, argv
 
 
 def _stop(problems: list[str]) -> None:
@@ -311,16 +349,24 @@ def main(argv: list[str]) -> None:
         terms_file.write_text(terms_text, encoding="utf-8", newline="\n")
         print(f"interpreter libraries, terms: {' '.join(sorted(names))}")
         return
-    mpl_file, argv = _take_option(argv, "--mpl")
+    options, argv = _take_options(argv)
     if len(argv) not in (3, 4):
         raise SystemExit(__doc__)
     site = Path(argv[0])
-    names, mpl, found = collect(site, Path(argv[1]), Path(argv[3]) if len(argv) == 4 else None)
+    allowed = _allowed(options.get("--allow-gnu-text"))
+    names, mpl, collected, found = collect(
+        site, Path(argv[1]), Path(argv[3]) if len(argv) == 4 else None, allowed
+    )
     _stop(found)
     terms_text = "".join(f"{t}\n" for t in sorted(names))
     Path(argv[2]).write_text(terms_text, encoding="utf-8", newline="\n")
-    if mpl_file is not None:
+    if (mpl_file := options.get("--mpl")) is not None:
         mpl_file.write_text("".join(f"{p}\n" for p in sorted(mpl)), encoding="utf-8", newline="\n")
+    if (index_file := options.get("--index")) is not None:
+        heading = "Third-party distributions bundled in this executable, one folder each:\n"
+        index_file.write_text(
+            heading + "".join(f"{p}\n" for p in sorted(collected)), encoding="utf-8", newline="\n"
+        )
     print(f"{len(list(site.glob('*.dist-info')))} packages, terms: {' '.join(sorted(names))}")
 
 

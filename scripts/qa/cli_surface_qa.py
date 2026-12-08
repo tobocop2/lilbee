@@ -60,6 +60,7 @@ COMMANDS = [
     "token",
     "topics",
     "use-embedder",
+    "licenses",
     "version",
     "wiki",
 ]

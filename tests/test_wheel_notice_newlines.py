@@ -172,7 +172,11 @@ def test_collect_python_licences(
     windows_newlines: Callable[[], Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tool = _load("collect_python_licences")
-    monkeypatch.setattr(tool, "collect", lambda *a, **k: ({"MIT", "BSD-3-Clause"}, {"pkg-1.0"}, []))
+    monkeypatch.setattr(
+        tool,
+        "collect",
+        lambda *a, **k: ({"MIT", "BSD-3-Clause"}, {"pkg-1.0"}, ["pkg-1.0"], []),
+    )
     monkeypatch.setattr(tool, "interpreter_licences", lambda *a, **k: ({"PSF-2.0"}, []))
     terms = tmp_path / "terms.txt"
     mpl = tmp_path / "mpl.txt"
