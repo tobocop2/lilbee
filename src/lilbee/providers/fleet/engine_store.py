@@ -23,7 +23,13 @@ from email import message_from_string
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from lilbee.catalog.download import RetryCallback, download_url, pack_shortfall
+from lilbee.catalog.download import (
+    OFFLINE_SWITCH,
+    OfflineDownloadError,
+    RetryCallback,
+    download_url,
+    pack_shortfall,
+)
 from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import FileLockUnavailableError, file_lock
@@ -229,6 +235,21 @@ class EngineConflictError(Exception):
 
 class MissingPackError(Exception):
     """The build is not installed, has no pack on disk, and cannot be downloaded."""
+
+
+def missing_pack_text(subject: str, pack: Path, cause: BaseException) -> str:
+    """The refusal text for *subject* whose download failed with *cause*; *pack* is the hand copy.
+
+    When offline mode caused the failure, the text names it and the switch that ends it.
+    """
+    copy = f"{pack.name} into {pack.parent} and run the install again."
+    if isinstance(cause, OfflineDownloadError):
+        return (
+            f"{subject} is not installed and cannot be downloaded, because offline mode "
+            f"is on ({OFFLINE_SWITCH} is set). Unset {OFFLINE_SWITCH} and run the install "
+            f"again. Or copy {copy}"
+        )
+    return f"{subject} is not installed and cannot be downloaded. Copy {copy}"
 
 
 class PackUrlError(Exception):
@@ -1021,9 +1042,9 @@ class EngineStore:
                 wheel = fetch(lock, held)
             except (OSError, RuntimeError) as exc:
                 raise MissingPackError(
-                    f"Engine {lock.engine} {lock.version} ({lock.backend}) is not installed "
-                    f"and cannot be downloaded. Copy {pack.name} into {pack.parent} "
-                    f"and run the install again."
+                    missing_pack_text(
+                        f"Engine {lock.engine} {lock.version} ({lock.backend})", pack, exc
+                    )
                 ) from exc
             try:
                 return self._install_private(lock, wheel, file_digest(wheel), None)

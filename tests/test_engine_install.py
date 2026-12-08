@@ -1685,3 +1685,19 @@ def test_install_succeeds_once_the_launch_releases_the_build(good: Path, root: P
     engine_service.install(ENGINE.value)
     assert not (build / SURVIVOR).exists()
     assert _builds() == [(ENGINE.value, VERSION, "cpu")]
+
+
+@pytest.mark.parametrize("surface", sorted(HELD_INSTALLS))
+def test_install_that_offline_mode_refuses_names_the_switch_and_both_ways_out(
+    surface: str, good: Path, root: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", True)
+    text = HELD_INSTALLS[surface]()
+    assert text == (
+        f"Engine {ENGINE} {VERSION} (cpu) is not installed and cannot be downloaded, because "
+        "offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE and run the install "
+        f"again. Or copy {ENGINE}-{VERSION}-cpu.whl into {root / 'packs'} and run the install "
+        "again."
+    )
+    assert release.requests == []
+    assert _builds() == []
