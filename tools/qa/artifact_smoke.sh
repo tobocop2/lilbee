@@ -11,6 +11,8 @@
 #   LILBEE_EXE   path to the lilbee entrypoint under test (required)
 #   MODELS_DIR   models dir holding the mirror set (default: platform dir)
 #   SKIP_CRAWL   set to 1 to skip the crawl legs (artifact lacks the crawler extra)
+#                Without it, the crawl legs also skip, with a warning, when the
+#                runner cannot resolve the crawl host name after a retried probe.
 #   BROWSER_TIMEOUT  seconds the browser-mode crawl may run, including the
 #                    first-use Chromium download (default: 900)
 
@@ -107,10 +109,36 @@ echo "${ask_out}"
 [ -n "$(echo "${ask_out}" | tr -d '[:space:]')" ] || { echo "FAIL: ask returned an empty answer" >&2; exit 1; }
 case "${ask_out}" in *"Error:"*) echo "FAIL: ask surfaced an error" >&2; exit 1 ;; esac
 
+# The web legs need the runner to resolve the host name. One probe with a
+# retry decides: a name that never resolves skips both web legs with a
+# warning, and any failure after it resolves still fails the script.
+crawl_url="https://example.com"
+crawl_host="${crawl_url#*://}"
+crawl="run"
+[ "${SKIP_CRAWL:-0}" != "1" ] || crawl="off"
+
+# Succeeds when the name resolves. curl exit 6 is its "could not resolve host".
+host_resolves() {  # url
+  local attempt rc
+  for attempt in 1 2 3 4 5; do
+    rc=0
+    curl -sS -o /dev/null --head --max-time 15 "$1" || rc=$?
+    [ "${rc}" -ne 127 ] || { echo "FAIL: the name probe could not run curl" >&2; exit 1; }
+    [ "${rc}" -eq 6 ] || return 0
+    [ "${attempt}" -eq 5 ] || sleep $((attempt * 10))
+  done
+  return 1
+}
+
+if [ "${crawl}" = "run" ] && ! host_resolves "${crawl_url}"; then
+  crawl="skip"
+  echo "::warning::artifact smoke skipped both crawl legs: ${crawl_host} did not resolve"
+fi
+
 # Leg 4: crawl a URL in the default http render mode (no browser needed) and
 # confirm the page text became searchable.
-if [ "${SKIP_CRAWL:-0}" != "1" ]; then
-  "${exe}" --data-dir "${data_dir}" add "https://example.com"
+if [ "${crawl}" = "run" ]; then
+  "${exe}" --data-dir "${data_dir}" add "${crawl_url}"
   rc=0
   crawl_out=$("${exe}" --data-dir "${data_dir}" search "domain is for use in examples") || rc=$?
   echo "${crawl_out}"
@@ -126,7 +154,7 @@ fi
 # leaves the cache empty and fails. The hard timeout keeps a hung browser from
 # holding the runner.
 browser=""
-if [ "${SKIP_CRAWL:-0}" != "1" ]; then
+if [ "${crawl}" = "run" ]; then
   browser=", browser crawl"
   browser_data="${work}/browser-data"
   browsers_dir="${work}/browsers"
@@ -138,7 +166,7 @@ if [ "${SKIP_CRAWL:-0}" != "1" ]; then
   rc=0
   LILBEE_CRAWL_RENDER_MODE=browser PLAYWRIGHT_BROWSERS_PATH="${browsers_dir}" \
     with_timeout "${BROWSER_TIMEOUT:-900}" \
-    "${exe}" --data-dir "${browser_data}" add "https://example.com" || rc=$?
+    "${exe}" --data-dir "${browser_data}" add "${crawl_url}" || rc=$?
   [ "${rc}" -eq 0 ] || { echo "FAIL: browser crawl exited ${rc}" >&2; exit 1; }
   compgen -G "${browsers_dir}/chromium_headless_shell-*/INSTALLATION_COMPLETE" > /dev/null \
     || { echo "FAIL: the browser crawl did not install or launch Chromium" >&2; exit 1; }
@@ -151,5 +179,6 @@ if [ "${SKIP_CRAWL:-0}" != "1" ]; then
 fi
 
 skipped=""
-[ "${SKIP_CRAWL:-0}" = "1" ] && skipped=" (extras and crawl skipped)"
+[ "${crawl}" = "off" ] && skipped=" (extras and crawl skipped)"
+[ "${crawl}" = "skip" ] && skipped=", crawl skipped: ${crawl_host} did not resolve"
 echo "ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask${browser}${skipped}"
