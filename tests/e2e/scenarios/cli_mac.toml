@@ -76,7 +76,7 @@ id = "cli-mac:keep-awake"
 title = "The Mac is held awake while a model loads and answers a question"
 frame = 3
 host = "macos-m3"
-covers = ["cli:ask", "cli:sync", "cli:model pull", "cli:use-embedder"]
+covers = ["cli:ask", "cli:add", "cli:model pull", "cli:use-embedder"]
 [scenario.setup]
 data = "fixture:harbor-inbox"
 
