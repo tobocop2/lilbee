@@ -146,7 +146,7 @@ def _is_image(block: object) -> TypeGuard[ImageBlockParam | UnknownBlockParam]:
 
 
 def _count_unread_images(messages: list[AnthropicMessage]) -> int:
-    """Image blocks no model reads: those in tool results and outside user turns."""
+    """Image blocks no model reads: those outside a user turn or a tool result."""
     total = 0
     for msg in messages:
         if isinstance(msg.content, str):
@@ -154,8 +154,10 @@ def _count_unread_images(messages: list[AnthropicMessage]) -> int:
         for block in msg.content:
             if _is_image(block):
                 total += msg.role != "user"
-            elif isinstance(block, ToolResultBlockParam) and isinstance(block.content, list):
-                total += sum(_is_image(part) for part in block.content)
+            elif msg.role == "system" and isinstance(block, ToolResultBlockParam):
+                # A system message keeps only its text, so its tool results go with it.
+                if isinstance(block.content, list):
+                    total += sum(_is_image(part) for part in block.content)
     return total
 
 
@@ -226,7 +228,7 @@ def _block_messages(
 
 
 def _image_from_block(block: ImageBlockParam | UnknownBlockParam) -> ImageBlock:
-    """The image a user-turn block carries, or ``ValueError`` for a source it will not read."""
+    """The image *block* carries, or ``ValueError`` for a source the server will not read."""
     source = block.source if isinstance(block, ImageBlockParam) else {}
     kind = source.get("type")
     if kind == "url":
@@ -268,7 +270,9 @@ def _tool_result_content(block: ToolResultBlockParam) -> list[ContentBlock]:
     for part in block.content:
         if isinstance(part, TextBlockParam):
             parts.append(TextBlock(text=part.text))
-        # ImageBlockParam and UnknownBlockParam: dropped
+        elif _is_image(part):
+            parts.append(_image_from_block(part))
+        # Other unknown blocks are dropped.
     return parts
 
 

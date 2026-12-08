@@ -369,6 +369,21 @@ def test_tool_result_images_of_a_mid_conversation_system_message_are_dropped_and
     )
 
 
+def test_a_text_tool_result_in_a_mid_conversation_system_message_counts_no_image():
+    req = messages_to_canonical_request(
+        _request(
+            messages=[
+                {"role": "user", "content": "hi"},
+                {
+                    "role": "system",
+                    "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "text"}],
+                },
+            ]
+        )
+    )
+    assert req.dropped_images == 0
+
+
 def test_mid_conversation_system_message_becomes_system_reminder_user_turn():
     """Claude Code sends role:"system" entries mid-conversation; a 400 there
     breaks every session after the first such turn."""

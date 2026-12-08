@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Literal
@@ -55,7 +56,7 @@ class ImageMediaType(StrEnum):
 
 @dataclass(frozen=True)
 class ImageBlock:
-    """Base64 image in a user turn."""
+    """Base64 image in a user turn or a tool result."""
 
     media_type: ImageMediaType
     data: str
@@ -151,7 +152,7 @@ class CanonicalChatRequest:
     # The caller's response_format, forwarded to the engine as sent.
     response_format: Any = None
     # Image parts the request carried that the model does not read: images outside
-    # a user turn, and every image sent to a model with no vision projector.
+    # a user turn or a tool result, and every image sent to a model with no vision projector.
     dropped_images: int = 0
 
 
@@ -203,9 +204,34 @@ def require_content_beside_images(req: CanonicalChatRequest) -> CanonicalChatReq
     return req
 
 
+def iter_images(blocks: list[ContentBlock]) -> Iterator[ImageBlock]:
+    """The image blocks of *blocks* in order, including those inside tool results."""
+    for block in blocks:
+        if isinstance(block, ImageBlock):
+            yield block
+        elif isinstance(block, ToolResultBlock):
+            yield from iter_images(block.content)
+
+
 def has_images(req: CanonicalChatRequest) -> bool:
-    """Whether any message of *req* holds an image block."""
-    return any(isinstance(b, ImageBlock) for m in req.messages for b in m.content)
+    """Whether any message of *req* holds an image block, in a tool result or not."""
+    return any(next(iter_images(m.content), None) is not None for m in req.messages)
+
+
+def _without_images(blocks: list[ContentBlock]) -> tuple[list[ContentBlock], int]:
+    """*blocks* with every image removed, and how many were removed."""
+    kept: list[ContentBlock] = []
+    removed = 0
+    for block in blocks:
+        if isinstance(block, ImageBlock):
+            removed += 1
+        elif isinstance(block, ToolResultBlock):
+            inner, count = _without_images(block.content)
+            kept.append(replace(block, content=inner))
+            removed += count
+        else:
+            kept.append(block)
+    return kept, removed
 
 
 def strip_images(req: CanonicalChatRequest) -> CanonicalChatRequest:
@@ -216,8 +242,8 @@ def strip_images(req: CanonicalChatRequest) -> CanonicalChatRequest:
     messages: list[CanonicalMessage] = []
     removed = 0
     for msg in req.messages:
-        kept: list[ContentBlock] = [b for b in msg.content if not isinstance(b, ImageBlock)]
-        removed += len(msg.content) - len(kept)
+        kept, count = _without_images(msg.content)
+        removed += count
         messages.append(replace(msg, content=kept))
     return replace(req, messages=messages, dropped_images=req.dropped_images + removed)
 

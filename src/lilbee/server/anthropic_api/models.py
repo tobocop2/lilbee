@@ -63,7 +63,7 @@ class ToolUseBlockParam(_AnthropicModel):
 
 
 class ImageBlockParam(_AnthropicModel):
-    """Image content block; a user turn keeps it, and other turns drop it."""
+    """Image content block; a user turn and a tool result keep it, and other turns drop it."""
 
     type: Literal["image"]
     source: dict[str, Any] = Field(default_factory=dict)
