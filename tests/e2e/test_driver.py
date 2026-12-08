@@ -8,6 +8,7 @@ import shutil
 import socket
 import sys
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from tests.e2e import driver
 from tests.e2e.cells import expand
 from tests.e2e.driver import (
     TUI_ENV_KEYS,
+    CellSkipped,
     Cli,
     CliResult,
     Install,
@@ -36,6 +38,7 @@ from tests.e2e.driver import (
     role_problems,
     run_scenario,
     screen_problems,
+    this_host,
     tui_env,
 )
 from tests.e2e.fake_install import fake_install
@@ -50,6 +53,7 @@ from tests.e2e.scenarios import (
     Setup,
     Step,
     StepKind,
+    Watch,
     load_scenarios,
 )
 
@@ -152,6 +156,75 @@ def test_cli_leaves_unparsable_output_unparsed(tmp_path: Path) -> None:
     cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
     result = cli.run(("-c", "import sys; print('plain'); sys.exit(3)"), json_output=True)
     assert (result.rc, result.stdout.strip(), result.parsed) == (3, "plain", None)
+
+
+HOLD = "import time; open('held.txt', 'w').write('lamp lit'); time.sleep(1.5)"
+
+
+def test_cli_keeps_the_poll_of_the_watch_that_shows_the_text(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    watch = Watch((CAT, str(tmp_path / "held.txt")), ("lamp",))
+    result = cli.run(("-c", HOLD + "; print('done')"), watch=watch)
+    assert (result.rc, result.stdout.strip(), result.watched) == (0, "done", "lamp lit")
+
+
+def test_cli_keeps_the_last_poll_of_a_watch_that_never_shows_the_text(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    watch = Watch((sys.executable, "-c", "print('quiet')"), ("lamp",))
+    result = cli.run(("-c", "import time; time.sleep(0.5)"), watch=watch)
+    assert result.watched.strip() == "quiet"
+    step = _cli_step(watch=watch)
+    assert cli_problems(step, result) == ["the watch command never showed 'lamp' while the command ran"]
+    assert cli_problems(step, CliResult(0, "", "", None, "a lamp")) == []
+
+
+def test_a_watched_command_that_runs_past_its_timeout_is_a_failure(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    watch = Watch((CAT, str(tmp_path / "none")), ("lamp",))
+    step = Step(
+        kind=StepKind.CLI, argv=("-c", "import time; time.sleep(30)"), timeout=1, watch=watch
+    )
+    with pytest.raises(StepFailure, match=r"step 1: the command ran past 1 s"):
+        run_scenario(_scenario(step), install, tmp_path / "out")
+
+
+def test_a_watched_step_writes_the_poll_as_evidence(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    watch = Watch((sys.executable, "-c", "print('seen lamp')"), ("lamp",))
+    step = Step(kind=StepKind.CLI, argv=("-c", "import time; time.sleep(0.5)"), watch=watch)
+    run_scenario(_scenario(step), install, tmp_path)
+    assert (tmp_path / "unit_driver" / "1.watch").read_text(encoding="utf-8").strip() == "seen lamp"
+
+
+def _on(monkeypatch: pytest.MonkeyPatch, host_os: str, arch: str) -> None:
+    monkeypatch.setattr(driver, "this_host", lambda: (host_os, arch))
+
+
+@pytest.mark.parametrize(("host_os", "arch"), [("linux", "x86_64"), ("macos", "x86_64")])
+def test_a_scenario_for_the_m3_is_skipped_on_any_other_machine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_os: str, arch: str
+) -> None:
+    _on(monkeypatch, host_os, arch)
+    step = _cli_step(argv=("-c", "raise SystemExit(9)"))
+    scenario = replace(_scenario(step), host="macos-m3")
+    with pytest.raises(CellSkipped, match=r"runs on the owner's M3"):
+        run_scenario(scenario, Install(Target.SOURCE, Path(sys.executable)), tmp_path)
+
+
+def test_a_scenario_for_the_m3_runs_on_the_m3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _on(monkeypatch, "macos", "arm64")
+    step = _cli_step(argv=("-c", "print('lamp')"), stdout_contains=("lamp",))
+    scenario = replace(_scenario(step), host="macos-m3")
+    run_scenario(scenario, Install(Target.SOURCE, Path(sys.executable)), tmp_path)
+
+
+def test_this_host_names_the_system_and_chip_of_a_host_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(driver.sys, "platform", "darwin")
+    monkeypatch.setattr(driver.platform, "machine", lambda: "arm64")
+    assert this_host() == ("macos", "arm64")
+    monkeypatch.setattr(driver.sys, "platform", "win32")
+    monkeypatch.setattr(driver.platform, "machine", lambda: "AMD64")
+    assert this_host() == ("windows", "x86_64")
 
 
 def test_the_source_install_points_next_to_the_interpreter() -> None:

@@ -1,0 +1,133 @@
+# Frame 3 on the owner's M3 (Apple silicon): the commands whose result depends on the Mac. Every
+# scenario names `host = "macos-m3"`, so the driver skips it on any other machine. Each one runs on
+# a real install: the mlx engine, the Metal card and the macOS power assertions are the real ones.
+
+[[scenario]]
+id = "cli-mac:mlx"
+title = "The mlx engine is installed, given a model and chosen for chat on Apple silicon"
+frame = 3
+host = "macos-m3"
+covers = [
+  "cli:engine install", "cli:engine list", "cli:engine roles", "cli:engine use", "cli:model pull",
+  "cli:model use",
+]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install", "mlx"]
+timeout = 1800
+expect = { stdout_contains = ["Installed engine mlx", "(metal)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "engine", "list"]
+json = true
+expect = { json = [{ path = "builds", op = "includes", value = { engine = "mlx", backend = "metal" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "mlx-community/Qwen3-0.6B-4bit#mlx"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "mlx-community/Qwen3-0.6B-4bit#mlx"]
+expect = { stdout_contains = ["chat model is now mlx-community/Qwen3-0.6B-4bit#mlx."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "use", "chat", "mlx-community/Qwen3-0.6B-4bit#mlx", "mlx", "--yes"]
+expect = { stdout_contains = ["uses engine mlx."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "engine", "roles"]
+json = true
+expect = { roles = [{ role = "chat", engine = "mlx", model = "mlx-community/Qwen3-0.6B-4bit#mlx" }] }
+
+[[scenario]]
+id = "cli-mac:metal-placement"
+title = "The placement commands name the Metal card and place a model on it"
+frame = 3
+host = "macos-m3"
+covers = ["cli:placement show", "cli:placement preview"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "show"]
+expect = { stdout_contains = ["MTL0", "Engine backend: metal"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "preview", "--spec", '{"chat": {"target": "gpu"}}']
+expect = { stdout_contains = ["chat: target=gpu"] }
+
+[[scenario]]
+id = "cli-mac:keep-awake"
+title = "The Mac is held awake while a model loads and answers a question"
+frame = 3
+host = "macos-m3"
+covers = ["cli:ask", "cli:sync", "cli:model pull", "cli:use-embedder"]
+[scenario.setup]
+data = "fixture:harbor-inbox"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stdout_contains = ["Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "--no-sync", "What rings twice at low tide?"]
+timeout = 900
+expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
+[scenario.steps.watch]
+argv = ["pmset", "-g", "assertions"]
+contains = ["PreventUserIdleSystemSleep", "PreventSystemSleep", "lilbee: model load or generation"]
+
+[[scenario]]
+id = "cli-mac:macos-paths"
+title = "The folders that status and the engine list print are the macOS folders"
+frame = 3
+host = "macos-m3"
+covers = ["cli:status", "cli:engine list"]
+[scenario.setup.env]
+HOME = "{data}/home"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status", "--global"]
+expect = { stdout_contains = ["home/Library/Application Support/lilbee/documents", "home/Library/Application Support/lilbee/data"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "list"]
+expect = { stdout_contains = ["Engines folder: ", "home/Library/Application Support/lilbee/engines"] }
