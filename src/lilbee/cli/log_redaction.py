@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 import traceback
 from types import TracebackType
 from typing import Any
@@ -66,18 +67,42 @@ def install_redacting_record_factory() -> None:
         logging.setLogRecordFactory(RedactingRecordFactory(current))
 
 
-def _redacting_excepthook(
-    exc_type: type[BaseException], exc: BaseException, trace: TracebackType | None
-) -> None:
-    """Print an uncaught exception and its chain to stderr with the credentials hidden."""
+def _uncaught_text(
+    exc_type: type[BaseException], exc: BaseException | None, trace: TracebackType | None
+) -> str:
+    """The traceback text of an uncaught exception and its chain, with the credentials hidden."""
     try:
         text = "".join(traceback.format_exception(exc_type, exc, trace))
     except Exception:
         text = f"{exc_type.__qualname__}: {_UNREADABLE}\n"
-    sys.stderr.write(redact_output(text))
+    return redact_output(text)
+
+
+def _write_stderr(text: str) -> None:
+    """Write *text* to stderr; a process with no stderr shows nothing."""
+    if sys.stderr is not None:
+        sys.stderr.write(text)
+
+
+def _redacting_excepthook(
+    exc_type: type[BaseException], exc: BaseException, trace: TracebackType | None
+) -> None:
+    """Print an uncaught exception and its chain to stderr with the credentials hidden."""
+    _write_stderr(_uncaught_text(exc_type, exc, trace))
+
+
+def _redacting_thread_hook(args: threading.ExceptHookArgs) -> None:
+    """Print an exception that ended a thread, as the default thread hook does, redacted."""
+    if args.exc_type is SystemExit:
+        return
+    name = args.thread.name if args.thread is not None else str(threading.get_ident())
+    _write_stderr(f"Exception in thread {name}:\n")
+    _write_stderr(_uncaught_text(args.exc_type, args.exc_value, args.exc_traceback))
 
 
 def install_redacting_excepthook() -> None:
-    """Make an uncaught exception print redacted. Idempotent; a hook set later chains to it."""
+    """Make an uncaught exception, in the main thread or another, print redacted. Idempotent."""
     if sys.excepthook is sys.__excepthook__:
         sys.excepthook = _redacting_excepthook
+    if threading.excepthook is threading.__excepthook__:
+        threading.excepthook = _redacting_thread_hook

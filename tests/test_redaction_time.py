@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 
 import pytest
 
 from lilbee.providers.fleet.redact import redact_output
 
 _HASH = "0123456789abcdef0123456789abcdef01234567"
-# The slowest text here takes well under a second; a pattern that backtracks over the whole
-# text takes a minute on the same input.
-_BOUND_SECONDS = 2.0
+_SIZE = 1000
+_GROWTH = 8
+# A linear detector takes about _GROWTH times as long on a text _GROWTH times as long; a
+# quadratic one takes about _GROWTH squared times as long.
+_MAX_RATIO = 3 * _GROWTH
 
 
-def _timed(text: str, runs: int = 1) -> float:
+def _timed(text: str, runs: int = 3) -> float:
     best = float("inf")
     for _ in range(runs):
         started = time.perf_counter()
@@ -23,29 +26,28 @@ def _timed(text: str, runs: int = 1) -> float:
     return best
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        pytest.param(
-            "".join(f"commit {_HASH[:-4]}{i:04x}\n" for i in range(3000)), id="git-hashes"
-        ),
-        pytest.param(" ".join(_HASH[:-5] + f"{i:05x}" for i in range(3000)), id="spaced-hashes"),
-        pytest.param(
-            "".join(f"/usr/lib/python3/pkg{i}/{_HASH[:-5]}{i:05x}\n" for i in range(3000)),
-            id="paths-with-hashes",
-        ),
-        pytest.param("key" * 7000, id="key-run"),
-        pytest.param("token_" * 7000, id="token-run"),
-        pytest.param("?" + "key" * 7000, id="query-key-run"),
-        pytest.param("\\" * 50000 + "abc", id="backslash-run"),
-    ],
-)
-def test_a_large_text_is_redacted_in_a_bounded_time(text: str) -> None:
-    assert _timed(text) < _BOUND_SECONDS
+_BUILDERS: dict[str, Callable[[int], str]] = {
+    "git-hashes": lambda n: "".join(f"commit {_HASH[:-4]}{i:04x}\n" for i in range(n)),
+    "spaced-hashes": lambda n: " ".join(_HASH[:-5] + f"{i:05x}" for i in range(n)),
+    "paths-with-hashes": lambda n: "".join(
+        f"/usr/lib/python3/pkg{i}/{_HASH[:-5]}{i:05x}\n" for i in range(n)
+    ),
+    "key-run": lambda n: "key" * 4 * n,
+    "token-run": lambda n: "token_" * 4 * n,
+    "query-key-run": lambda n: "?" + "key" * 4 * n,
+    "backslash-run": lambda n: "\\" * 16 * n + "abc",
+}
 
 
-def test_the_time_grows_in_proportion_to_the_text() -> None:
-    small = "".join(f"commit {_HASH[:-4]}{i:04x}\n" for i in range(1500))
-    large = small * 4
-    ratio = _timed(large, runs=3) / max(_timed(small, runs=3), 1e-4)
-    assert ratio < 12
+@pytest.mark.parametrize("name", list(_BUILDERS))
+def test_the_time_grows_in_proportion_to_the_text(name: str) -> None:
+    build = _BUILDERS[name]
+    small, large = build(_SIZE), build(_SIZE * _GROWTH)
+    assert len(large) >= _GROWTH * len(small) * 0.9
+    ratio = _timed(large) / max(_timed(small), 1e-4)
+    assert ratio < _MAX_RATIO
+
+
+def test_the_builders_are_not_empty() -> None:
+    assert _BUILDERS
+    assert all(build(_SIZE) for build in _BUILDERS.values())

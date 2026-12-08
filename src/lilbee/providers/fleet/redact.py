@@ -203,7 +203,6 @@ class UpstreamError(RedactedError):
 
 _MAX_CHAIN_DEPTH = 64
 _STR_FAILED = "<exception str() failed>"
-_CUT_LINK = "[an exception that the chain limit cut]"
 
 
 def _copy_class(kind: type) -> type[UpstreamError]:
@@ -252,24 +251,57 @@ def _copy_of(exc: BaseException, shown: str) -> BaseException:
     return copy
 
 
-def _clean(exc: BaseException | None, active: frozenset[int]) -> BaseException | None:
-    """*exc* when it holds no credential, else a copy; a link back into *active* is cut."""
-    if exc is None:
-        return None
+class _Walk:
+    """The state of one walk over a chain: the copy of each exception, and the links in progress."""
+
+    def __init__(self) -> None:
+        self.done: dict[int, BaseException] = {}
+        self.active: set[int] = set()
+
+
+def _cut_link(exc: BaseException) -> BaseException:
+    """A copy of *exc* with its text and notes hidden and no chain below it."""
+    copy = _copy_of(exc, redact_output(_safe_str(exc)))
+    copy.__traceback__ = exc.__traceback__
+    for note in getattr(exc, "__notes__", ()):
+        copy.add_note(redact_output(str(note)))
+    return copy
+
+
+def _clean_or_none(exc: BaseException | None, walk: _Walk) -> BaseException | None:
+    """The clean form of *exc*, or ``None`` when there is no exception."""
+    return None if exc is None else _clean(exc, walk)
+
+
+def _clean(exc: BaseException, walk: _Walk) -> BaseException:
+    """*exc* when it holds no credential, else a copy; each exception is walked once."""
     if isinstance(exc, RedactedError):
         return exc
-    if id(exc) in active or len(active) >= _MAX_CHAIN_DEPTH:
-        return None
-    below = active | {id(exc)}
-    cause = _clean(exc.__cause__, below)
-    context = _clean(exc.__context__, below)
+    key = id(exc)
+    if key in walk.done:
+        return walk.done[key]
+    if key in walk.active or len(walk.active) >= _MAX_CHAIN_DEPTH:
+        return _cut_link(exc)
+    walk.active.add(key)
+    try:
+        result = _rebuild(exc, walk)
+    finally:
+        walk.active.discard(key)
+    walk.done[key] = result
+    return result
+
+
+def _rebuild(exc: BaseException, walk: _Walk) -> BaseException:
+    """*exc* itself when it and its chain are clean, else a text-only copy."""
+    cause = _clean_or_none(exc.__cause__, walk)
+    context = _clean_or_none(exc.__context__, walk)
     notes = [redact_output(str(note)) for note in getattr(exc, "__notes__", ())]
     text = _safe_str(exc)
     shown = redact_output(text)
     group = exc if isinstance(exc, BaseExceptionGroup) else None
     members: list[BaseException] = []
     if group is not None:
-        members = [_clean(member, below) or UpstreamError(_CUT_LINK) for member in group.exceptions]
+        members = [_clean(member, walk) for member in group.exceptions]
     unchanged_members = group is None or all(
         new is old for new, old in zip(members, group.exceptions, strict=True)
     )
@@ -299,9 +331,10 @@ def text_only(exc: BaseException | None) -> BaseException | None:
 
     The copy is an instance of the same class, so a type test on it still holds. It keeps the
     traceback frames, the notes and the chain, with the credentials hidden in each text. A
-    clean exception stays itself. A chain that loops, or is deeper than 64 links, is cut.
+    clean exception stays itself. Each exception is copied once. A link that loops back, or
+    lies deeper than 64 links, keeps its hidden text and loses the chain below it.
     """
-    return _clean(exc, frozenset())
+    return _clean_or_none(exc, _Walk())
 
 
 def _hide(shape: Shape, text: str) -> str:
