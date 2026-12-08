@@ -532,6 +532,8 @@ class TestOvmsOnTheCpu:
     def _no_device(self, run: _Run, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("FAKE_HW_DEVICE", "none")
         monkeypatch.setattr(record_hw.cpuinfo, "get_cpu_info", lambda: {"brand_raw": _XEON})
+        ovms_module = sys.modules[type(ADAPTERS[EngineName.OVMS]).__module__]
+        monkeypatch.setattr(ovms_module, "pack_digest", lambda *args: None)
 
     def _main(self, run: _Run) -> int:
         return run.main("ovms", "--cell", _OVMS_CELL, "--name", "ovms-cpu", backend="cpu")
