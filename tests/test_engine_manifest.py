@@ -171,7 +171,8 @@ def test_tei_digest_follows_the_host_cell(monkeypatch: pytest.MonkeyPatch) -> No
     assert _pin(monkeypatch, EngineName.TEI, "Windows", "AMD64")["sha256"] is None
 
 
-_TEI_RELEASE = PACKAGES_URL + "engine-packs-20261118/"
+_TEI_CPU_METAL_RELEASE = (PACKAGES_URL + "engine-packs-20261118/", 1)
+_TEI_CUDA_RELEASE = (PACKAGES_URL + "engine-packs-20261208-tei/", 2)
 _TEI_CELLS = {
     "cpu": "linux-x86_64-cpu",
     "metal": "macos-arm64-metal",
@@ -221,8 +222,9 @@ def test_each_host_resolves_its_own_tei_pack_from_the_shipped_table(
     assert pin["sha256"] == digest
     assert list(pin["platforms"]) == [cell]
     url = pin["platforms"][cell]["url"]
-    assert url.startswith(_TEI_RELEASE)
-    assert f"-1.{backend.replace('-', '_')}-py3-none-" in url
+    release, build_number = _TEI_CUDA_RELEASE if "cuda" in cell else _TEI_CPU_METAL_RELEASE
+    assert url.startswith(release)
+    assert f"-{build_number}.{backend.replace('-', '_')}-py3-none-" in url
 
 
 def test_a_cell_with_no_digest_keeps_the_no_pack_refusal(
