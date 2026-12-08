@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Stand-in for curl in the artifact smoke bats suite: answers the host-name probe.
+#
+# Reads:
+#   SMOKE_CURL_CALLS       file each call is appended to (required)
+#   SMOKE_RESOLVE_FAILS    number of calls that fail with curl's "could not resolve host"
+#                          exit 6 before calls succeed; "always" never succeeds (default: 0)
+#   SMOKE_CURL_EXIT        exit code of every call when set, for a tool failure
+
+set -euo pipefail
+
+echo "$*" >> "${SMOKE_CURL_CALLS:?SMOKE_CURL_CALLS is required}"
+
+if [ -n "${SMOKE_CURL_EXIT:-}" ]; then
+  exit "${SMOKE_CURL_EXIT}"
+fi
+
+fails="${SMOKE_RESOLVE_FAILS:-0}"
+if [ "${fails}" = "always" ] || [ "$(wc -l < "${SMOKE_CURL_CALLS}")" -le "${fails}" ]; then
+  echo "curl: (6) Could not resolve host" >&2
+  exit 6
+fi

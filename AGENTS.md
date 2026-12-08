@@ -573,6 +573,9 @@ closure. These rules exist because each one shipped a broken artifact once.
 - **Every release channel has a real-inference gate.** `tools/qa/artifact_smoke.sh`
   runs `self-check` (real chat + embedding), ingest, search, a RAG ask, and an
   http crawl, sourcing models from the `ci-models` mirror (no HuggingFace).
+  If the runner cannot resolve the crawl host after a retried probe, the smoke skips
+  both crawl legs with a `::warning::`; a crawl that fails once the name resolves
+  still fails the gate.
   Executable cells, the `smoke-wheels` PyPI-channel job, and `verify-release.yml`
   (against the downloadable assets) all run it. `--version`/`--help` passing is
   the "test passes but covers nothing" smell applied to a binary — it does not
