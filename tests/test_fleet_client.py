@@ -4457,6 +4457,20 @@ def test_a_client_that_does_not_lift_drops_the_reasoning_field_in_a_stream() -> 
     assert [i for i in items if isinstance(i, (str, ReasoningDelta))] == ["4"]
 
 
+def _abortable_client(handler, role: WorkerRole, *, lift_reasoning: bool) -> LlamaServerClient:
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
+    client = LlamaServerClient(
+        "http://gpu0",
+        "m",
+        http=http,
+        async_transport=httpx.MockTransport(handler),
+        profile=LLAMA.request_profile(role),
+        lift_reasoning=lift_reasoning,
+    )
+    client._needs_alternation = False
+    return client
+
+
 def _content_stream_handler(*contents: str):
     def handler(request: httpx.Request) -> httpx.Response:
         frames = [
@@ -4469,13 +4483,15 @@ def _content_stream_handler(*contents: str):
 
 def test_an_abortable_stream_of_a_client_that_does_not_lift_keeps_literal_think_tags() -> None:
     handler = _content_stream_handler("<think>table</think>", "cell text")
-    result = _plain_client(handler).chat_abortable([{"role": "user", "content": "q"}])
+    client = _abortable_client(handler, WorkerRole.VISION, lift_reasoning=False)
+    result = client.chat_abortable([{"role": "user", "content": "q"}])
     assert result.text == "<think>table</think>cell text"
 
 
 def test_an_abortable_stream_sends_the_tail_the_splitter_holds_at_the_end() -> None:
     handler = _content_stream_handler("The answer is <thi")
-    result = _reasoning_client(handler).chat_abortable([{"role": "user", "content": "q"}])
+    client = _abortable_client(handler, WorkerRole.CHAT, lift_reasoning=True)
+    result = client.chat_abortable([{"role": "user", "content": "q"}])
     assert result.text == "The answer is <thi"
 
 
