@@ -303,6 +303,111 @@ class TestValidation:
         sent = services_with_chat_model.provider.chat.call_args.kwargs["messages"]
         assert sent == [{"role": "user", "content": [_IMAGE_PART]}]
 
+    @staticmethod
+    def _tool_result_body(*results, **overrides):
+        calls = [{"type": "tool_use", "id": tid, "name": "look", "input": {}} for tid, _ in results]
+        blocks = [
+            {"type": "tool_result", "tool_use_id": tid, "content": content}
+            for tid, content in results
+        ]
+        return _body(
+            messages=[
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": calls},
+                {"role": "user", "content": blocks},
+            ],
+            **overrides,
+        )
+
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_tool_result_image_reaches_a_vision_model_after_the_tool_messages(
+        self, services_with_chat_model, _auth_token, stream
+    ):
+        provider = services_with_chat_model.provider
+        provider.get_capabilities.return_value = ["completion", "vision"]
+        provider.chat.return_value = (
+            FakeProviderStream(["he", "llo"]) if stream else provider.chat.return_value
+        )
+        body = self._tool_result_body(
+            ("toolu_1", [{"type": "text", "text": "seen"}, _IMAGE]),
+            ("toolu_2", [_IMAGE]),
+            stream=stream,
+        )
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 200
+        assert IMAGES_DROPPED_HEADER.lower() not in resp.headers
+        sent = provider.chat.call_args.kwargs["messages"]
+        assert [m["role"] for m in sent] == ["user", "assistant", "tool", "tool", "user"]
+        assert [m["content"] for m in sent[2:4]] == ["seen", ""]
+        parts = sent[4]["content"]
+        assert [p["type"] for p in parts] == ["text", "image_url", "text", "image_url"]
+        assert "toolu_1" in parts[0]["text"]
+        assert "toolu_2" in parts[2]["text"]
+        assert parts[1] == parts[3] == _IMAGE_PART
+
+    async def test_tool_result_image_in_an_assistant_turn_is_dropped_and_reported_for_vision(
+        self, services_with_chat_model, _auth_token
+    ):
+        provider = services_with_chat_model.provider
+        provider.get_capabilities.return_value = ["completion", "vision"]
+        result = {"type": "tool_result", "tool_use_id": "toolu_1", "content": [_IMAGE]}
+        text = {"type": "text", "text": "hello"}
+        body = _body(
+            messages=[
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": [result, text]},
+            ]
+        )
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 200
+        assert resp.headers[IMAGES_DROPPED_HEADER] == "1"
+        sent = provider.chat.call_args.kwargs["messages"]
+        assert "aGVsbG8=" not in json.dumps(sent)
+
+    async def test_tool_result_image_to_a_text_model_is_dropped_and_reported(
+        self, services_with_chat_model, _auth_token
+    ):
+        body = self._tool_result_body(("toolu_1", [{"type": "text", "text": "seen"}, _IMAGE]))
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 200
+        assert resp.headers[IMAGES_DROPPED_HEADER] == "1"
+        sent = services_with_chat_model.provider.chat.call_args.kwargs["messages"]
+        assert [m["role"] for m in sent] == ["user", "assistant", "tool"]
+
+    async def test_tool_result_image_alone_is_answered_by_a_vision_model(
+        self, services_with_chat_model, _auth_token
+    ):
+        services_with_chat_model.provider.get_capabilities.return_value = ["completion", "vision"]
+        body = self._tool_result_body(("toolu_1", [_IMAGE]))
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 200
+
+    async def test_tool_result_image_alone_is_a_400_for_a_text_model(
+        self, services_with_chat_model, _auth_token
+    ):
+        result = {"type": "tool_result", "tool_use_id": "toolu_1", "content": [_IMAGE]}
+        body = _body(messages=[{"role": "user", "content": [result]}])
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 400
+
+    @pytest.mark.parametrize("vision", [False, True])
+    async def test_unreadable_tool_result_image_is_a_400_for_any_model(
+        self, services_with_chat_model, _auth_token, vision
+    ):
+        provider = services_with_chat_model.provider
+        provider.get_capabilities.return_value = ["completion", "vision"] if vision else []
+        url_image = {"type": "image", "source": {"type": "url", "url": "http://127.0.0.1:9/x.png"}}
+        body = self._tool_result_body(("toolu_1", [{"type": "text", "text": "s"}, url_image]))
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post("/v1/messages", json=body, headers=_h())
+        assert resp.status_code == 400
+        provider.chat.assert_not_called()
+
     async def test_the_capability_check_asks_about_the_resolved_model(
         self, services_with_chat_model, _auth_token
     ):
