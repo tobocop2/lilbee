@@ -288,50 +288,85 @@ def test_tool_result_list_content_keeps_text_and_drops_unknown():
     assert result.content == [TextBlock(text="ok")]
 
 
-def test_tool_result_image_is_dropped_and_counted():
-    req = messages_to_canonical_request(
-        _request(
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": "t1",
-                            "content": [
-                                {"type": "image", "source": {"data": "x"}},
-                                {"type": "text", "text": "page text"},
-                            ],
-                        }
-                    ],
-                }
-            ]
-        )
+def _tool_result_request(content):
+    return _request(
+        messages=[
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": content}],
+            }
+        ]
     )
-    assert req.dropped_images == 1
+
+
+def test_tool_result_image_is_kept_in_its_result_and_not_counted():
+    req = messages_to_canonical_request(
+        _tool_result_request([_PNG_BLOCK, {"type": "text", "text": "page text"}])
+    )
+    assert req.dropped_images == 0
     result = req.messages[0].content[0]
     assert isinstance(result, ToolResultBlock)
-    assert result.content == [TextBlock(text="page text")]
+    assert result.content == [
+        ImageBlock(media_type=ImageMediaType.PNG, data=_PNG_DATA),
+        TextBlock(text="page text"),
+    ]
 
 
-def test_tool_result_with_only_an_image_translates_with_the_image_counted():
+def test_tool_result_with_only_an_image_translates_with_the_image_kept():
+    req = messages_to_canonical_request(_tool_result_request([_PNG_BLOCK]))
+    assert req.dropped_images == 0
+    result = req.messages[0].content[0]
+    assert isinstance(result, ToolResultBlock)
+    assert result.content == [ImageBlock(media_type=ImageMediaType.PNG, data=_PNG_DATA)]
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ({"type": "url", "url": "http://127.0.0.1:9/x.png"}, "URL"),
+        ({"type": "base64", "media_type": "image/tiff", "data": _PNG_DATA}, "image/tiff"),
+        ({"type": "base64", "media_type": "image/png", "data": "!!not base64!!"}, "base64"),
+        ({"type": "base64", "media_type": "image/png", "data": ""}, "holds no data"),
+        ({"data": "x"}, "source type None"),
+    ],
+)
+def test_tool_result_image_the_server_cannot_read_is_refused(source, message):
+    with pytest.raises(ValueError, match=message):
+        messages_to_canonical_request(_tool_result_request([{"type": "image", "source": source}]))
+
+
+def test_tool_result_image_with_a_source_that_did_not_validate_is_refused():
+    with pytest.raises(ValueError, match="source type None"):
+        messages_to_canonical_request(_tool_result_request([{"type": "image", "source": None}]))
+
+
+def test_tool_result_block_of_an_unknown_type_is_dropped_and_not_counted():
+    req = messages_to_canonical_request(
+        _tool_result_request([{"type": "document", "source": {}}, {"type": "text", "text": "t"}])
+    )
+    assert req.dropped_images == 0
+    assert req.messages[0].content[0].content == [TextBlock(text="t")]
+
+
+def test_tool_result_images_of_a_mid_conversation_system_message_are_dropped_and_counted():
     req = messages_to_canonical_request(
         _request(
             messages=[
+                {"role": "user", "content": "hi"},
                 {
-                    "role": "user",
+                    "role": "system",
                     "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": "t1",
-                            "content": [{"type": "image", "source": {"data": "x"}}],
-                        }
+                        {"type": "text", "text": "note"},
+                        {"type": "tool_result", "tool_use_id": "t1", "content": [_PNG_BLOCK]},
                     ],
-                }
+                },
             ]
         )
     )
     assert req.dropped_images == 1
+    assert all(
+        not isinstance(b, (ImageBlock, ToolResultBlock)) for m in req.messages for b in m.content
+    )
 
 
 def test_mid_conversation_system_message_becomes_system_reminder_user_turn():
@@ -515,7 +550,7 @@ def test_user_image_after_a_tool_call_is_kept():
     assert req.messages[1].content == [ImageBlock(media_type=ImageMediaType.PNG, data=_PNG_DATA)]
 
 
-def test_images_outside_user_turns_and_in_tool_results_are_all_counted():
+def test_images_outside_user_turns_are_counted_and_tool_result_images_are_not():
     req = messages_to_canonical_request(
         _request(
             messages=[
@@ -541,4 +576,4 @@ def test_images_outside_user_turns_and_in_tool_results_are_all_counted():
             ]
         )
     )
-    assert req.dropped_images == 5
+    assert req.dropped_images == 2

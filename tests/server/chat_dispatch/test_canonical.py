@@ -245,6 +245,33 @@ def test_strip_images_removes_blocks_counts_them_and_keeps_emptied_messages() ->
     assert stripped.messages == [_user(TextBlock(text="look")), _user(), req.messages[2]]
 
 
+def _tool_with(*content) -> CanonicalMessage:
+    return CanonicalMessage(
+        role="tool", content=[ToolResultBlock(tool_use_id="t1", content=list(content))]
+    )
+
+
+def test_has_images_sees_an_image_inside_a_tool_result() -> None:
+    req = CanonicalChatRequest(model="m", messages=[_tool_with(TextBlock(text="x"), _PNG)])
+    assert has_images(req) is True
+
+
+def test_strip_images_removes_and_counts_images_inside_tool_results() -> None:
+    req = CanonicalChatRequest(
+        model="m", messages=[_tool_with(_PNG, TextBlock(text="seen"), _PNG), _user(_PNG)]
+    )
+    stripped = strip_images(req)
+    assert stripped.dropped_images == 3
+    assert stripped.messages == [_tool_with(TextBlock(text="seen")), _user()]
+    assert has_images(stripped) is False
+
+
+def test_a_tool_result_image_alone_to_a_text_model_is_refused_as_image_only() -> None:
+    req = strip_images(CanonicalChatRequest(model="m", messages=[_tool_with(_PNG)]))
+    with pytest.raises(ValueError, match="holds only image content"):
+        require_content_beside_images(req)
+
+
 def test_an_image_alone_counts_as_content_for_the_image_only_check() -> None:
     req = CanonicalChatRequest(model="m", messages=[_user(_PNG)], dropped_images=1)
     assert require_content_beside_images(req) is req
