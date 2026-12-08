@@ -2424,8 +2424,7 @@ class Store:
         if table is None:
             return
         try:
-            if _STRUCTURE_COLUMN not in table.schema.names:
-                table = self._chunks_table()
+            table = self._with_structure_column(table)
             indices = _index_registry(table, self._config.lancedb_dir)
             if indices is None:
                 self._repair_fts_registry(table)
@@ -2462,6 +2461,10 @@ class Store:
             self._ensure_mark_fts_unlocked(table)
         except Exception:
             log.debug("FTS index ensure failed (empty table?)", exc_info=True)
+
+    def _with_structure_column(self, table: LanceTable) -> LanceTable:
+        """*table*, reopened through the chunk-table setup when it has no structure column."""
+        return table if _STRUCTURE_COLUMN in table.schema.names else self._chunks_table()
 
     def _ensure_mark_fts_unlocked(self, table: LanceTable) -> None:
         """Create the structure-mark FTS index when the column has none. Caller holds the lock.

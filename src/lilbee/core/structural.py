@@ -24,7 +24,7 @@ _ELLIPSIS = "…"
 _SPACED_DOTS = re.compile(r"\.(?:[ \t]+\.){2,}")
 
 # A page number: "41", or a chapter-page number or a range such as "7-1" and "8-27-8-30".
-_PAGE = r"\d{1,5}(?:[-–]\d{1,5})*"
+_PAGE = r"\d{1,5}(?:[-\N{EN DASH}]\d{1,5})*"
 # A page-reference line ends in a page number or a list of them, never in a decimal point or
 # sentence punctuation: "Index term, 12, 14" and "Chapter 3 Title 41", not "It ended in 1999."
 _PAGE_REFERENCE_TAIL = re.compile(rf"(?<![.!?])\s*\b{_PAGE}(?:\s*[,;]\s*{_PAGE})*\s*$")
@@ -38,7 +38,7 @@ _LAST_PAGE = re.compile(rf"({_PAGE})\s*$")
 _LABEL_WORD = re.compile(r"[^\W\d_]{3}")
 # Share of a chunk's non-empty lines that must be page-reference lines.
 _PAGE_LISTING_RATIO = 0.6
-# Share of its lines that must end in a page list for a chunk with single-page entries to be an index.
+# Share of lines that must end in a page list for a chunk to be an index.
 _PAGE_LIST_SHARE = 1 / 3
 
 # Classification banners head cover/title pages and running headers alike, so the
@@ -104,7 +104,7 @@ def _is_index(nonempty: list[str]) -> bool:
 
 def _page_key(page: str) -> tuple[int, ...]:
     """A page number as a sortable tuple: "7-1" is (7, 1), so chapter 7 sorts before chapter 18."""
-    return tuple(int(part) for part in re.split(r"[-–]", page))
+    return tuple(int(part) for part in re.split(r"[-\N{EN DASH}]", page))
 
 
 def _is_ordered_contents(references: list[str]) -> bool:

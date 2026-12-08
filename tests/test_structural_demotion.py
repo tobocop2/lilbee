@@ -1,4 +1,4 @@
-"""A chunk that lists page references is marked at write and demoted, never dropped, in every full-text query."""
+"""A chunk that lists page references is marked at write and demoted, never dropped."""
 
 from __future__ import annotations
 
@@ -79,7 +79,10 @@ def test_a_chunk_that_lists_page_references_is_marked_at_write(store: Store) -> 
 
 
 def test_a_table_of_numbers_is_written_unmarked_and_keeps_its_rank(tmp_path: Path) -> None:
-    prices = "Pump seal ....... 1299\nValve gasket ....... 45\nFlange bolts ....... 310\nShipping ....... 12"
+    prices = (
+        "Pump seal ....... 1299\nValve gasket ....... 45\nFlange bolts ....... 310\n"
+        "Shipping ....... 12"
+    )
     parts = "Pump seal qty 18\nValve gasket qty 36\nFlange bolts qty 240\nCart wheel qty 500"
     plain = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb"}))
     plain.add_chunks([_record("a.md", i, t) for i, t in enumerate([prices, parts, _GASKET_BODY])])
@@ -109,7 +112,7 @@ def test_the_fuzzy_fallback_ranks_content_above_the_contents(store: Store) -> No
     table = store.open_table(CHUNKS_TABLE)
     assert core._exact_rows(table, "gaskit", 5, None) == []
     rows = core._lexical_rows(table, "gaskit", 5, None)
-    assert [row["chunk"] for row in rows][0] == _GASKET_BODY
+    assert next(row["chunk"] for row in rows) == _GASKET_BODY
     assert _TOC in [row["chunk"] for row in rows]
 
 
@@ -211,9 +214,11 @@ def test_a_failed_mark_index_leaves_marked_chunks_ranked_by_the_library(
 ) -> None:
     table = store.open_table(CHUNKS_TABLE)
     table.drop_index(f"{core._STRUCTURE_COLUMN}_idx")
-    with mock.patch.object(core, "_mark_fts_config", side_effect=RuntimeError("boom")):
-        with store._write_lock():
-            store._ensure_mark_fts_unlocked(table)
+    with (
+        mock.patch.object(core, "_mark_fts_config", side_effect=RuntimeError("boom")),
+        store._write_lock(),
+    ):
+        store._ensure_mark_fts_unlocked(table)
     assert "Structure FTS index creation failed" in caplog.text
     assert _chunk_texts(store.bm25_probe(_QUERY))[0] == _TOC
 

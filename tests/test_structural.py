@@ -143,11 +143,21 @@ class TestPageListings:
         assert is_structural_chunk(contents) is True
 
     def test_contents_with_chapter_page_numbers_is_structural(self):
-        contents = "Basic Fire Principles ....... 7-1\nDangers in Rivers ....... 11-8\nPoisonous Plants ....... 14-10"
+        contents = (
+            "Basic Fire Principles ....... 7-1\n"
+            "Dangers in Rivers ....... 11-8\n"
+            "Poisonous Plants ....... 14-10"
+        )
         assert is_structural_chunk(contents) is True
 
     def test_index_with_chapter_page_lists_and_ranges_is_structural(self):
-        index = "devices, 8-27–8-30\nhints, 16-20\ntwitch-up, 8-15, 8-16\npoultice, 9-12\nturtles, 11-8, 11-9"
+        index = (
+            "devices, 8-27\N{EN DASH}8-30\n"
+            "hints, 16-20\n"
+            "twitch-up, 8-15, 8-16\n"
+            "poultice, 9-12\n"
+            "turtles, 11-8, 11-9"
+        )
         assert is_structural_chunk(index) is True
 
     def test_contents_whose_chapter_page_numbers_fall_are_not_ordered_contents(self):
@@ -164,7 +174,12 @@ class TestPageListings:
         assert is_structural_chunk(text) is False
 
     def test_a_minority_of_page_reference_lines_is_not_a_listing(self):
-        text = "The motor housing is cast aluminium and\nweighs about the same as the base, see page 12\nthe cover seals against it and\nneeds no gasket"
+        text = (
+            "The motor housing is cast aluminium and\n"
+            "weighs about the same as the base, see page 12\n"
+            "the cover seals against it and\n"
+            "needs no gasket"
+        )
         assert is_structural_chunk(text) is False
 
     def test_a_decimal_number_at_the_end_is_not_a_page_reference(self):
