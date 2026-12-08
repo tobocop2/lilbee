@@ -27,6 +27,7 @@ from lilbee.providers.fleet.placement import InstancePlan
 from lilbee.providers.reload_keys import ENGINE_TUNING_KEYS, FLEET_RELOAD_KEYS
 from lilbee.providers.roles import WorkerRole
 from lilbee.server.models import StatusConfigInfo
+from tests._engine_launch_argv import list_intel_graphics
 from tests._fleet_engines import CardEngine, Role
 
 SETTING = "ngram_speculation"
@@ -106,7 +107,8 @@ def test_the_planner_gives_a_chat_engine_without_drafting_no_flag(tmp_path, monk
 
 
 @pytest.mark.parametrize("engine", _LLAMA_FAMILY, ids=lambda e: e.name.value)
-def test_a_llama_family_engine_adds_the_pair_and_nothing_else(engine):
+def test_a_llama_family_engine_adds_the_pair_and_nothing_else(engine, monkeypatch):
+    list_intel_graphics(monkeypatch)
     spec = engine.role_spec(WorkerRole.CHAT, None, None)
     off = engine.launch_argv(spec, _request())
     on = engine.launch_argv(spec, _request(speculation=SpecType.NGRAM_SIMPLE))

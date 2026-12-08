@@ -15,6 +15,8 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.providers.fleet.engines import proof
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
+from lilbee.providers.fleet.engines.openvino import OPENVINO, Presence
+from lilbee.providers.roles import RoleTarget
 from tests.conformance.record_hw import _MODELS
 
 SEATS = ("chat", "embed", "rerank", "vision")
@@ -52,6 +54,8 @@ class HostSpec:
 
     A host kind with classes runs only the CUDA rows that name one of them.
     """
+    intel: bool = False
+    """Whether the host kind has Intel graphics; the OpenVINO rule decides its OpenVINO rows."""
 
 
 HOSTS: Mapping[HostKind, HostSpec] = {
@@ -68,6 +72,7 @@ HOSTS: Mapping[HostKind, HostSpec] = {
         frozenset({"vulkan", "intel-igpu", "cuda"}),
         "the owner's ThinkPad",
         cuda_classes=frozenset({"sm75"}),
+        intel=True,
     ),
     HostKind.WINDOWS_NVIDIA: HostSpec(
         "windows", "x86_64", frozenset({"cuda", "cpu"}), "rented Windows GCP host"
@@ -75,9 +80,7 @@ HOSTS: Mapping[HostKind, HostSpec] = {
     HostKind.MACOS_M3: HostSpec("macos", "arm64", frozenset({"metal"}), "the owner's M3 (ssh m3)"),
 }
 
-UNRUN: Mapping[tuple[str, str], str] = {
-    ("openvino", "cpu"): "no host kind runs openvino on cpu; linux-intel lists gpu only",
-}
+UNRUN: Mapping[tuple[str, str], str] = {}
 """Each ``(engine, device)`` row of the coverage table that no scenario runs, with the reason.
 
 A row of a host kind is a cell or a row of this table. ``test_engine_matrix_coverage.py`` fails on
@@ -140,7 +143,25 @@ def _row_host(row: Mapping[str, Any], host: HostKind) -> bool:
         and row["cell"].startswith(f"{spec.os}-{spec.arch}-")
         and row["device"] in spec.devices
         and not wrong_card
+        and _offered(row, spec)
     )
+
+
+_OPENVINO_ROW_TARGET = {
+    "cpu": RoleTarget.CPU,
+    "intel-igpu": RoleTarget.GPU,
+    "intel-arc": RoleTarget.GPU,
+    "npu": RoleTarget.NPU,
+}
+
+
+def _offered(row: Mapping[str, Any], spec: HostSpec) -> bool:
+    """False for an OpenVINO row whose device the adapter's rule does not offer on the host kind."""
+    if row["engine"] != EngineName.OPENVINO.value:
+        return True
+    graphics = Presence.PRESENT if spec.intel else Presence.ABSENT
+    offered = OPENVINO.offered_targets(graphics, Presence.ABSENT)
+    return _OPENVINO_ROW_TARGET[row["device"]] in offered
 
 
 def engine_devices(

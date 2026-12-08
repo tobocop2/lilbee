@@ -7,7 +7,6 @@
 #   infinity: no adapter
 #   lemonade: owner: no NPU hardware, so NPU cells are excluded
 # Rows of the coverage table with no scenario, and why:
-#   openvino on cpu: no host kind runs openvino on cpu; linux-intel lists gpu only
 
 [[scenario]]
 id = "linux-cpu:ik_llama.cpp:cpu:chat"
