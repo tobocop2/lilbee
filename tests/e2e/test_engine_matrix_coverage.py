@@ -65,6 +65,18 @@ def test_a_host_kind_without_intel_graphics_runs_no_openvino_cell() -> None:
 
     assert HostKind.LINUX_INTEL in hosts_of_openvino()
     assert HostKind.LINUX_CPU not in hosts_of_openvino()
+    assert hosts_of_openvino() == {kind for kind, spec in HOSTS.items() if spec.intel}
+
+
+def test_the_matrix_keeps_no_hand_kept_openvino_exception() -> None:
+    assert not any(engine == "openvino" for engine, _ in UNRUN)
+    cpu_row = {"engine": "openvino", "device": "cpu", "cell": "linux-x86_64-openvino"}
+    cpu_row |= {"status": "recorded"}
+    assert not [kind for kind in HostKind if cpu_row in host_rows([cpu_row], kind)]
+    igpu_row = cpu_row | {"device": "intel-igpu"}
+    assert [kind for kind in HostKind if igpu_row in host_rows([igpu_row], kind)] == [
+        HostKind.LINUX_INTEL
+    ]
 
 
 def test_every_coverage_row_of_a_host_kind_is_a_cell_or_a_named_unrun_row() -> None:
@@ -131,7 +143,6 @@ def test_the_two_gpu_host_and_the_one_gpu_host_both_have_mixed_seats_to_pin() ->
 def test_every_unrun_row_names_a_coverage_row_a_reason_and_no_cell() -> None:
     rows = proof.coverage()
     covered = {(r["engine"], r["device"]) for host in HOSTS for r in host_rows(rows, host)}
-    assert UNRUN
     assert set(UNRUN) <= covered
     assert all(reason.strip() for reason in UNRUN.values())
     assert {(c.engine, c.device) for c in CELLS}.isdisjoint(UNRUN)
