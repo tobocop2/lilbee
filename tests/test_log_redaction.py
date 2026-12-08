@@ -149,6 +149,7 @@ def test_the_real_rotating_file_handler_writes_no_secret(
     assert "[redacted]" in written
     assert _SECRET not in written
 
+
 def _uncaught_stderr(capsys: pytest.CaptureFixture[str]) -> str:
     """What the installed main-thread hook prints for an error that holds a credential."""
     capsys.readouterr()

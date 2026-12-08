@@ -6,7 +6,7 @@ import re
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import overload
+from typing import Any, overload
 
 REDACTED = "[redacted]"
 
@@ -192,7 +192,7 @@ SHAPES: tuple[Shape, ...] = (
 
 
 class RedactedError(Exception):
-    """An exception whose message and chain are clean by construction."""
+    """An exception whose message is clean by construction."""
 
 
 class UpstreamError(RedactedError):
@@ -203,6 +203,10 @@ class UpstreamError(RedactedError):
 
 
 _MAX_CHAIN_DEPTH = 64
+# The C-level slots behind ``__cause__`` and ``__context__``: ``raise from`` writes them, and the
+# interpreter's own traceback printer reads them, past any property a subclass puts over them.
+RAW_CAUSE: Any = BaseException.__dict__["__cause__"]
+RAW_CONTEXT: Any = BaseException.__dict__["__context__"]
 _STR_FAILED = "<exception str() failed>"
 
 
@@ -276,8 +280,6 @@ def _clean_or_none(exc: BaseException | None, walk: _Walk) -> BaseException | No
 
 def _clean(exc: BaseException, walk: _Walk) -> BaseException:
     """*exc* when it holds no credential, else a copy; each exception is walked once."""
-    if isinstance(exc, RedactedError):
-        return exc
     key = id(exc)
     if key in walk.done:
         return walk.done[key]
@@ -294,8 +296,10 @@ def _clean(exc: BaseException, walk: _Walk) -> BaseException:
 
 def _rebuild(exc: BaseException, walk: _Walk) -> BaseException:
     """*exc* itself when it and its chain are clean, else a text-only copy."""
-    cause = _clean_or_none(exc.__cause__, walk)
-    context = _clean_or_none(exc.__context__, walk)
+    raw_cause = RAW_CAUSE.__get__(exc)
+    raw_context = RAW_CONTEXT.__get__(exc)
+    cause = _clean_or_none(raw_cause, walk)
+    context = _clean_or_none(raw_context, walk)
     notes = [redact_output(str(note)) for note in getattr(exc, "__notes__", ())]
     text = _safe_str(exc)
     shown = redact_output(text)
@@ -308,8 +312,8 @@ def _rebuild(exc: BaseException, walk: _Walk) -> BaseException:
     )
     if (
         shown == text
-        and cause is exc.__cause__
-        and context is exc.__context__
+        and cause is raw_cause
+        and context is raw_context
         and unchanged_members
         and notes == list(getattr(exc, "__notes__", ()))
     ):
@@ -344,7 +348,9 @@ def text_only(exc: BaseException | None) -> BaseException | None:
 
     The copy is an instance of the same class, so a type test on it still holds. It keeps the
     traceback frames, the notes and the chain, with the credentials hidden in each text. A
-    clean exception stays itself. Each exception is copied once. A link that loops back, or
+    clean exception stays itself. The chain is read from the slots that the interpreter's
+    printer reads, so an error that only shows a clean chain through a property is copied
+    too. Each exception is copied once. A link that loops back, or
     lies deeper than 64 links, keeps its hidden text and loses the chain below it.
     """
     return _clean_or_none(exc, _Walk())

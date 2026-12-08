@@ -385,6 +385,37 @@ def test_the_main_hook_prints_the_whole_traceback_with_the_credential_hidden(
     _assert_a_hidden_traceback(capsys.readouterr().err.splitlines())
 
 
+def _provider_error_over_a_secret(link: str) -> ProviderError:
+    """A provider error whose cause, or whose context, is ``RuntimeError(_TEXT)``."""
+    try:
+        try:
+            raise RuntimeError(_TEXT)
+        except RuntimeError as raw:
+            if link == "cause":
+                raise ProviderError("failed") from raw
+            raise ProviderError("failed")  # noqa: B904 - the implicit chain is the case under test
+    except ProviderError as err:
+        return err
+
+
+@pytest.mark.parametrize("link", ["cause", "context"])
+@pytest.mark.parametrize("hook", ["main", "thread"])
+def test_the_interpreter_hooks_print_a_provider_error_over_a_secret_with_the_secret_hidden(
+    default_hooks: None, capsys: pytest.CaptureFixture[str], hook: str, link: str
+) -> None:
+    install_redacting_excepthook()
+    err = _provider_error_over_a_secret(link)
+    if hook == "main":
+        sys.excepthook(ProviderError, err, err.__traceback__)
+    else:
+        threading.excepthook(_args(err, threading.Thread(name="loader-3")))
+    shown = capsys.readouterr().err
+    lines = shown.splitlines()
+    assert _SECRET not in shown
+    assert f"RuntimeError: {redact_output(_TEXT)}" in lines
+    assert lines[-1] == "lilbee.providers.base.ProviderError: failed"
+
+
 def test_the_thread_hook_prints_the_thread_and_the_whole_traceback_with_the_credential_hidden(
     default_hooks: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

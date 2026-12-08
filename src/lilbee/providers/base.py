@@ -13,7 +13,13 @@ from pydantic import BaseModel
 
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.vectors import Vector
-from lilbee.providers.fleet.redact import RedactedError, redact_output, text_only
+from lilbee.providers.fleet.redact import (
+    RAW_CAUSE,
+    RAW_CONTEXT,
+    RedactedError,
+    redact_output,
+    text_only,
+)
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -197,9 +203,6 @@ class ProviderErrorKind(StrEnum):
     UNKNOWN = "unknown"
 
 
-# The C-level slots behind ``__cause__`` and ``__context__``; ``raise from`` writes them directly.
-_RAW_CAUSE: Any = BaseException.__dict__["__cause__"]
-_RAW_CONTEXT: Any = BaseException.__dict__["__context__"]
 # The instance-dict keys under which a provider error keeps the copies of its cause and context.
 _COPY_SLOTS = frozenset({"_cause_copy", "_context_copy"})
 
@@ -240,19 +243,19 @@ class ProviderError(RedactedError):
 
     @property  # type: ignore[override]
     def __cause__(self) -> BaseException | None:
-        return self._copy_of(_RAW_CAUSE.__get__(self), "_cause_copy")
+        return self._copy_of(RAW_CAUSE.__get__(self), "_cause_copy")
 
     @__cause__.setter
     def __cause__(self, value: BaseException | None) -> None:
-        _RAW_CAUSE.__set__(self, value)
+        RAW_CAUSE.__set__(self, value)
 
     @property  # type: ignore[override]
     def __context__(self) -> BaseException | None:
-        return self._copy_of(_RAW_CONTEXT.__get__(self), "_context_copy")
+        return self._copy_of(RAW_CONTEXT.__get__(self), "_context_copy")
 
     @__context__.setter
     def __context__(self, value: BaseException | None) -> None:
-        _RAW_CONTEXT.__set__(self, value)
+        RAW_CONTEXT.__set__(self, value)
 
     @property
     def repeats_on_retry(self) -> bool:
