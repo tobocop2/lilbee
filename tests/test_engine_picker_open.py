@@ -62,6 +62,10 @@ def _toasts() -> list[str]:
     return [n.message for n in posted_toasts()]
 
 
+def _severities() -> list[str]:
+    return [n.severity for n in posted_toasts()]
+
+
 def _stored() -> dict[str, str]:
     return json.loads(settings.load(cfg.data_root).get("engine_choices") or "{}")
 
@@ -137,6 +141,7 @@ async def test_the_opener_names_each_engine_that_cannot_be_chosen_and_why() -> N
                 f"mlx ({msg.ENGINE_STATE_NO_DOWNLOAD})"
             )
         ]
+        assert _severities() == ["warning"]
 
 
 async def test_the_opener_shows_the_notice_when_the_model_has_no_engine_row() -> None:
@@ -147,6 +152,7 @@ async def test_the_opener_shows_the_notice_when_the_model_has_no_engine_row() ->
         assert opened is False
         assert picked == []
         assert _toasts() == ["No engine here."]
+        assert _severities() == ["warning"]
 
 
 @pytest.mark.parametrize(
@@ -350,6 +356,7 @@ async def test_no_choice_names_each_engine_and_its_reason_without_a_picker(
         assert await wait_until(pilot, lambda: len(_toasts()) == 1)
         assert "lemonade" in _toasts()[0] and msg.ENGINE_STATE_BY_HAND in _toasts()[0]
         assert "mlx" in _toasts()[0] and msg.ENGINE_STATE_NO_DOWNLOAD in _toasts()[0]
+        assert _severities() == ["warning"]
         assert _picker_count(app) == 0
         assert _stored() == {}
 
@@ -366,8 +373,69 @@ async def test_a_model_with_no_engine_row_says_so_without_a_picker(
         await pilot.pause()
         await trigger(app, pilot)
         assert await wait_until(pilot, lambda: len(_toasts()) == 1)
+        assert _severities() == ["warning"]
         assert _picker_count(app) == 0
         assert _stored() == {}
+
+
+@pytest.mark.parametrize(
+    ("name", "app_cls", "trigger"),
+    [site for site in EXPLICIT_SITES if site[0] in ("bar-pick", "fleet-pick")],
+    ids=["bar-pick", "fleet-pick"],
+)
+async def test_the_no_engine_notice_of_a_role_names_its_model(
+    name: str,
+    app_cls: type[LilbeeAppHost],
+    trigger: Callable[[Any, Any], Awaitable[None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = app_cls()
+    async with await _drive(app, trigger, _rows(), monkeypatch) as pilot:
+        await pilot.pause()
+        await trigger(app, pilot)
+        assert await wait_until(pilot, lambda: len(_toasts()) == 1)
+        assert _toasts() == [msg.ENGINE_PICKER_NO_ENGINE.format(model=GGUF_REF)]
+
+
+ROLE_SITES = [site for site in EXPLICIT_SITES if site[0] in ("bar-pick", "fleet-pick")]
+
+
+@pytest.mark.parametrize(
+    ("name", "app_cls", "trigger"),
+    ROLE_SITES,
+    ids=["bar-pick", "fleet-pick"],
+)
+async def test_the_picker_of_a_role_is_titled_with_its_model_and_format(
+    name: str,
+    app_cls: type[LilbeeAppHost],
+    trigger: Callable[[Any, Any], Awaitable[None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = app_cls()
+    async with await _drive(app, trigger, _rows(LLAMA, OPENVINO), monkeypatch) as pilot:
+        await pilot.pause()
+        await trigger(app, pilot)
+        assert await wait_until(pilot, lambda: _picker_count(app) == 1)
+        view = next(v for v in engine_service.roles() if v.role is WorkerRole.CHAT)
+        assert view.format
+        subtitle = app.screen.query_one("#engine-picker-model", Static)
+        assert str(subtitle.content) == msg.ENGINE_PICKER_SUBTITLE.format(
+            model=GGUF_REF, format=view.format
+        )
+
+
+async def test_a_role_with_no_model_warns_before_any_picker_opens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg.chat_model = ""
+    app = _BarApp()
+    async with await _drive(app, _bar_pick, _rows(LLAMA, OPENVINO), monkeypatch) as pilot:
+        await pilot.pause()
+        await _bar_pick(app, pilot)
+        assert await wait_until(pilot, lambda: len(_toasts()) == 1)
+        assert _toasts() == [msg.ENGINE_NO_MODEL.format(role=WorkerRole.CHAT)]
+        assert _severities() == ["warning"]
+        assert _picker_count(app) == 0
 
 
 @pytest.mark.parametrize(("name", "app_cls", "trigger"), EXPLICIT_SITES, ids=SITE_IDS)
