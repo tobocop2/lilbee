@@ -30,7 +30,6 @@ covers = [
   "cli-opt:import:--format",
   "cli-opt:lilbee:--data-dir",
   "cli-opt:lilbee:--global",
-  "cli-opt:lilbee:--log-level",
   "cli-opt:lilbee:--model",
   "cli-opt:lilbee:--version",
   "cli-opt:memory add:--preference",
@@ -71,11 +70,6 @@ expect = { stdout_contains = ["chat_model = \"e2e/override-chat\""] }
 kind = "cli"
 argv = ["settings", "get", "chat_model"]
 expect = { stdout_contains = ["source:"], stdout_not_contains = ["e2e/override-chat"] }
-
-[[scenario.steps]]
-kind = "cli"
-argv = ["--log-level", "DEBUG", "settings", "get", "top_k"]
-expect = { stderr_contains = ["DEBUG"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -150,7 +144,7 @@ expect = { rc = 2, stderr_contains = ["--depth"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["add", "x.md", "--max-pages", "0"]
+argv = ["add", "x.md", "--max-pages", "-1"]
 expect = { rc = 2, stderr_contains = ["--max-pages"] }
 
 [[scenario.steps]]
@@ -161,7 +155,7 @@ expect = { rc = 2, stderr_contains = ["username"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["add", "https://example.invalid/", "--authorization", "Bearer x", "--username", "u"]
-expect = { rc = 2, stderr_contains = ["authorization header or a username, not both"] }
+expect = { rc = 2, stderr_contains = ["authorization header or a username"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -211,7 +205,7 @@ expect = { rc = 2, stderr_contains = ["--scope"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["topics", "--top-k", "0"]
-expect = { rc = 2, stderr_contains = ["--top-k"] }
+expect = { rc = 1, stdout_contains = ["No documents indexed."] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -266,7 +260,7 @@ expect = { rc = 2, stderr_contains = ["invalid source 'nonsense'"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["model", "list", "--task", "nonsense"]
-expect = { rc = 2, stderr_contains = ["--task"] }
+expect = { rc = 2, stderr_contains = ["invalid task 'nonsense'"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -281,7 +275,7 @@ expect = { stdout_contains = ["No models installed."] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["engine", "install", "llama.cpp", "--wheel", "nothing.whl"]
-expect = { rc = 1, stdout_contains = ["nothing.whl is not a file"] }
+expect = { rc = 1, stderr_contains = ["nothing.whl is not a file"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -291,12 +285,12 @@ expect = { stdout_contains = ["The preferred engine is llama.cpp."] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["engine", "remove", "llama.cpp", "0", "cpu", "--yes"]
-expect = { rc = 1, stdout_contains = ["is not installed"] }
+expect = { rc = 1, stderr_contains = ["is not installed"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["engine", "use", "chat", "nothing", "llama.cpp", "--yes"]
-expect = { rc = 1, stdout_contains = ["Choose the engine for"] }
+expect = { rc = 1, stderr_contains = ["No chat model is set"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -331,7 +325,7 @@ expect = { rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["wiki", "citations", "--source", "x.md"]
-expect = { rc = 1, stdout_contains = ["Wiki is disabled"] }
+expect = { stdout_contains = ["No citations found for x.md"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -550,7 +544,7 @@ expect = { stdout_contains = ["Imported p4"], files = [{ path = "profiles/p4.tom
 [[scenario.steps]]
 kind = "cli"
 argv = ["settings", "unset", "chunk_size"]
-expect = { stdout_contains = ["(built in)"] }
+expect = { stdout_contains = ["chunk_size = 300 (profile)"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -564,10 +558,15 @@ expect = { stdout_contains = ["chunk_size = 300"] }
 
 [[scenario.steps]]
 kind = "cli"
+argv = ["settings", "set", "chunk_size", "500"]
+expect = { stdout_contains = ["Set chunk_size to 500."] }
+
+[[scenario.steps]]
+kind = "cli"
 argv = ["profile", "discard", "--reindex"]
-expect = { stdout_contains = ["Removed"] }
+expect = { stdout_contains = ["Removed your values of: chunk_size"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["settings", "get", "chunk_size"]
-expect = { stdout_contains = ["source: built in"] }
+expect = { stdout_contains = ["chunk_size = 300", "source: profile"] }

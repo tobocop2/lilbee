@@ -7,10 +7,11 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import cache
 from pathlib import Path
 from typing import Any
 
-from tests.e2e.inventory import Kind, surface_id
+from tests.e2e.inventory import Kind, cli_surfaces, surface_id
 
 HERE = Path(__file__).parent
 SCENARIO_DIR = HERE / "scenarios"
@@ -430,16 +431,29 @@ def _gives_flag(argv: tuple[str, ...], flag: str) -> bool:
     return any(a == flag or a.startswith(f"{flag}=") for a in argv)
 
 
+@cache
+def command_paths() -> frozenset[tuple[str, ...]]:
+    """The words of every command path of the CLI, read from its Typer app."""
+    paths = cli_surfaces()[Kind.CLI_COMMAND]
+    return frozenset(tuple(path.partition(":")[2].split()) for path in paths)
+
+
 def _gives_option(argv: tuple[str, ...], owner: str, flag: str) -> bool:
     """True when the flag is an option of the command `owner`: root flags come before the command
-    words, the flags of a command come after them."""
+    words, the flags of a command come after them.
+
+    The owner is the whole command: a step for `model list` does not give an option of `model`.
+    """
     start = _command_start(argv)
     if owner == ROOT_OWNER:
         return _gives_flag(argv[:start], flag)
-    words = owner.split()
-    return argv[start : start + len(words)] == tuple(words) and _gives_flag(
-        argv[start + len(words) :], flag
-    )
+    words = tuple(owner.split())
+    rest = argv[start + len(words) :]
+    if argv[start : start + len(words)] != words:
+        return False
+    if rest and (*words, rest[0]) in command_paths():
+        return False
+    return _gives_flag(rest, flag)
 
 
 def _tmux_key(binding_key: str) -> str:

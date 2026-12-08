@@ -250,6 +250,7 @@ class Tui:
 
     def __init__(self, install: Install, data: Path, env: dict[str, str], name: str) -> None:
         self._install = install
+        self._data = data
         merged = {**tui_env(data), **env}
         self._env = {key: value for key, value in merged.items() if key != NO_COLOR}
         # A socket path holds at most 107 bytes, and a mixed cell id is longer than that.
@@ -273,6 +274,7 @@ class Tui:
             y=size[1],
             kill_session=True,
             attach=False,
+            start_directory=str(self._data),
         )
         self._pane = session.active_window.active_pane
 
@@ -361,6 +363,7 @@ class Server:
             self._process = subprocess.Popen(
                 [str(self._install.executable), "serve", "--port", str(port), *args],
                 env=self._env,
+                cwd=self._data,
                 stdin=subprocess.DEVNULL,
                 stdout=sink,
                 stderr=subprocess.STDOUT,

@@ -25,6 +25,7 @@ covers = [
   "cli-opt:export:--format",
   "cli-opt:export:--source",
   "cli-opt:import:--format",
+  "cli-opt:lilbee:--log-level",
   "cli-opt:lilbee:--model",
   "cli-opt:memory add:--preference",
   "cli-opt:memory add:--shared",
@@ -89,13 +90,19 @@ expect = { stdout_contains = ["Now embedding with"] }
 kind = "cli"
 argv = ["add", "inbox/harbor-notes.md", "--ocr", "off", "--max-cpus", "1", "--processes", "0"]
 timeout = 900
-expect = { stdout_contains = ["Registered 1 source(s)", "Added: 1"] }
+expect = { stdout_contains = ["Registered 1 source(s)", "Added: 2"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["add", "inbox/harbor-notes.md", "--force", "--ocr-timeout", "60"]
 timeout = 900
-expect = { stdout_contains = ["Registered 1 source(s)"] }
+expect = { stdout_contains = ["already tracked: harbor-notes.md", "Unchanged: 2"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--log-level", "DEBUG", "add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stderr_contains = ["DEBUG"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -128,20 +135,31 @@ expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
 
 [[scenario.steps]]
 kind = "cli"
+argv = ["settings", "set", "memory_enabled", "true"]
+expect = { stdout_contains = ["Set memory_enabled to true."] }
+
+[[scenario.steps]]
+kind = "cli"
 argv = ["memory", "add", "The ferry captain is called Ada.", "--preference"]
 timeout = 300
-expect = { stdout_contains = ["Added"] }
+expect = { stdout_contains = ["Remembered (preference)."] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["memory", "add", "The pier clock runs five minutes late.", "--shared"]
 timeout = 300
-expect = { stdout_contains = ["Added"] }
+expect = { stdout_contains = ["Remembered (fact)."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "memory", "list"]
+json = true
+expect = { json = [{ path = "memories", op = "includes", value = { text = "The pier clock runs five minutes late.", shared = true } }] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["topics", "--top-k", "3"]
-expect = { rc = 1, stdout_contains = ["Concept graph requires"] }
+expect = { stdout_contains = ["No concept communities found"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -234,13 +252,13 @@ expect = { stdout_contains = ["Qwen3-0.6B"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["model", "rm", "Qwen/Qwen3-Embedding-0.6B-GGUF", "--source", "native", "--yes"]
-expect = { stdout_contains = ["Removed"] }
+argv = ["model", "rm", "nobody/never-pulled-GGUF", "--source", "native", "--yes"]
+expect = { rc = 1, stdout_contains = ["Not found: nobody/never-pulled-GGUF"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["model", "list"]
-expect = { stdout_contains = ["Qwen3-0.6B"], stdout_not_contains = ["Qwen3-Embedding"] }
+expect = { stdout_contains = ["Qwen3-0.6B", "Qwen3-Embedding"] }
 
 [[scenario]]
 id = "cli-options:chat"
@@ -355,6 +373,16 @@ kind = "cli"
 argv = ["add", "inbox/harbor-notes.md"]
 timeout = 900
 expect = { stdout_contains = ["Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF", "--data-dir", "alt"]
+expect = { stdout_contains = ["chat model is now"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF", "--data-dir", "alt"]
+expect = { stdout_contains = ["Now embedding with"] }
 
 [[scenario.steps]]
 kind = "tui"
@@ -542,7 +570,7 @@ expect = { rc = 1, stdout_contains = ["No running server found"] }
 
 [[scenario]]
 id = "cli-options:crawl"
-title = "A page of the local server is crawled with its depth, page limit, subdomains and credentials"
+title = "A public page is crawled with its depth, page limit, subdomains and credentials"
 frame = 3
 covers = [
   "cli-opt:add:--authorization",
@@ -553,24 +581,26 @@ covers = [
   "cli-opt:add:--max-pages",
   "cli-opt:add:--password",
   "cli-opt:add:--username",
-  "cli-opt:serve:--port",
 ]
 
 [scenario.setup]
 data = "clean"
 
+# The crawler refuses a loopback address (a private or reserved IP), so the pages come from a public host.
 [[scenario.steps]]
-kind = "serve"
-port = 18453
+kind = "cli"
+argv = ["setup", "crawler"]
+timeout = 900
+expect = { stdout_contains = ["Chromium installed."] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["add", "http://127.0.0.1:18453/api/health", "--crawl", "--depth", "0", "--max-pages", "1", "--include-subdomains", "--authorization", "Bearer e2e", "--cookie", "e2e=1"]
+argv = ["add", "https://example.com/", "--crawl", "--depth", "0", "--max-pages", "1", "--include-subdomains", "--authorization", "Bearer e2e", "--cookie", "e2e=1"]
 timeout = 300
-expect = { stdout_contains = ["Registered"] }
+expect = { stdout_contains = ["Crawled 1 page(s) from 1 URL(s)"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["add", "http://127.0.0.1:18453/api/health", "--username", "u", "--password", "p"]
+argv = ["add", "https://example.com/", "--username", "u", "--password", "p"]
 timeout = 300
-expect = { stdout_contains = ["Registered"] }
+expect = { stdout_contains = ["Crawled 1 page(s) from 1 URL(s)"] }

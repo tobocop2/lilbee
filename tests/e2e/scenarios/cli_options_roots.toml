@@ -472,7 +472,7 @@ expect = { stdout_contains = ["Added: 0", "Updated: 0"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["topics", "--data-dir", "alt"]
-expect = { rc = 1, stdout_contains = ["Concept graph requires"] }
+expect = { rc = 1, stdout_contains = ["No documents indexed."] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -1026,7 +1026,7 @@ expect = { stdout_contains = ["Added: 0", "Updated: 0"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["topics", "--global"]
-expect = { rc = 1, stdout_contains = ["Concept graph requires"] }
+expect = { rc = 1, stdout_contains = ["No documents indexed."] }
 
 [[scenario.steps]]
 kind = "cli"

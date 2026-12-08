@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from tests.e2e import scenarios
 from tests.e2e.engine_matrix import HostKind
 from tests.e2e.scenarios import (
     FileCheck,
@@ -196,6 +197,30 @@ def test_a_cover_that_no_cli_step_drives_is_refused(cover: str) -> None:
 )
 def test_a_cover_that_a_cli_step_drives_is_accepted(cover: str) -> None:
     assert parse_scenario(_raw(covers=[cover], steps=[LISTS_MODELS]), SOURCE).covers == {cover}
+
+
+def test_an_option_of_a_command_is_not_driven_by_a_step_for_its_subcommand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = frozenset({("model",), ("model", "ls")})
+    monkeypatch.setattr(scenarios, "command_paths", lambda: tree)
+    with pytest.raises(ScenarioError, match="covers 'cli-opt:model:--top-k', but no step drives"):
+        parse_scenario(_raw(covers=["cli-opt:model:--top-k"], steps=[LISTS_MODELS]), SOURCE)
+    assert parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=[LISTS_MODELS]), SOURCE)
+
+
+def test_a_positional_argument_after_the_command_is_not_taken_for_a_subcommand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scenarios, "command_paths", lambda: frozenset({("ask",), ("model", "ls")}))
+    steps = [{"kind": "cli", "argv": ["ask", "ls", "--top-k", "3"], "expect": SEES_TEXT}]
+    assert parse_scenario(_raw(covers=["cli-opt:ask:--top-k"], steps=steps), SOURCE)
+
+
+def test_the_command_paths_are_read_from_the_app() -> None:
+    paths = scenarios.command_paths()
+    assert ("model", "list") in paths
+    assert ("model",) in paths
 
 
 def test_a_flag_of_the_command_is_not_driven_by_the_command_below_it() -> None:
