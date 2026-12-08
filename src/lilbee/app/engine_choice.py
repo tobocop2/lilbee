@@ -19,8 +19,9 @@ from lilbee.providers.fleet.engines.choice import (
     RoleEngine,
     choose_engine,
     installed_engines,
+    unchosen_only_loader,
 )
-from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole
+from lilbee.providers.roles import MODEL_FIELD_TO_ROLE, ROLE_REGISTRY, WorkerRole
 
 CHOICES_KEY = "engine_choices"
 _UNREADABLE_CHOICES = (
@@ -69,6 +70,34 @@ def _choice_for(
     if stored is None and role is not None:
         return replace(chosen, notice=f"{_UNREADABLE_CHOICES} {chosen.notice or ''}".strip())
     return chosen
+
+
+def pick_refusal(field: str, ref: str, config: Config) -> str | None:
+    """Why the model *ref* cannot be picked for the role of *field* yet, or ``None``.
+
+    The only engine that loads the format is installed but no choice selects it, and ``auto``
+    never chooses it, so the role would run on no engine.
+    """
+    role = MODEL_FIELD_TO_ROLE.get(field)
+    if role is None or not ref:
+        return None
+    fmt = model_format(ref)
+    stored = _parse_choices(config.engine_choices) or {}
+    engine = unchosen_only_loader(
+        fmt=fmt,
+        host=runnable.session_host,
+        installed=installed_engines(),
+        preferred=str(config.preferred_engine),
+        override=stored.get(ref),
+        role=role,
+    )
+    if engine is None:
+        return None
+    return (
+        f"Engine {engine} is the only engine that loads the {fmt} format of {ref}, "
+        f"and auto never chooses it. Run lilbee engine prefer {engine}, "
+        f"then choose the {role} model again."
+    )
 
 
 def resolve_engines(config: Config) -> EngineAssignment:

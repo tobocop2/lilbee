@@ -1,0 +1,93 @@
+"""Picking a model that only an unchosen engine loads is refused with the engine and its command."""
+
+from __future__ import annotations
+
+import pytest
+
+from lilbee.app import engine_choice
+from lilbee.app.engine_choice import pick_refusal
+from lilbee.catalog import runnable
+from lilbee.core.config import cfg
+from lilbee.core.config.enums import EngineSetting
+from lilbee.modelhub.role_validator import validate_model_task_assignment
+from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.engines.choice import ADAPTERS
+from lilbee.providers.fleet.host_caps import HostCaps, collect
+
+OPENVINO_REF = "OpenVINO/Qwen3-1.7B-int4-ov#openvino"
+GGUF_REF = "org/Model-GGUF/m-Q4_K_M.gguf"
+SAFETENSORS_REF = "org/embedder#safetensors"
+LINUX = collect(
+    system="Linux", machine="x86_64", cpu_info={"flags": ["avx2"], "brand_raw": "Xeon"}, nvidia=None
+)
+MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None)
+
+
+def _installed(*names: EngineName) -> dict[EngineName, frozenset[str]]:
+    return {name: ADAPTERS[name].formats for name in names}
+
+
+def _host(monkeypatch: pytest.MonkeyPatch, caps: HostCaps, *names: EngineName) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: caps)
+    monkeypatch.setattr(engine_choice, "installed_engines", lambda: _installed(*names))
+    monkeypatch.setattr(cfg, "preferred_engine", EngineSetting.AUTO)
+    monkeypatch.setattr(cfg, "engine_choices", None)
+
+
+def test_the_pick_names_the_engine_and_the_command_that_selects_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    refusal = pick_refusal("chat_model", OPENVINO_REF, cfg)
+    assert refusal == (
+        f"Engine ovms is the only engine that loads the openvino format of {OPENVINO_REF}, "
+        "and auto never chooses it. Run lilbee engine prefer ovms, then choose the chat model again."
+    )
+
+
+def test_the_role_write_refuses_the_pick_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    with pytest.raises(ValueError, match="Run lilbee engine prefer ovms"):
+        validate_model_task_assignment(
+            "chat_model", OPENVINO_REF, hf_client_for=lambda: pytest.fail("no lookup")
+        )
+
+
+def test_a_preferred_engine_lets_the_pick_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    monkeypatch.setattr(cfg, "preferred_engine", EngineSetting.OVMS)
+    assert pick_refusal("chat_model", OPENVINO_REF, cfg) is None
+
+
+def test_a_saved_choice_for_the_model_lets_the_pick_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    monkeypatch.setattr(cfg, "engine_choices", f'{{"{OPENVINO_REF}": "ovms"}}')
+    assert pick_refusal("chat_model", OPENVINO_REF, cfg) is None
+
+
+@pytest.mark.parametrize(
+    ("ref", "caps", "installed"),
+    [
+        pytest.param(GGUF_REF, LINUX, (EngineName.LLAMA, EngineName.OVMS), id="llama-loads-it"),
+        pytest.param(
+            SAFETENSORS_REF, LINUX, (EngineName.TEI, EngineName.MISTRAL), id="two-engines-load-it"
+        ),
+        pytest.param(OPENVINO_REF, LINUX, (EngineName.LLAMA,), id="the-engine-is-not-installed"),
+        pytest.param(OPENVINO_REF, MAC, (EngineName.LLAMA, EngineName.OVMS), id="host-cannot-run"),
+    ],
+)
+def test_no_other_pick_is_refused(
+    monkeypatch: pytest.MonkeyPatch, ref: str, caps: HostCaps, installed: tuple[EngineName, ...]
+) -> None:
+    _host(monkeypatch, caps, *installed)
+    assert pick_refusal("chat_model", ref, cfg) is None
+
+
+def test_a_field_that_is_no_role_and_a_blank_ref_are_never_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    assert pick_refusal("chunk_size", OPENVINO_REF, cfg) is None
+    assert pick_refusal("chat_model", "", cfg) is None

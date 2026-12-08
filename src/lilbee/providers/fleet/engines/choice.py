@@ -396,6 +396,29 @@ def choose_engine(
     return EngineChoice(default, kind, f"{reason} Using {default}.{hint}")
 
 
+def unchosen_only_loader(
+    *,
+    fmt: ModelFormat,
+    host: HostSource,
+    installed: InstalledEngines,
+    preferred: str,
+    override: str | None,
+    role: WorkerRole,
+) -> EngineName | None:
+    """The only shipped engine that loads *fmt*, when it can run the role here but none is chosen.
+
+    ``None`` when another engine loads *fmt*, when the engine is not installed or cannot run
+    here, or when a choice or a default already gives the role an engine.
+    """
+    loaders = [name for name, adapter in ADAPTERS.items() if fmt in adapter.formats]
+    if len(loaders) != 1 or loaders[0] not in _candidates(fmt, installed, role, host):
+        return None
+    chosen = choose_engine(
+        fmt=fmt, host=host, installed=installed, preferred=preferred, override=override, role=role
+    )
+    return loaders[0] if chosen.name is None else None
+
+
 def installed_engines() -> InstalledEngines:
     """The formats of each adapter that ships in the package or has a complete store build."""
     store = EngineStore(engines_root(active_config().models_dir))
