@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stand-in for timeout in the artifact smoke bats suite: runs the command with no limit.
+# The suite replaces sleep, which the watchdog fallback needs, so it also replaces timeout.
+
+shift
+exec "$@"
