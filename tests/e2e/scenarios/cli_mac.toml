@@ -11,6 +11,16 @@ covers = [
   "cli:engine install", "cli:engine list", "cli:engine roles", "cli:engine use", "cli:model pull",
   "cli:model use",
 ]
+# The engines folder and the models folder start empty, so the install and the pull do real work.
+[scenario.setup.env]
+LILBEE_ENGINE_DIR = "{data}/engines"
+LILBEE_MODELS_DIR = "{data}/models"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "engine", "list"]
+json = true
+expect = { json = [{ path = "not_installed", op = "contains", value = "mlx" }] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -28,6 +38,7 @@ expect = { json = [{ path = "builds", op = "includes", value = { engine = "mlx",
 kind = "cli"
 argv = ["model", "pull", "mlx-community/Qwen3-0.6B-4bit#mlx"]
 timeout = 3600
+expect = { stdout_contains = ["Pulled mlx-community/Qwen3-0.6B-4bit#mlx"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -37,7 +48,7 @@ expect = { stdout_contains = ["chat model is now mlx-community/Qwen3-0.6B-4bit#m
 [[scenario.steps]]
 kind = "cli"
 argv = ["engine", "use", "chat", "mlx-community/Qwen3-0.6B-4bit#mlx", "mlx", "--yes"]
-expect = { stdout_contains = ["uses engine mlx."] }
+expect = { stdout_contains = ["uses engine mlx."], files = [{ path = "config.toml", contains = ['engine_choices = "{\"mlx-community/Qwen3-0.6B-4bit#mlx\": \"mlx\"}"'] }] }
 
 [[scenario.steps]]
 kind = "cli"
