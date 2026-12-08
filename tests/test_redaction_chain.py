@@ -252,14 +252,12 @@ def test_the_thread_hook_names_the_thread_id_when_the_thread_is_gone(
     _assert_a_hidden_traceback(lines[1:])
 
 
-def test_the_thread_hook_prints_an_empty_exception_as_the_default_hook_does(
+def test_the_thread_hook_prints_an_empty_exception_as_the_traceback_module_does(
     default_hooks: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     install_redacting_excepthook()
     threading.excepthook(_args(None, threading.Thread(name="loader-3")))
-    ours = capsys.readouterr().err
-    threading.__excepthook__(_args(None, threading.Thread(name="loader-3")))
-    assert ours == capsys.readouterr().err
+    assert capsys.readouterr().err == "Exception in thread loader-3:\nNoneType: None\n"
 
 
 def test_the_thread_hook_stays_silent_for_a_system_exit_that_holds_a_credential(
@@ -321,9 +319,26 @@ class _BadRepr:
         raise ValueError(_TEXT)
 
 
+class _FailsOnDelete:
+    def __del__(self) -> None:
+        raise RuntimeError(_TEXT)
+
+
+def _unraisable_args_type() -> type[sys.UnraisableHookArgs]:
+    """The args type the interpreter passes to ``sys.unraisablehook``; ``sys`` does not export it."""
+    seen: list[sys.UnraisableHookArgs] = []
+    previous = sys.unraisablehook
+    sys.unraisablehook = seen.append
+    try:
+        _FailsOnDelete()
+    finally:
+        sys.unraisablehook = previous
+    return type(seen[0])
+
+
 def _unraisable(err_msg: str | None, owner: object) -> sys.UnraisableHookArgs:
     exc = _raised(RuntimeError(_TEXT))
-    return sys.UnraisableHookArgs((RuntimeError, exc, exc.__traceback__, err_msg, owner))
+    return _unraisable_args_type()((RuntimeError, exc, exc.__traceback__, err_msg, owner))
 
 
 @pytest.mark.parametrize(
@@ -351,12 +366,12 @@ def _trace_sites(source: str) -> list[int]:
     """Lines that format or print a traceback: the traceback module, or a named trace call."""
     sites: list[int] = []
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.ImportFrom) and node.module == "traceback":
-            sites.append(node.lineno)
-        elif isinstance(node, ast.Attribute) and (
+        imports_it = isinstance(node, ast.ImportFrom) and node.module == "traceback"
+        calls_it = isinstance(node, ast.Attribute) and (
             node.attr in _TRACE_CALLS
             or (isinstance(node.value, ast.Name) and node.value.id == "traceback")
-        ):
+        )
+        if imports_it or calls_it:
             sites.append(node.lineno)
     return sites
 
