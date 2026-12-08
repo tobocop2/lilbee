@@ -85,7 +85,11 @@ def test_progress_is_suppressed_off_a_terminal(added_lines):
 def test_a_signalled_child_exits_with_128_plus_the_signal(added_lines):
     """A child that a signal killed has no exit status; WEXITSTATUS would read it as 0."""
     body = "\n".join(added_lines)
-    assert "exit_code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);" in body
+    code = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", body, flags=re.DOTALL))
+    statements = re.findall(r"exit_code\s*=[^;]*;", code)
+    assert statements == [
+        "exit_code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);"
+    ]
 
 
 def test_manifest_name_matches_the_startup_sweep(added_lines):
