@@ -554,6 +554,18 @@ jobs:
             exit 1
           fi
 
+          # `lilbee mcp` imports the mcp package, which needs the opentelemetry
+          # namespace package. Prove the frozen binary resolves both and the server
+          # module itself. The payload names multiprocessing for the same reason as
+          # the quant table check above.
+          MC=$(mktemp)
+          "$EXE" -c "import multiprocessing; import opentelemetry.trace; import mcp.server.mcpserver; import lilbee.mcp_server; print('mcp-imports-ok')" > "$MC" 2>&1 || true
+          if ! grep -q "^mcp-imports-ok$" "$MC"; then
+            echo "FAIL: the MCP server modules do not import in the frozen binary"
+            cat "$MC"
+            exit 1
+          fi
+
           # Boot server, scan stderr for the spawn-loop pattern, verify /api/health version.
           export LILBEE_DATA="${{ runner.temp }}/lilbee-smoke"
           mkdir -p "$LILBEE_DATA"

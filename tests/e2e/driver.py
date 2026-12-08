@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -25,6 +26,7 @@ import tomli_w
 
 from lilbee.runtime.progress.types import SseErrorCode
 from tests.e2e.cells import CellPathName, expand, provision_plan
+from tests.e2e.engine_matrix import HOSTS, HostKind
 from tests.e2e.scenarios import (
     CLI_TIMEOUT,
     CORPUS_DIR,
@@ -39,6 +41,7 @@ from tests.e2e.scenarios import (
     Setup,
     Step,
     StepKind,
+    Watch,
 )
 
 HEAD_ENV = "LILBEE_E2E_HEAD"
@@ -51,7 +54,12 @@ SERVER_STOP_TIMEOUT = 30.0
 TOKEN_FILE = Path("data") / "server.json"
 # Host kinds whose cells need a terminal that tmux cannot give.
 NO_TMUX_HOSTS = frozenset({"windows-nvidia"})
+# How `sys.platform` and `platform.machine()` name the operating systems and chips of a host kind.
+PLATFORM_OS = {"darwin": "macos", "linux": "linux", "win32": "windows"}
+MACHINE_ARCH = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}
 KEY_PAUSE = 0.2
+WATCH_PAUSE = 0.1
+WATCH_TIMEOUT = 30.0
 POLL_PAUSE = 0.25
 SETTLE_PAUSE = 0.5
 LITERAL_PREFIX = "literal:"
@@ -125,6 +133,8 @@ class CliResult:
     stdout: str
     stderr: str
     parsed: Any = None
+    # The poll of the watch command that the step keeps; empty for a step with no watch.
+    watched: str = ""
 
 
 class Cli:
@@ -142,26 +152,82 @@ class Cli:
         json_output: bool = False,
         timeout: float = CLI_TIMEOUT,
         stdin: str = "",
+        watch: Watch | None = None,
     ) -> CliResult:
         """Run one command; parse stdout as JSON when `json_output` is set."""
-        done = subprocess.run(
-            [str(self._install.executable), *argv],
-            env=self._env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=timeout,
-            check=False,
-            input=stdin,
-            cwd=self._data,
-        )
+        command = [str(self._install.executable), *argv]
+        watched = ""
+        if watch is None:
+            done = subprocess.run(
+                command,
+                env=self._env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=timeout,
+                check=False,
+                input=stdin,
+                cwd=self._data,
+            )
+            rc, stdout, stderr = done.returncode, done.stdout, done.stderr
+        else:
+            rc, stdout, stderr, watched = self._run_watched(command, timeout, watch)
         parsed = None
         if json_output:
             try:
-                parsed = json.loads(done.stdout)
+                parsed = json.loads(stdout)
             except json.JSONDecodeError:
                 parsed = None
-        return CliResult(done.returncode, done.stdout, done.stderr, parsed)
+        return CliResult(rc, stdout, stderr, parsed, watched)
+
+    def _run_watched(
+        self, command: list[str], timeout: float, watch: Watch
+    ) -> tuple[int, str, str, str]:
+        """Run a command with the watch command beside it; keep the best poll of the watch.
+
+        The best poll is the first one that shows every text of the watch, else the last one.
+        """
+        seen = ""
+        deadline = time.monotonic() + timeout
+        with (
+            tempfile.TemporaryFile("w+", encoding="utf-8") as out,
+            tempfile.TemporaryFile("w+", encoding="utf-8") as err,
+        ):
+            process = subprocess.Popen(
+                command,
+                env=self._env,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                cwd=self._data,
+            )
+            try:
+                while process.poll() is None:
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    if not all(text in seen for text in watch.contains):
+                        seen = _poll(watch)
+                    time.sleep(WATCH_PAUSE)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            out.seek(0)
+            err.seek(0)
+            return process.returncode, out.read(), err.read(), seen
+
+
+def _poll(watch: Watch) -> str:
+    """The output of the watch command, once."""
+    done = subprocess.run(
+        list(watch.argv),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=WATCH_TIMEOUT,
+        check=False,
+    )
+    return done.stdout
 
 
 def process_env(data: Path) -> dict[str, str]:
@@ -414,6 +480,12 @@ def cli_problems(step: Step, result: CliResult) -> list[str]:
     problems += [f"stdout lacks {t!r}" for t in step.stdout_contains if t not in result.stdout]
     problems += [f"stdout holds {t!r}" for t in step.stdout_not_contains if t in result.stdout]
     problems += [f"stderr lacks {t!r}" for t in step.stderr_contains if t not in result.stderr]
+    if step.watch:
+        problems += [
+            f"the watch command never showed {t!r} while the command ran"
+            for t in step.watch.contains
+            if t not in result.watched
+        ]
     if step.json:
         if result.parsed is None:
             problems.append("stdout is not JSON")
@@ -511,12 +583,18 @@ class Run:
         while True:
             try:
                 result = self.cli.run(
-                    step.argv, json_output=step.json, timeout=step.timeout, stdin=step.stdin
+                    step.argv,
+                    json_output=step.json,
+                    timeout=step.timeout,
+                    stdin=step.stdin,
+                    watch=step.watch,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise self.fail(index, [f"the command ran past {step.timeout:g} s"]) from exc
             self.write(index, "stdout", result.stdout)
             self.write(index, "stderr", result.stderr)
+            if step.watch:
+                self.write(index, "watch", result.watched)
             problems = [*cli_problems(step, result), *file_problems(step, self.data)]
             self.write(index, "result.json", json.dumps({"rc": result.rc, "problems": problems}))
             if step.role_checks:
@@ -765,6 +843,12 @@ def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, co
         raise StepFailure(f"{scenario.id}: {'; '.join(f'{n}: {m}' for n, m in failures.items())}")
 
 
+def this_host() -> tuple[str, str]:
+    """The operating system and chip of this machine, named as the host kinds name them."""
+    chip = platform.machine().lower()
+    return PLATFORM_OS.get(sys.platform, sys.platform), MACHINE_ARCH.get(chip, chip)
+
+
 def run_scenario(
     scenario: Scenario,
     install: Install,
@@ -778,6 +862,10 @@ def run_scenario(
     if scenario.recipe == ENGINE_CELL_RECIPE:
         run_cell(scenario, install, out, fixtures, corpus)
         return
+    if scenario.host is not None:
+        spec = HOSTS[HostKind(scenario.host)]
+        if this_host() != (spec.os, spec.arch):
+            raise CellSkipped(f"{scenario.id}: this scenario runs on {spec.machine}")
     run = Run(
         scenario,
         install,

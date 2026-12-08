@@ -52,6 +52,7 @@ from lilbee.server.chat_dispatch.canonical import (
     ToolUseBlock,
     ToolUseDelta,
     has_images,
+    iter_images,
     require_content_beside_images,
     strip_images,
 )
@@ -116,6 +117,8 @@ _TEMPLATE_TOOL_BLOCK_TOKENS = 110
 _TEMPLATE_PER_TOOL_TOKENS = 32
 # Joins the request's text pieces for the estimate's one count (see _content_text).
 _PIECE_SEPARATOR = "\n"
+# Names the tool call that an image part answers; {tool_use_id} is the call's id.
+_TOOL_IMAGE_LABEL = "Image returned by tool call {tool_use_id}:"
 
 
 class _OpenBlockKind(StrEnum):
@@ -485,9 +488,34 @@ def _provider_messages(req: CanonicalChatRequest) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if req.system is not None:
         out.append({"role": "system", "content": req.system})
+    tool_images: list[dict[str, Any]] = []
     for msg in req.messages:
+        if tool_images and msg.role != "tool":
+            out.append({"role": "user", "content": tool_images})
+            tool_images = []
         out.extend(_translate_message(msg))
+        if msg.role == "tool":
+            tool_images.extend(_tool_image_parts(msg))
+    if tool_images:
+        out.append({"role": "user", "content": tool_images})
     return out
+
+
+def _tool_image_parts(msg: CanonicalMessage) -> list[dict[str, Any]]:
+    """The wire parts of the images in *msg*'s tool results, each result's run behind a label.
+
+    A ``tool`` wire message carries text only, so the images of a run of tool
+    results go in one user message after the run.
+    """
+    parts: list[dict[str, Any]] = []
+    results = (b for b in msg.content if isinstance(b, ToolResultBlock))
+    for block in results:
+        images = list(iter_images(block.content))
+        if images:
+            label = _TOOL_IMAGE_LABEL.format(tool_use_id=block.tool_use_id)
+            parts.append({"type": "text", "text": label})
+            parts.extend(image_part(image.media_type, image.data) for image in images)
+    return parts
 
 
 def _wire_content(msg: CanonicalMessage) -> str | list[dict[str, Any]]:
@@ -566,9 +594,7 @@ def _provider_tools(
 
 def _image_allowance(req: CanonicalChatRequest) -> int:
     """Tokens charged for the images of *req*: a fixed estimate each, never their bytes."""
-    return IMAGE_TOKEN_ESTIMATE * sum(
-        isinstance(b, ImageBlock) for m in req.messages for b in m.content
-    )
+    return IMAGE_TOKEN_ESTIMATE * sum(1 for m in req.messages for _ in iter_images(m.content))
 
 
 def _estimate_prompt_tokens(

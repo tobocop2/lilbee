@@ -104,9 +104,14 @@ shows a notice. See [When a choice cannot run](auto.md#when-a-choice-cannot-run)
 
 ## Pick the engine in the TUI
 
-Focus a model button on the model bar and press `e`. The engine picker opens for
-the model of that role. A role with no model shows a message instead. The Fleet
-screen and the model info screen take the same `e` key.
+Focus a model button on the model bar and press `e`. If two or more engines can
+run the model, the engine picker opens for the model of that role. If one engine
+can run it, lilbee uses that engine at once and shows a message. If no engine can
+run it, the message names each engine and why it cannot run. A role with no model
+shows a message instead. The Fleet screen and the model info screen take the same
+`e` key and follow the same rule.
+
+An engine can run a model when it is installed or when lilbee can download it.
 
 In insert mode the prompt takes the key as text. Press Esc to leave insert mode,
 then focus the button and press `e`.
@@ -119,8 +124,9 @@ two formats shows its format after the name.
 
 Press Enter on a model to open the engine picker for it. The saved engine of
 the model is highlighted, or `auto` when none is saved, so Enter and Enter
-again keep the choice. Press Esc to return to the model list. If only one
-engine can load the model file, the picker does not open.
+again keep the choice. Press Esc to return to the model list. If fewer than two
+engines can run the model, the picker does not open. Enter then returns the
+model and saves no engine.
 
 If the engine you pick is not installed, the picker closes and asks to
 download it. The role keeps its old model while the engine installs, and the
@@ -129,7 +135,8 @@ old model and the task center shows the error. If you pick another model for
 the role while the engine installs, the role keeps that newer model.
 
 Press `e` on a model, or `ctrl+l` anywhere in the picker, to change the engine
-without picking the model. After you start to type a search, `e` is a letter
+without picking the model. The same rule as the model bar decides whether the
+picker opens. After you start to type a search, `e` is a letter
 of the search: a letter typed on the list goes on into the search field. The
 `choose_engine_on_pick` setting, on the Engines tab, turns the engine step on
 Enter off. It is on by default.
