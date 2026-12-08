@@ -226,6 +226,39 @@ slept() {
   [ "$(slept)" -lt 300 ]
 }
 
+@test "every name probe call limits its own run time to 30 seconds or less" {
+  SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [ -s "${CURL_CALLS}" ]
+  while read -r line; do
+    [[ "${line}" =~ --max-time\ ([0-9]+) ]]
+    [ "${BASH_REMATCH[1]}" -le 30 ]
+  done < "${CURL_CALLS}"
+}
+
+@test "the name probe waits longer after each failed attempt" {
+  SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${SLEEPS}")" -ge 2 ]
+  [ "$(slept)" -gt 0 ]
+  prev=0
+  while read -r secs; do
+    [ "${secs}" -gt "${prev}" ]
+    prev="${secs}"
+  done < "${SLEEPS}"
+}
+
+@test "a curl exit other than could-not-resolve counts as a name that resolved" {
+  for code in 7 28; do
+    : > "${CALLS}"; : > "${CURL_CALLS}"
+    SMOKE_CURL_EXIT="${code}" run smoke
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "${CURL_CALLS}")" -eq 1 ]
+    [[ "$(cat "${CALLS}")" == *"add https://example.com [render=browser]"* ]]
+    [[ "$output" != *"::warning::"* ]]
+  done
+}
+
 @test "a host name that resolves on a retry runs both crawl legs" {
   SMOKE_RESOLVE_FAILS=2 run smoke
   [ "$status" -eq 0 ]
