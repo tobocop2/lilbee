@@ -95,7 +95,7 @@ class EnginePickerModal(Dialog[EngineOption | None]):
                 Option(
                     self._label(option),
                     id=name,
-                    disabled=not option.installed and not option.offers_download,
+                    disabled=not option.selectable,
                 )
                 for name, option in self._options.items()
             ],
