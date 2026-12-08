@@ -6,8 +6,8 @@ import threading
 import time
 
 import pytest
-from conftest import make_mock_services
 
+from conftest import make_mock_services
 from lilbee.app.services import reset_services_on_exit, set_services
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
@@ -23,7 +23,9 @@ _QUIT_BOUND_S = 15.0
 
 
 @pytest.mark.parametrize(
-    ("role", "engine"), [(WorkerRole.EMBED, LLAMA), (WorkerRole.RERANK, TEI)], ids=["embed", "rerank"]
+    ("role", "engine"),
+    [(WorkerRole.EMBED, LLAMA), (WorkerRole.RERANK, TEI)],
+    ids=["embed", "rerank"],
 )
 async def test_a_quit_during_a_stalled_warm_ends_the_exit_teardown(
     monkeypatch: pytest.MonkeyPatch, role: WorkerRole, engine: EngineAdapter
