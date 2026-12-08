@@ -205,7 +205,7 @@ def test_a_scenario_for_the_m3_is_skipped_on_any_other_machine(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_os: str, arch: str
 ) -> None:
     _on(monkeypatch, host_os, arch)
-    step = _cli_step(argv=("-c", "raise SystemExit(9)"))
+    step = Step(kind=StepKind.CLI, argv=("-c", "raise SystemExit(9)"))
     scenario = replace(_scenario(step), host="macos-m3")
     with pytest.raises(CellSkipped, match=r"runs on the owner's M3"):
         run_scenario(scenario, Install(Target.SOURCE, Path(sys.executable)), tmp_path)
@@ -213,7 +213,7 @@ def test_a_scenario_for_the_m3_is_skipped_on_any_other_machine(
 
 def test_a_scenario_for_the_m3_runs_on_the_m3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _on(monkeypatch, "macos", "arm64")
-    step = _cli_step(argv=("-c", "print('lamp')"), stdout_contains=("lamp",))
+    step = Step(kind=StepKind.CLI, argv=("-c", "print('lamp')"), stdout_contains=("lamp",))
     scenario = replace(_scenario(step), host="macos-m3")
     run_scenario(scenario, Install(Target.SOURCE, Path(sys.executable)), tmp_path)
 
