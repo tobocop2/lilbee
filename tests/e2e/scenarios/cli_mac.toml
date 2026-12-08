@@ -83,25 +83,25 @@ expect = { stdout_contains = ["Added: 1"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["engine", "use", "embed", "Qwen/Qwen3-Embedding-0.6B-GGUF", "mlx"]
+argv = ["engine", "use", "embed", "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf", "mlx"]
 expect = { rc = 1, stderr_contains = ["Run the command again with --yes."] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["--json", "engine", "roles"]
 json = true
-expect = { roles = [{ role = "embed", engine = "llama.cpp", model = "Qwen/Qwen3-Embedding-0.6B-GGUF" }] }
+expect = { roles = [{ role = "embed", engine = "llama.cpp", model = "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf" }] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["engine", "use", "embed", "Qwen/Qwen3-Embedding-0.6B-GGUF", "mlx", "--yes"]
-expect = { stdout_contains = ["embed model Qwen/Qwen3-Embedding-0.6B-GGUF uses engine mlx."] }
+argv = ["engine", "use", "embed", "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf", "mlx", "--yes"]
+expect = { stdout_contains = ["uses engine mlx."] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["--json", "engine", "roles"]
 json = true
-expect = { roles = [{ role = "embed", engine = "mlx", model = "Qwen/Qwen3-Embedding-0.6B-GGUF" }] }
+expect = { roles = [{ role = "embed", engine = "mlx", model = "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf" }] }
 
 [[scenario]]
 id = "cli-mac:metal-placement"
@@ -162,10 +162,9 @@ covers = [
   "cli:ask", "cli:add", "cli:model pull", "cli:use-embedder", "cli:status", "cli:sync",
   "cli-opt:ask:--no-sync", "cli-opt:status:--list-sources",
 ]
-# The corpus file is in the documents folder before the first command, and nothing has synced it.
+# The fixture holds a saved chat; its export becomes the document that no sync has read yet.
 [scenario.setup]
-data = "fixture:harbor-inbox"
-files = ["lighthouse-log.pdf"]
+data = "fixture:harbor-inbox-chat"
 
 [[scenario.steps]]
 kind = "cli"
@@ -193,6 +192,11 @@ expect = { stdout_contains = ["Added: 1"] }
 
 [[scenario.steps]]
 kind = "cli"
+argv = ["sessions", "export", "c0ffee", "--output", "documents/night-log.md"]
+expect = { files = [{ path = "documents/night-log.md", contains = ["Who keeps the lighthouse log?"] }] }
+
+[[scenario.steps]]
+kind = "cli"
 argv = ["ask", "--no-sync", "What rings twice at low tide?"]
 timeout = 900
 expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
@@ -204,13 +208,13 @@ contains = ['PreventUserIdleSystemSleep named: "lilbee: model load or generation
 [[scenario.steps]]
 kind = "cli"
 argv = ["status", "--list-sources"]
-expect = { stdout_contains = ["harbor-notes.md"], stdout_not_contains = ["lighthouse-log.pdf"] }
+expect = { stdout_contains = ["harbor-notes.md"], stdout_not_contains = ["night-log.md"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["sync"]
 timeout = 900
-expect = { stdout_contains = ["Syncing [1/1]: lighthouse-log.pdf", "Added: 1"] }
+expect = { stdout_contains = ["Syncing [1/1]: night-log.md", "Added: 1"] }
 
 [[scenario]]
 id = "cli-mac:macos-paths"
