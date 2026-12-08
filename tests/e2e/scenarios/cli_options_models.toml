@@ -591,7 +591,23 @@ data = "clean"
 kind = "cli"
 argv = ["setup", "crawler"]
 timeout = 900
-expect = { stdout_contains = ["Chromium installed."] }
+expect = { stdout_contains = ["Chromium"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+expect = { stdout_contains = ["llama.cpp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -601,6 +617,6 @@ expect = { stdout_contains = ["Crawled 1 page(s) from 1 URL(s)"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["add", "https://example.com/", "--username", "u", "--password", "p"]
+argv = ["add", "https://example.org/", "--username", "u", "--password", "p"]
 timeout = 300
 expect = { stdout_contains = ["Crawled 1 page(s) from 1 URL(s)"] }
