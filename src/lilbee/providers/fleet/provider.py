@@ -1069,7 +1069,7 @@ def load_role(role: WorkerRole, client: LlamaServerClient) -> None:
     """Send the cheapest request that loads *role*'s upstream behind llama-swap.
 
     Chat, embed, and rerank each issue a minimal call to trigger the upstream start.
-    The chat warm ends when its client closes, so a shutdown never waits out a load.
+    Each warm ends when its client closes, so a shutdown never waits out a load.
     A failed load raises the reason the engine reports for it, when it reports one.
     """
     try:
@@ -1079,9 +1079,9 @@ def load_role(role: WorkerRole, client: LlamaServerClient) -> None:
                 options={"max_tokens": _WARM_MAX_TOKENS},
             )
         elif role is WorkerRole.EMBED:
-            client.embed([_WARM_PROMPT])
+            client.warm_embed(_WARM_PROMPT)
         else:
-            client.rerank(_WARM_PROMPT, [_WARM_PROMPT])
+            client.warm_rerank(_WARM_PROMPT, _WARM_PROMPT)
     except ProviderError as exc:
         client.explain_load_failure(exc)
         raise
@@ -3172,10 +3172,9 @@ class FleetProvider:
         # releases no hold that the release step must stop as the last user.
         with self._dirs_held():
             self._drop_swap_refs(close_all=True)
-            # The close above ends a running chat warm; the latch stops any later one. An
-            # embed or rerank warm blocks in a read that a close does not wake, so the
-            # engines stop first: the read then fails at once. The warm needs no engine
-            # past the latch, because it starts nothing and reports no failure.
+            # The close above ends a running warm of any role; the latch stops any later
+            # one. The warm needs no engine past the latch, because it starts nothing and
+            # reports no failure.
             self._release_engines()
         with self._lock:
             warm = self._warm_thread

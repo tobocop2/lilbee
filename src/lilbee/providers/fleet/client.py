@@ -889,7 +889,11 @@ def is_replica_failure(exc: Exception) -> bool:
 
 
 def retry_on_gateway_error(
-    call: Callable[[], _T], *, retries: int = _GATEWAY_RETRIES, deadline: float | None = None
+    call: Callable[[], _T],
+    *,
+    retries: int = _GATEWAY_RETRIES,
+    deadline: float | None = None,
+    closing: threading.Event | None = None,
 ) -> _T:
     """Run *call*, retrying gateway errors and a lost port-bind race with capped backoff.
 
@@ -897,7 +901,8 @@ def retry_on_gateway_error(
     retrying turns that drop into a success. With a *deadline*
     (``time.monotonic`` epoch) the retry waits out the server until that
     deadline; without one, *retries* bounds the attempts. Every other error,
-    a 429 included, and the final still-failing response propagate.
+    a 429 included, and the final still-failing response propagate. A *closing*
+    event that is set ends the wait for the next try with ``TaskCancelledError``.
     """
     delay = _GATEWAY_BACKOFF_BASE_S
     attempt = 0
@@ -913,7 +918,10 @@ def retry_on_gateway_error(
             )
             if exhausted:
                 raise
-            time.sleep(delay)
+            if closing is None:
+                time.sleep(delay)
+            elif closing.wait(delay):
+                raise TaskCancelledError
             delay = min(delay * 2, _GATEWAY_BACKOFF_MAX_S)
 
 
@@ -1425,6 +1433,61 @@ class LlamaServerClient:
         await built.wait()
         return await self._stream_text(http, call.result(), repeat_guard)
 
+    async def _until_stopped(
+        self, task: asyncio.Future[Any], cancel: CancelSignal | None = None
+    ) -> None:
+        """Wait for *task*; raise ``TaskCancelledError`` once *cancel* is set or the client closes."""
+        while not task.done():
+            if self._closing.is_set() or (cancel is not None and cancel.is_set()):
+                raise TaskCancelledError
+            await asyncio.wait({task}, timeout=_CANCEL_POLL_S)
+
+    async def _post_until_closed(self, path: str, body: Mapping[str, Any]) -> None:
+        """POST *body* to *path* and check the status; the request ends when this client closes."""
+        async with httpx.AsyncClient(
+            base_url=self._base,
+            timeout=self._timeout,
+            verify=_LOOPBACK_SSL_CONTEXT,
+            transport=self._async_transport,
+        ) as http:
+            post = asyncio.ensure_future(http.post(path, json=body))
+            try:
+                await self._until_stopped(post)
+            finally:
+                post.cancel()
+                await asyncio.gather(post, return_exceptions=True)
+            self._raise_for_status(post.result())
+
+    def _warm_abortable(self, path: str, body: Mapping[str, Any]) -> None:
+        """Send one request that loads the upstream; a client close ends it and its retries."""
+
+        def _attempt() -> None:
+            with self._track():
+                run_main(self._post_until_closed(path, body))
+
+        self._first_answer(lambda: retry_on_gateway_error(_attempt, closing=self._closing))
+
+    def warm_embed(self, text: str) -> None:
+        """Load the embed upstream with one input; a close of this client ends the request."""
+        self._warm_abortable(_EMBED_PATH, self._embed_request([text]))
+
+    def warm_rerank(self, query: str, candidate: str) -> None:
+        """Load the rerank upstream with one pair; a close of this client ends the request.
+
+        The request is the first one that :meth:`rerank` sends for this client's mode.
+        """
+        if self._profile.rerank_path is not None:
+            path = self._native_route(self._profile.rerank_path)
+            body = self._profile.rerank_body(query, [candidate], self._profile.rerank_fields)
+        elif self._rerank_mode is RerankMode.LLM:
+            path, body = _CHAT_PATH, self._llm_rerank_payload(_rerank_template(), query, candidate)
+        elif self._rerank_pair is None:
+            raise ProviderError(_NO_RERANK_PAIR_ERROR)
+        else:
+            tokenize = self._require_route(self._profile.tokenize_path, "tokenize")
+            path, body = self._native_route(tokenize), _tokenize_body(query, add_special=False)
+        self._warm_abortable(path, body)
+
     async def _chat_until_stopped(
         self,
         messages: Sequence[Mapping[str, Any]],
@@ -1445,10 +1508,7 @@ class LlamaServerClient:
             )
             try:
                 async with asyncio.timeout(deadline_s):
-                    while not chat.done():
-                        if self._closing.is_set() or (cancel is not None and cancel.is_set()):
-                            raise TaskCancelledError
-                        await asyncio.wait({chat}, timeout=_CANCEL_POLL_S)
+                    await self._until_stopped(chat, cancel)
             except TimeoutError:
                 raise ChatDeadlineError(
                     f"{self._profile.label} chat exceeded its {deadline_s:g}s deadline.",
@@ -2263,7 +2323,7 @@ class LlamaServerClient:
 
         Raises ``ProviderError`` when no candidate yields a verdict.
         """
-        template = active_config().reranker_prompt or _LLM_RERANK_PROMPT
+        template = _rerank_template()
         workers = min(LLM_RERANK_CONCURRENCY, len(candidates))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             scores = list(pool.map(lambda c: self._llm_rerank_one(template, query, c), candidates))
@@ -2271,10 +2331,10 @@ class LlamaServerClient:
             raise ProviderError(_LLM_RERANK_NO_VERDICT_ERROR)
         return [0.0 if score is None else score for score in scores]
 
-    def _llm_rerank_one(self, template: str, query: str, candidate: str) -> float | None:
-        """One chat request scoring a single candidate's relevance to the query."""
+    def _llm_rerank_payload(self, template: str, query: str, candidate: str) -> dict[str, Any]:
+        """The chat body that scores one *candidate* against *query* under *template*."""
         content = template.format(query=query, document=candidate)
-        payload = {
+        return {
             "model": self._model,
             "messages": [{"role": "user", "content": content}],
             "max_tokens": 1,
@@ -2286,6 +2346,10 @@ class LlamaServerClient:
             # spend it opening a <think> block instead of answering.
             "chat_template_kwargs": {"enable_thinking": False},
         }
+
+    def _llm_rerank_one(self, template: str, query: str, candidate: str) -> float | None:
+        """One chat request scoring a single candidate's relevance to the query."""
+        payload = self._llm_rerank_payload(template, query, candidate)
 
         def _call() -> dict[str, Any]:
             with self._track():
@@ -2568,11 +2632,7 @@ class LlamaServerClient:
             with PROCESS_HOLD.held():
                 resp = self._http.post(
                     self._native_route(path),
-                    json={
-                        "content": text,
-                        "add_special": add_special,
-                        "parse_special": parse_special,
-                    },
+                    json=_tokenize_body(text, parse_special=parse_special, add_special=add_special),
                 )
             self._raise_for_status(resp)
             return list(resp.json()["tokens"])
@@ -2799,6 +2859,21 @@ def _embedding_vector(item: dict[str, Any], profile: RequestProfile) -> npt.NDAr
         raise ProviderError(
             _UNREADABLE_EMBEDDING_ERROR + profile.unreadable_embedding_hint
         ) from exc
+
+
+def _rerank_template() -> str:
+    """The prompt that an LLM reranker scores a pair under."""
+    return active_config().reranker_prompt or _LLM_RERANK_PROMPT
+
+
+def _tokenize_body(
+    text: str,
+    *,
+    parse_special: bool = _TOKENIZE_PARSE_SPECIAL,
+    add_special: bool = _TOKENIZE_ADD_SPECIAL,
+) -> dict[str, Any]:
+    """The body of one tokenize request for *text*."""
+    return {"content": text, "add_special": add_special, "parse_special": parse_special}
 
 
 def _rerank_score(item: dict[str, Any], profile: RequestProfile) -> float:
