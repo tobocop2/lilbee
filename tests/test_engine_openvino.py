@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import pytest
 from lilbee.catalog import runnable
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engine_manifest, engine_store, host_caps
-from lilbee.providers.fleet.engines import choice, proof
+from lilbee.providers.fleet.engines import choice, openvino, proof
 from lilbee.providers.fleet.engines.base import EngineName, LaunchRequest
 from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION
 from lilbee.providers.fleet.engines.openvino import (
@@ -639,3 +640,62 @@ def test_gate_the_list_of_one_build_runs_once(
     binary.write_bytes(b"a new build")
     assert OPENVINO.host_gate(host).ok
     assert runs == [binary, binary]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_listing_cache() -> None:
+    openvino._listing_cache.clear()
+
+
+def _past_the_ttl() -> None:
+    """Age every kept device list beyond its time to live."""
+    openvino._listing_cache.expire(time.monotonic() + openvino._LISTING_TTL_S + 1)
+
+
+def _build(tmp_path: Path) -> Path:
+    binary = tmp_path / "llama-server"
+    binary.write_bytes(b"one")
+    return binary
+
+
+def test_gate_a_runtime_installed_after_a_refusal_is_read_again_within_a_ttl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = _build(tmp_path)
+    shown = ["Available devices:\n"]
+    runs: list[Path] = []
+
+    def listed(path: Path) -> tuple[ListedDevice, ...]:
+        runs.append(path)
+        return parse_devices(shown[0])
+
+    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(listed))
+    host = _host("no-accel-linux")
+    assert not OPENVINO.host_gate(host).ok
+    shown[0] = ONE_GPU_LIST
+    assert not OPENVINO.host_gate(host).ok
+    assert len(runs) == 1
+    _past_the_ttl()
+    assert OPENVINO.host_gate(host).ok
+    assert len(runs) == 2
+
+
+def test_gate_a_list_that_fails_runs_once_within_a_ttl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = _build(tmp_path)
+    runs: list[Path] = []
+
+    def hung(path: Path) -> tuple[ListedDevice, ...]:
+        runs.append(path)
+        raise subprocess.TimeoutExpired("llama-server", 60.0)
+
+    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(hung))
+    host = _host("no-accel-linux")
+    assert [OPENVINO.host_gate(host).known for _ in range(3)] == [False, False, False]
+    assert len(runs) == 1
+    _past_the_ttl()
+    assert not OPENVINO.host_gate(host).known
+    assert len(runs) == 2

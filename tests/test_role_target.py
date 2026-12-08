@@ -386,6 +386,29 @@ class _NeverAsked:
         raise AssertionError("a gpu role resolved a binary for the target check")
 
 
+class _OffersNothing:
+    """An engine whose installed build lists no device at all."""
+
+    def device_targets(self, binary: Path) -> frozenset[RoleTarget]:
+        return frozenset()
+
+    def binary(self) -> Path:
+        return Path("/engines/server")
+
+
+@pytest.mark.parametrize("target", ["cpu", "gpu", "npu"])
+def test_an_engine_that_offers_no_device_refuses_a_role_without_advising_one(target: str) -> None:
+    refused = planning._unusable_targets(
+        PlacementSpec.from_json(f'{{"embed": {{"target": "{target}"}}}}'),
+        {WorkerRole.EMBED: "ref"},
+        {WorkerRole.EMBED: _OffersNothing()},
+    )
+    assert refused == {
+        WorkerRole.EMBED: "embed: this engine's installed build lists no device that it can run "
+        "on. Use another engine for this role."
+    }
+
+
 class TestTargetRefusedPlainMessage:
     """Row target_refused_plain_message, through the planner's own resolve."""
 
