@@ -2773,6 +2773,21 @@ class TestWikiIndexAndGenerate:
         monkeypatch.setattr(lazy_mod, "generate_stub_page", boom)
         assert "error" in wiki_generate("nope")
 
+    def test_generate_reports_no_valid_citation_without_blaming_the_index(
+        self, mock_svc, monkeypatch
+    ):
+        from lilbee.wiki import lazy as lazy_mod
+
+        cfg.wiki = True
+
+        def uncited(slug, store):
+            raise lazy_mod.NoValidCitationError(slug)
+
+        monkeypatch.setattr(lazy_mod, "generate_stub_page", uncited)
+        error = wiki_generate("greywick")["error"]
+        assert "no valid citation for greywick" in error
+        assert "stale" not in error
+
     def test_generate_reports_a_stale_entry_as_an_error(self, mock_svc, monkeypatch):
         from lilbee.wiki import lazy as lazy_mod
 
