@@ -298,7 +298,10 @@ class TestGenerateStubPage:
         save_stub_index({"ford": _stub("ford", (("a.md", 0),))})
         store = _store_with({"a.md": [make_search_chunk(source="a.md", chunk_index=0)]})
         events: list[tuple[EventType, object]] = []
-        with patch("lilbee.wiki.lazy.generate_page", return_value=None):
+        with (
+            patch("lilbee.wiki.lazy.generate_page", return_value=None),
+            pytest.raises(NoValidCitationError),
+        ):
             generate_stub_page("ford", store, cfg, on_progress=lambda e, d: events.append((e, d)))
         assert [e for e, _ in events] == [EventType.WIKI_PHASE]
 
