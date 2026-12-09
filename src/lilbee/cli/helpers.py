@@ -26,6 +26,7 @@ from lilbee.data.types import (
     failed_page_messages,
     rebuild_advice,
 )
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.console import PlainConsole, styled
 from lilbee.runtime.lock import LibraryUnlockableError
@@ -39,7 +40,10 @@ _SYNC_SKIPPED = "Skipped the sync before the answer. %s"
 
 
 def json_output(data: dict) -> None:
-    """Print a JSON object to stdout."""
+    """Print a JSON object to stdout, with the text of an ``error`` field redacted."""
+    error = data.get("error")
+    if isinstance(error, str):
+        data = {**data, "error": redact_output(error)}
     print(json.dumps(data))
 
 
@@ -282,8 +286,13 @@ GRAPH_NOT_BUILT_MESSAGE = "Concept graph not built yet. Run 'lilbee sync' to bui
 
 
 def print_prefixed(con: PlainConsole, prefix: str, detail: object, *, style: str) -> None:
-    """Print *prefix* in *style*, then *detail* as literal text (never markup)."""
-    con.print(Text.assemble((prefix, style), str(detail)), soft_wrap=True)
+    """Print *prefix* in *style*, then *detail* as redacted literal text (never markup)."""
+    con.print(Text.assemble((prefix, style), redact_output(str(detail))), soft_wrap=True)
+
+
+def print_error_text(con: PlainConsole, detail: object, *, style: str = theme.ERROR) -> None:
+    """Print *detail* as redacted literal text in *style* (never markup)."""
+    con.print(Text(redact_output(str(detail)), style=style), soft_wrap=True)
 
 
 def register_paths(

@@ -1,4 +1,4 @@
 User-agent: *
-Allow: /
+Disallow: /packs/
 
 Sitemap: https://lilbee.sh/sitemap.xml

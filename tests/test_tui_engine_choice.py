@@ -872,6 +872,7 @@ def _offer_engines_with_no_download(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda _model: [
             engine_service.EngineOption("auto", auto_now="llama.cpp"),
             engine_service.EngineOption("llama.cpp", bundled=True, backend="metal"),
+            engine_service.EngineOption("mlx", bundled=True, backend="metal"),
             engine_service.EngineOption(
                 "openvino", installed=False, route=engine_service.InstallRoute.NO_PACK
             ),
@@ -895,7 +896,7 @@ async def test_an_engine_with_no_download_is_listed_with_its_reason_and_the_docs
         await _open_picker(app, pilot)
         options = app.screen.query_one(OptionList)
         labels = [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
-        assert labels[2:] == [
+        assert labels[3:] == [
             "■ openvino  no download yet",
             f"■ lemonade  install it yourself · {_DOCS_URL}",
         ]
@@ -911,7 +912,8 @@ async def test_choosing_an_engine_with_no_download_asks_nothing_and_starts_no_ta
         await pilot.pause()
         await _open_picker(app, pilot)
         options = app.screen.query_one(OptionList)
-        assert [options.get_option_at_index(i).disabled for i in range(4)] == [
+        assert [options.get_option_at_index(i).disabled for i in range(5)] == [
+            False,
             False,
             False,
             True,
@@ -1152,7 +1154,11 @@ async def test_escape_in_the_model_info_picker_saves_nothing() -> None:
 
 
 async def test_the_picker_marks_no_engine_as_current_when_none_can_load_the_model() -> None:
-    options = [engine_service.EngineOption("auto"), _DOWNLOAD]
+    options = [
+        engine_service.EngineOption("auto"),
+        engine_service.EngineOption("llama.cpp", installed=False, download_bytes=90_000_000),
+        _DOWNLOAD,
+    ]
     app = _BarApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()

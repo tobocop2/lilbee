@@ -171,7 +171,8 @@ def test_tei_digest_follows_the_host_cell(monkeypatch: pytest.MonkeyPatch) -> No
     assert _pin(monkeypatch, EngineName.TEI, "Windows", "AMD64")["sha256"] is None
 
 
-_TEI_RELEASE = PACKAGES_URL + "engine-packs-20261118/"
+_TEI_CPU_METAL_RELEASE = (PACKAGES_URL + "engine-packs-20261118/", 1)
+_TEI_CUDA_RELEASE = (PACKAGES_URL + "engine-packs-20261208-tei/", 2)
 _TEI_CELLS = {
     "cpu": "linux-x86_64-cpu",
     "metal": "macos-arm64-metal",
@@ -221,8 +222,9 @@ def test_each_host_resolves_its_own_tei_pack_from_the_shipped_table(
     assert pin["sha256"] == digest
     assert list(pin["platforms"]) == [cell]
     url = pin["platforms"][cell]["url"]
-    assert url.startswith(_TEI_RELEASE)
-    assert f"-1.{backend.replace('-', '_')}-py3-none-" in url
+    release, build_number = _TEI_CUDA_RELEASE if "cuda" in cell else _TEI_CPU_METAL_RELEASE
+    assert url.startswith(release)
+    assert f"-{build_number}.{backend.replace('-', '_')}-py3-none-" in url
 
 
 def test_a_cell_with_no_digest_keeps_the_no_pack_refusal(
@@ -281,7 +283,7 @@ def test_a_published_pack_reaches_the_pin_with_its_url_size_and_floor(
 def test_ik_llama_version_is_a_pep_440_version() -> None:
     from packaging.version import Version
 
-    assert ik_llama.VERSION == "0+git13cffc006b82"
+    assert ik_llama.VERSION == "0+gitacb18b1da8df"
     assert str(Version(ik_llama.VERSION)) == ik_llama.VERSION
 
 
@@ -302,16 +304,16 @@ SHIPPED_IK = {
     "cpu": (
         None,
         "linux-x86_64-cpu",
-        "f4b08ab2cbf90f5cd06c98be56e90d0594671de15b0aa4d8ab1a626b3bd97466",
-        "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
-        "engine-packs-20261207-ik4-mlx2",
+        "f54f8067f0f7d62a8c46aec0cc06f2d6e34f49fb74de6a9e012db57931548b3f",
+        "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-4.cpu-py3-none-manylinux_2_34_x86_64.whl",
+        "engine-packs-20261208-ik5",
     ),
     "cuda": (
         _IK_L4,
         "linux-x86_64-cuda",
-        "4407cb7986ceb42ce2c1c2c743be5f074317af37ab88f0f33ab17ab589142d1d",
-        "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-2.cuda-py3-none-manylinux_2_34_x86_64.whl",
-        "engine-packs-20261119-ik2",
+        "46eab66cd206a58ecd4b5164a31ce11972cac620de0fe19cfb014499f886dda2",
+        "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl",
+        "engine-packs-20261208-ik5",
     ),
 }
 

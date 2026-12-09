@@ -309,23 +309,23 @@ class ModelPickerButton(Static, can_focus=True):
 
     def action_pick_engine(self) -> None:
         """Open the engine picker for the model of this role."""
-        from lilbee.cli.tui.screens.engine_picker import EnginePickerModal, engine_picker_open
+        from lilbee.cli.tui.screens.engine_picker import open_engine_picker
 
-        if engine_picker_open(self.app):
-            return
         role = WorkerRole(self._scope)
         view = next(v for v in engine_service.roles() if v.role is role)
         if not view.model.strip():
             self.notify(msg.ENGINE_NO_MODEL.format(role=role), severity="warning")
             return
-        modal = EnginePickerModal(
-            msg.ENGINE_PICKER_TITLE.format(role=role),
-            msg.ENGINE_PICKER_SUBTITLE.format(model=view.model, format=view.format),
-            view.model,
-            view.engine,
-            engine_service.engine_options(view.model),
+        open_engine_picker(
+            self.app,
+            title=msg.ENGINE_PICKER_TITLE.format(role=role),
+            subtitle=msg.ENGINE_PICKER_SUBTITLE.format(model=view.model, format=view.format),
+            model=view.model,
+            current=view.engine,
+            options=engine_service.engine_options(view.model),
+            picked=lambda option: self._on_engine_picked(role, option),
+            notice=msg.ENGINE_PICKER_NO_ENGINE.format(model=view.model),
         )
-        self.app.push_screen(modal, lambda option: self._on_engine_picked(role, option))
 
     def _on_engine_picked(
         self, role: WorkerRole, option: engine_service.EngineOption | None

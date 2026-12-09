@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 from textual.app import App, ComposeResult
@@ -18,6 +19,8 @@ from lilbee.cli.tui.widgets.dialog import CancelButton, Dialog, DialogFooter
 from lilbee.providers.fleet.engines.choice import AUTO
 
 _DETAIL_SEP = " · "
+# The picker opens only when at least this many engines can be chosen.
+_CHOICES_TO_ASK = 2
 
 
 def option_detail(option: EngineOption) -> Content:
@@ -45,6 +48,43 @@ def state_text(option: EngineOption) -> str:
 def engine_picker_open(app: App[Any]) -> bool:
     """True while an engine picker is on the screen stack."""
     return any(isinstance(screen, EnginePickerModal) for screen in app.screen_stack)
+
+
+def open_engine_picker(
+    app: App[Any],
+    *,
+    title: str,
+    subtitle: str,
+    model: str,
+    current: str | None,
+    options: list[EngineOption],
+    picked: Callable[[EngineOption | None], None],
+    notice: str | None,
+) -> bool:
+    """Open the engine picker only when two engines can be chosen; True while a picker is open.
+
+    With one engine to choose, *picked* gets that row and no picker opens. With none, the
+    user sees *notice* when the model has no engine row, else the reason of each engine row.
+    A *notice* of None marks a model pick that is not an engine request: with fewer than
+    two engines to choose it opens nothing, says nothing and returns False.
+    """
+    if engine_picker_open(app):
+        return True
+    engines = [option for option in options if option.name != AUTO]
+    live = [option for option in engines if option.selectable]
+    if len(live) >= _CHOICES_TO_ASK:
+        app.push_screen(EnginePickerModal(title, subtitle, model, current, options), picked)
+        return True
+    if notice is None:
+        return False
+    if live:
+        picked(live[0])
+    elif engines:
+        reasons = ", ".join(f"{option.name} ({state_text(option)})" for option in engines)
+        app.notify(msg.ENGINE_PICKER_NONE_SELECTABLE.format(reasons=reasons), severity="warning")
+    else:
+        app.notify(notice, severity="warning")
+    return False
 
 
 class EnginePickerModal(Dialog[EngineOption | None]):

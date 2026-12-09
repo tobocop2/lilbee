@@ -84,10 +84,10 @@ assert_needed_allowed() {  # allowed-name...
 # (libgomp.so.1 is one), so a resolved library proves nothing. The files may import the libraries of every Linux host (the
 # manylinux policy), the files of the pack and, for CUDA, the driver library of the host. Any other import stops the build.
 assert_pack_imports_allowed() {  # backend bin-dir file...
-  local backend="$1" bin_dir="$2" f
+  local pack_backend="$1" bin_dir="$2" f
   local allowed=(libc.so.6 libm.so.6 libgcc_s.so.1 libstdc++.so.6 ld-linux-x86-64.so.2)
   shift 2
-  if [ "${backend}" = cuda ]; then allowed+=(libcuda.so.1); fi
+  if [ "${pack_backend}" = cuda ]; then allowed+=(libcuda.so.1); fi
   for f in "${bin_dir}"/*; do allowed+=("${f##*/}"); done
   for f in "$@"; do assert_needed_allowed "${allowed[@]}" < <(readelf -d "${f}"); done
 }

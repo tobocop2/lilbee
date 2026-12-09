@@ -37,7 +37,8 @@ SCENARIO_KEYS = frozenset(
         "recipe",
     }
 )
-CLI_STEP_KEYS = frozenset({"kind", "argv", "stdin", "json", "timeout", "expect"})
+CLI_STEP_KEYS = frozenset({"kind", "argv", "stdin", "json", "timeout", "expect", "watch"})
+WATCH_KEYS = frozenset({"argv", "contains"})
 TUI_STEP_KEYS = frozenset({"kind", "argv", "keys", "wait_for", "timeout", "size", "expect"})
 SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout"})
 HTTP_STEP_KEYS = frozenset({"kind", "method", "route", "body", "timeout", "expect"})
@@ -107,6 +108,14 @@ class FileCheck:
 
 
 @dataclass(frozen=True)
+class Watch:
+    """A host command that runs again and again while a CLI step runs, and what it must show."""
+
+    argv: tuple[str, ...]
+    contains: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Step:
     """One CLI call, one run of keys on the TUI, a server start, or one HTTP request."""
 
@@ -125,6 +134,8 @@ class Step:
     role_checks: tuple[RoleCheck, ...] = ()
     # Seconds in which to repeat a CLI call until its checks hold; 0 runs it once.
     poll: float = 0.0
+    # A host command to watch while the CLI command runs; the step fails unless it shows the texts.
+    watch: Watch | None = None
     port: int = 0
     method: str = "GET"
     route: str = ""
@@ -240,6 +251,19 @@ def _size(raw: Any, where: str) -> tuple[int, int]:
     return (raw[0], raw[1])
 
 
+def _watch(raw: Any, where: str) -> Watch | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ScenarioError(f"{where}: watch must be a table")
+    _reject_unknown(raw, WATCH_KEYS, f"{where}.watch")
+    argv = _strings(raw.get("argv", []), f"{where}.watch.argv")
+    contains = _strings(raw.get("contains", []), f"{where}.watch.contains")
+    if not argv or not contains:
+        raise ScenarioError(f"{where}: a watch needs argv and contains")
+    return Watch(argv=argv, contains=contains)
+
+
 def _cli_step(raw: dict[str, Any], where: str) -> Step:
     _reject_unknown(raw, CLI_STEP_KEYS, where)
     expect = raw.get("expect", {})
@@ -249,6 +273,9 @@ def _cli_step(raw: dict[str, Any], where: str) -> Step:
         raise ScenarioError(f"{where}: a cli step needs argv")
     if expect.get("roles") and not raw.get("json", False):
         raise ScenarioError(f"{where}: a roles check needs json = true")
+    watch = _watch(raw.get("watch"), where)
+    if watch and raw.get("stdin"):
+        raise ScenarioError(f"{where}: a watched step takes no stdin")
     return Step(
         kind=StepKind.CLI,
         argv=argv,
@@ -262,6 +289,7 @@ def _cli_step(raw: dict[str, Any], where: str) -> Step:
         role_checks=tuple(_role_check(r, f"{where}.expect.roles") for r in expect.get("roles", [])),
         stdin=str(raw.get("stdin", "")),
         timeout=float(raw.get("timeout", CLI_TIMEOUT)),
+        watch=watch,
     )
 
 

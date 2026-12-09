@@ -14,13 +14,13 @@ import pytest
 from lilbee.providers.fleet.engine_record import RECORD_FILE
 
 PUBLISHED = {
-    "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-2.cuda-py3-none-manylinux_2_34_x86_64.whl": (
-        "4407cb7986ceb42ce2c1c2c743be5f074317af37ab88f0f33ab17ab589142d1d",
-        961177649,
+    "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl": (
+        "46eab66cd206a58ecd4b5164a31ce11972cac620de0fe19cfb014499f886dda2",
+        1131343964,
     ),
-    "lilbee_engine_ik_llama_cpp-0+git13cffc006b82-4.cpu-py3-none-manylinux_2_34_x86_64.whl": (
-        "f4b08ab2cbf90f5cd06c98be56e90d0594671de15b0aa4d8ab1a626b3bd97466",
-        14654476,
+    "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-4.cpu-py3-none-manylinux_2_34_x86_64.whl": (
+        "f54f8067f0f7d62a8c46aec0cc06f2d6e34f49fb74de6a9e012db57931548b3f",
+        17348432,
     ),
     "lilbee_engine_llama_cpp-1.12032.1-1.openvino-py3-none-manylinux_2_34_x86_64.whl": (
         "99a8d74b44b8ed48b1b4f9eb409d46c7acd54cbe56bc354a41891c75cc37ba2c",
@@ -110,33 +110,33 @@ PUBLISHED = {
         "a92f666c0cdc825f173c3e29486c409a4b5435d037f57d3a60f970844eaf09b8",
         13045675,
     ),
-    "lilbee_engine_tei-1.9.4-1.cuda_sm100-py3-none-manylinux_2_34_x86_64.whl": (
-        "9fc0a9bff5b4a69b290858f6d761c629e4050727e76de22a29d216d20e920880",
-        708463736,
+    "lilbee_engine_tei-1.9.4-2.cuda_sm100-py3-none-manylinux_2_34_x86_64.whl": (
+        "81a98b2491bcbbb04ea9cb2f92e3d0d5b9f6d89867db5b7d096f0245ee2d90ec",
+        690828056,
     ),
-    "lilbee_engine_tei-1.9.4-1.cuda_sm120-py3-none-manylinux_2_34_x86_64.whl": (
-        "0482fe2efecfaed8cea2e90f6dd6f0978aa7b73878d93fd972b4bf86741ac656",
-        707695248,
+    "lilbee_engine_tei-1.9.4-2.cuda_sm120-py3-none-manylinux_2_34_x86_64.whl": (
+        "fd1758bd4045ab1116e6b440f7c2049c2f299df046994bebe5358e52b12848cd",
+        690093895,
     ),
-    "lilbee_engine_tei-1.9.4-1.cuda_sm75-py3-none-manylinux_2_34_x86_64.whl": (
-        "1245143a609c9669950602affa9133e1ec5730f334c4f0f585015e84e1f518f4",
-        605572892,
+    "lilbee_engine_tei-1.9.4-2.cuda_sm75-py3-none-manylinux_2_34_x86_64.whl": (
+        "d9de7a6fc491ce148296e9df570f429507591526053327991a6751f2736662fa",
+        601644316,
     ),
-    "lilbee_engine_tei-1.9.4-1.cuda_sm80-py3-none-manylinux_2_34_x86_64.whl": (
-        "1fd3fd7a9b50db3f0b5bae956f6fb8c2865dd23c0c454ef7e4d6a54740343cfd",
-        694539355,
+    "lilbee_engine_tei-1.9.4-2.cuda_sm80-py3-none-manylinux_2_34_x86_64.whl": (
+        "0bd416bdad404a89838464025d53fe876adc26d80e7ae636524195f562d8bfc7",
+        683480360,
     ),
-    "lilbee_engine_tei-1.9.4-1.cuda_sm86-py3-none-manylinux_2_34_x86_64.whl": (
-        "538c78b6280c25df33acd6bf9fb0c02291a1056ff0091aad20c529b2b824fba1",
-        694146182,
+    "lilbee_engine_tei-1.9.4-2.cuda_sm86-py3-none-manylinux_2_34_x86_64.whl": (
+        "5438eaaf0fbaadf9ce98ee204157894fbc4623bd2b49ffbbd4359f4193c0ea71",
+        683087020,
     ),
-    "lilbee_engine_tei-1.9.4-1.cuda_sm89-py3-none-manylinux_2_34_x86_64.whl": (
-        "e697869e269c936a99e39244a2098d2c0c5ee7e8ae7798de48d3714ad4a4a19b",
-        693616480,
+    "lilbee_engine_tei-1.9.4-2.cuda_sm89-py3-none-manylinux_2_34_x86_64.whl": (
+        "0ed7c8d945ba4f465c038b814e46cd878ea65e63a0655912a602bf02a32556fc",
+        682557282,
     ),
-    "lilbee_engine_tei-1.9.4-1.cuda_sm90-py3-none-manylinux_2_34_x86_64.whl": (
-        "61258fdcccd2322665ab3523c309204a986c2f461e843449cf1e53aeac63dca7",
-        696284765,
+    "lilbee_engine_tei-1.9.4-2.cuda_sm90-py3-none-manylinux_2_34_x86_64.whl": (
+        "c81bc81f80e96bd4ded7f94ad9839311893868b07628e50aa050908e7a1f2fc9",
+        685103809,
     ),
     "lilbee_engine_tei-1.9.4-1.metal-py3-none-macosx_14_0_arm64.whl": (
         "adef1ba024f7fd18e65f335820cd9d6169eee5a3ca823108650bf67a45afed04",
