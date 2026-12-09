@@ -14,6 +14,7 @@ from tests.e2e import cells
 from tests.e2e.driver import StepFailure, run_scenario
 from tests.e2e.fake_install import fake_install
 from tests.e2e.scenarios import Scenario, load_scenarios
+from tests.e2e.terminal import terminal_kind
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in lilbee is a script")
@@ -51,6 +52,7 @@ def test_a_cell_passes_its_six_paths_and_records_what_the_product_reported(
     assert cell["paths"] == dict.fromkeys(PATHS, "pass")
     assert cell["failures"] == {}
     assert (cell["id"], cell["head"], cell["host_kind"]) == (scenario.id, HEAD, "linux-cpu")
+    assert cell["terminal"] == terminal_kind()
     assert cell["roles"] == {
         role: {"engine": engine, "model": cells.model_ref(engine, scenario.models[role])}
         for role, engine in scenario.engines.items()
