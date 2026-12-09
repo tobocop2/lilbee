@@ -18,7 +18,7 @@ from lilbee.cli.app import (
     data_dir_option,
     global_option,
 )
-from lilbee.cli.helpers import json_output, print_prefixed
+from lilbee.cli.helpers import json_output, print_error_text, print_prefixed
 from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
 from lilbee.core.security import PathTraversalError
@@ -552,7 +552,7 @@ def wiki_generate(
         if cfg.json_mode:
             json_output({"error": str(exc)})
         else:
-            console.print(str(exc), soft_wrap=True)
+            print_error_text(console, exc, style="")
         raise typer.Exit(1) from exc
 
     if path is None:
@@ -816,7 +816,7 @@ def wiki_drafts_diff(
         if cfg.json_mode:
             json_output({"error": str(exc)})
         else:
-            console.print(Text(str(exc), style=theme.ERROR), soft_wrap=True)
+            print_error_text(console, exc)
         raise typer.Exit(1) from None
     except PathTraversalError:
         _draft_slug_error()
@@ -846,7 +846,7 @@ def wiki_drafts_accept(
         if cfg.json_mode:
             json_output({"error": str(exc)})
         else:
-            console.print(Text(str(exc), style=theme.ERROR), soft_wrap=True)
+            print_error_text(console, exc)
         raise typer.Exit(1) from None
     except PathTraversalError:
         _draft_slug_error()
@@ -883,7 +883,7 @@ def wiki_drafts_reject(
         if cfg.json_mode:
             json_output({"error": str(exc)})
         else:
-            console.print(Text(str(exc), style=theme.ERROR), soft_wrap=True)
+            print_error_text(console, exc)
         raise typer.Exit(1) from None
     except PathTraversalError:
         _draft_slug_error()

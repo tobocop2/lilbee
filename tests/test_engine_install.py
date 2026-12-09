@@ -38,7 +38,12 @@ from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet import engine_manifest, engine_store, host_caps
 from lilbee.providers.fleet.build_use import BuildHolds
-from lilbee.providers.fleet.engine_store import LOCK_DIR, EngineStore, engines_root
+from lilbee.providers.fleet.engine_store import (
+    LOCK_DIR,
+    EngineStore,
+    engines_root,
+    missing_pack_text,
+)
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import installed_engines
@@ -1685,3 +1690,51 @@ def test_install_succeeds_once_the_launch_releases_the_build(good: Path, root: P
     engine_service.install(ENGINE.value)
     assert not (build / SURVIVOR).exists()
     assert _builds() == [(ENGINE.value, VERSION, "cpu")]
+
+
+@pytest.mark.parametrize("surface", sorted(HELD_INSTALLS))
+def test_install_that_offline_mode_refuses_names_the_switch_and_both_ways_out(
+    surface: str, good: Path, root: Path, release: ReleaseServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    text = HELD_INSTALLS[surface]()
+    assert text == (
+        f"Engine {ENGINE} {VERSION} (cpu) is not installed and cannot be downloaded, because "
+        "offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE and run the install "
+        f"again. Or copy {ENGINE}-{VERSION}-cpu.whl into {root / 'packs'} and run the install "
+        "again."
+    )
+    assert release.requests == []
+    assert _builds() == []
+
+
+@pytest.mark.parametrize(
+    ("env", "named"),
+    [
+        ({"HF_HUB_OFFLINE": "1"}, "(HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE and run"),
+        (
+            {"TRANSFORMERS_OFFLINE": "1"},
+            "(TRANSFORMERS_OFFLINE is set). Unset TRANSFORMERS_OFFLINE and run",
+        ),
+        (
+            {"HF_HUB_OFFLINE": "true", "TRANSFORMERS_OFFLINE": "ON"},
+            "(HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE are set). Unset both and run",
+        ),
+        (
+            {"HF_HUB_OFFLINE": "0", "TRANSFORMERS_OFFLINE": "1"},
+            "(TRANSFORMERS_OFFLINE is set). Unset TRANSFORMERS_OFFLINE and run",
+        ),
+        ({}, "(HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE and run"),
+    ],
+)
+def test_the_offline_refusal_names_the_variable_that_is_set(
+    env: dict[str, str], named: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    text = missing_pack_text("The thing", tmp_path / "a.whl", download.OfflineDownloadError("off"))
+    assert f"because offline mode is on {named} the install again." in text

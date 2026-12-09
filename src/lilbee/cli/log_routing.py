@@ -12,6 +12,7 @@ from pathlib import Path
 import typer
 
 from lilbee.app.services import reset_services_on_exit
+from lilbee.cli.log_redaction import install_redacting_record_factory
 from lilbee.core.config import cfg
 
 _LOG_DIR_NAME = "logs"
@@ -44,6 +45,7 @@ def attach_rotating_file_handler(
     level: int = logging.NOTSET,
 ) -> None:
     """Add a RotatingFileHandler for *log_path* to the root logger. Idempotent."""
+    install_redacting_record_factory()
     root = logging.getLogger()
     for handler in root.handlers:
         if isinstance(handler, RotatingFileHandler) and Path(handler.baseFilename) == log_path:

@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.vectors import Vector
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -200,7 +201,7 @@ class ProviderError(Exception):
     """Raised when an LLM provider operation fails.
 
     ``kind`` is the provider-agnostic category; backends that can't classify a
-    failure leave it ``UNKNOWN``.
+    failure leave it ``UNKNOWN``. The message is redacted when the error is built.
     """
 
     def __init__(
@@ -210,7 +211,7 @@ class ProviderError(Exception):
         kind: ProviderErrorKind = ProviderErrorKind.UNKNOWN,
     ) -> None:
         self.kind = kind
-        super().__init__(message)
+        super().__init__(redact_output(message))
 
     @property
     def repeats_on_retry(self) -> bool:

@@ -15,6 +15,10 @@ from pathlib import Path
 from types import TracebackType
 from typing import IO
 
+from lilbee.cli.log_redaction import (
+    install_redacting_excepthook,
+    install_redacting_record_factory,
+)
 from lilbee.core.config import cfg, load_warnings
 from lilbee.runtime.exit_removals import exit_removals
 
@@ -202,6 +206,8 @@ def _show_info_on_console() -> None:
 
 def setup_server_logging() -> None:
     """Console, file log, fault log, and excepthook for a ``serve`` process."""
+    install_redacting_record_factory()
+    install_redacting_excepthook()
     setup_server_log_file(load_warnings)
     _show_info_on_console()
     enable_fault_log()

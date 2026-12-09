@@ -16,6 +16,7 @@ from pathlib import Path
 
 from cachetools import TTLCache
 
+from lilbee.catalog.download import refused_by_offline_mode
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.engine_install import engine_install_hint
 
@@ -331,9 +332,9 @@ def _refused(tool: EngineTool, exc: Exception) -> ProviderError:
     # The router refusal already names the router; llama-server's names the pack.
     from_pack = tool not in (EngineTool.LLAMA_SERVER, EngineTool.LLAMA_SWAP)
     source = f" {tool.value} comes from the llama.cpp pack." if from_pack else ""
-    return ProviderError(
-        f"{tool.value} binary not found.{source} {exc} {engine_install_hint()}", kind=kind
-    )
+    # The install command fails the same way in offline mode; the refusal text has the way out.
+    advice = "" if refused_by_offline_mode(exc) else f" {engine_install_hint()}"
+    return ProviderError(f"{tool.value} binary not found.{source} {exc}{advice}", kind=kind)
 
 
 def _installed_router() -> Path | None:
