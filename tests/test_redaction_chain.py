@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ast
+import io
 import logging
 import subprocess
 import sys
 import threading
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -17,6 +19,7 @@ from lilbee.cli import log_redaction
 from lilbee.cli.log_redaction import (
     install_redacting_excepthook,
     install_redacting_record_factory,
+    install_redacting_stderr,
     print_unraisable,
     redacted_trace,
 )
@@ -78,6 +81,43 @@ def test_the_default_printers_show_the_credential_so_the_check_has_power(path: s
 
 def test_the_default_unraisable_hook_shows_the_credential_so_the_check_has_power() -> None:
     assert shape_token(_TOKEN, "plain") in _child_stderr("default", "unraisable", ("plain",))
+
+
+_WARNING_SHAPES = ("plain",)
+_PROCESS_SHAPES = ("plain", "provider-cause", "group")
+
+
+def test_a_handler_that_fails_to_emit_reports_every_shape_with_the_credential_hidden() -> None:
+    shown = _child_stderr("ours", "handler", SHAPES)
+    _assert_hidden_and_printed(shown, SHAPES)
+    assert shown.count("--- Logging error ---") == len(SHAPES)
+
+
+def test_the_default_logging_error_report_shows_the_credential_so_the_check_has_power() -> None:
+    shown = _child_stderr("default", "handler", _LEAKS_BY_DEFAULT)
+    assert [shape for shape in _LEAKS_BY_DEFAULT if shape_token(_TOKEN, shape) not in shown] == []
+
+
+def test_a_warning_made_from_exception_text_prints_with_the_credential_hidden() -> None:
+    shown = _child_stderr("ours", "warning", _WARNING_SHAPES)
+    _assert_hidden_and_printed(shown, _WARNING_SHAPES)
+    assert "UserWarning" in shown
+
+
+def test_the_default_warning_shows_the_credential_so_the_check_has_power() -> None:
+    assert shape_token(_TOKEN, "plain") in _child_stderr("default", "warning", _WARNING_SHAPES)
+
+
+def test_a_shard_process_that_dies_prints_its_traceback_with_the_credential_hidden() -> None:
+    shown = _child_stderr("ours", "process", _PROCESS_SHAPES)
+    _assert_hidden_and_printed(shown, _PROCESS_SHAPES)
+    assert shown.count("Process SpawnProcess-") == len(_PROCESS_SHAPES)
+    assert "RuntimeError" in shown
+
+
+def test_a_process_with_no_redaction_prints_the_credential_so_the_check_has_power() -> None:
+    shown = _child_stderr("default", "process", _PROCESS_SHAPES)
+    assert [s for s in _PROCESS_SHAPES if shape_token(_TOKEN, s) not in shown] == []
 
 
 def test_the_child_has_twelve_shapes_with_a_credential_of_one_length() -> None:
@@ -408,3 +448,124 @@ def test_the_trace_census_catches_a_planted_site(planted: str) -> None:
 
 def test_the_trace_census_leaves_a_word_in_a_docstring_alone() -> None:
     assert _trace_sites('def run():\n    """A thread traceback is not printed."""\n') == []
+
+
+def test_the_install_sets_the_logging_error_and_warning_printers(default_hooks: None) -> None:
+    install_redacting_excepthook()
+    assert logging.Handler.handleError is log_redaction.print_logging_error
+    assert warnings.formatwarning is log_redaction.format_warning
+
+
+def _failing_emit(capsys: pytest.CaptureFixture[str]) -> str:
+    """What a handler whose emit fails prints through the installed ``handleError``."""
+
+    class Failing(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            try:
+                raise RuntimeError(_TEXT)
+            except RuntimeError:
+                self.handleError(record)
+
+    record = logging.LogRecord("t", logging.ERROR, __file__, 1, "msg %s", (_TEXT,), None)
+    capsys.readouterr()
+    Failing().emit(record)
+    return capsys.readouterr().err
+
+
+def test_a_failed_emit_prints_the_stock_report_with_the_credential_hidden(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_redacting_excepthook()
+    shown = _failing_emit(capsys)
+    assert shown.startswith("--- Logging error ---\n")
+    assert f"RuntimeError: {redact_output(_TEXT)}" in shown
+    assert _TOKEN not in shown
+
+
+def test_a_failed_emit_prints_nothing_when_logging_does_not_raise(
+    default_hooks: None, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_redacting_excepthook()
+    monkeypatch.setattr(logging, "raiseExceptions", False)
+    assert _failing_emit(capsys) == ""
+
+
+def test_a_failed_emit_with_no_stderr_prints_nothing_and_does_not_raise(
+    default_hooks: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_redacting_excepthook()
+    monkeypatch.setattr(sys, "stderr", None)
+    record = logging.LogRecord("t", logging.ERROR, __file__, 1, "msg", None, None)
+    try:
+        raise RuntimeError(_TEXT)
+    except RuntimeError:
+        logging.Handler().handleError(record)
+    assert sys.stderr is None
+
+
+def test_a_failed_emit_whose_report_cannot_be_redacted_prints_the_class_only(
+    default_hooks: None, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_redacting_excepthook()
+
+    def broken(_text: str) -> str:
+        raise RecursionError(_TEXT)
+
+    monkeypatch.setattr(log_redaction, "redact_output", broken)
+    shown = _failing_emit(capsys)
+    assert shown == "--- Logging error ---\nRuntimeError: [an exception that could not be shown]\n"
+
+
+def test_the_text_of_a_warning_made_from_exception_text_hides_the_credential(
+    default_hooks: None,
+) -> None:
+    install_redacting_excepthook()
+    shown = warnings.formatwarning(UserWarning(_TEXT), UserWarning, "f.py", 3, "line")
+    assert shown == f"f.py:3: UserWarning: {redact_output(_TEXT)}\n  line\n"
+    assert _TOKEN not in shown
+
+
+def test_a_recorded_warning_still_reaches_the_catcher_with_the_text_unchanged(
+    default_hooks: None,
+) -> None:
+    install_redacting_excepthook()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        warnings.warn(_TEXT, stacklevel=1)
+    assert [str(item.message) for item in caught] == [_TEXT]
+
+
+def test_the_stderr_stream_passes_whole_lines_redacted_and_the_rest_on_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    install_redacting_stderr()
+    install_redacting_stderr()
+    assert isinstance(sys.stderr, log_redaction._RedactingStream)
+    sys.stderr.write(f"first {_TEXT}\nsecond ")
+    assert sink.getvalue() == f"first {redact_output(_TEXT)}\n"
+    sys.stderr.write(_TEXT)
+    sys.stderr.flush()
+    assert sink.getvalue().endswith(f"second {redact_output(_TEXT)}")
+    assert _TOKEN not in sink.getvalue()
+    assert sys.stderr.getvalue() == sink.getvalue()
+
+
+def test_the_stderr_stream_flushes_nothing_extra_when_no_line_is_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    install_redacting_stderr()
+    sys.stderr.write("done\n")
+    sys.stderr.flush()
+    assert sink.getvalue() == "done\n"
+
+
+def test_the_stderr_install_leaves_a_process_without_stderr_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "stderr", None)
+    install_redacting_stderr()
+    assert sys.stderr is None
