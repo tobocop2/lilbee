@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import os
@@ -14,9 +15,11 @@ from types import TracebackType
 from typing import Any, TextIO
 
 from lilbee.providers.fleet.redact import (
-    REDACTED,
+    KeyPart,
     closes_private_key,
     ends_inside_private_key,
+    next_key_part,
+    private_key_tail,
     redact_output,
 )
 
@@ -28,8 +31,6 @@ _UNPRINTABLE_RECORD = (
     "Unable to print the message and arguments - possible formatting error.\n"
     "Use the traceback above to help find the error.\n"
 )
-# The most text the stream holds for an open private key; an 8192-bit RSA key is about 6500.
-_MAX_HELD_CHARS = 16384
 _UNRAISABLE_MESSAGE = "Exception ignored in"
 _UNREPRESENTABLE = "<object repr() failed>"
 
@@ -104,6 +105,8 @@ def _logging_report(record: logging.LogRecord) -> str:
         out.write(f"Logged from file {record.filename}, line {record.lineno}\n")
     try:
         out.write(f"Message: {record.msg!r}\nArguments: {record.args}\n")
+    except RecursionError:
+        raise
     except Exception:
         out.write(_UNPRINTABLE_RECORD)
     return out.getvalue()
@@ -116,9 +119,12 @@ def print_logging_error(handler: logging.Handler, record: logging.LogRecord) -> 
     failure = sys.exc_info()[1]
     try:
         text = redact_output(_logging_report(record))
+    except RecursionError:
+        raise  # as the stock handler does (CPython issue 36272)
     except Exception:
         text = f"--- Logging error ---\n{_UNSHOWABLE.format(name=type(failure).__name__)}"
-    _write(text)
+    with contextlib.suppress(OSError):  # as the stock handler does (CPython issue 5971)
+        _write(text)
 
 
 _stock_format_warning = warnings.formatwarning
@@ -141,29 +147,33 @@ class _RedactingStream:
     def __init__(self, inner: TextIO) -> None:
         self._inner = inner
         self._pending = ""
-        self._discarding = False
-
-    def _discard(self) -> None:
-        """Replace each complete line of an over-long private key with a placeholder."""
-        while self._discarding and "\n" in self._pending:
-            line, _, self._pending = self._pending.partition("\n")
-            self._inner.write(REDACTED + "\n")
-            self._discarding = not closes_private_key(line)
+        self._key: KeyPart | None = None
 
     def write(self, text: str) -> int:
-        """Pass on every complete line written so far, redacted; hold an open private key."""
+        """Pass on every complete line written so far, redacted; drop the lines of an open key."""
         self._pending += text
-        self._discard()
-        lines, newline, rest = self._pending.rpartition("\n")
+        lines, newline, self._pending = self._pending.rpartition("\n")
         if not newline:
             return len(text)
-        if not ends_inside_private_key(lines):
-            self._inner.write(redact_output(lines + newline))
-            self._pending = rest
-        elif len(self._pending) > _MAX_HELD_CHARS:
-            self._inner.write(redact_output(lines + newline) + "\n")
-            self._pending = rest
-            self._discarding = True
+        run: list[str] = []
+        for line in lines.split("\n"):
+            if self._key is not None:
+                if closes_private_key(line):
+                    self._key = None
+                    line = private_key_tail(line)
+                elif (part := next_key_part(line, self._key)) is not None:
+                    self._key = part
+                    continue
+                else:
+                    self._key = None
+                    run.append("\n")
+            run.append(line + "\n")
+            if ends_inside_private_key(line + "\n"):
+                self._inner.write(redact_output("".join(run)))
+                run = []
+                self._key = KeyPart.OPEN
+        if run:
+            self._inner.write(redact_output("".join(run)))
         return len(text)
 
     def writelines(self, lines: Iterable[str]) -> None:
@@ -172,9 +182,9 @@ class _RedactingStream:
             self.write(line)
 
     def flush(self) -> None:
-        """Pass on the unfinished line, redacted, then flush the wrapped stream."""
-        if self._pending:
-            self._inner.write(REDACTED if self._discarding else redact_output(self._pending))
+        """Pass on the unfinished line, redacted, unless a key is open; flush the wrapped stream."""
+        if self._pending and self._key is None:
+            self._inner.write(redact_output(self._pending))
             self._pending = ""
         self._inner.flush()
 
