@@ -10,6 +10,7 @@ from enum import StrEnum
 
 from lilbee.app.engine_choice import BookReading, EngineBook
 from lilbee.app.services import Services, peek_services
+from lilbee.app.settings import role_command
 from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.core.security import FileLockUnavailableError
@@ -348,6 +349,25 @@ PREVIEW_WAITS_FOR_A_MODEL = (
 PREVIEW_PLACES_NO_ROLE = "This placement would not be used: it places no role on this machine."
 
 
+def _roles_without_a_model(spec: PlacementSpec) -> list[WorkerRole]:
+    """The roles *spec* names that have no model chosen, in role name order."""
+    return sorted(
+        (role for role in spec.roles if not getattr(cfg, ROLE_REGISTRY[role].config_field)),
+        key=lambda role: role.value,
+    )
+
+
+def _preview_needs_a_model(roles: list[WorkerRole]) -> str:
+    """The sentence that says *roles* have no model, with the commands that choose one."""
+    names = " and ".join(role.value for role in roles)
+    commands = " or ".join(f"'{role_command(role)}'" for role in roles)
+    noun = "role" if len(roles) == 1 else "roles"
+    return (
+        f"This placement would not be used: no model is chosen for the {names} {noun}. "
+        f"Run {commands} to choose one."
+    )
+
+
 def get_placement() -> PlacementView:
     """The current effective placement (manual if a spec is set, else auto).
 
@@ -442,9 +462,12 @@ def _spec_view(
     """The view of an applied *spec*: manual when it places a role, else its reason."""
     if resolved.instances:
         return _view(resolved, engines, manual=True, spec_json=spec.to_json(), previewed=previewed)
+    unchosen = _roles_without_a_model(spec)
     if spec.roles.keys() & resolved.skipped_not_installed.keys():
         refusal = PREVIEW_WAITS_FOR_A_MODEL if previewed else SAVED_PLACEMENT_WAITS_FOR_A_MODEL
         kind = PlacementRefusal.WAITING_FOR_MODEL
+    elif previewed and unchosen and len(unchosen) == len(spec.roles):
+        refusal, kind = _preview_needs_a_model(unchosen), PlacementRefusal.WAITING_FOR_MODEL
     else:
         refusal = PREVIEW_PLACES_NO_ROLE if previewed else SAVED_PLACEMENT_PLACES_NO_ROLE
         kind = PlacementRefusal.REFUSED

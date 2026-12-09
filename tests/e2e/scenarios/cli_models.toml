@@ -45,7 +45,7 @@ expect = { stdout_contains = ["Placement (auto)"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["placement", "preview", "--spec", '{"chat": {"target": "cpu"}}']
-expect = { stdout_contains = ["This placement would not be used"], stdout_not_contains = ["saved", "placement clear"] }
+expect = { stdout_contains = ["This placement would not be used", "no model is chosen", "lilbee model use chat"], stdout_not_contains = ["saved", "placement clear"] }
 
 [[scenario.steps]]
 kind = "cli"
