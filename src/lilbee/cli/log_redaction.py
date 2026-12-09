@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import logging
 import sys
 import threading
 import traceback
+import warnings
 from types import TracebackType
-from typing import Any
+from typing import Any, TextIO
 
 from lilbee.providers.fleet.redact import redact_output
 
@@ -70,6 +73,70 @@ def print_unraisable(args: sys.UnraisableHookArgs) -> None:
     _write(head + redacted_trace(args.exc_type, args.exc_value, args.exc_traceback))
 
 
+_stock_handle_error = logging.Handler.handleError
+
+
+def print_logging_error(handler: logging.Handler, record: logging.LogRecord) -> None:
+    """``logging.Handler.handleError``: print the stock report of a failed emit, redacted."""
+    if sys.stderr is None:
+        return
+    failure = sys.exc_info()[1]
+    shown = io.StringIO()
+    with contextlib.redirect_stderr(shown):
+        _stock_handle_error(handler, record)
+    try:
+        text = redact_output(shown.getvalue())
+    except Exception:
+        text = f"--- Logging error ---\n{_UNSHOWABLE.format(name=type(failure).__name__)}"
+    _write(text)
+
+
+_stock_format_warning = warnings.formatwarning
+
+
+def format_warning(
+    message: Warning | str,
+    category: type[Warning],
+    filename: str,
+    lineno: int,
+    line: str | None = None,
+) -> str:
+    """``warnings.formatwarning``: the text of a warning with credentials hidden."""
+    return redact_output(_stock_format_warning(message, category, filename, lineno, line))
+
+
+class _RedactingStream:
+    """A text stream that redacts each complete line before it reaches the wrapped stream."""
+
+    def __init__(self, inner: TextIO) -> None:
+        self._inner = inner
+        self._pending = ""
+
+    def write(self, text: str) -> int:
+        """Pass on every complete line of the text written so far, redacted."""
+        self._pending += text
+        lines, newline, self._pending = self._pending.rpartition("\n")
+        if newline:
+            self._inner.write(redact_output(lines + newline))
+        return len(text)
+
+    def flush(self) -> None:
+        """Pass on the unfinished line, redacted, then flush the wrapped stream."""
+        if self._pending:
+            self._inner.write(redact_output(self._pending))
+            self._pending = ""
+        self._inner.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def install_redacting_stderr() -> None:
+    """Redact everything this process writes to stderr, for a child that prints its own death."""
+    if sys.stderr is not None and not isinstance(sys.stderr, _RedactingStream):
+        sys.stderr = _RedactingStream(sys.stderr)  # type: ignore[assignment]
+
+
 class _Printers:
     """Whether the redacting printers are the process's exception hooks."""
 
@@ -77,12 +144,14 @@ class _Printers:
         self.installed = False
 
     def install(self) -> None:
-        """Make the printers the three hooks once, so a hook that wraps them later stays."""
+        """Make the printers the process's hooks once, so a hook that wraps them later stays."""
         if self.installed:
             return
         sys.excepthook = print_uncaught
         threading.excepthook = print_thread_failure
         sys.unraisablehook = print_unraisable
+        logging.Handler.handleError = print_logging_error  # type: ignore[assignment]
+        warnings.formatwarning = format_warning
         self.installed = True
 
 
