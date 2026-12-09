@@ -9370,9 +9370,7 @@ class TestStartStubGeneration:
 
         target, _app = self._capture()
         with (
-            patch(
-                "lilbee.wiki.lazy.generate_stub_page", side_effect=NoValidCitationError("ford")
-            ),
+            patch("lilbee.wiki.lazy.generate_stub_page", side_effect=NoValidCitationError("ford")),
             patch("lilbee.cli.tui.screens.wiki.call_from_thread") as posted,
             pytest.raises(NoValidCitationError, match="no valid citation for ford"),
         ):

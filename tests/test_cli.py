@@ -7649,9 +7649,7 @@ class TestWikiIndexAndGenerate:
             finish_reason=FinishReason.STOP,
         )
 
-    def test_generate_with_no_valid_citation_does_not_blame_the_index(
-        self, mock_svc, isolated_env
-    ):
+    def test_generate_with_no_valid_citation_does_not_blame_the_index(self, mock_svc, isolated_env):
         self._index_greywick(mock_svc, sources_indexed=True)
         result = runner.invoke(app, ["wiki", "generate", "greywick"])
         output = " ".join(result.output.split())
