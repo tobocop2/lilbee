@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
-import contextlib
 import io
 import logging
+import os
 import sys
 import threading
 import traceback
 import warnings
+from collections.abc import Iterable
 from types import TracebackType
 from typing import Any, TextIO
 
-from lilbee.providers.fleet.redact import redact_output
+from lilbee.providers.fleet.redact import ends_inside_private_key, redact_output
 
 # What a record shows when its redaction itself fails: the stdlib reports a bad record the same way.
 _UNREADABLE = "[a log record that could not be redacted]"
 # What a printer shows in place of a traceback that could not be formatted or redacted.
 _UNSHOWABLE = "{name}: [an exception that could not be shown]\n"
+_UNPRINTABLE_RECORD = (
+    "Unable to print the message and arguments - possible formatting error.\n"
+    "Use the traceback above to help find the error.\n"
+)
 _UNRAISABLE_MESSAGE = "Exception ignored in"
 _UNREPRESENTABLE = "<object repr() failed>"
 
@@ -73,19 +78,37 @@ def print_unraisable(args: sys.UnraisableHookArgs) -> None:
     _write(head + redacted_trace(args.exc_type, args.exc_value, args.exc_traceback))
 
 
-_stock_handle_error = logging.Handler.handleError
+_LOGGING_DIR = os.path.dirname(logging.__file__)
+
+
+def _logging_report(record: logging.LogRecord) -> str:
+    """The text the stdlib prints for a failed emit, built in memory."""
+    kind, failure, trace = sys.exc_info()
+    out = io.StringIO()
+    out.write("--- Logging error ---\n")
+    traceback.print_exception(kind, failure, trace, None, out)
+    out.write("Call stack:\n")
+    frame = None if trace is None else trace.tb_frame
+    while frame and os.path.dirname(frame.f_code.co_filename) == _LOGGING_DIR:
+        frame = frame.f_back
+    if frame:
+        traceback.print_stack(frame, file=out)
+    else:
+        out.write(f"Logged from file {record.filename}, line {record.lineno}\n")
+    try:
+        out.write(f"Message: {record.msg!r}\nArguments: {record.args}\n")
+    except Exception:
+        out.write(_UNPRINTABLE_RECORD)
+    return out.getvalue()
 
 
 def print_logging_error(handler: logging.Handler, record: logging.LogRecord) -> None:
-    """``logging.Handler.handleError``: print the stock report of a failed emit, redacted."""
-    if sys.stderr is None:
+    """``logging.Handler.handleError``: print the report of a failed emit, redacted."""
+    if not logging.raiseExceptions or not sys.stderr:
         return
     failure = sys.exc_info()[1]
-    shown = io.StringIO()
-    with contextlib.redirect_stderr(shown):
-        _stock_handle_error(handler, record)
     try:
-        text = redact_output(shown.getvalue())
+        text = redact_output(_logging_report(record))
     except Exception:
         text = f"--- Logging error ---\n{_UNSHOWABLE.format(name=type(failure).__name__)}"
     _write(text)
@@ -113,12 +136,18 @@ class _RedactingStream:
         self._pending = ""
 
     def write(self, text: str) -> int:
-        """Pass on every complete line of the text written so far, redacted."""
+        """Pass on every complete line written so far, redacted; hold an open private key."""
         self._pending += text
-        lines, newline, self._pending = self._pending.rpartition("\n")
-        if newline:
+        lines, newline, rest = self._pending.rpartition("\n")
+        if newline and not ends_inside_private_key(lines):
             self._inner.write(redact_output(lines + newline))
+            self._pending = rest
         return len(text)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        """Write each line through ``write``."""
+        for line in lines:
+            self.write(line)
 
     def flush(self) -> None:
         """Pass on the unfinished line, redacted, then flush the wrapped stream."""
@@ -128,6 +157,9 @@ class _RedactingStream:
         self._inner.flush()
 
     def __getattr__(self, name: str) -> Any:
+        if name == "buffer":
+            # The raw byte stream takes bytes that no redaction sees; callers fall back to text.
+            raise AttributeError(name)
         return getattr(self._inner, name)
 
 

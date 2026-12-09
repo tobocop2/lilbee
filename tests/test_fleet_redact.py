@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from lilbee.providers.fleet.redact import REDACTED, SHAPES, redact_output
+from lilbee.providers.fleet.redact import REDACTED, SHAPES, ends_inside_private_key, redact_output
 
 _HEX40 = "0123456789abcdef0123456789abcdef01234567"
 
@@ -228,3 +228,22 @@ _SHAMPLES = [
 def test_a_query_sample_is_hidden_with_its_shape(name: str, text: str, secret: str) -> None:
     assert name in {shape.name for shape in SHAPES}
     assert secret not in redact_output(text)
+
+
+_BEGIN = "-----BEGIN PRIVATE KEY-----\n"
+_END = "-----END PRIVATE KEY-----\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "open_"),
+    [
+        ("plain text\n", False),
+        (f"{_BEGIN}abc\n", True),
+        (f"{_BEGIN}abc\n{_END}", False),
+        (f"{_BEGIN}abc\n{_END}{_BEGIN}", True),
+    ],
+)
+def test_a_text_ends_inside_a_private_key_only_when_the_block_is_open(
+    text: str, open_: bool
+) -> None:
+    assert ends_inside_private_key(text) is open_

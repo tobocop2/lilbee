@@ -569,3 +569,159 @@ def test_the_stderr_install_leaves_a_process_without_stderr_alone(
     monkeypatch.setattr(sys, "stderr", None)
     install_redacting_stderr()
     assert sys.stderr is None
+
+
+class _BlockingRepr:
+    """A log message whose repr announces itself and waits, to hold a failed emit open."""
+
+    def __init__(self, started: threading.Event, release: threading.Event) -> None:
+        self._started = started
+        self._release = release
+
+    def __repr__(self) -> str:
+        self._started.set()
+        assert self._release.wait(10)
+        return "<blocking>"
+
+
+def test_two_failed_emits_at_once_leave_stderr_the_stream_it_was(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_redacting_excepthook()
+    original = sys.stderr
+    started = [threading.Event(), threading.Event()]
+    release = [threading.Event(), threading.Event()]
+
+    class Failing(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            try:
+                raise RuntimeError(_TEXT)
+            except RuntimeError:
+                self.handleError(record)
+
+    def fail(index: int) -> None:
+        record = logging.LogRecord("t", logging.ERROR, __file__, 1, "x", None, None)
+        record.msg = _BlockingRepr(started[index], release[index])
+        Failing().emit(record)
+
+    first = threading.Thread(target=fail, args=(0,))
+    second = threading.Thread(target=fail, args=(1,))
+    first.start()
+    assert started[0].wait(10)
+    second.start()
+    assert started[1].wait(10)
+    release[0].set()
+    first.join(10)
+    release[1].set()
+    second.join(10)
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert sys.stderr is original
+    print("later output", file=sys.stderr)
+    assert "later output" in capsys.readouterr().err
+
+
+def test_a_failed_emit_inside_logging_prints_the_caller_frame_with_the_credential_hidden(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_redacting_excepthook()
+    logger = logging.getLogger("test_failed_emit_inside_logging")
+    logger.propagate = False
+    handler = logging.StreamHandler(io.StringIO())
+    logger.addHandler(handler)
+    try:
+        capsys.readouterr()
+        logger.error("%d", _TEXT)
+    finally:
+        logger.removeHandler(handler)
+    shown = capsys.readouterr().err
+    assert shown.startswith("--- Logging error ---\n")
+    assert "Call stack:\n" in shown
+    assert __file__ in shown
+    assert "Logged from file" not in shown
+    assert _TOKEN not in shown
+
+
+def test_a_failed_emit_report_without_an_active_exception_names_the_log_call(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_redacting_excepthook()
+    record = logging.LogRecord("t", logging.ERROR, "where.py", 7, "msg", None, None)
+    capsys.readouterr()
+    logging.Handler().handleError(record)
+    assert "Logged from file where.py, line 7\n" in capsys.readouterr().err
+
+
+def test_a_failed_emit_whose_message_cannot_be_printed_says_so(
+    default_hooks: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_redacting_excepthook()
+
+    class Unprintable:
+        def __repr__(self) -> str:
+            raise ValueError("no repr")
+
+    record = logging.LogRecord("t", logging.ERROR, "where.py", 7, "msg", None, None)
+    record.msg = Unprintable()
+    capsys.readouterr()
+    logging.Handler().handleError(record)
+    assert "Unable to print the message and arguments" in capsys.readouterr().err
+
+
+def test_the_stderr_stream_redacts_lines_written_through_writelines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    install_redacting_stderr()
+    sys.stderr.writelines([f"first {_TEXT}\n", f"second {_TEXT}\n"])
+    assert sink.getvalue() == f"first {redact_output(_TEXT)}\nsecond {redact_output(_TEXT)}\n"
+    assert _TOKEN not in sink.getvalue()
+
+
+def test_the_stderr_stream_offers_no_raw_byte_buffer(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    assert raw.buffer is not None
+    monkeypatch.setattr(sys, "stderr", raw)
+    install_redacting_stderr()
+    assert not hasattr(sys.stderr, "buffer")
+    assert sys.stderr.encoding == "utf-8"
+
+
+_PEM_LINES = (
+    "-----BEGIN PRIVATE KEY-----\n",
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n",
+    "KgwggSkAgEAAoIBAQC7VJTUt9Us8cKj\n",
+    "-----END PRIVATE KEY-----\n",
+)
+
+
+def test_a_private_key_written_one_line_per_write_is_hidden_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    install_redacting_stderr()
+    sys.stderr.write("before\n")
+    for line in _PEM_LINES:
+        sys.stderr.write(line)
+    sys.stderr.write("after\n")
+    shown = sink.getvalue()
+    assert shown.startswith("before\n")
+    assert shown.endswith("after\n")
+    assert "MIIEvQIBADANBgkq" not in shown
+    assert "KgwggSkAgEAAoIB" not in shown
+
+
+def test_a_private_key_that_never_ends_is_hidden_when_the_stream_flushes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    install_redacting_stderr()
+    for line in _PEM_LINES[:3]:
+        sys.stderr.write(line)
+    assert sink.getvalue() == ""
+    sys.stderr.flush()
+    assert "MIIEvQIBADANBgkq" not in sink.getvalue()
+    assert "KgwggSkAgEAAoIB" not in sink.getvalue()
