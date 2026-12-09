@@ -273,7 +273,7 @@ class TestSettingOn:
         await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
         assert uploads.batches == []
 
-    async def test_a_library_file_with_the_same_bytes_stays_where_it_is(self, provider, monkeypatch):
+    async def test_a_library_file_with_the_same_bytes_stays_put(self, provider, monkeypatch):
         library_file = cfg.documents_dir / "mine" / "pic.png"
         library_file.parent.mkdir(parents=True)
         library_file.write_bytes(PNG_BYTES)
@@ -414,8 +414,8 @@ class TestStoppingTheServices:
                 if not tasks:
                     break
                 await asyncio.sleep(0.025)
-        assert cancelled == [True]
-        assert tasks == set()
+            assert cancelled == [True]
+            assert tasks == set()
 
     async def test_a_stop_leaves_a_finished_task_alone(self, provider):
         done = asyncio.create_task(asyncio.sleep(0))
