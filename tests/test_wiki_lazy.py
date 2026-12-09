@@ -13,7 +13,12 @@ from lilbee.core.config import cfg
 from lilbee.data.store import SearchChunk
 from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
 from lilbee.wiki.entity_extractor import EntityKind
-from lilbee.wiki.lazy import UnknownStubError, generate_stub_page, resolve_stub
+from lilbee.wiki.lazy import (
+    NoValidCitationError,
+    UnknownStubError,
+    generate_stub_page,
+    resolve_stub,
+)
 from lilbee.wiki.shared import WikiSubdir
 from lilbee.wiki.stubs import WikiStub, save_stub_index
 
@@ -391,7 +396,10 @@ class TestGeneratedPagesJoinTheWiki:
 
         save_stub_index({"model-t": _stub("model-t", (("a.md", 0),))})
         store = _store_with({"a.md": [make_search_chunk(source="a.md", chunk_index=0)]})
-        with patch("lilbee.wiki.lazy.generate_page", return_value=None):
+        with (
+            patch("lilbee.wiki.lazy.generate_page", return_value=None),
+            pytest.raises(NoValidCitationError),
+        ):
             generate_stub_page("model-t", store, cfg)
 
         assert neighbour.read_text(encoding="utf-8") == original
@@ -463,3 +471,44 @@ class TestGeneratingOnRequestEndToEnd:
         assert "[^src1]" in body, "the citation did not survive verification"
         assert "[[mars]]" in body, "the page reached the vault with no links"
         assert "[[amazonis-planitia]]" in neighbour.read_text(encoding="utf-8")
+
+
+class TestAnAnswerWithNoValidCitation:
+    """The model answered over sources that are still indexed, so the run must
+    say the citation was the problem, not that the sources are gone."""
+
+    _CITED_WRONG = (
+        "# Greywick\n\nGreywick is a pier.[^src1]\n\n---\n"
+        "<!-- citations (auto-generated from _citations table -- do not edit) -->\n"
+        '[^src1]: a.md, excerpt: "Greywick is a ferry terminal on the coast."\n'
+    )
+
+    def _provider(self, text: str):
+        from lilbee.providers.base import ChatResult, FinishReason
+
+        provider = MagicMock()
+        provider.get_capabilities.return_value = []
+        provider.chat.return_value = ChatResult(
+            text=text, tool_calls=(), finish_reason=FinishReason.STOP
+        )
+        return provider
+
+    @pytest.mark.parametrize(
+        "answer",
+        ["# Greywick\n\nGreywick is a pier on the coast.\n", _CITED_WRONG],
+        ids=["no-citation", "excerpt-not-in-sources"],
+    )
+    def test_the_error_names_the_citation_and_not_the_index(self, answer: str):
+        chunk = make_search_chunk(source="a.md", chunk_index=0, chunk="Greywick is a pier.")
+        save_stub_index({"greywick": _stub("greywick", (("a.md", 0),))})
+        store = _store_with({"a.md": [chunk]})
+        services = MagicMock()
+        services.provider = self._provider(answer)
+        with (
+            patch("lilbee.wiki.lazy.get_services", return_value=services),
+            pytest.raises(NoValidCitationError, match="no valid citation for greywick") as raised,
+        ):
+            generate_stub_page("greywick", store, cfg)
+        assert "wiki index" not in str(raised.value)
+        assert "sources are gone" not in str(raised.value)
+        services.provider.chat.assert_called_once()
