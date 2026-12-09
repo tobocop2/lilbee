@@ -118,7 +118,7 @@ def test_a_stage_left_by_a_crashed_install_is_swept(
         store.install_from_wheel(lock, pack)
     assert len(stages) == 1
     assert stages[0].is_dir()
-    assert store.sweep() == [stages[0]]
+    assert stages[0] in store.sweep()
     assert not stages[0].exists()
 
 

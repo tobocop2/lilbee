@@ -742,17 +742,17 @@ class TestInstall:
     def test_the_stage_folder_of_an_install_is_its_prefix_and_eight_hex_digits(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        opened: list[Path] = []
-        real_open = tarfile.open
+        stages: list[Path] = []
+        real = router_install.make_in_use_file
 
-        def spy(name: Path, *args: Any, **kwargs: Any) -> tarfile.TarFile:
-            opened.append(Path(name))
-            return real_open(name, *args, **kwargs)
+        def spy(stage: Path) -> None:
+            stages.append(stage)
+            real(stage)
 
-        monkeypatch.setattr(router_install.tarfile, "open", spy)
+        monkeypatch.setattr(router_install, "make_in_use_file", spy)
         install_router()
-        assert len(opened) == 1
-        assert re.fullmatch(re.escape(STAGE_PREFIX) + "[0-9a-f]{8}", opened[0].parent.name)
+        assert len(stages) == 1
+        assert re.fullmatch(re.escape(STAGE_PREFIX) + "[0-9a-f]{8}", stages[0].name)
 
     def test_the_copy_is_gone_after_a_refused_packs_archive(
         self, release: list[str], monkeypatch: pytest.MonkeyPatch
