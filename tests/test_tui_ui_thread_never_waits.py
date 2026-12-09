@@ -14,7 +14,7 @@ from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
 from lilbee.core.config import cfg
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress
-from tests._async_wait import wait_until
+from tests._async_wait import comes, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 HELD_ENGINE_TIMEOUT_S = 5.0
@@ -240,6 +240,45 @@ async def test_model_picker_keeps_only_the_newest_manifest_read(monkeypatch) -> 
             assert button.has_class("-missing")
     finally:
         gate.set()
+
+
+async def test_mode_toggle_drops_the_answer_of_a_probe_a_newer_one_replaced(monkeypatch) -> None:
+    """A repaint cancels the readiness probe in flight, so its older answer never lands."""
+    gate = threading.Event()
+    stale_returned = threading.Event()
+    calls: list[int] = []
+
+    def listing(_toggle: ChatModeToggle) -> bool:
+        index = len(calls)
+        calls.append(index)
+        if index == 0:
+            gate.wait(HELD_ENGINE_TIMEOUT_S)
+            stale_returned.set()
+            return True  # only the first, replaced probe says "ready"
+        return False
+
+    monkeypatch.setattr(ChatModeToggle, "_embedding_ready", listing)
+    app = _BarApp()
+    try:
+        async with app.run_test(size=(120, 40)) as pilot:
+            toggle = app.query_one(ChatModeToggle)
+            await wait_until(pilot, lambda: bool(calls))
+            toggle.refresh_state()
+            await wait_until(pilot, lambda: toggle._search_ready is False)
+            gate.set()
+            await wait_until(pilot, stale_returned.is_set)
+            assert not await comes(pilot, lambda: toggle._search_ready is True)
+            assert toggle._search_ready is False
+    finally:
+        gate.set()
+
+
+def test_mode_toggle_starts_no_probe_before_its_pills_exist() -> None:
+    """A refresh on a toggle that has not composed yet starts no worker."""
+    toggle = ChatModeToggle()
+    with mock.patch.object(ChatModeToggle, "_probe_search_ready") as probe:
+        toggle._refresh()
+    probe.assert_not_called()
 
 
 async def test_model_picker_drops_a_manifest_answer_for_a_replaced_ref(monkeypatch) -> None:

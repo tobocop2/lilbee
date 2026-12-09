@@ -64,7 +64,13 @@ from lilbee.wiki.drafts import StaleDraftError
 from lilbee.wiki.shared import PENDING_MARKER_KEYWORD_COLLISION
 from lilbee.wiki.stats import BuildStats
 from tests import _tui_screen_fixtures as _fixtures
-from tests._async_wait import wait_for_pull_check, wait_for_turn_end, wait_for_widget, wait_until
+from tests._async_wait import (
+    comes,
+    wait_for_pull_check,
+    wait_for_turn_end,
+    wait_for_widget,
+    wait_until,
+)
 from tests._crafted_titles import CONTROL_TITLES, TERMINAL_CONTROL_RE
 from tests._crawlberg_stub import StubCrawlberg
 from tests._held import held_hashes, held_kinds, held_reasons, hold_failed, hold_removed
@@ -13314,6 +13320,48 @@ async def test_chat_turn_end_checks_embedding_readiness_off_the_ui_thread():
                 mock_notify.assert_not_called()
                 release.set()
                 await wait_until(_pilot, lambda: mock_notify.called)
+    finally:
+        release.set()
+        cfg.chat_mode = "search"
+
+
+async def test_chat_turn_end_stays_quiet_when_the_screen_cancels_the_readiness_check():
+    """A readiness answer that arrives after its worker was cancelled raises no toast."""
+    import threading
+    from unittest.mock import MagicMock
+
+    from lilbee.core.config import cfg
+
+    callers: list[int] = []
+    release = threading.Event()
+    returned = threading.Event()
+
+    def held_probe() -> bool:
+        callers.append(threading.get_ident())
+        release.wait(5.0)
+        returned.set()
+        return True
+
+    cfg.chat_mode = "search"
+    app = ChatTestApp()
+    try:
+        async with app.run_test(size=(120, 40)) as _pilot:
+            await _pilot.pause()
+            screen = app.screen
+            turn = _live_turn(screen, MagicMock())
+            turn.answer = "nothing found"
+            with (
+                patch.object(screen, "_embedding_ready", side_effect=held_probe),
+                patch.object(screen, "_notify_no_results") as mock_notify,
+            ):
+                _end_turn(screen, turn)
+                await wait_until(_pilot, lambda: bool(callers))
+                for worker in app.workers:
+                    if worker.name == "_notify_no_results_if_search_ready":
+                        worker.cancel()
+                release.set()
+                await wait_until(_pilot, returned.is_set)
+                assert not await comes(_pilot, lambda: mock_notify.called)
     finally:
         release.set()
         cfg.chat_mode = "search"
