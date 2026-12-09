@@ -6,7 +6,13 @@ import json
 
 import pytest
 
-from lilbee.providers.fleet.redact import REDACTED, SHAPES, ends_inside_private_key, redact_output
+from lilbee.providers.fleet.redact import (
+    REDACTED,
+    SHAPES,
+    closes_private_key,
+    ends_inside_private_key,
+    redact_output,
+)
 
 _HEX40 = "0123456789abcdef0123456789abcdef01234567"
 
@@ -232,6 +238,20 @@ def test_a_query_sample_is_hidden_with_its_shape(name: str, text: str, secret: s
 
 _BEGIN = "-----BEGIN PRIVATE KEY-----\n"
 _END = "-----END PRIVATE KEY-----\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "closes"),
+    [
+        ("-----END PRIVATE KEY-----\n", True),
+        ("-----end rsa private key-----", True),
+        ("abc\n", False),
+    ],
+)
+def test_a_line_closes_a_private_key_only_when_it_holds_the_end_marker(
+    line: str, closes: bool
+) -> None:
+    assert closes_private_key(line) is closes
 
 
 @pytest.mark.parametrize(

@@ -732,6 +732,38 @@ def test_a_private_key_that_never_ends_is_passed_on_redacted_at_the_hold_cap(
     assert len(sys.stderr._pending) <= log_redaction._MAX_HELD_CHARS
 
 
+def test_a_private_key_longer_than_the_hold_cap_shows_no_body_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    install_redacting_stderr()
+    sys.stderr.write("before\n")
+    sys.stderr.write(_PEM_LINES[0])
+    count = 2 * log_redaction._MAX_HELD_CHARS // 40
+    for number in range(count):
+        sys.stderr.write(f"KEYBODYLINE{number:05d}QUJDREVGR0hJSktM\n")
+    sys.stderr.write(_PEM_LINES[3] + "after\n")
+    shown = sink.getvalue()
+    assert "KEYBODYLINE" not in shown
+    assert shown.startswith("before\n")
+    assert shown.endswith("[redacted]\nafter\n")
+    assert isinstance(sys.stderr, log_redaction._RedactingStream)
+    assert sys.stderr._pending == ""
+
+
+def test_the_unfinished_line_of_an_over_long_private_key_is_hidden_on_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    install_redacting_stderr()
+    sys.stderr.write(_PEM_LINES[0] + "KEYBODYLINE\n" * (log_redaction._MAX_HELD_CHARS // 10))
+    sys.stderr.write("KEYBODYTAIL")
+    sys.stderr.flush()
+    assert "KEYBODY" not in sink.getvalue()
+
+
 def test_a_private_key_that_never_ends_is_hidden_when_the_stream_flushes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
