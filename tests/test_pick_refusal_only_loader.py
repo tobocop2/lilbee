@@ -23,6 +23,7 @@ from lilbee.providers.fleet.host_caps import HostCaps, collect
 OPENVINO_REF = "OpenVINO/Qwen3-1.7B-int4-ov#openvino"
 GGUF_REF = "org/Model-GGUF/m-Q4_K_M.gguf"
 SAFETENSORS_REF = "org/embedder#safetensors"
+MLX_REF = "org/m#mlx"
 LINUX = collect(
     system="Linux", machine="x86_64", cpu_info={"flags": ["avx2"], "brand_raw": "Xeon"}, nvidia=None
 )
@@ -98,6 +99,37 @@ def test_a_field_that_is_no_role_and_a_blank_ref_are_never_refused(
     _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
     assert pick_refusal("chunk_size", OPENVINO_REF, cfg) is None
     assert pick_refusal("chat_model", "", cfg) is None
+
+
+@pytest.mark.parametrize(
+    ("field", "refused"),
+    [
+        pytest.param("chat_model", True, id="chat"),
+        pytest.param("embedding_model", True, id="embedding"),
+        pytest.param("reranker_model", True, id="rerank"),
+        pytest.param("vision_model", False, id="vision-mlx-serves-no-vision"),
+    ],
+)
+def test_the_refusal_follows_the_role_the_only_loader_serves(
+    monkeypatch: pytest.MonkeyPatch, field: str, refused: bool
+) -> None:
+    _host(monkeypatch, MAC, EngineName.MLX)
+    refusal = pick_refusal(field, MLX_REF, cfg)
+    if refused:
+        assert refusal is not None
+        assert "Run lilbee engine prefer mlx" in refusal
+    else:
+        assert refusal is None
+
+
+@pytest.mark.parametrize("field", ["embedding_model", "reranker_model"])
+def test_a_non_chat_pick_that_only_ovms_loads_is_refused(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    refusal = pick_refusal(field, OPENVINO_REF, cfg)
+    assert refusal is not None
+    assert "Run lilbee engine prefer ovms" in refusal
 
 
 def test_the_settings_update_refuses_the_pick_and_keeps_the_role(
