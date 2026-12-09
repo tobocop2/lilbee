@@ -509,7 +509,7 @@ def test_a_failed_emit_whose_report_cannot_be_redacted_prints_the_class_only(
     install_redacting_excepthook()
 
     def broken(_text: str) -> str:
-        raise RecursionError(_TEXT)
+        raise ValueError(_TEXT)
 
     monkeypatch.setattr(log_redaction, "redact_output", broken)
     shown = _failing_emit(capsys)
@@ -713,66 +713,187 @@ def test_a_private_key_written_one_line_per_write_is_hidden_whole(
     assert "KgwggSkAgEAAoIB" not in shown
 
 
-def test_a_private_key_that_never_ends_is_passed_on_redacted_at_the_hold_cap(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _stream_into_sink(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
+    """Install the redacting stderr over a string sink and return the sink."""
     sink = io.StringIO()
     monkeypatch.setattr(sys, "stderr", sink)
     install_redacting_stderr()
-    body = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo\n"
-    sys.stderr.write(_PEM_LINES[0])
-    written = len(_PEM_LINES[0])
-    while sink.getvalue() == "":
-        sys.stderr.write(body)
-        written += len(body)
-        assert written < 2 * log_redaction._MAX_HELD_CHARS
-    assert written > log_redaction._MAX_HELD_CHARS
-    assert "QUJDREVG" not in sink.getvalue()
-    assert isinstance(sys.stderr, log_redaction._RedactingStream)
-    assert len(sys.stderr._pending) <= log_redaction._MAX_HELD_CHARS
-
-
-def test_a_private_key_longer_than_the_hold_cap_shows_no_body_line(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sink = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", sink)
-    install_redacting_stderr()
-    sys.stderr.write("before\n")
-    sys.stderr.write(_PEM_LINES[0])
-    count = 2 * log_redaction._MAX_HELD_CHARS // 40
-    for number in range(count):
-        sys.stderr.write(f"KEYBODYLINE{number:05d}QUJDREVGR0hJSktM\n")
-    sys.stderr.write(_PEM_LINES[3] + "after\n")
-    shown = sink.getvalue()
-    assert "KEYBODYLINE" not in shown
-    assert shown.startswith("before\n")
-    assert shown.endswith("[redacted]\nafter\n")
-    assert isinstance(sys.stderr, log_redaction._RedactingStream)
-    assert sys.stderr._pending == ""
-
-
-def test_the_unfinished_line_of_an_over_long_private_key_is_hidden_on_flush(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sink = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", sink)
-    install_redacting_stderr()
-    sys.stderr.write(_PEM_LINES[0] + "KEYBODYLINE\n" * (log_redaction._MAX_HELD_CHARS // 10))
-    sys.stderr.write("KEYBODYTAIL")
-    sys.stderr.flush()
-    assert "KEYBODY" not in sink.getvalue()
+    return sink
 
 
 def test_a_private_key_that_never_ends_is_hidden_when_the_stream_flushes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sink = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", sink)
-    install_redacting_stderr()
+    sink = _stream_into_sink(monkeypatch)
     for line in _PEM_LINES[:3]:
         sys.stderr.write(line)
-    assert sink.getvalue() == ""
     sys.stderr.flush()
     assert "MIIEvQIBADANBgkq" not in sink.getvalue()
     assert "KgwggSkAgEAAoIB" not in sink.getvalue()
+
+
+def test_a_key_written_with_a_flush_after_each_line_is_hidden_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.write("before\n")
+    sys.stderr.flush()
+    for line in _PEM_LINES:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    sys.stderr.write("after\n")
+    assert sink.getvalue() == "before\n[redacted]\nafter\n"
+
+
+def test_a_key_line_longer_than_any_cap_is_hidden_when_each_line_is_flushed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.write(_PEM_LINES[0])
+    sys.stderr.flush()
+    sys.stderr.write("QUJD" * 1000)
+    sys.stderr.flush()
+    sys.stderr.write("\n" + _PEM_LINES[3] + "tail text\n")
+    assert sink.getvalue() == "[redacted]\ntail text\n"
+
+
+def test_a_log_line_that_names_a_private_key_header_does_not_hide_later_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.write("could not parse -----BEGIN PRIVATE KEY----- in the file\n")
+    for number in range(1000):
+        sys.stderr.write(f"request {number} finished in 12 ms\n")
+    shown = sink.getvalue().splitlines()
+    assert shown[0] == "could not parse [redacted]"
+    assert shown[1:] == [f"request {number} finished in 12 ms" for number in range(1000)]
+
+
+def test_a_key_cut_by_process_death_hides_the_key_and_keeps_the_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    for line in _PEM_LINES[:3]:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    sys.stderr.write("Traceback (most recent call last):\n")
+    sys.stderr.write('  File "child.py", line 3, in run\n')
+    sys.stderr.write("RuntimeError: boom\n")
+    shown = sink.getvalue()
+    assert "MIIEvQIBADANBgkq" not in shown
+    assert "KgwggSkAgEAAoIB" not in shown
+    assert shown == (
+        "[redacted]\nTraceback (most recent call last):\n"
+        '  File "child.py", line 3, in run\nRuntimeError: boom\n'
+    )
+
+
+def test_an_encrypted_key_with_headers_and_a_blank_line_is_hidden_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    block = (
+        "-----BEGIN RSA PRIVATE KEY-----\r\n",
+        "Proc-Type: 4,ENCRYPTED\n",
+        "DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n",
+        "\n",
+        "  UEVNQk9EWVBFTUJPRFlQRU1CT0RZ  \n",
+        "UEVNQk9EWQ==\r\n",
+        "-----END RSA PRIVATE KEY-----\n",
+    )
+    sys.stderr.write("before\n")
+    for line in block:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    sys.stderr.write("after\n")
+    assert sink.getvalue() == "before\n[redacted]\nafter\n"
+
+
+def test_two_key_blocks_in_a_row_are_hidden_and_a_second_header_in_the_body_ends_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.writelines([*_PEM_LINES[:3], "Proc-Type: 4,ENCRYPTED\n", "after\n"])
+    sys.stderr.write("".join(_PEM_LINES) + "last\n")
+    assert sink.getvalue() == "[redacted]\nProc-Type: 4,ENCRYPTED\nafter\n[redacted]\nlast\n"
+
+
+def test_text_after_the_end_line_of_a_key_is_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.write("".join(_PEM_LINES[:3]))
+    sys.stderr.write("-----END PRIVATE KEY----- done\n")
+    assert sink.getvalue() == "[redacted] done\n"
+
+
+def test_a_blank_line_with_no_headers_ends_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.write(_PEM_LINES[0] + "\nnext\n")
+    assert sink.getvalue() == "[redacted]\n\nnext\n"
+
+
+def test_the_unfinished_line_waits_while_a_key_is_open_and_prints_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.write(_PEM_LINES[0] + "MIIEvQIB")
+    sys.stderr.flush()
+    assert sink.getvalue() == "[redacted]"
+    sys.stderr.write("\nplain words\n")
+    sys.stderr.flush()
+    assert sink.getvalue() == "[redacted]\nplain words\n"
+
+
+class _BrokenStderr:
+    """A stderr whose write fails with *error*."""
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    def write(self, text: str) -> int:
+        raise self._error
+
+    def flush(self) -> None:
+        raise self._error
+
+
+def _failed_emit_into(
+    monkeypatch: pytest.MonkeyPatch, stderr: object, args: tuple[object, ...] = ("a",)
+) -> None:
+    """Run ``handleError`` for a failed emit while *stderr* is the process stderr."""
+    install_redacting_excepthook()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    record = logging.LogRecord("t", logging.ERROR, __file__, 1, "%s", args, None)
+    try:
+        raise RuntimeError("boom")
+    except RuntimeError:
+        logging.Handler().handleError(record)
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError(32, "Broken pipe"), OSError(5, "EIO")])
+def test_a_failed_emit_with_a_stderr_that_raises_oserror_is_swallowed(
+    default_hooks: None, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    _failed_emit_into(monkeypatch, _BrokenStderr(error))
+
+
+def test_a_failed_emit_with_a_closed_stderr_still_raises_valueerror(
+    default_hooks: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed = io.StringIO()
+    closed.close()
+    with pytest.raises(ValueError, match="closed file"):
+        _failed_emit_into(monkeypatch, closed)
+
+
+class _DeepRepr:
+    """A log argument whose repr runs out of stack."""
+
+    def __repr__(self) -> str:
+        raise RecursionError("deep")
+
+
+def test_a_recursion_error_while_formatting_a_record_is_raised(
+    default_hooks: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(RecursionError):
+        _failed_emit_into(monkeypatch, io.StringIO(), (_DeepRepr(),))
