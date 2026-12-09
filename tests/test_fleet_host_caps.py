@@ -131,15 +131,21 @@ class TestCollect:
 
 class TestDetect:
     def test_detect_wires_the_platform_cpu_and_driver_readings(self, monkeypatch) -> None:
-        import cpuinfo
-
         monkeypatch.setattr(host_caps.platform, "system", lambda: "Linux")
         monkeypatch.setattr(host_caps.platform, "machine", lambda: "x86_64")
-        monkeypatch.setattr(cpuinfo, "get_cpu_info", lambda: {"flags": ["avx2"], "brand_raw": "X"})
+        monkeypatch.setattr(host_caps.cpu_features, "avx2_present", lambda: True)
         monkeypatch.setattr(host_caps, "host_facts", lambda: None)
         caps = detect()
         assert caps.avx2.present
         assert caps.nvidia_reason == "no NVIDIA driver"
+
+    def test_detect_reads_a_cpu_the_os_says_lacks_avx2_as_known_absent(self, monkeypatch) -> None:
+        monkeypatch.setattr(host_caps.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(host_caps.platform, "machine", lambda: "x86_64")
+        monkeypatch.setattr(host_caps.cpu_features, "avx2_present", lambda: False)
+        monkeypatch.setattr(host_caps, "host_facts", lambda: None)
+        avx2 = detect().avx2
+        assert (avx2.present, avx2.known) == (False, True)
 
     def test_detect_reports_the_gpus_nvidia_smi_lists(self, monkeypatch) -> None:
         monkeypatch.setattr(nvidia_mod, "run_tool", prints(_smi_prints))
@@ -256,15 +262,10 @@ class TestUnknownIsNotAbsent:
 
 
 class TestDetectNeverRaises:
-    def test_failing_cpu_probe_reads_unknown_avx2(self, monkeypatch) -> None:
-        import cpuinfo
-
-        def boom() -> dict:
-            raise RuntimeError("probe failed")
-
+    def test_an_os_that_does_not_answer_reads_unknown_avx2(self, monkeypatch) -> None:
         monkeypatch.setattr(host_caps.platform, "system", lambda: "Linux")
         monkeypatch.setattr(host_caps.platform, "machine", lambda: "x86_64")
-        monkeypatch.setattr(cpuinfo, "get_cpu_info", boom)
+        monkeypatch.setattr(host_caps.cpu_features, "avx2_present", lambda: None)
         monkeypatch.setattr(host_caps, "host_facts", lambda: None)
         caps = detect()
         assert not caps.avx2.known

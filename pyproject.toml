@@ -72,8 +72,6 @@ dependencies = [
     # bound; regex takes a per-match timeout where the stdlib re module cannot.
     # Already present transitively via tiktoken.
     "regex>=2026.7.10",
-    # CPU probe for the hardware report: a pure-Python CPU reader (MIT).
-    "py-cpuinfo>=9.0.0",
     # llama.cpp's own Python package, for the ggml block and type sizes the
     # download-size estimate prices a quant with. It is not a second GGUF
     # reader: gguf-parser is, built from the pin that builds llama-server.
@@ -172,6 +170,9 @@ dev = [
     # The crawl tests sign a certificate for a local HTTPS site.
     "cryptography>=44",
     "hypothesis>=6.100",
+    # The hardware recorder in tests/conformance reads the CPU brand with it. The product
+    # does not ship it: its probe runs machine code, which crashes in the executable.
+    "py-cpuinfo>=9.0.0",
     # The end-to-end driver in tests/e2e reads the TUI screen through a tmux server.
     "libtmux>=0.46",
     # The tests of tools/msmarco_run.py score a run with ir_measures.
