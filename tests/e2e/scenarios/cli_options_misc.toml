@@ -11,6 +11,9 @@ covers = [
   "cli-opt:add:--max-cpus",
   "cli-opt:add:--max-pages",
   "cli-opt:add:--ocr",
+  "cli-opt:add:--ocr-timeout",
+  "cli-opt:rebuild:--ocr-timeout",
+  "cli-opt:sync:--ocr-timeout",
   "cli-opt:add:--password",
   "cli-opt:add:--processes",
   "cli-opt:add:--username",
@@ -22,38 +25,26 @@ covers = [
   "cli-opt:ask:--top-k-sampling",
   "cli-opt:ask:--top-p",
   "cli-opt:engine install:--wheel",
-  "cli-opt:engine prefer:--yes",
-  "cli-opt:engine remove:--yes",
-  "cli-opt:engine use:--yes",
-  "cli-opt:export:--format",
   "cli-opt:export:--source",
-  "cli-opt:import:--format",
   "cli-opt:lilbee:--data-dir",
   "cli-opt:lilbee:--global",
   "cli-opt:lilbee:--model",
   "cli-opt:lilbee:--version",
-  "cli-opt:memory add:--preference",
-  "cli-opt:memory add:--shared",
   "cli-opt:model list:--source",
   "cli-opt:model list:--task",
   "cli-opt:model pull:--source",
   "cli-opt:model rm:--source",
-  "cli-opt:model rm:--yes",
   "cli-opt:rebuild:--max-cpus",
   "cli-opt:rebuild:--ocr",
   "cli-opt:rebuild:--processes",
   "cli-opt:search:--scope",
   "cli-opt:search:--top-k",
   "cli-opt:self-check:--chat-model-path",
-  "cli-opt:sessions export:--output",
-  "cli-opt:sessions fork:--messages",
   "cli-opt:settings list:--advanced",
   "cli-opt:settings list:--group",
   "cli-opt:sync:--max-cpus",
   "cli-opt:sync:--ocr",
   "cli-opt:sync:--processes",
-  "cli-opt:topics:--top-k",
-  "cli-opt:wiki build:--dry-run",
   "cli-opt:wiki citations:--source",
 ]
 
@@ -119,8 +110,9 @@ expect = { json = [{ path = "settings", op = "includes", value = { key = "top_k"
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["settings", "list", "--advanced"]
-expect = { stdout_contains = ["Key"] }
+argv = ["--json", "settings", "list", "--advanced"]
+json = true
+expect = { json = [{ path = "settings", op = "includes", value = { key = "ocr_timeout" } }] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -304,23 +296,28 @@ expect = { rc = 1, stdout_contains = ["Memory is off"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["export", "a.jsonl", "--format", "jsonl", "--source", "x.md"]
+argv = ["export", "a.dat", "--format", "jsonl", "--source", "x.md"]
 expect = { rc = 1, stdout_contains = ["Source not found: x.md"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["import", "a.jsonl", "--format", "jsonl"]
-expect = { rc = 1, stdout_contains = ["Dataset not found: a.jsonl"] }
+argv = ["import", "a.dat", "--format", "jsonl"]
+expect = { rc = 1, stdout_contains = ["Dataset not found: a.dat"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["sessions", "export", "c0ffee", "--output", "chat.md"]
-expect = { rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+argv = ["add", "x.md", "--ocr-timeout", "abc"]
+expect = { rc = 2, stderr_contains = ["--ocr-timeout"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["sessions", "fork", "c0ffee", "--messages", "2"]
-expect = { rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+argv = ["sync", "--ocr-timeout", "abc"]
+expect = { rc = 2, stderr_contains = ["--ocr-timeout"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["rebuild", "--ocr-timeout", "abc"]
+expect = { rc = 2, stderr_contains = ["--ocr-timeout"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -352,7 +349,6 @@ covers = [
   "cli-opt:preset edit:--reserve",
   "cli-opt:preset edit:--roles",
   "cli-opt:preset edit:--wire",
-  "cli-opt:preset remove:--yes",
 ]
 
 [scenario.setup]
@@ -543,13 +539,18 @@ expect = { stdout_contains = ["Imported p4"], files = [{ path = "profiles/p4.tom
 
 [[scenario.steps]]
 kind = "cli"
+argv = ["profile", "import", "p4.toml", "--target", "builtin"]
+expect = { rc = 1, stdout_contains = ["Profiles are saved to this project or to all projects"] }
+
+[[scenario.steps]]
+kind = "cli"
 argv = ["settings", "unset", "chunk_size"]
 expect = { stdout_contains = ["chunk_size = 300 (profile)"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["profile", "apply", "p4", "--reindex"]
-expect = { stdout_contains = ["Applied p4."] }
+expect = { rc = 1, stdout_contains = ["Applied p4.", "Ingest needs an embedding model."] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -564,7 +565,7 @@ expect = { stdout_contains = ["Set chunk_size to 500."] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["profile", "discard", "--reindex"]
-expect = { stdout_contains = ["Removed your values of: chunk_size"] }
+expect = { rc = 1, stdout_contains = ["Removed your values of: chunk_size", "Ingest needs an embedding model."] }
 
 [[scenario.steps]]
 kind = "cli"

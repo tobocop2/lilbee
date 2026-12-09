@@ -1310,3 +1310,47 @@ issue = "#2070"
 [[waiver]]
 surface = "engine:lemonade"
 ruling = "owner: no NPU hardware, so NPU cells are excluded (header of tests/e2e/scenarios/engine_matrix.toml)"
+
+[[waiver]]
+surface = "cli-opt:add:--force"
+ruling = "ruling: no run reads it. --force only decides whether add overwrites a file that the knowledge base holds already. The answer of the command (Added: 1) is the same with and without it for a file that is new, and a run that adds a second copy has no stable text to read."
+
+[[waiver]]
+surface = "cli-opt:add:--crawl"
+ruling = "ruling: no run reads it. The crawl reaches only a public host, and the pages that a public host serves can change between runs; with --crawl dropped the same URL is still fetched as a page, so the count 'Crawled 1 page(s) from 1 URL(s)' is the same."
+
+[[waiver]]
+surface = "cli-opt:add:--include-subdomains"
+ruling = "ruling: no run reads it. The option widens a crawl to the subdomains of the host; a single page at depth 0 gives the same count with and without it, and a run with more pages depends on a public host that the run does not own."
+
+[[waiver]]
+surface = "cli-opt:ask:--model"
+ruling = "ruling: no run reads it. The option picks the chat model for one answer; a model-free run stops before it with the same text, and a run with a model gives an answer that no check can tie to the option."
+
+[[waiver]]
+surface = "cli-opt:sync:--prune-ignored"
+ruling = "ruling: no run reads it. The option drops an indexed document that a .lilbeeignore now excludes, and it needs an index that holds one, which needs an embedding model; the text of sync (Added: 0, Updated: 0) is the same with and without it."
+
+[[waiver]]
+surface = "cli-opt:sync:--retry-skipped"
+ruling = "ruling: no run reads it. The option reads again the files that failed on an earlier sync; a run has no file that fails the same way twice, so the text of sync is the same with and without it."
+
+[[waiver]]
+surface = "cli-opt:topics:--top-k"
+ruling = "ruling: no run reads it. topics stops with 'Concept graph requires: pip install lilbee[graph]' on a host without the graph extra, and with it on 'No documents indexed.' before the count of results is read; the option has no minimum, so it has no refusal to read."
+
+[[waiver]]
+surface = "cli-opt:wiki build:--dry-run"
+ruling = "ruling: no run reads it. wiki build stops with 'Wiki is disabled' before it reads --dry-run, and with the wiki on it needs a chat model to write a page; the dry run lists the same pages that a run would write, so it adds no text."
+
+[[waiver]]
+surface = "cli-opt:engine prefer:--yes"
+ruling = "ruling: no run reads it. The confirmation appears only when the index vectors could become unusable, which needs an index made with another embedding model. A run without a model never reaches that prompt."
+
+[[waiver]]
+surface = "cli-opt:engine remove:--yes"
+ruling = "ruling: no run reads it. The confirmation appears only when the index vectors could become unusable, which needs an index made with another embedding model. A run without a model never reaches that prompt."
+
+[[waiver]]
+surface = "cli-opt:engine use:--yes"
+ruling = "ruling: no run reads it. The confirmation appears only when the index vectors could become unusable, which needs an index made with another embedding model. A run without a model never reaches that prompt."

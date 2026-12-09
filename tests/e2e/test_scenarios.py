@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
+import typer.main
 
 from tests.e2e import scenarios
 from tests.e2e.engine_matrix import HostKind
@@ -169,7 +171,7 @@ def test_a_scenario_that_breaks_the_schema_is_refused(raw: dict[str, Any], messa
 SEES_TEXT = {"stdout_contains": ["x"]}
 LISTS_MODELS = {
     "kind": "cli",
-    "argv": ["--json", "model", "ls", "--top-k", "3"],
+    "argv": ["--json", "search", "--top-k", "3", "q"],
     "expect": SEES_TEXT,
 }
 
@@ -179,11 +181,10 @@ LISTS_MODELS = {
     [
         "cli:ask",
         "cli:model pull",
-        "cli-opt:model ls:--limit",
+        "cli-opt:search:--scope",
         "cli-opt:ask:--json",
-        "cli-opt:model ls:--json",
+        "cli-opt:model list:--top-k",
         "cli-opt:lilbee:--top-k",
-        "cli-opt:ls:--top-k",
     ],
 )
 def test_a_cover_that_no_cli_step_drives_is_refused(cover: str) -> None:
@@ -193,34 +194,42 @@ def test_a_cover_that_no_cli_step_drives_is_refused(cover: str) -> None:
 
 @pytest.mark.parametrize(
     "cover",
-    ["cli:model ls", "cli-opt:lilbee:--json", "cli-opt:model ls:--top-k"],
+    ["cli:search", "cli-opt:lilbee:--json", "cli-opt:search:--top-k"],
 )
 def test_a_cover_that_a_cli_step_drives_is_accepted(cover: str) -> None:
     assert parse_scenario(_raw(covers=[cover], steps=[LISTS_MODELS]), SOURCE).covers == {cover}
 
 
-def test_an_option_of_a_command_is_not_driven_by_a_step_for_its_subcommand(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tree = frozenset({("model",), ("model", "ls")})
-    monkeypatch.setattr(scenarios, "command_paths", lambda: tree)
-    with pytest.raises(ScenarioError, match="covers 'cli-opt:model:--top-k', but no step drives"):
-        parse_scenario(_raw(covers=["cli-opt:model:--top-k"], steps=[LISTS_MODELS]), SOURCE)
-    assert parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=[LISTS_MODELS]), SOURCE)
+def test_an_option_of_a_group_is_not_driven_by_a_step_for_its_subcommand() -> None:
+    group_app = typer.Typer()
+    sub = typer.Typer()
+
+    @group_app.callback()
+    def top(own: bool = typer.Option(False, "--own")) -> None: ...
+
+    @sub.command("leaf")
+    def leaf(inner: bool = typer.Option(False, "--inner")) -> None: ...
+
+    group_app.add_typer(sub, name="mid")
+    command = typer.main.get_command(group_app)
+    given = scenarios.options_given(command, ("--own", "mid", "leaf", "--inner"))
+    assert given["lilbee"] == {"--own"}
+    assert given["mid"] == frozenset()
+    assert given["mid leaf"] == {"--inner"}
 
 
-def test_a_positional_argument_after_the_command_is_not_taken_for_a_subcommand(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(scenarios, "command_paths", lambda: frozenset({("ask",), ("model", "ls")}))
-    steps = [{"kind": "cli", "argv": ["ask", "ls", "--top-k", "3"], "expect": SEES_TEXT}]
+def test_a_positional_argument_after_the_command_is_not_taken_for_a_subcommand() -> None:
+    steps = [{"kind": "cli", "argv": ["ask", "model", "--top-k", "3"], "expect": SEES_TEXT}]
     assert parse_scenario(_raw(covers=["cli-opt:ask:--top-k"], steps=steps), SOURCE)
 
 
-def test_the_command_paths_are_read_from_the_app() -> None:
-    paths = scenarios.command_paths()
-    assert ("model", "list") in paths
-    assert ("model",) in paths
+def test_the_options_are_read_with_the_parser_of_typer() -> None:
+    given = scenarios.given_options(("model", "list", "--task", "chat"))
+    assert "model list" in given
+    assert "model" in given
+    assert given["model"] == frozenset()
+    assert given["lilbee"] == frozenset()
+    assert "--task" in given["model list"]
 
 
 def test_a_flag_of_the_command_is_not_driven_by_the_command_below_it() -> None:
@@ -246,9 +255,9 @@ def test_a_root_flag_after_the_command_is_the_flag_of_the_command() -> None:
     [{}, {"rc": 1}, {"stdout_not_contains": ["x"]}],
 )
 def test_an_option_whose_step_reads_no_effect_is_refused(expect: dict[str, Any]) -> None:
-    steps = [{"kind": "cli", "argv": ["model", "ls", "--top-k", "3"], "expect": expect}]
-    with pytest.raises(ScenarioError, match="covers 'cli-opt:model ls:--top-k', but no step reads"):
-        parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=steps), SOURCE)
+    steps = [{"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "expect": expect}]
+    with pytest.raises(ScenarioError, match="covers 'cli-opt:search:--top-k', but no step reads"):
+        parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
 
 
 @pytest.mark.parametrize(
@@ -261,24 +270,79 @@ def test_an_option_whose_step_reads_no_effect_is_refused(expect: dict[str, Any])
     ],
 )
 def test_an_option_whose_step_reads_an_effect_is_accepted(expect: dict[str, Any]) -> None:
-    steps = [{"kind": "cli", "argv": ["model", "ls", "--top-k", "3"], "expect": expect}]
-    assert parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=steps), SOURCE)
+    steps = [{"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "expect": expect}]
+    assert parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
 
 
 def test_an_option_is_read_by_the_step_that_gives_it_not_by_another_step() -> None:
     steps = [
-        {"kind": "cli", "argv": ["model", "ls", "--top-k", "3"]},
+        {"kind": "cli", "argv": ["search", "--top-k", "3", "q"]},
         {"kind": "cli", "argv": ["model", "ls"], "expect": SEES_TEXT},
     ]
     with pytest.raises(ScenarioError, match="but no step reads its effect"):
-        parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=steps), SOURCE)
+        parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
 
 
 def test_a_json_check_reads_an_effect() -> None:
     check = {"path": "k", "op": "exists"}
-    steps = [{"kind": "cli", "argv": ["model", "ls", "--top-k", "3"], "json": True}]
+    steps = [{"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "json": True}]
     steps[0]["expect"] = {"json": [check]}
-    assert parse_scenario(_raw(covers=["cli-opt:model ls:--top-k"], steps=steps), SOURCE)
+    assert parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+@pytest.mark.parametrize(
+    "expect",
+    [
+        {"roles": [ROLE]},
+        {"stdout_contains": ["x"]},
+    ],
+)
+def test_a_role_check_reads_an_effect(expect: dict[str, Any]) -> None:
+    steps = [{"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "expect": expect}]
+    assert parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+def test_a_watch_reads_an_effect() -> None:
+    watch = {"argv": ["pmset", "-g", "assertions"], "contains": ["lilbee"]}
+    steps = [{"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "watch": watch}]
+    assert parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+def test_a_terminal_that_must_exit_reads_an_effect() -> None:
+    keys = {"kind": "tui", "keys": ["C-c"], "expect": {"exited": True}}
+    cover = "tui-key:S:ctrl+c:quit"
+    assert parse_scenario(_raw(covers=[cover], steps=[keys]), SOURCE)
+    with pytest.raises(ScenarioError, match="no step reads its effect"):
+        parse_scenario(_raw(covers=[cover], steps=[{**keys, "expect": {}}]), SOURCE)
+
+
+def test_a_terminal_check_reads_an_effect_only_in_the_step_that_sends_the_key() -> None:
+    steps = [
+        {"kind": "tui", "keys": ["C-c"]},
+        {"kind": "tui", "keys": ["Enter"], "expect": {"screen_contains": ["x"]}},
+    ]
+    with pytest.raises(ScenarioError, match="no step reads its effect"):
+        parse_scenario(_raw(covers=["tui-key:S:ctrl+c:quit"], steps=steps), SOURCE)
+    steps = [
+        {"kind": "tui", "keys": ["C-c"]},
+        {"kind": "tui", "wait_for": "x", "expect": {"screen_contains": ["x"]}},
+    ]
+    with pytest.raises(ScenarioError, match="no step reads its effect"):
+        parse_scenario(_raw(covers=["tui-key:S:ctrl+c:quit"], steps=steps), SOURCE)
+
+
+@pytest.mark.parametrize(
+    ("binding", "sent"),
+    sorted(scenarios.TMUX_KEY_NAMES.items()),
+)
+def test_a_key_binding_is_sent_under_the_name_that_tmux_gives_the_key(
+    binding: str, sent: str
+) -> None:
+    steps = [{"kind": "tui", "keys": [sent], "expect": {"screen_contains": ["x"]}}]
+    assert parse_scenario(_raw(covers=[f"tui-key:S:{binding}:act"], steps=steps), SOURCE)
+    steps = [{"kind": "tui", "keys": ["Enter"], "expect": {"screen_contains": ["x"]}}]
+    with pytest.raises(ScenarioError, match="no step drives it"):
+        parse_scenario(_raw(covers=[f"tui-key:S:{binding}:act"], steps=steps), SOURCE)
 
 
 def test_a_serve_step_drives_the_serve_command_and_no_other() -> None:

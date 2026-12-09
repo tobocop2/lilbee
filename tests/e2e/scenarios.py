@@ -11,7 +11,10 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from tests.e2e.inventory import Kind, cli_surfaces, surface_id
+import typer.main
+from typer.core import TyperGroup
+
+from tests.e2e.inventory import Kind, surface_id
 
 HERE = Path(__file__).parent
 SCENARIO_DIR = HERE / "scenarios"
@@ -57,8 +60,8 @@ HTTP_METHODS = frozenset({"GET", "POST"})
 DEFAULT_SIZE = (120, 40)
 FRAMES = range(1, 11)
 ROOT_OWNER = "lilbee"
-# The options of the root command that take a value; the other flags before the command take none.
-ROOT_VALUE_FLAGS = frozenset({"--data-dir", "-d", "--model", "-m", "--log-level"})
+# The name that Typer gives the source of an option that the command line set.
+COMMAND_LINE_SOURCE = "COMMANDLINE"
 LITERAL_KEY = "literal:"
 TUI_KINDS = frozenset({Kind.TUI_SCREEN, Kind.TUI_SLASH, Kind.TUI_KEY})
 # The names that Textual gives a key, and the name that tmux gives the same key.
@@ -419,41 +422,64 @@ def _has_words(argv: tuple[str, ...], words: list[str]) -> bool:
     return any(positional[i : i + size] == words for i in range(len(positional) - size + 1))
 
 
-def _command_start(argv: tuple[str, ...]) -> int:
-    """The index of the first command word, after the options of the root command."""
-    index = 0
-    while index < len(argv) and argv[index].startswith("-"):
-        index += 2 if argv[index] in ROOT_VALUE_FLAGS else 1
-    return index
+@cache
+def app_command() -> Any:
+    """The root command of the lilbee CLI, as Typer builds it."""
+    from lilbee.cli import app
 
-
-def _gives_flag(argv: tuple[str, ...], flag: str) -> bool:
-    return any(a == flag or a.startswith(f"{flag}=") for a in argv)
+    return typer.main.get_command(app)
 
 
 @cache
-def command_paths() -> frozenset[tuple[str, ...]]:
-    """The words of every command path of the CLI, read from its Typer app."""
-    paths = cli_surfaces()[Kind.CLI_COMMAND]
-    return frozenset(tuple(path.partition(":")[2].split()) for path in paths)
+def given_options(argv: tuple[str, ...]) -> dict[str, frozenset[str]]:
+    """The options that the command line of the argv sets, for each command of the CLI."""
+    return options_given(app_command(), argv)
+
+
+def options_given(command: Any, argv: tuple[str, ...]) -> dict[str, frozenset[str]]:
+    """The options that Typer reads from the argv, for each command of the argv.
+
+    Typer parses the argv with the parser that runs the CLI, without calling any command. The
+    key is the command path (`lilbee` for the root); the value holds each spelling of each option
+    that the argv gave to that command. A flag before the command words belongs to the root.
+    """
+    args = list(argv)
+    name = ROOT_OWNER
+    context: Any = None
+    path: list[str] = []
+    given: dict[str, frozenset[str]] = {}
+    while True:
+        # Typer's parser consumes the list it gets, so each call gets its own copy.
+        context = command.make_context(name, list(args), parent=context, resilient_parsing=True)
+        given[" ".join(path) or ROOT_OWNER] = frozenset(
+            spelling
+            for param in command.params
+            if param.name and _from_command_line(context, param.name)
+            for spelling in param.opts
+        )
+        if not isinstance(command, TyperGroup):
+            return given
+        _, rest, _ = command.make_parser(context).parse_args(args=list(args))
+        if not rest:
+            return given
+        name, sub, args = command.resolve_command(context, rest)
+        if sub is None:
+            return given
+        path.append(sub.name or name)
+        command = sub
+
+
+def _from_command_line(context: Any, name: str) -> bool:
+    source = context.get_parameter_source(name)
+    return source is not None and source.name == COMMAND_LINE_SOURCE
 
 
 def _gives_option(argv: tuple[str, ...], owner: str, flag: str) -> bool:
-    """True when the flag is an option of the command `owner`: root flags come before the command
-    words, the flags of a command come after them.
+    """True when the argv gives the flag to the command `owner`, as Typer parses it.
 
     The owner is the whole command: a step for `model list` does not give an option of `model`.
     """
-    start = _command_start(argv)
-    if owner == ROOT_OWNER:
-        return _gives_flag(argv[:start], flag)
-    words = tuple(owner.split())
-    rest = argv[start + len(words) :]
-    if argv[start : start + len(words)] != words:
-        return False
-    if rest and (*words, rest[0]) in command_paths():
-        return False
-    return _gives_flag(rest, flag)
+    return flag in given_options(argv).get(owner, frozenset())
 
 
 def _tmux_key(binding_key: str) -> str:
@@ -520,7 +546,7 @@ def _drive_problem(cover: str, steps: tuple[Step, ...]) -> str | None:
     if kind in TUI_KINDS:
         if not typing:
             return "no step drives it"
-        return None if any(_reads_effect(s) for s in steps) else "no step reads its effect"
+        return None if any(_reads_effect(s) for s in typing) else "no step reads its effect"
     return None
 
 

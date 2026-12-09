@@ -5,23 +5,10 @@ id = "cli-options:models"
 title = "The options of the indexing and question commands change what the models and the store show"
 frame = 3
 covers = [
-  "cli-opt:add:--force",
-  "cli-opt:add:--max-cpus",
-  "cli-opt:add:--ocr",
-  "cli-opt:add:--ocr-timeout",
-  "cli-opt:add:--processes",
   "cli-opt:analyze:--apply",
   "cli-opt:analyze:--off",
   "cli-opt:analyze:--save",
   "cli-opt:analyze:--target",
-  "cli-opt:ask:--model",
-  "cli-opt:ask:--num-ctx",
-  "cli-opt:ask:--repeat-penalty",
-  "cli-opt:ask:--scope",
-  "cli-opt:ask:--seed",
-  "cli-opt:ask:--temperature",
-  "cli-opt:ask:--top-k-sampling",
-  "cli-opt:ask:--top-p",
   "cli-opt:export:--format",
   "cli-opt:export:--source",
   "cli-opt:import:--format",
@@ -36,24 +23,11 @@ covers = [
   "cli-opt:model pull:--source",
   "cli-opt:model rm:--source",
   "cli-opt:model rm:--yes",
-  "cli-opt:rebuild:--max-cpus",
-  "cli-opt:rebuild:--ocr",
-  "cli-opt:rebuild:--ocr-timeout",
-  "cli-opt:rebuild:--processes",
   "cli-opt:remove:--yes",
-  "cli-opt:search:--scope",
-  "cli-opt:search:--top-k",
   "cli-opt:self-check:--embed-model-path",
   "cli-opt:self-check:--max-tokens",
   "cli-opt:self-check:--skip-embedding",
   "cli-opt:status:--list-sources",
-  "cli-opt:sync:--max-cpus",
-  "cli-opt:sync:--ocr",
-  "cli-opt:sync:--ocr-timeout",
-  "cli-opt:sync:--processes",
-  "cli-opt:sync:--prune-ignored",
-  "cli-opt:sync:--retry-skipped",
-  "cli-opt:topics:--top-k",
 ]
 
 [scenario.setup]
@@ -573,14 +547,6 @@ id = "cli-options:crawl"
 title = "A public page is crawled with its depth, page limit, subdomains and credentials"
 frame = 3
 covers = [
-  "cli-opt:add:--authorization",
-  "cli-opt:add:--cookie",
-  "cli-opt:add:--crawl",
-  "cli-opt:add:--depth",
-  "cli-opt:add:--include-subdomains",
-  "cli-opt:add:--max-pages",
-  "cli-opt:add:--password",
-  "cli-opt:add:--username",
 ]
 
 [scenario.setup]

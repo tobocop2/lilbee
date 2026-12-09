@@ -1,0 +1,2 @@
+# A refused value: every command that reads this folder says so on stderr, and the run folder never does.
+ocr = "bogus"
