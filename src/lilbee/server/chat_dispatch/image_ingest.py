@@ -29,32 +29,33 @@ _EXTENSIONS = {
 _DIGEST_HEX_CHARS = 32
 
 
-def _images_by_digest(req: CanonicalChatRequest) -> dict[str, tuple[str, bytes]]:
-    """The distinct images of *req* by digest, each as its file name and its bytes."""
+def _distinct_images(req: CanonicalChatRequest) -> dict[str, tuple[str, bytes]]:
+    """The distinct images of *req* by full sha256, each as its file name and its bytes."""
     found: dict[str, tuple[str, bytes]] = {}
     for message in req.messages:
         for image in iter_images(message.content):
             raw = base64.b64decode(image.data)
-            digest = hashlib.sha256(raw).hexdigest()[:_DIGEST_HEX_CHARS]
-            name = f"{IMAGE_FOLDER}/{digest}.{_EXTENSIONS[image.media_type]}"
+            digest = hashlib.sha256(raw).hexdigest()
+            name = f"{IMAGE_FOLDER}/{digest[:_DIGEST_HEX_CHARS]}.{_EXTENSIONS[image.media_type]}"
             found.setdefault(digest, (name, raw))
     return found
 
 
-def _absent_files(req: CanonicalChatRequest) -> list[tuple[str, bytes]]:
-    """The images of *req* with no ``agent-images/<digest>.*`` file in the documents folder."""
+def _new_files(req: CanonicalChatRequest) -> list[tuple[str, bytes]]:
+    """The images of *req* with no agent-images file and no indexed source of the same bytes."""
     folder = cfg.documents_dir / IMAGE_FOLDER
+    indexed = {source["file_hash"] for source in get_services().store.get_sources()}
     return [
         (name, raw)
-        for digest, (name, raw) in _images_by_digest(req).items()
-        if not any(folder.glob(f"{digest}.*"))
+        for digest, (name, raw) in _distinct_images(req).items()
+        if digest not in indexed and not any(folder.glob(f"{digest[:_DIGEST_HEX_CHARS]}.*"))
     ]
 
 
 async def _ingest(req: CanonicalChatRequest) -> None:
     """Add the new images of *req* in one upload batch; a failure is logged, never raised."""
     try:
-        files = await asyncio.to_thread(_absent_files, req)
+        files = await asyncio.to_thread(_new_files, req)
         if not files:
             return
         async for _event in add_uploads_stream(files):

@@ -166,6 +166,12 @@ class Services:
     background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
     """The tasks a request starts and outlives; each holds its own reference until it ends."""
 
+    def cancel_background_tasks(self) -> None:
+        """Cancel each running background task on its own loop. Safe from any thread."""
+        for task in tuple(self.background_tasks):
+            if not task.done():
+                task.get_loop().call_soon_threadsafe(task.cancel)
+
     def cancel_inference(self) -> None:
         """Interrupt any in-flight generation. Idempotent.
 
@@ -684,6 +690,7 @@ def reset_services() -> None:
         old = _state.singleton
         _state.singleton = None
     if old is not None:
+        old.cancel_background_tasks()
         old.provider.shutdown()
         old.store.close()
 
