@@ -14,8 +14,9 @@ import pytest
 from litestar import Litestar
 from litestar.testing import AsyncTestClient
 
-from lilbee.app.services import get_services, set_services
+from lilbee.app.services import get_services, reset_services, set_services
 from lilbee.core.config import cfg
+from lilbee.data.ingest import SyncResult
 from lilbee.providers.base import ChatResult, FinishReason, byte_token_estimate
 from lilbee.server import auth as _auth_mod
 from lilbee.server.anthropic_api.routes import anthropic_router
@@ -82,6 +83,13 @@ def _tool_result_body(raw: bytes) -> dict[str, Any]:
             },
         ],
     }
+
+
+def _index(filename: str, raw: bytes) -> None:
+    """List *filename* as an indexed source holding *raw*."""
+    get_services().store.get_sources.return_value = [
+        {"filename": filename, "file_hash": hashlib.sha256(raw).hexdigest()}
+    ]
 
 
 def _headers() -> dict[str, str]:
@@ -250,13 +258,34 @@ class TestSettingOn:
         )
         assert uploads.batches == [[(_name(OTHER_BYTES, "png"), OTHER_BYTES)]]
 
-    async def test_a_request_with_no_new_image_starts_no_upload(self, provider, uploads):
+    async def test_a_resend_of_a_removed_document_adds_nothing(self, provider, uploads):
+        # Removing a document keeps its file and drops its index row.
         folder = cfg.documents_dir / "agent-images"
         folder.mkdir(parents=True)
         (folder / _name(PNG_BYTES, "png").split("/")[1]).write_bytes(PNG_BYTES)
+        assert get_services().store.get_sources() == []
         resp = await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
         assert resp.status_code == 200
         assert uploads.batches == []
+
+    async def test_an_image_equal_to_an_indexed_library_file_is_not_added(self, provider, uploads):
+        _index("mine/pic.png", PNG_BYTES)
+        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert uploads.batches == []
+
+    async def test_a_library_file_with_the_same_bytes_stays_where_it_is(self, provider, monkeypatch):
+        library_file = cfg.documents_dir / "mine" / "pic.png"
+        library_file.parent.mkdir(parents=True)
+        library_file.write_bytes(PNG_BYTES)
+        _index("mine/pic.png", PNG_BYTES)
+
+        async def sync(**_kwargs: Any) -> SyncResult:
+            return SyncResult()
+
+        monkeypatch.setattr("lilbee.data.ingest.sync", sync)
+        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert library_file.read_bytes() == PNG_BYTES
+        assert not (cfg.documents_dir / "agent-images").exists()
 
     async def test_a_request_with_no_image_starts_no_upload(self, provider, uploads):
         resp = await _post("/v1/messages", _messages_body())
@@ -353,3 +382,45 @@ class TestNothingIsAddedFromARefusedRequest:
         resp = await _post("/v1/chat/completions", body)
         assert resp.status_code == 200
         assert uploads.batches == []
+
+
+@pytest.mark.usefixtures("setting_on")
+class TestStoppingTheServices:
+    async def test_a_stop_cancels_an_upload_in_flight(self, provider, monkeypatch):
+        started = asyncio.Event()
+        cancelled: list[bool] = []
+
+        async def never_ends(_files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
+            started.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+            yield "event"
+
+        monkeypatch.setattr(
+            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", never_ends
+        )
+        async with AsyncTestClient(_app()) as client:
+            resp = await client.post(
+                "/v1/messages", json=_messages_body(_anthropic_image(PNG_BYTES)), headers=_headers()
+            )
+            assert resp.status_code == 200
+            await asyncio.wait_for(started.wait(), timeout=5)
+            tasks = get_services().background_tasks
+            reset_services()
+            for _ in range(200):
+                if not tasks:
+                    break
+                await asyncio.sleep(0.025)
+        assert cancelled == [True]
+        assert tasks == set()
+
+    async def test_a_stop_leaves_a_finished_task_alone(self, provider):
+        done = asyncio.create_task(asyncio.sleep(0))
+        await done
+        get_services().background_tasks.add(done)
+        get_services().cancel_background_tasks()
+        assert done.cancelled() is False
+        get_services().background_tasks.discard(done)
