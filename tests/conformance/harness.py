@@ -26,6 +26,7 @@ from typing import Any
 from lilbee.providers.fleet.client import _EMBED_N_SEQ_MAX as EMBED_REQUEST_LIMIT
 from lilbee.retrieval.reasoning import split_reasoning
 from tests.conformance.request_set import PINNED_SAMPLING
+from tests.conformance.stop_procs import stop_all
 
 GOLDEN_DIR = Path(__file__).parent / "golden"
 CLAIMS = frozenset({"chat", "embed", "rerank", "vision", "reasoning", "json"})
@@ -767,14 +768,7 @@ def _check_sigterm(binary: Path, pin: Mapping[str, Any], timeout: float) -> Verd
     )
     busy.start()
     time.sleep(0.3)
-    proc.terminate()
-    try:
-        proc.wait(_TERM_LIMIT_S)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
-        return Verdict.FAIL
-    return Verdict.PASS
+    return Verdict.FAIL if stop_all([proc], _TERM_LIMIT_S) else Verdict.PASS
 
 
 def run_managed(

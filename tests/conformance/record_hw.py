@@ -51,6 +51,7 @@ from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.fleet.readback import MEMORY_FLAG, load_report_env
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 from tests.conformance import record_presets
+from tests.conformance.stop_procs import STOP_GRACE_S, stop_all
 from tests.conformance.record_cpu_compare import (
     _ENGINE_MODELS,
     _MMPROJ,
@@ -62,7 +63,6 @@ from tests.conformance.record_cpu_compare import _fetch as fetch_model
 _BACKENDS = ("cuda", "vulkan", "rocm", "metal", "cpu")
 _HEALTH_SECONDS = 1200
 _POLL_SECONDS = 2
-_STOP_SECONDS = 60
 _VERSION_SECONDS = 60
 _MISTRAL_SERVED_ID = "default"
 _OVMS_SERVED_ID = "default_model"
@@ -411,14 +411,7 @@ def _wait(server: Running) -> None:
 
 
 def _stop(servers: list[Running]) -> None:
-    for server in servers:
-        server.proc.terminate()
-    for server in servers:
-        try:
-            server.proc.wait(timeout=_STOP_SECONDS)
-        except subprocess.TimeoutExpired:
-            server.proc.kill()
-            server.proc.wait()
+    stop_all([server.proc for server in servers], STOP_GRACE_S)
 
 
 def require_device(server: Running, backend: str) -> list[str]:
