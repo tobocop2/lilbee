@@ -112,13 +112,20 @@ def _hide_hex40(text: str) -> str:
     return "".join(pieces)
 
 
+_PEM_BEGIN = r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+_PEM_END = r"-----END [A-Z ]*PRIVATE KEY-----"
+_OPEN_PEM = re.compile(rf"{_PEM_BEGIN}(?:(?!{_PEM_END}).)*\Z", re.IGNORECASE | re.DOTALL)
+
+
+def ends_inside_private_key(text: str) -> bool:
+    """Whether *text* has a private key block that it begins and does not end."""
+    return _OPEN_PEM.search(text) is not None
+
+
 SHAPES: tuple[Shape, ...] = (
     Shape(
         "pem-private-key",
-        re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
-            re.IGNORECASE | re.DOTALL,
-        ),
+        re.compile(rf"{_PEM_BEGIN}.*?(?:{_PEM_END}|\Z)", re.IGNORECASE | re.DOTALL),
     ),
     Shape("bearer", re.compile(r"Bearer[ \t]+[\w.~+/=-]+", re.IGNORECASE)),
     Shape("basic", re.compile(r"Basic[ \t]+[A-Za-z0-9+/]{12,}={0,2}", re.IGNORECASE)),
