@@ -10,7 +10,7 @@ STOP_GRACE_S = 60.0
 
 
 def stop_all(procs: Sequence[subprocess.Popen[bytes]], grace_s: float) -> list[int]:
-    """SIGTERM each process, wait *grace_s* in all, SIGKILL the rest; the pids that needed SIGKILL."""
+    """SIGTERM each process, wait *grace_s* in all, SIGKILL the rest; return the pids killed."""
     for proc in procs:
         proc.terminate()
     deadline = time.monotonic() + grace_s

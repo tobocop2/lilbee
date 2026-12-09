@@ -51,7 +51,6 @@ from lilbee.providers.fleet.host_caps import HostCaps
 from lilbee.providers.fleet.readback import MEMORY_FLAG, load_report_env
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 from tests.conformance import record_presets
-from tests.conformance.stop_procs import STOP_GRACE_S, stop_all
 from tests.conformance.record_cpu_compare import (
     _ENGINE_MODELS,
     _MMPROJ,
@@ -59,6 +58,7 @@ from tests.conformance.record_cpu_compare import (
     Model,
 )
 from tests.conformance.record_cpu_compare import _fetch as fetch_model
+from tests.conformance.stop_procs import STOP_GRACE_S, stop_all
 
 _BACKENDS = ("cuda", "vulkan", "rocm", "metal", "cpu")
 _HEALTH_SECONDS = 1200
