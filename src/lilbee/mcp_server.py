@@ -128,6 +128,7 @@ from lilbee.data.store import (
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.fleet.placement_spec import PlacementError
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.asyncio_loop import run_main
@@ -374,7 +375,7 @@ def _error(msg: str) -> dict[str, Any]:
 
     An MCP client has no command line, so a command in *msg* gets its tool beside it.
     """
-    return {"error": _name_tools(msg)}
+    return {"error": redact_output(_name_tools(msg))}
 
 
 def _wiki_run_errors() -> tuple[type[Exception], ...]:

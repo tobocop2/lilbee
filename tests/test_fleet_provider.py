@@ -1686,14 +1686,19 @@ def test_embed_without_server_raises(engine_installed: Path) -> None:
         p.embed(["a"])
 
 
-def test_missing_engine_is_reported_as_a_missing_engine() -> None:
+def test_missing_engine_is_reported_as_a_missing_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no engine anywhere, the message must not send the reader to model config.
 
     Nothing is wrong with the model here, so a message about installing and
     configuring one costs the reader the whole search before they find the engine.
     """
     from lilbee.providers.base import ProviderError
+    from lilbee.providers.fleet import first_use
 
+    def no_network(*_args: object, **_kwargs: object) -> None:
+        raise OSError("no network")
+
+    monkeypatch.setattr(first_use, "fetch_frozen", no_network)
     p = _provider_with_clients({})
     with pytest.raises(ProviderError) as caught:
         p.embed(["a"])
