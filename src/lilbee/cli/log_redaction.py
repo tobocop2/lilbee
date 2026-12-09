@@ -13,7 +13,12 @@ from collections.abc import Iterable
 from types import TracebackType
 from typing import Any, TextIO
 
-from lilbee.providers.fleet.redact import ends_inside_private_key, redact_output
+from lilbee.providers.fleet.redact import (
+    REDACTED,
+    closes_private_key,
+    ends_inside_private_key,
+    redact_output,
+)
 
 # What a record shows when its redaction itself fails: the stdlib reports a bad record the same way.
 _UNREADABLE = "[a log record that could not be redacted]"
@@ -136,15 +141,29 @@ class _RedactingStream:
     def __init__(self, inner: TextIO) -> None:
         self._inner = inner
         self._pending = ""
+        self._discarding = False
+
+    def _discard(self) -> None:
+        """Replace each complete line of an over-long private key with a placeholder."""
+        while self._discarding and "\n" in self._pending:
+            line, _, self._pending = self._pending.partition("\n")
+            self._inner.write(REDACTED + "\n")
+            self._discarding = not closes_private_key(line)
 
     def write(self, text: str) -> int:
         """Pass on every complete line written so far, redacted; hold an open private key."""
         self._pending += text
+        self._discard()
         lines, newline, rest = self._pending.rpartition("\n")
-        holding = len(self._pending) <= _MAX_HELD_CHARS and ends_inside_private_key(lines)
-        if newline and not holding:
+        if not newline:
+            return len(text)
+        if not ends_inside_private_key(lines):
             self._inner.write(redact_output(lines + newline))
             self._pending = rest
+        elif len(self._pending) > _MAX_HELD_CHARS:
+            self._inner.write(redact_output(lines + newline) + "\n")
+            self._pending = rest
+            self._discarding = True
         return len(text)
 
     def writelines(self, lines: Iterable[str]) -> None:
@@ -155,7 +174,7 @@ class _RedactingStream:
     def flush(self) -> None:
         """Pass on the unfinished line, redacted, then flush the wrapped stream."""
         if self._pending:
-            self._inner.write(redact_output(self._pending))
+            self._inner.write(REDACTED if self._discarding else redact_output(self._pending))
             self._pending = ""
         self._inner.flush()
 

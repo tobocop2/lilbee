@@ -117,6 +117,14 @@ _PEM_END = r"-----END [A-Z ]*PRIVATE KEY-----"
 _OPEN_PEM = re.compile(rf"{_PEM_BEGIN}(?:(?!{_PEM_END}).)*\Z", re.IGNORECASE | re.DOTALL)
 
 
+_CLOSE_PEM = re.compile(_PEM_END, re.IGNORECASE)
+
+
+def closes_private_key(line: str) -> bool:
+    """Whether *line* holds the end of a private key block."""
+    return _CLOSE_PEM.search(line) is not None
+
+
 def ends_inside_private_key(text: str) -> bool:
     """Whether *text* has a private key block that it begins and does not end."""
     return _OPEN_PEM.search(text) is not None
