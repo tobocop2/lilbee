@@ -23,6 +23,8 @@ _UNPRINTABLE_RECORD = (
     "Unable to print the message and arguments - possible formatting error.\n"
     "Use the traceback above to help find the error.\n"
 )
+# The most text the stream holds for an open private key; an 8192-bit RSA key is about 6500.
+_MAX_HELD_CHARS = 16384
 _UNRAISABLE_MESSAGE = "Exception ignored in"
 _UNREPRESENTABLE = "<object repr() failed>"
 
@@ -139,7 +141,8 @@ class _RedactingStream:
         """Pass on every complete line written so far, redacted; hold an open private key."""
         self._pending += text
         lines, newline, rest = self._pending.rpartition("\n")
-        if newline and not ends_inside_private_key(lines):
+        holding = len(self._pending) <= _MAX_HELD_CHARS and ends_inside_private_key(lines)
+        if newline and not holding:
             self._inner.write(redact_output(lines + newline))
             self._pending = rest
         return len(text)

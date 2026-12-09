@@ -713,6 +713,25 @@ def test_a_private_key_written_one_line_per_write_is_hidden_whole(
     assert "KgwggSkAgEAAoIB" not in shown
 
 
+def test_a_private_key_that_never_ends_is_passed_on_redacted_at_the_hold_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    install_redacting_stderr()
+    body = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo\n"
+    sys.stderr.write(_PEM_LINES[0])
+    written = len(_PEM_LINES[0])
+    while sink.getvalue() == "":
+        sys.stderr.write(body)
+        written += len(body)
+        assert written < 2 * log_redaction._MAX_HELD_CHARS
+    assert written > log_redaction._MAX_HELD_CHARS
+    assert "QUJDREVG" not in sink.getvalue()
+    assert isinstance(sys.stderr, log_redaction._RedactingStream)
+    assert len(sys.stderr._pending) <= log_redaction._MAX_HELD_CHARS
+
+
 def test_a_private_key_that_never_ends_is_hidden_when_the_stream_flushes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
