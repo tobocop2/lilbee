@@ -9,12 +9,11 @@ from typing import Annotated
 
 import typer
 from rich.progress import BarColumn, TextColumn
-from rich.text import Text
 
 from lilbee.app import engine_service
 from lilbee.catalog.models import DownloadProgress
-from lilbee.cli import theme
 from lilbee.cli.app import console, json_out
+from lilbee.cli.helpers import print_error_text
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.proof import (
@@ -161,7 +160,7 @@ def _refuse(command: str, exc: Exception) -> typer.Exit:
         )
         json_out({"command": command, "error": str(exc), **code})
     else:
-        PlainConsole(stderr=True).print(Text(str(exc), style=theme.ERROR), soft_wrap=True)
+        print_error_text(PlainConsole(stderr=True), exc)
     return typer.Exit(1)
 
 

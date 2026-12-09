@@ -38,7 +38,12 @@ def test_the_hint_follows_whether_this_build_is_self_contained(monkeypatch, froz
     assert engine_install_hint() == engine_install_hint(bundled=frozen)
 
 
+def _the_transfer_fails(*_args: object, **_kwargs: object) -> None:
+    raise OSError("no network")
+
+
 def test_the_missing_engine_error_carries_the_advice_for_this_install(monkeypatch) -> None:
+    monkeypatch.setattr(first_use, "fetch_frozen", _the_transfer_fails)
     monkeypatch.setattr(mod, "_download_advice", lambda: mod._INSTALL_COMMAND)
     monkeypatch.setattr(binary_mod, "_bundled_tool", lambda _tool: None)
     monkeypatch.setattr(binary_mod.shutil, "which", lambda _name: None)

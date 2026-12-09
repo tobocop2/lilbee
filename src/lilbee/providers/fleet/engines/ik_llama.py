@@ -35,7 +35,7 @@ from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
 log = logging.getLogger(__name__)
 
 # A commit of the upstream main branch, never "latest": a bump follows a passing harness run.
-IK_LLAMA_COMMIT = "13cffc006b82e03e4d89cbb8c7327f0255ae3d18"
+IK_LLAMA_COMMIT = "acb18b1da8df7cbaf76203da4d7a28c0574883e7"
 _VERSION_HEX_DIGITS = 12
 VERSION = f"0+git{IK_LLAMA_COMMIT[:_VERSION_HEX_DIGITS]}"
 

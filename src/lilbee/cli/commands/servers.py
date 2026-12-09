@@ -37,6 +37,7 @@ from lilbee.cli.commands.serve_logging import (
 )
 from lilbee.cli.upgrade_line import UpgradeLine
 from lilbee.core.config import cfg
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
 from lilbee.runtime.console import PlainConsole
@@ -314,7 +315,8 @@ def mcp_cmd(
         # A failed build logged its own error. Any other failure keeps its traceback in the
         # debug log. Stderr gets one plain line, and stdout stays the protocol's.
         logging.getLogger(__name__).debug("The MCP server failed.", exc_info=True)
-        typer.echo(f"lilbee: the MCP server failed: {str(exc) or type(exc).__name__}", err=True)
+        failure = redact_output(str(exc)) or type(exc).__name__
+        typer.echo(f"lilbee: the MCP server failed: {failure}", err=True)
         raise typer.Exit(1) from exc
     # The teardown runs here, not at atexit, so a signal that lands during it sets the status.
     reset_services_on_exit()

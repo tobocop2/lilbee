@@ -22,6 +22,7 @@ import pytest
 
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
+from lilbee.catalog.download import OfflineDownloadError
 from lilbee.core import file_replace
 from lilbee.core.config import Config, cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -29,6 +30,7 @@ from lilbee.providers.fleet import binary as binary_mod
 from lilbee.providers.fleet import engine_store, first_use, router_install
 from lilbee.providers.fleet.binary import EngineTool, resolve_llama_swap
 from lilbee.providers.fleet.build_use import IN_USE_NAME, BuildHolds
+from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engine_store import (
     PACK_DIR,
     STAGE_PREFIX,
@@ -959,6 +961,45 @@ class TestResolve:
         ) as err:
             resolve_llama_swap()
         assert err.value.kind is ProviderErrorKind.UNKNOWN
+        assert str(err.value).endswith(engine_install_hint())
+        assert "offline" not in str(err.value)
+
+    def test_a_refusal_that_offline_mode_causes_names_it_and_drops_the_install_command(
+        self, release: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+
+        def switched_off(*_a: object, **_k: object) -> Path:
+            raise OfflineDownloadError("Downloads are switched off")
+
+        monkeypatch.setattr(router_install, "download_url", switched_off)
+        with pytest.raises(ProviderError) as err:
+            resolve_llama_swap()
+        packs = engines_root(cfg.models_dir) / PACK_DIR
+        assert str(err.value).endswith(
+            f"The llama-swap router {ROUTER_VERSION} is not installed and cannot be downloaded, "
+            "because offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE and run "
+            "the install again. Or copy llama-swap_test_linux_amd64.tar.gz "
+            f"into {packs} and run the install again."
+        )
+        assert "lilbee engine install" not in str(err.value)
+
+    def test_the_explicit_install_gives_the_same_offline_text(
+        self, release: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+
+        def switched_off(*_a: object, **_k: object) -> Path:
+            raise OfflineDownloadError("Downloads are switched off")
+
+        monkeypatch.setattr(router_install, "download_url", switched_off)
+        with pytest.raises(RouterDownloadError, match=r"because offline mode is on") as err:
+            install_router()
+        assert "Unset HF_HUB_OFFLINE and run the install again. Or copy llama-swap_" in str(
+            err.value
+        )
 
     def test_your_own_llama_server_still_gets_the_path_hint_for_a_missing_router(
         self, release: list[str], tmp_path: Path

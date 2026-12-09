@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from lilbee._generated.engine_archs import ENGINE_LLAMA_CPP_REF
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
+from lilbee.catalog.download import OfflineDownloadError
 from lilbee.cli import app as cli_app
 from lilbee.core.config import Config, cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -28,6 +29,7 @@ from lilbee.providers.fleet.binary import (
     resolve_gguf_parser,
     resolve_llama_server,
 )
+from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
 from lilbee.providers.fleet.engines import LLAMA, proof
 from lilbee.providers.fleet.engines.base import EngineName
@@ -176,8 +178,29 @@ def test_a_failed_download_names_the_pack_to_copy(
         raise OSError("no network")
 
     monkeypatch.setattr(first_use, "fetch_frozen", offline)
-    with pytest.raises(ProviderError, match=r"Copy llama\.cpp-1\.12032\.1-cpu\.whl"):
+    with pytest.raises(ProviderError, match=r"Copy llama\.cpp-1\.12032\.1-cpu\.whl") as caught:
         resolve_llama_server()
+    assert str(caught.value).endswith(engine_install_hint())
+
+
+def test_a_lazy_install_that_offline_mode_refuses_names_it_and_drops_the_install_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publish(monkeypatch, make_pack(tmp_path / "w.whl"))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+
+    def switched_off(*_args: object, **_kwargs: object) -> Path:
+        raise OfflineDownloadError("Downloads are switched off")
+
+    monkeypatch.setattr(first_use, "fetch_frozen", switched_off)
+    with pytest.raises(ProviderError) as caught:
+        resolve_llama_server()
+    text = str(caught.value)
+    assert "because offline mode is on (HF_HUB_OFFLINE is set). Unset HF_HUB_OFFLINE" in text
+    assert "Or copy llama.cpp-1.12032.1-cpu.whl into " in text
+    assert text.endswith("and run the install again.")
+    assert "lilbee engine install" not in text
 
 
 @pytest.mark.parametrize(

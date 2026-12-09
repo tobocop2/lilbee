@@ -9,7 +9,12 @@ import pytest
 from huggingface_hub import constants as hub_constants
 
 from lilbee.catalog import download as dl
-from lilbee.catalog.download import download_url, url_filename
+from lilbee.catalog.download import (
+    OfflineDownloadError,
+    download_url,
+    refused_by_offline_mode,
+    url_filename,
+)
 from tests._release_server import REDIRECT_PATH, release_server
 
 BODY = bytes(range(256)) * 400
@@ -225,9 +230,24 @@ def test_the_hub_offline_switch_ends_the_transfer_with_no_request_and_no_sleep(
     with (
         release_server() as server,
         mock.patch.object(dl.time, "sleep") as slept,
-        pytest.raises(RuntimeError, match="Downloads are switched off"),
+        pytest.raises(OfflineDownloadError, match="Downloads are switched off"),
     ):
         server.files["/f"] = BODY
         download_url(f"{server.url}/f", tmp_path, len(BODY))
     assert server.requests == []
     slept.assert_not_called()
+
+
+def _refusal_from(cause: Exception) -> OSError:
+    refusal = OSError("refused")
+    refusal.__cause__ = cause
+    return refusal
+
+
+def test_a_refusal_raised_from_the_offline_error_reads_as_caused_by_offline_mode() -> None:
+    assert refused_by_offline_mode(_refusal_from(OfflineDownloadError("switched off")))
+
+
+def test_a_refusal_raised_from_another_error_does_not_read_as_caused_by_offline_mode() -> None:
+    assert not refused_by_offline_mode(_refusal_from(RuntimeError("The server cannot give it")))
+    assert not refused_by_offline_mode(OSError("refused"))

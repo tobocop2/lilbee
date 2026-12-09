@@ -56,7 +56,7 @@ from tests._pack_workflow import (
 from tests._published import publish
 from tests._workflow_steps import commands, steps
 
-COMMIT = "13cffc006b82e03e4d89cbb8c7327f0255ae3d18"
+COMMIT = "acb18b1da8df7cbaf76203da4d7a28c0574883e7"
 runner = CliRunner()
 
 
@@ -126,7 +126,7 @@ def test_the_pin_names_the_commit_by_its_first_twelve_digits() -> None:
         "MIT AND Apache-2.0 AND MIT-0 AND Unlicense AND LicenseRef-libgomp-exception"
     ]
     assert _pin_licences_are_permitted(pin)
-    assert choice.pin_lock({**pin, "sha256": "a" * 64}).version == "0+git13cffc006b82"
+    assert choice.pin_lock({**pin, "sha256": "a" * 64}).version == "0+gitacb18b1da8df"
 
 
 def test_the_pin_expects_no_shared_library() -> None:
@@ -855,7 +855,7 @@ def test_the_build_script_strips_exactly_the_first_party_files() -> None:
 _WHEEL_CHECK = _BUILD_SCRIPT.parent / "check_ik_wheel.py"
 _THIRD = "licenses/THIRD-PARTY/ik_llama.cpp/"
 _GRANT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
-_DIST = "lilbee_engine_ik_llama_cpp-0+git13cffc006b82.dist-info/"
+_DIST = "lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df.dist-info/"
 
 
 def _workflow_job(name: str) -> dict[str, Any]:

@@ -37,7 +37,7 @@ from lilbee.cli.app import (
     global_option,
 )
 from lilbee.cli.commands._shared import emit, run_or_fail
-from lilbee.cli.helpers import json_output, print_prefixed
+from lilbee.cli.helpers import json_output, print_error_text, print_prefixed
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.asyncio_loop import run_main
@@ -195,7 +195,7 @@ def show_cmd(
         if cfg.json_mode:
             json_output({"error": str(exc)})
         else:
-            console.print(Text(str(exc), style=theme.ERROR), soft_wrap=True)
+            print_error_text(console, exc)
         raise typer.Exit(1) from None
     if cfg.json_mode:
         json_output(data.model_dump())
@@ -349,7 +349,7 @@ def rm_cmd(
         if cfg.json_mode:
             json_output({"error": str(exc)})
         else:
-            console.print(Text(str(exc), style=theme.ERROR), soft_wrap=True)
+            print_error_text(console, exc)
         raise typer.Exit(1) from None
     if cfg.json_mode:
         json_output(data.model_dump())

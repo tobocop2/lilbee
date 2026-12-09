@@ -33,6 +33,7 @@ from lilbee.crawler import CrawlerBrowserError, bootstrap_chromium, chromium_ins
 from lilbee.providers.base import is_header_safe
 from lilbee.providers.factory import sdk_library
 from lilbee.providers.fleet.placement_spec import PlacementError
+from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.console import styled
@@ -86,7 +87,8 @@ def _download_self_check_model(repo: str, filename: str) -> Path:
                 return dest
             except (OSError, urllib.error.URLError) as exc:
                 last_exc = exc
-                console.print(f"download attempt {attempt + 1} failed: {exc!r}", soft_wrap=True)
+                failure = redact_output(repr(exc))
+                console.print(f"download attempt {attempt + 1} failed: {failure}", soft_wrap=True)
         raise RuntimeError(f"GGUF download failed after 3 attempts: {last_exc!r}")
     except BaseException:
         shutil.rmtree(dest_dir, ignore_errors=True)
@@ -435,7 +437,10 @@ def token(
             json_output({"error": f"Could not read server.json: {exc}"})
         else:
             console.print(
-                Text.assemble(("Error: ", theme.ERROR), f"Could not read server.json: {exc}"),
+                Text.assemble(
+                    ("Error: ", theme.ERROR),
+                    f"Could not read server.json: {redact_output(str(exc))}",
+                ),
                 soft_wrap=True,
             )
         raise SystemExit(1) from None
@@ -528,9 +533,9 @@ def setup_crawler_cmd() -> None:
         run_main(bootstrap_chromium(on_progress=_on_progress))
     except CrawlerBrowserError as exc:
         if cfg.json_mode:
-            typer.echo(json.dumps({"component": "chromium", "error": str(exc)}))
+            typer.echo(json.dumps({"component": "chromium", "error": redact_output(str(exc))}))
         else:
-            typer.secho(f"Install failed: {exc}", fg=typer.colors.RED)
+            typer.secho(f"Install failed: {redact_output(str(exc))}", fg=typer.colors.RED)
         raise typer.Exit(code=1) from exc
 
     if cfg.json_mode:

@@ -90,6 +90,10 @@ d5fc875d08ba7d5671a66123cc3136686c3db469e07fafc84baa3773b376eb42  lilbee_engine_
 # release engine-packs-20261207-ik4-mlx2
 f4b08ab2cbf90f5cd06c98be56e90d0594671de15b0aa4d8ab1a626b3bd97466  lilbee_engine_ik_llama_cpp-0+git13cffc006b82-4.cpu-py3-none-manylinux_2_34_x86_64.whl
 4575ae20ba50b79b738fccd1cc0502afc3b2402e1c2c1042b7087499df8c1d22  lilbee_engine_mlx-0.32.2-2.metal-py3-none-macosx_14_0_arm64.whl
+# release engine-packs-20261208-ik5
+# Each line is the sha256sum of the wheel in the release, built by run 48057314231 of tobocop2/lilbee-engine-packs (the CPU wheel is the one of run 47996821201).
+f54f8067f0f7d62a8c46aec0cc06f2d6e34f49fb74de6a9e012db57931548b3f  lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-4.cpu-py3-none-manylinux_2_34_x86_64.whl
+46eab66cd206a58ecd4b5164a31ce11972cac620de0fe19cfb014499f886dda2  lilbee_engine_ik_llama_cpp-0+gitacb18b1da8df-3.cuda-py3-none-manylinux_2_34_x86_64.whl
 # release engine-packs-20261208-tei
 81a98b2491bcbbb04ea9cb2f92e3d0d5b9f6d89867db5b7d096f0245ee2d90ec  lilbee_engine_tei-1.9.4-2.cuda_sm100-py3-none-manylinux_2_34_x86_64.whl
 fd1758bd4045ab1116e6b440f7c2049c2f299df046994bebe5358e52b12848cd  lilbee_engine_tei-1.9.4-2.cuda_sm120-py3-none-manylinux_2_34_x86_64.whl
