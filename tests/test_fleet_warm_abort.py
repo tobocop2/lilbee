@@ -375,3 +375,21 @@ def test_a_warm_retries_one_gateway_error_and_returns(
     _WARMS[case](client)
 
     assert len(posts) == 2
+
+
+@pytest.mark.parametrize("case", [0, 1], ids=["embed", "rerank-route"])
+def test_a_warm_request_carries_the_client_timeout(case: int) -> None:
+    """The warm request uses the timeout of its client, not the httpx default of 5 s."""
+    seen: list[dict[str, float | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.extensions["timeout"]))
+        return httpx.Response(200, json={})
+
+    client = (_embed_client, _route_rerank_client)[case]("http://gpu0")
+    client._timeout = 42.0
+    client._async_transport = httpx.MockTransport(handler)
+
+    _WARMS[case](client)
+
+    assert seen == [{"connect": 42.0, "read": 42.0, "write": 42.0, "pool": 42.0}]
