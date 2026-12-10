@@ -192,6 +192,8 @@ LOCK_DIR = ".locks"
 _LOCK_TIMEOUT_S = 300.0
 _COPY_CHUNK_BYTES = 1024 * 1024
 STAGE_PREFIX = ".stage-"
+# Short ids keep pack notice paths under the 260-character Windows limit.
+_SCRATCH_ID_CHARS = 8
 # The next step of an in-use refusal, by the command that met it.
 _INSTALL_AGAIN = "install it again"
 _REMOVE_AGAIN = "remove it again"
@@ -698,6 +700,11 @@ def _binary_usable(binary: Path, directory: Path) -> bool:
     return stat.S_ISREG(mode) and (sys.platform == "win32" or bool(mode & stat.S_IXUSR))
 
 
+def scratch_name(prefix: str) -> str:
+    """A folder name of *prefix* and a short random id."""
+    return f"{prefix}{uuid.uuid4().hex[:_SCRATCH_ID_CHARS]}"
+
+
 def _unpack(wheel: Path, stage: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         archive.extractall(stage)
@@ -871,7 +878,7 @@ def discard_build(build: Path, retry: str) -> None:
             delete_tree(build)
             return
         with removing(build):
-            trash = build.with_name(f"{_TRASH_PREFIX}{uuid.uuid4().hex}")
+            trash = build.with_name(scratch_name(_TRASH_PREFIX))
             build.rename(trash)
             delete_tree(trash)
     except BuildInUseError as exc:
@@ -1101,7 +1108,7 @@ class EngineStore:
             if self.complete_build(lock) is not None:
                 return final
             self._refuse_held_replace(lock)
-            stage = final.parent / f"{STAGE_PREFIX}{uuid.uuid4().hex}"
+            stage = final.parent / scratch_name(STAGE_PREFIX)
             final.parent.mkdir(parents=True, exist_ok=True)
             try:
                 _unpack(wheel, stage)
