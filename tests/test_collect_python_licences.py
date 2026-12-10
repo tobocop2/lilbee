@@ -36,6 +36,8 @@ def _run(
     tmp: pathlib.Path,
     *supplied: pathlib.Path,
     mpl: pathlib.Path | None = None,
+    allow: pathlib.Path | None = None,
+    index: pathlib.Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -43,6 +45,8 @@ def _run(
             "-I",
             str(_SCRIPT),
             *(["--mpl", str(mpl)] if mpl else []),
+            *(["--allow-gnu-text", str(allow)] if allow else []),
+            *(["--index", str(index)] if index else []),
             str(site),
             str(tmp / "out"),
             str(tmp / "terms"),
@@ -307,6 +311,105 @@ def test_writes_an_empty_mpl_list_when_no_package_uses_mpl(
     mpl = tmp_path / "mpl.txt"
     assert _run(site, tmp_path, mpl=mpl).returncode == 0
     assert mpl.read_text(encoding="utf-8") == ""
+
+
+def _allow(tmp: pathlib.Path, *lines: str) -> pathlib.Path:
+    path = tmp / "allow.txt"
+    path.write_text("\n".join(["# comment", "", *lines]) + "\n", encoding="utf-8")
+    return path
+
+
+def test_accepts_gnu_text_in_the_file_of_a_listed_package(
+    site: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    _package(site, "numpy", "License-Expression: BSD-3-Clause", licence="BSD" + _GCC_SECTION)
+    allow = _allow(tmp_path, "Numpy  # the GCC runtime exception of its libraries")
+    done = _run(site, tmp_path, allow=allow)
+    assert done.returncode == 0, done.stderr
+    copied = (tmp_path / "out" / "numpy-1.0" / "LICENSE").read_text(encoding="utf-8")
+    assert "GNU GENERAL PUBLIC LICENSE" in copied
+
+
+def test_a_listed_package_does_not_excuse_another_package_with_gnu_text(
+    site: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    _package(site, "numpy", "License-Expression: BSD-3-Clause", licence="BSD" + _GCC_SECTION)
+    _package(site, "other", "License-Expression: MIT", licence="MIT" + _GCC_SECTION)
+    done = _run(site, tmp_path, allow=_allow(tmp_path, "numpy"))
+    assert done.returncode == 1
+    assert "other-1.0: LICENSE holds a GNU licence text" in done.stderr
+    assert "numpy-1.0" not in done.stderr
+
+
+def test_a_listed_package_that_declares_a_gpl_licence_still_stops(
+    site: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    _package(site, "numpy", "License-Expression: GPL-3.0-only", licence="GPL" + _GCC_SECTION)
+    done = _run(site, tmp_path, allow=_allow(tmp_path, "numpy"))
+    assert done.returncode == 1
+    assert "numpy-1.0: GPL-3.0-only is copyleft" in done.stderr
+
+
+def test_the_allow_list_matches_the_normalised_name_not_a_prefix(
+    site: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    _package(site, "numpy_extra", "License-Expression: MIT", licence="MIT" + _GCC_SECTION)
+    done = _run(site, tmp_path, allow=_allow(tmp_path, "numpy"))
+    assert done.returncode == 1
+    assert "numpy_extra-1.0: LICENSE holds a GNU licence text" in done.stderr
+
+
+def test_writes_an_index_of_the_collected_packages(
+    site: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    _package(site, "zeta", "License: MIT")
+    _package(site, "alpha", "License: MIT")
+    index = tmp_path / "NOTICES.txt"
+    assert _run(site, tmp_path, index=index).returncode == 0
+    lines = index.read_text(encoding="utf-8").splitlines()
+    assert lines[1:] == ["alpha-1.0", "zeta-1.0"]
+    assert "bundled in this executable" in lines[0]
+
+
+def test_reads_the_mozilla_classifier_as_mpl(site: pathlib.Path, tmp_path: pathlib.Path) -> None:
+    _package(
+        site,
+        "pathspec",
+        "Classifier: License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)",
+    )
+    mpl = tmp_path / "mpl.txt"
+    assert _run(site, tmp_path, mpl=mpl).returncode == 0
+    assert mpl.read_text(encoding="utf-8").split() == ["pathspec-1.0"]
+
+
+def test_the_executable_supplies_a_file_that_exists_for_each_named_package() -> None:
+    folder = _SCRIPT.parents[2] / "packaging" / "lilbee-executable"
+    lines = [
+        line.split()
+        for line in (folder / "supplied-licences.txt").read_text(encoding="utf-8").splitlines()
+        if line and line[0] != "#"
+    ]
+    assert lines
+    lock = (_SCRIPT.parents[2] / "uv.lock").read_text(encoding="utf-8")
+    for package, path in lines:
+        name, version = package.rsplit("-", 1)
+        assert f'name = "{name.replace("_", "-")}"\nversion = "{version}"\n' in lock
+        assert (folder / path).is_file()
+    allowed = (folder / "gnu-text-allowed.txt").read_text(encoding="utf-8").split()
+    assert {"numpy", "scipy", "pillow"} <= set(allowed)
+
+
+def test_the_executable_names_a_source_archive_for_each_mpl_package_of_the_lock() -> None:
+    folder = _SCRIPT.parents[2] / "packaging" / "lilbee-executable"
+    lock = (_SCRIPT.parents[2] / "uv.lock").read_text(encoding="utf-8")
+    sources = (folder / "SOURCE-MPL-2.0").read_text(encoding="utf-8").splitlines()
+    assert sources
+    for line in sources:
+        url, digest = line.split()
+        archive = url.rsplit("/", 1)[-1].removesuffix(".tar.gz")
+        name, version = archive.rsplit("-", 1)
+        assert f'name = "{name}"\nversion = "{version}"\n' in lock
+        assert f"sha256:{digest}" in lock
 
 
 _TARGET = "aarch64-apple-darwin"

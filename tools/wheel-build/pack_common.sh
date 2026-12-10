@@ -144,6 +144,39 @@ merge_terms() {
     | awk '!seen[$0]++ { printf "%s%s", (n++ ? " AND " : ""), $0 } END { print "" }'
 }
 
+golicenses() {
+  go run "github.com/google/go-licenses/v2@${GO_LICENSES_VERSION}" "$@"
+}
+
+# Fail on a copyleft or unknown licence, save the texts of the modules that the binary links under <out>/THIRD-PARTY/<name>,
+# and add their SPDX names to ${WORK}/names.txt. ${WORK}/names.tmpl is the go-licenses template that prints the names.
+collect_modules() {  # out name folder [extra ignore arguments]
+  local save="$1/THIRD-PARTY/$2" dir="$3"
+  shift 3
+  (
+    cd "${dir}" || return
+    golicenses check . "$@" --disallowed_types=forbidden,restricted,reciprocal,unknown
+    golicenses save . "$@" --save_path "${save}"
+    golicenses report . "$@" --template "${WORK}/names.tmpl" >> "${WORK}/names.txt"
+  )
+}
+
+# Collect the licences of the Go modules that llama-swap and gguf-parser link, and copy the licence of the Go library to
+# <out>/LICENSE-Go. <out> is an absolute path.
+collect_go_licences() {  # out llama-swap-folder gguf-parser-command-folder
+  local out="$1" swap="$2" parser="$3" std pkg goroot ignore=()
+  # go-licenses cannot read the standard library, so every standard package is ignored. The licence of the library is
+  # copied from GOROOT.
+  std="$(go list std | tr -d '\r')"
+  while IFS= read -r pkg; do ignore+=(--ignore "${pkg}"); done <<< "${std}"
+  printf '{{ range . }}{{ .LicenseName }}\n{{ end }}' > "${WORK}/names.tmpl"
+  collect_modules "${out}" llama-swap "${swap}" "${ignore[@]}"
+  # The binary lives in a nested module that has no licence file of its own; the licence file at the repository root covers it.
+  collect_modules "${out}" gguf-parser "${parser}" "${ignore[@]}" --ignore github.com/gpustack/gguf-parser-go/cmd/gguf-parser
+  goroot="$(go env GOROOT | tr -d '\r')"
+  cp "${goroot//\\//}/LICENSE" "${out}/LICENSE-Go"
+}
+
 # Install the pinned build tools into a Python. Each file is a requirements file that lists every tool, and what the
 # tool needs, with one version and its digests. pip refuses a line without a version or a digest, an archive with
 # another digest, and a listed tool that needs one that no file lists. pip does not know which tools the build needs, so

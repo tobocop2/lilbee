@@ -108,6 +108,37 @@ CHILD_MODULE_FLAGS=(
     --include-module=lilbee.providers.fleet.engine_reaper
 )
 
+# Third-party notices. The executable carries the licence text of each distribution that it
+# bundles, in lilbee/third_party, and `lilbee licenses` prints them. The collector reads the
+# dist-info folders of the locked runtime closure plus the packages that the lock does not hold
+# (lilbee, the spaCy model and the engine). It stops the build, under `set -e`, when a package names
+# a GPL-family licence or has no licence file. tools/qa/assert_executable_notices.py checks the built
+# tree against these texts after the build.
+NOTICE_PROJECT=packaging/lilbee-executable
+NOTICE_STAGE=build/notices
+NOTICE_OUT="${NOTICE_STAGE}/third_party"
+# zstandard arrives with nuitka[onefile], outside the lock, and the executable bundles it for urllib3.
+NOTICE_EXTRA=(lilbee en_core_web_sm zstandard)
+if [ ${#LLAMA_SERVER_FLAGS[@]} -gt 0 ]; then
+    NOTICE_EXTRA+=(lilbee-engine-llama-cpp)
+fi
+mkdir -p build
+# purelib, not getsitepackages()[0]: on Windows the first entry is the prefix. tr drops the CR.
+NOTICE_SITE=$(uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('purelib'))" | tr -d '\r')
+uv export --locked --extra release --no-dev --no-emit-project --no-hashes --no-annotate \
+    >build/notice-requirements.txt
+uv run --no-sync python tools/wheel-build/stage_notice_closure.py \
+    build/notice-requirements.txt "$NOTICE_SITE" "$NOTICE_STAGE" "${NOTICE_EXTRA[@]}"
+mkdir -p "$NOTICE_OUT"
+uv run --no-sync python -I tools/wheel-build/collect_python_licences.py \
+    --mpl "$NOTICE_STAGE/mpl.txt" \
+    --allow-gnu-text "$NOTICE_PROJECT/gnu-text-allowed.txt" \
+    --index "$NOTICE_OUT/NOTICES.txt" \
+    "$NOTICE_STAGE/lib/site-packages" "$NOTICE_OUT" "$NOTICE_STAGE/terms.txt" \
+    "$NOTICE_PROJECT/supplied-licences.txt"
+uv run --no-sync python -I tools/wheel-build/mpl_pypi_notice.py \
+    "$NOTICE_STAGE/mpl.txt" "$NOTICE_PROJECT/SOURCE-MPL-2.0" "$NOTICE_OUT/SOURCE-MPL-2.0"
+
 # One cache directory per build: two builds of one version sharing {VERSION}
 # rewrite each other's files, which fails on Windows while the other build runs.
 ONEFILE_BUILD_KEY=${ASSET_NAME#lilbee-}
@@ -173,6 +204,7 @@ uv run --no-sync python -m nuitka \
     --include-data-files=src/lilbee/cli/launchers/probes/hermes_probe.py=lilbee/cli/launchers/probes/hermes_probe.py \
     --include-data-dir=plugins/lilbee/skills/lilbee-mcp=lilbee/skills/lilbee_mcp \
     --include-data-dir=packages/lilbee/plugin=lilbee/agent_plugin \
+    --include-data-dir="$NOTICE_OUT"=lilbee/third_party \
     "${CHILD_MODULE_FLAGS[@]}" \
     "${MYPYC_FLAGS[@]}" \
     "${LLAMA_SERVER_FLAGS[@]}" \
