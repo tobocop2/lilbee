@@ -19,18 +19,32 @@ from lilbee.server.chat_dispatch.canonical import (
     MessageStop,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
 )
 from lilbee.server.handlers import rag as _rag
 
 
-def _events_from(texts: list[str]) -> list[CanonicalStreamEvent]:
-    return [
-        MessageStart(id="msg_test", model=cfg.chat_model),
-        ContentBlockStart(index=0, block=TextBlock(text="")),
-        *(ContentBlockDelta(index=0, delta=TextDelta(text=t)) for t in texts),
-        ContentBlockStop(index=0),
+def _events_from(
+    answers: list[str], thoughts: list[str] | None = None
+) -> list[CanonicalStreamEvent]:
+    """A canonical stream: an optional thinking block, then one text block."""
+    events: list[CanonicalStreamEvent] = [MessageStart(id="msg_test", model=cfg.chat_model)]
+    index = 0
+    if thoughts:
+        events += [
+            ContentBlockStart(index=index, block=ThinkingBlock(thinking="")),
+            *(ContentBlockDelta(index=index, delta=ThinkingDelta(text=t)) for t in thoughts),
+            ContentBlockStop(index=index),
+        ]
+        index += 1
+    events += [
+        ContentBlockStart(index=index, block=TextBlock(text="")),
+        *(ContentBlockDelta(index=index, delta=TextDelta(text=t)) for t in answers),
+        ContentBlockStop(index=index),
         MessageStop(),
     ]
+    return events
 
 
 def _async_stream(events: list[CanonicalStreamEvent]) -> AsyncIterator[CanonicalStreamEvent]:
@@ -72,7 +86,7 @@ def _parse(events: list[str]) -> list[tuple[str, str]]:
 
 
 class TestChatStreamReasoningSplit:
-    """`/api/chat/stream` must split `<think>` blocks into `event: reasoning` frames."""
+    """`/api/chat/stream` sends thinking blocks as `event: reasoning` frames."""
 
     async def test_think_block_emits_reasoning_event_and_token_event(
         self, mock_svc, monkeypatch
@@ -83,7 +97,7 @@ class TestChatStreamReasoningSplit:
         cfg.show_reasoning = True
 
         def _stream(_req: CanonicalChatRequest):
-            return _async_stream(_events_from(["<think>foo</think>", "bar"]))
+            return _async_stream(_events_from(["bar"], ["foo"]))
 
         monkeypatch.setattr(_rag, "dispatch_chat_stream", _stream)
         try:
@@ -96,7 +110,7 @@ class TestChatStreamReasoningSplit:
         token_data = [d for name, d in parsed if name == "token"]
         assert any("foo" in d for d in reasoning_data), parsed
         assert any("bar" in d for d in token_data), parsed
-        # Raw <think> tags must never leak to clients.
+        # No think tags are rebuilt for clients.
         assert not any("<think>" in d for _, d in parsed)
         assert not any("</think>" in d for _, d in parsed)
 
@@ -107,7 +121,7 @@ class TestChatStreamReasoningSplit:
         cfg.show_reasoning = False
 
         def _stream(_req: CanonicalChatRequest):
-            return _async_stream(_events_from(["<think>foo</think>", "bar"]))
+            return _async_stream(_events_from(["bar"], ["foo"]))
 
         monkeypatch.setattr(_rag, "dispatch_chat_stream", _stream)
         try:
@@ -120,7 +134,6 @@ class TestChatStreamReasoningSplit:
         token_data = [d for name, d in parsed if name == "token"]
         assert not any("foo" in d for d in reasoning_data)
         assert any("bar" in d for d in token_data)
-        # show_reasoning=False still strips tags entirely; clients never see them.
         assert not any("<think>" in d for _, d in parsed)
         assert not any("foo" in d for _, d in parsed)
 
@@ -129,20 +142,20 @@ class TestChatStreamReasoningCap:
     """The reasoning cap must re-issue the request when reasoning blows past the limit."""
 
     async def test_cap_fires_emits_notice_then_continuation(self, mock_svc, monkeypatch) -> None:
-        """Long `<think>` triggers CapNotice + a second dispatch call for the answer."""
+        """A long thinking block triggers CapNotice + a second dispatch call for the answer."""
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
         snapshot_cap = cfg.max_reasoning_chars
         snapshot_show = cfg.show_reasoning
         cfg.max_reasoning_chars = 64
         cfg.show_reasoning = True
 
-        long_reasoning = "<think>" + ("x" * 200) + "</think>never reached"
+        long_reasoning = "x" * 200
         call_count = {"n": 0}
 
         def _stream(_req: CanonicalChatRequest):
             call_count["n"] += 1
             if call_count["n"] == 1:
-                return _async_stream(_events_from([long_reasoning]))
+                return _async_stream(_events_from(["never reached"], [long_reasoning]))
             return _async_stream(_events_from(["final ", "answer."]))
 
         monkeypatch.setattr(_rag, "dispatch_chat_stream", _stream)
@@ -161,16 +174,15 @@ class TestChatStreamReasoningCap:
         assert any("answer." in d for d in token_data)
         assert call_count["n"] == 2
 
-    async def test_partial_tag_at_eof_flushes_buffered_text(self, mock_svc, monkeypatch) -> None:
-        """A stream that ends mid-``<thi`` flushes the buffered text to the client."""
+    async def test_answer_text_ending_in_a_partial_tag_reaches_the_client(
+        self, mock_svc, monkeypatch
+    ) -> None:
+        """Answer text is not parsed here: ``<thi`` is plain text, sent as it came."""
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
         snapshot_show = cfg.show_reasoning
         cfg.show_reasoning = True
 
         def _stream(_req: CanonicalChatRequest):
-            # ``<thi`` is a possible-partial open tag; the parser holds it in
-            # its buffer until either the rest of the tag arrives or the
-            # stream ends, at which point ``flush()`` returns it as plain text.
             return _async_stream(_events_from(["hello <thi"]))
 
         monkeypatch.setattr(_rag, "dispatch_chat_stream", _stream)
@@ -203,13 +215,13 @@ class TestChatStreamReasoningCap:
                     raise StopAsyncIteration
                 return self._events.pop(0)
 
-        long_reasoning = "<think>" + ("x" * 200) + "</think>"
+        long_reasoning = "x" * 200
         call_count = {"n": 0}
 
         def _stream(_req: CanonicalChatRequest):
             call_count["n"] += 1
             if call_count["n"] == 1:
-                return _NoCloseStream(_events_from([long_reasoning]))
+                return _NoCloseStream(_events_from([], [long_reasoning]))
             return _async_stream(_events_from(["done"]))
 
         monkeypatch.setattr(_rag, "dispatch_chat_stream", _stream)
@@ -236,7 +248,7 @@ class TestChatStreamReasoningCap:
 
         def _stream(_req: CanonicalChatRequest):
             call_count["n"] += 1
-            return _async_stream(_events_from(["<think>brief</think>", "answer"]))
+            return _async_stream(_events_from(["answer"], ["brief"]))
 
         monkeypatch.setattr(_rag, "dispatch_chat_stream", _stream)
         try:
@@ -277,3 +289,43 @@ def _installed_manifest(ref: str):
     m.ref = ref
     m.task = "chat"
     return m
+
+
+class TestChatStreamStopsAtTheCap:
+    async def test_nothing_the_first_stream_sends_after_the_cap_reaches_the_client(
+        self, mock_svc, monkeypatch
+    ) -> None:
+        """The cap fires on the first thinking delta over it: later deltas and the answer drop."""
+        import json
+
+        mock_svc.searcher.build_rag_context.return_value = _rag_return()
+        monkeypatch.setattr(cfg, "max_reasoning_chars", 64)
+        monkeypatch.setattr(cfg, "show_reasoning", True)
+        first = {"sent": 0, "closed": False}
+        calls = {"n": 0}
+
+        def _stream(_req: CanonicalChatRequest):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                return _async_stream(_events_from(["final answer."]))
+
+            async def _gen():
+                try:
+                    for event in _events_from(["never reached"], ["x" * 200, "after the cap"]):
+                        first["sent"] += 1
+                        yield event
+                finally:
+                    first["closed"] = True
+
+            return _gen()
+
+        monkeypatch.setattr(_rag, "dispatch_chat_stream", _stream)
+        frames = [e async for e in _rag.chat_stream("q", [])]
+
+        tokens = {
+            name: [json.loads(d)["token"] for n, d in _parse(frames) if n == name]
+            for name in ("reasoning", "token")
+        }
+        assert tokens["reasoning"] == ["x" * 200, CAP_NOTICE_TEMPLATE.format(chars=64)]
+        assert tokens["token"] == ["final answer."]
+        assert first == {"sent": 3, "closed": True}
