@@ -6,7 +6,16 @@ import json
 
 import pytest
 
-from lilbee.providers.fleet.redact import REDACTED, SHAPES, redact_output
+from lilbee.providers.fleet.redact import (
+    REDACTED,
+    SHAPES,
+    KeyPart,
+    closes_private_key,
+    ends_inside_private_key,
+    next_key_part,
+    private_key_tail,
+    redact_output,
+)
 
 _HEX40 = "0123456789abcdef0123456789abcdef01234567"
 
@@ -228,3 +237,72 @@ _SHAMPLES = [
 def test_a_query_sample_is_hidden_with_its_shape(name: str, text: str, secret: str) -> None:
     assert name in {shape.name for shape in SHAPES}
     assert secret not in redact_output(text)
+
+
+_BEGIN = "-----BEGIN PRIVATE KEY-----\n"
+_END = "-----END PRIVATE KEY-----\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "closes"),
+    [
+        ("-----END PRIVATE KEY-----\n", True),
+        ("-----end rsa private key-----", True),
+        ("abc\n", False),
+    ],
+)
+def test_a_line_closes_a_private_key_only_when_it_holds_the_end_marker(
+    line: str, closes: bool
+) -> None:
+    assert closes_private_key(line) is closes
+
+
+@pytest.mark.parametrize(
+    ("text", "open_"),
+    [
+        ("plain text\n", False),
+        (f"{_BEGIN}abc\n", True),
+        (f"{_BEGIN}abc\n{_END}", False),
+        (f"{_BEGIN}abc\n{_END}{_BEGIN}", True),
+    ],
+)
+def test_a_text_ends_inside_a_private_key_only_when_the_block_is_open(
+    text: str, open_: bool
+) -> None:
+    assert ends_inside_private_key(text) is open_
+
+
+@pytest.mark.parametrize(
+    ("line", "tail"),
+    [
+        ("-----END PRIVATE KEY----- done", " done"),
+        ("-----END RSA PRIVATE KEY-----", ""),
+        ("no marker here", ""),
+    ],
+)
+def test_the_text_after_a_private_key_end_marker_is_the_tail_of_the_line(
+    line: str, tail: str
+) -> None:
+    assert private_key_tail(line) == tail
+
+
+@pytest.mark.parametrize(
+    ("line", "part", "after"),
+    [
+        ("Proc-Type: 4,ENCRYPTED", KeyPart.OPEN, KeyPart.HEADERS),
+        ("  dek-info: AES-128-CBC,0123", KeyPart.HEADERS, KeyPart.HEADERS),
+        ("Proc-Type: 4,ENCRYPTED", KeyPart.BODY, None),
+        ("", KeyPart.HEADERS, KeyPart.BODY),
+        ("  \r", KeyPart.HEADERS, KeyPart.BODY),
+        ("", KeyPart.OPEN, None),
+        ("", KeyPart.BODY, None),
+        ("QUJDREVG+/==", KeyPart.OPEN, KeyPart.BODY),
+        (" QUJD \r", KeyPart.BODY, KeyPart.BODY),
+        ("request 5 finished", KeyPart.BODY, None),
+        ("Traceback (most recent call last):", KeyPart.OPEN, None),
+    ],
+)
+def test_a_line_inside_a_private_key_moves_the_part_or_ends_the_key(
+    line: str, part: KeyPart, after: KeyPart | None
+) -> None:
+    assert next_key_part(line, part) is after

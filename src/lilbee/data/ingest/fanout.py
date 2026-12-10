@@ -492,10 +492,12 @@ def run_shard(
     """
     from lilbee.app.ingest import SYNC_REFUSALS
     from lilbee.app.services import build_services, services_scope
+    from lilbee.cli.log_redaction import install_redacting_stderr
     from lilbee.core.config.context import config_scope
     from lilbee.data.ingest.pipeline import sync
     from lilbee.providers.fleet.child_guard import bind_lifetime_to_parent
 
+    install_redacting_stderr()
     bind_lifetime_to_parent(options.parent_pid)
     _pin_shard(spec)
     index = spec.shard.index

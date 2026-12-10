@@ -270,7 +270,11 @@ def _record_factory_stays_in_the_test():
     factory = logging.getLogRecordFactory()
     hooks = (sys.excepthook, threading.excepthook, sys.unraisablehook)
     installed = log_redaction._printers.installed
+    handle_error = logging.Handler.handleError
+    format_warning = warnings.formatwarning
     yield
+    logging.Handler.handleError = handle_error
+    warnings.formatwarning = format_warning
     logging.setLogRecordFactory(factory)
     sys.excepthook, threading.excepthook, sys.unraisablehook = hooks
     log_redaction._printers.installed = installed
