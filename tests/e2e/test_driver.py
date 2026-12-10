@@ -869,3 +869,36 @@ def test_a_frozen_build_names_its_head_in_the_environment(
         head_ref(frozen)
     monkeypatch.setenv("LILBEE_E2E_HEAD", "def")
     assert head_ref(frozen) == "def"
+
+
+@posix_only
+def test_the_server_starts_in_the_data_folder_so_a_relative_data_dir_lands_there(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    probe = tmp_path / "probe"
+    probe.write_text('#!/bin/sh\npwd > "$LILBEE_DATA/cwd.txt"\nexit 3\n', encoding="utf-8")
+    probe.chmod(0o755)
+    server = Server(Install(Target.SOURCE, probe), data, {}, tmp_path / "probe.log")
+    with pytest.raises(StepFailure, match="the server exited with rc 3"):
+        server.start(_free_port(), 30)
+    assert Path((data / "cwd.txt").read_text(encoding="utf-8").strip()).resolve() == data.resolve()
+
+
+@needs_tmux
+def test_the_pane_starts_in_the_data_folder_so_a_relative_data_dir_lands_there(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    printer = tmp_path / "print-cwd"
+    printer.write_text("#!/bin/sh\necho CWD=$(pwd -P)\nexec cat\n", encoding="utf-8")
+    printer.chmod(0o755)
+    tui = Tui(Install(Target.SOURCE, printer), data, {}, name="cwd")
+    try:
+        tui.start((300, 60))
+        screen = tui.wait_for(f"CWD={data.resolve()}", 10)
+    finally:
+        tui.quit()
+    assert f"CWD={data.resolve()}" in screen

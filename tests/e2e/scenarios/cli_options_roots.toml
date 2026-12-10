@@ -1,0 +1,1143 @@
+# Frame 2, the --data-dir and --global options of every command. The run folder holds a saved chat, a
+# stored top_k and a preset; the other root (a new folder, or the global folder moved into the run
+# folder) holds none of it, so each command shows the state of that root.
+
+[[scenario]]
+id = "cli-options:data-dir"
+title = "Every command reads the folder that --data-dir names, not the folder of the run"
+frame = 2
+covers = [
+  "cli-opt:add:--data-dir",
+  "cli-opt:agent-config claude:--data-dir",
+  "cli-opt:agent-config hermes:--data-dir",
+  "cli-opt:agent-config litellm:--data-dir",
+  "cli-opt:agent-config opencode:--data-dir",
+  "cli-opt:analyze:--data-dir",
+  "cli-opt:ask:--data-dir",
+  "cli-opt:chunks:--data-dir",
+  "cli-opt:export:--data-dir",
+  "cli-opt:import:--data-dir",
+  "cli-opt:index:--data-dir",
+  "cli-opt:mcp:--data-dir",
+  "cli-opt:memory add:--data-dir",
+  "cli-opt:memory list:--data-dir",
+  "cli-opt:memory recall:--data-dir",
+  "cli-opt:memory remove:--data-dir",
+  "cli-opt:model browse:--data-dir",
+  "cli-opt:model list:--data-dir",
+  "cli-opt:model rm:--data-dir",
+  "cli-opt:model rm:--yes",
+  "cli-opt:model show:--data-dir",
+  "cli-opt:model use:--data-dir",
+  "cli-opt:placement clear:--data-dir",
+  "cli-opt:placement preview:--data-dir",
+  "cli-opt:placement set:--data-dir",
+  "cli-opt:placement set:--spec",
+  "cli-opt:placement show:--data-dir",
+  "cli-opt:preset add:--data-dir",
+  "cli-opt:preset add:--roles",
+  "cli-opt:preset edit:--data-dir",
+  "cli-opt:preset edit:--url",
+  "cli-opt:preset list:--data-dir",
+  "cli-opt:preset remove:--data-dir",
+  "cli-opt:preset remove:--yes",
+  "cli-opt:profile apply:--data-dir",
+  "cli-opt:profile delete:--data-dir",
+  "cli-opt:profile diff:--data-dir",
+  "cli-opt:profile discard:--data-dir",
+  "cli-opt:profile duplicate:--data-dir",
+  "cli-opt:profile export:--data-dir",
+  "cli-opt:profile import:--data-dir",
+  "cli-opt:profile import:--overwrite",
+  "cli-opt:profile list:--data-dir",
+  "cli-opt:profile new:--data-dir",
+  "cli-opt:profile rename:--data-dir",
+  "cli-opt:profile save:--data-dir",
+  "cli-opt:profile show:--data-dir",
+  "cli-opt:profile update:--data-dir",
+  "cli-opt:profile validate:--data-dir",
+  "cli-opt:rebuild:--data-dir",
+  "cli-opt:remove:--data-dir",
+  "cli-opt:reset:--data-dir",
+  "cli-opt:reset:--yes",
+  "cli-opt:search:--data-dir",
+  "cli-opt:serve:--port",
+  "cli-opt:sessions delete:--data-dir",
+  "cli-opt:sessions delete:--yes",
+  "cli-opt:sessions export:--data-dir",
+  "cli-opt:sessions export:--output",
+  "cli-opt:sessions fork:--data-dir",
+  "cli-opt:sessions fork:--messages",
+  "cli-opt:sessions list:--data-dir",
+  "cli-opt:sessions rename:--data-dir",
+  "cli-opt:sessions show:--data-dir",
+  "cli-opt:settings get:--data-dir",
+  "cli-opt:settings list:--data-dir",
+  "cli-opt:settings set:--data-dir",
+  "cli-opt:settings unset:--data-dir",
+  "cli-opt:status:--data-dir",
+  "cli-opt:sync:--data-dir",
+  "cli-opt:token:--data-dir",
+  "cli-opt:topics:--data-dir",
+  "cli-opt:use-embedder:--data-dir",
+  "cli-opt:wiki build:--data-dir",
+  "cli-opt:wiki citations:--data-dir",
+  "cli-opt:wiki drafts accept:--data-dir",
+  "cli-opt:wiki drafts diff:--data-dir",
+  "cli-opt:wiki drafts list:--data-dir",
+  "cli-opt:wiki drafts reject:--data-dir",
+  "cli-opt:wiki generate:--data-dir",
+  "cli-opt:wiki index:--data-dir",
+  "cli-opt:wiki lint:--data-dir",
+  "cli-opt:wiki list:--data-dir",
+  "cli-opt:wiki prune:--data-dir",
+  "cli-opt:wiki read:--data-dir",
+  "cli-opt:wiki status:--data-dir",
+  "cli-opt:wiki synthesize:--data-dir",
+  "cli-opt:wiki update:--data-dir",
+  "cli-opt:wiki wipe:--data-dir",
+  "cli-opt:wiki wipe:--yes",
+]
+
+[scenario.setup]
+data = "fixture:saved-chat"
+config = { top_k = 7, wiki = true, memory_enabled = true }
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 7", "source: user"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { id = "c0ffee00c0ffee00c0ffee00c0ffee00" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "add", "main-box", "http://127.0.0.1:9/v1", "--roles", "chat"]
+expect = { stdout_contains = ["Added server preset 'main-box'."] }
+
+[[scenario.steps]]
+kind = "serve"
+port = 18441
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "token"]
+json = true
+expect = { json = [{ path = "token", op = "filled" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "claude"]
+expect = { stdout_contains = ["mcpServers", "http://127.0.0.1:18441/mcp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["token", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No running server found"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "claude", "--data-dir", "alt"]
+expect = { rc = 1, stderr_contains = ["ocr = 'bogus'", "Start `lilbee serve"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "hermes", "--data-dir", "alt"]
+expect = { rc = 1, stderr_contains = ["ocr = 'bogus'", "Start `lilbee serve"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "litellm", "--data-dir", "alt"]
+expect = { rc = 1, stderr_contains = ["ocr = 'bogus'", "Start `lilbee serve"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "opencode", "--data-dir", "alt"]
+expect = { rc = 1, stderr_contains = ["ocr = 'bogus'", "Start `lilbee serve"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["top_k = 12", "source: built in"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "settings", "list", "--data-dir", "alt"]
+json = true
+expect = { stderr_contains = ["ocr = 'bogus'"], json = [{ path = "settings", op = "includes", value = { key = "top_k", value = 12 } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "top_k", "3", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Set top_k to 3."], files = [{ path = "alt/config.toml", contains = ["top_k = 3"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "unset", "top_k", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["top_k = 12 (built in)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 7", "source: user"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "status", "--data-dir", "alt"]
+json = true
+expect = { stderr_contains = ["ocr = 'bogus'"], json = [{ path = "config.documents_dir", op = "contains", value = "alt" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "list", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No saved sessions."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "show", "c0ffee", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "rename", "c0ffee", "Other", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "fork", "c0ffee", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "export", "c0ffee", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "delete", "c0ffee", "--yes", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { id = "c0ffee00c0ffee00c0ffee00c0ffee00" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "list", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No server presets."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "add", "other", "http://127.0.0.1:9/v1", "--roles", "chat", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Added server preset 'other'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "list", "--data-dir", "alt"]
+json = true
+expect = { stderr_contains = ["ocr = 'bogus'"], json = [{ path = "presets", op = "includes", value = { name = "other" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "edit", "other", "--url", "http://127.0.0.1:8/v1", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Updated server preset 'other'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "remove", "other", "--yes", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Removed server preset 'other'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "list"]
+json = true
+expect = { json = [{ path = "presets", op = "includes", value = { name = "main-box" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "list", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Memory is off."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "add", "The ferry captain is called Ada.", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Memory is off."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "recall", "ferry", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Memory is off."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "remove", "abc", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Memory is off."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "memory_enabled"]
+expect = { stdout_contains = ["memory_enabled = true", "source: user"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "status", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Wiki: disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "list", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No wiki pages found."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "lint", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No issues found."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "read", "nothing", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["wiki page not found: nothing"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "list", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No drafts pending review."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "diff", "nothing", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["draft not found: nothing"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "accept", "nothing", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "reject", "nothing", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "build", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "index", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "prune", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "update", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "synthesize", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "generate", "greywick", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "citations", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Pass either a wiki page path or --source"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "wipe", "--yes", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Removed 0 pages"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No models installed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "show", "nothing", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["model not found: nothing"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "nothing", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Model 'nothing' is not available."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "rm", "nothing", "--yes", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Not found: nothing"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "browse", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["model browse requires a terminal."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "nothing", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Model 'nothing' not recognized."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "show", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "clear", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "preview", "--spec", "{}", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "set", "--spec", "{}", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "nothing.md", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Path not found: nothing.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["analyze", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Read 0 of 0 documents."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "What rings twice at low tide?", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No chat model is installed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["chunks", "nothing.md", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Source not found: nothing.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["export", "kb.jsonl", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Nothing to export"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["import", "kb.jsonl", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Dataset not found: kb.jsonl"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["index", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Full-text index built"], files = [{ path = "alt/data/lancedb/.lock", contains = [""] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["rebuild", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Ingest needs an embedding model."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["remove", "nothing.md", "--yes", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Not found: nothing.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["search", "ferry", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No embedding model is configured."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Added: 0", "Updated: 0"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["topics", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No documents indexed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["mcp", "--data-dir", "alt"]
+stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2024-11-05\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"e2e\", \"version\": \"0\"}}}\n"
+timeout = 120
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["serverInfo"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "list", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Default", "builtin"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "show", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Profile: Default"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "apply", "Default", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Applied Default."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "diff", "Default", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Applying Default:"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "discard", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["You have no values of profile settings to remove."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "new", "e2e-fresh", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Wrote e2e-fresh"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "duplicate", "e2e-fresh", "e2e-copy", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Wrote e2e-copy"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "rename", "e2e-copy", "e2e-moved", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Renamed to e2e-moved"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "export", "e2e-fresh", "fresh.toml", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Exported e2e-fresh: fresh.toml"], files = [{ path = "fresh.toml", contains = ["e2e-fresh"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "validate", "fresh.toml", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["e2e-fresh is a valid profile."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "import", "fresh.toml", "--overwrite", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Imported e2e-fresh"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "save", "e2e-saved", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Saved e2e-saved"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "update", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Updated e2e-saved"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "delete", "e2e-saved", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Deleted e2e-saved"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["reset", "--yes", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Reset complete"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "export", "c0ffee", "--output", "chat.md"]
+expect = { stdout_contains = ["Exported to"], files = [{ path = "chat.md", contains = ["lighthouse"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "fork", "c0ffee", "--messages", "5"]
+expect = { rc = 1, stdout_contains = ["choose a count from 0 to 2."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "fork", "c0ffee", "--messages", "1"]
+json = true
+expect = { json = [{ path = "meta.id", op = "filled" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { message_count = 1 } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "delete", "c0ffee", "--yes"]
+expect = { stdout_contains = ["Deleted c0ffee00"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "list"]
+expect = { stdout_not_contains = ["Lighthouse keeper"] }
+
+[[scenario]]
+id = "cli-options:global"
+title = "Every command reads the global folder when --global is given"
+frame = 2
+host = "linux-cpu"
+covers = [
+  "cli-opt:add:--global",
+  "cli-opt:agent-config claude:--global",
+  "cli-opt:agent-config hermes:--global",
+  "cli-opt:agent-config litellm:--global",
+  "cli-opt:agent-config opencode:--global",
+  "cli-opt:analyze:--global",
+  "cli-opt:ask:--global",
+  "cli-opt:chunks:--global",
+  "cli-opt:export:--global",
+  "cli-opt:import:--global",
+  "cli-opt:index:--global",
+  "cli-opt:mcp:--global",
+  "cli-opt:memory add:--global",
+  "cli-opt:memory list:--global",
+  "cli-opt:memory recall:--global",
+  "cli-opt:memory remove:--global",
+  "cli-opt:model browse:--global",
+  "cli-opt:model list:--global",
+  "cli-opt:model rm:--global",
+  "cli-opt:model rm:--yes",
+  "cli-opt:model show:--global",
+  "cli-opt:model use:--global",
+  "cli-opt:placement clear:--global",
+  "cli-opt:placement preview:--global",
+  "cli-opt:placement set:--global",
+  "cli-opt:placement set:--spec",
+  "cli-opt:placement show:--global",
+  "cli-opt:preset add:--global",
+  "cli-opt:preset add:--roles",
+  "cli-opt:preset edit:--global",
+  "cli-opt:preset edit:--url",
+  "cli-opt:preset list:--global",
+  "cli-opt:preset remove:--global",
+  "cli-opt:preset remove:--yes",
+  "cli-opt:profile apply:--global",
+  "cli-opt:profile delete:--global",
+  "cli-opt:profile diff:--global",
+  "cli-opt:profile discard:--global",
+  "cli-opt:profile duplicate:--global",
+  "cli-opt:profile export:--global",
+  "cli-opt:profile import:--global",
+  "cli-opt:profile import:--overwrite",
+  "cli-opt:profile list:--global",
+  "cli-opt:profile new:--global",
+  "cli-opt:profile rename:--global",
+  "cli-opt:profile save:--global",
+  "cli-opt:profile show:--global",
+  "cli-opt:profile update:--global",
+  "cli-opt:profile validate:--global",
+  "cli-opt:rebuild:--global",
+  "cli-opt:remove:--global",
+  "cli-opt:reset:--global",
+  "cli-opt:reset:--yes",
+  "cli-opt:search:--global",
+  "cli-opt:serve:--port",
+  "cli-opt:sessions delete:--global",
+  "cli-opt:sessions delete:--yes",
+  "cli-opt:sessions export:--global",
+  "cli-opt:sessions fork:--global",
+  "cli-opt:sessions list:--global",
+  "cli-opt:sessions rename:--global",
+  "cli-opt:sessions show:--global",
+  "cli-opt:settings get:--global",
+  "cli-opt:settings list:--global",
+  "cli-opt:settings set:--global",
+  "cli-opt:settings unset:--global",
+  "cli-opt:sync:--global",
+  "cli-opt:token:--global",
+  "cli-opt:topics:--global",
+  "cli-opt:use-embedder:--global",
+  "cli-opt:wiki build:--global",
+  "cli-opt:wiki citations:--global",
+  "cli-opt:wiki drafts accept:--global",
+  "cli-opt:wiki drafts diff:--global",
+  "cli-opt:wiki drafts list:--global",
+  "cli-opt:wiki drafts reject:--global",
+  "cli-opt:wiki generate:--global",
+  "cli-opt:wiki index:--global",
+  "cli-opt:wiki lint:--global",
+  "cli-opt:wiki list:--global",
+  "cli-opt:wiki prune:--global",
+  "cli-opt:wiki read:--global",
+  "cli-opt:wiki status:--global",
+  "cli-opt:wiki synthesize:--global",
+  "cli-opt:wiki update:--global",
+  "cli-opt:wiki wipe:--global",
+  "cli-opt:wiki wipe:--yes",
+]
+
+[scenario.setup]
+data = "fixture:saved-chat"
+config = { top_k = 7, wiki = true, memory_enabled = true }
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 7", "source: user"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { id = "c0ffee00c0ffee00c0ffee00c0ffee00" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "add", "main-box", "http://127.0.0.1:9/v1", "--roles", "chat"]
+expect = { stdout_contains = ["Added server preset 'main-box'."] }
+
+[[scenario.steps]]
+kind = "serve"
+port = 18442
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "token"]
+json = true
+expect = { json = [{ path = "token", op = "filled" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "claude"]
+expect = { stdout_contains = ["mcpServers", "http://127.0.0.1:18442/mcp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["token", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No running server found"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "claude", "--global"]
+expect = { rc = 1, stderr_contains = ["ocr = 'bogus'", "Start `lilbee serve"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "hermes", "--global"]
+expect = { rc = 1, stderr_contains = ["ocr = 'bogus'", "Start `lilbee serve"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "litellm", "--global"]
+expect = { rc = 1, stderr_contains = ["ocr = 'bogus'", "Start `lilbee serve"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["agent-config", "opencode", "--global"]
+expect = { rc = 1, stderr_contains = ["ocr = 'bogus'", "Start `lilbee serve"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["top_k = 12", "source: built in"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "settings", "list", "--global"]
+json = true
+expect = { stderr_contains = ["ocr = 'bogus'"], json = [{ path = "settings", op = "includes", value = { key = "top_k", value = 12 } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "top_k", "3", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Set top_k to 3."], files = [{ path = "xdg/lilbee/config.toml", contains = ["top_k = 3"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "unset", "top_k", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["top_k = 12 (built in)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "top_k"]
+expect = { stdout_contains = ["top_k = 7", "source: user"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "status", "--global"]
+json = true
+expect = { stderr_contains = ["ocr = 'bogus'"], json = [{ path = "config.documents_dir", op = "contains", value = "xdg/lilbee" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "list", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No saved sessions."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "show", "c0ffee", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "rename", "c0ffee", "Other", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "fork", "c0ffee", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "export", "c0ffee", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sessions", "delete", "c0ffee", "--yes", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No session matching 'c0ffee'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "sessions", "list"]
+json = true
+expect = { json = [{ path = "sessions", op = "includes", value = { id = "c0ffee00c0ffee00c0ffee00c0ffee00" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "list", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No server presets."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "add", "other", "http://127.0.0.1:9/v1", "--roles", "chat", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Added server preset 'other'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "list", "--global"]
+json = true
+expect = { stderr_contains = ["ocr = 'bogus'"], json = [{ path = "presets", op = "includes", value = { name = "other" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "edit", "other", "--url", "http://127.0.0.1:8/v1", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Updated server preset 'other'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["preset", "remove", "other", "--yes", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Removed server preset 'other'."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "preset", "list"]
+json = true
+expect = { json = [{ path = "presets", op = "includes", value = { name = "main-box" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "list", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Memory is off."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "add", "The ferry captain is called Ada.", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Memory is off."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "recall", "ferry", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Memory is off."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["memory", "remove", "abc", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Memory is off."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "get", "memory_enabled"]
+expect = { stdout_contains = ["memory_enabled = true", "source: user"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "status", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Wiki: disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "list", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No wiki pages found."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "lint", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No issues found."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "read", "nothing", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["wiki page not found: nothing"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "list", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No drafts pending review."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "diff", "nothing", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["draft not found: nothing"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "accept", "nothing", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "drafts", "reject", "nothing", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "build", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "index", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "prune", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "update", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "synthesize", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "generate", "greywick", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Wiki is disabled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "citations", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Pass either a wiki page path or --source"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "wipe", "--yes", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Removed 0 pages"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["No models installed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "show", "nothing", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["model not found: nothing"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "nothing", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Model 'nothing' is not available."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "rm", "nothing", "--yes", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Not found: nothing"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "browse", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["model browse requires a terminal."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "nothing", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Model 'nothing' not recognized."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "show", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "clear", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "preview", "--spec", "{}", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["placement", "set", "--spec", "{}", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Placement (auto)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "nothing.md", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Path not found: nothing.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["analyze", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Read 0 of 0 documents."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "What rings twice at low tide?", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No chat model is installed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["chunks", "nothing.md", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Source not found: nothing.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["export", "kb.jsonl", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Nothing to export"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["import", "kb.jsonl", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Dataset not found: kb.jsonl"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["index", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Full-text index built"], files = [{ path = "xdg/lilbee/data/lancedb/.lock", contains = [""] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["rebuild", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Ingest needs an embedding model."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["remove", "nothing.md", "--yes", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Not found: nothing.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["search", "ferry", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No embedding model is configured."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Added: 0", "Updated: 0"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["topics", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["No documents indexed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["mcp", "--global"]
+stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2024-11-05\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"e2e\", \"version\": \"0\"}}}\n"
+timeout = 120
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["serverInfo"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "list", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Default", "builtin"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "show", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Profile: Default"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "apply", "Default", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Applied Default."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "diff", "Default", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Applying Default:"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "discard", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["You have no values of profile settings to remove."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "new", "e2e-fresh", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Wrote e2e-fresh"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "duplicate", "e2e-fresh", "e2e-copy", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Wrote e2e-copy"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "rename", "e2e-copy", "e2e-moved", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Renamed to e2e-moved"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "export", "e2e-fresh", "fresh.toml", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Exported e2e-fresh: fresh.toml"], files = [{ path = "fresh.toml", contains = ["e2e-fresh"] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "validate", "fresh.toml", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["e2e-fresh is a valid profile."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "import", "fresh.toml", "--overwrite", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Imported e2e-fresh"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "save", "e2e-saved", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Saved e2e-saved"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "update", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Updated e2e-saved"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "delete", "e2e-saved", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Deleted e2e-saved"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["reset", "--yes", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Reset complete"] }

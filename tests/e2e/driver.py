@@ -250,6 +250,7 @@ class Tui:
 
     def __init__(self, install: Install, data: Path, env: dict[str, str], name: str) -> None:
         self._install = install
+        self._data = data
         merged = {**tui_env(data), **env}
         self._env = {key: value for key, value in merged.items() if key != NO_COLOR}
         # A socket path holds at most 107 bytes, and a mixed cell id is longer than that.
@@ -273,6 +274,7 @@ class Tui:
             y=size[1],
             kill_session=True,
             attach=False,
+            start_directory=str(self._data),
         )
         self._pane = session.active_window.active_pane
 
@@ -354,13 +356,14 @@ class Server:
         self._process: subprocess.Popen[bytes] | None = None
         self.port = 0
 
-    def start(self, port: int, timeout: float) -> None:
-        """Start the server and wait until its port accepts a connection."""
+    def start(self, port: int, timeout: float, args: tuple[str, ...] = ()) -> None:
+        """Start the server with the given options and wait until its port accepts a connection."""
         self.port = port
         with self._log.open("wb") as sink:
             self._process = subprocess.Popen(
-                [str(self._install.executable), "serve", "--port", str(port)],
+                [str(self._install.executable), "serve", "--port", str(port), *args],
                 env=self._env,
+                cwd=self._data,
                 stdin=subprocess.DEVNULL,
                 stdout=sink,
                 stderr=subprocess.STDOUT,
@@ -611,9 +614,9 @@ class Run:
 
     def serve_step(self, index: int, step: Step) -> None:
         """Start the server of this run and wait for its port."""
-        self.write(index, "cmd", f"{self.install.executable} serve --port {step.port}")
+        self.write(index, "cmd", f"{self.install.executable} {' '.join(step.argv)}")
         try:
-            self.server.start(step.port, step.timeout)
+            self.server.start(step.port, step.timeout, step.argv[3:])
         except StepFailure as exc:
             raise self.fail(index, [str(exc)]) from exc
 
