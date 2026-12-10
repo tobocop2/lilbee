@@ -659,6 +659,26 @@ class TestWikiEnabled:
         assert event == "error"
         assert "stale" in data["message"]
 
+    async def test_generate_reports_no_valid_citation_as_a_stream_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from lilbee.wiki import lazy as lazy_mod
+
+        _save_stubs(_stub("ford", "Ford"))
+
+        def uncited(slug, store, *, on_progress, cancel):
+            raise lazy_mod.NoValidCitationError(slug)
+
+        monkeypatch.setattr(lazy_mod, "generate_stub_page", uncited)
+        async with AsyncTestClient(_create_app()) as client:
+            resp = await client.post("/api/wiki/generate/ford", headers=_h())
+        events = _sse_events(resp.text)
+        assert len(events) == 1
+        event, data = events[0]
+        assert event == "error"
+        assert "no valid citation for ford" in data["message"]
+        assert "stale" not in data["message"]
+
     async def test_generate_runs_off_the_event_loop(
         self, isolated_env: Path, monkeypatch: pytest.MonkeyPatch
     ):

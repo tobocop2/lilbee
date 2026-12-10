@@ -9365,6 +9365,20 @@ class TestStartStubGeneration:
         ):
             target(MagicMock())
 
+    def test_no_valid_citation_toasts_that_cause(self):
+        from lilbee.wiki.lazy import NoValidCitationError
+
+        target, _app = self._capture()
+        with (
+            patch("lilbee.wiki.lazy.generate_stub_page", side_effect=NoValidCitationError("ford")),
+            patch("lilbee.cli.tui.screens.wiki.call_from_thread") as posted,
+            pytest.raises(NoValidCitationError, match="no valid citation for ford"),
+        ):
+            target(MagicMock())
+        toasts = [c.args[2] for c in posted.call_args_list if len(c.args) > 2]
+        assert any("no valid citation for ford" in t for t in toasts)
+        assert not any("sources are gone" in t for t in toasts)
+
     def test_a_raising_generation_still_reloads_the_screens(self):
         target, fake_app = self._capture()
         with (
