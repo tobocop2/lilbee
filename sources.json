@@ -1,13 +1,13 @@
 {
-  "version": "0.6.90b693",
+  "version": "0.6.90b694",
   "systems": {
     "x86_64-linux": {
       "asset": "lilbee-linux-x86_64",
-      "sha256": "eee7a4f42a0c2caa8213ebffb710f7d0ecba32baade03edd49162b876e2de5ed"
+      "sha256": "0b8272b6696b8f6c9e25a2bb5418943d32c2038884d603390b23217fb5bd3646"
     },
     "aarch64-darwin": {
       "asset": "lilbee-macos-arm64",
-      "sha256": "fb6cc67325b090989f984c9e36c5ac58e0bbfee0a4e0ccf9edd09c74535361de"
+      "sha256": "55888cf6e2158399c92e0d4469b3fd00fdd17dc726fa0f55ad94230ae34ea88d"
     }
   }
 }
