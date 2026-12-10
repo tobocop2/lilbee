@@ -473,6 +473,21 @@ def test_the_server_command_falls_back_to_the_module_form(monkeypatch, _capture_
     assert _capture_popen["cmd"] == [sys.executable, "-m", "lilbee", "serve", "--port", "8080"]
 
 
+@pytest.mark.parametrize(
+    "on_path", [None, "/opt/other/bin/lilbee"], ids=["nothing-on-path", "other-lilbee-on-path"]
+)
+def test_a_frozen_build_serves_from_the_running_binary(
+    monkeypatch, _capture_popen, on_path
+) -> None:
+    monkeypatch.setenv("LILBEE_LAUNCHER_SERVE_QUIET", "1")
+    monkeypatch.setattr(server_mod, "is_frozen", lambda: True)
+    monkeypatch.setattr(server_mod.shutil, "which", lambda _name: on_path)
+
+    server_mod.spawn_server(8080)
+
+    assert _capture_popen["cmd"] == [sys.executable, "serve", "--port", "8080"]
+
+
 @pytest.mark.parametrize("overrides", [None, {"A": "1"}], ids=["no-overrides", "overrides"])
 def test_serve_gets_a_session_of_its_own_on_posix_with_or_without_env_overrides(
     monkeypatch, _capture_popen, overrides

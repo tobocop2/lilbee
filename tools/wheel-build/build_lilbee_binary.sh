@@ -121,6 +121,12 @@ ONEFILE_BUILD_KEY=${ONEFILE_BUILD_KEY%.exe}
 # name, which Nuitka cannot follow. Without the whole package, importing
 # ReadWriteLock or AsyncReadWriteLock raises ImportError at startup.
 #
+# huggingface_hub loads its utils submodules lazily from a name table, which
+# Nuitka cannot follow. Without the whole package, scan_cache_dir is missing.
+#
+# lilbee finds its engines by walking the engines package and importing each
+# module by a computed name, which Nuitka cannot follow either.
+#
 # lilbee reads its own data files (TUI styles, built-in profiles, the engine
 # pack record) at runtime. --include-package-data=lilbee ships every one of
 # them, as the wheel does, so a new data file needs no new flag here. A .py file
@@ -162,7 +168,9 @@ uv run --no-sync python -m nuitka \
     --include-package=litestar           --include-package-data=litestar \
     --include-package=mcp                --include-package-data=mcp \
     --include-package=hf_xet \
+    --include-package=huggingface_hub \
     --include-package=filelock \
+    --include-package=lilbee.providers.fleet.engines \
     --include-distribution-metadata=lilbee \
     --include-distribution-metadata=liter-llm \
     --include-distribution-metadata=spacy \

@@ -8,6 +8,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from lilbee._frozen import is_frozen
 from lilbee.cli.launchers.probes.hermes_probe import HTTP_MCP, MCP_REQUIREMENTS
 from lilbee.providers.fleet.redact import redact_output
 
@@ -35,6 +36,7 @@ def hermes_interpreter(binary: str) -> str | None:
     On Windows, ``.cmd``/``.exe`` wrappers have no ``#!python`` line.  We parse
     the embedded Python path from the ``.cmd`` (pip writes it as a comment), and
     fall back to ``sys.executable`` (shared-venv assumption) when that fails.
+    A frozen build has no shared venv, so there the fallback is None.
     """
     try:
         first_line = Path(binary).read_text(encoding="utf-8", errors="replace").splitlines()[0]
@@ -53,7 +55,8 @@ def hermes_interpreter(binary: str) -> str | None:
         # Shared-venv fallback: the lilbee process and hermes share an environment
         # (e.g. both installed via `pip install` into the same venv), so the
         # running interpreter is the right one to use for hermes's packages too.
-        return sys.executable
+        # A frozen build's executable is lilbee itself, not a Python.
+        return None if is_frozen() else sys.executable
     return None
 
 
