@@ -75,8 +75,6 @@ class TestADraftRecordsTheDocumentItCites:
         document = _ids(shared)[SourceType.DOCUMENT.value]
         page = _ids(shared)[SourceType.WIKI.value]
         assert document != page
-        # The pages now live elsewhere, so a citation of the old name is not wiki-sourced.
-        cfg.wiki_dir = "notes"
 
         def _text(source: str) -> str:
             return (

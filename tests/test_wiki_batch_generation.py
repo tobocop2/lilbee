@@ -622,6 +622,121 @@ class TestFinalizeSectionGuards:
         assert any("sending to drafts" in r.message for r in caplog.records)
 
 
+class TestFinalizeSectionWikiCitations:
+    """A section's citation of a wiki page is skipped, not counted as dropped."""
+
+    _PAGE = "wiki/summaries/p.md"
+
+    def _finalize(self, wiki_pages: frozenset[str], chunks: list[SearchChunk]) -> BuildStats:
+        from lilbee.wiki.batch import finalize_section
+        from lilbee.wiki.citations import parse_wiki_citations
+        from lilbee.wiki.entity_extractor import EntityKind
+        from tests.conftest import make_citation
+
+        body = f"> {_EXCERPT}[^src1]\n\n> Fact from the page.[^src2]\n"
+        text = (
+            _section("Henry Ford", body)
+            + "\n\n---\n"
+            + "<!-- citations (auto-generated from _citations table -- do not edit) -->\n"
+            + f'[^src1]: s.txt, excerpt: "{_EXCERPT}"\n'
+            + f'[^src2]: {self._PAGE}, excerpt: "Fact from the page."\n'
+        )
+        records = [
+            make_citation(citation_key="src1", source_filename="s.txt", excerpt=_EXCERPT),
+            make_citation(
+                citation_key="src2", source_filename=self._PAGE, excerpt="Fact from the page."
+            ),
+        ]
+        stats = BuildStats()
+        finalize_section(
+            header_label="Henry Ford",
+            kind=EntityKind.ENTITY,
+            body=body,
+            chunks=chunks,
+            citation_resolver=lambda _parsed: records,
+            source_names=["s.txt"],
+            store=MagicMock(),
+            config=cfg,
+            wiki_pages=wiki_pages,
+            source="s.txt",
+            written_concept_slugs={},
+            drafts_dir=cfg.data_root / cfg.wiki_dir / WikiSubdir.DRAFTS,
+            shared_parsed_citations=parse_wiki_citations(text),
+            scoring_chunks_by_label={},
+            stats=stats,
+        )
+        return stats
+
+    def test_a_citation_of_a_wiki_page_in_the_pool_is_not_dropped(self, stub_embedder):
+        page_chunk = _chunk(self._PAGE, 0, "Fact from the page.").model_copy(
+            update={"chunk_type": "wiki"}
+        )
+        stats = self._finalize(frozenset({self._PAGE}), [_chunk("s.txt", 0, _EXCERPT), page_chunk])
+        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 0)
+
+    def test_a_citation_of_a_wiki_page_cut_from_the_pool_is_not_dropped(self, stub_embedder):
+        stats = self._finalize(frozenset({self._PAGE}), [_chunk("s.txt", 0, _EXCERPT)])
+        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 0)
+
+    def test_a_citation_of_a_document_with_no_chunk_is_dropped(self, stub_embedder):
+        stats = self._finalize(frozenset(), [_chunk("s.txt", 0, _EXCERPT)])
+        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 1)
+
+
+class TestBatchWikiSourceCitations:
+    def test_a_section_citing_a_wiki_page_source_is_not_counted_as_dropped(self, stub_embedder):
+        page = "wiki/summaries/p.md"
+        text = _section("Henry Ford", f"> {_EXCERPT}[^src1]\n") + _valid_citation_block(page)
+        stats = BuildStats()
+        page_chunk = _chunk(page, 0, "Unrelated page text.").model_copy(
+            update={"chunk_type": "wiki"}
+        )
+
+        generate_source_batch(
+            source=page,
+            entities=[_entity("henry-ford", "Henry Ford", [page])],
+            chunks=[page_chunk],
+            provider=_mock_batch_provider(text),
+            store=MagicMock(),
+            config=cfg,
+            extract_concepts=False,
+            written_concept_slugs={},
+            stats=stats,
+        )
+
+        assert stats.citations_dropped_unverified == 0
+
+
+class TestBatchWikiSourceCutByBudget:
+    def test_a_wiki_page_source_cut_by_the_budget_is_not_counted_as_dropped(
+        self, stub_embedder, monkeypatch
+    ):
+        page = "wiki/summaries/p.md"
+        monkeypatch.setattr(
+            "lilbee.wiki.synthesis.truncate_chunks_to_budget",
+            lambda chunks, config, prompt_chars=None: [],
+        )
+        text = _section("Henry Ford", f"> {_EXCERPT}[^src1]\n") + _valid_citation_block(page)
+        stats = BuildStats()
+        page_chunk = _chunk(page, 0, "Unrelated page text.").model_copy(
+            update={"chunk_type": "wiki"}
+        )
+
+        generate_source_batch(
+            source=page,
+            entities=[_entity("henry-ford", "Henry Ford", [page])],
+            chunks=[page_chunk],
+            provider=_mock_batch_provider(text),
+            store=MagicMock(),
+            config=cfg,
+            extract_concepts=False,
+            written_concept_slugs={},
+            stats=stats,
+        )
+
+        assert stats.citations_dropped_unverified == 0
+
+
 class TestBatchSectionCitationRendering:
     """A section publishes only the footnotes that verified."""
 

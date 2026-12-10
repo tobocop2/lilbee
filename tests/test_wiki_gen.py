@@ -29,6 +29,7 @@ from lilbee.wiki.citations import (
     find_unmarked_claims,
     resolve_multi_source_citations,
     verify_citations,
+    wiki_pages_in,
 )
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.generation import generate_synthesis_pages
@@ -439,7 +440,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test", frozenset())
         assert len(verified) == 1
 
     def test_keeps_excerpts_that_differ_only_in_whitespace(self):
@@ -469,7 +470,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test", frozenset())
         assert len(verified) == 1
 
     def test_drops_unmatched_excerpts(self):
@@ -490,7 +491,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test", frozenset())
         assert len(verified) == 0
 
     @pytest.mark.parametrize("claim_type", ["fact", "inference"])
@@ -498,13 +499,13 @@ class TestVerifyCitations:
         """The gate has to be able to fail: an unquoted footnote verifies nothing."""
         chunks = [_make_chunk("text")]
         recs = [make_citation(excerpt="", claim_type=claim_type)]
-        assert verify_citations(recs, chunks, "test", cfg) == []
+        assert verify_citations(recs, chunks, "test", frozenset()) == []
 
     def test_drops_excerpt_stitched_across_two_chunks(self):
         """Joining the chunk pool into one string would match a quote no source carries."""
         chunks = [_make_chunk("chunk one end"), _make_chunk("start chunk two", chunk_index=1)]
         recs = [make_citation(excerpt="chunk one end start chunk two")]
-        assert verify_citations(recs, chunks, "test", cfg) == []
+        assert verify_citations(recs, chunks, "test", frozenset()) == []
 
     @pytest.mark.parametrize(("source_filename", "kept"), [("a.md", 1), ("b.md", 0)])
     def test_verifies_against_the_source_the_record_names(self, source_filename: str, kept: int):
@@ -515,10 +516,10 @@ class TestVerifyCitations:
             _make_chunk("Chevrolet built the Bel Air.", source="b.md"),
         ]
         recs = [make_citation(source_filename=source_filename, excerpt="Ford built the Model T.")]
-        assert len(verify_citations(recs, chunks, "test", cfg)) == kept
+        assert len(verify_citations(recs, chunks, "test", frozenset())) == kept
 
     def test_skips_wiki_sourced_citations(self):
-        chunks = [_make_chunk("text")]
+        chunks = [_make_chunk("text", "wiki/summaries/page.md", chunk_type="wiki")]
         recs: list[CitationRecord] = [
             {
                 "wiki_source": "",
@@ -535,7 +536,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test", wiki_pages_in(chunks))
         assert len(verified) == 0
 
 
@@ -569,7 +570,14 @@ class TestDroppedCitationMarkers:
         return generate_page(
             label="Brakes",
             prompt="p",
-            chunks=[_make_chunk("Disc brakes use friction pads.", "a.txt")],
+            chunks=[
+                _make_chunk("Disc brakes use friction pads.", "a.txt"),
+                _make_chunk(
+                    "Brakes were invented in 1902.",
+                    f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/other.md",
+                    chunk_type="wiki",
+                ),
+            ],
             citation_resolver=resolver,
             page_type=WikiSubdir.CONCEPTS,
             slug="brakes",
@@ -577,6 +585,7 @@ class TestDroppedCitationMarkers:
             provider=self._provider(self._RESPONSE),
             store=MagicMock(spec=Store),
             config=cfg,
+            wiki_pages=frozenset({f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/other.md"}),
             stats=stats,
         )
 
@@ -677,7 +686,7 @@ class TestCheckFaithfulness:
         svc.embedder.embed_batch.return_value = [[1.0, 0.0]]
         monkeypatch.setattr("lilbee.wiki.quality.get_services", lambda: svc)
         chunks = [_chunk_with_vector([1.0, 0.0])]
-        score = check_faithfulness(chunks, _COHERENT_WIKI, "test")
+        score = check_faithfulness(chunks, _COHERENT_WIKI, "test", frozenset())
         assert score == pytest.approx(1.0)
         # Only ONE call, and its argument is the body text list: no
         # chunks_text batch embedding.
@@ -691,7 +700,7 @@ class TestCheckFaithfulness:
         svc.embedder.embed_batch.return_value = [[0.0, 1.0]]
         monkeypatch.setattr("lilbee.wiki.quality.get_services", lambda: svc)
         chunks = [_chunk_with_vector([1.0, 0.0])]
-        score = check_faithfulness(chunks, _COHERENT_WIKI, "test")
+        score = check_faithfulness(chunks, _COHERENT_WIKI, "test", frozenset())
         assert score == pytest.approx(0.0)
 
     def test_coherence_failure_returns_zero(self, monkeypatch):
@@ -744,13 +753,13 @@ class TestCheckFaithfulness:
         svc.embedder.embed_batch.side_effect = RuntimeError("down")
         monkeypatch.setattr("lilbee.wiki.quality.get_services", lambda: svc)
         chunks = [_chunk_with_vector([1.0, 0.0])]
-        score = check_faithfulness(chunks, _COHERENT_WIKI, "test")
+        score = check_faithfulness(chunks, _COHERENT_WIKI, "test", frozenset())
         assert score == 0.0
 
     def test_empty_source_vectors_returns_zero(self, monkeypatch):
         svc = MagicMock()
         monkeypatch.setattr("lilbee.wiki.quality.get_services", lambda: svc)
-        score = check_faithfulness([], _COHERENT_WIKI, "test")
+        score = check_faithfulness([], _COHERENT_WIKI, "test", frozenset())
         assert score == 0.0
 
     def test_empty_display_label_returns_zero(self, monkeypatch):
@@ -791,7 +800,7 @@ class TestCheckFaithfulness:
         # the title-coherence gate semantics.
         monkeypatch.setattr("lilbee.wiki.quality.strip_citation_block", lambda _: "   ")
         chunks = [_chunk_with_vector([1.0])]
-        score = check_faithfulness(chunks, wiki, "test")
+        score = check_faithfulness(chunks, wiki, "test", frozenset())
         assert score == 0.0
         svc.embedder.embed_batch.assert_not_called()
 
@@ -801,7 +810,7 @@ class TestCheckFaithfulness:
         svc.embedder.embed_batch.return_value = []
         monkeypatch.setattr("lilbee.wiki.quality.get_services", lambda: svc)
         chunks = [_chunk_with_vector([1.0, 0.0])]
-        score = check_faithfulness(chunks, _COHERENT_WIKI, "test")
+        score = check_faithfulness(chunks, _COHERENT_WIKI, "test", frozenset())
         assert score == 0.0
 
 
@@ -998,6 +1007,35 @@ class TestGenerateSynthesisPage:
         assert result is not None
         assert WikiSubdir.DRAFTS in result.parts
         assert WikiSubdir.SYNTHESIS not in result.parts
+
+    def test_a_wiki_page_cut_by_the_budget_is_still_skipped_not_dropped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The budget keeps the first two chunks, so the cited page has none in the prompt."""
+        page = f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/p.md"
+        sources = ["a.md", "b.md", page]
+        chunks_by_source = {
+            name: [_make_chunk(f"Fact from {name}.", source=name)] for name in sources
+        }
+        chunks_by_source[page] = [_make_chunk(f"Fact from {page}.", source=page, chunk_type="wiki")]
+        monkeypatch.setattr(
+            "lilbee.wiki.synthesis.truncate_chunks_to_budget",
+            lambda chunks, config, prompt_chars=None: chunks[:2],
+        )
+        stats = BuildStats()
+
+        result = generate_synthesis_page(
+            "topic",
+            sources,
+            chunks_by_source,
+            _mock_provider(_synthesis_wiki_text(sources)),
+            _mock_store(),
+            cfg,
+            stats,
+        )
+
+        assert result is not None
+        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (2, 0)
 
     def test_no_chunks_returns_none(self):
         provider = MagicMock()

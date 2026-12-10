@@ -383,6 +383,18 @@ class TestWikiChunkSources:
         assert store.wiki_chunk_sources() == set()
 
 
+class TestWikiPageNames:
+    def test_a_document_named_like_a_wiki_page_is_not_one(self, store):
+        """A document `wiki/a.md` and a wiki page `wiki/b.md` share the folder name:
+        only the source type tells them apart."""
+        store.add_chunks(_page_records("wiki/a.md", 1, chunk_type=ChunkType.RAW))
+        store.add_chunks(_page_records("wiki/b.md", 1))
+        assert store.wiki_page_names(["wiki/a.md", "wiki/b.md", "wiki/none.md"]) == {"wiki/b.md"}
+
+    def test_empty_store_holds_no_wiki_page(self, store):
+        assert store.wiki_page_names(["wiki/a.md"]) == set()
+
+
 def _mention(slug, source, count, indices, kind="entity", type_hint="ORG"):
     return {
         "slug": slug,

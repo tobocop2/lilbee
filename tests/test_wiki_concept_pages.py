@@ -163,6 +163,7 @@ class TestGeneratePageProgress:
             provider=provider,
             store=MagicMock(),
             config=cfg,
+            wiki_pages=frozenset(),
             on_progress=lambda stage, data: events.append((stage, data)),
         )
         stages = [stage for stage, _ in events]

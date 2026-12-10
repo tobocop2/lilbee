@@ -3412,6 +3412,10 @@ class Store:
         rows = table.search().where(_WIKI_CHUNK).select([_SOURCE_ID]).limit(None).to_list()
         return set(self.source_paths(row[_SOURCE_ID] for row in rows).values())
 
+    def wiki_page_names(self, names: Iterable[str]) -> set[str]:
+        """The names among *names* that a source row of the wiki type holds."""
+        return set(self.source_ids(names, SourceType.WIKI))
+
     def wiki_pages_citing(self, paths: Iterable[str]) -> set[str]:
         """The wiki pages whose citations cite a source at or below one of *paths*."""
         table = self.open_table(CITATIONS_TABLE)
