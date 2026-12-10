@@ -101,6 +101,21 @@ def test_non_cmd_bin_on_win32_is_used_directly(monkeypatch, tmp_path: Path, _cap
     _capture_popen["stdout"].close()
 
 
+@pytest.mark.parametrize(
+    "on_path", [None, "/opt/other/bin/lilbee"], ids=["nothing-on-path", "other-lilbee-on-path"]
+)
+def test_a_frozen_build_serves_from_the_running_binary(
+    monkeypatch, _capture_popen, on_path
+) -> None:
+    monkeypatch.setenv("LILBEE_LAUNCHER_SERVE_QUIET", "1")
+    monkeypatch.setattr(server_mod, "is_frozen", lambda: True)
+    monkeypatch.setattr(server_mod.shutil, "which", lambda _name: on_path)
+
+    server_mod.spawn_server(8080)
+
+    assert _capture_popen["cmd"] == [server_mod.sys.executable, "serve", "--port", "8080"]
+
+
 def test_log_unlink_permission_error_falls_through_to_append(
     monkeypatch, tmp_path: Path, _capture_popen
 ) -> None:

@@ -120,6 +120,9 @@ ONEFILE_BUILD_KEY=${ONEFILE_BUILD_KEY%.exe}
 # filelock loads its read-write and soft lock classes on first access by module
 # name, which Nuitka cannot follow. Without the whole package, importing
 # ReadWriteLock or AsyncReadWriteLock raises ImportError at startup.
+#
+# huggingface_hub loads its utils submodules lazily from a name table, which
+# Nuitka cannot follow. Without the whole package, scan_cache_dir is missing.
 uv run --no-sync python -m nuitka \
     --mode=onefile \
     --user-plugin=tools/wheel-build/playwright_node_verbatim.py \
@@ -156,6 +159,7 @@ uv run --no-sync python -m nuitka \
     --include-package=litestar           --include-package-data=litestar \
     --include-package=mcp                --include-package-data=mcp \
     --include-package=hf_xet \
+    --include-package=huggingface_hub \
     --include-package=filelock \
     --include-distribution-metadata=lilbee \
     --include-distribution-metadata=liter-llm \

@@ -187,3 +187,11 @@ def test_every_windows_trigger_also_triggers_the_check() -> None:
     paths = workflow.get("on", workflow.get(True))["pull_request"]["paths"]
 
     assert set(_windows_filter()) <= set(paths)
+
+
+def test_the_executable_ships_all_of_huggingface_hub() -> None:
+    """The lazily loaded utils submodules (the cache scan among them) need the whole package."""
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+    option_lines = {line.strip() for line in script.splitlines()}
+
+    assert "--include-package=huggingface_hub \\" in option_lines
