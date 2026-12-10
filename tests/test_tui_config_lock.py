@@ -101,10 +101,8 @@ class TestToastsWhenTheConfigLockIsHeld:
         cfg.chat_mode = "chat"
         async with _Host().run_test(size=(80, 24)) as pilot:
             toggle = pilot.app.query_one(ChatModeToggle)
-            with (
-                mock.patch.object(pilot.app, "notify") as notify,
-                mock.patch.object(toggle, "_embedding_ready", return_value=True),
-            ):
+            toggle._search_ready = True
+            with mock.patch.object(pilot.app, "notify") as notify:
                 changed = toggle.set_mode("search")
         assert changed is False
         _assert_one_plain_error_toast(notify)
