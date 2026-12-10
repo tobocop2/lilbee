@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
+
+from cachetools import TTLCache, cached
 
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
@@ -68,18 +73,22 @@ _NO_INTEL_DEVICE = (
     "OpenVINO is offered on computers with an Intel GPU or an Intel NPU, "
     "and this computer has neither."
 )
+NO_INTEL_DEVICE_LISTED = (
+    "OpenVINO lists no Intel GPU and no Intel NPU on this computer. "
+    "Install the Intel compute runtime for the graphics, or choose another engine for this role."
+)
 _GRAPHICS_UNREAD = "The graphics cards of this computer could not be read."
 NPU_MISSING = (
     "OpenVINO runs on the Intel NPU only when the computer has one and its driver is installed, "
     "and this computer has no NPU that OpenVINO can use. "
     "OpenVINO does not switch to another device by itself. "
-    "Install the Intel NPU driver, or place this role on the CPU or the GPU."
+    "Install the Intel NPU driver, or choose another engine for this role."
 )
 GPU_MISSING = (
     "OpenVINO runs on Intel graphics only, and this computer has no Intel graphics device "
     "that OpenVINO can use. A missing Intel compute runtime also causes this. "
     "OpenVINO does not switch to the CPU by itself. "
-    "Install the Intel compute runtime, or place this role on the CPU."
+    "Install the Intel compute runtime, or choose another engine for this role."
 )
 
 _PROFILE = RequestProfile(
@@ -138,21 +147,68 @@ def pick_gpu(devices: tuple[ListedDevice, ...]) -> str | None:
     return min(gpus, key=lambda d: _gpu_ordinal(d.name)).name
 
 
+class Presence(StrEnum):
+    """What a reading says about one kind of Intel device: found, ruled out, or unreadable."""
+
+    PRESENT = "present"
+    ABSENT = "absent"
+    UNKNOWN = "unknown"
+
+
+def _listed_presence(devices: tuple[ListedDevice, ...]) -> tuple[Presence, Presence]:
+    """The Intel graphics and NPU readings of an installed runtime's device list."""
+    return (
+        Presence.PRESENT if pick_gpu(devices) is not None else Presence.ABSENT,
+        Presence.PRESENT if has_npu(devices) else Presence.ABSENT,
+    )
+
+
 def _intel_device_gate(host: HostCaps) -> HostGate:
-    """Offer the engine only on a host with an Intel GPU or an Intel NPU.
+    """The offer of the host reading: Intel graphics or an Intel NPU, or cannot tell.
 
     An empty list of display controllers means "cannot tell", so it never refuses.
     """
-    if _INTEL_PCI_VENDOR in host.display_vendors:
-        return PASS
     npu = npu_gate(host, NpuVendor.INTEL)
-    if npu.ok and npu.known:
-        return PASS
     if not host.display_vendors:
-        return HostGate(True, _GRAPHICS_UNREAD, known=False)
+        graphics = Presence.UNKNOWN
+    elif _INTEL_PCI_VENDOR in host.display_vendors:
+        graphics = Presence.PRESENT
+    else:
+        graphics = Presence.ABSENT
     if not npu.known:
-        return npu
-    return HostGate(False, _NO_INTEL_DEVICE)
+        npu_reading = Presence.UNKNOWN
+    else:
+        npu_reading = Presence.PRESENT if npu.ok else Presence.ABSENT
+    if not OpenvinoAdapter.offered_targets(graphics, npu_reading):
+        return HostGate(False, _NO_INTEL_DEVICE)
+    if Presence.PRESENT in (graphics, npu_reading):
+        return PASS
+    return HostGate(True, _GRAPHICS_UNREAD if graphics is Presence.UNKNOWN else npu.reason, False)
+
+
+def _run_listing(binary: Path) -> tuple[ListedDevice, ...] | None:
+    """The device list of the binary, or None when the run fails or hangs."""
+    try:
+        return OpenvinoAdapter._listed(binary)
+    except (ProviderError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
+_LISTING_TTL_S = 30.0
+_listing_cache: TTLCache[Any, tuple[ListedDevice, ...] | None] = TTLCache(
+    maxsize=2, ttl=_LISTING_TTL_S
+)
+_listing_lock = threading.Lock()
+
+
+@cached(_listing_cache, lock=_listing_lock)
+def _cached_listing(binary: Path, mtime_ns: int, size: int) -> tuple[ListedDevice, ...] | None:
+    """The device list of one build of the binary, kept for one TTL, a failed run included.
+
+    A hung run costs one wait per TTL, and a runtime installed after a refusal is read again
+    within it.
+    """
+    return _run_listing(binary)
 
 
 class OpenvinoAdapter:
@@ -181,12 +237,52 @@ class OpenvinoAdapter:
         return True
 
     def host_gate(self, host: HostCaps) -> HostGate:
-        """Linux on x86_64 only. A host with an Intel NPU passes and says the NPU stays unused."""
+        """Linux on x86_64 with Intel graphics or an Intel NPU; the installed runtime decides."""
         if host.os is None or host.arch is None:
             return PLATFORM_UNREAD
         if (host.os, host.arch) != (HostOS.LINUX, HostArch.X86_64):
             return HostGate(False, f"OpenVINO is not offered on {host.os.value} {host.arch.value}.")
-        return _intel_device_gate(host)
+        gate = _intel_device_gate(host)
+        listed = self._installed_listing() if gate.ok else None
+        if listed is None:
+            return gate
+        if self.offered_targets(*_listed_presence(listed)):
+            return PASS
+        return HostGate(False, NO_INTEL_DEVICE_LISTED)
+
+    @staticmethod
+    def offered_targets(graphics: Presence, npu: Presence) -> frozenset[RoleTarget]:
+        """The targets OpenVINO offers for these readings: none when both devices are ruled out.
+
+        The CPU device is offered only beside one of them, never alone. An unreadable reading
+        keeps its device in the set, so the host reading offers the install and the installed
+        runtime's device list decides after it.
+        """
+        if graphics is Presence.ABSENT and npu is Presence.ABSENT:
+            return frozenset()
+        targets = {RoleTarget.CPU}
+        if graphics is not Presence.ABSENT:
+            targets.add(RoleTarget.GPU)
+        if npu is not Presence.ABSENT:
+            targets.add(RoleTarget.NPU)
+        return frozenset(targets)
+
+    def _installed_listing(self) -> tuple[ListedDevice, ...] | None:
+        """The device list of the installed runtime, or None when none is installed or it fails."""
+        try:
+            binary = self.binary()
+        except (ProviderError, OSError):
+            return None
+        return self._known_listing(binary)
+
+    @staticmethod
+    def _known_listing(binary: Path) -> tuple[ListedDevice, ...] | None:
+        """The kept device list of *binary*, or None when its run fails; never raises."""
+        try:
+            info = binary.stat()
+        except OSError:
+            return _run_listing(binary)
+        return _cached_listing(binary, info.st_mtime_ns, info.st_size)
 
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host
@@ -236,7 +332,7 @@ class OpenvinoAdapter:
         """The llama command behind ``env``, which sets the one device of the process.
 
         OpenVINO aborts when the named device is missing and never falls back to the
-        CPU, so a GPU target is checked against the device list before it starts.
+        CPU, so every target is checked against the device list before it starts.
         """
         device, request = self._device_for(request)
         argv = build_server_argv(
@@ -261,10 +357,16 @@ class OpenvinoAdapter:
     def _device_for(self, request: LaunchRequest) -> tuple[str, LaunchRequest]:
         """The device name of the process, and the request with the limits of that device."""
         if request.target is RoleTarget.CPU:
+            known = self._known_listing(request.binary)
+            if known is not None and not self.offered_targets(*_listed_presence(known)):
+                raise ProviderError(NO_INTEL_DEVICE_LISTED)
             return _CPU_DEVICE, replace(request, n_gpu_layers=0, fit_target_mib=())
         listed = self._listed(request.binary)
+        targets = self.offered_targets(*_listed_presence(listed))
+        if not targets:
+            raise ProviderError(NO_INTEL_DEVICE_LISTED)
         if request.target is RoleTarget.NPU:
-            if not has_npu(listed):
+            if RoleTarget.NPU not in targets:
                 raise ProviderError(NPU_MISSING)
             return _NPU_DEVICE, replace(request, slots=1, fit_target_mib=())
         gpu = pick_gpu(listed)
@@ -284,13 +386,7 @@ class OpenvinoAdapter:
         return parse_devices(output)
 
     def device_targets(self, binary: Path) -> frozenset[RoleTarget]:
-        listed = self._listed(binary)
-        targets = {RoleTarget.CPU}
-        if pick_gpu(listed) is not None:
-            targets.add(RoleTarget.GPU)
-        if has_npu(listed):
-            targets.add(RoleTarget.NPU)
-        return frozenset(targets)
+        return self.offered_targets(*_listed_presence(self._listed(binary)))
 
     def discover_devices(self, binary: Path) -> DeviceProbe:
         return DeviceProbe(devices=[], output="", spoke_protocol=False, has_listing=False)

@@ -15,7 +15,6 @@ from tests.e2e.engine_matrix import (
     SCENARIOS,
     SEATS,
     SERVED,
-    UNRUN,
     HostKind,
     build_cells,
     build_mixed,
@@ -65,9 +64,28 @@ def test_a_host_kind_without_intel_graphics_runs_no_openvino_cell() -> None:
 
     assert HostKind.LINUX_INTEL in hosts_of_openvino()
     assert HostKind.LINUX_CPU not in hosts_of_openvino()
+    assert hosts_of_openvino() == {kind for kind, spec in HOSTS.items() if spec.intel}
 
 
-def test_every_coverage_row_of_a_host_kind_is_a_cell_or_a_named_unrun_row() -> None:
+def test_every_openvino_device_row_runs_on_the_host_kind_with_intel_graphics_only() -> None:
+    for device in ("cpu", "intel-igpu"):
+        row = {
+            "engine": "openvino",
+            "cell": "linux-x86_64-openvino",
+            "status": "recorded",
+            "device": device,
+        }
+        assert [kind for kind in HostKind if host_rows([row], kind)] == [HostKind.LINUX_INTEL]
+
+
+def test_the_openvino_cpu_row_has_a_cell_on_the_host_kind_with_intel_graphics() -> None:
+    assert {c.id for c in CELLS if c.engine == "openvino"} >= {
+        "linux-intel:openvino:cpu:chat",
+        "linux-intel:openvino:intel-igpu:chat",
+    }
+
+
+def test_every_coverage_row_of_a_host_kind_has_a_cell() -> None:
     """A host kind that runs single cells has one cell for each role of each row it could run."""
     rows = proof.coverage()
     checked = 0
@@ -77,7 +95,7 @@ def test_every_coverage_row_of_a_host_kind_is_a_cell_or_a_named_unrun_row() -> N
         wanted = {
             f"{host.value}:{row['engine']}:{row['device']}:{role}"
             for row in host_rows(rows, host)
-            if (row["engine"], row["device"]) not in UNRUN and row["engine"] in SERVED
+            if row["engine"] in SERVED
             for role in SEATS
             if role in SERVED[row["engine"]]
         }
@@ -93,7 +111,7 @@ def _expected_mixed_seats(host: HostKind) -> set[tuple[str, str, str]]:
     """The (device, seat, engine) of a host kind whose device holds a partner for another seat."""
     on_device: dict[str, set[str]] = {}
     for row in host_rows(proof.coverage(), host):
-        if (row["engine"], row["device"]) not in UNRUN and row["engine"] in SERVED:
+        if row["engine"] in SERVED:
             on_device.setdefault(row["device"], set()).add(row["engine"])
     fleet = set(FLEET_SEATS)
     wanted: set[tuple[str, str, str]] = set()
@@ -126,16 +144,6 @@ def test_a_host_kind_runs_each_engine_in_each_seat_beside_another_engine(host: H
 def test_the_two_gpu_host_and_the_one_gpu_host_both_have_mixed_seats_to_pin() -> None:
     assert _expected_mixed_seats(HostKind.LINUX_NVIDIA_X2)
     assert _expected_mixed_seats(HostKind.LINUX_NVIDIA)
-
-
-def test_every_unrun_row_names_a_coverage_row_a_reason_and_no_cell() -> None:
-    rows = proof.coverage()
-    covered = {(r["engine"], r["device"]) for host in HOSTS for r in host_rows(rows, host)}
-    assert UNRUN
-    assert set(UNRUN) <= covered
-    assert all(reason.strip() for reason in UNRUN.values())
-    assert {(c.engine, c.device) for c in CELLS}.isdisjoint(UNRUN)
-    assert {(e, m.device) for m in MIXED for _, e in m.seats}.isdisjoint(UNRUN)
 
 
 def test_an_engine_with_no_adapter_in_a_host_kind_row_is_listed_as_unrun() -> None:

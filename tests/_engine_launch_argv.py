@@ -21,12 +21,8 @@ THREADS = 8
 HELP = "  --device <dev>  devices\n  -ts, --tensor-split N0,N1  split\n  --pooling TYPE  pooling\n"
 
 
-def launch_argvs(
-    monkeypatch: pytest.MonkeyPatch, models_dir: Path
-) -> dict[str, dict[str, list[str]]]:
-    """Engine name -> role value -> argv, with the host inputs of the argv pinned."""
-    monkeypatch.setattr(adapters, "engine_thread_count", lambda: THREADS)
-    monkeypatch.setattr(adapters, "engine_help", lambda _binary: HELP)
+def list_intel_graphics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the OpenVINO runtime list the CPU and an Intel GPU, so a launch is offered."""
     both = staticmethod(
         lambda _binary: (
             openvino.ListedDevice("CPU", "cpu"),
@@ -34,6 +30,15 @@ def launch_argvs(
         )
     )
     monkeypatch.setattr(openvino.OpenvinoAdapter, "_listed", both)
+
+
+def launch_argvs(
+    monkeypatch: pytest.MonkeyPatch, models_dir: Path
+) -> dict[str, dict[str, list[str]]]:
+    """Engine name -> role value -> argv, with the host inputs of the argv pinned."""
+    monkeypatch.setattr(adapters, "engine_thread_count", lambda: THREADS)
+    monkeypatch.setattr(adapters, "engine_help", lambda _binary: HELP)
+    list_intel_graphics(monkeypatch)
     monkeypatch.setattr(cfg, "models_dir", models_dir)
     monkeypatch.setattr(
         runnable,
