@@ -270,6 +270,20 @@ def test_the_executable_ships_the_probe_file_that_hermes_runs_by_path() -> None:
     assert f"--include-data-files={source}={shipped}" in _nuitka_flags(script)
 
 
+def test_the_executable_ships_all_of_huggingface_hub() -> None:
+    """The lazily loaded utils submodules (the cache scan among them) need the whole package."""
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+
+    assert "--include-package=huggingface_hub" in _nuitka_flags(script)
+
+
+def test_the_executable_ships_every_engine_module() -> None:
+    """Engines are found by walking their package, so no import names the other modules."""
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+
+    assert "--include-package=lilbee.providers.fleet.engines" in _nuitka_flags(script)
+
+
 @pytest.mark.no_mutation_copy
 def test_the_executable_ships_every_data_file_the_wheel_ships() -> None:
     script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")

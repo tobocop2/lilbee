@@ -18,6 +18,7 @@ from typing import IO, NamedTuple
 import httpx
 import typer
 
+from lilbee._frozen import is_frozen
 from lilbee.cli.app import console
 from lilbee.cli.commands.servers import port_file
 from lilbee.cli.launchers.warm_render import render_warm
@@ -340,9 +341,9 @@ def spawn_server(
 ) -> subprocess.Popen[bytes]:
     """Spawn ``lilbee serve --port <port>`` as a background subprocess.
 
-    Prefers the ``lilbee`` binary on PATH so frozen builds (Nuitka standalone)
-    spawn the binary directly. Falls back to ``sys.executable -m lilbee`` for
-    pip / editable installs where the entry point shims to the same form.
+    A frozen build spawns its own executable. Otherwise the ``lilbee`` binary on
+    PATH runs, and ``sys.executable -m lilbee`` runs when there is none or when it
+    is a Windows ``.cmd`` wrapper.
 
     ``env_overrides`` are layered onto the inherited environment for the child
     (e.g. ``LILBEE_CHAT_N_CTX_TARGET`` to size the served window for a launched
@@ -352,18 +353,23 @@ def spawn_server(
     capped at 5 MB) so a crash mid-session leaves a trace instead of disappearing.
     Set ``LILBEE_LAUNCHER_SERVE_QUIET=1`` to restore the previous DEVNULL behavior.
     """
-    lilbee_bin = shutil.which("lilbee")
-    # On Windows, pip/uv may install a ``lilbee.cmd`` wrapper instead of a bare
-    # executable. Popen(shell=False) raises PermissionError on .cmd files, so
-    # fall through to the sys.executable -m lilbee form in that case.
-    _bin_is_cmd = sys.platform == "win32" and (
-        lilbee_bin is not None and lilbee_bin.lower().endswith(".cmd")
-    )
-    cmd = (
-        [lilbee_bin, "serve", "--port", str(port)]
-        if lilbee_bin is not None and not _bin_is_cmd
-        else [sys.executable, "-m", "lilbee", "serve", "--port", str(port)]
-    )
+    serve_args = ["serve", "--port", str(port)]
+    if is_frozen():
+        # The frozen executable takes CLI arguments directly; it reads -m as --model.
+        cmd = [sys.executable, *serve_args]
+    else:
+        lilbee_bin = shutil.which("lilbee")
+        # On Windows, pip/uv may install a ``lilbee.cmd`` wrapper instead of a bare
+        # executable. Popen(shell=False) raises PermissionError on .cmd files, so
+        # fall through to the sys.executable -m lilbee form in that case.
+        _bin_is_cmd = sys.platform == "win32" and (
+            lilbee_bin is not None and lilbee_bin.lower().endswith(".cmd")
+        )
+        cmd = (
+            [lilbee_bin, *serve_args]
+            if lilbee_bin is not None and not _bin_is_cmd
+            else [sys.executable, "-m", "lilbee", *serve_args]
+        )
 
     log_file: IO[bytes] | None = None
     if os.environ.get("LILBEE_LAUNCHER_SERVE_QUIET"):

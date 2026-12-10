@@ -178,6 +178,30 @@ def test_interpreter_falls_back_to_sys_executable_for_windows_exe(tmp_path, monk
     assert result == hermes_mcp.sys.executable
 
 
+def test_a_frozen_build_finds_no_interpreter_for_a_windows_wrapper(tmp_path, monkeypatch):
+    """A frozen build has no shared venv, so its own executable is not hermes's Python."""
+    exe = tmp_path / "hermes.exe"
+    exe.write_bytes(b"\x4d\x5a")
+    monkeypatch.setattr(hermes_mcp.sys, "platform", "win32")
+    monkeypatch.setattr(hermes_mcp, "is_frozen", lambda: True)
+    assert hermes_mcp.hermes_interpreter(str(exe)) is None
+
+
+def test_a_frozen_build_guides_instead_of_running_itself_for_a_windows_wrapper(
+    tmp_path, monkeypatch
+):
+    """With no interpreter, the setup shows the install hint and starts no process."""
+    exe = tmp_path / "hermes.exe"
+    exe.write_bytes(b"\x4d\x5a")
+    monkeypatch.setattr(hermes_mcp.sys, "platform", "win32")
+    monkeypatch.setattr(hermes_mcp, "is_frozen", lambda: True)
+    msgs: list[str] = []
+    with patch.object(hermes_mcp.subprocess, "run") as run:
+        assert _ensure(str(exe), msgs) is False
+    run.assert_not_called()
+    assert msgs == [hermes_mcp.MCP_EXTRA_HINT]
+
+
 def test_interpreter_ignores_a_windows_wrapper_that_embeds_a_non_python_program(
     tmp_path, monkeypatch
 ):
