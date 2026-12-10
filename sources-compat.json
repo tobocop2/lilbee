@@ -1,9 +1,9 @@
 {
-  "version": "0.6.90b693",
+  "version": "0.6.90b694",
   "systems": {
     "x86_64-linux": {
       "asset": "lilbee-compat-linux-x86_64",
-      "sha256": "404e2adb1be62ef6eb0802f5047d0c5ea4466d66115be09bf58586ca12369abe"
+      "sha256": "bfb2cb3c92dcbe6b2da39ea54ebb4ed5183f759908feb76c3348d3bb7539620b"
     }
   }
 }
