@@ -485,7 +485,7 @@ class Searcher:
         return [
             r
             for i, r in enumerate(results)
-            if r.bm25_score is not None or i == 0 or not is_structural_chunk(r.chunk)
+            if r.bm25_score is not None or i == 0 or not is_structural_chunk(r.chunk, r.title)
         ]
 
     def _apply_guardrails(

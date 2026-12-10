@@ -813,7 +813,7 @@ class TestEnsureFtsIndex:
         ):
             store.ensure_fts_index()
         rebuilt = [c for c in rebuild.call_args_list if c.kwargs.get("replace") is True]
-        assert [c.args[0] for c in rebuilt] == ["chunk", "title"]
+        assert [c.args[0] for c in rebuilt] == ["chunk", "title", "structure"]
         assert all(c.kwargs["config"].with_position is False for c in rebuilt)
 
     @pytest.mark.usefixtures("optimize_due")
@@ -846,10 +846,10 @@ class TestEnsureFtsIndex:
         with mock.patch.object(type(table), "create_index") as create_spy:
             store.ensure_fts_index()
 
-        create_spy.assert_called_once()
-        # Builds an FTS index on the chunk column, incrementally (replace was not
-        # True, which would defeat the purpose of incremental optimize()).
-        args, kwargs = create_spy.call_args
+        # The chunk index and the structure-mark index, each built incrementally
+        # (replace was not True, which would defeat the purpose of incremental optimize()).
+        assert [c.args[0] for c in create_spy.call_args_list] == ["chunk", "structure"]
+        args, kwargs = create_spy.call_args_list[0]
         assert args[0] == "chunk"
         assert isinstance(kwargs.get("config"), FTS)
         assert kwargs.get("config").with_position is False
@@ -866,7 +866,7 @@ class TestEnsureFtsIndex:
         with mock.patch.object(type(table), "create_index") as create_spy:
             store.ensure_fts_index()
 
-        assert [c.args[0] for c in create_spy.call_args_list] == ["chunk", "title"]
+        assert [c.args[0] for c in create_spy.call_args_list] == ["chunk", "title", "structure"]
         # Verify replace was NOT True (would defeat the purpose of incremental)
         assert all(c.kwargs.get("replace") is False for c in create_spy.call_args_list)
         # Both indexes are positionless: with_position=True overflows LanceDB's
@@ -1234,7 +1234,8 @@ class TestEnsureScalarIndexes:
         table = store.open_table("chunks")
         with mock.patch.object(type(table), "create_index") as create:
             store.ensure_fts_index()
-        assert create.call_args.kwargs["config"].language == "German"
+        chunk_build = next(c for c in create.call_args_list if c.args[0] == "chunk")
+        assert chunk_build.kwargs["config"].language == "German"
 
     def test_pre_prefix_store_warns_once_for_a_doc_prefix_family(self, store, test_config, caplog):
         """A store built before its family's document prefixes existed warns
@@ -1631,7 +1632,7 @@ class TestUnusableIndexRegistry:
             fresh.search([0.5] * cfg.embedding_dim, top_k=1, query_text="chunk number 2")
             fresh.ensure_scalar_indexes()
 
-        assert rebuilt == ["chunk"]
+        assert rebuilt == ["chunk", "structure"]
         assert scalar_builds == []
         assert caplog.text.count("still unusable after the FTS rebuild") == 1
         assert fresh._scalar_ready is False
@@ -1831,7 +1832,7 @@ class TestEnsureVectorIndex:
             mock.patch.object(type(table), "create_index") as create,
         ):
             assert store.ensure_vector_index(force=True) is False
-        assert [c.args[0] for c in create.call_args_list] == ["chunk"]
+        assert [c.args[0] for c in create.call_args_list] == ["chunk", "structure"]
 
     def test_build_failure_warns_and_returns_false(self, store, test_config, caplog):
         """bb-con: a real ANN build failure at scale is surfaced as a warning with

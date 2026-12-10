@@ -93,19 +93,138 @@ class TestLeaderVariants:
         assert is_structural_chunk(toc) is True
 
 
-class TestDataPagesAreNotTocs:
-    def test_unsorted_trailing_numbers_are_data_not_a_toc(self):
-        # Price lists / log output share the leader shape but their numbers
-        # are not the non-decreasing page order a TOC has.
+class TestPageListings:
+    def test_a_price_list_is_content(self):
         prices = (
             "Widget deluxe ....... 1299\nBasic gadget ....... 45\n"
             "Repair kit ....... 310\nShipping ....... 12"
         )
         assert is_structural_chunk(prices) is False
 
+    def test_a_price_list_without_leaders_is_content(self):
+        prices = "Widget deluxe 1299\nBasic gadget 45\nRepair kit 310\nShipping 12"
+        assert is_structural_chunk(prices) is False
+
+    def test_a_parts_table_in_rising_quantities_without_a_gap_is_content(self):
+        parts = "Nut M8 qty 18\nWasher qty 36\nBolt M8 qty 240\nStud qty 500"
+        assert is_structural_chunk(parts) is False
+
+    def test_a_data_table_with_tabs_and_no_label_word_is_content(self):
+        table = "2019\t4500\n2020\t5200\n2021\t6100\n2022\t7300"
+        assert is_structural_chunk(table) is False
+
+    def test_a_data_table_with_decimal_values_is_content(self):
+        table = "Mon\t12.5\nTue\t14.0\nWed\t15.5\nThu\t19.25"
+        assert is_structural_chunk(table) is False
+
+    def test_a_parts_table_with_one_number_per_line_is_not_an_index(self):
+        parts = "Bolt, 240\nWasher, 36\nNut, 18\nStud, 500"
+        assert is_structural_chunk(parts) is False
+
+    def test_contents_whose_pages_never_rise_are_not_ordered_contents(self):
+        same = "Overview\t7\nDetails\t7\nTables\t7\nIndex\t7"
+        assert is_structural_chunk(same) is False
+
+    def test_a_contents_with_fewer_than_three_lines_is_not_ordered_contents(self):
+        assert is_structural_chunk("Overview\t7\nDetails\t12") is False
+
     def test_sorted_page_numbers_still_flag(self):
         toc = "Overview ....... 2\nDetails ....... 7\nTables ....... 7\nIndex ....... 31"
         assert is_structural_chunk(toc) is True
+
+    def test_comma_index_without_leaders_is_structural(self):
+        index = "Index\nvalve, 12, 14\ngasket, 9\nflange, 3, 40, 41\npump, 22"
+        assert is_structural_chunk(index) is True
+
+    def test_tab_contents_in_another_language_is_structural(self):
+        contents = (
+            "Inhalt\nKapitel 1\tEinleitung\t7\nKapitel 2\tMethoden\t21\nKapitel 3\tErgebnisse\t35"
+        )
+        assert is_structural_chunk(contents) is True
+
+    def test_contents_with_chapter_page_numbers_is_structural(self):
+        contents = (
+            "Basic Fire Principles ....... 7-1\n"
+            "Dangers in Rivers ....... 11-8\n"
+            "Poisonous Plants ....... 14-10"
+        )
+        assert is_structural_chunk(contents) is True
+
+    def test_index_with_chapter_page_lists_and_ranges_is_structural(self):
+        index = (
+            "devices, 8-27\N{EN DASH}8-30\n"
+            "hints, 16-20\n"
+            "twitch-up, 8-15, 8-16\n"
+            "poultice, 9-12\n"
+            "turtles, 11-8, 11-9"
+        )
+        assert is_structural_chunk(index) is True
+
+    def test_contents_whose_chapter_page_numbers_fall_are_not_ordered_contents(self):
+        contents = "Poisonous Plants\t14-10\nDangers in Rivers\t11-8\nBasic Fire Principles\t7-1"
+        assert is_structural_chunk(contents) is False
+
+    def test_running_header_repeating_the_document_title_is_structural(self):
+        header = "Hydraulic Service Manual chapter 4 118"
+        assert is_structural_chunk(header, "Hydraulic Service Manual") is True
+        assert is_structural_chunk(header, "hydraulic-service-manual") is True
+
+    def test_one_line_ending_in_a_number_is_content_without_the_title(self):
+        header = "Hydraulic Service Manual chapter 4 118"
+        assert is_structural_chunk(header) is False
+        assert is_structural_chunk(header, "Garden Almanac") is False
+
+    def test_a_titled_line_with_a_leader_before_the_number_is_not_a_header(self):
+        line = "Hydraulic Service Manual ........ 118"
+        assert is_structural_chunk(line, "Hydraulic Service Manual") is False
+
+    def test_one_line_chunks_ending_in_a_digit_are_content(self):
+        assert is_structural_chunk("Meeting moved to room 204") is False
+        assert is_structural_chunk("return retries + 42") is False
+        assert is_structural_chunk("Meeting moved to room 204", "Team notes") is False
+
+    def test_csv_rows_ending_in_integers_are_content(self):
+        rows = "wrench,4,12\npliers,7,3\nhammer,2,19\nchisel,8,31"
+        assert is_structural_chunk(rows) is False
+
+    def test_csv_rows_with_a_header_line_are_content(self):
+        rows = "item,qty,bin\nwrench,4,12\npliers,7,13\nhammer,2,19\nchisel,8,31"
+        assert is_structural_chunk(rows) is False
+
+    def test_coordinates_are_content(self):
+        assert is_structural_chunk("51,0\n48,2\n40,74\n35,139") is False
+
+    def test_an_aligned_price_list_with_rising_numbers_is_content(self):
+        prices = "valve gasket\t12\nflange bolt\t18\npump seal\t45\nhose clamp\t90"
+        gaps = "valve gasket    12\nflange bolt    18\npump seal    45\nhose clamp    90"
+        assert is_structural_chunk(prices) is False
+        assert is_structural_chunk(gaps) is False
+
+    def test_page_lists_that_fall_are_not_an_index(self):
+        entries = "alpha, 9, 3\nbeta, 8, 2\ngamma, 7, 1\ndelta, 6, 5"
+        assert is_structural_chunk(entries) is False
+
+    def test_numbered_contents_in_a_gap_layout_is_structural(self):
+        contents = "1.1  Overview  7\n1.2  Methods  21\n2.1  Results  35"
+        assert is_structural_chunk(contents) is True
+
+    def test_prose_that_ends_its_sentences_is_not_a_listing(self):
+        text = (
+            "The pump ran for 40 hours.\nIt stopped at 2019.\nThen it restarted at 3.5\nand ran on."
+        )
+        assert is_structural_chunk(text) is False
+
+    def test_a_minority_of_page_reference_lines_is_not_a_listing(self):
+        text = (
+            "The motor housing is cast aluminium and\n"
+            "weighs about the same as the base, see page 12\n"
+            "the cover seals against it and\n"
+            "needs no gasket"
+        )
+        assert is_structural_chunk(text) is False
+
+    def test_a_decimal_number_at_the_end_is_not_a_page_reference(self):
+        assert is_structural_chunk("Torque value 3.5") is False
 
 
 class TestAcronymProseIsNotACover:
