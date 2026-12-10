@@ -58,6 +58,7 @@ from lilbee.server.chat_dispatch.dispatch import (
     preflight_chat_request,
     resolve_served_model,
 )
+from lilbee.server.chat_dispatch.image_ingest import schedule_image_ingest
 from lilbee.server.chat_dispatch.reasoning_cap import (
     budget_capped_chars,
     cap_aware_chat,
@@ -100,6 +101,7 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
         # Wire-valid but untranslatable (an image that is not base64, bare tool choice).
         return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
 
+    sent_req = req
     preflight = await _preflight_and_admit(req)
     if isinstance(preflight, Response):
         return preflight
@@ -116,6 +118,7 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
         )
 
     guard = ChatSlotGuard()
+    schedule_image_ingest(sent_req)
     if req.stream:
         # The after-send hook frees the slot when a disconnect lands before the
         # generator's first iteration (its finally never runs in that case).

@@ -1,0 +1,426 @@
+"""Opt-in ingest of the images a chat request carries, on both chat routes."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import logging
+from collections.abc import AsyncGenerator
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from litestar import Litestar
+from litestar.testing import AsyncTestClient
+
+from lilbee.app.services import get_services, reset_services, set_services
+from lilbee.core.config import cfg
+from lilbee.data.ingest import SyncResult
+from lilbee.providers.base import ChatResult, FinishReason, byte_token_estimate
+from lilbee.server import auth as _auth_mod
+from lilbee.server.anthropic_api.routes import anthropic_router
+from lilbee.server.chat_completions_api.routes import completions_router
+from lilbee.server.chat_dispatch.concurrency import ChatBusyError, chat_gate
+
+REF = "vendor/Model-GGUF/model-Q4.gguf"
+PNG_BYTES = b"first-agent-image"
+OTHER_BYTES = b"second-agent-image"
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode()
+
+
+def _name(raw: bytes, ext: str) -> str:
+    return f"agent-images/{hashlib.sha256(raw).hexdigest()[:32]}.{ext}"
+
+
+def _anthropic_image(raw: bytes, media: str = "image/png") -> dict[str, Any]:
+    return {"type": "image", "source": {"type": "base64", "media_type": media, "data": _b64(raw)}}
+
+
+def _chat_image(raw: bytes, media: str = "image/png") -> dict[str, Any]:
+    return {"type": "image_url", "image_url": {"url": f"data:{media};base64,{_b64(raw)}"}}
+
+
+def _messages_body(*content: dict[str, Any], stream: bool = False) -> dict[str, Any]:
+    return {
+        "model": REF,
+        "max_tokens": 64,
+        "stream": stream,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "q"}, *content]}],
+    }
+
+
+def _chat_body(*content: dict[str, Any], stream: bool = False) -> dict[str, Any]:
+    return {
+        "model": REF,
+        "stream": stream,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "q"}, *content]}],
+    }
+
+
+def _tool_result_body(raw: bytes) -> dict[str, Any]:
+    return {
+        "model": REF,
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": "q"},
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_1", "name": "look", "input": {}}],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": [{"type": "text", "text": "seen"}, _anthropic_image(raw)],
+                    }
+                ],
+            },
+        ],
+    }
+
+
+def _index(filename: str, raw: bytes) -> None:
+    """List *filename* as an indexed source holding *raw*."""
+    get_services().store.get_sources.return_value = [
+        {"filename": filename, "file_hash": hashlib.sha256(raw).hexdigest()}
+    ]
+
+
+def _headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {_auth_mod.session_manager.token}"}
+
+
+class Uploads:
+    """The batches the chat routes hand to the upload path."""
+
+    def __init__(self) -> None:
+        self.batches: list[list[tuple[str, bytes]]] = []
+        self.fail = False
+
+    async def stream(self, files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
+        if self.fail:
+            raise RuntimeError("upload failed")
+        self.batches.append(files)
+        yield "event"
+
+
+@pytest.fixture
+def uploads(monkeypatch) -> Uploads:
+    seen = Uploads()
+    monkeypatch.setattr("lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", seen.stream)
+    return seen
+
+
+@pytest.fixture(autouse=True)
+def _auth_token():
+    previous = _auth_mod.session_manager.token
+    previous_init = _auth_mod.session_manager._initialized
+    _auth_mod.session_manager.token = "test-token-" + "x" * 40
+    _auth_mod.session_manager._initialized = True
+    chat_gate.cache_clear()
+    yield
+    _auth_mod.session_manager.token = previous
+    _auth_mod.session_manager._initialized = previous_init
+    chat_gate.cache_clear()
+
+
+@pytest.fixture
+def provider(monkeypatch, tmp_path) -> MagicMock:
+    from tests.conftest import make_mock_services
+
+    monkeypatch.setattr(cfg, "chat_model", REF)
+    monkeypatch.setattr(cfg, "documents_dir", tmp_path / "documents")
+    chat = MagicMock()
+    chat.chat.return_value = ChatResult(
+        text="hello", tool_calls=(), finish_reason=FinishReason.STOP
+    )
+    chat.supports_tools.return_value = False
+    chat.max_concurrent_chats.return_value = 1
+    chat.served_chat_ctx.return_value = None
+    chat.get_capabilities.return_value = []
+    chat.estimate_chat_tokens.side_effect = lambda text, *, model=None: byte_token_estimate(text)
+    manifest = MagicMock()
+    manifest.ref = REF
+    manifest.task = "chat"
+    manifest.downloaded_at = "2026-05-15T00:00:00+00:00"
+    services = make_mock_services(provider=chat)
+    services.registry.list_installed = MagicMock(return_value=[manifest])
+    services.known_models.refs = MagicMock(return_value={REF})
+    services.known_models.resolve = MagicMock(side_effect=lambda m: m if m == REF else None)
+    set_services(services)
+    yield chat
+    set_services(None)
+
+
+def _app() -> Litestar:
+    return Litestar(route_handlers=[anthropic_router, completions_router], logging_config=None)
+
+
+async def _post(path: str, body: dict[str, Any]) -> Any:
+    async with AsyncTestClient(_app()) as client:
+        resp = await client.post(path, json=body, headers=_headers())
+        await _drain()
+    return resp
+
+
+async def _drain() -> None:
+    """Wait for the background tasks the request started; they run on the app's own loop."""
+    for _ in range(200):
+        if not get_services().background_tasks:
+            return
+        await asyncio.sleep(0.025)
+    raise AssertionError("a background task did not end")
+
+
+@pytest.fixture
+def setting_on(monkeypatch) -> None:
+    monkeypatch.setattr(cfg, "ingest_chat_images", True)
+
+
+class TestSettingOff:
+    async def test_default_is_off(self):
+        assert cfg.ingest_chat_images is False
+
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    async def test_nothing_is_ingested_and_no_task_starts(self, provider, uploads, path):
+        body = (
+            _messages_body(_anthropic_image(PNG_BYTES))
+            if path == "/v1/messages"
+            else _chat_body(_chat_image(PNG_BYTES))
+        )
+        resp = await _post(path, body)
+        assert resp.status_code == 200
+        assert uploads.batches == []
+        assert get_services().background_tasks == set()
+
+
+@pytest.mark.usefixtures("setting_on")
+class TestSettingOn:
+    @pytest.mark.parametrize("vision", [True, False])
+    async def test_a_messages_user_image_is_added_by_hash_name(self, provider, uploads, vision):
+        provider.get_capabilities.return_value = ["vision"] if vision else []
+        resp = await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert resp.status_code == 200
+        assert uploads.batches == [[(_name(PNG_BYTES, "png"), PNG_BYTES)]]
+
+    async def test_a_messages_tool_result_image_is_added(self, provider, uploads):
+        resp = await _post("/v1/messages", _tool_result_body(PNG_BYTES))
+        assert resp.status_code == 200
+        assert uploads.batches == [[(_name(PNG_BYTES, "png"), PNG_BYTES)]]
+
+    async def test_a_chat_completions_user_image_is_added(self, provider, uploads):
+        resp = await _post("/v1/chat/completions", _chat_body(_chat_image(OTHER_BYTES)))
+        assert resp.status_code == 200
+        assert uploads.batches == [[(_name(OTHER_BYTES, "png"), OTHER_BYTES)]]
+
+    async def test_a_streamed_request_is_added(self, provider, uploads):
+        provider.chat.return_value = iter([])
+        resp = await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES), stream=True))
+        assert resp.status_code == 200
+        assert uploads.batches == [[(_name(PNG_BYTES, "png"), PNG_BYTES)]]
+
+    async def test_every_media_type_gets_its_extension(self, provider, uploads):
+        media = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+        raws = {m: m.encode() for m in media}
+        await _post("/v1/messages", _messages_body(*[_anthropic_image(raws[m], m) for m in media]))
+        assert uploads.batches == [[(_name(raws[m], ext), raws[m]) for m, ext in media.items()]]
+
+    async def test_equal_bytes_in_one_request_make_one_file_named_by_the_first_type(
+        self, provider, uploads
+    ):
+        await _post(
+            "/v1/messages",
+            _messages_body(
+                _anthropic_image(PNG_BYTES),
+                _anthropic_image(PNG_BYTES, "image/jpeg"),
+                _anthropic_image(OTHER_BYTES),
+            ),
+        )
+        assert uploads.batches == [
+            [(_name(PNG_BYTES, "png"), PNG_BYTES), (_name(OTHER_BYTES, "png"), OTHER_BYTES)]
+        ]
+
+    async def test_a_file_that_exists_is_skipped_whatever_its_type(self, provider, uploads):
+        folder = cfg.documents_dir / "agent-images"
+        folder.mkdir(parents=True)
+        (folder / _name(PNG_BYTES, "png").split("/")[1]).write_bytes(PNG_BYTES)
+        await _post(
+            "/v1/messages",
+            _messages_body(
+                _anthropic_image(PNG_BYTES, "image/jpeg"), _anthropic_image(OTHER_BYTES)
+            ),
+        )
+        assert uploads.batches == [[(_name(OTHER_BYTES, "png"), OTHER_BYTES)]]
+
+    async def test_a_resend_of_a_removed_document_adds_nothing(self, provider, uploads):
+        # Removing a document keeps its file and drops its index row.
+        folder = cfg.documents_dir / "agent-images"
+        folder.mkdir(parents=True)
+        (folder / _name(PNG_BYTES, "png").split("/")[1]).write_bytes(PNG_BYTES)
+        assert get_services().store.get_sources() == []
+        resp = await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert resp.status_code == 200
+        assert uploads.batches == []
+
+    async def test_an_image_equal_to_an_indexed_library_file_is_not_added(self, provider, uploads):
+        _index("mine/pic.png", PNG_BYTES)
+        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert uploads.batches == []
+
+    async def test_a_library_file_with_the_same_bytes_stays_put(self, provider, monkeypatch):
+        library_file = cfg.documents_dir / "mine" / "pic.png"
+        library_file.parent.mkdir(parents=True)
+        library_file.write_bytes(PNG_BYTES)
+        _index("mine/pic.png", PNG_BYTES)
+
+        async def sync(**_kwargs: Any) -> SyncResult:
+            return SyncResult()
+
+        monkeypatch.setattr("lilbee.data.ingest.sync", sync)
+        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert library_file.read_bytes() == PNG_BYTES
+        assert not (cfg.documents_dir / "agent-images").exists()
+
+    async def test_a_request_with_no_image_starts_no_upload(self, provider, uploads):
+        resp = await _post("/v1/messages", _messages_body())
+        assert resp.status_code == 200
+        assert uploads.batches == []
+
+    async def test_a_failed_upload_is_logged_and_the_answer_stands(self, provider, uploads, caplog):
+        uploads.fail = True
+        with caplog.at_level(logging.WARNING, logger="lilbee.server.chat_dispatch.image_ingest"):
+            resp = await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert resp.status_code == 200
+        assert resp.json()["content"][0]["text"] == "hello"
+        assert "Adding the images of a chat request to the library failed" in caplog.text
+
+    async def test_the_answer_does_not_wait_for_the_upload(self, provider, monkeypatch):
+        release: list[bool] = []
+        finished: list[bool] = []
+
+        async def slow(_files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
+            while not release:
+                await asyncio.sleep(0.01)
+            finished.append(True)
+            yield "event"
+
+        monkeypatch.setattr("lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", slow)
+        async with AsyncTestClient(_app()) as client:
+            resp = await client.post(
+                "/v1/messages", json=_messages_body(_anthropic_image(PNG_BYTES)), headers=_headers()
+            )
+            assert resp.status_code == 200
+            assert finished == []
+            assert len(get_services().background_tasks) == 1
+            release.append(True)
+            await _drain()
+        assert finished == [True]
+        assert get_services().background_tasks == set()
+
+
+@pytest.mark.usefixtures("setting_on")
+class TestNothingIsAddedFromARefusedRequest:
+    async def test_a_bad_image_beside_a_good_one_is_a_400(self, provider, uploads):
+        bad = {"type": "image", "source": {"type": "url", "url": "http://127.0.0.1:9/x.png"}}
+        resp = await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES), bad))
+        assert resp.status_code == 400
+        assert uploads.batches == []
+
+    async def test_images_only_for_a_model_without_vision_is_a_400(self, provider, uploads):
+        body = _messages_body(_anthropic_image(PNG_BYTES))
+        body["messages"][0]["content"] = body["messages"][0]["content"][1:]
+        resp = await _post("/v1/messages", body)
+        assert resp.status_code == 400
+        assert uploads.batches == []
+
+    async def test_a_busy_backend_is_a_429(self, provider, uploads, monkeypatch):
+        async def busy(_limit):
+            raise ChatBusyError
+
+        monkeypatch.setattr(
+            "lilbee.server.chat_completions_api.routes.acquire_chat_slot_or_busy", busy
+        )
+        resp = await _post("/v1/chat/completions", _chat_body(_chat_image(PNG_BYTES)))
+        assert resp.status_code == 429
+        assert uploads.batches == []
+
+    async def test_an_unknown_model_is_a_404(self, provider, uploads):
+        body = _messages_body(_anthropic_image(PNG_BYTES))
+        body["model"] = "vendor/Missing-GGUF/missing.gguf"
+        resp = await _post("/v1/messages", body)
+        assert resp.status_code == 404
+        assert uploads.batches == []
+
+    async def test_count_tokens_never_ingests(self, provider, uploads):
+        body = _messages_body(_anthropic_image(PNG_BYTES))
+        del body["stream"]
+        del body["max_tokens"]
+        resp = await _post("/v1/messages/count_tokens", body)
+        assert resp.status_code == 200
+        assert uploads.batches == []
+
+    async def test_assistant_and_tool_message_images_are_never_ingested(self, provider, uploads):
+        call = {"id": "c1", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+        body = {
+            "model": REF,
+            "messages": [
+                {"role": "user", "content": "q"},
+                {"role": "assistant", "content": None, "tool_calls": [call]},
+                {
+                    "role": "tool",
+                    "tool_call_id": "c1",
+                    "content": [{"type": "text", "text": "seen"}, _chat_image(PNG_BYTES)],
+                },
+            ],
+        }
+        resp = await _post("/v1/chat/completions", body)
+        assert resp.status_code == 200
+        assert uploads.batches == []
+
+
+@pytest.mark.usefixtures("setting_on")
+class TestStoppingTheServices:
+    async def test_a_stop_cancels_an_upload_in_flight(self, provider, monkeypatch):
+        started = asyncio.Event()
+        cancelled: list[bool] = []
+
+        async def never_ends(_files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
+            started.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+            yield "event"
+
+        monkeypatch.setattr(
+            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", never_ends
+        )
+        async with AsyncTestClient(_app()) as client:
+            resp = await client.post(
+                "/v1/messages", json=_messages_body(_anthropic_image(PNG_BYTES)), headers=_headers()
+            )
+            assert resp.status_code == 200
+            await asyncio.wait_for(started.wait(), timeout=5)
+            tasks = get_services().background_tasks
+            reset_services()
+            for _ in range(200):
+                if not tasks:
+                    break
+                await asyncio.sleep(0.025)
+            assert cancelled == [True]
+            assert tasks == set()
+
+    async def test_a_stop_leaves_a_finished_task_alone(self, provider):
+        done = asyncio.create_task(asyncio.sleep(0))
+        await done
+        get_services().background_tasks.add(done)
+        get_services().cancel_background_tasks()
+        assert done.cancelled() is False
+        get_services().background_tasks.discard(done)

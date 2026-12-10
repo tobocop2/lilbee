@@ -322,6 +322,8 @@ class Config(BaseSettings):
     )
     # Gate for the pre-ask sync; --no-sync overrides per invocation.
     auto_sync: bool = ConfigField(default=True, writable=True)
+    # Opt-in: add each image a chat request carries to the library.
+    ingest_chat_images: bool = ConfigField(default=False, writable=True)
     max_embed_chars: int = Field(
         default=2000,
         ge=1,

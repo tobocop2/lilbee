@@ -202,6 +202,12 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.INGEST,
         help_text="Run a sync before `lilbee ask` (disable on large static corpora)",
     ),
+    "ingest_chat_images": SettingDef(
+        bool,
+        nullable=False,
+        group=SettingGroup.INGEST,
+        help_text="Add each image a chat request carries to the library",
+    ),
     "entity_extraction": SettingDef(
         bool,
         nullable=False,
