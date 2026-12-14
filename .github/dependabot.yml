@@ -17,8 +17,8 @@ updates:
         patterns:
           - "*"
 
-  # Security updates only: a limit of 0 turns version updates off, and the
-  # uv ecosystem lets a security fix change uv.lock, which pip does not.
+  # Security updates only: a limit of 0 turns version updates off. The uv
+  # updater rewrites uv.lock with uv lock --upgrade-package.
   - package-ecosystem: uv
     directory: /
     schedule:
