@@ -192,6 +192,12 @@ class TestSplitThinkTags:
             "answer",
         )
 
+    def test_pseudo_planning_tag_stays_answer_text_by_default(self):
+        assert split_think_tags("<thinking>plan</thinking>answer") == (
+            (),
+            "<thinking>plan</thinking>answer",
+        )
+
 
 class TestMessageParts:
     def test_the_engine_field_comes_first_and_is_stripped(self):
