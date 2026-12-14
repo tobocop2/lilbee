@@ -24,8 +24,16 @@ covers = [
   "cli-opt:ask:--temperature",
   "cli-opt:ask:--top-k-sampling",
   "cli-opt:ask:--top-p",
+  "cli-opt:chat:--num-ctx",
+  "cli-opt:chat:--repeat-penalty",
+  "cli-opt:chat:--seed",
+  "cli-opt:chat:--temperature",
+  "cli-opt:chat:--top-k-sampling",
+  "cli-opt:chat:--top-p",
   "cli-opt:engine install:--wheel",
+  "cli-opt:export:--format",
   "cli-opt:export:--source",
+  "cli-opt:import:--format",
   "cli-opt:lilbee:--data-dir",
   "cli-opt:lilbee:--global",
   "cli-opt:lilbee:--model",
@@ -34,6 +42,7 @@ covers = [
   "cli-opt:model list:--task",
   "cli-opt:model pull:--source",
   "cli-opt:model rm:--source",
+  "cli-opt:model rm:--yes",
   "cli-opt:rebuild:--max-cpus",
   "cli-opt:rebuild:--ocr",
   "cli-opt:rebuild:--processes",
@@ -231,6 +240,36 @@ expect = { rc = 2, stderr_contains = ["--seed"] }
 
 [[scenario.steps]]
 kind = "cli"
+argv = ["chat", "--top-p", "7"]
+expect = { rc = 2, stderr_contains = ["--top-p"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["chat", "--temperature", "-1"]
+expect = { rc = 2, stderr_contains = ["--temperature"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["chat", "--num-ctx", "-3"]
+expect = { rc = 2, stderr_contains = ["--num-ctx"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["chat", "--repeat-penalty", "-1"]
+expect = { rc = 2, stderr_contains = ["--repeat-penalty"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["chat", "--top-k-sampling", "-4"]
+expect = { rc = 2, stderr_contains = ["--top-k-sampling"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["chat", "--seed", "abc"]
+expect = { rc = 2, stderr_contains = ["--seed"] }
+
+[[scenario.steps]]
+kind = "cli"
 argv = ["ask", "q", "--scope", "nonsense"]
 expect = { rc = 2, stderr_contains = ["--scope"] }
 
@@ -298,6 +337,36 @@ expect = { rc = 1, stdout_contains = ["Memory is off"] }
 kind = "cli"
 argv = ["export", "a.dat", "--format", "jsonl", "--source", "x.md"]
 expect = { rc = 1, stdout_contains = ["Source not found: x.md"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["export", "a.dat"]
+expect = { rc = 1, stdout_contains = ["Could not infer format from 'a.dat'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["export", "a.dat", "--format", "jsonl"]
+expect = { rc = 1, stdout_contains = ["Nothing to export: the store has no indexed pages."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["export", "a.dat", "--format", "nonsense"]
+expect = { rc = 1, stdout_contains = ["Unsupported format: 'nonsense'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["import", "a.dat"]
+expect = { rc = 1, stdout_contains = ["Could not infer format from 'a.dat'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "rm", "no-such/model-x"]
+expect = { rc = 1, stdout_contains = ["Remove no-such/model-x?"], stdout_not_contains = ["Not found"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "rm", "no-such/model-x", "--yes"]
+expect = { rc = 1, stdout_contains = ["Not found: no-such/model-x"], stdout_not_contains = ["Remove no-such/model-x?"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -452,6 +521,7 @@ title = "The profile options pick a folder, a source and an overwrite, and apply
 frame = 2
 covers = [
   "cli-opt:profile duplicate:--target",
+  "cli-opt:profile export:--overwrite",
   "cli-opt:profile import:--overwrite",
   "cli-opt:profile import:--target",
   "cli-opt:profile new:--from",
