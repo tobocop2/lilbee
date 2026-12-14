@@ -302,7 +302,7 @@ text = "lighthouse-log.pdf\nbroken.pdf\n"
 kind = "cli"
 argv = ["sync", "--prune-ignored"]
 timeout = 900
-expect = { stdout_contains = ["Removed"] }
+expect = { stdout_contains = ["Removed: 1"] }
 
 [[scenario.steps]]
 kind = "cli"
