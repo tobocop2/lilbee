@@ -295,7 +295,7 @@ def parse_llm_intent(text: str, now: datetime | None) -> QueryIntent:
     if data is None:
         return QueryIntent(date_range=date_range)
     try:
-        kind = IntentKind(data.get("kind"))
+        kind = IntentKind(data.get("kind", ""))
     except ValueError:
         kind = None
     term = _field(data, "term")
