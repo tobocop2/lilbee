@@ -85,8 +85,8 @@ fi
 # explicitly; they resolve against the mirrored files found above.
 work=$(mktemp -d)
 # The folder goes on every exit path, a failed leg included. The download leg
-# leaves a model in it.
-trap 'rm -rf "${work}"' EXIT
+# leaves a model in it. A delete that fails must not change the exit code.
+trap 'rm -rf "${work}" || true' EXIT
 data_dir="${work}/data"
 export LILBEE_CHAT_MODEL="Qwen/Qwen3-0.6B-GGUF"
 export LILBEE_EMBEDDING_MODEL="nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-embed-text-v1.5.Q4_K_M.gguf"

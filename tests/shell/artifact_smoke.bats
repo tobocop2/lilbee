@@ -455,6 +455,25 @@ probes_of() {  # host
   [ -z "$(ls -A "${FIXTURE}/tmp")" ]
 }
 
+@test "a delete that fails keeps the exit code of a pass" {
+  mkdir -p "${FIXTURE}/tmp"
+  printf '#!/bin/sh\nexit 1\n' > "${FIXTURE}/bin/rm"
+  chmod +x "${FIXTURE}/bin/rm"
+  TMPDIR="${FIXTURE}/tmp" run smoke
+  [ "$status" -eq 0 ]
+  [ -n "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
+@test "a delete that fails keeps the exit code of a failed leg" {
+  mkdir -p "${FIXTURE}/tmp"
+  printf '#!/bin/sh\nexit 1\n' > "${FIXTURE}/bin/rm"
+  chmod +x "${FIXTURE}/bin/rm"
+  TMPDIR="${FIXTURE}/tmp" SMOKE_FAIL_LEG=ask run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: ask exited 3"* ]]
+  [ -n "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
 @test "the work folder is gone after a failed leg" {
   mkdir -p "${FIXTURE}/tmp"
   TMPDIR="${FIXTURE}/tmp" SMOKE_FAIL_LEG=ask run smoke
