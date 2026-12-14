@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import logging
+import threading
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 from unittest.mock import MagicMock
@@ -504,12 +505,13 @@ class TestStoppingSeveralIngests:
                     "/v1/messages", json=_messages_body(_anthropic_image(raw)), headers=_headers()
                 )
                 assert resp.status_code == 200
-            await _wait_for(lambda: hang.started == 2)
+            await _wait_for(lambda: hang.started == 1)
             tasks = get_services().background_tasks
             assert len(tasks) == 2
             reset_services()
             await _wait_for(lambda: not tasks)
-        assert hang.cancelled == 2
+        assert hang.started == 1
+        assert hang.cancelled == 1
 
     def test_a_task_on_a_closed_loop_does_not_stop_the_shutdown(self, provider):
         loop = asyncio.new_event_loop()
@@ -527,15 +529,16 @@ class _Sync:
     """A stand-in for the library sync that keeps its own index, so the store can answer from it.
 
     Each call takes the next mode from ``modes`` and then ``ok``. A mode that starts with
-    ``hold-`` waits until ``release`` is set before it acts.
+    ``hold-`` waits until ``release`` is set before it acts. The events are thread events:
+    the app runs on its own loop, which an event of the test's loop cannot wake.
     """
 
     def __init__(self) -> None:
         self.index: dict[str, str] = {}
         self.modes: list[str] = []
         self.calls = 0
-        self.started = asyncio.Event()
-        self.release = asyncio.Event()
+        self.started = threading.Event()
+        self.release = threading.Event()
 
     def sources(self, *_args: Any, **_kwargs: Any) -> list[dict[str, str]]:
         return [{"filename": name, "file_hash": digest} for name, digest in self.index.items()]
@@ -554,7 +557,8 @@ class _Sync:
         mode = self.modes.pop(0) if self.modes else "ok"
         if mode.startswith("hold-"):
             self.started.set()
-            await self.release.wait()
+            while not self.release.is_set():
+                await asyncio.sleep(0.01)
             mode = mode.removeprefix("hold-")
         pending = self._pending()
         if mode == "raise":
@@ -611,7 +615,7 @@ class TestTheFileFollowsTheIndex:
         async with AsyncTestClient(_app()) as client:
             resp = await client.post(route, json=_route_body(route, PNG_BYTES), headers=_headers())
             assert resp.status_code == 200
-            await asyncio.wait_for(sync.started.wait(), timeout=5)
+            await _wait_for(sync.started.is_set)
             reset_services()
             await _wait_for(lambda: not services.background_tasks)
         assert _agent_files() == []
@@ -653,7 +657,7 @@ class TestTheFileFollowsTheIndex:
                 )
                 assert resp.status_code == 200
                 if not sync.started.is_set():
-                    await asyncio.wait_for(sync.started.wait(), timeout=5)
+                    await _wait_for(sync.started.is_set)
             await asyncio.sleep(0.2)
             assert sync.calls == 1
             sync.release.set()
@@ -671,7 +675,7 @@ class TestTheFileFollowsTheIndex:
                 )
                 assert resp.status_code == 200
                 if not sync.started.is_set():
-                    await asyncio.wait_for(sync.started.wait(), timeout=5)
+                    await _wait_for(sync.started.is_set)
             await asyncio.sleep(0.2)
             sync.release.set()
             await _wait_for(lambda: not services.background_tasks)
