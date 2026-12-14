@@ -28,7 +28,7 @@ typically lands near the top of lilbee's results, and is frequently first.
 | **MRR@10** | How high the correct answer sits, on average. Anchor points: 1.0 = always the #1 result, 0.5 = like always #2, 0.33 = like always #3. This is the headline. | **0.365** |
 | **nDCG@10** | Overall quality of the top-10 ordering, giving more credit the closer the right answers are to the top. | **0.437** |
 | **Recall@100** | Of all the correct passages, the share found anywhere in the top 100. | **0.90** |
-| judged@10 | A coverage sanity-check, **not** a quality score: how much of the top 10 the test even has answer-labels for. Low is normal here, because the test labels only ~1 passage per question. | ~6% |
+| judged@10 | A coverage sanity-check, **not** a quality score: how much of the top 10 the test even has answer-labels for. Low is normal here, because the test labels only ~1 passage per question. | ~7% (6% for dense only) |
 
 **How the pipeline builds up.** lilbee retrieves in three stages, and each stage
 is measured, so the contribution of each is visible:
@@ -36,7 +36,7 @@ is measured, so the contribution of each is visible:
 | Stage | MRR@10 | nDCG@10 | recall@100 |
 |-------|--------|---------|------------|
 | Dense only (the embedder alone) | 0.347 | 0.398 | 0.67 |
-| + keyword (FTS) fusion | ~0.31 | ~0.37 | 0.90 |
+| + keyword (FTS) fusion (no run file; see [Check against the run files](#check-against-the-run-files)) | ~0.31 | ~0.37 | 0.90 |
 | **+ cross-encoder rerank (full pipeline)** | **0.365** | **0.437** | **0.90** |
 
 Fusion finds the answer (recall jumps from 0.67 to 0.90), and the reranker puts it
@@ -129,7 +129,7 @@ very top is everything. Two effects compound:
 - **Index:** 8,841,823 MS MARCO v1 passages (one passage per document), IVF_PQ + FTS built corpus-wide.
 - **Index search:** nprobe fraction 0.15 (446 of ~2,973 IVF partitions per query), refine_factor 10.
 - **Dataset:** `msmarco-passage/dev/small`, the official small dev set: 6,980 queries, 7,437 relevance judgments (~1.1 judged passages per query).
-- **Depth:** top 100 passages recorded per query.
+- **Depth:** top 100 passages recorded per query. In each run file, 6,972 queries have 100 rows and 8 queries have fewer: 41 to 68 rows in the rerank run, 38 to 64 in the dense run. In the rerank run the score column does not fall with rank, so score the ranks, as `ms_marco_eval.py` does.
 
 ## Size and query time
 
@@ -140,9 +140,9 @@ These figures come from the same 2026-08-01 grading on one H100 80GB SXM
 |---|---|---|
 | Index on disk (`data/`) | 146 GiB (the dataset card lists 156 GB, the same size in decimal units) | `du` on the network volume |
 | Embedder file | 8 GB (Qwen3-Embedding-8B Q8_0) | dataset card |
-| ANN scan, median, probe fraction 0.05 (149 partitions) | about 350 ms | isolated run, 2026-08-01 |
-| ANN scan, median, probe fraction 0.15 (446 partitions, the setting of this report) | about 660 ms | isolated run, 2026-08-01 |
-| End-to-end query | about 2.5 s | same record |
+| ANN scan, median, probe fraction 0.05 (149 partitions) | about 350 ms | isolated run, 2026-08-01 (record not committed) |
+| ANN scan, median, probe fraction 0.15 (446 partitions, the setting of this report) | about 660 ms | isolated run, 2026-08-01 (record not committed) |
+| End-to-end query | about 2.5 s | same record (not committed) |
 
 The ANN scan was timed against the LanceDB table with a random query vector, so
 the embedder and the engine took no part. The end-to-end figure is a note in the
@@ -198,7 +198,7 @@ trec_eval 0.3650**. Dense arm: both scorers 0.3474.
 ## Key Findings
 
 - **Reranking is the biggest lever on this corpus.** The full pipeline lifts MRR@10 from 0.347 to 0.365 and nDCG@10 from 0.398 to 0.437 over dense-only, recovering the quality the approximate ANN index leaves behind. The reranked nDCG@10 (0.437) matches Qwen3-Embedding-8B's own exact-search MTEB score (0.436).
-- **Fusion, not nprobe, is what fixes recall.** Adding FTS lifts recall@100 from 0.67 to 0.90. Widening the IVF search (nprobe) helps only marginally at practical settings: re-grading at a 15% probe fraction moved recall@100 only 0.6656 to 0.6697; recovering more would require a near-exhaustive scan, which is not a viable default.
+- **Fusion, not nprobe, is what fixes recall.** Adding FTS lifts recall@100 from 0.67 to 0.90. Widening the IVF search (nprobe) helps only marginally at practical settings: re-grading at a 15% probe fraction moved recall@100 only 0.6656 (no committed run file) to 0.6697; recovering more would require a near-exhaustive scan, which is not a viable default.
 - **lilbee is competitive without being trained on the benchmark.** Its embedder is general-purpose and its reranker is a general cross-encoder, yet the pipeline lands above ColBERT/TAS-B/ANCE on MRR@10 and matches the general-embedder frontier on nDCG@10.
 - **Two independent official scorers agree**, which is what makes the numbers defensible. During analysis a partial run once scored ~0 under ms_marco_eval.py because that script normalizes over the full reference set; cross-checking against trec_eval surfaced the cause immediately.
 
@@ -208,6 +208,46 @@ trec_eval 0.3650**. Dense arm: both scorers 0.3474.
 - **One passage per document.** The chunk-to-document collapse is 1:1 on this corpus, so it exercises no collapse logic.
 - **This measures retrieval only.** Answer generation is a separate tier and is not evaluated here.
 - **HyDE and query expansion are off** (no chat model installed), so the pipeline measured here is dense + FTS fusion + rerank without query-side expansion.
+
+## Check against the run files
+
+Both committed run files were scored again against the public `dev/small` qrels
+(7,437 judgments, 6,980 queries). Microsoft's `ms_marco_eval.py` gave the MRR@10.
+A separate script gave nDCG@10, recall@100 and judged@10. `trec_eval` was not run
+for this check.
+
+| Figure on this page | Rescored value | Run file | Result |
+|---|---|---|---|
+| Full pipeline MRR@10 0.365 (0.3650) | 0.3650 | `run.rerank.trec.gz` | match |
+| Full pipeline nDCG@10 0.437 | 0.4369 | `run.rerank.trec.gz` | match |
+| Full pipeline recall@100 0.90 | 0.9016 | `run.rerank.trec.gz` | match |
+| Full pipeline judged@10 | 0.0708 | `run.rerank.trec.gz` | fixed: the page said ~6%, the dense value |
+| Dense MRR@10 0.347 (0.3474) | 0.3474 | `run.vec.trec.gz` | match |
+| Dense nDCG@10 0.398 | 0.3980 | `run.vec.trec.gz` | match |
+| Dense recall@100 0.67, and 0.6697 at probe fraction 0.15 | 0.6697 | `run.vec.trec.gz` | match: 0.6697 equals the figure the page gives for the 0.15 run |
+| Dense judged@10 | 0.0597 | `run.vec.trec.gz` | match with ~6% |
+| Fusion recall@100 0.90 | 0.9016 for the final list | `run.rerank.trec.gz` | match, if the reranker reorders the same 100 rows |
+| Fusion MRR@10 ~0.31, nDCG@10 ~0.37 | none | none | not backed by a committed run file |
+| Recall@100 0.6656 at the lower probe fraction | none | none | not backed by a committed run file |
+| Query counts 6,980 and judgments 7,437 | 6,980 and 7,437 | qrels | match |
+| Query times 350 ms, 660 ms, 2.5 s | none | none | the record is not committed |
+| Published figures of other systems | none | none | copied from papers, not rechecked |
+
+The committed numbers come from the two run files. The fusion-only row and the
+0.6656 figure come from runs that are not in the repository. Do not quote them as
+reproducible.
+
+## Archive
+
+The two run files are the only retrieval records in the repository. The ingest
+records are in the public Hugging Face dataset
+[`lilbeee/msmarco-ingest`](https://huggingface.co/datasets/lilbeee/msmarco-ingest),
+folder `telemetry/`. These items are not archived anywhere that this repository
+links to: the fusion-only run file, the run file at the lower probe fraction, the
+timing record for the ANN scan and the 2.5 s query, the `du` record of the shard
+stores, and the host memory of the machine that ran the queries. The dataset card
+still says retrieval quality has not been graded and that there is no merge step.
+It needs an update from the owner.
 
 ## Reproducibility
 
