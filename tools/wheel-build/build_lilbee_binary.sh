@@ -110,25 +110,19 @@ CHILD_MODULE_FLAGS=(
 
 # Third-party notices. The executable carries the licence text of each distribution that it
 # bundles, in lilbee/third_party, and `lilbee licenses` prints them. The collector reads the
-# dist-info folders of the locked runtime closure plus the packages that the lock does not hold
-# (lilbee, the spaCy model and the engine). It stops the build, under `set -e`, when a package names
-# a GPL-family licence or has no licence file. tools/qa/assert_executable_notices.py checks the built
-# tree against these texts after the build.
+# dist-info folders of the build environment, not of the lock: Nuitka bundles each installed package
+# that the program imports, also through an optional import of a dependency, so the lock does not
+# name what the executable holds and the environment does. The build tool Nuitka is not bundled.
+# The collector stops the build, under `set -e`, when a package names a GPL-family licence or has no licence
+# file. tools/qa/assert_executable_notices.py checks the built tree against these texts after the
+# build.
 NOTICE_PROJECT=packaging/lilbee-executable
 NOTICE_STAGE=build/notices
 NOTICE_OUT="${NOTICE_STAGE}/third_party"
-# zstandard arrives with nuitka[onefile], outside the lock, and the executable bundles it for urllib3.
-NOTICE_EXTRA=(lilbee en_core_web_sm zstandard)
-if [ ${#LLAMA_SERVER_FLAGS[@]} -gt 0 ]; then
-    NOTICE_EXTRA+=(lilbee-engine-llama-cpp)
-fi
 mkdir -p build
 # purelib, not getsitepackages()[0]: on Windows the first entry is the prefix. tr drops the CR.
 NOTICE_SITE=$(uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('purelib'))" | tr -d '\r')
-uv export --locked --extra release --no-dev --no-emit-project --no-hashes --no-annotate \
-    >build/notice-requirements.txt
-uv run --no-sync python tools/wheel-build/stage_notice_closure.py \
-    build/notice-requirements.txt "$NOTICE_SITE" "$NOTICE_STAGE" "${NOTICE_EXTRA[@]}"
+uv run --no-sync python tools/wheel-build/stage_notice_closure.py "$NOTICE_SITE" "$NOTICE_STAGE" nuitka
 mkdir -p "$NOTICE_OUT"
 uv run --no-sync python -I tools/wheel-build/collect_python_licences.py \
     --mpl "$NOTICE_STAGE/mpl.txt" \

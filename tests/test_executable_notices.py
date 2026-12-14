@@ -193,49 +193,49 @@ def psf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return licence
 
 
-def test_the_stage_copies_the_named_closure_and_the_interpreter_licence(
+def test_the_stage_copies_every_installed_distribution_and_the_interpreter_licence(
     tmp_path: Path, site: Path, psf: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    requirements = tmp_path / "requirements.txt"
-    requirements.write_text(
-        "# comment\nAlpha==1.0 ; sys_platform == 'linux'\nabsent==9\n", encoding="utf-8"
-    )
     target = tmp_path / "stage"
-    stage.main([str(requirements), str(site), str(target), "beta"])
+    stage.main([str(site), str(target)])
     names = sorted(p.name for p in (target / "lib" / "site-packages").iterdir())
-    assert names == ["alpha-1.0.dist-info", "beta-2.0.dist-info"]
+    assert names == ["alpha-1.0.dist-info", "beta-2.0.dist-info", "devtool-3.0.dist-info"]
     assert (target / "lib" / "LICENSE.txt").read_text(encoding="utf-8") == "psf"
-    assert "staged 2 distributions" in capsys.readouterr().out
+    assert "staged 3 distributions" in capsys.readouterr().out
 
 
-def test_the_stage_stops_on_a_named_package_that_is_not_installed(
-    tmp_path: Path, site: Path, psf: Path, capsys: pytest.CaptureFixture[str]
+def test_the_stage_leaves_out_the_excluded_names_in_any_spelling(
+    tmp_path: Path, site: Path, psf: Path
 ) -> None:
-    requirements = tmp_path / "requirements.txt"
-    requirements.write_text("alpha==1.0\n", encoding="utf-8")
-    with pytest.raises(SystemExit) as stopped:
-        stage.main([str(requirements), str(site), str(tmp_path / "stage"), "en_core_web_sm"])
-    assert stopped.value.code == 1
-    assert "en-core-web-sm: no dist-info in" in capsys.readouterr().err
-    assert not (tmp_path / "stage").exists()
+    target = tmp_path / "stage"
+    assert stage.stage(site, target, ["DevTool", "beta"]) == []
+    names = [p.name for p in (target / "lib" / "site-packages").iterdir()]
+    assert names == ["alpha-1.0.dist-info"]
 
 
 def test_the_stage_stops_when_the_interpreter_ships_no_licence(
     tmp_path: Path, site: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(stage, "interpreter_licence", lambda: None)
-    requirements = tmp_path / "requirements.txt"
-    requirements.write_text("alpha==1.0\n", encoding="utf-8")
-    found = stage.stage(requirements, site, tmp_path / "stage", [])
+    found = stage.stage(site, tmp_path / "stage", [])
     assert found == ["the interpreter ships no LICENSE.txt"]
+    assert not (tmp_path / "stage").exists()
+
+
+def test_the_stage_exits_with_the_problem_when_the_interpreter_ships_no_licence(
+    tmp_path: Path, site: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(stage, "interpreter_licence", lambda: None)
+    with pytest.raises(SystemExit) as stopped:
+        stage.main([str(site), str(tmp_path / "stage")])
+    assert stopped.value.code == 1
+    assert "stage_notice_closure: the interpreter ships no LICENSE.txt" in capsys.readouterr().err
 
 
 def test_the_stage_removes_an_earlier_stage(tmp_path: Path, site: Path, psf: Path) -> None:
-    requirements = tmp_path / "requirements.txt"
-    requirements.write_text("alpha==1.0\n", encoding="utf-8")
     target = tmp_path / "stage"
     (target / "lib" / "site-packages" / "stale-1.0.dist-info").mkdir(parents=True)
-    assert stage.stage(requirements, site, target, []) == []
+    assert stage.stage(site, target, ["beta", "devtool"]) == []
     names = [p.name for p in (target / "lib" / "site-packages").iterdir()]
     assert names == ["alpha-1.0.dist-info"]
 
