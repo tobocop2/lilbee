@@ -191,3 +191,12 @@ class TestPseudoThinkingStripOnResponse:
             _response([TextBlock(text=text)]), response_id="msg_1", mode=ReasoningMode.SEPARATE
         )
         assert body.content == [{"type": "text", "text": text}]
+
+
+def test_inline_reasoning_with_no_answer_is_the_whole_text():
+    body = canonical_to_messages_response(
+        _response([ThinkingBlock(thinking="plan")]),
+        response_id="r",
+        mode=ReasoningMode.INLINE,
+    )
+    assert body.content == [{"type": "text", "text": "plan"}]

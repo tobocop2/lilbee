@@ -4439,6 +4439,104 @@ def _plain_client(handler) -> LlamaServerClient:
     )
 
 
+def _options_client(handler, *, default_options=None) -> LlamaServerClient:
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://gpu0")
+    client = LlamaServerClient(
+        "http://gpu0",
+        "m",
+        http=http,
+        async_transport=httpx.MockTransport(handler),
+        profile=LLAMA.request_profile(WorkerRole.CHAT),
+        lift_reasoning=True,
+        default_options=default_options,
+    )
+    client._needs_alternation = False
+    return client
+
+
+def _frames_body(*deltas: dict) -> str:
+    frames = [f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in deltas]
+    last = json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    return "".join(frames) + f"data: {last}\n\ndata: [DONE]\n\n"
+
+
+def _reply_handler(body: dict, seen: list[dict] | None = None):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(json.loads(request.content))
+        return httpx.Response(200, json=body)
+
+    return handler
+
+
+def test_an_abortable_stream_of_a_lifting_client_reads_the_engine_reasoning_field() -> None:
+    body = _frames_body(
+        {"reasoning_content": "plan", "content": ""},
+        {"content": "\n\n<think>x</think>Answer"},
+    )
+    client = _options_client(lambda _r: httpx.Response(200, text=body))
+    assert client.chat_abortable([{"role": "user", "content": "q"}]).text == "Answer"
+
+
+def test_chat_result_keeps_the_usage_of_a_native_tool_call() -> None:
+    message = {
+        "content": "",
+        "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+        ],
+    }
+    body = {
+        "choices": [{"message": message, "finish_reason": "tool_calls"}],
+        "usage": {
+            "prompt_tokens": 5,
+            "completion_tokens": 7,
+            "completion_tokens_details": {"reasoning_tokens": "n/a"},
+        },
+    }
+    result = _options_client(_reply_handler(body)).chat_result([{"role": "user", "content": "q"}])
+    assert result.usage == TokenUsage(prompt_tokens=5, completion_tokens=7)
+
+
+def test_chat_result_keeps_the_usage_of_a_recovered_bare_json_call() -> None:
+    message = {"content": '{"name":"get_weather","arguments":{"city":"SF"}}'}
+    body = {
+        "choices": [{"message": message, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+    }
+    tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {}}}]
+    result = _options_client(_reply_handler(body)).chat_result(
+        [{"role": "user", "content": "q"}], tools=tools
+    )
+    assert result.usage == TokenUsage(prompt_tokens=3, completion_tokens=4)
+
+
+def test_chat_result_sends_the_server_default_options() -> None:
+    seen: list[dict] = []
+    body = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    client = _options_client(_reply_handler(body, seen), default_options={"temperature": 0.25})
+    client.chat_result([{"role": "user", "content": "q"}])
+    assert seen[-1]["temperature"] == 0.25
+
+
+def test_a_chat_stream_sends_the_server_default_options() -> None:
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, text=_frames_body({"content": "ok"}))
+
+    client = _options_client(handler, default_options={"temperature": 0.25})
+    list(client.chat_stream_items([{"role": "user", "content": "q"}]))
+    assert seen[-1]["temperature"] == 0.25
+
+
+def test_a_lifted_message_with_null_content_has_empty_text() -> None:
+    message = {"content": None, "reasoning_content": "plan"}
+    body = {"choices": [{"message": message, "finish_reason": "stop"}]}
+    result = _options_client(_reply_handler(body)).chat_result([{"role": "user", "content": "q"}])
+    assert (result.text, result.reasoning) == ("", ("plan",))
+
+
 def test_a_client_that_does_not_lift_returns_literal_think_tags_as_content() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         content = "<think>table</think>cell text"

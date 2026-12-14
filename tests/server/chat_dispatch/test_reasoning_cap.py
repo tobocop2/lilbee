@@ -281,6 +281,24 @@ class TestCapAwareChatStream:
         assert _text_deltas(events) == "answer"
 
     @pytest.mark.asyncio
+    async def test_a_stream_cap_of_one_caps_two_chars_of_reasoning(self):
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_stream_of("ans"),
+        ) as dispatch:
+            await _collect(_think_stream(["ab"], "late"), _request(), cap_chars=1)
+        assert dispatch.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_stream_with_reasoning_of_exactly_the_cap_is_not_capped(self):
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_stream_of("ans"),
+        ) as dispatch:
+            await _collect(_think_stream(["abc"], "x"), _request(), cap_chars=3)
+        assert dispatch.call_count == 0
+
+    @pytest.mark.asyncio
     async def test_cap_stops_the_reasoning_and_splices_the_answer(self):
         """The client sees the truncated reasoning, the notice, then a real answer."""
         req = _request()
@@ -449,6 +467,12 @@ class TestCapAwareChat:
         with self._dispatch(resp):
             out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=100)
         assert out is resp
+
+    def test_a_whole_reply_with_reasoning_of_exactly_the_cap_is_kept(self):
+        resp = _response("", reasoning=("abc",))
+        with self._dispatch(resp) as dispatch:
+            cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=3)
+        assert dispatch.call_count == 1
 
     def test_long_reasoning_with_an_answer_is_kept(self):
         """The cap exists to get an answer; this turn already has one."""

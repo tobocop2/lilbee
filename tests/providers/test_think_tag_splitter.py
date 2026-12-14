@@ -139,6 +139,10 @@ class TestPseudoThinking:
         items = _run(["<think>plan</think>answer"], pseudo=True)
         assert items == [ReasoningDelta("plan"), "answer"]
 
+    def test_a_pseudo_tag_after_the_first_block_is_answer_text(self):
+        items = _run(["<thinking>plan</thinking><thinking>x</thinking>"], pseudo=True)
+        assert items == [ReasoningDelta("plan"), "<thinking>x</thinking>"]
+
     def test_without_the_option_a_planning_tag_is_answer_text(self):
         text = "<thinking>plan</thinking>answer"
         assert _answer(_run([text])) == text

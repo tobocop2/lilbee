@@ -195,6 +195,48 @@ class TestReasoningCap:
         list(filter_reasoning(stream, show=True, cap_chars=512, on_cap=lambda: None))
         assert stream.closed
 
+    @staticmethod
+    def _capped(items: list, cap: int) -> tuple[list[StreamToken], int]:
+        fired: list[None] = []
+        tokens = list(
+            filter_reasoning(
+                iter(items), show=True, cap_chars=cap, on_cap=lambda: fired.append(None)
+            )
+        )
+        return tokens, len(fired)
+
+    def test_a_cap_of_one_stops_reasoning_of_two_chars(self):
+        tokens, fired = self._capped([_think("ab"), "x"], 1)
+        assert (tokens, fired) == ([StreamToken("ab", is_reasoning=True)], 1)
+
+    def test_reasoning_of_exactly_the_cap_is_not_stopped(self):
+        tokens, fired = self._capped([_think("ab"), "x"], 2)
+        assert (tokens, fired) == (
+            [StreamToken("ab", is_reasoning=True), StreamToken("x", is_reasoning=False)],
+            0,
+        )
+
+
+class TestReasoningProgress:
+    @staticmethod
+    def _ticks(items: list) -> list[int]:
+        seen: list[int] = []
+        list(filter_reasoning(iter(items), show=False, cap_chars=0, on_progress=seen.append))
+        return seen
+
+    @pytest.mark.parametrize(
+        ("items", "ticks"),
+        [
+            ([_think("a" * 256), _think("b")], [256, 257]),
+            ([_think("a" * 256)], [256]),
+            ([_think("a"), _think("b")], [2]),
+            (["answer"], []),
+        ],
+        ids=["tick-at-256-then-end", "exactly-one-tick", "under-one-tick", "no-reasoning"],
+    )
+    def test_the_progress_callback_fires_at_each_tick_and_once_at_the_end(self, items, ticks):
+        assert self._ticks(items) == ticks
+
 
 class TestEffectiveReasoningCap:
     """The single source of truth for which cap value applies right now."""

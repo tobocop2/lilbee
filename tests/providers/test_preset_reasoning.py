@@ -7,6 +7,7 @@ real library is not exercised here. The reasoning and answer text come from the 
 from __future__ import annotations
 
 import json
+import types
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -14,8 +15,16 @@ from typing import Any
 import pytest
 
 from lilbee.providers.backends.liter_llm.backend import LiterLlmBackend
-from lilbee.providers.base import ReasoningDelta
+from lilbee.providers.base import (
+    FinishReason,
+    ReasoningDelta,
+    StreamFinish,
+    TokenUsage,
+    ToolCallDelta,
+)
+from lilbee.providers.model_ref import parse_model_ref
 from lilbee.providers.roles import WorkerRole
+from lilbee.providers.sdk_backend import CompletionRequest, StreamChunk
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 from tests import _fake_sdk as fakes
 
@@ -200,3 +209,69 @@ def test_reasoning_parts_lose_their_outer_whitespace() -> None:
         result = _provider().chat(_MESSAGES, model=_MODEL)
     assert result.reasoning == ("own", "plan")
     assert result.text == "Answer"
+
+
+def test_a_last_chunk_with_text_a_tool_call_and_finish_keeps_the_tool_call() -> None:
+    fake = fakes.FakeSdk()
+    fake.stream_chunks = [
+        fakes.chunk(
+            "Hi",
+            finish="tool_calls",
+            tool_calls=[fakes.tool_call_delta(0, call_id="c1", name="lookup", arguments="{}")],
+        )
+    ]
+    with fakes.installed(fake):
+        items = list(_provider().chat(_MESSAGES, stream=True, model=_MODEL))
+    assert [i for i in items if isinstance(i, ToolCallDelta)] == [
+        ToolCallDelta(index=0, id="c1", name="lookup", arguments_delta="{}")
+    ]
+    assert items[0] == "Hi"
+    assert items[-1] == StreamFinish(reason=FinishReason.TOOL_CALLS)
+
+
+def test_a_non_chat_reply_with_no_message_has_empty_text() -> None:
+    fake = fakes.FakeSdk()
+    fake.chat_result = types.SimpleNamespace(
+        model="fake-model",
+        choices=[types.SimpleNamespace(message=None, finish_reason=fakes.finish_member("stop"))],
+        usage=None,
+    )
+    with fakes.installed(fake):
+        result = _provider().chat(_MESSAGES, model=_MODEL, role=WorkerRole.VISION)
+    assert result.text == ""
+
+
+def test_a_non_chat_stream_chunk_with_null_content_has_empty_content() -> None:
+    fake = fakes.FakeSdk()
+    fake.stream_chunks = [fakes.chunk(None, finish="stop")]
+    request = CompletionRequest(
+        ref=parse_model_ref(_MODEL),
+        messages=_MESSAGES,
+        api_base="http://127.0.0.1:11434",
+        role=WorkerRole.VISION,
+    )
+    with fakes.installed(fake):
+        chunks = list(LiterLlmBackend().complete_stream(request))
+    assert chunks == [StreamChunk(content="", finish_reason="stop")]
+
+
+def _usage_without_reasoning_detail() -> fakes.Usage:
+    usage = fakes.Usage(prompt_tokens=4, completion_tokens=20, reasoning_tokens=0)
+    usage.completion_tokens_details = types.SimpleNamespace(reasoning_tokens=None)
+    return usage
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        fakes.Usage(prompt_tokens=4, completion_tokens=20),
+        _usage_without_reasoning_detail(),
+    ],
+    ids=["no-details", "details-without-count"],
+)
+def test_a_reply_that_reports_no_reasoning_count_has_zero_reasoning_tokens(usage) -> None:
+    fake = fakes.FakeSdk()
+    fake.chat_result = fakes.text_response("Pong.", usage=usage)
+    with fakes.installed(fake):
+        result = _provider().chat(_MESSAGES, model=_MODEL)
+    assert result.usage == TokenUsage(prompt_tokens=4, completion_tokens=20, reasoning_tokens=0)

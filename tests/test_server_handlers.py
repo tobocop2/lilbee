@@ -21,9 +21,12 @@ from lilbee.data.ingest import SyncResult
 from lilbee.data.store import FailedPage, SearchChunk
 from lilbee.providers.base import ProviderError, ProviderErrorKind, ReasoningDelta
 from lilbee.retrieval.query.searcher import RagContext, SearchReport
+from lilbee.retrieval.reasoning import CapNotice, StreamToken
 from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import OcrBackendUsed, SseErrorCode
 from lilbee.server import handlers
+from lilbee.server.chat_dispatch.canonical import CanonicalChatRequest, CanonicalMessage
+from lilbee.server.chat_dispatch.reasoning_cap import nudged_request
 from lilbee.server.handlers import (
     ingest as _ingest_h,
 )
@@ -1616,6 +1619,33 @@ class TestChat:
         # None resolves to the config default (0 -> searcher picks cfg.top_k).
         assert mock_svc.searcher.build_rag_context.call_args.kwargs.get("top_k") == 0
 
+    async def test_shown_reasoning_with_no_answer_is_the_reasoning_alone(
+        self, mock_svc, monkeypatch
+    ):
+        from lilbee.server.chat_dispatch.canonical import (
+            CanonicalResponse,
+            CanonicalUsage,
+            StopReason,
+            ThinkingBlock,
+        )
+
+        monkeypatch.setattr(
+            _rag_h,
+            "dispatch_chat",
+            lambda req: CanonicalResponse(
+                id="msg_test",
+                model=req.model,
+                content=[ThinkingBlock(thinking="plan")],
+                stop_reason=StopReason.END_TURN,
+                usage=CanonicalUsage(input_tokens=0, output_tokens=0),
+            ),
+        )
+        monkeypatch.setattr(cfg, "chat_mode", ChatMode.SEARCH.value)
+        monkeypatch.setattr(cfg, "show_reasoning", True)
+        mock_svc.searcher.build_rag_context.return_value = _rag_return()
+        result = await handlers.chat("q", [])
+        assert result.answer == "plan"
+
     async def test_reasoning_only_answer_surfaces_notice(self, mock_svc, monkeypatch):
         """bb-cpu: when reasoning consumes the whole generation and no final answer
         follows, /chat returns a clear notice instead of a silent empty string."""
@@ -1652,6 +1682,177 @@ class TestChat:
         assert result.answer == REASONING_EXHAUSTED_NOTICE
         # The synthetic notice is not an answer: it must not seed memory.
         assert extract_calls == []
+
+
+_CAP_REQ = CanonicalChatRequest(
+    model="vendor/Model-GGUF/model-Q4.gguf",
+    messages=[CanonicalMessage.from_string(role="user", text="hi")],
+)
+
+
+async def _aiter(events):
+    for event in events:
+        yield event
+
+
+def _part_stream(*blocks):
+    """A canonical stream of thinking and text blocks, each with its deltas, then the close."""
+    from lilbee.server.chat_dispatch.canonical import (
+        ContentBlockDelta,
+        ContentBlockStart,
+        ContentBlockStop,
+        MessageDelta,
+        MessageStart,
+        MessageStop,
+        StopReason,
+        TextBlock,
+        TextDelta,
+        ThinkingBlock,
+        ThinkingDelta,
+    )
+
+    events: list = [MessageStart(id="m", model=_CAP_REQ.model)]
+    for index, (kind, texts) in enumerate(blocks):
+        shell = ThinkingBlock(thinking="") if kind == "thinking" else TextBlock(text="")
+        events.append(ContentBlockStart(index=index, block=shell))
+        for text in texts:
+            delta = ThinkingDelta(text=text) if kind == "thinking" else TextDelta(text=text)
+            events.append(ContentBlockDelta(index=index, delta=delta))
+        events.append(ContentBlockStop(index=index))
+    events += [MessageDelta(stop_reason=StopReason.END_TURN, usage=None), MessageStop()]
+    return events
+
+
+class TestReasoningCapInTheStream:
+    """The reasoning cap in the streamed chat: where it fires and what the continuation shows."""
+
+    @staticmethod
+    async def _events(monkeypatch, streams, *, cap, show):
+        calls: list = []
+
+        def _fake(req):
+            calls.append(req)
+            return _aiter(streams[len(calls) - 1])
+
+        monkeypatch.setattr(_rag_h, "dispatch_chat_stream", _fake)
+        monkeypatch.setattr(cfg, "max_reasoning_chars", cap)
+        monkeypatch.setattr(cfg, "show_reasoning", show)
+        out = [e async for e in _rag_h._cap_aware_chat_events(_CAP_REQ)]
+        return out, calls
+
+    async def test_rag_with_no_cap_never_sends_a_cap_notice(self, monkeypatch):
+        out, _ = await self._events(
+            monkeypatch,
+            [_part_stream(("thinking", ["abc"]), ("text", ["x"]))],
+            cap=0,
+            show=False,
+        )
+        assert [e for e in out if isinstance(e, CapNotice)] == []
+
+    async def test_rag_with_a_cap_of_one_caps_two_chars_of_reasoning(self, monkeypatch):
+        out, _ = await self._events(
+            monkeypatch,
+            [
+                _part_stream(("thinking", ["ab"]), ("text", ["late"])),
+                _part_stream(("text", ["ans"])),
+            ],
+            cap=1,
+            show=False,
+        )
+        assert [e for e in out if isinstance(e, CapNotice)] == [CapNotice(cap_chars=1)]
+
+    async def test_rag_reasoning_of_exactly_the_cap_sends_no_cap_notice(self, monkeypatch):
+        out, _ = await self._events(
+            monkeypatch,
+            [_part_stream(("thinking", ["ab"]), ("text", ["ok"]))],
+            cap=2,
+            show=False,
+        )
+        assert [e for e in out if isinstance(e, CapNotice)] == []
+
+    async def test_the_rag_continuation_shows_its_thinking_uncapped_as_answer_text(
+        self, monkeypatch
+    ):
+        out, _ = await self._events(
+            monkeypatch,
+            [
+                _part_stream(("thinking", ["ab"])),
+                _part_stream(("thinking", ["t2"]), ("text", ["ans"])),
+            ],
+            cap=1,
+            show=True,
+        )
+        assert out[2:] == [
+            StreamToken("t2", is_reasoning=False),
+            StreamToken("ans", is_reasoning=False),
+        ]
+
+    async def test_the_rag_continuation_sends_the_nudged_request(self, monkeypatch):
+        _, calls = await self._events(
+            monkeypatch,
+            [_part_stream(("thinking", ["ab"])), _part_stream(("text", ["ans"]))],
+            cap=1,
+            show=False,
+        )
+        assert calls[1] == nudged_request(_CAP_REQ)
+
+    async def test_a_rag_stream_with_no_reasoning_and_no_answer_yields_nothing(self, monkeypatch):
+        out, _ = await self._events(monkeypatch, [_part_stream()], cap=0, show=False)
+        assert out == []
+
+    async def test_one_char_of_reasoning_and_no_answer_yields_the_exhausted_notice(
+        self, monkeypatch
+    ):
+        from lilbee.retrieval.reasoning import REASONING_EXHAUSTED_NOTICE
+
+        out, _ = await self._events(
+            monkeypatch, [_part_stream(("thinking", ["r"]))], cap=0, show=False
+        )
+        assert out == [StreamToken(REASONING_EXHAUSTED_NOTICE, is_reasoning=False)]
+
+    @staticmethod
+    async def _driven(events, cap, *, show=False):
+        tally = _rag_h._ReasoningTally()
+        tokens = [t async for t in _rag_h._drive_stream(_aiter(events), tally, show, cap)]
+        return tokens, tally
+
+    async def test_the_stream_driver_sums_every_reasoning_delta(self):
+        _, tally = await self._driven(_part_stream(("thinking", ["ab", "cd"])), 0)
+        assert tally.chars == 4
+
+    async def test_the_stream_driver_with_no_cap_keeps_the_answer(self):
+        tokens, _ = await self._driven(_part_stream(("thinking", ["ab"]), ("text", ["x"])), 0)
+        assert tokens == [StreamToken("x", is_reasoning=False)]
+
+    async def test_the_stream_driver_with_a_cap_of_one_stops_at_two_chars(self):
+        tokens, _ = await self._driven(_part_stream(("thinking", ["ab"]), ("text", ["x"])), 1)
+        assert tokens == []
+
+    async def test_the_stream_driver_keeps_going_at_exactly_the_cap(self):
+        tokens, _ = await self._driven(_part_stream(("thinking", ["ab"]), ("text", ["x"])), 2)
+        assert tokens == [StreamToken("x", is_reasoning=False)]
+
+    async def test_the_stream_driver_closes_the_stream_when_the_cap_fires(self):
+        closed: list[bool] = []
+
+        async def _stream():
+            try:
+                for event in _part_stream(("thinking", ["ab"]), ("text", ["x"])):
+                    yield event
+            finally:
+                closed.append(True)
+
+        tally = _rag_h._ReasoningTally()
+        [t async for t in _rag_h._drive_stream(_stream(), tally, False, 1)]
+        assert closed == [True]
+
+    async def test_the_stream_driver_drops_an_empty_text_delta(self):
+        tokens, _ = await self._driven(_part_stream(("text", ["", "x"])), 0)
+        assert tokens == [StreamToken("x", is_reasoning=False)]
+
+    async def test_the_stream_driver_marks_answer_text_as_not_reasoning(self):
+        tokens, _ = await self._driven(_part_stream(("text", ["x"])), 0)
+        assert tokens[0].is_reasoning is False
 
 
 class TestChatTurnFields:

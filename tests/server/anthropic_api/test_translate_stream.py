@@ -440,3 +440,68 @@ async def test_off_drops_a_thinking_block_and_keeps_the_answer_index_order():
         (p["index"], p["content_block"]["type"]) for t, p in pairs if t == "content_block_start"
     ]
     assert starts == [(0, "text")]
+
+
+def _part_stream(*blocks):
+    """A canonical stream of thinking and text blocks, each with its deltas, then the close."""
+    events = [MessageStart(id="m", model="m")]
+    for index, (kind, texts) in enumerate(blocks):
+        shell = ThinkingBlock(thinking="") if kind == "thinking" else TextBlock(text="")
+        events.append(ContentBlockStart(index=index, block=shell))
+        for text in texts:
+            delta = ThinkingDelta(text=text) if kind == "thinking" else TextDelta(text=text)
+            events.append(ContentBlockDelta(index=index, delta=delta))
+        events.append(ContentBlockStop(index=index))
+    events += [MessageDelta(stop_reason=StopReason.END_TURN, usage=None), MessageStop()]
+    return events
+
+
+def _payloads(pairs, kind):
+    return [payload for event, payload in pairs if event == kind]
+
+
+async def test_a_content_block_delta_names_its_type_and_the_open_block_index():
+    pairs = await _drain(_part_stream(("thinking", ["plan"]), ("text", ["ok"])))
+    deltas = _payloads(pairs, "content_block_delta")
+    assert [(d["type"], d["index"]) for d in deltas] == [
+        ("content_block_delta", 0),
+        ("content_block_delta", 1),
+    ]
+
+
+async def test_the_message_delta_names_its_type():
+    pairs = await _drain(_part_stream(("text", ["ok"])))
+    assert [d["type"] for d in _payloads(pairs, "message_delta")] == ["message_delta"]
+
+
+async def test_the_message_delta_carries_a_null_stop_sequence():
+    pairs = await _drain(_part_stream(("text", ["ok"])))
+    assert _payloads(pairs, "message_delta")[0]["delta"] == {
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+    }
+
+
+async def test_the_message_start_carries_a_null_stop_sequence():
+    pairs = await _drain(_part_stream(("text", ["ok"])))
+    message = _payloads(pairs, "message_start")[0]["message"]
+    assert ("stop_sequence", None) in message.items()
+
+
+async def test_a_stream_without_usage_reports_zero_tokens():
+    pairs = await _drain(_part_stream(("text", ["ok"])))
+    assert _payloads(pairs, "message_delta")[0]["usage"] == {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+
+
+async def test_each_thinking_part_opens_its_own_block():
+    pairs = await _drain(_part_stream(("thinking", ["a"]), ("thinking", ["b"])))
+    starts = _payloads(pairs, "content_block_start")
+    assert [(s["index"], s["content_block"]["type"]) for s in starts] == [
+        (0, "thinking"),
+        (1, "thinking"),
+    ]

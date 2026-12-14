@@ -705,6 +705,12 @@ class TestDispatchChatStream:
         stops = [e.index for e in events if isinstance(e, ContentBlockStop)]
         assert stops == [0, 1]
 
+    async def test_a_thinking_block_opens_with_empty_thinking(self, services_with_model) -> None:
+        services_with_model.provider.chat.return_value = _FakeStream([ReasoningDelta("r")])
+        events = await self._drain(dispatch_chat_stream(_req()))
+        starts = [e for e in events if isinstance(e, ContentBlockStart)]
+        assert starts[0] == ContentBlockStart(index=0, block=ThinkingBlock(thinking=""))
+
     async def test_text_then_reasoning_then_text_opens_three_blocks(
         self, services_with_model
     ) -> None:

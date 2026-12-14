@@ -9319,6 +9319,24 @@ class TestSelfCheckHelpers:
         assert load.func is provider.load_role
         assert load.args == (WorkerRole.CHAT,)
 
+    @pytest.mark.parametrize(("role_name", "lifts"), [("CHAT", True), ("EMBED", False)])
+    def test_self_check_client_lifts_reasoning_only_for_chat(
+        self, monkeypatch, tmp_path, role_name, lifts
+    ) -> None:
+        from unittest import mock
+
+        from lilbee.cli.commands import setup
+        from lilbee.providers.roles import WorkerRole
+
+        self._patch_fleet_primitives(monkeypatch, swap=mock.MagicMock(), client=mock.MagicMock())
+        seen: dict[str, object] = {}
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.client.LlamaServerClient",
+            lambda _endpoint, _model, **kw: seen.update(kw) or mock.MagicMock(),
+        )
+        setup._self_check_server(WorkerRole[role_name], tmp_path / "m.gguf")
+        assert seen["lift_reasoning"] is lifts
+
     def test_self_check_embed_applies_decoder_pooling(self, monkeypatch, tmp_path) -> None:
         # The embed self-check must launch with the same pooling a real ingest uses,
         # so a decoder embedder is exercised with --pooling last (bb-872r).
