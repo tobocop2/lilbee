@@ -168,6 +168,44 @@ class TestLintWikiPage:
         issues = lint_wiki_page("wiki/synthesis/topic.md", store)
         assert [i.issue_type for i in issues] == [IssueType.SOURCE_MISSING]
 
+    def test_wiki_row_climbing_out_of_the_data_root_is_path_traversal(self, tmp_path: Path):
+        outside = cfg.data_root.parent / "outside.md"
+        outside.write_text("secret\n", encoding="utf-8")
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1]\n")
+        store = Store(cfg)
+        _replace(store, "wiki/../../outside.md", SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename="wiki/../../outside.md",
+                    source_hash=source_hash(outside),
+                )
+            ]
+        )
+        issues = lint_wiki_page("wiki/synthesis/topic.md", store)
+        assert [i.issue_type for i in issues] == [IssueType.PATH_TRAVERSAL]
+
+    def test_citations_of_one_page_make_one_wiki_lookup(self, tmp_path: Path):
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1]\n")
+        store = Store(cfg)
+        for name in ("wiki/entities/a.md", "wiki/entities/b.md"):
+            _replace(store, name, SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename=name,
+                    citation_key=key,
+                )
+                for name, key in (("wiki/entities/a.md", "src1"), ("wiki/entities/b.md", "src2"))
+            ]
+        )
+        lookups = MagicMock(wraps=store.source_ids)
+        store.source_ids = lookups  # type: ignore[method-assign]
+        lint_wiki_page("wiki/synthesis/topic.md", store)
+        assert lookups.call_count == 1
+
     def test_deleted_source_is_error(self, tmp_path: Path):
         write_wiki_page(tmp_path, "summaries", "doc", "> Fact.[^src1]\n")
         store = MagicMock(spec=Store)

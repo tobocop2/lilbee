@@ -22,7 +22,7 @@ from lilbee.data.store import SourceType, Store
 from lilbee.data.store.types import CitationRecord
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.wiki.index import append_wiki_log, update_wiki_index
-from lilbee.wiki.lint import IssueType, lint_wiki_page
+from lilbee.wiki.lint import IssueType, lint_wiki_page, wiki_page_paths
 from lilbee.wiki.persistence import subdir_from_wiki_source
 from lilbee.wiki.shared import (
     MIN_CLUSTER_SOURCES,
@@ -144,12 +144,13 @@ def _live_sources(citations: list[CitationRecord], store: Store, config: Config)
     from lilbee.data.ingest.discovery import resolve_source_path
 
     names = {c["source_filename"] for c in citations}
-    wiki_pages = store.source_ids(names, SourceType.WIKI)
+    wiki_pages = wiki_page_paths(names, store, config)
     registered = store.source_ingested_at_map()
     live: set[str] = set()
     for name in names:
         if name in wiki_pages:
-            if (config.data_root / name).exists():
+            page = wiki_pages[name]
+            if page is not None and page.exists():
                 live.add(name)
         elif name in registered and resolve_source_path(name).exists():
             live.add(name)
