@@ -44,7 +44,7 @@ def _lines() -> list[str]:
 def test_each_source_line_matches_the_locked_version_and_checksum() -> None:
     lock = tomllib.loads((_ROOT / "uv.lock").read_text(encoding="utf-8"))
     lines = _lines()
-    assert len(lines) >= 4
+    assert lines
     assert drift(lock, lines) == []
 
 

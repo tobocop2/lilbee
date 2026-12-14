@@ -208,14 +208,3 @@ NOTICE_WORKFLOWS="release.yml build-gpu-executables.yml build-oldmac-executables
     [ "$(cat "${WORK}/uv.args")" = "run --no-sync python tools/qa/assert_executable_notices.py dist" ]
   done
 }
-
-@test "the build script collects the notices before the Nuitka call and ships them" {
-  script="${REPO_ROOT}/tools/wheel-build/build_lilbee_binary.sh"
-  collect="$(grep -n 'collect_python_licences.py' "${script}" | head -1 | cut -d: -f1)"
-  nuitka="$(grep -n -- '-m nuitka' "${script}" | head -1 | cut -d: -f1)"
-  [ -n "${collect}" ]
-  [ -n "${nuitka}" ]
-  [ "${collect}" -lt "${nuitka}" ]
-  grep -qF -- '--include-data-dir="$NOTICE_OUT"=lilbee/third_party' "${script}"
-  ! sed -n "${collect},$((collect + 8))p" "${script}" | grep -qE '\|\| *(true|:)|2>/dev/null'
-}

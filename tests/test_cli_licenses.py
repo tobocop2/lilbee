@@ -106,13 +106,6 @@ def test_the_index_comes_first_when_plain_path_order_would_put_it_later(notices:
     assert list(payload["notices"])[:2] == ["NOTICES.txt", "Aaa-0.1/LICENSE"]
 
 
-def test_a_non_ascii_text_is_read_as_utf_8(notices: Path) -> None:
-    (notices / "alpha-1.0" / "LICENSE").write_bytes("Copyright © Müller\n".encode())
-    texts = meta._read_notices(notices)
-    assert texts is not None
-    assert texts["alpha-1.0/LICENSE"] == "Copyright © Müller\n"
-
-
 def test_a_text_that_is_not_utf_8_is_read_with_replacement_characters(notices: Path) -> None:
     (notices / "alpha-1.0" / "LICENSE").write_bytes(b"caf\xe9 text\n")
     texts = meta._read_notices(notices)

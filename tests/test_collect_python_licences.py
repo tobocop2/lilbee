@@ -400,19 +400,6 @@ def test_the_executable_supplies_a_file_that_exists_for_each_named_package() -> 
     assert {"numpy", "scipy", "pillow"} <= set(allowed)
 
 
-def test_the_executable_names_a_source_archive_for_each_mpl_package_of_the_lock() -> None:
-    folder = _SCRIPT.parents[2] / "packaging" / "lilbee-executable"
-    lock = (_SCRIPT.parents[2] / "uv.lock").read_text(encoding="utf-8")
-    sources = (folder / "SOURCE-MPL-2.0").read_text(encoding="utf-8").splitlines()
-    assert sources
-    for line in sources:
-        url, digest = line.split()
-        archive = url.rsplit("/", 1)[-1].removesuffix(".tar.gz")
-        name, version = archive.rsplit("-", 1)
-        assert f'name = "{name}"\nversion = "{version}"\n' in lock
-        assert f"sha256:{digest}" in lock
-
-
 _TARGET = "aarch64-apple-darwin"
 _BZIP2 = "This program, bzip2, is licensed under a BSD-style licence."
 _TCL = "This software is copyrighted by the Regents of the University of California."

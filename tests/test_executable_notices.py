@@ -213,15 +213,6 @@ def test_the_stage_leaves_out_the_excluded_names_in_any_spelling(
     assert names == ["alpha-1.0.dist-info"]
 
 
-def test_the_stage_stops_when_the_interpreter_ships_no_licence(
-    tmp_path: Path, site: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(stage, "interpreter_licence", lambda: None)
-    found = stage.stage(site, tmp_path / "stage", [])
-    assert found == ["the interpreter ships no LICENSE.txt"]
-    assert not (tmp_path / "stage").exists()
-
-
 def test_the_stage_exits_with_the_problem_when_the_interpreter_ships_no_licence(
     tmp_path: Path, site: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -230,6 +221,7 @@ def test_the_stage_exits_with_the_problem_when_the_interpreter_ships_no_licence(
         stage.main([str(site), str(tmp_path / "stage")])
     assert stopped.value.code == 1
     assert "stage_notice_closure: the interpreter ships no LICENSE.txt" in capsys.readouterr().err
+    assert not (tmp_path / "stage").exists()
 
 
 def test_the_stage_removes_an_earlier_stage(tmp_path: Path, site: Path, psf: Path) -> None:
