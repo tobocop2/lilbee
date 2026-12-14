@@ -367,11 +367,7 @@ class ModelGrid(Widget, can_focus=True):
         return index
 
     def focus_on_click(self) -> bool:
-        """Leave focus to the click, so the focus scroll cannot move the card under the pointer.
-
-        The click focuses the grid itself with ``scroll_visible=False``: the default
-        scrolls the whole grid to its top edge, away from the clicked card.
-        """
+        """Decline focus on mouse-down; on_click focuses without scrolling."""
         return False
 
     def on_click(self, event: events.Click) -> None:

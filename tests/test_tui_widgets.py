@@ -6526,6 +6526,19 @@ class TestModelGridOnClick:
         grid.on_click(self._click(60, 1, chain=2))
         assert received and isinstance(received[0], ModelGrid.Selected)
         assert received[0].row is rows[1]
+        assert received[0].grid is grid
+
+    def test_click_highlights_the_card_before_taking_focus(self) -> None:
+        from lilbee.cli.tui.widgets.model_grid import ModelGrid
+
+        grid = ModelGrid([_vgrid_row(f"m{i}") for i in range(2)])
+        grid._cards_per_row = 2
+        grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
+        grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
+        seen: list[int | None] = []
+        grid.focus = lambda **_k: seen.append(grid.highlighted)  # type: ignore[method-assign]
+        grid.on_click(self._click(60, 1))
+        assert seen == [1]
 
     def test_double_click_on_unhighlighted_card_only_highlights(self) -> None:
         """A double-click landing on a card other than the cursor's re-aims
