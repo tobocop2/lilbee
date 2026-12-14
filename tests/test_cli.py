@@ -8233,10 +8233,7 @@ class TestLoginCommand:
         ):
             result = runner.invoke(app, ["login"], input="n\n")
             assert result.exit_code == 0
-            assert result.stdout == (
-                "Already logged in to HuggingFace.\n"
-                "Log in again? [y/N]: n\n"
-            )
+            assert result.stdout == ("Already logged in to HuggingFace.\nLog in again? [y/N]: n\n")
             assert result.stderr == ""
 
     def test_login_already_logged_in_confirm_logs_in_again(self):
