@@ -126,7 +126,7 @@ def test_chat_with_stdin_closed_refuses_without_starting_the_tui(
             seed=None,
         )
     assert exit_info.value.code == 1
-    assert "Chat requires a terminal." in capsys.readouterr().err
+    assert "Chat requires a terminal." in capsys.readouterr().out
     stdin_closed_stdout_tty.assert_not_called()
 
 
