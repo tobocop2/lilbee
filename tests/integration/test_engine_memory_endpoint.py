@@ -21,10 +21,12 @@ import pytest
 from lilbee.providers.fleet.binary import resolve_llama_server
 from lilbee.providers.fleet.readback import MEMORY_FLAG, parse_memory_rows, supports_memory_readback
 from lilbee.providers.fleet.swap_manager import _pick_free_ports
+from tests.conformance.stop_procs import stop_all
 
 pytestmark = pytest.mark.slow
 
 _READY_SECONDS = 90.0
+_STOP_SECONDS = 30.0
 _CTX = 256
 
 
@@ -123,8 +125,7 @@ def served(engine: Path, tiny_model: Path, tmp_path: Path) -> Iterator[str]:
             )
         yield base
     finally:
-        proc.terminate()
-        proc.wait(timeout=30.0)
+        stop_all([proc], _STOP_SECONDS)
         log.close()
 
 
