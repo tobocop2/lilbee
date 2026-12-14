@@ -119,7 +119,7 @@ def test_only_the_first_tui_step_may_name_the_terminal_command() -> None:
         (_raw(frame=11), "frame must be 1 to 10"),
         (_raw(covers=[]), "covers names no surface"),
         (_raw(covers="cli:version"), "must be a list of strings"),
-        (_raw(steps=[{"kind": "web"}]), "kind must be cli, tui, serve or http"),
+        (_raw(steps=[{"kind": "web"}]), "kind must be cli, tui, serve, http or write"),
         (_raw(steps=[{"kind": "cli"}]), "a cli step needs argv"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "tab": 1}]), "unknown key 'tab'"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "expect": {"x": 1}}]), "unknown key 'x'"),
@@ -480,6 +480,40 @@ def test_serve_and_http_steps_and_role_checks_parse_with_their_fields() -> None:
     )
     assert (post.status, post.timeout, post.json_checks[0].op) == (404, 9.0, JsonOp.FILLED)
     assert (get.method, get.body, get.status, get.timeout) == ("GET", None, 200, 30.0)
+
+
+def test_a_serve_step_takes_texts_for_its_log() -> None:
+    step = {"kind": "serve", "port": 18000, "expect": {"log_contains": ["running on"]}}
+    parsed = parse_scenario(_raw(steps=[CLI_STEP, step]), SOURCE).steps[1]
+    assert parsed.log_contains == ("running on",)
+
+
+def test_a_serve_step_refuses_an_unknown_expectation() -> None:
+    step = {"kind": "serve", "port": 18000, "expect": {"rc": 1}}
+    with pytest.raises(ScenarioError, match=r"steps\[1\]\.expect: unknown key 'rc'"):
+        parse_scenario(_raw(steps=[CLI_STEP, step]), SOURCE)
+
+
+def test_a_write_step_names_a_file_and_its_text() -> None:
+    step = {"kind": "write", "path": "documents/a.txt", "text": "lamp"}
+    parsed = parse_scenario(_raw(steps=[step, CLI_STEP]), SOURCE).steps[0]
+    assert (parsed.kind, parsed.path, parsed.text) == (StepKind.WRITE, "documents/a.txt", "lamp")
+
+
+@pytest.mark.parametrize(
+    ("step", "message"),
+    [
+        ({"kind": "write", "path": "../a.txt"}, "path must be a relative path inside"),
+        ({"kind": "write", "path": "/etc/a.txt"}, "path must be a relative path inside"),
+        ({"kind": "write"}, "path must be a relative path inside"),
+        ({"kind": "write", "path": "a.txt", "argv": ["x"]}, "unknown key 'argv'"),
+    ],
+)
+def test_a_write_step_refuses_a_path_outside_the_data_folder(
+    step: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ScenarioError, match=message):
+        parse_scenario(_raw(steps=[step, CLI_STEP]), SOURCE)
 
 
 def test_a_cli_step_takes_a_stderr_check() -> None:

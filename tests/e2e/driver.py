@@ -497,9 +497,7 @@ class Run:
                     self.chat.stop()
                 raise
         self.data = data
-        # {data} in an env value is the data folder, so a scenario can move a folder that a
-        # command writes outside it (the profile folder) into the scratch area.
-        env = {key: value.replace("{data}", str(data)) for key, value in setup.env.items()}
+        env = {key: expand_env_value(value, data) for key, value in setup.env.items()}
         self.cli = Cli(install, self.data, env)
         self.tui = open_terminal(
             install.executable,
@@ -561,6 +559,22 @@ class Run:
             self.server.start(step.port, step.timeout, step.argv[3:])
         except StepFailure as exc:
             raise self.fail(index, [str(exc)]) from exc
+        deadline = time.monotonic() + step.timeout
+        while True:
+            log = (self.evidence / "serve.log").read_text(encoding="utf-8", errors="replace")
+            missing = [f"the server log lacks {t!r}" for t in step.log_contains if t not in log]
+            if not missing:
+                return
+            if time.monotonic() >= deadline:
+                raise self.fail(index, missing)
+            time.sleep(POLL_PAUSE)
+
+    def write_step(self, index: int, step: Step) -> None:
+        """Write the text of a write step to its file in the data folder."""
+        self.write(index, "cmd", f"write {step.path}")
+        target = self.data / step.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(step.text, encoding="utf-8")
 
     def http_step(self, index: int, step: Step) -> None:
         """Send one request to the server of this run and check the answer."""
@@ -589,6 +603,8 @@ class Run:
                 self.tui_step(index, step)
             elif step.kind is StepKind.SERVE:
                 self.serve_step(index, step)
+            elif step.kind is StepKind.WRITE:
+                self.write_step(index, step)
             else:
                 self.http_step(index, step)
 
@@ -635,6 +651,11 @@ class Run:
 def scenario_folder_name(scenario: Scenario) -> str:
     """The folder name of a scenario's evidence: its id with every odd character as `_`."""
     return re.sub(r"[^\w.-]", "_", scenario.id)
+
+
+def expand_env_value(value: str, data: Path) -> str:
+    """An env value with {data} as the data folder and {path} as the PATH of this process."""
+    return value.replace("{data}", str(data)).replace("{path}", os.environ.get("PATH", ""))
 
 
 def apply_setup(setup: Setup, data: Path, fixtures: Path, corpus: Path) -> None:

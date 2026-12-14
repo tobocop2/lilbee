@@ -48,7 +48,9 @@ SCENARIO_KEYS = frozenset(
 CLI_STEP_KEYS = frozenset({"kind", "argv", "stdin", "json", "timeout", "expect", "watch"})
 WATCH_KEYS = frozenset({"argv", "contains"})
 TUI_STEP_KEYS = frozenset({"kind", "argv", "keys", "wait_for", "timeout", "size", "expect"})
-SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout", "args"})
+SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout", "args", "expect"})
+SERVE_EXPECT_KEYS = frozenset({"log_contains"})
+WRITE_STEP_KEYS = frozenset({"kind", "path", "text"})
 HTTP_STEP_KEYS = frozenset({"kind", "method", "route", "body", "timeout", "expect"})
 CLI_EXPECT_KEYS = frozenset(
     {"rc", "stdout_contains", "stdout_not_contains", "stderr_contains", "json", "roles", "files"}
@@ -80,6 +82,7 @@ class StepKind(StrEnum):
     TUI = "tui"
     SERVE = "serve"
     HTTP = "http"
+    WRITE = "write"
 
 
 class JsonOp(StrEnum):
@@ -149,6 +152,11 @@ class Step:
     # A host command to watch while the CLI command runs; the step fails unless it shows the texts.
     watch: Watch | None = None
     port: int = 0
+    # Texts that the log of the server of a serve step must show.
+    log_contains: tuple[str, ...] = ()
+    # The file that a write step makes in the data folder, and its text.
+    path: str = ""
+    text: str = ""
     method: str = "GET"
     route: str = ""
     body: dict[str, Any] | None = None
@@ -224,13 +232,18 @@ def _strings(value: Any, where: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _file_check(raw: dict[str, Any], where: str) -> FileCheck:
-    _reject_unknown(raw, FILE_CHECK_KEYS, where)
+def _inside_path(raw: dict[str, Any], where: str) -> str:
     path = str(raw.get("path", ""))
     # PureWindowsPath reads "/" and "\" alike on every OS; its anchor is a drive or a root.
     windows_path = PureWindowsPath(path)
     if not path or windows_path.anchor or ".." in windows_path.parts:
         raise ScenarioError(f"{where}: path must be a relative path inside the data folder")
+    return path
+
+
+def _file_check(raw: dict[str, Any], where: str) -> FileCheck:
+    _reject_unknown(raw, FILE_CHECK_KEYS, where)
+    path = _inside_path(raw, where)
     contains = _strings(raw.get("contains", []), where)
     absent = bool(raw.get("absent", False))
     if absent and contains:
@@ -341,12 +354,20 @@ def _serve_step(raw: dict[str, Any], where: str) -> Step:
     if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         raise ScenarioError(f"{where}: a serve step needs a port from 1 to 65535")
     args = _strings(raw.get("args", []), f"{where}.args")
+    expect = raw.get("expect", {})
+    _reject_unknown(expect, SERVE_EXPECT_KEYS, f"{where}.expect")
     return Step(
         kind=StepKind.SERVE,
         argv=("serve", "--port", str(port), *args),
         port=port,
+        log_contains=_strings(expect.get("log_contains", []), f"{where}.expect"),
         timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
     )
+
+
+def _write_step(raw: dict[str, Any], where: str) -> Step:
+    _reject_unknown(raw, WRITE_STEP_KEYS, where)
+    return Step(kind=StepKind.WRITE, path=_inside_path(raw, where), text=str(raw.get("text", "")))
 
 
 def _http_step(raw: dict[str, Any], where: str) -> Step:
@@ -378,6 +399,7 @@ _STEP_PARSERS: dict[StepKind, Callable[[dict[str, Any], str], Step]] = {
     StepKind.TUI: _tui_step,
     StepKind.SERVE: _serve_step,
     StepKind.HTTP: _http_step,
+    StepKind.WRITE: _write_step,
 }
 
 
@@ -385,7 +407,7 @@ def _step(raw: dict[str, Any], where: str) -> Step:
     try:
         kind = StepKind(raw.get("kind"))
     except ValueError as exc:
-        raise ScenarioError(f"{where}: kind must be cli, tui, serve or http") from exc
+        raise ScenarioError(f"{where}: kind must be cli, tui, serve, http or write") from exc
     return _STEP_PARSERS[kind](raw, where)
 
 
