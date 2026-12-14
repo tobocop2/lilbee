@@ -516,4 +516,5 @@ class TestAnAnswerWithNoValidCitation:
             generate_stub_page("greywick", store, cfg)
         assert "wiki index" not in str(raised.value)
         assert "sources are gone" not in str(raised.value)
+        assert str(raised.value).endswith(" Try again, or use a larger chat model.")
         services.provider.chat.assert_called_once()

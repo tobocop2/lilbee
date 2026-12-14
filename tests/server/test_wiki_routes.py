@@ -676,7 +676,7 @@ class TestWikiEnabled:
         assert len(events) == 1
         event, data = events[0]
         assert event == "error"
-        assert "no valid citation for ford" in data["message"]
+        assert str(lazy_mod.NoValidCitationError("ford")) in data["message"]
         assert "stale" not in data["message"]
 
     async def test_generate_runs_off_the_event_loop(

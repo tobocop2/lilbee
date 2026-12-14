@@ -62,6 +62,7 @@ from lilbee.runtime.progress import (
     WikiPhaseEvent,
     noop_callback,
 )
+from lilbee.wiki.lazy import NoValidCitationError
 from lilbee.wiki.lint import IssueSeverity, IssueType, LintIssue, LintReport
 from lilbee.wiki.stats import BuildStats
 from tests._cli_text import plain_cli_text
@@ -7655,7 +7656,7 @@ class TestWikiIndexAndGenerate:
         result = runner.invoke(app, ["wiki", "generate", "greywick"])
         output = " ".join(result.output.split())
         assert result.exit_code == 1
-        assert "no valid citation for greywick" in output
+        assert str(NoValidCitationError("greywick")) in output
         assert "wiki index" not in output
         assert "sources are gone" not in output
 
@@ -7664,7 +7665,7 @@ class TestWikiIndexAndGenerate:
         result = runner.invoke(app, ["--json", "wiki", "generate", "greywick"])
         assert result.exit_code == 1
         error = json.loads(result.output)["error"]
-        assert "no valid citation for greywick" in error
+        assert error == str(NoValidCitationError("greywick"))
         assert "wiki index" not in error
 
     def test_generate_with_the_sources_gone_keeps_its_message(self, mock_svc, isolated_env):

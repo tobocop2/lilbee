@@ -2785,7 +2785,7 @@ class TestWikiIndexAndGenerate:
 
         monkeypatch.setattr(lazy_mod, "generate_stub_page", uncited)
         error = wiki_generate("greywick")["error"]
-        assert "no valid citation for greywick" in error
+        assert error == str(lazy_mod.NoValidCitationError("greywick"))
         assert "stale" not in error
 
     def test_generate_reports_a_stale_entry_as_an_error(self, mock_svc, monkeypatch):

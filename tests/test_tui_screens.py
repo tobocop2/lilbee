@@ -9382,7 +9382,7 @@ class TestStartStubGeneration:
         ):
             target(MagicMock())
         toasts = [c.args[2] for c in posted.call_args_list if len(c.args) > 2]
-        assert any("no valid citation for ford" in t for t in toasts)
+        assert any(str(NoValidCitationError("ford")) in t for t in toasts)
         assert not any("sources are gone" in t for t in toasts)
 
     def test_a_raising_generation_still_reloads_the_screens(self):

@@ -62,7 +62,7 @@ class NoValidCitationError(RuntimeError):
     def __init__(self, slug: str) -> None:
         super().__init__(
             f"The chat model gave no valid citation for {slug}, so no page was written. "
-            "Run the command again, or use a larger chat model."
+            "Try again, or use a larger chat model."
         )
 
 
