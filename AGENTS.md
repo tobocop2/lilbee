@@ -571,7 +571,8 @@ closure. These rules exist because each one shipped a broken artifact once.
   default branch.** GitHub resolves the workflow by its default-branch path. Reach a
   renamed workflow through a caller that still exists there.
 - **Every release channel has a real-inference gate.** `tools/qa/artifact_smoke.sh`
-  runs `self-check` (real chat + embedding), ingest, search, a RAG ask, and an
+  runs `self-check` (real chat + embedding), ingest, search, a RAG ask, an ask
+  that finds the chat model by scanning the HuggingFace cache folders alone, and an
   http crawl, sourcing models from the `ci-models` mirror (no HuggingFace).
   If the runner cannot resolve the crawl host after a retried probe, the smoke skips
   both crawl legs with a `::warning::`; a crawl that fails once the name resolves

@@ -8,6 +8,14 @@ setup() {
   mkdir -p "${FIXTURE}/bin" "${FIXTURE}/models"
   touch "${FIXTURE}/models/Qwen3-0.6B-Q8_0.gguf" \
         "${FIXTURE}/models/nomic-embed-text-v1.5.Q4_K_M.gguf"
+  # The mirror holds download records beside the HuggingFace cache folders.
+  # Each cache folder links its snapshot file to a blob outside the folder.
+  mkdir -p "${FIXTURE}/models/manifests" "${FIXTURE}/models/blobs"
+  touch "${FIXTURE}/models/manifests/record.json" "${FIXTURE}/models/blobs/weights"
+  for cache_dir in models--Qwen--Qwen3-0.6B-GGUF models--nomic-ai--nomic-embed-text-v1.5-GGUF; do
+    mkdir -p "${FIXTURE}/models/${cache_dir}/snapshots/rev"
+    ln -s ../../../blobs/weights "${FIXTURE}/models/${cache_dir}/snapshots/rev/weights.gguf"
+  done
   cp "${BATS_TEST_DIRNAME}/stubs/lilbee-smoke" "${FIXTURE}/bin/lilbee"
   cp "${BATS_TEST_DIRNAME}/stubs/curl-smoke" "${FIXTURE}/bin/curl"
   cp "${BATS_TEST_DIRNAME}/stubs/sleep" "${FIXTURE}/bin/sleep"
@@ -16,6 +24,8 @@ setup() {
   CALLS="${FIXTURE}/calls"
   CURL_CALLS="${FIXTURE}/curl-calls"
   SLEEPS="${FIXTURE}/sleeps"
+  ASK_MODELS="${FIXTURE}/ask-models"
+  : > "${ASK_MODELS}"
   : > "${CALLS}"
   : > "${CURL_CALLS}"
   : > "${SLEEPS}"
@@ -23,7 +33,7 @@ setup() {
 
 smoke() {
   LILBEE_EXE="${FIXTURE}/bin/lilbee" MODELS_DIR="${FIXTURE}/models" \
-  SMOKE_CALLS="${CALLS}" SMOKE_CRAWL_INDEXED="${SMOKE_CRAWL_INDEXED:-1}" \
+  SMOKE_CALLS="${CALLS}" SMOKE_ASK_MODELS="${ASK_MODELS}" SMOKE_CRAWL_INDEXED="${SMOKE_CRAWL_INDEXED:-1}" \
   SMOKE_FAIL_LEG="${SMOKE_FAIL_LEG:-}" SMOKE_BROWSER_INDEXED="${SMOKE_BROWSER_INDEXED:-1}" \
   SMOKE_NO_BROWSER="${SMOKE_NO_BROWSER:-0}" SMOKE_BROWSER_URL_ONLY="${SMOKE_BROWSER_URL_ONLY:-0}" \
   SMOKE_CURL_CALLS="${CURL_CALLS}" SMOKE_RESOLVE_FAILS="${SMOKE_RESOLVE_FAILS:-0}" \
@@ -93,6 +103,61 @@ printed_as_output() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"could not reach the engine"* ]]
   [[ "$output" == *"FAIL: ask exited 3"* ]]
+}
+
+@test "a second ask runs from a folder that holds only the two cache folders" {
+  run smoke
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${ASK_MODELS}")" -eq 2 ]
+  [[ "$(sed -n 1p "${ASK_MODELS}")" == *"manifests "* ]]
+  [ "$(sed -n 2p "${ASK_MODELS}")" = "models--Qwen--Qwen3-0.6B-GGUF models--nomic-ai--nomic-embed-text-v1.5-GGUF " ]
+}
+
+@test "a failing ask from the cache folder prints the error, then fails" {
+  SMOKE_FAIL_LEG=cache-ask run smoke
+  [ "$status" -eq 1 ]
+  [ "$(wc -l < "${ASK_MODELS}")" -eq 2 ]
+  [[ "$output" == *"could not reach the engine"* ]]
+  [[ "$output" == *"FAIL: ask from the cache folder exited 3"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "an ask from the cache folders that prints an error and exits 0 fails the gate" {
+  SMOKE_FAIL_LEG=cache-ask-error run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: ask from the cache folder surfaced an error"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "an ask from the cache folders that prints nothing fails the gate" {
+  SMOKE_FAIL_LEG=cache-ask-empty run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: ask from the cache folder returned an empty answer"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "the cache folders are copied with no link left in them" {
+  run smoke
+  [ "$status" -eq 0 ]
+  # Control: the mirror the first ask sees holds links, and the stub reports them.
+  [[ "$(sed -n 1p "${ASK_MODELS}")" == *LINK ]]
+  [ "$(sed -n 2p "${ASK_MODELS}")" = "models--Qwen--Qwen3-0.6B-GGUF models--nomic-ai--nomic-embed-text-v1.5-GGUF " ]
+}
+
+@test "a models folder without the chat cache folder fails before the cache ask" {
+  rm -r "${FIXTURE}/models/models--Qwen--Qwen3-0.6B-GGUF"
+  run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"models--Qwen--Qwen3-0.6B-GGUF not found under"* ]]
+  [ "$(wc -l < "${ASK_MODELS}")" -eq 1 ]
+}
+
+@test "a models folder without the embedding cache folder fails before the cache ask" {
+  rm -r "${FIXTURE}/models/models--nomic-ai--nomic-embed-text-v1.5-GGUF"
+  run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"models--nomic-ai--nomic-embed-text-v1.5-GGUF not found under"* ]]
+  [ "$(wc -l < "${ASK_MODELS}")" -eq 1 ]
 }
 
 @test "a failing crawl search leg prints the error the CLI printed, then fails" {

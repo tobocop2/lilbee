@@ -2,7 +2,8 @@
 # Core-functionality gate for a built lilbee artifact (standalone executable or
 # an installed wheel's entrypoint). Drives the user-facing surface end to end:
 # bundled extras (self-check-extras), engine inference
-# (self-check: chat + embedding), document ingest + search, a RAG ask, and an
+# (self-check: chat + embedding), document ingest + search, a RAG ask, an ask
+# that finds the chat model by scanning the HuggingFace cache alone, and an
 # http-mode crawl, and a browser-mode crawl that proves the frozen binary loads
 # the crawler's native library and starts Chromium. Models come from a pre-populated models
 # directory (the ci-models mirror in CI); nothing here contacts HuggingFace.
@@ -108,6 +109,35 @@ echo "${ask_out}"
 [ "${rc}" -eq 0 ] || { echo "FAIL: ask exited ${rc}" >&2; exit 1; }
 [ -n "$(echo "${ask_out}" | tr -d '[:space:]')" ] || { echo "FAIL: ask returned an empty answer" >&2; exit 1; }
 case "${ask_out}" in *"Error:"*) echo "FAIL: ask surfaced an error" >&2; exit 1 ;; esac
+
+# Leg 3b: ask with the chat model found by scanning the HuggingFace cache.
+# The mirror restores download records beside the cache, so legs 1 to 3 resolve
+# the model from those records and the executable never scans the cache. This
+# leg gives it a models folder with the cache folders of the two models and no
+# records, so the scan is the only way to find the chat model. The ask needs the
+# embedding model too, and that one resolves from its cache folder without a
+# scan. The folders are copied with their links followed, because the cache
+# links its files into a store outside the folder, and because links are
+# unreliable on the Windows runners. The question has no library behind it, so
+# the leg checks the resolution and the engine start, not the answer.
+cache_only="${work}/cache-only-models"
+mkdir -p "${cache_only}"
+for cache_dir in models--Qwen--Qwen3-0.6B-GGUF models--nomic-ai--nomic-embed-text-v1.5-GGUF; do
+  [ -d "${models_dir}/${cache_dir}" ] \
+    || { echo "FAIL: ${cache_dir} not found under ${models_dir}" >&2; exit 1; }
+  cp -RL "${models_dir}/${cache_dir}" "${cache_only}/"
+done
+# A native Windows executable needs a Windows path in the environment.
+if command -v cygpath > /dev/null; then
+  cache_only=$(cygpath -m "${cache_only}")
+fi
+rc=0
+cache_out=$(LILBEE_MODELS_DIR="${cache_only}" "${exe}" --data-dir "${work}/cache-data" \
+  ask "What frequency is the blue quartz resonator calibrated to?") || rc=$?
+echo "${cache_out}"
+[ "${rc}" -eq 0 ] || { echo "FAIL: ask from the cache folder exited ${rc}" >&2; exit 1; }
+[ -n "$(echo "${cache_out}" | tr -d '[:space:]')" ] || { echo "FAIL: ask from the cache folder returned an empty answer" >&2; exit 1; }
+case "${cache_out}" in *"Error:"*) echo "FAIL: ask from the cache folder surfaced an error" >&2; exit 1 ;; esac
 
 # The web legs need the runner to resolve the host name. One probe with a
 # retry decides: a name that never resolves skips both web legs with a
