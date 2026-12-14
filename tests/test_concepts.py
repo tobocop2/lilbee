@@ -849,6 +849,7 @@ class TestGetChunkConcepts:
 
         concepts = cg.get_chunk_concepts("doc.md", 0)
         assert concepts == ["python", "ml"]
+        mock_svc.store.source_ids.assert_called_once_with(["doc.md"], SourceType.DOCUMENT)
 
     def test_get_chunk_concepts_no_table(self, cg, mock_svc):
         mock_svc.store.open_table.return_value = None

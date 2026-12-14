@@ -453,7 +453,7 @@ def _store_with_chunk(source: str = "a.md") -> MagicMock:
     chunk = _chunk(_EXCERPT, source)
     store = MagicMock()
     store.get_chunks_by_source.side_effect = lambda name, source_type: (
-        [chunk] if name == source else []
+        [chunk] if name == source and source_type == SourceType.DOCUMENT else []
     )
     return store
 

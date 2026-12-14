@@ -3200,6 +3200,7 @@ class TestChunks:
         ]
         result = runner.invoke(app, ["chunks", "test.txt"])
         assert result.exit_code == 0
+        mock_svc.store.get_chunks_by_source.assert_called_once_with("test.txt", SourceType.DOCUMENT)
         assert "2 chunks" in result.output
         assert "First chunk" in result.output
 

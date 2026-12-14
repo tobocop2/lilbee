@@ -9,7 +9,7 @@ import pytest
 
 from conftest import make_citation, source_hash, write_source, write_wiki_page
 from lilbee.core.config import cfg
-from lilbee.data.store import SearchChunk, Store
+from lilbee.data.store import SearchChunk, SourceType, Store
 from lilbee.wiki.lint import (
     IssueSeverity,
     LintIssue,
@@ -79,7 +79,9 @@ class TestLintWikiPage:
                 excerpt="gradual typing",
             ),
         ]
-        store.get_chunks_by_source.return_value = [_chunk("Python supports gradual typing.")]
+        store.get_chunks_by_source.side_effect = lambda name, source_type: (
+            [_chunk("Python supports gradual typing.")] if source_type == SourceType.DOCUMENT else []
+        )
         issues = lint_wiki_page("wiki/summaries/doc.md", store)
         assert issues == []
 

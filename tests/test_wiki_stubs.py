@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from lilbee.core.config import cfg
-from lilbee.data.store import SourcesCheckpoint
+from lilbee.data.store import SourcesCheckpoint, SourceType
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.shared import WikiSubdir
 from lilbee.wiki.stubs import (
@@ -71,7 +71,7 @@ class _FakeStore:
         return [{"filename": name} for name in sorted(self._chunks)]
 
     def get_chunks_by_source(self, name, source_type):
-        return self._chunks.get(name, [])
+        return self._chunks.get(name, []) if source_type == SourceType.DOCUMENT else []
 
     def replace_wiki_mentions_for_source(self, source, rows):
         if rows:
