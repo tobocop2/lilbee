@@ -273,6 +273,7 @@ class TestTheEmbedInputFollowsTheWindow:
 
     def _sent(self, window, *, remote=False):
         """(chunk, the full input with its prefix) for one longest chunk under a long title."""
+        from lilbee.core.tokens import BUDGET_CHARS_PER_TOKEN
         from lilbee.data.extract.chunk import token_budget
         from lilbee.data.extract.document import _embed_inputs
 
@@ -281,7 +282,7 @@ class TestTheEmbedInputFollowsTheWindow:
         count = _no_tokenizer if remote else _one_token_a_character
         with _counting_services(count, window):
             tokens = token_budget()
-            chunk = "c" * (tokens * 3 if remote else tokens)
+            chunk = "c" * (tokens * BUDGET_CHARS_PER_TOKEN if remote else tokens)
             [sent] = _embed_inputs([chunk], title=_LONG_TITLE)
         return chunk, _NOMIC_PREFIX + sent
 
@@ -320,6 +321,17 @@ class TestTheEmbedInputFollowsTheWindow:
         assert len(chunk) == 512 * 3
         assert sent.endswith("\n" + chunk)
         assert len(sent) == embed_char_budget(self.cfg)
+
+    def test_a_remote_cjk_chunk_at_the_estimate_cap_stays_whole_under_a_long_title(self):
+        from lilbee.data.extract.document import _embed_inputs
+        from lilbee.retrieval.embedder import embed_char_budget
+
+        self.monkeypatch.setattr(self.cfg, "embedding_model", _REMOTE_EMBEDDER)
+        chunk = "猫" * 512
+        with _counting_services(_no_tokenizer, None):
+            [sent] = _embed_inputs([chunk], title=_LONG_TITLE)
+        assert sent.endswith("\n" + chunk)
+        assert len(_NOMIC_PREFIX + sent) <= embed_char_budget(self.cfg)
 
 
 class TestEmbedTitles:

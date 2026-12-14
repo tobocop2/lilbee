@@ -63,6 +63,16 @@ class TestFormatMemoryBlock:
         assert "p" * 80 in block
         assert "f" * 80 not in block
 
+    def test_a_japanese_line_costs_a_token_a_character(self):
+        line = "猫" * 40
+        framing = estimate_text_tokens(MEMORY_BLOCK_HEADER) + estimate_text_tokens(
+            MEMORY_BLOCK_FOOTER
+        )
+        line_cost = 41  # "- " is two Latin characters, 40 characters at one token each
+        assert line_cost == estimate_text_tokens("- " + line)
+        assert line in format_memory_block([_mem(line)], [], framing + line_cost)
+        assert format_memory_block([_mem(line)], [], framing + line_cost - 1) == ""
+
     def test_tiny_budget_returns_empty(self):
         assert format_memory_block([_mem("anything")], [], 1) == ""
 

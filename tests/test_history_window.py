@@ -20,6 +20,12 @@ class TestEstimateTokens:
     def test_chars_over_four_rule(self) -> None:
         assert estimate_message_tokens({"role": "user", "content": "x" * 40}) == 10
 
+    def test_a_partial_group_of_four_characters_rounds_up(self) -> None:
+        assert estimate_message_tokens({"role": "user", "content": "x" * 5}) == 2
+
+    def test_a_japanese_message_costs_a_token_a_character(self) -> None:
+        assert estimate_message_tokens({"role": "user", "content": "猫" * 8}) == 8
+
 
 class TestWindowedHistory:
     def test_returns_all_when_under_budget(self) -> None:

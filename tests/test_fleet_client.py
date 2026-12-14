@@ -5737,6 +5737,13 @@ def test_count_tokens_without_tokenize_route_estimates_by_characters() -> None:
     assert client.count_tokens("x" * 10) == 4
 
 
+def test_count_tokens_without_tokenize_route_charges_a_cjk_character_a_token() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"no request expected, got {request.url.path}")
+
+    assert _no_route_client(handler).count_tokens("猫" * 10) == 10
+
+
 def _tei_client(handler) -> LlamaServerClient:
     http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://cpu0")
     return LlamaServerClient(

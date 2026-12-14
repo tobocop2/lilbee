@@ -473,11 +473,11 @@ def generate_source_batch(
 
     # Budget against the prompt as it renders: the concept instruction and the
     # entity list are per-call substitutions the raw template does not carry.
-    overhead = max(
+    longest_prompt = max(
         (render_for(entities, fmt, "", with_concepts=extract_concepts) for fmt in BatchFormat),
         key=lambda prompt: estimate_tokens(prompt, PROSE_CHARS_PER_TOKEN),
     )
-    budgeted = truncate_chunks_to_budget(chunks, config, overhead)
+    budgeted = truncate_chunks_to_budget(chunks, config, longest_prompt)
     chunks_text = chunks_to_text(budgeted)
     text, structured = _request_batch_sections(
         source,

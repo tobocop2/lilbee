@@ -374,6 +374,15 @@ class TestEngineTokenizerBudget:
 
 
 class TestScriptIndependentCharacterRule:
+    def test_the_measured_ratio_is_the_engine_count_over_the_character_rule(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = 60
+        messages = [{"role": "user", "content": "猫" * 30}]
+        measurement = _services.searcher._measure(messages)
+        assert measurement is not None
+        # The character rule charges one token per Japanese character (30), so 60 is 2.0.
+        assert measurement.ratio == 2.0
+        assert measurement.tokens == 60 + CHAT_MESSAGE_OVERHEAD_TOKENS
+
     def test_japanese_sources_fit_the_window_when_the_engine_cannot_count(self, _services):
         _services.provider.count_chat_text_tokens.return_value = None
         sentence = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。"

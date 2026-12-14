@@ -6,6 +6,7 @@ from lilbee.retrieval.query.compaction import (
     COMPACT_KEEP_RECENT,
     COMPACT_MAX_TOKENS,
     SUMMARY_REQUEST,
+    _truncated,
     batch_overflow,
     foldable,
     overflow,
@@ -117,6 +118,11 @@ def test_a_single_oversized_turn_is_clipped_rather_than_sent_to_fail() -> None:
     assert len(batches) == 1
     assert estimate_message_tokens(batches[0][0]) < 2048
     assert batches[0][0]["content"].endswith("[…clipped]")
+
+
+def test_a_clipped_japanese_turn_keeps_one_character_per_token() -> None:
+    clipped = _truncated({"role": "user", "content": "猫" * 5000}, 100)
+    assert clipped["content"] == "猫" * 100 + " […clipped]"
 
 
 def test_no_overflow_yields_no_batches() -> None:

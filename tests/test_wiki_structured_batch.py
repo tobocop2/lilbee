@@ -510,23 +510,22 @@ class TestRecomposeDetails:
 class TestPromptBudget:
     """The chunk budget reserves room for the longest prompt that the call can send."""
 
-    def _overhead(self, monkeypatch, *, concepts: bool) -> int:
-        seen: list[int] = []
+    def _budgeted_prompt(self, monkeypatch, *, concepts: bool) -> str:
+        seen: list[str | None] = []
 
-        def record(chunks, config, overhead):
-            seen.append(overhead)
+        def record(chunks, config, prompt=None):
+            seen.append(prompt)
             return chunks
 
         monkeypatch.setattr("lilbee.wiki.synthesis.truncate_chunks_to_budget", record)
         _run(FakeProvider(_plain_markdown), FIVE, concepts=concepts)
         assert len(seen) == 1
+        assert seen[0] is not None
         return seen[0]
 
-    def _rendered(self, fmt: BatchFormat, *, concepts: bool) -> int:
+    def _rendered(self, fmt: BatchFormat, *, concepts: bool) -> str:
         instruction = _concept_instruction([], fmt) if concepts else ""
-        return len(
-            _build_batch_prompt(SOURCE, [_entity(n) for n in FIVE], "", instruction, cfg, fmt)
-        )
+        return _build_batch_prompt(SOURCE, [_entity(n) for n in FIVE], "", instruction, cfg, fmt)
 
     @pytest.mark.parametrize(
         ("json_text", "markdown_text", "longer"),
@@ -539,14 +538,16 @@ class TestPromptBudget:
         texts = {BatchFormat.JSON: json_text, BatchFormat.MARKDOWN: markdown_text}
         monkeypatch.setattr("lilbee.wiki.synthesis._format_instruction", lambda fmt: texts[fmt])
         shorter = BatchFormat.MARKDOWN if longer is BatchFormat.JSON else BatchFormat.JSON
-        assert self._rendered(longer, concepts=False) > self._rendered(shorter, concepts=False)
-        assert self._overhead(monkeypatch, concepts=False) == self._rendered(longer, concepts=False)
+        longer_prompt = self._rendered(longer, concepts=False)
+        assert len(longer_prompt) > len(self._rendered(shorter, concepts=False))
+        assert self._budgeted_prompt(monkeypatch, concepts=False) == longer_prompt
 
     def test_the_budget_counts_the_concept_instruction_of_a_concept_run(self, monkeypatch):
-        with_concepts = self._overhead(monkeypatch, concepts=True)
-        expected = max(self._rendered(fmt, concepts=True) for fmt in BatchFormat)
-        assert with_concepts == expected
-        assert with_concepts > max(self._rendered(fmt, concepts=False) for fmt in BatchFormat)
+        budgeted = self._budgeted_prompt(monkeypatch, concepts=True)
+        longest_with = max((self._rendered(fmt, concepts=True) for fmt in BatchFormat), key=len)
+        longest_without = max((self._rendered(fmt, concepts=False) for fmt in BatchFormat), key=len)
+        assert budgeted == longest_with
+        assert len(budgeted) > len(longest_without)
 
 
 class TestRetryScope:
