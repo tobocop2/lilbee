@@ -7,6 +7,7 @@ import re
 import shutil
 import socket
 import sys
+import tempfile
 import tomllib
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,9 @@ from typing import Any
 
 import pytest
 
-from tests.e2e import driver
+from lilbee.catalog import runnable
+from lilbee.providers.fleet.host_caps import collect
+from tests.e2e import cells, driver, picker_rows
 from tests.e2e.cells import expand
 from tests.e2e.driver import (
     TUI_ENV_KEYS,
@@ -453,6 +456,23 @@ def test_data_in_a_scenario_env_value_is_the_data_folder(tmp_path: Path) -> None
     run_scenario(_scenario(step, setup=Setup(env={"E2E_WHERE": "{data}/moved"})), install, tmp_path)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
+def test_the_data_folder_env_value_names_the_folder_under_a_symlinked_temp_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """macOS keeps its temp root behind a symlink, and a child process reads its cwd resolved."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(link))
+    install = Install(Target.SOURCE, Path(sys.executable))
+    code = "import os; print(os.environ['E2E_WHERE'] == os.getcwd() + '/moved')"
+    step = Step(kind=StepKind.CLI, argv=("-c", code), stdout_contains=("True",))
+    setup = Setup(env={"E2E_WHERE": "{data}/moved"})
+    run_scenario(_scenario(step, setup=setup), install, tmp_path / "out")
+
+
 def test_a_polled_step_repeats_until_its_checks_hold(tmp_path: Path) -> None:
     install = Install(Target.SOURCE, Path(sys.executable))
     reached = JsonCheck("n", JsonOp.EQUALS, 3)
@@ -619,11 +639,40 @@ def test_a_setup_that_names_a_missing_fixture_or_corpus_file_is_refused(tmp_path
         apply_setup(Setup(files=("gone.pdf",)), tmp_path, tmp_path, tmp_path)
 
 
+def _picker_reads_host(monkeypatch: pytest.MonkeyPatch, host: Any) -> None:
+    """Make the engine picker of the cell recipe read *host*, as a fresh interpreter on it would."""
+    monkeypatch.setattr(runnable, "detect", lambda: host)
+    runnable._read_host.cache_clear()
+    monkeypatch.setattr(
+        cells, "_picker_rows", lambda ref: [(name, flag) for name, flag in picker_rows.rows(ref)]
+    )
+
+
 def test_a_cell_whose_setup_fails_still_writes_its_cell_json(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    _a_failed_setup_writes_its_cell_json(monkeypatch, tmp_path)
+
+
+def test_a_cell_whose_setup_fails_still_writes_its_cell_json_on_a_mac(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mac = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None, mac_ver="15.0")
+    _picker_reads_host(monkeypatch, mac)
+    ik = next(s for s in load_scenarios() if s.recipe and s.engines["chat"] == "ik_llama.cpp")
+    ref = cells.model_ref("ik_llama.cpp", ik.models["chat"])
+    assert ("ik_llama.cpp", False) in cells._picker_rows(ref)
+    _a_failed_setup_writes_its_cell_json(monkeypatch, tmp_path)
+
+
+def _a_cell_this_host_expands() -> Scenario:
+    """The first engine cell whose chat engine the picker of this host lets a user pick."""
+    return next(s for s in cells.host_cells(load_scenarios()) if s.host != "windows-nvidia")
+
+
+def _a_failed_setup_writes_its_cell_json(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
-    cell = next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
+    cell = _a_cell_this_host_expands()
     corpus_path = [p for p in expand(cell) if p.name == "sync-answer"]
     monkeypatch.setattr(driver, "expand", lambda scenario: tuple(corpus_path))
     monkeypatch.setattr(driver, "provision", lambda *args: None)
