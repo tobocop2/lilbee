@@ -9070,6 +9070,7 @@ class TestSelfCheck:
             )
         assert result.exit_code == 0, result.output
         assert check_chat.call_args.args[1] == 3
+        assert cfg.max_tokens is None
 
     def test_self_check_invokes_helpers_for_each_leg(self, tmp_path: Path) -> None:
         """Both legs must route through _self_check_chat and _self_check_embed."""

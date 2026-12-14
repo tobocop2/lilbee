@@ -195,7 +195,6 @@ def apply_overrides(
             raise typer.BadParameter(f"{_MODEL_FLAG}: {unchosen}")
     for attr, value in given.items():
         refuse_bad_option(attr, overrides[attr][0], value)
-        setattr(cfg, attr, value)
     _override_state.values.update(given)
     # Re-applied every call: a later call's data-root overlay resets the fields.
     for attr, value in _override_state.values.items():
