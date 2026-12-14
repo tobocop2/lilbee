@@ -313,8 +313,9 @@ async def wiki_generate_route(slug: SlugPath) -> Stream:
     One model call takes long enough to look hung, so the response is an SSE
     stream like /api/wiki/build: wiki_phase and wiki_page events, then a done
     event carrying the slug the read route accepts. 404 when the slug names
-    nothing in the index; an entry whose sources are gone surfaces as an
-    error event, since the run discovers it after the stream has started.
+    nothing in the index; an entry whose sources are gone, or an answer with
+    no valid citation, surfaces as an error event, since the run discovers
+    it after the stream has started.
     """
     _require_wiki()
     slug = slug.lstrip("/")
