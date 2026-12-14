@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from lilbee.core.config import Config, cfg
-from lilbee.data.store import SearchChunk
+from lilbee.data.store import SearchChunk, SourceType
 from lilbee.wiki.batch import match_label
 from lilbee.wiki.entity_extractor import (
     ChunkRef,
@@ -111,7 +111,9 @@ def _store_without_ids() -> MagicMock:
 
 def _mock_store_for_source(source: str, chunks: list[SearchChunk]) -> MagicMock:
     store = MagicMock()
-    store.get_chunks_by_source.side_effect = lambda name: chunks if name == source else []
+    store.get_chunks_by_source.side_effect = lambda name, source_type: (
+        chunks if name == source and source_type == SourceType.DOCUMENT else []
+    )
     store.get_sources.return_value = [{"filename": source, "chunk_count": len(chunks)}]
     return store
 
@@ -1353,7 +1355,9 @@ def _run_build_losing_source_t(monkeypatch, extracted: list[ExtractedEntity]):
     services = MagicMock()
     services.provider.chat.side_effect = chat
     services.provider.get_capabilities.return_value = []
-    services.store.get_chunks_by_source.side_effect = lambda name: chunks.get(name, [])
+    services.store.get_chunks_by_source.side_effect = lambda name, source_type: (
+        chunks.get(name, []) if source_type == SourceType.DOCUMENT else []
+    )
     services.store.get_sources.return_value = [
         {"filename": name, "chunk_count": 1} for name in chunks
     ]

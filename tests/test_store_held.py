@@ -175,7 +175,7 @@ class TestRemoveWithRecords:
         assert result.removed == ["a.md"]
         assert store.held_records() == {"a.md": _removed("h")}
         assert _listed(store) == ["b.md"]
-        assert store.get_chunks_by_source("a.md") == []
+        assert store.get_chunks_by_source("a.md", SourceType.DOCUMENT) == []
 
     def test_a_removal_without_a_record_leaves_no_row(self, store):
         _index(store, "a.md")

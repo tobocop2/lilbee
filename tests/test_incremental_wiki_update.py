@@ -13,6 +13,7 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import WikiEntityMode
+from lilbee.data.store import SourceType
 from lilbee.wiki.entity_extractor import (
     ChunkRef,
     EntityKind,
@@ -202,7 +203,9 @@ class TestIncrementalWikiUpdate:
         with patch("lilbee.wiki.build_wiki") as build:
             await incremental_update({"changed.txt"})
         build.assert_not_called()
-        services.store.get_chunks_by_source.assert_called_once_with("other.txt")
+        services.store.get_chunks_by_source.assert_called_once_with(
+            "other.txt", SourceType.DOCUMENT
+        )
 
     @pytest.mark.asyncio
     async def test_build_wiki_extract_concepts_false_on_incremental(

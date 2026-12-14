@@ -17,6 +17,7 @@ from lilbee.data.store import (
     HeldRecord,
     MemoryRow,
     SearchChunk,
+    SourceType,
     Store,
 )
 from lilbee.providers.base import (
@@ -1371,7 +1372,7 @@ class TestNeighborExpansion:
         b = _make_result(source="b.pdf", chunk="b" * 300, chunk_index=0, distance=0.2)
         mock_svc.store.search.return_value = [a, b]
 
-        def neighbors(source, indices):
+        def neighbors(source, source_type, indices):
             if source == "a.pdf":
                 return [
                     _make_result(source="a.pdf", chunk="n" * 3000, chunk_index=1),
@@ -3356,7 +3357,9 @@ class TestKnownItemTitleRoute:
         self._index(mock_svc, ["The Prince.txt", "Frankenstein.txt"])
         results = get_services().searcher.search("summarize the prince")
         assert results
-        mock_svc.store.get_chunks_by_source.assert_called_once_with("The Prince.txt")
+        mock_svc.store.get_chunks_by_source.assert_called_once_with(
+            "The Prince.txt", SourceType.DOCUMENT
+        )
 
     def test_topical_question_mentioning_a_title_word_is_not_hijacked(self, mock_svc):
         """No known-item shape means no title route, even when a document
@@ -3390,7 +3393,9 @@ class TestKnownItemTitleRoute:
         )
         results = get_services().searcher.search("summarize Frankenstein Analysis")
         assert [r.chunk for r in results] == ["opening", "ending"]
-        mock_svc.store.get_chunks_by_source.assert_called_once_with("notes-2024.md")
+        mock_svc.store.get_chunks_by_source.assert_called_once_with(
+            "notes-2024.md", SourceType.DOCUMENT
+        )
 
     def test_stored_title_shared_by_two_sources_stays_topical(self, mock_svc):
         self._index(
@@ -3514,7 +3519,9 @@ class TestKnownItemRoute:
         ]
         rag = get_services().searcher.build_rag_context("summarize document 482")
         assert rag is not None
-        mock_svc.store.get_chunks_by_source.assert_called_once_with("ARC-REC-00000482.pdf")
+        mock_svc.store.get_chunks_by_source.assert_called_once_with(
+            "ARC-REC-00000482.pdf", SourceType.DOCUMENT
+        )
         mock_svc.store.search.assert_not_called()
 
     def test_quoted_title_resolves_via_unique_substring_match(self, mock_svc):
@@ -3527,7 +3534,9 @@ class TestKnownItemRoute:
         ]
         rag = get_services().searcher.build_rag_context('summarize "harbor survey 2010"')
         assert rag is not None
-        mock_svc.store.get_chunks_by_source.assert_called_once_with("harbor-survey-2010.pdf")
+        mock_svc.store.get_chunks_by_source.assert_called_once_with(
+            "harbor-survey-2010.pdf", SourceType.DOCUMENT
+        )
 
     def test_routed_document_fits_the_served_context_window(self, mock_svc):
         """The campaign's overflow failure: the route pulls a whole document,
@@ -3576,7 +3585,7 @@ class TestKnownItemRoute:
         ]
         chunk = document[0].chunk
         mock_svc.store.get_chunks_by_source.return_value = document
-        mock_svc.store.get_chunks_by_indices.side_effect = lambda source, indices: [
+        mock_svc.store.get_chunks_by_indices.side_effect = lambda source, source_type, indices: [
             document[i] for i in indices if i < given
         ]
         cfg.neighbor_expansion = 1
@@ -3666,7 +3675,9 @@ class TestKnownItemRoute:
         ]
         rag = get_services().searcher.build_rag_context("summarize document 482")
         assert rag is not None
-        mock_svc.store.get_chunks_by_source.assert_called_once_with("scan_aa17.pdf")
+        mock_svc.store.get_chunks_by_source.assert_called_once_with(
+            "scan_aa17.pdf", SourceType.DOCUMENT
+        )
         mock_svc.store.search.assert_not_called()
 
     def test_multiple_token_owners_stay_topical_without_probing(self, mock_svc):

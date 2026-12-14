@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
 from lilbee.core.text import clean_label_for_display
+from lilbee.data.store import SourceType
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.runtime.lock import SyncMarkWaitCancelledError, source_keys_in_use
 from lilbee.runtime.progress import (
@@ -82,7 +83,9 @@ def _chunks_for_stub(stub: WikiStub, store: Store) -> tuple[dict[str, list[Searc
     by_source: dict[str, list[SearchChunk]] = {}
     resolved = 0
     for source in order:
-        available = {c.chunk_index: c for c in store.get_chunks_by_source(source)}
+        available = {
+            c.chunk_index: c for c in store.get_chunks_by_source(source, SourceType.DOCUMENT)
+        }
         indexes = wanted[source] or set(available)
         kept = [available[i] for i in sorted(indexes) if i in available]
         resolved += len(kept)

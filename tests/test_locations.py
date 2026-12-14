@@ -299,7 +299,7 @@ class TestTheOpenStoresLocations:
 
         assert _names(store) == ["deep/a.md", "deep/only.md"]
         assert store.source_ids(["deep/a.md"], SourceType.DOCUMENT) == {"deep/a.md": inner_id}
-        assert len(store.get_chunks_by_source("deep/a.md")) == 1
+        assert len(store.get_chunks_by_source("deep/a.md", SourceType.DOCUMENT)) == 1
         cited = store.open_table(CITATIONS_TABLE).search().limit(None).to_list()
         assert sorted(row["source_id"] for row in cited).count(inner_id) == 2
         assert _holders(store, (inner / "a.md").as_posix()) == {("_sources", "path")}
@@ -576,7 +576,7 @@ class TestTheFillInBatches:
                 ("k3", outer),
             ]
         )
-        assert len(store.get_chunks_by_source("deep/a.md")) == 1
+        assert len(store.get_chunks_by_source("deep/a.md", SourceType.DOCUMENT)) == 1
         assert "_fill_pairs" not in table_names(store.get_db())
 
     @pytest.mark.parametrize(

@@ -207,12 +207,12 @@ class TestGetChunksBySource:
                 },
             ]
         )
-        chunks = store.get_chunks_by_source("doc.txt")
+        chunks = store.get_chunks_by_source("doc.txt", SourceType.DOCUMENT)
         assert len(chunks) == 1
         assert chunks[0].chunk == "Hello world"
 
     def test_empty_store_returns_empty(self, store):
-        assert store.get_chunks_by_source("nope.txt") == []
+        assert store.get_chunks_by_source("nope.txt", SourceType.DOCUMENT) == []
 
     def test_filters_by_source(self, store):
         vec = [0.1] * 768
@@ -244,7 +244,7 @@ class TestGetChunksBySource:
                 },
             ]
         )
-        chunks = store.get_chunks_by_source("a.txt")
+        chunks = store.get_chunks_by_source("a.txt", SourceType.DOCUMENT)
         assert len(chunks) == 1
         assert chunks[0].source == "a.txt"
 

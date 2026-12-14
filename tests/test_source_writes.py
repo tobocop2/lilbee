@@ -185,7 +185,7 @@ class TestTheWriterStatesTheType:
         assert rows["document"]["path"] == (root / "summaries" / "a.md").as_posix()
         assert rows["wiki"]["path"] == "wiki/summaries/a.md"
         assert rows["document"]["source_id"] != rows["wiki"]["source_id"]
-        assert store.source_ids(["wiki/summaries/a.md"], None) == {
+        assert store.source_ids(["wiki/summaries/a.md"], SourceType.WIKI) == {
             "wiki/summaries/a.md": rows["wiki"]["source_id"]
         }
 
@@ -204,8 +204,10 @@ class TestTheWriterStatesTheType:
             ("wiki/summaries/a.md", "document"),
             ("wiki/summaries/a.md", "wiki"),
         ]
-        assert len(store.get_chunks_by_source("wiki/summaries/a.md")) == 1
-        assert store.source_ids(["wiki/summaries/a.md"], None) == {"wiki/summaries/a.md": page}
+        assert len(store.get_chunks_by_source("wiki/summaries/a.md", SourceType.WIKI)) == 1
+        assert store.source_ids(["wiki/summaries/a.md"], SourceType.WIKI) == {
+            "wiki/summaries/a.md": page
+        }
 
 
 class TestAWriteFindsTheLabelKeyedRow:

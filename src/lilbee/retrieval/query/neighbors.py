@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from lilbee.data.store import SearchChunk, Store
+    from lilbee.data.store import SearchChunk, SourceType, Store
 
 # Below this a suffix-prefix match is coincidence, not chunker overlap; deduping
 # it would delete real text at an overlap-free seam.
@@ -104,14 +104,16 @@ class NeighborCache:
     """
 
     def __init__(self) -> None:
-        self._rows: dict[tuple[str, int], SearchChunk] = {}
-        self._fetched: dict[str, set[int]] = {}
-        self._seams: dict[str, dict[tuple[int, int], tuple[int, str]]] = {}
+        self._rows: dict[tuple[str, SourceType, int], SearchChunk] = {}
+        self._fetched: dict[tuple[str, SourceType], set[int]] = {}
+        self._seams: dict[tuple[str, SourceType], dict[tuple[int, int], tuple[int, str]]] = {}
 
     def rows(
-        self, store: Store, centers: dict[str, set[int]], radius: int
-    ) -> dict[tuple[str, int], SearchChunk]:
+        self, store: Store, centers: dict[tuple[str, SourceType], set[int]], radius: int
+    ) -> dict[tuple[str, SourceType, int], SearchChunk]:
         """Every candidate neighbor row, with one store call per source that needs new indices.
+
+        A source is its name and its type: a wiki page and a document of one name are two.
 
         The centers are fetched alongside their neighbors so the caller can tell
         whether the document was re-ingested since the search snapshot; indices
@@ -119,8 +121,8 @@ class NeighborCache:
         can also hold rows from an earlier assembly of the request; a lookup
         within the radius of a center finds the same row either way.
         """
-        for source, owned in centers.items():
-            fetched = self._fetched.setdefault(source, set())
+        for (source, source_type), owned in centers.items():
+            fetched = self._fetched.setdefault((source, source_type), set())
             wanted = {
                 index
                 for center in owned
@@ -129,14 +131,14 @@ class NeighborCache:
             } - fetched
             if not wanted:
                 continue
-            for row in store.get_chunks_by_indices(source, sorted(wanted)):
-                self._rows[(source, row.chunk_index)] = row
+            for row in store.get_chunks_by_indices(source, source_type, sorted(wanted)):
+                self._rows[(source, source_type, row.chunk_index)] = row
             fetched.update(wanted)
         return self._rows
 
-    def seams(self, source: str) -> dict[tuple[int, int], tuple[int, str]]:
-        """The seam scans of *source*, keyed by the two chunk indices."""
-        return self._seams.setdefault(source, {})
+    def seams(self, result: SearchChunk) -> dict[tuple[int, int], tuple[int, str]]:
+        """The seam scans of the source of *result*, keyed by the two chunk indices."""
+        return self._seams.setdefault((result.source, result.source_type), {})
 
 
 def expand_neighbors(
@@ -166,16 +168,17 @@ def expand_neighbors(
         # on a tight window every widen attempt would fail against a zero
         # budget after paying for the reads.
         return results
-    centers: dict[str, set[int]] = {}
+    centers: dict[tuple[str, SourceType], set[int]] = {}
     for r in results:
-        centers.setdefault(r.source, set()).add(r.chunk_index)
+        centers.setdefault((r.source, r.source_type), set()).add(r.chunk_index)
     cache = cache if cache is not None else NeighborCache()
     rows = cache.rows(store, centers, radius)
     if exclude is not None:
         rows = {
             key: row
             for key, row in rows.items()
-            if row.chunk_index in centers.get(row.source, ()) or not exclude(row.chunk)
+            if row.chunk_index in centers.get((row.source, row.source_type), ())
+            or not exclude(row.chunk)
         }
     if not rows:
         return results
@@ -183,8 +186,10 @@ def expand_neighbors(
     remaining = budget
     expanded: list[SearchChunk] = []
     for r in results:
-        seams = cache.seams(r.source)
-        widened, spent = _widen(r, rows, claimed[r.source], radius, remaining, cost, seams)
+        seams = cache.seams(r)
+        widened, spent = _widen(
+            r, rows, claimed[(r.source, r.source_type)], radius, remaining, cost, seams
+        )
         remaining -= spent
         expanded.append(widened)
     return expanded
@@ -192,7 +197,7 @@ def expand_neighbors(
 
 def _neighbor_run(
     result: SearchChunk,
-    rows: dict[tuple[str, int], SearchChunk],
+    rows: dict[tuple[str, SourceType, int], SearchChunk],
     claimed: set[int],
     step: int,
     radius: int,
@@ -201,7 +206,7 @@ def _neighbor_run(
     indices: list[int] = []
     for offset in range(1, radius + 1):
         index = result.chunk_index + step * offset
-        if index in claimed or (result.source, index) not in rows:
+        if index in claimed or (result.source, result.source_type, index) not in rows:
             break
         indices.append(index)
     return indices
@@ -209,7 +214,7 @@ def _neighbor_run(
 
 def _widen(
     result: SearchChunk,
-    rows: dict[tuple[str, int], SearchChunk],
+    rows: dict[tuple[str, SourceType, int], SearchChunk],
     claimed: set[int],
     radius: int,
     remaining: int,
@@ -225,7 +230,8 @@ def _widen(
     original chunk untouched.
     """
     center = result.chunk_index
-    current = rows.get((result.source, center))
+    at = (result.source, result.source_type)
+    current = rows.get((*at, center))
     if current is not None and current.chunk != result.chunk:
         # Re-ingested since the search: the neighbor rows are a different
         # chunking, so splicing them would invent text and a page span.
@@ -234,14 +240,14 @@ def _widen(
     right = _neighbor_run(result, rows, claimed, +1, radius)
     texts = {center: result.chunk}
     for index in [*left, *right]:
-        texts[index] = rows[(result.source, index)].chunk
+        texts[index] = rows[(*at, index)].chunk
     while left or right:
         span = sorted([*left, center, *right])
         merged = _merge_span(span, texts, seams)
         extra = cost(merged) - cost(result.chunk)
         if extra <= remaining:
             claimed.update(index for index in span if index != center)
-            neighbors = [rows[(result.source, index)] for index in span if index != center]
+            neighbors = [rows[(*at, index)] for index in span if index != center]
             return _widened_copy(result, merged, neighbors), extra
         if right and (not left or right[-1] - center >= center - left[-1]):
             right.pop()

@@ -31,7 +31,7 @@ from lilbee.wiki.citations import (
     verify_citations,
 )
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
-from lilbee.wiki.generation import generate_synthesis_pages
+from lilbee.wiki.generation import _corpus_chunks, _generate_for_cluster, generate_synthesis_pages
 from lilbee.wiki.page import (
     WIKI_DEFAULT_SEED,
     chunks_to_text,
@@ -1205,7 +1205,7 @@ class TestGenerateSynthesisPages:
 
         store = _mock_store()
         # Only 2 sources have chunks (need 3)
-        store.get_chunks_by_source.side_effect = lambda name: (
+        store.get_chunks_by_source.side_effect = lambda name, source_type: (
             [_make_chunk("text", source=name)] if name != "c.md" else []
         )
         provider = MagicMock()
@@ -1229,7 +1229,7 @@ class TestGenerateSynthesisPages:
             (tmp_path / "documents" / name).write_text(f"Fact from {name}.")
 
         store = _mock_store()
-        store.get_chunks_by_source.side_effect = lambda name: [
+        store.get_chunks_by_source.side_effect = lambda name, source_type: [
             _make_chunk(f"Fact from {name}.", source=name)
         ]
 
@@ -1255,7 +1255,7 @@ class TestGenerateSynthesisPages:
 
         store = _mock_store()
         # Returning empty chunks for every source means no cluster qualifies.
-        store.get_chunks_by_source.side_effect = lambda name: []
+        store.get_chunks_by_source.side_effect = lambda name, source_type: []
         provider = _mock_provider("")
         clusterer = _FakeClusterer(
             [
@@ -1269,6 +1269,38 @@ class TestGenerateSynthesisPages:
 
         result = generate_synthesis_pages(provider, store, clusterer)
         assert result == []
+
+
+def _store_holding_a_document_and_a_page_of_each_name(names: list[str]) -> MagicMock:
+    """A store that answers a read of a name by the type asked: document rows or page rows."""
+    store = MagicMock()
+    store.get_sources.return_value = [{"filename": name} for name in names]
+
+    def read(name: str, source_type: SourceType) -> list[SearchChunk]:
+        text = "DOCUMENT" if source_type == SourceType.DOCUMENT else "PAGE"
+        return [_make_chunk(f"{text} of {name}", source=name)]
+
+    store.get_chunks_by_source.side_effect = read
+    return store
+
+
+class TestWikiGenerationReadsTheDocumentsItCites:
+    def test_a_cluster_is_built_from_the_document_rows_of_its_sources(self):
+        names = ["a.md", "b.md", "c.md"]
+        store = _store_holding_a_document_and_a_page_of_each_name(names)
+
+        with patch("lilbee.wiki.generation.generate_synthesis_page") as generate:
+            _generate_for_cluster("topic", frozenset(names), MagicMock(), store, cfg, BuildStats())
+
+        chunks_by_source = generate.call_args.args[2]
+        assert {name: [c.chunk for c in rows] for name, rows in chunks_by_source.items()} == {
+            name: [f"DOCUMENT of {name}"] for name in names
+        }
+
+    def test_the_corpus_is_the_document_rows_of_every_source(self):
+        store = _store_holding_a_document_and_a_page_of_each_name(["a.md", "b.md"])
+
+        assert [c.chunk for c in _corpus_chunks(store)] == ["DOCUMENT of a.md", "DOCUMENT of b.md"]
 
 
 class TestContentChangeRatio:
@@ -2407,7 +2439,9 @@ class TestRunFullSynthesizeWhenTheModelFails:
         from lilbee.wiki.generation import run_full_synthesize
 
         store = _mock_store()
-        store.get_chunks_by_source.side_effect = lambda name: [_make_chunk("text", source=name)]
+        store.get_chunks_by_source.side_effect = lambda name, source_type: [
+            _make_chunk("text", source=name)
+        ]
         services = MagicMock()
         services.store = store
         services.clusterer = _FakeClusterer(
