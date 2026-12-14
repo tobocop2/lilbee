@@ -197,7 +197,7 @@ def test_the_options_handler_of_every_published_route_passes_the_wait(built: Any
     assert options["/api/documents"].opt.get(NO_LIBRARY_KEY) is None
 
 
-def test_the_added_options_handler_follows_only_a_route_whose_handlers_all_pass() -> None:
+def test_the_added_options_handler_follows_a_route_with_a_published_handler() -> None:
     @get("/free", opt={NO_LIBRARY_KEY: True})
     async def free() -> str:
         return "free"
@@ -221,4 +221,4 @@ def test_the_added_options_handler_follows_only_a_route_whose_handlers_all_pass(
         for http_route in app.routes
         if isinstance(http_route, HTTPRoute) and http_route.path in {"/free", "/mixed", "/declared"}
     }
-    assert options == {"/free": True, "/mixed": None, "/declared": None}
+    assert options == {"/free": True, "/mixed": True,"/declared": None}

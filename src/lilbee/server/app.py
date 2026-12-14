@@ -486,13 +486,13 @@ def _config_unreadable_response(request: Request, exc: ConfigReadError) -> Respo
 
 
 def _pass_added_options_handlers(app: Litestar) -> None:
-    """Mark the OPTIONS handler litestar adds to a route whose own handlers all pass the wait."""
+    """Mark the OPTIONS handler litestar adds to a route that has a declared free handler."""
     for route in app.routes:
         if not isinstance(route, HTTPRoute):
             continue
         added = [h for h in route.route_handlers if set(h.http_methods) == {HttpMethod.OPTIONS}]
         declared = [h for h in route.route_handlers if h not in added]
-        if declared and all(h.opt.get(engine_routes.NO_LIBRARY_KEY) for h in declared):
+        if any(h.opt.get(engine_routes.NO_LIBRARY_KEY) for h in declared):
             for handler in added:
                 handler.opt[engine_routes.NO_LIBRARY_KEY] = True
 
