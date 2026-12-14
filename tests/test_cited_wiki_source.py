@@ -12,6 +12,7 @@ from conftest import write_source, write_wiki_page
 from lilbee.app.search import resolve_vault_path
 from lilbee.app.services import services_scope
 from lilbee.core.config import cfg
+from lilbee.data.ingest.discovery import wiki_page_paths
 from lilbee.data.store import SourceType, Store
 from lilbee.retrieval.query.formatting import SourceRef, source_ref_link
 from lilbee.server.handlers.documents import _get_source_content_sync
@@ -124,6 +125,32 @@ class TestKeysThatAreNotPages:
         vault.mkdir()
         cfg.vault_base = vault
         assert resolve_vault_path(PAGE) is None
+
+
+class TestKeysThatClimbOutOfTheWikiFolder:
+    """A wiki row named ``wiki/../secret.txt`` stays inside the data root and outside the wiki."""
+
+    KEY = "wiki/../secret.txt"
+
+    @pytest.fixture
+    def secret(self, store: Store, isolated_env: Path) -> Path:
+        path = isolated_env / "secret.txt"
+        path.write_text("secret\n", encoding="utf-8")
+        _replace(store, self.KEY, SourceType.WIKI)
+        return path
+
+    def test_the_shared_rule_gives_the_row_no_path(self, store: Store, secret: Path):
+        assert wiki_page_paths([self.KEY], store, cfg) == {self.KEY: None}
+
+    def test_search_gives_the_row_no_vault_path(self, secret: Path):
+        assert resolve_vault_path(self.KEY) is None
+
+    def test_the_sources_line_gives_the_row_no_link(self, secret: Path):
+        assert source_ref_link(_ref(self.KEY)) == self.KEY
+
+    def test_the_route_does_not_serve_the_file(self, secret: Path):
+        with pytest.raises(FileNotFoundError, match=r"secret\.txt"):
+            _get_source_content_sync(self.KEY, False)
 
     def test_a_wiki_row_outside_the_wiki_folder_is_looked_up_as_a_document(
         self, store: Store, isolated_env: Path

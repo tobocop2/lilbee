@@ -302,13 +302,14 @@ def wiki_page_paths(names: Iterable[str], store: Store, config: Config) -> dict[
 
     A wiki page lives under the data root, not the documents folder, so the
     row's type picks the folder. The value is None when the path climbs out of
-    the data root. One store lookup serves all the names.
+    the wiki folder. One store lookup serves all the names.
     """
     root = config.data_root
+    wiki_root = root / config.wiki_dir
     paths: dict[str, Path | None] = {}
     for name in store.source_ids(names, SourceType.WIKI):
         try:
-            paths[name] = validate_path_within(root / name, root)
+            paths[name] = validate_path_within(root / name, wiki_root)
         except PathTraversalError:
             paths[name] = None
     return paths
