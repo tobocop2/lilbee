@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import pathlib
 import subprocess
@@ -574,7 +575,6 @@ def test_refuses_a_licence_text_that_names_no_licence(tmp_path: pathlib.Path) ->
     ("changes", "message"),
     [
         ({"version": "3.12.17"}, "the tree is Python 3.12.16 and the metadata is for 3.12.17"),
-        ({"target": "x86_64-apple-darwin"}, "the metadata is for x86_64-apple-darwin"),
     ],
 )
 def test_refuses_metadata_that_is_not_for_the_tree(
@@ -589,6 +589,55 @@ def test_refuses_metadata_that_is_not_for_the_tree(
     done = _run_interpreter(meta, tree, tmp_path)
     assert done.returncode == 1
     assert message in done.stderr
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"],
+)
+def test_reads_the_libraries_of_an_interpreter_for_any_target(
+    tmp_path: pathlib.Path, target: str
+) -> None:
+    meta, tree = _interpreter(
+        tmp_path,
+        {"_bz2": _extension(["bzip2-1.0.6"], ["licenses/LICENSE.bzip2.txt"])},
+        {"LICENSE.bzip2.txt": _BZIP2},
+        target=target,
+    )
+    done = _run_interpreter(meta, tree, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "out" / "LICENSE.bzip2.txt").read_text(encoding="utf-8") == _BZIP2
+
+
+def test_reads_the_version_header_of_a_windows_tree(tmp_path: pathlib.Path) -> None:
+    meta, tree = _interpreter(
+        tmp_path,
+        {"_bz2": _extension(["bzip2-1.0.6"], ["licenses/LICENSE.bzip2.txt"])},
+        {"LICENSE.bzip2.txt": _BZIP2},
+    )
+    unix = tree / "include" / "python3.12" / "patchlevel.h"
+    (tree / "include" / "patchlevel.h").write_text(unix.read_text(encoding="utf-8"), encoding="utf-8")
+    unix.unlink()
+    done = _run_interpreter(meta, tree, tmp_path)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_runtime_exception_text_of_the_compiler_is_not_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    text = (
+        'This Runtime Library Exception ("Exception") is an additional permission\n'
+        'under section 7 of the GNU Affero General Public License, version 3 ("AGPLv3").\n'
+    )
+    path = tmp_path / "LICENSE-RUNTIME.txt"
+    path.write_text(text, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("collect_python_licences", _SCRIPT)
+    assert spec is not None and spec.loader is not None
+    collect = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(collect)
+    assert collect.GNU_HEADING.search("GNU GENERAL PUBLIC LICENSE")
+    assert not collect.GNU_HEADING.search(text)
+    assert not collect._store_refuses(path)
 
 
 def test_refuses_a_tree_that_has_no_version_header(tmp_path: pathlib.Path) -> None:

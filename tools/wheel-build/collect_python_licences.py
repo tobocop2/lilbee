@@ -35,7 +35,7 @@ The ``--interpreter`` mode reads the licences of the libraries that the bundled 
 <metadata> is the ``python`` folder of the python-build-standalone ``full`` archive of the
 interpreter: its ``PYTHON.json`` and its ``licenses`` folder. <tree> is the bundled interpreter that
 the wheel copies. The script stops when the version in ``PYTHON.json`` is not the version of the tree
-(``include/python3.N/patchlevel.h``), when the target is not Apple Silicon macOS, when a library that
+(``include/python3.N/patchlevel.h``, or ``include/patchlevel.h`` on Windows), when a library that
 the interpreter links in has no licence text, or when a text is missing, is empty or is a GNU
 licence. It copies each text to <out> and adds the terms of the libraries to <terms>, which must
 exist.
@@ -60,7 +60,6 @@ SHORT_FIELD = 200
 HEADING_BYTES = 2000
 INTERPRETER = "LICENSE.txt"
 METADATA_FILE = "PYTHON.json"
-INTERPRETER_TARGET = "aarch64-apple-darwin"
 PY_VERSION = re.compile(r'^#define\s+PY_VERSION\s+"([^"]+)"', re.MULTILINE)
 MPL_TERM = "MPL-2.0"
 JOINER = re.compile(r"\s+(?:AND|OR)\s+")
@@ -259,7 +258,8 @@ def collect(
 
 def _tree_version(tree: Path) -> str | None:
     """The PY_VERSION of the interpreter tree, or None when its header is missing."""
-    for header in sorted(tree.glob("include/python3.*/patchlevel.h")):
+    headers = [*sorted(tree.glob("include/python3.*/patchlevel.h")), tree / "include/patchlevel.h"]
+    for header in (h for h in headers if h.is_file()):
         if found := PY_VERSION.search(header.read_text(encoding="utf-8", errors="replace")):
             return found.group(1)
     return None
@@ -286,8 +286,6 @@ def interpreter_licences(
         return set(), [f"{metadata} holds no {METADATA_FILE}"]
     info = json.loads(path.read_text(encoding="utf-8"))
     problems = []
-    if info.get("target_triple") != INTERPRETER_TARGET:
-        problems.append(f"the metadata is for {info.get('target_triple')}, not {INTERPRETER_TARGET}")
     version = _tree_version(tree)
     if version != info.get("python_version"):
         problems.append(
