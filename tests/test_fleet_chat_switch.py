@@ -16,7 +16,7 @@ from lilbee.core.config.context import request_config_scope
 from lilbee.providers.base import ChatResult, FinishReason, ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.provider import FleetProvider
-from lilbee.providers.roles import WorkerRole
+from lilbee.providers.roles import WorkerRole, chat_switch_refused_message
 from tests._async_wait import poll_until
 from tests.test_fleet_provider import _counting_client, _fake_launch, _provider_with_clients
 
@@ -178,6 +178,7 @@ def test_a_model_that_fails_to_load_restores_the_previous_model(monkeypatch) -> 
     fleet = _Fleet(monkeypatch)
     with pytest.raises(ProviderError, match="unknown model architecture") as excinfo:
         fleet.p.chat(MESSAGES, model=BROKEN)
+    assert excinfo.value.kind is ProviderErrorKind.BAD_REQUEST
     assert BROKEN in str(excinfo.value)
     assert fleet.reloads == [BROKEN, A]
     assert fleet.served() == A
@@ -245,6 +246,41 @@ def test_a_switch_logs_old_new_and_seconds(monkeypatch, caplog) -> None:
     assert re.fullmatch(rf"Chat model switched from {A} to {B} in \d+\.\d s", lines[0])
 
 
+def test_the_logged_switch_time_is_the_time_the_switch_took(monkeypatch, caplog) -> None:
+    fleet = _Fleet(monkeypatch)
+    reload_role = fleet._reload_role
+
+    def _slow_reload(role: WorkerRole, *, wait: bool = False) -> None:
+        time.sleep(0.3)
+        reload_role(role, wait=wait)
+
+    monkeypatch.setattr(fleet.p, "reload_role", _slow_reload)
+    with caplog.at_level(logging.INFO, logger="lilbee.providers.fleet.provider"):
+        fleet.p.chat(MESSAGES, model=B)
+    lines = [r.getMessage() for r in caplog.records if "switched" in r.getMessage()]
+    match = re.fullmatch(r".* in (\d+\.\d) s", lines[0])
+    assert match is not None
+    assert 0.3 <= float(match.group(1)) < _JOIN_S
+
+
+def test_a_request_for_the_served_model_that_config_does_not_name_writes_it(monkeypatch) -> None:
+    """Config naming A while B is served: a request for B makes B the chat model of the run."""
+    fleet = _Fleet(monkeypatch)
+    fleet._plan(B)
+    assert fleet.p.chat(MESSAGES, model=B).text == B
+    assert str(cfg.chat_model) == B
+    assert fleet.reloads == [B]
+
+
+def test_the_refused_switch_message_names_both_models_and_the_reason_once() -> None:
+    assert chat_switch_refused_message(
+        "org/repo/b.gguf", "org/repo/a.gguf", "it does not fit."
+    ) == (
+        "The chat model 'org/repo/b.gguf' could not start (it does not fit). "
+        "The chat model stays 'org/repo/a.gguf'."
+    )
+
+
 def test_a_switch_reload_is_marked_as_a_switch_until_it_ends(monkeypatch) -> None:
     """A request that the switch's reload cuts names the switch; later reloads do not."""
     fleet = _Fleet(monkeypatch)
@@ -305,6 +341,10 @@ def test_a_request_gives_up_on_a_switch_that_does_not_end(monkeypatch) -> None:
         with pytest.raises(ProviderError, match="still switching") as excinfo:
             fleet.p.chat(MESSAGES, model=B)
         assert excinfo.value.kind is ProviderErrorKind.STARTING
+        assert str(excinfo.value) == (
+            f"The chat model is still switching, so '{B}' could not start yet. "
+            "Wait for the switch to finish, then try again."
+        )
     finally:
         done.set()
         holder.join(_JOIN_S)
