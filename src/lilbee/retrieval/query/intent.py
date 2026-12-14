@@ -1,22 +1,17 @@
-"""Query intent detection: known-item lookups and corpus aggregates.
+"""Query intent: one model call that routes count and known-item questions in any language.
 
 Top-k similarity retrieval answers topical questions. Two other question
 shapes reach the same pipe and fail structurally:
 
-- A known-item lookup ("summarize survey_214.pdf") names the thing it
+- A known-item lookup ("summarize the harbor survey") names the thing it
   wants; the answer is a document, not a ranking.
 - An aggregate ("how many documents mention the observatory") is a property
   of the whole corpus; the top 20 of 500k chunks cannot count anything.
 
-Detection here is deterministic and deliberately conservative: a missed
-route degrades to topical retrieval, which handles the query the way it
-always has, while a false positive would hijack a topical question. Every
-pattern therefore requires an explicit structural cue.
-
-Language-specific patterns live in ``retrieval.language`` packs; the logic
-here consumes the active pack, so another language is an added pack, not an
-edited parser. Only language-neutral shapes (filenames, quoting, token
-splitting) are defined in this module.
+The chat model reads the question and names the route, so no word list in
+lilbee decides what a question means. A missed route degrades to topical
+retrieval, which handles the query the way it always has. Only language-neutral
+shapes (filenames, quoting, token splitting) are defined in this module.
 """
 
 from __future__ import annotations
@@ -26,37 +21,37 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from itertools import groupby
 from pathlib import Path
+from typing import Any
 
 from lilbee.core.llm_json import first_json_object
-from lilbee.retrieval.language import QueryLanguage, query_language
 from lilbee.runtime.temporal import DateRange, parse_llm_date_range
 
 
-class AggregateKind(Enum):
-    """What a count-shaped question is asking to count."""
+class IntentKind(StrEnum):
+    """The route the intent call names for a question."""
 
+    TOPICAL = "topical"
+    KNOWN_ITEM = "known_item"
     TOTAL_SOURCES = "total_sources"
     TERM_MENTIONS = "term_mentions"
     DISTINCT_TYPE = "distinct_type"
     TYPE_ASSOCIATION = "type_association"
-    UNSUPPORTED = "unsupported"
+    RECORD_COUNT = "record_count"
 
 
 @dataclass(frozen=True)
 class AggregateQuery:
-    """A parsed aggregate question.
+    """A count question the intent call named.
 
-    ``noun`` carries the thing being counted for the typed kinds, and the
-    words after "how many" up to the end of the clause for an unshaped count;
-    ``group_noun`` the per-group dimension of an association question. Both
-    are question words, resolved against the extraction schema by the caller
-    (the parser stays schema-free and purely syntactic).
+    ``term`` is the counted phrase of a term-mention question. ``noun`` is the
+    record type name the call took from the library's list, and ``group_noun``
+    the per-group type of an association question.
     """
 
-    kind: AggregateKind
+    kind: IntentKind
     term: str = ""
     noun: str = ""
     group_noun: str = ""
@@ -78,14 +73,13 @@ _FILENAME_RE = re.compile(
 _QUOTED_RE = re.compile(r"(?<!\w)\"([^\"]{2,80})\"(?!\w)|(?<!\w)'([^']{2,80})'(?!\w)")
 
 
-def document_references(question: str, lang: QueryLanguage | None = None) -> list[str]:
-    """Candidate document identifiers named in *question*, best-first.
+def document_references(question: str) -> list[str]:
+    """Filenames and quoted names in *question*, best-first.
 
-    Filenames beat quoted names beat "document N" references; all are
-    resolved against real source metadata by the caller, so a wrong
-    candidate costs one lookup, not a wrong route.
+    Filenames beat quoted names; both are resolved against real source
+    metadata by the caller, so a wrong candidate costs one lookup, not a
+    wrong route.
     """
-    lang = lang or query_language()
     candidates: list[str] = []
     for m in _FILENAME_RE.finditer(question):
         candidates.append(m.group(0).strip())
@@ -93,10 +87,6 @@ def document_references(question: str, lang: QueryLanguage | None = None) -> lis
         quoted = (m.group(1) or m.group(2)).strip()
         if quoted:
             candidates.append(quoted)
-    for m in lang.doc_ref_pattern.finditer(question):
-        ref = m.group(1).strip()
-        if ref.lower() not in lang.ref_stopwords:
-            candidates.append(ref)
     seen: set[str] = set()
     unique = []
     for c in candidates:
@@ -157,8 +147,6 @@ def _same_number(token: str, ref_token: str) -> bool:
     return token.lstrip("0") == ref_token.lstrip("0")
 
 
-# Shortest reference the loose arm accepts, counted over its alphanumerics.
-# Below this a reference is a common word as often as a document name.
 def _tokens(text: str) -> list[str]:
     """Folded tokens of *text*: runs of letters, digits and combining marks."""
     return ["".join(run) for keep, run in groupby(_fold(text), _is_token_char) if keep]
@@ -179,134 +167,65 @@ def contains_reference(ref: str, filename: str) -> bool:
     return any(stem_tokens[i : i + span] == ref_tokens for i in range(len(stem_tokens) - span + 1))
 
 
-def title_candidates(question: str, lang: QueryLanguage | None = None) -> list[str]:
-    """Document-title candidates from known-item question shapes.
+def _same_title(left: list[str], right: list[str]) -> bool:
+    """Whether two token lists are one title, give or take one leading word.
 
-    "summarize Frankenstein" yields "Frankenstein"; a question with no
-    known-item shape yields nothing, so topical questions that merely
-    mention a title word never reach title resolution.
+    The leading word is the article that one side writes and the other omits
+    ("the prince" and "Prince"). It is dropped in any language, from one side
+    only, so "report" never resolves "Annual Report 2020".
     """
-    lang = lang or query_language()
-    candidates = []
-    for pattern in lang.known_item_patterns:
-        m = pattern.match(question)
-        if m:
-            title = m.group(1).strip().strip("\"'")
-            if title:
-                candidates.append(title)
-    return candidates
+    if not left or not right:
+        return False
+    return left == right or left[1:] == right or left == right[1:]
 
 
-def _title_tokens(text: str, lang: QueryLanguage) -> list[str]:
-    """Lowercased comparison tokens with the leading article stripped."""
-    return _tokens(lang.leading_article_pattern.sub("", text.strip()))
+def matches_title(title: str, filename: str) -> bool:
+    """Whether *filename*'s stem is the document *title* names, token-exactly."""
+    return _same_title(_tokens(title), _tokens(Path(filename).stem))
 
 
-def matches_title(title: str, filename: str, lang: QueryLanguage | None = None) -> bool:
-    """Whether *filename*'s stem is the document *title* names, token-exactly.
-
-    Leading articles are stripped from both sides so "the prince" matches
-    "The Prince.txt" and "Prince.txt" alike; every remaining token must
-    match, so "the report" never resolves "Annual Report 2020.txt".
-    """
-    lang = lang or query_language()
-    title_tokens = _title_tokens(title, lang)
-    return bool(title_tokens) and title_tokens == _title_tokens(Path(filename).stem, lang)
-
-
-def matches_stored_title(title: str, stored: str | None, lang: QueryLanguage | None = None) -> bool:
+def matches_stored_title(title: str, stored: str | None) -> bool:
     """Whether the stored document title is what *title* names, token-exactly.
 
     Covers documents whose ingested title (markdown H1, extraction metadata)
-    differs from their filename, so "summarize Frankenstein Analysis" routes
-    to notes-2024.md.
+    differs from their filename, so a title that names a note's heading routes
+    to the note.
     """
-    if not stored:
-        return False
-    lang = lang or query_language()
-    title_tokens = _title_tokens(title, lang)
-    return bool(title_tokens) and title_tokens == _title_tokens(stored, lang)
+    return bool(stored) and _same_title(_tokens(title), _tokens(stored or ""))
 
-
-# A clause ends at ; ! ?, or at . or : followed by space or the end of the text.
-_CLAUSE_END_RE = re.compile(r"[;!?]|[.:](?=\s|\Z)")
-_NEXT_CHAR_RE = re.compile(r"\s*(\S)")
-_WORD_RE = re.compile(r"\w+(?:['\N{RIGHT SINGLE QUOTATION MARK}-]\w+)*")
-
-
-def _clause_start(text: str) -> str:
-    """The words of *text* up to its first clause end.
-
-    A period or a colon ends the clause unless the next word starts with a
-    lower-case letter or a digit ("approx. 40", "e.g. year groups").
-    """
-    for end in _CLAUSE_END_RE.finditer(text):
-        following = _NEXT_CHAR_RE.match(text, end.end())
-        if end.group() in ";!?" or following is None:
-            return text[: end.start()]
-        if not (following.group(1).islower() or following.group(1).isdigit()):
-            return text[: end.start()]
-    return text
-
-
-def parse_aggregate(question: str, lang: QueryLanguage | None = None) -> AggregateQuery | None:
-    """Parse a count-shaped question, or ``None`` for anything else.
-
-    Only "how many ..." questions qualify; of those, term-mention and
-    corpus-total forms are answerable against today's schema. The rest
-    (counts over typed records the store does not hold) come back as
-    ``UNSUPPORTED`` so the caller can decline precisely instead of feeding
-    the question to top-k retrieval that structurally cannot count.
-    """
-    lang = lang or query_language()
-    opener = lang.how_many_pattern.search(question)
-    if not opener:
-        return None
-    m = lang.association_pattern.search(question) or lang.per_pattern.search(question)
-    if m:
-        return AggregateQuery(
-            AggregateKind.TYPE_ASSOCIATION,
-            noun=m.group(1).strip(),
-            group_noun=m.group(2).strip(),
-        )
-    m = lang.distinct_pattern.search(question)
-    if m:
-        return AggregateQuery(AggregateKind.DISTINCT_TYPE, noun=m.group(1).strip())
-    m = lang.term_mention_pattern.search(question)
-    if m:
-        term = m.group(1).strip().strip("\"'")
-        # Strip a leading article so 'mention the observatory' counts 'observatory'.
-        term = lang.leading_article_pattern.sub("", term)
-        if term:
-            return AggregateQuery(AggregateKind.TERM_MENTIONS, term=term)
-    if lang.total_pattern.search(question):
-        return AggregateQuery(AggregateKind.TOTAL_SOURCES)
-    clause = _clause_start(question[opener.end() :])
-    return AggregateQuery(AggregateKind.UNSUPPORTED, noun=" ".join(_WORD_RE.findall(clause)))
-
-
-# --- LLM-backed classification (config-gated; see Searcher.route_direct_answer) ---
 
 # Answer budget for the classification call: one small JSON object.
 INTENT_CLASSIFY_MAX_TOKENS = 96
 
-# The classifier prompt is intentionally language-agnostic about the QUESTION
-# (the model reads any language); only the label vocabulary is fixed.
-_INTENT_CLASSIFY_HEAD = """Classify this question for a document-search engine.
-Respond with ONLY a JSON object, no other text:
-{{"kind": "...", "term": "", "noun": "", "group_noun": ""}}
+# The question may be in any language; only the label vocabulary is fixed.
+_INTENT_CLASSIFY_HEAD = """Classify this question for a document-search engine. \
+The question may be in any language.
+Reply with ONLY one JSON object:
+{{"kind": "<kind>", "term": "", "type": "", "group_type": "", "title": ""}}
 
-kind must be exactly one of:
-- "topical": an ordinary question answered by reading passages (the default)
-- "total_sources": asks how many documents/files the collection holds
-- "term_mentions": asks how many documents mention or contain a specific \
-term; put that term in "term"
-- "distinct_type": asks how many distinct entities of some type exist; put \
-the type noun in "noun"
-- "type_association": asks how many X each Y has; put X in "noun" and Y in \
-"group_noun"
+kind is one of:
+- "topical": a question answered by reading passages, including a question \
+about a number that a document states (for example how many seats a room \
+has). This is the default.
+- "total_sources": asks how many documents the whole collection holds, \
+indexed or stored.
+- "term_mentions": asks how many documents mention one named term; put the \
+term in "term".
+- "distinct_type": asks how many DIFFERENT (unique) values of one record \
+type exist; put the type name in "type".
+- "record_count": asks how many records of one record type are filed in \
+total, with no word about different or unique values; put the type name in \
+"type".
+- "type_association": asks how many records of one type each value of \
+another type has; put the counted type in "type" and the other in \
+"group_type".
+- "known_item": asks for a whole named document, as a question or as an \
+order (summarize it, describe it, say what it is about); put the title, \
+with no leading article, in "title". A question about one fact, person or \
+event inside a named document is "topical", not "known_item".
 
-When unsure, use "topical".
+Record types of this collection: {types}. Put the exact name from this list \
+in "type" and "group_type", whatever language the question uses.
 
 """
 
@@ -329,6 +248,9 @@ INTENT_CLASSIFY_DATE_MAX_TOKENS = 160
 
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
+# What the prompt lists when the library holds no record types.
+NO_RECORD_TYPES = "none"
+
 
 @dataclass(frozen=True)
 class QueryIntent:
@@ -336,6 +258,7 @@ class QueryIntent:
 
     aggregate: AggregateQuery | None = None
     date_range: DateRange | None = None
+    title: str = ""
 
 
 class RequestIntent:
@@ -352,75 +275,60 @@ class RequestIntent:
         return self._intent
 
 
-def intent_prompt(question: str, now: datetime | None) -> str:
+def intent_prompt(question: str, now: datetime | None, type_names: list[str]) -> str:
     """The classifier prompt; it asks for a date range only when *now* is given."""
+    types = ", ".join(type_names) or NO_RECORD_TYPES
     if now is None:
-        return INTENT_CLASSIFY_PROMPT.format(question=question)
+        return INTENT_CLASSIFY_PROMPT.format(question=question, types=types)
     return INTENT_CLASSIFY_DATE_PROMPT.format(
-        question=question, today=now.date().isoformat(), weekday=_WEEKDAYS[now.weekday()]
+        question=question,
+        types=types,
+        today=now.date().isoformat(),
+        weekday=_WEEKDAYS[now.weekday()],
     )
 
 
 def parse_llm_intent(text: str, now: datetime | None) -> QueryIntent:
     """Map the classifier's reply to a route and, when *now* is given, a date range."""
     date_range = None if now is None else parse_llm_date_range(text, now)
-    return QueryIntent(aggregate=parse_llm_aggregate(text), date_range=date_range)
-
-
-_LLM_KINDS = {
-    "total_sources": AggregateKind.TOTAL_SOURCES,
-    "term_mentions": AggregateKind.TERM_MENTIONS,
-    "distinct_type": AggregateKind.DISTINCT_TYPE,
-    "type_association": AggregateKind.TYPE_ASSOCIATION,
-}
-
-
-def parse_llm_aggregate(text: str) -> AggregateQuery | None:
-    """Map the classifier's reply to a route, or ``None`` for no route.
-
-    Conservative on every axis: anything malformed, unknown, "topical", or
-    missing a required field yields ``None``, which sends the question to
-    ordinary retrieval -- the same harmless degrade as a deterministic miss.
-    ``UNSUPPORTED`` is never produced here; declining is reserved for the
-    deterministic layer, whose patterns prove the question is count-shaped.
-    """
     data = first_json_object(text)
     if data is None:
+        return QueryIntent(date_range=date_range)
+    try:
+        kind = IntentKind(data.get("kind", ""))
+    except ValueError:
+        kind = None
+    term = _field(data, "term")
+    noun = _field(data, "type")
+    group_noun = _field(data, "group_type")
+    title = _field(data, "title")
+    aggregate = _aggregate(kind, term, noun, group_noun)
+    return QueryIntent(
+        aggregate=aggregate,
+        date_range=date_range,
+        title=title if kind is IntentKind.KNOWN_ITEM else "",
+    )
+
+
+def _field(data: dict[str, Any], name: str) -> str:
+    """The reply's text field *name*, stripped; empty for a missing or non-text value."""
+    value = data.get(name)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _aggregate(
+    kind: IntentKind | None, term: str, noun: str, group_noun: str
+) -> AggregateQuery | None:
+    """The count the reply names, or ``None`` when it names none or omits a required field."""
+    if kind is None or kind in (IntentKind.TOPICAL, IntentKind.KNOWN_ITEM):
         return None
-    raw_kind = data.get("kind", "")
-    # A non-string kind (list, dict) is malformed, not a crash: an unhashable
-    # value would raise TypeError inside dict.get.
-    kind = _LLM_KINDS.get(raw_kind) if isinstance(raw_kind, str) else None
-    if kind is None:
-        return None
-    term = str(data.get("term", "") or "").strip()
-    noun = str(data.get("noun", "") or "").strip()
-    group_noun = str(data.get("group_noun", "") or "").strip()
     required_ok = {
-        AggregateKind.TOTAL_SOURCES: True,
-        AggregateKind.TERM_MENTIONS: bool(term),
-        AggregateKind.DISTINCT_TYPE: bool(noun),
-        AggregateKind.TYPE_ASSOCIATION: bool(noun and group_noun),
+        IntentKind.TOTAL_SOURCES: True,
+        IntentKind.TERM_MENTIONS: bool(term),
+        IntentKind.DISTINCT_TYPE: bool(noun),
+        IntentKind.RECORD_COUNT: bool(noun),
+        IntentKind.TYPE_ASSOCIATION: bool(noun and group_noun),
     }[kind]
     if not required_ok:
         return None
     return AggregateQuery(kind, term=term, noun=noun, group_noun=group_noun)
-
-
-# Fewer tokens than this cannot stand alone ("Why?", "how much?"). A script the
-# ASCII splitter yields no tokens for lands here too and keeps the rewrite.
-_STANDALONE_MIN_TOKENS = 3
-
-# Splits on everything but ASCII alphanumerics: only ASCII words count toward
-# the standalone threshold, so a question in another script is never judged
-# standalone by word count alone.
-_ASCII_WORD_SPLIT_RE = re.compile(r"[^0-9A-Za-z]+")
-
-
-def refers_to_history(question: str, lang: QueryLanguage | None = None) -> bool:
-    """Whether *question* needs earlier turns to be searchable on its own."""
-    lang = lang or query_language()
-    tokens = [t for t in _ASCII_WORD_SPLIT_RE.split(question) if t]
-    if len(tokens) < _STANDALONE_MIN_TOKENS:
-        return True
-    return lang.follow_up_pattern.search(question) is not None

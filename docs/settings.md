@@ -97,7 +97,6 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 | `history_rewrite` | `LILBEE_HISTORY_REWRITE` | `bool` | `false` | yes | yes | yes | `lilbee settings set` | no | Rewrite a follow-up that refers to earlier turns into a standalone retrieval query (one extra chat-model call on those turns). |
 | `hyde` | `LILBEE_HYDE` | `bool` | `false` | yes | yes | yes | `lilbee settings set` | no | Use HyDE (hypothetical answer expansion) to broaden retrieval. |
 | `hyde_weight` | `LILBEE_HYDE_WEIGHT` | `float` | `0.7` | yes | yes | yes | `lilbee settings set` | yes | Weight on the HyDE-generated query vector when blending with the original. |
-| `intent_llm` | `LILBEE_INTENT_LLM` | `bool` | `false` | yes | yes | yes | `lilbee settings set` | no | Classify count questions with the chat model when the fast patterns miss (covers phrasing variants and other languages; adds one short LLM call to those turns). |
 | `intent_routing` | `LILBEE_INTENT_ROUTING` | `bool` | `true` | yes | yes | yes | `lilbee settings set` | no | Route document-name lookups to exact retrieval, count questions to a scan. |
 | `lexical_fusion_weight` | `LILBEE_LEXICAL_FUSION_WEIGHT` | `float` | `1.0` | yes | yes | yes | `lilbee settings set` | yes | BM25 arm weight in fusion (1.0 = equal to vector; lower to favor dense). |
 | `max_context_sources` | `LILBEE_MAX_CONTEXT_SOURCES` | `int` | `8` | yes | yes | yes | `lilbee settings set` | no | Maximum unique sources contributing chunks to a single answer. |
