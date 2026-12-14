@@ -1905,6 +1905,7 @@ class TestKnownModelCache:
         assert cache._expires_at == 0.0
 
 
+@pytest.mark.real_discovery_http
 class TestDiscoveryHttpSeam:
     """The probes go through one shared client, not per-call httpx.get."""
 

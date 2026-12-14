@@ -784,6 +784,28 @@ def _sealed_gguf_header_probe(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _sealed_local_server_discovery(request, monkeypatch) -> None:
+    """Refuse every local-server listing GET, so no test lists the models of the host's servers.
+
+    Tests of discovery patch ``discovery._http_get`` again, which wins. ``real_discovery_http``
+    opts out for a test that drives the GET seam itself.
+    """
+    import httpx
+
+    from lilbee.modelhub.model_manager import discovery
+
+    if request.node.get_closest_marker("real_discovery_http"):
+        return
+
+    def _refused(
+        url: str, *, timeout: float, headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        raise httpx.ConnectError("sealed in tests", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(discovery, "_http_get", _refused)
+
+
+@pytest.fixture(autouse=True)
 def _sealed_provider_key_check(monkeypatch):
     """Answer every hosted-provider key check with 200 so no unit test reaches a provider.
 
