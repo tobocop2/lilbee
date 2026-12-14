@@ -131,6 +131,13 @@ class TableModel(StrEnum):
     SLANET_WIRELESS = "slanet_wireless"
 
 
+class PdfBackend(StrEnum):
+    """The PDF reader: ``native`` is bundled, ``pdfium`` needs the pdfium library installed."""
+
+    NATIVE = "native"
+    PDFIUM = "pdfium"
+
+
 class OcrMode(StrEnum):
     """Which pages OCR reads."""
 

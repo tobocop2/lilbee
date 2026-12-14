@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from lilbee.app.services import get_services
 from lilbee.core.config import active_config
-from lilbee.core.config.enums import OcrMode, OcrPageStrategy
+from lilbee.core.config.enums import OcrMode, OcrPageStrategy, PdfBackend
 from lilbee.core.web_names import is_web_source
 from lilbee.data.offload import to_ingest_thread
 from lilbee.data.store import ChunkType, PageTextRecord, SourceMeta
@@ -352,13 +352,25 @@ _TOP_MARGIN_FRACTION = 0.05
 _BOTTOM_MARGIN_FRACTION = 0.05
 
 
-def _pdf_options() -> PdfConfig | None:
-    """PdfConfig for the enabled opt-in features (tables, layout), or None when all off."""
+def _pdf_config(**kwargs: Any) -> PdfConfig | None:
+    """PdfConfig for *kwargs* and the chosen PDF reader, or None when both are the defaults."""
     config = active_config()
-    if not (config.table_extraction or config.layout_detection):
+    if not kwargs and config.pdf_backend is PdfBackend.NATIVE:
         return None
+    from xberg import PdfBackend as XbergPdfBackend
     from xberg import PdfConfig
 
+    backend = (
+        XbergPdfBackend.PDFIUM
+        if config.pdf_backend is PdfBackend.PDFIUM
+        else XbergPdfBackend.NATIVE
+    )
+    return PdfConfig(backend=backend, **kwargs)
+
+
+def _pdf_options() -> PdfConfig | None:
+    """PdfConfig for the enabled opt-in features (tables, layout) and the reader."""
+    config = active_config()
     kwargs: dict[str, Any] = {}
     if config.table_extraction:
         kwargs["extract_tables"] = True
@@ -368,7 +380,7 @@ def _pdf_options() -> PdfConfig | None:
             top_margin_fraction=_TOP_MARGIN_FRACTION,
             bottom_margin_fraction=_BOTTOM_MARGIN_FRACTION,
         )
-    return PdfConfig(**kwargs)
+    return _pdf_config(**kwargs)
 
 
 def warn_if_table_model_ignored() -> None:
@@ -439,14 +451,14 @@ def extraction_config(mode: ExtractMode, *, ocr_token: str | None = None) -> Ext
 
 def analysis_config() -> ExtractionConfig:
     """Native extraction for corpus analysis: no OCR, no layout model, tables and languages on."""
-    from xberg import ExtractionConfig, LanguageDetectionConfig, PageConfig, PdfConfig
+    from xberg import ExtractionConfig, LanguageDetectionConfig, PageConfig
 
     # No OCR block at all: xberg 1.2.7 OCRs a PDF's page images whenever one is present,
     # even disabled (fixed in 1.2.9).
     return ExtractionConfig(
         disable_ocr=True,
         pages=PageConfig(extract_pages=True),
-        pdf_options=PdfConfig(extract_tables=True),
+        pdf_options=_pdf_config(extract_tables=True),
         language_detection=LanguageDetectionConfig(enabled=True, detect_multiple=True),
         extraction_timeout_secs=_extraction_timeout_secs(),
     )
@@ -750,6 +762,7 @@ def _page_count_config() -> ExtractionConfig:
         pages=PageConfig(extract_pages=False, insert_page_markers=False),
         disable_ocr=True,
         enable_quality_processing=False,
+        pdf_options=_pdf_config(),
     )
 
 
@@ -778,7 +791,9 @@ async def _probe_pages(data: bytes, filename: str) -> _PageProbe:
     from .xberg import aextract_document
 
     try:
-        doc = await aextract_document(data, filename=filename, config=_page_count_config())
+        doc = await aextract_document(
+            data, filename=filename, config=_page_count_config(), log_warnings=False
+        )
     except Exception:
         log.debug("Page-count probe failed for %s; its OCR start is not announced", filename)
         return _PageProbe()

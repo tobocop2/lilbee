@@ -1242,6 +1242,63 @@ class TestTableModelSetting:
         assert both.reindex_required is True
 
 
+class TestPdfBackendSetting:
+    """The PDF reader choice is writable, grouped with ingest, and reindex-marked."""
+
+    def test_pdf_backend_in_settings_map(self):
+        from lilbee.app.settings_map import SETTINGS_MAP
+
+        defn = SETTINGS_MAP["pdf_backend"]
+        assert defn.writable is True
+        assert defn.nullable is False
+        assert defn.group == "Ingest"
+        assert defn.choices == ("native", "pdfium")
+        assert builtin_value("pdf_backend") == "native"
+
+    def test_pdf_backend_requires_reindex(self):
+        from lilbee.config_meta import REINDEX_FIELDS, WRITABLE_CONFIG_FIELDS
+
+        assert "pdf_backend" in WRITABLE_CONFIG_FIELDS
+        assert "pdf_backend" in REINDEX_FIELDS
+
+    def test_pdf_backend_is_an_ingest_profile_field(self):
+        from lilbee.core.config.enums import ProfileScope
+        from lilbee.core.config.resolve import PROFILE_FIELDS
+
+        assert PROFILE_FIELDS["pdf_backend"] is ProfileScope.INGEST
+
+    def test_the_pdf_backend_enum_has_the_two_readers(self):
+        from lilbee.core.config.enums import PdfBackend
+
+        assert [reader.value for reader in PdfBackend] == ["native", "pdfium"]
+        assert PdfBackend.NATIVE == "native"
+        assert PdfBackend.PDFIUM == "pdfium"
+
+    @pytest.mark.usefixtures("index_holds_chunks")
+    def test_pdf_backend_change_flags_a_reindex_when_the_index_holds_chunks(self, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
+        result = appset.apply_settings_update({"pdf_backend": "pdfium"})
+        assert result.updated == ["pdf_backend"]
+        assert result.reindex_required is True
+
+    @pytest.mark.usefixtures("index_is_empty")
+    def test_pdf_backend_change_flags_no_reindex_when_the_index_is_empty(self, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
+        result = appset.apply_settings_update({"pdf_backend": "pdfium"})
+        assert result.updated == ["pdf_backend"]
+        assert result.reindex_required is False
+
+    def test_pdf_backend_rejects_an_unknown_reader_by_name(self):
+        from lilbee.app import settings as appset
+
+        with pytest.raises(ValueError, match="foxit"):
+            appset.apply_settings_update({"pdf_backend": "foxit"})
+
+
 class TestSemanticChunkingSetting:
     """The semantic-chunking flag is writable, grouped with ingest, and reindex-marked."""
 

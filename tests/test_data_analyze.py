@@ -299,6 +299,19 @@ def test_real_extraction_reads_pages_and_language_with_ocr_off(tmp_path):
     assert signals.median_chars > len(english) / 2
 
 
+def test_analysis_config_reads_pdfs_with_the_chosen_reader():
+    from xberg import PdfBackend as XbergPdfBackend
+
+    from lilbee.core.config.enums import PdfBackend
+    from lilbee.data.extract.document import analysis_config
+
+    assert analysis_config().pdf_options.backend == XbergPdfBackend.NATIVE
+    cfg.pdf_backend = PdfBackend.PDFIUM
+    options = analysis_config().pdf_options
+    assert options.backend == XbergPdfBackend.PDFIUM
+    assert options.extract_tables is True
+
+
 def test_analysis_config_turns_ocr_off_and_languages_and_tables_on():
     from lilbee.data.extract.document import analysis_config
 

@@ -5977,6 +5977,57 @@ class TestExtractionConfig:
         config = extraction_config(ExtractMode.PAGINATED)
         assert config.pdf_options is None
 
+    def test_pdfium_reader_without_flags_sets_only_the_backend(self, monkeypatch):
+        from xberg import PdfBackend as XbergPdfBackend
+        from xberg import PdfConfig
+
+        from lilbee.core.config import cfg
+        from lilbee.core.config.enums import PdfBackend
+        from lilbee.data.ingest import ExtractMode, extraction_config
+
+        monkeypatch.setattr(cfg, "pdf_backend", PdfBackend.PDFIUM)
+        options = extraction_config(ExtractMode.PAGINATED).pdf_options
+        assert options.backend == XbergPdfBackend.PDFIUM
+        assert options.extract_tables == PdfConfig().extract_tables
+        assert options.reading_order == PdfConfig().reading_order
+
+    def test_pdfium_reader_keeps_the_flags_and_markdown_mode_has_no_pdf_options(self, monkeypatch):
+        from xberg import PdfBackend as XbergPdfBackend
+
+        from lilbee.core.config import cfg
+        from lilbee.core.config.enums import PdfBackend
+        from lilbee.data.ingest import ExtractMode, extraction_config
+
+        monkeypatch.setattr(cfg, "pdf_backend", PdfBackend.PDFIUM)
+        monkeypatch.setattr(cfg, "table_extraction", True)
+        monkeypatch.setattr(cfg, "layout_detection", True)
+        options = extraction_config(ExtractMode.PAGINATED).pdf_options
+        assert options.backend == XbergPdfBackend.PDFIUM
+        assert options.extract_tables is True
+        assert options.reading_order is True
+        assert extraction_config(ExtractMode.MARKDOWN).pdf_options is None
+
+    def test_native_reader_with_a_flag_names_native_in_the_options(self, monkeypatch):
+        from xberg import PdfBackend as XbergPdfBackend
+
+        from lilbee.core.config import cfg
+        from lilbee.data.ingest import ExtractMode, extraction_config
+
+        monkeypatch.setattr(cfg, "table_extraction", True)
+        options = extraction_config(ExtractMode.PAGINATED).pdf_options
+        assert options.backend == XbergPdfBackend.NATIVE
+
+    def test_page_count_probe_reads_with_the_chosen_reader(self, monkeypatch):
+        from xberg import PdfBackend as XbergPdfBackend
+
+        from lilbee.core.config import cfg
+        from lilbee.core.config.enums import PdfBackend
+        from lilbee.data.extract.document import _page_count_config
+
+        assert _page_count_config().pdf_options is None
+        monkeypatch.setattr(cfg, "pdf_backend", PdfBackend.PDFIUM)
+        assert _page_count_config().pdf_options.backend == XbergPdfBackend.PDFIUM
+
     def test_table_extraction_sets_pdf_options_and_table_chunking(self, monkeypatch):
         """The flag turns on xberg table recognition and header-repeating splits."""
         from xberg import TableChunkingMode
@@ -6101,6 +6152,19 @@ class TestProbePages:
             return_value=probe,
         ):
             assert (await _probe_pages(b"pdf bytes", "f.pdf")).pages == 7
+
+    async def test_the_probe_leaves_the_reader_warnings_to_the_real_read(self):
+        """The metadata pass asks not to log the reader's warnings, so a file logs them once."""
+        from lilbee.data.extract.document import _probe_pages
+
+        probe = mock.MagicMock(counts=mock.MagicMock(pages=2), metadata=Metadata())
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document",
+            new_callable=mock.AsyncMock,
+            return_value=probe,
+        ) as extract:
+            await _probe_pages(b"pdf bytes", "f.pdf")
+        assert extract.await_args.kwargs["log_warnings"] is False
 
     async def test_falls_back_to_an_empty_probe_when_it_raises(self, caplog):
         """A probe failure returns 0 pages and no scans, not an exception."""
@@ -8612,7 +8676,7 @@ class TestIngestDocumentOcrPath:
         seen: list[tuple[int, int, str]] = []
         during_extraction: list[tuple[int, int, str]] = []
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             if on_progress is None:
                 return mock.MagicMock(counts=mock.MagicMock(pages=0), metadata=Metadata())
             for page, total, completed, backend in reports:
@@ -8684,7 +8748,7 @@ class TestIngestDocumentOcrPath:
         probe_result = mock.MagicMock(counts=mock.MagicMock(pages=5))
         configs = []
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             configs.append(config)
             if config.disable_ocr:
                 return probe_result
@@ -8916,7 +8980,7 @@ class TestTesseractOcrStartEvent:
     async def _ingest(self, mock_kf, isolated_env, probe) -> list[tuple[object, object]]:
         order: list[tuple[object, object]] = []
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             if config.disable_ocr:
                 return probe
             order.append(("extract", None))
@@ -8963,7 +9027,7 @@ class TestTesseractOcrStartEvent:
         for page in text_pdf.pages:
             page.ocr_confidence = None
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             return probe if config.disable_ocr else text_pdf
 
         mock_kf.side_effect = fake_extract
@@ -9025,7 +9089,7 @@ class TestTesseractOcrStartEvent:
         cfg.ocr = ocr
         configs = []
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             configs.append(config)
             return _make_xberg_result(num_chunks=1, has_pages=True)
 
