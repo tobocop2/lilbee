@@ -1486,11 +1486,13 @@ async def test_the_picker_wait_holds_until_a_pressed_picker_mounts(
     async with app.run_test(size=(120, 40)) as pilot:
         await _fleet_ready(app, pilot)
         app.query_one("#eng-embed", FleetPill).press()
-        assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
-        with pytest.raises(NoMatches):
-            app.screen.query_one("#engine-picker-title")
-        assert not _picker_is_open(app)
-        release.set()
+        try:
+            assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+            with pytest.raises(NoMatches):
+                app.screen.query_one("#engine-picker-title")
+            assert not _picker_is_open(app)
+        finally:
+            release.set()
         assert await wait_until(pilot, lambda: _picker_is_open(app))
         assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
         assert sum(isinstance(screen, EnginePickerModal) for screen in app.screen_stack) == 1
