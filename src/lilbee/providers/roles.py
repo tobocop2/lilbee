@@ -185,6 +185,19 @@ def configured_model_message(role: WorkerRole, configured: str, requested: str) 
     )
 
 
+def not_a_chat_model_message(requested: str) -> str:
+    """User-facing refusal for a chat request that names an installed model of another task."""
+    return f"'{requested}' is not a chat model. Name an installed chat model."
+
+
+def chat_switch_refused_message(requested: str, previous: str, reason: str) -> str:
+    """User-facing refusal for a chat model that could not replace the served one."""
+    return (
+        f"The chat model '{requested}' could not start ({reason.rstrip('.')}). "
+        f"The chat model stays '{previous}'."
+    )
+
+
 def unserved_role_message(engine: str, role: WorkerRole, served: Iterable[WorkerRole]) -> str:
     """User-facing refusal for a role that *engine* does not serve; names the roles it serves."""
     names = sorted(served)

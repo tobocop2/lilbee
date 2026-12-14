@@ -141,14 +141,14 @@ class TestFleetPerCallModel:
     def test_qualified_spelling_of_the_configured_model_is_accepted(self) -> None:
         provider = FleetProvider()
         provider._require_configured_model(
-            "org/repo/f.gguf#gguf", "org/repo/f.gguf", WorkerRole.CHAT
+            "org/repo/f.gguf#gguf", "org/repo/f.gguf", WorkerRole.VISION
         )
 
     def test_a_different_model_is_still_refused(self) -> None:
         provider = FleetProvider()
-        with pytest.raises(ProviderError):
+        with pytest.raises(ProviderError, match="configured vision model"):
             provider._require_configured_model(
-                "org/other/g.gguf#gguf", "org/repo/f.gguf", WorkerRole.CHAT
+                "org/other/g.gguf#gguf", "org/repo/f.gguf", WorkerRole.VISION
             )
 
 

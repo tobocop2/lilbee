@@ -11,6 +11,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from lilbee.app.services import get_services
+from lilbee.catalog.types import ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.base import (
     IMAGE_TOKEN_ESTIMATE,
@@ -26,7 +27,7 @@ from lilbee.providers.base import (
     ToolCallDelta,
 )
 from lilbee.providers.model_ref import parse_model_ref
-from lilbee.providers.roles import WorkerRole, configured_model_message
+from lilbee.providers.roles import not_a_chat_model_message
 from lilbee.server.chat_dispatch.canonical import (
     IMAGES_DROPPED_REASON,
     CanonicalChatRequest,
@@ -408,19 +409,17 @@ def _ensure_tool_capability(req: CanonicalChatRequest, model: str) -> None:
         raise ModelDoesNotSupportToolsError(model)
 
 
-def _ensure_configured_local_model(canonical: str) -> None:
-    """Reject a local-route model that is not the configured chat model.
+def _ensure_local_chat_model(canonical: str) -> None:
+    """Reject an installed local model whose task is not chat.
 
-    Mirrors the fleet's own configured-model guard (which stays in place as
-    defense in depth for direct provider users) so streaming clients get a
-    clean 400 before headers instead of an SSE error frame mid-stream.
+    Any installed chat model is served: the fleet switches its chat role to it.
+    A streaming client gets this 400 before headers instead of an SSE error frame.
     """
     if not parse_model_ref(canonical).is_local or canonical == cfg.chat_model:
         return
-    raise ProviderError(
-        configured_model_message(WorkerRole.CHAT, cfg.chat_model, canonical),
-        kind=ProviderErrorKind.BAD_REQUEST,
-    )
+    manifest = get_services().registry.get_manifest(canonical)
+    if manifest is not None and manifest.task != ModelTask.CHAT:
+        raise ProviderError(not_a_chat_model_message(canonical), kind=ProviderErrorKind.BAD_REQUEST)
 
 
 def resolve_served_model(req: CanonicalChatRequest) -> str:
@@ -430,7 +429,7 @@ def resolve_served_model(req: CanonicalChatRequest) -> str:
     route layer can return a real 4xx status. Returns the canonical model ref.
     """
     canonical = _resolve_canonical_model(req.model)
-    _ensure_configured_local_model(canonical)
+    _ensure_local_chat_model(canonical)
     return canonical
 
 

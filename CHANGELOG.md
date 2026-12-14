@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+One `lilbee serve` now answers chat requests for any installed chat model. When `POST /v1/chat/completions` or `POST /v1/messages` names an installed chat model that is not the one in use, the server unloads the current model and loads the named one. A request for that model waits for the switch. A stream that runs on the old model ends whole before the switch starts. The switch does not change `config.toml`, so a restart serves the configured model again. A request that names no model gets the model in use, and `/v1/models` lists that model first. If the named model does not fit in memory or does not load, the server keeps the previous model and answers with an error that names the model and the reason. A request that names an installed model that is not a chat model, such as an embedding model, gets a 400 that says so.
+
 `lilbee acp` is new. It runs lilbee as an agent for editors that speak the Agent Client Protocol. The editor starts the command and chats with your library over stdio. Answers stream as they are written, each cited source arrives as a link to its file, and a saved session can be loaded again from the editor. The agent reads text prompts only and refuses an attachment with an error that names it.
 
 You can now set the OCR mode and the OCR timeout for one run from the Python API and from the chat. `Lilbee.add`, `Lilbee.sync` and `Lilbee.rebuild` take `ocr` and `ocr_timeout`. The chat has a new `/sync` command, and `/add` and `/sync` take `--ocr MODE` and `--ocr-timeout SECONDS`. A mode or timeout that is not valid is refused with an error that names it. The run does not change the setting. `/add` refuses the options for a URL, because OCR does not apply to a crawled page.

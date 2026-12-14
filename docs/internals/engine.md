@@ -535,9 +535,16 @@ chooses one.
   the pool after a short cool-down, where recovery is probed by live traffic and
   unmetered: every caller that routes to it once cooled is a probe (a success
   restores it, another connection failure re-starts the cool-down).
-  A per-call model that differs from the role's configured model
-  is rejected (switching models is a config change that respawns the server), and a
-  role with no healthy server surfaces a `ProviderError`. Fleet build is single-flight
+  A chat call that names another installed chat model switches the chat role to it:
+  under one lock, the provider writes the model to the process config (never to
+  config.toml) and reloads the chat role, which drains the old model's running
+  requests first. The same lock covers each request from its model check to its
+  client reservation, so no switch runs between the two. A model that the plan
+  refuses, or that fails to load, puts the previous model back, and the caller gets
+  an error that names both. A request that names no model gets the model served at
+  that moment. The log line `Chat model switched from <old> to <new> in <s> s`
+  records each switch. A per-call vision model that differs from the configured one
+  is rejected, and a role with no healthy server surfaces a `ProviderError`. Fleet build is single-flight
   and the in-flight counter is atomic, because the HTTP and MCP servers route concurrently.
 - **Binary** (`binary.py`): the bundled wheel ships `llama-server`; resolution falls
   back to `LILBEE_LLAMA_SERVER_PATH` / PATH. Never auto-downloaded.

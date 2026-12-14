@@ -12,7 +12,7 @@ import pytest
 from litestar import Litestar
 from litestar.testing import AsyncTestClient
 
-from lilbee.app.services import set_services
+from lilbee.app.services import get_services, set_services
 from lilbee.providers.base import (
     ChatResult,
     FinishReason,
@@ -1341,13 +1341,13 @@ class TestModelNamedByPath:
             resp = await client.post("/v1/messages", json=_path_body(str(gguf)), headers=_h())
         assert resp.status_code == 200
 
-    async def test_another_file_is_refused_as_not_the_configured_model(
-        self, loose_model, _auth_token
-    ):
+    async def test_another_file_goes_to_the_provider_by_its_path(self, loose_model, _auth_token):
         _, other = loose_model
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post("/v1/messages", json=_path_body(str(other)), headers=_h())
-        assert resp.status_code == 400
+        provider = get_services().provider
+        assert resp.status_code == 200
+        assert provider.chat.call_args.kwargs["model"] == str(other)
 
     async def test_a_missing_file_is_404(self, loose_model, _auth_token):
         gguf, _ = loose_model

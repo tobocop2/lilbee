@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, call
 import pytest
 
 from lilbee.app.services import set_services
+from lilbee.catalog.types import ModelTask
 from lilbee.providers.base import (
     IMAGE_TOKEN_ESTIMATE,
     ChatResult,
@@ -624,40 +625,80 @@ class _FakeStream:
         self.closed = True
 
 
-class TestConfiguredModelPreflight:
-    """An installed-but-not-configured local model is rejected before dispatch."""
+def _installed_manifest(task: ModelTask) -> MagicMock:
+    manifest = MagicMock()
+    manifest.task = task
+    return manifest
 
-    def test_local_model_not_configured_rejected_before_provider_call(
+
+class TestServedModelPreflight:
+    """Any installed chat model passes the preflight; another task's model is refused."""
+
+    def test_a_request_naming_another_installed_chat_model_is_served(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(ModelTask.CHAT)
+        assert dispatch_chat(_req()).content == [TextBlock(text="hello")]
+        services_with_model.registry.get_manifest.assert_called_once_with("vendor/model::Q4")
+        assert services_with_model.provider.chat.call_args.kwargs["model"] == "vendor/model::Q4"
+
+    def test_a_request_naming_an_installed_embedding_model_is_refused_as_not_a_chat_model(
         self, services_with_model, monkeypatch
     ) -> None:
         from lilbee.core.config import cfg
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
         monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
-        with pytest.raises(ProviderError) as exc_info:
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(
+            ModelTask.EMBEDDING
+        )
+        with pytest.raises(ProviderError, match="is not a chat model") as exc_info:
             dispatch_chat(_req())
         assert exc_info.value.kind is ProviderErrorKind.BAD_REQUEST
-        assert "set it as the chat model in lilbee settings" in str(exc_info.value)
-        assert "vendor/other::Q4" in str(exc_info.value)
+        assert "'vendor/model::Q4'" in str(exc_info.value)
+        assert "set it as the chat model" not in str(exc_info.value)
         services_with_model.provider.chat.assert_not_called()
+
+    def test_a_local_model_with_no_manifest_goes_to_the_provider(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        """A model the registry does not list, such as a GGUF path, is the fleet's to load."""
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = None
+        assert preflight_chat_request(_req()) == "vendor/model::Q4"
+
+    def test_an_uninstalled_model_is_still_not_found(self, services_with_model) -> None:
+        with pytest.raises(ModelNotFoundError):
+            preflight_chat_request(_req(model="vendor/missing::Q4"))
+        services_with_model.registry.get_manifest.assert_not_called()
 
     def test_configured_local_model_passes_preflight(self, services_with_model) -> None:
         assert preflight_chat_request(_req()) == "vendor/model::Q4"
+        services_with_model.registry.get_manifest.assert_not_called()
 
     def test_remote_ref_differing_from_configured_passes_preflight(
         self, services_with_model
     ) -> None:
         assert preflight_chat_request(_req(model="ollama/gemma4:26b")) == "ollama/gemma4:26b"
+        services_with_model.registry.get_manifest.assert_not_called()
 
-    async def test_stream_rejects_not_configured_model_before_yielding(
+    async def test_stream_refuses_an_embedding_model_before_yielding(
         self, services_with_model, monkeypatch
     ) -> None:
         from lilbee.core.config import cfg
         from lilbee.providers.base import ProviderError
 
         monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(
+            ModelTask.EMBEDDING
+        )
         gen = dispatch_chat_stream(_req())
-        with pytest.raises(ProviderError, match="set it as the chat model in lilbee settings"):
+        with pytest.raises(ProviderError, match="is not a chat model"):
             await gen.__anext__()
         services_with_model.provider.chat.assert_not_called()
 

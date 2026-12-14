@@ -1,0 +1,356 @@
+"""A chat request that names another installed chat model switches the fleet's chat role to it."""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from collections.abc import Generator
+from unittest.mock import MagicMock
+
+import pytest
+
+from lilbee.core.config import active_config, cfg
+from lilbee.core.config.context import request_config_scope
+from lilbee.providers.base import ChatResult, FinishReason, ProviderError, ProviderErrorKind
+from lilbee.providers.fleet import planning
+from lilbee.providers.fleet.provider import FleetProvider
+from lilbee.providers.roles import WorkerRole
+from tests._async_wait import poll_until
+from tests.test_fleet_provider import _counting_client, _fake_launch, _provider_with_clients
+
+A = "org/repo/a.gguf"
+B = "org/repo/b.gguf"
+TOO_BIG = "org/repo/too-big.gguf"
+BROKEN = "org/repo/broken.gguf"
+FAILING = "org/repo/failing.gguf"
+MESSAGES = [{"role": "user", "content": "hi"}]
+_JOIN_S = 10.0
+
+
+def _answer(model: str) -> ChatResult:
+    return ChatResult(text=model, tool_calls=(), finish_reason=FinishReason.STOP)
+
+
+def _client_for(model: str) -> MagicMock:
+    """A counting client that answers with its model's name and drains like the real one."""
+    client = _counting_client()
+    client.chat_result.return_value = _answer(model)
+    client.wait_idle.side_effect = lambda timeout: poll_until(
+        lambda: client.in_flight == 0, timeout=timeout
+    )
+    return client
+
+
+class _Fleet:
+    """A provider whose chat reload plans from config as the real pass does.
+
+    The plan refuses ``TOO_BIG`` as not fitting memory, ``BROKEN`` fails its load, and
+    ``FAILING`` makes the reload itself fail. The reload drains the old chat client
+    through the provider's own drain before it starts the new one.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(cfg, "chat_model", A)
+        self.p = _provider_with_clients({WorkerRole.CHAT: [_client_for(A)]})
+        self.group = self.p._role_group[WorkerRole.CHAT]
+        self.clients = {A: self.p._clients[WorkerRole.CHAT][0]}
+        self.reloads: list[str] = []
+        monkeypatch.setattr(self.p, "reload_role", self._reload_role)
+        self._plan(A)
+
+    def _plan(self, model: str) -> None:
+        p = self.p
+        with p._lock:
+            p._refused_roles.pop(WorkerRole.CHAT, None)
+            p._warm_errors.pop(WorkerRole.CHAT, None)
+            if model == TOO_BIG:
+                p._clients.pop(WorkerRole.CHAT, None)
+                p._launches.pop(self.group, None)
+                p._refused_roles[WorkerRole.CHAT] = (
+                    f"chat model {model} does not fit available memory and will not be "
+                    "served; free up memory or use a smaller model."
+                )
+                return
+            client = self.clients.setdefault(model, _client_for(model))
+            client.healthy = model != BROKEN
+            if model == BROKEN:
+                p._warm_errors[WorkerRole.CHAT] = "unknown model architecture: 'nope'"
+            p._clients[WorkerRole.CHAT] = [client]
+            p._launches[self.group] = (_fake_launch(WorkerRole.CHAT, model=model),)
+
+    def _reload_role(self, role: WorkerRole, *, wait: bool = False) -> None:
+        assert role is WorkerRole.CHAT
+        assert wait
+        model = str(active_config().chat_model)
+        self.reloads.append(model)
+        if model == FAILING:
+            raise RuntimeError("the engine reload failed")
+        with self.p._lock:
+            old = list(self.p._clients.get(WorkerRole.CHAT, ()))
+        self.p._drain_clients(old, time.monotonic() + _JOIN_S)
+        self._plan(model)
+
+    def served(self) -> str:
+        return self.p._role_launches(WorkerRole.CHAT)[0].model
+
+
+def test_a_chat_model_write_in_a_request_reaches_the_fleet_work(monkeypatch) -> None:
+    """The fleet work started by a request plans with the model the request wrote."""
+    monkeypatch.setattr(cfg, "chat_model", A)
+    p = FleetProvider()
+    planned: list[str | None] = []
+    monkeypatch.setattr(
+        p, "_run_fleet_work", lambda: planned.append(planning._local_model_ref(WorkerRole.CHAT))
+    )
+    with request_config_scope():
+        cfg.chat_model = B
+        with p._lock:
+            work = p._start_fleet_work()
+        work.result()
+    assert planned == [B]
+
+
+def test_chat_for_another_model_reloads_the_chat_role_once(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    assert fleet.p.chat(MESSAGES, model=B).text == B
+    assert fleet.p.chat(MESSAGES, model=B).text == B
+    assert fleet.reloads == [B]
+    assert fleet.served() == B
+    assert str(cfg.chat_model) == B
+    fleet.clients[A].chat_result.assert_not_called()
+
+
+def test_a_request_that_names_no_model_gets_the_served_model(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    fleet.p.chat(MESSAGES, model=B)
+    assert fleet.p.chat(MESSAGES).text == B
+    assert fleet.reloads == [B]
+
+
+@pytest.mark.parametrize(
+    "invoke",
+    [
+        lambda p: p.chat(MESSAGES, model=B, stream=True),
+        lambda p: p.chat_with_tools(MESSAGES, tools=[], model=B),
+        lambda p: p.count_chat_prompt_tokens(MESSAGES, model=B),
+    ],
+    ids=["stream", "chat_with_tools", "count_chat_prompt_tokens"],
+)
+def test_every_chat_call_switches_to_the_named_model(monkeypatch, invoke) -> None:
+    fleet = _Fleet(monkeypatch)
+    invoke(fleet.p)
+    assert fleet.reloads == [B]
+    assert fleet.served() == B
+
+
+def test_the_qualified_spelling_of_the_served_model_does_not_reload(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    fleet.p.chat(MESSAGES, model=f"{A}#gguf")
+    assert fleet.reloads == []
+
+
+def test_a_refused_switch_restores_the_previous_model(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    with pytest.raises(ProviderError, match="does not fit available memory") as excinfo:
+        fleet.p.chat(MESSAGES, model=TOO_BIG)
+    assert excinfo.value.kind is ProviderErrorKind.BAD_REQUEST
+    assert TOO_BIG in str(excinfo.value)
+    assert f"The chat model stays '{A}'" in str(excinfo.value)
+    assert fleet.reloads == [TOO_BIG, A]
+    assert fleet.served() == A
+    assert str(cfg.chat_model) == A
+    assert fleet.p.chat(MESSAGES).text == A
+
+
+def test_a_model_that_fails_to_load_restores_the_previous_model(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    with pytest.raises(ProviderError, match="unknown model architecture") as excinfo:
+        fleet.p.chat(MESSAGES, model=BROKEN)
+    assert BROKEN in str(excinfo.value)
+    assert fleet.reloads == [BROKEN, A]
+    assert fleet.served() == A
+
+
+def test_a_failed_reload_restores_the_previous_model_and_raises_its_error(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    with pytest.raises(RuntimeError, match="the engine reload failed"):
+        fleet.p.chat(MESSAGES, model=FAILING)
+    assert fleet.reloads == [FAILING, A]
+    assert str(cfg.chat_model) == A
+
+
+def test_a_switch_that_leaves_another_model_running_is_refused(monkeypatch) -> None:
+    """A reload that ran an older plan leaves the old model: the switch fails, not the answer."""
+    fleet = _Fleet(monkeypatch)
+    monkeypatch.setattr(fleet, "_plan", lambda _model: None)
+    with pytest.raises(ProviderError, match="another chat model started in its place") as excinfo:
+        fleet.p.chat(MESSAGES, model=B)
+    assert B in str(excinfo.value)
+    assert excinfo.value.kind is ProviderErrorKind.STARTING
+    fleet.clients[A].chat_result.assert_not_called()
+
+
+def test_a_settings_write_during_a_switch_is_not_rolled_back(monkeypatch) -> None:
+    """A chat model set in settings while the switch reloads stays the chat model."""
+    fleet = _Fleet(monkeypatch)
+    settings = "org/repo/settings.gguf"
+    reload_role = fleet._reload_role
+
+    def _settings_write_lands(role: WorkerRole, *, wait: bool = False) -> None:
+        active_config().chat_model = settings
+        reload_role(role, wait=wait)
+
+    monkeypatch.setattr(fleet.p, "reload_role", _settings_write_lands)
+    with pytest.raises(ProviderError, match="another chat model started in its place") as excinfo:
+        fleet.p.chat(MESSAGES, model=B)
+    assert f"The chat model stays '{settings}'" in str(excinfo.value)
+    assert fleet.reloads == [settings]
+    assert str(cfg.chat_model) == settings
+    assert fleet.served() == settings
+
+
+def test_a_switch_waits_for_the_load_of_the_new_model(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    loaded = threading.Event()
+
+    def _warm() -> None:
+        time.sleep(0.2)
+        loaded.set()
+
+    warm = threading.Thread(target=_warm)
+    fleet.p._warm_thread = warm
+    warm.start()
+    fleet.p.chat(MESSAGES, model=B)
+    assert loaded.is_set()
+
+
+def test_a_switch_logs_old_new_and_seconds(monkeypatch, caplog) -> None:
+    fleet = _Fleet(monkeypatch)
+    with caplog.at_level(logging.INFO, logger="lilbee.providers.fleet.provider"):
+        fleet.p.chat(MESSAGES, model=B)
+    lines = [r.getMessage() for r in caplog.records if "switched" in r.getMessage()]
+    assert len(lines) == 1
+    assert re.fullmatch(rf"Chat model switched from {A} to {B} in \d+\.\d s", lines[0])
+
+
+def test_a_request_gives_up_on_a_switch_that_does_not_end(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    monkeypatch.setattr("lilbee.providers.fleet.provider._RELOAD_GAP_WAIT_S", 0.05)
+    taken = threading.Event()
+    done = threading.Event()
+
+    def _hold() -> None:
+        with fleet.p._chat_switch:
+            taken.set()
+            done.wait(_JOIN_S)
+
+    holder = threading.Thread(target=_hold)
+    holder.start()
+    try:
+        assert taken.wait(_JOIN_S)
+        with pytest.raises(ProviderError, match="still switching") as excinfo:
+            fleet.p.chat(MESSAGES, model=B)
+        assert excinfo.value.kind is ProviderErrorKind.STARTING
+    finally:
+        done.set()
+        holder.join(_JOIN_S)
+    assert fleet.reloads == []
+
+
+class _WatchedLock:
+    """The chat switch lock, noting each thread that asks for it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self.asked: set[str] = set()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        self.asked.add(threading.current_thread().name)
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> None:
+        self.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+def test_two_requests_for_two_models_never_interleave_switch_and_reservation(monkeypatch) -> None:
+    """A switch for model A waits until the request that switched to B has reserved B."""
+    fleet = _Fleet(monkeypatch)
+    watched = _WatchedLock()
+    fleet.p._chat_switch = watched
+    switched = threading.Event()
+    go_on = threading.Event()
+    fit = fleet.p._fit_chat_context
+
+    def _fit_then_wait(*args: object) -> object:
+        # Between its switch to B and its reservation, the first request waits here.
+        if threading.current_thread().name == "ask-b":
+            switched.set()
+            go_on.wait(_JOIN_S)
+        return fit(*args)
+
+    monkeypatch.setattr(fleet.p, "_fit_chat_context", _fit_then_wait)
+    answers: dict[str, str] = {}
+
+    def _ask(model: str) -> None:
+        answers[model] = fleet.p.chat(MESSAGES, model=model).text
+
+    ask_b = threading.Thread(target=_ask, args=(B,), name="ask-b")
+    ask_a = threading.Thread(target=_ask, args=(A,), name="ask-a")
+    ask_b.start()
+    assert switched.wait(_JOIN_S)
+    ask_a.start()
+    assert poll_until(lambda: "ask-a" in watched.asked, timeout=_JOIN_S)
+    # The switch back to A cannot start while the B request still holds the lock.
+    assert not poll_until(lambda: len(fleet.reloads) > 1, timeout=0.3)
+    go_on.set()
+    ask_b.join(_JOIN_S)
+    ask_a.join(_JOIN_S)
+    assert answers == {B: B, A: A}
+    assert fleet.reloads == [B, A]
+
+
+def test_a_request_that_finds_another_model_served_switches_back_before_it_reserves(
+    monkeypatch,
+) -> None:
+    """A retry pick that finds another model served switches back, never runs on it."""
+    fleet = _Fleet(monkeypatch)
+    fleet.p.chat(MESSAGES, model=B)
+    hold = fleet.p._hold_chat_model(B)
+    hold.release()
+    cfg.chat_model = A
+    fleet._reload_role(WorkerRole.CHAT, wait=True)
+    pool = fleet.p._chat_pool(hold)
+    client = pool.pick(lambda clients: clients[0])
+    assert client is fleet.clients[B]
+    assert fleet.reloads == [B, A, B]
+
+
+def test_a_switch_waits_for_an_in_flight_stream(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    resume = threading.Event()
+
+    def _frames(*_args: object, **_kwargs: object) -> Generator[str]:
+        yield "one"
+        resume.wait(_JOIN_S)
+        yield "two"
+
+    fleet.clients[A].chat_stream_items.side_effect = _frames
+    stream = fleet.p.chat(MESSAGES, model=A, stream=True)
+    asked = threading.Thread(target=lambda: fleet.p.chat(MESSAGES, model=B))
+    asked.start()
+    assert poll_until(lambda: fleet.reloads == [B], timeout=_JOIN_S)
+    # The switch drains the stream: B does not start while the A stream runs.
+    assert not poll_until(lambda: fleet.served() == B, timeout=0.3)
+    resume.set()
+    assert list(stream) == ["one", "two"]
+    asked.join(_JOIN_S)
+    assert fleet.served() == B
+    assert fleet.clients[A].in_flight == 0
