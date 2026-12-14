@@ -2286,9 +2286,10 @@ class Store:
                     held.enter_context(write_lock(self._config.lancedb_dir, timeout=None))
                     self._report_upgrade(UpgradePhase.TABLE)
                 # Another process can have upgraded it during the wait.
-                if self._upgrade_needed(db):
+                other = self._other_upgrade_needed(db)
+                if other or _holds_label_keys(db, self._locations()):
                     # A run that only stores locations has no table step to announce it.
-                    if not waited and not self._other_upgrade_needed(db):
+                    if not waited and not other:
                         self._report_upgrade(UpgradePhase.TABLE)
                     self._upgrade_unlocked(db)
         except BaseException:

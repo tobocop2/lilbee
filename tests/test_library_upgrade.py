@@ -196,7 +196,7 @@ def _event_free_upgrade_held(entered: threading.Event, release: threading.Event)
         release.wait(timeout=30)
 
     with (
-        mock.patch.object(Store, "_upgrade_needed", return_value=True),
+        mock.patch.object(Store, "_other_upgrade_needed", return_value=True),
         mock.patch.object(Store, "_upgrade_unlocked", _held),
     ):
         yield
@@ -377,7 +377,7 @@ class TestStoreReportsTheUpgrade:
             return nullcontext()
 
         with (
-            mock.patch.object(Store, "_upgrade_needed", side_effect=[True, False]),
+            mock.patch.object(Store, "_other_upgrade_needed", side_effect=[True, False]),
             mock.patch.object(core_mod, "write_lock", _lock),
         ):
             store.get_db()

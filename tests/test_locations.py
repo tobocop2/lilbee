@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import random
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
+import lilbee.data.store.core as core_mod
 from lilbee.core import settings
 from lilbee.core.config import CITATIONS_TABLE, SOURCES_TABLE, cfg
 from lilbee.data.store import ChunkType, SourceType, Store
 from lilbee.data.store.lance_helpers import table_names
 from lilbee.data.store.locations import SourceLocations, root_location, under_sql
+from lilbee.runtime.lock import LockTimeoutError
 from lilbee.runtime.progress import UPGRADE_HEADLINE, LibraryUpgradeEvent, UpgradePhase
 from tests.test_store import _citation, _dump, _holders, _seed_source
 
@@ -263,6 +266,28 @@ class TestTheOpenStoresLocations:
             (UpgradePhase.DONE, None),
         ]
         assert events[0].running
+
+    def test_an_upgrade_that_only_stores_locations_and_waits_for_the_lock_reports_one_table_event(
+        self, config, tmp_path
+    ):
+        root = _label_keyed_library(config, tmp_path).as_posix()
+        events: list[LibraryUpgradeEvent] = []
+
+        def _lock(lancedb_dir=None, timeout=None):
+            if timeout == 0.0:
+                raise LockTimeoutError("busy")
+            return nullcontext()
+
+        with mock.patch.object(core_mod, "write_lock", _lock):
+            store = Store(config, on_upgrade=lambda _kind, event: events.append(event))
+            store.get_db()
+
+        assert [e.phase for e in events] == [
+            UpgradePhase.WAITING,
+            UpgradePhase.TABLE,
+            UpgradePhase.DONE,
+        ]
+        assert f"{root}/a.md" in _paths(store)
 
     def test_the_command_line_shows_the_headline_for_an_upgrade_that_only_stores_locations(
         self, config, tmp_path
