@@ -5,7 +5,7 @@ from unittest import mock
 import pytest
 from rich.console import Console
 
-from lilbee.cli.helpers import print_prefixed, register_paths
+from lilbee.cli.helpers import is_interactive_terminal, print_prefixed, register_paths
 from lilbee.core.config import cfg
 
 
@@ -109,3 +109,43 @@ class TestPrintPrefixed:
             print_prefixed(con, "Error: ", ValueError("bad[value]"), style="bold red")
 
         assert mock_print.call_args.args[0].plain == "Error: bad[value]"
+
+
+class _Stream:
+    """A stream that is a terminal, a pipe, or closed (a closed stream raises from isatty)."""
+
+    def __init__(self, state: str) -> None:
+        self._state = state
+
+    def isatty(self) -> bool:
+        if self._state == "closed":
+            raise ValueError("I/O operation on closed file")
+        return self._state == "tty"
+
+
+class TestIsInteractiveTerminal:
+    @pytest.mark.parametrize(
+        ("stdin", "stdout", "expected"),
+        [
+            ("tty", "tty", True),
+            ("tty", "pipe", False),
+            ("pipe", "tty", False),
+            ("pipe", "pipe", False),
+            ("closed", "tty", False),
+            ("tty", "closed", False),
+            ("closed", "closed", False),
+        ],
+    )
+    def test_both_streams_must_be_terminals(self, monkeypatch, stdin, stdout, expected):
+        monkeypatch.setattr("sys.stdin", _Stream(stdin))
+        monkeypatch.setattr("sys.stdout", _Stream(stdout))
+        assert is_interactive_terminal() is expected
+
+    def test_a_detached_stream_is_not_a_terminal(self, monkeypatch):
+        class _Detached(_Stream):
+            def isatty(self) -> bool:
+                raise OSError("bad file descriptor")
+
+        monkeypatch.setattr("sys.stdin", _Detached("tty"))
+        monkeypatch.setattr("sys.stdout", _Stream("tty"))
+        assert is_interactive_terminal() is False
