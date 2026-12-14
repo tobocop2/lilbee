@@ -294,11 +294,8 @@ def parse_llm_intent(text: str, now: datetime | None) -> QueryIntent:
     data = first_json_object(text)
     if data is None:
         return QueryIntent(date_range=date_range)
-    # A non-string kind (list, dict) is malformed, not a crash: an unhashable
-    # value would raise TypeError in the enum lookup.
-    raw_kind = data.get("kind")
     try:
-        kind = IntentKind(raw_kind) if isinstance(raw_kind, str) else None
+        kind = IntentKind(data.get("kind"))
     except ValueError:
         kind = None
     term = _field(data, "term")
