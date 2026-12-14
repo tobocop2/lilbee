@@ -51,6 +51,19 @@ write_notices() {
   [ "$output" = "null" ]
 }
 
+@test "the multigpu wheel is stamped after the pin and before the build, with no condition" {
+  workflow="${REPO_ROOT}/.github/workflows/build-multigpu.yml"
+  run yq -r '.jobs["build-multigpu"].steps[] | select((.run // "") | contains("python -m build --wheel")) | .run' "${workflow}"
+  [ "$status" -eq 0 ]
+  pin="$(grep -n 'write_engine_pin.sh' <<< "${output}" | cut -d: -f1)"
+  stamp="$(grep -n 'stamp_engine_notices.sh' <<< "${output}" | cut -d: -f1)"
+  build="$(grep -n 'python -m build --wheel' <<< "${output}" | cut -d: -f1)"
+  [ "${pin}" -lt "${stamp}" ]
+  [ "${stamp}" -lt "${build}" ]
+  run yq -r '.jobs["build-multigpu"].steps[] | select((.run // "") | contains("stamp_engine_notices.sh")) | .if' "${workflow}"
+  [ "$output" = "null" ]
+}
+
 @test "the engine build writes the notices after it resets bin/" {
   local script="${REPO_ROOT}/tools/wheel-build/build_llama_server.sh" reset write
   reset="$(grep -n '^rm -rf "${pkg_bin_dir}"' "${script}" | cut -d: -f1)"
