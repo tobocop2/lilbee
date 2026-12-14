@@ -9042,6 +9042,35 @@ class TestSelfCheck:
         assert "Chat response:" in result.output
         assert "Embedding dims" not in result.output
 
+    @pytest.mark.parametrize("bad", ["-1", "0"])
+    def test_self_check_refuses_a_max_tokens_the_config_refuses(self, bad: str) -> None:
+        with mock.patch("lilbee.cli.commands.setup._self_check_chat") as check_chat:
+            result = runner.invoke(app, ["self-check", "--max-tokens", bad])
+        assert result.exit_code == 2, result.output
+        assert "--max-tokens" in result.output
+        assert "greater than or equal to 1" in result.output
+        check_chat.assert_not_called()
+
+    def test_self_check_passes_a_positive_max_tokens_to_the_chat_leg(self, tmp_path: Path) -> None:
+        chat = tmp_path / "chat.gguf"
+        chat.write_bytes(b"chat")
+        with mock.patch(
+            "lilbee.cli.commands.setup._self_check_chat", return_value=" ok"
+        ) as check_chat:
+            result = runner.invoke(
+                app,
+                [
+                    "self-check",
+                    "--skip-embedding",
+                    "--chat-model-path",
+                    str(chat),
+                    "--max-tokens",
+                    "3",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        assert check_chat.call_args.args[1] == 3
+
     def test_self_check_invokes_helpers_for_each_leg(self, tmp_path: Path) -> None:
         """Both legs must route through _self_check_chat and _self_check_embed."""
         chat = tmp_path / "chat.gguf"
