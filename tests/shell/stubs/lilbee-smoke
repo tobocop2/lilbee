@@ -24,7 +24,9 @@ set -euo pipefail
 if [ "${1:-}" = "--data-dir" ]; then
   shift 2
 fi
+json=0
 if [ "${1:-}" = "--json" ]; then
+  json=1
   shift
 fi
 sub="${1:-}"
@@ -82,8 +84,14 @@ case "${sub}" in
     # was given and its own pid, which the tail below keeps for the whole run.
     echo "${LILBEE_MODELS_DIR:-}" > "${SMOKE_PULL_DIR:?SMOKE_PULL_DIR is required}"
     echo "$$" > "${SMOKE_PULL_PID:?SMOKE_PULL_PID is required}"
+    echo "pull-json=${json}" >> "${SMOKE_CALLS}"
+    # Without --json the real CLI prints progress for a person, not events.
     pull_event() {
-      printf '{"command": "model pull", "event": "progress", "model": "m", "percent": %s, "detail": "", "cache_hit": false}\n' "$1"
+      if [ "${json}" = 1 ]; then
+        printf '{"command": "model pull", "event": "progress", "model": "m", "percent": %s, "detail": "", "cache_hit": false}\n' "$1"
+      else
+        printf 'Downloading m: %s%%\n' "$1"
+      fi
     }
     pull_event 0.0
     case "${SMOKE_PULL:-progress}" in
