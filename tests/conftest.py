@@ -68,6 +68,8 @@ from lilbee.providers.availability import provider_sdk_available as _real_provid
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.binary import EngineTool, resolve_engine_tool
 from lilbee.providers.fleet.engine_install import engine_install_hint
+from lilbee.providers.fleet.engine_store import EngineStore, engines_root
+from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.first_use import installed_tool
 from lilbee.runtime.lock import _no_sync_running
 
@@ -727,14 +729,31 @@ def _sealed_engine_resolution(request, monkeypatch, _engine_free_path, _engine_f
     monkeypatch.setattr(shutil, "which", _engineless_which)
 
 
+def _no_gguf_parser_reason() -> str:
+    """The skip reason when no gguf-parser is at hand: the pinned pack, and what is installed."""
+    pin = LLAMA.pack_pin()
+    installed = ", ".join(
+        f"{build.engine} {build.version}-{build.backend}"
+        for build in EngineStore(engines_root(REAL_MODELS_DIR)).installed()
+    )
+    return (
+        "gguf-parser is not on PATH and the engines folder "
+        f"{engines_root(REAL_MODELS_DIR)} holds no gguf-parser for the pinned pack "
+        f"{LLAMA.name.value} {pin['version']}-{pin['backend']}"
+        + (f" (installed: {installed})" if installed else "")
+        + f". {engine_install_hint()}"
+    )
+
+
 @pytest.fixture
 def real_gguf_parser(monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the test at the developer's own engine store and return its gguf-parser.
 
     The product lookup runs first, with no install: the bundled wheel, then PATH.
     If it raises, the fixture reads the installed engine pack itself, in the real
-    engine store. Nothing is installed: a host with no gguf-parser skips, unless
-    LILBEE_REQUIRE_GGUF_PARSER is set, which turns the skip into a failure.
+    engine store. Nothing is installed: a host with no gguf-parser skips with the
+    pinned pack named, unless LILBEE_REQUIRE_GGUF_PARSER is set, which turns the
+    skip into a failure naming it too.
     """
     monkeypatch.setattr(cfg, "models_dir", REAL_MODELS_DIR)
     try:
@@ -742,10 +761,7 @@ def real_gguf_parser(monkeypatch: pytest.MonkeyPatch) -> Path:
     except ProviderError:
         packed = installed_tool(EngineTool.GGUF_PARSER.value)
     if packed is None:
-        message = (
-            "gguf-parser is not on PATH and the engine pack is not installed under "
-            f"{REAL_MODELS_DIR.parent}. {engine_install_hint()}"
-        )
+        message = _no_gguf_parser_reason()
         if os.environ.get("LILBEE_REQUIRE_GGUF_PARSER"):
             pytest.fail(message, pytrace=False)
         pytest.skip(message)
