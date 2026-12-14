@@ -46,6 +46,7 @@ from lilbee.server.chat_completions_api.errors import CompletionsErrorCode, comp
 from lilbee.server.chat_completions_api.routes import completions_router
 from lilbee.server.content_disposition import CONTENT_DISPOSITION
 from lilbee.server.mcp_mount import build_mcp_mount
+from lilbee.server.no_library_schema import NoLibrarySchemaPlugin
 from lilbee.server.provider_status import APP_ERROR_STATUSES, retry_after_headers
 from lilbee.server.route_names import name_routes
 from lilbee.server.routes import engines as engine_routes
@@ -294,12 +295,7 @@ class _LibraryOpenWait(ASGIMiddleware):
     for, and the request passes without building them.
     """
 
-    exclude_path_pattern = (
-        "^/api/health$",
-        "^/api/warm/stream$",
-        "^/api/shutdown$",
-        f"^{MCP_PATH}(/.*)?$",
-    )
+    exclude_path_pattern = (f"^{MCP_PATH}(/.*)?$",)
     exclude_opt_key = engine_routes.NO_LIBRARY_KEY
 
     async def handle(self, scope: Scope, receive: Receive, send: Send, next_app: ASGIApp) -> None:
@@ -622,5 +618,5 @@ def create_app() -> Litestar:
                 security_schemes={BEARER_SCHEME: SecurityScheme(type="http", scheme="bearer")}
             ),
         ),
-        plugins=[GuardSchemaPlugin()],
+        plugins=[GuardSchemaPlugin(), NoLibrarySchemaPlugin()],
     )
