@@ -1,0 +1,10 @@
+# Packages whose licence file may hold a GNU licence text, read by tools/wheel-build/collect_python_licences.py.
+#
+# The wheels of these packages bundle libraries that link the GCC runtime. The licence file of each wheel
+# holds the text of the GCC runtime exception, so the file must ship with the executable. The packages
+# themselves are under permissive licences, and the collector still stops on a declared GPL-family licence.
+# xberg ships THIRD_PARTY_LICENSES.md, which quotes the LGPL text of the libde265 library that the wheel bundles.
+numpy
+scipy
+pillow
+xberg

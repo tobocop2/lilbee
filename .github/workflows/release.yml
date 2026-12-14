@@ -370,6 +370,14 @@ jobs:
           CXXFLAGS: ${{ matrix.march && format('-march={0}', matrix.march) || '' }}
         run: bash tools/wheel-build/build_lilbee_binary.sh
 
+      # The executable ships the licence text of each distribution that it bundles. Read the
+      # standalone tree under dist/ before a later step deletes it.
+      - name: The executable carries a notice for each bundled distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-sync python tools/qa/assert_executable_notices.py dist
+
       # Save even when the build's smoke test later fails -- the objects are
       # still valid and make the retry fast. Non-tag only, like ccache.
       - name: Save Nuitka cache (Windows)
