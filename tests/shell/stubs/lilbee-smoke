@@ -6,7 +6,10 @@
 #   SMOKE_CALLS          file each subcommand is appended to (required)
 #   SMOKE_CRAWL_INDEXED  1 when the crawled page is searchable (default: 1)
 #   SMOKE_FAIL_LEG       leg that prints an error on stdout and exits 3
-#                        (search, ask, crawl, browser or browser-search; default: none)
+#                        (search, ask, cache-ask, crawl, browser or browser-search; default: none).
+#                        cache-ask-error and cache-ask-empty make the ask from the cache
+#                        folders exit 0 with an error line or with no output.
+#   SMOKE_ASK_MODELS     file that gets one line per ask: what its models folder holds (required)
 #   SMOKE_NO_BROWSER      1 when a browser-mode add ignores the setting and
 #                        installs no Chromium (default: 0)
 #   SMOKE_BROWSER_INDEXED  1 when the browser-mode crawl is searchable (default: 1)
@@ -66,7 +69,26 @@ case "${sub}" in
     esac
     ;;
   ask)
-    fail_leg ask
+    # Record what the models folder holds, so a test sees which ask ran from
+    # a folder with the cache folder alone.
+    models_held=""
+    for entry in "${LILBEE_MODELS_DIR:-/nonexistent}"/*; do
+      [ -e "${entry}" ] || continue
+      models_held="${models_held}$(basename "${entry}") "
+    done
+    linked=""
+    if [ -n "$(find "${LILBEE_MODELS_DIR:-/nonexistent}" -type l 2>/dev/null)" ]; then
+      linked="LINK"
+    fi
+    echo "${models_held}${linked}" >> "${SMOKE_ASK_MODELS:?SMOKE_ASK_MODELS is required}"
+    if [ "${models_held}" = "models--Qwen--Qwen3-0.6B-GGUF models--nomic-ai--nomic-embed-text-v1.5-GGUF " ]; then
+      fail_leg cache-ask
+      # A CLI that prints an error or nothing and still exits 0.
+      [ "${SMOKE_FAIL_LEG:-}" != "cache-ask-error" ] || { echo "Error: the chat model was not found"; exit 0; }
+      [ "${SMOKE_FAIL_LEG:-}" != "cache-ask-empty" ] || exit 0
+    else
+      fail_leg ask
+    fi
     echo "The blue quartz resonator is calibrated to 432 megahertz."
     ;;
 esac
