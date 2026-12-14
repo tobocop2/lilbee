@@ -3118,6 +3118,30 @@ class TestGetSourcesPagination:
         assert matches == {"50%done.md"}
 
 
+class TestSourceHashes:
+    def test_an_open_library_gives_the_hash_of_each_listed_source(self, store):
+        store.upsert_source("a.md", "h1", 1)
+        store.upsert_source("b.md", "h2", 1)
+        store.upsert_source("wiki/page.md", "h3", 1, source_type=SourceType.WIKI)
+        assert store.source_hashes() == {"h1", "h2"}
+        assert store.is_open
+
+    def test_a_closed_library_is_read_and_stays_closed(self, store):
+        store.upsert_source("a.md", "h1", 1)
+        store.close()
+        assert store.source_hashes() == {"h1"}
+        assert store.is_open is False
+
+    def test_a_closed_library_without_sources_gives_none(self, store, test_config):
+        test_config.lancedb_dir.mkdir(parents=True)
+        assert store.source_hashes() == set()
+        assert store.is_open is False
+
+    def test_an_absent_library_gives_none_and_makes_no_folder(self, store, test_config):
+        assert store.source_hashes() == set()
+        assert not test_config.lancedb_dir.exists()
+
+
 class TestSourceNames:
     def test_names_hold_the_term_and_ignore_titles(self, store):
         from lilbee.data.store.types import SourceMeta

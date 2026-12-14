@@ -57,12 +57,8 @@ def _new_files(req: CanonicalChatRequest, store: Store) -> list[tuple[str, bytes
 
 
 def _forget_unindexed(store: Store, files: list[tuple[str, bytes]]) -> None:
-    """Delete each written file whose bytes no source of *store* holds.
-
-    A closed store means the services shut down: a read would open the library again, so
-    nothing is read and every written file goes.
-    """
-    indexed = {source["file_hash"] for source in store.get_sources()} if store.is_open else set()
+    """Delete each written file whose bytes no source of *store* holds."""
+    indexed = store.source_hashes()
     for name, raw in files:
         if hashlib.sha256(raw).hexdigest() not in indexed:
             (cfg.documents_dir / name).unlink(missing_ok=True)

@@ -9,7 +9,7 @@ import hashlib
 import logging
 import threading
 from collections.abc import AsyncGenerator, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -24,6 +24,9 @@ from lilbee.server import auth as _auth_mod
 from lilbee.server.anthropic_api.routes import anthropic_router
 from lilbee.server.chat_completions_api.routes import completions_router
 from lilbee.server.chat_dispatch.concurrency import ChatBusyError, chat_gate
+
+if TYPE_CHECKING:
+    from lilbee.data.store import Store
 
 REF = "vendor/Model-GGUF/model-Q4.gguf"
 PNG_BYTES = b"first-agent-image"
@@ -168,6 +171,8 @@ def provider(monkeypatch, tmp_path) -> MagicMock:
     services.registry.list_installed = MagicMock(return_value=[manifest])
     services.known_models.refs = MagicMock(return_value={REF})
     services.known_models.resolve = MagicMock(side_effect=lambda m: m if m == REF else None)
+    store = services.store
+    store.source_hashes.side_effect = lambda: {s["file_hash"] for s in store.get_sources()}
     set_services(services)
     yield chat
     set_services(None)
@@ -468,14 +473,21 @@ class TestStoppingTheServices:
 
 
 class _Hang:
-    """An upload that writes its files, then waits until the task is cancelled."""
+    """An upload that writes its files, then waits until the task is cancelled.
+
+    With ``index_in`` set, the first file is indexed in that store before the wait.
+    """
 
     def __init__(self) -> None:
         self.started = 0
         self.cancelled = 0
+        self.index_in: Store | None = None
 
     async def stream(self, files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
         _write(files)
+        if self.index_in is not None:
+            name, raw = files[0]
+            self.index_in.upsert_source(name, hashlib.sha256(raw).hexdigest(), 1)
         self.started += 1
         try:
             await asyncio.sleep(60)
@@ -779,6 +791,29 @@ class TestAStopWithARealLibrary:
             await _wait_for(lambda: not services.background_tasks)
         assert hang.cancelled == 1
         assert _agent_files() == []
+        assert store.is_open is False
+
+    async def test_a_file_the_library_indexed_stays_and_the_other_goes(
+        self, provider, monkeypatch, tmp_path
+    ):
+        from lilbee.data.store import Store
+
+        store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb"}))
+        hang = _Hang()
+        hang.index_in = store
+        monkeypatch.setattr(
+            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
+        )
+        services = dataclasses.replace(get_services(), store=store)
+        set_services(services)
+        async with AsyncTestClient(_app()) as client:
+            resp = await client.post("/v1/messages", json=_two_images(), headers=_headers())
+            assert resp.status_code == 200
+            await _wait_for(lambda: hang.started == 1)
+            reset_services()
+            await _wait_for(lambda: not services.background_tasks)
+        assert hang.cancelled == 1
+        assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
         assert store.is_open is False
 
 
