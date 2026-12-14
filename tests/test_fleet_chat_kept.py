@@ -11,7 +11,9 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from litestar.testing import AsyncTestClient
 
+from lilbee.app.services import set_services
 from lilbee.app.settings import (
     SettingsUpdateResult,
     adopt_chat_model,
@@ -27,7 +29,10 @@ from lilbee.providers.factory import create_provider
 from lilbee.providers.fleet.provider import FleetProvider, _KeptChat
 from lilbee.providers.roles import WorkerRole, chat_model_kept_message
 from lilbee.providers.routing_provider import RoutingProvider
+from lilbee.retrieval.query.searcher import RagContext
+from lilbee.server import auth as auth_mod
 from tests import test_fleet_chat_trial as trial_tests
+from tests.conftest import make_mock_services
 from tests.test_fleet_chat_trial import (
     _LOAD_ERROR,
     _REPLACED,
@@ -154,6 +159,20 @@ def test_a_written_model_that_loads_gets_no_notice(
 
     assert server.warnings() == [()]
     assert _settled(provider) == ([_WRITTEN_REF], _WRITTEN_REF)
+    assert provider.reload_notice() is None
+
+
+def test_a_write_of_the_model_a_request_loads_is_served_and_the_request_retries(
+    engine_fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    provider, _swaps = engine_fleet
+    server = _Server(provider, monkeypatch, tmp_path)
+
+    _switch_with_a_write_of(provider, server, monkeypatch, _OTHER_CHAT_REF)
+
+    assert server.warnings() == [()]
+    assert _settled(provider) == ([_OTHER_CHAT_REF], _OTHER_CHAT_REF)
+    assert persistent_settings.load(tmp_path)["chat_model"] == _OTHER_CHAT_REF
     assert provider.reload_notice() is None
 
 
@@ -384,3 +403,55 @@ def test_a_settings_update_with_no_services_carries_no_notice(
     monkeypatch.setattr(cfg, "data_root", tmp_path)
     monkeypatch.setattr("lilbee.app.services.peek_services", lambda: None)
     assert apply_settings_update({"chat_model": _OTHER_CHAT_REF}).warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "answer"),
+    [
+        ("/api/chat", {"question": "q", "history": []}, '"answer":"the answer"'),
+        ("/api/chat/stream", {"question": "q", "history": []}, '{"token": "first"}'),
+        ("/api/ask/stream", {"question": "q"}, '{"token": "first"}'),
+    ],
+)
+async def test_a_native_request_is_answered_by_the_kept_model_with_no_new_plan(
+    engine_fleet: _Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    path: str,
+    body: dict[str, object],
+    answer: str,
+) -> None:
+    from lilbee.server import app as app_module
+
+    provider, _swaps = engine_fleet
+    _install_too_big(monkeypatch, tmp_path)
+    server = _Server(provider, monkeypatch, tmp_path)
+    _switch_with_a_write_of(provider, server, monkeypatch, _TOO_BIG_REF)
+    (warnings,) = server.warnings()
+    assert _settled(provider) == ([_CHAT_REF], _TOO_BIG_REF)
+    services = make_mock_services(provider=provider)
+    services.known_models.resolve.side_effect = lambda model: model
+    services.searcher.build_rag_context = MagicMock(
+        return_value=RagContext([], [{"role": "user", "content": "q"}])
+    )
+    set_services(services)
+    planned = _plans(monkeypatch, {})
+
+    try:
+        async with AsyncTestClient(app_module.create_app()) as client:
+            resp = await client.post(
+                path,
+                json=body,
+                headers={"Authorization": f"Bearer {auth_mod.session_manager.token}"},
+            )
+            served = _settled(provider)
+            notice = provider.reload_notice()
+    finally:
+        set_services(None)
+
+    assert resp.status_code == 200, resp.text
+    assert answer in resp.text
+    assert "event: error" not in resp.text
+    assert planned.models == []
+    assert served == ([_CHAT_REF], _TOO_BIG_REF)
+    assert notice == warnings[0]

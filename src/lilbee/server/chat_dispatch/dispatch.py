@@ -141,7 +141,7 @@ def _provider_chat_kwargs(req: CanonicalChatRequest, canonical_model: str) -> di
     return {
         "messages": _provider_messages(req),
         "options": _provider_options(req),
-        "model": canonical_model,
+        "model": canonical_model if req.names_model else None,
         "tools": _provider_tools(req.tools),
         "tool_choice": _provider_tool_choice(req.tool_choice),
     }

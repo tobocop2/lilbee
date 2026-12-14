@@ -271,7 +271,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "hi"}],
                 options=None,
-                model="test-model",
                 show_reasoning=True,
                 cap_chars=64_000,
             )
@@ -294,7 +293,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "hi"}],
                 options=None,
-                model="test-model",
                 show_reasoning=False,
                 cap_chars=0,
             )
@@ -311,7 +309,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "hi"}],
                 options=None,
-                model="test-model",
                 show_reasoning=False,
                 cap_chars=0,
             )
@@ -329,7 +326,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "explain X"}],
                 options=None,
-                model="test-model",
                 show_reasoning=False,
                 cap_chars=512,
             )
@@ -347,7 +343,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "explain X"}],
                 options=None,
-                model="test-model",
                 show_reasoning=True,
                 cap_chars=512,
             )
@@ -360,6 +355,21 @@ class TestStreamChatWithCap:
         )
         assert "final " in response and "answer." in response
         assert provider.chat.call_count == 2
+
+    def test_neither_pass_names_a_model(self):
+        provider = self._make_provider([_think("x " * 400), "not reached"], ["final answer."])
+        list(
+            stream_chat_with_cap(
+                provider,
+                [{"role": "user", "content": "explain X"}],
+                options=None,
+                show_reasoning=True,
+                cap_chars=512,
+            )
+        )
+        passes = provider.chat.call_args_list
+        assert len(passes) == 2
+        assert ["model" in each.kwargs for each in passes] == [False, False]
 
     def test_continuation_reasoning_is_filtered_out(self):
         """The cap fires because the model over-thinks, and R1/Qwen3-style
@@ -375,7 +385,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "q"}],
                 options=None,
-                model="test-model",
                 show_reasoning=False,
                 cap_chars=512,
             )
@@ -397,7 +406,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "q"}],
                 options=None,
-                model="test-model",
                 show_reasoning=True,
                 cap_chars=512,
             )
@@ -419,7 +427,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "q"}],
                 options=None,
-                model="test-model",
                 show_reasoning=False,
                 cap_chars=512,
             )
@@ -455,7 +462,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "q"}],
                 options=None,
-                model="test-model",
                 show_reasoning=True,
                 cap_chars=512,
             )
@@ -470,7 +476,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "q"}],
                 options=None,
-                model="test-model",
                 show_reasoning=False,
                 cap_chars=512,
             )
@@ -487,7 +492,6 @@ class TestStreamChatWithCap:
                 provider,
                 [{"role": "user", "content": "go deep"}],
                 options=None,
-                model="test-model",
                 show_reasoning=False,
                 cap_chars=0,
             )
@@ -518,7 +522,6 @@ class TestStreamChatWithCap:
             provider,
             [{"role": "user", "content": "q"}],
             options=None,
-            model="test-model",
             show_reasoning=False,
             cap_chars=512,
         )
@@ -578,7 +581,6 @@ def test_a_shown_continuation_keeps_its_reasoning_as_answer_text_in_arrival_orde
             provider,
             [{"role": "user", "content": "q"}],
             options=None,
-            model="test-model",
             show_reasoning=True,
             cap_chars=512,
         )

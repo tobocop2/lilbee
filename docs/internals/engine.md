@@ -559,7 +559,8 @@ chooses one.
   before the switch in its place. The response of that write, which waits for the
   switch to end, and `/api/health` carry a notice that names both models and the
   reason. The next settings write of the chat model ends this. A request that names no model gets the model served at
-  that moment. The log line `Chat model switched from <old> to <new> in <s> s`
+  that moment. `/api/chat`, `/api/ask`, their streams and the terminal chat name no
+  model. The log line `Chat model switched from <old> to <new> in <s> s`
   records each switch. A chat token count never switches: one that names another
   model is rejected. A per-call vision model that differs from the configured one
   is rejected, and a role with no healthy server surfaces a `ProviderError`. Fleet build is single-flight

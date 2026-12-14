@@ -145,11 +145,12 @@ def stream_chat_with_cap(
     messages: list[dict[str, Any]],
     *,
     options: dict[str, Any] | None,
-    model: str,
     show_reasoning: bool,
     cap_chars: int,
 ) -> Generator[StreamToken | CapNotice, None, None]:
     """Stream chat tokens; on cap-fire, re-issue with a stop-thinking nudge.
+
+    Both passes name no model, so the provider answers with the chat model it serves.
 
     Yields ``StreamToken`` events for both reasoning and response tokens
     in the first pass. If reasoning exceeds *cap_chars*, the upstream
@@ -180,7 +181,7 @@ def stream_chat_with_cap(
         nonlocal reasoned
         reasoned = True
 
-    first_stream = provider.chat(messages, stream=True, options=options or None, model=model)
+    first_stream = provider.chat(messages, stream=True, options=options or None)
     for token in filter_reasoning(
         first_stream,
         show=show_reasoning,
@@ -193,7 +194,7 @@ def stream_chat_with_cap(
     if cap_fired:
         yield CapNotice(cap_chars=cap_chars)
         nudged = [*messages, {"role": "user", "content": CAP_CONTINUATION_PROMPT}]
-        second_stream = provider.chat(nudged, stream=True, options=options or None, model=model)
+        second_stream = provider.chat(nudged, stream=True, options=options or None)
         try:
             for token in filter_reasoning(second_stream, show=show_reasoning, cap_chars=0):
                 answered = True

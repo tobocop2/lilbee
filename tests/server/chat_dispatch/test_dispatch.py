@@ -321,6 +321,23 @@ class TestDispatchChat:
             dispatch_chat(_req(model="missing/model::Q4"))
         assert exc_info.value.model == "missing/model::Q4"
 
+    def test_a_request_that_names_no_model_passes_none_and_keeps_its_options(
+        self, services_with_model
+    ) -> None:
+        resp = dispatch_chat(_req(names_model=False, temperature=0.25))
+        sent = services_with_model.provider.chat.call_args.kwargs
+        assert sent["model"] is None
+        assert sent["options"]["temperature"] == 0.25
+        assert resp.model == "vendor/model::Q4"
+
+    def test_a_request_that_names_no_model_still_checks_the_configured_model(
+        self, services_with_model
+    ) -> None:
+        with pytest.raises(ModelNotFoundError) as exc_info:
+            dispatch_chat(_req(model="missing/model::Q4", names_model=False))
+        assert exc_info.value.model == "missing/model::Q4"
+        services_with_model.provider.chat.assert_not_called()
+
     def test_remote_prefixed_ref_resolves_via_cache(self, services_with_model) -> None:
         """A canonical ``ollama/...`` ref lands directly in the discovered set;
         the route hands it to the provider verbatim (bb-zsnf).
