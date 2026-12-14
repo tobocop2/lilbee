@@ -1013,16 +1013,26 @@ def test_an_install_reads_the_host_now_and_a_list_reads_the_cached_host(
     assert reads == [False, True]
 
 
-def _count_processes(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-    """Count every ``subprocess.Popen`` started from now on."""
+def _count_host_reads(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Record every live host read and every ``subprocess.Popen`` started from now on.
+
+    The host read is the product's own entry, so the count holds on every OS. A process start
+    alone would see the read only on Linux, where the library lookup runs ldconfig.
+    """
     started: list[object] = []
-    real = subprocess.Popen
+    real_popen = subprocess.Popen
+    real_detect = runnable.detect
 
-    def counting(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+    def counting_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
         started.append(args)
-        return real(*args, **kwargs)
+        return real_popen(*args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "Popen", counting)
+    def counting_detect() -> host_caps.HostCaps:
+        started.append("detect")
+        return real_detect()
+
+    monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    monkeypatch.setattr(runnable, "detect", counting_detect)
     return started
 
 
@@ -1033,13 +1043,13 @@ def test_a_cold_list_with_nothing_installed_starts_no_process(
     monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
     publish(monkeypatch, EngineName.MISTRAL, "a" * 64)
     runnable._read_host.cache_clear()
-    started = _count_processes(monkeypatch)
+    started = _count_host_reads(monkeypatch)
     assert runnable._read_host.cache_info().currsize == 0
     assert EngineName.MISTRAL not in installed_engines()
     assert (started, runnable._read_host.cache_info().currsize) == ([], 0)
     # Control: the same instrument sees the host read when it happens.
     runnable.session_host()
-    assert started != []
+    assert "detect" in started
     runnable._read_host.cache_clear()
 
 
