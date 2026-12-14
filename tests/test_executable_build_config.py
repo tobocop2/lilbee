@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import re
+import shlex
 import subprocess
 import sys
 import types
@@ -239,10 +240,21 @@ def _wheel_package_data() -> set[str]:
     }
 
 
+_NUITKA_COMMAND = "python -m nuitka"
+
+
 def _nuitka_flags(script: str) -> list[str]:
-    """The option lines of the script's Nuitka call: each line that starts with ``--``."""
-    lines = (line.strip().removesuffix("\\").strip() for line in script.splitlines())
-    return [line for line in lines if line.startswith("--")]
+    """The options of the script's one Nuitka command, split the way the shell splits it."""
+    lines = script.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.rstrip("\\ ").endswith(_NUITKA_COMMAND))
+    command: list[str] = []
+    for number, line in enumerate(lines[start:]):
+        if number and line.lstrip().startswith("#"):
+            break
+        command.append(line.strip().removesuffix("\\"))
+        if not line.endswith("\\"):
+            break
+    return [word for word in shlex.split(" ".join(command)) if word.startswith("--")]
 
 
 def _executable_package_data(script: str, files: set[str]) -> set[str]:
@@ -268,6 +280,50 @@ def test_the_executable_ships_the_probe_file_that_hermes_runs_by_path() -> None:
 
     assert hermes_mcp._PROBE.is_file()
     assert f"--include-data-files={source}={shipped}" in _nuitka_flags(script)
+
+
+def test_the_executable_ships_all_of_huggingface_hub() -> None:
+    """The lazily loaded utils submodules (the cache scan among them) need the whole package."""
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+
+    assert "--include-package=huggingface_hub" in _nuitka_flags(script)
+
+
+def test_the_flag_reader_sees_both_flags_of_a_shared_line_and_nothing_outside_the_command() -> None:
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+    flags = _nuitka_flags(script)
+
+    assert "--include-package=litestar" in flags
+    assert "--include-package-data=litestar" in flags
+    assert "--include-package=mcp" in flags
+    assert "--include-package-data=mcp" in flags
+    outside = "# --include-package=stray\necho --include-package=other\n--include-package=bare\n"
+    stray = outside + script
+    assert _nuitka_flags(stray) == flags
+    assert "--include-package=stray" not in flags
+
+
+def test_the_flag_reader_stops_at_the_end_of_the_command_and_keeps_quoted_words_whole() -> None:
+    script = (
+        "echo --include-package=before\n"
+        "python -m nuitka \\\n"
+        '  --include-data-files="src/a b.txt=a b.txt" \\\n'
+        "  --include-package=real\n"
+        "echo --include-package=after --verbose\n"
+        "--include-package=bare\n"
+    )
+
+    assert _nuitka_flags(script) == [
+        "--include-data-files=src/a b.txt=a b.txt",
+        "--include-package=real",
+    ]
+
+
+def test_the_executable_ships_every_engine_module() -> None:
+    """Engines are found by walking their package, so no import names the other modules."""
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+
+    assert "--include-package=lilbee.providers.fleet.engines" in _nuitka_flags(script)
 
 
 @pytest.mark.no_mutation_copy
@@ -311,7 +367,8 @@ _RECORD = "lilbee/providers/fleet/engine_packs.json"
 def test_only_an_option_line_of_the_nuitka_call_counts_as_a_data_rule(
     script: str, covered: set[str]
 ) -> None:
-    assert _executable_package_data(script, {_PROFILE, _RECORD}) == covered
+    call = f"uv run --no-sync {_NUITKA_COMMAND} \\\n"
+    assert _executable_package_data(call + script, {_PROFILE, _RECORD}) == covered
 
 
 _OLDMAC = _WORKFLOWS / "build-oldmac-executables.yml"
