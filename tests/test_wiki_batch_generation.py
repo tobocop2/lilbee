@@ -689,6 +689,25 @@ class TestBuildStatsForABatch:
         }
         assert stats.citation_verify_rate == 1.0
 
+    def test_a_document_under_the_wiki_folder_name_counts_as_a_rendered_citation(
+        self, stub_embedder
+    ):
+        source = f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/s.md"
+        stats = BuildStats()
+        pages = generate_source_batch(
+            source=source,
+            entities=[_entity("henry-ford", "Henry Ford", [source])],
+            chunks=[_chunk(source, 0, _EXCERPT)],
+            provider=_mock_batch_provider(_section("Henry Ford") + _valid_citation_block(source)),
+            store=MagicMock(),
+            config=cfg,
+            extract_concepts=False,
+            written_concept_slugs={},
+            stats=stats,
+        )
+        assert len(pages) == 1
+        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 0)
+
     def test_each_section_claims_only_the_citations_it_references(self, stub_embedder):
         """The response's trailing citation block lands in the last section's body.
         Its definitions must not make that page claim every citation in the run."""

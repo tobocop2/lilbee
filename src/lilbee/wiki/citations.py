@@ -167,20 +167,6 @@ def _scrub_line(line: str, verified_keys: set[str]) -> str:
     return CHUNK_MARKER_RE.sub("", line)
 
 
-def wiki_sourced_count(records: list[CitationRecord], config: Config) -> int:
-    """Number of *records* citing a wiki page rather than a raw source.
-
-    :func:`verify_citations` skips these, so they are neither rendered nor
-    dropped as unverified.
-    """
-    return sum(1 for rec in records if _is_wiki_sourced(rec, config))
-
-
-def _is_wiki_sourced(record: CitationRecord, config: Config) -> bool:
-    """Whether a citation names a wiki page as its source."""
-    return record["source_filename"].startswith(config.wiki_dir + "/")
-
-
 def excerpt_in_chunks(excerpt: str, chunk_texts: list[str]) -> bool:
     """Single rule for excerpt presence, shared by generation and lint.
 
@@ -420,7 +406,6 @@ def verify_citations(
     citation_records: list[CitationRecord],
     chunks: list[SearchChunk],
     label: str,
-    config: Config,
 ) -> list[CitationRecord]:
     """Filter citation records, keeping only those whose excerpts are in their own source.
 
@@ -435,9 +420,6 @@ def verify_citations(
         chunk_texts_by_source[chunk.source].append(chunk.chunk)
     verified: list[CitationRecord] = []
     for rec in citation_records:
-        if _is_wiki_sourced(rec, config):
-            log.debug("Skipping wiki-sourced citation %s", rec["citation_key"])
-            continue
         if excerpt_in_chunks(rec["excerpt"], chunk_texts_by_source[rec["source_filename"]]):
             verified.append(rec)
         else:
