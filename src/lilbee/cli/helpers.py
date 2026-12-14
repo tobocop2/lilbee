@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from collections.abc import Callable, Generator, Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,6 +36,15 @@ if TYPE_CHECKING:
     from lilbee.cli.sync import SyncStatus
 
 log = logging.getLogger(__name__)
+
+
+def is_interactive_terminal() -> bool:
+    """True when stdin and stdout are both terminals; a closed stream is not one."""
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (OSError, ValueError):
+        return False
+
 
 _SYNC_SKIPPED = "Skipped the sync before the answer. %s"
 

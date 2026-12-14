@@ -9,7 +9,6 @@ import json
 import shutil
 import signal
 import ssl
-import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -26,7 +25,7 @@ from lilbee.cli.app import (
     data_dir_option,
     global_option,
 )
-from lilbee.cli.helpers import json_output, print_prefixed
+from lilbee.cli.helpers import is_interactive_terminal, json_output, print_prefixed
 from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
 from lilbee.crawler import CrawlerBrowserError, bootstrap_chromium, chromium_installed
@@ -459,11 +458,6 @@ _login_open_option = typer.Option(
 )
 
 
-def _is_interactive_terminal() -> bool:
-    """True when stdin and stdout are both a terminal."""
-    return sys.stdin.isatty() and sys.stdout.isatty()
-
-
 def login(open_browser: bool | None = _login_open_option) -> None:
     """Log in to HuggingFace for access to gated models (Mistral, Llama, etc.)."""
     import webbrowser
@@ -478,7 +472,7 @@ def login(open_browser: bool | None = _login_open_option) -> None:
 
     typer.echo(f"HuggingFace token page: {_HF_SETTINGS_PAGE}")
     typer.echo("Create a token with 'Read' access, then paste it below.\n")
-    if _is_interactive_terminal() if open_browser is None else open_browser:
+    if is_interactive_terminal() if open_browser is None else open_browser:
         webbrowser.open(_HF_SETTINGS_PAGE)
 
     token = typer.prompt("Paste your HuggingFace token", hide_input=True)
