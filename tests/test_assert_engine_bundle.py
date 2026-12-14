@@ -1165,6 +1165,15 @@ def test_a_pyd_that_imports_a_missing_dll_is_rejected(tmp_path: Path) -> None:
     assert "engine.pyd imports missing-dep.dll" in problems[0]
 
 
+def test_an_upper_case_pyd_that_imports_a_missing_dll_is_rejected(tmp_path: Path) -> None:
+    # The suffix is matched lower case, so a .PYD goes through the import check like a .pyd.
+    files = _windows_files()
+    files["engine.PYD"] = _pe(("kernel32.dll", "missing-dep.dll"))
+    problems = acb.check(_windows_wheel(tmp_path, files))
+    assert len(problems) == 1
+    assert "engine.PYD imports missing-dep.dll" in problems[0]
+
+
 def test_a_pyd_that_imports_only_bundled_and_system_dlls_passes(tmp_path: Path) -> None:
     files = _windows_files()
     files["engine.pyd"] = _pe(("kernel32.dll", "vcruntime140.dll"))
@@ -1181,6 +1190,43 @@ def test_a_wheel_with_two_entries_of_the_same_name_is_rejected(tmp_path: Path) -
     problems = acb.check(path)
     assert len(problems) == 1
     assert "two entries named lilbee_engine_llama_cpp/bin/llama-server" in problems[0]
+
+
+def test_two_repeated_names_are_both_reported_in_name_order(tmp_path: Path) -> None:
+    path = tmp_path / "lilbee_engine_llama_cpp-1.0-1.cpu-py3-none-manylinux_2_17_x86_64.whl"
+    with zipfile.ZipFile(path, "w") as zf:
+        for entry in ("llama-server", *_LINUX_VARIANTS):
+            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"x")
+        for entry in ("llama-server", "libggml-cpu-x64.so"):
+            with pytest.warns(UserWarning, match="Duplicate name"):
+                zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", b"y")
+
+    def repeated(entry: str) -> str:
+        return (
+            f"{path.name}: two entries named lilbee_engine_llama_cpp/bin/{entry} "
+            "(a wheel with a repeated name is broken: readers disagree on which copy to take)"
+        )
+
+    assert acb.check(path) == [
+        repeated("libggml-cpu-x64.so"),
+        repeated("llama-server"),
+    ]
+
+
+def test_a_wheel_with_a_repeated_name_and_no_bin_payload_reports_both_problems(
+    tmp_path: Path,
+) -> None:
+    # The repeated name is reported before the no-payload return ends the check.
+    path = tmp_path / "lilbee_engine_llama_cpp-1.0-py3-none-manylinux_2_17_x86_64.whl"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("lilbee_engine_llama_cpp/__init__.py", b"")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            zf.writestr("lilbee_engine_llama_cpp/__init__.py", b"")
+    assert acb.check(path) == [
+        f"{path.name}: two entries named lilbee_engine_llama_cpp/__init__.py "
+        "(a wheel with a repeated name is broken: readers disagree on which copy to take)",
+        f"{path.name}: no lilbee_engine_llama_cpp/bin/ payload at all",
+    ]
 
 
 def test_a_pe_file_with_another_suffix_is_a_root(tmp_path: Path) -> None:
