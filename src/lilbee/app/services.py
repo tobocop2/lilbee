@@ -163,6 +163,20 @@ class Services:
     add_registry: AddRegistry = field(default_factory=AddRegistry)
     engine_install_registry: AddRegistry = field(default_factory=AddRegistry)
     """The engine installs that run, keyed by engine name, with the function that stops each."""
+    background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    """The tasks a request starts and outlives; each holds its own reference until it ends."""
+    image_ingest_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    """Held by one chat image ingest at a time, from its file check to its file cleanup."""
+
+    def cancel_background_tasks(self) -> None:
+        """Cancel each running background task on its own loop. Safe from any thread.
+
+        A task whose loop is closed ended with it, so there is nothing to cancel.
+        """
+        for task in tuple(self.background_tasks):
+            if not task.done():
+                with suppress(RuntimeError):
+                    task.get_loop().call_soon_threadsafe(task.cancel)
 
     def cancel_inference(self) -> None:
         """Interrupt any in-flight generation. Idempotent.
@@ -682,6 +696,7 @@ def reset_services() -> None:
         old = _state.singleton
         _state.singleton = None
     if old is not None:
+        old.cancel_background_tasks()
         old.provider.shutdown()
         old.store.close()
 

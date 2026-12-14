@@ -3600,6 +3600,21 @@ class Store:
             query = query.offset(offset)
         return [_source_record(row, locations) for row in query.limit(limit).to_list()]
 
+    def source_hashes(self) -> set[str]:
+        """The file hash of every listed source; a closed library is read and stays closed."""
+        db = self._db
+        if db is None:
+            if not self._config.lancedb_dir.is_dir():
+                return set()
+            from lancedb.db import LanceDBConnection
+
+            db = LanceDBConnection(str(self._config.lancedb_dir))
+        table = open_committed(db, SOURCES_TABLE)
+        if table is None:
+            return set()
+        rows = table.search().where(_LISTED).select(["file_hash"]).limit(None).to_list()
+        return {row["file_hash"] for row in rows}
+
     def source_names(self, term: str = "", *, limit: int) -> list[str]:
         """Up to *limit* listed source names holding *term* (a name only, never a title).
 
