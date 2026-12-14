@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from tests.e2e.scenarios import (
     parse_scenario,
 )
 from tests.e2e.scripted_chat import ChatMode
+from tests.e2e.terminal import KEYS
 
 SOURCE = Path("t.toml")
 CLI_STEP = {"kind": "cli", "argv": ["version"]}
@@ -335,39 +337,60 @@ def test_a_terminal_check_reads_an_effect_only_in_the_step_that_sends_the_key() 
         parse_scenario(_raw(covers=["tui-key:S:ctrl+c:quit"], steps=steps), SOURCE)
 
 
-@pytest.mark.parametrize(
-    ("binding", "sent"),
-    sorted(scenarios.TMUX_KEY_NAMES.items()),
-)
-def test_a_key_binding_is_sent_under_the_name_that_tmux_gives_the_key(
-    binding: str, sent: str
-) -> None:
-    steps = [{"kind": "tui", "keys": [sent], "expect": {"screen_contains": ["x"]}}]
-    assert parse_scenario(_raw(covers=[f"tui-key:S:{binding}:act"], steps=steps), SOURCE)
-    steps = [{"kind": "tui", "keys": ["Enter"], "expect": {"screen_contains": ["x"]}}]
-    with pytest.raises(ScenarioError, match="no step drives it"):
-        parse_scenario(_raw(covers=[f"tui-key:S:{binding}:act"], steps=steps), SOURCE)
+def _key_scenario(binding: str, keys: list[str]) -> Scenario:
+    steps = [{"kind": "tui", "keys": keys, "expect": {"screen_contains": ["x"]}}]
+    return parse_scenario(_raw(covers=[f"tui-key:S:{binding}:act"], steps=steps), SOURCE)
+
+
+def test_every_name_of_the_key_table_is_one_key_press_of_the_program() -> None:
+    assert KEYS
+    for name in KEYS:
+        assert scenarios._decoded_names(name), f"{name} does not decode to one key press"
 
 
 @pytest.mark.parametrize(
     ("binding", "sent"),
     [
         ("ctrl+r", "C-r"),
-        ("alt+x", "M-x"),
-        ("meta+x", "M-x"),
-        ("shift+tab", "BTab"),
-        ("shift+left", "S-Left"),
+        ("pageup", "PageUp"),
+        ("pagedown", "PageDown"),
+        ("less_than_sign", "<"),
+        ("greater_than_sign", "literal:>"),
+        ("question_mark", "literal:?"),
+        ("backspace", "BSpace"),
+        ("backspace", "C-h"),
+        ("enter", "C-m"),
+        ("tab", "C-i"),
+        ("space", " "),
+        ("f6", "F6"),
     ],
 )
-def test_a_modifier_key_is_sent_under_the_modifier_prefix_that_tmux_gives_it(
+def test_a_binding_is_driven_by_each_key_whose_bytes_the_program_reads_as_it(
     binding: str, sent: str
 ) -> None:
-    steps = [{"kind": "tui", "keys": [sent], "expect": {"screen_contains": ["x"]}}]
-    assert parse_scenario(_raw(covers=[f"tui-key:S:{binding}:act"], steps=steps), SOURCE)
+    assert _key_scenario(binding, [sent])
 
 
-def test_the_table_of_key_names_is_not_empty() -> None:
-    assert scenarios.TMUX_KEY_NAMES
+@pytest.mark.parametrize(("binding", "sent"), [("G", "g"), ("g", "G"), ("C", "c"), ("c", "C")])
+def test_a_binding_in_one_case_is_not_driven_by_the_key_in_the_other_case(
+    binding: str, sent: str
+) -> None:
+    with pytest.raises(ScenarioError, match="no step drives it"):
+        _key_scenario(binding, [sent])
+    assert _key_scenario(binding, [binding])
+
+
+def test_a_step_key_outside_the_key_table_is_refused_when_the_scenario_loads() -> None:
+    with pytest.raises(ScenarioError, match="'PPage' is not a key name of the terminal key table"):
+        _key_scenario("pageup", ["PPage"])
+
+
+@pytest.mark.parametrize("binding", ["shift+tab", "shift+enter", "ctrl+shift+r"])
+def test_a_binding_that_no_key_of_the_table_sends_is_not_covered(binding: str) -> None:
+    pressable = [*KEYS, *(chr(code) for code in range(0x20, 0x7F))]
+    wanted = re.escape(f"covers 'tui-key:S:{binding}:act', but no step drives it")
+    with pytest.raises(ScenarioError, match=wanted):
+        _key_scenario(binding, pressable)
 
 
 def test_a_serve_step_drives_the_serve_command_and_no_other() -> None:
