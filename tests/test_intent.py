@@ -333,6 +333,7 @@ class TestNonAsciiReferences:
             pytest.param("café", "café.pdf", id="nfd-file-nfc-ref"),
             pytest.param("café", "café.pdf", id="nfc-file-nfd-ref"),
             pytest.param("café", "café.pdf", id="nfd-both"),
+            pytest.param("café.pdf", "café.pdf", id="nfd-file-name-with-extension"),
         ],
     )
     def test_combining_marks_stay_inside_the_token(self, ref, filename):
