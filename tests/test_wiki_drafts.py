@@ -1020,14 +1020,16 @@ def _base_draft(wiki_root: Path, sources: list[str]) -> Path:
 
 
 class TestADraftWrittenBeforeIds:
-    """A draft of an older library takes the id its library's keying gave each cited path."""
+    """A draft laid after the library opened takes the id its keying gave each cited path."""
 
     @pytest.fixture()
     def library(self, tmp_path: Path):
         from tests.test_store import _path_keyed_library
 
         config = cfg.model_copy(update={"data_root": tmp_path, "lancedb_dir": tmp_path / "db"})
-        return config, _path_keyed_library(config)
+        store = _path_keyed_library(config)
+        store.get_db()
+        return config, store
 
     def test_it_is_accepted_under_the_path_its_source_moved_to(self, library) -> None:
         from lilbee.data.store import SourceMove
