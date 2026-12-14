@@ -133,21 +133,30 @@ def is_locator(text: str) -> bool:
     return not text or _LOCATOR_RE.fullmatch(text) is not None
 
 
-def source_ref_link(ref: SourceRef) -> str:
+def source_file_urls(refs: Sequence[SourceRef]) -> dict[str, str | None]:
+    """The file URL of each source of *refs*, None for one with no file.
+
+    A wiki source reads the store, so a caller on a UI thread asks from a worker and
+    passes the result to the renderers as *urls*.
+    """
+    return {r.source: _source_url(r.source) for r in refs}
+
+
+def source_ref_link(ref: SourceRef, urls: Mapping[str, str | None] | None = None) -> str:
     """*ref* as the ``[label](file-url)`` link of a Sources line, the label as plain text;
-    the plain label when no path resolves."""
-    return _linked_label(ref.source, ref.label)
+    the plain label when no path resolves. *urls* gives the file URLs already resolved."""
+    return _linked_label(ref.source, ref.label, urls)
 
 
-def source_ref_line(ref: SourceRef) -> str:
+def source_ref_line(ref: SourceRef, urls: Mapping[str, str | None] | None = None) -> str:
     """*ref* as a Sources line shows it: its link and its page or line locator."""
-    return located(source_ref_link(ref), ref)
+    return located(source_ref_link(ref, urls), ref)
 
 
-def markdown_source_line(ref: SourceRef) -> str:
+def markdown_source_line(ref: SourceRef, urls: Mapping[str, str | None] | None = None) -> str:
     """*ref* as a Markdown renderer shows its Sources line: its label and locator as
     written, linked to the file of its own source."""
-    line = _linked_label(ref.source, markdown_text(ref.label))
+    line = _linked_label(ref.source, markdown_text(ref.label), urls)
     return f"{line}, {markdown_text(ref.locator)}" if ref.locator else line
 
 
@@ -156,11 +165,16 @@ def located(name: str, ref: SourceRef) -> str:
     return f"{name}, {ref.locator}" if ref.locator else name
 
 
-def _linked_label(source: str, label: str) -> str:
-    """*label* linked to the file of *source*, or plain when *source* has no file."""
+def _source_url(source: str) -> str | None:
+    """The file URL of *source*, None for a memory source or one with no file."""
     if not source or is_memory_source(source):
-        return label
-    url = _source_file_url(source)
+        return None
+    return _source_file_url(source)
+
+
+def _linked_label(source: str, label: str, urls: Mapping[str, str | None] | None = None) -> str:
+    """*label* linked to the file of *source*, or plain when *source* has no file."""
+    url = _source_url(source) if urls is None else urls.get(source)
     return f"[{label}]({url})" if url else label
 
 

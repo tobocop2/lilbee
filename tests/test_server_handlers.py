@@ -7849,6 +7849,24 @@ class TestSourceLabelsOnTheWire:
         }
         assert all("citation_number" not in r for r in dumped)
 
+    async def test_search_resolves_each_path_off_the_event_loop(self, mock_svc, monkeypatch):
+        """A wiki hit reads the store for its page path, so the handler groups on a worker."""
+        loop_thread = threading.get_ident()
+        resolved_on: list[int] = []
+
+        def resolve(source: str) -> str:
+            resolved_on.append(threading.get_ident())
+            return f"documents/{source}"
+
+        monkeypatch.setattr("lilbee.server.handlers.rag.resolve_vault_path", resolve)
+        mock_svc.searcher.search_report.return_value = SearchReport(list(_LABELLED))
+        result = await handlers.search("q")
+        assert {r.vault_path for r in result.documents} == {
+            f"documents/{r.source}" for r in _LABELLED
+        }
+        assert resolved_on
+        assert loop_thread not in resolved_on
+
 
 class TestRefusedChatCarriesTheFailedSteps:
     async def test_chat_refusal_lists_the_steps_that_failed(self, mock_svc):

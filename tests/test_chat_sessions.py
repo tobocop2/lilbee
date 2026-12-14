@@ -1122,6 +1122,39 @@ async def test_a_streamed_turn_saves_its_sources_beside_the_answer(sessions):
         assert _bubble_text(screen.query(AssistantMessage).last()) == live
 
 
+async def test_a_live_turn_resolves_its_source_links_off_the_ui_thread(sessions):
+    """A wiki source reads the store for its page, so the live Sources links resolve on the
+    worker that streams the answer and the UI thread only draws them."""
+    from lilbee.retrieval.query.formatting import AnswerSources
+
+    ui_thread = threading.get_ident()
+    resolved_on: list[int] = []
+
+    def resolve(source: str) -> str:
+        resolved_on.append(threading.get_ident())
+        return f"file:///pages/{source}"
+
+    def stream(*_args, **_kwargs):
+        yield StreamToken(content="Oil [1].", is_reasoning=False)
+        yield AnswerSources([_source_chunk("a.md")], {})
+
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        with (
+            patch.object(ChatScreen, "_await_chat_engine", return_value=True),
+            patch.object(get_services().searcher, "ask_stream", side_effect=stream),
+            patch("lilbee.retrieval.query.formatting._source_file_url", side_effect=resolve),
+        ):
+            screen._send_message("oil?")
+            await wait_for_turn_end(pilot, screen)
+            await pilot.pause()
+        shown = _bubble_text(screen.query(AssistantMessage).last())
+    assert "1. [a.md](file:///pages/a.md)" in shown
+    assert resolved_on
+    assert ui_thread not in resolved_on
+
+
 async def test_a_live_answer_that_keeps_a_sources_heading_shows_its_sources_list(sessions):
     """An answer whose text keeps a "Sources:" heading before prose still gets lilbee's
     list from its refs, and the resumed turn shows the live one whole."""
