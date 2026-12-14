@@ -6,7 +6,7 @@ import asyncio
 import base64
 import hashlib
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -102,12 +102,24 @@ class Uploads:
     def __init__(self) -> None:
         self.batches: list[list[tuple[str, bytes]]] = []
         self.fail = False
+        self.error_frame = False
 
     async def stream(self, files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
+        _write(files)
         if self.fail:
             raise RuntimeError("upload failed")
         self.batches.append(files)
-        yield "event"
+        yield "event: progress\ndata: {}\n\n"
+        if self.error_frame:
+            yield 'event: error\ndata: {"message": "sync failed"}\n\n'
+
+
+def _write(files: list[tuple[str, bytes]]) -> None:
+    """Write *files* into the documents folder, as the upload path does before its sync."""
+    for name, raw in files:
+        target = cfg.documents_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
 
 
 @pytest.fixture
@@ -287,6 +299,18 @@ class TestSettingOn:
         assert library_file.read_bytes() == PNG_BYTES
         assert not (cfg.documents_dir / "agent-images").exists()
 
+    async def test_an_indexed_image_beside_a_new_one_adds_only_the_new_one(
+        self, provider, uploads, caplog
+    ):
+        _index("mine/pic.png", PNG_BYTES)
+        with caplog.at_level(logging.WARNING, logger="lilbee.server.chat_dispatch.image_ingest"):
+            await _post(
+                "/v1/messages",
+                _messages_body(_anthropic_image(PNG_BYTES), _anthropic_image(OTHER_BYTES)),
+            )
+        assert uploads.batches == [[(_name(OTHER_BYTES, "png"), OTHER_BYTES)]]
+        assert [r for r in caplog.records if r.name.endswith("image_ingest")] == []
+
     async def test_a_request_with_no_image_starts_no_upload(self, provider, uploads):
         resp = await _post("/v1/messages", _messages_body())
         assert resp.status_code == 200
@@ -299,6 +323,33 @@ class TestSettingOn:
         assert resp.status_code == 200
         assert resp.json()["content"][0]["text"] == "hello"
         assert "Adding the images of a chat request to the library failed" in caplog.text
+
+    async def test_a_failed_upload_deletes_its_file_so_the_next_request_adds_it_again(
+        self, provider, uploads
+    ):
+        uploads.fail = True
+        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert list((cfg.documents_dir / "agent-images").iterdir()) == []
+        uploads.fail = False
+        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert uploads.batches == [[(_name(PNG_BYTES, "png"), PNG_BYTES)]]
+
+    async def test_an_upload_that_ends_in_an_error_event_deletes_its_file(
+        self, provider, uploads, caplog
+    ):
+        uploads.error_frame = True
+        with caplog.at_level(logging.WARNING, logger="lilbee.server.chat_dispatch.image_ingest"):
+            await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert "Adding the images of a chat request to the library failed" in caplog.text
+        assert list((cfg.documents_dir / "agent-images").iterdir()) == []
+        uploads.error_frame = False
+        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert uploads.batches[-1] == [(_name(PNG_BYTES, "png"), PNG_BYTES)]
+        assert len(uploads.batches) == 2
+
+    async def test_a_finished_upload_keeps_its_file(self, provider, uploads):
+        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert (cfg.documents_dir / _name(PNG_BYTES, "png")).read_bytes() == PNG_BYTES
 
     async def test_the_answer_does_not_wait_for_the_upload(self, provider, monkeypatch):
         release: list[bool] = []
@@ -424,3 +475,85 @@ class TestStoppingTheServices:
         get_services().cancel_background_tasks()
         assert done.cancelled() is False
         get_services().background_tasks.discard(done)
+
+
+class _Hang:
+    """An upload that writes its files, then waits until the task is cancelled."""
+
+    def __init__(self) -> None:
+        self.started = 0
+        self.cancelled = 0
+
+    async def stream(self, files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
+        _write(files)
+        self.started += 1
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        yield "event"
+
+
+async def _wait_for(condition: Callable[[], bool]) -> None:
+    for _ in range(200):
+        if condition():
+            return
+        await asyncio.sleep(0.025)
+    raise AssertionError("the condition never held")
+
+
+@pytest.mark.usefixtures("setting_on")
+class TestStoppingSeveralIngests:
+    async def test_a_stop_cancels_every_upload_in_flight(self, provider, monkeypatch):
+        hang = _Hang()
+        monkeypatch.setattr(
+            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
+        )
+        async with AsyncTestClient(_app()) as client:
+            for raw in (PNG_BYTES, OTHER_BYTES):
+                resp = await client.post(
+                    "/v1/messages", json=_messages_body(_anthropic_image(raw)), headers=_headers()
+                )
+                assert resp.status_code == 200
+            await _wait_for(lambda: hang.started == 2)
+            tasks = get_services().background_tasks
+            assert len(tasks) == 2
+            reset_services()
+            await _wait_for(lambda: not tasks)
+        assert hang.cancelled == 2
+
+    async def test_a_stop_deletes_the_file_so_the_next_request_adds_it_again(
+        self, provider, uploads, monkeypatch
+    ):
+        hang = _Hang()
+        monkeypatch.setattr(
+            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
+        )
+        services = get_services()
+        async with AsyncTestClient(_app()) as client:
+            await client.post(
+                "/v1/messages", json=_messages_body(_anthropic_image(PNG_BYTES)), headers=_headers()
+            )
+            await _wait_for(lambda: hang.started == 1)
+            assert (cfg.documents_dir / _name(PNG_BYTES, "png")).exists()
+            reset_services()
+            await _wait_for(lambda: not services.background_tasks)
+        assert not (cfg.documents_dir / _name(PNG_BYTES, "png")).exists()
+        set_services(services)
+        monkeypatch.setattr(
+            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", uploads.stream
+        )
+        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
+        assert uploads.batches == [[(_name(PNG_BYTES, "png"), PNG_BYTES)]]
+
+    def test_a_task_on_a_closed_loop_does_not_stop_the_shutdown(self, provider):
+        loop = asyncio.new_event_loop()
+        task = loop.create_task(asyncio.sleep(60))
+        loop.run_until_complete(asyncio.sleep(0))
+        loop.close()
+        services = get_services()
+        services.background_tasks.add(task)
+        reset_services()
+        provider.shutdown.assert_called_once()
+        services.store.close.assert_called_once()

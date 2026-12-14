@@ -167,10 +167,14 @@ class Services:
     """The tasks a request starts and outlives; each holds its own reference until it ends."""
 
     def cancel_background_tasks(self) -> None:
-        """Cancel each running background task on its own loop. Safe from any thread."""
+        """Cancel each running background task on its own loop. Safe from any thread.
+
+        A task whose loop is closed ended with it, so there is nothing to cancel.
+        """
         for task in tuple(self.background_tasks):
             if not task.done():
-                task.get_loop().call_soon_threadsafe(task.cancel)
+                with suppress(RuntimeError):
+                    task.get_loop().call_soon_threadsafe(task.cancel)
 
     def cancel_inference(self) -> None:
         """Interrupt any in-flight generation. Idempotent.

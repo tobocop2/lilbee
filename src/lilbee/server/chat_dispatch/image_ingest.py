@@ -9,6 +9,7 @@ import logging
 
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
+from lilbee.runtime.progress.types import SseEvent
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
     ImageMediaType,
@@ -27,6 +28,7 @@ _EXTENSIONS = {
     ImageMediaType.WEBP: "webp",
 }
 _DIGEST_HEX_CHARS = 32
+_ERROR_FRAME = f"event: {SseEvent.ERROR}\n"
 
 
 def _distinct_images(req: CanonicalChatRequest) -> dict[str, tuple[str, bytes]]:
@@ -52,16 +54,33 @@ def _new_files(req: CanonicalChatRequest) -> list[tuple[str, bytes]]:
     ]
 
 
+def _forget(names: list[str]) -> None:
+    """Delete the files a failed ingest wrote, so the next request adds the images again."""
+    for name in names:
+        (cfg.documents_dir / name).unlink(missing_ok=True)
+
+
 async def _ingest(req: CanonicalChatRequest) -> None:
-    """Add the new images of *req* in one upload batch; a failure is logged, never raised."""
+    """Add the new images of *req* in one upload batch; a failure is logged, never raised.
+
+    A failed or cancelled ingest deletes the files it wrote.
+    """
+    written: list[str] = []
     try:
         files = await asyncio.to_thread(_new_files, req)
         if not files:
             return
-        async for _event in add_uploads_stream(files):
-            pass
+        written = [name for name, _raw in files]
+        async for event in add_uploads_stream(files):
+            if event.startswith(_ERROR_FRAME):
+                raise RuntimeError(event.strip())
     except Exception:
         log.warning("Adding the images of a chat request to the library failed", exc_info=True)
+        await asyncio.to_thread(_forget, written)
+    except asyncio.CancelledError:
+        # A stop of the services cancels this task, then closes the loop: delete in place.
+        _forget(written)
+        raise
 
 
 def schedule_image_ingest(req: CanonicalChatRequest) -> None:
