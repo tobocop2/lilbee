@@ -268,7 +268,9 @@ def runtime_site(site: Path) -> Path:
     (build / "inline_copy" / "libone" / "LICENSE").write_text("libone terms", encoding="utf-8")
     (build / "inline_copy" / "libtwo" / "LICENSE.txt").write_text("libtwo terms", encoding="utf-8")
     (build / "inline_copy" / "unlinked" / "LICENSE").write_text("not linked", encoding="utf-8")
-    (build / "Link.scons").write_text('x = getInlineCopyFolderIfExists("libtwo")\n', encoding="utf-8")
+    (build / "Link.scons").write_text(
+        'x = getInlineCopyFolderIfExists("libtwo")\n', encoding="utf-8"
+    )
     (build / "SconsCompilerSettings.py").write_text(
         'a = getInlineCopyFolderIfExists("libone")\nb = getInlineCopyFolderIfExists("absent")\n',
         encoding="utf-8",
@@ -328,4 +330,6 @@ def test_the_stage_stops_when_the_runtime_names_no_inline_copy(
     (runtime_site / "devtool" / "build" / "Link.scons").write_text("", encoding="utf-8")
     (runtime_site / "devtool" / "build" / "SconsCompilerSettings.py").unlink()
     problems = stage.stage(runtime_site, tmp_path / "stage", ["devtool"], runtime="devtool")
-    assert problems == ["devtool: the runtime licence or the licences of its inline copies are missing"]
+    assert problems == [
+        "devtool: the runtime licence or the licences of its inline copies are missing"
+    ]

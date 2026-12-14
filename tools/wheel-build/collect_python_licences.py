@@ -293,20 +293,25 @@ def interpreter_licences(
         )
     terms: set[str] = set()
     texts: dict[str, Path] = {}
+
+    def take(owner: str, name: str) -> None:
+        text = metadata / name
+        if not text.is_file() or not text.read_bytes().strip():
+            problems.append(f"{owner}: the licence text {name} is missing or empty")
+        elif GNU_HEADING.search(text.read_text(encoding="utf-8", errors="replace")) or _store_refuses(text):
+            problems.append(f"{owner}: {text.name} holds a GNU licence text")
+        else:
+            texts[text.name] = text
+
+    take("the interpreter", info["license_path"])
     for module, variants in sorted(info["build_info"]["extensions"].items()):
         for variant in variants:
             names = variant.get("license_paths", [])
             if not names and (bundled := _bundled(variant)):
                 problems.append(f"{module}: links {', '.join(bundled)} and names no licence text")
             for name in names:
-                text = metadata / name
-                if not text.is_file() or not text.read_bytes().strip():
-                    problems.append(f"{module}: the licence text {name} is missing or empty")
-                elif GNU_HEADING.search(text.read_text(encoding="utf-8", errors="replace")) or _store_refuses(text):
-                    problems.append(f"{module}: {text.name} holds a GNU licence text")
-                else:
-                    texts[text.name] = text
-            if names and not variant.get("licenses"):
+                take(module, name)
+            if names and not variant.get("licenses") and not variant.get("license_public_domain"):
                 problems.append(f"{module}: names a licence text and no licence")
             terms.update(variant.get("licenses", []))
     if not problems:

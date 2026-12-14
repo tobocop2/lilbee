@@ -174,7 +174,6 @@ fi
 zstd -dc "$PBS_DIR/full.tar.zst" | tar -x -C "$PBS_DIR" python/PYTHON.json python/licenses
 uv run --no-sync python -I tools/wheel-build/collect_python_licences.py \
     --interpreter "$PBS_DIR/python" "$PY_PREFIX" "$NOTICE_OUT/python-${PY_VERSION}" "$NOTICE_STAGE/terms.txt"
-cp "$NOTICE_STAGE/lib/LICENSE.txt" "$NOTICE_OUT/python-${PY_VERSION}/LICENSE-CPython.txt"
 cp -R "$NOTICE_STAGE/runtime/." "$NOTICE_OUT/"
 printf '%s\n' \
     "The folder python-${PY_VERSION} holds the notices of the interpreter and of the libraries that it links." \
