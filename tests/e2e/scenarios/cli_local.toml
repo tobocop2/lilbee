@@ -456,6 +456,24 @@ argv = ["reset", "--yes"]
 expect = { stdout_contains = ["Reset complete"] }
 
 [[scenario]]
+id = "cli-local:acp"
+title = "The Agent Client Protocol agent answers an initialize request and refuses --json"
+frame = 2
+covers = ["cli:acp"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["acp"]
+stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": 1}}\n"
+timeout = 120
+expect = { stdout_contains = ["agentInfo", "lilbee"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "acp"]
+expect = { rc = 2, stderr_contains = ["--json does not apply to acp"] }
+
+[[scenario]]
 id = "cli-local:tools"
 title = "The MCP server answers an initialize request and the crawler installs its browser"
 frame = 2

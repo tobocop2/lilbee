@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
 import sys
@@ -34,6 +33,7 @@ from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.progress import SseEvent
 from lilbee.server import handlers
 from lilbee.server.chat_dispatch import concurrency
+from lilbee.server.handlers.sse import decode_sse_frames
 from lilbee.sessions import (
     HUMAN_ORIGINS,
     MessageRole,
@@ -63,8 +63,6 @@ STDIN_BUFFER_BYTES = 50 * 1024 * 1024
 """Largest single message the agent reads from the client."""
 
 _PARAGRAPH_BREAK = "\n\n"
-_FRAME_SEPARATOR = "\n\n"
-_FIELD_SEPARATOR = ": "
 
 
 @dataclass
@@ -77,24 +75,6 @@ class _Conversation:
     titled: bool = False
     turn: asyncio.Task[Any] | None = None
     cancelled: bool = False
-
-
-@dataclass(frozen=True)
-class _Frame:
-    """One decoded server-sent event of the chat stream."""
-
-    event: str
-    data: Any
-
-
-def _decode_frames(chunk: str) -> list[_Frame]:
-    """Split one chunk of the chat stream into its events."""
-    frames: list[_Frame] = []
-    for block in chunk.split(_FRAME_SEPARATOR):
-        fields = dict(line.partition(_FIELD_SEPARATOR)[::2] for line in block.splitlines())
-        if "event" in fields:
-            frames.append(_Frame(fields["event"], json.loads(fields.get("data") or "null")))
-    return frames
 
 
 def _text_block(text: str) -> schema.TextContentBlock:
@@ -151,7 +131,7 @@ class _TurnRelay:
 
     async def relay(self, chunk: str) -> None:
         """Send the updates that one chunk of the stream stands for."""
-        for frame in _decode_frames(chunk):
+        for frame in decode_sse_frames(chunk):
             handler = self._handlers.get(frame.event)
             if handler is not None:
                 await handler(frame.data)

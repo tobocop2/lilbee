@@ -18,13 +18,9 @@ import pytest
 from acp import schema
 
 from lilbee import acp_server
-from lilbee.acp_server import (
-    NO_CHAT_MODEL,
-    LilbeeAgent,
-    _decode_frames,
-    _TurnRelay,
-)
+from lilbee.acp_server import LilbeeAgent, _TurnRelay
 from lilbee.core.config import cfg
+from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS
 from lilbee.server.chat_dispatch.concurrency import ChatBusyError
 from lilbee.server.handlers.sse import sse_event
 from lilbee.sessions import (
@@ -33,6 +29,7 @@ from lilbee.sessions import (
     SessionOrigin,
     SessionStore,
     StoredSourceRef,
+    TitleSource,
 )
 
 MODEL = "openai/test-model"
@@ -41,6 +38,10 @@ QUESTION = "How long does the starter rise?"
 
 def _token(text: str) -> str:
     return sse_event("token", {"token": text})
+
+
+def _reasoning(text: str) -> str:
+    return sse_event("reasoning", {"token": text})
 
 
 def _sources(*names: str) -> str:
@@ -54,6 +55,28 @@ def _sources(*names: str) -> str:
 
 
 DONE = sse_event("done", {})
+
+
+class _Stream:
+    """A chat stream that records whether the agent closed it, as a generator would be."""
+
+    def __init__(self, *frames: str, then_wait: bool = False) -> None:
+        self._frames = list(frames)
+        self._then_wait = then_wait
+        self.closed = False
+
+    def __aiter__(self) -> _Stream:
+        return self
+
+    async def __anext__(self) -> str:
+        if self._frames:
+            return self._frames.pop(0)
+        if self._then_wait:
+            await asyncio.Event().wait()
+        raise StopAsyncIteration
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 class _Client:
@@ -75,6 +98,9 @@ class _Client:
     def links(self) -> list[Any]:
         return [u.content for _, u in self.updates if u.content.type == "resource_link"]
 
+    def session_ids(self, kind: str) -> list[str]:
+        return [sid for sid, u in self.updates if u.session_update == kind]
+
 
 class _Follower:
     """Stands in for the config.toml follower and counts its takes."""
@@ -92,11 +118,13 @@ class _Slots:
     def __init__(self) -> None:
         self.acquired = 0
         self.released = 0
+        self.capacities: list[int] = []
         self.refuse: Exception | None = None
 
     async def acquire(self, capacity: int, timeout: float | None = None) -> None:
         if self.refuse is not None:
             raise self.refuse
+        self.capacities.append(capacity)
         self.acquired += 1
 
     async def release(self) -> None:
@@ -117,7 +145,7 @@ class _Rig:
         self.agent = LilbeeAgent(self.follower)  # type: ignore[arg-type]
         self.agent.on_connect(self.client)  # type: ignore[arg-type]
         self.calls: list[dict[str, Any]] = []
-        provider = SimpleNamespace(max_concurrent_chats=lambda: 1)
+        provider = SimpleNamespace(max_concurrent_chats=lambda: 3)
         services = SimpleNamespace(session_store=self.store, provider=provider)
         monkeypatch.setattr(acp_server, "get_services", lambda: services)
         monkeypatch.setattr(acp_server.concurrency, "acquire_chat_slot_or_busy", self.slots.acquire)
@@ -200,9 +228,11 @@ class TestPrompt:
     async def test_sends_a_link_to_each_cited_file(self, rig: _Rig) -> None:
         (rig.docs / "starter.md").write_text("rises 14 hours", encoding="utf-8")
         rig.stream_with(_token("14 hours [1]"), _sources("starter.md"), DONE)
-        await rig.ask(await rig.session())
+        session_id = await rig.session()
+        await rig.ask(session_id)
         [link] = rig.client.links()
         assert (link.name, link.uri) == ("starter.md", (rig.docs / "starter.md").resolve().as_uri())
+        assert rig.client.session_ids("agent_message_chunk") == [session_id, session_id]
 
     async def test_a_source_outside_the_library_gets_no_link_but_is_kept(self, rig: _Rig) -> None:
         session_id = await rig.session()
@@ -223,6 +253,52 @@ class TestPrompt:
             {"role": "user", "content": "first question"},
             {"role": "assistant", "content": "14 hours"},
         ]
+
+    async def test_every_turn_stays_in_the_history_of_the_next(self, rig: _Rig) -> None:
+        session_id = await rig.session()
+        for question in ("one", "two", "three"):
+            await rig.ask(session_id, question)
+        assert [m["content"] for m in rig.calls[2]["history"]] == ["one", "ok", "two", "ok"]
+
+    async def test_a_multi_token_answer_is_saved_and_kept_whole(self, rig: _Rig) -> None:
+        rig.stream_with(_token("14 "), _token("hours"), _token(" [1]"), DONE)
+        session_id = await rig.session()
+        await rig.ask(session_id, "first")
+        await rig.ask(session_id, "second")
+        assert rig.calls[1]["history"][1]["content"] == "14 hours [1]"
+        assert rig.store.get(session_id).messages[1].content == "14 hours [1]"
+
+    async def test_the_slot_gate_gets_the_capacity_of_the_provider(self, rig: _Rig) -> None:
+        await rig.ask(await rig.session())
+        assert rig.slots.capacities == [3]
+
+    async def test_the_session_is_titled_once_from_the_first_question(
+        self, rig: _Rig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        titles: list[tuple[str, TitleSource]] = []
+        set_title = rig.store.set_title
+
+        def record(session_id: str, title: str, source: TitleSource) -> None:
+            titles.append((title, source))
+            set_title(session_id, title, source)
+
+        monkeypatch.setattr(rig.store, "set_title", record)
+        session_id = await rig.session()
+        await rig.ask(session_id, "first question")
+        await rig.ask(session_id, "second question")
+        assert titles == [("first question", TitleSource.AUTO)]
+        assert rig.store.get(session_id).meta.title == "first question"
+
+    async def test_the_turn_is_saved_only_while_acp_owns_the_session(
+        self, rig: _Rig, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        session_id = await rig.session()
+        rig.store.transfer(session_id, SessionOrigin.MCP)
+        with caplog.at_level(logging.WARNING, logger="lilbee.acp_server"):
+            response = await rig.ask(session_id)
+        assert response.stop_reason == "end_turn"
+        assert rig.store.get(session_id).messages == ()
+        assert f"Could not save the turn to session {session_id}" in caplog.text
 
     async def test_two_sessions_keep_their_own_history(self, rig: _Rig) -> None:
         first, second = await rig.session(), await rig.session()
@@ -296,13 +372,14 @@ class TestPrompt:
     async def test_reasoning_goes_out_as_thought_only_when_shown(
         self, rig: _Rig, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        rig.stream_with(sse_event("reasoning", {"token": "thinking"}), _token("answer"), DONE)
+        rig.stream_with(_reasoning("thinking"), _token("answer"), DONE)
         session_id = await rig.session()
         await rig.ask(session_id)
         assert rig.client.texts("agent_thought_chunk") == []
         monkeypatch.setattr(cfg, "show_reasoning", True)
         await rig.ask(session_id)
         assert rig.client.texts("agent_thought_chunk") == ["thinking"]
+        assert rig.client.session_ids("agent_thought_chunk") == [session_id]
 
     async def test_a_save_that_fails_is_logged_and_the_turn_still_ends(
         self, rig: _Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -334,9 +411,9 @@ class TestPromptRefusals:
 
     async def test_a_prompt_with_no_text_is_refused(self, rig: _Rig) -> None:
         blank = schema.TextContentBlock(type="text", text="  ")
-        with pytest.raises(acp.RequestError, match="The prompt has no text") as raised:
+        with pytest.raises(acp.RequestError) as raised:
             await rig.agent.prompt(prompt=[blank], session_id=await rig.session())
-        assert raised.value.code == -32602
+        assert (raised.value.code, str(raised.value)) == (-32602, "The prompt has no text.")
 
     async def test_text_blocks_join_into_one_question(self, rig: _Rig) -> None:
         blocks = [schema.TextContentBlock(type="text", text=t) for t in ("one", "two")]
@@ -349,7 +426,10 @@ class TestPromptRefusals:
         monkeypatch.setattr(cfg, "chat_model", "")
         with pytest.raises(acp.RequestError) as raised:
             await rig.ask(await rig.session())
-        assert str(raised.value) == NO_CHAT_MODEL
+        assert raised.value.code == -32603
+        assert str(raised.value) == (
+            "No chat model is installed. Run `lilbee model pull` to install one, then retry."
+        )
         assert (rig.calls, rig.slots.acquired) == ([], 0)
 
     async def test_busy_chat_slots_fail_the_prompt_with_the_wait_message(self, rig: _Rig) -> None:
@@ -455,6 +535,32 @@ class TestCancel:
         assert response.stop_reason == "end_turn"
         assert rig.calls[-1]["history"] == []
 
+    async def test_the_chat_stream_is_closed_when_the_turn_ends(self, rig: _Rig) -> None:
+        stream = _Stream(_token("a"), DONE)
+        rig.use_stream(lambda *_args, **_kwargs: stream)
+        await rig.ask(await rig.session())
+        assert stream.closed
+
+    async def test_the_chat_stream_is_closed_when_a_cancel_lands_mid_relay(
+        self, rig: _Rig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stream = _Stream(_token("a"), _token("b"), DONE)
+        rig.use_stream(lambda *_args, **_kwargs: stream)
+        reached = asyncio.Event()
+
+        async def hold(*_args: Any, **_kwargs: Any) -> None:
+            reached.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(rig.client, "session_update", hold)
+        session_id = await rig.session()
+        running = asyncio.ensure_future(rig.ask(session_id))
+        await reached.wait()
+        await rig.agent.cancel(session_id)
+        assert (await running).stop_reason == "cancelled"
+        assert stream.closed
+        assert (rig.slots.acquired, rig.slots.released) == (1, 1)
+
     async def test_cancel_for_an_unknown_session_does_nothing(self, rig: _Rig) -> None:
         assert await rig.agent.cancel("nope") is None
 
@@ -487,6 +593,8 @@ class TestLoadSession:
         await rig.agent.load_session(session_id=session_id, cwd="/work")
         assert rig.client.texts("user_message_chunk") == ["earlier question"]
         assert rig.client.texts() == ["earlier answer"]
+        assert rig.client.session_ids("user_message_chunk") == [session_id]
+        assert rig.client.session_ids("agent_message_chunk") == [session_id]
 
     async def test_a_loaded_session_continues_with_its_history_and_notes(self, rig: _Rig) -> None:
         session_id = self._saved(rig)
@@ -529,17 +637,10 @@ class TestLoadSession:
 
 
 class TestFrames:
-    def test_decodes_every_event_of_a_chunk(self) -> None:
-        chunk = _token("a\n\nb") + sse_event("done", {})
-        frames = _decode_frames(chunk)
-        assert [(f.event, f.data) for f in frames] == [("token", {"token": "a\n\nb"}), ("done", {})]
-
-    def test_a_block_with_no_event_is_dropped(self) -> None:
-        assert _decode_frames(": keepalive\n\n") == []
-
-    def test_an_event_with_no_data_decodes_to_none(self) -> None:
-        [frame] = _decode_frames("event: done\n\n")
-        assert (frame.event, frame.data) == ("done", None)
+    async def test_a_chunk_with_two_tokens_sends_both(self, rig: _Rig) -> None:
+        relay = _TurnRelay(rig.client, "s", acp_server._Conversation(None))  # type: ignore[arg-type]
+        await relay.relay(_token("a\n\nb") + _token("c"))
+        assert rig.client.texts() == ["a\n\nb", "c"]
 
     async def test_an_event_the_agent_does_not_relay_sends_nothing(self, rig: _Rig) -> None:
         relay = _TurnRelay(rig.client, "s", acp_server._Conversation(None))  # type: ignore[arg-type]
@@ -557,9 +658,12 @@ class TestStdio:
         monkeypatch.setattr(sys, "platform", "linux")
         assert acp_server._stdout_after_start(protocol_out) is sys.stderr
 
-    async def test_the_protocol_owns_stdout_and_stray_writes_go_to_stderr(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    @staticmethod
+    @contextlib.asynccontextmanager
+    async def _claimed(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> AsyncIterator[tuple[Any, Any, Any, Any, Any]]:
+        """Claim fake stdio pipes; yield the reader and writer, the stdout and stderr streams."""
         out_read, out_write = os.pipe()
         err_read, err_write = os.pipe()
         in_read, in_write = os.pipe()
@@ -571,18 +675,60 @@ class TestStdio:
         monkeypatch.setattr(sys, "stdin", fake_in)
         reader, writer = await acp_server._claim_stdio()
         try:
-            writer.write(b"protocol\n")
-            await writer.drain()
-            os.write(fake_out.fileno(), b"stray\n")
-            assert os.read(out_read, 64) == b"protocol\n"
-            assert os.read(err_read, 64) == b"stray\n"
-            assert reader is not None
+            yield reader, writer, (out_read, err_read, in_write), fake_out, fake_err
         finally:
             writer.close()
             for stream in (fake_out, fake_err, fake_in):
                 stream.close()
             for fd in (out_read, err_read, in_write):
                 os.close(fd)
+
+    async def test_the_protocol_owns_stdout_and_stray_writes_go_to_stderr(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async with self._claimed(monkeypatch) as (reader, writer, fds, fake_out, _fake_err):
+            out_read, err_read, _in_write = fds
+            writer.write(b"protocol\n")
+            await writer.drain()
+            os.write(fake_out.fileno(), b"stray\n")
+            assert os.read(out_read, 64) == b"protocol\n"
+            assert os.read(err_read, 64) == b"stray\n"
+            assert reader is not None
+
+    async def test_a_print_after_the_start_lands_on_stderr(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async with self._claimed(monkeypatch) as (_reader, _writer, _fds, _out, fake_err):
+            assert sys.stdout is fake_err
+
+    async def test_the_stdin_limit_admits_a_prompt_line_of_a_megabyte(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        line = b"x" * 1_000_000 + b"\n"
+        async with self._claimed(monkeypatch) as (reader, _writer, fds, _out, _err):
+            in_write = os.fdopen(fds[2], "wb", closefd=False)
+            sender = asyncio.ensure_future(
+                asyncio.to_thread(lambda: (in_write.write(line), in_write.flush()))
+            )
+            received = await asyncio.wait_for(reader.readline(), 20)
+            await sender
+            in_write.close()
+        assert received == line
+
+    async def test_the_protocol_stream_is_utf8_text_on_a_duplicate_of_stdout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        opened: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        real = os.fdopen
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            opened.append((args[1:], kwargs))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(acp_server.os, "fdopen", spy)
+        async with self._claimed(monkeypatch):
+            pass
+        assert opened[-1] == (("w",), {"encoding": "utf-8"})
 
 
 class TestBoot:
@@ -601,7 +747,7 @@ class TestBoot:
 
         @contextlib.contextmanager
         def signals(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
-            events.append("routed")
+            events.append("routed" if loop is asyncio.get_running_loop() else "wrong loop")
             yield
 
         follower = _Follower()
@@ -610,6 +756,7 @@ class TestBoot:
         monkeypatch.setattr(acp_server, "loop_takes_signals", signals)
         await acp_server._serve(follower)  # type: ignore[arg-type]
         assert isinstance(seen["agent"], LilbeeAgent)
+        assert seen["agent"]._follower is follower
         assert (seen["output"], seen["input"]) == (writer, reader)
         assert events == ["routed"]
 
@@ -621,11 +768,13 @@ class TestBoot:
 
         def follow(hold: frozenset[str], *, keeper: str) -> _Follower:
             steps.append(f"follow {keeper}")
+            assert hold == PROVIDER_SWITCHING_KEYS
             return follower
 
         @contextlib.contextmanager
         def build(log: logging.Logger) -> Iterator[None]:
             steps.append("build")
+            assert log is acp_server.log
             yield
 
         def serve(taken: Any) -> str:

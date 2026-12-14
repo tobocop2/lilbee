@@ -89,6 +89,23 @@ def sse_event(event: str, data: Any) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+class SseFrame(NamedTuple):
+    """One event decoded from a chunk of the stream."""
+
+    event: str
+    data: Any
+
+
+def decode_sse_frames(chunk: str) -> list[SseFrame]:
+    """Split a chunk made of ``sse_event`` strings into its events; blocks with no event drop."""
+    frames: list[SseFrame] = []
+    for block in chunk.split("\n\n"):
+        fields = dict(line.partition(": ")[::2] for line in block.splitlines())
+        if "event" in fields:
+            frames.append(SseFrame(fields["event"], json.loads(fields.get("data") or "null")))
+    return frames
+
+
 def sse_error(
     message: str, *, code: SseErrorCodeValue | None = None, detail: str | None = None
 ) -> str:
