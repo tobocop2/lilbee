@@ -22,10 +22,12 @@ splitting) are defined in this module.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from itertools import groupby
 from pathlib import Path
 
 from lilbee.core.llm_json import first_json_object
@@ -104,7 +106,22 @@ def document_references(question: str, lang: QueryLanguage | None = None) -> lis
     return unique
 
 
-_TOKEN_SPLIT_RE = re.compile(r"[^0-9A-Za-z]+")
+def _fold(text: str) -> str:
+    """Lowercase *text* and compose it, so one name has one spelling.
+
+    A decomposed name (``e`` then U+0301, common from macOS) and the composed
+    one compare equal after this.
+    """
+    return unicodedata.normalize("NFC", text.lower())
+
+
+def _is_token_char(char: str) -> bool:
+    """Whether *char* belongs inside a token: letter, digit or combining mark.
+
+    The underscore is not alphanumeric, so it still separates tokens. Marks
+    stay in so vowel signs (Devanagari, Thai) do not cut a word apart.
+    """
+    return char.isalnum() or unicodedata.category(char).startswith("M")
 
 
 def matches_reference(ref: str, filename: str) -> bool:
@@ -116,13 +133,10 @@ def matches_reference(ref: str, filename: str) -> bool:
     value so leading zeros don't hide the match, and a longer number sharing
     a suffix stays a non-match.
     """
-    ref_token = ref.strip().lower()
-    if ref_token in (filename.lower(), Path(filename).name.lower()):
+    ref_token = _fold(ref.strip())
+    if ref_token in (_fold(filename), _fold(Path(filename).name)):
         return True
-    stem = Path(filename).stem.lower()
-    for token in _TOKEN_SPLIT_RE.split(stem):
-        if not token:
-            continue
+    for token in _tokens(Path(filename).stem):
         if token == ref_token:
             return True
         if _same_number(token, ref_token):
@@ -145,8 +159,8 @@ def _same_number(token: str, ref_token: str) -> bool:
 # Shortest reference the loose arm accepts, counted over its alphanumerics.
 # Below this a reference is a common word as often as a document name.
 def _tokens(text: str) -> list[str]:
-    """Lowercased alphanumeric tokens of *text*."""
-    return [t for t in _TOKEN_SPLIT_RE.split(text.lower()) if t]
+    """Folded tokens of *text*: runs of letters, digits and combining marks."""
+    return ["".join(run) for keep, run in groupby(_fold(text), _is_token_char) if keep]
 
 
 def contains_reference(ref: str, filename: str) -> bool:
@@ -373,11 +387,16 @@ def parse_llm_aggregate(text: str) -> AggregateQuery | None:
 # ASCII splitter yields no tokens for lands here too and keeps the rewrite.
 _STANDALONE_MIN_TOKENS = 3
 
+# Splits on everything but ASCII alphanumerics: only ASCII words count toward
+# the standalone threshold, so a question in another script is never judged
+# standalone by word count alone.
+_ASCII_WORD_SPLIT_RE = re.compile(r"[^0-9A-Za-z]+")
+
 
 def refers_to_history(question: str, lang: QueryLanguage | None = None) -> bool:
     """Whether *question* needs earlier turns to be searchable on its own."""
     lang = lang or query_language()
-    tokens = [t for t in _TOKEN_SPLIT_RE.split(question) if t]
+    tokens = [t for t in _ASCII_WORD_SPLIT_RE.split(question) if t]
     if len(tokens) < _STANDALONE_MIN_TOKENS:
         return True
     return lang.follow_up_pattern.search(question) is not None
