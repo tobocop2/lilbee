@@ -643,16 +643,11 @@ class Config(BaseSettings):
         default=False, writable=True, profile=ProfileScope.RETRIEVAL
     )
 
-    # Route questions by shape before top-k retrieval: a question naming a
-    # document resolves to that document's chunks; a count-shaped question
-    # runs a full-corpus scan (a count is a corpus property top-k cannot
-    # answer). Unrecognized shapes take the topical path unchanged.
+    # Route questions before top-k retrieval: the chat model reads the question
+    # in any language; one naming a document resolves to that document's
+    # chunks and a count question runs a full-corpus scan (a count is a corpus
+    # property top-k cannot answer). Other questions take the topical path.
     intent_routing: bool = ConfigField(default=True, writable=True, profile=ProfileScope.RETRIEVAL)
-
-    # Ask the chat model to classify count questions the deterministic
-    # patterns miss (phrasing variants, other languages). Adds one short LLM
-    # call to every turn the patterns don't already route, so it's opt-in.
-    intent_llm: bool = ConfigField(default=False, writable=True, profile=ProfileScope.RETRIEVAL)
 
     # LLM-generated alternative queries for expansion. 0 disables.
     query_expansion_count: int = ConfigField(

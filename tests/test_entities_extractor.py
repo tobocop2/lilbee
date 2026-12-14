@@ -8,7 +8,6 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import ValidationError
 
-import lilbee.retrieval.entities.schema as schema_module
 from lilbee.retrieval.entities import (
     EntitySchema,
     EntityType,
@@ -19,7 +18,6 @@ from lilbee.retrieval.entities import (
     normalize_value,
     save_schema,
 )
-from lilbee.retrieval.language import noun_variants
 
 
 def _text_result(text, *reasoning):
@@ -100,100 +98,32 @@ class TestSchemaPersistence:
         assert loaded is not None
         assert [t.name for t in loaded.types] == ["person"]
 
-    def test_type_for_noun_matches_synonyms_and_plurals(self):
-        schema = EntitySchema(types=[PART])
-        assert schema.type_for_noun("part numbers") is not None
-        assert schema.type_for_noun("Part Number") is not None
-        assert schema.type_for_noun("vessels") is None
-
     @pytest.mark.parametrize(
-        ("phrase", "expected"),
-        [
-            ("part numbers are filed", "part_number"),
-            ("people go to", "person"),
-            ("are part numbers filed", "part_number"),
-            ("of the part numbers", "part_number"),
-            ("separate people are on the list", "person"),
-        ],
+        "name",
+        ["part_number", "Part Number", "part-number", "  part   number ", "PART_NUMBER"],
     )
-    def test_type_in_phrase_finds_a_type_at_any_start_position(self, phrase, expected):
-        found = EntitySchema(types=[PART, PERSON]).type_in_phrase(phrase)
-        assert found is not None
-        assert found.name == expected
-
-    def test_type_in_phrase_takes_the_longest_match_first(self):
-        number = EntityType(name="number", kind=ExtractorKind.REGEX, pattern=r"\d+")
-        schema = EntitySchema(types=[number, PART])
-        found = schema.type_in_phrase("of the part numbers")
+    def test_type_named_ignores_case_hyphens_and_underscores(self, name):
+        found = EntitySchema(types=[PART, PERSON]).type_named(name)
         assert found is not None
         assert found.name == "part_number"
 
-    @pytest.mark.parametrize(
-        "phrase",
-        ["the part-numbers are filed", "of the Part-Number list", "people-and-part-numbers"],
-    )
-    def test_type_in_phrase_reads_a_hyphen_as_a_space(self, phrase):
-        found = EntitySchema(types=[PART]).type_in_phrase(phrase)
-        assert found is not None
-        assert found.name == "part_number"
-
-    def test_type_in_phrase_reads_a_hyphen_in_a_synonym_as_a_space(self):
-        schema = EntitySchema(
-            types=[EntityType(name="grade", kind=ExtractorKind.REGEX, synonyms=["year-group"])]
-        )
-        found = schema.type_in_phrase("how many year groups")
+    def test_type_named_matches_a_synonym(self):
+        grade = EntityType(name="grade", kind=ExtractorKind.REGEX, synonyms=["year-group"])
+        found = EntitySchema(types=[PART, grade]).type_named("year group")
         assert found is not None
         assert found.name == "grade"
 
-    def test_type_in_phrase_looks_up_only_windows_as_long_as_the_longest_name(self):
-        words = ["walk", "to", "the", "old", "hall"] * 40
-        calls: list[str] = []
+    @pytest.mark.parametrize(
+        "name",
+        ["vessel", "part numbers", "partner", "", "numéro de pièce"],
+    )
+    def test_type_named_finds_no_type_for_another_name(self, name):
+        assert EntitySchema(types=[PART, PERSON]).type_named(name) is None
 
-        def counting(noun: str) -> set[str]:
-            calls.append(noun)
-            return real(noun)
-
-        real = schema_module.noun_variants
-        schema = EntitySchema(types=[PART, PERSON])
-        with mock.patch.object(schema_module, "noun_variants", counting):
-            assert schema.type_in_phrase(" ".join(words)) is None
-        assert max(len(call.split()) for call in calls) == 2
-        assert len(calls) <= 2 * len(words) + 10
-
-    def test_type_in_phrase_matches_whole_words_only(self):
-        schema = EntitySchema(types=[PART])
-        assert schema.type_in_phrase("partners are listed") is None
-        assert schema.type_in_phrase("vessels of the depot") is None
-        assert schema.type_in_phrase("") is None
-
-    def test_type_for_noun_matches_irregular_plurals(self):
-        schema = EntitySchema(types=[PERSON])
-        assert schema.type_for_noun("people") is not None
-
-    def test_type_for_noun_matches_ies_plurals(self):
-        company = EntityType(name="company", kind=ExtractorKind.LLM, description="orgs")
-        assert EntitySchema(types=[company]).type_for_noun("companies") is not None
-
-
-class TestNounVariants:
-    def test_inflects_only_the_last_word(self):
-        assert "tail number" in noun_variants("tail numbers")
-        assert "tail numbers" in noun_variants("tail number")
-
-    def test_irregular_forms_map_both_ways(self):
-        assert "people" in noun_variants("person")
-        assert "person" in noun_variants("people")
-
-    def test_es_and_ies_forms(self):
-        assert "box" in noun_variants("boxes")
-        assert "company" in noun_variants("companies")
-        assert "companies" in noun_variants("company")
-
-    def test_normalizes_case_and_spacing(self):
-        assert "part number" in noun_variants("  Part   Numbers ")
-
-    def test_blank_has_no_variants(self):
-        assert noun_variants("   ") == set()
+    def test_type_named_returns_the_first_of_two_types_that_share_a_name(self):
+        twin = EntityType(name="twin", kind=ExtractorKind.REGEX, synonyms=["person"])
+        found = EntitySchema(types=[PERSON, twin]).type_named("person")
+        assert found is PERSON
 
 
 class TestInduceSchema:

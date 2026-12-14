@@ -11,6 +11,7 @@ from lilbee.app.status import STATUS_RECENT_LIMIT
 from lilbee.core.config import Config, cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, DOCUMENTS_PAGE_MAX, ChunkType, SearchScope
+from lilbee.providers.base import ChatResult, FinishReason
 from lilbee.retrieval.query.searcher import SearchReport
 from tests._held import held_kinds, hold_failed
 
@@ -43,6 +44,12 @@ def _mock_embedder():
             shutdown=mock.MagicMock(),
             # No managed embedder window: the chunker keeps the configured budget.
             embed_token_cap=mock.MagicMock(return_value=None),
+            # The intent call before a search reads a topical question.
+            chat=mock.MagicMock(
+                return_value=ChatResult(
+                    text='{"kind": "topical"}', tool_calls=(), finish_reason=FinishReason.STOP
+                )
+            ),
             # The chunker counts tokens through the provider, four characters to a token.
             count_tokens=mock.MagicMock(side_effect=lambda text: max(1, len(text) // 4)),
         ),
@@ -141,6 +148,11 @@ class TestCreate:
             pull_model=mock.MagicMock(),
             shutdown=mock.MagicMock(),
             embed_token_cap=mock.MagicMock(return_value=None),
+            chat=mock.MagicMock(
+                return_value=ChatResult(
+                    text='{"kind": "topical"}', tool_calls=(), finish_reason=FinishReason.STOP
+                )
+            ),
         )
         with mock.patch("lilbee.providers.factory.create_provider") as factory:
             bee = Lilbee(tmp_path / "userprov", provider=custom_provider)
