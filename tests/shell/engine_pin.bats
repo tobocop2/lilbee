@@ -76,6 +76,9 @@ check_multigpu_wheel() {
   git -C "${TREE}" init -q
   git -C "${TREE}" -c user.name=t -c user.email=t@t commit -q --allow-empty -m tree
   for backend in cu125 vulkan; do
+    # The engine build leaves its notices in bin/, and the stamp step moves them into the project.
+    mkdir -p "${TREE}/packaging/engine-wheel/lilbee_engine_llama_cpp/bin/NOTICES"
+    printf 'MIT\n' > "${TREE}/packaging/engine-wheel/lilbee_engine_llama_cpp/bin/NOTICES/license-expression.txt"
     (cd "${TREE}/packaging/engine-wheel" && PATH="${STUBS}:${PATH}" GITHUB_WORKSPACE="${TREE}" BACKEND="${backend}" \
       LLAMA_CPP_REF="" bash -euo pipefail -c "${script}")
     [ "$(pin_line "${SEEN}")" = "ENGINE_PIN = \"${BASE_PIN}+${backend}\"" ]
