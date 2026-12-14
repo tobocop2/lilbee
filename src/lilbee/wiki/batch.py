@@ -30,7 +30,6 @@ from lilbee.wiki.citations import (
     scrub_unverified_markers,
     strip_citation_block,
     verify_citations,
-    wiki_sourced_count,
 )
 from lilbee.wiki.entity_extractor import EntityKind
 from lilbee.wiki.page import assemble_content, build_frontmatter
@@ -208,7 +207,6 @@ def finalize_section(
     source_names: list[str],
     store: Store,
     config: Config,
-    wiki_pages: frozenset[str],
     source: str,
     written_concept_slugs: dict[str, str],
     drafts_dir: Path,
@@ -248,8 +246,8 @@ def finalize_section(
     section_keys = footnote_marker_keys(strip_citation_block(body))
     relevant = [c for c in shared_parsed_citations if c.citation_key in section_keys]
     resolved = citation_resolver(relevant)
-    verified = verify_citations(resolved, chunks, header_label, wiki_pages)
-    dropped = len(relevant) - wiki_sourced_count(resolved, wiki_pages) - len(verified)
+    verified = verify_citations(resolved, chunks, header_label)
+    dropped = len(relevant) - len(verified)
     if not verified:
         stats.record_citations(0, dropped)
         log.info("No valid citations for batched section %s, skipping", header_label)

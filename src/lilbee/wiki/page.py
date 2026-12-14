@@ -37,7 +37,6 @@ from lilbee.wiki.citations import (
     scrub_unverified_markers,
     strip_citation_block,
     verify_citations,
-    wiki_sourced_count,
 )
 from lilbee.wiki.persistence import (
     IdsHeld,
@@ -437,7 +436,6 @@ def generate_page(
     provider: LLMProvider,
     store: Store,
     config: Config,
-    wiki_pages: frozenset[str],
     on_progress: WikiProgressCallback | None = None,
     stats: BuildStats | None = None,
     supersedes_sources: bool = True,
@@ -465,10 +463,10 @@ def generate_page(
 
     parsed_citations = parse_wiki_citations(wiki_text)
     resolved = citation_resolver(parsed_citations)
-    verified = verify_citations(resolved, chunks, label, wiki_pages)
+    verified = verify_citations(resolved, chunks, label)
     stats.record_citations(
         len(verified),
-        len(parsed_citations) - wiki_sourced_count(resolved, wiki_pages) - len(verified),
+        len(parsed_citations) - len(verified),
     )
     if not verified:
         log.warning("No valid citations for %s, skipping", label)
