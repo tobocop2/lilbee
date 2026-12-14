@@ -18,6 +18,7 @@ from tests.e2e.scenarios import (
     load_scenarios,
     parse_scenario,
 )
+from tests.e2e.scripted_chat import ChatMode
 
 SOURCE = Path("t.toml")
 CLI_STEP = {"kind": "cli", "argv": ["version"]}
@@ -191,6 +192,23 @@ def test_a_flag_given_with_a_value_drives_its_option() -> None:
     steps = [{"kind": "cli", "argv": ["ask", "--top-k=3", "q"]}]
     scenario = parse_scenario(_raw(covers=["cli-opt:ask:--top-k"], steps=steps), SOURCE)
     assert scenario.covers == {"cli-opt:ask:--top-k"}
+
+
+def test_a_setup_takes_the_mode_of_the_scripted_chat() -> None:
+    assert parse_scenario(_raw(), SOURCE).setup.chat is None
+    scenario = parse_scenario(_raw(setup={"chat": "uncited"}), SOURCE)
+    assert scenario.setup.chat is ChatMode.UNCITED
+
+
+def test_a_scripted_chat_mode_that_is_unknown_is_refused() -> None:
+    with pytest.raises(ScenarioError, match=r"t\.toml:a\.setup: chat must be cited or uncited"):
+        parse_scenario(_raw(setup={"chat": "loud"}), SOURCE)
+
+
+def test_the_wiki_pages_scenario_asks_for_a_cited_scripted_chat_and_covers_both_commands() -> None:
+    scenario = next(s for s in load_scenarios() if s.id == "cli-models:wiki-pages")
+    assert scenario.setup.chat is ChatMode.CITED
+    assert {"cli:wiki generate", "cli:wiki synthesize"} <= scenario.covers
 
 
 def test_a_fixture_data_folder_is_accepted() -> None:

@@ -430,8 +430,7 @@ expect = { stdout_contains = ["Removed 4 pages"], files = [{ path = "wiki/summar
 
 # These wiki commands read entities that the spaCy model finds, so the host needs the model
 # `en_core_web_sm` in the environment of the install under test. CI installs it the same way (the
-# "Install spacy model" step of ci.yml). The 0.6B chat model never returns a valid citation, so
-# `wiki generate` and `wiki synthesize` write no page here; they stay waived under #2133.
+# "Install spacy model" step of ci.yml).
 [[scenario]]
 id = "cli-models:wiki-write"
 title = "The wiki index and update commands act on a corpus about one pier"
@@ -601,3 +600,51 @@ kind = "tui"
 keys = ["C-c"]
 timeout = 30
 expect = { exited = true }
+
+[[scenario]]
+id = "cli-models:wiki-pages"
+title = "The wiki generate and synthesize commands write cited pages from a corpus about one pier"
+frame = 3
+covers = ["cli:wiki generate", "cli:wiki synthesize"]
+
+[scenario.setup]
+data = "fixture:harbor-corpus"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "wiki", "true"]
+expect = { stdout_contains = ["Set wiki to true."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md", "inbox/greywick-dawn.md", "inbox/ferry-crossing.md", "inbox/fish-market.md"]
+timeout = 900
+expect = { stdout_contains = ["Added: 4"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "index"]
+expect = { stdout_contains = ["Wiki index: 1 page(s) the corpus names"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "generate", "no-such-page"]
+expect = { rc = 1, stdout_contains = ["no indexed page named 'no-such-page'"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "generate", "greywick"]
+timeout = 900
+expect = { stdout_contains = ["Wrote"], files = [{ path = "wiki/entities/greywick.md", contains = ["Greywick pier opens at dawn.", "sources:", "greywick-dawn.md", "Greywick pier opens at dawn. [^src3]", "[^src3]:"] }, { path = "scripted-chat.jsonl", contains = ["\"label\": \"Greywick\""] }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "synthesize"]
+timeout = 1500
+expect = { stdout_contains = ["Generated 1 synthesis pages", "1 published"], files = [{ path = "wiki/synthesis/tide-island-tern.md", contains = ["sources:", "Greywick pier opens at dawn. [^src3]", "[^src3]:", "greywick-dawn.md"] }, { path = "scripted-chat.jsonl", contains = ["\"label\": \"tide island tern\""] }] }
