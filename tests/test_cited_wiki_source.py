@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from conftest import write_source, write_wiki_page
 from lilbee.app.search import resolve_vault_path
+from lilbee.app.services import services_scope
 from lilbee.core.config import cfg
 from lilbee.data.store import SourceType, Store
 from lilbee.retrieval.query.formatting import SourceRef, source_ref_link
@@ -32,10 +33,7 @@ def store(isolated_env: Path) -> Iterator[Store]:
     real = Store(cfg)
     services = MagicMock()
     services.store = real
-    with (
-        patch("lilbee.app.cited_source.get_services", return_value=services),
-        patch("lilbee.server.handlers.documents.get_services", return_value=services),
-    ):
+    with services_scope(services):
         yield real
 
 
@@ -94,7 +92,7 @@ class TestSourceContentRoute:
 
     def test_a_wiki_row_whose_page_is_gone_is_not_found(self, store: Store):
         _replace(store, GONE, SourceType.WIKI)
-        with pytest.raises(FileNotFoundError, match="gone.md"):
+        with pytest.raises(FileNotFoundError, match=r"gone\.md"):
             _get_source_content_sync(GONE, False)
 
     def test_a_document_in_a_folder_named_like_the_wiki_returns_the_document(
