@@ -56,6 +56,7 @@ HEAD_ENV = "LILBEE_E2E_HEAD"
 INSTALL_TIMEOUT = 1800.0
 PULL_TIMEOUT = 3600.0
 CELL_FILE = "cell.json"
+SERVE_LOG = "serve.log"
 LOOPBACK = "127.0.0.1"
 SERVER_STOP_TIMEOUT = 30.0
 TOKEN_FILE = Path("data") / "server.json"
@@ -505,7 +506,7 @@ class Run:
             scenario_folder_name(scenario),
             self.data,
         )
-        self.server = Server(install, self.data, env, self.evidence / "serve.log")
+        self.server = Server(install, self.data, env, self.evidence / SERVE_LOG)
         self.tui_started = False
         self.observed_roles: dict[str, dict[str, Any]] = {}
         self.last_screen = ""
@@ -561,7 +562,7 @@ class Run:
             raise self.fail(index, [str(exc)]) from exc
         deadline = time.monotonic() + step.timeout
         while True:
-            log = (self.evidence / "serve.log").read_text(encoding="utf-8", errors="replace")
+            log = (self.evidence / SERVE_LOG).read_text(encoding="utf-8", errors="replace")
             missing = [f"the server log lacks {t!r}" for t in step.log_contains if t not in log]
             if not missing:
                 return

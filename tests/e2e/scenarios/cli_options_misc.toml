@@ -664,6 +664,7 @@ expect = { rc = 1, stdout_contains = ["Registered 1 source(s)"], stdout_not_cont
 id = "cli-options:launch-claude"
 title = "launch claude starts without a question in a terminal and gets the MCP config only with --mcp"
 frame = 2
+host = "linux-cpu"
 covers = [
   "cli-opt:launch claude:--mcp",
   "cli-opt:launch claude:--no-prompt",
@@ -697,6 +698,7 @@ expect = { stdout_contains = ["Launching claude"], files = [{ path = "client.log
 id = "cli-options:launch-hermes"
 title = "launch hermes starts without a question in a terminal and sets up MCP only with --mcp"
 frame = 2
+host = "linux-cpu"
 covers = [
   "cli-opt:launch hermes:--mcp",
   "cli-opt:launch hermes:--no-prompt",
@@ -730,6 +732,7 @@ expect = { stdout_contains = ["Launching hermes"], stderr_contains = ["could not
 id = "cli-options:launch-opencode"
 title = "launch opencode starts without a question in a terminal and writes the MCP entry only with --mcp"
 frame = 2
+host = "linux-cpu"
 covers = [
   "cli-opt:launch opencode:--mcp",
   "cli-opt:launch opencode:--no-prompt",
@@ -763,6 +766,7 @@ expect = { stdout_contains = ["Launching opencode"], files = [{ path = "home/.co
 id = "cli-options:launch-pi"
 title = "launch pi gives the client the MCP address only with --mcp"
 frame = 2
+host = "linux-cpu"
 covers = [
   "cli-opt:launch pi:--mcp",
 ]

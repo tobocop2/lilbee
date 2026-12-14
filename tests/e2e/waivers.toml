@@ -1294,7 +1294,3 @@ ruling = "The question needs a second installed engine that runs the embedder. A
 [[waiver]]
 surface = "cli-opt:engine use:--yes"
 ruling = "The question needs a second installed engine that runs the embedder. A test host has only llama.cpp, so `engine use embed <model> llama.cpp` sets it with no question, and every other engine answers 'Engine openvino is not installed' (they need NVIDIA, Apple or Intel GPU hardware)."
-
-[[waiver]]
-surface = "cli-opt:model pull:--allow-unsupported"
-ruling = "A pull of three GGUF models whose architecture llama.cpp lacks (lumina, whisper, sdxl_vae) exits 0 without the option, so no refusal appears for the option to lift. The missing refusal is the defect of #2280."

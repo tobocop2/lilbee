@@ -609,6 +609,7 @@ expect = { rc = 1, stdout_contains = ["No running server found"] }
 id = "cli-options:engine-remove"
 title = "engine remove with --yes removes an engine build in an engines folder of its own"
 frame = 3
+host = "linux-cpu"
 covers = [
   "cli-opt:engine remove:--yes",
 ]
@@ -644,3 +645,44 @@ kind = "cli"
 argv = ["engine", "remove", "llama.cpp", "1.12032.1", "cpu", "--yes"]
 timeout = 300
 expect = { stdout_contains = ["Removed engine llama.cpp"] }
+
+[[scenario]]
+id = "cli-options:pull-unsupported"
+title = "model pull with --allow-unsupported fetches another file of the repo than a pull without it"
+frame = 3
+covers = [
+  "cli-opt:model pull:--allow-unsupported",
+]
+
+[scenario.setup]
+data = "clean"
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg-data", XDG_CONFIG_HOME = "{data}/xdg-config" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "oxide-lab/whisper-tiny-GGUF"]
+timeout = 900
+expect = { stdout_contains = ["Pulled oxide-lab/whisper-tiny-GGUF"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "model", "list"]
+json = true
+expect = { json = [{ path = "models", op = "includes", value = { name = "oxide-lab/whisper-tiny-GGUF/whisper-tiny-q4_0.gguf", source = "native" } }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "rm", "oxide-lab/whisper-tiny-GGUF/whisper-tiny-q4_0.gguf", "--yes"]
+expect = { stdout_contains = ["Removed oxide-lab/whisper-tiny-GGUF/whisper-tiny-q4_0.gguf"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "oxide-lab/whisper-tiny-GGUF", "--allow-unsupported"]
+timeout = 900
+expect = { stdout_contains = ["Pulled oxide-lab/whisper-tiny-GGUF"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "model", "list"]
+json = true
+expect = { json = [{ path = "models", op = "includes", value = { name = "oxide-lab/whisper-tiny-GGUF/whisper.cpp/whisper-tiny-q8_0.gguf", source = "native" } }] }
