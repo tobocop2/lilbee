@@ -1248,7 +1248,7 @@ class TestWikiDraftsEndpoints:
 
 class TestFrontmatterParsing:
     def test_valid_frontmatter(self):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         text = "---\ntitle: Hello\ngenerated_at: '2026-01-01'\n---\nBody"
         result = parse_frontmatter(text)
@@ -1256,17 +1256,17 @@ class TestFrontmatterParsing:
         assert result["generated_at"] == "2026-01-01"
 
     def test_no_frontmatter(self):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         assert parse_frontmatter("Just text") == {}
 
     def test_unclosed_frontmatter(self):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         assert parse_frontmatter("---\ntitle: Hello\nNo close") == {}
 
     def test_multiple_sources(self):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         text = "---\nsources: [a.txt, b.txt, c.txt]\n---\n"
         result = parse_frontmatter(text)

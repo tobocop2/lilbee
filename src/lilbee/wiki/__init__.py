@@ -1,5 +1,6 @@
 """Wiki layer: LLM-maintained synthesis pages with citation provenance."""
 
+from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.core.text import make_slug
 from lilbee.wiki.browse import (
     WikiPageContent,
@@ -32,7 +33,6 @@ from lilbee.wiki.prune import prune_wiki
 from lilbee.wiki.shared import (
     SUBDIR_TO_TYPE,
     PageTarget,
-    parse_frontmatter,
 )
 from lilbee.wiki.wipe import WipeReport, wipe_wiki
 

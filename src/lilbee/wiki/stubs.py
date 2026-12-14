@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from lilbee.app.services import get_services
+from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import cfg
 from lilbee.data.store import SourceType
 
@@ -28,7 +29,6 @@ from .generation import _corpus_chunks
 from .shared import (
     WIKI_BUILD_LOCK,
     WikiSubdir,
-    atomic_write_text,
     is_pending_marker_text,
 )
 

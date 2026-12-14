@@ -18,6 +18,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config
 from lilbee.core.file_replace import move_past_sharing_refusal
 from lilbee.core.text import make_slug
@@ -43,7 +44,6 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     PageTarget,
     WikiSubdir,
-    atomic_write_text,
 )
 from lilbee.wiki.stats import BuildStats
 

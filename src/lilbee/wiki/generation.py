@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from lilbee.app.services import get_services
+from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config, cfg
 from lilbee.data.store import SearchChunk, SourceType, Store
 from lilbee.providers.base import LLMProvider
@@ -44,7 +45,6 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     WikiLogAction,
     WikiSubdir,
-    atomic_write_text,
     remove_dead_temp_files,
 )
 from lilbee.wiki.stats import BuildStats, BuildStatsDict
