@@ -134,15 +134,25 @@ def test_a_request_that_names_no_model_gets_the_served_model(monkeypatch) -> Non
     [
         lambda p: p.chat(MESSAGES, model=B, stream=True),
         lambda p: p.chat_with_tools(MESSAGES, tools=[], model=B),
-        lambda p: p.count_chat_prompt_tokens(MESSAGES, model=B),
     ],
-    ids=["stream", "chat_with_tools", "count_chat_prompt_tokens"],
+    ids=["stream", "chat_with_tools"],
 )
 def test_every_chat_call_switches_to_the_named_model(monkeypatch, invoke) -> None:
     fleet = _Fleet(monkeypatch)
     invoke(fleet.p)
     assert fleet.reloads == [B]
     assert fleet.served() == B
+
+
+def test_a_token_count_for_another_model_is_refused_and_never_switches(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    with pytest.raises(ProviderError, match=r"serves the configured chat model \(org/repo/a"):
+        fleet.p.count_chat_prompt_tokens(MESSAGES, model=B)
+    assert fleet.reloads == []
+    assert fleet.served() == A
+    fleet.clients[A].count_chat_prompt_tokens.return_value = 7
+    assert fleet.p.count_chat_prompt_tokens(MESSAGES, model=A) == 7
+    assert fleet.p.count_chat_prompt_tokens(MESSAGES) == 7
 
 
 def test_the_qualified_spelling_of_the_served_model_does_not_reload(monkeypatch) -> None:
@@ -327,6 +337,30 @@ def test_a_request_that_finds_another_model_served_switches_back_before_it_reser
     hold.release()
     cfg.chat_model = A
     fleet._reload_role(WorkerRole.CHAT, wait=True)
+    pool = fleet.p._chat_pool(hold)
+    client = pool.pick(lambda clients: clients[0])
+    assert client is fleet.clients[B]
+    assert fleet.reloads == [B, A, B]
+
+
+def test_a_pick_that_finds_another_model_after_its_wait_switches_back(monkeypatch) -> None:
+    """A switch that lands between a pick's wait and its read never hands out the other model."""
+    fleet = _Fleet(monkeypatch)
+    fleet.p.chat(MESSAGES, model=B)
+    hold = fleet.p._hold_chat_model(B)
+    hold.release()
+    require = fleet.p._require_clients
+    waits: list[WorkerRole] = []
+
+    def _switch_lands_during_the_wait(role: WorkerRole) -> None:
+        # Another request switches to A after this pick's own switch check let go.
+        waits.append(role)
+        if len(waits) == 1:
+            cfg.chat_model = A
+            fleet._reload_role(WorkerRole.CHAT, wait=True)
+        require(role)
+
+    monkeypatch.setattr(fleet.p, "_require_clients", _switch_lands_during_the_wait)
     pool = fleet.p._chat_pool(hold)
     client = pool.pick(lambda clients: clients[0])
     assert client is fleet.clients[B]

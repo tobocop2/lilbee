@@ -543,7 +543,8 @@ chooses one.
   refuses, or that fails to load, puts the previous model back, and the caller gets
   an error that names both. A request that names no model gets the model served at
   that moment. The log line `Chat model switched from <old> to <new> in <s> s`
-  records each switch. A per-call vision model that differs from the configured one
+  records each switch. A chat token count never switches: one that names another
+  model is rejected. A per-call vision model that differs from the configured one
   is rejected, and a role with no healthy server surfaces a `ProviderError`. Fleet build is single-flight
   and the in-flight counter is atomic, because the HTTP and MCP servers route concurrently.
 - **Binary** (`binary.py`): the bundled wheel ships `llama-server`; resolution falls

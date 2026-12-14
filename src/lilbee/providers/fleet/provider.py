@@ -3376,8 +3376,8 @@ class FleetProvider:
     ) -> None:
         """Reject a per-call model that differs from the server's configured one.
 
-        A role other than chat serves its configured model; switching it is a config
-        change that respawns the server, not a per-call override. An empty/None
+        Vision serves its configured model, and a chat token count counts on the
+        served chat model; neither switches the model per call. An empty/None
         ``model`` means "use the configured one" and is always accepted.
         """
         if model and canonical_ref(model) != configured:
@@ -3748,9 +3748,10 @@ class FleetProvider:
 
         Takes the arguments :meth:`chat` takes and sends the same body. The
         conversation is not fitted to the served window first, so the count
-        covers the whole prompt the caller asked about.
+        covers the whole prompt the caller asked about. A count never switches the
+        chat model: one that names another model is refused.
         """
-        self._hold_chat_model(model).release()
+        self._require_configured_model(model, str(active_config().chat_model), WorkerRole.CHAT)
         with self._lazy_warm_scope():
             return self._render_count(messages, tools, tool_choice, options)
 

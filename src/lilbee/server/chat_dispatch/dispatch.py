@@ -27,7 +27,11 @@ from lilbee.providers.base import (
     ToolCallDelta,
 )
 from lilbee.providers.model_ref import parse_model_ref
-from lilbee.providers.roles import not_a_chat_model_message
+from lilbee.providers.roles import (
+    WorkerRole,
+    configured_model_message,
+    not_a_chat_model_message,
+)
 from lilbee.server.chat_dispatch.canonical import (
     IMAGES_DROPPED_REASON,
     CanonicalChatRequest,
@@ -430,6 +434,21 @@ def resolve_served_model(req: CanonicalChatRequest) -> str:
     """
     canonical = _resolve_canonical_model(req.model)
     _ensure_local_chat_model(canonical)
+    return canonical
+
+
+def resolve_counted_model(req: CanonicalChatRequest) -> str:
+    """Resolve *req*'s model ref for a token count, which never switches the chat model.
+
+    A local model other than the served chat model is a ``BAD_REQUEST``
+    ``ProviderError``. Returns the canonical model ref.
+    """
+    canonical = resolve_served_model(req)
+    if parse_model_ref(canonical).is_local and canonical != cfg.chat_model:
+        raise ProviderError(
+            configured_model_message(WorkerRole.CHAT, cfg.chat_model, canonical),
+            kind=ProviderErrorKind.BAD_REQUEST,
+        )
     return canonical
 
 

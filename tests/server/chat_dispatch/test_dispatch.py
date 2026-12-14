@@ -60,6 +60,7 @@ from lilbee.server.chat_dispatch.dispatch import (
     dispatch_chat,
     dispatch_chat_stream,
     preflight_chat_request,
+    resolve_counted_model,
     resolve_served_model,
 )
 
@@ -1339,6 +1340,38 @@ class TestCountRequestTokens:
     def test_an_unknown_model_is_still_rejected(self, services_with_model) -> None:
         with pytest.raises(ModelNotFoundError):
             resolve_served_model(_req(model="nope/missing"))
+
+    def test_a_count_for_another_installed_chat_model_is_refused(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        """A count never switches the chat model, so it keeps the configured-model 400."""
+        from lilbee.core.config import cfg
+        from lilbee.providers.base import ProviderError, ProviderErrorKind
+
+        monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(ModelTask.CHAT)
+        with pytest.raises(ProviderError, match=r"serves the configured chat model") as exc_info:
+            resolve_counted_model(_req())
+        assert exc_info.value.kind is ProviderErrorKind.BAD_REQUEST
+        assert "(vendor/other::Q4)" in str(exc_info.value)
+        assert "'vendor/model::Q4'" in str(exc_info.value)
+
+    def test_a_count_for_the_served_or_a_remote_model_resolves(self, services_with_model) -> None:
+        assert resolve_counted_model(_req()) == "vendor/model::Q4"
+        assert resolve_counted_model(_req(model="ollama/gemma4:26b")) == "ollama/gemma4:26b"
+
+    def test_a_count_for_an_embedding_model_says_it_is_not_a_chat_model(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        from lilbee.core.config import cfg
+        from lilbee.providers.base import ProviderError
+
+        monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(
+            ModelTask.EMBEDDING
+        )
+        with pytest.raises(ProviderError, match="is not a chat model"):
+            resolve_counted_model(_req())
 
     def test_a_backend_without_a_tokenizer_is_estimated(self, services_with_model) -> None:
         services_with_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError

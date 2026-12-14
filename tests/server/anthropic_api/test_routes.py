@@ -20,6 +20,7 @@ from lilbee.providers.base import (
     ToolCall,
     byte_token_estimate,
 )
+from lilbee.providers.roles import WorkerRole, configured_model_message
 from lilbee.server import auth as _auth_mod
 from lilbee.server.anthropic_api.routes import COUNT_ACCURACY_HEADER, anthropic_router
 from lilbee.server.chat_dispatch.canonical import (
@@ -1348,6 +1349,25 @@ class TestModelNamedByPath:
         provider = get_services().provider
         assert resp.status_code == 200
         assert provider.chat.call_args.kwargs["model"] == str(other)
+
+    async def test_a_count_for_another_chat_model_is_400_and_never_reaches_the_provider(
+        self, loose_model, _auth_token
+    ):
+        """A count measures the model in use; it never loads the model it names."""
+        gguf, other = loose_model
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(COUNT_PATH, json=_count_body(model=str(other)), headers=_h())
+        assert resp.status_code == 400
+        assert resp.json()["error"]["type"] == "invalid_request_error"
+        assert resp.json()["error"]["message"] == configured_model_message(
+            WorkerRole.CHAT, str(gguf), str(other)
+        )
+        get_services().provider.count_chat_prompt_tokens.assert_not_called()
+
+    async def test_a_count_for_the_served_model_is_counted(self, loose_model, _auth_token):
+        gguf, _ = loose_model
+        get_services().provider.count_chat_prompt_tokens.return_value = 9
+        assert await _count(_count_body(model=str(gguf))) == 9
 
     async def test_a_missing_file_is_404(self, loose_model, _auth_token):
         gguf, _ = loose_model
