@@ -363,7 +363,10 @@ def main(argv: list[str]) -> None:
     if (mpl_file := options.get("--mpl")) is not None:
         mpl_file.write_text("".join(f"{p}\n" for p in sorted(mpl)), encoding="utf-8", newline="\n")
     if (index_file := options.get("--index")) is not None:
-        heading = "Third-party distributions bundled in this executable, one folder each:\n"
+        heading = (
+            "Third-party notices of the build environment of this executable, one folder each."
+            " The executable holds some of these distributions, not all:\n"
+        )
         index_file.write_text(
             heading + "".join(f"{p}\n" for p in sorted(collected)), encoding="utf-8", newline="\n"
         )

@@ -368,7 +368,8 @@ def test_writes_an_index_of_the_collected_packages(
     assert _run(site, tmp_path, index=index).returncode == 0
     lines = index.read_text(encoding="utf-8").splitlines()
     assert lines[1:] == ["alpha-1.0", "zeta-1.0"]
-    assert "bundled in this executable" in lines[0]
+    assert "build environment" in lines[0]
+    assert "bundled" not in lines[0]
 
 
 def test_reads_the_mozilla_classifier_as_mpl(site: pathlib.Path, tmp_path: pathlib.Path) -> None:

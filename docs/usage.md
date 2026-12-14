@@ -1257,7 +1257,7 @@ lilbee --data-dir ~/kb status          # use an explicit data dir
 ### Third-party notices
 
 ```bash
-lilbee licenses                        # print the licence text of each bundled dependency
+lilbee licenses                        # print the third-party notices of this executable
 ```
 
 The executable bundles its dependencies, so a copy that you redistribute must carry their notices. The command prints them from inside the executable. In a pip install, the command says that each dependency keeps its own licence text in its dist-info folder.

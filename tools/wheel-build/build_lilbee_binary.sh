@@ -108,8 +108,9 @@ CHILD_MODULE_FLAGS=(
     --include-module=lilbee.providers.fleet.engine_reaper
 )
 
-# Third-party notices. The executable carries the licence text of each distribution that it
-# bundles, in lilbee/third_party, and `lilbee licenses` prints them. The collector reads the
+# Third-party notices. The executable carries the licence text of each distribution of the build
+# environment, which includes each distribution that it bundles, in lilbee/third_party, and
+# `lilbee licenses` prints them. The collector reads the
 # dist-info folders of the build environment, not of the lock: Nuitka bundles each installed package
 # that the program imports, also through an optional import of a dependency, so the lock does not
 # name what the executable holds and the environment does. The build tool Nuitka is not bundled.
