@@ -62,6 +62,7 @@ from lilbee.runtime.progress import (
     WikiPhaseEvent,
     noop_callback,
 )
+from lilbee.wiki.lazy import NoValidCitationError
 from lilbee.wiki.lint import IssueSeverity, IssueType, LintIssue, LintReport
 from lilbee.wiki.stats import BuildStats
 from tests._cli_text import plain_cli_text
@@ -7606,6 +7607,76 @@ class TestWikiIndexAndGenerate:
             result = runner.invoke(app, ["wiki", "generate", "ford"])
         assert result.exit_code == 1
         assert "sources are gone" in result.output
+
+    def _index_greywick(self, mock_svc, *, sources_indexed: bool) -> None:
+        from lilbee.data.store import SearchChunk
+        from lilbee.providers.base import ChatResult, FinishReason
+        from lilbee.wiki.entity_extractor import EntityKind
+        from lilbee.wiki.stubs import WikiStub, save_stub_index
+
+        cfg.wiki = True
+        save_stub_index(
+            {
+                "greywick": WikiStub(
+                    slug="greywick",
+                    label="Greywick",
+                    kind=EntityKind.ENTITY,
+                    type_hint="PLACE",
+                    source_mentions=(("a.md", 1),),
+                    chunk_refs=(("a.md", 0),),
+                )
+            }
+        )
+        chunk = SearchChunk(
+            source="a.md",
+            content_type="text",
+            chunk_type="raw",
+            page_start=0,
+            page_end=0,
+            line_start=0,
+            line_end=0,
+            chunk="Greywick is a pier.",
+            chunk_index=0,
+            vector=[0.1] * cfg.embedding_dim,
+        )
+        store = mock_svc.store
+        store.source_paths.side_effect = lambda ids: {i: i for i in ids}
+        store.get_chunks_by_source.side_effect = lambda name, source_type: (
+            [chunk] if sources_indexed and name == "a.md" else []
+        )
+        mock_svc.provider.get_capabilities.return_value = []
+        mock_svc.provider.chat.return_value = ChatResult(
+            text="# Greywick\n\nGreywick is a pier on the coast.\n",
+            tool_calls=(),
+            finish_reason=FinishReason.STOP,
+        )
+
+    def test_generate_with_no_valid_citation_does_not_blame_the_index(self, mock_svc, isolated_env):
+        self._index_greywick(mock_svc, sources_indexed=True)
+        result = runner.invoke(app, ["wiki", "generate", "greywick"])
+        output = " ".join(result.output.split())
+        assert result.exit_code == 1
+        assert str(NoValidCitationError("greywick")) in output
+        assert "wiki index" not in output
+        assert "sources are gone" not in output
+
+    def test_generate_with_no_valid_citation_reports_json_error(self, mock_svc, isolated_env):
+        self._index_greywick(mock_svc, sources_indexed=True)
+        result = runner.invoke(app, ["--json", "wiki", "generate", "greywick"])
+        assert result.exit_code == 1
+        error = json.loads(result.output)["error"]
+        assert error == str(NoValidCitationError("greywick"))
+        assert "wiki index" not in error
+
+    def test_generate_with_the_sources_gone_keeps_its_message(self, mock_svc, isolated_env):
+        self._index_greywick(mock_svc, sources_indexed=False)
+        result = runner.invoke(app, ["wiki", "generate", "greywick"])
+        assert result.exit_code == 1
+        assert " ".join(result.output.split()) == (
+            "Nothing left in the index for greywick; its sources are gone. "
+            "Run `lilbee wiki index` to refresh."
+        )
+        mock_svc.provider.chat.assert_not_called()
 
     def test_generate_json_output_carries_the_read_slug(self, mock_svc, isolated_env):
         """`wiki read` addresses pages by section, so the JSON slug must be
