@@ -276,6 +276,51 @@ def test_a_settings_write_before_the_trial_starts_refuses_the_switch(
     assert _OTHER_CHAT_REF not in planned.models
 
 
+def test_a_settings_write_between_the_load_and_the_adopt_refuses_the_switch(
+    engine_fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    provider, _swaps = engine_fleet
+    _install(monkeypatch, tmp_path, _WRITTEN_REF)
+    settings = _Settings(provider, monkeypatch, tmp_path)
+
+    def _write_lands_first(ref: str, still_wanted: Callable[[], bool]) -> bool:
+        settings.write(_WRITTEN_REF)
+        return adopt_chat_model(ref, still_wanted)
+
+    monkeypatch.setattr(provider, "_adopt_chat_model", _write_lands_first)
+
+    with pytest.raises(ProviderError, match=_REPLACED) as excinfo:
+        provider.chat(_QUESTION, model=_OTHER_CHAT_REF)
+
+    assert excinfo.value.kind is ProviderErrorKind.STARTING
+    assert settings.errors == []
+    assert _settled(provider) == ([_WRITTEN_REF], _WRITTEN_REF)
+    assert persistent_settings.load(tmp_path)["chat_model"] == _WRITTEN_REF
+
+
+def test_an_adopt_leaves_a_trial_that_started_after_its_own(
+    engine_fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    provider, _swaps = engine_fleet
+    _Settings(provider, monkeypatch, tmp_path)
+    later = _ChatTrial(_OTHER_CHAT_REF)
+
+    def _another_trial_follows(ref: str, still_wanted: Callable[[], bool]) -> bool:
+        adopted = adopt_chat_model(ref, still_wanted)
+        with provider._lock:
+            provider._chat_trial = later
+        return adopted
+
+    monkeypatch.setattr(provider, "_adopt_chat_model", _another_trial_follows)
+
+    assert provider.chat(_QUESTION, model=_OTHER_CHAT_REF).text == "the answer"
+
+    with provider._lock:
+        assert provider._chat_trial is later
+        provider._chat_trial = None
+    assert _settled(provider) == ([_OTHER_CHAT_REF], _OTHER_CHAT_REF)
+
+
 def test_a_refused_model_leaves_the_configured_model_served(
     engine_fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

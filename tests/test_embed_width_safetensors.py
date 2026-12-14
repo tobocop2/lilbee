@@ -219,6 +219,7 @@ def test_get_services_pins_the_width_before_the_store_is_built(
         config_refresh=None,
         held_writes=None,
         followed_keys=None,
+        adopt_chat_model=None,
     ):
         seen.append(config.embedding_dim)
         return make_mock_services()

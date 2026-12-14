@@ -1386,6 +1386,8 @@ def _default_provider_mock():
     provider.served_chat_slots.return_value = None
     provider.served_chat_ctx_steps.return_value = ()
     provider.chat_prefill_progress.return_value = None
+    # A chat model write adds this answer to its warnings (a list of str); default to no notice.
+    provider.chat_write_refusal.return_value = None
     # The chunker bounds its budget to the embed cap; None keeps the configured budget.
     provider.embed_token_cap.return_value = None
     # Four characters to a token, as the chunker assumed before it counted tokens; the
