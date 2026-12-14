@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 
-from lilbee.providers.base import FinishReason
+from lilbee.providers.base import ChatResult, FinishReason
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
@@ -96,6 +96,14 @@ def test_the_client_ends_a_looping_stream_and_keeps_the_text_before_the_run() ->
     result = _client(pieces).chat_abortable(MESSAGES, repeat_guard=_guard())
     assert result.finish_reason is FinishReason.STOP
     assert result.text == "| a | b |\n" + (ROW + "\n") * 7
+
+
+def test_a_cut_looping_stream_returns_no_tool_calls() -> None:
+    pieces = ["| a | b |\n"] + [ROW + "\n"] * 30
+    result = _client(pieces).chat_abortable(MESSAGES, repeat_guard=_guard())
+    assert result == ChatResult(
+        text="| a | b |\n" + (ROW + "\n") * 7, tool_calls=(), finish_reason=FinishReason.STOP
+    )
 
 
 def test_the_client_without_a_guard_keeps_the_whole_looping_stream() -> None:

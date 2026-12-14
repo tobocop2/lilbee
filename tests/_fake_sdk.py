@@ -161,10 +161,15 @@ _make_efforts()
 class Usage:
     """Mirrors ``liter_llm.Usage``."""
 
-    def __init__(self, prompt_tokens: int, completion_tokens: int) -> None:
+    def __init__(
+        self, prompt_tokens: int, completion_tokens: int, reasoning_tokens: int | None = None
+    ) -> None:
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.total_tokens = prompt_tokens + completion_tokens
+        self.completion_tokens_details = (
+            None if reasoning_tokens is None else _ns(reasoning_tokens=reasoning_tokens)
+        )
 
 
 def catalog_model(provider: str, model: str, mode: str | None = "chat") -> Any:

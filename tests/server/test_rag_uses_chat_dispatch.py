@@ -205,17 +205,6 @@ class TestChatStreamRouteUsesDispatch:
 class TestRagHandlerHelpers:
     """Exercise the helper module functions to lock down behavior."""
 
-    def test_text_from_event_returns_text_for_text_delta(self) -> None:
-        from lilbee.server.handlers.rag import _text_from_event
-
-        event = ContentBlockDelta(index=0, delta=TextDelta(text="hi"))
-        assert _text_from_event(event) == "hi"
-
-    def test_text_from_event_returns_empty_for_other_events(self) -> None:
-        from lilbee.server.handlers.rag import _text_from_event
-
-        assert _text_from_event(MessageStart(id="m", model="x")) == ""
-
     def test_split_system_extracts_leading_system(self) -> None:
         from lilbee.server.handlers.rag import _split_system
 
@@ -234,19 +223,6 @@ class TestRagHandlerHelpers:
         system, rest = _split_system([{"role": "user", "content": "u"}])
         assert system is None
         assert rest == [{"role": "user", "content": "u"}]
-
-    def test_join_text_blocks_skips_non_text(self) -> None:
-        from lilbee.server.chat_dispatch.canonical import ToolUseBlock
-        from lilbee.server.handlers.rag import _join_text_blocks
-
-        out = _join_text_blocks(
-            [
-                TextBlock(text="a"),
-                ToolUseBlock(id="1", name="t", input={}),
-                TextBlock(text="b"),
-            ]
-        )
-        assert out == "ab"
 
     def test_canonical_role_accepts_known_roles(self) -> None:
         from lilbee.server.handlers.rag import _canonical_role

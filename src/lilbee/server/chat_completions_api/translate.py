@@ -9,7 +9,6 @@ from collections.abc import AsyncIterator
 from typing import Literal, assert_never
 
 from lilbee.core.config.enums import ReasoningMode
-from lilbee.retrieval.reasoning import StreamToken, TagParser, split_reasoning
 from lilbee.server.chat_completions_api.models import (
     CompletionsImageContent,
     CompletionsMessage,
@@ -51,10 +50,14 @@ from lilbee.server.chat_dispatch.canonical import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     ToolResultBlock,
     ToolUseBlock,
     ToolUseDelta,
     image_block,
+    text_of,
+    thinking_parts_of,
 )
 from lilbee.server.chat_dispatch.tool_args import parse_tool_arguments
 
@@ -138,22 +141,20 @@ def canonical_to_completions_response(
     resp: CanonicalResponse, *, response_id: str, mode: ReasoningMode = ReasoningMode.SEPARATE
 ) -> CompletionsResponse:
     """Translate a canonical chat response to the OpenAI ``chat.completion`` model."""
-    text_parts = [b.text for b in resp.content if isinstance(b, TextBlock)]
     tool_calls = [_response_tool_call(b) for b in resp.content if isinstance(b, ToolUseBlock)]
-    # lilbee carries a reasoning model's thinking inline as <think>...</think>; the
-    # OpenAI surface reports it in its own field so agents render a clean answer.
-    # INLINE streams the thinking as ordinary content for clients that never
-    # render reasoning_content -- with the tag markers stripped, because a
-    # client that ignores reasoning_content renders raw <think> text literally.
-    # OFF keeps the split, because a template that ignores enable_thinking
-    # still thinks.
+    # The OpenAI surface reports a reasoning model's thinking in its own field so
+    # agents render a clean answer. INLINE reports the thinking as ordinary content
+    # for clients that never render reasoning_content. OFF keeps the split, because
+    # a template that ignores enable_thinking still thinks.
+    thinking = thinking_parts_of(resp.content)
+    answer = text_of(resp.content)
     if mode is ReasoningMode.INLINE:
-        reasoning, answer = split_reasoning("".join(text_parts))
-        if reasoning:
-            answer = f"{reasoning}\n\n{answer}" if answer else reasoning
+        if thinking:
+            joined = "".join(thinking)
+            answer = f"{joined}\n\n{answer}" if answer else joined
         reasoning = ""
     else:
-        reasoning, answer = split_reasoning("".join(text_parts))
+        reasoning = "".join(thinking)
     content: str | None = answer if answer or not tool_calls else None
 
     total = resp.usage.input_tokens + resp.usage.output_tokens
@@ -188,14 +189,9 @@ class _StreamMapper:
         self._role_emitted = False
         self._tool_index_for_block: dict[int, int] = {}
         self._next_tool_index = 0
-        # INLINE routes thinking into content instead of reasoning_content, with
-        # the <think> markers stripped: a client that ignores reasoning_content
-        # renders raw tags literally, which is exactly what INLINE exists to
-        # avoid. The same stateful parse handles a tag split across deltas.
+        # INLINE routes thinking into content instead of reasoning_content, for a
+        # client that ignores reasoning_content.
         self._inline = mode is ReasoningMode.INLINE
-        # Splits lilbee's inline <think> text into its own delta field. Stateful
-        # because a tag can arrive split across deltas.
-        self._reasoning = TagParser(show=True)
 
     def block_start(self, event: ContentBlockStart) -> CompletionsStreamDelta | None:
         # The first delta must carry role:assistant for OpenAI-SDK accumulation,
@@ -204,7 +200,7 @@ class _StreamMapper:
         if not self._role_emitted:
             self._role_emitted = True
             role = "assistant"
-        if isinstance(event.block, TextBlock):
+        if isinstance(event.block, TextBlock | ThinkingBlock):
             return CompletionsStreamDelta(role=role) if role is not None else None
         if isinstance(event.block, ToolUseBlock):
             tool_index = self._next_tool_index
@@ -216,9 +212,16 @@ class _StreamMapper:
             )
         return None
 
+    def _text_delta(self, delta: TextDelta | ThinkingDelta) -> CompletionsStreamDelta | None:
+        if not delta.text:
+            return None
+        if isinstance(delta, ThinkingDelta) and not self._inline:
+            return CompletionsStreamDelta(reasoning_content=delta.text)
+        return CompletionsStreamDelta(content=delta.text)
+
     def block_delta(self, event: ContentBlockDelta) -> CompletionsStreamDelta | None:
-        if isinstance(event.delta, TextDelta):
-            return self._text_delta(self._reasoning.feed(event.delta.text))
+        if isinstance(event.delta, TextDelta | ThinkingDelta):
+            return self._text_delta(event.delta)
         if isinstance(event.delta, ToolUseDelta):
             # A delta for a block we never saw start is a provider quirk, not a
             # server fault; a bare subscript turned it into a KeyError that
@@ -230,26 +233,6 @@ class _StreamMapper:
                 tool_calls=[_tool_call_args(tool_index, event.delta.partial_json)],
             )
         return None
-
-    def block_stop(self) -> CompletionsStreamDelta | None:
-        """Emit whatever the reasoning splitter still holds (a partial or unclosed tag)."""
-        remaining = self._reasoning.flush()
-        return self._text_delta([remaining] if remaining else [])
-
-    def _text_delta(self, tokens: list[StreamToken]) -> CompletionsStreamDelta | None:
-        """One delta carrying the parsed text: split fields, or tag-free content."""
-        if self._inline:
-            # Arrival order preserved; the parser already dropped the markers.
-            text = "".join(t.content for t in tokens)
-            return CompletionsStreamDelta(content=text) if text else None
-        reasoning = "".join(t.content for t in tokens if t.is_reasoning)
-        answer = "".join(t.content for t in tokens if not t.is_reasoning)
-        if not reasoning and not answer:
-            return None
-        return CompletionsStreamDelta(
-            content=answer or None,
-            reasoning_content=reasoning or None,
-        )
 
 
 def _tool_call_open(index: int, call_id: str, name: str) -> CompletionsStreamToolCall:
@@ -318,10 +301,6 @@ def _chunks_for_event(
         return _maybe_chunk(model, response_id, mapper.block_start(event), created=created)
     if isinstance(event, ContentBlockDelta):
         return _maybe_chunk(model, response_id, mapper.block_delta(event), created=created)
-    if isinstance(event, ContentBlockStop):
-        # Closing a text block flushes any text the reasoning splitter still
-        # buffers (an unclosed <think>, or a tag that never completed).
-        return _maybe_chunk(model, response_id, mapper.block_stop(), created=created)
     if isinstance(event, MessageDelta):
         return _message_delta_chunks(
             event,
@@ -330,10 +309,10 @@ def _chunks_for_event(
             include_usage=include_usage,
             created=created,
         )
-    if isinstance(event, MessageStart | MessageStop):
+    if isinstance(event, MessageStart | MessageStop | ContentBlockStop):
         # OpenAI's wire format has no equivalent: MessageStart carries metadata
-        # already encoded in the chunk header, and MessageStop is replaced by the
-        # final chunk's finish_reason.
+        # already encoded in the chunk header, MessageStop is replaced by the
+        # final chunk's finish_reason, and a block stop has nothing left to flush.
         return []
     # Unreachable: the branches above exhaust CanonicalStreamEvent. This makes a new
     # event type a type error rather than a silently dropped frame.
