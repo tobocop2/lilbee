@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -158,14 +159,39 @@ def _picker_rows(ref: str) -> list[tuple[str, bool]]:
     return [(name, selectable) for name, selectable in json.loads(done.stdout)]
 
 
-def picker_engines(ref: str) -> list[str]:
-    """The engines the engine picker lists for `ref` on this host, in row order after auto."""
-    return [name for name, _ in _picker_rows(ref)]
-
-
-def selectable_engines(ref: str) -> list[str]:
+def _stops(rows: list[tuple[str, bool]]) -> list[str]:
     """The engines the picker cursor stops on, in row order; a disabled row is skipped."""
-    return [name for name, selectable in _picker_rows(ref) if selectable]
+    return [name for name, selectable in rows if selectable]
+
+
+def _lets_pick(engine: str, rows: list[tuple[str, bool]]) -> bool:
+    """True when a picker with `rows` lets a user pick `engine`.
+
+    A host with no pack of the engine lists its row, and the cursor does not stop on it.
+    """
+    return len(rows) < 2 or engine in _stops(rows)
+
+
+def host_picks_chat_engine(scenario: Scenario) -> bool:
+    """True when the engine picker of this host lets a user pick the chat engine of the cell."""
+    rows = _picker_rows(_models(scenario)["chat"])
+    return _lets_pick(scenario.engines["chat"], rows)
+
+
+def host_cells(scenarios: Iterable[Scenario]) -> Iterator[Scenario]:
+    """The cells whose chat engine the picker of this host lets a user pick, in matrix order.
+
+    Each chat model is read from the picker once, however many cells share it.
+    """
+    read: dict[str, list[tuple[str, bool]]] = {}
+    for scenario in scenarios:
+        if not scenario.recipe:
+            continue
+        ref = _models(scenario)["chat"]
+        if ref not in read:
+            read[ref] = _picker_rows(ref)
+        if _lets_pick(scenario.engines["chat"], read[ref]):
+            yield scenario
 
 
 def _models(scenario: Scenario) -> dict[str, str]:
@@ -280,24 +306,26 @@ def _pick_chat(scenario: Scenario) -> list[Step]:
     """
     ref, engine = _models(scenario)["chat"], scenario.engines["chat"]
     search = scenario.models["chat"].rsplit("/", maxsplit=1)[-1]
-    rows = picker_engines(ref)
     steps = [
         _start(),
         _keys(*MODEL_BAR_KEYS),
         _keys(SEARCH_KEY, f"literal:{search}"),
         _keys("Enter"),
     ]
-    if len(rows) >= 2:
-        stops = selectable_engines(ref)
-        if engine not in stops:
+    rows = _picker_rows(ref)
+    opens = len(rows) >= 2
+    if opens:
+        stops = _stops(rows)
+        if not _lets_pick(engine, rows):
             raise ScenarioError(
-                f"{scenario.id}: the engine picker for {ref} lists {rows} and stops on {stops}"
+                f"{scenario.id}: the engine picker for {ref} lists {[name for name, _ in rows]} "
+                f"and stops on {stops}"
             )
         downs = ("Down",) * (1 + stops.index(engine))
         steps.append(_keys(*downs, "Enter"))
     steps.append(_roles_step(scenario, ("chat",)))
     steps.append(_quit())
-    if len(rows) < 2:
+    if not opens:
         steps.append(_use_engine(scenario, "chat"))
     return steps
 

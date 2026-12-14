@@ -30,10 +30,14 @@ def _ref(engine: str, repo: str) -> str:
     return repo + QUALIFIERS.get(engine, "")
 
 
-def _picker_rows(scenario: Scenario) -> list[str]:
-    """The engine names the picker lists for the chat model, from the product's own listing."""
+def _picker_rows(scenario: Scenario) -> tuple[list[str], list[str]]:
+    """The engine rows the picker lists for the chat model, and the rows its cursor stops on.
+
+    The product's own listing is the source. The cursor skips a row that is not selectable.
+    """
     ref = _ref(scenario.engines["chat"], scenario.models["chat"])
-    return [o.name for o in engine_service.engine_options(ref) if o.name != "auto"]
+    options = [o for o in engine_service.engine_options(ref) if o.name != "auto"]
+    return [o.name for o in options], [o.name for o in options if o.selectable]
 
 
 def fake_install(folder: Path, scenario: Scenario | None = None, **extra: Any) -> Install:
@@ -41,13 +45,15 @@ def fake_install(folder: Path, scenario: Scenario | None = None, **extra: Any) -
 
     `extra` adds keys to the sidecar; `ignore_choices` makes the fake ignore engine choices.
     """
+    listed, stops = _picker_rows(scenario) if scenario else ([], [])
     sidecar = {
         "gpus": CARDS.get(scenario.device or "", []) if scenario else [],
         "models": [_ref(scenario.engines[r], m) for r, m in scenario.models.items()]
         if scenario
         else [],
         "keywords": KEYWORDS,
-        "picker_order": _picker_rows(scenario) if scenario else [],
+        "picker_rows": listed,
+        "picker_order": stops,
         **extra,
     }
     sidecar_file = folder / "sidecar.json"

@@ -230,7 +230,7 @@ class Screen:
             self.say("Pick a chat model")
         elif self.mode == "search":
             self.search, self.downs = line.removeprefix("/"), 0
-            if len(sidecar()["picker_order"]) < 2:
+            if len(sidecar()["picker_rows"]) < 2:
                 self.pick_model()
             else:
                 self.mode = "engine"

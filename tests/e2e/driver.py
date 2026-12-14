@@ -554,7 +554,9 @@ class Run:
         self.evidence = evidence
         self.evidence.mkdir(parents=True, exist_ok=True)
         if data is None:
-            data = Path(tempfile.mkdtemp(prefix="lilbee-e2e-"))
+            # Resolved: a child process reads its cwd resolved, and macOS keeps its temp root
+            # behind a symlink, so an unresolved folder would differ from the cwd of a command.
+            data = Path(tempfile.mkdtemp(prefix="lilbee-e2e-")).resolve()
             apply_setup(setup, data, fixtures, corpus)
         self.data = data
         # {data} in an env value is the data folder, so a scenario can move a folder that a
