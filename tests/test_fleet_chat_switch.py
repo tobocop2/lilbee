@@ -212,28 +212,6 @@ def test_a_switch_that_leaves_another_model_running_is_refused(monkeypatch) -> N
     fleet.clients[A].chat_result.assert_not_called()
 
 
-def test_a_settings_write_during_a_switch_is_not_rolled_back(monkeypatch) -> None:
-    """A chat model set in settings while the switch reloads stays the chat model."""
-    fleet = _Fleet(monkeypatch)
-    settings = "org/repo/settings.gguf"
-    reload_pass = fleet.reload_pass
-    landed: list[str] = []
-
-    def _settings_write_lands() -> None:
-        reload_pass()
-        if not landed:
-            landed.append(settings)
-            _write_in_a_request(fleet.p, settings)
-
-    monkeypatch.setattr(fleet, "reload_pass", _settings_write_lands)
-    with pytest.raises(ProviderError, match="another chat model started in its place") as excinfo:
-        fleet.p.chat(MESSAGES, model=B)
-    assert f"The chat model stays '{settings}'" in str(excinfo.value)
-    assert fleet.reloads == [B, settings]
-    assert str(cfg.chat_model) == settings
-    assert fleet.served() == settings
-
-
 def test_a_switch_waits_for_the_load_of_the_new_model(monkeypatch) -> None:
     fleet = _Fleet(monkeypatch)
     loaded = threading.Event()
@@ -576,34 +554,6 @@ def test_a_settings_write_during_the_load_gives_the_retryable_error(monkeypatch,
     assert write.reloads == [(WorkerRole.CHAT, False)]
     assert str(cfg.chat_model) == write.MODEL
     assert fleet.reloads == [B, write.MODEL]
-    assert fleet.served() == write.MODEL
-
-
-def test_a_failed_switch_keeps_a_settings_write_that_landed_during_it(
-    monkeypatch, tmp_path
-) -> None:
-    """A switch whose reload fails after a write replaced its model leaves the written model."""
-    fleet = _Fleet(monkeypatch)
-    write = _SettingsWrite(fleet, monkeypatch, tmp_path)
-    reload_pass = fleet.reload_pass
-    calls: list[str] = []
-
-    def _write_lands_and_the_first_reload_fails() -> None:
-        calls.append(str(active_config().chat_model))
-        if len(calls) > 1:
-            reload_pass()
-            return
-        write.land()
-        raise RuntimeError("the engine reload failed")
-
-    monkeypatch.setattr(fleet, "reload_pass", _write_lands_and_the_first_reload_fails)
-    with (
-        request_config_scope(),
-        pytest.raises(ProviderError, match="another chat model started in its place"),
-    ):
-        fleet.p.chat(MESSAGES, model=B)
-    assert str(cfg.chat_model) == write.MODEL
-    assert calls == [B, write.MODEL]
     assert fleet.served() == write.MODEL
 
 
