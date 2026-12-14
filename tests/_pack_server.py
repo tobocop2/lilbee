@@ -2,14 +2,14 @@
 
 It is an oracle apart from the code under test: it knows the pack bytes, so what it sent in one
 attempt is the number of bytes the attempt fetched. ``budget`` is the total number of body bytes
-the server still sends; after that every connection is reset in the middle of its body.
+the server still sends; after that every connection ends in the middle of its body.
+The end is a clean close, so the client reads every byte sent before it sees the short body.
 """
 
 from __future__ import annotations
 
 import http.server
 import socket
-import struct
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -81,11 +81,8 @@ class PackServer:
                     self.wfile.flush()
                     at += grant
                     if grant < len(piece):
-                        self.connection.setsockopt(
-                            socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
-                        )
                         self.close_connection = True
-                        self.connection.close()
+                        self.connection.shutdown(socket.SHUT_WR)
                         return
                     if owner.pace and owner.stop.wait(owner.pace):
                         return
