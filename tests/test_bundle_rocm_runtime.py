@@ -36,7 +36,10 @@ _BUILT_MARK = "built without solver"
 _CALLS_MARK = "calls rocsolver"
 _STUB_BUILD = f"""#!/usr/bin/env bash
 echo "$@" >> "${{HIPBLAS_BUILD_LOG}}"
-[ -z "${{HIPBLAS_BUILD_FAILS:-}}" ] || {{ echo "hipBLAS build failed" >&2; exit "${{HIPBLAS_BUILD_FAILS}}"; }}
+if [ -n "${{HIPBLAS_BUILD_FAILS:-}}" ]; then
+  echo "hipBLAS build failed" >&2
+  exit "${{HIPBLAS_BUILD_FAILS}}"
+fi
 mkdir -p "$2"
 echo "elf: $1 {_BUILT_MARK}" > "$2/$1"
 [ -z "${{HIPBLAS_BUILD_CALLS_SOLVER:-}}" ] || echo "{_CALLS_MARK}" >> "$2/$1"
@@ -354,7 +357,7 @@ def test_fails_when_hipblas_cannot_be_built(bin_dir, rocm_tree, tmp_path):
 def test_a_hipblas_folder_that_cannot_be_removed_keeps_the_exit_code_of_a_pass(
     bin_dir, rocm_tree, tmp_path
 ):
-    """The scratch folder is removed in an EXIT trap; a failed delete is a warning, not a failed build."""
+    """The EXIT trap removes the scratch folder; a failed delete warns and does not fail."""
     result = _run(bin_dir, rocm_tree, tmp_path, rm_fails=True)
     assert result.returncode == 0, result.stderr
     assert "could not remove" in result.stderr

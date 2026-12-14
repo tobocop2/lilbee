@@ -283,7 +283,7 @@ function Install-LilbeeFile {
         if (Test-Path -LiteralPath $Dest) { Move-Item -LiteralPath $Dest -Destination "$Dest.old" -Force }
         Move-Item -LiteralPath $partial -Destination $Dest -Force
     } finally {
-        if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
+        if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue }
     }
     Write-Say "installed $Dest ($Asset). The SHA-256 matches SHA256SUMS."
 }

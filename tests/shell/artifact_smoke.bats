@@ -2,6 +2,7 @@
 # tools/qa/artifact_smoke.sh against a stubbed lilbee entrypoint.
 
 setup() {
+  load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   SCRIPT="${REPO_ROOT}/tools/qa/artifact_smoke.sh"
   FIXTURE="${BATS_TEST_TMPDIR}/fx"
@@ -471,6 +472,14 @@ probes_of() {  # host
   TMPDIR="${FIXTURE}/tmp" SMOKE_FAIL_LEG=ask run smoke
   [ "$status" -eq 1 ]
   [[ "$output" == *"FAIL: ask exited 3"* ]]
+  [ -n "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
+@test "a recursive delete that fails keeps the exit code of a pass and leaves the folder" {
+  mkdir -p "${FIXTURE}/tmp"
+  stub_failing_rm "${FIXTURE}/failrm"
+  PATH="${FIXTURE}/failrm:${PATH}" TMPDIR="${FIXTURE}/tmp" run smoke
+  [ "$status" -eq 0 ]
   [ -n "$(ls -A "${FIXTURE}/tmp")" ]
 }
 
