@@ -234,6 +234,6 @@ def test_a_key_binding_is_driven_by_its_own_key_and_no_other() -> None:
     steps = [{"kind": "tui", "keys": ["Enter", "C-x"], "expect": SEES_TEXT}]
     with pytest.raises(ScenarioError, match="but no step drives it"):
         _tui_scenario(TUI_COVERS["key"], steps)
-    for sent, bound in (("PPage", "pageup"), ("Escape", "escape"), ("literal:?", "question_mark")):
+    for sent, bound in (("PageUp", "pageup"), ("Escape", "escape"), ("literal:?", "question_mark")):
         steps = [{"kind": "tui", "keys": [sent], "expect": SEES_TEXT}]
         assert _tui_scenario(f"tui-key:S:{bound}:act", steps)

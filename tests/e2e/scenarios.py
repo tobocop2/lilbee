@@ -12,9 +12,12 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import typer.main
+from textual import events
+from textual._xterm_parser import XTermParser
 from typer.core import TyperGroup
 
 from tests.e2e.inventory import Kind, surface_id
+from tests.e2e.terminal import LITERAL_PREFIX, StepFailure, key_bytes
 
 HERE = Path(__file__).parent
 SCENARIO_DIR = HERE / "scenarios"
@@ -62,27 +65,7 @@ FRAMES = range(1, 11)
 ROOT_OWNER = "lilbee"
 # The name that Typer gives the source of an option that the command line set.
 COMMAND_LINE_SOURCE = "COMMANDLINE"
-LITERAL_KEY = "literal:"
 TUI_KINDS = frozenset({Kind.TUI_SCREEN, Kind.TUI_SLASH, Kind.TUI_KEY})
-# The names that Textual gives a key, and the name that tmux gives the same key.
-TMUX_KEY_NAMES = {
-    "pageup": "ppage",
-    "pagedown": "npage",
-    "backspace": "bspace",
-    "delete": "dc",
-    "insert": "ic",
-    "s-tab": "btab",
-    "question_mark": "?",
-    "slash": "/",
-    "colon": ":",
-    "full_stop": ".",
-    "comma": ",",
-    "plus": "+",
-    "minus": "-",
-    "equals_sign": "=",
-    "left_square_bracket": "[",
-    "right_square_bracket": "]",
-}
 
 
 class ScenarioError(ValueError):
@@ -328,6 +311,11 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
     expect = raw.get("expect", {})
     _reject_unknown(expect, TUI_EXPECT_KEYS, f"{where}.expect")
     keys = _strings(raw.get("keys", []), f"{where}.keys")
+    for key in keys:
+        try:
+            key_bytes(key)
+        except StepFailure as exc:
+            raise ScenarioError(f"{where}.keys: {exc}") from exc
     wait_for = str(raw.get("wait_for", ""))
     if not keys and not wait_for:
         raise ScenarioError(f"{where}: a tui step needs keys or wait_for")
@@ -483,21 +471,23 @@ def _gives_option(argv: tuple[str, ...], owner: str, flag: str) -> bool:
     return flag in given_options(argv).get(owner, frozenset())
 
 
-def _tmux_key(binding_key: str) -> str:
-    """The text a step sends for a key binding of the TUI, lower case, without `literal:`."""
-    key = binding_key.lower()
-    for prefix, tmux in (("ctrl+", "c-"), ("shift+", "s-"), ("alt+", "m-"), ("meta+", "m-")):
-        key = key.replace(prefix, tmux)
-    return TMUX_KEY_NAMES.get(key, key)
+@cache
+def _decoded_names(key: str) -> frozenset[str]:
+    """The names that Textual's own decoder gives the key event that the bytes of `key` make."""
+    parser = XTermParser()
+    text = key_bytes(key).decode("utf-8")
+    pressed = [e for e in (*parser.feed(text), *parser.feed("")) if isinstance(e, events.Key)]
+    return frozenset(pressed[0].aliases) if len(pressed) == 1 else frozenset()
 
 
 def _sends_key(step: Step, binding_key: str) -> bool:
-    wanted = _tmux_key(binding_key)
-    return any(key.removeprefix(LITERAL_KEY).lower() == wanted for key in step.keys)
+    """True when a key of the step reaches the TUI as a press of the binding."""
+    return any(binding_key in _decoded_names(key) for key in step.keys)
 
 
 def _sends_slash_command(step: Step, name: str) -> bool:
-    typed = (key.removeprefix(LITERAL_KEY) for key in step.keys if key.startswith(LITERAL_KEY))
+    literals = (key for key in step.keys if key.startswith(LITERAL_PREFIX))
+    typed = (key.removeprefix(LITERAL_PREFIX) for key in literals)
     return any(text == name or text.startswith(f"{name} ") for text in typed)
 
 
