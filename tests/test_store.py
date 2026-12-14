@@ -3760,6 +3760,16 @@ class TestChunkTypePredicate:
 
         assert [r.chunk_type for r in rows] == [ChunkType.TABLE]
 
+    def test_raw_scoped_search_returns_figure_rows_and_wiki_does_not(self, store):
+        """A figure caption is document content: ``raw`` serves it, ``wiki`` does not."""
+        store.add_chunks(_make_records(1, chunk_type=ChunkType.FIGURE))
+
+        raw = store.bm25_probe("text", chunk_type=ChunkType.RAW)
+        wiki = store.bm25_probe("text", chunk_type=ChunkType.WIKI)
+
+        assert [r.chunk_type for r in raw] == [ChunkType.FIGURE]
+        assert wiki == []
+
 
 class TestEmbeddingModelGate:
     """Refuse search/ingest when cfg.embedding_model drifts from the persisted _meta row."""

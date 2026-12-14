@@ -417,6 +417,12 @@ class Config(BaseSettings):
     table_extraction: bool = ConfigField(
         default=False, writable=True, profile=ProfileScope.INGEST, reindex=True
     )
+    # Caption each PDF figure through vision_model and index it as its own chunk.
+    # Off by default; vision_model alone does not turn it on. Without a vision
+    # model, no figure is captioned.
+    figure_captions: bool = ConfigField(
+        default=False, writable=True, profile=ProfileScope.INGEST, reindex=True
+    )
     # Layout-aware PDF extraction (reading-order sort, header/footer stripping),
     # run in xberg's AUTO strategy so detection only fires when it helps. Off by
     # default: enabling it downloads the ONNX layout and table-structure models

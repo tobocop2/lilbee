@@ -239,6 +239,15 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.INGEST,
         help_text="Index each extracted table as its own chunk (changes invalidate the index)",
     ),
+    "figure_captions": SettingDef(
+        bool,
+        nullable=False,
+        group=SettingGroup.INGEST,
+        help_text=(
+            "Caption each PDF figure with the vision model and index it as its own chunk; "
+            "needs a vision model (changes invalidate the index)"
+        ),
+    ),
     "layout_detection": SettingDef(
         bool,
         nullable=False,
