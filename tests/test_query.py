@@ -3104,6 +3104,23 @@ class TestIntentCall:
         assert options["cache_prompt"] is False
         assert "response_format" in options
 
+    def test_the_call_is_internal_and_not_streamed(self, mock_svc):
+        """The verdict is read whole and never shown as a chat turn."""
+        _intent_reply(mock_svc, **self._TERM_REPLY)
+        mock_svc.store.count_term_mentions.return_value = (12, 5)
+        get_services().searcher.route_direct_answer("how many tomes mention blood?")
+        kwargs = mock_svc.provider.chat.call_args.kwargs
+        assert kwargs["stream"] is False
+        assert kwargs["internal"] is True
+
+    def test_the_search_surface_asks_about_the_question_it_was_given(self, mock_svc):
+        _intent_reply(mock_svc, kind="topical")
+        mock_svc.store.search.return_value = [_make_result()]
+        question = "what did the keeper record in October?"
+        get_services().searcher.search_report(question)
+        prompts = [c.args[0][0]["content"] for c in mock_svc.provider.chat.call_args_list]
+        assert any(question in p for p in prompts if p.startswith(_INTENT_PROMPT_HEAD))
+
     def test_the_call_turns_thinking_off(self, mock_svc):
         """One short JSON verdict on a small cap: a thinking template burns the
         cap before the JSON, and every question degrades to a search."""
@@ -3382,6 +3399,37 @@ class TestKnownItemTitleRoute:
             )
         else:
             mock_svc.store.get_chunks_by_source.assert_not_called()
+
+    def test_a_leading_word_title_searches_twice_with_the_candidate_limit(self, mock_svc):
+        self._index(mock_svc, ["Prince.txt", "Frankenstein.txt"])
+        _intent_reply(mock_svc, kind="known_item", title="the prince")
+        get_services().searcher.search("summarize the prince")
+        assert mock_svc.store.get_sources.call_args_list == [
+            mock.call(search="the prince", limit=50),
+            mock.call(search="prince", limit=50),
+        ]
+        mock_svc.store.get_chunks_by_source.assert_called_once_with(
+            "Prince.txt", SourceType.DOCUMENT
+        )
+
+    def test_a_one_word_title_searches_once(self, mock_svc):
+        self._index(mock_svc, ["Frankenstein.txt"])
+        _intent_reply(mock_svc, kind="known_item", title="Frankenstein")
+        get_services().searcher.search("summarize Frankenstein")
+        assert mock_svc.store.get_sources.call_args_list == [
+            mock.call(search="Frankenstein", limit=50)
+        ]
+
+    def test_decoys_that_share_the_last_words_do_not_hide_the_title(self, mock_svc):
+        """The pre-filter drops exactly one leading word: a library past the
+        candidate limit full of near titles must still yield the real one."""
+        decoys = [f"Loop Redesign {i}.md" for i in range(60)]
+        self._index(mock_svc, [*decoys, "Cooling Loop Redesign.md"])
+        _intent_reply(mock_svc, kind="known_item", title="the cooling loop redesign")
+        get_services().searcher.search("summarize it")
+        mock_svc.store.get_chunks_by_source.assert_called_once_with(
+            "Cooling Loop Redesign.md", SourceType.DOCUMENT
+        )
 
     def test_a_topical_reply_naming_a_title_word_is_not_hijacked(self, mock_svc):
         """A reply that is not a known item never reaches title resolution, even
@@ -3889,6 +3937,7 @@ class TestAggregateRoute:
         assert "57 documents" in result.answer
         assert "412 passages" in result.answer
         assert f"{term!r}" in result.answer
+        mock_svc.store.count_term_mentions.assert_called_once_with(term)
         mock_svc.provider.chat.assert_called_once()
         mock_svc.store.search.assert_not_called()
 
