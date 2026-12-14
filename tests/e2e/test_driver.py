@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from lilbee.catalog import runnable
@@ -26,6 +27,7 @@ from tests.e2e.driver import (
     CliResult,
     Install,
     NotSupportedYet,
+    Run,
     Server,
     StepFailure,
     Target,
@@ -60,6 +62,7 @@ from tests.e2e.scenarios import (
     Watch,
     load_scenarios,
 )
+from tests.e2e.scripted_chat import LOG_NAME, ChatMode, ScriptedChat
 from tests.e2e.terminal import runs_windows_cells
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -858,3 +861,95 @@ def test_a_frozen_build_names_its_head_in_the_environment(
         head_ref(frozen)
     monkeypatch.setenv("LILBEE_E2E_HEAD", "def")
     assert head_ref(frozen) == "def"
+
+
+def _chat_url(data: Path) -> str:
+    config = tomllib.loads((data / "config.toml").read_text(encoding="utf-8"))
+    return str(config["lm_studio_base_url"])
+
+
+def test_a_run_with_a_scripted_chat_points_the_config_at_a_server_that_close_stops(
+    tmp_path: Path,
+) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    setup = Setup(chat=ChatMode.CITED, config={"top_k": 3})
+    run = Run(_scenario(setup=setup), install, tmp_path / "evidence", setup)
+    url = _chat_url(run.data)
+    try:
+        config = tomllib.loads((run.data / "config.toml").read_text(encoding="utf-8"))
+        assert config["top_k"] == 3
+        assert config["chat_model"] == "lm_studio/scripted-writer"
+        assert httpx.get(f"{url}/models").status_code == 200
+    finally:
+        run.close()
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(f"{url}/models")
+
+
+def _pier_page(run: Run) -> str:
+    """The page the scripted chat of *run* writes for one inbox file."""
+    (run.data / "inbox").mkdir(exist_ok=True)
+    (run.data / "inbox" / "a.md").write_text("The pier opens at dawn.", encoding="utf-8")
+    prompt = (
+        "Subject: Pier\nSources:\n- a.md\n\n"
+        "Chunks:\n[Chunk 1]:\nThe pier opens at dawn.\n\nWrite the page."
+    )
+    body = {"messages": [{"role": "user", "content": prompt}]}
+    reply = httpx.post(f"{_chat_url(run.data)}/chat/completions", json=body)
+    return str(reply.json()["choices"][0]["message"]["content"])
+
+
+def test_a_scripted_chat_cites_the_files_of_the_inbox_and_logs_in_the_data_folder(
+    tmp_path: Path,
+) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    setup = Setup(chat=ChatMode.CITED)
+    run = Run(_scenario(setup=setup), install, tmp_path / "evidence", setup)
+    try:
+        assert "The pier opens at dawn. [^src1]" in _pier_page(run)
+        log = (run.data / LOG_NAME).read_text(encoding="utf-8").splitlines()
+        assert [json.loads(line)["label"] for line in log] == ["Pier"]
+        assert not (tmp_path / "evidence" / LOG_NAME).exists()
+    finally:
+        run.close()
+
+
+def test_a_scripted_chat_of_the_uncited_mode_cites_nothing(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    setup = Setup(chat=ChatMode.UNCITED)
+    run = Run(_scenario(setup=setup), install, tmp_path / "evidence", setup)
+    try:
+        page = _pier_page(run)
+        assert "The pier opens at dawn." in page
+        assert "[^src" not in page
+    finally:
+        run.close()
+
+
+def test_a_run_without_a_scripted_chat_starts_no_server(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    run = Run(_scenario(), install, tmp_path / "evidence", Setup())
+    try:
+        assert run.chat is None
+    finally:
+        run.close()
+
+
+def test_a_run_whose_setup_fails_stops_the_scripted_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    started: list[ScriptedChat] = []
+
+    class Recorded(ScriptedChat):
+        def __init__(self, *args: Any) -> None:
+            super().__init__(*args)
+            started.append(self)
+
+    monkeypatch.setattr(driver, "ScriptedChat", Recorded)
+    install = Install(Target.SOURCE, Path(sys.executable))
+    setup = Setup(data="fixture:nope", chat=ChatMode.CITED)
+    with pytest.raises(StepFailure, match="the fixture 'nope' is not a folder of"):
+        Run(_scenario(setup=setup), install, tmp_path / "evidence", setup, fixtures=tmp_path)
+    assert len(started) == 1
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(f"{started[0].config['lm_studio_base_url']}/models")

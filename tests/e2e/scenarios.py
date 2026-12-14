@@ -11,6 +11,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from tests.e2e.inventory import Kind, surface_id
+from tests.e2e.scripted_chat import ChatMode
 
 HERE = Path(__file__).parent
 SCENARIO_DIR = HERE / "scenarios"
@@ -20,7 +21,7 @@ FIXTURE_DIR = HERE / "fixtures" / "data"
 ISSUE_REF = re.compile(r"#[1-9]\d*")
 ENGINE_CELL_RECIPE = "engine-cell"
 RECIPES = frozenset({ENGINE_CELL_RECIPE})
-SETUP_KEYS = frozenset({"data", "config", "env", "files"})
+SETUP_KEYS = frozenset({"data", "config", "env", "files", "chat"})
 SCENARIO_KEYS = frozenset(
     {
         "id",
@@ -158,6 +159,8 @@ class Setup:
     config: dict[str, Any] = field(default_factory=dict)
     env: dict[str, str] = field(default_factory=dict)
     files: tuple[str, ...] = ()
+    # Start the scripted chat server and point the chat model at it.
+    chat: ChatMode | None = None
 
 
 @dataclass(frozen=True)
@@ -374,11 +377,16 @@ def _setup(raw: dict[str, Any], where: str) -> Setup:
     for name in names:
         if not name or Path(name).name != name or name in {".", ".."}:
             raise ScenarioError(f"{where}: {name!r} must be a file or folder name, not a path")
+    try:
+        chat = ChatMode(raw["chat"]) if "chat" in raw else None
+    except ValueError as exc:
+        raise ScenarioError(f"{where}: chat must be cited or uncited") from exc
     return Setup(
         data=data,
         config=dict(raw.get("config", {})),
         env={str(k): str(v) for k, v in raw.get("env", {}).items()},
         files=files,
+        chat=chat,
     )
 
 
