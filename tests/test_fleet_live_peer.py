@@ -143,6 +143,8 @@ def box(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Box:
     monkeypatch.setattr(prov_mod, "_can_build_engine", lambda _wanted, _engine: True)
     monkeypatch.setattr(prov_mod, "LlamaServerClient", lambda _e, _m, **_kw: _fake_client())
     monkeypatch.setattr(prov_mod, "SwapManager", _ProcessSwap)
+    # A real reaper would outlive the test: it watches until the provider's user lock is gone.
+    monkeypatch.setattr(prov_mod, "ensure_engine_reaper", lambda _dir: True)
     monkeypatch.setattr(prov_mod, "stop_engine", machine.stop_engine)
     monkeypatch.setattr(prov_mod, "engine_record_exists", lambda d: bool(machine.records[d.name]))
     monkeypatch.setattr(prov_mod, "_healthy_states", lambda d, **_kw: dict(machine.records[d.name]))

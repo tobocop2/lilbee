@@ -3014,19 +3014,23 @@ class TestAnswerAfterEveryIngestFailed:
         assert held_kinds() == dict.fromkeys(self._NAMES, HeldOut.RETRY)
         assert self._answer() == FAILED_ANSWER
 
-    async def test_a_worker_result_crosses_the_spawn_queue_whole(self):
-        """The worker's result reaches the parent through a real spawn queue unchanged."""
-        import multiprocessing
+    async def test_a_worker_result_crosses_a_process_pipe_whole(self):
+        """The worker's result reaches the parent through a real process pipe unchanged.
+
+        A pipe pickles as the shard queue does, and starts no resource tracker process.
+        """
+        from multiprocessing.connection import Pipe
 
         from lilbee.data.ingest.fanout import ShardDone, aggregate_results
         from lilbee.data.types import ShardId
 
         shard = ShardId(index=0, count=1, corpus_root=cfg.data_root)
         result = await fail_every_ingest(self._NAMES, shard=shard)
-        messages = multiprocessing.get_context("spawn").Queue()
-        messages.put(ShardDone(kind="done", index=0, result=result, error=None))
-        received = messages.get(timeout=30)
-        messages.close()
+        receiver, sender = Pipe(duplex=False)
+        sender.send(ShardDone(kind="done", index=0, result=result, error=None))
+        received = receiver.recv()
+        sender.close()
+        receiver.close()
 
         assert received.result == result
         assert sorted(aggregate_results([received]).failed) == sorted(self._NAMES)

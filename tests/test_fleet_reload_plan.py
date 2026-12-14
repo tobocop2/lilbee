@@ -390,6 +390,8 @@ def _serve_fake_engines(
 
     monkeypatch.setattr(prov_mod, "SwapManager", make_swap)
     monkeypatch.setattr(prov_mod, "reap_stale", lambda _dir, **_kw: None)
+    # A real reaper would outlive the test: it watches until the provider's user lock is gone.
+    monkeypatch.setattr(prov_mod, "ensure_engine_reaper", lambda _dir: True)
     provider = FleetProvider()
     monkeypatch.setattr(provider, "_preload_roles", lambda roles=None: None)
     with provider._lock:
