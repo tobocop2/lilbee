@@ -695,11 +695,35 @@ class TestStdio:
             assert os.read(err_read, 64) == b"stray\n"
             assert reader is not None
 
-    async def test_a_print_after_the_start_lands_on_stderr(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("platform", ["linux", "win32"])
+    async def test_stdout_after_the_start_is_where_the_platform_needs_it(
+        self, monkeypatch: pytest.MonkeyPatch, platform: str
     ) -> None:
-        async with self._claimed(monkeypatch) as (_reader, _writer, _fds, _out, fake_err):
-            assert sys.stdout is fake_err
+        """POSIX sends stray prints to stderr; win32 keeps the protocol stream the SDK writes to."""
+        seen: list[Any] = []
+
+        async def streams(**_kwargs: Any) -> tuple[Any, Any]:
+            seen.append(sys.stdout)
+            return object(), object()
+
+        monkeypatch.setattr(acp_server.acp, "stdio_streams", streams)
+        monkeypatch.setattr(sys, "platform", platform)
+        out_read, out_write = os.pipe()
+        err_read, err_write = os.pipe()
+        fake_out = os.fdopen(out_write, "w", encoding="utf-8")
+        fake_err = os.fdopen(err_write, "w", encoding="utf-8")
+        monkeypatch.setattr(sys, "stdout", fake_out)
+        monkeypatch.setattr(sys, "stderr", fake_err)
+        try:
+            await acp_server._claim_stdio()
+            after = sys.stdout
+            assert seen[0] is not fake_out
+            assert after is (seen[0] if platform == "win32" else fake_err)
+        finally:
+            for stream in (seen[0], fake_out, fake_err):
+                stream.close()
+            os.close(out_read)
+            os.close(err_read)
 
     async def test_the_stdin_limit_admits_a_prompt_line_of_a_megabyte(
         self, monkeypatch: pytest.MonkeyPatch

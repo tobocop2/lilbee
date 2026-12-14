@@ -492,6 +492,7 @@ expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["serverInfo"]
 kind = "cli"
 argv = ["acp", "--data-dir", "alt"]
 stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": 1}}\n"
+stdin_until = "agentInfo"
 timeout = 120
 expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["agentInfo", "lilbee"] }
 
@@ -1090,6 +1091,7 @@ expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["serverInfo"]
 kind = "cli"
 argv = ["acp", "--global"]
 stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": 1}}\n"
+stdin_until = "agentInfo"
 timeout = 120
 expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["agentInfo", "lilbee"] }
 

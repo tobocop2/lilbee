@@ -465,6 +465,7 @@ covers = ["cli:acp"]
 kind = "cli"
 argv = ["acp"]
 stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": 1}}\n"
+stdin_until = "agentInfo"
 timeout = 120
 expect = { stdout_contains = ["agentInfo", "lilbee"] }
 

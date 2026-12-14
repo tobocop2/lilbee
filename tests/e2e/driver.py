@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,11 +14,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import httpx
 import tomli_w
@@ -163,12 +165,20 @@ class Cli:
         json_output: bool = False,
         timeout: float = CLI_TIMEOUT,
         stdin: str = "",
+        stdin_until: str = "",
         watch: Watch | None = None,
     ) -> CliResult:
-        """Run one command; parse stdout as JSON when `json_output` is set."""
+        """Run one command; parse stdout as JSON when `json_output` is set.
+
+        A non-empty `stdin_until` keeps stdin open after the text is written, until stdout
+        shows that text, as an editor does with an agent: a closed stdin ends some commands
+        before they answer.
+        """
         command = [str(self._install.executable), *argv]
         watched = ""
-        if watch is None:
+        if stdin_until:
+            rc, stdout, stderr = self._run_held(command, timeout, stdin, stdin_until)
+        elif watch is None:
             done = subprocess.run(
                 command,
                 env=self._env,
@@ -190,6 +200,56 @@ class Cli:
             except json.JSONDecodeError:
                 parsed = None
         return CliResult(rc, stdout, stderr, parsed, watched)
+
+    def _run_held(
+        self, command: list[str], timeout: float, stdin: str, until: str
+    ) -> tuple[int, str, str]:
+        """Write stdin, close it once stdout shows `until` (or the command ends), then wait."""
+        deadline = time.monotonic() + timeout
+        shown = threading.Event()
+        lines: dict[str, list[str]] = {"out": [], "err": []}
+
+        def pump(stream: IO[str], name: str) -> None:
+            for line in stream:
+                lines[name].append(line)
+                if name == "out" and until in "".join(lines["out"]):
+                    shown.set()
+            if name == "out":
+                shown.set()
+
+        process = subprocess.Popen(
+            command,
+            env=self._env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            cwd=self._data,
+        )
+        assert process.stdin and process.stdout and process.stderr
+        pumps = [
+            threading.Thread(target=pump, args=(process.stdout, "out"), daemon=True),
+            threading.Thread(target=pump, args=(process.stderr, "err"), daemon=True),
+        ]
+        for thread in pumps:
+            thread.start()
+        try:
+            with contextlib.suppress(OSError):
+                process.stdin.write(stdin)
+                process.stdin.flush()
+            if not shown.wait(timeout):
+                raise subprocess.TimeoutExpired(command, timeout)
+            with contextlib.suppress(OSError):
+                process.stdin.close()
+            process.wait(timeout=max(deadline - time.monotonic(), 0))
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            for thread in pumps:
+                thread.join()
+        return process.returncode, "".join(lines["out"]), "".join(lines["err"])
 
     def _run_watched(
         self, command: list[str], timeout: float, watch: Watch
@@ -531,6 +591,7 @@ class Run:
                     json_output=step.json,
                     timeout=step.timeout,
                     stdin=step.stdin,
+                    stdin_until=step.stdin_until,
                     watch=step.watch,
                 )
             except subprocess.TimeoutExpired as exc:
