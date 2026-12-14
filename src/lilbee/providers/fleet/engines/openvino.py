@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+from cachetools import TTLCache, cached
 
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ModelFormat
@@ -184,10 +186,29 @@ def _intel_device_gate(host: HostCaps) -> HostGate:
     return HostGate(True, _GRAPHICS_UNREAD if graphics is Presence.UNKNOWN else npu.reason, False)
 
 
-@lru_cache(maxsize=2)
-def _cached_listing(binary: Path, mtime_ns: int, size: int) -> tuple[ListedDevice, ...]:
-    """The device list of one build of the binary, run once for the host gate."""
-    return OpenvinoAdapter._listed(binary)
+def _run_listing(binary: Path) -> tuple[ListedDevice, ...] | None:
+    """The device list of the binary, or None when the run fails or hangs."""
+    try:
+        return OpenvinoAdapter._listed(binary)
+    except (ProviderError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
+_LISTING_TTL_S = 30.0
+_listing_cache: TTLCache[Any, tuple[ListedDevice, ...] | None] = TTLCache(
+    maxsize=2, ttl=_LISTING_TTL_S
+)
+_listing_lock = threading.Lock()
+
+
+@cached(_listing_cache, lock=_listing_lock)
+def _cached_listing(binary: Path, mtime_ns: int, size: int) -> tuple[ListedDevice, ...] | None:
+    """The device list of one build of the binary, kept for one TTL, a failed run included.
+
+    A hung run costs one wait per TTL, and a runtime installed after a refusal is read again
+    within it.
+    """
+    return _run_listing(binary)
 
 
 class OpenvinoAdapter:
@@ -250,13 +271,13 @@ class OpenvinoAdapter:
         """The device list of the installed runtime, or None when none is installed or it fails."""
         try:
             binary = self.binary()
-            try:
-                info = binary.stat()
-            except OSError:
-                return self._listed(binary)
-            return _cached_listing(binary, info.st_mtime_ns, info.st_size)
-        except (ProviderError, OSError, subprocess.TimeoutExpired):
+        except (ProviderError, OSError):
             return None
+        try:
+            info = binary.stat()
+        except OSError:
+            return _run_listing(binary)
+        return _cached_listing(binary, info.st_mtime_ns, info.st_size)
 
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host
