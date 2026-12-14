@@ -1045,7 +1045,7 @@ def test_a_wheel_with_two_entries_of_one_notice_is_refused(
     assert store.installed() == []
 
 
-def test_a_wheel_with_two_entries_of_a_file_that_is_no_notice_still_installs(
+def test_a_wheel_with_two_entries_of_a_file_that_is_no_notice_is_refused(
     store: EngineStore, tmp_path: Path
 ) -> None:
     path = tmp_path / "d.whl"
@@ -1053,8 +1053,30 @@ def test_a_wheel_with_two_entries_of_a_file_that_is_no_notice_still_installs(
     with zipfile.ZipFile(path, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
         archive.writestr(_DIST_LICENSES + "LICENSE", "MIT")
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    store.install_from_wheel(pin(sha), path)
-    assert len(store.installed()) == 1
+    with pytest.raises(
+        UnsafeWheelError, match=r"two entries named 'p-1\.dist-info/licenses/LICENSE'"
+    ):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+def test_the_repeated_name_refusal_names_the_alphabetically_first_entry(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    # Written zzz first and aaa second, so only a sorted read of the names reports aaa.
+    path = tmp_path / "d.whl"
+    make_wheel(path)
+    with zipfile.ZipFile(path, "a") as archive:
+        for name in ("lilbee_engine_fx/zzz.txt", "lilbee_engine_fx/aaa.txt"):
+            archive.writestr(name, "x")
+            with pytest.warns(UserWarning, match="Duplicate name"):
+                archive.writestr(name, "x")
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(
+        UnsafeWheelError, match=r"two entries named 'lilbee_engine_fx/aaa\.txt'"
+    ):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
 
 
 _BUNDLED_METADATA = "p/python/lib/site-packages/q-2.dist-info/METADATA"
