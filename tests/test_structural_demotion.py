@@ -333,3 +333,115 @@ def test_a_repair_of_a_table_without_the_mark_column_rebuilds_only_the_text_inde
         store._repair_fts_registry(table)
     columns = [call.args[0] for call in table.create_index.call_args_list]
     assert columns == [core._CHUNK_COLUMN]
+
+
+_HEADER_TITLE = "Hydraulic Service Manual"
+_HEADER = "Hydraulic Service Manual chapter 4 118"
+_TOC_TWO = "Contents\nSeal kits ........ 20\nHose clamps ........ 26\nTorque tables ........ 31"
+
+
+def _header_store(tmp_path: Path) -> Store:
+    store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb"}))
+    store.add_chunks(
+        [
+            _record("service.md", 0, _HEADER, _HEADER_TITLE),
+            _record("service.md", 1, _BODY, _HEADER_TITLE),
+            _record("service.md", 2, _GASKET_BODY, _HEADER_TITLE),
+        ]
+    )
+    store.ensure_fts_index()
+    return store
+
+
+def test_a_running_header_is_marked_at_write(tmp_path: Path) -> None:
+    store = _header_store(tmp_path)
+    rows = store.open_table(CHUNKS_TABLE).search().limit(None).to_list()
+    marks = {row["chunk"]: row[core._STRUCTURE_COLUMN] for row in rows}
+    assert marks[_HEADER] == core._STRUCTURAL_MARK
+    assert marks[_BODY] is None
+
+
+def test_a_running_header_is_marked_when_a_pre_mark_table_is_backfilled(tmp_path: Path) -> None:
+    older = _without_the_mark(_header_store(tmp_path))
+    older.ensure_fts_index()
+    rows = older.open_table(CHUNKS_TABLE).search().limit(None).to_list()
+    marks = {row["chunk"]: row[core._STRUCTURE_COLUMN] for row in rows}
+    assert marks[_HEADER] == core._STRUCTURAL_MARK
+    assert marks[_BODY] is None
+
+
+def test_the_title_arm_representative_of_a_source_skips_its_running_header() -> None:
+    from lilbee.data.store.types import SearchChunk
+
+    def chunk(index: int, text: str) -> SearchChunk:
+        return SearchChunk(
+            source="service.md",
+            content_type="text",
+            chunk_type="raw",
+            page_start=0,
+            page_end=0,
+            line_start=0,
+            line_end=0,
+            chunk=text,
+            chunk_index=index,
+            vector=[0.1],
+            title=_HEADER_TITLE,
+        )
+
+    rows = [chunk(0, _HEADER), chunk(1, _BODY)]
+    skipped = core._title_representatives(rows, skip_structural=True)
+    kept = core._title_representatives(rows, skip_structural=False)
+    assert skipped["service.md"].chunk_index == 1
+    assert kept["service.md"].chunk_index == 0
+
+
+def test_two_marked_chunks_of_one_source_are_both_marked_when_a_pre_mark_table_is_backfilled(
+    tmp_path: Path,
+) -> None:
+    store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb"}))
+    texts = [_TOC, _BODY, _TOC_TWO, _GASKET_BODY]
+    store.add_chunks([_record("manual.md", i, text) for i, text in enumerate(texts)])
+    store.ensure_fts_index()
+    older = _without_the_mark(store)
+    older.ensure_fts_index()
+    rows = older.open_table(CHUNKS_TABLE).search().limit(None).to_list()
+    marks = {row["chunk"]: row[core._STRUCTURE_COLUMN] for row in rows}
+    assert marks[_TOC] == core._STRUCTURAL_MARK
+    assert marks[_TOC_TWO] == core._STRUCTURAL_MARK
+    assert marks[_BODY] is None
+    assert marks[_GASKET_BODY] is None
+
+
+def test_a_failed_mark_index_leaves_the_flag_false_though_the_chunk_index_exists(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    store.open_table(CHUNKS_TABLE).drop_index(f"{core._STRUCTURE_COLUMN}_idx")
+    reopened = Store(store._config)
+    with mock.patch.object(core, "_mark_fts_config", side_effect=RuntimeError("boom")):
+        reopened.ensure_fts_index()
+    assert reopened._fts_ready is True
+    assert "Structure FTS index creation failed" in caplog.text
+    assert reopened._mark_fts_ready is False
+    assert _chunk_texts(reopened.bm25_probe(_QUERY))[0] == _TOC
+
+
+def test_the_mark_index_is_known_when_the_index_build_is_skipped_for_a_held_lock(
+    store: Store,
+) -> None:
+    from lilbee.runtime.lock import LockTimeoutError
+
+    reopened = Store(store._config)
+    with mock.patch.object(reopened, "_write_lock", side_effect=LockTimeoutError("held")):
+        reopened.ensure_fts_index(blocking=False)
+    assert reopened._mark_fts_ready is True
+
+
+def test_a_repair_keeps_the_text_analyzer_on_the_chunk_and_title_indexes(store: Store) -> None:
+    table = store.open_table(CHUNKS_TABLE)
+    store._repair_fts_registry(table)
+    chunk = core._index_analyzer(table, core._CHUNK_COLUMN)
+    title = core._index_analyzer(table, core._TITLE_COLUMN)
+    mark = core._index_analyzer(table, core._STRUCTURE_COLUMN)
+    assert (chunk.stem, chunk.lower_case) == (True, True)
+    assert (title.stem, title.lower_case) == (True, True)
+    assert (mark.stem, mark.lower_case) == (False, False)

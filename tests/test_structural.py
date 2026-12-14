@@ -226,6 +226,40 @@ class TestPageListings:
     def test_a_decimal_number_at_the_end_is_not_a_page_reference(self):
         assert is_structural_chunk("Torque value 3.5") is False
 
+    def test_a_chunk_below_the_listing_share_is_content_though_its_listing_lines_are_contents(
+        self,
+    ):
+        contents = "1.1  Overview  5\n1.2  Methods  9\n2.1  Results  14"
+        prose = "The housing is cast aluminium.\nIt needs no gasket.\nFit the cover."
+        assert is_structural_chunk(contents) is True
+        assert is_structural_chunk(f"{contents}\n{prose}") is False
+
+    def test_a_chunk_at_exactly_the_listing_share_is_still_a_listing(self):
+        contents = "1.1  Overview  5\n1.2  Methods  9\n2.1  Results  14"
+        prose = "The housing is cast aluminium.\nIt needs no gasket."
+        assert is_structural_chunk(f"{contents}\n{prose}") is True
+
+    def test_contents_whose_first_page_equals_the_second_are_ordered_contents(self):
+        contents = "1.1  Overview  5\n1.2  Methods  5\n2.1  Results  9"
+        assert is_structural_chunk(contents) is True
+
+    def test_contents_whose_pages_dip_between_a_lower_first_and_a_higher_last_are_content(self):
+        contents = "1.1  Overview  5\n1.2  Methods  3\n2.1  Results  9"
+        assert is_structural_chunk(contents) is False
+
+    def test_contents_whose_last_page_equals_the_first_are_content(self):
+        contents = "1.1  Overview  5\n1.2  Methods  5\n2.1  Results  5"
+        assert is_structural_chunk(contents) is False
+
+    def test_an_index_of_one_entry_in_three_lines_is_an_index(self):
+        assert is_structural_chunk("flange, 3, 40\nvalve 12\nseal 14") is True
+
+    def test_an_index_of_one_entry_in_four_lines_is_content(self):
+        assert is_structural_chunk("flange, 3, 40\nvalve 12\nseal 14\ngasket 16") is False
+
+    def test_an_entry_whose_page_numbers_repeat_is_not_an_index_entry(self):
+        assert is_structural_chunk("flange, 5, 5\nvalve, 7, 7\nseal, 9, 9") is False
+
 
 class TestAcronymProseIsNotACover:
     def test_acronym_dense_mixed_case_lines_survive(self):
