@@ -7641,7 +7641,7 @@ class TestWikiIndexAndGenerate:
         )
         store = mock_svc.store
         store.source_paths.side_effect = lambda ids: {i: i for i in ids}
-        store.get_chunks_by_source.side_effect = lambda name: (
+        store.get_chunks_by_source.side_effect = lambda name, source_type: (
             [chunk] if sources_indexed and name == "a.md" else []
         )
         mock_svc.provider.get_capabilities.return_value = []
