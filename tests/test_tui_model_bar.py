@@ -607,13 +607,14 @@ class TestSearchReadinessOfARemoteEmbedder:
         from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
         from lilbee.core.config import cfg
 
-        monkeypatch.setattr(cfg, "embedding_model", "org/Embed-GGUF/embed-Q4_K_M.gguf")
+        ref = "org/Embed-GGUF/embed-Q4_K_M.gguf"
+        monkeypatch.setattr(cfg, "embedding_model", ref)
         monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.peek_services", lambda: None)
         with patch(
             "lilbee.cli.tui.widgets.model_bar.is_model_installed", return_value=installed
         ) as probe:
             assert ChatModeToggle()._embedding_ready() is expected
-        probe.assert_called_once()
+        probe.assert_called_once_with(ref)
 
     def test_an_empty_ref_before_any_provider_is_not_ready(self, monkeypatch) -> None:
         from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
@@ -805,6 +806,22 @@ async def test_bar_unconfigured_chat_reads_pick_one(monkeypatch) -> None:
         await pilot.pause()
         chat_btn = app.screen.query_one("#model-pick-chat", ModelPickerButton)
         rendered = str(chat_btn.render())
+        assert msg.MODEL_BAR_NONE in rendered
+        assert msg.MODEL_BAR_DISABLED not in rendered
+
+
+async def test_bar_unconfigured_embed_reads_pick_one(monkeypatch) -> None:
+    """The embed role reads as a route to picking when empty, as the chat role does."""
+    from lilbee.cli.tui import messages as msg
+    from lilbee.cli.tui.widgets.model_bar import ModelPickerButton
+    from lilbee.core.config import cfg
+
+    monkeypatch.setattr(cfg, "embedding_model", "")
+    app = _BarTestApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        embed_btn = app.screen.query_one("#model-pick-embed", ModelPickerButton)
+        rendered = str(embed_btn.render())
         assert msg.MODEL_BAR_NONE in rendered
         assert msg.MODEL_BAR_DISABLED not in rendered
 

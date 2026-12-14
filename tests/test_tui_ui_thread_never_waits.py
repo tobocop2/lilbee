@@ -9,7 +9,12 @@ from unittest import mock
 from textual.app import ComposeResult
 
 from lilbee.app.services import set_services
-from lilbee.cli.tui.widgets.model_bar import ChatModePill, ChatModeToggle, ModelBar
+from lilbee.cli.tui.widgets.model_bar import (
+    ChatModePill,
+    ChatModeToggle,
+    ModelBar,
+    ModelPickerButton,
+)
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
 from lilbee.core.config import cfg
@@ -292,3 +297,164 @@ async def test_model_picker_drops_a_manifest_answer_for_a_replaced_ref(monkeypat
         monkeypatch.setattr(cfg, "chat_model", "org/New-GGUF/new-Q4_K_M.gguf")
         button._apply_installed("org/Old-GGUF/old-Q4_K_M.gguf", False)
         assert not button.has_class("-missing")
+
+
+def _record_threads(monkeypatch, cls: type, name: str) -> list[int]:
+    """Wrap *cls.name* so that each call records the thread it runs on."""
+    original = getattr(cls, name)
+    threads: list[int] = []
+
+    def recording(self, *args):
+        threads.append(threading.get_ident())
+        return original(self, *args)
+
+    monkeypatch.setattr(cls, name, recording)
+    return threads
+
+
+def _no_worker_running(app, name: str) -> bool:
+    return not any(w.is_running for w in app.workers if w.name == name)
+
+
+async def test_task_bar_applies_the_probe_answer_on_the_ui_thread(monkeypatch) -> None:
+    """The worker hands its answer to the UI thread; it never touches the widget itself."""
+    threads = _record_threads(monkeypatch, TaskBar, "_apply_engine_probe")
+    engine = _Engine(ready=True)
+    engine.release.set()
+    set_services(_warming_services(engine))
+    app = _TaskBarApp()
+    try:
+        async with app.run_test(size=(100, 20)) as pilot:
+            app.query_one(TaskBar)._warm_line()
+            await wait_until(pilot, lambda: bool(threads))
+            assert threads == [threading.get_ident()]
+    finally:
+        set_services(None)
+
+
+async def test_model_picker_applies_the_manifest_answer_on_the_ui_thread(monkeypatch) -> None:
+    threads = _record_threads(monkeypatch, ModelPickerButton, "_apply_installed")
+    monkeypatch.setattr(cfg, "chat_model", "org/Ghost-GGUF/ghost-Q4_K_M.gguf")
+    monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.is_model_installed", lambda _ref: True)
+    app = _BarApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_until(pilot, lambda: bool(threads))
+        assert set(threads) == {threading.get_ident()}
+
+
+async def test_mode_toggle_applies_the_readiness_answer_on_the_ui_thread(monkeypatch) -> None:
+    threads = _record_threads(monkeypatch, ChatModeToggle, "_apply_search_ready")
+    monkeypatch.setattr(ChatModeToggle, "_embedding_ready", lambda _self: True)
+    app = _BarApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_until(pilot, lambda: bool(threads))
+        assert set(threads) == {threading.get_ident()}
+
+
+async def test_model_picker_probe_failure_does_not_end_the_app(monkeypatch) -> None:
+    """A manifest read that raises is the worker's error, not the app's."""
+    raised = threading.Event()
+
+    def failing_read(_ref: str) -> bool:
+        raised.set()
+        raise OSError("registry unreadable")
+
+    monkeypatch.setattr(cfg, "chat_model", "org/Ghost-GGUF/ghost-Q4_K_M.gguf")
+    monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.is_model_installed", failing_read)
+    app = _BarApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_until(pilot, raised.is_set)
+        await wait_until(pilot, lambda: _no_worker_running(app, "_probe_installed"))
+        assert raised.is_set()
+        assert app._exception is None
+
+
+async def test_mode_toggle_probe_failure_does_not_end_the_app(monkeypatch) -> None:
+    raised = threading.Event()
+
+    def failing_listing(_self) -> bool:
+        raised.set()
+        raise OSError("provider unreachable")
+
+    monkeypatch.setattr(ChatModeToggle, "_embedding_ready", failing_listing)
+    app = _BarApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_until(pilot, raised.is_set)
+        await wait_until(pilot, lambda: _no_worker_running(app, "_probe_search_ready"))
+        assert raised.is_set()
+        assert app._exception is None
+
+
+async def test_model_picker_drops_the_answer_of_a_read_a_newer_one_replaced(monkeypatch) -> None:
+    """A repaint cancels the manifest read in flight, so its older answer is never applied."""
+    chat_ref = "org/Ghost-GGUF/ghost-Q4_K_M.gguf"
+    gate = threading.Event()
+    stale_returned = threading.Event()
+    reads: list[int] = []
+    applied: list[tuple[str, bool]] = []
+
+    def manifest_read(ref: str) -> bool:
+        if ref != chat_ref:
+            return True
+        index = len(reads)
+        reads.append(index)
+        if index == 0:
+            gate.wait(HELD_ENGINE_TIMEOUT_S)
+            stale_returned.set()
+            return True  # only the first, replaced read says "installed"
+        return False
+
+    original = ModelPickerButton._apply_installed
+
+    def recording(self, ref: str, installed: bool) -> None:
+        applied.append((ref, installed))
+        original(self, ref, installed)
+
+    monkeypatch.setattr(cfg, "chat_model", chat_ref)
+    monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.is_model_installed", manifest_read)
+    monkeypatch.setattr(ModelPickerButton, "_apply_installed", recording)
+    app = _BarApp()
+    try:
+        async with app.run_test(size=(120, 40)) as pilot:
+            await wait_until(pilot, lambda: bool(reads))
+            app.query_one("#model-pick-chat").repaint()
+            await wait_until(pilot, lambda: (chat_ref, False) in applied)
+            gate.set()
+            await wait_until(pilot, stale_returned.is_set)
+            assert not await comes(pilot, lambda: (chat_ref, True) in applied)
+    finally:
+        gate.set()
+
+
+async def test_model_picker_keeps_the_missing_flag_while_it_reads_the_same_model_again(
+    monkeypatch,
+) -> None:
+    """A repaint of the same model does not flash the 'not installed' pill off while it re-reads."""
+    monkeypatch.setattr(cfg, "chat_model", "org/Ghost-GGUF/ghost-Q4_K_M.gguf")
+    monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.is_model_installed", lambda _ref: False)
+    app = _BarApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        button = app.query_one("#model-pick-chat")
+        await wait_until(pilot, lambda: button.has_class("-missing"))
+        button.repaint()
+        assert button.has_class("-missing")
+
+
+async def test_model_picker_forgets_the_missing_flag_when_the_model_changes(monkeypatch) -> None:
+    """The flag of the old model never labels the new model while its manifest read is pending."""
+    monkeypatch.setattr(cfg, "chat_model", "org/Old-GGUF/old-Q4_K_M.gguf")
+    monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.is_model_installed", lambda _ref: False)
+    app = _BarApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        button = app.query_one("#model-pick-chat")
+        await wait_until(pilot, lambda: button.has_class("-missing"))
+        monkeypatch.setattr(cfg, "chat_model", "org/New-GGUF/new-Q4_K_M.gguf")
+        button.repaint()
+        assert not button.has_class("-missing")
+
+
+def test_a_new_model_picker_offers_no_options_and_reads_as_installed() -> None:
+    """Before any option pool or manifest answer, the pill is empty-pooled and not 'missing'."""
+    button = ModelPickerButton(scope="chat", button_id="solo-picker")
+    assert button._options == []
+    assert button._missing is False

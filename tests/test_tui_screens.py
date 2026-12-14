@@ -13367,6 +13367,104 @@ async def test_chat_turn_end_stays_quiet_when_the_screen_cancels_the_readiness_c
         cfg.chat_mode = "search"
 
 
+@pytest.mark.parametrize(
+    ("mode", "sources"),
+    [("search", ["a source"]), ("chat", [])],
+    ids=["search-mode-with-sources", "chat-mode-without-sources"],
+)
+async def test_chat_turn_end_raises_no_toast_unless_search_found_no_sources(mode, sources):
+    """The no-results toast needs Search mode and an empty Sources block together."""
+    from lilbee.core.config import cfg
+
+    cfg.chat_mode = mode
+    app = ChatTestApp()
+    try:
+        async with app.run_test(size=(120, 40)) as _pilot:
+            await _pilot.pause()
+            screen = app.screen
+            turn = _live_turn(screen, MagicMock())
+            turn.answer = "an answer"
+            turn.source_refs = sources
+            with (
+                patch.object(screen, "_embedding_ready", return_value=True) as probe,
+                patch.object(screen, "_notify_no_results") as mock_notify,
+            ):
+                _end_turn(screen, turn)
+                assert not await comes(_pilot, lambda: mock_notify.called)
+                probe.assert_not_called()
+    finally:
+        cfg.chat_mode = "search"
+
+
+async def test_chat_turn_end_toast_is_raised_on_the_ui_thread():
+    """The worker hands the toast to the UI thread; a widget call from the worker is unsafe."""
+    import threading
+
+    from lilbee.core.config import cfg
+
+    threads: list[int] = []
+    cfg.chat_mode = "search"
+    app = ChatTestApp()
+    try:
+        async with app.run_test(size=(120, 40)) as _pilot:
+            await _pilot.pause()
+            screen = app.screen
+            turn = _live_turn(screen, MagicMock())
+            turn.answer = "nothing found"
+            with (
+                patch.object(screen, "_embedding_ready", return_value=True),
+                patch.object(
+                    screen,
+                    "_notify_no_results",
+                    side_effect=lambda: threads.append(threading.get_ident()),
+                ),
+            ):
+                _end_turn(screen, turn)
+                await wait_until(_pilot, lambda: bool(threads))
+            assert threads == [threading.get_ident()]
+    finally:
+        cfg.chat_mode = "search"
+
+
+async def test_chat_turn_end_probe_failure_does_not_end_the_app():
+    """An embedder probe that raises at turn end is the worker's error, not the app's."""
+    import threading
+
+    from lilbee.core.config import cfg
+
+    raised = threading.Event()
+
+    def failing_probe() -> bool:
+        raised.set()
+        raise RuntimeError("engine gone")
+
+    cfg.chat_mode = "search"
+    app = ChatTestApp()
+    try:
+        async with app.run_test(size=(120, 40)) as _pilot:
+            await _pilot.pause()
+            screen = app.screen
+            turn = _live_turn(screen, MagicMock())
+            turn.answer = "nothing found"
+            with patch.object(screen, "_embedding_ready", side_effect=failing_probe):
+                _end_turn(screen, turn)
+                await wait_until(_pilot, raised.is_set)
+                await wait_until(
+                    _pilot,
+                    lambda: (
+                        not any(
+                            w.is_running
+                            for w in app.workers
+                            if w.name == "_notify_no_results_if_search_ready"
+                        )
+                    ),
+                )
+            assert raised.is_set()
+            assert app._exception is None
+    finally:
+        cfg.chat_mode = "search"
+
+
 async def test_chat_turn_end_scrolls_to_the_end_of_the_finished_answer():
     """Regression: the answer must end scrolled to the bottom.
 
