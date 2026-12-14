@@ -83,7 +83,8 @@ build_hipblas_without_solver() {
   soname="$(soname_form libhipblas.so)"
   [ -n "${soname}" ] || { echo "no libhipblas.so.N under ${rocm_root}/lib" >&2; exit 1; }
   hipblas_dir="$(mktemp -d)"
-  trap 'rm -rf "${hipblas_dir}"' EXIT
+  # A delete that fails is reported, and it does not change the exit code.
+  trap 'rm -rf "${hipblas_dir}" || echo "bundle_rocm_runtime: could not remove ${hipblas_dir}" >&2' EXIT
   ROCM_PATH="${rocm_root}" "${script_dir}/build_hipblas_without_solver.sh" "${soname}" "${hipblas_dir}"
 }
 

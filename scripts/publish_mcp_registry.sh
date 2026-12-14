@@ -24,7 +24,8 @@ registry_url="${MCP_REGISTRY_URL:-https://registry.modelcontextprotocol.io}"
 publisher_version="v1.8.7"
 
 workdir=""
-trap '[ -z "${workdir}" ] || rm -rf "${workdir}"' EXIT
+# A delete that fails is reported, and it does not change the exit code.
+trap '[ -z "${workdir}" ] || rm -rf "${workdir}" || echo "publish_mcp_registry: could not remove ${workdir}" >&2' EXIT
 
 # Downloads the publisher, checks its signature bundle, and sets publisher to the binary.
 fetch_publisher() {

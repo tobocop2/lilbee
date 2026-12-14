@@ -16,7 +16,8 @@ repo="${2:-${GITHUB_REPOSITORY:-tobocop2/lilbee}}"
 binary_name='^lilbee(-compat)?-(macos|linux|windows)-[a-z0-9_]+(-(cu12[0-9]|rocm))?(\.exe|\.gfx\.txt)?$'
 
 work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
+# A delete that fails is reported, and it does not change the exit code.
+trap 'rm -rf "${work}" || echo "write_release_sums: could not remove ${work}" >&2' EXIT
 release="${work}/release.json"
 assets="${work}/assets.json"
 sums="${work}/SHA256SUMS"
