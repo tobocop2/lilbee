@@ -841,7 +841,7 @@ class TestWriteCancellation:
         path = tmp_path / "pages.jsonl"
         write_dataset(_reader(self._big_table(3)), path, DatasetFormat.JSONL, None)
         assert len(attempts) == 3
-        assert waits == [export_mod._RENAME_RETRY_WAIT_S] * 2
+        assert waits == [0.2, 0.2], "the export rename wait must stay 0.2 s between attempts"
         assert len(load_page_dataset(path, DatasetFormat.JSONL)) == 3
         assert list(tmp_path.iterdir()) == [path]
 
