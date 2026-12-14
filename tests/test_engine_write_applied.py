@@ -187,6 +187,8 @@ def fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Services]
     monkeypatch.setattr(_ProcessSwap, "start_gate", None)
     monkeypatch.setattr(_ProcessSwap, "starting", threading.Event())
     monkeypatch.setattr(fleet_provider, "SwapManager", _ProcessSwap)
+    # A real reaper would outlive the test: it watches until the provider's user lock is gone.
+    monkeypatch.setattr(fleet_provider, "ensure_engine_reaper", lambda _dir: True)
     services = build_services(cfg)
     monkeypatch.setattr(services_mod._state, "singleton", services)
     try:
