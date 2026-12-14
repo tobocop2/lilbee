@@ -215,6 +215,15 @@ def test_server_binary_round_trips_through_the_state_file() -> None:
     assert InstanceLaunch.from_state(legacy).server_binary == ""
 
 
+def test_ref_round_trips_through_the_state_file() -> None:
+    launch = _launch(WorkerRole.CHAT, "/models/folder", slots=1)
+    launch.ref = "org/repo#mlx"
+    assert InstanceLaunch.from_state(launch.to_state()).ref == "org/repo#mlx"
+    legacy = launch.to_state()
+    del legacy["ref"]
+    assert InstanceLaunch.from_state(legacy).ref == ""
+
+
 def test_swap_class_round_trips_through_the_state_file() -> None:
     launch = _launch(WorkerRole.CHAT, "m-chat", slots=1)
     launch.swap_class = "1"

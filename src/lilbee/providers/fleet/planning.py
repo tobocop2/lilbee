@@ -5573,6 +5573,7 @@ def _launches_and_refusals(
             continue
         launch = draft.launch
         launch.swap_class = class_label(plan.role, placement.swap_classes)
+        launch.ref = model_refs[plan.role]
         reason = _unusable_chat_ctx_reason(
             launch, [by_index[i] for i in plan.devices if i in by_index] if clean_box else []
         ) or _embed_slots_reason(launch)

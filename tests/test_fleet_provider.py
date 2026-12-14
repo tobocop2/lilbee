@@ -107,6 +107,7 @@ def _fake_launch(
     launch.role = role
     launch.settings = ""
     launch.model = model or f"model-{role.value}"
+    launch.ref = ""
     launch.slots = slots
     launch.ctx = ctx
     launch.weights_bytes = weights_bytes

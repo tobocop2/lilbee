@@ -78,7 +78,9 @@ class _Fleet:
             if model == BROKEN:
                 p._warm_errors[WorkerRole.CHAT] = "unknown model architecture: 'nope'"
             p._clients[WorkerRole.CHAT] = [client]
-            p._launches[self.group] = (_fake_launch(WorkerRole.CHAT, model=model),)
+            launch = _fake_launch(WorkerRole.CHAT, model=model)
+            launch.ref = model
+            p._launches[self.group] = (launch,)
 
     def _reload_role(self, role: WorkerRole, *, wait: bool = False) -> None:
         assert role is WorkerRole.CHAT
@@ -496,3 +498,70 @@ def test_a_request_that_names_no_model_waits_while_a_switch_waits(monkeypatch) -
     unnamed.join(_JOIN_S)
     assert answers == [B]
     fleet.clients[A].chat_result.assert_not_called()
+
+
+def test_a_launch_named_by_a_folder_serves_the_reference_it_was_started_for(monkeypatch) -> None:
+    """A request for the reference a folder launch was started for starts no reload."""
+    fleet = _Fleet(monkeypatch)
+    launch = fleet.p._launches[fleet.group][0]
+    launch.model = "/models/a-folder"
+    launch.ref = A
+    assert fleet.p.chat(MESSAGES, model=A).text == A
+    assert fleet.reloads == []
+
+
+def test_a_settings_write_during_the_load_gives_the_retryable_error(monkeypatch) -> None:
+    """A write that replaces the model being loaded is not a failed load of that model."""
+    fleet = _Fleet(monkeypatch)
+    settings = "org/repo/settings.gguf"
+    reload_role = fleet._reload_role
+
+    def _write_lands_while_the_model_loads(role: WorkerRole, *, wait: bool = False) -> None:
+        reload_role(role, wait=wait)
+        fleet.clients[B].healthy = False
+        active_config().chat_model = settings
+
+    monkeypatch.setattr(fleet.p, "reload_role", _write_lands_while_the_model_loads)
+    with pytest.raises(ProviderError, match="another chat model started in its place") as excinfo:
+        fleet.p.chat(MESSAGES, model=B)
+    assert excinfo.value.kind is ProviderErrorKind.STARTING
+    assert str(cfg.chat_model) == settings
+
+
+def test_a_pick_for_another_role_does_not_wait_for_a_chat_switch(monkeypatch) -> None:
+    """An embed pick goes on while another thread holds the chat switch lock."""
+    monkeypatch.setattr(cfg, "chat_model", A)
+    embed = _counting_client()
+    p = _provider_with_clients({WorkerRole.CHAT: [_client_for(A)], WorkerRole.EMBED: [embed]})
+    held = threading.Event()
+    done = threading.Event()
+
+    def _switch_in_progress() -> None:
+        with p._chat_switch:
+            held.set()
+            done.wait(_JOIN_S)
+
+    switch = threading.Thread(target=_switch_in_progress)
+    switch.start()
+    assert held.wait(_JOIN_S)
+    picked: list[MagicMock] = []
+    pick = threading.Thread(
+        target=lambda: picked.append(p._live_pool(WorkerRole.EMBED).pick(lambda cs: cs[0]))
+    )
+    pick.start()
+    try:
+        assert poll_until(lambda: bool(picked), timeout=2.0)
+    finally:
+        done.set()
+        switch.join(_JOIN_S)
+        pick.join(_JOIN_S)
+    assert picked == [embed]
+
+
+def test_a_switch_with_no_chat_clients_reloads_the_model(monkeypatch) -> None:
+    """A fleet whose chat role has no client yet still switches to the named model."""
+    fleet = _Fleet(monkeypatch)
+    with fleet.p._lock:
+        fleet.p._clients.pop(WorkerRole.CHAT)
+    assert fleet.p.chat(MESSAGES, model=B).text == B
+    assert fleet.reloads == [B]
