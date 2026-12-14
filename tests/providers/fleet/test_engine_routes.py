@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from filelock import FileLock
 from huggingface_hub import constants as hub_constants
 
 from lilbee.catalog import download as dl
@@ -80,7 +81,9 @@ def test_missing_pack_error_names_engine_pin_and_pack_directory(store: EngineSto
     assert "Engine fx 9 (cpu) is not installed and cannot be downloaded." in text
     assert f"Copy fx-9-cpu.whl into {store.root / 'packs'}" in text
     assert [p.name for p in store.root.iterdir()] == [".locks"]
-    assert [p.name for p in store.root.rglob("*") if p.is_file()] == [f"partial-{'a' * 16}.lock"]
+    assert [p.name for p in store.root.rglob("*") if p.is_file() and p.suffix != ".lock"] == []
+    with FileLock(store.root / ".locks" / f"partial-{'a' * 16}.lock", timeout=0):
+        pass
 
 
 def test_pack_copied_by_hand_installs_without_the_network(

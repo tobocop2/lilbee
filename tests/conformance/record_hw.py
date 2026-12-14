@@ -26,13 +26,14 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, cast
 from unittest import mock
 
 import cpuinfo
+import psutil
 
 from lilbee.app import engine_service
 from lilbee.catalog import runnable
@@ -58,7 +59,7 @@ from tests.conformance.record_cpu_compare import (
     Model,
 )
 from tests.conformance.record_cpu_compare import _fetch as fetch_model
-from tests.conformance.stop_procs import STOP_GRACE_S, stop_all
+from tests.conformance.stop_procs import STOP_GRACE_S
 
 _BACKENDS = ("cuda", "vulkan", "rocm", "metal", "cpu")
 _HEALTH_SECONDS = 1200
@@ -411,7 +412,25 @@ def _wait(server: Running) -> None:
 
 
 def _stop(servers: list[Running]) -> None:
-    stop_all([server.proc for server in servers], STOP_GRACE_S)
+    """End each server and every process it started, children first, then kill what is left.
+
+    An engine may start through a launcher (a ``.cmd`` file on Windows), and ending the launcher
+    alone leaves the engine serving.
+    """
+    tree: list[psutil.Process] = []
+    for server in servers:
+        with suppress(psutil.NoSuchProcess):
+            parent = psutil.Process(server.proc.pid)
+            tree += [*parent.children(recursive=True), parent]
+    for process in tree:
+        with suppress(psutil.NoSuchProcess):
+            process.terminate()
+    _gone, alive = psutil.wait_procs(tree, timeout=STOP_GRACE_S)
+    for process in alive:
+        with suppress(psutil.NoSuchProcess):
+            process.kill()
+    for server in servers:
+        server.proc.wait()
 
 
 def require_device(server: Running, backend: str) -> list[str]:
