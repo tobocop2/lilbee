@@ -45,7 +45,6 @@ import importlib.util
 import re
 import sys
 import zipfile
-from collections import Counter
 from pathlib import Path
 
 _RULE = Path(__file__).resolve().parents[2] / "src/lilbee/providers/fleet/wheel_server.py"
@@ -325,8 +324,7 @@ def _duplicate_entries(bundle: Path) -> list[str]:
     if bundle.is_dir():
         return []
     with zipfile.ZipFile(bundle) as zf:
-        counts = Counter(zf.namelist())
-    return sorted(name for name, count in counts.items() if count > 1)
+        return list(wheel_server.repeated_entries(zf.namelist()))
 
 
 def _bin_entries(bundle: Path) -> list[str]:

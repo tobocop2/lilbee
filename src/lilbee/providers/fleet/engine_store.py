@@ -43,7 +43,7 @@ from lilbee.providers.fleet.build_use import (
 )
 from lilbee.providers.fleet.engine_crates import MPL_CRATE_CHECKSUMS, MPL_PYPI_CHECKSUMS
 from lilbee.providers.fleet.engine_record import PACKAGES_URL
-from lilbee.providers.fleet.wheel_server import server_entry, server_problems
+from lilbee.providers.fleet.wheel_server import repeated_entries, server_entry, server_problems
 from lilbee.runtime.cancellation import CancelSignal
 
 log = logging.getLogger(__name__)
@@ -483,6 +483,8 @@ def _check_wheel(lock: PinLock, wheel: Path) -> None:
         text = _pack_metadata(lock, archive)
         found = [(name, info) for info in archive.infolist() if (name := _notice_name(info))]
         _refuse_repeated_notices(lock, [info.filename for _, info in found])
+        # The METADATA and notice refusals name their own ambiguity, so they run first.
+        _refuse_repeated_entries(lock, archive)
         notices = _verified_notices((name, _read_entry(archive, info)) for name, info in found)
         _refuse_copyleft_files(
             lock,
@@ -667,6 +669,17 @@ def _refuse_linked_binary(lock: PinLock, archive: zipfile.ZipFile) -> None:
         raise UnsafeWheelError(
             f"The wheel for engine {lock.engine} {lock.version} holds the tool {name!r} "
             f"as a symbolic link."
+        )
+
+
+def _refuse_repeated_entries(lock: PinLock, archive: zipfile.ZipFile) -> None:
+    """Refuse a wheel that holds one entry name twice: readers disagree on which copy to take."""
+    repeated = repeated_entries(archive.namelist())
+    if repeated:
+        names = ", ".join(f"{name!r} ({count} entries)" for name, count in repeated.items())
+        raise UnsafeWheelError(
+            f"The wheel for engine {lock.engine} {lock.version} repeats entry names: {names}. "
+            "lilbee cannot tell which copy to install."
         )
 
 
