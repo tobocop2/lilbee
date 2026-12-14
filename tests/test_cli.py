@@ -8233,7 +8233,11 @@ class TestLoginCommand:
         ):
             result = runner.invoke(app, ["login"], input="n\n")
             assert result.exit_code == 0
-            assert "Already logged in" in result.output
+            assert result.stdout == (
+                "Already logged in to HuggingFace.\n"
+                "Log in again? [y/N]: n\n"
+            )
+            assert result.stderr == ""
 
     def test_login_already_logged_in_confirm_logs_in_again(self):
         """Answering yes to "Log in again?" goes on to take and use a new token."""
@@ -8280,16 +8284,22 @@ class TestLoginCommand:
             opened.assert_not_called()
 
     def test_login_fresh(self):
-        """Login with fresh token."""
+        """The fresh flow's prompts and success message all print on stdout."""
         with (
             mock.patch("huggingface_hub.login") as mock_hf_login,
             mock.patch("huggingface_hub.get_token", return_value=None),
             mock.patch("webbrowser.open"),
         ):
             result = runner.invoke(app, ["login"], input="hf_test_token_123\n")
-            assert result.exit_code == 0
-            assert "Logged in" in result.output
-            mock_hf_login.assert_called_once()
+        assert result.exit_code == 0
+        assert result.stdout == (
+            "HuggingFace token page: https://huggingface.co/settings/tokens\n"
+            "Create a token with 'Read' access, then paste it below.\n\n"
+            "Paste your HuggingFace token: \n"
+            "Logged in! Gated models (Mistral, Llama, etc.) are now accessible.\n"
+        )
+        assert result.stderr == ""
+        mock_hf_login.assert_called_once()
 
     @pytest.mark.parametrize("bad", ["hf_fake\nsecret", "hf_fake\x00secret"])
     def test_login_refuses_a_token_that_cannot_be_a_header_value(self, bad):
@@ -8301,7 +8311,11 @@ class TestLoginCommand:
         ):
             result = runner.invoke(app, ["login"])
         assert result.exit_code == 1
-        assert "cannot be sent" in result.output
+        assert result.stderr == "The token holds a character that cannot be sent. Copy it again.\n"
+        assert result.stdout == (
+            "HuggingFace token page: https://huggingface.co/settings/tokens\n"
+            "Create a token with 'Read' access, then paste it below.\n\n"
+        )
         assert "secret" not in result.output
         mock_hf_login.assert_not_called()
 
@@ -8314,7 +8328,12 @@ class TestLoginCommand:
         ):
             result = runner.invoke(app, ["login"], input="hf_fakesecret\n")
         assert result.exit_code == 1
-        assert "Login failed" in result.output
+        assert result.stderr == "Login failed. Check the token and try again.\n"
+        assert result.stdout == (
+            "HuggingFace token page: https://huggingface.co/settings/tokens\n"
+            "Create a token with 'Read' access, then paste it below.\n\n"
+            "Paste your HuggingFace token: \n"
+        )
         assert "fakesecret" not in result.output
 
     def test_login_asks_again_on_an_empty_answer(self):
