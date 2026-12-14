@@ -633,10 +633,20 @@ def test_a_failed_emit_inside_logging_prints_the_caller_frame_with_the_credentia
     logger.error("%d", _TEXT)
     shown = capsys.readouterr().err
     assert shown.startswith("--- Logging error ---\n")
+    assert "Traceback (most recent call last):\n" in shown
     assert "Call stack:\n" in shown
     assert __file__ in shown
     assert "Logged from file" not in shown
     assert _TOKEN not in shown
+    stack = shown.split("Call stack:\n", 1)[1].split("Message:", 1)[0]
+    assert stack.startswith("  File ")
+    assert "\nCall stack:\n  File " in shown
+    frames = [line for line in stack.splitlines() if line.startswith("  File ")]
+    assert frames[-1].endswith(
+        "in test_a_failed_emit_inside_logging_prints_the_caller_frame_with_the_credential_hidden"
+    )
+    assert "log_redaction.py" not in stack
+    assert str(Path(logging.__file__)) not in stack
 
 
 def test_a_failed_emit_report_without_an_active_exception_names_the_log_call(
@@ -716,6 +726,32 @@ def _stream_into_sink(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
     monkeypatch.setattr(sys, "stderr", sink)
     install_redacting_stderr()
     return sink
+
+
+def test_the_stderr_stream_passes_several_lines_of_one_write_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.write("one\ntwo\nthree\n")
+    assert sink.getvalue() == "one\ntwo\nthree\n"
+
+
+def test_a_key_written_in_one_piece_after_a_plain_line_keeps_the_plain_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.write("before\n" + "".join(_PEM_LINES) + "after\n")
+    assert sink.getvalue() == "before\n[redacted]\nafter\n"
+
+
+def test_a_line_flushed_in_the_middle_is_not_printed_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = _stream_into_sink(monkeypatch)
+    sys.stderr.write("first half")
+    sys.stderr.flush()
+    sys.stderr.write(", second half\n")
+    assert sink.getvalue() == "first half, second half\n"
 
 
 def test_a_private_key_that_never_ends_is_hidden_when_the_stream_flushes(
