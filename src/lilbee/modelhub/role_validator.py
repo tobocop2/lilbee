@@ -141,6 +141,12 @@ def validate_model_task_assignment(
     refusal = model_field_refusal(field_name, ref)
     if refusal is not None:
         raise ValueError(refusal)
+    # heavy: the engine rule pulls the fleet adapters; imported here as settings does.
+    from lilbee.app.engine_choice import pick_refusal
+
+    unchosen = pick_refusal(field_name, ref, cfg)
+    if unchosen is not None:
+        raise ValueError(unchosen)
     if _skips_catalog_check(ref, allow_bypass=allow_bypass):
         return ref
     ref = canonical_ref(ref)
