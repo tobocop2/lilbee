@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,7 @@ from tests.e2e.scenarios import (
     StepKind,
     Watch,
 )
+from tests.e2e.scripted_chat import LOG_NAME, ScriptedChat
 from tests.e2e.terminal import (
     NO_COLOR,
     POLL_PAUSE,
@@ -479,11 +480,21 @@ class Run:
         self.install = install
         self.evidence = evidence
         self.evidence.mkdir(parents=True, exist_ok=True)
+        self.chat: ScriptedChat | None = None
         if data is None:
             # Resolved: a child process reads its cwd resolved, and macOS keeps its temp root
             # behind a symlink, so an unresolved folder would differ from the cwd of a command.
             data = Path(tempfile.mkdtemp(prefix="lilbee-e2e-")).resolve()
-            apply_setup(setup, data, fixtures, corpus)
+            if setup.chat is not None:
+                self.chat = ScriptedChat(data / "inbox", data / LOG_NAME, setup.chat)
+                self.chat.start()
+                setup = replace(setup, config={**setup.config, **self.chat.config})
+            try:
+                apply_setup(setup, data, fixtures, corpus)
+            except StepFailure:
+                if self.chat is not None:
+                    self.chat.stop()
+                raise
         self.data = data
         # {data} in an env value is the data folder, so a scenario can move a folder that a
         # command writes outside it (the profile folder) into the scratch area.
@@ -611,8 +622,10 @@ class Run:
             raise self.fail(index, problems)
 
     def close(self) -> None:
-        """Stop the server and the TUI if they run."""
+        """Stop the server, the scripted chat and the TUI if they run."""
         self.server.stop()
+        if self.chat is not None:
+            self.chat.stop()
         if self.tui_started:
             self.tui.quit()
 
