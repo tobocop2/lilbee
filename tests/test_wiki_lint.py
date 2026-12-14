@@ -80,10 +80,13 @@ class TestLintWikiPage:
             ),
         ]
         store.get_chunks_by_source.side_effect = lambda name, source_type: (
-            [_chunk("Python supports gradual typing.")] if source_type == SourceType.DOCUMENT else []
+            [_chunk("Python supports gradual typing.")]
+            if source_type == SourceType.DOCUMENT
+            else []
         )
         issues = lint_wiki_page("wiki/summaries/doc.md", store)
         assert issues == []
+        assert store.get_chunks_by_source.call_args.args[1] == SourceType.DOCUMENT
 
     def test_excerpt_from_extracted_text_verifies_against_a_binary_source(self, tmp_path: Path):
         """The excerpt came from the extracted chunks; a PDF's raw bytes never contain it."""
