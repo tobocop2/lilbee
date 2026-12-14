@@ -7,6 +7,7 @@ import json
 import shlex
 import stat
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -601,8 +602,9 @@ def test_a_planner_launch_for_mlx_gives_a_provider_that_refuses_an_oversize_prom
             "lilbee.providers.fleet.client.LlamaServerClient." + method,
             lambda *a, **k: calls.append("http"),
         )
+    # A plan launch names the configured reference; the self-check builder names the folder.
     with provider._lock:
-        provider._adopt_group(SwapGroup("chat"), swap, [launch])
+        provider._adopt_group(SwapGroup("chat"), swap, [replace(launch, model="org/repo#mlx")])
     assert provider._chat_ctx == CONTEXT
     monkeypatch.setattr(cfg, "chat_model", "org/repo#mlx")
     prompt = "word " * PROMPT_TOKENS

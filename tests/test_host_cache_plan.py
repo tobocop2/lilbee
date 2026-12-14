@@ -338,13 +338,6 @@ class TestPlanWideRoom:
         assert [_flag(launch, "--cache-ram") for launch in launches] == [1000, 1000]
         assert [_flag(launch, "--ctx-checkpoints") for launch in launches] == [4, 4]
 
-    def test_the_plan_loop_records_the_reference_each_launch_was_started_for(
-        self, host, monkeypatch
-    ) -> None:
-        host(total=_HELD * 2 + 2 * _SLOTS * 4 * _CHECKPOINT + 4 * 1000 * _MIB)
-        launches = self._plan_loop_launches(monkeypatch)
-        assert [launch.ref for launch in launches] == ["ref", "ref"]
-
     def test_the_plan_loop_room_is_installed_ram_less_the_os_floor_and_loopback_reserves(
         self, host, monkeypatch
     ) -> None:

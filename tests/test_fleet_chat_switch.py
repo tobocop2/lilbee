@@ -78,9 +78,7 @@ class _Fleet:
             if model == BROKEN:
                 p._warm_errors[WorkerRole.CHAT] = "unknown model architecture: 'nope'"
             p._clients[WorkerRole.CHAT] = [client]
-            launch = _fake_launch(WorkerRole.CHAT, model=model)
-            launch.ref = model
-            p._launches[self.group] = (launch,)
+            p._launches[self.group] = (_fake_launch(WorkerRole.CHAT, model=model),)
 
     def _reload_role(self, role: WorkerRole, *, wait: bool = False) -> None:
         assert role is WorkerRole.CHAT
@@ -500,32 +498,98 @@ def test_a_request_that_names_no_model_waits_while_a_switch_waits(monkeypatch) -
     fleet.clients[A].chat_result.assert_not_called()
 
 
-def test_a_launch_named_by_a_folder_serves_the_reference_it_was_started_for(monkeypatch) -> None:
-    """A request for the reference a folder launch was started for starts no reload."""
+def test_a_launch_that_loads_a_folder_serves_the_reference_it_names(monkeypatch) -> None:
+    """A launch that loads a folder names its reference; a request for it reloads nothing."""
     fleet = _Fleet(monkeypatch)
     launch = fleet.p._launches[fleet.group][0]
-    launch.model = "/models/a-folder"
-    launch.ref = A
+    launch.argv = ["mlx-lm-server", "--model", "/models/a-folder"]
+    assert launch.model == A
     assert fleet.p.chat(MESSAGES, model=A).text == A
     assert fleet.reloads == []
 
 
-def test_a_settings_write_during_the_load_gives_the_retryable_error(monkeypatch) -> None:
-    """A write that replaces the model being loaded is not a failed load of that model."""
+def test_a_request_for_a_newly_configured_model_reloads_the_running_launch(monkeypatch) -> None:
+    """A config that names another model does not make the running launch serve it."""
     fleet = _Fleet(monkeypatch)
-    settings = "org/repo/settings.gguf"
+    monkeypatch.setattr(cfg, "chat_model", B)
+    assert fleet.p.chat(MESSAGES, model=B).text == B
+    assert fleet.reloads == [B]
+
+
+class _SettingsWrite:
+    """A chat model write from another request, through the settings write the server runs.
+
+    The write runs on its own thread, so it holds no request pin, and its fleet reload
+    stops the chat client the switch loaded before the switch checks it.
+    """
+
+    MODEL = "org/repo/settings.gguf"
+
+    def __init__(self, fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+        monkeypatch.setattr(cfg, "data_root", tmp_path)
+        services = MagicMock()
+        services.reload_role.side_effect = self._reload_from_the_write
+        monkeypatch.setattr("lilbee.app.services.peek_services", lambda: services)
+        self.fleet = fleet
+        self.reloads: list[tuple[WorkerRole, bool]] = []
+
+    def _reload_from_the_write(self, role: WorkerRole, *, wait: bool = False) -> None:
+        self.reloads.append((role, wait))
+        for client in self.fleet.clients.values():
+            client.healthy = False
+
+    def land(self) -> None:
+        from lilbee.app.settings import apply_settings_update
+
+        writer = threading.Thread(target=apply_settings_update, args=({"chat_model": self.MODEL},))
+        writer.start()
+        writer.join(_JOIN_S)
+
+
+def test_a_settings_write_during_the_load_gives_the_retryable_error(monkeypatch, tmp_path) -> None:
+    """A write from another request that replaces the model being loaded is not a failed load."""
+    fleet = _Fleet(monkeypatch)
+    write = _SettingsWrite(fleet, monkeypatch, tmp_path)
     reload_role = fleet._reload_role
 
     def _write_lands_while_the_model_loads(role: WorkerRole, *, wait: bool = False) -> None:
         reload_role(role, wait=wait)
-        fleet.clients[B].healthy = False
-        active_config().chat_model = settings
+        write.land()
 
     monkeypatch.setattr(fleet.p, "reload_role", _write_lands_while_the_model_loads)
-    with pytest.raises(ProviderError, match="another chat model started in its place") as excinfo:
+    with (
+        request_config_scope(),
+        pytest.raises(ProviderError, match="another chat model started in its place") as excinfo,
+    ):
         fleet.p.chat(MESSAGES, model=B)
     assert excinfo.value.kind is ProviderErrorKind.STARTING
-    assert str(cfg.chat_model) == settings
+    assert write.reloads == [(WorkerRole.CHAT, False)]
+    assert str(cfg.chat_model) == write.MODEL
+    assert fleet.reloads == [B]
+
+
+def test_a_failed_switch_keeps_a_settings_write_that_landed_during_it(
+    monkeypatch, tmp_path
+) -> None:
+    """A switch whose reload fails puts the previous model back only if no write replaced it."""
+    fleet = _Fleet(monkeypatch)
+    write = _SettingsWrite(fleet, monkeypatch, tmp_path)
+    reload_role = fleet._reload_role
+    calls: list[WorkerRole] = []
+
+    def _write_lands_and_the_first_reload_fails(role: WorkerRole, *, wait: bool = False) -> None:
+        calls.append(role)
+        if len(calls) > 1:
+            reload_role(role, wait=wait)
+            return
+        write.land()
+        raise RuntimeError("the engine reload failed")
+
+    monkeypatch.setattr(fleet.p, "reload_role", _write_lands_and_the_first_reload_fails)
+    with request_config_scope(), pytest.raises(RuntimeError, match="the engine reload failed"):
+        fleet.p.chat(MESSAGES, model=B)
+    assert str(cfg.chat_model) == write.MODEL
+    assert calls == [WorkerRole.CHAT]
 
 
 def test_a_pick_for_another_role_does_not_wait_for_a_chat_switch(monkeypatch) -> None:

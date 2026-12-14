@@ -147,12 +147,6 @@ class InstanceLaunch:
 
     Adoption reads the engine from here, so it never asks the engine book again.
     """
-    ref: str = field(default="", repr=False)
-    """The model reference the plan started this launch for; ``model`` may name a folder.
-
-    Empty for a launch built outside a fleet plan and in a record from before the
-    field existed; such a launch serves the configured chat model.
-    """
     read_bytes_per_s: int = field(default=0, repr=False)
     """The measured read rate of the volume that holds the weights; 0 when not measured.
 
@@ -189,7 +183,6 @@ class InstanceLaunch:
             "server_binary": self.server_binary,
             "swap_class": self.swap_class,
             "engine": self.engine,
-            "ref": self.ref,
             "read_bytes_per_s": self.read_bytes_per_s,
         }
 
@@ -225,7 +218,6 @@ class InstanceLaunch:
             server_binary=str(payload.get("server_binary") or ""),
             swap_class=str(payload.get("swap_class") or ""),
             engine=str(payload.get("engine") or ""),
-            ref=str(payload.get("ref") or ""),
             read_bytes_per_s=int(payload.get("read_bytes_per_s") or 0),
         )
 

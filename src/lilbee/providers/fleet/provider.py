@@ -3455,6 +3455,7 @@ class FleetProvider:
         try:
             self._load_chat_model(wanted)
         except Exception as exc:
+            follow_published_config()
             if canonical_ref(str(config.chat_model)) == wanted:
                 config.chat_model = previous
                 self.reload_role(WorkerRole.CHAT, wait=True)
@@ -3499,6 +3500,8 @@ class FleetProvider:
             warm = self._warm_thread
         if warm is not None:
             warm.join()
+        # A settings write from another request publishes past this request's pin.
+        follow_published_config()
         with self._lock:
             served = (
                 bool(self._role_launches(WorkerRole.CHAT))
@@ -3512,15 +3515,9 @@ class FleetProvider:
             raise ProviderError(self._chat_load_failure(), kind=ProviderErrorKind.BAD_REQUEST)
 
     def _chat_serves(self, wanted: str) -> bool:
-        """Whether every chat launch was started for *wanted*; true with no launch.
-
-        A launch names the reference its plan started it for, which may differ from the
-        folder in ``model``. A launch with no reference serves the configured chat model.
-        Caller holds ``_lock``.
-        """
+        """Whether every chat launch runs *wanted*; true with no launch. Caller holds ``_lock``."""
         launches = self._role_launches(WorkerRole.CHAT)
-        configured = str(active_config().chat_model)
-        return all(canonical_ref(launch.ref or configured) == wanted for launch in launches)
+        return all(canonical_ref(launch.model) == wanted for launch in launches)
 
     def _chat_pool(self, hold: _ChatHold) -> _LivePool[LlamaServerClient]:
         """The chat pool for the request of *hold*; a pick reserves only on its model.
