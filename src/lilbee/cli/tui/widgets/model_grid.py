@@ -366,6 +366,14 @@ class ModelGrid(Widget, can_focus=True):
             return None
         return index
 
+    def focus_on_click(self) -> bool:
+        """Leave focus to the click, so the focus scroll cannot move the card under the pointer.
+
+        The click focuses the grid itself with ``scroll_visible=False``: the default
+        scrolls the whole grid to its top edge, away from the clicked card.
+        """
+        return False
+
     def on_click(self, event: events.Click) -> None:
         """Single click only highlights; a double-click on the same card installs.
 
@@ -375,12 +383,13 @@ class ModelGrid(Widget, can_focus=True):
         """
         index = self._cell_at(event.x, event.y)
         if index is None:
+            self.focus(scroll_visible=False)
             return
         if event.chain >= _DOUBLE_CLICK_CHAIN and index == self.highlighted:
             self.post_message(self.Selected(self, self._rows[index]))
             return
         self.highlighted = index
-        self.focus()
+        self.focus(scroll_visible=False)
 
     def _card_lines(
         self, index: int, col_width: int, selected: bool, border_style: str
