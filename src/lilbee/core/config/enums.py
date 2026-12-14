@@ -9,7 +9,7 @@ class ReasoningMode(StrEnum):
     ``separate`` reports thinking in the wire format's own reasoning channel:
     ``reasoning_content`` on ``/v1/chat/completions``, a ``thinking`` block on
     ``/v1/messages``. ``inline`` presents thinking as ordinary answer text with
-    the ``<think>`` markers stripped, for clients that never render the
+    no markers, for clients that never render the
     reasoning channel. ``off`` asks the model not to think, which only reaches
     the template on a locally served model; ``/v1/messages`` also drops
     thinking a model produces anyway, ``/v1/chat/completions`` still reports it

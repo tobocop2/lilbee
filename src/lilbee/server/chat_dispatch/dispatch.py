@@ -20,6 +20,7 @@ from lilbee.providers.base import (
     FinishReason,
     ProviderError,
     ProviderErrorKind,
+    ReasoningDelta,
     StreamFinish,
     TokenUsage,
     ToolCallDelta,
@@ -47,6 +48,8 @@ from lilbee.server.chat_dispatch.canonical import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     TokenCountAccuracy,
     ToolResultBlock,
     ToolUseBlock,
@@ -124,6 +127,7 @@ _TOOL_IMAGE_LABEL = "Image returned by tool call {tool_use_id}:"
 class _OpenBlockKind(StrEnum):
     NONE = "none"
     TEXT = "text"
+    THINKING = "thinking"
     TOOL = "tool"
 
 
@@ -154,7 +158,9 @@ def _stop_reason_for(result: ChatResult) -> StopReason:
 
 def _content_blocks_from_result(result: ChatResult) -> list[ContentBlock]:
     """Build canonical content blocks from a non-streaming provider result."""
-    content: list[ContentBlock] = []
+    content: list[ContentBlock] = [
+        ThinkingBlock(thinking=part) for part in result.reasoning if part
+    ]
     if result.text:
         content.append(TextBlock(text=result.text))
     for call in result.tool_calls:
@@ -179,6 +185,7 @@ def _canonical_usage(usage: TokenUsage) -> CanonicalUsage:
         input_tokens=usage.prompt_tokens,
         output_tokens=usage.completion_tokens,
         cached_input_tokens=min(usage.cached_prompt_tokens, usage.prompt_tokens),
+        reasoning_tokens=usage.reasoning_tokens,
     )
 
 
@@ -297,6 +304,8 @@ class _StreamState:
     def feed(self, frame: ChatStreamItem) -> Iterator[CanonicalStreamEvent]:
         if isinstance(frame, str):
             yield from self._feed_text(frame)
+        elif isinstance(frame, ReasoningDelta):
+            yield from self._feed_reasoning(frame)
         elif isinstance(frame, TokenUsage):
             # Terminator-only frame: carries token totals, no content. Stash it
             # so finish() can attach the counts to the closing MessageDelta.
@@ -328,6 +337,14 @@ class _StreamState:
             self._open = _OpenBlockKind.TEXT
             yield ContentBlockStart(index=self._index, block=TextBlock(text=""))
         yield ContentBlockDelta(index=self._index, delta=TextDelta(text=text))
+
+    def _feed_reasoning(self, frame: ReasoningDelta) -> Iterator[CanonicalStreamEvent]:
+        if self._open != _OpenBlockKind.THINKING:
+            yield from self._close_current()
+            self._index += 1
+            self._open = _OpenBlockKind.THINKING
+            yield ContentBlockStart(index=self._index, block=ThinkingBlock(thinking=""))
+        yield ContentBlockDelta(index=self._index, delta=ThinkingDelta(text=frame.text))
 
     def _feed_tool(self, frame: ToolCallDelta) -> Iterator[CanonicalStreamEvent]:
         self._stop_reason = StopReason.TOOL_USE
@@ -643,6 +660,8 @@ def _block_text(block: ContentBlock) -> str:
     if block.type == "text":
         return block.text
     if block.type == "image":
+        return ""
+    if block.type == "thinking":
         return ""
     if block.type == "tool_use":
         return block.name + _PIECE_SEPARATOR + json.dumps(block.input)

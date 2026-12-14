@@ -19,7 +19,7 @@ import pytest
 from lilbee.app.services import set_services
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ReasoningMode
-from lilbee.providers.base import ChatResult, FinishReason, ToolCallDelta
+from lilbee.providers.base import ChatResult, FinishReason, ReasoningDelta, ToolCallDelta
 from lilbee.server.anthropic_api import translate
 from tests.server.anthropic_api.test_routes import (
     INSTALLED_REF,
@@ -132,7 +132,7 @@ def _tool_arguments_for(tag: str) -> str:
 def _frames_for(tag: str, kind: _Kind) -> list[Any]:
     body: list[Any] = [f"[{tag}:{i}]" for i in range(_TOKENS_PER_STREAM)]
     if kind is _Kind.THINKING:
-        return ["<think>", _thought_for(tag), "</think>", *body]
+        return [ReasoningDelta(_thought_for(tag)), *body]
     if kind is _Kind.TOOL_USE:
         arguments = _tool_arguments_for(tag)
         return [
