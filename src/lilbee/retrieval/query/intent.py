@@ -49,7 +49,8 @@ class AggregateKind(Enum):
 class AggregateQuery:
     """A parsed aggregate question.
 
-    ``noun`` carries the thing being counted for the typed kinds;
+    ``noun`` carries the thing being counted for the typed kinds, and the
+    words after "how many" up to the end of the clause for an unshaped count;
     ``group_noun`` the per-group dimension of an association question. Both
     are question words, resolved against the extraction schema by the caller
     (the parser stays schema-free and purely syntactic).
@@ -227,6 +228,27 @@ def matches_stored_title(title: str, stored: str | None, lang: QueryLanguage | N
     return bool(title_tokens) and title_tokens == _title_tokens(stored, lang)
 
 
+# A clause ends at ; ! ?, or at . or : followed by space or the end of the text.
+_CLAUSE_END_RE = re.compile(r"[;!?]|[.:](?=\s|\Z)")
+_NEXT_CHAR_RE = re.compile(r"\s*(\S)")
+_WORD_RE = re.compile(r"\w+(?:['\N{RIGHT SINGLE QUOTATION MARK}-]\w+)*")
+
+
+def _clause_start(text: str) -> str:
+    """The words of *text* up to its first clause end.
+
+    A period or a colon ends the clause unless the next word starts with a
+    lower-case letter or a digit ("approx. 40", "e.g. year groups").
+    """
+    for end in _CLAUSE_END_RE.finditer(text):
+        following = _NEXT_CHAR_RE.match(text, end.end())
+        if end.group() in ";!?" or following is None:
+            return text[: end.start()]
+        if not (following.group(1).islower() or following.group(1).isdigit()):
+            return text[: end.start()]
+    return text
+
+
 def parse_aggregate(question: str, lang: QueryLanguage | None = None) -> AggregateQuery | None:
     """Parse a count-shaped question, or ``None`` for anything else.
 
@@ -237,7 +259,8 @@ def parse_aggregate(question: str, lang: QueryLanguage | None = None) -> Aggrega
     the question to top-k retrieval that structurally cannot count.
     """
     lang = lang or query_language()
-    if not lang.how_many_pattern.search(question):
+    opener = lang.how_many_pattern.search(question)
+    if not opener:
         return None
     m = lang.association_pattern.search(question) or lang.per_pattern.search(question)
     if m:
@@ -258,7 +281,8 @@ def parse_aggregate(question: str, lang: QueryLanguage | None = None) -> Aggrega
             return AggregateQuery(AggregateKind.TERM_MENTIONS, term=term)
     if lang.total_pattern.search(question):
         return AggregateQuery(AggregateKind.TOTAL_SOURCES)
-    return AggregateQuery(AggregateKind.UNSUPPORTED)
+    clause = _clause_start(question[opener.end() :])
+    return AggregateQuery(AggregateKind.UNSUPPORTED, noun=" ".join(_WORD_RE.findall(clause)))
 
 
 # --- LLM-backed classification (config-gated; see Searcher.route_direct_answer) ---

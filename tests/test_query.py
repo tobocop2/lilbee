@@ -1,6 +1,7 @@
 """Tests for the RAG query pipeline (mocked: no live server needed)."""
 
 import json
+import time
 from typing import ClassVar
 from unittest import mock
 
@@ -25,6 +26,7 @@ from lilbee.providers.base import (
     ProviderErrorKind,
     estimate_budget_tokens,
 )
+from lilbee.retrieval.entities import EntitySchema, EntityType, ExtractorKind
 from lilbee.retrieval.query import (
     SOURCES_BLOCK_MARKER,
     Searcher,
@@ -68,6 +70,36 @@ from tests._crafted_titles import (
 def _text_result(text: str) -> ChatResult:
     """Build a text-only ``ChatResult`` for non-streaming chat mocks."""
     return ChatResult(text=text, tool_calls=(), finish_reason=FinishReason.STOP)
+
+
+def _hold_schema(mock_svc, schema: EntitySchema) -> EntitySchema:
+    """Make the mock store hold *schema* as the library's extraction schema."""
+    mock_svc.store.entity_schema_state.return_value = {
+        "schema_json": json.dumps(schema.model_dump(mode="json")),
+        "applied": True,
+        "source_count": 1,
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }
+    return schema
+
+
+_PART_SCHEMA = EntitySchema(
+    types=[
+        EntityType(
+            name="part_number",
+            kind=ExtractorKind.REGEX,
+            pattern=r"PX\d{4}",
+            synonyms=["part"],
+        ),
+        EntityType(name="depot", kind=ExtractorKind.SPACY, pattern="GPE"),
+    ]
+)
+_SCHOOL_SCHEMA = EntitySchema(
+    types=[
+        EntityType(name="admission_reference", kind=ExtractorKind.REGEX, pattern=r"ADM-\d{4}"),
+        EntityType(name="year_group", kind=ExtractorKind.REGEX, pattern=r"Year \d+"),
+    ]
+)
 
 
 @pytest.fixture(autouse=True)
@@ -3058,27 +3090,57 @@ class TestLlmIntentRouting:
             cfg.intent_llm = False
 
     def test_llm_failure_keeps_deterministic_decline(self, mock_svc):
-        """A count-shaped question ('how many ...') keeps its precise decline
-        even when the classifier call fails."""
+        """A count of a held record type keeps its precise decline even when the
+        classifier call fails."""
+        _hold_schema(mock_svc, _PART_SCHEMA)
         cfg.intent_llm = True
         try:
             mock_svc.provider.chat.side_effect = RuntimeError("server busy")
-            answer = get_services().searcher.route_direct_answer("how many tomes mention blood?")
+            answer = get_services().searcher.route_direct_answer(
+                "how many part numbers are filed here?"
+            )
             assert answer is not None
-            assert "count" in answer.lower()
+            assert "Countable entity types" in answer
         finally:
             cfg.intent_llm = False
 
-    def test_llm_topical_keeps_deterministic_decline(self, mock_svc):
-        """UNSUPPORTED from the patterns survives an LLM 'topical' verdict: the
-        patterns proved the question is count-shaped, so declining precisely
-        beats hedging retrieval."""
+    def test_intent_llm_topical_reply_is_searched(self, mock_svc):
+        """A count of a noun the schema does not hold is searched when the classifier
+        calls the question topical."""
+        _hold_schema(mock_svc, _PART_SCHEMA)
         cfg.intent_llm = True
         try:
             mock_svc.provider.chat.return_value = _text_result('{"kind": "topical"}')
             answer = get_services().searcher.route_direct_answer("how many angels are there here?")
+            assert answer is None
+            mock_svc.provider.chat.assert_called_once()
+        finally:
+            cfg.intent_llm = False
+
+    def test_llm_topical_reply_keeps_the_decline_of_a_held_noun(self, mock_svc):
+        _hold_schema(mock_svc, _PART_SCHEMA)
+        cfg.intent_llm = True
+        try:
+            mock_svc.provider.chat.return_value = _text_result('{"kind": "topical"}')
+            answer = get_services().searcher.route_direct_answer(
+                "how many part numbers are filed here?"
+            )
             assert answer is not None
-            assert "count" in answer.lower()
+            assert "Countable entity types" in answer
+        finally:
+            cfg.intent_llm = False
+
+    def test_llm_noun_that_resolves_to_nothing_is_searched(self, mock_svc):
+        _hold_schema(mock_svc, _PART_SCHEMA)
+        cfg.intent_llm = True
+        try:
+            mock_svc.provider.chat.return_value = _text_result(
+                '{"kind": "distinct_type", "noun": "vessels"}'
+            )
+            answer = get_services().searcher.route_direct_answer(
+                "combien de navires sont recenses ?"
+            )
+            assert answer is None
         finally:
             cfg.intent_llm = False
 
@@ -3737,17 +3799,14 @@ class TestAggregateRoute:
         assert "8 documents" in result.answer
         mock_svc.provider.chat.assert_not_called()
 
-    def test_typed_count_declines_precisely(self, mock_svc, tmp_path):
-        old_dir = cfg.data_dir
-        cfg.data_dir = tmp_path / "no_schema_here"
-        try:
-            result = get_services().searcher.ask_raw(
-                "how many shipments is each part number associated with?"
-            )
-        finally:
-            cfg.data_dir = old_dir
-        assert "aren't extracted" in result.answer
-        mock_svc.provider.chat.assert_not_called()
+    def test_typed_count_without_schema_is_searched(self, mock_svc, tmp_path, monkeypatch):
+        monkeypatch.setattr(cfg, "data_dir", tmp_path / "no_schema_here")
+        monkeypatch.setattr(cfg, "query_expansion_count", 0)
+        mock_svc.store.search.return_value = [_make_result()]
+        mock_svc.provider.chat.return_value = _text_result("an answer [1]")
+        get_services().searcher.ask_raw("how many shipments is each part number associated with?")
+        mock_svc.store.search.assert_called_once()
+        mock_svc.provider.chat.assert_called_once()
 
     def test_stream_path_routes_aggregates_too(self, mock_svc):
         mock_svc.store.count_term_mentions.return_value = (10, 3)
@@ -3784,28 +3843,7 @@ class TestAggregateRoute:
 class TestTypedAggregates:
     @pytest.fixture()
     def part_schema(self, mock_svc):
-        import json
-
-        from lilbee.retrieval.entities import EntitySchema, EntityType, ExtractorKind
-
-        schema = EntitySchema(
-            types=[
-                EntityType(
-                    name="part_number",
-                    kind=ExtractorKind.REGEX,
-                    pattern=r"PX\d{4}",
-                    synonyms=["part"],
-                ),
-                EntityType(name="depot", kind=ExtractorKind.SPACY, pattern="GPE"),
-            ]
-        )
-        mock_svc.store.entity_schema_state.return_value = {
-            "schema_json": json.dumps(schema.model_dump(mode="json")),
-            "applied": True,
-            "source_count": 1,
-            "updated_at": "2026-01-01T00:00:00+00:00",
-        }
-        return schema
+        return _hold_schema(mock_svc, _PART_SCHEMA)
 
     def test_distinct_count_answers_exactly(self, mock_svc, part_schema):
         mock_svc.store.entity_value_counts.return_value = (57, 12)
@@ -3823,10 +3861,14 @@ class TestTypedAggregates:
             "part_number", grouped_by="depot"
         )
 
-    def test_unresolvable_noun_declines_naming_types(self, mock_svc, part_schema):
+    def test_unresolvable_noun_is_searched(self, mock_svc, part_schema, monkeypatch):
+        monkeypatch.setattr(cfg, "query_expansion_count", 0)
+        mock_svc.store.search.return_value = [_make_result()]
+        mock_svc.provider.chat.return_value = _text_result("an answer [1]")
         result = get_services().searcher.ask_raw("how many distinct vessels are recorded?")
-        assert "Countable entity types" in result.answer
-        assert "part number" in result.answer
+        assert "Countable entity types" not in result.answer
+        mock_svc.store.search.assert_called_once()
+        mock_svc.provider.chat.assert_called_once()
 
     def test_empty_extraction_says_so(self, mock_svc, part_schema):
         mock_svc.store.entity_value_counts.return_value = (0, 0)
@@ -3855,16 +3897,276 @@ class TestTypedAggregates:
         result = get_services().searcher.ask_raw("how many parts is each depot associated with?")
         assert "extracted yet" in result.answer
 
-    def test_without_schema_keeps_the_generic_decline(self, mock_svc, tmp_path):
-        old_dir = cfg.data_dir
-        cfg.data_dir = tmp_path / "no_schema_here"
-        try:
-            result = get_services().searcher.ask_raw(
-                "how many parts is each depot associated with?"
-            )
-        finally:
-            cfg.data_dir = old_dir
-        assert "aren't extracted from this corpus yet" in result.answer
+    def test_without_schema_a_count_is_searched(self, mock_svc, tmp_path, monkeypatch):
+        monkeypatch.setattr(cfg, "data_dir", tmp_path / "no_schema_here")
+        monkeypatch.setattr(cfg, "query_expansion_count", 0)
+        mock_svc.store.search.return_value = [_make_result()]
+        mock_svc.provider.chat.return_value = _text_result("an answer [1]")
+        result = get_services().searcher.ask_raw("how many parts is each depot associated with?")
+        assert "aren't extracted" not in result.answer
+        mock_svc.store.search.assert_called_once()
+
+
+class TestCountNounRouting:
+    """The count route refuses a count only when the counted noun is a type the library's
+    schema holds; any other "how many" question is searched."""
+
+    @pytest.fixture(autouse=True)
+    def _searchable(self, mock_svc, monkeypatch):
+        monkeypatch.setattr(cfg, "query_expansion_count", 0)
+        mock_svc.store.search.return_value = [_make_result()]
+        mock_svc.provider.chat.return_value = _text_result("an answer [1]")
+
+    def test_fact_question_with_unresolved_noun_is_searched(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        result = get_services().searcher.ask_raw("how many pupils go to the school?")
+        assert result.answer == "an answer [1]"
+        mock_svc.store.search.assert_called_once()
+        mock_svc.provider.chat.assert_called_once()
+
+    def test_compound_fact_question_is_searched_whole(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        result = get_services().searcher.ask_raw(
+            "how many after-school clubs run, and is uniform required?"
+        )
+        assert result.answer == "an answer [1]"
+        mock_svc.provider.chat.assert_called_once()
+
+    def test_count_question_with_schema_noun_keeps_refusal(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        result = get_services().searcher.ask_raw(
+            "how many admission references are filed in the library?"
+        )
+        assert "Countable entity types" in result.answer
+        assert "admission reference" in result.answer
+        mock_svc.store.search.assert_not_called()
+        mock_svc.provider.chat.assert_not_called()
+
+    def test_fact_question_naming_a_held_type_keeps_the_refusal(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        result = get_services().searcher.ask_raw(
+            "how many admission references does the Year 3 letter list?"
+        )
+        assert "Countable entity types" in result.answer
+        mock_svc.provider.chat.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("schema", "question", "refused"),
+        [
+            (_SCHOOL_SCHEMA, "how many admission references are filed here?", True),
+            (_SCHOOL_SCHEMA, "how many part numbers are filed here?", False),
+            (_PART_SCHEMA, "how many part numbers are filed here?", True),
+            (_PART_SCHEMA, "how many admission references are filed here?", False),
+            (_SCHOOL_SCHEMA, "how many distinct part numbers are there?", False),
+            (_PART_SCHEMA, "how many distinct admission references are there?", False),
+        ],
+        ids=[
+            "school-own",
+            "school-other",
+            "parts-own",
+            "parts-other",
+            "school-distinct",
+            "parts-distinct",
+        ],
+    )
+    def test_swap_domain_noun_routes_by_schema(self, mock_svc, schema, question, refused):
+        _hold_schema(mock_svc, schema)
+        answer = get_services().searcher.route_direct_answer(question)
+        if refused:
+            assert answer is not None
+            assert "Countable entity types" in answer
+        else:
+            assert answer is None
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "how many admission references are filed here?",
+            "how many invoices are filed here?",
+            "how many documents are there?",
+            "how many documents mention uniform?",
+            "how many distinct admission references are there?",
+            "how many admission references is each year group associated with?",
+        ],
+    )
+    def test_intent_routing_off_never_routes(self, mock_svc, monkeypatch, question):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        monkeypatch.setattr(cfg, "intent_routing", False)
+        assert get_services().searcher.route_direct_answer(question) is None
+        result = get_services().searcher.ask_raw(question)
+        assert result.answer == "an answer [1]"
+
+    def test_total_term_distinct_association_counts_unchanged(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        searcher = get_services().searcher
+        mock_svc.store.count_sources.return_value = 9
+        mock_svc.store.count_chunks.return_value = 40
+        mock_svc.store.count_term_mentions.return_value = (5, 2)
+        mock_svc.store.entity_value_counts.return_value = (6, 4)
+        mock_svc.store.entity_association_counts.return_value = {"Year 3": 2}
+        answers = {
+            "total": searcher.route_direct_answer("how many documents are indexed?"),
+            "term": searcher.route_direct_answer("how many documents mention uniform?"),
+            "distinct": searcher.route_direct_answer(
+                "how many distinct admission references are there?"
+            ),
+            "association": searcher.route_direct_answer(
+                "how many admission references is each year group associated with?"
+            ),
+        }
+        assert "9 documents" in answers["total"]
+        assert "2 documents mention 'uniform'" in answers["term"]
+        assert "4 distinct admission reference values" in answers["distinct"]
+        assert "Year 3: 2" in answers["association"]
+        mock_svc.provider.chat.assert_not_called()
+
+    def test_count_with_no_noun_is_searched(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        assert get_services().searcher.route_direct_answer("how many?") is None
+
+    def test_a_type_name_inside_a_longer_word_is_searched(self, mock_svc):
+        _hold_schema(mock_svc, _PART_SCHEMA)
+        assert get_services().searcher.route_direct_answer("how many partners are listed?") is None
+
+    @pytest.mark.parametrize(
+        ("schema", "question"),
+        [
+            (_SCHOOL_SCHEMA, "how many of the admission references are filed?"),
+            (_SCHOOL_SCHEMA, "how many separate admission references are filed?"),
+            (_SCHOOL_SCHEMA, "how many are the admission references?"),
+            (_SCHOOL_SCHEMA, "how many of the year groups have a uniform?"),
+            (_PART_SCHEMA, "how many of the part numbers are listed?"),
+            (_PART_SCHEMA, "how many separate part numbers are listed?"),
+            (_PART_SCHEMA, "how many are part numbers?"),
+            (_PART_SCHEMA, "how many of the depots does the manual list?"),
+        ],
+    )
+    def test_a_held_type_anywhere_in_the_counted_phrase_keeps_the_refusal(
+        self, mock_svc, schema, question
+    ):
+        _hold_schema(mock_svc, schema)
+        answer = get_services().searcher.route_direct_answer(question)
+        assert answer is not None
+        assert "Countable entity types" in answer
+
+    @pytest.mark.parametrize(
+        ("schema", "question"),
+        [
+            (_SCHOOL_SCHEMA, "how many of the invoices are filed?"),
+            (_PART_SCHEMA, "how many of the fault codes does the manual list?"),
+            (_SCHOOL_SCHEMA, "how many clubs run. Which year groups join?"),
+            (_PART_SCHEMA, "how many fault-codes are listed?"),
+            (EntitySchema(types=[]), "how many admission references are filed?"),
+        ],
+        ids=[
+            "school-unheld",
+            "parts-unheld",
+            "type-in-a-later-clause",
+            "unheld-hyphenated-noun",
+            "schema-with-no-types",
+        ],
+    )
+    def test_a_phrase_with_no_held_type_is_searched(self, mock_svc, schema, question):
+        _hold_schema(mock_svc, schema)
+        assert get_services().searcher.route_direct_answer(question) is None
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "how many clubs run; which year groups join?",
+            "how many clubs run: Which year groups join?",
+            "how many clubs run! Which year groups join?",
+            "how many clubs run? Which year groups join?",
+        ],
+        ids=["semicolon", "colon", "exclamation-mark", "question-mark"],
+    )
+    def test_a_clause_end_hides_a_held_type_in_the_next_clause(self, mock_svc, question):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        assert get_services().searcher.route_direct_answer(question) is None
+
+    @pytest.mark.parametrize(
+        ("schema", "question"),
+        [
+            (_SCHOOL_SCHEMA, "how many of the rev 2.1 admission references are filed?"),
+            (_SCHOOL_SCHEMA, "how many of the approx. 40 admission references are filed?"),
+            (_SCHOOL_SCHEMA, "how many of the U.S. year groups have a uniform?"),
+            (_SCHOOL_SCHEMA, "how many of the 10:30 admission references are filed?"),
+            (_SCHOOL_SCHEMA, "how many e.g. admission references are filed?"),
+            (_SCHOOL_SCHEMA, "how many, if any, admission references are filed?"),
+            (_PART_SCHEMA, "how many, if any, part numbers are listed?"),
+        ],
+        ids=[
+            "decimal",
+            "abbreviation-digit",
+            "abbreviation-dots",
+            "time",
+            "e.g.",
+            "comma",
+            "parts",
+        ],
+    )
+    def test_punctuation_inside_a_clause_keeps_the_refusal(self, mock_svc, schema, question):
+        _hold_schema(mock_svc, schema)
+        answer = get_services().searcher.route_direct_answer(question)
+        assert answer is not None
+        assert "Countable entity types" in answer
+
+    @pytest.mark.parametrize(
+        ("schema", "question"),
+        [
+            (_SCHOOL_SCHEMA, "how many admission-references are filed?"),
+            (_SCHOOL_SCHEMA, "how many year-groups are there?"),
+            (_SCHOOL_SCHEMA, "how many pupils are in year 3 of the admission-references office?"),
+            (_PART_SCHEMA, "how many part-numbers are listed?"),
+        ],
+    )
+    def test_a_hyphenated_held_type_keeps_the_refusal(self, mock_svc, schema, question):
+        _hold_schema(mock_svc, schema)
+        answer = get_services().searcher.route_direct_answer(question)
+        assert answer is not None
+        assert "Countable entity types" in answer
+
+    @pytest.mark.parametrize(
+        ("tail", "refused"),
+        [("", False), (" admission references", True)],
+        ids=["no-held-type", "held-type-at-the-end"],
+    )
+    def test_a_3000_word_question_with_no_clause_end_answers_fast(self, mock_svc, tail, refused):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        question = "how many pupils go to the school " + " ".join(["walk to the old hall"] * 600)
+        start = time.perf_counter()
+        answer = get_services().searcher.route_direct_answer(question + tail)
+        elapsed = time.perf_counter() - start
+        assert (answer is not None) is refused
+        assert elapsed < 1.0
+
+    def test_refusal_lists_every_held_type_and_the_other_counts(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        answer = get_services().searcher.route_direct_answer(
+            "how many admission references are filed?"
+        )
+        assert answer == (
+            "That count isn't answerable from the extracted records. Countable "
+            "entity types in this index: admission reference, year group. I can "
+            "also count documents or passages that mention a specific term."
+        )
+
+    def test_only_an_answered_count_logs_the_aggregate_route(self, mock_svc, caplog):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        searcher = get_services().searcher
+        with caplog.at_level("INFO", logger="lilbee.retrieval.query.searcher"):
+            assert searcher.route_direct_answer("how many pupils go to the school?") is None
+            assert "Aggregate route" not in caplog.text
+            assert searcher.route_direct_answer("how many admission references are filed?")
+            assert "Aggregate route: unsupported" in caplog.text
+
+    def test_association_with_held_noun_and_unheld_group_keeps_the_refusal(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        answer = get_services().searcher.route_direct_answer(
+            "how many admission references is each house associated with?"
+        )
+        assert answer is not None
+        assert "Countable entity types" in answer
 
 
 class TestHistoryCondensation:
