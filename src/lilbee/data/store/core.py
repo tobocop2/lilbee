@@ -3879,19 +3879,14 @@ class Store:
             query = table.search().where(f"{column} IN ({batch})").select([column, *others])
             yield from query.limit(None).to_list()
 
-    def source_ids(self, paths: Iterable[str], source_type: SourceType | None) -> dict[str, str]:
+    def source_ids(self, paths: Iterable[str], source_type: SourceType) -> dict[str, str]:
         """The id of each of the names *paths* that a source row of *source_type* holds.
 
         A name finds its source at the key of each type of the class of *source_type*
-        (a wiki page, or not), the class a write keeps one row per name in. With
-        *source_type* None, a name finds a wiki page first.
+        (a wiki page, or not), the class a write keeps one row per name in.
         """
         names = list(paths)
-        types = [
-            kind
-            for kind in _READ_ORDER
-            if source_type is None or _is_wiki(kind) == _is_wiki(source_type)
-        ]
+        types = [kind for kind in _READ_ORDER if _is_wiki(kind) == _is_wiki(source_type)]
         key = self._locations().key
         wanted = [((key(name, kind), kind), name) for kind in types for name in names]
         rows = self._rows_where(_PATH, {at[0] for at, _ in wanted}, [_SOURCE_TYPE, _SOURCE_ID])

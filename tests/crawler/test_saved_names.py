@@ -737,14 +737,14 @@ class TestLibraryMainSaved:
         _write_earlier_guide()
         await sync(quiet=True)
         library.add_citations([make_citation(_GUIDE_WIKI, _GUIDE_SOURCE)])
-        earlier_id = library.source_ids([_GUIDE_SOURCE], None)[_GUIDE_SOURCE]
+        earlier_id = library.source_ids([_GUIDE_SOURCE], SourceType.DOCUMENT)[_GUIDE_SOURCE]
 
         await _recrawl_guide(monkeypatch)
         await sync(quiet=True)
 
         renamed = f"_web/{url_to_filename(_SITE + _GUIDE)}"
         assert _guide_after_recrawl(library) == _expected_guide()
-        assert library.source_ids([renamed], None)[renamed] != earlier_id
+        assert library.source_ids([renamed], SourceType.DOCUMENT)[renamed] != earlier_id
 
     @pytest.mark.timeout(120)
     async def test_a_page_main_indexed_by_path_is_upgraded_before_its_name_moves(
@@ -792,7 +792,7 @@ class TestRecrawlForgetsInWikiIndex:
         _write_earlier_guide()
         (cfg.documents_dir / "notes.md").write_text(_text("notes", "1"), encoding="utf-8")
         await sync(quiet=True)
-        ids = library.source_ids([_GUIDE_SOURCE, "notes.md"], None)
+        ids = library.source_ids([_GUIDE_SOURCE, "notes.md"], SourceType.DOCUMENT)
         save_stub_index(
             {
                 "guide": _subject("guide", ids[_GUIDE_SOURCE]),
@@ -1501,11 +1501,11 @@ class TestPageTitle:
         await _crawl_titled(monkeypatch, _FORUM, "1", _FORUM_TITLE)
         await sync(quiet=True)
         source = _source(_FORUM)
-        before = library.source_ids([source], None)[source]
+        before = library.source_ids([source], SourceType.DOCUMENT)[source]
         moved = "_web/title.test/moved.md"
         (cfg.documents_dir / source).rename(cfg.documents_dir / moved)
         await sync(quiet=True)
-        assert library.source_ids([moved], None) == {moved: before}
+        assert library.source_ids([moved], SourceType.DOCUMENT) == {moved: before}
         assert _titles(library, moved) == (_FORUM_TITLE, {_FORUM_TITLE})
 
     @pytest.mark.timeout(120)
@@ -1654,7 +1654,7 @@ class TestEverySurfaceShowsTheStoredTitle:
         source = await _crawled_forum(monkeypatch)
         (cfg.documents_dir / "notes.md").write_text(_text("notes", "1"), encoding="utf-8")
         await sync(quiet=True)
-        assert library.source_ids(["notes.md"], None)
+        assert library.source_ids(["notes.md"], SourceType.DOCUMENT)
         assert library.web_titles([source, "notes.md"]) == {source: _FORUM_TITLE}
 
 
