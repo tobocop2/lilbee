@@ -104,7 +104,7 @@ def document_references(question: str, lang: QueryLanguage | None = None) -> lis
     return unique
 
 
-_TOKEN_SPLIT_RE = re.compile(r"[^0-9A-Za-z]+")
+_TOKEN_SPLIT_RE = re.compile(r"[\W_]+")
 
 
 def matches_reference(ref: str, filename: str) -> bool:
@@ -373,11 +373,16 @@ def parse_llm_aggregate(text: str) -> AggregateQuery | None:
 # ASCII splitter yields no tokens for lands here too and keeps the rewrite.
 _STANDALONE_MIN_TOKENS = 3
 
+# Splits on everything but ASCII alphanumerics: only ASCII words count toward
+# the standalone threshold, so a question in another script is never judged
+# standalone by word count alone.
+_ASCII_WORD_SPLIT_RE = re.compile(r"[^0-9A-Za-z]+")
+
 
 def refers_to_history(question: str, lang: QueryLanguage | None = None) -> bool:
     """Whether *question* needs earlier turns to be searchable on its own."""
     lang = lang or query_language()
-    tokens = [t for t in _TOKEN_SPLIT_RE.split(question) if t]
+    tokens = [t for t in _ASCII_WORD_SPLIT_RE.split(question) if t]
     if len(tokens) < _STANDALONE_MIN_TOKENS:
         return True
     return lang.follow_up_pattern.search(question) is not None

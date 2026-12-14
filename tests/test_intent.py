@@ -11,6 +11,7 @@ from lilbee.retrieval.query.intent import (
     INTENT_CLASSIFY_PROMPT,
     AggregateKind,
     AggregateQuery,
+    _tokens,
     contains_reference,
     document_references,
     intent_prompt,
@@ -284,6 +285,48 @@ class TestMatchesReference:
         assert not matches_reference("482", "ARC-REC-483.pdf")
 
 
+class TestNonAsciiReferences:
+    @pytest.mark.parametrize(
+        ("ref", "filename"),
+        [
+            pytest.param("café", "café.pdf", id="accented-latin"),
+            pytest.param("война", "война-и-мир.txt", id="cyrillic-token"),
+            pytest.param("東京の天気", "東京の天気.md", id="japanese-whole-stem"),
+            pytest.param("DÉJÀ", "café-déjà-vu.pdf", id="accented-case-folded"),
+        ],
+    )
+    def test_matches_reference_keeps_non_ascii_letters(self, ref, filename):
+        assert matches_reference(ref, filename)
+
+    def test_matches_reference_does_not_match_the_ascii_remnant(self):
+        assert not matches_reference("caf", "café.pdf")
+        assert not matches_reference("j", "café-déjà-vu.pdf")
+
+    @pytest.mark.parametrize(
+        ("ref", "filename", "expected"),
+        [
+            pytest.param("Война и мир", "война-и-мир.txt", True, id="cyrillic-run"),
+            pytest.param("東京の天気", "東京の天気.md", True, id="japanese"),
+            pytest.param("Café déjà vu", "café-déjà-vu.pdf", True, id="accented-run"),
+            pytest.param("Café déjà vu", "caf-d-j-vu.pdf", False, id="ascii-remnant"),
+        ],
+    )
+    def test_contains_reference_keeps_non_ascii_letters(self, ref, filename, expected):
+        assert contains_reference(ref, filename) is expected
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            pytest.param("Война и мир", ["война", "и", "мир"], id="cyrillic"),
+            pytest.param("東京の天気", ["東京の天気"], id="japanese"),
+            pytest.param("Café déjà vu", ["café", "déjà", "vu"], id="accented"),
+            pytest.param("a_b-c", ["a", "b", "c"], id="underscore-still-splits"),
+        ],
+    )
+    def test_tokens_split_on_non_word_characters(self, text, expected):
+        assert _tokens(text) == expected
+
+
 class TestContainsReference:
     @pytest.mark.parametrize(
         ("ref", "filename", "expected"),
@@ -457,3 +500,13 @@ class TestRefersToHistory:
     )
     def test_standalone_questions_do_not(self, question):
         assert not refers_to_history(question)
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "Какая сегодня погода в Москве",
+            "東京の天気はどうですか",
+        ],
+    )
+    def test_non_latin_questions_keep_the_rewrite(self, question):
+        assert refers_to_history(question)
