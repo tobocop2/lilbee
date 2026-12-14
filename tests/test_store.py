@@ -260,6 +260,29 @@ def _page_records(source, n, chunk_type=ChunkType.WIKI):
     return [{**record, "source": source} for record in _make_records(n, chunk_type=chunk_type)]
 
 
+class TestAReadOfOneNameTakesTheTypeItIsAskedFor:
+    @pytest.fixture()
+    def both(self, store):
+        store.add_chunks(_page_records("notes.md", 2, chunk_type="raw"))
+        store.add_chunks(_page_records("notes.md", 3))
+        return store
+
+    def test_the_document_rows_come_back_for_a_document(self, both):
+        rows = both.get_chunks_by_source("notes.md")
+
+        assert [r.chunk_type for r in rows] == [ChunkType.RAW] * 2
+
+    def test_the_page_rows_come_back_for_a_wiki_page(self, both):
+        rows = both.get_chunks_by_source("notes.md")
+
+        assert [r.chunk_type for r in rows] == [ChunkType.WIKI] * 3
+
+    def test_an_index_read_takes_the_rows_of_the_asked_type(self, both):
+        rows = both.get_chunks_by_indices("notes.md", [0, 1])
+
+        assert [r.chunk_type for r in rows] == [ChunkType.RAW] * 2
+
+
 class TestReplaceChunks:
     def test_replaces_the_source_rows_of_the_type_in_place(self, store):
         store.add_chunks(_page_records("wiki/a.md", 2))
