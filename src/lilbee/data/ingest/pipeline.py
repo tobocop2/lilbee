@@ -519,6 +519,9 @@ _PLAN_LOG_INTERVAL_S = 10.0
 class _PlanProgress:
     """Periodic progress for the plan/hash pass: a log line with rate and ETA, and an event.
 
+    The rate counts only the time spent inside plan batches (see :meth:`planning`), not the
+    waits while the planner idles for ingest to drain its buffer.
+
     The log line is emitted at warning level, not info: the default LILBEE_LOG_LEVEL is WARNING,
     so an info line would be filtered before any handler and a headless
     ``lilbee sync`` would show nothing during the plan pass and still look hung.
@@ -528,8 +531,16 @@ class _PlanProgress:
         self._total = total
         self._on_progress = on_progress
         self._done = 0
-        self._started = time.monotonic()
-        self._last = self._started
+        self._planning_s = 0.0
+        self._batch_started = time.monotonic()
+        self._last = self._batch_started
+
+    @contextlib.contextmanager
+    def planning(self) -> Iterator[None]:
+        """Count the time inside the block as planning time."""
+        self._batch_started = time.monotonic()
+        yield
+        self._planning_s += time.monotonic() - self._batch_started
 
     def tick(self) -> None:
         self._done += 1
@@ -542,7 +553,7 @@ class _PlanProgress:
             self._on_progress(
                 EventType.PLAN_PROGRESS, PlanProgressEvent(examined=self._done, total=self._total)
             )
-        elapsed = now - self._started
+        elapsed = self._planning_s + (now - self._batch_started)
         rate = self._done / elapsed if elapsed > 0 else 0.0
         remaining = (self._total - self._done) / rate if rate > 0 else 0.0
         log.warning(
@@ -625,19 +636,20 @@ def _classify_changes(
 
     total = len(items)
     progress = progress or _PlanProgress(total)
-    if pool is not None:
-        return _classify_pooled(pool, items, _classify, cancel, progress)
-    workers = _plan_workers()
-    if workers <= 1 or total <= 1:
-        verdicts: dict[str, _FileChangeVerdict] = {}
-        for name, path in items:
-            if cancel and cancel.is_set():
-                break
-            verdicts[name] = _classify(name, path)
-            progress.tick()
-        return verdicts
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="lilbee-plan") as owned:
-        return _classify_pooled(owned, items, _classify, cancel, progress)
+    with progress.planning():
+        if pool is not None:
+            return _classify_pooled(pool, items, _classify, cancel, progress)
+        workers = _plan_workers()
+        if workers <= 1 or total <= 1:
+            verdicts: dict[str, _FileChangeVerdict] = {}
+            for name, path in items:
+                if cancel and cancel.is_set():
+                    break
+                verdicts[name] = _classify(name, path)
+                progress.tick()
+            return verdicts
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="lilbee-plan") as owned:
+            return _classify_pooled(owned, items, _classify, cancel, progress)
 
 
 def _plan_file_changes(

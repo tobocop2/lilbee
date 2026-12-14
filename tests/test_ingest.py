@@ -3620,6 +3620,68 @@ class TestPlanProgress:
                 progress.tick()
         assert not any("Planning:" in r.getMessage() for r in caplog.records)
 
+    @pytest.mark.parametrize("workers", [1, 2], ids=["serial", "shared_pool"])
+    async def test_the_rate_ignores_the_waits_on_ingest(
+        self, isolated_env, mock_svc, monkeypatch, caplog, workers
+    ):
+        import re
+        import time
+        import types
+
+        from lilbee.data.ingest import pipeline
+
+        # A fake clock: each examined file costs 0.01 s (100 files/s) and each
+        # pause of the consumer between pulls costs 100 s. The planner idles
+        # through that pause, as it does while ingest drains its buffer. With two
+        # workers the plan runs on the shared pool, the path of a streamed plan.
+        now = [0.0]
+        monkeypatch.setattr(
+            pipeline,
+            "time",
+            types.SimpleNamespace(monotonic=lambda: now[0], time_ns=time.time_ns, sleep=time.sleep),
+        )
+        monkeypatch.setattr(pipeline, "_PLAN_LOG_INTERVAL_S", 0.0)
+        monkeypatch.setattr(pipeline, "_PLAN_SHARD_MIN_FILES", 2)
+        monkeypatch.setattr(pipeline, "_PLAN_SHARD_MAX_FILES", 2)
+        monkeypatch.setattr(pipeline, "_plan_workers", lambda: workers)
+        real_tick = pipeline._PlanProgress.tick
+
+        def tick(self):
+            # The progress ticks on the one thread that collects verdicts, so the
+            # clock does not depend on how the pool workers interleave.
+            now[0] += 0.01
+            real_tick(self)
+
+        monkeypatch.setattr(pipeline._PlanProgress, "tick", tick)
+        consumer_paused = threading.Semaphore(0)
+        real_plan_items = pipeline._plan_items
+        batches_started: list[int] = []
+
+        def plan_items(*args, **kwargs):
+            if batches_started:
+                assert consumer_paused.acquire(timeout=30), "the consumer never paused"
+            batches_started.append(1)
+            return real_plan_items(*args, **kwargs)
+
+        monkeypatch.setattr(pipeline, "_plan_items", plan_items)
+        disk = {f"doc{i}.txt": isolated_env / f"doc{i}.txt" for i in range(6)}
+        for path in disk.values():
+            path.write_text("content", encoding="utf-8")
+
+        stream = pipeline._plan_batches(
+            disk, {}, {}, pipeline._MovePool([], {}), pipeline._StreamedPlan(), None
+        )
+        with caplog.at_level("WARNING", logger=pipeline.log.name):
+            async for _shard in stream:
+                now[0] += 100.0
+                consumer_paused.release()
+        rates = [
+            int(m.group(1))
+            for r in caplog.records
+            if (m := re.search(r"(\d+) files/s", r.getMessage()))
+        ]
+        assert rates == [100] * 6
+
 
 class TestScanProgress:
     def test_logs_periodic_scan_progress_at_warning(self, caplog, monkeypatch):
