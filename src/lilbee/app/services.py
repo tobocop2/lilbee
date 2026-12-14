@@ -165,6 +165,8 @@ class Services:
     """The engine installs that run, keyed by engine name, with the function that stops each."""
     background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
     """The tasks a request starts and outlives; each holds its own reference until it ends."""
+    image_ingest_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    """Held by one chat image ingest at a time, from its file check to its file cleanup."""
 
     def cancel_background_tasks(self) -> None:
         """Cancel each running background task on its own loop. Safe from any thread.

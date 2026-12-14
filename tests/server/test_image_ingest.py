@@ -86,9 +86,11 @@ def _tool_result_body(raw: bytes) -> dict[str, Any]:
 
 
 def _index(filename: str, raw: bytes) -> None:
-    """List *filename* as an indexed source holding *raw*."""
-    get_services().store.get_sources.return_value = [
-        {"filename": filename, "file_hash": hashlib.sha256(raw).hexdigest()}
+    """Add *filename* to the indexed sources, holding *raw*."""
+    store = get_services().store
+    store.get_sources.return_value = [
+        *store.get_sources.return_value,
+        {"filename": filename, "file_hash": hashlib.sha256(raw).hexdigest()},
     ]
 
 
@@ -102,16 +104,15 @@ class Uploads:
     def __init__(self) -> None:
         self.batches: list[list[tuple[str, bytes]]] = []
         self.fail = False
-        self.error_frame = False
 
     async def stream(self, files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
         _write(files)
         if self.fail:
             raise RuntimeError("upload failed")
         self.batches.append(files)
+        for name, raw in files:
+            _index(name, raw)
         yield "event: progress\ndata: {}\n\n"
-        if self.error_frame:
-            yield 'event: error\ndata: {"message": "sync failed"}\n\n'
 
 
 def _write(files: list[tuple[str, bytes]]) -> None:
@@ -334,19 +335,6 @@ class TestSettingOn:
         await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
         assert uploads.batches == [[(_name(PNG_BYTES, "png"), PNG_BYTES)]]
 
-    async def test_an_upload_that_ends_in_an_error_event_deletes_its_file(
-        self, provider, uploads, caplog
-    ):
-        uploads.error_frame = True
-        with caplog.at_level(logging.WARNING, logger="lilbee.server.chat_dispatch.image_ingest"):
-            await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
-        assert "Adding the images of a chat request to the library failed" in caplog.text
-        assert list((cfg.documents_dir / "agent-images").iterdir()) == []
-        uploads.error_frame = False
-        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
-        assert uploads.batches[-1] == [(_name(PNG_BYTES, "png"), PNG_BYTES)]
-        assert len(uploads.batches) == 2
-
     async def test_a_finished_upload_keeps_its_file(self, provider, uploads):
         await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
         assert (cfg.documents_dir / _name(PNG_BYTES, "png")).read_bytes() == PNG_BYTES
@@ -523,30 +511,6 @@ class TestStoppingSeveralIngests:
             await _wait_for(lambda: not tasks)
         assert hang.cancelled == 2
 
-    async def test_a_stop_deletes_the_file_so_the_next_request_adds_it_again(
-        self, provider, uploads, monkeypatch
-    ):
-        hang = _Hang()
-        monkeypatch.setattr(
-            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
-        )
-        services = get_services()
-        async with AsyncTestClient(_app()) as client:
-            await client.post(
-                "/v1/messages", json=_messages_body(_anthropic_image(PNG_BYTES)), headers=_headers()
-            )
-            await _wait_for(lambda: hang.started == 1)
-            assert (cfg.documents_dir / _name(PNG_BYTES, "png")).exists()
-            reset_services()
-            await _wait_for(lambda: not services.background_tasks)
-        assert not (cfg.documents_dir / _name(PNG_BYTES, "png")).exists()
-        set_services(services)
-        monkeypatch.setattr(
-            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", uploads.stream
-        )
-        await _post("/v1/messages", _messages_body(_anthropic_image(PNG_BYTES)))
-        assert uploads.batches == [[(_name(PNG_BYTES, "png"), PNG_BYTES)]]
-
     def test_a_task_on_a_closed_loop_does_not_stop_the_shutdown(self, provider):
         loop = asyncio.new_event_loop()
         task = loop.create_task(asyncio.sleep(60))
@@ -557,3 +521,159 @@ class TestStoppingSeveralIngests:
         reset_services()
         provider.shutdown.assert_called_once()
         services.store.close.assert_called_once()
+
+
+class _Sync:
+    """A stand-in for the library sync that keeps its own index, so the store can answer from it.
+
+    Each call takes the next mode from ``modes`` and then ``ok``. A mode that starts with
+    ``hold-`` waits until ``release`` is set before it acts.
+    """
+
+    def __init__(self) -> None:
+        self.index: dict[str, str] = {}
+        self.modes: list[str] = []
+        self.calls = 0
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    def sources(self, *_args: Any, **_kwargs: Any) -> list[dict[str, str]]:
+        return [{"filename": name, "file_hash": digest} for name, digest in self.index.items()]
+
+    def _pending(self) -> dict[str, str]:
+        folder = cfg.documents_dir / "agent-images"
+        found = {}
+        for path in sorted(folder.iterdir()) if folder.exists() else []:
+            name = f"agent-images/{path.name}"
+            if name not in self.index:
+                found[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return found
+
+    async def __call__(self, **_kwargs: Any) -> SyncResult:
+        self.calls += 1
+        mode = self.modes.pop(0) if self.modes else "ok"
+        if mode.startswith("hold-"):
+            self.started.set()
+            await self.release.wait()
+            mode = mode.removeprefix("hold-")
+        pending = self._pending()
+        if mode == "raise":
+            raise RuntimeError("sync failed")
+        if mode == "fail":
+            return SyncResult(failed=list(pending), reasons=dict.fromkeys(pending, "unreadable"))
+        self.index.update(pending)
+        if mode == "other-fail":
+            return SyncResult(added=list(pending), failed=["notes/other.txt"])
+        return SyncResult(added=list(pending))
+
+
+@pytest.fixture
+def sync(provider, monkeypatch) -> _Sync:
+    fake = _Sync()
+    monkeypatch.setattr("lilbee.data.ingest.sync", fake)
+    get_services().store.get_sources.side_effect = fake.sources
+    return fake
+
+
+_ROUTES = [
+    pytest.param("/v1/messages", id="messages"),
+    pytest.param("/v1/chat/completions", id="chat-completions"),
+]
+
+
+def _route_body(route: str, raw: bytes) -> dict[str, Any]:
+    if route == "/v1/messages":
+        return _messages_body(_anthropic_image(raw))
+    return _chat_body(_chat_image(raw))
+
+
+def _agent_files() -> list[str]:
+    folder = cfg.documents_dir / "agent-images"
+    return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
+
+
+@pytest.mark.usefixtures("setting_on")
+@pytest.mark.parametrize("route", _ROUTES)
+class TestTheFileFollowsTheIndex:
+    """The real upload stream runs; only the sync is a stand-in."""
+
+    async def test_a_success_keeps_its_file(self, sync, route):
+        await _post(route, _route_body(route, PNG_BYTES))
+        assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
+        assert list(sync.index) == [_name(PNG_BYTES, "png")]
+        assert sync.calls == 1
+
+    async def test_a_stop_while_the_sync_runs_deletes_the_file_and_a_retry_indexes_it(
+        self, sync, route
+    ):
+        sync.modes = ["hold-ok"]
+        services = get_services()
+        async with AsyncTestClient(_app()) as client:
+            resp = await client.post(route, json=_route_body(route, PNG_BYTES), headers=_headers())
+            assert resp.status_code == 200
+            await asyncio.wait_for(sync.started.wait(), timeout=5)
+            reset_services()
+            await _wait_for(lambda: not services.background_tasks)
+        assert _agent_files() == []
+        assert sync.index == {}
+        set_services(services)
+        await _post(route, _route_body(route, PNG_BYTES))
+        assert list(sync.index) == [_name(PNG_BYTES, "png")]
+        assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
+
+    async def test_a_done_frame_that_names_the_file_failed_deletes_it(self, sync, route):
+        sync.modes = ["fail"]
+        await _post(route, _route_body(route, PNG_BYTES))
+        assert _agent_files() == []
+        assert sync.index == {}
+        await _post(route, _route_body(route, PNG_BYTES))
+        assert list(sync.index) == [_name(PNG_BYTES, "png")]
+        assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
+
+    async def test_a_sync_that_raises_deletes_the_file_and_a_retry_indexes_it(self, sync, route):
+        sync.modes = ["raise"]
+        await _post(route, _route_body(route, PNG_BYTES))
+        assert _agent_files() == []
+        await _post(route, _route_body(route, PNG_BYTES))
+        assert list(sync.index) == [_name(PNG_BYTES, "png")]
+
+    async def test_an_unrelated_failed_file_keeps_the_indexed_image(self, sync, route):
+        sync.modes = ["other-fail"]
+        await _post(route, _route_body(route, PNG_BYTES))
+        assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
+        assert list(sync.index) == [_name(PNG_BYTES, "png")]
+
+    async def test_a_request_during_a_failing_sync_adds_the_image_after_it(self, sync, route):
+        sync.modes = ["hold-raise"]
+        services = get_services()
+        async with AsyncTestClient(_app()) as client:
+            for _ in range(2):
+                resp = await client.post(
+                    route, json=_route_body(route, PNG_BYTES), headers=_headers()
+                )
+                assert resp.status_code == 200
+                if not sync.started.is_set():
+                    await asyncio.wait_for(sync.started.wait(), timeout=5)
+            await asyncio.sleep(0.2)
+            assert sync.calls == 1
+            sync.release.set()
+            await _wait_for(lambda: not services.background_tasks)
+        assert list(sync.index) == [_name(PNG_BYTES, "png")]
+        assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
+
+    async def test_a_request_during_a_good_sync_adds_nothing_more(self, sync, route):
+        sync.modes = ["hold-ok"]
+        services = get_services()
+        async with AsyncTestClient(_app()) as client:
+            for _ in range(2):
+                resp = await client.post(
+                    route, json=_route_body(route, PNG_BYTES), headers=_headers()
+                )
+                assert resp.status_code == 200
+                if not sync.started.is_set():
+                    await asyncio.wait_for(sync.started.wait(), timeout=5)
+            await asyncio.sleep(0.2)
+            sync.release.set()
+            await _wait_for(lambda: not services.background_tasks)
+        assert sync.calls == 1
+        assert list(sync.index) == [_name(PNG_BYTES, "png")]

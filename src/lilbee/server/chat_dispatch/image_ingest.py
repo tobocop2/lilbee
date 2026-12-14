@@ -6,16 +6,19 @@ import asyncio
 import base64
 import hashlib
 import logging
+from typing import TYPE_CHECKING
 
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
-from lilbee.runtime.progress.types import SseEvent
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
     ImageMediaType,
     iter_images,
 )
 from lilbee.server.handlers.ingest import add_uploads_stream
+
+if TYPE_CHECKING:
+    from lilbee.data.store import Store
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +31,6 @@ _EXTENSIONS = {
     ImageMediaType.WEBP: "webp",
 }
 _DIGEST_HEX_CHARS = 32
-_ERROR_FRAME = f"event: {SseEvent.ERROR}\n"
 
 
 def _distinct_images(req: CanonicalChatRequest) -> dict[str, tuple[str, bytes]]:
@@ -43,10 +45,10 @@ def _distinct_images(req: CanonicalChatRequest) -> dict[str, tuple[str, bytes]]:
     return found
 
 
-def _new_files(req: CanonicalChatRequest) -> list[tuple[str, bytes]]:
+def _new_files(req: CanonicalChatRequest, store: Store) -> list[tuple[str, bytes]]:
     """The images of *req* with no agent-images file and no indexed source of the same bytes."""
     folder = cfg.documents_dir / IMAGE_FOLDER
-    indexed = {source["file_hash"] for source in get_services().store.get_sources()}
+    indexed = {source["file_hash"] for source in store.get_sources()}
     return [
         (name, raw)
         for digest, (name, raw) in _distinct_images(req).items()
@@ -54,33 +56,32 @@ def _new_files(req: CanonicalChatRequest) -> list[tuple[str, bytes]]:
     ]
 
 
-def _forget(names: list[str]) -> None:
-    """Delete the files a failed ingest wrote, so the next request adds the images again."""
-    for name in names:
-        (cfg.documents_dir / name).unlink(missing_ok=True)
+def _forget_unindexed(store: Store, files: list[tuple[str, bytes]]) -> None:
+    """Delete each written file whose bytes no source of *store* holds."""
+    indexed = {source["file_hash"] for source in store.get_sources()}
+    for name, raw in files:
+        if hashlib.sha256(raw).hexdigest() not in indexed:
+            (cfg.documents_dir / name).unlink(missing_ok=True)
 
 
 async def _ingest(req: CanonicalChatRequest) -> None:
     """Add the new images of *req* in one upload batch; a failure is logged, never raised.
 
-    A failed or cancelled ingest deletes the files it wrote.
+    When the batch ends, however it ended, a written file that the store does not index is deleted.
     """
-    written: list[str] = []
-    try:
-        files = await asyncio.to_thread(_new_files, req)
-        if not files:
-            return
-        written = [name for name, _raw in files]
-        async for event in add_uploads_stream(files):
-            if event.startswith(_ERROR_FRAME):
-                raise RuntimeError(event.strip())
-    except Exception:
-        log.warning("Adding the images of a chat request to the library failed", exc_info=True)
-        await asyncio.to_thread(_forget, written)
-    except asyncio.CancelledError:
-        # A stop of the services cancels this task, then closes the loop: delete in place.
-        _forget(written)
-        raise
+    services = get_services()
+    async with services.image_ingest_lock:
+        files: list[tuple[str, bytes]] = []
+        try:
+            files = await asyncio.to_thread(_new_files, req, services.store)
+            if files:
+                async for _event in add_uploads_stream(files):
+                    pass
+        except Exception:
+            log.warning("Adding the images of a chat request to the library failed", exc_info=True)
+        finally:
+            if files:
+                await asyncio.to_thread(_forget_unindexed, services.store, files)
 
 
 def schedule_image_ingest(req: CanonicalChatRequest) -> None:
