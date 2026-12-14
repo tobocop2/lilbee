@@ -759,7 +759,9 @@ class TestModelManagerPull:
         ):
             result = mgr.pull("test-model", ModelSource.NATIVE)
 
-        mock_resolve.assert_called_once_with("test-model", hf_client=mgr._hf_client)
+        # once for the arch guard, once for the download
+        assert mock_resolve.call_count == 2
+        mock_resolve.assert_called_with("test-model", hf_client=mgr._hf_client)
         mock_dl.assert_called_once()
         call = mock_dl.call_args
         # the pull resolves the file before handing the entry down

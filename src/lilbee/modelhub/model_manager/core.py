@@ -11,7 +11,7 @@ from cachetools import TTLCache
 
 from lilbee.catalog.compat import UnsupportedQuantError
 from lilbee.catalog.models import CatalogModel
-from lilbee.catalog.refs import REPO_ID_HINT, canonical_ref, model_format
+from lilbee.catalog.refs import REPO_ID_HINT, WILDCARD, canonical_ref, model_format
 from lilbee.catalog.refs import parse_model_ref as parse_catalog_ref
 from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import DEFAULT_HTTP_TIMEOUT
@@ -297,9 +297,24 @@ class ModelManager:
             resolve_arch_for_pull,
         )
 
-        arch = resolve_arch_for_pull(ref, self._hf_client)
-        if classify(arch, self.require_engine(ref)) is ModelCompat.UNSUPPORTED:
+        engine = self.require_engine(ref)
+        arch_ref = ref if parsed.filename else self._resolved_file_ref(ref, engine)
+        arch = resolve_arch_for_pull(arch_ref, self._hf_client)
+        if classify(arch, engine) is ModelCompat.UNSUPPORTED:
             raise UnsupportedArchError(ref, arch)
+
+    def _resolved_file_ref(self, repo_ref: str, engine: "EngineAdapter") -> str:
+        """The ref of the file a pull of bare *repo_ref* fetches, else *repo_ref*."""
+        # heavy: lilbee.catalog (>50ms)
+        from lilbee.catalog import resolve_pull_target
+
+        entry = resolve_pull_target(repo_ref, hf_client=self._hf_client)
+        if entry is None:
+            return repo_ref
+        entry = self._resolved_entry(entry, engine, verify=False)
+        if WILDCARD in entry.gguf_filename:
+            return repo_ref
+        return f"{entry.hf_repo}/{entry.gguf_filename}"
 
     def _pull_native(
         self,
