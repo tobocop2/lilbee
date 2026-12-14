@@ -261,6 +261,36 @@ class TestTakeLocks:
         thread.join(timeout=30)
         assert seen == {"host free while waiting": True, "other card free while waiting": True}
 
+    def test_a_sweep_waits_for_a_held_card_and_ignores_a_free_stale_one(
+        self, tmp_path: Path
+    ) -> None:
+        stale, held = tmp_path / "card-0.lock", tmp_path / "card-1.lock"
+        stale.write_text("", encoding="utf-8")
+        release = threading.Event()
+        taken = threading.Event()
+        done = threading.Event()
+
+        def hold() -> None:
+            with FileLock(held):
+                taken.set()
+                release.wait(timeout=30)
+
+        def sweep() -> None:
+            with ExitStack() as stack:
+                take_locks(stack, _HOST["lock"], [], tmp_path)
+                done.set()
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        assert taken.wait(timeout=30)
+        sweeper = threading.Thread(target=sweep)
+        sweeper.start()
+        waited = not done.wait(timeout=0.5)
+        release.set()
+        sweeper.join(timeout=30)
+        holder.join(timeout=30)
+        assert (waited, done.is_set()) == (True, True)
+
     def test_a_card_lock_made_while_the_host_lock_is_held_is_seen_by_the_sweep(
         self, tmp_path: Path
     ) -> None:
@@ -322,7 +352,11 @@ class TestTakeLocks:
         card = tmp_path / "c" / "d" / "card-0.lock"
         with ExitStack() as stack:
             take_locks(stack, host, [card], None)
-            assert (host.exists(), _lock_is_held(card)) == (True, True)
+            assert (host.parent.is_dir(), card.parent.is_dir(), _lock_is_held(card)) == (
+                True,
+                True,
+                True,
+            )
 
     def test_a_host_lock_inside_the_sweep_folder_is_not_taken_as_a_card(
         self, tmp_path: Path
@@ -619,8 +653,7 @@ class TestMain:
                 *engine.argv("exit3"),
             ]
         )
-        assert code == 3
-        assert lock.exists()
+        assert (code, lock.parent.is_dir(), _lock_is_held(lock)) == (3, True, False)
 
     def test_the_sweep_folder_locks_every_card_in_it(self, engine: _Engine, tmp_path: Path) -> None:
         card = tmp_path / "card-9.lock"

@@ -7,7 +7,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from tests.e2e.inventory import Kind, surface_id
@@ -213,7 +213,9 @@ def _strings(value: Any, where: str) -> tuple[str, ...]:
 def _file_check(raw: dict[str, Any], where: str) -> FileCheck:
     _reject_unknown(raw, FILE_CHECK_KEYS, where)
     path = str(raw.get("path", ""))
-    if not path or Path(path).is_absolute() or ".." in Path(path).parts:
+    # PureWindowsPath reads "/" and "\" alike on every OS; its anchor is a drive or a root.
+    windows_path = PureWindowsPath(path)
+    if not path or windows_path.anchor or ".." in windows_path.parts:
         raise ScenarioError(f"{where}: path must be a relative path inside the data folder")
     contains = _strings(raw.get("contains", []), where)
     absent = bool(raw.get("absent", False))
