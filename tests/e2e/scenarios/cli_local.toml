@@ -496,3 +496,21 @@ kind = "cli"
 argv = ["login", "--open"]
 stdin = "\n"
 expect = { rc = 1, stdout_contains = ["https://huggingface.co/settings/tokens"], stderr_contains = ["Aborted."], files = [{ path = "opened.txt", contains = ["https://huggingface.co/settings/tokens"] }] }
+
+[[scenario]]
+id = "cli-local:licenses"
+title = "Licenses prints the notices of the install or says that it bundles none, in text and in JSON"
+frame = 2
+covers = ["cli:licenses"]
+
+# A source install bundles no notices and a frozen executable does, so the checks hold for both.
+[[scenario.steps]]
+kind = "cli"
+argv = ["licenses"]
+expect = { rc = 0 }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "licenses"]
+json = true
+expect = { json = [{ path = "command", op = "eq", value = "licenses" }, { path = "bundled", op = "exists" }, { path = "notices", op = "exists" }] }

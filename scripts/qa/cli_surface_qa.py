@@ -42,6 +42,7 @@ COMMANDS = [
     "index",
     "init",
     "launch",
+    "licenses",
     "login",
     "mcp",
     "memory",

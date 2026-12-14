@@ -1,0 +1,113 @@
+"""Every build of an engine wheel stamps the notices, and the executable build ships them."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from tests._workflow_steps import commands, steps
+
+_ROOT = Path(__file__).resolve().parents[1]
+_ACTION = _ROOT / ".github" / "actions" / "bundle-llama-server" / "action.yml"
+_BINARY_BUILD = _ROOT / "tools" / "wheel-build" / "build_lilbee_binary.sh"
+_PIN = "write_engine_pin.sh"
+_STAMP = "stamp_engine_notices.sh"
+
+
+def _action_steps() -> list[dict[str, Any]]:
+    return list(yaml.safe_load(_ACTION.read_text(encoding="utf-8"))["runs"]["steps"])
+
+
+def _step_running(all_steps: list[dict[str, Any]], marker: str) -> dict[str, Any]:
+    found = [s for s in all_steps if marker in commands(s.get("run", ""))]
+    assert len(found) == 1, f"{len(found)} steps run {marker}"
+    return found[0]
+
+
+def _assert_stamped_between(step: dict[str, Any], last: str) -> None:
+    """The step writes the pin, then stamps, then runs *last*, and has no condition."""
+    script = commands(step["run"])
+    assert "if" not in step
+    assert script.index(_PIN) < script.index(_STAMP) < script.index(last)
+
+
+def test_the_action_stamps_the_notices_between_the_pin_and_the_install() -> None:
+    _assert_stamped_between(_step_running(_action_steps(), _PIN), "uv pip install")
+
+
+def test_the_multigpu_wheel_is_stamped_between_the_pin_and_the_build() -> None:
+    all_steps = steps("build-multigpu.yml", "build-multigpu")
+    _assert_stamped_between(_step_running(all_steps, "python -m build --wheel"), "python -m build")
+
+
+def _workflow_commands(parsed: dict[str, Any]) -> str:
+    """The words of every run step of the *parsed* workflow, comments dropped."""
+    runs = [
+        step["run"]
+        for job in parsed["jobs"].values()
+        for step in job.get("steps", [])
+        if "run" in step
+    ]
+    return "\n".join(commands(run) for run in runs)
+
+
+def _folder_words(node: Any) -> list[str]:
+    """Every value of an env, working-directory or run key at any level of *node*."""
+    if isinstance(node, list):
+        return [word for item in node for word in _folder_words(item)]
+    if not isinstance(node, dict):
+        return []
+    words: list[str] = []
+    for key, value in node.items():
+        if key == "env" and isinstance(value, dict):
+            words += [str(v) for v in value.values()]
+        elif key == "working-directory" or (key == "run" and isinstance(value, str)):
+            words.append(commands(str(value)))
+        else:
+            words += _folder_words(value)
+    return words
+
+
+def test_every_engine_wheel_build_stamps_the_notices() -> None:
+    """A workflow that builds an engine wheel from the project folder runs the stamp."""
+    parsed = {
+        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+        for path in sorted((_ROOT / ".github" / "workflows").glob("*.yml"))
+    }
+    runs = {name: _workflow_commands(workflow) for name, workflow in parsed.items()}
+    builders = [
+        name
+        for name, workflow in parsed.items()
+        if "packaging/engine-wheel" in "\n".join(_folder_words(workflow))
+        and "python -m build --wheel" in runs[name]
+    ]
+    assert builders == ["build-multigpu.yml"]
+    for name in builders:
+        assert _STAMP in runs[name]
+
+
+def _build_script() -> str:
+    """The build script as the shell reads it: one line of words, comments dropped."""
+    return commands(_BINARY_BUILD.read_text(encoding="utf-8"))
+
+
+def test_the_binary_build_collects_the_notices_before_nuitka_and_ships_them() -> None:
+    script = _build_script()
+    collect = script.index("collect_python_licences.py")
+    nuitka = script.index("-m nuitka")
+    assert collect < nuitka
+    assert script.index("--include-data-dir=$NOTICE_OUT=lilbee/third_party") > nuitka
+    between = script[collect:nuitka]
+    assert "||" not in between
+    assert "/dev/null" not in between
+
+
+def test_the_binary_build_stages_the_environment_without_the_build_tool() -> None:
+    script = _build_script()
+    stage = script.index("stage_notice_closure.py ")
+    collect = script.index("collect_python_licences.py")
+    assert stage < collect
+    assert "stage_notice_closure.py $NOTICE_SITE $NOTICE_STAGE nuitka " in script
+    assert "||" not in script[stage:collect]
