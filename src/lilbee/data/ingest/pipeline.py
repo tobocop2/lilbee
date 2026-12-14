@@ -539,10 +539,8 @@ class _PlanProgress:
     def planning(self) -> Iterator[None]:
         """Count the time inside the block as planning time."""
         self._batch_started = time.monotonic()
-        try:
-            yield
-        finally:
-            self._planning_s += time.monotonic() - self._batch_started
+        yield
+        self._planning_s += time.monotonic() - self._batch_started
 
     def tick(self) -> None:
         self._done += 1
