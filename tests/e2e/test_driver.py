@@ -16,9 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
-from lilbee.catalog import runnable
-from lilbee.providers.fleet.host_caps import collect
-from tests.e2e import cells, driver, picker_rows
+from tests.e2e import driver
 from tests.e2e.cells import expand
 from tests.e2e.driver import (
     TUI_ENV_KEYS,
@@ -582,35 +580,15 @@ def test_a_setup_that_names_a_missing_fixture_or_corpus_file_is_refused(tmp_path
         apply_setup(Setup(files=("gone.pdf",)), tmp_path, tmp_path, tmp_path)
 
 
-def _picker_reads_host(monkeypatch: pytest.MonkeyPatch, host: Any) -> None:
-    """Make the engine picker of the cell recipe read *host*, as a fresh interpreter on it would."""
-    monkeypatch.setattr(runnable, "detect", lambda: host)
-    runnable._read_host.cache_clear()
-    monkeypatch.setattr(
-        cells, "_picker_rows", lambda ref: [(name, flag) for name, flag in picker_rows.rows(ref)]
-    )
-
-
 def test_a_cell_whose_setup_fails_still_writes_its_cell_json(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _a_failed_setup_writes_its_cell_json(monkeypatch, tmp_path)
 
 
-def test_a_cell_whose_setup_fails_still_writes_its_cell_json_on_a_mac(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    mac = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None, mac_ver="15.0")
-    _picker_reads_host(monkeypatch, mac)
-    ik = next(s for s in load_scenarios() if s.recipe and s.engines["chat"] == "ik_llama.cpp")
-    ref = cells.model_ref("ik_llama.cpp", ik.models["chat"])
-    assert ("ik_llama.cpp", False) in cells._picker_rows(ref)
-    _a_failed_setup_writes_its_cell_json(monkeypatch, tmp_path)
-
-
 def _a_cell_this_host_expands() -> Scenario:
-    """The first engine cell whose chat engine the picker of this host lets a user pick."""
-    return next(s for s in cells.host_cells(load_scenarios()) if s.host != "windows-nvidia")
+    """The first engine cell that does not need a Windows terminal."""
+    return next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
 
 
 def _a_failed_setup_writes_its_cell_json(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -679,18 +657,18 @@ def test_a_cell_whose_expansion_fails_still_writes_its_cell_json(
     cell = _recipe_cell()
 
     def refuse(scenario: Scenario) -> tuple[Any, ...]:
-        raise ScenarioError(f"{scenario.id}: the engine picker lists nothing")
+        raise ScenarioError(f"{scenario.id}: the cell has no model for a role")
 
     monkeypatch.setattr(driver, "expand", refuse)
     monkeypatch.setattr(driver, "provision", lambda *args: None)
     install = Install(Target.SOURCE, Path(CAT))
-    with pytest.raises(StepFailure, match=r"the engine picker lists nothing"):
+    with pytest.raises(StepFailure, match=r"the cell has no model for a role"):
         run_scenario(cell, install, tmp_path / "out", corpus=tmp_path)
     document = json.loads(
         (tmp_path / "out" / cell.id.replace(":", "_") / "cell.json").read_text(encoding="utf-8")
     )
     assert document["paths"] == {}
-    assert "the engine picker lists nothing" in document["failures"]["expand"]
+    assert "the cell has no model for a role" in document["failures"]["expand"]
 
 
 def test_a_scenario_run_applies_its_setup_to_the_data_folder_the_command_sees(
