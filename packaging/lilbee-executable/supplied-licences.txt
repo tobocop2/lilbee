@@ -1,0 +1,10 @@
+# Licence texts that the executable build supplies, as <name>-<version> <path relative to this folder>, read by
+# tools/wheel-build/collect_python_licences.py.
+#
+# graspologic-native ships no licence file. Its project metadata names the MIT licence; the text is the LICENSE
+# file of microsoft/graspologic-native.
+# lance-namespace and lance-namespace-urllib3-client ship no licence file in their wheels. Both name the
+# Apache License 2.0 in their project metadata: lance-format/lance-namespace at v0.11.1.
+lance_namespace-0.11.1 ../../tools/wheel-build/LICENSE-Apache-2.0
+lance_namespace_urllib3_client-0.11.1 ../../tools/wheel-build/LICENSE-Apache-2.0
+graspologic_native-1.3.1 LICENSE-graspologic-native-MIT
