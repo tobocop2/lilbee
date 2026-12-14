@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 # Shared fixture builders for the release-script bats suites.
 
-# Put an rm in <dir> that fails on a recursive delete, the one an EXIT trap runs, and
-# passes every other call to the real rm. Put <dir> first on PATH to use it.
-stub_failing_rm() {  # dir
+# Put an rm in <dir> that fails when its first argument is one of the flags given, and
+# passes every other call to the real rm. The flags default to a recursive delete, the
+# one an EXIT trap runs; pass -f for a trap that runs a plain `rm -f`. Put <dir> first
+# on PATH to use it.
+stub_failing_rm() {  # dir [flag...]
   mkdir -p "$1"
-  cat > "$1/rm" <<'STUB'
+  local dir="$1"
+  shift
+  export STUB_RM_FAIL_ON="${*:--rf -fr -r}"
+  cat > "${dir}/rm" <<'STUB'
 #!/bin/sh
-case "$1" in -rf|-fr|-r) exit 1 ;; esac
+for flag in ${STUB_RM_FAIL_ON}; do
+  [ "$1" = "${flag}" ] && exit 1
+done
 exec /bin/rm "$@"
 STUB
-  chmod +x "$1/rm"
+  chmod +x "${dir}/rm"
 }
 
 # Write the release-candidate job list the stubbed `gh api .../jobs` serves,

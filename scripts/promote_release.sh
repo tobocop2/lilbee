@@ -43,7 +43,11 @@ if git ls-remote --exit-code --tags origin "refs/tags/v${to}" >/dev/null 2>&1; t
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/lilbee-promote.XXXXXX")
-cleanup() { git worktree remove --force "$work" >/dev/null 2>&1 || rm -rf "$work"; }
+# A delete that fails is reported, and it does not change the exit code.
+cleanup() {
+  git worktree remove --force "$work" >/dev/null 2>&1 || rm -rf "$work" \
+    || echo "promote: could not remove $work" >&2
+}
 trap cleanup EXIT
 git worktree add -q --detach "$work" "refs/tags/${from}"
 

@@ -23,7 +23,8 @@ launcher=("$@")
 leak_pattern="No such option|Type not yet supported|RuntimeError|ModuleNotFoundError"
 
 stderr_file=$(mktemp)
-trap 'rm -f "${stderr_file}"' EXIT
+# A delete that fails is reported, and it does not change the exit code.
+trap 'rm -f "${stderr_file}" || echo "assert_launcher_boots: could not remove ${stderr_file}" >&2' EXIT
 
 echo "Launcher: ${launcher[*]}"
 
