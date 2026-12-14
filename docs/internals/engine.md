@@ -536,10 +536,14 @@ chooses one.
   unmetered: every caller that routes to it once cooled is a probe (a success
   restores it, another connection failure re-starts the cool-down).
   A chat call that names another installed chat model switches the chat role to it:
-  under one lock, the provider writes the model to the process config (never to
-  config.toml) and reloads the chat role, which drains the old model's running
-  requests first. The same lock covers each request from its model check to its
-  client reservation, so no switch runs between the two. A model that the plan
+  under one lock, the provider waits until no chat request runs, writes the model to
+  the process config (never to config.toml) and reloads the chat role. Every chat
+  pick takes the same lock, so no chat request starts during the wait, and the
+  switch never cuts a running request. A request that asks for another model waits
+  up to its wait limit, then gets a retryable error and the served model stays. The
+  lock also covers each request from its model check to its client reservation, so
+  no switch runs between the two. A request that a switch's restart of a shared
+  server cuts gets an error that names the switch. A model that the plan
   refuses, or that fails to load, puts the previous model back, and the caller gets
   an error that names both. A request that names no model gets the model served at
   that moment. The log line `Chat model switched from <old> to <new> in <s> s`

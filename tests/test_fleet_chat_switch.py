@@ -245,6 +245,48 @@ def test_a_switch_logs_old_new_and_seconds(monkeypatch, caplog) -> None:
     assert re.fullmatch(rf"Chat model switched from {A} to {B} in \d+\.\d s", lines[0])
 
 
+def test_a_switch_reload_is_marked_as_a_switch_until_it_ends(monkeypatch) -> None:
+    """A request that the switch's reload cuts names the switch; later reloads do not."""
+    fleet = _Fleet(monkeypatch)
+    reload_role = fleet._reload_role
+    seen: list[bool] = []
+
+    def _watched_reload(role: WorkerRole, *, wait: bool = False) -> None:
+        seen.append(fleet.p._chat_switching)
+        reload_role(role, wait=wait)
+
+    monkeypatch.setattr(fleet.p, "reload_role", _watched_reload)
+    fleet.p.chat(MESSAGES, model=B)
+    assert not fleet.p._chat_switching
+    with pytest.raises(ProviderError, match="does not fit"):
+        fleet.p.chat(MESSAGES, model=TOO_BIG)
+    assert seen == [True, True, True]
+    assert not fleet.p._chat_switching
+
+
+def test_the_wait_for_the_lock_and_the_running_requests_share_one_limit(monkeypatch) -> None:
+    fleet = _Fleet(monkeypatch)
+    monkeypatch.setattr("lilbee.providers.fleet.provider._RELOAD_GAP_WAIT_S", 5.0)
+    untils: list[float] = []
+    drain = fleet.p._drain_clients
+
+    def _recorded_drain(clients: list[object], until: float) -> None:
+        untils.append(until)
+        drain(clients, until)
+
+    monkeypatch.setattr(fleet.p, "_drain_clients", _recorded_drain)
+    started = time.monotonic()
+    fleet.p._chat_switch.acquire()
+    asked = threading.Thread(target=lambda: fleet.p.chat(MESSAGES, model=B))
+    asked.start()
+    time.sleep(1.0)
+    fleet.p._chat_switch.release()
+    asked.join(_JOIN_S)
+    assert fleet.served() == B
+    # The idle wait ends where the lock wait would have, not a second limit later.
+    assert untils[0] - started < 5.5
+
+
 def test_a_request_gives_up_on_a_switch_that_does_not_end(monkeypatch) -> None:
     fleet = _Fleet(monkeypatch)
     monkeypatch.setattr("lilbee.providers.fleet.provider._RELOAD_GAP_WAIT_S", 0.05)
@@ -380,11 +422,37 @@ def test_a_switch_waits_for_an_in_flight_stream(monkeypatch) -> None:
     stream = fleet.p.chat(MESSAGES, model=A, stream=True)
     asked = threading.Thread(target=lambda: fleet.p.chat(MESSAGES, model=B))
     asked.start()
-    assert poll_until(lambda: fleet.reloads == [B], timeout=_JOIN_S)
-    # The switch drains the stream: B does not start while the A stream runs.
-    assert not poll_until(lambda: fleet.served() == B, timeout=0.3)
+    # The switch waits for the stream: no reload starts while the A stream runs.
+    assert not poll_until(lambda: bool(fleet.reloads), timeout=0.3)
     resume.set()
     assert list(stream) == ["one", "two"]
     asked.join(_JOIN_S)
     assert fleet.served() == B
     assert fleet.clients[A].in_flight == 0
+
+
+def test_a_request_that_names_no_model_waits_while_a_switch_waits(monkeypatch) -> None:
+    """No chat request starts on the old model while a switch waits for a running one."""
+    fleet = _Fleet(monkeypatch)
+    resume = threading.Event()
+
+    def _frames(*_args: object, **_kwargs: object) -> Generator[str]:
+        yield "one"
+        resume.wait(_JOIN_S)
+        yield "two"
+
+    fleet.clients[A].chat_stream_items.side_effect = _frames
+    stream = fleet.p.chat(MESSAGES, model=A, stream=True)
+    asked = threading.Thread(target=lambda: fleet.p.chat(MESSAGES, model=B))
+    asked.start()
+    assert poll_until(lambda: fleet.clients[A].wait_idle.called, timeout=_JOIN_S)
+    answers: list[str] = []
+    unnamed = threading.Thread(target=lambda: answers.append(fleet.p.chat(MESSAGES).text))
+    unnamed.start()
+    assert not poll_until(lambda: bool(answers), timeout=0.3)
+    resume.set()
+    assert list(stream) == ["one", "two"]
+    asked.join(_JOIN_S)
+    unnamed.join(_JOIN_S)
+    assert answers == [B]
+    fleet.clients[A].chat_result.assert_not_called()
