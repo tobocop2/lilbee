@@ -37,8 +37,9 @@ interpreter: its ``PYTHON.json`` and its ``licenses`` folder. <tree> is the bund
 the wheel copies. The script stops when the version in ``PYTHON.json`` is not the version of the tree
 (``include/python3.N/patchlevel.h``, or ``include/patchlevel.h`` on Windows), when a library that
 the interpreter links in has no licence text, or when a text is missing, is empty or is a GNU
-licence. It copies each text to <out> and adds the terms of the libraries to <terms>, which must
-exist.
+licence. A library that the metadata marks as public domain needs no term. It copies each text, and
+the licence of the interpreter itself, to <out> and adds the terms of the libraries to <terms>,
+which must exist.
 """
 
 from __future__ import annotations
