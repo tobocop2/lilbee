@@ -2260,11 +2260,14 @@ class Store:
 
     def _upgrade_needed(self, db: LanceDBConnection) -> bool:
         """Whether *db* is keyed by path, keeps the older record files, or keys a row by label."""
+        return self._other_upgrade_needed(db) or _holds_label_keys(db, self._locations())
+
+    def _other_upgrade_needed(self, db: LanceDBConnection) -> bool:
+        """Whether *db* needs an upgrade step other than storing the locations."""
         return (
             _upgrade_pending(db)
             or _held_unmigrated(db, self._config.data_root)
             or _lacks_failed_pages(db)
-            or _holds_label_keys(db, self._locations())
             or bool(legacy_crawl_files(self._config.data_dir))
         )
 
@@ -2274,14 +2277,19 @@ class Store:
         try:
             self._record_upgrade_running()
             with ExitStack() as held:
+                waited = False
                 try:
                     held.enter_context(write_lock(self._config.lancedb_dir, timeout=0.0))
                 except LockTimeoutError:
+                    waited = True
                     self._report_upgrade(UpgradePhase.WAITING)
                     held.enter_context(write_lock(self._config.lancedb_dir, timeout=None))
                     self._report_upgrade(UpgradePhase.TABLE)
                 # Another process can have upgraded it during the wait.
                 if self._upgrade_needed(db):
+                    # A run that only stores locations has no table step to announce it.
+                    if not waited and not self._other_upgrade_needed(db):
+                        self._report_upgrade(UpgradePhase.TABLE)
                     self._upgrade_unlocked(db)
         except BaseException:
             self._report_upgrade(UpgradePhase.FAILED)

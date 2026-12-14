@@ -13,6 +13,7 @@ from lilbee.core.config import CITATIONS_TABLE, SOURCES_TABLE, cfg
 from lilbee.data.store import ChunkType, SourceType, Store
 from lilbee.data.store.lance_helpers import table_names
 from lilbee.data.store.locations import SourceLocations, root_location, under_sql
+from lilbee.runtime.progress import UPGRADE_HEADLINE, LibraryUpgradeEvent, UpgradePhase
 from tests.test_store import _citation, _dump, _holders, _seed_source
 
 
@@ -248,6 +249,38 @@ class TestTheOpenStoresLocations:
         Store(config).get_db()
 
         assert Store(config).sources_version() == version
+
+    def test_an_upgrade_that_only_stores_locations_reports_that_it_runs_before_it_ends(
+        self, config, tmp_path
+    ):
+        _label_keyed_library(config, tmp_path)
+        events: list[LibraryUpgradeEvent] = []
+
+        Store(config, on_upgrade=lambda _kind, event: events.append(event)).get_db()
+
+        assert [(e.phase, e.table) for e in events] == [
+            (UpgradePhase.TABLE, None),
+            (UpgradePhase.DONE, None),
+        ]
+        assert events[0].running
+
+    def test_the_command_line_shows_the_headline_for_an_upgrade_that_only_stores_locations(
+        self, config, tmp_path
+    ):
+        from io import StringIO
+
+        from lilbee.cli.upgrade_line import UpgradeLine
+        from lilbee.runtime.console import PlainConsole
+
+        _label_keyed_library(config, tmp_path)
+        out = StringIO()
+        line = UpgradeLine(PlainConsole(stderr=True, file=out, width=100), live=False)
+
+        Store(config, on_upgrade=line).get_db()
+
+        shown = out.getvalue().splitlines()
+        assert shown[0] == UPGRADE_HEADLINE
+        assert shown[-1].startswith("Library upgrade finished in")
 
     def test_an_open_killed_after_one_label_is_finished_by_the_next(self, config, tmp_path):
         root = _label_keyed_library(config, tmp_path)
