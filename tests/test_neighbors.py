@@ -290,6 +290,31 @@ class TestExcludedNeighbors:
         )
         assert out == [center]
 
+    def test_a_center_row_that_matches_the_exclusion_stops_the_widening(self):
+        # The stored center text differs from the hit (re-ingested) and also
+        # matches the exclusion: the row stays, so the stale hit is not widened.
+        # The page of the same name is untouched and widens from its own rows.
+        document = _chunk(source="notes.md", index=2, text="old hit text")
+        page = _chunk(source="notes.md", index=2, text="page hit text", chunk_type=ChunkType.WIKI)
+        rows = [
+            _chunk(source="notes.md", index=1, text="document before"),
+            _chunk(source="notes.md", index=2, text="new excluded text"),
+            _chunk(source="notes.md", index=3, text="document after"),
+            _chunk(source="notes.md", index=1, text="page before", chunk_type=ChunkType.WIKI),
+            _chunk(source="notes.md", index=2, text="page hit text", chunk_type=ChunkType.WIKI),
+            _chunk(source="notes.md", index=3, text="page after", chunk_type=ChunkType.WIKI),
+        ]
+        out = expand_neighbors(
+            [document, page],
+            _store_with(rows),
+            radius=1,
+            budget=1000,
+            cost=_cost,
+            exclude=lambda t: "excluded" in t or t == "page hit text",
+        )
+        assert out[0] == document
+        assert out[1].chunk == "page before\npage hit text\npage after"
+
 
 class TestNeighborCache:
     """A shared cache lets a refit widen again without new store reads or seam scans."""
