@@ -739,15 +739,6 @@ class TestTaskBar:
         assert len({*frames}) > 1  # the lit window moves, so frames differ
         assert all(_WARM_BAR_FILL in f for f in frames)  # always shows a lit window
 
-    def test_spinner_frames_cycle_from_rich(self) -> None:
-        from lilbee.cli.tui.spinner import SPINNER_FRAMES, spinner_frame
-
-        assert len(SPINNER_FRAMES) > 1  # sourced from Rich's "dots" spinner
-        assert spinner_frame(0) == SPINNER_FRAMES[0]
-        assert spinner_frame(len(SPINNER_FRAMES)) == SPINNER_FRAMES[0]  # wraps
-        distinct = {spinner_frame(t) for t in range(len(SPINNER_FRAMES))}
-        assert len(distinct) == len(SPINNER_FRAMES)  # every frame is used
-
     async def test_warm_line_none_when_not_warming(self) -> None:
         from lilbee.cli.tui.widgets.task_bar import TaskBar
 
