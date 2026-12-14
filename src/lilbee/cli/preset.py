@@ -24,7 +24,7 @@ from lilbee.app.presets import (
 )
 from lilbee.cli import theme
 from lilbee.cli.app import apply_overrides, console, data_dir_option, global_option
-from lilbee.cli.helpers import json_output
+from lilbee.cli.helpers import is_interactive_terminal, json_output
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
@@ -49,7 +49,7 @@ _key_stdin_help = "Read the API key from one line of stdin, or ask for it on a t
 
 def _read_key() -> str:
     """The API key from a hidden prompt on a terminal, else one line of stdin."""
-    if sys.stdin.isatty():
+    if is_interactive_terminal(stdout_must_be_tty=False):
         return str(typer.prompt("API key", hide_input=True, default="", show_default=False))
     return sys.stdin.readline().rstrip("\r\n")
 

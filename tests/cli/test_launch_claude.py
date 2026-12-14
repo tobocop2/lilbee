@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -181,7 +182,7 @@ def test_launch_claude_no_mcp_decline_writes_no_skill(tmp_path):
     _write_server_session()
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=False) as confirm,
         patch("lilbee.cli.launchers.launcher.subprocess.run") as run,
     ):
@@ -193,12 +194,34 @@ def test_launch_claude_no_mcp_decline_writes_no_skill(tmp_path):
     assert not (cfg.data_dir / "launchers").exists()
 
 
+def test_launch_claude_prompts_when_only_stdin_is_a_terminal(tmp_path):
+    """The setup gate asks when stdin alone is a TTY, even with stdout captured.
+
+    The fake holds no ``stdout``, so a check that wrongly required one would
+    raise instead of silently passing.
+    """
+    _write_server_session()
+    terminal_sys = types.SimpleNamespace(stdin=types.SimpleNamespace(isatty=lambda: True))
+    with (
+        patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
+        patch("lilbee.cli.helpers.sys", terminal_sys),
+        patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=False) as confirm,
+        patch("lilbee.cli.launchers.launcher.subprocess.run") as run,
+    ):
+        result = runner.invoke(app, ["launch", "claude"])
+    assert result.exit_code == 0
+    assert "First-time Claude Code setup will write" in result.stdout
+    confirm.assert_called_once_with("Proceed with Claude Code setup?", default=True)
+    run.assert_not_called()
+    assert not (cfg.data_dir / "launchers").exists()
+
+
 def _launch_on_a_terminal(*args: str, answer: bool):
     """Run ``lilbee launch claude`` as if stdin were a terminal; return (result, confirm)."""
     completed = MagicMock(returncode=0)
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=answer) as confirm,
         patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed),
     ):
@@ -231,7 +254,7 @@ def test_launch_claude_interactive_decline_skips_launch(tmp_path):
     _write_server_session()
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=False),
         patch("lilbee.cli.launchers.launcher.subprocess.run") as run,
     ):
@@ -290,7 +313,7 @@ def test_launch_claude_asks_to_proceed_with_the_client_name(tmp_path):
     completed = MagicMock(returncode=0)
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=True) as confirm,
         patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed),
     ):
@@ -304,7 +327,7 @@ def test_launch_claude_yes_flag_skips_the_question_on_a_terminal(tmp_path):
     completed = MagicMock(returncode=0)
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm") as confirm,
         patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed),
     ):

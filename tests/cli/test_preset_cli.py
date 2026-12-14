@@ -233,13 +233,21 @@ class TestKeyEntry:
 
     def test_a_terminal_gets_a_hidden_prompt(self, monkeypatch):
         tty = types.SimpleNamespace(stdin=types.SimpleNamespace(isatty=lambda: True))
-        monkeypatch.setattr(cli_preset, "sys", tty)
+        monkeypatch.setattr("lilbee.cli.helpers.sys", tty)
+        asked = []
+
+        def fake_prompt(text: str, **kwargs: object) -> str:
+            asked.append((text, kwargs))
+            return KEY
+
+        monkeypatch.setattr("lilbee.cli.preset.typer.prompt", fake_prompt)
         result = runner.invoke(
             app,
             ["preset", "add", "omlx", LOCAL, "--roles", "chat", "--key-stdin"],
             input=KEY + "\n",
         )
         assert result.exit_code == 0
+        assert asked == [("API key", {"hide_input": True, "default": "", "show_default": False})]
         assert _stored()[0]["api_key"] == KEY
         assert KEY not in result.output
 

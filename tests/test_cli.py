@@ -8191,7 +8191,7 @@ class TestLoginCommand:
         self, monkeypatch, flags, on_terminal, browser_opens
     ):
         monkeypatch.setattr(
-            "lilbee.cli.commands.setup._is_interactive_terminal", lambda: on_terminal
+            "lilbee.cli.commands.setup.is_interactive_terminal", lambda: on_terminal
         )
         with (
             mock.patch("huggingface_hub.login") as mock_hf_login,
@@ -8214,11 +8214,24 @@ class TestLoginCommand:
     def test_interactive_terminal_needs_stdin_and_stdout_ttys(
         self, monkeypatch, stdin_tty, stdout_tty, expected
     ):
-        from lilbee.cli.commands.setup import _is_interactive_terminal
+        from lilbee.cli.helpers import is_interactive_terminal
 
         monkeypatch.setattr("sys.stdin", mock.Mock(isatty=lambda: stdin_tty))
         monkeypatch.setattr("sys.stdout", mock.Mock(isatty=lambda: stdout_tty))
-        assert _is_interactive_terminal() is expected
+        assert is_interactive_terminal() is expected
+
+    @pytest.mark.parametrize(
+        ("stdin_tty", "stdout_tty", "expected"),
+        [(True, True, True), (True, False, True), (False, True, False), (False, False, False)],
+    )
+    def test_a_prompt_that_only_reads_an_answer_needs_stdin_alone(
+        self, monkeypatch, stdin_tty, stdout_tty, expected
+    ):
+        from lilbee.cli.helpers import is_interactive_terminal
+
+        monkeypatch.setattr("sys.stdin", mock.Mock(isatty=lambda: stdin_tty))
+        monkeypatch.setattr("sys.stdout", mock.Mock(isatty=lambda: stdout_tty))
+        assert is_interactive_terminal(stdout_must_be_tty=False) is expected
 
     def test_login_fresh(self):
         """Login with fresh token."""

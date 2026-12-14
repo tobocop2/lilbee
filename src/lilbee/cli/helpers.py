@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from collections.abc import Callable, Generator, Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -45,6 +46,18 @@ def json_output(data: dict) -> None:
     if isinstance(error, str):
         data = {**data, "error": redact_output(error)}
     print(json.dumps(data))
+
+
+def is_interactive_terminal(*, stdout_must_be_tty: bool = True) -> bool:
+    """True when a person can answer a prompt on this terminal.
+
+    Stdin must be a TTY either way; ``stdout_must_be_tty`` (the default) also
+    requires one on stdout, for interfaces that draw on the screen. Confirm
+    prompts that only read an answer pass ``stdout_must_be_tty=False``.
+    """
+    if not sys.stdin.isatty():
+        return False
+    return not stdout_must_be_tty or sys.stdout.isatty()
 
 
 def announce_cold_start(role: object, model: str) -> PlainConsole | None:
