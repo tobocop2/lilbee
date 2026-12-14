@@ -6,11 +6,23 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from lilbee.app.cited_source import cited_wiki_lookup
 from lilbee.core.config import active_config
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from lilbee.data.store import SearchChunk
     from lilbee.retrieval.query.formatting import SourceRef
+
+
+def _vault_relative(page: Path, vault_base: Path) -> str | None:
+    """*page* relative to the vault, or None when it is no file inside the vault."""
+    try:
+        relative = page.relative_to(vault_base.resolve())
+    except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop before 3.13
+        return None
+    return relative.as_posix() if page.is_file() else None
 
 
 def resolve_vault_path(source_filename: str) -> str | None:
@@ -22,6 +34,10 @@ def resolve_vault_path(source_filename: str) -> str | None:
     config = active_config()
     if config.vault_base is None:
         return None
+    wiki = cited_wiki_lookup(source_filename)
+    if source_filename in wiki:
+        page = wiki[source_filename]
+        return None if page is None else _vault_relative(page, config.vault_base)
     from lilbee.data.ingest.discovery import resolve_source_path
 
     try:

@@ -146,7 +146,7 @@ from lilbee.retrieval.query.compaction import (
     prompt_history,
     summary_messages,
 )
-from lilbee.retrieval.query.formatting import AnswerSources, SourceRef
+from lilbee.retrieval.query.formatting import AnswerSources, SourceRef, source_file_urls
 from lilbee.retrieval.query.history_window import estimate_tokens
 from lilbee.retrieval.reasoning import RetrievalNotice
 from lilbee.runtime import asyncio_loop
@@ -2491,7 +2491,9 @@ class ChatScreen(Screen[None]):
                 if isinstance(token, AnswerSources):
                     # Shown under the answer, saved beside it: never part of its text.
                     turn.source_refs = token.refs()
-                    call_from_thread(self, widget.show_sources, turn.source_refs)
+                    # The links resolve here, on the worker: a wiki source reads the store.
+                    urls = source_file_urls(turn.source_refs)
+                    call_from_thread(self, widget.show_sources, turn.source_refs, urls)
                     continue
                 self._buffer_token(token, reason_buf, content_buf, response_parts)
                 self._maybe_flush(flush, timings)
