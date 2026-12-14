@@ -1072,9 +1072,7 @@ def test_the_repeated_name_refusal_names_the_alphabetically_first_entry(
             with pytest.warns(UserWarning, match="Duplicate name"):
                 archive.writestr(name, "x")
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    with pytest.raises(
-        UnsafeWheelError, match=r"two entries named 'lilbee_engine_fx/aaa\.txt'"
-    ):
+    with pytest.raises(UnsafeWheelError, match=r"two entries named 'lilbee_engine_fx/aaa\.txt'"):
         store.install_from_wheel(pin(sha), path)
     assert store.installed() == []
 
