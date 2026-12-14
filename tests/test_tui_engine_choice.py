@@ -547,6 +547,27 @@ async def test_the_slash_prefer_repaints_the_chips() -> None:
         )
 
 
+async def test_the_slash_use_embed_saves_the_engine_of_the_embed_role() -> None:
+    """/engine use embed names the embed model, and the saved roles follow the command."""
+    app = _ChatApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        chat = await await_chat(app, pilot)
+        assert isinstance(chat, ChatScreen)
+        done = msg.ENGINE_USE_DONE.format(role=WorkerRole.EMBED, model=EMBED_REF, engine="openvino")
+        chat._handle_slash(f"/engine use embed {EMBED_REF} openvino")
+        assert await wait_until(pilot, lambda: done in _toasts())
+        assert await wait_until(pilot, lambda: _stored() == {EMBED_REF: "openvino"})
+        views = {view.role: view for view in engine_service.roles()}
+        assert (views[WorkerRole.EMBED].model, views[WorkerRole.EMBED].engine) == (
+            EMBED_REF,
+            "openvino",
+        )
+        assert (views[WorkerRole.CHAT].model, views[WorkerRole.CHAT].engine) == (
+            GGUF_REF,
+            "llama.cpp",
+        )
+
+
 async def test_a_refused_slash_command_leaves_the_chips_alone() -> None:
     app = _ChatApp()
     async with app.run_test(size=(120, 40)) as pilot:

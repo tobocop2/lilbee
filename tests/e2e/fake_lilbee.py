@@ -1,6 +1,6 @@
 """A stand-in for the lilbee executable: the commands and screens that the engine-cell steps use.
 
-The sidecar file named by FAKE_LILBEE_SIDECAR holds the cards, models, keywords and picker rows.
+The sidecar file named by FAKE_LILBEE_SIDECAR holds the cards, models and keywords.
 """
 
 from __future__ import annotations
@@ -23,8 +23,6 @@ FIELDS = {
 DEFAULT_ENGINE = "llama.cpp"
 TOKEN = "fake-token"
 ANSWER = "The keeper logged 4182 ships."
-DOWN = "\x1b[B"
-F6 = "\x1b[17~"
 READY = "Ask…   /  commands   ?  keys   F2  all commands"
 INTERRUPT = "\x03"
 
@@ -51,14 +49,13 @@ def write_state(state: dict[str, Any]) -> None:
 
 
 def roles() -> dict[str, dict[str, str]]:
-    """The model and engine of each role, from state, then environment, then config.toml."""
+    """The model and engine of each role, from the environment, then config.toml."""
     config_file = data_root() / "config.toml"
     config = tomllib.loads(config_file.read_text(encoding="utf-8")) if config_file.is_file() else {}
-    state = read_state()
-    choices = {**config.get("engine_choices", {}), **state.get("engines", {})}
+    choices = config.get("engine_choices", {})
     found: dict[str, dict[str, str]] = {}
     for role, field in FIELDS.items():
-        model = state.get(field) or os.environ.get(f"LILBEE_{field.upper()}") or config.get(field)
+        model = os.environ.get(f"LILBEE_{field.upper()}") or config.get(field)
         if not model:
             continue
         engine = DEFAULT_ENGINE if sidecar().get("ignore_choices") else choices.get(model)
@@ -97,15 +94,6 @@ def cmd_engine_roles(words: list[str]) -> int:
     """Print the model and engine of each role."""
     rows = [{"role": r, **v, "format": "gguf", "notice": ""} for r, v in roles().items()]
     print_json({"command": "engine roles", "roles": rows})
-    return 0
-
-
-def cmd_engine_use(words: list[str]) -> int:
-    """Save the engine of a model, as the product saves it in its config."""
-    role, model, engine = words[2:5]
-    state = read_state()
-    write_state({**state, "engines": {**state.get("engines", {}), model: engine}})
-    print_json({"command": "engine use", "role": role, "model": model, "engine": engine})
     return 0
 
 
@@ -153,7 +141,6 @@ def cmd_version(words: list[str]) -> int:
 COMMANDS = {
     ("engine", "roles"): cmd_engine_roles,
     ("engine", "install"): lambda words: install_engine(words[2]),
-    ("engine", "use"): cmd_engine_use,
     ("placement", "show"): cmd_placement_show,
     ("model", "pull"): cmd_model_pull,
     ("sync",): cmd_sync,
@@ -208,13 +195,10 @@ def serve(port: int) -> int:
 
 
 class Screen:
-    """A terminal screen with a chat box, a model picker and an engine picker."""
+    """A terminal screen that echoes what is typed into it until ctrl+c quits."""
 
     def __init__(self) -> None:
-        self.mode = "chat"
         self.typed = ""
-        self.search = ""
-        self.downs = 0
 
     def say(self, text: str) -> None:
         """Print one line on the screen."""
@@ -222,51 +206,18 @@ class Screen:
         sys.stdout.flush()
 
     def submit(self) -> None:
-        """Handle the line typed so far, by the mode the screen is in."""
+        """Echo the line typed so far."""
         line, self.typed = self.typed, ""
         self.say("")
-        if self.mode == "bar":
-            self.mode = "search"
-            self.say("Pick a chat model")
-        elif self.mode == "search":
-            self.search, self.downs = line.removeprefix("/"), 0
-            if len(sidecar()["picker_rows"]) < 2:
-                self.pick_model()
-            else:
-                self.mode = "engine"
-                self.say("Engine for this model")
-        elif self.mode == "engine":
-            self.pick_engine()
-        else:
-            self.say(line)
-
-    def pick_engine(self) -> None:
-        """Save the engine row that the Down presses reached, and the model that was searched."""
-        engine = sidecar()["picker_order"][self.downs - 1]
-        model = self.pick_model()
-        state = read_state()
-        engines = {**state.get("engines", {}), model: engine}
-        write_state({**state, "engines": engines})
-        self.say(f"Model {model} uses engine {engine}.")
-
-    def pick_model(self) -> str:
-        """Save the model that the search text names as the chat model, and go back to chat."""
-        model = next(m for m in sidecar()["models"] if self.search in m)
-        write_state({**read_state(), "chat_model": model})
-        self.mode = "chat"
-        return model
+        self.say(line)
 
     def feed(self, text: str) -> bool:
         """Handle typed characters; False once the screen should quit."""
-        keys = f"({re.escape(DOWN)}|{re.escape(F6)}|[\r\n]|{INTERRUPT})"
+        keys = f"([\r\n]|{INTERRUPT})"
         for token in re.split(keys, text):
             if token == INTERRUPT:
                 return False
-            if token == F6:
-                self.mode = "bar"
-            elif token == DOWN:
-                self.downs += 1
-            elif token in {"\r", "\n"}:
+            if token in {"\r", "\n"}:
                 self.submit()
             elif token:
                 self.typed += token

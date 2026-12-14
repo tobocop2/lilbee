@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 from unittest import mock
 
 import pytest
+from textual.app import ComposeResult
 from textual.widgets import Checkbox, DataTable, Input, OptionList, Static, TabbedContent
 
 from lilbee.app import engine_service
@@ -27,14 +28,15 @@ from lilbee.cli.tui.screens.settings_engines import (
 )
 from lilbee.cli.tui.task_queue import TaskStatus
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
-from lilbee.cli.tui.widgets.model_bar import ModelOption
+from lilbee.cli.tui.widgets.model_bar import ModelOption, ModelPickerButton
 from lilbee.cli.tui.widgets.model_list import ModelList
+from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.roles import WorkerRole
-from tests._async_wait import wait_until
+from tests._async_wait import subtree_mounted, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests._toasts import posted_toasts
 from tests.conformance.fake_adapter import BundledFakeAdapter
@@ -273,6 +275,52 @@ async def test_another_engine_closes_the_picker_and_the_model_follows_the_save()
         assert await wait_until(pilot, lambda: app.later == [GGUF_REF])
         assert _stored() == {GGUF_REF: "openvino"}
         assert app.results == [None]
+
+
+class _BarApp(LilbeeAppHost):
+    """The model bar alone: a chat pick saves the role with no chat screen to reload."""
+
+    def compose(self) -> ComposeResult:
+        from lilbee.cli.tui.widgets.model_bar import ModelBar
+
+        yield ModelBar()
+
+
+async def test_picking_a_chat_model_and_an_engine_saves_the_roles() -> None:
+    """A chat model and its engine picked in the picker land in the settings and the roles.
+
+    Every readiness wait reads app state: the mounted widgets of a picker, the saved
+    settings once a write lands. No wait reads the screen.
+    """
+    app = _BarApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        button = app.query_one("#model-pick-chat", ModelPickerButton)
+        button.set_options([ModelOption("Gemma", GGUF_REF), ModelOption("Other", OTHER_REF)])
+        button.focus()
+        await pilot.press("enter")
+        modal = app.screen
+        assert isinstance(modal, ModelPickerModal)
+        assert await wait_until(pilot, lambda: subtree_mounted(modal))
+        models = modal.query_one("#picker-list", ModelList)
+        assert await wait_until(pilot, lambda: models.option_count > 0)
+        await pilot.press("down")
+        assert await wait_until(pilot, lambda: models.highlighted == 1)
+        await pilot.press("enter")
+        assert await wait_until(
+            pilot, lambda: isinstance(app.screen, EnginePickerModal) and subtree_mounted(app.screen)
+        )
+        await pilot.press("down", "down", "enter")
+        assert await wait_until(
+            pilot, lambda: not isinstance(app.screen, ModelPickerModal | EnginePickerModal)
+        )
+        assert await wait_until(pilot, lambda: _stored() == {OTHER_REF: "openvino"})
+        assert await wait_until(pilot, lambda: cfg.chat_model == OTHER_REF)
+        saved = settings.load(cfg.data_root)
+        assert saved["chat_model"] == OTHER_REF
+        assert json.loads(str(saved["engine_choices"])) == {OTHER_REF: "openvino"}
+        chat = next(view for view in engine_service.roles() if view.role is WorkerRole.CHAT)
+        assert (chat.model, chat.engine) == (OTHER_REF, "openvino")
 
 
 async def test_escape_in_the_engine_step_returns_to_the_model_list_and_changes_nothing() -> None:
