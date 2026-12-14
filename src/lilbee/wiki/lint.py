@@ -8,7 +8,6 @@ Two modes:
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -16,6 +15,7 @@ from pathlib import Path
 from lilbee.core.config import Config, cfg
 from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.data.ingest import file_hash
+from lilbee.data.ingest.discovery import wiki_page_paths
 from lilbee.data.store import CitationRecord, SourceType, Store
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.wiki.citations import (
@@ -94,23 +94,6 @@ class LintReport:
     @property
     def warning_count(self) -> int:
         return sum(1 for i in self.issues if i.severity == IssueSeverity.WARNING)
-
-
-def wiki_page_paths(names: Iterable[str], store: Store, config: Config) -> dict[str, Path | None]:
-    """Map each of *names* that a source row of the wiki type holds to its page path.
-
-    A wiki page lives under the data root, not the documents folder, so the
-    row's type picks the folder. The value is None when the path climbs out of
-    the data root. One store lookup serves all the names.
-    """
-    root = config.data_root
-    paths: dict[str, Path | None] = {}
-    for name in store.source_ids(names, SourceType.WIKI):
-        try:
-            paths[name] = validate_path_within(root / name, root)
-        except PathTraversalError:
-            paths[name] = None
-    return paths
 
 
 def _lint_citation(

@@ -1,0 +1,137 @@
+"""A cited wiki page is found under the wiki folder, by the source type of its row."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from conftest import write_source, write_wiki_page
+from lilbee.app.search import resolve_vault_path
+from lilbee.core.config import cfg
+from lilbee.data.store import SourceType, Store
+from lilbee.retrieval.query.formatting import SourceRef, source_ref_link
+from lilbee.server.handlers.documents import _get_source_content_sync
+from tests.test_source_writes import _batch, _replace
+
+PAGE = "wiki/entities/member.md"
+GONE = "wiki/entities/gone.md"
+NOTES = "wiki/entities/notes.md"
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(wiki_isolated_env: Path) -> Iterator[Path]:
+    cfg.vault_base = wiki_isolated_env
+    yield wiki_isolated_env
+
+
+@pytest.fixture
+def store(isolated_env: Path) -> Iterator[Store]:
+    real = Store(cfg)
+    services = MagicMock()
+    services.store = real
+    with (
+        patch("lilbee.app.cited_source.get_services", return_value=services),
+        patch("lilbee.server.handlers.documents.get_services", return_value=services),
+    ):
+        yield real
+
+
+def _ref(source: str) -> SourceRef:
+    return SourceRef(source, source, 1)
+
+
+class TestVaultPath:
+    def test_a_wiki_row_gets_its_page_path(self, store: Store, isolated_env: Path):
+        write_wiki_page(isolated_env, "entities", "member", "# Member\n")
+        _replace(store, PAGE, SourceType.WIKI)
+        assert resolve_vault_path(PAGE) == PAGE
+
+    def test_a_wiki_row_whose_page_is_gone_gets_no_path(self, store: Store):
+        _replace(store, GONE, SourceType.WIKI)
+        assert resolve_vault_path(GONE) is None
+
+    def test_a_document_in_a_folder_named_like_the_wiki_keeps_its_documents_path(
+        self, store: Store, isolated_env: Path
+    ):
+        write_wiki_page(isolated_env, "entities", "notes", "# Page\n")
+        write_source(isolated_env, NOTES, "doc")
+        _batch(store, NOTES, SourceType.DOCUMENT)
+        assert resolve_vault_path(NOTES) == f"documents/{NOTES}"
+
+    def test_a_plain_document_keeps_its_documents_path(self, store: Store, isolated_env: Path):
+        write_source(isolated_env, "a.md", "doc")
+        assert resolve_vault_path("a.md") == "documents/a.md"
+
+
+class TestSourcesLink:
+    def test_a_wiki_row_links_to_its_page(self, store: Store, isolated_env: Path):
+        page = write_wiki_page(isolated_env, "entities", "member", "# Member\n")
+        _replace(store, PAGE, SourceType.WIKI)
+        assert source_ref_link(_ref(PAGE)) == f"[{PAGE}]({page.resolve().as_uri()})"
+
+    def test_a_document_in_a_folder_named_like_the_wiki_links_to_the_document(
+        self, store: Store, isolated_env: Path
+    ):
+        write_wiki_page(isolated_env, "entities", "notes", "# Page\n")
+        doc = write_source(isolated_env, NOTES, "doc")
+        _batch(store, NOTES, SourceType.DOCUMENT)
+        assert source_ref_link(_ref(NOTES)) == f"[{NOTES}]({doc.resolve().as_uri()})"
+
+    def test_a_plain_document_links_to_the_document(self, store: Store, isolated_env: Path):
+        doc = write_source(isolated_env, "a.md", "doc")
+        assert source_ref_link(_ref("a.md")) == f"[a.md]({doc.resolve().as_uri()})"
+
+
+class TestSourceContentRoute:
+    def test_a_wiki_row_returns_its_page(self, store: Store, isolated_env: Path):
+        write_wiki_page(isolated_env, "entities", "member", "# Member\n")
+        _replace(store, PAGE, SourceType.WIKI)
+        response = _get_source_content_sync(PAGE, False)
+        assert response.markdown == "# Member\n"
+
+    def test_a_wiki_row_whose_page_is_gone_is_not_found(self, store: Store):
+        _replace(store, GONE, SourceType.WIKI)
+        with pytest.raises(FileNotFoundError, match="gone.md"):
+            _get_source_content_sync(GONE, False)
+
+    def test_a_document_in_a_folder_named_like_the_wiki_returns_the_document(
+        self, store: Store, isolated_env: Path
+    ):
+        write_wiki_page(isolated_env, "entities", "notes", "# Page\n")
+        write_source(isolated_env, NOTES, "the document")
+        _batch(store, NOTES, SourceType.DOCUMENT)
+        assert _get_source_content_sync(NOTES, False).markdown == "the document"
+
+    def test_a_plain_document_returns_the_document(self, store: Store, isolated_env: Path):
+        write_source(isolated_env, "a.md", "the document")
+        assert _get_source_content_sync("a.md", False).markdown == "the document"
+
+
+class TestKeysThatAreNotPages:
+    def test_a_wiki_row_that_climbs_out_of_the_data_root_gets_no_path_and_no_link(
+        self, store: Store, isolated_env: Path
+    ):
+        (isolated_env.parent / "outside.md").write_text("secret\n", encoding="utf-8")
+        _replace(store, "wiki/../../outside.md", SourceType.WIKI)
+        assert resolve_vault_path("wiki/../../outside.md") is None
+        assert source_ref_link(_ref("wiki/../../outside.md")) == "wiki/../../outside.md"
+
+    def test_a_wiki_page_outside_the_vault_gets_no_path(self, store: Store, isolated_env: Path):
+        write_wiki_page(isolated_env, "entities", "member", "# Member\n")
+        _replace(store, PAGE, SourceType.WIKI)
+        vault = isolated_env / "vault"
+        vault.mkdir()
+        cfg.vault_base = vault
+        assert resolve_vault_path(PAGE) is None
+
+    def test_a_wiki_row_outside_the_wiki_folder_is_looked_up_as_a_document(
+        self, store: Store, isolated_env: Path
+    ):
+        # The wiki folder prefix is the only key shape that reads the store.
+        (isolated_env / "elsewhere").mkdir()
+        (isolated_env / "elsewhere" / "page.md").write_text("# Page\n", encoding="utf-8")
+        _replace(store, "elsewhere/page.md", SourceType.WIKI)
+        assert resolve_vault_path("elsewhere/page.md") is None
