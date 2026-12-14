@@ -17,13 +17,15 @@ on Windows; pywinpty uses CreateProcess under the hood.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -43,6 +45,35 @@ _DEFAULT_ROWS = 40
 _READ_CHUNK_BYTES = 65536
 _DEFAULT_POLL_INTERVAL = 0.2
 _TERM_GRACE_SECONDS = 1.0
+_JOIN_TIMEOUT_SECONDS = 5.0
+
+LOG = logging.getLogger(__name__)
+
+
+class ScreenModelFailure(AssertionError):
+    """The screen model rejected the program output, so the screen is no longer trustworthy."""
+
+
+class ConsoleScreen(pyte.Screen):
+    """A screen that answers terminal queries and takes the private margins sequence as a no-op."""
+
+    def __init__(self, columns: int, lines: int, reply: Callable[[str], None]) -> None:
+        super().__init__(columns, lines)
+        self._reply = reply
+
+    def write_process_input(self, data: str) -> None:
+        # A program that asks the terminal a question (cursor position) waits for the answer.
+        self._reply(data)
+
+    def set_margins(self, *args: int, private: bool = False) -> None:
+        # CSI ? Pm r restores private modes; the model has no mode to restore.
+        if not private:
+            super().set_margins(*args)
+
+
+def end_process_tree(pid: int) -> None:
+    """End a Windows process and every child of it; a ConPTY program may hold children."""
+    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
 
 
 class _PosixPty:
@@ -174,61 +205,73 @@ class TuiSession:
         rows: int = _DEFAULT_ROWS,
         env: Mapping[str, str] | None = None,
     ) -> None:
-        self._screen = pyte.Screen(cols, rows)
+        self._screen = ConsoleScreen(cols, rows, self._write)
         self._stream = pyte.ByteStream()
         self._stream.attach(self._screen)
+        self._lock = threading.Lock()
+        self._failure: Exception | None = None
+        self._closed = False
         self._proc = PtyProcess.spawn(
             cmd,
             dimensions=(rows, cols),
             env=dict(env) if env is not None else None,
         )
-        # PTY read() is blocking by default on both backends. POSIX exposes a
-        # raw fd; pywinpty exposes a socket via .fileobj (it uses ConPTY +
-        # an AF_INET loopback socket internally). Force both into non-blocking
-        # mode so a quiet TUI doesn't stall the harness; _drain_once swallows
-        # BlockingIOError.
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
+
+    def _write(self, text: str) -> None:
+        # pywinpty writes str; the POSIX backend writes bytes.
         if sys.platform == "win32":
-            with contextlib.suppress(AttributeError, OSError):
-                self._proc.fileobj.setblocking(False)
+            self._proc.write(text)
         else:
-            with contextlib.suppress(AttributeError, OSError):
-                os.set_blocking(self._proc.fd, False)
+            self._proc.write(text.encode())
 
     def send(self, keys: str) -> None:
-        """Write keys to the PTY input. Use '\\r' to submit a line.
+        """Write keys to the PTY input. Use '\\r' to submit a line."""
+        self._write(keys)
 
-        pywinpty.PtyProcess.write expects str on Windows; the POSIX backend
-        takes bytes. Pick the right type per backend.
-        """
-        if sys.platform == "win32":
-            self._proc.write(keys)
-        else:
-            self._proc.write(keys.encode())
+    def _read(self) -> None:
+        """Feed the program output to the screen until the program ends or the model fails."""
+        while True:
+            try:
+                chunk = self._proc.read(_READ_CHUNK_BYTES)
+            except (EOFError, OSError):
+                return
+            if not chunk:
+                return
+            payload = chunk if isinstance(chunk, bytes) else chunk.encode("utf-8", "replace")
+            try:
+                with self._lock:
+                    self._stream.feed(payload)
+            except Exception as error:  # the screen model rejected the output; the run must fail
+                LOG.exception("the screen model failed on the program output")
+                self._failure = error
+                return
 
-    def _drain_once(self) -> None:
-        try:
-            chunk = self._proc.read(_READ_CHUNK_BYTES)
-        except (BlockingIOError, TimeoutError, EOFError, OSError):
-            return
-        if not chunk:
-            return
-        payload = chunk if isinstance(chunk, bytes) else chunk.encode("utf-8", "replace")
-        self._stream.feed(payload)
+    def _check(self) -> None:
+        if self._failure is not None:
+            raise ScreenModelFailure(
+                f"the screen model failed on the program output: {self._failure!r}"
+            )
 
     def text(self) -> str:
-        """Return the currently-visible screen as one searchable string."""
-        self._drain_once()
-        return "\n".join(self._screen.display)
+        """Return the visible rows, each without trailing spaces, trailing blank rows dropped."""
+        rows = [row.rstrip() for row in self.visible()]
+        while rows and not rows[-1]:
+            rows.pop()
+        return "\n".join(rows)
 
     def visible(self) -> list[str]:
         """Return only the currently-visible rows."""
-        self._drain_once()
-        return list(self._screen.display)
+        self._check()
+        with self._lock:
+            return list(self._screen.display)
 
     def cursor(self) -> tuple[int, int]:
         """Return (row, col) of the cursor on the visible screen."""
-        self._drain_once()
-        return self._screen.cursor.y, self._screen.cursor.x
+        self._check()
+        with self._lock:
+            return self._screen.cursor.y, self._screen.cursor.x
 
     def wait_for(
         self,
@@ -260,10 +303,16 @@ class TuiSession:
         return _is_pid_alive(self._proc.pid)
 
     def close(self) -> None:
-        """Terminate without hanging on a stubborn TUI."""
+        """End the program and its children, stop the reader and release the PTY; safe to repeat."""
+        if self._closed:
+            return
+        self._closed = True
         if sys.platform == "win32":
+            if self.is_alive():
+                end_process_tree(self._proc.pid)
             with contextlib.suppress(Exception):
                 self._proc.terminate(force=True)
+            self._reader.join(_JOIN_TIMEOUT_SECONDS)
             return
         pid = self._proc.pid
         with contextlib.suppress(ProcessLookupError, OSError):
@@ -282,9 +331,9 @@ class TuiSession:
                 os.kill(pid, signal.SIGKILL)
             with contextlib.suppress(ChildProcessError, OSError):
                 os.waitpid(pid, 0)
-        # Close the master fd on the POSIX backend so the PTY's resources
-        # don't leak across tests.
-        if isinstance(self._proc, _PosixPty):
+        # The reader ends when the program ends; the master closes after it, never under it.
+        self._reader.join(_JOIN_TIMEOUT_SECONDS)
+        if not self._reader.is_alive() and isinstance(self._proc, _PosixPty):
             self._proc.close_master()
 
     def __enter__(self) -> Self:

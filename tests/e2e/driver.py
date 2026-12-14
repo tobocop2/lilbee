@@ -58,7 +58,6 @@ CELL_FILE = "cell.json"
 LOOPBACK = "127.0.0.1"
 SERVER_STOP_TIMEOUT = 30.0
 TOKEN_FILE = Path("data") / "server.json"
-WINDOWS_HOST = "windows-nvidia"
 EXECUTABLE_SUFFIX = ".exe" if os.name == "nt" else ""
 # How `sys.platform` and `platform.machine()` name the operating systems and chips of a host kind.
 PLATFORM_OS = {"darwin": "macos", "linux": "linux", "win32": "windows"}
@@ -790,8 +789,10 @@ def run_scenario(
     corpus: Path = CORPUS_DIR,
 ) -> None:
     """Run every step of a scenario; raise a failure that names the evidence folder."""
-    if scenario.host == WINDOWS_HOST and not runs_windows_cells():
-        raise NotSupportedYet(f"{scenario.id}: the {WINDOWS_HOST} cells run on a Windows host")
+    if scenario.host == HostKind.WINDOWS_NVIDIA and not runs_windows_cells():
+        raise NotSupportedYet(
+            f"{scenario.id}: the {HostKind.WINDOWS_NVIDIA} cells run on a Windows host"
+        )
     if scenario.recipe == ENGINE_CELL_RECIPE:
         run_cell(scenario, install, out, fixtures, corpus)
         return

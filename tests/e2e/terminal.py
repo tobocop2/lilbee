@@ -45,7 +45,7 @@ class TerminalKind(StrEnum):
     """The two backends; the value is what cell.json records."""
 
     TMUX = "tmux"
-    CONPTY = "conpty"
+    PTY = "pty"
 
 
 class StepFailure(AssertionError):
@@ -65,7 +65,7 @@ def key_bytes(key: str) -> bytes:
 
 def terminal_kind() -> TerminalKind:
     """The backend of this machine: the Windows console, or tmux everywhere else."""
-    return TerminalKind.CONPTY if sys.platform == WINDOWS_PLATFORM else TerminalKind.TMUX
+    return TerminalKind.PTY if sys.platform == WINDOWS_PLATFORM else TerminalKind.TMUX
 
 
 def runs_windows_cells() -> bool:
@@ -129,10 +129,10 @@ class Terminal(ABC):
 
 def open_terminal(executable: Path, env: dict[str, str], name: str) -> Terminal:
     """A terminal of the backend that this machine runs."""
-    if terminal_kind() == TerminalKind.CONPTY:
-        from tests.e2e.conpty_terminal import ConptyTerminal
+    if terminal_kind() == TerminalKind.PTY:
+        from tests.e2e.pty_terminal import PtyTerminal
 
-        return ConptyTerminal(executable, env, name)
+        return PtyTerminal(executable, env, name)
     from tests.e2e.tmux_terminal import TmuxTerminal
 
     return TmuxTerminal(executable, env, name)

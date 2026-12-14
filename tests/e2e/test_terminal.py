@@ -2,22 +2,21 @@
 
 from __future__ import annotations
 
-import codecs
 import importlib
-import os
 import shutil
-import signal
 import subprocess
 import sys
-import types
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import pyte
 import pytest
+from tools.qa.drivers import tui
 
 from tests.e2e import terminal as terminal_module
 from tests.e2e.driver import StepFailure, terminal_env
+from tests.e2e.pty_terminal import PtyTerminal
 from tests.e2e.terminal import (
     KEYS,
     Terminal,
@@ -32,73 +31,9 @@ WINDOWS = sys.platform == "win32"
 SCENARIO_ENV = {"E2E_SCENARIO_VAR": "x", "NO_COLOR": "1"}
 
 
-class PosixPty:
-    """A process in a POSIX pseudo-terminal with the calls of the Windows pty process."""
-
-    def __init__(self, process: subprocess.Popen[bytes], master: int) -> None:
-        self._process = process
-        self._master = master
-        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        self.pid = process.pid
-
-    @classmethod
-    def spawn(cls, argv: list[str], env: dict[str, str], dimensions: tuple[int, int]) -> PosixPty:
-        import fcntl
-        import pty
-        import struct
-        import termios
-
-        master, slave = pty.openpty()
-        rows, columns = dimensions
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
-        process = subprocess.Popen(
-            argv, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True
-        )
-        os.close(slave)
-        return cls(process, master)
-
-    def read(self, size: int) -> str:
-        try:
-            data = os.read(self._master, size)
-        except OSError as error:
-            raise EOFError from error
-        if not data:
-            raise EOFError
-        return self._decoder.decode(data)
-
-    def write(self, text: str) -> None:
-        os.write(self._master, text.encode("utf-8"))
-
-    def isalive(self) -> bool:
-        return self._process.poll() is None
-
-    def close(self, force: bool = False) -> None:
-        if force and self.isalive():
-            os.killpg(self.pid, signal.SIGKILL)
-        self._process.wait()
-        os.close(self._master)
-
-
-def _end_the_tree(command: list[str], **_: Any) -> subprocess.CompletedProcess[bytes]:
-    os.killpg(int(command[-1]), signal.SIGKILL)
-    return subprocess.CompletedProcess(command, 0)
-
-
-@pytest.fixture
-def conpty_module(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The ConPTY backend module; off Windows it runs over a POSIX pty."""
-    if not WINDOWS:
-        monkeypatch.setitem(sys.modules, "winpty", types.SimpleNamespace(PtyProcess=PosixPty))
-        sys.modules.pop("tests.e2e.conpty_terminal", None)
-    module = importlib.import_module("tests.e2e.conpty_terminal")
-    if not WINDOWS:
-        monkeypatch.setattr(module.subprocess, "run", _end_the_tree)
-    return module
-
-
-@pytest.fixture(params=[TerminalKind.TMUX, TerminalKind.CONPTY])
+@pytest.fixture(params=[TerminalKind.TMUX, TerminalKind.PTY])
 def make_terminal(request: pytest.FixtureRequest) -> Iterator[Any]:
-    """Opens the stand-in in each backend; off Windows the ConPTY backend runs over a POSIX pty."""
+    """Opens the stand-in in each backend; the pty backend runs over the real pty of the machine."""
     kind = request.param
     if kind == TerminalKind.TMUX:
         if WINDOWS or shutil.which("tmux") is None:
@@ -106,8 +41,7 @@ def make_terminal(request: pytest.FixtureRequest) -> Iterator[Any]:
         module = importlib.import_module("tests.e2e.tmux_terminal")
         backend = module.TmuxTerminal
     else:
-        module = request.getfixturevalue("conpty_module")
-        backend = module.ConptyTerminal
+        backend = PtyTerminal
     opened: list[Terminal] = []
 
     def make(env: dict[str, str] | None = None) -> Terminal:
@@ -188,17 +122,15 @@ def test_a_terminal_keeps_reading_after_the_private_margins_sequence(make_termin
 
 
 def test_a_screen_model_error_fails_the_wait_and_is_logged(
-    conpty_module: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     def refuse(self: Any, data: str) -> None:
         raise RuntimeError("model broke")
 
-    monkeypatch.setattr(conpty_module.ConsoleScreen, "draw", refuse)
-    terminal = conpty_module.ConptyTerminal(
-        Path(sys.executable), terminal_env(Path("data"), {}), "contract"
-    )
+    monkeypatch.setattr(tui.ConsoleScreen, "draw", refuse)
+    terminal = PtyTerminal(Path(sys.executable), terminal_env(Path("data"), {}), "contract")
     try:
-        with caplog.at_level("ERROR", logger=conpty_module.LOG.name):
+        with caplog.at_level("ERROR", logger=tui.LOG.name):
             _start_without_wait(terminal)
             with pytest.raises(StepFailure, match=r"screen model failed.*model broke"):
                 terminal.wait_for("scenario=", 10)
@@ -207,11 +139,9 @@ def test_a_screen_model_error_fails_the_wait_and_is_logged(
         terminal.quit()
 
 
-def test_the_console_screen_ignores_the_private_margins_and_keeps_the_plain_ones(
-    conpty_module: Any,
-) -> None:
-    screen = conpty_module.ConsoleScreen(80, 24)
-    stream = conpty_module.pyte.Stream(screen)
+def test_the_console_screen_ignores_the_private_margins_and_keeps_the_plain_ones() -> None:
+    screen = tui.ConsoleScreen(80, 24, lambda text: None)
+    stream = pyte.Stream(screen)
     stream.feed("\x1b[2;4r")
     assert screen.margins is not None
     assert (screen.margins.top, screen.margins.bottom) == (1, 3)
@@ -219,6 +149,40 @@ def test_the_console_screen_ignores_the_private_margins_and_keeps_the_plain_ones
     stream.feed("\x1b[?5;9r")
     assert screen.margins is not None
     assert (screen.margins.top, screen.margins.bottom) == (1, 3)
+
+
+@pytest.mark.skipif(WINDOWS, reason="the program reads the reply in raw mode of a POSIX tty")
+def test_the_pty_backend_answers_a_cursor_position_query_of_the_program() -> None:
+    program = (
+        "import sys, time, tty\n"
+        "tty.setraw(0)\n"
+        "sys.stdout.write('\\x1b[6n')\n"
+        "sys.stdout.flush()\n"
+        "reply = sys.stdin.read(6)\n"
+        "sys.stdout.write('reply=' + ascii(reply) + '\\r\\n')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(30)\n"
+    )
+    terminal = PtyTerminal(Path(sys.executable), terminal_env(Path("data"), {}), "contract")
+    try:
+        terminal.start((100, 30), ("-c", program))
+        assert "reply='\\x1b[1;1R'" in terminal.wait_for("reply=", 15)
+    finally:
+        terminal.quit()
+
+
+def test_the_end_of_a_process_tree_runs_taskkill_with_the_tree_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def record(command: list[str], **_: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(tui.subprocess, "run", record)
+    tui.end_process_tree(4321)
+    assert calls == [["taskkill", "/T", "/F", "/PID", "4321"]]
 
 
 def test_a_terminal_reports_the_exit_of_the_program(make_terminal: Any) -> None:
@@ -284,20 +248,17 @@ def test_a_key_name_outside_the_table_is_an_error_and_never_typed_as_text() -> N
 
 def test_the_backend_follows_the_platform_of_the_machine(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(terminal_module.sys, "platform", "win32")
-    assert terminal_kind() == TerminalKind.CONPTY
+    assert terminal_kind() == TerminalKind.PTY
     assert terminal_module.runs_windows_cells() is True
     monkeypatch.setattr(terminal_module.sys, "platform", "linux")
     assert terminal_kind() == TerminalKind.TMUX
     assert terminal_module.runs_windows_cells() is False
 
 
-def test_a_windows_machine_opens_the_conpty_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    if not WINDOWS:
-        monkeypatch.setitem(sys.modules, "winpty", types.SimpleNamespace(PtyProcess=PosixPty))
-        sys.modules.pop("tests.e2e.conpty_terminal", None)
+def test_a_windows_machine_opens_the_pty_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(terminal_module.sys, "platform", "win32")
     opened = open_terminal(Path("lilbee"), {"A": "b"}, "x")
-    assert (opened.kind, type(opened).__name__) == (TerminalKind.CONPTY, "ConptyTerminal")
+    assert (opened.kind, type(opened).__name__) == (TerminalKind.PTY, "PtyTerminal")
 
 
 @pytest.mark.skipif(WINDOWS, reason="the tmux backend is not installed on Windows")
