@@ -9,12 +9,19 @@ from unittest.mock import MagicMock
 import pytest
 
 from conftest import write_source, write_wiki_page
-from lilbee.app.search import resolve_vault_path
+from lilbee.app.cited_source import cited_wiki_lookup
+from lilbee.app.search import clean_result, resolve_vault_path
 from lilbee.app.services import services_scope
 from lilbee.core.config import cfg
 from lilbee.data.ingest.discovery import wiki_page_paths
-from lilbee.data.store import SourceType, Store
-from lilbee.retrieval.query.formatting import SourceRef, source_ref_line, source_ref_link
+from lilbee.data.store import SearchChunk, SourceType, Store
+from lilbee.retrieval.query.formatting import (
+    SourceRef,
+    source_file_urls,
+    source_ref_line,
+    source_ref_link,
+    source_refs,
+)
 from lilbee.server.handlers.documents import _get_source_content_sync
 from tests.test_source_writes import _batch, _replace
 
@@ -82,6 +89,72 @@ class TestSourcesLink:
     def test_a_plain_document_links_to_the_document(self, store: Store, isolated_env: Path):
         doc = write_source(isolated_env, "a.md", "doc")
         assert source_ref_link(_ref("a.md")) == f"[a.md]({doc.resolve().as_uri()})"
+
+
+def _hit(source: str, chunk_type: str) -> SearchChunk:
+    return SearchChunk(
+        source=source,
+        content_type="text",
+        chunk_type=chunk_type,
+        page_start=0,
+        page_end=0,
+        line_start=0,
+        line_end=0,
+        chunk="body",
+        chunk_index=0,
+        vector=[0.1] * cfg.embedding_dim,
+    )
+
+
+class TestAHitSharingANameWithAPage:
+    """A document and a page of one name are two rows; a hit reads the row of its own type."""
+
+    @pytest.fixture
+    def both(self, store: Store, isolated_env: Path) -> tuple[Path, Path]:
+        page = write_wiki_page(isolated_env, "entities", "notes", "# Page\n")
+        doc = write_source(isolated_env, NOTES, "doc")
+        _batch(store, NOTES, SourceType.DOCUMENT)
+        _replace(store, NOTES, SourceType.WIKI)
+        return doc, page
+
+    def test_a_document_hit_sharing_a_name_with_a_page_links_to_the_document(
+        self, both: tuple[Path, Path]
+    ):
+        doc, _ = both
+        [ref] = source_refs([_hit(NOTES, "raw")], {})
+        assert source_ref_link(ref) == f"[{NOTES}]({doc.resolve().as_uri()})"
+
+    def test_a_page_hit_sharing_a_name_with_a_document_links_to_the_page(
+        self, both: tuple[Path, Path]
+    ):
+        _, page = both
+        [ref] = source_refs([_hit(NOTES, "wiki")], {})
+        assert source_ref_link(ref) == f"[{NOTES}]({page.resolve().as_uri()})"
+
+    def test_a_document_hit_sharing_a_name_with_a_page_gets_the_documents_vault_path(
+        self, both: tuple[Path, Path]
+    ):
+        assert clean_result(_hit(NOTES, "raw"))["vault_path"] == f"documents/{NOTES}"
+
+    def test_a_page_hit_sharing_a_name_with_a_document_gets_the_page_vault_path(
+        self, both: tuple[Path, Path]
+    ):
+        assert clean_result(_hit(NOTES, "wiki"))["vault_path"] == NOTES
+
+    def test_a_ref_that_names_no_type_keeps_the_page(self, both: tuple[Path, Path]):
+        _, page = both
+        assert source_ref_link(_ref(NOTES)) == f"[{NOTES}]({page.resolve().as_uri()})"
+
+    def test_the_urls_of_a_listed_answer_follow_each_refs_type(self, both: tuple[Path, Path]):
+        doc, _ = both
+        refs = source_refs([_hit(NOTES, "raw")], {})
+        assert source_file_urls(refs) == {NOTES: doc.resolve().as_uri()}
+
+    def test_a_document_type_reads_no_wiki_row(self, store: Store):
+        spy = MagicMock(wraps=store.source_ids)
+        store.source_ids = spy  # type: ignore[method-assign]
+        assert cited_wiki_lookup(NOTES, SourceType.DOCUMENT) == {}
+        assert spy.call_count == 0
 
 
 class TestSourceContentRoute:

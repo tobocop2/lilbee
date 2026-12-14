@@ -10,6 +10,7 @@ import pytest
 from conftest import make_citation, source_hash, write_source, write_wiki_page
 from lilbee.core.config import cfg
 from lilbee.data.store import SourceType, Store
+from lilbee.data.store.types import CitationRecord
 from lilbee.wiki.prune import (
     PruneAction,
     PruneRecord,
@@ -118,7 +119,9 @@ class TestCheckAllSourcesDeleted:
         store.add_citations(
             [
                 make_citation(
-                    wiki_source="wiki/synthesis/topic.md", source_filename="wiki/entities/member.md"
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename="wiki/entities/member.md",
+                    source_type=SourceType.WIKI,
                 )
             ]
         )
@@ -130,7 +133,9 @@ class TestCheckAllSourcesDeleted:
         store.add_citations(
             [
                 make_citation(
-                    wiki_source="wiki/synthesis/topic.md", source_filename="wiki/entities/member.md"
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename="wiki/entities/member.md",
+                    source_type=SourceType.WIKI,
                 )
             ]
         )
@@ -155,6 +160,34 @@ class TestCheckAllSourcesDeleted:
         assert _check_all_sources_deleted("wiki/synthesis/topic.md", store)
 
 
+class TestLivenessByCitedType:
+    NAME = "wiki/entities/notes.md"
+
+    def _store(self, kind: dict[str, SourceType]) -> tuple[Store, list[CitationRecord]]:
+        store = Store(cfg)
+        _batch(store, self.NAME, SourceType.DOCUMENT)
+        _replace(store, self.NAME, SourceType.WIKI)
+        record = make_citation(
+            wiki_source="wiki/synthesis/topic.md", source_filename=self.NAME, **kind
+        )
+        store.add_citations([record])
+        return store, store.get_citations_for_wiki("wiki/synthesis/topic.md")
+
+    def test_a_document_sharing_a_name_with_a_page_is_judged_by_its_own_file(self, tmp_path: Path):
+        write_source(tmp_path, self.NAME, "the document")
+        store, _ = self._store({})
+        assert not _check_all_sources_deleted("wiki/synthesis/topic.md", store)
+        (tmp_path / "documents" / self.NAME).unlink()
+        assert _check_all_sources_deleted("wiki/synthesis/topic.md", store)
+
+    def test_a_page_sharing_a_name_with_a_document_is_judged_by_its_own_file(self, tmp_path: Path):
+        write_source(tmp_path, self.NAME, "the document")
+        store, citations = self._store({"source_type": SourceType.WIKI})
+        assert _live_sources(citations, store, cfg) == set()
+        write_wiki_page(tmp_path, "entities", "notes", "# Page\n")
+        assert _live_sources(citations, store, cfg) == {self.NAME}
+
+
 class TestLivePagesCounted:
     def test_only_cited_wiki_pages_on_disk_count_as_live(self, tmp_path: Path):
         write_wiki_page(tmp_path, "entities", "a", "# A\n")
@@ -165,7 +198,10 @@ class TestLivePagesCounted:
             _replace(store, name, SourceType.WIKI)
         citations = [
             make_citation(
-                wiki_source="wiki/synthesis/topic.md", source_filename=name, citation_key=f"src{i}"
+                wiki_source="wiki/synthesis/topic.md",
+                source_filename=name,
+                citation_key=f"src{i}",
+                source_type=SourceType.WIKI,
             )
             for i, name in enumerate(names)
         ]
@@ -181,7 +217,9 @@ class TestLivePagesCounted:
         _replace(store, "wiki/../../outside.md", SourceType.WIKI)
         citations = [
             make_citation(
-                wiki_source="wiki/synthesis/topic.md", source_filename="wiki/../../outside.md"
+                wiki_source="wiki/synthesis/topic.md",
+                source_filename="wiki/../../outside.md",
+                source_type=SourceType.WIKI,
             )
         ]
         store.add_citations(citations)

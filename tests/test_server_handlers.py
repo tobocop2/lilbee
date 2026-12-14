@@ -18,7 +18,7 @@ from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode, OcrMode
 from lilbee.data.ingest import SyncResult
-from lilbee.data.store import FailedPage, SearchChunk
+from lilbee.data.store import FailedPage, SearchChunk, SourceType
 from lilbee.providers.base import ProviderError, ProviderErrorKind, ReasoningDelta
 from lilbee.retrieval.query.searcher import RagContext, SearchReport
 from lilbee.retrieval.reasoning import CapNotice, StreamToken
@@ -8076,7 +8076,7 @@ class TestSourceLabelsOnTheWire:
         loop_thread = threading.get_ident()
         resolved_on: list[int] = []
 
-        def resolve(source: str) -> str:
+        def resolve(source: str, source_type: SourceType | None = None) -> str:
             resolved_on.append(threading.get_ident())
             return f"documents/{source}"
 
@@ -8088,6 +8088,21 @@ class TestSourceLabelsOnTheWire:
         }
         assert resolved_on
         assert loop_thread not in resolved_on
+
+    async def test_search_resolves_each_source_by_the_type_of_its_first_hit(
+        self, mock_svc, monkeypatch
+    ):
+        seen: dict[str, SourceType | None] = {}
+
+        def resolve(source: str, source_type: SourceType | None = None) -> None:
+            seen[source] = source_type
+
+        monkeypatch.setattr("lilbee.server.handlers.rag.resolve_vault_path", resolve)
+        page = _SAMPLE_CHUNK.model_copy(update={"source": "wiki/p.md", "chunk_type": "wiki"})
+        document = _SAMPLE_CHUNK.model_copy(update={"source": "d.md", "chunk_type": "raw"})
+        mock_svc.searcher.search_report.return_value = SearchReport([page, document])
+        await handlers.search("q")
+        assert seen == {"wiki/p.md": SourceType.WIKI, "d.md": SourceType.DOCUMENT}
 
 
 class TestRefusedChatCarriesTheFailedSteps:

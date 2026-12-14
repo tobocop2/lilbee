@@ -21,7 +21,7 @@ from lilbee.wiki.lint import (
     lint_changed_sources,
     lint_wiki_page,
 )
-from tests.test_source_writes import _replace
+from tests.test_source_writes import _batch, _replace
 
 
 @pytest.fixture(autouse=True)
@@ -133,6 +133,7 @@ class TestLintWikiPage:
                 make_citation(
                     wiki_source="wiki/synthesis/topic.md",
                     source_filename="wiki/entities/member.md",
+                    source_type=SourceType.WIKI,
                     source_hash=source_hash(member),
                     excerpt="member.md body",
                 )
@@ -149,6 +150,7 @@ class TestLintWikiPage:
                 make_citation(
                     wiki_source="wiki/synthesis/topic.md",
                     source_filename="wiki/entities/member.md",
+                    source_type=SourceType.WIKI,
                 )
             ]
         )
@@ -173,6 +175,45 @@ class TestLintWikiPage:
         issues = lint_wiki_page("wiki/synthesis/topic.md", store)
         assert [i.issue_type for i in issues] == [IssueType.SOURCE_MISSING]
 
+    def test_a_document_sharing_a_name_with_a_page_is_linted_as_a_document(self, tmp_path: Path):
+        """A citation of the document reads the documents folder though a page row has the name."""
+        name = "wiki/entities/notes.md"
+        document = write_source(tmp_path, name, "the document")
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1]\n")
+        store = Store(cfg)
+        _batch(store, name, SourceType.DOCUMENT)
+        _replace(store, name, SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename=name,
+                    source_hash=source_hash(document),
+                    excerpt="notes.md body",
+                )
+            ]
+        )
+        assert lint_wiki_page("wiki/synthesis/topic.md", store) == []
+
+    def test_a_page_sharing_a_name_with_a_document_is_linted_as_a_page(self, tmp_path: Path):
+        name = "wiki/entities/notes.md"
+        write_source(tmp_path, name, "the document")
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1]\n")
+        store = Store(cfg)
+        _batch(store, name, SourceType.DOCUMENT)
+        _replace(store, name, SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename=name,
+                    source_type=SourceType.WIKI,
+                )
+            ]
+        )
+        issues = lint_wiki_page("wiki/synthesis/topic.md", store)
+        assert [i.issue_type for i in issues] == [IssueType.SOURCE_MISSING]
+
     def test_wiki_row_climbing_out_of_the_data_root_is_path_traversal(self, tmp_path: Path):
         outside = cfg.data_root.parent / "outside.md"
         outside.write_text("secret\n", encoding="utf-8")
@@ -184,6 +225,7 @@ class TestLintWikiPage:
                 make_citation(
                     wiki_source="wiki/synthesis/topic.md",
                     source_filename="wiki/../../outside.md",
+                    source_type=SourceType.WIKI,
                     source_hash=source_hash(outside),
                 )
             ]
@@ -201,6 +243,7 @@ class TestLintWikiPage:
                 make_citation(
                     wiki_source="wiki/synthesis/topic.md",
                     source_filename=name,
+                    source_type=SourceType.WIKI,
                     citation_key=key,
                 )
                 for name, key in (("wiki/entities/a.md", "src1"), ("wiki/entities/b.md", "src2"))

@@ -182,7 +182,7 @@ async def wiki_citations_reverse_route(
         raise ClientException(detail="pass ?source=<document path> to look up citing wiki pages")
     # get_citations_for_source queries LanceDB; offload like wiki_lint_route.
     records = await asyncio.to_thread(svc_mod.get_services().store.get_citations_for_source, source)
-    return [WikiCitationRecord(**r) for r in records]
+    return [WikiCitationRecord.model_validate(r) for r in records]
 
 
 @get("/api/wiki/{slug:path}")
@@ -214,7 +214,8 @@ async def _citations_for_slug(slug: str) -> WikiCitationsResult:
     records = await asyncio.to_thread(
         svc_mod.get_services().store.get_citations_for_wiki, wiki_source
     )
-    return WikiCitationsResult(slug=slug, citations=[WikiCitationRecord(**r) for r in records])
+    return WikiCitationsResult(slug=slug, citations=[WikiCitationRecord.model_validate(r) for r in records]
+    )
 
 
 @post("/api/wiki/lint", status_code=200)

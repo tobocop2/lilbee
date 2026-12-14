@@ -19,6 +19,7 @@ from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_pay
 from lilbee.core.results import DocumentResult, group
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.store import ChunkType, EmbeddingEngineChangedError, EmbeddingModelMismatchError
+from lilbee.data.store.types import SourceType, source_type_of
 from lilbee.providers.base import ProviderError, ProviderErrorKind, filter_options
 from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval.query.compaction import (
@@ -163,8 +164,12 @@ async def search(
 def _labelled_documents(rows: list[SearchChunk]) -> list[DocumentResult]:
     """*rows* grouped by source, each group with its label and vault path."""
     labels = source_labels(rows)
+    types: dict[str, SourceType] = {}
+    for row in rows:
+        types.setdefault(row.source, source_type_of(row.chunk_type))
     return [
-        r.model_copy(update={"label": labels[r.source]}) for r in group(rows, resolve_vault_path)
+        r.model_copy(update={"label": labels[r.source]})
+        for r in group(rows, lambda source: resolve_vault_path(source, types[source]))
     ]
 
 

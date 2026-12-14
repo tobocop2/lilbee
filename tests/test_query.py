@@ -305,9 +305,9 @@ class TestSourceRefLine:
             _make_result(source="memory:m1", content_type="memory"),
         ]
         assert source_refs(results, {page: "The Guide"}) == [
-            SourceRef("a.md", "a.md", 1),
-            SourceRef(page, "example.com · The Guide", 2),
-            SourceRef("memory:m1", "memory:m1", 3),
+            SourceRef("a.md", "a.md", 1, source_type=SourceType.DOCUMENT),
+            SourceRef(page, "example.com · The Guide", 2, source_type=SourceType.DOCUMENT),
+            SourceRef("memory:m1", "memory:m1", 3, source_type=SourceType.DOCUMENT),
         ]
         # The numbers are the [n] build_context gives each source.
         context = build_context(results)
@@ -1732,8 +1732,8 @@ class TestAskStream:
         assert all(isinstance(e, StreamToken) for e in events[:-1])
         assert not any("Sources:" in e.content for e in events[:-1])
         assert events[-1].refs() == [
-            SourceRef("a.pdf", "a.pdf", 1, "page 1"),
-            SourceRef("b.pdf", "b.pdf", 2, "page 1"),
+            SourceRef("a.pdf", "a.pdf", 1, "page 1", SourceType.DOCUMENT),
+            SourceRef("b.pdf", "b.pdf", 2, "page 1", SourceType.DOCUMENT),
         ]
 
     def test_a_context_without_results_streams_the_answer_and_no_sources(self, mock_svc):
