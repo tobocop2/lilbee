@@ -166,7 +166,7 @@ design. The current design has no merge, and no run has measured it at this size
 | Vector and full-text index build: card, then `rows.csv` | 9 min; 17 min from the end of the merge to the end of the sync | dataset card; `rows.csv` |
 | Whole sync | 337 docs/s | `SUMMARY.txt` |
 | Index on disk (`data/`) | 146 GiB (the dataset card lists 156 GB, the same size in decimal units) | `du` on the volume |
-| Shard stores left on the volume, before the merge change | about 147 GiB per the `du` note; the dataset card says 147 GB, which is about 137 GiB. See [Disk](#disk) | `du` on the volume; dataset card |
+| Shard stores left on the volume, before the merge change | about 147 GiB per the `du` note. The dataset card has 147 GB on the merge row, about 137 GiB. See [Disk](#disk) | `du` on the volume; dataset card |
 | Lowest `MemAvailable` | 1,125 GiB, at 5 h 31 min, while embedding | `host.csv` |
 | `MemAvailable` at the first sample | 1,443 GiB | `host.csv` |
 | `MemAvailable` from the start of the merge to the end | never below 1,423 GiB | `host.csv` |
@@ -191,14 +191,15 @@ for the current design.
 
 ### Disk
 
-The index is 146 GiB. The run kept the 8 shard stores beside it. The two sources
-for the shard size use different units. The `du` note says 147 GiB. The dataset
-card says 147 GB, which is 137 GiB. The telemetry does not decide between them:
+The index is 146 GiB. The run kept the 8 shard stores beside it. The `du` note
+says 147 GiB. The dataset card gives no shard size. It gives 147 GB on the merge
+row: "fold 8 shards into one index (147 GB) | 59 min". That figure can be the shard
+input or the merged table, and 147 GB is 137 GiB. The telemetry does not decide:
 `sys.csv` samples the whole network volume, 190 TB used and shared, not the run's
 folders. Both copies existed at the end, so the disk need before the merge change
-was between about 283 GiB (146 + 137) and 293 GiB (146 + 147). The current design writes one index and keeps no second copy. It
-has not been measured at this size. The disk use during the merge is not
-recorded.
+was between about 283 GiB (146 + 137) and 293 GiB (146 + 147). The current design
+writes one index and keeps no second copy. It has not been measured at this size.
+The disk use during the merge is not recorded.
 
 ### Where the run records are
 
@@ -228,7 +229,7 @@ Recomputed from `rows.csv`, `host.csv`, `counts` and `ingest.log`.
 | Fall of about 318 GiB | `host.csv`: 317.8 GiB | match |
 | Never below 1,423 GiB from the start of the merge | `host.csv`: lowest 1,457,500 MiB, 1,423.3 GiB | match |
 | Embed 6 h 05 min | 6.05 h is 6 h 03 min | fixed above |
-| Shard stores 147 GiB | card says 147 GB, 137 GiB | unit conflict, stated in [Disk](#disk) |
+| Shard stores 147 GiB | card has 147 GB on the merge row, 137 GiB | conflict, stated in [Disk](#disk) |
 | Index 146 GiB, card 156 GB | 156 GB is 145.3 GiB | match within rounding |
 | Merge 59 min and index build 9 min (card) | `rows.csv` gives 48 min and 17 min with a different phase boundary | both stated in the table |
 | `du` sizes | no record in the telemetry | not verifiable here |
