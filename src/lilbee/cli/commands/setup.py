@@ -466,7 +466,7 @@ def _is_interactive_terminal() -> bool:
 
 def login(open_browser: bool | None = _login_open_option) -> None:
     """Log in to HuggingFace for access to gated models (Mistral, Llama, etc.)."""
-    import webbrowser
+    import webbrowser  # mutation scope marker
 
     from huggingface_hub import get_token
     from huggingface_hub import login as hf_login
