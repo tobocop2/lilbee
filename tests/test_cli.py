@@ -8258,18 +8258,43 @@ class TestLoginCommand:
         assert "Login failed" in result.output
         assert "fakesecret" not in result.output
 
-    def test_login_empty_token(self):
-        """Login with empty token exits with error."""
+    def test_login_asks_again_on_an_empty_answer(self):
         with (
-            mock.patch("huggingface_hub.login"),
+            mock.patch("huggingface_hub.login") as mock_hf_login,
             mock.patch("huggingface_hub.get_token", return_value=None),
             mock.patch("webbrowser.open"),
         ):
-            # typer.prompt with hide_input requires a non-empty value;
-            # supply a whitespace-only token to trigger the "No token" error path
-            result = runner.invoke(app, ["login"], input="   \n")
-            assert result.exit_code == 1
-            assert "No token" in result.output
+            result = runner.invoke(app, ["login"], input="\n\nhf_after_empty\n")
+        assert result.exit_code == 0, result.output
+        assert result.output.count("Paste your HuggingFace token") == 3
+        assert "No token provided." not in result.output
+        assert mock_hf_login.call_args.kwargs["token"] == "hf_after_empty"
+
+    def test_login_aborts_when_the_input_ends_before_a_token(self):
+        with (
+            mock.patch("huggingface_hub.login") as mock_hf_login,
+            mock.patch("huggingface_hub.get_token", return_value=None),
+            mock.patch("webbrowser.open"),
+        ):
+            result = runner.invoke(app, ["login"], input="")
+        assert result.exit_code == 1
+        assert "Aborted." in result.output
+        assert "No token provided." not in result.output
+        mock_hf_login.assert_not_called()
+
+    @pytest.mark.parametrize("blank", ["   ", "\t", " \t "], ids=["spaces", "tab", "mixed"])
+    def test_login_refuses_a_blank_answer_the_prompt_accepts(self, blank):
+        """The prompt only asks again on an empty answer, so a blank one reaches the check."""
+        with (
+            mock.patch("huggingface_hub.login") as mock_hf_login,
+            mock.patch("huggingface_hub.get_token", return_value=None),
+            mock.patch("webbrowser.open"),
+        ):
+            result = runner.invoke(app, ["login"], input=f"{blank}\n")
+        assert result.exit_code == 1
+        assert result.stderr.splitlines()[-1] == "No token provided."
+        assert "No token provided." not in result.stdout
+        mock_hf_login.assert_not_called()
 
 
 class TestSyncProgressPrinter:
