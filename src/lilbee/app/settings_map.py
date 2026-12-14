@@ -1371,7 +1371,10 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         bool,
         nullable=False,
         group=SettingGroup.RETRIEVAL,
-        help_text="Drop tables-of-contents and classification-banner cover pages from results",
+        help_text=(
+            "Drop tables of contents, indexes, running headers and classification-banner "
+            "cover pages from results; neighbor expansion keeps running headers"
+        ),
     ),
     "fts_language": SettingDef(
         str,

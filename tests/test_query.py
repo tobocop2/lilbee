@@ -783,6 +783,41 @@ class TestSearchContext:
         results = get_services().searcher.search("q")
         assert [r.source for r in results] == ["body.pdf"]
 
+    def test_a_running_header_the_query_missed_is_dropped(self, mock_svc):
+        """A one-line chunk that repeats its document's title and ends in a page number
+        is a running header; only the chunk's title tells it from other short lines."""
+        cfg.filter_structural_chunks = True
+        title = "Hydraulic Service Manual"
+        real = _make_result(source="body.pdf", distance=0.1, chunk="Real answer prose.")
+        header = _make_result(
+            source="manual.pdf", distance=0.4, chunk="Hydraulic Service Manual chapter 4 118"
+        ).model_copy(update={"title": title})
+        plain = _make_result(
+            source="notes.pdf", distance=0.5, chunk="Hydraulic Service Manual chapter 4 118"
+        )
+        mock_svc.store.search.return_value = [real, header, plain]
+        results = get_services().searcher.search("q")
+        assert [r.source for r in results] == ["body.pdf", "notes.pdf"]
+
+    def test_structural_filter_drops_an_unscored_running_header_below_rank_zero(self, mock_svc):
+        """A running header is structural only through its title: without the title the
+        filter keeps it. Its lexically scored twin and the prose lines are kept."""
+        cfg.filter_structural_chunks = True
+        title = "Hydraulic Service Manual"
+        header_text = "Hydraulic Service Manual chapter 4 118"
+        real = _make_result(source="body.pdf", distance=0.1, chunk="Real answer prose.")
+        mid = _make_result(source="mid.pdf", distance=0.2, chunk="More answer prose.")
+        header = _make_result(source="manual.pdf", distance=0.4, chunk=header_text)
+        scored = _make_result(source="scored.pdf", distance=0.45, bm25_score=7.0, chunk=header_text)
+        mock_svc.store.search.return_value = [
+            real,
+            mid,
+            header.model_copy(update={"title": title}),
+            scored.model_copy(update={"title": title}),
+        ]
+        results = get_services().searcher.search("q")
+        assert [r.source for r in results] == ["body.pdf", "mid.pdf", "scored.pdf"]
+
     def test_structural_filter_runs_before_the_buffer_slice_so_real_passages_backfill(
         self, mock_svc
     ):

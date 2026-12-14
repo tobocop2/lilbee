@@ -1,9 +1,11 @@
 """Detect document-structure chunks that dilute retrieval precision.
 
-Flags two classes: tables of contents (generic), and classification-banner
-cover/title pages. Both carry a document's title and section words but never
-*answer* a substantive question. The detector is deliberately conservative:
-it only flags chunks that are unambiguously structural, so a false negative
+Flags three classes: tables of contents (generic), page-reference listings
+(contents, indexes and running headers of paginated documents), and
+classification-banner cover/title pages. All three carry a document's title
+and section words but never *answer* a substantive question. A table of
+numbers (prices, parts, measurements) is content. The detector is deliberately
+conservative: it only flags chunks that are unambiguously structural, so a false negative
 (some noise slips through) is preferred to a false positive (dropping real
 content).
 """
@@ -20,6 +22,30 @@ _TOC_LINE = re.compile(r"\.{3,}\s*(\d{1,4})\s*$")
 # spaced dots (". . . .") are common PDF extractions of the same leaders.
 _ELLIPSIS = "…"
 _SPACED_DOTS = re.compile(r"\.(?:[ \t]+\.){2,}")
+
+# A page number: "41", or a chapter-page number or a range such as "7-1" and "8-27-8-30".
+_PAGE = r"\d{1,5}(?:[-\N{EN DASH}]\d{1,5})*"
+# A page-reference line ends in a page number or a list of them, never in a decimal point or
+# sentence punctuation: "Index term, 12, 14" and "Chapter 3 Title 41", not "It ended in 1999."
+_PAGE_REFERENCE_TAIL = re.compile(rf"(?<![.!?])\s*\b{_PAGE}(?:\s*[,;]\s*{_PAGE})*\s*$")
+_SENTENCE_END = re.compile(r"[.!?][\"')\]]?$")
+# Two or more page numbers at the end of a line, each after a comma or semicolon and a space:
+# an index entry. "wrench,4,12" (a CSV row) has no space and is not one.
+_PAGE_LIST_TAIL = re.compile(rf"(?<!\w){_PAGE}(?:[,;][ \t]+{_PAGE})+\s*$")
+_PAGE_LIST_SEPARATOR = re.compile(r"[,;]\s*")
+# A leader, a tab or a wide gap before the final number: a contents line, not running prose.
+_LEADER_BEFORE_NUMBER = re.compile(rf"(?:\.{{2,}}|\t|\s{{2,}})\s*{_PAGE}\s*$")
+_DOT_LEADER_BEFORE_NUMBER = re.compile(rf"\.{{2,}}\s*{_PAGE}\s*$")
+# A contents label without dot leaders is numbered: "3", "2.1" or "Kapitel 3" ("valve gasket"
+# in a price list is not).
+_NUMBERED_LABEL = re.compile(r"^\s*(?:[^\W\d_]+\.?\s+)?\d+(?:\.\d+)*[.):]?(?=\s)")
+_LAST_PAGE = re.compile(rf"({_PAGE})\s*$")
+# A label holds a word of three letters in any script; "2019  4500" is a data row.
+_LABEL_WORD = re.compile(r"[^\W\d_]{3}")
+# Share of a chunk's non-empty lines that must be page-reference lines.
+_PAGE_LISTING_RATIO = 0.6
+# Share of lines that must end in a page list for a chunk to be an index.
+_PAGE_LIST_SHARE = 1 / 3
 
 # Classification banners head cover/title pages and running headers alike, so the
 # banner alone is not enough -- it is combined with low prose density below.
@@ -65,6 +91,82 @@ def _is_toc(nonempty: list[str]) -> bool:
     return all(a <= b for a, b in itertools.pairwise(pages))
 
 
+def _is_page_reference(line: str) -> bool:
+    """A line that ends in a page-number reference and not in sentence punctuation."""
+    line = line.rstrip()
+    return bool(_PAGE_REFERENCE_TAIL.search(line)) and not _SENTENCE_END.search(line)
+
+
+def _words(text: str) -> set[str]:
+    """The lower-case words of *text*, in any script."""
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def _is_running_header(nonempty: list[str], title: str | None) -> bool:
+    """A chunk of one line that repeats the document's title and ends in a page number.
+
+    The title is what tells a running header from any other short line that ends in a
+    number ("Meeting moved to room 204"), so a chunk with no title is never a header.
+    """
+    if len(nonempty) != 1 or not title:
+        return False
+    if _LEADER_BEFORE_NUMBER.search(_normalize_leaders(nonempty[0])):
+        return False
+    wanted = _words(title)
+    return bool(wanted) and wanted <= _words(nonempty[0])
+
+
+def _page_key(page: str) -> tuple[int, ...]:
+    """A page number as a sortable tuple: "7-1" is (7, 1), so chapter 7 sorts before chapter 18."""
+    return tuple(int(part) for part in re.split(r"[-\N{EN DASH}]", page))
+
+
+def _is_index_entry(line: str) -> bool:
+    """A label and a list of page numbers that rise: "flange, 3, 40, 41"."""
+    line = line.rstrip()
+    tail = _PAGE_LIST_TAIL.search(line)
+    if tail is None or not _LABEL_WORD.search(line[: tail.start()]):
+        return False
+    pages = [_page_key(page) for page in _PAGE_LIST_SEPARATOR.split(tail.group().strip())]
+    return all(a < b for a, b in itertools.pairwise(pages))
+
+
+def _is_index(nonempty: list[str]) -> bool:
+    """An index: several lines, a third or more of them entries with a rising page list."""
+    entries = sum(_is_index_entry(line) for line in nonempty)
+    return len(nonempty) >= _MIN_TOC_LINES and entries / len(nonempty) >= _PAGE_LIST_SHARE
+
+
+def _is_contents_line(line: str) -> bool:
+    """A label, then a dot leader, or a tab or gap after a numbered label, then a page number."""
+    if not (_LEADER_BEFORE_NUMBER.search(line) and _LABEL_WORD.search(line)):
+        return False
+    return bool(_DOT_LEADER_BEFORE_NUMBER.search(line) or _NUMBERED_LABEL.search(line))
+
+
+def _is_ordered_contents(references: list[str]) -> bool:
+    """Contents in any layout: labelled lines with a leader, a tab or a gap, pages that rise."""
+    if len(references) < _MIN_TOC_LINES:
+        return False
+    lines = [_normalize_leaders(line.rstrip()) for line in references]
+    if not all(_is_contents_line(line) for line in lines):
+        return False
+    pages = [_page_key(m.group(1)) for line in lines if (m := _LAST_PAGE.search(line))]
+    return pages[0] < pages[-1] and all(a <= b for a, b in itertools.pairwise(pages))
+
+
+def _is_page_listing(nonempty: list[str], title: str | None) -> bool:
+    """A listing of page references, in any language. A table of numbers is content."""
+    references = [line for line in nonempty if _is_page_reference(line)]
+    if len(references) / len(nonempty) < _PAGE_LISTING_RATIO:
+        return False
+    return (
+        _is_running_header(nonempty, title)
+        or _is_index(nonempty)
+        or _is_ordered_contents(references)
+    )
+
+
 def _is_cover_page(text: str) -> bool:
     """A cover/title page: short, almost no sentences, banner-line dominated,
     and carrying a classification banner."""
@@ -86,10 +188,13 @@ def _is_cover_page(text: str) -> bool:
     return caps_lines / len(content) >= _COVER_CAPS_LINE_RATIO
 
 
-def is_structural_chunk(text: str) -> bool:
-    """True when *text* is a table of contents or a cover/title page -- a
-    document-structure chunk that should not compete as an answer passage."""
-    if not text or not text.strip():
-        return False
+def is_structural_chunk(text: str, title: str | None = None) -> bool:
+    """True when *text* is a contents, index, running header or cover page, by shape.
+
+    *title* is the title of the chunk's document; a running header repeats it, so a
+    one-line chunk is a header only when it is given.
+    """
     nonempty = [line for line in text.splitlines() if line.strip()]
-    return _is_toc(nonempty) or _is_cover_page(text)
+    if not nonempty:
+        return False
+    return _is_toc(nonempty) or _is_page_listing(nonempty, title) or _is_cover_page(text)

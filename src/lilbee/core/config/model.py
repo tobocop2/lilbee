@@ -610,11 +610,12 @@ class Config(BaseSettings):
         default=False, writable=True, profile=ProfileScope.RETRIEVAL, reindex=True
     )
 
-    # Drop tables-of-contents and classification-banner cover/title pages from
-    # search results. OFF by default; validate per corpus, since the cover-page
-    # heuristic can also fire on short banner-carrying body pages. A query-matched
-    # or top-ranked page is never dropped, so removal is limited to structural
-    # chunks the query did not hit.
+    # Drop tables of contents, indexes, running headers and classification-banner
+    # cover/title pages from search results. OFF by default; validate per corpus,
+    # since the cover-page heuristic can also fire on short banner-carrying body
+    # pages. A query-matched or top-ranked page is never dropped, so removal is
+    # limited to structural chunks the query did not hit. Neighbor expansion tests the
+    # chunk text alone, so it keeps a running header, which needs the document title.
     filter_structural_chunks: bool = ConfigField(
         default=False, writable=True, profile=ProfileScope.RETRIEVAL
     )
