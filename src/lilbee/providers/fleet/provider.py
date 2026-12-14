@@ -3690,15 +3690,12 @@ class FleetProvider:
         """Wait until the model of *trial* has loaded.
 
         Raises ``ProviderError`` with the plan's refusal, the engine's load failure, or
-        a retryable error when a chat model write replaced the trial.
+        a retryable error when the chat launches run another model, as after a chat
+        model write. A write of the trial's own model is refused at the adopt.
         """
         self._await_chat_load(work)
         with self._lock:
-            served = (
-                self._chat_trial is trial
-                and bool(self._role_launches(WorkerRole.CHAT))
-                and self._chat_serves(trial.model)
-            )
+            served = bool(self._role_launches(WorkerRole.CHAT)) and self._chat_serves(trial.model)
             loaded = any(client.healthy for client in self._clients.get(WorkerRole.CHAT, ()))
         if not served:
             raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
