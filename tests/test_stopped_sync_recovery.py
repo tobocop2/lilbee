@@ -8,7 +8,7 @@ import pytest
 
 from lilbee.core.config import CHUNKS_TABLE, PAGE_TEXTS_TABLE, SOURCES_TABLE, cfg
 from lilbee.data.ingest import pipeline
-from lilbee.data.store import HeldOut, HeldRecord, Store, core
+from lilbee.data.store import HeldOut, HeldRecord, SourceType, Store, core
 from lilbee.runtime.progress import noop_callback
 from tests.conftest import make_citation
 
@@ -167,7 +167,7 @@ def test_the_next_sync_finishes_a_removal_that_stopped(store):
     store.finish_removals()
 
     assert store.count_chunks() == 0
-    assert store.source_ids(["a.md"], None) == {}
+    assert store.source_ids(["a.md"], SourceType.DOCUMENT) == {}
 
 
 def test_a_removal_that_holds_a_file_out_is_finished_and_keeps_its_hold(store):
@@ -318,8 +318,8 @@ def test_a_removal_that_stopped_before_its_source_row_went_drops_it_next(store):
     ):
         store.remove_documents(["a.md"])
     assert store.count_chunks() == 0
-    assert store.source_ids(["a.md"], None) != {}
+    assert store.source_ids(["a.md"], SourceType.DOCUMENT) != {}
 
     store.finish_removals()
 
-    assert store.source_ids(["a.md"], None) == {}
+    assert store.source_ids(["a.md"], SourceType.DOCUMENT) == {}

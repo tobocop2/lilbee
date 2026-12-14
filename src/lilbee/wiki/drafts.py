@@ -20,7 +20,7 @@ from typing import Any
 
 from lilbee.core.config import Config, cfg
 from lilbee.core.security import validate_path_within
-from lilbee.data.store import CitationRecord, SearchChunk, Store
+from lilbee.data.store import CitationRecord, SearchChunk, SourceType, Store
 from lilbee.wiki.batch import hash_existing_sources
 from lilbee.wiki.citations import (
     CitationStatus,
@@ -575,7 +575,9 @@ def _accepted_citations(
     """
     parsed = parse_wiki_citations(content)
     source_names = _frontmatter_sources(content)
-    chunks_by_source = {name: store.get_chunks_by_source(name) for name in source_names}
+    chunks_by_source = {
+        name: store.get_chunks_by_source(name, SourceType.DOCUMENT) for name in source_names
+    }
     records = resolve_multi_source_citations(
         parsed,
         source_names,

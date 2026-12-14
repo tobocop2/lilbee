@@ -10,7 +10,7 @@ import pytest
 
 from lilbee.app.services import services_scope
 from lilbee.core.config import cfg
-from lilbee.data.store import SearchChunk
+from lilbee.data.store import SearchChunk, SourceType
 from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
 from lilbee.wiki.entity_extractor import EntityKind
 from lilbee.wiki.lazy import UnknownStubError, generate_stub_page, resolve_stub
@@ -58,7 +58,9 @@ def _stub(
 def _store_with(chunks_by_source: dict[str, list]) -> MagicMock:
     """A store whose source ids are their paths."""
     store = MagicMock()
-    store.get_chunks_by_source.side_effect = lambda name: chunks_by_source.get(name, [])
+    store.get_chunks_by_source.side_effect = lambda name, source_type: chunks_by_source.get(
+        name, []
+    )
     store.source_paths.side_effect = lambda ids: {source_id: source_id for source_id in ids}
     return store
 
@@ -92,7 +94,7 @@ class TestGenerateStubPage:
         with patch("lilbee.wiki.lazy.generate_page", return_value=Path("p.md")) as gen:
             generate_stub_page("ford", store, cfg)
         assert gen.call_args.kwargs["source_names"] == ["a.md"]
-        store.get_chunks_by_source.assert_called_once_with("a.md")
+        store.get_chunks_by_source.assert_called_once_with("a.md", SourceType.DOCUMENT)
 
     def test_a_failed_model_call_raises_with_the_cause(self):
         save_stub_index({"ford": _stub("ford", (("a.md", 0),))})

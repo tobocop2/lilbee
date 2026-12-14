@@ -252,7 +252,7 @@ class ConceptGraph:
     def get_chunk_concepts(self, source: str, chunk_index: int) -> list[str]:
         """Get concepts associated with a specific chunk."""
         table = self._store.open_table(CHUNK_CONCEPTS_TABLE)
-        source_id = self._store.source_ids([source], None).get(source)
+        source_id = self._store.source_ids([source], SourceType.DOCUMENT).get(source)
         if table is None or source_id is None:
             return []
         try:

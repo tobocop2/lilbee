@@ -374,7 +374,11 @@ def _rebuild(
         stubs = _stubs_from_mention_rows(store.wiki_mention_rows(), config, cap)
     else:
         previous = load_stub_index(config)
-        chunks = [c for name in sorted(sources) for c in store.get_chunks_by_source(name)]
+        chunks = [
+            c
+            for name in sorted(sources)
+            for c in store.get_chunks_by_source(name, SourceType.DOCUMENT)
+        ]
         affected = _write_source_mentions(store, extractor, chunks, sources, cap)
         listed = set(store.source_ids(sources, SourceType.DOCUMENT).values()) | (gone or set())
         affected |= {slug for slug, stub in previous.items() if set(stub.sources) & listed}

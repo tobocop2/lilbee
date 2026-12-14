@@ -602,7 +602,7 @@ class TestImportDataset:
         sources = store.get_sources()
         assert sources[0]["source_type"] == SourceType.IMPORTED
         # Chunks landed and carry the page number.
-        chunks = store.get_chunks_by_source("doc.pdf")
+        chunks = store.get_chunks_by_source("doc.pdf", SourceType.DOCUMENT)
         assert chunks and all(c.page_start in {1, 2} for c in chunks)
 
     async def test_reimport_replaces(self, services):
@@ -651,7 +651,7 @@ class TestImportDataset:
         # the stem-derived title keeps imported chunks visible to the title arm.
         store = services
         await import_dataset(store, [_page("field_notes.pdf", 1, "page body")])
-        chunks = store.get_chunks_by_source("field_notes.pdf")
+        chunks = store.get_chunks_by_source("field_notes.pdf", SourceType.DOCUMENT)
         assert chunks and all(c.title == "field notes" for c in chunks)
         assert store.get_sources()[0]["title"] == "field notes"
 
@@ -666,7 +666,7 @@ class TestImportDataset:
             "created_at": "2021-05-01",
         }
         await import_dataset(store, [row])
-        chunks = store.get_chunks_by_source("report_2021.pdf")
+        chunks = store.get_chunks_by_source("report_2021.pdf", SourceType.DOCUMENT)
         assert chunks and all(c.title == "Annual Report" for c in chunks)
         source = store.get_sources()[0]
         assert source["title"] == "Annual Report"
