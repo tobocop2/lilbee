@@ -36,7 +36,7 @@ _BUILT_MARK = "built without solver"
 _CALLS_MARK = "calls rocsolver"
 _STUB_BUILD = f"""#!/usr/bin/env bash
 echo "$@" >> "${{HIPBLAS_BUILD_LOG}}"
-[ -z "${{HIPBLAS_BUILD_FAILS:-}}" ] || {{ echo "hipBLAS build failed" >&2; exit 1; }}
+[ -z "${{HIPBLAS_BUILD_FAILS:-}}" ] || {{ echo "hipBLAS build failed" >&2; exit "${{HIPBLAS_BUILD_FAILS}}"; }}
 mkdir -p "$2"
 echo "elf: $1 {_BUILT_MARK}" > "$2/$1"
 [ -z "${{HIPBLAS_BUILD_CALLS_SOLVER:-}}" ] || echo "{_CALLS_MARK}" >> "$2/$1"
@@ -212,6 +212,19 @@ def _link_real_tools(stub_dir: pathlib.Path) -> None:
             target.symlink_to(found)
 
 
+def _write_failing_rm(stub_dir: pathlib.Path) -> None:
+    """An rm that fails on a recursive delete, the one an EXIT trap runs, and passes the rest on."""
+    real_rm = shutil.which("rm")
+    assert real_rm, "rm not on PATH; the bundler needs it"
+    stub = stub_dir / "rm"
+    stub.unlink(missing_ok=True)
+    stub.write_text(
+        f'#!/usr/bin/env bash\ncase "$1" in -rf|-fr|-r) exit 1 ;; esac\nexec {real_rm} "$@"\n',
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+
+
 def _sandbox(tmp_path: pathlib.Path) -> pathlib.Path:
     """The bundler beside a stand-in for the hipBLAS build, which needs ROCm sources and an SDK.
 
@@ -238,8 +251,9 @@ def _run(
     needed: dict[str, list[str]] | None = None,
     targets: str | None = None,
     with_patchelf: bool = True,
-    build_fails: bool = False,
+    build_fails: int = 0,
     build_calls_solver: bool = False,
+    rm_fails: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     stub_dir = tmp_path / "stub"
     _write_stub_readelf(stub_dir, _NEEDED if needed is None else needed)
@@ -247,6 +261,8 @@ def _run(
     if with_patchelf:
         _write_stub_patchelf(stub_dir, tmp_path / "patchelf.log")
     _link_real_tools(stub_dir)
+    if rm_fails:
+        _write_failing_rm(stub_dir)
     env = {
         "ROCM_PATH": str(rocm_tree),
         "PATH": str(stub_dir),
@@ -255,7 +271,7 @@ def _run(
     if targets is not None:
         env["ROCM_TARGETS"] = targets
     if build_fails:
-        env["HIPBLAS_BUILD_FAILS"] = "1"
+        env["HIPBLAS_BUILD_FAILS"] = str(build_fails)
     if build_calls_solver:
         env["HIPBLAS_BUILD_CALLS_SOLVER"] = "1"
     # bash by absolute path: PATH above is the script's lookup table, not ours.
@@ -329,10 +345,29 @@ def test_passes_a_hipblas_with_no_rocsolver_symbol(bundled):
 
 def test_fails_when_hipblas_cannot_be_built(bin_dir, rocm_tree, tmp_path):
     """Falling back to the SDK copy would ship the library that cannot load."""
-    result = _run(bin_dir, rocm_tree, tmp_path, build_fails=True)
+    result = _run(bin_dir, rocm_tree, tmp_path, build_fails=1)
     assert result.returncode != 0
     assert "hipBLAS build failed" in result.stderr
     assert not (bin_dir / "libhipblas.so.3").exists()
+
+
+def test_a_hipblas_folder_that_cannot_be_removed_keeps_the_exit_code_of_a_pass(
+    bin_dir, rocm_tree, tmp_path
+):
+    """The scratch folder is removed in an EXIT trap; a failed delete is a warning, not a failed build."""
+    result = _run(bin_dir, rocm_tree, tmp_path, rm_fails=True)
+    assert result.returncode == 0, result.stderr
+    assert "could not remove" in result.stderr
+    assert (bin_dir / "libhipblas.so.3").is_file()
+
+
+def test_a_hipblas_folder_that_cannot_be_removed_keeps_the_exit_code_of_a_failed_build(
+    bin_dir, rocm_tree, tmp_path
+):
+    """The exit code of the failed hipBLAS build, not the one of the delete, reaches the caller."""
+    result = _run(bin_dir, rocm_tree, tmp_path, build_fails=7, rm_fails=True)
+    assert result.returncode == 7
+    assert "could not remove" in result.stderr
 
 
 def test_bundles_the_direct_dependencies(bundled):

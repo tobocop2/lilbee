@@ -1,7 +1,10 @@
 #!/usr/bin/env bats
 # tools/ci/check_licenses.sh feeds the marker-free lock export to the licence checker and fails when it fails.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
+  load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   SCRIPT="${REPO_ROOT}/tools/ci/check_licenses.sh"
   STUBS="${BATS_TEST_TMPDIR}/bin"
@@ -95,4 +98,18 @@ STUB
 @test "a failing copyleft step fails the script when licensecheck passes" {
   STUB_PY_RC=1 run bash "${SCRIPT}"
   [ "$status" -eq 1 ]
+}
+
+@test "a scratch folder that cannot be removed keeps the exit code of a pass" {
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm"
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}" run --separate-stderr bash "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"could not remove"* ]]
+}
+
+@test "a scratch folder that cannot be removed keeps the exit code of a failed check" {
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm"
+  STUB_RC=3 PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}" run --separate-stderr bash "${SCRIPT}"
+  [ "$status" -eq 3 ]
+  [[ "$stderr" == *"could not remove"* ]]
 }
