@@ -207,7 +207,8 @@ kind is one of:
 - "topical": a question answered by reading passages, including a question \
 about a number that a document states (for example how many seats a room \
 has). This is the default.
-- "total_sources": asks how many documents the whole collection holds.
+- "total_sources": asks how many documents the whole collection holds, \
+indexed or stored.
 - "term_mentions": asks how many documents mention one named term; put the \
 term in "term".
 - "distinct_type": asks how many DIFFERENT (unique) values of one record \
@@ -220,7 +221,8 @@ another type has; put the counted type in "type" and the other in \
 "group_type".
 - "known_item": asks for a whole named document, as a question or as an \
 order (summarize it, describe it, say what it is about); put the title, \
-with no leading article, in "title".
+with no leading article, in "title". A question about one fact, person or \
+event inside a named document is "topical", not "known_item".
 
 Record types of this collection: {types}. Put the exact name from this list \
 in "type" and "group_type", whatever language the question uses.
