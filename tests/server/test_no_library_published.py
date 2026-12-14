@@ -221,4 +221,4 @@ def test_the_added_options_handler_follows_a_route_with_a_published_handler() ->
         for http_route in app.routes
         if isinstance(http_route, HTTPRoute) and http_route.path in {"/free", "/mixed", "/declared"}
     }
-    assert options == {"/free": True, "/mixed": True,"/declared": None}
+    assert options == {"/free": True, "/mixed": True, "/declared": None}
