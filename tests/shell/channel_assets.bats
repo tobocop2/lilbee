@@ -31,6 +31,17 @@ rc_dispatch() {  # job:conclusion ...
   printf '{"jobs":[%s]}\n' "${jobs}" > "${FIXTURE}/views/900.json"
 }
 
+count_run_lists() {  # put a counter in front of the stub: one line per run-list call
+  mv "${FIXTURE}/bin/gh" "${FIXTURE}/bin/gh-stub"
+  cat > "${FIXTURE}/bin/gh" <<'COUNTER'
+#!/usr/bin/env bash
+[ "$1 $2" != "run list" ] || echo "$*" >> "${FIXTURE}/run_list.log"
+exec "${FIXTURE}/bin/gh-stub" "$@"
+COUNTER
+  chmod +x "${FIXTURE}/bin/gh"
+  : > "${FIXTURE}/run_list.log"
+}
+
 @test "a skipped dispatch job blocks the artifact it would have produced" {
   rc_dispatch "dispatch-rocm:skipped" "dispatch-cuda:success"
   RC_RUN_ID=900 run blockers lilbee-linux-x86_64-rocm.snap
@@ -104,6 +115,38 @@ rc_dispatch() {  # job:conclusion ...
 @test "an unreadable release candidate is a failed lookup, not a verdict" {
   RC_RUN_ID=901 run blockers lilbee-linux-x86_64-rocm.snap
   [ "$status" -ne 0 ]
+}
+
+@test "artifacts of one publish workflow cost one run-list call" {
+  count_run_lists
+  publisher_run publish-flatpak.yml "Publish Flatpak" completed failure
+  run blockers a.flatpakref b.flatpakref c.flatpakref d.flatpakref
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${FIXTURE}/run_list.log" | tr -d ' ')" -eq 1 ]
+  [ "$(echo "${output}" | wc -l | tr -d ' ')" -eq 4 ]
+  [[ "$output" == *"d.flatpakref: publish-flatpak.yml run 55 finished (failure) without it" ]]
+}
+
+@test "a poll costs one run-list call per workflow, whatever the order of the artifacts" {
+  count_run_lists
+  publisher_run publish-flatpak.yml "Publish Flatpak" completed failure
+  publisher_run publish-packages.yml "Publish Packages" in_progress ""
+  run blockers lilbee-linux-x86_64.snap a.flatpakref lilbee-linux-x86_64.snap b.flatpakref
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${FIXTURE}/run_list.log" | tr -d ' ')" -eq 2 ]
+  [ "${lines[0]}" = "a.flatpakref: publish-flatpak.yml run 55 finished (failure) without it" ]
+  [ "${lines[1]}" = "b.flatpakref: publish-flatpak.yml run 55 finished (failure) without it" ]
+  [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "a workflow with no run is looked up once and each artifact gets its dispatch verdict" {
+  count_run_lists
+  rc_dispatch "dispatch-fanout:skipped"
+  RC_RUN_ID=900 run blockers a.flatpakref b.flatpakref
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${FIXTURE}/run_list.log" | tr -d ' ')" -eq 1 ]
+  [ "${#lines[@]}" -eq 2 ]
+  [[ "${lines[1]}" == "b.flatpakref: dispatch-fanout skipped"* ]]
 }
 
 # Runs the real wait step of verify-release.yml, extracted with yq, from the
