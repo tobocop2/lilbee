@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -16,7 +18,7 @@ from lilbee.core.config import Config, cfg
 from lilbee.data.store import SourceMove, SourceType, Store
 from lilbee.data.store.core import _WIKI_DRAFTS_KEYED_NAME, _WIKI_DRAFTS_SUBDIR
 from lilbee.wiki.persistence import draft_held_by_other_sources
-from lilbee.wiki.shared import WikiSubdir
+from lilbee.wiki.shared import WikiSubdir, remove_dead_temp_files
 from tests.test_store import _path_keyed_tables
 
 _OLD_NS = 1_700_000_000_000_000_000
@@ -224,6 +226,20 @@ class TestDraftsAreKeyedAtOpen:
         assert good.read_text(encoding="utf-8") == _with_ids(good_text, {"b.md": _md5("b.md")})
         assert _marker(config).exists()
 
+    def test_a_draft_that_cannot_be_read_does_not_stop_the_drafts_after_it(self, config):
+        _upgraded(config)
+        unreadable = b'---\ntitle: \xff\xfe\nsources: ["b.md"]\n---\n'
+        bad = _lay(_drafts(config) / "a-bad-bytes.md", unreadable)
+        later_text = _draft(["b.md", "a.md"])
+        later = _lay(_drafts(config) / "z-later.md", later_text)
+
+        _open_new(config)
+
+        assert bad.read_bytes() == unreadable
+        assert later.read_text(encoding="utf-8") == _with_ids(
+            later_text, {"a.md": _md5("a.md"), "b.md": _md5("b.md")}
+        )
+
     def test_a_draft_with_nothing_to_record_does_not_stop_the_drafts_after_it(self, config):
         _upgraded(config)
         nothing_text = _draft(["nobody.md"])
@@ -267,7 +283,7 @@ class TestDraftsAreKeyedAtOpen:
         text = _draft(["b.md"])
         draft = _lay(_drafts(config) / "locked.md", text)
 
-        with mock.patch.object(keying_mod, "write_private_text", side_effect=OSError("ro")):
+        with mock.patch.object(keying_mod, "rewrite_keeping_time", side_effect=OSError("ro")):
             _open_new(config)
 
         assert draft.read_text(encoding="utf-8") == text
@@ -357,7 +373,7 @@ class TestACrashHalfWay:
             _lay(_drafts(config) / name, text)
         ids = {"a.md": _md5("a.md"), "b.md": _md5("b.md")}
         want = {name: _with_ids(text, ids) for name, text in texts.items()}
-        real = keying_mod.write_private_text
+        real = keying_mod.rewrite_keeping_time
         calls: list[Path] = []
 
         class _Crash(BaseException):
@@ -370,7 +386,7 @@ class TestACrashHalfWay:
             real(path, text)
 
         with (
-            mock.patch.object(keying_mod, "write_private_text", _dies_on_the_second),
+            mock.patch.object(keying_mod, "rewrite_keeping_time", _dies_on_the_second),
             pytest.raises(_Crash),
         ):
             _open_new(config)
@@ -381,13 +397,46 @@ class TestACrashHalfWay:
         assert after["two.md"] == texts["two.md"]
         assert not _marker(config).exists()
 
-        with mock.patch.object(keying_mod, "write_private_text", wraps=real) as writes:
+        with mock.patch.object(keying_mod, "rewrite_keeping_time", wraps=real) as writes:
             _open_new(config)
 
         assert [c.args[0].name for c in writes.call_args_list] == ["three.md", "two.md"]
         final = {name: (_drafts(config) / name).read_text(encoding="utf-8") for name in texts}
         assert final == want
         assert _marker(config).is_file()
+
+
+_DIES_AT_THE_RENAME = """
+import os
+import sys
+from pathlib import Path
+from unittest import mock
+
+from lilbee.data.store.draft_keying import key_drafts
+
+with mock.patch("lilbee.core.atomic_write.replace_past_sharing_refusal", lambda *_: os._exit(9)):
+    key_drafts(Path(sys.argv[1]), lambda names: {name: "id" for name in names})
+"""
+
+
+class TestAKillAtTheRename:
+    def test_the_temp_file_it_leaves_is_one_the_wiki_sweep_removes(self, config):
+        wiki_root = config.data_root / config.wiki_dir
+        text = _draft(["b.md"])
+        draft = _lay(_drafts(config) / "one.md", text)
+
+        died = subprocess.run(
+            [sys.executable, "-c", _DIES_AT_THE_RENAME, str(_drafts(config))],
+            check=False,
+            capture_output=True,
+        )
+        left = sorted(path.name for path in _drafts(config).iterdir() if path != draft)
+        remove_dead_temp_files(wiki_root)
+
+        assert died.returncode == 9
+        assert len(left) == 1 and left[0].startswith(".lilbee-") and left[0].endswith(".tmp")
+        assert [path.name for path in _drafts(config).iterdir()] == ["one.md"]
+        assert draft.read_text(encoding="utf-8") == text
 
 
 class TestEveryWayToOpenKeysTheDrafts:

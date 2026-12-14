@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.app.services import get_services
+from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import DEFAULT_NUM_CTX, Config
 from lilbee.data.extract.chunk import chunk_text
 from lilbee.data.store import (
@@ -53,7 +54,6 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     PageTarget,
     WikiSubdir,
-    atomic_write_text,
 )
 from lilbee.wiki.stats import EMPTY_RESPONSE, BuildStats
 

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from lilbee.core.atomic_write import rewrite_keeping_time
 from lilbee.core.frontmatter import frontmatter_span, parse_frontmatter
-from lilbee.core.security import write_private_text
 
 log = logging.getLogger(__name__)
 
@@ -39,13 +38,6 @@ def _read_utf8(path: Path) -> str | None:
         return None
 
 
-def _rewrite_keeping_time(path: Path, text: str) -> None:
-    """Replace the text of the file *path* atomically; it keeps its access and modified times."""
-    written = path.stat()
-    write_private_text(path, text)
-    os.utime(path, ns=(written.st_atime_ns, written.st_mtime_ns))
-
-
 def key_drafts(drafts_dir: Path, keyed_ids: Callable[[list[str]], dict[str, str]]) -> None:
     """Record the source ids in each draft under *drafts_dir* that lists sources and names no ids.
 
@@ -68,6 +60,6 @@ def key_drafts(drafts_dir: Path, keyed_ids: Callable[[list[str]], dict[str, str]
         if not source_ids or _read_utf8(draft) != text:
             continue
         try:
-            _rewrite_keeping_time(draft, with_source_ids(text, source_ids))
+            rewrite_keeping_time(draft, with_source_ids(text, source_ids))
         except OSError as exc:
             log.warning("Cannot write the source ids of %s (%s): it stays as written", draft, exc)

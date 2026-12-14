@@ -15,13 +15,13 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
+from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config, cfg
 from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.wiki.shared import (
     SUBDIR_TO_TYPE,
     WIKI_TYPE_HEADINGS,
     WikiSubdir,
-    atomic_write_text,
 )
 
 log = logging.getLogger(__name__)

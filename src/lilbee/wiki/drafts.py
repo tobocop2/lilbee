@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lilbee.core.atomic_write import atomic_write_text, rewrite_keeping_time
 from lilbee.core.config import Config, cfg
 from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.core.security import validate_path_within
@@ -45,8 +46,6 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     PendingKind,
     WikiSubdir,
-    atomic_write_text,
-    rewrite_keeping_time,
 )
 
 __all__ = [

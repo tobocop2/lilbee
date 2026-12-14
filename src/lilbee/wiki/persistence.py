@@ -14,6 +14,7 @@ import logging
 from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 
+from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config
 from lilbee.core.frontmatter import frontmatter_span, parse_frontmatter
 from lilbee.data.store import CitationRecord, SourceType, Store
@@ -24,7 +25,6 @@ from lilbee.wiki.shared import (
     PageTarget,
     WikiLogAction,
     WikiSubdir,
-    atomic_write_text,
     is_pending_marker_text,
 )
 from lilbee.wiki.stats import BuildStats
