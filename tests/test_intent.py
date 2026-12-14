@@ -11,11 +11,12 @@ from lilbee.retrieval.query.intent import (
     INTENT_CLASSIFY_PROMPT,
     AggregateKind,
     AggregateQuery,
-    _tokens,
     contains_reference,
     document_references,
     intent_prompt,
     matches_reference,
+    matches_stored_title,
+    matches_title,
     parse_aggregate,
     parse_llm_aggregate,
     parse_llm_intent,
@@ -315,16 +316,68 @@ class TestNonAsciiReferences:
         assert contains_reference(ref, filename) is expected
 
     @pytest.mark.parametrize(
-        ("text", "expected"),
+        ("ref", "filename"),
         [
-            pytest.param("Война и мир", ["война", "и", "мир"], id="cyrillic"),
-            pytest.param("東京の天気", ["東京の天気"], id="japanese"),
-            pytest.param("Café déjà vu", ["café", "déjà", "vu"], id="accented"),
-            pytest.param("a_b-c", ["a", "b", "c"], id="underscore-still-splits"),
+            pytest.param("a b c", "a_b-c.pdf", id="underscore-still-splits"),
+            pytest.param("Война и мир", "война_и_мир.txt", id="cyrillic-underscore"),
         ],
     )
-    def test_tokens_split_on_non_word_characters(self, text, expected):
-        assert _tokens(text) == expected
+    def test_contains_reference_splits_on_non_word_characters(self, ref, filename):
+        assert contains_reference(ref, filename)
+
+    @pytest.mark.parametrize(
+        ("ref", "filename"),
+        [
+            pytest.param("हिंदी", "हिंदी.txt", id="devanagari"),
+            pytest.param("ภาษาไทย", "ภาษาไทย-notes.txt", id="thai"),
+            pytest.param("café", "café.pdf", id="nfd-file-nfc-ref"),
+            pytest.param("café", "café.pdf", id="nfc-file-nfd-ref"),
+            pytest.param("café", "café.pdf", id="nfd-both"),
+        ],
+    )
+    def test_combining_marks_stay_inside_the_token(self, ref, filename):
+        assert matches_reference(ref, filename)
+
+    @pytest.mark.parametrize(
+        ("ref", "filename", "expected"),
+        [
+            pytest.param("हिं", "हिंदी.txt", False, id="devanagari-fragment"),
+            pytest.param("हिंदी भाषा", "हिंदी-भाषा.txt", True, id="devanagari-run"),
+            pytest.param("cafe", "café.pdf", False, id="nfd-base-letter-alone"),
+            pytest.param("Café déjà vu", "café-déjà-vu.pdf", True, id="nfd-run"),
+        ],
+    )
+    def test_combining_marks_do_not_make_fragments(self, ref, filename, expected):
+        assert contains_reference(ref, filename) is expected
+
+
+class TestNonAsciiTitles:
+    @pytest.mark.parametrize(
+        ("title", "filename", "expected"),
+        [
+            pytest.param("Война и мир", "Война и мир.txt", True, id="cyrillic"),
+            pytest.param("東京の天気", "東京の天気.md", True, id="japanese"),
+            pytest.param("Café", "Café.txt", True, id="accented"),
+            pytest.param("Café", "Cafè.txt", False, id="other-accent"),
+            pytest.param("Café", "café.txt", True, id="nfd-file"),
+            pytest.param("हिंदी", "हिंदी.txt", True, id="devanagari"),
+            pytest.param("हिं", "हिंदी.txt", False, id="devanagari-fragment"),
+        ],
+    )
+    def test_matches_title(self, title, filename, expected):
+        assert matches_title(title, filename) is expected
+
+    @pytest.mark.parametrize(
+        ("title", "stored", "expected"),
+        [
+            pytest.param("Война и мир", "Война и мир", True, id="cyrillic"),
+            pytest.param("Café", "Cafè", False, id="other-accent"),
+            pytest.param("Café", "café", True, id="nfd-stored"),
+            pytest.param("हिं", "हिंदी", False, id="devanagari-fragment"),
+        ],
+    )
+    def test_matches_stored_title(self, title, stored, expected):
+        assert matches_stored_title(title, stored) is expected
 
 
 class TestContainsReference:
@@ -496,6 +549,8 @@ class TestRefersToHistory:
             "What engine does the Crown Victoria have?",
             "Which fuse protects the fuel pump?",
             "summarize survey_report.pdf",
+            "Define entropy briefly",
+            "Define 2020 budget",
         ],
     )
     def test_standalone_questions_do_not(self, question):
@@ -506,6 +561,7 @@ class TestRefersToHistory:
         [
             "Какая сегодня погода в Москве",
             "東京の天気はどうですか",
+            "东京 的 天气 怎么样",
         ],
     )
     def test_non_latin_questions_keep_the_rewrite(self, question):
