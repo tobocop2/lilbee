@@ -965,10 +965,15 @@ async def test_gate_hands_over_when_the_screen_above_it_closes(monkeypatch, tmp_
 
 
 async def test_release_with_nothing_above_the_gate_hands_over_at_once(monkeypatch, tmp_path):
+    from lilbee.cli.tui.screens.startup_gate import StartupGate
+    from tests._async_wait import wait_until
+
     app = _app_held_at_the_gate(monkeypatch, tmp_path)
     landings = _record_landings(monkeypatch)
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
+        assert await wait_until(
+            pilot, lambda: isinstance(app.screen, StartupGate) and not app.screen._awaiting_chat
+        )
         app.screen._release()
         assert landings == ["landed"]
 

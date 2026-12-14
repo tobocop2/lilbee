@@ -585,7 +585,7 @@ class TestOvmsOnTheCpu:
             assert _flag(argv, "--target_device") == "CPU"
             assert _flag(argv, "--task") == tasks[role]
             assert _flag(argv, "--model_name") == "default_model"
-            assert _flag(argv, "--model_path").endswith(f"/models/ovms-{role}")
+            assert Path(_flag(argv, "--model_path")).parts[-2:] == ("models", f"ovms-{role}")
         ports = [_flag(line.split(), "--rest_port") for line in by_role.values()]
         assert len(set(ports)) == 4
         assert _flag(command, "--url") == f"http://127.0.0.1:{ports[0]}/v3"
