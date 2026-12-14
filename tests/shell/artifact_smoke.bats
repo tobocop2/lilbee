@@ -38,6 +38,9 @@ smoke() {
   SMOKE_NO_BROWSER="${SMOKE_NO_BROWSER:-0}" SMOKE_BROWSER_URL_ONLY="${SMOKE_BROWSER_URL_ONLY:-0}" \
   SMOKE_CURL_CALLS="${CURL_CALLS}" SMOKE_RESOLVE_FAILS="${SMOKE_RESOLVE_FAILS:-0}" \
   SMOKE_CURL_EXIT="${SMOKE_CURL_EXIT:-}" SLEEP_LOG="${SLEEPS}" \
+  SMOKE_PULL="${SMOKE_PULL:-progress}" SMOKE_PULL_DIR="${FIXTURE}/pull-dir" \
+  SMOKE_PULL_PID="${FIXTURE}/pull-pid" SMOKE_PULL_READY="${FIXTURE}/pull-ready" \
+  SMOKE_HUB_RESOLVE_FAILS="${SMOKE_HUB_RESOLVE_FAILS:-0}" DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-5}" \
   SKIP_CRAWL="${SKIP_CRAWL:-0}" PATH="${FIXTURE}/bin:${PATH}" \
   bash "${SCRIPT}"
 }
@@ -267,6 +270,16 @@ slept() {
   awk '{ total += $1 } END { print total + 0 }' "${SLEEPS}"
 }
 
+# The sleeps of the name probes: the one second sleeps belong to the download poll.
+probe_sleeps() {
+  grep -vx 1 "${SLEEPS}" || true
+}
+
+# Number of probes that went to a host.
+probes_of() {  # host
+  grep -cF -- "$1" "${CURL_CALLS}" || true
+}
+
 @test "a host name that never resolves skips both crawl legs with a warning" {
   SMOKE_RESOLVE_FAILS=always run smoke
   [ "$status" -eq 0 ]
@@ -304,21 +317,24 @@ slept() {
 @test "the name probe waits longer after each failed attempt" {
   SMOKE_RESOLVE_FAILS=always run smoke
   [ "$status" -eq 0 ]
-  [ "$(wc -l < "${SLEEPS}")" -ge 2 ]
+  [ "$(probe_sleeps | wc -l)" -ge 2 ]
   [ "$(slept)" -gt 0 ]
   prev=0
   while read -r secs; do
     [ "${secs}" -gt "${prev}" ]
     prev="${secs}"
-  done < "${SLEEPS}"
+  done < <(probe_sleeps)
 }
 
 @test "a curl exit other than could-not-resolve counts as a name that resolved" {
   for code in 7 28; do
     : > "${CALLS}"; : > "${CURL_CALLS}"
+    [ ! -e "${FIXTURE}/pull-ready" ] || mv "${FIXTURE}/pull-ready" "${FIXTURE}/pull-ready.${code}"
     SMOKE_CURL_EXIT="${code}" run smoke
     [ "$status" -eq 0 ]
-    [ "$(wc -l < "${CURL_CALLS}")" -eq 1 ]
+    [ "$(probes_of example.com)" -eq 1 ]
+    [ "$(probes_of huggingface.co)" -eq 1 ]
+    [[ "$(cat "${CALLS}")" == *"model pull"* ]]
     [[ "$(cat "${CALLS}")" == *"add https://example.com [render=browser]"* ]]
     [[ "$output" != *"::warning::"* ]]
   done
@@ -327,7 +343,7 @@ slept() {
 @test "a host name that resolves on a retry runs both crawl legs" {
   SMOKE_RESOLVE_FAILS=2 run smoke
   [ "$status" -eq 0 ]
-  [ "$(wc -l < "${CURL_CALLS}")" -eq 3 ]
+  [ "$(probes_of example.com)" -eq 3 ]
   [[ "$(cat "${CALLS}")" == *"add https://example.com [render=]"* ]]
   [[ "$(cat "${CALLS}")" == *"add https://example.com [render=browser]"* ]]
   [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, browser crawl"* ]]
@@ -337,8 +353,9 @@ slept() {
 @test "a host name that resolves on the first try is probed once" {
   run smoke
   [ "$status" -eq 0 ]
-  [ "$(wc -l < "${CURL_CALLS}")" -eq 1 ]
-  [ -z "$(cat "${SLEEPS}")" ]
+  [ "$(probes_of example.com)" -eq 1 ]
+  [ "$(probes_of huggingface.co)" -eq 1 ]
+  [ -z "$(probe_sleeps)" ]
 }
 
 @test "a crawl that fails after the name resolved still fails the gate" {
@@ -355,10 +372,65 @@ slept() {
   [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
 }
 
-@test "SKIP_CRAWL runs no name probe" {
+@test "SKIP_CRAWL probes no crawl host" {
   SKIP_CRAWL=1 SMOKE_RESOLVE_FAILS=always run smoke
   [ "$status" -eq 0 ]
-  [ ! -s "${CURL_CALLS}" ]
+  [ "$(probes_of example.com)" -eq 0 ]
+  [ "$(probes_of huggingface.co)" -eq 1 ]
   [[ "$output" == *"ask (extras and crawl skipped)"* ]]
   [[ "$output" != *"::warning::"* ]]
+}
+
+@test "the gate pulls one model into an empty models dir and stops the pull" {
+  run smoke
+  [ "$status" -eq 0 ]
+  [[ "$(cat "${CALLS}")" == *"model pull nomic-ai/nomic-embed-text-v1.5-GGUF"* ]]
+  [ "$(grep -c '^model pull' "${CALLS}")" -eq 1 ]
+  [[ "$(cat "${FIXTURE}/pull-dir")" == *"/download/models" ]]
+  [[ "$(cat "${FIXTURE}/pull-dir")" != "${FIXTURE}/models" ]]
+  [[ "$output" == *"ask, browser crawl, model download"* ]]
+  ! kill -0 "$(cat "${FIXTURE}/pull-pid")" 2> /dev/null
+}
+
+@test "a pull whose child reports no bytes fails the gate" {
+  SMOKE_PULL=silent run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: the model download child reported no progress"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+  ! kill -0 "$(cat "${FIXTURE}/pull-pid")" 2> /dev/null
+}
+
+@test "a pull that dies before any bytes fails the gate and prints its error" {
+  SMOKE_PULL=dies run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the download process stopped"* ]]
+  [[ "$output" == *"FAIL: the model download child reported no progress"* ]]
+}
+
+@test "a model hub name that never resolves skips the download leg with a warning" {
+  SMOKE_HUB_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::"*"download leg: huggingface.co did not resolve"* ]]
+  [[ "$(cat "${CALLS}")" != *"model pull"* ]]
+  [[ "$output" == *"browser crawl, download skipped: huggingface.co did not resolve"* ]]
+}
+
+@test "a model hub name that resolves on a retry runs the download leg" {
+  SMOKE_HUB_RESOLVE_FAILS=2 run smoke
+  [ "$status" -eq 0 ]
+  [ "$(probes_of huggingface.co)" -eq 3 ]
+  [[ "$(cat "${CALLS}")" == *"model pull"* ]]
+}
+
+@test "a crawl host name that never resolves still runs the download leg" {
+  SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [[ "$(cat "${CALLS}")" == *"model pull"* ]]
+  [[ "$output" == *"crawl skipped: example.com did not resolve, model download"* ]]
+}
+
+@test "SKIP_CRAWL still runs the download leg" {
+  SKIP_CRAWL=1 run smoke
+  [ "$status" -eq 0 ]
+  [[ "$(cat "${CALLS}")" == *"model pull"* ]]
 }
