@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from tests._workflow_steps import commands, steps
@@ -139,3 +140,30 @@ def test_the_binary_build_reads_the_release_of_the_interpreter_and_checks_the_ar
     assert "SHA256SUMS" in tag
     assert "if [ $PBS_GOT != $PBS_SHA256 ]" in tag
     assert tag.index("SHA256SUMS") < tag.index("zstd -dc")
+
+
+def _uv_versions(workflow: str) -> list[str]:
+    """The uv version of each setup-uv step in a job that runs the binary build script."""
+    text = (_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    versions = []
+    for job in yaml.safe_load(text)["jobs"].values():
+        job_steps = job.get("steps", [])
+        if not any("build_lilbee_binary.sh" in s.get("run", "") for s in job_steps):
+            continue
+        versions += [
+            s["with"]["version"]
+            for s in job_steps
+            if str(s.get("uses", "")).startswith("astral-sh/setup-uv@")
+        ]
+    return versions
+
+
+@pytest.mark.parametrize(
+    "workflow", ["release.yml", "build-gpu-executables.yml", "build-oldmac-executables.yml"]
+)
+def test_the_executable_builds_pin_the_uv_that_writes_the_release_of_the_interpreter(
+    workflow: str,
+) -> None:
+    versions = _uv_versions(workflow)
+    assert versions, f"{workflow} has no setup-uv step in a job that builds an executable"
+    assert set(versions) == {"0.13.8"}
