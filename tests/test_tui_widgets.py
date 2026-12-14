@@ -6501,6 +6501,13 @@ class TestModelGridOnClick:
         click.chain = chain
         return click
 
+    @staticmethod
+    def _record_focus(grid: object) -> list[dict[str, bool]]:
+        """Replace ``focus`` with a recorder of its keyword arguments."""
+        calls: list[dict[str, bool]] = []
+        grid.focus = lambda **kw: calls.append(kw)  # type: ignore[attr-defined]
+        return calls
+
     def test_single_click_highlights_double_click_selects(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
@@ -6508,7 +6515,7 @@ class TestModelGridOnClick:
         grid = ModelGrid(rows)
         grid._cards_per_row = 2
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
-        grid.focus = lambda: None  # type: ignore[method-assign]
+        grid.focus = lambda **_k: None  # type: ignore[method-assign]
         # Stub the size so _cell_at gets non-zero width without an app.
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         received: list[ModelGrid.Selected] = []
@@ -6519,6 +6526,19 @@ class TestModelGridOnClick:
         grid.on_click(self._click(60, 1, chain=2))
         assert received and isinstance(received[0], ModelGrid.Selected)
         assert received[0].row is rows[1]
+        assert received[0].grid is grid
+
+    def test_click_highlights_the_card_before_taking_focus(self) -> None:
+        from lilbee.cli.tui.widgets.model_grid import ModelGrid
+
+        grid = ModelGrid([_vgrid_row(f"m{i}") for i in range(2)])
+        grid._cards_per_row = 2
+        grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
+        grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
+        seen: list[int | None] = []
+        grid.focus = lambda **_k: seen.append(grid.highlighted)  # type: ignore[method-assign]
+        grid.on_click(self._click(60, 1))
+        assert seen == [1]
 
     def test_double_click_on_unhighlighted_card_only_highlights(self) -> None:
         """A double-click landing on a card other than the cursor's re-aims
@@ -6529,7 +6549,7 @@ class TestModelGridOnClick:
         grid = ModelGrid(rows)
         grid._cards_per_row = 2
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
-        grid.focus = lambda: None  # type: ignore[method-assign]
+        grid.focus = lambda **_k: None  # type: ignore[method-assign]
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         grid.highlighted = 0
         received: list[ModelGrid.Selected] = []
@@ -6545,8 +6565,10 @@ class TestModelGridOnClick:
         grid._cards_per_row = 4
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         click = self._click(70, 1)  # column 3 with only 1 row -> out of range
+        focused = self._record_focus(grid)
         grid.on_click(click)
         assert grid.highlighted is None
+        assert focused == [{"scroll_visible": False}]
 
     def test_click_below_grid_rows_is_ignored(self) -> None:
         """Clicks past the last data row land outside the grid and do nothing."""
@@ -6558,8 +6580,10 @@ class TestModelGridOnClick:
         grid._size = mock.Mock(width=60, height=20)  # type: ignore[attr-defined]
         # y just past the only mounted row of cards lands in empty space.
         click = self._click(0, _ROW_HEIGHT + 1)
+        focused = self._record_focus(grid)
         grid.on_click(click)
         assert grid.highlighted is None
+        assert focused == [{"scroll_visible": False}]
 
     def test_click_on_empty_grid_is_ignored(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
@@ -6567,8 +6591,10 @@ class TestModelGridOnClick:
         grid = ModelGrid([])
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         click = self._click(10, 1)
+        focused = self._record_focus(grid)
         grid.on_click(click)
         assert grid.highlighted is None
+        assert focused == [{"scroll_visible": False}]
 
     def test_click_at_negative_y_is_ignored(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
@@ -6577,8 +6603,10 @@ class TestModelGridOnClick:
         grid._cards_per_row = 1
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         click = self._click(10, -1)
+        focused = self._record_focus(grid)
         grid.on_click(click)
         assert grid.highlighted is None
+        assert focused == [{"scroll_visible": False}]
 
 
 class TestModelGridScrollIntoView:
