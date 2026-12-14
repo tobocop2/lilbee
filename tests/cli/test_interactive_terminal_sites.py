@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -90,3 +91,62 @@ def test_first_run_setup_with_both_streams_a_terminal_asks(
     assert proceeded is False
     confirm.assert_called_once()
     assert not _marker_path("tty-client").exists()
+
+
+@pytest.fixture
+def stdin_closed_stdout_tty(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    closed = _Stream(tty=True)
+    closed.close()
+    monkeypatch.setattr("sys.stdin", closed)
+    monkeypatch.setattr("sys.stdout", _Stream(tty=True))
+    run_tui = MagicMock()
+    monkeypatch.setattr("lilbee.cli.tui.run_tui", run_tui)
+    return run_tui
+
+
+def test_chat_with_stdin_closed_refuses_without_starting_the_tui(
+    stdin_closed_stdout_tty: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lilbee.cli.commands.search_chat import chat
+
+    monkeypatch.setattr(cfg, "json_mode", False)
+    with pytest.raises(SystemExit) as exit_info:
+        chat(
+            data_dir=None,
+            model=None,
+            use_global=False,
+            temperature=None,
+            top_p=None,
+            top_k_sampling=None,
+            repeat_penalty=None,
+            num_ctx=None,
+            seed=None,
+        )
+    assert exit_info.value.code == 1
+    assert "Chat requires a terminal." in sys.stdout.getvalue()  # type: ignore[attr-defined]
+    stdin_closed_stdout_tty.assert_not_called()
+
+
+def test_default_command_with_stdin_closed_refuses_without_starting_the_tui(
+    stdin_closed_stdout_tty: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from lilbee.cli.app import _default
+
+    monkeypatch.setattr(cfg, "json_mode", False)
+    ctx = MagicMock()
+    ctx.invoked_subcommand = None
+    with pytest.raises(SystemExit) as exit_info:
+        _default(
+            ctx,
+            data_dir=None,
+            model=None,
+            json_output=False,
+            use_global=False,
+            log_level=None,
+            show_version=False,
+        )
+    assert exit_info.value.code == 1
+    assert "Interactive chat requires a terminal." in capsys.readouterr().err
+    stdin_closed_stdout_tty.assert_not_called()
