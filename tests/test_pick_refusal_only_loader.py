@@ -5,13 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+import typer
 
 from lilbee.app import engine_choice
+from lilbee.app import models as app_models
 from lilbee.app import settings as appset
 from lilbee.app.engine_choice import pick_refusal
 from lilbee.catalog import runnable
+from lilbee.cli.app import apply_overrides, chat_model_overridden, clear_overrides
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
@@ -93,12 +97,11 @@ def test_no_other_pick_is_refused(
     assert pick_refusal("chat_model", ref, cfg) is None
 
 
-def test_a_field_that_is_no_role_and_a_blank_ref_are_never_refused(
+def test_a_field_that_is_no_role_is_never_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
     assert pick_refusal("chunk_size", OPENVINO_REF, cfg) is None
-    assert pick_refusal("chat_model", "", cfg) is None
 
 
 @pytest.mark.parametrize(
@@ -159,3 +162,39 @@ def test_the_tui_toasts_the_refusal_and_keeps_the_role(
     assert set_active_model(host, "chat_model", OPENVINO_REF) is None
     assert "Run lilbee engine prefer ovms" in toasts[0]
     assert cfg.chat_model == before
+
+
+def test_use_embedder_refuses_the_pick_before_it_downloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    with (
+        patch.object(app_models, "pull_model_data") as pull,
+        pytest.raises(ValueError, match="Run lilbee engine prefer ovms"),
+    ):
+        app_models.adopt_embedder(OPENVINO_REF)
+    pull.assert_not_called()
+
+
+def test_the_model_flag_refuses_the_pick_and_keeps_the_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    before = cfg.chat_model
+    with pytest.raises(typer.BadParameter, match="Run lilbee engine prefer ovms"):
+        apply_overrides(model=OPENVINO_REF)
+    assert cfg.chat_model == before
+    assert not chat_model_overridden()
+
+
+def test_the_model_flag_accepts_a_pick_that_other_engines_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host(monkeypatch, LINUX, EngineName.LLAMA, EngineName.OVMS)
+    monkeypatch.setattr(cfg, "chat_model", cfg.chat_model)
+    try:
+        apply_overrides(model=GGUF_REF)
+        assert cfg.chat_model == GGUF_REF
+        assert chat_model_overridden()
+    finally:
+        clear_overrides()

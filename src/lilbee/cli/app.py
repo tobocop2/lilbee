@@ -171,6 +171,13 @@ def apply_overrides(
         "seed": (_SEED_FLAG, seed),
     }
     given = {attr: value for attr, (_, value) in overrides.items() if value is not None}
+    if model is not None:
+        # heavy: the engine rule pulls the fleet adapters; only a --model pick needs it.
+        from lilbee.app.engine_choice import pick_refusal
+
+        unchosen = pick_refusal("chat_model", model, cfg)
+        if unchosen is not None:
+            raise typer.BadParameter(f"{_MODEL_FLAG}: {unchosen}")
     for attr, value in given.items():
         try:
             setattr(cfg, attr, value)
