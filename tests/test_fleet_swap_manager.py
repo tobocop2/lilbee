@@ -3512,18 +3512,30 @@ def _spawn_router(tmp_path: Path, config: Path) -> subprocess.Popen[bytes]:
         os.link(interpreter, router)
     except OSError:
         shutil.copy2(interpreter, router)
+    # The macOS interpreter loads ``@executable_path/../lib/libpython*.dylib``, so the link needs
+    # that directory beside it or dyld aborts the child at launch.
+    (tmp_path / "lib").symlink_to(Path(interpreter).parent.parent / "lib")
+    ready = tmp_path / "router.ready"
     proc = subprocess.Popen(
-        [str(router), "-c", "import time; time.sleep(300)", "-config", str(config)],
-        env={**os.environ, "PYTHONHOME": sys.base_prefix},
+        [
+            str(router),
+            "-c",
+            "import os, pathlib, time; pathlib.Path(os.environ['ROUTER_READY']).touch();"
+            " time.sleep(300)",
+            "-config",
+            str(config),
+        ],
+        env={**os.environ, "PYTHONHOME": sys.base_prefix, "ROUTER_READY": str(ready)},
         start_new_session=True,
     )
     deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if psutil.Process(proc.pid).name() == "llama-swap":
+    while time.monotonic() < deadline and proc.poll() is None:
+        if ready.exists() and psutil.Process(proc.pid).name() == "llama-swap":
             return proc
         time.sleep(0.05)
     proc.kill()
-    raise AssertionError("the fake router never took the name llama-swap")
+    proc.wait()
+    raise AssertionError("the fake router never started under the name llama-swap")
 
 
 def _record_for(path: Path, pid: int) -> None:
@@ -3553,12 +3565,14 @@ class TestRouterLeftByAKilledStarter:
         self, data_dir: Path, leaked: subprocess.Popen[bytes]
     ) -> None:
         assert not list(data_dir.glob("llama-swap.state.*"))
+        assert leaked.poll() is None
         sm.reap_stale(data_dir)
         assert leaked.poll() is not None
 
     def test_the_stop_command_stops_a_router_that_no_record_names(
         self, data_dir: Path, leaked: subprocess.Popen[bytes]
     ) -> None:
+        assert leaked.poll() is None
         sm.stop_engine(data_dir)
         assert leaked.poll() is not None
 
@@ -3644,6 +3658,8 @@ class TestOwnFleetStopByConfigPath:
         ours = _spawn_router(tmp_path / "ours", ours_config)
         other = _spawn_router(tmp_path / "other", other_config)
         try:
+            assert ours.poll() is None
+            assert other.poll() is None
             sm._stop_own_fleet(ours_config, ())
             assert ours.poll() is not None
             assert other.poll() is None
