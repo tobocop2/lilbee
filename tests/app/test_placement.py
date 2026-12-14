@@ -77,39 +77,34 @@ def _provider_with(role_ready, warm_phase):
     return services
 
 
-def test_warm_progress_none_without_services(monkeypatch):
+def test_warm_snapshot_none_without_services(monkeypatch):
     monkeypatch.setattr(app_placement, "peek_services", lambda: None)
-    assert app_placement.active_chat_warm_progress() is None
+    assert app_placement.active_chat_warm_snapshot() is None
 
 
-def test_warm_progress_none_when_role_ready(monkeypatch):
-    monkeypatch.setattr(app_placement, "peek_services", lambda: _provider_with(True, None))
-    assert app_placement.active_chat_warm_progress() is None
-
-
-def test_warm_progress_returns_snapshot_during_active_phase(monkeypatch):
+def test_warm_snapshot_returns_snapshot_during_active_phase(monkeypatch):
     from lilbee.providers.warm_progress import WarmPhase
 
-    monkeypatch.setattr(
-        app_placement, "peek_services", lambda: _provider_with(False, WarmPhase.READING_WEIGHTS)
-    )
-    snapshot = app_placement.active_chat_warm_progress()
+    services = _provider_with(False, WarmPhase.READING_WEIGHTS)
+    monkeypatch.setattr(app_placement, "peek_services", lambda: services)
+    snapshot = app_placement.active_chat_warm_snapshot()
     assert snapshot is not None
     assert snapshot.phase is WarmPhase.READING_WEIGHTS
+    services.provider.role_ready.assert_not_called()
 
 
-def test_warm_progress_none_when_not_warming(monkeypatch):
+def test_warm_snapshot_none_when_not_warming(monkeypatch):
     monkeypatch.setattr(app_placement, "peek_services", lambda: _provider_with(False, None))
-    assert app_placement.active_chat_warm_progress() is None
+    assert app_placement.active_chat_warm_snapshot() is None
 
 
-def test_warm_progress_none_on_warm_error(monkeypatch):
+def test_warm_snapshot_none_on_warm_error(monkeypatch):
     from lilbee.providers.warm_progress import WarmPhase
 
     monkeypatch.setattr(
         app_placement, "peek_services", lambda: _provider_with(False, WarmPhase.ERROR)
     )
-    assert app_placement.active_chat_warm_progress() is None
+    assert app_placement.active_chat_warm_snapshot() is None
 
 
 def test_active_spec_reads_cfg(monkeypatch):

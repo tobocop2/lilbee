@@ -18,6 +18,7 @@ from textual.containers import Horizontal
 from textual.css.query import NoMatches
 from textual.widget import Widget
 from textual.widgets import Static
+from textual.worker import get_current_worker
 
 from lilbee.app import engine_service
 from lilbee.app import services as app_services
@@ -262,6 +263,8 @@ class ModelPickerButton(Static, can_focus=True):
         self._scope: PickerScope = scope
         self._key: str = config_key_for_scope(scope)
         self._options: list[ModelOption] = []
+        self._missing = False
+        self._probed_ref = ""
         self.tooltip = f"{_SCOPE_TO_TOOLTIP[scope]} {msg.ENGINE_KEY_HINT}"
 
     def on_mount(self) -> None:
@@ -274,6 +277,30 @@ class ModelPickerButton(Static, can_focus=True):
             self._refresh()
 
     def _refresh(self) -> None:
+        ref = getattr(cfg, self._key)
+        local = bool(ref) and not parse_model_ref(ref).is_remote
+        if not local or ref != self._probed_ref:
+            self._missing = False
+        self._paint()
+        if local:
+            self._probe_installed(ref)
+
+    @work(thread=True, exclusive=True, group="installed", exit_on_error=False)
+    def _probe_installed(self, ref: str) -> None:
+        """Check the registry manifest off the UI thread, then repaint with the answer."""
+        installed = is_model_installed(ref)
+        if get_current_worker().is_cancelled:
+            return
+        call_from_thread(self, self._apply_installed, ref, installed)
+
+    def _apply_installed(self, ref: str, installed: bool) -> None:
+        if ref != getattr(cfg, self._key):
+            return
+        self._probed_ref = ref
+        self._missing = not installed
+        self._paint()
+
+    def _paint(self) -> None:
         # Any role can be empty. For the optional roles (vision/rerank) that
         # means "off"; for chat/embed it means nothing is configured yet and
         # the pill is the route to picking one.
@@ -284,11 +311,10 @@ class ModelPickerButton(Static, can_focus=True):
         else:
             label = display_label_for_ref(ref) or ref
         # Only local models can be "not installed": remote refs (ollama, cloud
-        # APIs) resolve through their backend at call time. Checked against the
-        # registry, never get_services(): a cold get_services() builds the whole
-        # container and eager-starts the worker pool, and a repaint must not
-        # spawn engines as a side effect.
-        missing = bool(ref) and not parse_model_ref(ref).is_remote and not is_model_installed(ref)
+        # APIs) resolve through their backend at call time. The answer comes from
+        # the registry via the probe worker, never get_services(): a cold
+        # get_services() builds the container and eager-starts the worker pool.
+        missing = self._missing
         self.set_class(missing, "-missing")
         if missing:
             label = msg.MODEL_BAR_NOT_INSTALLED.format(name=label)
@@ -475,6 +501,7 @@ class ChatModeToggle(Widget, can_focus=False):
         super().__init__(id=_CHAT_MODE_TOGGLE_ID)
         self._search_pill: ChatModePill | None = None
         self._chat_pill: ChatModePill | None = None
+        self._search_ready: bool | None = None  # None until the first probe answers
 
     def compose(self) -> ComposeResult:
         # Keep direct references: on_mount can run while the composed pills
@@ -503,7 +530,9 @@ class ChatModeToggle(Widget, can_focus=False):
             self._refresh()
 
     def _embedding_ready(self) -> bool:
-        """Whether Search is usable. Paint path, so it must not build services.
+        """Whether Search is usable. Blocking: it can list models over the network.
+
+        Runs on a worker thread and must not build services.
 
         With a live container the provider answers authoritatively (it can see
         remote-backend models); before one exists, only the registry can vouch
@@ -516,8 +545,26 @@ class ChatModeToggle(Widget, can_focus=False):
         ref = cfg.embedding_model
         return bool(ref) and not parse_model_ref(ref).is_remote and is_model_installed(ref)
 
-    def _refresh(self) -> None:
+    @work(thread=True, exclusive=True, group="search-ready", exit_on_error=False)
+    def _probe_search_ready(self) -> None:
+        """Resolve embedding readiness off the UI thread, then repaint with the answer."""
         ready = self._embedding_ready()
+        if get_current_worker().is_cancelled:
+            return
+        call_from_thread(self, self._apply_search_ready, ready)
+
+    def _apply_search_ready(self, ready: bool) -> None:
+        self._search_ready = ready
+        self._paint()
+
+    def _refresh(self) -> None:
+        if self._search_pill is None:
+            return
+        self._paint()
+        self._probe_search_ready()
+
+    def _paint(self) -> None:
+        ready = self._search_ready is not False
         mode = cfg.chat_mode if ready else ChatMode.CHAT.value
         active_search = mode == ChatMode.SEARCH.value
         search_pill = self._search_pill
@@ -545,7 +592,9 @@ class ChatModeToggle(Widget, can_focus=False):
         """
         if cfg.chat_mode == target:
             return False
-        if target == ChatMode.SEARCH.value and not self._embedding_ready():
+        if target == ChatMode.SEARCH.value and self._search_ready is None:
+            return False  # the first probe has not answered: no verdict to act on
+        if target == ChatMode.SEARCH.value and not self._search_ready:
             from lilbee.cli.tui.widgets.model_pick import _open_catalog_for_key
 
             self.app.notify(msg.SEARCH_NEEDS_EMBEDDER)

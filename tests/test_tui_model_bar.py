@@ -11,6 +11,7 @@ from lilbee.cli.tui.widgets.model_pick import (
     config_key_for_scope,
 )
 from lilbee.providers.roles import MODEL_FIELD_TO_ROLE, WorkerRole
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, patch_model_write
 
 
@@ -261,7 +262,7 @@ async def test_bar_flags_a_configured_but_never_installed_model(monkeypatch) -> 
         with patch("lilbee.cli.tui.widgets.model_bar.is_model_installed", return_value=False):
             btn = app.screen.query_one("#model-pick-chat", ModelPickerButton)
             btn.repaint()
-            await pilot.pause()
+            await wait_until(pilot, lambda: btn.has_class("-missing"))
             assert btn.has_class("-missing")
             assert "not installed" in str(btn.render())
             assert "not installed" in str(btn.tooltip)
@@ -606,13 +607,14 @@ class TestSearchReadinessOfARemoteEmbedder:
         from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
         from lilbee.core.config import cfg
 
-        monkeypatch.setattr(cfg, "embedding_model", "org/Embed-GGUF/embed-Q4_K_M.gguf")
+        ref = "org/Embed-GGUF/embed-Q4_K_M.gguf"
+        monkeypatch.setattr(cfg, "embedding_model", ref)
         monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.peek_services", lambda: None)
         with patch(
             "lilbee.cli.tui.widgets.model_bar.is_model_installed", return_value=installed
         ) as probe:
             assert ChatModeToggle()._embedding_ready() is expected
-        probe.assert_called_once()
+        probe.assert_called_once_with(ref)
 
     def test_an_empty_ref_before_any_provider_is_not_ready(self, monkeypatch) -> None:
         from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
@@ -621,6 +623,26 @@ class TestSearchReadinessOfARemoteEmbedder:
         monkeypatch.setattr(cfg, "embedding_model", "")
         monkeypatch.setattr("lilbee.cli.tui.widgets.model_bar.peek_services", lambda: None)
         assert ChatModeToggle()._embedding_ready() is False
+
+    def test_a_late_answer_before_the_pills_exist_is_kept_without_a_repaint(self) -> None:
+        from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
+
+        toggle = ChatModeToggle()
+        toggle._apply_search_ready(True)
+        assert toggle._search_ready is True
+        assert toggle._search_pill is None
+
+    def test_a_flip_to_search_before_the_first_probe_answers_changes_nothing(
+        self, monkeypatch
+    ) -> None:
+        from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "chat_mode", "chat")
+        toggle = ChatModeToggle()
+        assert toggle._search_ready is None
+        assert toggle.set_mode("search") is False
+        assert cfg.chat_mode == "chat"
 
 
 class _LazyBuildApp(_BarTestApp):
@@ -653,7 +675,6 @@ async def test_the_bar_repaints_search_ready_when_the_services_are_built(monkeyp
     from lilbee.cli.tui import messages as msg
     from lilbee.cli.tui.widgets.model_bar import ChatModePill, ChatModeToggle
     from lilbee.core.config import cfg
-    from tests._async_wait import wait_until
 
     monkeypatch.setattr(cfg, "embedding_model", "ollama/nomic-embed-text:latest")
     _lazy_build(monkeypatch, ["nomic-embed-text:latest"])
@@ -663,6 +684,7 @@ async def test_the_bar_repaints_search_ready_when_the_services_are_built(monkeyp
             await pilot.pause()
             toggle = app.query_one(ChatModeToggle)
             search = toggle.query_one("#chat-mode-search", ChatModePill)
+            await wait_until(pilot, lambda: toggle._search_ready is False)
             assert "-disabled" in toggle.classes
             assert "-disabled" in search.classes
             assert toggle.tooltip == msg.CHAT_MODE_TOGGLE_DISABLED_TOOLTIP
@@ -684,7 +706,6 @@ async def test_the_bar_repaints_when_a_worker_thread_builds_the_services(monkeyp
     from lilbee.app import services as services_mod
     from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
     from lilbee.core.config import cfg
-    from tests._async_wait import wait_until
 
     monkeypatch.setattr(cfg, "embedding_model", "ollama/nomic-embed-text:latest")
     _lazy_build(monkeypatch, ["nomic-embed-text:latest"])
@@ -693,6 +714,7 @@ async def test_the_bar_repaints_when_a_worker_thread_builds_the_services(monkeyp
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             toggle = app.query_one(ChatModeToggle)
+            await wait_until(pilot, lambda: toggle._search_ready is False)
             assert "-disabled" in toggle.classes
 
             await asyncio.to_thread(services_mod.get_services)
@@ -718,6 +740,7 @@ async def test_search_is_accepted_after_the_services_are_built_lazily(monkeypatc
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             toggle = app.query_one(ChatModeToggle)
+            await wait_until(pilot, lambda: toggle._search_ready is False)
             with (
                 patch.object(app, "notify") as notify,
                 patch("lilbee.cli.tui.widgets.model_pick._open_catalog_for_key") as catalog,
@@ -726,6 +749,7 @@ async def test_search_is_accepted_after_the_services_are_built_lazily(monkeypatc
                 notify.assert_called_once()
                 catalog.assert_called_once()
             services_mod.get_services()
+            await wait_until(pilot, lambda: toggle._search_ready)
             with patch(
                 "lilbee.cli.tui.widgets.model_bar.apply_setting", return_value=True
             ) as applied:
@@ -782,6 +806,22 @@ async def test_bar_unconfigured_chat_reads_pick_one(monkeypatch) -> None:
         await pilot.pause()
         chat_btn = app.screen.query_one("#model-pick-chat", ModelPickerButton)
         rendered = str(chat_btn.render())
+        assert msg.MODEL_BAR_NONE in rendered
+        assert msg.MODEL_BAR_DISABLED not in rendered
+
+
+async def test_bar_unconfigured_embed_reads_pick_one(monkeypatch) -> None:
+    """The embed role reads as a route to picking when empty, as the chat role does."""
+    from lilbee.cli.tui import messages as msg
+    from lilbee.cli.tui.widgets.model_bar import ModelPickerButton
+    from lilbee.core.config import cfg
+
+    monkeypatch.setattr(cfg, "embedding_model", "")
+    app = _BarTestApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        embed_btn = app.screen.query_one("#model-pick-embed", ModelPickerButton)
+        rendered = str(embed_btn.render())
         assert msg.MODEL_BAR_NONE in rendered
         assert msg.MODEL_BAR_DISABLED not in rendered
 
