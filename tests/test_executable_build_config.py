@@ -303,6 +303,22 @@ def test_the_flag_reader_sees_both_flags_of_a_shared_line_and_nothing_outside_th
     assert "--include-package=stray" not in flags
 
 
+def test_the_flag_reader_stops_at_the_end_of_the_command_and_keeps_quoted_words_whole() -> None:
+    script = (
+        "echo --include-package=before\n"
+        "python -m nuitka \\\n"
+        '  --include-data-files="src/a b.txt=a b.txt" \\\n'
+        "  --include-package=real\n"
+        "echo --include-package=after --verbose\n"
+        "--include-package=bare\n"
+    )
+
+    assert _nuitka_flags(script) == [
+        "--include-data-files=src/a b.txt=a b.txt",
+        "--include-package=real",
+    ]
+
+
 def test_the_executable_ships_every_engine_module() -> None:
     """Engines are found by walking their package, so no import names the other modules."""
     script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
