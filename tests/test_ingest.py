@@ -6547,12 +6547,19 @@ class TestTableChunks:
         assert records[0]["chunk_index"] == 0
 
 
-def _make_image(page, box, data, index=0):
-    """A mock xberg ExtractedImage: page, bounding box and the PNG bytes."""
+def _make_image(page, box, data, index=0, size=(100, 100)):
+    """A mock xberg ExtractedImage: page, bounding box, the PNG bytes and the pixel size."""
     bounding_box = (
         None if box is None else mock.MagicMock(x0=box[0], y0=box[1], x1=box[2], y1=box[3])
     )
-    return mock.MagicMock(page_number=page, bounding_box=bounding_box, data=data, image_index=index)
+    return mock.MagicMock(
+        page_number=page,
+        bounding_box=bounding_box,
+        data=data,
+        image_index=index,
+        width=size[0],
+        height=size[1],
+    )
 
 
 class TestFigureCaptions:
@@ -6666,7 +6673,7 @@ class TestFigureCaptions:
         images = [_make_image(1, (0, 0, 9, 9), b"scan"), _make_image(2, (0, 0, 9, 9), b"fig")]
         with (
             mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]),
-            mock.patch("lilbee.data.extract.document._page_size", return_value=(10.0, 10.0)),
+            mock.patch("lilbee.data.extract.document._page_sizes", return_value={1: (10.0, 10.0)}),
         ):
             records = await self._ingest(isolated_env, images)
         assert [c.args[0] for c in captioned.call_args_list] == [b"fig"]
@@ -6678,31 +6685,97 @@ class TestFigureCaptions:
         images = [_make_image(1, (0, 0, 9, 9), b"chart")]
         with (
             mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]),
-            mock.patch("lilbee.data.extract.document._page_size", return_value=(100.0, 100.0)),
+            mock.patch(
+                "lilbee.data.extract.document._page_sizes", return_value={1: (100.0, 100.0)}
+            ),
         ):
             records = await self._ingest(isolated_env, images)
         assert [c.args[0] for c in captioned.call_args_list] == [b"chart"]
         assert records[-1]["page_start"] == 1
 
-    def test_page_size_reads_the_pdf_width_and_height(self):
-        from xberg import FormatMetadata, PdfMetadata
+    async def test_a_scan_after_a_larger_first_page_is_not_captioned(self, captioned, isolated_env):
+        images = [
+            _make_image(1, (100, 800, 500, 1100), b"chart"),
+            _make_image(2, (5, 5, 295, 395), b"scan"),
+        ]
+        sizes = {1: (1200.0, 1600.0), 2: (300.0, 400.0)}
+        with (
+            mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[2]),
+            mock.patch("lilbee.data.extract.document._page_sizes", return_value=sizes),
+        ):
+            await self._ingest(isolated_env, images)
+        assert [c.args[0] for c in captioned.call_args_list] == [b"chart"]
 
-        from lilbee.data.extract.document import _page_size
+    def test_page_sizes_reads_the_size_of_each_page(self):
+        from xberg import PageDimensions, PageInfo, PageStructure, PageUnitType
 
-        fmt = FormatMetadata.from_pdf(PdfMetadata(page_count=1, width=595, height=842))
-        assert _page_size(mock.MagicMock(metadata=Metadata(format=fmt))) == (595, 842)
+        from lilbee.data.extract.document import _page_sizes
 
-    def test_page_size_is_none_without_pdf_metadata_or_a_size(self):
-        from xberg import FormatMetadata, PdfMetadata
+        pages = [
+            PageInfo(1, False, dimensions=PageDimensions(1200.0, 1600.0)),
+            PageInfo(2, False, dimensions=PageDimensions(300.0, 400.0)),
+            PageInfo(3, False),
+        ]
+        structure = PageStructure(3, PageUnitType.PAGE, pages=pages)
+        doc = mock.MagicMock(metadata=Metadata(pages=structure))
+        assert _page_sizes(doc) == {1: (1200.0, 1600.0), 2: (300.0, 400.0)}
 
-        from lilbee.data.extract.document import _page_size
+    def test_page_sizes_is_empty_without_page_structure(self):
+        from xberg import PageStructure, PageUnitType
 
-        assert _page_size(mock.MagicMock(metadata=Metadata())) is None
-        no_pdf = mock.MagicMock(format=mock.MagicMock(pdf=None))
-        assert _page_size(mock.MagicMock(metadata=no_pdf)) is None
-        for size in ({}, {"width": 595}, {"height": 842}):
-            fmt = FormatMetadata.from_pdf(PdfMetadata(page_count=1, **size))
-            assert _page_size(mock.MagicMock(metadata=Metadata(format=fmt))) is None
+        from lilbee.data.extract.document import _page_sizes
+
+        assert _page_sizes(mock.MagicMock(metadata=Metadata())) == {}
+        bare = PageStructure(1, PageUnitType.PAGE)
+        assert _page_sizes(mock.MagicMock(metadata=Metadata(pages=bare))) == {}
+
+    async def test_a_pdf_of_figures_alone_still_gets_its_figure_chunks(
+        self, captioned, isolated_env
+    ):
+        from lilbee.data.ingest import ingest_document
+        from lilbee.data.store import ChunkType
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document", new_callable=mock.AsyncMock
+        ) as mock_kf:
+            result = _make_empty_result()
+            result.images = [_make_image(1, (0, 0, 9, 9), b"png")]
+            mock_kf.return_value = result
+            f = isolated_env / "figures.pdf"
+            f.write_bytes(b"fake")
+            records, _, _, _ = await ingest_document(f, "figures.pdf", "pdf")
+        assert [(r["chunk_type"], r["page_start"]) for r in records] == [(ChunkType.FIGURE, 1)]
+
+    async def test_a_pdf_with_no_text_and_no_figure_is_empty_as_before(
+        self, captioned, isolated_env
+    ):
+        from lilbee.data.ingest import ingest_document
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document", new_callable=mock.AsyncMock
+        ) as mock_kf:
+            result = _make_empty_result()
+            result.images = []
+            mock_kf.return_value = result
+            f = isolated_env / "blank.pdf"
+            f.write_bytes(b"fake")
+            records, _, _, _ = await ingest_document(f, "blank.pdf", "pdf")
+        assert records == []
+        assert captioned.call_count == 0
+
+    async def test_a_logo_on_every_page_is_captioned_once_on_its_first_page(
+        self, captioned, isolated_env
+    ):
+        logos = [_make_image(page, (400, 700, 520, 780), b"logo") for page in (1, 2, 3, 4)]
+        records = await self._ingest(isolated_env, logos)
+        assert captioned.call_count == 1
+        assert [(r["chunk"], r["page_start"]) for r in records[1:]] == [("caption of 4 bytes", 1)]
+
+    async def test_a_tiny_icon_is_not_captioned(self, captioned, isolated_env):
+        icon = _make_image(1, (400, 700, 408, 708), b"icon", size=(8, 8))
+        records = await self._ingest(isolated_env, [icon])
+        assert captioned.call_count == 0
+        assert len(records) == 1
 
     async def test_a_file_that_is_not_a_pdf_is_not_captioned(self, captioned, isolated_env):
         records = await self._ingest(

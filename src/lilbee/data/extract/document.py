@@ -625,7 +625,7 @@ def _document_figures(
     """The captioned figures of a PDF, when figure captions are on; none for any other file."""
     if content_type != PDF_CONTENT_TYPE or not _captions_figures():
         return []
-    picked = pick_figures(doc.images or [], _scanned_pages(doc), _page_size(doc))
+    picked = pick_figures(doc.images or [], _scanned_pages(doc), _page_sizes(doc))
     return caption_figures(
         picked,
         get_services().provider,
@@ -815,13 +815,14 @@ def _scanned_pages(doc: ExtractedDocument) -> list[int]:
     return list(pdf.scanned_pages or []) if pdf is not None else []
 
 
-def _page_size(doc: ExtractedDocument) -> tuple[float, float] | None:
-    """The page width and height of a PDF in points, or None when xberg reports neither."""
-    fmt = doc.metadata.format
-    pdf = fmt.pdf if fmt is not None else None
-    if pdf is None or not pdf.width or not pdf.height:
-        return None
-    return (pdf.width, pdf.height)
+def _page_sizes(doc: ExtractedDocument) -> dict[int, tuple[float, float]]:
+    """The width and height in points of each PDF page whose size xberg reports."""
+    structure = doc.metadata.pages
+    return {
+        page.number: (page.dimensions.width, page.dimensions.height)
+        for page in (structure.pages or [] if structure is not None else [])
+        if page.dimensions is not None
+    }
 
 
 async def _probe_pages(data: bytes, filename: str) -> _PageProbe:
@@ -971,7 +972,9 @@ async def _records_from_document(
     meta = source_meta_from_extraction(doc.metadata, source_name)
 
     tables = _document_tables(doc)
-    if not doc.chunks and not tables:
+    # A figure caption is content, so a document of figures alone is not empty.
+    figures = await to_ingest_thread(_document_figures, doc, content_type, cancel)
+    if not doc.chunks and not tables and not figures:
         if content_type in (PDF_CONTENT_TYPE, IMAGE_CONTENT_TYPE):
             _warn_empty_ocr(source_name, "scanned documents", ocr_backend)
         return [], meta
@@ -981,7 +984,6 @@ async def _records_from_document(
     chunks = doc.chunks or []
     pieces = await to_ingest_thread(_chunk_pieces, [chunk.content for chunk in chunks])
     table_pieces = await to_ingest_thread(_table_pieces, [table.markdown for table in tables])
-    figures = await to_ingest_thread(_document_figures, doc, content_type, cancel)
     figure_pieces = await to_ingest_thread(_figure_pieces, [f.caption for f in figures])
     enforce_chunk_limit(len(pieces) + len(table_pieces) + len(figure_pieces))
     _capture_result_page_texts(doc, source_name, content_type, page_texts_out)

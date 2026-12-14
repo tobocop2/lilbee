@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
@@ -38,12 +39,19 @@ class FigureImage(Protocol):
     def image_index(self) -> int: ...
     @property
     def bounding_box(self) -> _Box | None: ...
+    @property
+    def width(self) -> int | None: ...
+    @property
+    def height(self) -> int | None: ...
 
 
 _T = TypeVar("_T", bound=FigureImage)
 
 # An image with at least this share of its page's area is the scan of that page.
 _COVERS_PAGE_FRACTION = 0.5
+
+# An image whose shorter side is under this many pixels is an icon or a rule, not a figure.
+_MIN_FIGURE_SIDE_PX = 32
 
 
 @dataclass(frozen=True)
@@ -66,33 +74,43 @@ def _covers_page(box: _Box | None, page_size: tuple[float, float] | None) -> boo
     )
 
 
+def _too_small(image: FigureImage) -> bool:
+    """Whether an image with known pixel sizes has a side under the figure floor."""
+    sides = [side for side in (image.width, image.height) if side is not None]
+    return bool(sides) and min(sides) < _MIN_FIGURE_SIDE_PX
+
+
 def pick_figures(
     images: Sequence[_T],
     scanned_pages: Sequence[int],
-    page_size: tuple[float, float] | None,
+    page_sizes: Mapping[int, tuple[float, float]],
 ) -> list[_T]:
-    """The images to caption: one per bounding box, the largest, none that is a scan.
+    """The images to caption: one per bounding box and one per distinct picture, no scans.
 
     A figure comes back with a small duplicate in the same box, so each box keeps its
-    largest image. On a scanned page, the image that covers the page is the scan that OCR
+    largest image. On a scanned page, the image that covers that page is the scan that OCR
     reads; a smaller image on that page is a figure. An image with no page number cannot
-    be placed, so it is dropped.
+    be placed, so it is dropped, as is an image under the figure floor. A picture that
+    repeats, such as a logo on every page, comes back once, on the first page it appears on.
     """
     scanned = set(scanned_pages)
     best: dict[tuple[int, object], _T] = {}
     for image in images:
         page = image.page_number
-        if page is None:
+        if page is None or _too_small(image):
             continue
         box = image.bounding_box
-        if page in scanned and _covers_page(box, page_size):
+        if page in scanned and _covers_page(box, page_sizes.get(page)):
             continue
         # An image with no box cannot be matched to a duplicate, so it stands alone.
         where = image.image_index if box is None else (box.x0, box.y0, box.x1, box.y1)
         key = (page, where)
         if key not in best or len(image.data) > len(best[key].data):
             best[key] = image
-    return list(best.values())
+    first_of_each: dict[bytes, _T] = {}
+    for image in sorted(best.values(), key=lambda picked: picked.page_number or 0):
+        first_of_each.setdefault(hashlib.sha256(image.data).digest(), image)
+    return list(first_of_each.values())
 
 
 def caption_figures(
