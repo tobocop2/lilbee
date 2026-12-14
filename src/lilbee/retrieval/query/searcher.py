@@ -34,6 +34,7 @@ from lilbee.data.store import (
     human_recall_predicate,
 )
 from lilbee.data.store.fusion import fuse_ranked_lists
+from lilbee.data.store.types import SourceRecord
 from lilbee.providers.base import (
     BUDGET_CHARS_PER_TOKEN,
     CHAT_MESSAGE_OVERHEAD_TOKENS,
@@ -1155,7 +1156,7 @@ class Searcher:
         """
         words = title.split()
         searches = [title.strip(), *([" ".join(words[1:])] if len(words) > 1 else [])]
-        candidates: dict[str, dict[str, Any]] = {}
+        candidates: dict[str, SourceRecord] = {}
         for search in searches:
             for source in self._store.get_sources(search=search, limit=_KNOWN_ITEM_CANDIDATES):
                 candidates.setdefault(str(source["filename"]), source)
@@ -1270,8 +1271,12 @@ class Searcher:
         if requested is None and mode in (QueryMode.WIKI, QueryMode.RAW):
             requested = ChunkType(mode.value)
         scope = self._retrieval_scope(requested)
+        # A follow-up the condense step rewrote names its document in the rewrite
+        # ("and who wrote it?" becomes "who wrote The Prince?"), so the title is
+        # read from the rewrite's own classification, not the follow-up's.
+        titled = self.begin_intent(clean_query) if rewrite is not None else intent
         known_item = (
-            self._known_item_results(clean_query, intent, scope)
+            self._known_item_results(clean_query, titled, scope)
             if self._config.intent_routing
             else []
         )
@@ -1627,7 +1632,7 @@ class Searcher:
         return self._decline_aggregate(aggregate)
 
     def _decline_aggregate(self, aggregate: AggregateQuery) -> str | None:
-        """The refusal naming the countable types, or ``None`` when the library holds no such type."""
+        """The refusal naming the countable types, or ``None`` when no such type is held."""
         from lilbee.retrieval.entities import load_schema
 
         schema = load_schema(self._store)

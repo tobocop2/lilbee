@@ -79,7 +79,8 @@ async def test_a_set_chat_model_whose_server_is_down_at_start_is_kept(
     assert resp.status_code == 404
     assert UNREACHABLE_CHAT in resp.text
     assert cfg.chat_model == UNREACHABLE_CHAT
-    provider.chat.assert_not_called()
+    # Only the intent call (internal) reaches the provider; no answer call is made.
+    assert [c for c in provider.chat.call_args_list if not c.kwargs.get("internal")] == []
 
 
 async def test_the_embedding_model_is_unchanged_after_startup_with_a_set_chat_model(

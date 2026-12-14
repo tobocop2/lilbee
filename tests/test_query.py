@@ -1,7 +1,6 @@
 """Tests for the RAG query pipeline (mocked: no live server needed)."""
 
 import json
-import time
 from typing import ClassVar
 from unittest import mock
 
@@ -79,6 +78,37 @@ def _text_result(text: str, *reasoning: str) -> ChatResult:
 def _intent_reply(mock_svc, **fields) -> None:
     """Make the chat model answer every call with a JSON reply of *fields*."""
     mock_svc.provider.chat.return_value = _text_result(json.dumps(fields, ensure_ascii=False))
+
+
+_INTENT_PROMPT_HEAD = "Classify this question"
+
+
+def _is_intent_call(call) -> bool:
+    return call.args[0][0]["content"].startswith(_INTENT_PROMPT_HEAD)
+
+
+def _calls_beyond_intent(mock_svc) -> list:
+    """The chat calls that are not the intent classification."""
+    return [c for c in mock_svc.provider.chat.call_args_list if not _is_intent_call(c)]
+
+
+def _answer_stream(mock_svc, *replies) -> None:
+    """Give *replies* to the answer calls in order; the intent call reads a topical question.
+
+    One reply answers every call. A reply that is an exception is raised.
+    """
+    topical = _text_result(json.dumps({"kind": "topical"}))
+    queue = list(replies)
+
+    def chat(messages, **kwargs):
+        if messages[0]["content"].startswith(_INTENT_PROMPT_HEAD):
+            return topical
+        reply = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    mock_svc.provider.chat.side_effect = chat
 
 
 def _hold_schema(mock_svc, schema: EntitySchema) -> EntitySchema:
@@ -1016,7 +1046,7 @@ class TestExpandQuery:
             cfg.query_expansion_count = old
 
     def test_returns_empty_on_non_string(self, mock_svc):
-        mock_svc.provider.chat.return_value = iter(["stream"])
+        _answer_stream(mock_svc, iter(["stream"]))
         assert (
             _expand_query(
                 get_services().searcher, "kubernetes scheduling internals", self._QUESTION_VEC, []
@@ -1256,7 +1286,7 @@ class TestCitedSources:
         page = "_web/forum.example/how-to-grow~0123456789abcdef.md"
         mock_svc.store.search.return_value = [_make_result(source=page, chunk="alpha")]
         mock_svc.store.web_titles.return_value = {page: "How to grow tomatoes indoors"}
-        mock_svc.provider.chat.return_value = iter(["From ", "[1]."])
+        _answer_stream(mock_svc, iter(["From ", "[1]."]))
         tokens = list(get_services().searcher.ask_stream("q"))
         combined = _shown(tokens)
         assert "1. [forum.example · How to grow tomatoes indoors](file://" in combined
@@ -1424,12 +1454,13 @@ class TestNeighborExpansion:
             return []
 
         mock_svc.store.get_chunks_by_indices.side_effect = neighbors
-        mock_svc.provider.chat.side_effect = [
+        _answer_stream(
+            mock_svc,
             ProviderError("overflow", kind=ProviderErrorKind.CONTEXT_OVERFLOW),
             _text_result("fits now"),
-        ]
+        )
         result = get_services().searcher.ask_raw("q")
-        assert mock_svc.provider.chat.call_count == 2
+        assert len(_calls_beyond_intent(mock_svc)) == 2
         # The lower-ranked original b.pdf must survive; only a.pdf's expansion sheds.
         assert {r.source for r in result.sources} == {"a.pdf", "b.pdf"}
 
@@ -1510,14 +1541,14 @@ class TestAskRaw:
 
     def test_no_results_returns_grounded_refusal(self, mock_svc):
         """Zero RAG hits in RAG mode return a grounded refusal instead of
-        free-wheeling on the model's parametric knowledge (bb-0i0). The model is
-        never called, and sources stay empty."""
+        free-wheeling on the model's parametric knowledge (bb-0i0). No answer call
+        is made, and sources stay empty."""
         mock_svc.store.search.return_value = []
         result = get_services().searcher.ask_raw("anything")
         assert result.answer == GROUNDED_REFUSAL
         assert result.sources == []
         assert result.cited_sources == []
-        mock_svc.provider.chat.assert_not_called()
+        assert _calls_beyond_intent(mock_svc) == []
 
     def test_empty_library_returns_add_content_guidance(self, mock_svc):
         """With nothing indexed, ask_raw points the user at adding content
@@ -1680,7 +1711,7 @@ def _shown(events, *, reasoning: bool = True) -> str:
 class TestAskStream:
     def test_yields_tokens_then_citations(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = iter(["Hello", " world"])
+        _answer_stream(mock_svc, iter(["Hello", " world"]))
         stream_tokens = list(get_services().searcher.ask_stream("test"))
         combined = _shown(stream_tokens)
         assert "Hello world" in combined
@@ -1695,7 +1726,7 @@ class TestAskStream:
         r2 = _make_result(source="b.pdf", chunk="gas", chunk_index=1)
         mock_svc.store.search.return_value = [r1, r2]
         mock_svc.store.web_titles.return_value = {}
-        mock_svc.provider.chat.return_value = iter(["Oil [2]."])
+        _answer_stream(mock_svc, iter(["Oil [2]."]))
         events = list(get_services().searcher.ask_stream("q"))
         assert isinstance(events[-1], AnswerSources)
         assert all(isinstance(e, StreamToken) for e in events[:-1])
@@ -1709,7 +1740,7 @@ class TestAskStream:
         from lilbee.retrieval.query.searcher import RagContext
 
         searcher = get_services().searcher
-        mock_svc.provider.chat.return_value = iter(["Plain answer."])
+        _answer_stream(mock_svc, iter(["Plain answer."]))
         empty = RagContext([], [{"role": "user", "content": "q"}])
         with mock.patch.object(searcher, "build_rag_context", return_value=empty):
             events = list(searcher.ask_stream("q"))
@@ -1724,9 +1755,9 @@ class TestAskStream:
         lilbee's: the streamed output carries exactly one Sources block and none
         of the model's invented source lines."""
         mock_svc.store.search.return_value = [_make_result(source="real.pdf", chunk="alpha")]
-        mock_svc.provider.chat.return_value = iter(
+        _answer_stream(mock_svc, iter(
             ["Grounded answer [1].", "\n\nSources:\n- invented.pdf"]
-        )
+        ))
         combined = _shown(get_services().searcher.ask_stream("test"))
         assert combined.count("Sources:") == 1
         assert "invented.pdf" not in combined
@@ -1735,13 +1766,13 @@ class TestAskStream:
 
     def test_empty_results_streams_grounded_refusal(self, mock_svc):
         """Zero RAG hits stream a single grounded-refusal token, no Sources block,
-        and never call the model (bb-0i0)."""
+        and make no answer call (bb-0i0)."""
         mock_svc.store.search.return_value = []
         stream_tokens = list(get_services().searcher.ask_stream("anything"))
         combined = "".join(st.content for st in stream_tokens)
         assert combined == GROUNDED_REFUSAL
         assert "Sources:" not in combined
-        mock_svc.provider.chat.assert_not_called()
+        assert _calls_beyond_intent(mock_svc) == []
 
     def test_empty_library_streams_add_content_guidance(self, mock_svc):
         """With nothing indexed, the stream yields the empty-library guidance as a
@@ -1755,7 +1786,7 @@ class TestAskStream:
 
     def test_ask_stream_with_history(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = iter(["response"])
+        _answer_stream(mock_svc, iter(["response"]))
         history = [
             {"role": "user", "content": "previous question"},
             {"role": "assistant", "content": "previous answer"},
@@ -1777,7 +1808,7 @@ class TestAskStream:
     )
     def test_the_sources_list_starts_outside_any_code_block(self, mock_svc, chunks, before_sources):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = iter(chunks)
+        _answer_stream(mock_svc, iter(chunks))
         tokens = get_services().searcher.ask_stream("test")
         combined = _shown(tokens, reasoning=False)
         assert before_sources in combined
@@ -1785,7 +1816,7 @@ class TestAskStream:
 
     def test_skips_empty_tokens(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = iter(["", "data"])
+        _answer_stream(mock_svc, iter(["", "data"]))
         stream_tokens = list(get_services().searcher.ask_stream("test"))
         non_source = [st for st in stream_tokens if not isinstance(st, AnswerSources)]
         assert non_source
@@ -1793,7 +1824,7 @@ class TestAskStream:
 
     def test_reasoning_stripped_by_default(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = iter([ReasoningDelta("reasoning"), "answer"])
+        _answer_stream(mock_svc, iter([ReasoningDelta("reasoning"), "answer"]))
         stream_tokens = list(get_services().searcher.ask_stream("test"))
         # Only inspect the model-answer tokens; the trailing Sources event names
         # absolute paths that may coincidentally contain the test name.
@@ -1854,7 +1885,7 @@ class TestGenerationOptions:
 
     def test_ask_stream_passes_options(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = iter(["token"])
+        _answer_stream(mock_svc, iter(["token"]))
         opts = {"temperature": 0.1}
         list(get_services().searcher.ask_stream("q", options=opts))
         assert mock_svc.provider.chat.call_args[1]["options"] == opts
@@ -1882,7 +1913,7 @@ class TestAskStreamError:
             yield "partial"
             raise ConnectionError("lost connection")
 
-        mock_svc.provider.chat.return_value = failing_stream()
+        _answer_stream(mock_svc, failing_stream())
         stream_tokens = list(get_services().searcher.ask_stream("test"))
         combined = _shown(stream_tokens)
         assert "partial" in combined
@@ -1897,7 +1928,7 @@ class TestAskStreamError:
             yield "line one\nline two"
             raise ConnectionError("lost connection")
 
-        mock_svc.provider.chat.return_value = failing_stream()
+        _answer_stream(mock_svc, failing_stream())
         tokens = [
             event
             for event in get_services().searcher.ask_stream("test")
@@ -1933,10 +1964,7 @@ class TestAskStreamCapNotice:
 
         mock_svc.store.search.return_value = [_make_result()]
         long_reasoning = ReasoningDelta("x " * 400)
-        mock_svc.provider.chat.side_effect = [
-            iter([long_reasoning]),
-            iter(["final ", "answer"]),
-        ]
+        _answer_stream(mock_svc, iter([long_reasoning]), iter(["final ", "answer"]))
         snapshot_cap = cfg.max_reasoning_chars
         try:
             cfg.max_reasoning_chars = 512
@@ -1946,7 +1974,7 @@ class TestAskStreamCapNotice:
         body = _shown(stream_tokens)
         assert CAP_NOTICE_TEMPLATE.format(chars=512) in body
         assert "final answer" in body
-        assert mock_svc.provider.chat.call_count == 2
+        assert len(_calls_beyond_intent(mock_svc)) == 2
 
     def test_direct_stream_emits_cap_notice_then_answer(
         self, mock_svc, _disable_pre_chat_llm_calls
@@ -2005,7 +2033,7 @@ class TestProviderError:
             yield "partial"
             raise ProviderError("model 'bad' not found")
 
-        mock_svc.provider.chat.return_value = failing_mid_stream()
+        _answer_stream(mock_svc, failing_mid_stream())
         with pytest.raises(ProviderError, match="not found"):
             list(get_services().searcher.ask_stream("hello"))
 
@@ -3064,7 +3092,7 @@ class TestMemoryGroundedFallback:
 class TestIntentCall:
     """The one intent call: what it sends, and how every failure degrades to a search."""
 
-    _TERM_REPLY = {"kind": "term_mentions", "term": "blood"}
+    _TERM_REPLY: ClassVar[dict[str, str]] = {"kind": "term_mentions", "term": "blood"}
 
     def test_the_call_repeats_with_a_seed_and_no_prompt_cache(self, mock_svc):
         """An unseeded, cached classification can pick another route on a second run."""
@@ -3181,8 +3209,8 @@ class TestSearchContextIntegration:
             _make_result(bm25_score=10.0),
         ]
         results = get_services().searcher.search("exact match query")
-        # Provider.chat should NOT be called for expansion
-        mock_svc.provider.chat.assert_not_called()
+        # No expansion call: the intent call is the only one
+        assert _calls_beyond_intent(mock_svc) == []
         assert len(results) >= 1
 
     def test_hyde_merges_results(self, mock_svc):
@@ -3320,11 +3348,29 @@ class TestKnownItemTitleRoute:
         [
             (["The Prince.txt", "Frankenstein.txt"], "prince", "The Prince.txt"),
             (["The Prince.txt", "Frankenstein.txt"], "the prince", "The Prince.txt"),
-            (["Plan de refroidissement.md", "Notes.md"], "le plan de refroidissement", "Plan de refroidissement.md"),
-            (["Plan de refroidissement.md", "Notes.md"], "un nouveau plan de refroidissement", None),
-            (["Cooling Loop Redesign.md", "Notes.md"], "the cooling loop redesign", "Cooling Loop Redesign.md"),
+            (
+                ["Plan de refroidissement.md", "Notes.md"],
+                "le plan de refroidissement",
+                "Plan de refroidissement.md",
+            ),
+            (
+                ["Plan de refroidissement.md", "Notes.md"],
+                "un nouveau plan de refroidissement",
+                None,
+            ),
+            (
+                ["Cooling Loop Redesign.md", "Notes.md"],
+                "the cooling loop redesign",
+                "Cooling Loop Redesign.md",
+            ),
         ],
-        ids=["file-has-article", "both-have-article", "title-has-article-fr", "two-extra-words", "title-has-article"],
+        ids=[
+            "file-has-article",
+            "both-have-article",
+            "title-has-article-fr",
+            "two-extra-words",
+            "title-has-article",
+        ],
     )
     def test_one_leading_word_may_differ_between_title_and_stem(
         self, mock_svc, filenames, title, resolved
@@ -3333,7 +3379,9 @@ class TestKnownItemTitleRoute:
         _intent_reply(mock_svc, kind="known_item", title=title)
         get_services().searcher.search("summarize it")
         if resolved:
-            mock_svc.store.get_chunks_by_source.assert_called_once_with(resolved, SourceType.DOCUMENT)
+            mock_svc.store.get_chunks_by_source.assert_called_once_with(
+                resolved, SourceType.DOCUMENT
+            )
         else:
             mock_svc.store.get_chunks_by_source.assert_not_called()
 
@@ -3359,6 +3407,34 @@ class TestKnownItemTitleRoute:
         mock_svc.store.search.return_value = [_make_result(source="Frankenstein.txt")]
         get_services().searcher.search("summarize Frankenstein")
         mock_svc.store.get_chunks_by_source.assert_not_called()
+
+    def test_a_follow_up_rewritten_into_a_known_item_question_routes_as_known_item(
+        self, mock_svc, monkeypatch
+    ):
+        """The follow-up reads topical; the rewrite names the book, so the route comes
+        from the rewrite's own classification."""
+        monkeypatch.setattr(cfg, "history_rewrite", True)
+        self._index(mock_svc, ["Frankenstein.txt", "The Prince.txt"])
+        known = _text_result(json.dumps({"kind": "known_item", "title": "Frankenstein"}))
+        topical = _text_result(json.dumps({"kind": "topical"}))
+
+        def chat(messages, **kwargs):
+            content = messages[0]["content"]
+            if content.startswith(_INTENT_PROMPT_HEAD):
+                return known if "summarize Frankenstein" in content else topical
+            return _text_result("summarize Frankenstein")
+
+        mock_svc.provider.chat.side_effect = chat
+        history = [
+            {"role": "user", "content": "what books are here"},
+            {"role": "assistant", "content": "Frankenstein and The Prince."},
+        ]
+        rag = get_services().searcher.build_rag_context("and the first one?", history=history)
+        assert rag.retrieval_query == "summarize Frankenstein"
+        mock_svc.store.get_chunks_by_source.assert_called_once_with(
+            "Frankenstein.txt", SourceType.DOCUMENT
+        )
+        mock_svc.store.search.assert_not_called()
 
     def test_a_filename_resolves_without_a_model_call(self, mock_svc):
         self._index(mock_svc, ["Frankenstein.txt"])
@@ -3621,15 +3697,17 @@ class TestKnownItemRoute:
             for i in range(40)
         ]
         mock_svc.provider.served_chat_ctx.return_value = 8192
-        mock_svc.provider.chat.side_effect = [
+        _answer_stream(
+            mock_svc,
             ProviderError("overflow", kind=ProviderErrorKind.CONTEXT_OVERFLOW),
             _text_result("fits now [1]"),
-        ]
+        )
         result = get_services().searcher.ask_raw("summarize survey_report.pdf")
         assert result.answer.startswith("fits now")
-        assert mock_svc.provider.chat.call_count == 2
-        first = mock_svc.provider.chat.call_args_list[0][0][0][-1]["content"]
-        second = mock_svc.provider.chat.call_args_list[1][0][0][-1]["content"]
+        answer_calls = _calls_beyond_intent(mock_svc)
+        assert len(answer_calls) == 2
+        first = answer_calls[0].args[0][-1]["content"]
+        second = answer_calls[1].args[0][-1]["content"]
         assert len(second) < len(first)
 
     def test_overflow_retry_reports_the_tighter_fits_drops(self, mock_svc):
@@ -3643,10 +3721,11 @@ class TestKnownItemRoute:
             for i in range(40)
         ]
         mock_svc.provider.served_chat_ctx.return_value = 8192
-        mock_svc.provider.chat.side_effect = [
+        _answer_stream(
+            mock_svc,
             ProviderError("overflow", kind=ProviderErrorKind.CONTEXT_OVERFLOW),
             _text_result("fits now [1]"),
-        ]
+        )
         result = get_services().searcher.ask_raw("summarize survey_report.pdf")
         kept = {r.chunk_index for r in result.sources}
         dropped = {r.chunk_index for r in result.dropped_sources}
@@ -3740,7 +3819,6 @@ class TestKnownItemRoute:
         [
             pytest.param('summarize "we"', "notes/DSO Web Hosting.md", id="we"),
             pytest.param('summarize "port"', "Airport Signage.md", id="port"),
-
         ],
     )
     def test_reference_inside_a_word_stays_topical(self, mock_svc, question, filename):
@@ -3818,7 +3896,11 @@ class TestAggregateRoute:
 
     @pytest.mark.parametrize(
         "question",
-        ["how many documents are there?", "Wie viele Dokumente gibt es?", "文書は全部でいくつ？"],
+        [
+            "how many documents are there?",
+            "Wie viele Dokumente gibt es?",
+            "文書は全部でいくつ\N{FULLWIDTH QUESTION MARK}",
+        ],
         ids=["en", "de", "ja"],
     )
     def test_total_count_in_any_language(self, mock_svc, question):
@@ -3832,7 +3914,9 @@ class TestAggregateRoute:
     def test_stream_path_routes_aggregates_too(self, mock_svc):
         _intent_reply(mock_svc, kind="term_mentions", term="kerosene")
         mock_svc.store.count_term_mentions.return_value = (10, 3)
-        tokens = list(get_services().searcher.ask_stream("¿cuántos documentos mencionan queroseno?"))
+        tokens = list(
+            get_services().searcher.ask_stream("¿cuántos documentos mencionan queroseno?")
+        )
         text = "".join(t.content for t in tokens)
         assert "3 documents" in text
         mock_svc.provider.chat.assert_called_once()
@@ -3889,9 +3973,7 @@ class TestTypedAggregates:
             "part_number", grouped_by="depot"
         )
 
-    def test_a_type_the_library_does_not_hold_is_searched(
-        self, mock_svc, part_schema, monkeypatch
-    ):
+    def test_a_type_the_library_does_not_hold_is_searched(self, mock_svc, part_schema, monkeypatch):
         monkeypatch.setattr(cfg, "query_expansion_count", 0)
         mock_svc.store.search.return_value = [_make_result()]
         mock_svc.provider.chat.side_effect = [
@@ -3942,8 +4024,16 @@ class TestRecordCountRefusal:
     @pytest.mark.parametrize(
         ("schema", "question", "held"),
         [
-            (_SCHOOL_SCHEMA, "how many admission references are filed in the library?", "admission_reference"),
-            (_SCHOOL_SCHEMA, "Combien de références d'admission sont classées ?", "admission_reference"),
+            (
+                _SCHOOL_SCHEMA,
+                "how many admission references are filed in the library?",
+                "admission_reference",
+            ),
+            (
+                _SCHOOL_SCHEMA,
+                "Combien de références d'admission sont classées ?",
+                "admission_reference",
+            ),
             (_PART_SCHEMA, "Wie viele Teilenummern sind abgelegt?", "part_number"),
             (_PART_SCHEMA, "部品番号はいくつ登録されていますか。", "part_number"),
         ],
@@ -4188,11 +4278,7 @@ class TestHistoryCondensation:
 
     def test_ask_raw_carries_the_rewrite(self, mock_svc):
         rewritten = "when was the Split Rock lighthouse journal written"
-        mock_svc.provider.chat.side_effect = [
-            _text_result('{"kind": "topical"}'),
-            _text_result(rewritten),
-            _text_result("In 1910 [1]."),
-        ]
+        _answer_stream(mock_svc, _text_result(rewritten), _text_result("In 1910 [1]."))
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
@@ -4219,11 +4305,7 @@ class TestHistoryCondensation:
         from lilbee.retrieval.reasoning import RetrievalNotice
 
         rewritten = "when was the Split Rock lighthouse journal written"
-        mock_svc.provider.chat.side_effect = [
-            _text_result('{"kind": "topical"}'),
-            _text_result(rewritten),
-            iter(["In 1910 [1]."]),
-        ]
+        _answer_stream(mock_svc, _text_result(rewritten), iter(["In 1910 [1]."]))
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
@@ -4347,6 +4429,8 @@ class TestTypedRewriteFusion:
         assert rag.results[0].distance == pytest.approx(0.2)
 
     def test_typed_arm_makes_no_llm_call(self, mock_svc):
+        """A rewritten turn asks the model for the condensed question and for that
+        question's intent; the typed arm adds no call of its own."""
         self._build(
             mock_svc,
             "and when was it written?",
@@ -4354,7 +4438,12 @@ class TestTypedRewriteFusion:
             [_make_result()],
             [_make_result(source="typed.md", chunk="typed evidence")],
         )
-        assert mock_svc.provider.chat.call_count == 1
+        assert len(_calls_beyond_intent(mock_svc)) == 1
+        intent_calls = [c for c in mock_svc.provider.chat.call_args_list if _is_intent_call(c)]
+        assert len(intent_calls) == 1
+        assert "when was the Split Rock lighthouse journal written" in intent_calls[0].args[0][0][
+            "content"
+        ]
 
     def test_silent_rewrite_arm_keeps_typed_results(self, mock_svc):
         """A rewrite that retrieves nothing no longer refuses the turn when
@@ -4531,7 +4620,7 @@ class TestRerankerPoolDepth:
 class TestAskStreamWithReranker:
     def test_reranker_called_when_configured(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = iter(["token"])
+        _answer_stream(mock_svc, iter(["token"]))
         mock_svc.reranker.rerank.return_value = [_make_result()]
         old = cfg.reranker_model
         cfg.reranker_model = "gpustack/bge-reranker-v2-m3-GGUF/bge-Q4_K_M.gguf"
@@ -4865,7 +4954,7 @@ class TestChunkTypeScope:
         mock_svc.store.search.return_value = [
             _make_result(source="wiki/summaries/doc.md", chunk_type="wiki")
         ]
-        mock_svc.provider.chat.return_value = iter(["answer"])
+        _answer_stream(mock_svc, iter(["answer"]))
         tokens = list(get_services().searcher.ask_stream("question", chunk_type="wiki"))
         assert tokens  # stream produced something
         kwargs = mock_svc.store.search.call_args.kwargs
@@ -5097,7 +5186,7 @@ class TestAskRawChatMode:
             result = get_services().searcher.ask_raw("question")
             assert result.answer == GROUNDED_REFUSAL
             assert result.sources == []
-            mock_svc.provider.chat.assert_not_called()
+            assert _calls_beyond_intent(mock_svc) == []
         finally:
             cfg.chat_mode = old
 
@@ -5148,7 +5237,7 @@ class TestAskStreamNoEmbed:
                 yield "partial"
                 raise ConnectionError("lost")
 
-            mock_svc.provider.chat.return_value = failing()
+            _answer_stream(mock_svc, failing())
 
             searcher = Searcher(
                 cfg,
@@ -5425,7 +5514,7 @@ class TestAskStreamSourcesBlock:
         # The filter holds the last (possibly partial) line until the stream
         # ends; the flush tail must still reach the reader ahead of the block.
         mock_svc.store.search.return_value = [_make_result(source="a.pdf", chunk="oil")]
-        mock_svc.provider.chat.return_value = iter(["First line [1].\n", "Held final line."])
+        _answer_stream(mock_svc, iter(["First line [1].\n", "Held final line."]))
         combined = _shown(get_services().searcher.ask_stream("q"))
         assert "First line [1].\nHeld final line." in combined
         assert combined.index("Held final line.") < combined.index("Sources:")
@@ -5434,7 +5523,7 @@ class TestAskStreamSourcesBlock:
         r1 = _make_result(source="used.pdf", chunk="oil info", chunk_index=0)
         r2 = _make_result(source="unused.pdf", chunk="unrelated", chunk_index=1)
         mock_svc.store.search.return_value = [r1, r2]
-        mock_svc.provider.chat.return_value = iter(["Oil is 5 quarts ", "[1]."])
+        _answer_stream(mock_svc, iter(["Oil is 5 quarts ", "[1]."]))
         tokens = list(get_services().searcher.ask_stream("oil capacity?"))
         combined = _shown(tokens)
         assert "1. [used.pdf](file://" in combined
@@ -5442,7 +5531,7 @@ class TestAskStreamSourcesBlock:
 
     def test_stream_falls_back_when_no_refs(self, mock_svc):
         mock_svc.store.search.return_value = [_make_result(source="a.pdf", chunk="oil")]
-        mock_svc.provider.chat.return_value = iter(["Oil is 5 quarts."])
+        _answer_stream(mock_svc, iter(["Oil is 5 quarts."]))
         tokens = list(get_services().searcher.ask_stream("oil?"))
         combined = _shown(tokens)
         assert "a.pdf" in combined

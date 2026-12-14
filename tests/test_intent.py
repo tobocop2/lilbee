@@ -68,7 +68,6 @@ def _aggregate(text):
 
 
 class TestParseLlmAggregate:
-
     """The LLM classifier's reply parser: strict on shape, conservative on
     anything unexpected (None means no route, so retrieval proceeds)."""
 
@@ -344,6 +343,23 @@ class TestNonAsciiReferences:
     )
     def test_combining_marks_do_not_make_fragments(self, ref, filename, expected):
         assert contains_reference(ref, filename) is expected
+
+
+class TestOneLeadingWordMayDiffer:
+    @pytest.mark.parametrize(
+        ("title", "filename", "expected"),
+        [
+            pytest.param("the prince", "Prince.txt", True, id="title-has-the-extra-word"),
+            pytest.param("prince", "The Prince.txt", True, id="file-has-the-extra-word"),
+            pytest.param("The Prince", "The Prince.txt", True, id="equal"),
+            pytest.param("report", "Annual Report 2020.pdf", False, id="a-middle-word-is-not-it"),
+            pytest.param("a big red barn", "Red Barn.txt", False, id="two-extra-words"),
+            pytest.param("", "Prince.txt", False, id="empty-title"),
+            pytest.param("prince", ".txt", False, id="empty-stem"),
+        ],
+    )
+    def test_matches_title(self, title, filename, expected):
+        assert matches_title(title, filename) is expected
 
 
 class TestNonAsciiTitles:

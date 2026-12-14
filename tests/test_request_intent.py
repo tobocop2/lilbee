@@ -129,10 +129,14 @@ class TestOneCallPerRequest:
         get_services().searcher.build_rag_context(QUESTION)
         assert len(svc.classified) == 1
 
-    def test_a_rewritten_question_still_asks_once(self, svc, rewritten):
-        """The typed arm and the condensed search both filter, and share the one call."""
+    def test_a_rewritten_question_asks_once_more_for_its_own_route(self, svc, rewritten):
+        """The typed arm and the condensed search share the question's call for the date
+        filter. The rewrite names the document, so it is classified once itself, first."""
         rewritten.build_rag_context(QUESTION, history=HISTORY)
-        assert len(svc.classified) == 1
+        assert svc.classified == [
+            intent_prompt("condensed question", NOW, []),
+            intent_prompt(QUESTION, NOW, []),
+        ]
 
     def test_the_context_build_reuses_the_classification_it_is_given(self, svc):
         searcher = get_services().searcher
@@ -204,14 +208,15 @@ class TestAPassedClassificationIsNotAskedAgain:
     def test_a_structured_question_asks_once(self, svc):
         question = f"vec: {QUESTION}"
         get_services().searcher.ask_raw(question)
-        assert svc.classified == [intent_prompt(question, NOW, [])
-]
+        assert svc.classified == [intent_prompt(question, NOW, [])]
 
-    def test_a_structured_question_on_the_typed_arm_asks_once(self, svc, rewritten):
+    def test_a_structured_question_on_the_typed_arm_asks_once_per_question(self, svc, rewritten):
         question = f"vec: {QUESTION}"
         rewritten.ask_raw(question, history=HISTORY)
-        assert svc.classified == [intent_prompt(question, NOW, [])
-]
+        assert svc.classified == [
+            intent_prompt(question, NOW, []),
+            intent_prompt("condensed question", NOW, []),
+        ]
 
 
 class TestTheContextBuildReceivesTheCallersArguments:
