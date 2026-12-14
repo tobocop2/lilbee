@@ -94,6 +94,9 @@ check_action_install() {
   [ "$(yq -r ".runs.steps[] | select(.name == \"${step}\") | .env.LLAMA_CPP_REF" "${ACTION}")" = '${{ inputs.llama-cpp-ref }}' ]
   script="$(step_script "${ACTION}" '.runs.steps' "${step}")"
   for backend in cu125 vulkan; do
+    # The engine build leaves its notices in bin/, and the install step moves them into the project.
+    mkdir -p "${TREE}/packaging/engine-wheel/lilbee_engine_llama_cpp/bin/NOTICES"
+    printf 'MIT\n' > "${TREE}/packaging/engine-wheel/lilbee_engine_llama_cpp/bin/NOTICES/license-expression.txt"
     (cd "${TREE}" && PATH="${STUBS}:${PATH}" BACKEND="${backend}" LLAMA_CPP_REF="" bash -euo pipefail -c "${script}")
     [ "$(pin_line "${SEEN}")" = "ENGINE_PIN = \"${BASE_PIN}+${backend}\"" ]
   done

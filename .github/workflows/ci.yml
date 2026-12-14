@@ -80,6 +80,9 @@ jobs:
               - 'tools/wheel-build/bundle_windows_runtime.sh'
               - 'tools/wheel-build/cmake_args.sh'
               - 'tools/wheel-build/install_gpu_toolkit.sh'
+              - 'tools/wheel-build/pack_common.sh'
+              - 'tools/wheel-build/collect_vendored_licences.sh'
+              - 'tools/wheel-build/write_cuda_notice.py'
               - '.github/workflows/build-multigpu.yml'
 
   lint:
