@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
+import typer.main
 
+from tests.e2e import scenarios
 from tests.e2e.engine_matrix import HostKind
 from tests.e2e.scenarios import (
     FileCheck,
@@ -19,6 +23,7 @@ from tests.e2e.scenarios import (
     parse_scenario,
 )
 from tests.e2e.scripted_chat import ChatMode
+from tests.e2e.terminal import KEYS
 
 SOURCE = Path("t.toml")
 CLI_STEP = {"kind": "cli", "argv": ["version"]}
@@ -57,16 +62,20 @@ def test_covers_adds_the_engines_of_the_scenario() -> None:
     assert scenario.covers == {"cli:version", "engine:mlx"}
 
 
+SEES_S = {"screen_contains": ["S"]}
+
+
 def test_defaults_for_a_tui_step() -> None:
-    raw = _raw(covers=["tui-screen:S"], steps=[{"kind": "tui", "keys": ["Enter"]}])
+    raw = _raw(
+        covers=["tui-screen:S"], steps=[{"kind": "tui", "keys": ["Enter"], "expect": SEES_S}]
+    )
     step = parse_scenario(raw, SOURCE).steps[0]
     assert (step.size, step.timeout, step.wait_for) == ((120, 40), 30.0, "")
 
 
 def test_a_tui_step_takes_its_size() -> None:
-    raw = _raw(
-        covers=["tui-screen:S"], steps=[{"kind": "tui", "keys": ["Enter"], "size": [60, 20]}]
-    )
+    steps = [{"kind": "tui", "keys": ["Enter"], "size": [60, 20], "expect": SEES_S}]
+    raw = _raw(covers=["tui-screen:S"], steps=steps)
     assert parse_scenario(raw, SOURCE).steps[0].size == (60, 20)
 
 
@@ -110,7 +119,7 @@ def test_only_the_first_tui_step_may_name_the_terminal_command() -> None:
         (_raw(frame=11), "frame must be 1 to 10"),
         (_raw(covers=[]), "covers names no surface"),
         (_raw(covers="cli:version"), "must be a list of strings"),
-        (_raw(steps=[{"kind": "web"}]), "kind must be cli, tui, serve or http"),
+        (_raw(steps=[{"kind": "web"}]), "kind must be cli, tui, serve, http or write"),
         (_raw(steps=[{"kind": "cli"}]), "a cli step needs argv"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "tab": 1}]), "unknown key 'tab'"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "expect": {"x": 1}}]), "unknown key 'x'"),
@@ -162,23 +171,226 @@ def test_a_scenario_that_breaks_the_schema_is_refused(raw: dict[str, Any], messa
         parse_scenario(raw, SOURCE)
 
 
+SEES_TEXT = {"stdout_contains": ["x"]}
+LISTS_MODELS = {
+    "kind": "cli",
+    "argv": ["--json", "search", "--top-k", "3", "q"],
+    "expect": SEES_TEXT,
+}
+
+
 @pytest.mark.parametrize(
     "cover",
-    ["cli:ask", "cli:model pull", "cli-opt:model ls:--top-k", "cli-opt:ask:--json"],
+    [
+        "cli:ask",
+        "cli:model pull",
+        "cli-opt:search:--scope",
+        "cli-opt:ask:--json",
+        "cli-opt:model list:--top-k",
+        "cli-opt:lilbee:--top-k",
+    ],
 )
 def test_a_cover_that_no_cli_step_drives_is_refused(cover: str) -> None:
-    steps = [{"kind": "cli", "argv": ["--json", "model", "ls", "version"]}]
     with pytest.raises(ScenarioError, match="but no step drives it"):
-        parse_scenario(_raw(covers=[cover], steps=steps), SOURCE)
+        parse_scenario(_raw(covers=[cover], steps=[LISTS_MODELS]), SOURCE)
 
 
 @pytest.mark.parametrize(
     "cover",
-    ["cli:version", "cli:model ls", "cli-opt:lilbee:--json", "cli-opt:model ls:--json"],
+    ["cli:search", "cli-opt:lilbee:--json", "cli-opt:search:--top-k"],
 )
 def test_a_cover_that_a_cli_step_drives_is_accepted(cover: str) -> None:
-    steps = [{"kind": "cli", "argv": ["--json", "model", "ls", "version"]}]
-    assert parse_scenario(_raw(covers=[cover], steps=steps), SOURCE).covers == {cover}
+    assert parse_scenario(_raw(covers=[cover], steps=[LISTS_MODELS]), SOURCE).covers == {cover}
+
+
+def test_an_option_of_a_group_is_not_driven_by_a_step_for_its_subcommand() -> None:
+    group_app = typer.Typer()
+    sub = typer.Typer()
+
+    @group_app.callback()
+    def top(own: bool = typer.Option(False, "--own")) -> None: ...
+
+    @sub.command("leaf")
+    def leaf(inner: bool = typer.Option(False, "--inner")) -> None: ...
+
+    group_app.add_typer(sub, name="mid")
+    command = typer.main.get_command(group_app)
+    given = scenarios.options_given(command, ("--own", "mid", "leaf", "--inner"))
+    assert given["lilbee"] == {"--own"}
+    assert given["mid"] == frozenset()
+    assert given["mid leaf"] == {"--inner"}
+
+
+def test_a_positional_argument_after_the_command_is_not_taken_for_a_subcommand() -> None:
+    steps = [{"kind": "cli", "argv": ["search", "model", "--top-k", "3"], "expect": SEES_TEXT}]
+    assert parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+def test_the_options_are_read_with_the_parser_of_typer() -> None:
+    given = scenarios.given_options(("model", "list", "--task", "chat"))
+    assert "model list" in given
+    assert "model" in given
+    assert given["model"] == frozenset()
+    assert given["lilbee"] == frozenset()
+    assert "--task" in given["model list"]
+
+
+def test_a_flag_of_the_command_is_not_driven_by_the_command_below_it() -> None:
+    steps = [{"kind": "cli", "argv": ["preset", "remove", "box", "--yes"], "expect": SEES_TEXT}]
+    with pytest.raises(ScenarioError, match="covers 'cli-opt:remove:--yes', but no step drives it"):
+        parse_scenario(_raw(covers=["cli-opt:remove:--yes"], steps=steps), SOURCE)
+    assert parse_scenario(_raw(covers=["cli-opt:preset remove:--yes"], steps=steps), SOURCE)
+
+
+def test_a_root_flag_after_the_command_is_the_flag_of_the_command() -> None:
+    argv = ["--data-dir", "d", "status", "--global"]
+    steps = [{"kind": "cli", "argv": argv, "expect": SEES_TEXT}]
+    assert parse_scenario(_raw(covers=["cli-opt:lilbee:--data-dir"], steps=steps), SOURCE)
+    assert parse_scenario(_raw(covers=["cli-opt:status:--global"], steps=steps), SOURCE)
+    with pytest.raises(ScenarioError, match="but no step drives it"):
+        parse_scenario(_raw(covers=["cli-opt:lilbee:--global"], steps=steps), SOURCE)
+    with pytest.raises(ScenarioError, match="but no step drives it"):
+        parse_scenario(_raw(covers=["cli-opt:status:--data-dir"], steps=steps), SOURCE)
+
+
+@pytest.mark.parametrize(
+    "expect",
+    [{}, {"rc": 1}, {"stdout_not_contains": ["x"]}],
+)
+def test_an_option_whose_step_reads_no_effect_is_refused(expect: dict[str, Any]) -> None:
+    steps = [{"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "expect": expect}]
+    with pytest.raises(ScenarioError, match="covers 'cli-opt:search:--top-k', but no step reads"):
+        parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+@pytest.mark.parametrize(
+    "expect",
+    [
+        {"stdout_contains": ["x"]},
+        {"stderr_contains": ["x"]},
+        {"files": [{"path": "f", "absent": True}]},
+        {"files": [{"path": "f", "contains": ["x"]}]},
+    ],
+)
+def test_an_option_whose_step_reads_an_effect_is_accepted(expect: dict[str, Any]) -> None:
+    steps = [{"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "expect": expect}]
+    assert parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+def test_an_option_is_read_by_the_step_that_gives_it_not_by_another_step() -> None:
+    steps = [
+        {"kind": "cli", "argv": ["search", "--top-k", "3", "q"]},
+        {"kind": "cli", "argv": ["model", "ls"], "expect": SEES_TEXT},
+    ]
+    with pytest.raises(ScenarioError, match="but no step reads its effect"):
+        parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+def test_a_json_check_reads_an_effect() -> None:
+    check = {"path": "k", "op": "exists"}
+    steps = [{"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "json": True}]
+    steps[0]["expect"] = {"json": [check]}
+    assert parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+def test_a_role_check_reads_an_effect() -> None:
+    step = {"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "json": True}
+    steps = [{**step, "expect": {"roles": [ROLE]}}]
+    assert parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+def test_a_watch_reads_an_effect() -> None:
+    watch = {"argv": ["pmset", "-g", "assertions"], "contains": ["lilbee"]}
+    steps = [{"kind": "cli", "argv": ["search", "--top-k", "3", "q"], "watch": watch}]
+    assert parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+
+
+def test_a_terminal_that_must_exit_reads_an_effect() -> None:
+    keys = {"kind": "tui", "keys": ["C-c"], "expect": {"exited": True}}
+    cover = "tui-key:S:ctrl+c:quit"
+    assert parse_scenario(_raw(covers=[cover], steps=[keys]), SOURCE)
+    with pytest.raises(ScenarioError, match="no step reads its effect"):
+        parse_scenario(_raw(covers=[cover], steps=[{**keys, "expect": {}}]), SOURCE)
+
+
+def test_a_screen_is_read_from_its_text_and_not_from_the_exit_of_the_terminal() -> None:
+    keys = {"kind": "tui", "keys": ["Enter"]}
+    cover = "tui-screen:S"
+    with pytest.raises(ScenarioError, match="covers 'tui-screen:S', but no step reads its effect"):
+        parse_scenario(_raw(covers=[cover], steps=[{**keys, "expect": {"exited": True}}]), SOURCE)
+    steps = [{**keys, "expect": {"screen_contains": ["x"]}}]
+    assert parse_scenario(_raw(covers=[cover], steps=steps), SOURCE)
+
+
+def test_a_terminal_check_reads_an_effect_only_in_the_step_that_sends_the_key() -> None:
+    steps = [
+        {"kind": "tui", "keys": ["C-c"]},
+        {"kind": "tui", "keys": ["Enter"], "expect": {"screen_contains": ["x"]}},
+    ]
+    with pytest.raises(ScenarioError, match="no step reads its effect"):
+        parse_scenario(_raw(covers=["tui-key:S:ctrl+c:quit"], steps=steps), SOURCE)
+    steps = [
+        {"kind": "tui", "keys": ["C-c"]},
+        {"kind": "tui", "wait_for": "x", "expect": {"screen_contains": ["x"]}},
+    ]
+    with pytest.raises(ScenarioError, match="no step reads its effect"):
+        parse_scenario(_raw(covers=["tui-key:S:ctrl+c:quit"], steps=steps), SOURCE)
+
+
+def _key_scenario(binding: str, keys: list[str]) -> Scenario:
+    steps = [{"kind": "tui", "keys": keys, "expect": {"screen_contains": ["x"]}}]
+    return parse_scenario(_raw(covers=[f"tui-key:S:{binding}:act"], steps=steps), SOURCE)
+
+
+def test_every_name_of_the_key_table_is_one_key_press_of_the_program() -> None:
+    assert KEYS
+    for name in KEYS:
+        assert scenarios._decoded_names(name), f"{name} does not decode to one key press"
+
+
+@pytest.mark.parametrize(
+    ("binding", "sent"),
+    [
+        ("ctrl+r", "C-r"),
+        ("pageup", "PageUp"),
+        ("pagedown", "PageDown"),
+        ("less_than_sign", "<"),
+        ("greater_than_sign", "literal:>"),
+        ("question_mark", "literal:?"),
+        ("backspace", "BSpace"),
+        ("backspace", "C-h"),
+        ("enter", "C-m"),
+        ("tab", "C-i"),
+        ("space", " "),
+        ("f6", "F6"),
+    ],
+)
+def test_a_binding_is_driven_by_each_key_whose_bytes_the_program_reads_as_it(
+    binding: str, sent: str
+) -> None:
+    assert _key_scenario(binding, [sent])
+
+
+@pytest.mark.parametrize(("binding", "sent"), [("G", "g"), ("g", "G"), ("C", "c"), ("c", "C")])
+def test_a_binding_in_one_case_is_not_driven_by_the_key_in_the_other_case(
+    binding: str, sent: str
+) -> None:
+    with pytest.raises(ScenarioError, match="no step drives it"):
+        _key_scenario(binding, [sent])
+    assert _key_scenario(binding, [binding])
+
+
+def test_a_step_key_outside_the_key_table_is_refused_when_the_scenario_loads() -> None:
+    with pytest.raises(ScenarioError, match="'PPage' is not a key name of the terminal key table"):
+        _key_scenario("pageup", ["PPage"])
+
+
+@pytest.mark.parametrize("binding", ["shift+tab", "shift+enter", "ctrl+shift+r"])
+def test_a_binding_that_no_key_of_the_table_sends_is_not_covered(binding: str) -> None:
+    pressable = [*KEYS, *(chr(code) for code in range(0x20, 0x7F))]
+    wanted = re.escape(f"covers 'tui-key:S:{binding}:act', but no step drives it")
+    with pytest.raises(ScenarioError, match=wanted):
+        _key_scenario(binding, pressable)
 
 
 def test_a_serve_step_drives_the_serve_command_and_no_other() -> None:
@@ -189,9 +401,23 @@ def test_a_serve_step_drives_the_serve_command_and_no_other() -> None:
 
 
 def test_a_flag_given_with_a_value_drives_its_option() -> None:
-    steps = [{"kind": "cli", "argv": ["ask", "--top-k=3", "q"]}]
-    scenario = parse_scenario(_raw(covers=["cli-opt:ask:--top-k"], steps=steps), SOURCE)
-    assert scenario.covers == {"cli-opt:ask:--top-k"}
+    steps = [{"kind": "cli", "argv": ["search", "--top-k=3", "q"], "expect": SEES_TEXT}]
+    scenario = parse_scenario(_raw(covers=["cli-opt:search:--top-k"], steps=steps), SOURCE)
+    assert scenario.covers == {"cli-opt:search:--top-k"}
+
+
+def test_a_serve_step_drives_the_options_it_starts_the_server_with() -> None:
+    steps = [{"kind": "serve", "port": 18000, "args": ["--host", "127.0.0.1"]}]
+    scenario = parse_scenario(
+        _raw(covers=["cli-opt:serve:--host", "cli-opt:serve:--port"], steps=steps), SOURCE
+    )
+    assert scenario.steps[0].argv == ("serve", "--port", "18000", "--host", "127.0.0.1")
+
+
+def test_a_serve_step_does_not_drive_an_option_it_was_not_started_with() -> None:
+    steps = [{"kind": "serve", "port": 18000}]
+    with pytest.raises(ScenarioError, match="no step drives it"):
+        parse_scenario(_raw(covers=["cli-opt:serve:--host"], steps=steps), SOURCE)
 
 
 def test_a_setup_takes_the_mode_of_the_scripted_chat() -> None:
@@ -254,6 +480,40 @@ def test_serve_and_http_steps_and_role_checks_parse_with_their_fields() -> None:
     )
     assert (post.status, post.timeout, post.json_checks[0].op) == (404, 9.0, JsonOp.FILLED)
     assert (get.method, get.body, get.status, get.timeout) == ("GET", None, 200, 30.0)
+
+
+def test_a_serve_step_takes_texts_for_its_log() -> None:
+    step = {"kind": "serve", "port": 18000, "expect": {"log_contains": ["running on"]}}
+    parsed = parse_scenario(_raw(steps=[CLI_STEP, step]), SOURCE).steps[1]
+    assert parsed.log_contains == ("running on",)
+
+
+def test_a_serve_step_refuses_an_unknown_expectation() -> None:
+    step = {"kind": "serve", "port": 18000, "expect": {"rc": 1}}
+    with pytest.raises(ScenarioError, match=r"steps\[1\]\.expect: unknown key 'rc'"):
+        parse_scenario(_raw(steps=[CLI_STEP, step]), SOURCE)
+
+
+def test_a_write_step_names_a_file_and_its_text() -> None:
+    step = {"kind": "write", "path": "documents/a.txt", "text": "lamp"}
+    parsed = parse_scenario(_raw(steps=[step, CLI_STEP]), SOURCE).steps[0]
+    assert (parsed.kind, parsed.path, parsed.text) == (StepKind.WRITE, "documents/a.txt", "lamp")
+
+
+@pytest.mark.parametrize(
+    ("step", "message"),
+    [
+        ({"kind": "write", "path": "../a.txt"}, "path must be a relative path inside"),
+        ({"kind": "write", "path": "/etc/a.txt"}, "path must be a relative path inside"),
+        ({"kind": "write"}, "path must be a relative path inside"),
+        ({"kind": "write", "path": "a.txt", "argv": ["x"]}, "unknown key 'argv'"),
+    ],
+)
+def test_a_write_step_refuses_a_path_outside_the_data_folder(
+    step: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ScenarioError, match=message):
+        parse_scenario(_raw(steps=[step, CLI_STEP]), SOURCE)
 
 
 def test_a_cli_step_takes_a_stderr_check() -> None:

@@ -170,6 +170,40 @@ def test_the_pty_backend_answers_a_cursor_position_query_of_the_program() -> Non
         terminal.quit()
 
 
+@pytest.mark.skipif(WINDOWS, reason="the program is a shell script")
+def test_the_pty_backend_starts_the_program_in_the_start_folder(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    printer = tmp_path / "print-cwd"
+    printer.write_text("#!/bin/sh\necho CWD=$(pwd -P)\nexec cat\n", encoding="utf-8")
+    printer.chmod(0o755)
+    terminal = PtyTerminal(printer, terminal_env(data, {}), "cwd", data)
+    try:
+        terminal.start((300, 60))
+        screen = terminal.wait_for(f"CWD={data.resolve()}", 10)
+    finally:
+        terminal.quit()
+    assert f"CWD={data.resolve()}" in screen
+
+
+@pytest.mark.skipif(WINDOWS or shutil.which("tmux") is None, reason="needs tmux and a shell")
+def test_the_terminal_of_this_machine_starts_the_program_in_the_start_folder(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    printer = tmp_path / "print-cwd"
+    printer.write_text("#!/bin/sh\necho CWD=$(pwd -P)\nexec cat\n", encoding="utf-8")
+    printer.chmod(0o755)
+    terminal = open_terminal(printer, terminal_env(data, {}), "opencwd", data)
+    try:
+        terminal.start((300, 60))
+        screen = terminal.wait_for(f"CWD={data.resolve()}", 10)
+    finally:
+        terminal.quit()
+    assert f"CWD={data.resolve()}" in screen
+
+
 def test_the_end_of_a_process_tree_runs_taskkill_with_the_tree_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -102,6 +102,7 @@ class _PosixPty:
         *,
         dimensions: tuple[int, int] = (_DEFAULT_ROWS, _DEFAULT_COLS),
         env: Mapping[str, str] | None = None,
+        cwd: str | None = None,
     ) -> _PosixPty:
         rows, cols = dimensions
         master_fd, slave_fd = pty.openpty()
@@ -116,6 +117,7 @@ class _PosixPty:
                 start_new_session=True,
                 close_fds=True,
                 env=popen_env,
+                cwd=cwd,
             )
         except BaseException:
             os.close(master_fd)
@@ -243,6 +245,7 @@ class TuiSession:
         cols: int = _DEFAULT_COLS,
         rows: int = _DEFAULT_ROWS,
         env: Mapping[str, str] | None = None,
+        cwd: Path | None = None,
     ) -> None:
         self._replies: list[str] = []
         self._screen = ConsoleScreen(cols, rows, self._replies.append)
@@ -256,6 +259,7 @@ class TuiSession:
             cmd,
             dimensions=(rows, cols),
             env=dict(env) if env is not None else None,
+            cwd=str(cwd) if cwd is not None else None,
         )
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()

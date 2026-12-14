@@ -1,0 +1,5 @@
+#!/bin/sh
+echo "hermes $*" >> client.log
+echo "LILBEE_MCP_URL=${LILBEE_MCP_URL:-unset}" >> client.log
+[ -t 0 ] && exec sleep 60
+exit 0
