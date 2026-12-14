@@ -13,11 +13,19 @@
 #   SMOKE_NO_BROWSER      1 when a browser-mode add ignores the setting and
 #                        installs no Chromium (default: 0)
 #   SMOKE_BROWSER_INDEXED  1 when the browser-mode crawl is searchable (default: 1)
+#   SMOKE_PULL           how a model pull behaves: progress (reports bytes), silent
+#                        (reports none) or dies (prints an error and exits 1; default: progress)
+#   SMOKE_PULL_DIR       file that receives the models dir the pull ran with (required for a pull)
+#   SMOKE_PULL_PID       file that receives the pull's pid (required for a pull)
+#   SMOKE_PULL_READY     file the pull creates once its output is written (required for a pull)
 
 set -euo pipefail
 
 if [ "${1:-}" = "--data-dir" ]; then
   shift 2
+fi
+if [ "${1:-}" = "--json" ]; then
+  shift
 fi
 sub="${1:-}"
 shift || true
@@ -67,6 +75,26 @@ case "${sub}" in
         fi
         ;;
     esac
+    ;;
+  model)
+    # The real pull relays only the bytes its child reports, so a percent above
+    # zero stands for a child that started. The stub records the models dir it
+    # was given and its own pid, which the tail below keeps for the whole run.
+    echo "${LILBEE_MODELS_DIR:-}" > "${SMOKE_PULL_DIR:?SMOKE_PULL_DIR is required}"
+    echo "$$" > "${SMOKE_PULL_PID:?SMOKE_PULL_PID is required}"
+    pull_event() {
+      printf '{"command": "model pull", "event": "progress", "model": "m", "percent": %s, "detail": "", "cache_hit": false}\n' "$1"
+    }
+    pull_event 0.0
+    case "${SMOKE_PULL:-progress}" in
+      progress) pull_event 12.5 ;;
+      dies) echo '{"command": "model pull", "error": "the download process stopped"}' ;;
+      silent) ;;
+    esac
+    # The sleep stub waits for this file, so the poll reads the finished output.
+    : > "${SMOKE_PULL_READY:?SMOKE_PULL_READY is required}"
+    [ "${SMOKE_PULL:-progress}" != dies ] || exit 1
+    exec tail -f /dev/null
     ;;
   ask)
     # Record what the models folder holds, so a test sees which ask ran from

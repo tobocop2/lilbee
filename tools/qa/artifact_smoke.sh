@@ -3,10 +3,12 @@
 # an installed wheel's entrypoint). Drives the user-facing surface end to end:
 # bundled extras (self-check-extras), engine inference
 # (self-check: chat + embedding), document ingest + search, a RAG ask, an ask
-# that finds the chat model by scanning the HuggingFace cache alone, and an
-# http-mode crawl, and a browser-mode crawl that proves the frozen binary loads
-# the crawler's native library and starts Chromium. Models come from a pre-populated models
-# directory (the ci-models mirror in CI); nothing here contacts HuggingFace.
+# that finds the chat model by scanning the HuggingFace cache alone, an
+# http-mode crawl, a browser-mode crawl that proves the frozen binary loads
+# the crawler's native library and starts Chromium, and a model download that
+# proves the download child starts. Models come from a pre-populated models
+# directory (the ci-models mirror in CI); only the download leg contacts
+# HuggingFace.
 #
 # Reads:
 #   LILBEE_EXE   path to the lilbee entrypoint under test (required)
@@ -14,8 +16,12 @@
 #   SKIP_CRAWL   set to 1 to skip the crawl legs (artifact lacks the crawler extra)
 #                Without it, the crawl legs also skip, with a warning, when the
 #                runner cannot resolve the crawl host name after a retried probe.
+#                The download leg skips, with a warning, when the runner cannot
+#                resolve the model hub name after a retried probe.
 #   BROWSER_TIMEOUT  seconds the browser-mode crawl may run, including the
 #                    first-use Chromium download (default: 900)
+#   DOWNLOAD_MODEL   model ref the download leg pulls (default: nomic-ai/nomic-embed-text-v1.5-GGUF)
+#   DOWNLOAD_TIMEOUT seconds the download leg waits for the first progress event (default: 300)
 
 set -euxo pipefail
 
@@ -139,11 +145,14 @@ echo "${cache_out}"
 [ -n "$(echo "${cache_out}" | tr -d '[:space:]')" ] || { echo "FAIL: ask from the cache folder returned an empty answer" >&2; exit 1; }
 case "${cache_out}" in *"Error:"*) echo "FAIL: ask from the cache folder surfaced an error" >&2; exit 1 ;; esac
 
-# The web legs need the runner to resolve the host name. One probe with a
-# retry decides: a name that never resolves skips both web legs with a
-# warning, and any failure after it resolves still fails the script.
+# Each network leg needs the runner to resolve its host name. One probe with a
+# retry decides: a name that never resolves skips that leg with a warning, and
+# any failure after it resolves still fails the script. The crawl host decides
+# the two crawl legs; the model hub decides the download leg.
 crawl_url="https://example.com"
 crawl_host="${crawl_url#*://}"
+hub_url="https://huggingface.co"
+hub_host="${hub_url#*://}"
 crawl="run"
 [ "${SKIP_CRAWL:-0}" != "1" ] || crawl="off"
 
@@ -208,7 +217,42 @@ if [ "${crawl}" = "run" ]; then
   echo "${browser_out}" | grep -qi "domain is for use in" || { echo "FAIL: browser-crawled page not searchable" >&2; exit 1; }
 fi
 
+# Leg 6: the model download child starts from the built executable.
+# A frozen executable starts the child by running itself again. The pull targets
+# an empty models dir (no cache hit), and the parent prints a progress event
+# above zero only for bytes its child reports. The leg waits for that event and
+# then stops the pull if it still runs. On a fast link the whole model has
+# arrived by then, so the stop only acts on a slow one.
+download=""
+if host_resolves "${hub_url}"; then
+  download=", model download"
+  download_dir="${work}/download"
+  mkdir -p "${download_dir}"
+  pull_out="${download_dir}/pull.jsonl"
+  pull_err="${download_dir}/pull.err"
+  PYTHONUNBUFFERED=1 LILBEE_MODELS_DIR="${download_dir}/models" \
+    "${exe}" --data-dir "${download_dir}/data" --json model pull "${DOWNLOAD_MODEL:-nomic-ai/nomic-embed-text-v1.5-GGUF}" \
+    > "${pull_out}" 2> "${pull_err}" &
+  pull_pid=$!
+  progressed=0
+  for _ in $(seq 1 "${DOWNLOAD_TIMEOUT:-300}"); do
+    if grep -Eq '"percent": (0\.[0-9]*[1-9]|[1-9])' "${pull_out}"; then
+      progressed=1
+      break
+    fi
+    kill -0 "${pull_pid}" 2> /dev/null || break
+    sleep 1
+  done
+  kill -TERM "${pull_pid}" 2> /dev/null || true
+  wait "${pull_pid}" 2> /dev/null || true
+  cat "${pull_out}" "${pull_err}"
+  [ "${progressed}" -eq 1 ] || { echo "FAIL: the model download child reported no progress" >&2; exit 1; }
+else
+  download=", download skipped: ${hub_host} did not resolve"
+  echo "::warning::artifact smoke skipped the download leg: ${hub_host} did not resolve"
+fi
+
 skipped=""
 [ "${crawl}" = "off" ] && skipped=" (extras and crawl skipped)"
 [ "${crawl}" = "skip" ] && skipped=", crawl skipped: ${crawl_host} did not resolve"
-echo "ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask${browser}${skipped}"
+echo "ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask${browser}${skipped}${download}"
