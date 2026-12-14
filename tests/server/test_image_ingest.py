@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import logging
 import threading
@@ -718,9 +719,7 @@ def _two_images() -> dict[str, Any]:
 
 @pytest.mark.usefixtures("setting_on")
 class TestTheCleanupOfAFailedBatch:
-    async def test_it_deletes_the_unindexed_file_and_keeps_the_indexed_one(
-        self, provider, failing
-    ):
+    async def test_it_deletes_the_unindexed_file_and_keeps_the_indexed_one(self, provider, failing):
         failing.index_first = True
         await _post("/v1/messages", _two_images())
         assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
@@ -761,14 +760,13 @@ class TestAStopWithARealLibrary:
         self, provider, monkeypatch, tmp_path
     ):
         from lilbee.data.store import Store
-        from tests.conftest import make_mock_services
 
         hang = _Hang()
         monkeypatch.setattr(
             "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
         )
         store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb"}))
-        services = make_mock_services(provider=provider, store=store)
+        services = dataclasses.replace(get_services(), store=store)
         set_services(services)
         async with AsyncTestClient(_app()) as client:
             resp = await client.post(
