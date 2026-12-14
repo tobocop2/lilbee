@@ -114,6 +114,11 @@ def _toasts() -> list[str]:
     return [n.message for n in posted_toasts()]
 
 
+def _picker_is_open(app: LilbeeAppHost) -> bool:
+    """Whether the engine picker is the screen and its widgets are all mounted."""
+    return isinstance(app.screen, EnginePickerModal) and subtree_mounted(app.screen)
+
+
 async def _open_picker(app: LilbeeAppHost, pilot) -> None:
     app.query_one("#model-pick-chat", ModelPickerButton).focus()
     await pilot.press("e")
@@ -964,7 +969,7 @@ async def test_a_click_on_a_role_in_the_engine_line_opens_the_picker_of_that_rol
         line = app.query_one(EngineLine)
         assert str(line.render()).index("embed") == 26
         await pilot.click(EngineLine, offset=(28, 0))
-        assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+        assert await wait_until(pilot, lambda: _picker_is_open(app))
         assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
 
 
@@ -976,8 +981,7 @@ async def test_a_click_on_a_role_opens_one_picker_for_that_role_only(role: str) 
         await pilot.pause()
         offset = str(app.query_one(EngineLine).render()).index(role) + 1
         await pilot.click(EngineLine, offset=(offset, 0))
-        assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
-        await pilot.pause()
+        assert await wait_until(pilot, lambda: _picker_is_open(app))
         assert _text(app.screen, "#engine-picker-title") == f"Engine for the {role} model"
         assert sum(isinstance(screen, EnginePickerModal) for screen in app.screen_stack) == 1
 
@@ -1318,7 +1322,7 @@ async def test_key_e_on_a_role_row_saves_the_pick_and_the_cell_follows() -> None
         await _fleet_ready(app, pilot)
         app.query_one("#dev-chat-0").focus()
         await pilot.press("e")
-        assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+        assert await wait_until(pilot, lambda: _picker_is_open(app))
         assert _text(app.screen, "#engine-picker-title") == "Engine for the chat model"
         await pilot.press("down", "down", "enter")
         assert await wait_until(pilot, lambda: _stored() == {GGUF_REF: "openvino"})
@@ -1333,7 +1337,7 @@ async def test_key_e_on_the_embed_row_saves_the_pick_for_the_embed_model() -> No
         await _fleet_ready(app, pilot)
         app.query_one("#dev-embed-0").focus()
         await pilot.press("e")
-        assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+        assert await wait_until(pilot, lambda: _picker_is_open(app))
         assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
         await pilot.press("down", "down", "enter")
         assert await wait_until(pilot, lambda: _stored() == {EMBED_REF: "openvino"})
@@ -1382,7 +1386,7 @@ async def test_key_e_opens_the_picker_of_the_focused_role_row() -> None:
         await _fleet_ready(app, pilot)
         app.query_one("#dev-embed-0").focus()
         await pilot.press("e")
-        assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+        assert await wait_until(pilot, lambda: _picker_is_open(app))
         assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
 
 
@@ -1429,7 +1433,7 @@ async def test_a_press_on_the_engine_cell_opens_the_picker_of_its_role() -> None
     async with app.run_test(size=(120, 40)) as pilot:
         await _fleet_ready(app, pilot)
         app.query_one("#eng-embed", FleetPill).press()
-        assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+        assert await wait_until(pilot, lambda: _picker_is_open(app))
         assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
         assert sum(isinstance(screen, EnginePickerModal) for screen in app.screen_stack) == 1
 
