@@ -14,7 +14,7 @@ from lilbee.app.services import services_scope
 from lilbee.core.config import cfg
 from lilbee.data.ingest.discovery import wiki_page_paths
 from lilbee.data.store import SourceType, Store
-from lilbee.retrieval.query.formatting import SourceRef, source_ref_link
+from lilbee.retrieval.query.formatting import SourceRef, source_ref_line, source_ref_link
 from lilbee.server.handlers.documents import _get_source_content_sync
 from tests.test_source_writes import _batch, _replace
 
@@ -136,6 +136,7 @@ class TestKeysThatClimbOutOfTheWikiFolder:
     def secret(self, store: Store, isolated_env: Path) -> Path:
         path = isolated_env / "secret.txt"
         path.write_text("secret\n", encoding="utf-8")
+        (isolated_env / "documents" / "secret.txt").write_text("secret\n", encoding="utf-8")
         _replace(store, self.KEY, SourceType.WIKI)
         return path
 
@@ -149,14 +150,31 @@ class TestKeysThatClimbOutOfTheWikiFolder:
         assert source_ref_link(_ref(self.KEY)) == self.KEY
 
     def test_the_route_does_not_serve_the_file(self, secret: Path):
-        with pytest.raises(FileNotFoundError, match=r"secret\.txt"):
+        with pytest.raises(ValueError, match=r"escapes its root: wiki/\.\./secret\.txt"):
             _get_source_content_sync(self.KEY, False)
 
-    def test_a_wiki_row_outside_the_wiki_folder_is_looked_up_as_a_document(
+    def test_a_wiki_row_outside_the_wiki_folder_is_read_as_a_document(
         self, store: Store, isolated_env: Path
     ):
         # The wiki folder prefix is the only key shape that reads the store.
-        (isolated_env / "elsewhere").mkdir()
-        (isolated_env / "elsewhere" / "page.md").write_text("# Page\n", encoding="utf-8")
+        write_source(isolated_env, "elsewhere/page.md", "the document")
         _replace(store, "elsewhere/page.md", SourceType.WIKI)
-        assert resolve_vault_path("elsewhere/page.md") is None
+        assert resolve_vault_path("elsewhere/page.md") == "documents/elsewhere/page.md"
+        assert _get_source_content_sync("elsewhere/page.md", False).markdown == "the document"
+
+
+class TestUrlsGivenToTheSourcesLine:
+    """A urls map that the caller resolved wins over the per-source lookup."""
+
+    def test_a_given_url_is_the_link_of_a_source_with_no_file(self, store: Store):
+        urls = {"a.md": "file:///given/a.md"}
+        assert source_ref_link(_ref("a.md"), urls) == "[a.md](file:///given/a.md)"
+        assert source_ref_line(_ref("a.md"), urls) == "[a.md](file:///given/a.md)"
+
+    def test_a_given_none_leaves_a_source_with_a_file_unlinked(
+        self, store: Store, isolated_env: Path
+    ):
+        write_source(isolated_env, "a.md", "doc")
+        urls: dict[str, str | None] = {"a.md": None}
+        assert source_ref_link(_ref("a.md"), urls) == "a.md"
+        assert source_ref_line(_ref("a.md"), urls) == "a.md"

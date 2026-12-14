@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from lilbee.app.cited_source import cited_wiki_page
+from lilbee.app.cited_source import cited_wiki_lookup
 from lilbee.core.config import active_config
 
 if TYPE_CHECKING:
@@ -34,9 +34,10 @@ def resolve_vault_path(source_filename: str) -> str | None:
     config = active_config()
     if config.vault_base is None:
         return None
-    page = cited_wiki_page(source_filename)
-    if page is not None:
-        return _vault_relative(page, config.vault_base)
+    wiki = cited_wiki_lookup(source_filename)
+    if source_filename in wiki:
+        page = wiki[source_filename]
+        return None if page is None else _vault_relative(page, config.vault_base)
     from lilbee.data.ingest.discovery import resolve_source_path
 
     try:
