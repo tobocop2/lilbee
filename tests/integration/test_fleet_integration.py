@@ -22,6 +22,7 @@ from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.swap_manager import _pick_free_ports
 from lilbee.providers.roles import WorkerRole
+from tests.conformance.stop_procs import stop_all
 
 _STUB = Path(__file__).parent / "_llama_server_stub.py"
 
@@ -44,8 +45,7 @@ def stub_client() -> Iterator[LlamaServerClient]:
             raise RuntimeError("stub server did not become ready")
         yield LlamaServerClient(base, "chat", profile=LLAMA.request_profile(WorkerRole.CHAT))
     finally:
-        proc.terminate()
-        proc.wait(timeout=10.0)
+        stop_all([proc], 10.0)
 
 
 def test_client_chat_plain_stream_and_tools(stub_client: LlamaServerClient) -> None:
