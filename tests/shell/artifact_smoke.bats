@@ -434,3 +434,50 @@ probes_of() {  # host
   [ "$status" -eq 0 ]
   [[ "$(cat "${CALLS}")" == *"model pull"* ]]
 }
+
+@test "the pull asks for JSON events" {
+  run smoke
+  [ "$status" -eq 0 ]
+  grep -qx 'pull-json=1' "${CALLS}"
+}
+
+@test "a pull that dies stops the poll at once instead of waiting out the timeout" {
+  SMOKE_PULL=dies DOWNLOAD_TIMEOUT=30 run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: the model download child reported no progress"* ]]
+  [ "$(grep -cx 1 "${SLEEPS}")" -le 3 ]
+}
+
+@test "the work folder is gone after a pass" {
+  mkdir -p "${FIXTURE}/tmp"
+  TMPDIR="${FIXTURE}/tmp" run smoke
+  [ "$status" -eq 0 ]
+  [ -z "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
+@test "a delete that fails keeps the exit code of a pass" {
+  mkdir -p "${FIXTURE}/tmp"
+  printf '#!/bin/sh\nexit 1\n' > "${FIXTURE}/bin/rm"
+  chmod +x "${FIXTURE}/bin/rm"
+  TMPDIR="${FIXTURE}/tmp" run smoke
+  [ "$status" -eq 0 ]
+  [ -n "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
+@test "a delete that fails keeps the exit code of a failed leg" {
+  mkdir -p "${FIXTURE}/tmp"
+  printf '#!/bin/sh\nexit 1\n' > "${FIXTURE}/bin/rm"
+  chmod +x "${FIXTURE}/bin/rm"
+  TMPDIR="${FIXTURE}/tmp" SMOKE_FAIL_LEG=ask run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: ask exited 3"* ]]
+  [ -n "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
+@test "the work folder is gone after a failed leg" {
+  mkdir -p "${FIXTURE}/tmp"
+  TMPDIR="${FIXTURE}/tmp" SMOKE_FAIL_LEG=ask run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: ask exited 3"* ]]
+  [ -z "$(ls -A "${FIXTURE}/tmp")" ]
+}
