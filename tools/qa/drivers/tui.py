@@ -243,6 +243,7 @@ class TuiSession:
         cols: int = _DEFAULT_COLS,
         rows: int = _DEFAULT_ROWS,
         env: Mapping[str, str] | None = None,
+        cwd: Path | None = None,
     ) -> None:
         self._replies: list[str] = []
         self._screen = ConsoleScreen(cols, rows, self._replies.append)
@@ -256,8 +257,9 @@ class TuiSession:
             cmd,
             dimensions=(rows, cols),
             env=dict(env) if env is not None else None,
+            cwd=str(cwd) if cwd is not None else None,
         )
-        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader =threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
     def _write(self, text: str) -> None:

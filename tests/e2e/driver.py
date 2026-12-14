@@ -281,13 +281,14 @@ class Server:
         self._process: subprocess.Popen[bytes] | None = None
         self.port = 0
 
-    def start(self, port: int, timeout: float) -> None:
-        """Start the server and wait until its port accepts a connection."""
+    def start(self, port: int, timeout: float, args: tuple[str, ...] = ()) -> None:
+        """Start the server with the given options and wait until its port accepts a connection."""
         self.port = port
         with self._log.open("wb") as sink:
             self._process = subprocess.Popen(
-                [str(self._install.executable), "serve", "--port", str(port)],
+                [str(self._install.executable), "serve", "--port", str(port), *args],
                 env=self._env,
+                cwd=self._data,
                 stdin=subprocess.DEVNULL,
                 stdout=sink,
                 stderr=subprocess.STDOUT,
@@ -504,6 +505,7 @@ class Run:
             install.executable,
             terminal_env(self.data, env),
             scenario_folder_name(scenario),
+            self.data,
         )
         self.server = Server(install, self.data, env, self.evidence / "serve.log")
         self.tui_started = False
@@ -554,9 +556,9 @@ class Run:
 
     def serve_step(self, index: int, step: Step) -> None:
         """Start the server of this run and wait for its port."""
-        self.write(index, "cmd", f"{self.install.executable} serve --port {step.port}")
+        self.write(index, "cmd", f"{self.install.executable} {' '.join(step.argv)}")
         try:
-            self.server.start(step.port, step.timeout)
+            self.server.start(step.port, step.timeout, step.argv[3:])
         except StepFailure as exc:
             raise self.fail(index, [str(exc)]) from exc
 
