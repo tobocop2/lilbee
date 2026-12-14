@@ -439,7 +439,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 1
 
     def test_keeps_excerpts_that_differ_only_in_whitespace(self):
@@ -469,7 +469,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 1
 
     def test_drops_unmatched_excerpts(self):
@@ -490,7 +490,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 0
 
     @pytest.mark.parametrize("claim_type", ["fact", "inference"])
@@ -498,13 +498,13 @@ class TestVerifyCitations:
         """The gate has to be able to fail: an unquoted footnote verifies nothing."""
         chunks = [_make_chunk("text")]
         recs = [make_citation(excerpt="", claim_type=claim_type)]
-        assert verify_citations(recs, chunks, "test", cfg) == []
+        assert verify_citations(recs, chunks, "test") == []
 
     def test_drops_excerpt_stitched_across_two_chunks(self):
         """Joining the chunk pool into one string would match a quote no source carries."""
         chunks = [_make_chunk("chunk one end"), _make_chunk("start chunk two", chunk_index=1)]
         recs = [make_citation(excerpt="chunk one end start chunk two")]
-        assert verify_citations(recs, chunks, "test", cfg) == []
+        assert verify_citations(recs, chunks, "test") == []
 
     @pytest.mark.parametrize(("source_filename", "kept"), [("a.md", 1), ("b.md", 0)])
     def test_verifies_against_the_source_the_record_names(self, source_filename: str, kept: int):
@@ -515,10 +515,10 @@ class TestVerifyCitations:
             _make_chunk("Chevrolet built the Bel Air.", source="b.md"),
         ]
         recs = [make_citation(source_filename=source_filename, excerpt="Ford built the Model T.")]
-        assert len(verify_citations(recs, chunks, "test", cfg)) == kept
+        assert len(verify_citations(recs, chunks, "test")) == kept
 
     def test_skips_wiki_sourced_citations(self):
-        chunks = [_make_chunk("text")]
+        chunks = [_make_chunk("text", "wiki/summaries/page.md", chunk_type="wiki")]
         recs: list[CitationRecord] = [
             {
                 "wiki_source": "",
@@ -535,7 +535,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 0
 
 
@@ -569,7 +569,14 @@ class TestDroppedCitationMarkers:
         return generate_page(
             label="Brakes",
             prompt="p",
-            chunks=[_make_chunk("Disc brakes use friction pads.", "a.txt")],
+            chunks=[
+                _make_chunk("Disc brakes use friction pads.", "a.txt"),
+                _make_chunk(
+                    "Brakes were invented in 1902.",
+                    f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/other.md",
+                    chunk_type="wiki",
+                ),
+            ],
             citation_resolver=resolver,
             page_type=WikiSubdir.CONCEPTS,
             slug="brakes",
