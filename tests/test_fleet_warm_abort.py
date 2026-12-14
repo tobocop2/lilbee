@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 import threading
 from collections.abc import Callable, Iterator
 
@@ -210,6 +211,17 @@ def test_a_warm_that_the_engine_refuses_raises_the_engine_error() -> None:
 
     with pytest.raises(ProviderError, match="no such model"):
         client.warm_embed("warm")
+
+
+def test_a_cross_encoder_without_a_tokenize_route_cannot_warm() -> None:
+    profile = dataclasses.replace(
+        LLAMA.request_profile(WorkerRole.RERANK), rerank_path=None, tokenize_path=None
+    )
+    client = LlamaServerClient("http://gpu0", "rerank-m", rerank_pair=_PAIR, profile=profile)
+
+    no_route = re.escape("This inference engine has no tokenize route.")
+    with pytest.raises(NotImplementedError, match=no_route):
+        client.warm_rerank("warm", "warm")
 
 
 def test_a_cross_encoder_without_its_special_tokens_cannot_warm() -> None:
