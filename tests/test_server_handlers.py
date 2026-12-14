@@ -1796,6 +1796,12 @@ class TestReasoningCapInTheStream:
         )
         assert calls[1] == nudged_request(_CAP_REQ)
 
+    async def test_the_rag_first_stream_sends_the_request_as_given(self, monkeypatch):
+        _, calls = await self._events(
+            monkeypatch, [_part_stream(("text", ["ans"]))], cap=0, show=False
+        )
+        assert calls == [_CAP_REQ]
+
     async def test_a_rag_stream_with_no_reasoning_and_no_answer_yields_nothing(self, monkeypatch):
         out, _ = await self._events(monkeypatch, [_part_stream()], cap=0, show=False)
         assert out == []
@@ -1849,6 +1855,15 @@ class TestReasoningCapInTheStream:
     async def test_the_stream_driver_drops_an_empty_text_delta(self):
         tokens, _ = await self._driven(_part_stream(("text", ["", "x"])), 0)
         assert tokens == [StreamToken("x", is_reasoning=False)]
+
+    async def test_the_stream_driver_marks_shown_thinking_as_reasoning(self):
+        tokens, _ = await self._driven(
+            _part_stream(("thinking", ["ab"]), ("text", ["x"])), 0, show=True
+        )
+        assert tokens == [
+            StreamToken("ab", is_reasoning=True),
+            StreamToken("x", is_reasoning=False),
+        ]
 
     async def test_the_stream_driver_marks_answer_text_as_not_reasoning(self):
         tokens, _ = await self._driven(_part_stream(("text", ["x"])), 0)
