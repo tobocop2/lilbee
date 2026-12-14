@@ -914,5 +914,3 @@ def test_a_serve_step_passes_its_options_to_the_server(tmp_path: Path) -> None:
         "--host",
         "127.0.0.1",
     ]
-
-
