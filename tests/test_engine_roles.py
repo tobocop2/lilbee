@@ -64,6 +64,16 @@ GGUF_ENGINE = _GgufEngine()
 MLX_ENGINE = _MlxEngine()
 
 
+class _EmbedGgufEngine(BundledFakeAdapter):
+    name = "ik_llama.cpp"
+    formats = frozenset({"gguf"})
+    architectures = frozenset({"embed_gguf_arch"})
+    served_roles = frozenset(WorkerRole)
+
+
+EMBED_GGUF_ENGINE = _EmbedGgufEngine()
+
+
 @pytest.fixture(autouse=True)
 def two_engines(monkeypatch: pytest.MonkeyPatch) -> None:
     """Install a gguf engine and an mlx engine on a host that prefers mlx for mlx models."""
@@ -340,9 +350,10 @@ async def test_the_models_handler_pull_of_an_embedding_model_reports_the_gguf_en
 
 
 @pytest.mark.asyncio
-async def test_the_catalog_install_of_an_embedding_model_resolves_a_file_with_the_gguf_engine(
+async def test_the_catalog_install_of_an_embedding_model_reads_the_engine_of_the_embed_role(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The install resolves the file with the embed role's engine, not the default one."""
     from textual.app import ComposeResult
     from textual.widgets import Static
 
@@ -355,10 +366,23 @@ async def test_the_catalog_install_of_an_embedding_model_resolves_a_file_with_th
         def compose(self) -> ComposeResult:
             yield Static("host")
 
+    # The embed role runs a second gguf engine, so its engine differs from the default
+    # one a screen that ignores the role falls back to.
+    monkeypatch.setitem(choice.ADAPTERS, EngineName.IK_LLAMA, EMBED_GGUF_ENGINE)  # type: ignore[arg-type]
+    row = _row(ModelTask.EMBEDDING)
+    embed_config = _config(WorkerRole.CHAT)
+    embed_config.embedding_model = row.pull_ref
+    embed_config.engine_choices = json.dumps({row.pull_ref: "ik_llama.cpp"})
+    embed_book = EngineBook(embed_config)
+    assert _tag(embed_book.for_role(WorkerRole.CHAT).adapter) == "mlx"
+    assert embed_book.for_role(WorkerRole.EMBED).adapter is EMBED_GGUF_ENGINE
+    assert embed_book.for_ref(row.pull_ref) is EMBED_GGUF_ENGINE
+    assert EngineBook(cfg).for_ref(row.pull_ref) is GGUF_ENGINE
+
     seen: list[str] = []
 
     def _plan(entry: CatalogModel, _models_dir: Path, engine: Any, _token: object) -> PullPlan:
-        seen.append(_tag(engine))
+        seen.append(engine.name)
         return PullPlan(entry.hf_repo)
 
     monkeypatch.setattr("lilbee.cli.tui.screens.catalog.plan_pull", _plan)
@@ -371,13 +395,11 @@ async def test_the_catalog_install_of_an_embedding_model_resolves_a_file_with_th
         monkeypatch.setattr(screen, "notify", lambda message, **_kw: None)
         # The mount-time grid refresh can still run after this patch and reads the other
         # services, so the stand-in keeps every service and swaps only the engines.
-        services = dataclasses.replace(
-            services_mod.get_services(), engines=EngineBook(_config(WorkerRole.CHAT))
-        )
+        services = dataclasses.replace(services_mod.get_services(), engines=embed_book)
         monkeypatch.setattr("lilbee.cli.tui.screens.catalog.get_services", lambda: services)
-        screen._install_model(_row(ModelTask.EMBEDDING))
+        screen._install_model(row)
         await wait_for_pull_check(screen.app)
-    assert seen == ["gguf"]
+    assert seen == ["ik_llama.cpp"]
 
 
 @pytest.fixture
