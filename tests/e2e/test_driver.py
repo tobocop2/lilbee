@@ -44,6 +44,7 @@ from tests.e2e.driver import (
     this_host,
     tui_env,
 )
+from tests.e2e.engine_matrix import HostKind
 from tests.e2e.fake_install import fake_install
 from tests.e2e.scenarios import (
     CORPUS_DIR,
@@ -70,7 +71,7 @@ def _recipe_cell() -> Scenario:
     return next(
         s
         for s in load_scenarios()
-        if s.recipe and (s.host == "windows-nvidia") == runs_windows_cells()
+        if s.recipe and (s.host == HostKind.WINDOWS_NVIDIA) == runs_windows_cells()
     )
 
 
@@ -255,7 +256,7 @@ def test_the_source_install_points_next_to_the_interpreter() -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="a Windows machine runs these cells")
 def test_a_cell_for_a_windows_host_is_refused_on_another_machine(tmp_path: Path) -> None:
     install = Install(Target.SOURCE, Path(sys.executable))
-    windows = next(s for s in load_scenarios() if s.host == "windows-nvidia")
+    windows = next(s for s in load_scenarios() if s.host == HostKind.WINDOWS_NVIDIA)
     with pytest.raises(NotSupportedYet, match="windows-nvidia cells run on a Windows host"):
         run_scenario(windows, install, tmp_path)
 

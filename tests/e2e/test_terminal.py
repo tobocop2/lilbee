@@ -10,7 +10,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import pyte
 import pytest
 from tools.qa.drivers import tui
 
@@ -141,7 +140,7 @@ def test_a_screen_model_error_fails_the_wait_and_is_logged(
 
 def test_the_console_screen_ignores_the_private_margins_and_keeps_the_plain_ones() -> None:
     screen = tui.ConsoleScreen(80, 24, lambda text: None)
-    stream = pyte.Stream(screen)
+    stream = tui.pyte.Stream(screen)
     stream.feed("\x1b[2;4r")
     assert screen.margins is not None
     assert (screen.margins.top, screen.margins.bottom) == (1, 3)
@@ -200,11 +199,24 @@ def test_a_wait_names_the_screen_when_the_text_never_shows(make_terminal: Any) -
         terminal.wait_for("absent", 1)
 
 
-def test_quit_ends_the_program_and_can_run_twice(make_terminal: Any) -> None:
+def test_quit_can_run_twice(make_terminal: Any) -> None:
     terminal = make_terminal()
     _start(terminal)
     terminal.quit()
     terminal.quit()
+
+
+def test_quit_ends_the_program_of_the_pty_backend() -> None:
+    terminal = PtyTerminal(Path(sys.executable), terminal_env(Path("data"), {}), "contract")
+    _start(terminal)
+    session = terminal.session
+    assert session.is_alive() is True
+    terminal.quit()
+    assert session.is_alive() is False
+
+
+def test_the_backend_values_are_what_cell_json_records() -> None:
+    assert [kind.value for kind in TerminalKind] == ["tmux", "pty"]
 
 
 def test_the_key_table_holds_the_bytes_of_each_key_name() -> None:

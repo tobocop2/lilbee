@@ -134,7 +134,10 @@ class _PosixPty:
         return os.write(self._master_fd, data)
 
     def read(self, size: int) -> bytes:
-        return os.read(self._master_fd, size)
+        data = os.read(self._master_fd, size)
+        if not data:
+            raise EOFError("the program closed the terminal")
+        return data
 
     def isalive(self) -> bool:
         return self._proc.poll() is None
@@ -184,7 +187,21 @@ def _is_pid_alive(pid: int) -> bool:
     return True
 
 
-def _safe_isalive_winpty(proc: PtyProcess) -> bool:
+def _reap(pid: int) -> bool:
+    """Wait up to the grace time for the child to end; True once it is reaped."""
+    deadline = time.monotonic() + _TERM_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            wpid, _ = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return True
+        if wpid == pid:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _proc_isalive(proc: PtyProcess) -> bool:
     """Wrap ``proc.isalive()`` with the OSError/ValueError swallow that
     pywinpty occasionally raises mid-teardown (the underlying ConPTY
     socket can be closed before isalive's poll lands)."""
@@ -205,7 +222,8 @@ class TuiSession:
         rows: int = _DEFAULT_ROWS,
         env: Mapping[str, str] | None = None,
     ) -> None:
-        self._screen = ConsoleScreen(cols, rows, self._write)
+        self._replies: list[str] = []
+        self._screen = ConsoleScreen(cols, rows, self._replies.append)
         self._stream = pyte.ByteStream()
         self._stream.attach(self._screen)
         self._lock = threading.Lock()
@@ -238,14 +256,26 @@ class TuiSession:
             except (EOFError, OSError):
                 return
             if not chunk:
-                return
+                # An empty read is not the end of the file: the pty raises EOFError at the end.
+                if not _proc_isalive(self._proc):
+                    return
+                continue
             payload = chunk if isinstance(chunk, bytes) else chunk.encode("utf-8", "replace")
             try:
                 with self._lock:
                     self._stream.feed(payload)
+                    replies = list(self._replies)
+                    self._replies.clear()
             except Exception as error:  # the screen model rejected the output; the run must fail
                 LOG.exception("the screen model failed on the program output")
                 self._failure = error
+                return
+            try:
+                # The replies go out after the lock is free: a program that does not read its
+                # input must not keep text() from returning.
+                for reply in replies:
+                    self._write(reply)
+            except OSError:
                 return
 
     def _check(self) -> None:
@@ -299,7 +329,7 @@ class TuiSession:
     def is_alive(self) -> bool:
         """Non-blocking liveness check."""
         if sys.platform == "win32":
-            return _safe_isalive_winpty(self._proc)
+            return _proc_isalive(self._proc)
         return _is_pid_alive(self._proc.pid)
 
     def close(self) -> None:
@@ -311,24 +341,18 @@ class TuiSession:
             if self.is_alive():
                 end_process_tree(self._proc.pid)
             with contextlib.suppress(Exception):
-                self._proc.terminate(force=True)
+                # close() also closes the two sockets of the process object; terminate() does not.
+                self._proc.close(force=True)
             self._reader.join(_JOIN_TIMEOUT_SECONDS)
             return
         pid = self._proc.pid
+        # The program leads its own session, so its process group holds every process on the pty.
         with contextlib.suppress(ProcessLookupError, OSError):
-            os.kill(pid, signal.SIGTERM)
-        deadline = time.monotonic() + _TERM_GRACE_SECONDS
-        while time.monotonic() < deadline:
-            try:
-                wpid, _ = os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if wpid == pid:
-                break
-            time.sleep(0.1)
-        else:
-            with contextlib.suppress(ProcessLookupError, OSError):
-                os.kill(pid, signal.SIGKILL)
+            os.killpg(pid, signal.SIGTERM)
+        reaped = _reap(pid)
+        with contextlib.suppress(ProcessLookupError, OSError):
+            os.killpg(pid, signal.SIGKILL)
+        if not reaped:
             with contextlib.suppress(ChildProcessError, OSError):
                 os.waitpid(pid, 0)
         # The reader ends when the program ends; the master closes after it, never under it.
