@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import select
 import signal
 import struct
 import subprocess
@@ -46,6 +47,7 @@ _READ_CHUNK_BYTES = 65536
 _DEFAULT_POLL_INTERVAL = 0.2
 _TERM_GRACE_SECONDS = 1.0
 _JOIN_TIMEOUT_SECONDS = 5.0
+_READ_POLL_SECONDS = 0.05
 
 LOG = logging.getLogger(__name__)
 
@@ -120,6 +122,8 @@ class _PosixPty:
             os.close(slave_fd)
             raise
         os.close(slave_fd)
+        # A program that never reads its input must not block a reply write of the reader.
+        os.set_blocking(master_fd, False)
         return cls(master_fd, proc)
 
     @property
@@ -132,6 +136,11 @@ class _PosixPty:
 
     def write(self, data: bytes) -> int:
         return os.write(self._master_fd, data)
+
+    def wait_readable(self, timeout: float) -> bool:
+        """Return True when the master has output or the end of the file to read."""
+        ready, _, _ = select.select([self._master_fd], [], [], timeout)
+        return bool(ready)
 
     def read(self, size: int) -> bytes:
         data = os.read(self._master_fd, size)
@@ -201,6 +210,19 @@ def _reap(pid: int) -> bool:
     return False
 
 
+def _end_group(pid: int) -> None:
+    """Send SIGTERM to the program group, wait the grace time, then SIGKILL and reap."""
+    # The program leads its own session, so its process group holds every process on the pty.
+    with contextlib.suppress(ProcessLookupError, OSError):
+        os.killpg(pid, signal.SIGTERM)
+    reaped = _reap(pid)
+    with contextlib.suppress(ProcessLookupError, OSError):
+        os.killpg(pid, signal.SIGKILL)
+    if not reaped:
+        with contextlib.suppress(ChildProcessError, OSError):
+            os.waitpid(pid, 0)
+
+
 def _proc_isalive(proc: PtyProcess) -> bool:
     """Wrap ``proc.isalive()`` with the OSError/ValueError swallow that
     pywinpty occasionally raises mid-teardown (the underlying ConPTY
@@ -229,6 +251,7 @@ class TuiSession:
         self._lock = threading.Lock()
         self._failure: Exception | None = None
         self._closed = False
+        self._stop = threading.Event()
         self._proc = PtyProcess.spawn(
             cmd,
             dimensions=(rows, cols),
@@ -248,11 +271,23 @@ class TuiSession:
         """Write keys to the PTY input. Use '\\r' to submit a line."""
         self._write(keys)
 
+    def _nothing_to_read(self) -> bool:
+        """Wait one poll on a POSIX master; True when it holds no output."""
+        proc = self._proc
+        return isinstance(proc, _PosixPty) and not proc.wait_readable(_READ_POLL_SECONDS)
+
     def _read(self) -> None:
         """Feed the program output to the screen until the program ends or the model fails."""
         while True:
+            if self._nothing_to_read():
+                # Nothing is left to read: stop if close() asked, else wait again.
+                if self._stop.is_set():
+                    return
+                continue
             try:
                 chunk = self._proc.read(_READ_CHUNK_BYTES)
+            except BlockingIOError:
+                continue
             except (EOFError, OSError):
                 return
             if not chunk:
@@ -270,13 +305,11 @@ class TuiSession:
                 LOG.exception("the screen model failed on the program output")
                 self._failure = error
                 return
-            try:
-                # The replies go out after the lock is free: a program that does not read its
-                # input must not keep text() from returning.
-                for reply in replies:
+            for reply in replies:
+                # The replies go out after the lock is free. A program that left the terminal
+                # or does not read its input cannot take one: the reply is dropped.
+                with contextlib.suppress(OSError):
                     self._write(reply)
-            except OSError:
-                return
 
     def _check(self) -> None:
         if self._failure is not None:
@@ -345,17 +378,9 @@ class TuiSession:
                 self._proc.close(force=True)
             self._reader.join(_JOIN_TIMEOUT_SECONDS)
             return
-        pid = self._proc.pid
-        # The program leads its own session, so its process group holds every process on the pty.
-        with contextlib.suppress(ProcessLookupError, OSError):
-            os.killpg(pid, signal.SIGTERM)
-        reaped = _reap(pid)
-        with contextlib.suppress(ProcessLookupError, OSError):
-            os.killpg(pid, signal.SIGKILL)
-        if not reaped:
-            with contextlib.suppress(ChildProcessError, OSError):
-                os.waitpid(pid, 0)
-        # The reader ends when the program ends; the master closes after it, never under it.
+        _end_group(self._proc.pid)
+        # The reader returns once the master has nothing left; the master closes after it.
+        self._stop.set()
         self._reader.join(_JOIN_TIMEOUT_SECONDS)
         if not self._reader.is_alive() and isinstance(self._proc, _PosixPty):
             self._proc.close_master()
