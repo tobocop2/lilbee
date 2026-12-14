@@ -681,3 +681,113 @@ class TestTheFileFollowsTheIndex:
             await _wait_for(lambda: not services.background_tasks)
         assert sync.calls == 1
         assert list(sync.index) == [_name(PNG_BYTES, "png")]
+
+
+class _FailsAfterWriting:
+    """An upload that writes its files, then fails; the flags set what the library holds by then."""
+
+    def __init__(self) -> None:
+        self.index_first = False
+        self.drop_first = False
+        self.swap_services: Callable[[], None] | None = None
+        self.loop_thread = 0
+
+    async def stream(self, files: list[tuple[str, bytes]]) -> AsyncGenerator[str, None]:
+        self.loop_thread = threading.get_ident()
+        _write(files)
+        if self.index_first:
+            _index(*files[0])
+        if self.drop_first:
+            (cfg.documents_dir / files[0][0]).unlink()
+        if self.swap_services is not None:
+            self.swap_services()
+        raise RuntimeError("upload failed")
+        yield "event"
+
+
+@pytest.fixture
+def failing(monkeypatch) -> _FailsAfterWriting:
+    seen = _FailsAfterWriting()
+    monkeypatch.setattr("lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", seen.stream)
+    return seen
+
+
+def _two_images() -> dict[str, Any]:
+    return _messages_body(_anthropic_image(PNG_BYTES), _anthropic_image(OTHER_BYTES))
+
+
+@pytest.mark.usefixtures("setting_on")
+class TestTheCleanupOfAFailedBatch:
+    async def test_it_deletes_the_unindexed_file_and_keeps_the_indexed_one(
+        self, provider, failing
+    ):
+        failing.index_first = True
+        await _post("/v1/messages", _two_images())
+        assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
+
+    async def test_it_asks_the_store_the_ingest_began_with_even_after_a_swap(
+        self, provider, failing
+    ):
+        from tests.conftest import make_mock_services
+
+        began_with = get_services()
+        failing.index_first = True
+        failing.swap_services = lambda: set_services(make_mock_services(provider=provider))
+        await _post("/v1/messages", _two_images())
+        await _wait_for(lambda: not began_with.background_tasks)
+        assert _agent_files() == [_name(PNG_BYTES, "png").split("/")[1]]
+
+    async def test_a_file_already_gone_does_not_stop_the_other_deletes(self, provider, failing):
+        failing.drop_first = True
+        await _post("/v1/messages", _two_images())
+        assert _agent_files() == []
+
+    async def test_it_reads_the_store_off_the_event_loop(self, provider, failing):
+        threads: list[int] = []
+
+        def sources() -> list[dict[str, str]]:
+            threads.append(threading.get_ident())
+            return []
+
+        get_services().store.get_sources.side_effect = sources
+        await _post("/v1/messages", _two_images())
+        assert len(threads) == 2
+        assert failing.loop_thread not in threads
+
+
+@pytest.mark.usefixtures("setting_on")
+class TestAStopWithARealLibrary:
+    async def test_the_library_stays_closed_and_the_file_goes(
+        self, provider, monkeypatch, tmp_path
+    ):
+        from lilbee.data.store import Store
+        from tests.conftest import make_mock_services
+
+        hang = _Hang()
+        monkeypatch.setattr(
+            "lilbee.server.chat_dispatch.image_ingest.add_uploads_stream", hang.stream
+        )
+        store = Store(cfg.model_copy(update={"lancedb_dir": tmp_path / "lancedb"}))
+        services = make_mock_services(provider=provider, store=store)
+        set_services(services)
+        async with AsyncTestClient(_app()) as client:
+            resp = await client.post(
+                "/v1/messages", json=_messages_body(_anthropic_image(PNG_BYTES)), headers=_headers()
+            )
+            assert resp.status_code == 200
+            await _wait_for(lambda: hang.started == 1)
+            assert store.is_open
+            reset_services()
+            await _wait_for(lambda: not services.background_tasks)
+        assert hang.cancelled == 1
+        assert _agent_files() == []
+        assert store.is_open is False
+
+
+class TestTheSettingIsWritable:
+    def test_a_settings_write_turns_the_ingest_on(self, monkeypatch):
+        from lilbee.app.settings import apply_settings_update
+
+        monkeypatch.setattr(cfg, "ingest_chat_images", False)
+        apply_settings_update({"ingest_chat_images": True})
+        assert cfg.ingest_chat_images is True
