@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 
-from lilbee.core.results import DocumentResult
-from lilbee.core.results import group as _group
 from lilbee.data.store import SearchChunk
+from lilbee.server.results import DocumentResult
+from lilbee.server.results import group as _group
 
 
 def group(chunks: list[SearchChunk]) -> list[DocumentResult]:
