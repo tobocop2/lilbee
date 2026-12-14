@@ -1173,6 +1173,26 @@ class TestTableExtractionSetting:
         assert "table_extraction" in REINDEX_FIELDS
 
 
+class TestFigureCaptionsSetting:
+    """The figure-captions flag is writable, off by default, grouped with ingest, reindex-marked."""
+
+    def test_figure_captions_in_settings_map(self):
+        from lilbee.app.settings_map import SETTINGS_MAP
+
+        defn = SETTINGS_MAP["figure_captions"]
+        assert defn.writable is True
+        assert defn.nullable is False
+        assert defn.type is bool
+        assert defn.group == "Ingest"
+        assert builtin_value("figure_captions") is False
+
+    def test_figure_captions_requires_reindex(self):
+        from lilbee.config_meta import REINDEX_FIELDS, WRITABLE_CONFIG_FIELDS
+
+        assert "figure_captions" in WRITABLE_CONFIG_FIELDS
+        assert "figure_captions" in REINDEX_FIELDS
+
+
 class TestLayoutDetectionSetting:
     """The layout-detection flag is writable, grouped with ingest, and reindex-marked."""
 

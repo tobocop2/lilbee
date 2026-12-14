@@ -58,6 +58,7 @@ from .chunk import (
     fit_token_budget,
     token_budget,
 )
+from .figures import Figure, caption_figures, pick_figures
 from .trace import ExtractionTrace, trace_extraction, trace_log
 from .xberg import failed_ocr_pages
 
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
     from xberg import (
         ExtractedDocument,
         ExtractionConfig,
+        ImageExtractionConfig,
         LayoutDetectionConfig,
         OcrConfig,
         OcrStrategy,
@@ -370,6 +372,21 @@ def _pdf_options() -> PdfConfig | None:
     return PdfConfig(**kwargs)
 
 
+def _captions_figures() -> bool:
+    """Whether figures are captioned: ``figure_captions`` is on and a vision model is set."""
+    config = active_config()
+    return config.figure_captions and bool(config.vision_model)
+
+
+def _image_options() -> ImageExtractionConfig | None:
+    """Image extraction when figures are captioned, else None."""
+    if not _captions_figures():
+        return None
+    from xberg import ImageExtractionConfig
+
+    return ImageExtractionConfig(extract_images=True)
+
+
 def warn_if_table_model_ignored() -> None:
     """Warn when table extraction runs with layout_detection off: xberg only
     applies table_model inside layout detection, so the model is silently ignored.
@@ -415,6 +432,7 @@ def extraction_config(mode: ExtractMode, *, ocr_token: str | None = None) -> Ext
             disable_ocr=disable_ocr,
             force_ocr=force_ocr,
             pdf_options=_pdf_options(),
+            images=_image_options(),
             extraction_timeout_secs=_extraction_timeout_secs(),
             ocr_strategy=_ocr_strategy(),
             force_ocr_pages=_force_ocr_pages(),
@@ -600,6 +618,34 @@ def _document_tables(doc: ExtractedDocument) -> list[_ExtractedTable]:
     return [t for t in (doc.tables or []) if t.markdown and t.markdown.strip()]
 
 
+def _document_figures(
+    doc: ExtractedDocument, content_type: str, cancel: CancelSignal | None
+) -> list[Figure]:
+    """The captioned figures of a PDF, when figure captions are on; none for any other file."""
+    if content_type != PDF_CONTENT_TYPE or not _captions_figures():
+        return []
+    picked = pick_figures(doc.images or [], _scanned_pages(doc), _page_sizes(doc))
+    return caption_figures(
+        picked,
+        get_services().provider,
+        str(active_config().vision_model),
+        timeout=_effective_ocr_timeout(),
+        cancel=cancel,
+    )
+
+
+def _figure_pieces(captions: Sequence[str]) -> list[tuple[int, str]]:
+    """``(figure position, text)`` for each piece of each caption, cut to the token budget."""
+    if not captions:
+        return []
+    budget = token_budget()
+    return [
+        (i, piece)
+        for i, caption in enumerate(captions)
+        for piece in fit_token_budget(caption, budget)
+    ]
+
+
 def _warn_empty_ocr(source_name: str, media: str, backend: OcrBackendUsed) -> None:
     """Warn that extraction yielded no text, with advice that matches the backend that ran."""
     if backend is OcrBackendUsed.NONE:
@@ -669,6 +715,7 @@ async def ingest_document(
         on_progress=on_progress,
         page_texts_out=page_texts_out,
         ocr_backend=ocr.backend,
+        cancel=cancel,
     )
     return DocumentRecords(records, meta, ocr, failed_ocr_pages(doc, source_name))
 
@@ -765,6 +812,16 @@ def _scanned_pages(doc: ExtractedDocument) -> list[int]:
     fmt = doc.metadata.format
     pdf = fmt.pdf if fmt is not None else None
     return list(pdf.scanned_pages or []) if pdf is not None else []
+
+
+def _page_sizes(doc: ExtractedDocument) -> dict[int, tuple[float, float]]:
+    """The width and height in points of each PDF page whose size xberg reports."""
+    structure = doc.metadata.pages
+    return {
+        page.number: (page.dimensions.width, page.dimensions.height)
+        for page in (structure.pages or [] if structure is not None else [])
+        if page.dimensions is not None
+    }
 
 
 async def _probe_pages(data: bytes, filename: str) -> _PageProbe:
@@ -907,13 +964,16 @@ async def _records_from_document(
     on_progress: DetailedProgressCallback,
     page_texts_out: list[PageTextRecord] | None,
     ocr_backend: OcrBackendUsed,
+    cancel: CancelSignal | None = None,
 ) -> tuple[list[ChunkRecord], SourceMeta]:
     """Chunk-cap, page-capture, and embed one extracted document into its records."""
     # Derived before the empty-result return so a scan's title/authors survive zero chunks.
     meta = source_meta_from_extraction(doc.metadata, source_name)
 
     tables = _document_tables(doc)
-    if not doc.chunks and not tables:
+    # A figure caption is content, so a document of figures alone is not empty.
+    figures = await to_ingest_thread(_document_figures, doc, content_type, cancel)
+    if not doc.chunks and not tables and not figures:
         if content_type in (PDF_CONTENT_TYPE, IMAGE_CONTENT_TYPE):
             _warn_empty_ocr(source_name, "scanned documents", ocr_backend)
         return [], meta
@@ -923,7 +983,8 @@ async def _records_from_document(
     chunks = doc.chunks or []
     pieces = await to_ingest_thread(_chunk_pieces, [chunk.content for chunk in chunks])
     table_pieces = await to_ingest_thread(_table_pieces, [table.markdown for table in tables])
-    enforce_chunk_limit(len(pieces) + len(table_pieces))
+    figure_pieces = await to_ingest_thread(_figure_pieces, [f.caption for f in figures])
+    enforce_chunk_limit(len(pieces) + len(table_pieces) + len(figure_pieces))
     _capture_result_page_texts(doc, source_name, content_type, page_texts_out)
 
     # One EXTRACT event per file so progress subscribers show "extracted N pages"
@@ -935,16 +996,18 @@ async def _records_from_document(
         ExtractEvent(file=source_name, page=page_count, total_pages=page_count, ocr_backend=ran),
     )
 
-    # Content chunks and table serializations share one embed batch; the vector
-    # list is split back apart below by position.
+    # Content chunks, table serializations and figure captions share one embed
+    # batch; the vector list is split back apart below by position.
     texts = [text for _, text in pieces]
     table_texts = [text for _, text in table_pieces]
+    figure_texts = [text for _, text in figure_pieces]
+    all_texts = texts + table_texts + figure_texts
     sentences = await to_ingest_thread(
-        _enrich_texts, texts + table_texts, texts[0] if texts else "", source_name
+        _enrich_texts, all_texts, texts[0] if texts else "", source_name
     )
     vectors = await to_ingest_thread(
         get_services().embedder.embed_batch,
-        await to_ingest_thread(_embed_inputs, texts + table_texts, meta.title, sentences),
+        await to_ingest_thread(_embed_inputs, all_texts, meta.title, sentences),
         source=source_name,
         on_progress=on_progress,
     )
@@ -979,7 +1042,25 @@ async def _records_from_document(
             vector=vec,
         )
         for i, ((pos, text), vec) in enumerate(
-            zip(table_pieces, vectors[len(texts) :], strict=True)
+            zip(table_pieces, vectors[len(texts) : len(texts) + len(table_texts)], strict=True)
+        )
+    )
+    first_figure_index = len(texts) + len(table_texts)
+    records.extend(
+        ChunkRecord(
+            source=source_name,
+            content_type=content_type,
+            chunk_type=ChunkType.FIGURE,
+            page_start=figures[pos].page,
+            page_end=figures[pos].page,
+            line_start=0,
+            line_end=0,
+            chunk=text,
+            chunk_index=first_figure_index + i,
+            vector=vec,
+        )
+        for i, ((pos, text), vec) in enumerate(
+            zip(figure_pieces, vectors[first_figure_index:], strict=True)
         )
     )
     return records, meta
