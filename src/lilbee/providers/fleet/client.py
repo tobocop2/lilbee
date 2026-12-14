@@ -113,9 +113,11 @@ _UPSTREAM_DIED_MARKER = "exited prematurely"
 # llama-swap's error body when a launch did not pass its health wait, and the wait in
 # Go's duration form ("2m0s").
 _WARM_TIMEOUT_MARKER = "health check timed out"
-# What an engine's 400 says when it cannot build a grammar from the requested schema.
+# What an engine's 400 or 422 says when it cannot build a grammar from the requested schema.
 _SCHEMA_REFUSAL_PATTERN = re.compile(r"schema|grammar", re.IGNORECASE)
 _HTTP_BAD_REQUEST = 400
+_HTTP_UNPROCESSABLE = 422
+_SCHEMA_REFUSAL_STATUSES = frozenset({_HTTP_BAD_REQUEST, _HTTP_UNPROCESSABLE})
 _WARM_WAIT_PATTERN = re.compile(r"health check timed out after (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 _WARM_TIMEOUT_MESSAGE = "The engine for {model} did not finish starting in time."
 # llama-server's exit line when the port lilbee picked was taken by the time
@@ -1123,7 +1125,7 @@ class LlamaServerClient:
                 kind=ProviderErrorKind.BAD_REQUEST,
             )
         if (
-            resp.status_code == _HTTP_BAD_REQUEST
+            resp.status_code in _SCHEMA_REFUSAL_STATUSES
             and _SCHEMA_REFUSAL_PATTERN.search(body)
             and _request_asked_for_schema(resp)
         ):

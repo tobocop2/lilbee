@@ -6483,9 +6483,30 @@ def test_an_upper_case_schema_or_grammar_body_is_a_structured_output_refusal() -
             _ask_for_schema(_replying_client(LLAMA, 400, body))
 
 
-def test_a_422_whose_body_names_the_schema_is_not_a_refusal() -> None:
-    with pytest.raises(ProviderError) as failed:
+def test_a_422_whose_body_names_the_schema_is_a_refusal() -> None:
+    with pytest.raises(StructuredOutputRefusedError) as refused:
         _ask_for_schema(_replying_client(LLAMA, 422, "Failed to parse the schema"))
+    assert "refused the JSON schema: Failed to parse the schema" in str(refused.value)
+
+
+def test_a_422_whose_body_does_not_name_the_schema_is_not_a_refusal() -> None:
+    with pytest.raises(ProviderError) as failed:
+        _ask_for_schema(_replying_client(LLAMA, 422, "Too many inputs in one request"))
+    assert not isinstance(failed.value, StructuredOutputRefusedError)
+
+
+@pytest.mark.parametrize("status", [400, 422])
+def test_a_schema_refusal_stays_plain_when_the_request_asked_for_no_schema(status: int) -> None:
+    client = _replying_client(LLAMA, status, "Failed to parse the schema")
+    client._needs_alternation = False
+    with pytest.raises(ProviderError) as failed:
+        client.chat_result([{"role": "user", "content": "hi"}])
+    assert not isinstance(failed.value, StructuredOutputRefusedError)
+
+
+def test_a_413_whose_body_names_the_schema_is_not_a_refusal() -> None:
+    with pytest.raises(ProviderError) as failed:
+        _ask_for_schema(_replying_client(LLAMA, 413, "Failed to parse the schema"))
     assert not isinstance(failed.value, StructuredOutputRefusedError)
 
 
