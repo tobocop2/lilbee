@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 import threading
@@ -11,8 +12,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from lilbee.core.config import active_config, cfg
+from lilbee.core.config import active_config, cfg, config_scope
 from lilbee.core.config.context import request_config_scope
+from lilbee.core.config.model import published_config
 from lilbee.providers.base import ChatResult, FinishReason, ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.provider import FleetProvider
@@ -629,3 +631,77 @@ def test_a_switch_with_no_chat_clients_reloads_the_model(monkeypatch) -> None:
         fleet.p._clients.pop(WorkerRole.CHAT)
     assert fleet.p.chat(MESSAGES, model=B).text == B
     assert fleet.reloads == [B]
+
+
+def _planned_chat_model() -> str:
+    return str(planning._local_model_ref(WorkerRole.CHAT))
+
+
+def _write_in_a_request(p: FleetProvider, model: str) -> None:
+    """Write *model* as the chat model from a request of its own, as a settings route does."""
+
+    def write() -> None:
+        with request_config_scope():
+            cfg.chat_model = model
+            p.reload_role(WorkerRole.CHAT)
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    writer.join(_JOIN_S)
+
+
+def test_a_settings_write_from_another_request_is_the_one_planned(monkeypatch) -> None:
+    """A pass that starts after a second request wrote plans that write, not the starter's."""
+    monkeypatch.setattr(cfg, "chat_model", A)
+    p = _provider_with_clients({WorkerRole.CHAT: [_client_for(A)]})
+    planned: list[str] = []
+    in_first_pass = threading.Event()
+    go_on = threading.Event()
+
+    def _held_pass(force: frozenset[WorkerRole] = frozenset()) -> None:
+        planned.append(_planned_chat_model())
+        in_first_pass.set()
+        go_on.wait(_JOIN_S)
+
+    monkeypatch.setattr(p, "_reload_pass", _held_pass)
+    _write_in_a_request(p, B)
+    assert in_first_pass.wait(_JOIN_S)
+    _write_in_a_request(p, TOO_BIG)
+    go_on.set()
+    assert poll_until(lambda: p._fleet_work is None, timeout=_JOIN_S)
+    assert planned == [B, TOO_BIG]
+
+
+def test_a_library_config_plans_its_own_chat_model(monkeypatch) -> None:
+    """Fleet work that a library call starts plans the call's Config, not the published one."""
+    monkeypatch.setattr(cfg, "chat_model", A)
+    p = _provider_with_clients({WorkerRole.CHAT: [_client_for(A)]})
+    planned: list[str] = []
+    monkeypatch.setattr(
+        p, "_reload_pass", lambda force=frozenset(): planned.append(_planned_chat_model())
+    )
+    own = published_config().model_copy()
+    own.chat_model = B
+    with config_scope(own):
+        p.reload_role(WorkerRole.CHAT, wait=True)
+    assert planned == [B]
+    assert str(cfg.chat_model) == A
+
+
+def test_a_thread_of_a_fleet_step_plans_the_published_config_in_later_work(monkeypatch) -> None:
+    """A warm thread copies the context of its step; fleet work it starts reads a later write."""
+    monkeypatch.setattr(cfg, "chat_model", A)
+    p = _provider_with_clients({WorkerRole.CHAT: [_client_for(A)]})
+    planned: list[str] = []
+    of_the_first_step: list[contextvars.Context] = []
+
+    def _pass(force: frozenset[WorkerRole] = frozenset()) -> None:
+        planned.append(_planned_chat_model())
+        if not of_the_first_step:
+            of_the_first_step.append(contextvars.copy_context())
+
+    monkeypatch.setattr(p, "_reload_pass", _pass)
+    p.reload_role(WorkerRole.CHAT, wait=True)
+    monkeypatch.setattr(cfg, "chat_model", B)
+    of_the_first_step[0].run(lambda: p.reload_role(WorkerRole.CHAT, wait=True))
+    assert planned == [A, B]

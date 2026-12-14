@@ -30,7 +30,8 @@ import httpx
 
 from lilbee.catalog import clean_display_name
 from lilbee.catalog.refs import canonical_ref
-from lilbee.core.config import active_config
+from lilbee.core.config import active_config, config_scope
+from lilbee.core.config.context import library_config, published_config_scope
 from lilbee.core.config.model import follow_published_config
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.settings import read_persisted
@@ -150,6 +151,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
     from contextlib import AbstractContextManager
 
+    from lilbee.core.config.model import Config
     from lilbee.providers.base import (
         ChatMessage,
         ChatResult,
@@ -420,6 +422,34 @@ class _ChatHold:
         if self._held:
             self._held = False
             self._lock.release()
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class _PlanBase:
+    """The Config a fleet thread plans from: a library call's own, or None for the published one."""
+
+    library: Config | None
+
+
+# Bound for a fleet step and, by the context copy, for each thread the step starts. Fleet
+# work that such a thread starts later plans from this base, never from the Config that
+# the step bound.
+_plan_base: contextvars.ContextVar[_PlanBase | None] = contextvars.ContextVar(
+    "lilbee_fleet_plan_base", default=None
+)
+
+
+@contextmanager
+def _plan_scope() -> Iterator[None]:
+    """Bind the Config one fleet step plans: a library call's own, else the published one."""
+    base = _plan_base.get() or _PlanBase(library_config())
+    token = _plan_base.set(base)
+    scope = published_config_scope() if base.library is None else config_scope(base.library)
+    try:
+        with scope:
+            yield
+    finally:
+        _plan_base.reset(token)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2052,7 +2082,8 @@ class FleetProvider:
         changes what it wants and reads the field in one lock hold, so a request either
         reaches this loop or starts the next one. A failed pass with a later write runs
         again, since the fresh plan can succeed; any other failure ends the work. The
-        owed roles clear in the lock hold that finds no further forced pass.
+        owed roles clear in the lock hold that finds no further forced pass. Each step
+        reads the published Config, or the Config of a library call.
         """
         step: Callable[[], None] | None = None
         failure: BaseException | None = None
@@ -2075,7 +2106,9 @@ class FleetProvider:
                     break
                 seen = self._writes_wanted
             try:
-                step()
+                # A write from any request is planned, not the config of the starter.
+                with _plan_scope():
+                    step()
             except BaseException as exc:  # the waiters hear it through result()
                 failure = exc
             else:
