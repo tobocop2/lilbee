@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -20,6 +19,8 @@ class _Stream(io.StringIO):
         self._tty = tty
 
     def isatty(self) -> bool:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
         return self._tty
 
 
@@ -105,7 +106,9 @@ def stdin_closed_stdout_tty(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 
 def test_chat_with_stdin_closed_refuses_without_starting_the_tui(
-    stdin_closed_stdout_tty: MagicMock, monkeypatch: pytest.MonkeyPatch
+    stdin_closed_stdout_tty: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from lilbee.cli.commands.search_chat import chat
 
@@ -123,7 +126,7 @@ def test_chat_with_stdin_closed_refuses_without_starting_the_tui(
             seed=None,
         )
     assert exit_info.value.code == 1
-    assert "Chat requires a terminal." in sys.stdout.getvalue()  # type: ignore[attr-defined]
+    assert "Chat requires a terminal." in capsys.readouterr().err
     stdin_closed_stdout_tty.assert_not_called()
 
 
