@@ -5232,7 +5232,7 @@ def test_estimator_argv_keeps_the_rest_of_the_command_after_the_override(monkeyp
         expert_offload=(r"blk\.0\.ffn_x",),
     )
     at = argv.index("--override-tensor")
-    assert argv[0] == "/fake/gguf-parser"
+    assert argv[0] == str(Path("/fake/gguf-parser"))
     assert argv[argv.index("--path") + 1] == "/m/m.gguf"
     assert argv[argv.index("--ctx-size") + 1] == "4096"
     assert argv[at:] == [

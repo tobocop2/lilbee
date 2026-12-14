@@ -1088,8 +1088,8 @@ async def test_the_engine_warms_once_and_while_chat_is_still_loading(monkeypatch
     The chat import blocks until the test lets it end. The warm-up must start
     first, and the handover must wait for the import.
     """
+    import itertools
     import threading
-    from time import monotonic
 
     from lilbee.app import services as services_mod
     from lilbee.cli.tui.app import LilbeeApp
@@ -1101,26 +1101,28 @@ async def test_the_engine_warms_once_and_while_chat_is_still_loading(monkeypatch
     monkeypatch.setenv("LILBEE_DATA", str(tmp_path / "data"))
     set_services(None)
     monkeypatch.setattr(cfg, "worker_pool_eager_start", True)
-    stamps: dict[str, float] = {}
+    # A counter orders the events: two clock stamps in one Windows clock tick are equal.
+    order = itertools.count()
+    stamps: dict[str, int] = {}
     chat_may_finish = threading.Event()
 
     def _slow_chat_import() -> None:
-        stamps["chat import start"] = monotonic()
+        stamps["chat import start"] = next(order)
         chat_may_finish.wait(timeout=20)
-        stamps["chat import end"] = monotonic()
+        stamps["chat import end"] = next(order)
 
     services = mock.MagicMock()
     services.provider.warm_up_pool.side_effect = lambda: stamps.setdefault(
-        "warm-up start", monotonic()
+        "warm-up start", next(order)
     )
-    revealed: list[float] = []
+    revealed: list[int] = []
     monkeypatch.setattr("lilbee.cli.tui.app._import_chat_stack", _slow_chat_import)
     monkeypatch.setattr(LilbeeApp, "_load_chat_screen", LilbeeApp._chat_import_worker)
     monkeypatch.setattr(services_mod, "build_services", lambda *a, **kw: services)
     monkeypatch.setattr("lilbee.cli.tui.app.chat_ready", lambda: True)
     monkeypatch.setattr("lilbee.cli.tui.app.embedding_ready", lambda: True)
     monkeypatch.setattr(LilbeeApp, "canonicalize_persisted_models", lambda self: None)
-    monkeypatch.setattr(LilbeeApp, "reveal_landing", lambda self: revealed.append(monotonic()))
+    monkeypatch.setattr(LilbeeApp, "reveal_landing", lambda self: revealed.append(next(order)))
 
     app = LilbeeApp()
     try:
