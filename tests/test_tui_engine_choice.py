@@ -1472,18 +1472,16 @@ async def test_the_picker_wait_holds_until_a_pressed_picker_mounts(
 
     The picker waits must refuse that gap, or a row query raises NoMatches.
     """
-    release = asyncio.Event()
-
-    class _HeldPicker(EnginePickerModal):
-        """A picker whose rows compose only once the test releases them."""
-
-        async def _on_compose(self, event: events.Compose) -> None:
-            await release.wait()
-            await super()._on_compose(event)
-
-    monkeypatch.setattr("lilbee.cli.tui.screens.engine_picker.EnginePickerModal", _HeldPicker)
     from lilbee.cli.tui.widgets.fleet_body import FleetPill
 
+    release = asyncio.Event()
+    composed = EnginePickerModal._on_compose
+
+    async def _held_compose(self, event: events.Compose) -> None:
+        await release.wait()
+        await composed(self, event)
+
+    monkeypatch.setattr(EnginePickerModal, "_on_compose", _held_compose)
     app = _FleetApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await _fleet_ready(app, pilot)
