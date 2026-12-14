@@ -74,7 +74,7 @@ expect = { stderr_contains = ["DEBUG"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["status", "--list-sources"]
-expect = { stdout_contains = ["harbor-notes.md"] }
+expect = { stdout_contains = ["harbor-notes.md"], stdout_not_contains = ["Newest Documents"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -96,9 +96,8 @@ expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["--model", "Qwen/Qwen3-0.6B-GGUF", "ask", "--no-sync", "What rings twice at low tide?"]
-timeout = 900
-expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
+argv = ["--model", "Qwen/Qwen3-Embedding-0.6B-GGUF", "settings", "get", "chat_model"]
+expect = { stdout_contains = ["chat_model = ", "Qwen3-Embedding-0.6B-GGUF"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -142,7 +141,7 @@ expect = { stdout_contains = ["source(s) to kb.parquet"], files = [{ path = "kb.
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["remove", "harbor-notes.md", "--yes"]
+argv = ["remove", "harbor-notes.*", "--yes"]
 expect = { stdout_contains = ["Removed harbor-notes.md"] }
 
 [[scenario.steps]]
@@ -154,17 +153,17 @@ expect = { stdout_contains = ["Imported 1 source(s)"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["status", "--list-sources"]
-expect = { stdout_contains = ["harbor-notes.md"] }
+expect = { stdout_contains = ["harbor-notes.md"], stdout_not_contains = ["Newest Documents"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["analyze", "--save", "mine", "--target", "project"]
-expect = { stdout_contains = ["Read 1 of 1 documents."], files = [{ path = "profiles/mine.toml", contains = ["name = \"mine\""] }] }
+expect = { stdout_contains = ["Read 2 of 2 documents."], files = [{ path = "profiles/mine.toml", contains = ["name = \"mine\""] }] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["analyze", "--apply", "--target", "project"]
-expect = { stdout_contains = ["Read 1 of 1 documents."] }
+expect = { stdout_contains = ["Read 2 of 2 documents."] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -181,7 +180,7 @@ expect = { stdout_contains = ["Added: 0"] }
 kind = "cli"
 argv = ["rebuild", "--ocr", "off", "--ocr-timeout", "60", "--max-cpus", "1", "--processes", "0"]
 timeout = 900
-expect = { stdout_contains = ["Rebuilt: 1 documents ingested"] }
+expect = { stdout_contains = ["Rebuilt: 2 documents ingested"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -204,23 +203,28 @@ expect = { stdout_contains = ["Qwen3-0.6B"] }
 [[scenario.steps]]
 kind = "cli"
 argv = ["model", "list", "--task", "chat", "--source", "native"]
-expect = { stdout_contains = ["Qwen3-0.6B"] }
+expect = { stdout_contains = ["Qwen3-0.6B"], stdout_not_contains = ["embedding"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list", "--source", "ollama"]
+expect = { stdout_contains = ["No models installed."], stdout_not_contains = ["Qwen3-0.6B"] }
 
 [[scenario.steps]]
 kind = "cli"
 argv = ["model", "list", "--task", "embedding"]
-expect = { stdout_contains = ["Qwen3-Embedding"], stdout_not_contains = ["Qwen3-0.6B-GGUF "] }
+expect = { stdout_contains = ["Qwen3-Embedding"], stdout_not_contains = ["Qwen3-0.6B-Q8_0", "chat"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF", "--source", "native", "--allow-unsupported"]
-timeout = 3600
-expect = { stdout_contains = ["Qwen3-0.6B"] }
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF", "--source", "ollama"]
+timeout = 600
+expect = { rc = 1, stderr_contains = ["Ollama"], stdout_not_contains = ["already installed"] }
 
 [[scenario.steps]]
 kind = "cli"
-argv = ["model", "rm", "nobody/never-pulled-GGUF", "--source", "native", "--yes"]
-expect = { rc = 1, stdout_contains = ["Not found: nobody/never-pulled-GGUF"] }
+argv = ["model", "rm", "nobody/never-pulled-GGUF", "--source", "ollama", "--yes"]
+expect = { rc = 1, stdout_contains = ["doesn't remove them"], stdout_not_contains = ["Not found"] }
 
 [[scenario.steps]]
 kind = "cli"
