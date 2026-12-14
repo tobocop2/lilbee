@@ -70,7 +70,6 @@ from lilbee.providers.fleet.binary import EngineTool, resolve_engine_tool
 from lilbee.providers.fleet.engine_install import engine_install_hint
 from lilbee.providers.fleet.engine_store import EngineStore, engines_root
 from lilbee.providers.fleet.engines import LLAMA
-from lilbee.providers.fleet.first_use import installed_tool
 from lilbee.runtime.lock import _no_sync_running
 
 # The literal name, not read from the code under test: a wrong name must fail the tests.
@@ -753,23 +752,19 @@ def _no_gguf_parser_reason() -> str:
 def real_gguf_parser(monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the test at the developer's own engine store and return its gguf-parser.
 
-    The product lookup runs first, with no install: the bundled wheel, then PATH.
-    If it raises, the fixture reads the installed engine pack itself, in the real
-    engine store. Nothing is installed: a host with no gguf-parser skips with the
-    pinned pack named, unless LILBEE_REQUIRE_GGUF_PARSER is set, which turns the
-    skip into a failure naming it too.
+    The product lookup runs with no install: the bundled wheel, the installed pack
+    in the real engine store, then PATH. Nothing is installed: a host with no
+    gguf-parser skips with the pinned pack named, unless LILBEE_REQUIRE_GGUF_PARSER
+    is set, which turns the skip into a failure naming it too.
     """
     monkeypatch.setattr(cfg, "models_dir", REAL_MODELS_DIR)
     try:
         return resolve_engine_tool(EngineTool.GGUF_PARSER, install=False)
     except ProviderError:
-        packed = installed_tool(EngineTool.GGUF_PARSER.value)
-    if packed is None:
         message = _no_gguf_parser_reason()
         if os.environ.get("LILBEE_REQUIRE_GGUF_PARSER"):
             pytest.fail(message, pytrace=False)
         pytest.skip(message)
-    return packed
 
 
 @pytest.fixture(autouse=True)
