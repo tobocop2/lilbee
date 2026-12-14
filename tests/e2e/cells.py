@@ -202,17 +202,31 @@ def _config_start(scenario: Scenario) -> CellPath:
     return CellPath(CellPathName.CONFIG_START, setup, _start_and_check(scenario))
 
 
-def _env_start(scenario: Scenario) -> CellPath:
-    env = {
+def _model_env(scenario: Scenario) -> dict[str, str]:
+    """The model of each role as an environment variable, the way a shell exports them."""
+    return {
         f"LILBEE_{field.upper()}": value
         for field, value in _model_config(scenario, tuple(ROLE_FIELDS)).items()
     }
-    setup = Setup(env=env, config={"engine_choices": engine_choices(scenario)})
+
+
+def _env_start(scenario: Scenario) -> CellPath:
+    setup = Setup(env=_model_env(scenario), config={"engine_choices": engine_choices(scenario)})
     return CellPath(CellPathName.ENV_START, setup, _start_and_check(scenario))
 
 
 def _restart(scenario: Scenario) -> CellPath:
-    return CellPath(CellPathName.RESTART, Setup(), _start_and_check(scenario), continues=True)
+    """Restart on the data folder of the start before it, with the same environment.
+
+    A restart hands the app the shell it left: the data folder that start wrote and the
+    variables its model fields came from. The roles poll reads what survived the restart.
+    """
+    return CellPath(
+        CellPathName.RESTART,
+        Setup(env=_model_env(scenario)),
+        _start_and_check(scenario),
+        continues=True,
+    )
 
 
 def _corpus_setup(scenario: Scenario) -> Setup:

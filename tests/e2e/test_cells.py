@@ -188,6 +188,8 @@ def test_restart_continues_the_data_folder_of_the_path_before_it() -> None:
     paths = expand(_cell())
     assert [p.continues for p in paths] == [False, False, True, False, False]
     assert paths[2].steps == paths[0].steps
+    assert paths[2].setup.env == paths[1].setup.env
+    assert paths[2].setup.config == {}
 
 
 def test_the_corpus_paths_sync_search_each_file_and_ask() -> None:
