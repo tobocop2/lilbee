@@ -15,7 +15,6 @@ import sys
 import time
 import uuid
 import zipfile
-from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -44,7 +43,7 @@ from lilbee.providers.fleet.build_use import (
 )
 from lilbee.providers.fleet.engine_crates import MPL_CRATE_CHECKSUMS, MPL_PYPI_CHECKSUMS
 from lilbee.providers.fleet.engine_record import PACKAGES_URL
-from lilbee.providers.fleet.wheel_server import server_entry, server_problems
+from lilbee.providers.fleet.wheel_server import repeated_entries, server_entry, server_problems
 from lilbee.runtime.cancellation import CancelSignal
 
 log = logging.getLogger(__name__)
@@ -673,12 +672,12 @@ def _refuse_linked_binary(lock: PinLock, archive: zipfile.ZipFile) -> None:
 
 def _refuse_repeated_entries(lock: PinLock, archive: zipfile.ZipFile) -> None:
     """Refuse a wheel that holds one entry name twice: readers disagree on which copy to take."""
-    counts = Counter(archive.namelist())
-    repeated = sorted(name for name, count in counts.items() if count > 1)
+    repeated = repeated_entries(archive.namelist())
     if repeated:
+        names = ", ".join(f"{name!r} ({count} entries)" for name, count in repeated.items())
         raise UnsafeWheelError(
-            f"The wheel for engine {lock.engine} {lock.version} holds two entries named "
-            f"{repeated[0]!r}, so lilbee cannot tell which copy to install."
+            f"The wheel for engine {lock.engine} {lock.version} repeats entry names: {names}. "
+            "lilbee cannot tell which copy to install."
         )
 
 
