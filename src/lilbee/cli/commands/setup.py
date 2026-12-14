@@ -20,10 +20,12 @@ from rich.text import Text
 
 from lilbee.cli import theme
 from lilbee.cli.app import (
+    MAX_TOKENS_FLAG,
     apply_overrides,
     console,
     data_dir_option,
     global_option,
+    refuse_bad_option,
 )
 from lilbee.cli.helpers import is_interactive_terminal, json_output, print_prefixed
 from lilbee.cli.tui import messages as msg
@@ -127,7 +129,7 @@ _self_check_embed_path_option = typer.Option(
     "--embed-model-path",
     help="Path to an embedding GGUF file. Skips the HuggingFace download.",
 )
-_self_check_max_tokens_option = typer.Option(5, "--max-tokens", help="Tokens to generate.")
+_self_check_max_tokens_option = typer.Option(5, MAX_TOKENS_FLAG, help="Tokens to generate.")
 _self_check_skip_embedding_option = typer.Option(
     False,
     "--skip-embedding",
@@ -317,6 +319,7 @@ def self_check_cmd(
     """
     from lilbee.catalog.types import ModelTask
 
+    refuse_bad_option("max_tokens", MAX_TOKENS_FLAG, max_tokens)
     try:
         if chat_model_path is None:
             chat_model_path = _installed_model_path(ModelTask.CHAT, cfg.chat_model)

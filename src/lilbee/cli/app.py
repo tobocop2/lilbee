@@ -38,6 +38,7 @@ _TEMPERATURE_FLAG = "--temperature"
 _TOP_P_FLAG = "--top-p"
 _TOP_K_SAMPLING_FLAG = "--top-k-sampling"
 _REPEAT_PENALTY_FLAG = "--repeat-penalty"
+MAX_TOKENS_FLAG = "--max-tokens"
 _NUM_CTX_FLAG = "--num-ctx"
 _SEED_FLAG = "--seed"
 
@@ -146,6 +147,14 @@ def chat_model_overridden() -> bool:
     return "chat_model" in _override_state.values
 
 
+def refuse_bad_option(attr: str, flag: str, value: Any) -> None:
+    """Raise ``typer.BadParameter`` naming *flag* unless the config field *attr* accepts *value*."""
+    try:
+        setattr(cfg.model_copy(), attr, value)
+    except ValidationError as exc:
+        raise typer.BadParameter(f"{flag}: {exc.errors()[0]['msg']}") from None
+
+
 def apply_overrides(
     data_dir: Path | None = None,
     model: str | None = None,
@@ -185,11 +194,7 @@ def apply_overrides(
         if unchosen is not None:
             raise typer.BadParameter(f"{_MODEL_FLAG}: {unchosen}")
     for attr, value in given.items():
-        try:
-            setattr(cfg, attr, value)
-        except ValidationError as exc:
-            flag = overrides[attr][0]
-            raise typer.BadParameter(f"{flag}: {exc.errors()[0]['msg']}") from None
+        refuse_bad_option(attr, overrides[attr][0], value)
     _override_state.values.update(given)
     # Re-applied every call: a later call's data-root overlay resets the fields.
     for attr, value in _override_state.values.items():
