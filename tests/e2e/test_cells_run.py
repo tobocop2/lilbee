@@ -109,6 +109,7 @@ def test_a_cell_passes_its_six_paths_and_records_what_the_product_reported(
     assert cell["paths"] == dict.fromkeys(PATHS, "pass")
     assert cell["failures"] == {}
     assert (cell["id"], cell["head"], cell["host_kind"]) == (scenario.id, HEAD, "linux-cpu")
+    assert cell["terminal"] == ("pty" if sys.platform == "win32" else "tmux")
     assert cell["roles"] == {
         role: {"engine": engine, "model": cells.model_ref(engine, scenario.models[role])}
         for role, engine in scenario.engines.items()

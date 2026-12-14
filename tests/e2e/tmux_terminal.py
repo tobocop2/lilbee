@@ -1,0 +1,82 @@
+"""The terminal backend of macOS and Linux: a private tmux server read through libtmux."""
+
+from __future__ import annotations
+
+import shlex
+import time
+import uuid
+from pathlib import Path
+
+import libtmux
+
+from tests.e2e.terminal import (
+    KEY_PAUSE,
+    LITERAL_PREFIX,
+    POLL_PAUSE,
+    SOCKET_NAME_CHARS,
+    StepFailure,
+    Terminal,
+    TerminalKind,
+    key_bytes,
+)
+
+SESSION = "e2e"
+
+
+class TmuxTerminal(Terminal):
+    """One program in a private tmux server."""
+
+    kind = TerminalKind.TMUX
+
+    def __init__(self, executable: Path, env: dict[str, str], name: str) -> None:
+        super().__init__(executable, env, name)
+        # A socket path holds at most 107 bytes, and a mixed cell id is longer than that.
+        short = name[:SOCKET_NAME_CHARS]
+        self._server = libtmux.Server(socket_name=f"lilbee-e2e-{short}-{uuid.uuid4().hex[:12]}")
+        self._pane: libtmux.Pane | None = None
+
+    def start(self, size: tuple[int, int], argv: tuple[str, ...] = ()) -> None:
+        assigns = [f"{key}={value}" for key, value in self._env.items()]
+        # `env -i` drops what the tmux server inherited from this process, so the allowlist
+        # in `self._env` is the whole environment of the pane (NO_COLOR crashes the TUI, #2084).
+        command = shlex.join(["env", "-i", *assigns, str(self._executable), *argv])
+        session = self._server.new_session(
+            session_name=SESSION,
+            window_command=command,
+            x=size[0],
+            y=size[1],
+            kill_session=True,
+            attach=False,
+        )
+        self._pane = session.active_window.active_pane
+
+    @property
+    def pane(self) -> libtmux.Pane:
+        """The pane that runs the program."""
+        if self._pane is None:
+            raise StepFailure("the TUI is not started")
+        return self._pane
+
+    def send(self, keys: tuple[str, ...]) -> None:
+        for key in keys:
+            key_bytes(key)
+            if key.startswith(LITERAL_PREFIX):
+                self.pane.send_keys(key[len(LITERAL_PREFIX) :], enter=False, literal=True)
+            else:
+                self.pane.send_keys(key, enter=False)
+            time.sleep(KEY_PAUSE)
+
+    def screen(self) -> str:
+        return "\n".join(self.pane.capture_pane())
+
+    def has_exited(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while self._server.has_session(SESSION):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(POLL_PAUSE)
+        return True
+
+    def quit(self) -> None:
+        if self._server.is_alive():
+            self._server.kill()
