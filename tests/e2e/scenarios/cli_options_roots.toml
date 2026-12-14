@@ -25,6 +25,7 @@ covers = [
   "cli-opt:memory remove:--data-dir",
   "cli-opt:model browse:--data-dir",
   "cli-opt:model list:--data-dir",
+  "cli-opt:model pull:--data-dir",
   "cli-opt:model rm:--data-dir",
   "cli-opt:model show:--data-dir",
   "cli-opt:model use:--data-dir",
@@ -386,6 +387,11 @@ expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Not 
 
 [[scenario.steps]]
 kind = "cli"
+argv = ["model", "pull", "nothing", "--data-dir", "alt"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1 }
+
+[[scenario.steps]]
+kind = "cli"
 argv = ["model", "browse", "--data-dir", "alt"]
 expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["model browse requires a terminal."] }
 
@@ -612,6 +618,7 @@ covers = [
   "cli-opt:memory remove:--global",
   "cli-opt:model browse:--global",
   "cli-opt:model list:--global",
+  "cli-opt:model pull:--global",
   "cli-opt:model rm:--global",
   "cli-opt:model show:--global",
   "cli-opt:model use:--global",
@@ -967,6 +974,11 @@ expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Mode
 kind = "cli"
 argv = ["model", "rm", "nothing", "--yes", "--global"]
 expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1, stdout_contains = ["Not found: nothing"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "nothing", "--global"]
+expect = { stderr_contains = ["ocr = 'bogus'"], rc = 1 }
 
 [[scenario.steps]]
 kind = "cli"

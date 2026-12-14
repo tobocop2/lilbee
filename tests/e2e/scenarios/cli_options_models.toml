@@ -320,6 +320,57 @@ argv = ["sessions", "list"]
 expect = { stdout_contains = ["No saved sessions."] }
 
 [[scenario]]
+id = "cli-options:chat-model"
+title = "A chat run with --model shows that model on the chat screen"
+frame = 3
+covers = [
+  "cli-opt:chat:--model",
+]
+
+[scenario.setup]
+data = "fixture:harbor-inbox"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+expect = { stdout_contains = ["llama.cpp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["chat", "--model", "e2e/override-chat"]
+wait_for = "override-chat"
+size = [200, 50]
+timeout = 180
+expect = { screen_contains = ["override-chat"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 30
+expect = { exited = true }
+
+[[scenario]]
 id = "cli-options:chat-global"
 title = "A chat run with --global saves its session in the global folder only"
 frame = 3

@@ -1363,15 +1363,3 @@ ruling = "ruling: no run reads it. profile discard prints 'Removed your values o
 [[waiver]]
 surface = "cli-opt:model pull:--allow-unsupported"
 ruling = "ruling: no run reads it. A pull of a model that does not exist stops with the same download error (rc 1) with and without the option, and a pull of a model that is installed prints 'already installed' with and without it. A model that fails the architecture check needs a download of a file that no scenario owns."
-
-[[waiver]]
-surface = "cli-opt:model pull:--data-dir"
-ruling = "ruling: no run reads it. A pull of a model that does not exist stops with the same download error (rc 1) with and without the option, and a pull of a model that is installed prints 'already installed' with and without it. A pull into a folder that lacks the model downloads a file of several hundred megabytes, and no text of the command tells the folder."
-
-[[waiver]]
-surface = "cli-opt:model pull:--global"
-ruling = "ruling: no run reads it. A pull of a model that does not exist stops with the same download error (rc 1) with and without the option, and a pull of a model that is installed prints 'already installed' with and without it. A pull into the global folder downloads a file of several hundred megabytes, and no text of the command tells the folder."
-
-[[waiver]]
-surface = "cli-opt:chat:--model"
-ruling = "ruling: no run reads it. In a command step chat stops with 'Chat requires a terminal' (rc 1) before it reads --model, with and without the option (run on a clean folder at 05d7c6c374). A terminal step was not run with the option."
