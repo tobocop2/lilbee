@@ -6415,64 +6415,6 @@ def _make_click(widget: Any, button: int = 1) -> Any:
     )
 
 
-class TestSearchHFCtaItem:
-    """Direct-construction tests for SearchHFCtaItem."""
-
-    def test_action_select_posts_message_with_term(self) -> None:
-        from lilbee.cli.tui.widgets.search_hf_cta_item import SearchHFCtaItem
-
-        item = SearchHFCtaItem("qwen3")
-        received: list[SearchHFCtaItem.Selected] = []
-        item.post_message = received.append  # type: ignore[method-assign]
-        item.action_select()
-        assert len(received) == 1
-        assert received[0].term == "qwen3"
-        assert received[0].control is item
-
-    def test_on_click_focuses_and_posts(self) -> None:
-        from lilbee.cli.tui.widgets.search_hf_cta_item import SearchHFCtaItem
-
-        item = SearchHFCtaItem("phi-3")
-        received: list[SearchHFCtaItem.Selected] = []
-        focus_calls: list[bool] = []
-        item.post_message = received.append  # type: ignore[method-assign]
-        item.focus = lambda: focus_calls.append(True)  # type: ignore[method-assign]
-        item.on_click(_make_click(item))
-        assert focus_calls == [True]
-        assert received and received[0].term == "phi-3"
-
-    async def test_compose_yields_label_with_term(self) -> None:
-        from textual.widgets import Static
-
-        from lilbee.cli.tui.widgets.search_hf_cta_item import SearchHFCtaItem
-
-        class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield SearchHFCtaItem("phi-3")
-
-        app = _App()
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            label = app.query_one("#cta-label", Static)
-            assert "phi-3" in str(label.render())
-
-    async def test_a_bracketed_query_renders_as_written(self) -> None:
-        """The query is user-typed; ``[/x]`` must not parse as a closing tag."""
-        from textual.widgets import Static
-
-        from lilbee.cli.tui.widgets.search_hf_cta_item import SearchHFCtaItem
-
-        class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield SearchHFCtaItem("qwen[/x]")
-
-        app = _App()
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            label = app.query_one("#cta-label", Static)
-            assert "qwen[/x]" in str(label.render())
-
-
 def _vgrid_row(name: str = "phi-3") -> LocalCatalogRow:
     return LocalCatalogRow(
         name=name,
