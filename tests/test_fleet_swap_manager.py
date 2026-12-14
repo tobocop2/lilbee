@@ -2762,6 +2762,92 @@ _TRAPS_SIGTERM = (
 )
 
 
+# A router that spawns a SIGTERM-trapping server in its own session, as llama-swap does.
+_SPAWNS_TRAPPING_SERVER = (
+    "import subprocess, sys, time\n"
+    "server = subprocess.Popen([sys.executable, '-c', sys.argv[1]], stdout=subprocess.PIPE,\n"
+    "                          start_new_session=True)\n"
+    "server.stdout.readline()\n"
+    "print(server.pid, flush=True)\n"
+    "time.sleep(900)\n"
+)
+_GRACE_S = 1.0
+
+
+def _record_live_router(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proc: subprocess.Popen[bytes]
+) -> Path:
+    path = tmp_path / sm._state_filename(os.getpid(), "chat")
+    path.write_text(
+        json.dumps(
+            {
+                "pid": proc.pid,
+                "pgid": os.getpgid(proc.pid),
+                "created_at": sm.psutil.Process(proc.pid).create_time(),
+                "member_ports": [],
+                "name": sm._LLAMA_SWAP_PROCESS_NAME,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: True)
+    monkeypatch.setattr(sm, "_ORPHAN_STOP_TIMEOUT_S", _GRACE_S)
+    return path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups")
+class TestStopEngineEndsAServerThatIgnoresSigterm:
+    """The engine stop escalates to SIGKILL when a process ignores SIGTERM."""
+
+    def test_a_recorded_router_that_traps_sigterm_is_killed_after_the_grace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _TRAPS_SIGTERM], stdout=subprocess.PIPE, start_new_session=True
+        )
+        try:
+            assert proc.stdout is not None and proc.stdout.readline() == b"ready\n"
+            path = _record_live_router(tmp_path, monkeypatch, proc)
+
+            begin = time.monotonic()
+            stopped = sm.stop_engine(tmp_path)
+            elapsed = time.monotonic() - begin
+
+            assert stopped == ["chat"]
+            assert not sm.psutil.pid_exists(proc.pid)
+            assert _GRACE_S <= elapsed < _GRACE_S + sm._KILL_WAIT_TIMEOUT_S
+            assert not path.exists()
+        finally:
+            proc.kill()
+            proc.wait(timeout=30)
+
+    def test_a_server_of_the_router_that_traps_sigterm_is_killed_after_the_grace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        router = subprocess.Popen(
+            [sys.executable, "-c", _SPAWNS_TRAPPING_SERVER, _TRAPS_SIGTERM],
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        server_pid = 0
+        try:
+            assert router.stdout is not None
+            server_pid = int(router.stdout.readline())
+            _record_live_router(tmp_path, monkeypatch, router)
+
+            begin = time.monotonic()
+            sm.stop_engine(tmp_path)
+            elapsed = time.monotonic() - begin
+
+            assert not sm.psutil.pid_exists(server_pid)
+            assert _GRACE_S <= elapsed < 2 * _GRACE_S + sm._KILL_WAIT_TIMEOUT_S
+        finally:
+            router.kill()
+            router.wait(timeout=30)
+            if server_pid and sm.psutil.pid_exists(server_pid):
+                sm.psutil.Process(server_pid).kill()
+
+
 class TestKillEngine:
     """The shutdown's stop of a starting engine: SIGKILL at once, no SIGTERM grace."""
 
