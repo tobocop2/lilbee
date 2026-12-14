@@ -177,7 +177,7 @@ dev = [
     "libtmux>=0.46; sys_platform != 'win32'",
     # On Windows it reads the screen through a ConPTY console.
     "pywinpty>=3.1.2; sys_platform == 'win32'",
-    # Both backends of the driver are tested against a screen model.
+    # The Windows backend of the driver, and the QA TUI driver, read the screen through a screen model.
     "pyte>=0.8.2",
     # The tests of tools/msmarco_run.py score a run with ir_measures.
     "ir_measures>=0.4.3",
