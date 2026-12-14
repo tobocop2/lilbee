@@ -2080,8 +2080,8 @@ class TestBuildFrontmatter:
         assert "llm_tagged" not in fm
 
     def test_provenance_round_trips_through_parse_frontmatter(self):
+        from lilbee.core.frontmatter import parse_frontmatter
         from lilbee.wiki.page import build_frontmatter
-        from lilbee.wiki.shared import parse_frontmatter
 
         chunks = [_make_chunk("a", source="foo.pdf", chunk_index=5)]
         fm = build_frontmatter(cfg, ["foo.pdf"], 0.7, chunks=chunks)
@@ -2092,7 +2092,7 @@ class TestBuildFrontmatter:
     def test_existing_frontmatter_without_provenance_still_parses(self):
         """Pages generated before B2 have no provenance block; the
         parser must still return a dict (backwards-compat)."""
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         fm = (
             "---\n"
@@ -2118,8 +2118,8 @@ class TestBuildFrontmatter:
         (not part of this PR); pass a benign value for the sources
         list so the test isolates the provenance-block behavior.
         """
+        from lilbee.core.frontmatter import parse_frontmatter
         from lilbee.wiki.page import build_frontmatter
-        from lilbee.wiki.shared import parse_frontmatter
 
         pathological = 'weird "name": with\\slash\n'
         chunks = [_make_chunk("body", source=pathological, chunk_index=0)]

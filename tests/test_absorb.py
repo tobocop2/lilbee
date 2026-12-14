@@ -331,7 +331,7 @@ class TestTheParentTakesTheChild:
         assert not shown & {"work/plan.md", "work/budget.md"}
 
     def test_the_wiki_page_and_the_subject_index_follow_the_absorb(self, library, notes):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
         from lilbee.wiki.stubs import load_stub_index, shown_sources
 
         store = library.store
@@ -1508,8 +1508,8 @@ class TestAPendingDraft:
     _EXCERPT = "The plan for the spring release."
 
     async def test_a_pending_draft_is_accepted_after_an_absorb(self, library, notes):
+        from lilbee.core.frontmatter import parse_frontmatter
         from lilbee.wiki.drafts import accept_draft
-        from lilbee.wiki.shared import parse_frontmatter
 
         await _add(notes / "work")
         store = library.store

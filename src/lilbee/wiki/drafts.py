@@ -18,9 +18,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lilbee.core.atomic_write import atomic_write_text, rewrite_keeping_time
 from lilbee.core.config import Config, cfg
+from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.core.security import validate_path_within
 from lilbee.data.store import CitationRecord, SearchChunk, SourceType, Store
+from lilbee.data.store.draft_keying import with_source_ids
 from lilbee.wiki.batch import hash_existing_sources
 from lilbee.wiki.citations import (
     CitationStatus,
@@ -34,7 +37,7 @@ from lilbee.wiki.citations import (
 from lilbee.wiki.generation import rewrite_links_across_wiki
 from lilbee.wiki.index import update_wiki_index
 from lilbee.wiki.page import index_wiki_page, indexable_chunks
-from lilbee.wiki.persistence import recorded_source_ids, with_source_ids, without_source_ids
+from lilbee.wiki.persistence import recorded_source_ids, without_source_ids
 from lilbee.wiki.rerender import renamed_page
 from lilbee.wiki.shared import (
     PENDING_COLLISION_MARKER_RE,
@@ -43,9 +46,6 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     PendingKind,
     WikiSubdir,
-    atomic_write_text,
-    parse_frontmatter,
-    rewrite_keeping_time,
 )
 
 __all__ = [

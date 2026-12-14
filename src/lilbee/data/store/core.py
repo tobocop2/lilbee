@@ -67,6 +67,7 @@ from lilbee.runtime.progress import (
 
 from .canary import CANARY_MAX_DISTANCE, CANARY_TEXTS, CanaryProbe, CanaryState, canary_distance
 from .crawl_pages import CrawlPages, import_legacy_crawl_files, legacy_crawl_files
+from .draft_keying import key_drafts
 from .fusion import adaptive_weight_scale, fuse_arms, normalized_bm25, vector_similarity
 from .held_import import legacy_files, read_legacy_records, remove_legacy_files
 from .lance_helpers import (
@@ -630,6 +631,10 @@ _WIKI_REFRESHED_UNREADABLE = "Cannot read %s (%s): the wiki index reads every so
 # Beside the tables: a token that changes each time the wiki mention table is cleared.
 _WIKI_MENTIONS_CLEARED_NAME = ".wiki_mentions_cleared"
 _WIKI_MENTIONS_CLEARED_UNREADABLE = "Cannot read %s (%s): read as never cleared"
+# Beside the tables: it marks that the upgrade has recorded the source ids of the wiki drafts.
+_WIKI_DRAFTS_KEYED_NAME = ".wiki_drafts_keyed"
+# The folder of the wiki's drafts under the wiki folder; a test pins it to the wiki's own name.
+_WIKI_DRAFTS_SUBDIR = "drafts"
 # Beside the tables: the checkpoint up to which the concept graph covers the source rows.
 _CONCEPTS_COVERED_NAME = ".concepts_covered"
 _CONCEPTS_COVERED_UNREADABLE = "Cannot read %s (%s): the concept graph reads every source again"
@@ -1065,6 +1070,17 @@ def _listed_matching(search: str | None, locations: SourceLocations) -> str:
     if not search:
         return _LISTED
     return f"{_LISTED} AND {locations.search_filter(search, _PATH, _TITLE_COLUMN)}"
+
+
+def _keyed_ids(db: LanceDBConnection, names: Iterable[str]) -> dict[str, str]:
+    """The id the keying of an older library gave each of *names*, when a row of *db* holds it."""
+    keyed = {name: _md5(name) for name in names}
+    sources = open_committed(db, SOURCES_TABLE)
+    if sources is None or not keyed:
+        return {}
+    query = sources.search().where(f"{_SOURCE_ID} IN ({_in_list(sorted(set(keyed.values())))})")
+    held = {row[_SOURCE_ID] for row in query.select([_SOURCE_ID]).limit(None).to_list()}
+    return {name: source_id for name, source_id in keyed.items() if source_id in held}
 
 
 def _md5(text: str) -> str:
@@ -2269,6 +2285,7 @@ class Store:
             or _held_unmigrated(db, self._config.data_root)
             or _lacks_failed_pages(db)
             or bool(legacy_crawl_files(self._config.data_dir))
+            or self._drafts_unkeyed()
         )
 
     def _upgrade_library(self, db: LanceDBConnection) -> None:
@@ -2311,6 +2328,29 @@ class Store:
         if legacy_crawl_files(self._config.data_dir):
             import_legacy_crawl_files(db, self._config.data_dir)
         _fill_locations(db, self._locations())
+        if self._drafts_unkeyed():
+            self._key_wiki_drafts_unlocked(db)
+
+    def _wiki_drafts_dir(self) -> Path:
+        return self._config.data_root / self._config.wiki_dir / _WIKI_DRAFTS_SUBDIR
+
+    def _drafts_unkeyed(self) -> bool:
+        """Whether a wiki draft waits for the upgrade to record its source ids."""
+        done = (self._config.lancedb_dir / _WIKI_DRAFTS_KEYED_NAME).exists()
+        return not done and next(self._wiki_drafts_dir().rglob("*.md"), None) is not None
+
+    def _key_wiki_drafts_unlocked(self, db: LanceDBConnection) -> None:
+        """Record the source ids in each wiki draft that names none, then mark it done.
+
+        Reads ``_sources`` through *db*: the open holds the lock the public lookups take.
+        The mark goes last, so a run that was killed is finished by the next open.
+        """
+        key_drafts(self._wiki_drafts_dir(), lambda names: _keyed_ids(db, names))
+        marker = self._config.lancedb_dir / _WIKI_DRAFTS_KEYED_NAME
+        try:
+            write_private_text(marker, uuid.uuid4().hex)
+        except OSError as exc:
+            log.warning("Cannot write %s (%s): the next open keys the drafts again", marker, exc)
 
     def _record_upgrade_running(self) -> None:
         """Record the upgrade as running with no table in hand, without reporting an event."""

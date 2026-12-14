@@ -9,6 +9,7 @@ import pytest
 
 from conftest import make_citation, source_hash, write_source, write_wiki_page
 from lilbee.core.config import cfg
+from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.data.store import SearchChunk, SourceType, Store
 from lilbee.wiki.lint import (
     IssueSeverity,
@@ -20,7 +21,6 @@ from lilbee.wiki.lint import (
     lint_changed_sources,
     lint_wiki_page,
 )
-from lilbee.wiki.shared import parse_frontmatter
 from tests.test_source_writes import _replace
 
 

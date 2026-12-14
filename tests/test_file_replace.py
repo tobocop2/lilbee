@@ -97,7 +97,7 @@ class TestSites:
         assert len(refused_twice) == REFUSALS + 1
 
     def test_the_wiki_page_write(self, tmp_path: Path, refused_twice: list[int]) -> None:
-        from lilbee.wiki.shared import atomic_write_text
+        from lilbee.core.atomic_write import atomic_write_text
 
         target = tmp_path / "wiki" / "page.md"
         atomic_write_text(target, "# Page\n")
