@@ -20,6 +20,7 @@ from lilbee.core.config.enums import ChatMode
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.llm_json import json_reply_format
 from lilbee.core.structural import is_structural_chunk
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.core.vectors import Vector
 from lilbee.data.store import (
     INGEST_FAILURES,
@@ -36,13 +37,11 @@ from lilbee.data.store import (
 from lilbee.data.store.fusion import fuse_ranked_lists
 from lilbee.data.store.types import SourceRecord
 from lilbee.providers.base import (
-    BUDGET_CHARS_PER_TOKEN,
     CHAT_MESSAGE_OVERHEAD_TOKENS,
     LLMProvider,
     ProviderError,
     ProviderErrorKind,
     aux_options,
-    estimate_budget_tokens,
     prompt_token_budget,
 )
 from lilbee.providers.fleet import first_use
@@ -81,7 +80,6 @@ from lilbee.retrieval.query.formatting import (
     cited_subset,
     strip_llm_citations,
 )
-from lilbee.retrieval.query.history_window import estimate_text_tokens
 from lilbee.retrieval.query.intent import (
     INTENT_CLASSIFY_DATE_MAX_TOKENS,
     INTENT_CLASSIFY_MAX_TOKENS,
@@ -377,7 +375,7 @@ def _scaled_cost(ratio: float) -> Callable[[str], int]:
     The ratio never drops below 1, so a text never costs less than the
     provider's own window check charges for it.
     """
-    return lambda text: max(1, math.ceil(len(text) * ratio / BUDGET_CHARS_PER_TOKEN))
+    return lambda text: max(1, math.ceil(estimate_tokens(text) * ratio))
 
 
 def _rag_messages(
@@ -1033,7 +1031,7 @@ class Searcher:
                 stranded += len(batch)
         merged = merge_notes(previous_summary, notes)
         cap = summary_cap(ctx_target)
-        if estimate_text_tokens(merged) > cap:
+        if estimate_tokens(merged, PROSE_CHARS_PER_TOKEN) > cap:
             merged = self._summarize_batch([{"role": "user", "content": merged}]) or merged
         return CompactionResult(
             summary=merged or previous_summary, condensed=condensed, stranded=stranded
@@ -1459,7 +1457,7 @@ class Searcher:
         if not tokens:
             return None
         overhead = CHAT_MESSAGE_OVERHEAD_TOKENS * len(messages)
-        return _Measurement(tokens + overhead, tokens / estimate_budget_tokens(joined))
+        return _Measurement(tokens + overhead, tokens / estimate_tokens(joined))
 
     def _chat_window(self) -> int:
         """The chat window the prompt must fit: the served one when it is smaller."""
@@ -1473,7 +1471,7 @@ class Searcher:
         question: str,
         history: list[ChatMessage] | None,
         scale: float = 1.0,
-        cost: Callable[[str], int] = estimate_budget_tokens,
+        cost: Callable[[str], int] = estimate_tokens,
     ) -> int:
         """Token budget left for source passages after the fixed prompt parts.
 
@@ -1500,7 +1498,7 @@ class Searcher:
         self,
         results: list[SearchChunk],
         budget: int,
-        cost: Callable[[str], int] = estimate_budget_tokens,
+        cost: Callable[[str], int] = estimate_tokens,
     ) -> tuple[list[SearchChunk], int, list[SearchChunk]]:
         """Fit *results* into *budget*: kept sources, tokens spent, dropped sources.
 
@@ -1536,7 +1534,7 @@ class Searcher:
         self,
         results: list[SearchChunk],
         leftover: int,
-        cost: Callable[[str], int] = estimate_budget_tokens,
+        cost: Callable[[str], int] = estimate_tokens,
         neighbors: NeighborCache | None = None,
     ) -> list[SearchChunk]:
         """Widen each fitted passage with adjacent same-source chunks.

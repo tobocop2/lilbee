@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -40,10 +39,6 @@ CONTEXT_WINDOW_MARGIN_TOKENS = 128
 # retrieval assembles fits the check the provider runs.
 CHAT_MESSAGE_OVERHEAD_TOKENS = 8
 
-# Chars-per-token assumed when BUDGETING context, deliberately harsher than the
-# display estimator's 4: dense OCR/legal text tokenizes at ~2.5-3 chars per token.
-BUDGET_CHARS_PER_TOKEN = 3
-
 VISION_PAGE_CUT_ERROR = "Vision OCR stopped at the output token limit before the page ended."
 VISION_PAGE_UNKNOWN_FINISH_ERROR = (
     "Vision OCR ended with a finish reason lilbee does not recognize, so the page may be cut."
@@ -63,11 +58,6 @@ def prompt_token_budget(ctx: int, num_predict: int | None = None) -> int:
 def byte_token_estimate(text: str) -> int:
     """UTF-8 bytes of *text*: no token encodes fewer than one byte, so this never reads low."""
     return len(text.encode("utf-8"))
-
-
-def estimate_budget_tokens(text: str) -> int:
-    """Conservative token cost of *text* for budgeting (see BUDGET_CHARS_PER_TOKEN)."""
-    return max(1, math.ceil(len(text) / BUDGET_CHARS_PER_TOKEN))
 
 
 THINK_OPEN_TAG = "<think>"

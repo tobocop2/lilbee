@@ -724,7 +724,9 @@ whose originating call was dropped.
 
 The estimate does not tokenize the real rendered prompt (llama-server
 renders the chat template server-side at inference time); it counts
-characters at a conservative 3 chars per token and adds a per-message
+characters at a conservative 3 chars per token for Latin text (one token
+per 3 UTF-8 bytes for every other script, three tokens for a character
+beyond the BMP) and adds a per-message
 overhead for role markers and template wrappers, so the window errs
 toward dropping more rather than overflowing.
 

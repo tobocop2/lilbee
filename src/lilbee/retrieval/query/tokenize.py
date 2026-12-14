@@ -8,7 +8,9 @@ import re
 from lilbee.core.token_pattern import TOKEN_WITH_UNDERSCORE_RE
 
 _MIN_TOKEN_LEN = 1
-_CJK_CHARS = "\u3005\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
+_CJK_CHARS = (
+    "\u3005\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
+)
 _SCRIPT_RUN_RE = re.compile(f"[{_CJK_CHARS}]+|[^{_CJK_CHARS}]+")
 _CJK_RUN_RE = re.compile(f"[{_CJK_CHARS}]+")
 _BIGRAM_LEN = 2

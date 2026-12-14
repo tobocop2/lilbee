@@ -147,7 +147,7 @@ from lilbee.retrieval.query.compaction import (
     summary_messages,
 )
 from lilbee.retrieval.query.formatting import AnswerSources, SourceRef, source_file_urls
-from lilbee.retrieval.query.history_window import estimate_tokens
+from lilbee.retrieval.query.history_window import estimate_message_tokens
 from lilbee.retrieval.reasoning import RetrievalNotice
 from lilbee.runtime import asyncio_loop
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
@@ -2626,7 +2626,7 @@ class ChatScreen(Screen[None]):
             # Default path, deliberately free: prune exactly to the limit, no
             # model call. The summary is charged against the same budget so a
             # session compacted on earlier hardware still carries its notes.
-            reserved = sum(estimate_tokens(m) for m in summary_messages(summary))
+            reserved = sum(estimate_message_tokens(m) for m in summary_messages(summary))
             dropped = overflow(history, max_tokens=max(1, budget - reserved))
             if not dropped:
                 return
@@ -2698,8 +2698,8 @@ class ChatScreen(Screen[None]):
             history = list(self._history)
             summary = self._summary
         budget = self._history_budget()
-        used = sum(estimate_tokens(m) for m in history)
-        used += sum(estimate_tokens(m) for m in summary_messages(summary))
+        used = sum(estimate_message_tokens(m) for m in history)
+        used += sum(estimate_message_tokens(m) for m in summary_messages(summary))
         with contextlib.suppress(NoMatches):
             self.query_one("#context-chip", ContextChip).usage = used / max(1, budget)
 

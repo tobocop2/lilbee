@@ -7091,3 +7091,31 @@ def test_chat_stream_items_passes_reasoning_before_a_recovered_bare_json_call() 
     assert json.loads(call.arguments_delta or "") == {"city": "SF"}
     assert not any(isinstance(i, str) for i in items)
     assert isinstance(items[-1], StreamFinish)
+
+
+def _stub_without_a_tokenize_route():
+    from types import SimpleNamespace
+
+    profile = SimpleNamespace(tokenize_path=None, input_limit_path=None)
+    return SimpleNamespace(_profile=profile)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["東京の人口は約千四百万人で、日本の首都です。" * 80, "北京的人口约为两千万人。" * 120],
+)
+def test_a_cjk_input_is_cut_to_the_cap_when_the_engine_has_no_tokenize_route(text: str) -> None:
+    cap = 512
+    sent, count = LlamaServerClient._fit_input(
+        _stub_without_a_tokenize_route(), text, cap, estimate=True
+    )
+    assert count == cap
+    # One token per character is the dense end of the real count for these scripts.
+    assert 0 < len(sent) <= cap
+
+
+def test_a_latin_input_is_cut_to_three_characters_per_token_without_a_tokenize_route() -> None:
+    sent, count = LlamaServerClient._fit_input(
+        _stub_without_a_tokenize_route(), "word " * 1000, 100, estimate=True
+    )
+    assert (len(sent), count) == (300, 100)

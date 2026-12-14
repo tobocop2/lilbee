@@ -27,7 +27,6 @@ from lilbee.server.chat_dispatch.canonical import (
     ToolUseDelta,
 )
 from lilbee.server.chat_dispatch.reasoning_cap import (
-    budget_capped_chars,
     cap_aware_chat,
     cap_aware_chat_stream,
     nudged_request,
@@ -76,12 +75,16 @@ def _thinking_of(resp: CanonicalResponse) -> str:
     return "".join(b.thinking for b in resp.content if isinstance(b, ThinkingBlock))
 
 
-async def _collect(events, req, *, cap_chars):
+async def _collect(events, req, *, cap_chars, budget_tokens=None):
     """Drain the cap wrapper over a canned first stream."""
     return [
         event
         async for event in cap_aware_chat_stream(
-            events, req, canonical_model=_MODEL, cap_chars=cap_chars
+            events,
+            req,
+            canonical_model=_MODEL,
+            cap_chars=cap_chars,
+            budget_tokens=budget_tokens,
         )
     ]
 
@@ -141,34 +144,112 @@ def _text_deltas(events) -> str:
     )
 
 
-class TestBudgetCappedChars:
-    """``budget_tokens`` may tighten a configured cap, never loosen it."""
+def _patched_dispatch(*responses):
+    return patch(
+        "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat",
+        side_effect=list(responses),
+    )
 
-    def test_no_budget_keeps_the_configured_cap(self):
-        assert budget_capped_chars(64_000, None) == 64_000
 
-    def test_budget_tightens_a_larger_cap(self):
-        assert budget_capped_chars(64_000, 1_000) == 4_000
+_JAPANESE_DELTA = "東京の人口は"
+_ENGLISH_DELTA = "abcde"
 
-    def test_budget_cannot_loosen_a_smaller_cap(self):
-        assert budget_capped_chars(4_000, 1_000_000) == 4_000
 
-    def test_budget_bounds_an_unlimited_cap(self):
-        """0 means unlimited, so any budget is a tightening."""
-        assert budget_capped_chars(0, 1_000) == 4_000
+class TestTokenBudget:
+    """A per-request ``budget_tokens`` bounds reasoning by its estimated tokens, in any script."""
 
-    def test_no_budget_leaves_unlimited_unlimited(self):
-        assert budget_capped_chars(0, None) == 0
+    @pytest.mark.asyncio
+    async def test_japanese_reasoning_hits_a_ten_token_budget_after_ten_characters(self):
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_stream_of("forced"),
+        ) as dispatch:
+            events = await _collect(
+                _think_stream([_JAPANESE_DELTA] * 5), _request(), cap_chars=0, budget_tokens=10
+            )
+        dispatch.assert_called_once()
+        assert _thinking_deltas(events).startswith(_JAPANESE_DELTA * 2)
+        assert _JAPANESE_DELTA * 3 not in _thinking_deltas(events)
 
-    def test_negative_budget_is_ignored(self):
-        assert budget_capped_chars(64_000, -1) == 64_000
+    @pytest.mark.asyncio
+    async def test_the_same_number_of_english_characters_stays_under_the_budget(self):
+        with patch("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream") as dispatch:
+            events = await _collect(
+                _think_stream([_ENGLISH_DELTA] * 3, "answer"),
+                _request(),
+                cap_chars=0,
+                budget_tokens=10,
+            )
+        dispatch.assert_not_called()
+        assert _thinking_deltas(events) == _ENGLISH_DELTA * 3
 
-    def test_zero_budget_does_not_erase_the_cap(self):
-        """0 chars would read as unlimited downstream, inverting the rule."""
-        assert budget_capped_chars(64_000, 0) == 64_000
+    @pytest.mark.asyncio
+    async def test_a_budget_fire_names_the_characters_spent_in_the_notice(self):
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_stream_of("forced"),
+        ):
+            events = await _collect(
+                _think_stream([_JAPANESE_DELTA] * 5), _request(), cap_chars=0, budget_tokens=10
+            )
+        spent = len(_JAPANESE_DELTA) * 2
+        assert _thinking_deltas(events).endswith(CAP_NOTICE_TEMPLATE.format(chars=spent))
 
-    def test_zero_budget_leaves_unlimited_unlimited(self):
-        assert budget_capped_chars(0, 0) == 0
+    @pytest.mark.asyncio
+    async def test_a_smaller_char_cap_still_names_itself_in_the_notice(self):
+        with patch(
+            "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
+            return_value=_stream_of("forced"),
+        ):
+            events = await _collect(
+                _think_stream([_ENGLISH_DELTA] * 5), _request(), cap_chars=8, budget_tokens=1000
+            )
+        assert _thinking_deltas(events).endswith(CAP_NOTICE_TEMPLATE.format(chars=8))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("budget_tokens", [0, -1, None])
+    async def test_no_positive_budget_and_no_cap_forwards_verbatim(self, budget_tokens):
+        with patch("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream") as dispatch:
+            events = await _collect(
+                _think_stream([_JAPANESE_DELTA] * 5, "answer"),
+                _request(),
+                cap_chars=0,
+                budget_tokens=budget_tokens,
+            )
+        dispatch.assert_not_called()
+        assert _thinking_deltas(events) == _JAPANESE_DELTA * 5
+
+    def test_a_japanese_turn_over_the_budget_is_cut_to_the_budget(self):
+        first = _response("", reasoning=(_JAPANESE_DELTA * 6,))
+        with _patched_dispatch(first, _response("answer")):
+            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=0, budget_tokens=10)
+        kept = (_JAPANESE_DELTA * 6)[:10]
+        assert _thinking_of(out) == kept + CAP_NOTICE_TEMPLATE.format(chars=10)
+        assert _text_of(out) == "answer"
+
+    def test_an_english_turn_under_the_budget_passes_through(self):
+        resp = _response("", reasoning=(_ENGLISH_DELTA * 3,))
+        with _patched_dispatch(resp) as dispatch:
+            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=0, budget_tokens=10)
+        assert out is resp
+        assert dispatch.call_count == 1
+
+    def test_the_smaller_of_the_char_cap_and_the_budget_cuts(self):
+        first = _response("", reasoning=(_ENGLISH_DELTA * 20,))
+        with _patched_dispatch(first, _response("answer")):
+            out = cap_aware_chat(
+                _request(), canonical_model=_MODEL, cap_chars=7, budget_tokens=1000
+            )
+        assert _thinking_of(out) == "abcdeab" + CAP_NOTICE_TEMPLATE.format(chars=7)
+
+    @pytest.mark.parametrize("budget_tokens", [0, -1, None])
+    def test_no_positive_budget_leaves_a_char_cap_alone(self, budget_tokens):
+        first = _response("", reasoning=(_ENGLISH_DELTA * 20,))
+        with _patched_dispatch(first, _response("answer")):
+            out = cap_aware_chat(
+                _request(), canonical_model=_MODEL, cap_chars=7, budget_tokens=budget_tokens
+            )
+        assert _thinking_of(out) == "abcdeab" + CAP_NOTICE_TEMPLATE.format(chars=7)
 
 
 class TestNudgedRequest:

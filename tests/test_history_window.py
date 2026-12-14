@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from lilbee.retrieval.query.history_window import (
-    estimate_tokens,
+    estimate_message_tokens,
     windowed_history,
 )
 
@@ -15,10 +15,10 @@ def _msg(role: str, chars: int, marker: str = "") -> dict[str, str]:
 
 class TestEstimateTokens:
     def test_at_least_one_token(self) -> None:
-        assert estimate_tokens({"role": "user", "content": ""}) == 1
+        assert estimate_message_tokens({"role": "user", "content": ""}) == 1
 
     def test_chars_over_four_rule(self) -> None:
-        assert estimate_tokens({"role": "user", "content": "x" * 40}) == 10
+        assert estimate_message_tokens({"role": "user", "content": "x" * 40}) == 10
 
 
 class TestWindowedHistory:

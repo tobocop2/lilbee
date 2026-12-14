@@ -9,6 +9,7 @@ import pytest
 
 from lilbee.app.services import get_services, set_services
 from lilbee.core.config import cfg
+from lilbee.core.tokens import estimate_tokens
 from lilbee.data.store import (
     ChunkType,
     EmbeddingEngineChangedError,
@@ -25,7 +26,6 @@ from lilbee.providers.base import (
     ProviderError,
     ProviderErrorKind,
     ReasoningDelta,
-    estimate_budget_tokens,
 )
 from lilbee.retrieval.entities import EntitySchema, EntityType, ExtractorKind
 from lilbee.retrieval.query import (
@@ -1092,6 +1092,18 @@ class TestExpandQuery:
         assert len(variants) == 2
         mock_svc.provider.chat.assert_called_once()
 
+    def test_long_cjk_question_runs_llm_expansion(self, mock_svc):
+        mock_svc.provider.chat.return_value = _text_result("v one\nv two")
+        question = "委員会が承認した新しい保守計画の内容と実施時期について教えてください"
+        variants = _expand_query(get_services().searcher, question, self._QUESTION_VEC, [])
+        assert len(variants) == 2
+        mock_svc.provider.chat.assert_called_once()
+
+    def test_one_cjk_word_skips_llm_expansion(self, mock_svc):
+        mock_svc.provider.chat.return_value = _text_result("should not be reached")
+        assert _expand_query(get_services().searcher, "猫", self._QUESTION_VEC, []) == []
+        mock_svc.provider.chat.assert_not_called()
+
     def test_short_threshold_zero_disables_skip(self, mock_svc):
         old = cfg.expansion_short_query_tokens
         cfg.expansion_short_query_tokens = 0
@@ -1333,9 +1345,9 @@ class TestContextBudget:
         kept = _fit(results, system, question)
 
         assembled = (
-            estimate_budget_tokens(system)
-            + estimate_budget_tokens(question)
-            + sum(estimate_budget_tokens(r.chunk) for r in kept)
+            estimate_tokens(system)
+            + estimate_tokens(question)
+            + sum(estimate_tokens(r.chunk) for r in kept)
         )
         assert kept, "the top-ranked source is always kept"
         assert assembled <= prompt_token_budget(ctx), (
@@ -1382,7 +1394,7 @@ class TestContextBudget:
             _make_result(source="b.pdf", chunk=huge),
             _make_result(source="c.pdf", chunk=small),
         ]
-        one = estimate_budget_tokens(small) + _PER_SOURCE_TOKENS
+        one = estimate_tokens(small) + _PER_SOURCE_TOKENS
         kept, used, dropped = searcher._fit_to_budget(results, one * 2)
         assert [r.source for r in kept] == ["a.pdf", "c.pdf"]
         assert [r.source for r in dropped] == ["b.pdf"]
@@ -1497,9 +1509,9 @@ class TestNeighborExpansion:
         # Non-vacuous: at least one neighbor was actually merged in.
         assert widened[0].chunk != "c" * 1500
         assembled = (
-            estimate_budget_tokens(system)
-            + estimate_budget_tokens(question)
-            + sum(estimate_budget_tokens(r.chunk) + _PER_SOURCE_TOKENS for r in widened)
+            estimate_tokens(system)
+            + estimate_tokens(question)
+            + sum(estimate_tokens(r.chunk) + _PER_SOURCE_TOKENS for r in widened)
             + _CONTEXT_TEMPLATE_TOKENS
         )
         assert assembled <= prompt_token_budget(ctx), (
@@ -2099,6 +2111,38 @@ class TestGreedyCover:
 
 
 class TestSelectContext:
+    @pytest.mark.parametrize(
+        ("question", "texts", "subject"),
+        [
+            (
+                "東京の人口は何人ですか",
+                [
+                    "図書館は朝九時に開館します",
+                    "委員会は予算を確認しました",
+                    "大阪の天気は晴れでした",
+                    "料理の温度を変えます",
+                    "東京の人口は約1400万人です",
+                ],
+                "東京",
+            ),
+            (
+                "北京的人口是多少",
+                [
+                    "图书馆早上九点开门",
+                    "委员会审查了预算",
+                    "上海的天气很好",
+                    "烤箱温度需要调整",
+                    "北京的人口约为2189万人",
+                ],
+                "北京",
+            ),
+        ],
+    )
+    def test_prefers_the_chunk_naming_a_cjk_subject(self, mock_svc, question, texts, subject):
+        chunks = [_make_result(chunk=text, source=f"{i}.md") for i, text in enumerate(texts)]
+        result = get_services().searcher.select_context(chunks, question, max_sources=2)
+        assert any(subject in r.chunk for r in result)
+
     def test_selects_covering_chunks(self, mock_svc):
         chunks = [
             _make_result(chunk="kubernetes deployment guide", source="a.md"),

@@ -14,7 +14,7 @@ from lilbee.retrieval.query.compaction import (
     summary_messages,
     summary_word_budget,
 )
-from lilbee.retrieval.query.history_window import estimate_tokens
+from lilbee.retrieval.query.history_window import estimate_message_tokens
 
 
 def _msgs(n: int, size: int = 400) -> list[dict[str, str]]:
@@ -100,7 +100,7 @@ def test_batches_each_fit_the_current_model_window() -> None:
     # invariant: even at the worst-case estimate gap, prompt plus reply fits.
     worst_case_ratio = 1.6
     for batch in batches:
-        cost = sum(estimate_tokens(m) for m in batch)
+        cost = sum(estimate_message_tokens(m) for m in batch)
         real_worst = int(cost * worst_case_ratio) + 320 + 64  # + reply cap + wrapper
         assert real_worst <= ctx, (
             f"batch estimated at {cost} could reach the server as {real_worst} "
@@ -115,7 +115,7 @@ def test_a_single_oversized_turn_is_clipped_rather_than_sent_to_fail() -> None:
     huge = [{"role": "user", "content": "y" * 200_000}]
     batches = batch_overflow(huge, ctx_target=2048)
     assert len(batches) == 1
-    assert estimate_tokens(batches[0][0]) < 2048
+    assert estimate_message_tokens(batches[0][0]) < 2048
     assert batches[0][0]["content"].endswith("[…clipped]")
 
 
@@ -141,15 +141,15 @@ def test_an_oversized_turn_flushes_the_batch_being_built() -> None:
 
 def test_a_summary_that_fits_buys_its_room_from_recent_turns() -> None:
     """Carrying the summary must not push the prompt past the limit it enforces."""
-    history = _msgs(10)  # ~100 tokens each, ~1000 total
+    history = _msgs(10)  # ~101 tokens each, ~1010 total
     # Sized so the summary (~312 with its request line) forces turns out, while
     # the newest pair still fits the remainder: the buy-back case, not the drop.
-    budget = 1000
+    budget = 1010
     with_summary = prompt_history(history, "s" * 1200, max_tokens=budget)
     without = prompt_history(history, "", max_tokens=budget)
     assert with_summary[0]["content"] == SUMMARY_REQUEST, "the summary rode along"
     assert len(with_summary) < len(without), "and it was paid for out of the recent turns"
-    assert sum(estimate_tokens(m) for m in with_summary) <= budget
+    assert sum(estimate_message_tokens(m) for m in with_summary) <= budget
 
 
 def test_a_summary_that_cannot_fit_is_dropped_not_stacked() -> None:

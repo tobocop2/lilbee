@@ -28,6 +28,7 @@ import yaml
 
 from lilbee.core.config import Config
 from lilbee.core.text import clean_label_for_display, make_slug
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.data.store import CitationRecord, SearchChunk, Store
 from lilbee.providers.base import LLMProvider, StructuredOutputRefusedError
 from lilbee.wiki.batch import (
@@ -123,7 +124,7 @@ def generate_synthesis_page(
     render = functools.partial(template.format, topic=display_topic, source_list=source_list)
     # Budget against the prompt as it renders: the source list is a per-call
     # substitution the raw template does not carry.
-    all_chunks = truncate_chunks_to_budget(all_chunks, config, len(render(chunks_text="")))
+    all_chunks = truncate_chunks_to_budget(all_chunks, config, render(chunks_text=""))
     prompt = render(chunks_text=chunks_to_text(all_chunks))
     slug = make_slug(topic)
 
@@ -473,7 +474,8 @@ def generate_source_batch(
     # Budget against the prompt as it renders: the concept instruction and the
     # entity list are per-call substitutions the raw template does not carry.
     overhead = max(
-        len(render_for(entities, fmt, "", with_concepts=extract_concepts)) for fmt in BatchFormat
+        (render_for(entities, fmt, "", with_concepts=extract_concepts) for fmt in BatchFormat),
+        key=lambda prompt: estimate_tokens(prompt, PROSE_CHARS_PER_TOKEN),
     )
     budgeted = truncate_chunks_to_budget(chunks, config, overhead)
     chunks_text = chunks_to_text(budgeted)

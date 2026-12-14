@@ -12,6 +12,7 @@ import contextlib
 import dataclasses
 from collections.abc import AsyncGenerator, AsyncIterator
 
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, TextWeight, cut_to_tokens, measure_text
 from lilbee.retrieval.reasoning import CAP_CONTINUATION_PROMPT, CAP_NOTICE_TEMPLATE
 from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
@@ -33,22 +34,29 @@ from lilbee.server.chat_dispatch.canonical import (
 )
 from lilbee.server.chat_dispatch.dispatch import dispatch_chat, dispatch_chat_stream
 
-CHARS_PER_TOKEN = 4
-"""Approximate chars per token, for reading ``budget_tokens`` as a char cap."""
 
-
-def budget_capped_chars(cap_chars: int, budget_tokens: int | None) -> int:
-    """Tighten *cap_chars* with a per-request token budget; never loosen it.
+def _over_cap(cap_chars: int, budget_tokens: int | None, chars: int, weight: TextWeight) -> bool:
+    """True when *chars* of reasoning pass *cap_chars* or *weight* passes *budget_tokens*.
 
     ``0`` means unlimited on both sides. A budget of zero or less is no budget,
     not a request for unlimited thinking.
     """
-    if budget_tokens is None or budget_tokens <= 0:
-        return cap_chars
-    budget_chars = budget_tokens * CHARS_PER_TOKEN
-    if cap_chars <= 0:
-        return budget_chars
-    return min(cap_chars, budget_chars)
+    if cap_chars > 0 and chars > cap_chars:
+        return True
+    return (
+        budget_tokens is not None
+        and budget_tokens > 0
+        and weight.tokens(PROSE_CHARS_PER_TOKEN) > budget_tokens
+    )
+
+
+def _reasoning_limit(parts: list[str], cap_chars: int, budget_tokens: int | None) -> int:
+    """The characters of *parts* the cap and the token budget allow, or 0 for no limit."""
+    limits = [cap_chars] if cap_chars > 0 else []
+    if budget_tokens is not None and budget_tokens > 0:
+        text = "".join(parts)
+        limits.append(len(cut_to_tokens(text, budget_tokens, PROSE_CHARS_PER_TOKEN)))
+    return min(limits, default=0)
 
 
 def nudged_request(req: CanonicalChatRequest) -> CanonicalChatRequest:
@@ -90,6 +98,7 @@ class _StreamTally:
     """What a stream has shown so far: block indexes, open thinking block, reasoning, usage."""
 
     reasoning_chars: int = 0
+    reasoning_weight: TextWeight = dataclasses.field(default_factory=TextWeight)
     max_index: int = -1
     thinking_index: int | None = None
     spent: CanonicalUsage | None = None
@@ -105,6 +114,7 @@ class _StreamTally:
             self.thinking_index = None
         elif isinstance(event, ContentBlockDelta) and isinstance(event.delta, ThinkingDelta):
             self.reasoning_chars += len(event.delta.text)
+            self.reasoning_weight += measure_text(event.delta.text)
 
 
 async def cap_aware_chat_stream(
@@ -113,12 +123,13 @@ async def cap_aware_chat_stream(
     *,
     canonical_model: str,
     cap_chars: int,
+    budget_tokens: int | None = None,
 ) -> AsyncIterator[CanonicalStreamEvent]:
-    """Forward *stream*, stopping the reasoning at *cap_chars* and forcing an answer.
+    """Forward *stream*, stopping the reasoning at *cap_chars* or *budget_tokens*.
 
     On cap-fire: close upstream, write the notice into the open thinking block and
     close it, splice in the continuation. The continuation is not capped again.
-    ``cap_chars <= 0`` forwards the stream verbatim.
+    ``cap_chars <= 0`` with no token budget forwards the stream verbatim.
     """
     seen = _StreamTally()
     capped_index: int | None = None
@@ -127,10 +138,8 @@ async def cap_aware_chat_stream(
             seen.see(event)
             yield event
             # Only cap while a thinking block is open; a closed block already answered.
-            if (
-                cap_chars > 0
-                and seen.thinking_index is not None
-                and seen.reasoning_chars > cap_chars
+            if seen.thinking_index is not None and _over_cap(
+                cap_chars, budget_tokens, seen.reasoning_chars, seen.reasoning_weight
             ):
                 capped_index = seen.thinking_index
                 break
@@ -143,7 +152,7 @@ async def cap_aware_chat_stream(
 
     yield ContentBlockDelta(
         index=capped_index,
-        delta=ThinkingDelta(text=_cap_notice(cap_chars)),
+        delta=ThinkingDelta(text=_cap_notice(_fired_chars(cap_chars, seen.reasoning_chars))),
     )
     yield ContentBlockStop(index=capped_index)
     offset = seen.max_index + 1
@@ -152,6 +161,11 @@ async def cap_aware_chat_stream(
         if isinstance(event, MessageStart):
             continue
         yield _reindexed(_with_spent(event, seen.spent), offset)
+
+
+def _fired_chars(cap_chars: int, reasoning_chars: int) -> int:
+    """The character limit the notice names: the cap when it fired, else what was spent."""
+    return cap_chars if 0 < cap_chars < reasoning_chars else reasoning_chars
 
 
 def _summed(first: CanonicalUsage, second: CanonicalUsage) -> CanonicalUsage:
@@ -178,7 +192,11 @@ def _with_spent(event: CanonicalStreamEvent, spent: CanonicalUsage | None) -> Ca
 
 
 def cap_aware_chat(
-    req: CanonicalChatRequest, *, canonical_model: str, cap_chars: int
+    req: CanonicalChatRequest,
+    *,
+    canonical_model: str,
+    cap_chars: int,
+    budget_tokens: int | None = None,
 ) -> CanonicalResponse:
     """Run a non-streaming chat call, re-issuing a turn that only reasoned.
 
@@ -187,13 +205,15 @@ def cap_aware_chat(
     with the nudge; a turn that answered is kept.
     """
     resp = dispatch_chat(req, canonical_model=canonical_model)
-    if cap_chars <= 0:
-        return resp
     reasoning = thinking_parts_of(resp.content)
+    text = "".join(reasoning)
+    if not _over_cap(cap_chars, budget_tokens, len(text), measure_text(text)):
+        return resp
     answered = bool(text_of(resp.content).strip())
     tool_uses = [b for b in resp.content if isinstance(b, ToolUseBlock)]
-    if sum(len(part) for part in reasoning) <= cap_chars or answered or tool_uses:
+    if answered or tool_uses:
         return resp
+    cap_chars = _reasoning_limit(reasoning, cap_chars, budget_tokens)
 
     continuation = dispatch_chat(nudged_request(req), canonical_model=canonical_model)
     return _merged_response(resp, continuation, cap_chars=cap_chars, reasoning=reasoning)

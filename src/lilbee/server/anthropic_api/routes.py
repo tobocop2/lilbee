@@ -60,7 +60,6 @@ from lilbee.server.chat_dispatch.dispatch import (
 )
 from lilbee.server.chat_dispatch.image_ingest import schedule_image_ingest
 from lilbee.server.chat_dispatch.reasoning_cap import (
-    budget_capped_chars,
     cap_aware_chat,
     cap_aware_chat_stream,
 )
@@ -94,7 +93,8 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
     """
     # Thinking is opt-in per request; the setting only presents it.
     mode = resolve_reasoning_mode(data.thinking, default=cfg.messages_reasoning)
-    cap_chars = budget_capped_chars(effective_reasoning_cap(), _budget_tokens(data))
+    cap_chars = effective_reasoning_cap()
+    budget_tokens = _budget_tokens(data)
     try:
         req = messages_to_canonical_request(data, mode=mode)
     except ValueError as exc:
@@ -124,14 +124,24 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
         # generator's first iteration (its finally never runs in that case).
         return Stream(
             _gated_messages_stream(
-                req, guard, model=resolved_model, mode=mode, cap_chars=cap_chars
+                req,
+                guard,
+                model=resolved_model,
+                mode=mode,
+                cap_chars=cap_chars,
+                budget_tokens=budget_tokens,
             ),
             media_type=SSE_MEDIA_TYPE,
             background=BackgroundTask(guard.release),
             headers=images_dropped_response_headers(req),
         )
     return await _run_non_stream(
-        req, guard, canonical_model=resolved_model, mode=mode, cap_chars=cap_chars
+        req,
+        guard,
+        canonical_model=resolved_model,
+        mode=mode,
+        cap_chars=cap_chars,
+        budget_tokens=budget_tokens,
     )
 
 
@@ -223,11 +233,16 @@ async def _run_non_stream(
     canonical_model: str,
     mode: ReasoningMode = ReasoningMode.SEPARATE,
     cap_chars: int = 0,
+    budget_tokens: int | None = None,
 ) -> Response:
     """Dispatch a non-streaming chat call, translating errors to the envelope."""
     try:
         resp = await asyncio.to_thread(
-            cap_aware_chat, req, canonical_model=canonical_model, cap_chars=cap_chars
+            cap_aware_chat,
+            req,
+            canonical_model=canonical_model,
+            cap_chars=cap_chars,
+            budget_tokens=budget_tokens,
         )
     except Exception as exc:
         return _classified_error_response(exc)
@@ -250,6 +265,7 @@ async def _gated_messages_stream(
     model: str,
     mode: ReasoningMode = ReasoningMode.SEPARATE,
     cap_chars: int = 0,
+    budget_tokens: int | None = None,
 ) -> AsyncGenerator[bytes, None]:
     """Drive dispatch -> translate -> SSE-encode, freeing the slot on exit.
 
@@ -265,6 +281,7 @@ async def _gated_messages_stream(
                 req,
                 canonical_model=model,
                 cap_chars=cap_chars,
+                budget_tokens=budget_tokens,
             )
             pairs = canonical_stream_to_anthropic_events(
                 events, model=model, response_id=response_id, mode=mode

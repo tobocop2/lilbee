@@ -5,9 +5,9 @@ from unittest.mock import MagicMock
 import numpy as np
 
 from lilbee.core.config import cfg
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.data.store import LOCAL_OWNER, MemoryKind, MemoryRow, MemorySource
 from lilbee.retrieval.query import Searcher
-from lilbee.retrieval.query.history_window import estimate_text_tokens
 from lilbee.retrieval.query.memory import (
     MEMORY_BLOCK_FOOTER,
     MEMORY_BLOCK_HEADER,
@@ -34,13 +34,8 @@ def _searcher(store: MagicMock, embedder: MagicMock) -> Searcher:
     return Searcher(cfg, MagicMock(), store, embedder, MagicMock(), MagicMock())
 
 
-class TestEstimateTextTokens:
-    def test_floor_is_one(self):
-        assert estimate_text_tokens("") == 1
-        assert estimate_text_tokens("abc") == 1
-
-    def test_char_over_four(self):
-        assert estimate_text_tokens("a" * 40) == 10
+def estimate_text_tokens(text: str) -> int:
+    return estimate_tokens(text, PROSE_CHARS_PER_TOKEN)
 
 
 class TestFormatMemoryBlock:

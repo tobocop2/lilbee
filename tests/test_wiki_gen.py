@@ -257,14 +257,14 @@ class TestTruncateChunksToBudget:
 
     def test_a_rendered_prompt_is_charged_instead_of_the_raw_template(self):
         """Per-call substitutions (concept instruction, entity list, source list)
-        are not in the template, so a caller that rendered them passes their size."""
+        are not in the template, so a caller that rendered them passes the rendered text."""
         cfg.num_ctx = 8192
         cfg.wiki_summary_max_tokens = 2048
         chunks = [_make_chunk("x" * 500, chunk_index=i) for i in range(40)]
         from_template = truncate_chunks_to_budget(chunks, cfg)
-        rendered_chars = len(cfg.wiki_entity_batch_prompt) + 8000
-        from_rendered = truncate_chunks_to_budget(chunks, cfg, rendered_chars)
-        assert prompt_overhead_tokens(cfg, rendered_chars) > prompt_overhead_tokens(cfg)
+        rendered = cfg.wiki_entity_batch_prompt + "x" * 8000
+        from_rendered = truncate_chunks_to_budget(chunks, cfg, rendered)
+        assert prompt_overhead_tokens(cfg, rendered) > prompt_overhead_tokens(cfg)
         assert len(from_rendered) < len(from_template)
 
 
@@ -2667,3 +2667,23 @@ class TestWritePendingMarker:
         assert "Reviewed body." in review_path.read_text()
         assert PENDING_MARKER_KEYWORD_PARSE not in review_path.read_text()
         assert "pending review" in caplog.text
+
+
+class TestTruncateCjkChunks:
+    def test_japanese_chunks_fit_the_window_at_one_token_per_character(self):
+        cfg.num_ctx = 4096
+        cfg.wiki_summary_max_tokens = 512
+        sentence = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。"
+        chunks = [_make_chunk(sentence * 8, chunk_index=i) for i in range(30)]
+        kept = truncate_chunks_to_budget(chunks, cfg)
+        assert 0 < len(kept) < len(chunks)
+        assert len(chunks_to_text(kept)) <= cfg.num_ctx - cfg.wiki_summary_max_tokens
+
+    def test_the_same_characters_in_english_keep_more_chunks(self):
+        cfg.num_ctx = 4096
+        cfg.wiki_summary_max_tokens = 512
+        japanese = [_make_chunk("東京の人口" * 60, chunk_index=i) for i in range(30)]
+        english = [_make_chunk("population " * 27, chunk_index=i) for i in range(30)]
+        assert len(truncate_chunks_to_budget(english, cfg)) > len(
+            truncate_chunks_to_budget(japanese, cfg)
+        )

@@ -999,6 +999,30 @@ class TestReasoningCapOnRoute:
         assert text == "forced answer"
         assert services_with_chat_model.provider.chat.call_count == 2
 
+    async def test_budget_at_the_floor_cuts_japanese_reasoning_by_tokens(
+        self, services_with_chat_model, _auth_token, monkeypatch
+    ):
+        """1500 Japanese characters are 1500 tokens, over 1024, though under 4096 characters."""
+        self._cap(monkeypatch, 64_000)
+        services_with_chat_model.provider.chat.side_effect = [
+            FakeProviderStream([ReasoningDelta("東京の人口は" * 250), "ignored"]),
+            FakeProviderStream(["forced answer"]),
+        ]
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(
+                "/v1/messages",
+                json=_body(stream=True, thinking={"type": "enabled", "budget_tokens": 1024}),
+                headers=_h(),
+            )
+        events = _sse_events(resp.content)
+        text = "".join(
+            p["delta"]["text"]
+            for t, p in events
+            if t == "content_block_delta" and p["delta"]["type"] == "text_delta"
+        )
+        assert text == "forced answer"
+        assert services_with_chat_model.provider.chat.call_count == 2
+
     async def test_absent_budget_leaves_the_configured_cap(
         self, services_with_chat_model, _auth_token, monkeypatch
     ):

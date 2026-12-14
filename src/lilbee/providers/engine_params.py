@@ -18,12 +18,12 @@ if TYPE_CHECKING:
 from lilbee.core.config import DEFAULT_NUM_CTX, active_config
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.core.health_warnings import HealthWarning, WarningCode
+from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import (
     CONTEXT_WINDOW_MARGIN_TOKENS,
     GENERATION_RESERVE_TOKENS,
     ProviderError,
     ProviderErrorKind,
-    estimate_budget_tokens,
     normalize_generation_options,
 )
 from lilbee.providers.gguf_meta import read_gguf_metadata, train_ctx_from_meta
@@ -293,7 +293,7 @@ def min_usable_chat_ctx() -> int:
     """Smallest chat window that serves one grounded answer: the system prompt,
     one retrieved source, the question, and the generation reserve plus margin."""
     return (
-        estimate_budget_tokens(active_config().rag_system_prompt)
+        estimate_tokens(active_config().rag_system_prompt)
         + active_config().chunk_size
         + _GROUNDED_QUESTION_TOKENS
         + GENERATION_RESERVE_TOKENS

@@ -3,25 +3,17 @@
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE
 
 _SYSTEM_ROLE = "system"
 _TOOL_ROLE = "tool"
-# Conservative chars-per-token: below the ~4 English average so the estimate
-# over-counts tokens and the window errs toward dropping more, never overflowing.
-_CHARS_PER_TOKEN = 3
 # Per-message token overhead for the role markers and chat-template wrappers the
 # server adds around each message. Owned by base; retrieval budgets the same number.
-
-
-def estimate_tokens(text: str) -> int:
-    """Conservative token estimate for a text fragment."""
-    return math.ceil(len(text) / _CHARS_PER_TOKEN)
 
 
 def _is_image_part(part: Any) -> bool:

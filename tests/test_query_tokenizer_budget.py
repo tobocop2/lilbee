@@ -124,12 +124,8 @@ class TestEngineTokenizerBudget:
         assert _measured(rag, _mixed_tokens) <= prompt_token_budget(_WINDOW)
         assert _sent(rag) in _counted(_services)
 
-    def test_the_refit_margin_saves_a_measurement_on_a_mixed_list(self, _services):
-        """The ratio is an average over the prompt.
-
-        A refit packed to the brim by the ratio alone overflows again on this
-        list, so it takes a third measurement.
-        """
+    def test_a_mixed_dense_and_sparse_list_is_measured_once(self, _services):
+        """The estimate prices dense text at its own cost, so the first assembly fits."""
         dense = "一二三四" * 400
         sparse = "plain english words " * 120
         _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
@@ -138,7 +134,7 @@ class TestEngineTokenizerBudget:
         ] + [_make_result(source=f"s{i}.pdf", chunk=sparse, chunk_index=i) for i in range(10)]
         rag = get_services().searcher._finalize_context(results, "what is in them?", None)
         counted = _counted(_services)
-        assert len(counted) == 2
+        assert len(counted) == 1
         assert counted[-1] == _sent(rag)
         assert _measured(rag, _mixed_tokens) <= prompt_token_budget(_WINDOW)
 
@@ -375,3 +371,14 @@ class TestEngineTokenizerBudget:
     def test_a_zero_count_keeps_the_character_rule(self, _services):
         _services.provider.count_chat_text_tokens.return_value = 0
         assert len(_build().results) == _CHUNKS
+
+
+class TestScriptIndependentCharacterRule:
+    def test_japanese_sources_fit_the_window_when_the_engine_cannot_count(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        sentence = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。"
+        rag = _build(sentence * 30, 24)
+        # One token per Japanese character is the dense end of the real count.
+        assert 0 < len(rag.results) < 24
+        sent_tokens = _prompt_chars(rag) + CHAT_MESSAGE_OVERHEAD_TOKENS * len(rag.messages)
+        assert sent_tokens <= prompt_token_budget(_WINDOW)

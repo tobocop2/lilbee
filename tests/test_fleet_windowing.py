@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 
+from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE
 from lilbee.providers.fleet.windowing import (
     WindowResult,
     _message_tokens,
     _tools_tokens,
-    estimate_tokens,
     window_messages,
 )
 
@@ -32,11 +32,6 @@ def _pair(i: int, arg_len: int = 200, result_len: int = 400) -> list[dict]:
         },
         {"role": "tool", "tool_call_id": f"c{i}", "content": "y" * result_len},
     ]
-
-
-def test_estimate_tokens_rounds_up() -> None:
-    assert estimate_tokens("") == 0
-    assert estimate_tokens("abcd") == 2  # ceil(4/3)
 
 
 def test_message_tokens_counts_content_and_tool_calls() -> None:
@@ -468,3 +463,15 @@ def test_an_image_costs_tokens_and_overflows_a_budget_below_the_estimate() -> No
     assert IMAGE_TOKEN_ESTIMATE > 0
     result = window_messages([_SYS, _image_message(10)], None, IMAGE_TOKEN_ESTIMATE - 1)
     assert result.fits is False
+
+
+def test_a_japanese_history_is_windowed_by_one_token_per_character() -> None:
+    turn = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。" * 3
+    messages = [_SYS] + [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": turn} for i in range(16)
+    ]
+    budget = 1500
+    result = window_messages(messages, None, budget)
+    spent = sum(len(m["content"]) + CHAT_MESSAGE_OVERHEAD_TOKENS for m in result.messages)
+    assert 1 < len(result.messages) < len(messages)
+    assert spent <= budget

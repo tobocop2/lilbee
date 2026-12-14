@@ -5,36 +5,22 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from lilbee.data.extract.chunk import CHARS_PER_TOKEN
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
 
 if TYPE_CHECKING:
     from lilbee.retrieval.query.searcher import ChatMessage
 
 
-def estimate_text_tokens(text: str) -> int:
-    """Cheap char/4 token estimate for a string."""
-    return max(1, len(text) // CHARS_PER_TOKEN)
-
-
-def chars_for_tokens(tokens: int) -> int:
-    """Rough char budget for a token budget: the inverse of estimate_text_tokens.
-
-    The chars-per-token ratio itself is owned by :mod:`lilbee.data.extract.chunk`, the
-    one place it is defined; this is the token->char direction of it.
-    """
-    return tokens * CHARS_PER_TOKEN
-
-
-def estimate_tokens(message: ChatMessage) -> int:
-    """Cheap char/4 token estimate for one message."""
-    return estimate_text_tokens(message["content"])
+def estimate_message_tokens(message: ChatMessage) -> int:
+    """Token estimate for one message, Latin text at 4 characters per token."""
+    return estimate_tokens(message["content"], PROSE_CHARS_PER_TOKEN)
 
 
 def windowed_history(
     messages: list[ChatMessage],
     *,
     max_tokens: int,
-    estimator: Callable[[ChatMessage], int] = estimate_tokens,
+    estimator: Callable[[ChatMessage], int] = estimate_message_tokens,
 ) -> list[ChatMessage]:
     """Return the suffix of *messages* whose token cost fits in *max_tokens*.
 

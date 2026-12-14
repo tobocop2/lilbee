@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from lilbee.core.config import active_config
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
 
 if TYPE_CHECKING:
     from xberg import (
@@ -16,9 +17,6 @@ if TYPE_CHECKING:
         TableChunkingMode,
     )
 
-# Char->token ratio for English.
-CHARS_PER_TOKEN = 4
-
 _SEMANTIC_CHUNKER = "semantic"
 _MARKDOWN_CHUNKER = "markdown"
 # Markdown heading path rendered into a chunk: "# Setup > ## Install".
@@ -28,7 +26,6 @@ _BREADCRUMB_SEPARATOR = " > "
 
 def _embed_token_cap(*, known_only: bool = False) -> int | None:
     """Tokens the embedder truncates one input to; None when it has no fixed cap."""
-    # circular: chunk -> app.services -> retrieval.embedder -> chunk via CHARS_PER_TOKEN
     from lilbee.app.services import get_services
 
     return get_services().provider.embed_token_cap(known_only=known_only)
@@ -91,8 +88,8 @@ def token_budget() -> int:
 def _char_budget() -> tuple[int, int]:
     """Return (max_chars, max_overlap) in characters from the token-based cfg."""
     config = active_config()
-    max_chars = config.chunk_size * CHARS_PER_TOKEN
-    max_overlap = min(config.chunk_overlap * CHARS_PER_TOKEN, max_chars // 2)
+    max_chars = config.chunk_size * PROSE_CHARS_PER_TOKEN
+    max_overlap = min(config.chunk_overlap * PROSE_CHARS_PER_TOKEN, max_chars // 2)
     return max_chars, max_overlap
 
 

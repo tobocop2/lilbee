@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lilbee.core.config import cfg
-from lilbee.data.extract.chunk import CHARS_PER_TOKEN
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
 from lilbee.data.types import SyncResult
 from lilbee.providers.truncation import cut_inputs_in_scope, truncation_scope
 from lilbee.retrieval.embedder import Embedder
@@ -38,12 +38,12 @@ class TestCharBudgetCoversChunkBudget:
     """A finished full-budget chunk must not be clipped at the embedder char limit."""
 
     def test_full_budget_chunk_not_truncated(self, embedder):
-        chunk_budget = cfg.chunk_size * CHARS_PER_TOKEN
+        chunk_budget = cfg.chunk_size * PROSE_CHARS_PER_TOKEN
         text = "a" * chunk_budget
         assert embedder.truncate(text) == text
 
     def test_effective_limit_at_least_chunk_budget(self, embedder):
-        assert embedder.embed_char_budget >= cfg.chunk_size * CHARS_PER_TOKEN
+        assert embedder.embed_char_budget >= cfg.chunk_size * PROSE_CHARS_PER_TOKEN
 
 
 class TestTruncationIsSurfaced:

@@ -20,6 +20,7 @@ from typing import Any
 from lilbee.app.services import get_services
 from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import DEFAULT_NUM_CTX, Config
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, TextWeight, estimate_tokens, measure_text
 from lilbee.data.extract.chunk import chunk_text
 from lilbee.data.store import (
     ChunkType,
@@ -66,10 +67,6 @@ WikiProgressCallback = Callable[[str, dict[str, object]], None]
 # the output cap plus the template reserve already exceed ``num_ctx``.
 _MIN_CONTEXT_BUDGET_FRACTION = 0.25
 
-# Approximate characters per token for budget estimation. 4 chars/token
-# is a widely used heuristic for English text.
-_CHARS_PER_TOKEN = 4
-
 # Separator ``chunks_to_text`` puts between formatted chunk blocks.
 _CHUNK_SEPARATOR = "\n\n"
 
@@ -110,27 +107,32 @@ def wiki_generation_options(config: Config) -> dict[str, Any]:
     )
 
 
-def prompt_overhead_tokens(config: Config, prompt_chars: int | None = None) -> int:
+def prompt_overhead_tokens(config: Config, prompt: str | None = None) -> int:
     """Token cost of the non-chunk prompt text plus the ``/no_think`` prefix.
 
-    ``prompt_chars`` is the rendered length of everything the prompt carries
-    besides the chunks, so per-call substitutions (concept instruction, entity
-    list, source list) are charged against the budget. Without it the longest
-    raw template stands in, measured rather than assumed so overriding a prompt
-    from settings moves the chunk budget with it.
+    ``prompt`` is the rendered text of everything the prompt carries besides the
+    chunks, so per-call substitutions (concept instruction, entity list, source
+    list) are charged against the budget. Without it the costlier raw template
+    stands in, measured rather than assumed so overriding a prompt from settings
+    moves the chunk budget with it.
     """
-    longest = max(
-        len(config.wiki_synthesis_prompt),
-        len(config.wiki_entity_batch_prompt),
-    )
-    chars = longest if prompt_chars is None else prompt_chars
-    return -(-(chars + len(_NO_THINK_DIRECTIVE)) // _CHARS_PER_TOKEN)
+    if prompt is None:
+        prompt = max(
+            (config.wiki_synthesis_prompt, config.wiki_entity_batch_prompt),
+            key=_prompt_tokens,
+        )
+    return _prompt_tokens(prompt + _NO_THINK_DIRECTIVE)
+
+
+def _prompt_tokens(text: str) -> int:
+    """Token cost of *text*, Latin text at 4 characters per token."""
+    return estimate_tokens(text, PROSE_CHARS_PER_TOKEN)
 
 
 def truncate_chunks_to_budget(
     chunks: list[SearchChunk],
     config: Config,
-    prompt_chars: int | None = None,
+    prompt: str | None = None,
 ) -> list[SearchChunk]:
     """Drop trailing chunks so the prompt plus its generation fits the context window.
 
@@ -139,24 +141,23 @@ def truncate_chunks_to_budget(
     leaves nothing: a positive budget is used as-is, so the floor can never
     raise the budget past what the window actually has room for. Chunks are
     measured as :func:`chunks_to_text` formats them, numbering and separators
-    included. Uses a chars/4 heuristic for token estimation.
+    included.
     """
     context_window = config.num_ctx or DEFAULT_NUM_CTX
-    overhead = prompt_overhead_tokens(config, prompt_chars)
+    overhead = prompt_overhead_tokens(config, prompt)
     available = context_window - config.wiki_summary_max_tokens - overhead
     budget_tokens = (
         available if available > 0 else int(context_window * _MIN_CONTEXT_BUDGET_FRACTION)
     )
-    budget_chars = budget_tokens * _CHARS_PER_TOKEN
 
-    total_chars = 0
+    spent = TextWeight()
     kept: list[SearchChunk] = []
     for index, chunk in enumerate(chunks):
-        chunk_chars = len(_format_chunk(chunk, index)) + len(_CHUNK_SEPARATOR)
-        if total_chars + chunk_chars > budget_chars and kept:
+        weight = measure_text(_format_chunk(chunk, index) + _CHUNK_SEPARATOR)
+        if (spent + weight).tokens(PROSE_CHARS_PER_TOKEN) > budget_tokens and kept:
             break
         kept.append(chunk)
-        total_chars += chunk_chars
+        spent += weight
 
     if len(kept) < len(chunks):
         log.warning(

@@ -34,7 +34,7 @@ from lilbee.retrieval.query.compaction import (
     summary_cap,
     summary_messages,
 )
-from lilbee.retrieval.query.history_window import estimate_tokens
+from lilbee.retrieval.query.history_window import estimate_message_tokens
 from lilbee.sessions import MessageRole, SessionMessage, SessionStore, TitleSource
 from lilbee.sessions.store import SESSIONS_DIRNAME
 
@@ -260,17 +260,17 @@ def test_the_prompt_never_exceeds_its_budget_over_a_long_conversation() -> None:
             role = "user" if turn % 2 == 0 else "assistant"
             history.append({"role": role, "content": "w " * rng.randint(5, 300)})
             # what chat does each turn: fold the overflow, then build the prompt
-            reserved = sum(estimate_tokens(m) for m in summary_messages(summary))
+            reserved = sum(estimate_message_tokens(m) for m in summary_messages(summary))
             dropped = overflow(history, max_tokens=max(1, budget - reserved))
             if dropped:
                 del history[: len(dropped)]
                 summary = "notes " * rng.randint(1, 40)
             prompt = prompt_history(history, summary, max_tokens=budget)
-            cost = sum(estimate_tokens(m) for m in prompt)
+            cost = sum(estimate_message_tokens(m) for m in prompt)
             # The one documented escape: windowed_history keeps the newest PAIR
             # even when it alone busts the budget, because an empty prompt is
             # useless. Carrying a summary must never widen that overrun.
-            newest_pair = sum(estimate_tokens(m) for m in history[-2:])
+            newest_pair = sum(estimate_message_tokens(m) for m in history[-2:])
             assert cost <= budget or newest_pair > budget, (
                 f"ctx={ctx} turn={turn}: prompt of {cost} tokens exceeds the {budget} "
                 f"budget while the newest pair ({newest_pair}) would have fit"
@@ -324,7 +324,7 @@ def test_the_default_path_never_calls_the_model_however_long_the_chat() -> None:
         if dropped:
             del history[: len(dropped)]
         # the whole default path: a window and a slice, no model in sight
-        assert sum(estimate_tokens(m) for m in history) <= budget or len(history) <= 2
+        assert sum(estimate_message_tokens(m) for m in history) <= budget or len(history) <= 2
 
 
 def test_a_resumed_conversation_round_trips_exactly(store) -> None:

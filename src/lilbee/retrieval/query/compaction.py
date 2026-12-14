@@ -12,9 +12,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, cut_to_tokens
 from lilbee.retrieval.query.history_window import (
-    chars_for_tokens,
-    estimate_tokens,
+    estimate_message_tokens,
     windowed_history,
 )
 
@@ -158,9 +158,9 @@ def prompt_history(
     turn too big to share, the live question beats notes about old ones.
     """
     pair = summary_messages(summary)
-    reserved = sum(estimate_tokens(m) for m in pair)
+    reserved = sum(estimate_message_tokens(m) for m in pair)
     recent = windowed_history(history, max_tokens=max(1, max_tokens - reserved))
-    if reserved + sum(estimate_tokens(m) for m in recent) > max_tokens:
+    if reserved + sum(estimate_message_tokens(m) for m in recent) > max_tokens:
         return windowed_history(history, max_tokens=max_tokens)
     return pair + recent
 
@@ -179,8 +179,8 @@ def compaction_due(history: list[ChatMessage], summary: str, *, max_tokens: int)
     compacting on every subsequent turn, because folding just the overflow leaves
     it full again. See COMPACT_TRIGGER_FRACTION.
     """
-    used = sum(estimate_tokens(m) for m in history)
-    used += sum(estimate_tokens(m) for m in summary_messages(summary))
+    used = sum(estimate_message_tokens(m) for m in history)
+    used += sum(estimate_message_tokens(m) for m in summary_messages(summary))
     return used > max_tokens * COMPACT_TRIGGER_FRACTION
 
 
@@ -246,7 +246,7 @@ def batch_overflow(dropped: list[ChatMessage], *, ctx_target: int) -> list[list[
     current: list[ChatMessage] = []
     current_tokens = 0
     for message in dropped:
-        cost = estimate_tokens(message)
+        cost = estimate_message_tokens(message)
         if cost > room:
             if current:
                 batches.append(current)
@@ -289,5 +289,5 @@ def merge_notes(previous_summary: str, notes: list[str]) -> str:
 
 def _truncated(message: ChatMessage, max_tokens: int) -> ChatMessage:
     """A copy of *message* clipped to roughly *max_tokens*, marked as clipped."""
-    keep = chars_for_tokens(max_tokens)
-    return {"role": message["role"], "content": message["content"][:keep] + " […clipped]"}
+    kept = cut_to_tokens(message["content"], max_tokens, PROSE_CHARS_PER_TOKEN)
+    return {"role": message["role"], "content": kept + " […clipped]"}
