@@ -42,9 +42,8 @@ def test_the_multigpu_wheel_is_stamped_between_the_pin_and_the_build() -> None:
     _assert_stamped_between(_step_running(all_steps, "python -m build --wheel"), "python -m build")
 
 
-def _workflow_commands(path: Path) -> str:
-    """The words of every run step of *path*, comments dropped."""
-    parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+def _workflow_commands(parsed: dict[str, Any]) -> str:
+    """The words of every run step of the *parsed* workflow, comments dropped."""
     runs = [
         step["run"]
         for job in parsed["jobs"].values()
@@ -54,20 +53,39 @@ def _workflow_commands(path: Path) -> str:
     return "\n".join(commands(run) for run in runs)
 
 
+def _folder_words(node: Any) -> list[str]:
+    """Every value of an env, working-directory or run key at any level of *node*."""
+    if isinstance(node, list):
+        return [word for item in node for word in _folder_words(item)]
+    if not isinstance(node, dict):
+        return []
+    words: list[str] = []
+    for key, value in node.items():
+        if key == "env" and isinstance(value, dict):
+            words += [str(v) for v in value.values()]
+        elif key == "working-directory" or (key == "run" and isinstance(value, str)):
+            words.append(commands(str(value)))
+        else:
+            words += _folder_words(value)
+    return words
+
+
 def test_every_engine_wheel_build_stamps_the_notices() -> None:
     """A workflow that builds an engine wheel from the project folder runs the stamp."""
-    words = {
-        path.name: _workflow_commands(path)
+    parsed = {
+        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
         for path in sorted((_ROOT / ".github" / "workflows").glob("*.yml"))
     }
+    runs = {name: _workflow_commands(workflow) for name, workflow in parsed.items()}
     builders = [
         name
-        for name, text in words.items()
-        if "packaging/engine-wheel" in text and "python -m build --wheel" in text
+        for name, workflow in parsed.items()
+        if "packaging/engine-wheel" in "\n".join(_folder_words(workflow))
+        and "python -m build --wheel" in runs[name]
     ]
     assert builders == ["build-multigpu.yml"]
     for name in builders:
-        assert _STAMP in words[name]
+        assert _STAMP in runs[name]
 
 
 def _build_script() -> str:
@@ -83,11 +101,13 @@ def test_the_binary_build_collects_the_notices_before_nuitka_and_ships_them() ->
     assert script.index("--include-data-dir=$NOTICE_OUT=lilbee/third_party") > nuitka
     between = script[collect:nuitka]
     assert "||" not in between
-    assert "2>/dev/null" not in between
+    assert "/dev/null" not in between
 
 
 def test_the_binary_build_stages_the_environment_without_the_build_tool() -> None:
     script = _build_script()
-    stage = "stage_notice_closure.py "
-    assert script.index(stage) < script.index("collect_python_licences.py")
-    assert stage + "$NOTICE_SITE $NOTICE_STAGE nuitka " in script
+    stage = script.index("stage_notice_closure.py ")
+    collect = script.index("collect_python_licences.py")
+    assert stage < collect
+    assert "stage_notice_closure.py $NOTICE_SITE $NOTICE_STAGE nuitka " in script
+    assert "||" not in script[stage:collect]

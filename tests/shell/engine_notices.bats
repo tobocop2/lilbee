@@ -4,7 +4,6 @@
 
 setup() {
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
-  ACTION="${REPO_ROOT}/.github/actions/bundle-llama-server/action.yml"
   PROJECT="${BATS_TEST_TMPDIR}/engine-wheel"
   cp -R "${REPO_ROOT}/packaging/engine-wheel" "${PROJECT}"
   NOTICES="${PROJECT}/lilbee_engine_llama_cpp/bin/NOTICES"
