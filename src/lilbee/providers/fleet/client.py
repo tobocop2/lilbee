@@ -1442,14 +1442,18 @@ class LlamaServerClient:
                 raise TaskCancelledError
             await asyncio.wait({task}, timeout=_CANCEL_POLL_S)
 
-    async def _post_until_closed(self, path: str, body: Mapping[str, Any]) -> None:
-        """POST *body* to *path* and check the status; the request ends when this client closes."""
-        async with httpx.AsyncClient(
+    def _async_http(self) -> httpx.AsyncClient:
+        """An async client for this engine, on the transport of this client."""
+        return httpx.AsyncClient(
             base_url=self._base,
             timeout=self._timeout,
             verify=_LOOPBACK_SSL_CONTEXT,
             transport=self._async_transport,
-        ) as http:
+        )
+
+    async def _post_until_closed(self, path: str, body: Mapping[str, Any]) -> None:
+        """POST *body* to *path* and check the status; the request ends when this client closes."""
+        async with self._async_http() as http:
             post = asyncio.ensure_future(http.post(path, json=body))
             try:
                 await self._until_stopped(post)
@@ -1496,12 +1500,7 @@ class LlamaServerClient:
         cancel: CancelSignal | None,
         repeat_guard: RepeatedLineGuard | None,
     ) -> ChatResult:
-        async with httpx.AsyncClient(
-            base_url=self._base,
-            timeout=self._timeout,
-            verify=_LOOPBACK_SSL_CONTEXT,
-            transport=self._async_transport,
-        ) as http:
+        async with self._async_http() as http:
             abandoned = threading.Event()
             chat = asyncio.ensure_future(
                 self._prepare_and_stream(http, messages, options, abandoned, repeat_guard)
