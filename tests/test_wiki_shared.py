@@ -10,12 +10,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from lilbee.core.config import cfg
+from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.core.text import clean_label_for_display, is_valid_label, make_slug, strip_possessive
 from lilbee.wiki.shared import (
     SUBDIR_TO_TYPE,
     WikiPageType,
     WikiSubdir,
-    parse_frontmatter,
 )
 
 

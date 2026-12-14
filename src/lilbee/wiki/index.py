@@ -16,12 +16,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from lilbee.core.config import Config, cfg
+from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.wiki.shared import (
     SUBDIR_TO_TYPE,
     WIKI_TYPE_HEADINGS,
     WikiSubdir,
     atomic_write_text,
-    parse_frontmatter,
 )
 
 log = logging.getLogger(__name__)

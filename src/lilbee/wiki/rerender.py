@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from lilbee.core.frontmatter import frontmatter_span
 from lilbee.wiki.citations import fence_flags, format_source_ref
 from lilbee.wiki.grammar import FOOTNOTE_RE
-from lilbee.wiki.shared import WIKI_BUILD_LOCK, frontmatter_span, rewrite_keeping_time
+from lilbee.wiki.shared import WIKI_BUILD_LOCK, rewrite_keeping_time
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping

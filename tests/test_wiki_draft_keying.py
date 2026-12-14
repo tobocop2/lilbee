@@ -11,7 +11,7 @@ from unittest import mock
 import lancedb
 import pytest
 
-import lilbee.wiki.persistence as persistence_mod
+import lilbee.data.store.draft_keying as keying_mod
 from lilbee.core.config import Config, cfg
 from lilbee.data.store import SourceMove, SourceType, Store
 from lilbee.data.store.core import _WIKI_DRAFTS_KEYED_NAME, _WIKI_DRAFTS_SUBDIR
@@ -190,7 +190,8 @@ class TestDraftsAreKeyedAtOpen:
             "empty-list.md": b"---\ntitle: T\nsources: []\n---\n# T\n",
             "empty-ids.md": b"---\ntitle: T\nsources: [b.md]\nsource_ids: {}\n---\n# T\n",
             "bad-bytes.md": b'---\ntitle: \xff\xfe\nsources: ["b.md"]\n---\n',
-            "notes.txt": b"sources: b.md\n",
+            "mapping.md": b"---\ntitle: T\nsources:\n  b.md: x\n---\n# T\n",
+            "notes.txt": _draft(["b.md"]).encode(),
         }
         for name, content in kept.items():
             _lay(folder / name, content)
@@ -204,6 +205,38 @@ class TestDraftsAreKeyedAtOpen:
         assert published.read_bytes() == before
         assert (folder / "folder.md").is_dir()
         assert _marker(config).exists()
+
+    @pytest.mark.parametrize(
+        "frontmatter", ["a plain string", "- b.md\n- a.md", "42"], ids=["string", "list", "number"]
+    )
+    def test_a_draft_whose_frontmatter_is_not_a_mapping_is_skipped_and_the_open_succeeds(
+        self, config, frontmatter
+    ):
+        _upgraded(config)
+        odd = _lay(_drafts(config) / "a-odd.md", f"---\n{frontmatter}\n---\n# T\n")
+        before = odd.read_bytes()
+        good_text = _draft(["b.md"])
+        good = _lay(_drafts(config) / "z-good.md", good_text)
+
+        _open_new(config)
+
+        assert odd.read_bytes() == before
+        assert good.read_text(encoding="utf-8") == _with_ids(good_text, {"b.md": _md5("b.md")})
+        assert _marker(config).exists()
+
+    def test_a_draft_with_nothing_to_record_does_not_stop_the_drafts_after_it(self, config):
+        _upgraded(config)
+        nothing_text = _draft(["nobody.md"])
+        nothing = _lay(_drafts(config) / "a-nothing.md", nothing_text)
+        later_text = _draft(["b.md", "a.md"])
+        later = _lay(_drafts(config) / "z-later.md", later_text)
+
+        _open_new(config)
+
+        assert nothing.read_text(encoding="utf-8") == nothing_text
+        assert later.read_text(encoding="utf-8") == _with_ids(
+            later_text, {"a.md": _md5("a.md"), "b.md": _md5("b.md")}
+        )
 
     def test_the_source_rows_are_left_as_they_were(self, config):
         store = _upgraded(config)
@@ -223,7 +256,7 @@ class TestDraftsAreKeyedAtOpen:
             draft.write_text(newer, encoding="utf-8")
             return {"b.md": _md5("b.md")}
 
-        persistence_mod.key_drafts(_drafts(config), _writer_lands)
+        keying_mod.key_drafts(_drafts(config), _writer_lands)
 
         assert draft.read_text(encoding="utf-8") == newer
 
@@ -234,7 +267,7 @@ class TestDraftsAreKeyedAtOpen:
         text = _draft(["b.md"])
         draft = _lay(_drafts(config) / "locked.md", text)
 
-        with mock.patch.object(persistence_mod, "rewrite_keeping_time", side_effect=OSError("ro")):
+        with mock.patch.object(keying_mod, "write_private_text", side_effect=OSError("ro")):
             _open_new(config)
 
         assert draft.read_text(encoding="utf-8") == text
@@ -251,7 +284,7 @@ class TestThePassRunsOnce:
 
         first = _open_new(config)
         keyed = draft.read_text(encoding="utf-8")
-        with mock.patch.object(persistence_mod, "key_drafts") as again:
+        with mock.patch("lilbee.data.store.core.key_drafts") as again:
             second = _open_new(config)
 
         assert keyed == _with_ids(text, {"b.md": _md5("b.md")})
@@ -324,7 +357,7 @@ class TestACrashHalfWay:
             _lay(_drafts(config) / name, text)
         ids = {"a.md": _md5("a.md"), "b.md": _md5("b.md")}
         want = {name: _with_ids(text, ids) for name, text in texts.items()}
-        real = persistence_mod.rewrite_keeping_time
+        real = keying_mod.write_private_text
         calls: list[Path] = []
 
         class _Crash(BaseException):
@@ -337,7 +370,7 @@ class TestACrashHalfWay:
             real(path, text)
 
         with (
-            mock.patch.object(persistence_mod, "rewrite_keeping_time", _dies_on_the_second),
+            mock.patch.object(keying_mod, "write_private_text", _dies_on_the_second),
             pytest.raises(_Crash),
         ):
             _open_new(config)
@@ -348,7 +381,7 @@ class TestACrashHalfWay:
         assert after["two.md"] == texts["two.md"]
         assert not _marker(config).exists()
 
-        with mock.patch.object(persistence_mod, "rewrite_keeping_time", wraps=real) as writes:
+        with mock.patch.object(keying_mod, "write_private_text", wraps=real) as writes:
             _open_new(config)
 
         assert [c.args[0].name for c in writes.call_args_list] == ["three.md", "two.md"]

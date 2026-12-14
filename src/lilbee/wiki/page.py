@@ -26,6 +26,7 @@ from lilbee.data.store import (
     SearchChunk,
     Store,
 )
+from lilbee.data.store.draft_keying import with_source_ids
 from lilbee.providers.base import ChosenSeed, LLMProvider, StructuredOutputRefusedError
 from lilbee.wiki.citations import (
     ParsedCitation,
@@ -46,7 +47,6 @@ from lilbee.wiki.persistence import (
     origin_marker,
     persist_and_finalize,
     subdir_from_wiki_source,
-    with_source_ids,
 )
 from lilbee.wiki.quality import check_faithfulness, content_change_ratio, diff_summary
 from lilbee.wiki.shared import (

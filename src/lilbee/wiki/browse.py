@@ -7,6 +7,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.core.security import validate_path_within
 from lilbee.wiki.grammar import CODE_FENCE_RE, H1_RE
 from lilbee.wiki.index import parse_source_count
@@ -14,7 +15,6 @@ from lilbee.wiki.shared import (
     SUBDIR_TO_TYPE,
     WIKI_CONTENT_SUBDIRS,
     WikiSubdir,
-    parse_frontmatter,
 )
 
 # Wiki paths under the root take the form ``<subdir>/<slug>.md``; only paths

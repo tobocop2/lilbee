@@ -1095,7 +1095,8 @@ class TestADraftWrittenBeforeIds:
 
 class TestSourceIdsField:
     def test_a_page_with_no_frontmatter_records_and_drops_nothing(self) -> None:
-        from lilbee.wiki.persistence import recorded_source_ids, with_source_ids, without_source_ids
+        from lilbee.data.store.draft_keying import with_source_ids
+        from lilbee.wiki.persistence import recorded_source_ids, without_source_ids
 
         page = "# No frontmatter\n\nbody\n"
 
@@ -1104,7 +1105,8 @@ class TestSourceIdsField:
         assert recorded_source_ids(page) is None
 
     def test_the_field_round_trips_and_a_hand_edited_value_reads_as_none(self) -> None:
-        from lilbee.wiki.persistence import recorded_source_ids, with_source_ids, without_source_ids
+        from lilbee.data.store.draft_keying import with_source_ids
+        from lilbee.wiki.persistence import recorded_source_ids, without_source_ids
 
         page = _draft_content("body")
         recorded = with_source_ids(page, {"b.md": "2", 'a "q".md': "1"})

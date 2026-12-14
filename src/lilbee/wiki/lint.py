@@ -13,6 +13,7 @@ from enum import Enum
 from pathlib import Path
 
 from lilbee.core.config import Config, cfg
+from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.data.ingest import file_hash
 from lilbee.data.ingest.discovery import wiki_page_paths
@@ -30,7 +31,6 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     WikiLogAction,
     WikiSubdir,
-    parse_frontmatter,
 )
 
 _ORPHAN_CANDIDATE_SUBDIRS: tuple[str, ...] = (WikiSubdir.CONCEPTS, WikiSubdir.ENTITIES)

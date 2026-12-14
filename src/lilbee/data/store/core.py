@@ -67,6 +67,7 @@ from lilbee.runtime.progress import (
 
 from .canary import CANARY_MAX_DISTANCE, CANARY_TEXTS, CanaryProbe, CanaryState, canary_distance
 from .crawl_pages import CrawlPages, import_legacy_crawl_files, legacy_crawl_files
+from .draft_keying import key_drafts
 from .fusion import adaptive_weight_scale, fuse_arms, normalized_bm25, vector_similarity
 from .held_import import legacy_files, read_legacy_records, remove_legacy_files
 from .lance_helpers import (
@@ -632,7 +633,7 @@ _WIKI_MENTIONS_CLEARED_NAME = ".wiki_mentions_cleared"
 _WIKI_MENTIONS_CLEARED_UNREADABLE = "Cannot read %s (%s): read as never cleared"
 # Beside the tables: it marks that the upgrade has recorded the source ids of the wiki drafts.
 _WIKI_DRAFTS_KEYED_NAME = ".wiki_drafts_keyed"
-# The folder of the wiki's drafts; the store reads it without importing the wiki package.
+# The folder of the wiki's drafts under the wiki folder; a test pins it to the wiki's own name.
 _WIKI_DRAFTS_SUBDIR = "drafts"
 # Beside the tables: the checkpoint up to which the concept graph covers the source rows.
 _CONCEPTS_COVERED_NAME = ".concepts_covered"
@@ -2335,9 +2336,6 @@ class Store:
         Reads ``_sources`` through *db*: the open holds the lock the public lookups take.
         The mark goes last, so a run that was killed is finished by the next open.
         """
-        # circular: lilbee.wiki.persistence imports this package.
-        from lilbee.wiki.persistence import key_drafts
-
         key_drafts(self._wiki_drafts_dir(), lambda names: _keyed_ids(db, names))
         marker = self._config.lancedb_dir / _WIKI_DRAFTS_KEYED_NAME
         try:
