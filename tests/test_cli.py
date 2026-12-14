@@ -8297,6 +8297,86 @@ class TestLoginCommand:
         mock_hf_login.assert_not_called()
 
 
+_LOGIN_PAGE_LINE = "HuggingFace token page: https://huggingface.co/settings/tokens"
+_LOGIN_HINT_LINE = "Create a token with 'Read' access, then paste it below."
+_LOGIN_TOKEN_PROMPT = "Paste your HuggingFace token:"
+_LOGIN_ASK_AGAIN = "Log in again? [y/N]:"
+_LOGIN_DONE_LINE = "Logged in! Gated models (Mistral, Llama, etc.) are now accessible."
+_LOGIN_ASK_LINES = [_LOGIN_PAGE_LINE, _LOGIN_HINT_LINE, "", _LOGIN_TOKEN_PROMPT]
+
+
+def _run_login(answers: str, *, token_on_file: bool = False, hf_login=None):
+    """Run `lilbee login` with the HuggingFace library stubbed; return the result."""
+    stored = "hf_old" if token_on_file else None
+    with (
+        mock.patch("huggingface_hub.login", new=hf_login or mock.Mock()),
+        mock.patch("huggingface_hub.get_token", return_value=stored),
+        mock.patch("webbrowser.open"),
+    ):
+        return runner.invoke(app, ["login", "--no-open"], input=answers)
+
+
+def _lines(text: str) -> list[str]:
+    return [line.rstrip() for line in text.splitlines()]
+
+
+class TestLoginOutput:
+    """Each prompt and message of `lilbee login`, and the stream it goes to."""
+
+    def test_a_fresh_login_prints_its_prompts_and_success_line_on_stdout_only(self):
+        result = _run_login("hf_good_token\n")
+        assert result.exit_code == 0
+        assert _lines(result.stdout) == [*_LOGIN_ASK_LINES, _LOGIN_DONE_LINE]
+        assert result.stderr == ""
+
+    def test_a_declined_login_again_stops_after_the_question(self):
+        result = _run_login("n\n", token_on_file=True)
+        assert result.exit_code == 0
+        assert _lines(result.stdout) == [
+            "Already logged in to HuggingFace.",
+            f"{_LOGIN_ASK_AGAIN} n",
+        ]
+        assert result.stderr == ""
+
+    def test_a_confirmed_login_again_goes_on_to_the_token_prompt(self):
+        result = _run_login("y\nhf_new\n", token_on_file=True)
+        assert result.exit_code == 0
+        assert _lines(result.stdout) == [
+            "Already logged in to HuggingFace.",
+            f"{_LOGIN_ASK_AGAIN} y",
+            *_LOGIN_ASK_LINES,
+            _LOGIN_DONE_LINE,
+        ]
+        assert result.stderr == ""
+
+    def test_a_blank_token_is_reported_on_stderr_and_stdout_has_no_success_line(self):
+        result = _run_login("   \n")
+        assert result.exit_code == 1
+        assert _lines(result.stdout) == _LOGIN_ASK_LINES
+        assert _lines(result.stderr) == ["No token provided."]
+
+    def test_a_token_that_cannot_be_sent_is_reported_on_stderr(self):
+        hf_login = mock.Mock()
+        result = _run_login("hf_bad\x00token\n", hf_login=hf_login)
+        assert result.exit_code == 1
+        assert _lines(result.stdout) == _LOGIN_ASK_LINES
+        assert _lines(result.stderr) == [msg.CHAT_LOGIN_UNSENDABLE]
+        hf_login.assert_not_called()
+
+    def test_a_failed_login_is_reported_on_stderr_without_the_library_text(self):
+        hf_login = mock.Mock(side_effect=ValueError("library says hf_good_token"))
+        result = _run_login("hf_good_token\n", hf_login=hf_login)
+        assert result.exit_code == 1
+        assert _lines(result.stdout) == _LOGIN_ASK_LINES
+        assert _lines(result.stderr) == [msg.CHAT_LOGIN_FAILED]
+        assert "hf_good_token" not in result.stdout + result.stderr
+
+    def test_the_token_is_stripped_and_sent_without_git_credential_storage(self):
+        hf_login = mock.Mock()
+        _run_login("  hf_spaced  \n", hf_login=hf_login)
+        hf_login.assert_called_once_with(token="hf_spaced", add_to_git_credential=False)
+
+
 class TestSyncProgressPrinter:
     def test_file_start_event(self):
         """_sync_progress_printer handles FILE_START event."""
