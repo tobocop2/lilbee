@@ -11,12 +11,14 @@ from typing import TYPE_CHECKING, Any
 import anyio.to_thread
 from litestar import Litestar, MediaType, Request, Response
 from litestar.config.cors import CORSConfig
+from litestar.enums import HttpMethod
 from litestar.exceptions import HTTPException, ValidationException
 from litestar.exceptions.responses import create_exception_response
 from litestar.middleware import ASGIMiddleware
 from litestar.middleware.base import DefineMiddleware
 from litestar.openapi import OpenAPIConfig
 from litestar.openapi.spec import Components, SecurityScheme
+from litestar.routes import HTTPRoute
 from litestar.status_codes import HTTP_503_SERVICE_UNAVAILABLE
 
 from lilbee.app import services as app_services
@@ -483,6 +485,18 @@ def _config_unreadable_response(request: Request, exc: ConfigReadError) -> Respo
     return _json_error_response(request, unavailable)
 
 
+def _pass_added_options_handlers(app: Litestar) -> None:
+    """Mark the OPTIONS handler litestar adds to a route whose own handlers all pass the wait."""
+    for route in app.routes:
+        if not isinstance(route, HTTPRoute):
+            continue
+        added = [h for h in route.route_handlers if set(h.http_methods) == {HttpMethod.OPTIONS}]
+        declared = [h for h in route.route_handlers if h not in added]
+        if declared and all(h.opt.get(engine_routes.NO_LIBRARY_KEY) for h in declared):
+            for handler in added:
+                handler.opt[engine_routes.NO_LIBRARY_KEY] = True
+
+
 def create_app() -> Litestar:
     """Create the Litestar application instance."""
     cors = CORSConfig(
@@ -493,7 +507,7 @@ def create_app() -> Litestar:
         expose_headers=[CONTENT_DISPOSITION, SEARCH_WARNINGS_HEADER],
     )
     mcp_route, mcp_session_lifespan = build_mcp_mount()
-    return Litestar(
+    app = Litestar(
         lifespan=[_lifespan, mcp_session_lifespan],
         logging_config=None,
         middleware=[DefineMiddleware(AuthMiddleware), _LibraryOpenWait(), _ConfigFileReload()],
@@ -620,3 +634,5 @@ def create_app() -> Litestar:
         ),
         plugins=[GuardSchemaPlugin(), NoLibrarySchemaPlugin()],
     )
+    _pass_added_options_handlers(app)
+    return app

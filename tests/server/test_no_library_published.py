@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
 import pytest
-from litestar import Litestar, Router, get
+from litestar import Litestar, Router, get, post, route
 from litestar.handlers import HTTPRouteHandler
 from litestar.routes import HTTPRoute
+from litestar.testing import TestClient
 
 from lilbee.server import app as app_mod
 from lilbee.server.app import create_app
@@ -140,3 +142,79 @@ def test_a_falsy_opt_value_is_not_published() -> None:
     assert paths["/nested/free"]["get"][NO_LIBRARY_EXTENSION] is True
     assert NO_LIBRARY_EXTENSION not in paths["/waits"]["get"]
     assert NO_LIBRARY_EXTENSION not in paths["/plain"]["get"]
+
+
+NO_LIBRARY_PATHS = ("/api/health", "/api/warm/stream", "/api/shutdown")
+
+
+@pytest.fixture
+def closed_library_client() -> Iterator[TestClient[Litestar]]:
+    store = SimpleNamespace(
+        is_open=False, wait_for_open=lambda _seconds: False, upgrade_progress=lambda: None
+    )
+    with mock.patch.object(app_mod, "peek_services", return_value=SimpleNamespace(store=store)):
+        yield TestClient(create_app())
+
+
+@pytest.mark.parametrize("path", NO_LIBRARY_PATHS)
+def test_options_on_a_no_library_route_answers_while_the_library_is_closed(
+    closed_library_client: TestClient[Litestar], path: str
+) -> None:
+    response = closed_library_client.options(path)
+    assert response.status_code == 204
+    assert response.headers["Allow"]
+
+
+@pytest.mark.parametrize("path", NO_LIBRARY_PATHS)
+def test_head_on_a_no_library_route_is_not_held_while_the_library_is_closed(
+    closed_library_client: TestClient[Litestar], path: str
+) -> None:
+    assert closed_library_client.head(path).status_code == 405
+
+
+def test_options_on_a_route_that_needs_the_library_waits_then_answers_503(
+    closed_library_client: TestClient[Litestar],
+) -> None:
+    response = closed_library_client.options("/api/documents")
+    assert response.status_code == 503
+    assert response.headers["Retry-After"]
+
+
+def test_the_options_handler_of_every_published_route_passes_the_wait(built: Any) -> None:
+    app, routes, schema = built
+    published = {r[1] for r in routes if _operation(schema, r).get(NO_LIBRARY_EXTENSION) is True}
+    options = {
+        _template(route.path): route.route_handler_map["OPTIONS"][0]
+        for route in app.routes
+        if isinstance(route, HTTPRoute)
+    }
+    assert published
+    assert [p for p in sorted(published) if not options[p].opt.get(NO_LIBRARY_KEY)] == []
+    assert options["/api/documents"].opt.get(NO_LIBRARY_KEY) is None
+
+
+def test_the_added_options_handler_follows_only_a_route_whose_handlers_all_pass() -> None:
+    @get("/free", opt={NO_LIBRARY_KEY: True})
+    async def free() -> str:
+        return "free"
+
+    @get("/mixed", opt={NO_LIBRARY_KEY: True})
+    async def mixed_get() -> str:
+        return "get"
+
+    @post("/mixed")
+    async def mixed_post() -> str:
+        return "post"
+
+    @route("/declared", http_method="OPTIONS")
+    async def declared_options() -> str:
+        return "options"
+
+    app = Litestar(route_handlers=[free, mixed_get, mixed_post, declared_options])
+    app_mod._pass_added_options_handlers(app)
+    options = {
+        route.path: route.route_handler_map["OPTIONS"][0].opt.get(NO_LIBRARY_KEY)
+        for route in app.routes
+        if isinstance(route, HTTPRoute)
+    }
+    assert options == {"/free": True, "/mixed": None, "/declared": None}
