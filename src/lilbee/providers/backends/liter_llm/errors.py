@@ -244,9 +244,9 @@ def _rerank_wire_hint(wire: RerankWire) -> str:
     return _RERANK_WIRE_HINT.format(route=wire.route, wire=wire.value, others=others)
 
 
-# What a provider's 400 says when it rejects the requested response format.
+# What a provider's 400 or 422 says when it rejects the requested response format.
 _SCHEMA_REFUSAL = re.compile(r"json_schema|response_format|schema", re.IGNORECASE)
-_HTTP_BAD_REQUEST = 400
+_SCHEMA_REFUSAL_STATUSES = frozenset({400, _HTTP_UNPROCESSABLE})
 
 
 def asks_for_schema(options: Mapping[str, Any]) -> bool:
@@ -256,10 +256,10 @@ def asks_for_schema(options: Mapping[str, Any]) -> bool:
 
 
 def _schema_refusal(exc: Exception, model: str) -> StructuredOutputRefusedError | None:
-    """The typed refusal for a plain 400 that names the schema or response format, else None."""
+    """The typed refusal for a 400 or 422 that names the schema or response format, else None."""
     if type(exc).__name__ != _BAD_REQUEST_CLASS or not isinstance(exc, _StatusReply):
         return None
-    if exc.status != _HTTP_BAD_REQUEST or not _SCHEMA_REFUSAL.search(exc.message):
+    if exc.status not in _SCHEMA_REFUSAL_STATUSES or not _SCHEMA_REFUSAL.search(exc.message):
         return None
     reason = _reason(exc.message) or "no reason given"
     return StructuredOutputRefusedError(f"{model} refused the JSON schema: {reason}")

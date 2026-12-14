@@ -6483,9 +6483,21 @@ def test_an_upper_case_schema_or_grammar_body_is_a_structured_output_refusal() -
             _ask_for_schema(_replying_client(LLAMA, 400, body))
 
 
-def test_a_422_whose_body_names_the_schema_is_not_a_refusal() -> None:
-    with pytest.raises(ProviderError) as failed:
+def test_a_422_whose_body_names_the_schema_is_a_refusal() -> None:
+    with pytest.raises(StructuredOutputRefusedError) as refused:
         _ask_for_schema(_replying_client(LLAMA, 422, "Failed to parse the schema"))
+    assert "refused the JSON schema: Failed to parse the schema" in str(refused.value)
+
+
+def test_a_422_whose_body_does_not_name_the_schema_is_not_a_refusal() -> None:
+    with pytest.raises(ProviderError) as failed:
+        _ask_for_schema(_replying_client(LLAMA, 422, "Too many inputs in one request"))
+    assert not isinstance(failed.value, StructuredOutputRefusedError)
+
+
+def test_a_413_whose_body_names_the_schema_is_not_a_refusal() -> None:
+    with pytest.raises(ProviderError) as failed:
+        _ask_for_schema(_replying_client(LLAMA, 413, "Failed to parse the schema"))
     assert not isinstance(failed.value, StructuredOutputRefusedError)
 
 

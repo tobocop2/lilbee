@@ -492,6 +492,14 @@ def test_a_400_that_rejects_the_schema_is_a_structured_output_refusal(sdk: fakes
     assert "Invalid schema for response_format" in str(caught.value)
 
 
+def test_a_422_that_rejects_the_schema_is_a_structured_output_refusal(sdk: fakes.FakeSdk) -> None:
+    sdk.chat_error = sdk.error("BadRequestError", _SCHEMA_400, status=422)
+    with pytest.raises(StructuredOutputRefusedError) as caught:
+        LiterLlmBackend().complete(_schema_request(_SCHEMA_OPTIONS))
+    assert caught.value.kind == ProviderErrorKind.BAD_REQUEST
+    assert "Invalid schema for response_format" in str(caught.value)
+
+
 def test_a_streamed_call_that_the_provider_refuses_over_the_schema_is_typed(
     sdk: fakes.FakeSdk,
 ) -> None:
@@ -505,7 +513,8 @@ def test_a_streamed_call_that_the_provider_refuses_over_the_schema_is_typed(
     [
         ("ContentPolicyError", "The schema of your prompt broke the content policy", None),
         ("BadRequestError", "The model gemini-3.1-pro does not exist", 400),
-        ("BadRequestError", "Invalid schema for response_format", 422),
+        ("BadRequestError", "The server limits a request to 8 inputs", 422),
+        ("BadRequestError", "Invalid schema for response_format", 413),
         ("OutboundForbiddenError", "response_format schema is blocked", None),
     ],
 )
