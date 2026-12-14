@@ -28,8 +28,10 @@ class TmuxTerminal(Terminal):
 
     kind = TerminalKind.TMUX
 
-    def __init__(self, executable: Path, env: dict[str, str], name: str) -> None:
-        super().__init__(executable, env, name)
+    def __init__(
+        self, executable: Path, env: dict[str, str], name: str, cwd: Path | None = None
+    ) -> None:
+        super().__init__(executable, env, name, cwd)
         # A socket path holds at most 107 bytes, and a mixed cell id is longer than that.
         short = name[:SOCKET_NAME_CHARS]
         self._server = libtmux.Server(socket_name=f"lilbee-e2e-{short}-{uuid.uuid4().hex[:12]}")
@@ -47,6 +49,7 @@ class TmuxTerminal(Terminal):
             y=size[1],
             kill_session=True,
             attach=False,
+            start_directory=str(self._cwd) if self._cwd is not None else None,
         )
         self._pane = session.active_window.active_pane
 

@@ -105,6 +105,24 @@ def test_two_runs_of_one_scenario_can_hold_a_terminal_at_once(tmp_path: Path) ->
         second.quit()
 
 
+@needs_tmux
+def test_the_pane_starts_in_the_data_folder_so_a_relative_data_dir_lands_there(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    printer = tmp_path / "print-cwd"
+    printer.write_text("#!/bin/sh\necho CWD=$(pwd -P)\nexec cat\n", encoding="utf-8")
+    printer.chmod(0o755)
+    terminal = TmuxTerminal(printer, terminal_env(data, {}), "cwd", data)
+    try:
+        terminal.start((300, 60))
+        screen = terminal.wait_for(f"CWD={data.resolve()}", 10)
+    finally:
+        terminal.quit()
+    assert f"CWD={data.resolve()}" in screen
+
+
 def test_a_terminal_that_was_never_started_has_no_pane(tmp_path: Path) -> None:
     terminal = _terminal(tmp_path, "driver-none")
     with pytest.raises(StepFailure, match="not started"):

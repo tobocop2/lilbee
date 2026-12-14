@@ -78,10 +78,13 @@ class Terminal(ABC):
 
     kind: TerminalKind
 
-    def __init__(self, executable: Path, env: dict[str, str], name: str) -> None:
+    def __init__(
+        self, executable: Path, env: dict[str, str], name: str, cwd: Path | None = None
+    ) -> None:
         self._executable = executable
         self._env = env
         self._name = name
+        self._cwd = cwd
 
     @abstractmethod
     def start(self, size: tuple[int, int], argv: tuple[str, ...] = ()) -> None:
@@ -127,12 +130,14 @@ class Terminal(ABC):
         return self.settled_screen(max(deadline - time.monotonic(), 2 * SETTLE_PAUSE))
 
 
-def open_terminal(executable: Path, env: dict[str, str], name: str) -> Terminal:
-    """A terminal of the backend that this machine runs."""
+def open_terminal(
+    executable: Path, env: dict[str, str], name: str, cwd: Path | None = None
+) -> Terminal:
+    """A terminal of the backend that this machine runs, started in `cwd` when given."""
     if terminal_kind() == TerminalKind.PTY:
         from tests.e2e.pty_terminal import PtyTerminal
 
-        return PtyTerminal(executable, env, name)
+        return PtyTerminal(executable, env, name, cwd)
     from tests.e2e.tmux_terminal import TmuxTerminal
 
-    return TmuxTerminal(executable, env, name)
+    return TmuxTerminal(executable, env, name, cwd)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import socket
@@ -406,6 +407,35 @@ def test_data_in_a_scenario_env_value_is_the_data_folder(tmp_path: Path) -> None
     code = "import os; print(os.environ['E2E_WHERE'] == os.getcwd() + '/moved')"
     step = Step(kind=StepKind.CLI, argv=("-c", code), stdout_contains=("True",))
     run_scenario(_scenario(step, setup=Setup(env={"E2E_WHERE": "{data}/moved"})), install, tmp_path)
+
+
+def test_path_in_a_scenario_env_value_is_the_path_of_this_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PATH", f"{os.environ['PATH']}{os.pathsep}/marker-tail")
+    install = Install(Target.SOURCE, Path(sys.executable))
+    code = (
+        "import os; "
+        "print(os.environ['E2E_PATH'] == os.getcwd() + '/bin:' + os.environ['PATH'] "
+        "and os.environ['PATH'].endswith('/marker-tail'))"
+    )
+    step = Step(kind=StepKind.CLI, argv=("-c", code), stdout_contains=("True",))
+    setup = Setup(env={"E2E_PATH": "{data}/bin:{path}"})
+    run_scenario(_scenario(step, setup=setup), install, tmp_path)
+
+
+def test_a_write_step_makes_a_file_in_the_data_folder_for_the_next_step(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    write = Step(kind=StepKind.WRITE, path="sub/note.txt", text="lamp at dusk")
+    read = _file_step(FileCheck("sub/note.txt", ("lamp at dusk",)), code="pass")
+    run_scenario(_scenario(write, read), install, tmp_path)
+
+
+def test_a_file_that_no_write_step_made_is_missing_for_the_next_step(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    read = _file_step(FileCheck("sub/note.txt", ("lamp at dusk",)), code="pass")
+    with pytest.raises(StepFailure, match=re.escape("file sub/note.txt is missing")):
+        run_scenario(_scenario(read), install, tmp_path)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
@@ -953,3 +983,101 @@ def test_a_run_whose_setup_fails_stops_the_scripted_chat(
     assert len(started) == 1
     with pytest.raises(httpx.ConnectError):
         httpx.get(f"{started[0].config['lm_studio_base_url']}/models")
+
+
+@posix_only
+def test_the_server_starts_in_the_data_folder_so_a_relative_data_dir_lands_there(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    probe = tmp_path / "probe"
+    probe.write_text('#!/bin/sh\npwd > "$LILBEE_DATA/cwd.txt"\nexit 3\n', encoding="utf-8")
+    probe.chmod(0o755)
+    server = Server(Install(Target.SOURCE, probe), data, {}, tmp_path / "probe.log")
+    with pytest.raises(StepFailure, match="the server exited with rc 3"):
+        server.start(_free_port(), 30)
+    assert Path((data / "cwd.txt").read_text(encoding="utf-8").strip()).resolve() == data.resolve()
+
+
+def _arg_recorder(tmp_path: Path) -> tuple[Path, Path]:
+    """A stand-in lilbee that writes its arguments to a file, one on each line, then exits."""
+    record = tmp_path / "args.txt"
+    script = tmp_path / "record-args"
+    script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {record}\nexit 3\n", encoding="utf-8")
+    script.chmod(0o755)
+    return script, record
+
+
+@posix_only
+def test_the_server_starts_with_the_options_that_the_step_gives_it(tmp_path: Path) -> None:
+    script, record = _arg_recorder(tmp_path)
+    server = Server(Install(Target.SOURCE, script), tmp_path, {}, tmp_path / "args.log")
+    with pytest.raises(StepFailure, match="the server exited with rc 3"):
+        server.start(_free_port(), 30, ("--host", "127.0.0.1", "--global"))
+    given = record.read_text(encoding="utf-8").splitlines()
+    assert given[0] == "serve"
+    assert given[3:] == ["--host", "127.0.0.1", "--global"]
+
+
+@posix_only
+def test_a_serve_step_passes_its_options_to_the_server(tmp_path: Path) -> None:
+    script, record = _arg_recorder(tmp_path)
+    port = _free_port()
+    step = Step(
+        kind=StepKind.SERVE,
+        argv=("serve", "--port", str(port), "--host", "127.0.0.1"),
+        port=port,
+        timeout=30,
+    )
+    with pytest.raises(StepFailure, match="step 1: the server exited with rc 3"):
+        run_scenario(_scenario(step), Install(Target.SOURCE, script), tmp_path / "out")
+    assert record.read_text(encoding="utf-8").splitlines() == [
+        "serve",
+        "--port",
+        str(port),
+        "--host",
+        "127.0.0.1",
+    ]
+
+
+def _announcing_server(tmp_path: Path) -> Path:
+    """A stand-in lilbee that logs where it runs, then listens on the port of its arguments."""
+    script = tmp_path / "announce"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import socket, sys, time\n"
+        "print('Uvicorn running on http://0.0.0.0:' + sys.argv[3], flush=True)\n"
+        "s = socket.socket()\n"
+        "s.bind(('127.0.0.1', int(sys.argv[3])))\n"
+        "s.listen()\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return script
+
+
+@posix_only
+def test_a_serve_step_passes_when_the_log_shows_its_texts(tmp_path: Path) -> None:
+    step = Step(
+        kind=StepKind.SERVE,
+        port=_free_port(),
+        log_contains=("Uvicorn running on http://0.0.0.0:",),
+        timeout=30,
+    )
+    install = Install(Target.SOURCE, _announcing_server(tmp_path))
+    run_scenario(_scenario(step), install, tmp_path / "out")
+
+
+@posix_only
+def test_a_serve_step_fails_when_the_log_lacks_a_text(tmp_path: Path) -> None:
+    step = Step(
+        kind=StepKind.SERVE,
+        port=_free_port(),
+        log_contains=("Uvicorn running on http://127.0.0.1:",),
+        timeout=3,
+    )
+    install = Install(Target.SOURCE, _announcing_server(tmp_path))
+    with pytest.raises(StepFailure, match=r"the server log lacks 'Uvicorn running on http://127"):
+        run_scenario(_scenario(step), install, tmp_path / "out")

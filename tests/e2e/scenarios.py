@@ -7,11 +7,18 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import cache
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+import typer.main
+from textual import events
+from textual._xterm_parser import XTermParser
+from typer.core import TyperGroup
+
 from tests.e2e.inventory import Kind, surface_id
 from tests.e2e.scripted_chat import ChatMode
+from tests.e2e.terminal import LITERAL_PREFIX, StepFailure, key_bytes
 
 HERE = Path(__file__).parent
 SCENARIO_DIR = HERE / "scenarios"
@@ -41,7 +48,9 @@ SCENARIO_KEYS = frozenset(
 CLI_STEP_KEYS = frozenset({"kind", "argv", "stdin", "json", "timeout", "expect", "watch"})
 WATCH_KEYS = frozenset({"argv", "contains"})
 TUI_STEP_KEYS = frozenset({"kind", "argv", "keys", "wait_for", "timeout", "size", "expect"})
-SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout"})
+SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout", "args", "expect"})
+SERVE_EXPECT_KEYS = frozenset({"log_contains"})
+WRITE_STEP_KEYS = frozenset({"kind", "path", "text"})
 HTTP_STEP_KEYS = frozenset({"kind", "method", "route", "body", "timeout", "expect"})
 CLI_EXPECT_KEYS = frozenset(
     {"rc", "stdout_contains", "stdout_not_contains", "stderr_contains", "json", "roles", "files"}
@@ -56,6 +65,10 @@ CLI_TIMEOUT = 120.0
 HTTP_METHODS = frozenset({"GET", "POST"})
 DEFAULT_SIZE = (120, 40)
 FRAMES = range(1, 11)
+ROOT_OWNER = "lilbee"
+# The name that Typer gives the source of an option that the command line set.
+COMMAND_LINE_SOURCE = "COMMANDLINE"
+TUI_KINDS = frozenset({Kind.TUI_SCREEN, Kind.TUI_SLASH, Kind.TUI_KEY})
 
 
 class ScenarioError(ValueError):
@@ -69,6 +82,7 @@ class StepKind(StrEnum):
     TUI = "tui"
     SERVE = "serve"
     HTTP = "http"
+    WRITE = "write"
 
 
 class JsonOp(StrEnum):
@@ -138,6 +152,11 @@ class Step:
     # A host command to watch while the CLI command runs; the step fails unless it shows the texts.
     watch: Watch | None = None
     port: int = 0
+    # Texts that the log of the server of a serve step must show.
+    log_contains: tuple[str, ...] = ()
+    # The file that a write step makes in the data folder, and its text.
+    path: str = ""
+    text: str = ""
     method: str = "GET"
     route: str = ""
     body: dict[str, Any] | None = None
@@ -213,13 +232,18 @@ def _strings(value: Any, where: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _file_check(raw: dict[str, Any], where: str) -> FileCheck:
-    _reject_unknown(raw, FILE_CHECK_KEYS, where)
+def _inside_path(raw: dict[str, Any], where: str) -> str:
     path = str(raw.get("path", ""))
     # PureWindowsPath reads "/" and "\" alike on every OS; its anchor is a drive or a root.
     windows_path = PureWindowsPath(path)
     if not path or windows_path.anchor or ".." in windows_path.parts:
         raise ScenarioError(f"{where}: path must be a relative path inside the data folder")
+    return path
+
+
+def _file_check(raw: dict[str, Any], where: str) -> FileCheck:
+    _reject_unknown(raw, FILE_CHECK_KEYS, where)
+    path = _inside_path(raw, where)
     contains = _strings(raw.get("contains", []), where)
     absent = bool(raw.get("absent", False))
     if absent and contains:
@@ -303,6 +327,11 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
     expect = raw.get("expect", {})
     _reject_unknown(expect, TUI_EXPECT_KEYS, f"{where}.expect")
     keys = _strings(raw.get("keys", []), f"{where}.keys")
+    for key in keys:
+        try:
+            key_bytes(key)
+        except StepFailure as exc:
+            raise ScenarioError(f"{where}.keys: {exc}") from exc
     wait_for = str(raw.get("wait_for", ""))
     if not keys and not wait_for:
         raise ScenarioError(f"{where}: a tui step needs keys or wait_for")
@@ -324,7 +353,21 @@ def _serve_step(raw: dict[str, Any], where: str) -> Step:
     port = raw.get("port")
     if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         raise ScenarioError(f"{where}: a serve step needs a port from 1 to 65535")
-    return Step(kind=StepKind.SERVE, port=port, timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)))
+    args = _strings(raw.get("args", []), f"{where}.args")
+    expect = raw.get("expect", {})
+    _reject_unknown(expect, SERVE_EXPECT_KEYS, f"{where}.expect")
+    return Step(
+        kind=StepKind.SERVE,
+        argv=("serve", "--port", str(port), *args),
+        port=port,
+        log_contains=_strings(expect.get("log_contains", []), f"{where}.expect"),
+        timeout=float(raw.get("timeout", DEFAULT_TIMEOUT)),
+    )
+
+
+def _write_step(raw: dict[str, Any], where: str) -> Step:
+    _reject_unknown(raw, WRITE_STEP_KEYS, where)
+    return Step(kind=StepKind.WRITE, path=_inside_path(raw, where), text=str(raw.get("text", "")))
 
 
 def _http_step(raw: dict[str, Any], where: str) -> Step:
@@ -356,6 +399,7 @@ _STEP_PARSERS: dict[StepKind, Callable[[dict[str, Any], str], Step]] = {
     StepKind.TUI: _tui_step,
     StepKind.SERVE: _serve_step,
     StepKind.HTTP: _http_step,
+    StepKind.WRITE: _write_step,
 }
 
 
@@ -363,7 +407,7 @@ def _step(raw: dict[str, Any], where: str) -> Step:
     try:
         kind = StepKind(raw.get("kind"))
     except ValueError as exc:
-        raise ScenarioError(f"{where}: kind must be cli, tui, serve or http") from exc
+        raise ScenarioError(f"{where}: kind must be cli, tui, serve, http or write") from exc
     return _STEP_PARSERS[kind](raw, where)
 
 
@@ -397,24 +441,140 @@ def _has_words(argv: tuple[str, ...], words: list[str]) -> bool:
     return any(positional[i : i + size] == words for i in range(len(positional) - size + 1))
 
 
-def _is_driven(cover: str, steps: tuple[Step, ...]) -> bool:
-    """True unless the cover names a CLI command or option that no CLI step runs.
+@cache
+def app_command() -> Any:
+    """The root command of the lilbee CLI, as Typer builds it."""
+    from lilbee.cli import app
 
-    Other kinds of surface are not checked yet.
+    return typer.main.get_command(app)
+
+
+@cache
+def given_options(argv: tuple[str, ...]) -> dict[str, frozenset[str]]:
+    """The options that the command line of the argv sets, for each command of the CLI."""
+    return options_given(app_command(), argv)
+
+
+def options_given(command: Any, argv: tuple[str, ...]) -> dict[str, frozenset[str]]:
+    """The options that Typer reads from the argv, for each command of the argv.
+
+    Typer parses the argv with the parser that runs the CLI, without calling any command. The
+    key is the command path (`lilbee` for the root); the value holds each spelling of each option
+    that the argv gave to that command. A flag before the command words belongs to the root.
     """
+    args = list(argv)
+    name = ROOT_OWNER
+    context: Any = None
+    path: list[str] = []
+    given: dict[str, frozenset[str]] = {}
+    while True:
+        # Typer's parser consumes the list it gets, so each call gets its own copy.
+        context = command.make_context(name, list(args), parent=context, resilient_parsing=True)
+        given[" ".join(path) or ROOT_OWNER] = frozenset(
+            spelling
+            for param in command.params
+            if param.name and _from_command_line(context, param.name)
+            for spelling in param.opts
+        )
+        if not isinstance(command, TyperGroup):
+            return given
+        _, rest, _ = command.make_parser(context).parse_args(args=list(args))
+        if not rest:
+            return given
+        name, sub, args = command.resolve_command(context, rest)
+        if sub is None:
+            return given
+        path.append(sub.name or name)
+        command = sub
+
+
+def _from_command_line(context: Any, name: str) -> bool:
+    source = context.get_parameter_source(name)
+    return source is not None and source.name == COMMAND_LINE_SOURCE
+
+
+def _gives_option(argv: tuple[str, ...], owner: str, flag: str) -> bool:
+    """True when the argv gives the flag to the command `owner`, as Typer parses it.
+
+    The owner is the whole command: a step for `model list` does not give an option of `model`.
+    """
+    return flag in given_options(argv).get(owner, frozenset())
+
+
+@cache
+def _decoded_names(key: str) -> frozenset[str]:
+    """The names that Textual's own decoder gives the key event that the bytes of `key` make."""
+    parser = XTermParser()
+    text = key_bytes(key).decode("utf-8")
+    pressed = [e for e in (*parser.feed(text), *parser.feed("")) if isinstance(e, events.Key)]
+    return frozenset(pressed[0].aliases) if len(pressed) == 1 else frozenset()
+
+
+def _sends_key(step: Step, binding_key: str) -> bool:
+    """True when a key of the step reaches the TUI as a press of the binding."""
+    return any(binding_key in _decoded_names(key) for key in step.keys)
+
+
+def _sends_slash_command(step: Step, name: str) -> bool:
+    literals = (key for key in step.keys if key.startswith(LITERAL_PREFIX))
+    typed = (key.removeprefix(LITERAL_PREFIX) for key in literals)
+    return any(text == name or text.startswith(f"{name} ") for text in typed)
+
+
+def _reads_effect(step: Step) -> bool:
+    """True when a step checks a result that its call changed: a text, a file, a JSON field.
+
+    The exit code alone, and a text that must be absent, can hold for a call that did nothing.
+    """
+    if step.kind is StepKind.CLI:
+        return bool(
+            step.stdout_contains
+            or step.stderr_contains
+            or step.json_checks
+            or step.role_checks
+            or step.file_checks
+            or step.watch
+        )
+    if step.kind is StepKind.TUI:
+        return bool(step.screen_contains or step.exited)
+    if step.kind is StepKind.SERVE:
+        return True  # the step fails unless the port of the server accepts a connection
+    return bool(step.json_checks)
+
+
+def _reads_screen(step: Step) -> bool:
+    """True when a terminal step checks the screen text, not only the exit."""
+    return bool(step.screen_contains)
+
+
+def _drive_problem(cover: str, steps: tuple[Step, ...]) -> str | None:
+    """Why no step drives the surface and reads its effect, or None when one does."""
     kind, _, rest = cover.partition(":")
-    argvs = [step.argv for step in steps if step.kind in {StepKind.CLI, StepKind.TUI}]
+    terminal = [s for s in steps if s.kind in {StepKind.CLI, StepKind.TUI}]
+    argvs = [s.argv for s in terminal]
+    if kind == Kind.CLI_OPTION:
+        terminal = [*terminal, *(s for s in steps if s.kind is StepKind.SERVE)]
     if kind == Kind.CLI_COMMAND:
-        starts_server = rest == "serve" and any(step.kind is StepKind.SERVE for step in steps)
-        return starts_server or any(_has_words(argv, rest.split()) for argv in argvs)
+        starts_server = rest == "serve" and any(s.kind is StepKind.SERVE for s in steps)
+        driven = starts_server or any(_has_words(argv, rest.split()) for argv in argvs)
+        return None if driven else "no step drives it"
     if kind == Kind.CLI_OPTION:
         owner, _, flag = rest.rpartition(":")
-        words = [] if owner == "lilbee" else owner.split()
-        return any(
-            any(a == flag or a.startswith(f"{flag}=") for a in argv) and _has_words(argv, words)
-            for argv in argvs
-        )
-    return True
+        drivers = [s for s in terminal if _gives_option(s.argv, owner, flag)]
+        if not drivers:
+            return "no step drives it"
+        return None if any(_reads_effect(s) for s in drivers) else "no step reads its effect"
+    typing = [s for s in steps if s.kind is StepKind.TUI and s.keys]
+    if kind == Kind.TUI_SLASH:
+        typing = [s for s in typing if _sends_slash_command(s, rest)]
+    elif kind == Kind.TUI_KEY:
+        typing = [s for s in typing if _sends_key(s, rest.split(":")[-2])]
+    if kind in TUI_KINDS:
+        if not typing:
+            return "no step drives it"
+        reads = _reads_screen if kind == Kind.TUI_SCREEN else _reads_effect
+        return None if any(reads(s) for s in typing) else "no step reads its effect"
+    return None
 
 
 def parse_scenario(raw: dict[str, Any], source: Path) -> Scenario:
@@ -441,8 +601,8 @@ def parse_scenario(raw: dict[str, Any], source: Path) -> Scenario:
     if not covers and not engines:
         raise ScenarioError(f"{where}: covers names no surface")
     for cover in covers:
-        if not _is_driven(cover, steps):
-            raise ScenarioError(f"{where}: covers {cover!r}, but no step drives it")
+        if problem := _drive_problem(cover, steps):
+            raise ScenarioError(f"{where}: covers {cover!r}, but {problem}")
     return Scenario(
         id=scenario_id,
         source=source,

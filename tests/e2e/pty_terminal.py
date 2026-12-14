@@ -22,14 +22,20 @@ class PtyTerminal(Terminal):
 
     kind = TerminalKind.PTY
 
-    def __init__(self, executable: Path, env: dict[str, str], name: str) -> None:
-        super().__init__(executable, env, name)
+    def __init__(
+        self, executable: Path, env: dict[str, str], name: str, cwd: Path | None = None
+    ) -> None:
+        super().__init__(executable, env, name, cwd)
         self._session: TuiSession | None = None
 
     def start(self, size: tuple[int, int], argv: tuple[str, ...] = ()) -> None:
         columns, rows = size
         self._session = TuiSession(
-            [str(self._executable), *argv], cols=columns, rows=rows, env=self._env
+            [str(self._executable), *argv],
+            cols=columns,
+            rows=rows,
+            env=self._env,
+            cwd=self._cwd,
         )
 
     @property
