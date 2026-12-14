@@ -572,11 +572,16 @@ closure. These rules exist because each one shipped a broken artifact once.
   renamed workflow through a caller that still exists there.
 - **Every release channel has a real-inference gate.** `tools/qa/artifact_smoke.sh`
   runs `self-check` (real chat + embedding), ingest, search, a RAG ask, an ask
-  that finds the chat model by scanning the HuggingFace cache folders alone, and an
-  http crawl, sourcing models from the `ci-models` mirror (no HuggingFace).
+  that finds the chat model by scanning the HuggingFace cache folders alone, an
+  http crawl, and a model download from the built executable, sourcing models
+  from the `ci-models` mirror. The download leg waits for the first progress
+  event, so the download child process is proven to start; it is the only leg
+  that contacts HuggingFace. It stops the pull if it still runs; on a fast link
+  the whole model has arrived by then.
   If the runner cannot resolve the crawl host after a retried probe, the smoke skips
-  both crawl legs with a `::warning::`; a crawl that fails once the name resolves
-  still fails the gate.
+  both crawl legs with a `::warning::`. If it cannot resolve the HuggingFace host
+  after a retried probe, the smoke skips the download leg with a `::warning::`.
+  A leg that fails once its name resolves still fails the gate.
   Executable cells, the `smoke-wheels` PyPI-channel job, and `verify-release.yml`
   (against the downloadable assets) all run it. `--version`/`--help` passing is
   the "test passes but covers nothing" smell applied to a binary — it does not
