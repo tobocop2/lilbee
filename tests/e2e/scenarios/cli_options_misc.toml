@@ -638,3 +638,142 @@ expect = { stdout_contains = ["Removed your values of: chunk_size"] }
 kind = "cli"
 argv = ["settings", "get", "chunk_size"]
 expect = { stdout_contains = ["chunk_size = 300", "source: profile"] }
+
+[[scenario]]
+id = "cli-options:add-force"
+title = "A second file with a taken name is refused unless add gets --force"
+frame = 2
+covers = [
+  "cli-opt:add:--force",
+]
+
+[scenario.setup]
+data = "fixture:name-clash"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "a/notes.md"]
+expect = { rc = 1, stdout_contains = ["Registered 1 source(s)"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "b/notes.md", "--force"]
+expect = { rc = 1, stdout_contains = ["Registered 1 source(s)"], stdout_not_contains = ["is taken by another source"] }
+
+[[scenario]]
+id = "cli-options:launch-claude"
+title = "launch claude starts without a question in a terminal and gets the MCP config only with --mcp"
+frame = 2
+covers = [
+  "cli-opt:launch claude:--mcp",
+  "cli-opt:launch claude:--no-prompt",
+]
+
+[scenario.setup]
+data = "fixture:fake-clients"
+config = { agent_mcp_enabled = false }
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg-data", XDG_CONFIG_HOME = "{data}/xdg-config", XDG_CACHE_HOME = "{data}/xdg-cache", PATH = "{data}/bin:{path}" }
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["launch", "claude", "--no-prompt"]
+wait_for = "Launching claude"
+timeout = 90
+expect = { screen_contains = ["Launching claude"], screen_not_contains = ["Proceed with claude setup"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 60
+expect = { exited = true }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["launch", "claude", "--mcp", "--no-prompt"]
+timeout = 300
+expect = { stdout_contains = ["Launching claude"], files = [{ path = "client.log", contains = ["--mcp-config", "--strict-mcp-config"] }] }
+
+[[scenario]]
+id = "cli-options:launch-hermes"
+title = "launch hermes starts without a question in a terminal and sets up MCP only with --mcp"
+frame = 2
+covers = [
+  "cli-opt:launch hermes:--mcp",
+  "cli-opt:launch hermes:--no-prompt",
+]
+
+[scenario.setup]
+data = "fixture:fake-clients"
+config = { agent_mcp_enabled = false }
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg-data", XDG_CONFIG_HOME = "{data}/xdg-config", XDG_CACHE_HOME = "{data}/xdg-cache", PATH = "{data}/bin:{path}" }
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["launch", "hermes", "--no-prompt"]
+wait_for = "Launching hermes"
+timeout = 90
+expect = { screen_contains = ["Launching hermes"], screen_not_contains = ["Proceed with hermes setup"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 60
+expect = { exited = true }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["launch", "hermes", "--mcp", "--no-prompt"]
+timeout = 300
+expect = { stdout_contains = ["Launching hermes"], stderr_contains = ["could not connect lilbee's search"] }
+
+[[scenario]]
+id = "cli-options:launch-opencode"
+title = "launch opencode starts without a question in a terminal and writes the MCP entry only with --mcp"
+frame = 2
+covers = [
+  "cli-opt:launch opencode:--mcp",
+  "cli-opt:launch opencode:--no-prompt",
+]
+
+[scenario.setup]
+data = "fixture:fake-clients"
+config = { agent_mcp_enabled = false }
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg-data", XDG_CONFIG_HOME = "{data}/xdg-config", XDG_CACHE_HOME = "{data}/xdg-cache", PATH = "{data}/bin:{path}" }
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["launch", "opencode", "--no-prompt"]
+wait_for = "Launching opencode"
+timeout = 90
+expect = { screen_contains = ["Launching opencode"], screen_not_contains = ["Proceed with opencode setup"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 60
+expect = { exited = true }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["launch", "opencode", "--mcp", "--no-prompt"]
+timeout = 300
+expect = { stdout_contains = ["Launching opencode"], files = [{ path = "home/.config/opencode/opencode.json", contains = ["mcp"] }] }
+
+[[scenario]]
+id = "cli-options:launch-pi"
+title = "launch pi gives the client the MCP address only with --mcp"
+frame = 2
+covers = [
+  "cli-opt:launch pi:--mcp",
+]
+
+[scenario.setup]
+data = "fixture:fake-clients"
+config = { agent_mcp_enabled = false }
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg-data", XDG_CONFIG_HOME = "{data}/xdg-config", XDG_CACHE_HOME = "{data}/xdg-cache", PATH = "{data}/bin:{path}" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["launch", "pi", "--mcp"]
+timeout = 300
+expect = { stdout_contains = ["Launching pi"], files = [{ path = "client.log", contains = ["LILBEE_MCP_URL=http"] }] }

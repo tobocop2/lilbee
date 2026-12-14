@@ -23,6 +23,11 @@ covers = [
   "cli-opt:self-check:--max-tokens",
   "cli-opt:self-check:--skip-embedding",
   "cli-opt:status:--list-sources",
+  "cli-opt:profile apply:--reindex",
+  "cli-opt:profile discard:--reindex",
+  "cli-opt:sync:--prune-ignored",
+  "cli-opt:sync:--retry-skipped",
+  "cli-opt:wiki build:--dry-run",
 ]
 
 [scenario.setup]
@@ -233,6 +238,77 @@ kind = "cli"
 argv = ["model", "list"]
 expect = { stdout_contains = ["Qwen3-0.6B", "Qwen3-Embedding"] }
 
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "chunk_size", "300"]
+expect = { stdout_contains = ["Set chunk_size to 300."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "save", "p4", "--target", "project"]
+expect = { stdout_contains = ["Saved p4"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "chunk_size", "400"]
+expect = { stdout_contains = ["Set chunk_size to 400."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "discard", "--reindex"]
+timeout = 900
+expect = { stdout_contains = ["Removed your values of: chunk_size", "Rebuilt:"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["profile", "apply", "p4", "--reindex"]
+timeout = 900
+expect = { stdout_contains = ["Applied p4.", "Rebuilt:"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["settings", "set", "wiki", "true"]
+expect = { stdout_contains = ["Set wiki to true."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["wiki", "build", "--dry-run"]
+timeout = 300
+expect = { stdout_contains = ["not part of a dry run"], files = [{ path = "wiki/index.md", absent = true }] }
+
+[[scenario.steps]]
+kind = "write"
+path = "documents/broken.pdf"
+text = "this is not a pdf body"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync"]
+timeout = 900
+expect = { rc = 1, stdout_contains = ["Failed: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync", "--retry-skipped"]
+timeout = 900
+expect = { rc = 1, stdout_contains = ["Failed: 1"] }
+
+[[scenario.steps]]
+kind = "write"
+path = ".lilbeeignore"
+text = "lighthouse-log.pdf\nbroken.pdf\n"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync", "--prune-ignored"]
+timeout = 900
+expect = { stdout_contains = ["Removed"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status", "--list-sources"]
+expect = { stdout_contains = ["harbor-notes.md"], stdout_not_contains = ["lighthouse-log.pdf"] }
+
 [[scenario]]
 id = "cli-options:chat-data-dir"
 title = "A chat run with --data-dir saves its session in that folder only"
@@ -324,6 +400,7 @@ id = "cli-options:chat-model"
 title = "A chat run with --model shows that model on the chat screen"
 frame = 3
 covers = [
+  "cli-opt:ask:--model",
   "cli-opt:chat:--model",
 ]
 
@@ -355,6 +432,12 @@ expect = { stdout_contains = ["chat model is now"] }
 kind = "cli"
 argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
 expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "--no-sync", "What rings twice?", "--model", "e2e/override-chat"]
+timeout = 300
+expect = { stderr_contains = ["loading e2e/override-chat"] }
 
 [[scenario.steps]]
 kind = "tui"
@@ -461,6 +544,7 @@ frame = 2
 covers = [
   "cli-opt:agent-config claude:--data-dir",
   "cli-opt:serve:--data-dir",
+  "cli-opt:serve:--host",
   "cli-opt:serve:--port",
   "cli-opt:token:--data-dir",
 ]
@@ -471,7 +555,8 @@ data = "clean"
 [[scenario.steps]]
 kind = "serve"
 port = 18451
-args = ["--host", "127.0.0.1", "--data-dir", "srv"]
+args = ["--host", "0.0.0.0", "--data-dir", "srv"]
+expect = { log_contains = ["Uvicorn running on http://0.0.0.0:"] }
 
 [[scenario.steps]]
 kind = "cli"
@@ -520,3 +605,42 @@ kind = "cli"
 argv = ["token"]
 expect = { rc = 1, stdout_contains = ["No running server found"] }
 
+[[scenario]]
+id = "cli-options:engine-remove"
+title = "engine remove with --yes removes an engine build in an engines folder of its own"
+frame = 3
+covers = [
+  "cli-opt:engine remove:--yes",
+]
+
+[scenario.setup]
+data = "fixture:harbor-inbox"
+env = { HOME = "{data}/home", XDG_DATA_HOME = "{data}/xdg-data", XDG_CONFIG_HOME = "{data}/xdg-config" }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+expect = { stdout_contains = ["llama.cpp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md", "--ocr", "off", "--max-cpus", "1", "--processes", "0"]
+timeout = 900
+expect = { stdout_contains = ["Registered 1 source(s)", "Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "remove", "llama.cpp", "1.12032.1", "cpu", "--yes"]
+timeout = 300
+expect = { stdout_contains = ["Removed engine llama.cpp"] }
