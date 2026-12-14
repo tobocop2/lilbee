@@ -6,6 +6,7 @@ import re
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 
 REDACTED = "[redacted]"
 
@@ -123,6 +124,39 @@ _CLOSE_PEM = re.compile(_PEM_END, re.IGNORECASE)
 def closes_private_key(line: str) -> bool:
     """Whether *line* holds the end of a private key block."""
     return _CLOSE_PEM.search(line) is not None
+
+
+def private_key_tail(line: str) -> str:
+    """The text of *line* after its first private key end marker; empty when it has none."""
+    found = _CLOSE_PEM.search(line)
+    return "" if found is None else line[found.end() :]
+
+
+class KeyPart(StrEnum):
+    """Where a line sits inside a PEM private key block (RFC 7468 and RFC 1421)."""
+
+    OPEN = "open"
+    HEADERS = "headers"
+    BODY = "body"
+
+
+_KEY_HEADER = re.compile(r"[ \t]*(?:Proc-Type|DEK-Info):", re.IGNORECASE)
+_KEY_BODY = re.compile(r"[ \t]*[A-Za-z0-9+/=]+[ \t\r]*")
+
+
+def next_key_part(line: str, part: KeyPart) -> KeyPart | None:
+    """The part after *line* inside an open key, or None when *line* cannot be key body.
+
+    Key body is a Proc-Type or DEK-Info header line, the blank line that follows headers, and
+    lines of base64 characters only.
+    """
+    if part is not KeyPart.BODY and _KEY_HEADER.match(line):
+        return KeyPart.HEADERS
+    if part is KeyPart.HEADERS and not line.strip():
+        return KeyPart.BODY
+    if _KEY_BODY.fullmatch(line):
+        return KeyPart.BODY
+    return None
 
 
 def ends_inside_private_key(text: str) -> bool:

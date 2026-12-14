@@ -9,8 +9,11 @@ import pytest
 from lilbee.providers.fleet.redact import (
     REDACTED,
     SHAPES,
+    KeyPart,
     closes_private_key,
     ends_inside_private_key,
+    next_key_part,
+    private_key_tail,
     redact_output,
 )
 
@@ -267,3 +270,39 @@ def test_a_text_ends_inside_a_private_key_only_when_the_block_is_open(
     text: str, open_: bool
 ) -> None:
     assert ends_inside_private_key(text) is open_
+
+
+@pytest.mark.parametrize(
+    ("line", "tail"),
+    [
+        ("-----END PRIVATE KEY----- done", " done"),
+        ("-----END RSA PRIVATE KEY-----", ""),
+        ("no marker here", ""),
+    ],
+)
+def test_the_text_after_a_private_key_end_marker_is_the_tail_of_the_line(
+    line: str, tail: str
+) -> None:
+    assert private_key_tail(line) == tail
+
+
+@pytest.mark.parametrize(
+    ("line", "part", "after"),
+    [
+        ("Proc-Type: 4,ENCRYPTED", KeyPart.OPEN, KeyPart.HEADERS),
+        ("  dek-info: AES-128-CBC,0123", KeyPart.HEADERS, KeyPart.HEADERS),
+        ("Proc-Type: 4,ENCRYPTED", KeyPart.BODY, None),
+        ("", KeyPart.HEADERS, KeyPart.BODY),
+        ("  \r", KeyPart.HEADERS, KeyPart.BODY),
+        ("", KeyPart.OPEN, None),
+        ("", KeyPart.BODY, None),
+        ("QUJDREVG+/==", KeyPart.OPEN, KeyPart.BODY),
+        (" QUJD \r", KeyPart.BODY, KeyPart.BODY),
+        ("request 5 finished", KeyPart.BODY, None),
+        ("Traceback (most recent call last):", KeyPart.OPEN, None),
+    ],
+)
+def test_a_line_inside_a_private_key_moves_the_part_or_ends_the_key(
+    line: str, part: KeyPart, after: KeyPart | None
+) -> None:
+    assert next_key_part(line, part) is after
