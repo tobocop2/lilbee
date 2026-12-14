@@ -2,19 +2,35 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import logging
+import os
 import sys
 import threading
 import traceback
+import warnings
+from collections.abc import Iterable
 from types import TracebackType
-from typing import Any
+from typing import Any, TextIO
 
-from lilbee.providers.fleet.redact import redact_output
+from lilbee.providers.fleet.redact import (
+    KeyPart,
+    closes_private_key,
+    ends_inside_private_key,
+    next_key_part,
+    private_key_tail,
+    redact_output,
+)
 
 # What a record shows when its redaction itself fails: the stdlib reports a bad record the same way.
 _UNREADABLE = "[a log record that could not be redacted]"
 # What a printer shows in place of a traceback that could not be formatted or redacted.
 _UNSHOWABLE = "{name}: [an exception that could not be shown]\n"
+_UNPRINTABLE_RECORD = (
+    "Unable to print the message and arguments - possible formatting error.\n"
+    "Use the traceback above to help find the error.\n"
+)
 _UNRAISABLE_MESSAGE = "Exception ignored in"
 _UNREPRESENTABLE = "<object repr() failed>"
 
@@ -70,6 +86,121 @@ def print_unraisable(args: sys.UnraisableHookArgs) -> None:
     _write(head + redacted_trace(args.exc_type, args.exc_value, args.exc_traceback))
 
 
+_LOGGING_DIR = os.path.dirname(logging.__file__)
+
+
+def _logging_report(record: logging.LogRecord) -> str:
+    """The text the stdlib prints for a failed emit, built in memory."""
+    kind, failure, trace = sys.exc_info()
+    out = io.StringIO()
+    out.write("--- Logging error ---\n")
+    traceback.print_exception(kind, failure, trace, None, out)
+    out.write("Call stack:\n")
+    frame = None if trace is None else trace.tb_frame
+    while frame and os.path.dirname(frame.f_code.co_filename) == _LOGGING_DIR:
+        frame = frame.f_back
+    if frame:
+        traceback.print_stack(frame, file=out)
+    else:
+        out.write(f"Logged from file {record.filename}, line {record.lineno}\n")
+    try:
+        out.write(f"Message: {record.msg!r}\nArguments: {record.args}\n")
+    except RecursionError:
+        raise
+    except Exception:
+        out.write(_UNPRINTABLE_RECORD)
+    return out.getvalue()
+
+
+def print_logging_error(handler: logging.Handler, record: logging.LogRecord) -> None:
+    """``logging.Handler.handleError``: print the report of a failed emit, redacted."""
+    if not logging.raiseExceptions or not sys.stderr:
+        return
+    failure = sys.exc_info()[1]
+    try:
+        text = redact_output(_logging_report(record))
+    except RecursionError:
+        raise  # as the stock handler does (CPython issue 36272)
+    except Exception:
+        text = f"--- Logging error ---\n{_UNSHOWABLE.format(name=type(failure).__name__)}"
+    with contextlib.suppress(OSError):  # as the stock handler does (CPython issue 5971)
+        _write(text)
+
+
+_stock_format_warning = warnings.formatwarning
+
+
+def format_warning(
+    message: Warning | str,
+    category: type[Warning],
+    filename: str,
+    lineno: int,
+    line: str | None = None,
+) -> str:
+    """``warnings.formatwarning``: the text of a warning with credentials hidden."""
+    return redact_output(_stock_format_warning(message, category, filename, lineno, line))
+
+
+class _RedactingStream:
+    """A text stream that redacts each complete line before it reaches the wrapped stream."""
+
+    def __init__(self, inner: TextIO) -> None:
+        self._inner = inner
+        self._pending = ""
+        self._key: KeyPart | None = None
+
+    def write(self, text: str) -> int:
+        """Pass on every complete line written so far, redacted; drop the lines of an open key."""
+        self._pending += text
+        lines, newline, self._pending = self._pending.rpartition("\n")
+        if not newline:
+            return len(text)
+        run: list[str] = []
+        for line in lines.split("\n"):
+            if self._key is not None:
+                if closes_private_key(line):
+                    self._key = None
+                    line = private_key_tail(line)
+                elif (part := next_key_part(line, self._key)) is not None:
+                    self._key = part
+                    continue
+                else:
+                    self._key = None
+                    run.append("\n")
+            run.append(line + "\n")
+            if ends_inside_private_key(line + "\n"):
+                self._inner.write(redact_output("".join(run)))
+                run = []
+                self._key = KeyPart.OPEN
+        if run:
+            self._inner.write(redact_output("".join(run)))
+        return len(text)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        """Write each line through ``write``."""
+        for line in lines:
+            self.write(line)
+
+    def flush(self) -> None:
+        """Pass on the unfinished line, redacted, unless a key is open; flush the wrapped stream."""
+        if self._pending and self._key is None:
+            self._inner.write(redact_output(self._pending))
+            self._pending = ""
+        self._inner.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "buffer":
+            # The raw byte stream takes bytes that no redaction sees; callers fall back to text.
+            raise AttributeError(name)
+        return getattr(self._inner, name)
+
+
+def install_redacting_stderr() -> None:
+    """Redact everything this process writes to stderr, for a child that prints its own death."""
+    if sys.stderr is not None and not isinstance(sys.stderr, _RedactingStream):
+        sys.stderr = _RedactingStream(sys.stderr)  # type: ignore[assignment]
+
+
 class _Printers:
     """Whether the redacting printers are the process's exception hooks."""
 
@@ -77,12 +208,14 @@ class _Printers:
         self.installed = False
 
     def install(self) -> None:
-        """Make the printers the three hooks once, so a hook that wraps them later stays."""
+        """Make the printers the process's hooks once, so a hook that wraps them later stays."""
         if self.installed:
             return
         sys.excepthook = print_uncaught
         threading.excepthook = print_thread_failure
         sys.unraisablehook = print_unraisable
+        logging.Handler.handleError = print_logging_error  # type: ignore[assignment]
+        warnings.formatwarning = format_warning
         self.installed = True
 
 

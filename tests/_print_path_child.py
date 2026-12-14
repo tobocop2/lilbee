@@ -1,6 +1,8 @@
 """A child process that turns exceptions holding a credential into text on one print path.
 
-    python _print_path_child.py <ours|default> <main|thread|unraisable|log> <token> <shape>...
+    python _print_path_child.py <ours|default> <path> <token> <shape>...
+
+The path is one of main, thread, unraisable, log, handler, warning or process.
 
 Each shape's credential text is ``credential_text(token, shape)``. In ``ours`` mode the process
 installs lilbee's redacting hooks and record factory first; ``default`` installs nothing.
@@ -9,8 +11,10 @@ installs lilbee's redacting hooks and record factory first; ``default`` installs
 from __future__ import annotations
 
 import logging
+import multiprocessing
 import sys
 import threading
+import warnings
 from collections.abc import Callable
 
 from lilbee.cli.log_redaction import install_redacting_excepthook, install_redacting_record_factory
@@ -129,10 +133,69 @@ def _logged(exc: BaseException) -> None:
     logging.getLogger("redaction.child").error("call failed", exc_info=exc)
 
 
+class _FailingHandler(logging.Handler):
+    """A handler whose emit fails, as a stream handler does, and reports it through handleError."""
+
+    def __init__(self, exc: BaseException) -> None:
+        super().__init__()
+        self.exc = exc
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            raise self.exc
+        except Exception:
+            self.handleError(record)
+
+
+def _handler_fails(exc: BaseException) -> None:
+    logger = logging.getLogger("redaction.handler")
+    logger.propagate = False
+    handler = _FailingHandler(exc)
+    logger.addHandler(handler)
+    logger.error("call failed")
+    logger.removeHandler(handler)
+
+
+def _warned(exc: BaseException) -> None:
+    warnings.warn(str(exc), stacklevel=1)
+
+
+class _Options:
+    """Shard options whose parent pid cannot be read: the shard entry dies before it reports."""
+
+    def __init__(self, shape: str, text: str) -> None:
+        self.shape = shape
+        self.text = text
+
+    @property
+    def parent_pid(self) -> int:
+        raise build(self.shape, self.text)
+
+
+def _dies(spec: object, options: _Options, messages: object, stop: object) -> None:
+    """The shard entry with no redaction: it fails the same way."""
+    options.parent_pid  # noqa: B018 - the read raises
+
+
+def _in_process(shape: str, text: str, *, ours: bool) -> None:
+    """Run a real spawned child whose entry raises, and let it print its own death."""
+    # heavy: lilbee.data.ingest.fanout (>50ms; pulls the ingest stack)
+    from lilbee.data.ingest.fanout import run_shard
+
+    target = run_shard if ours else _dies
+    child = multiprocessing.get_context("spawn").Process(
+        target=target, args=(None, _Options(shape, text), None, None)
+    )
+    child.start()
+    child.join()
+
+
 _PATHS: dict[str, Callable[[BaseException], None]] = {
     "thread": _in_thread,
     "unraisable": _unraisable,
     "log": _logged,
+    "handler": _handler_fails,
+    "warning": _warned,
 }
 
 
@@ -142,6 +205,10 @@ def main() -> None:
         install_redacting_record_factory()
         install_redacting_excepthook()
     logging.basicConfig(stream=sys.stderr, format="%(levelname)s %(message)s")
+    if path == "process":
+        for shape in shapes:
+            _in_process(shape, credential_text(token, shape), ours=mode == "ours")
+        return
     errors = [build(shape, credential_text(token, shape)) for shape in shapes]
     if path == "main":
         [error] = errors
