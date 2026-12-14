@@ -437,7 +437,7 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:ChatInput:shift+enter:newline"
-issue = "#2070"
+ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+enter."
 
 [[waiver]]
 surface = "tui-key:ChatModePill:enter:select"
@@ -705,7 +705,7 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:GridSelect:shift+tab:tab_previous"
-issue = "#2070"
+ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
 
 [[waiver]]
 surface = "tui-key:GridSelect:tab:tab_next"
@@ -1073,7 +1073,7 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:SettingsScreen:ctrl+shift+r:reset_all"
-issue = "#2070"
+ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as ctrl+shift+r."
 
 [[waiver]]
 surface = "tui-key:SettingsScreen:escape:go_back"
@@ -1109,7 +1109,7 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:SettingsScreen:shift+tab:prev_field_or_pane"
-issue = "#2070"
+ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
 
 [[waiver]]
 surface = "tui-key:SettingsScreen:tab:next_field_or_pane"
@@ -1149,7 +1149,7 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:StatusScreen:shift+tab:app.focus_previous"
-issue = "#2070"
+ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
 
 [[waiver]]
 surface = "tui-key:StatusScreen:tab:app.focus_next"
@@ -1359,82 +1359,27 @@ ruling = "ruling: no run reads it. The confirmation appears only when the index 
 surface = "cli-opt:serve:--host"
 ruling = "ruling: no run reads it. The default host of serve is 127.0.0.1, the address that a run uses, so the server takes the same port with and without the option. A run that binds another address needs a second network address that the test hosts do not have."
 
+
 [[waiver]]
 surface = "cli-opt:profile apply:--reindex"
-issue = "#2070"
+ruling = "ruling: no run reads it. profile apply prints 'Applied p4.' and 'No settings change.' with and without the option (run on a clean folder at 05d7c6c374). The rebuild runs only when the index holds documents that the profile change affects, and that needs an embedding model that the profile scenario does not pull."
 
 [[waiver]]
 surface = "cli-opt:profile discard:--reindex"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:profile export:--overwrite"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:export:--format"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:import:--format"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:analyze:--apply"
-issue = "#2070"
+ruling = "ruling: no run reads it. profile discard prints 'Removed your values of: chunk_size' with and without the option (run on a clean folder at 05d7c6c374). The rebuild runs only when the index holds documents that the removed value affects, and that needs an embedding model that the profile scenario does not pull."
 
 [[waiver]]
 surface = "cli-opt:model pull:--allow-unsupported"
-issue = "#2070"
+ruling = "ruling: no run reads it. A pull of a model that does not exist stops with the same download error (rc 1) with and without the option, and a pull of a model that is installed prints 'already installed' with and without it. A model that fails the architecture check needs a download of a file that no scenario owns."
 
 [[waiver]]
 surface = "cli-opt:model pull:--data-dir"
-issue = "#2070"
+ruling = "ruling: no run reads it. A pull of a model that does not exist stops with the same download error (rc 1) with and without the option, and a pull of a model that is installed prints 'already installed' with and without it. A pull into a folder that lacks the model downloads a file of several hundred megabytes, and no text of the command tells the folder."
 
 [[waiver]]
 surface = "cli-opt:model pull:--global"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:model rm:--yes"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:self-check:--max-tokens"
-issue = "#2070"
+ruling = "ruling: no run reads it. A pull of a model that does not exist stops with the same download error (rc 1) with and without the option, and a pull of a model that is installed prints 'already installed' with and without it. A pull into the global folder downloads a file of several hundred megabytes, and no text of the command tells the folder."
 
 [[waiver]]
 surface = "cli-opt:chat:--model"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:chat:--data-dir"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:chat:--global"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:chat:--temperature"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:chat:--seed"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:chat:--top-p"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:chat:--top-k-sampling"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:chat:--repeat-penalty"
-issue = "#2070"
-
-[[waiver]]
-surface = "cli-opt:chat:--num-ctx"
-issue = "#2070"
+ruling = "ruling: no run reads it. In a command step chat stops with 'Chat requires a terminal' (rc 1) before it reads --model, with and without the option (run on a clean folder at 05d7c6c374). A terminal step was not run with the option."
