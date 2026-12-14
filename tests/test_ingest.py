@@ -7972,12 +7972,15 @@ def _draw_whitespace_page(pdf, _number: int, _text_lines: tuple[str, ...]) -> No
 
 
 def _draw_hidden_text_page(pdf, number: int, text_lines: tuple[str, ...]) -> None:
-    pdf.setFillColorRGB(1, 1, 1)
-    _draw_text_page(pdf, number, text_lines)
+    for row, line in enumerate(text_lines):
+        text = pdf.beginText(72, 720 - row * 20)
+        text.setTextRenderMode(3)
+        text.textLine(_page_line(number, line))
+        pdf.drawText(text)
 
 
 # T: a text layer. S: an image of text. B: an image of text under a text layer.
-# N: a page number only. W: whitespace only. H: a text layer drawn in white, so no OCR sees it.
+# N: a page number only. W: whitespace only. H: an invisible text layer, so no OCR sees it.
 _PAGE_DRAWERS = {
     "T": _draw_text_page,
     "S": _draw_scanned_page,
