@@ -155,12 +155,17 @@ async def search(
     report = await asyncio.to_thread(
         get_services().searcher.search_report, q, top_k=resolved_top_k, chunk_type=chunk_type
     )
-    labels = source_labels(report.rows)
-    documents = [
-        r.model_copy(update={"label": labels[r.source]})
-        for r in group(report.rows, resolve_vault_path)
-    ]
+    # A wiki hit reads the store for its page path, so grouping runs on a worker too.
+    documents = await asyncio.to_thread(_labelled_documents, report.rows)
     return SearchResponse(documents, report.degraded)
+
+
+def _labelled_documents(rows: list[SearchChunk]) -> list[DocumentResult]:
+    """*rows* grouped by source, each group with its label and vault path."""
+    labels = source_labels(rows)
+    return [
+        r.model_copy(update={"label": labels[r.source]}) for r in group(rows, resolve_vault_path)
+    ]
 
 
 async def ask(

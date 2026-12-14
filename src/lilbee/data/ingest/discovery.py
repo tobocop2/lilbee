@@ -11,14 +11,20 @@ from enum import StrEnum
 from functools import cache
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from lilbee.core import settings
 from lilbee.core.config import active_config
+from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.core.system import is_ignored_dir
 from lilbee.data.extract.code_chunker import is_code_file
 from lilbee.data.ingest.ignore import IgnoreRules
+from lilbee.data.store.types import SourceType
 from lilbee.data.types import CODE_CONTENT_TYPE, IMAGE_CONTENT_TYPE, PDF_CONTENT_TYPE, ShardId
+
+if TYPE_CHECKING:
+    from lilbee.core.config import Config
+    from lilbee.data.store import Store
 
 log = logging.getLogger(__name__)
 
@@ -289,6 +295,24 @@ def resolve_source_path_checked(filename: str) -> Path | None:
         resolved = _resolve_unless_looped(resolve_source_path(filename))
         inside = resolved is not None and _within_roots(resolved)
     return resolved if inside else None
+
+
+def wiki_page_paths(names: Iterable[str], store: Store, config: Config) -> dict[str, Path | None]:
+    """Map each of *names* that a source row of the wiki type holds to its page path.
+
+    A wiki page lives under the data root, not the documents folder, so the
+    row's type picks the folder. The value is None when the path climbs out of
+    the wiki folder. One store lookup serves all the names.
+    """
+    root = config.data_root
+    wiki_root = root / config.wiki_dir
+    paths: dict[str, Path | None] = {}
+    for name in store.source_ids(names, SourceType.WIKI):
+        try:
+            paths[name] = validate_path_within(root / name, wiki_root)
+        except PathTraversalError:
+            paths[name] = None
+    return paths
 
 
 def _resolve_unless_looped(path: Path) -> Path | None:
