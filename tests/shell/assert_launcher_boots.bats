@@ -1,7 +1,10 @@
 #!/usr/bin/env bats
 # scripts/assert_launcher_boots.sh against a stubbed lilbee executable.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
+  load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   SCRIPT="${REPO_ROOT}/scripts/assert_launcher_boots.sh"
   FIXTURE="${BATS_TEST_TMPDIR}/fx"
@@ -143,4 +146,22 @@ RUNNER
   run bash "${SCRIPT}" 1.2.3
   [ "$status" -eq 2 ]
   [[ "$output" == *"usage"* ]]
+}
+
+@test "a stderr scratch file that cannot be removed keeps the exit code of a pass" {
+  stub_exe "lilbee 1.2.3" "" 0
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm" -f
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}" run --separate-stderr bash "${SCRIPT}" 1.2.3 "${EXE}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"LAUNCHER OK"* ]]
+  [[ "$stderr" == *"could not remove"* ]]
+}
+
+@test "a stderr scratch file that cannot be removed keeps the exit code of a failed gate" {
+  stub_exe "lilbee 9.9.9" "" 0
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm" -f
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}" run --separate-stderr bash "${SCRIPT}" 1.2.3 "${EXE}"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"FAIL: --version printed the wrong version"* ]]
+  [[ "$stderr" == *"could not remove"* ]]
 }

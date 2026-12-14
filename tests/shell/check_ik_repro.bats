@@ -4,7 +4,10 @@
 # with cc and change one section at a time, so a rule that drops a section or skips the byte compare fails here.
 # CHECK_IK_REPRO points at another copy of the script; the default is the one in the tree.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
+  load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   CHECK="${CHECK_IK_REPRO:-${REPO_ROOT}/tools/wheel-build/check_ik_repro.sh}"
   command -v cc > /dev/null || skip "cc is not installed"
@@ -146,4 +149,23 @@ fatbin_pair() {
 @test "one folder is a usage error" {
   run "${CHECK}" "${A}"
   [ "$status" -eq 2 ]
+}
+
+@test "a scratch folder that cannot be removed keeps the exit code of a pass" {
+  fatbin_pair
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm"
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}"
+  run --separate-stderr "${CHECK}" "${A}" "${B}"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"could not remove"* ]]
+}
+
+@test "a scratch folder that cannot be removed keeps the exit code of a rejected build" {
+  fatbin_pair
+  lib "${B}/libggml.so" ggml_add 2 "hello"
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm"
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}"
+  run --separate-stderr "${CHECK}" "${A}" "${B}"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"could not remove"* ]]
 }

@@ -99,6 +99,13 @@ Describe 'the install flow' {
         Get-Content -LiteralPath $script:Dest -Raw | Should -Be 'old'
     }
 
+    It 'a partial download that cannot be removed does not replace the install result' {
+        Publish-Asset 'lilbee-windows-x86_64.exe' 'tampered' ('0' * 64)
+        Mock Remove-Item { Write-Error 'the file is locked' } -ParameterFilter { $LiteralPath -like '*.part' }
+        { Install-Lilbee } | Should -Throw '*does not match SHA256SUMS. Nothing was installed.*'
+        Should -Invoke Remove-Item -Times 1 -Exactly -ParameterFilter { $LiteralPath -like '*.part' }
+    }
+
     It 'refuses a release without SHA256SUMS and names npm' {
         $script:Release['lilbee-windows-x86_64.exe'] = 'exe-bytes'
         { Install-Lilbee } | Should -Throw '*no SHA256SUMS file*npm install -g lilbee*'
