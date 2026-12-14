@@ -1755,9 +1755,7 @@ class TestAskStream:
         lilbee's: the streamed output carries exactly one Sources block and none
         of the model's invented source lines."""
         mock_svc.store.search.return_value = [_make_result(source="real.pdf", chunk="alpha")]
-        _answer_stream(mock_svc, iter(
-            ["Grounded answer [1].", "\n\nSources:\n- invented.pdf"]
-        ))
+        _answer_stream(mock_svc, iter(["Grounded answer [1].", "\n\nSources:\n- invented.pdf"]))
         combined = _shown(get_services().searcher.ask_stream("test"))
         assert combined.count("Sources:") == 1
         assert "invented.pdf" not in combined
@@ -4441,9 +4439,10 @@ class TestTypedRewriteFusion:
         assert len(_calls_beyond_intent(mock_svc)) == 1
         intent_calls = [c for c in mock_svc.provider.chat.call_args_list if _is_intent_call(c)]
         assert len(intent_calls) == 1
-        assert "when was the Split Rock lighthouse journal written" in intent_calls[0].args[0][0][
-            "content"
-        ]
+        assert (
+            "when was the Split Rock lighthouse journal written"
+            in intent_calls[0].args[0][0]["content"]
+        )
 
     def test_silent_rewrite_arm_keeps_typed_results(self, mock_svc):
         """A rewrite that retrieves nothing no longer refuses the turn when
