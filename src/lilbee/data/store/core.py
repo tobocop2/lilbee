@@ -136,6 +136,7 @@ from .types import (
     SourceType,
     StoreMeta,
     failed_page_from_row,
+    source_type_of,
 )
 
 if TYPE_CHECKING:
@@ -914,11 +915,6 @@ class _TableStep(NamedTuple):
 def _documents(names: Iterable[str]) -> Iterator[tuple[str, SourceType]]:
     """Each of *names* as the name of a document."""
     return ((name, SourceType.DOCUMENT) for name in names)
-
-
-def _source_type_of(chunk_type: str) -> SourceType:
-    """The type of the source a chunk of *chunk_type* is of: a wiki page, else a document."""
-    return SourceType.WIKI if chunk_type == ChunkType.WIKI else SourceType.DOCUMENT
 
 
 # The order a lookup by a name with no type tries the types in.
@@ -2685,7 +2681,7 @@ class Store:
             return 0
         _check_vector_dims(records, embedding_dim)
         ids = self._ensure_ids_unlocked(
-            (record["source"], _source_type_of(record[_CHUNK_TYPE])) for record in records
+            (record["source"], source_type_of(record[_CHUNK_TYPE])) for record in records
         )
         table = self._chunks_table()
         keyed = _keyed(records, "source", ids)
@@ -2732,7 +2728,7 @@ class Store:
         with self._write_lock():
             self._ensure_embedding_compat()
             _check_vector_dims(records, self._config.embedding_dim)
-            source_id = self._ensure_ids_unlocked([(source, _source_type_of(chunk_type))])[source]
+            source_id = self._ensure_ids_unlocked([(source, source_type_of(chunk_type))])[source]
             table = self._chunks_table()
             table.delete(f"{_SOURCE_ID} = '{source_id}' AND {_chunk_type_predicate(chunk_type)}")
             return self._add_chunks_unlocked(records)
@@ -3250,28 +3246,30 @@ class Store:
         table = self.open_table(CHUNKS_TABLE)
         return table.count_rows() if table is not None else 0
 
-    def get_chunks_by_source(self, source: str) -> list[SearchChunk]:
-        """Return every chunk whose ``source`` equals *source*.
+    def get_chunks_by_source(self, source: str, source_type: SourceType) -> list[SearchChunk]:
+        """Return every chunk of the source named *source* that has *source_type*.
 
         The database does the filtering, so only the matching rows are read.
         A query failure raises rather than falling back to a whole-table scan:
         a document's chunks are a bounded read, and the scan that would rescue
         it costs the entire index, vectors included, in memory.
         """
-        return self._chunks_of(source, "1 = 1")
+        return self._chunks_of(source, source_type, "1 = 1")
 
-    def _chunks_of(self, source: str, predicate: str) -> list[SearchChunk]:
-        """*source*'s chunk rows that *predicate* also matches."""
+    def _chunks_of(self, source: str, source_type: SourceType, predicate: str) -> list[SearchChunk]:
+        """The chunk rows of *source* with *source_type* that *predicate* also matches."""
         table = self.open_table(CHUNKS_TABLE)
-        source_id = self.source_ids([source], None).get(source)
+        source_id = self.source_ids([source], source_type).get(source)
         if table is None or source_id is None:
             return []
         query = table.search().where(f"{_SOURCE_ID} = '{source_id}' AND {predicate}")
         rows = _pathed(query.limit(None).to_list(), "source", {source_id: source})
         return [SearchChunk(**row) for row in rows]
 
-    def get_chunks_by_indices(self, source: str, indices: Sequence[int]) -> list[SearchChunk]:
-        """Return *source*'s chunks whose ``chunk_index`` is in *indices*.
+    def get_chunks_by_indices(
+        self, source: str, source_type: SourceType, indices: Sequence[int]
+    ) -> list[SearchChunk]:
+        """Return the chunks of *source* of *source_type* at the positions *indices*.
 
         Rows come back in ``chunk_index`` order; indices past either end of
         the document are simply absent from the result. Filtering happens in
@@ -3282,7 +3280,7 @@ class Store:
         if not indices:
             return []
         wanted = ", ".join(str(int(i)) for i in indices)
-        rows = self._chunks_of(source, f"chunk_index IN ({wanted})")
+        rows = self._chunks_of(source, source_type, f"chunk_index IN ({wanted})")
         return sorted(rows, key=lambda c: c.chunk_index)
 
     def _delete_rows_of_unlocked(self, source_ids: Iterable[str]) -> None:

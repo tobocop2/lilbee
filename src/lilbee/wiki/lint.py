@@ -15,7 +15,7 @@ from pathlib import Path
 from lilbee.core.config import Config, cfg
 from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.data.ingest import file_hash
-from lilbee.data.store import CitationRecord, Store
+from lilbee.data.store import CitationRecord, SourceType, Store
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.wiki.citations import (
     CitationStatus,
@@ -146,7 +146,8 @@ def _lint_excerpt(rec: CitationRecord, store: Store) -> LintIssue | None:
     ``wiki_prune_raw`` cleared at publish time: the citation was verified at
     build and is not re-flagged.
     """
-    chunk_texts = [c.chunk for c in store.get_chunks_by_source(rec["source_filename"])]
+    chunks = store.get_chunks_by_source(rec["source_filename"], SourceType.DOCUMENT)
+    chunk_texts = [c.chunk for c in chunks]
     status = verify_citation(rec, chunk_texts)
     if status is CitationStatus.UNVERIFIABLE:
         log.debug(

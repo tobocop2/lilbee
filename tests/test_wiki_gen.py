@@ -1205,7 +1205,7 @@ class TestGenerateSynthesisPages:
 
         store = _mock_store()
         # Only 2 sources have chunks (need 3)
-        store.get_chunks_by_source.side_effect = lambda name: (
+        store.get_chunks_by_source.side_effect = lambda name, source_type: (
             [_make_chunk("text", source=name)] if name != "c.md" else []
         )
         provider = MagicMock()
@@ -1229,7 +1229,7 @@ class TestGenerateSynthesisPages:
             (tmp_path / "documents" / name).write_text(f"Fact from {name}.")
 
         store = _mock_store()
-        store.get_chunks_by_source.side_effect = lambda name: [
+        store.get_chunks_by_source.side_effect = lambda name, source_type: [
             _make_chunk(f"Fact from {name}.", source=name)
         ]
 
@@ -1255,7 +1255,7 @@ class TestGenerateSynthesisPages:
 
         store = _mock_store()
         # Returning empty chunks for every source means no cluster qualifies.
-        store.get_chunks_by_source.side_effect = lambda name: []
+        store.get_chunks_by_source.side_effect = lambda name, source_type: []
         provider = _mock_provider("")
         clusterer = _FakeClusterer(
             [
@@ -2407,7 +2407,9 @@ class TestRunFullSynthesizeWhenTheModelFails:
         from lilbee.wiki.generation import run_full_synthesize
 
         store = _mock_store()
-        store.get_chunks_by_source.side_effect = lambda name: [_make_chunk("text", source=name)]
+        store.get_chunks_by_source.side_effect = lambda name, source_type: [
+            _make_chunk("text", source=name)
+        ]
         services = MagicMock()
         services.store = store
         services.clusterer = _FakeClusterer(

@@ -153,7 +153,9 @@ def _write_wiki_page(store: Store, keys: list[str], subdir: str = "entities") ->
     from lilbee.wiki.citations import render_citation_block
     from lilbee.wiki.page import assemble_content, build_frontmatter, write_page
 
-    chunks = [chunk for key in keys for chunk in store.get_chunks_by_source(key)]
+    chunks = [
+        chunk for key in keys for chunk in store.get_chunks_by_source(key, SourceType.DOCUMENT)
+    ]
     records = [rec for key in keys for rec in store.get_citations_for_source(key)]
     content = assemble_content(
         build_frontmatter(cfg, keys, 0.9, chunks=chunks),
@@ -311,9 +313,9 @@ class TestTheParentTakesTheChild:
 
         assert _keys(library) == ["notes/loose.md", "notes/work/budget.md", "notes/work/plan.md"]
         assert synced.updated == ["notes/work/budget.md"]
-        chunks = library.store.get_chunks_by_source("notes/work/budget.md")
+        chunks = library.store.get_chunks_by_source("notes/work/budget.md", SourceType.DOCUMENT)
         assert chunks and all("doubled" in chunk.chunk for chunk in chunks)
-        assert library.store.get_chunks_by_source("work/budget.md") == []
+        assert library.store.get_chunks_by_source("work/budget.md", SourceType.DOCUMENT) == []
 
     def test_the_add_changes_no_row_of_the_index(self, library, notes):
         store = library.store
@@ -587,7 +589,10 @@ class TestAMovedFolderWithASourceInside:
         assert sorted(_registry()) == ["deep", "work"]
         assert _registry()["work"] == str(after.resolve())
         assert _keys(library) == ["deep/a.md", "work/plan.md"]
-        assert "second text" in library.store.get_chunks_by_source("deep/a.md")[0].chunk
+        assert (
+            "second text"
+            in library.store.get_chunks_by_source("deep/a.md", SourceType.DOCUMENT)[0].chunk
+        )
 
     async def test_the_entry_of_the_inner_source_lands(self, library, tmp_path):
         after = await _moved_folder_with_a_source_inside(tmp_path)
@@ -600,7 +605,7 @@ class TestAMovedFolderWithASourceInside:
         assert _keys(library) == ["after/work/deep/a.md", "after/work/plan.md"]
         landed = {row["filename"]: row["file_hash"] for row in store.get_sources()}
         assert landed["after/work/deep/a.md"] == inner
-        assert len(store.get_chunks_by_source("after/work/deep/a.md")) == 1
+        assert len(store.get_chunks_by_source("after/work/deep/a.md", SourceType.DOCUMENT)) == 1
         assert synced.added == [] and synced.updated == []
 
 
@@ -994,7 +999,7 @@ class TestACancelledAdd:
         assert _snapshot(library.store) == before
         assert _registry() == {"work": str((notes / "work").resolve())}
         assert _keys(library) == ["work/budget.md", "work/plan.md"]
-        assert library.store.get_chunks_by_source("work/plan.md")
+        assert library.store.get_chunks_by_source("work/plan.md", SourceType.DOCUMENT)
 
     async def test_the_restored_source_keeps_its_rows_records_and_wiki_pages(self, library, notes):
         _seeded_child(library.store, notes)
@@ -1481,7 +1486,7 @@ def _pending_draft(store: Store, key: str, excerpt: str) -> Path:
     from lilbee.wiki.persistence import persist_and_finalize
     from lilbee.wiki.shared import PageTarget, WikiSubdir
 
-    chunk = store.get_chunks_by_source(key)[0]
+    chunk = store.get_chunks_by_source(key, SourceType.DOCUMENT)[0]
     assert excerpt in chunk.chunk
     content = assemble_content(
         build_frontmatter(cfg, [key], 0.2, chunks=[chunk]),

@@ -21,7 +21,7 @@ from typing import TypedDict
 
 from lilbee.app.services import get_services
 from lilbee.core.config import Config, cfg
-from lilbee.data.store import SearchChunk, Store
+from lilbee.data.store import SearchChunk, SourceType, Store
 from lilbee.providers.base import LLMProvider
 from lilbee.retrieval.clustering import SourceClusterer
 from lilbee.runtime.cancellation import CancelSignal
@@ -71,7 +71,7 @@ def _generate_for_cluster(
     source_names = sorted(sources)
     chunks_by_source: dict[str, list] = {}
     for name in source_names:
-        chunks = store.get_chunks_by_source(name)
+        chunks = store.get_chunks_by_source(name, SourceType.DOCUMENT)
         if chunks:
             chunks_by_source[name] = chunks
 
@@ -288,7 +288,7 @@ def build_wiki(
             log.info("Wiki build cancelled after %d of %d sources", index - 1, len(all_sources))
             break
         source_entities = grouped.get(source, [])
-        chunks = store.get_chunks_by_source(source)
+        chunks = store.get_chunks_by_source(source, SourceType.DOCUMENT)
         chunk_count = len(chunks)
         source_extract = extract_concepts and chunk_count >= config.wiki_batch_min_chunks
         source_pages: list[Path] = []
@@ -359,7 +359,7 @@ def _corpus_chunks(store: Store) -> list[SearchChunk]:
     """Every chunk of every ingested source, in source order."""
     chunks: list[SearchChunk] = []
     for record in store.get_sources():
-        chunks.extend(store.get_chunks_by_source(record["filename"]))
+        chunks.extend(store.get_chunks_by_source(record["filename"], SourceType.DOCUMENT))
     return chunks
 
 

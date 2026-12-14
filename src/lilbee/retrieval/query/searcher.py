@@ -28,6 +28,7 @@ from lilbee.data.store import (
     MemoryKind,
     MemoryRow,
     SearchChunk,
+    SourceType,
     Store,
     cosine_sim,
     human_recall_predicate,
@@ -1148,7 +1149,7 @@ class Searcher:
         match, not similarity, hence the canonical 1.0."""
         if filename is None:
             return []
-        chunks = self._store.get_chunks_by_source(filename)
+        chunks = self._store.get_chunks_by_source(filename, SourceType.DOCUMENT)
         chunks.sort(key=lambda c: c.chunk_index)
         return [c.model_copy(update={"score": 1.0}) for c in chunks]
 

@@ -43,7 +43,7 @@ from lilbee.core.security import PathTraversalError
 from lilbee.crawler.bootstrap import CrawlEngineRefusedError, CrawlerBrowserError
 from lilbee.crawler.url_filter import UNPARSED_ADDRESS
 from lilbee.data.ingest import SyncResult
-from lilbee.data.store import IndexMismatch, SearchChunk, SourceSummary
+from lilbee.data.store import IndexMismatch, SearchChunk, SourceSummary, SourceType
 from lilbee.modelhub.models import ensure_chat_model as _real_ensure_chat_model
 from lilbee.modelhub.models import list_installed_models
 from lilbee.retrieval.query.searcher import SearchReport
@@ -6694,7 +6694,7 @@ class TestWikiBuild:
         ]
         chunk_calls: list[str] = []
 
-        def fake_chunks(source: str) -> list:
+        def fake_chunks(source: str, source_type: SourceType) -> list:
             chunk_calls.append(source)
             return []
 
@@ -6803,7 +6803,7 @@ class TestWikiBuild:
         ]
         chunk_calls: list[str] = []
 
-        def fake_chunks(source: str) -> list:
+        def fake_chunks(source: str, source_type: SourceType) -> list:
             chunk_calls.append(source)
             return []
 

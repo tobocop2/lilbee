@@ -70,7 +70,7 @@ class _FakeStore:
     def get_sources(self):
         return [{"filename": name} for name in sorted(self._chunks)]
 
-    def get_chunks_by_source(self, name):
+    def get_chunks_by_source(self, name, source_type):
         return self._chunks.get(name, [])
 
     def replace_wiki_mentions_for_source(self, source, rows):

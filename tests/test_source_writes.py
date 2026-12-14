@@ -204,7 +204,7 @@ class TestTheWriterStatesTheType:
             ("wiki/summaries/a.md", "document"),
             ("wiki/summaries/a.md", "wiki"),
         ]
-        assert len(store.get_chunks_by_source("wiki/summaries/a.md")) == 1
+        assert len(store.get_chunks_by_source("wiki/summaries/a.md", SourceType.WIKI)) == 1
         assert store.source_ids(["wiki/summaries/a.md"], None) == {"wiki/summaries/a.md": page}
 
 

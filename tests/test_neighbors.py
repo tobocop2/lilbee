@@ -3,7 +3,7 @@
 import math
 from unittest.mock import MagicMock, patch
 
-from lilbee.data.store import SearchChunk
+from lilbee.data.store import ChunkType, SearchChunk, SourceType
 from lilbee.retrieval.query import neighbors
 from lilbee.retrieval.query.neighbors import (
     NeighborCache,
@@ -26,9 +26,11 @@ def _chunk(
     line_start=0,
     line_end=0,
     score=0.9,
+    chunk_type=ChunkType.RAW,
 ) -> SearchChunk:
     return SearchChunk(
         source=source,
+        chunk_type=chunk_type,
         content_type=content_type,
         page_start=page,
         page_end=page,
@@ -44,8 +46,10 @@ def _chunk(
 def _store_with(rows: list[SearchChunk]) -> MagicMock:
     """A store mock serving *rows* filtered by the requested source and indices."""
     store = MagicMock()
-    store.get_chunks_by_indices.side_effect = lambda source, indices: [
-        r for r in rows if r.source == source and r.chunk_index in set(indices)
+    store.get_chunks_by_indices.side_effect = lambda source, source_type, indices: [
+        r
+        for r in rows
+        if r.source == source and r.source_type == source_type and r.chunk_index in set(indices)
     ]
     return store
 
@@ -121,7 +125,29 @@ class TestExpandNeighbors:
         assert (out[0].page_start, out[0].page_end) == (2, 4)
         assert out[0].score == center.score
         assert out[0].chunk_index == center.chunk_index
-        store.get_chunks_by_indices.assert_called_once_with("doc.pdf", [1, 2, 3])
+        store.get_chunks_by_indices.assert_called_once_with(
+            "doc.pdf", SourceType.DOCUMENT, [1, 2, 3]
+        )
+
+    def test_a_wiki_hit_and_a_document_hit_of_one_name_widen_from_their_own_rows(self):
+        document = _chunk(source="notes.md", index=1, text="document middle part")
+        page = _chunk(
+            source="notes.md", index=1, text="page middle part", chunk_type=ChunkType.WIKI
+        )
+        rows = [
+            _chunk(source="notes.md", index=0, text="document first part"),
+            _chunk(source="notes.md", index=0, text="page first part", chunk_type=ChunkType.WIKI),
+        ]
+        store = _store_with([document, page, *rows])
+
+        out = expand_neighbors([document, page], store, radius=1, budget=1000, cost=_cost)
+
+        assert [(c.chunk_type, c.chunk) for c in out] == [
+            (ChunkType.RAW, "document first part\ndocument middle part"),
+            (ChunkType.WIKI, "page first part\npage middle part"),
+        ]
+        asked = {call.args[:2] for call in store.get_chunks_by_indices.call_args_list}
+        assert asked == {("notes.md", SourceType.DOCUMENT), ("notes.md", SourceType.WIKI)}
 
     def test_recomputes_the_line_span_for_code(self):
         center = _chunk(content_type="code", index=1, text="mid", line_start=10, line_end=20)
@@ -151,7 +177,9 @@ class TestExpandNeighbors:
         out = expand_neighbors([a, b], store, radius=1, budget=1000, cost=_cost)
         assert out[0].chunk == "one two overlap padding three overlap padding"
         assert out[1].chunk == "three overlap padding four overlap padding five"
-        store.get_chunks_by_indices.assert_called_once_with("doc.pdf", [1, 2, 3, 4])
+        store.get_chunks_by_indices.assert_called_once_with(
+            "doc.pdf", SourceType.DOCUMENT, [1, 2, 3, 4]
+        )
 
     def test_higher_ranked_expansion_claims_the_shared_neighbor(self):
         first = _chunk(index=2, text="bb")
@@ -216,7 +244,9 @@ class TestExpandNeighbors:
         store = _store_with([])
         out = expand_neighbors(selected, store, radius=1, budget=1000, cost=_cost)
         assert out == selected
-        store.get_chunks_by_indices.assert_called_once_with("doc.pdf", [0, 1, 2, 3])
+        store.get_chunks_by_indices.assert_called_once_with(
+            "doc.pdf", SourceType.DOCUMENT, [0, 1, 2, 3]
+        )
 
     def test_window_stops_at_a_gap_in_stored_indices(self):
         # Index 3 is missing from the store: index 2 must not leapfrog it,
@@ -276,7 +306,9 @@ class TestNeighborCache:
         first = expand_neighbors([self._CENTER], store, 1, 1000, _cost, cache=cache)
         second = expand_neighbors([self._CENTER], store, 1, 1000, _cost, cache=cache)
         assert first == second
-        store.get_chunks_by_indices.assert_called_once_with("doc.pdf", [1, 2, 3])
+        store.get_chunks_by_indices.assert_called_once_with(
+            "doc.pdf", SourceType.DOCUMENT, [1, 2, 3]
+        )
 
     def test_a_wider_center_set_reads_only_the_new_indices(self):
         store = _store_with(list(self._ROWS))
@@ -284,7 +316,11 @@ class TestNeighborCache:
         expand_neighbors([self._CENTER], store, 1, 1000, _cost, cache=cache)
         far = _chunk(index=6, text="far away")
         expand_neighbors([self._CENTER, far], store, 1, 1000, _cost, cache=cache)
-        assert store.get_chunks_by_indices.call_args.args == ("doc.pdf", [5, 6, 7])
+        assert store.get_chunks_by_indices.call_args.args == (
+            "doc.pdf",
+            SourceType.DOCUMENT,
+            [5, 6, 7],
+        )
 
     def test_a_smaller_budget_scans_no_seam_again(self):
         store = _store_with(list(self._ROWS))

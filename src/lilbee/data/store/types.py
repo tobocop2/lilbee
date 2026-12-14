@@ -161,6 +161,11 @@ class ChunkType(StrEnum):
     WIKI = "wiki"
 
 
+def source_type_of(chunk_type: str) -> SourceType:
+    """The type of the source a chunk of *chunk_type* is of: a wiki page, else a document."""
+    return SourceType.WIKI if chunk_type == ChunkType.WIKI else SourceType.DOCUMENT
+
+
 # ``schema_version`` is an integer for forward-compat. Bump only if we ever need to
 # add or rename a meta column without forcing every store to drop_all.
 # 2: nomic-embed document prefixes are stamped at ingest (see
@@ -267,6 +272,11 @@ class SearchChunk(BaseModel):
     # the store): the memory id, so consumers can tell a memory source apart
     # from a retrieved passage and link it back to /api/memories.
     memory_id: str | None = None
+
+    @property
+    def source_type(self) -> SourceType:
+        """The type of the source this chunk is read from."""
+        return source_type_of(self.chunk_type)
 
 
 class SourceRecord(TypedDict):

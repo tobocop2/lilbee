@@ -63,7 +63,7 @@ from lilbee.crawler import (
     url_to_filename,
 )
 from lilbee.data.ingest import sync
-from lilbee.data.store import CrawlPage, Store
+from lilbee.data.store import CrawlPage, SourceType, Store
 from lilbee.retrieval.query.formatting import source_label
 from lilbee.wiki.entity_extractor import EntityKind
 from lilbee.wiki.stubs import WikiStub, load_stub_index, save_stub_index
@@ -707,7 +707,7 @@ async def _recrawl_guide(monkeypatch: pytest.MonkeyPatch) -> None:
 def _guide_after_recrawl(store: Store) -> dict[str, object]:
     """What the library holds of the guide page once it was crawled again and synced."""
     renamed = f"_web/{url_to_filename(_SITE + _GUIDE)}"
-    chunks = store.get_chunks_by_source(renamed)
+    chunks = store.get_chunks_by_source(renamed, SourceType.DOCUMENT)
     return {
         "sources": sorted(s["filename"] for s in store.get_sources()),
         "earlier file": (cfg.documents_dir / _GUIDE_SOURCE).exists(),
@@ -1392,7 +1392,9 @@ async def _crawl_text(
 def _titles(store: Store, source: str) -> tuple[object, set[object]]:
     """The title of the source row of *source* and the set of titles of its chunks."""
     rows = {s["filename"]: s.get("title") for s in store.get_sources()}
-    return rows.get(source), {chunk.title for chunk in store.get_chunks_by_source(source)}
+    return rows.get(source), {
+        chunk.title for chunk in store.get_chunks_by_source(source, SourceType.DOCUMENT)
+    }
 
 
 def _source(path: str) -> str:
@@ -1572,7 +1574,7 @@ class TestEverySurfaceShowsTheStoredTitle:
         from lilbee.retrieval.query.formatting import AnswerSources
 
         source = await _crawled_forum(monkeypatch)
-        chunks = library.get_chunks_by_source(source)
+        chunks = library.get_chunks_by_source(source, SourceType.DOCUMENT)
         block = AnswerSources(chunks, library.web_titles([source, "notes.md"])).block("")
         assert f"1. [{_FORUM_LABEL}](file://" in block
 
@@ -1641,7 +1643,7 @@ class TestEverySurfaceShowsTheStoredTitle:
         unknown = "_web/title.test/never-crawled~0123456789abcdef.md"
         assert library.web_titles([unknown, "notes.md"]) == {}
         assert library.web_titles(["notes.md"]) == {}
-        chunks = library.get_chunks_by_source(source)
+        chunks = library.get_chunks_by_source(source, SourceType.DOCUMENT)
         block = AnswerSources(chunks, {}).block("")
         assert f"1. [title.test · {Path(source).name.rpartition('~')[0]}](file://" in block
 

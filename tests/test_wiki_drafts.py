@@ -452,7 +452,9 @@ def _chunk(text: str, source: str = "a.md") -> SearchChunk:
 def _store_with_chunk(source: str = "a.md") -> MagicMock:
     chunk = _chunk(_EXCERPT, source)
     store = MagicMock()
-    store.get_chunks_by_source.side_effect = lambda name: [chunk] if name == source else []
+    store.get_chunks_by_source.side_effect = lambda name, source_type: (
+        [chunk] if name == source else []
+    )
     return store
 
 
@@ -489,7 +491,7 @@ class TestAcceptRegistersCitations:
         draft = wiki_root / WikiSubdir.DRAFTS / "brakes.md"
         _write(draft, _cited_draft())
         store = _store_with_chunk()
-        store.get_chunks_by_source.side_effect = lambda name: [
+        store.get_chunks_by_source.side_effect = lambda name, source_type: [
             _chunk("Nothing this page quotes.", name)
         ]
         with pytest.raises(UnverifiedDraftError, match="no citation whose excerpt"):

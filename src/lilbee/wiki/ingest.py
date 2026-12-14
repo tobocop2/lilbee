@@ -28,7 +28,7 @@ async def incremental_update(changed_sources: set[str], config: Config | None = 
         config = cfg
     if not config.wiki or not changed_sources:
         return
-    from lilbee.data.store import SearchChunk
+    from lilbee.data.store import SearchChunk, SourceType
     from lilbee.wiki import append_wiki_log, build_wiki, update_wiki_index
     from lilbee.wiki.entity_extractor import get_entity_extractor
     from lilbee.wiki.shared import WIKI_BUILD_LOCK, WikiLogAction
@@ -39,7 +39,7 @@ async def incremental_update(changed_sources: set[str], config: Config | None = 
 
     chunks: list[SearchChunk] = []
     for record in svc.store.get_sources():
-        chunks.extend(svc.store.get_chunks_by_source(record["filename"]))
+        chunks.extend(svc.store.get_chunks_by_source(record["filename"], SourceType.DOCUMENT))
     entities = await asyncio.to_thread(extractor.extract, chunks)
 
     touched = [
