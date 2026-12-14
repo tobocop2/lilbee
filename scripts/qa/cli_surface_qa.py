@@ -42,6 +42,7 @@ COMMANDS = [
     "index",
     "init",
     "launch",
+    "licenses",
     "login",
     "mcp",
     "memory",
@@ -60,7 +61,6 @@ COMMANDS = [
     "token",
     "topics",
     "use-embedder",
-    "licenses",
     "version",
     "wiki",
 ]
