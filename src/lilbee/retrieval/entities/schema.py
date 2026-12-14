@@ -74,6 +74,32 @@ class EntitySchema(BaseModel):
                 return entity_type
         return None
 
+    def type_in_phrase(self, phrase: str) -> EntityType | None:
+        """Resolve the longest run of words anywhere in *phrase* that names a type.
+
+        Hyphens count as spaces in the phrase and in the type names. Only runs as
+        long as the longest type name are tried, so the cost is linear in the phrase.
+        """
+        by_name: dict[str, EntityType] = {}
+        for entity_type in self.types:
+            for name in {entity_type.name, *entity_type.synonyms}:
+                for variant in noun_variants(_words(name)):
+                    by_name.setdefault(_words(variant), entity_type)
+        words = _words(phrase).split()
+        longest = max((len(name.split()) for name in by_name), default=0)
+        for size in range(min(longest, len(words)), 0, -1):
+            for start in range(len(words) - size + 1):
+                for variant in noun_variants(" ".join(words[start : start + size])):
+                    found = by_name.get(variant)
+                    if found is not None:
+                        return found
+        return None
+
+
+def _words(text: str) -> str:
+    """*text* with every hyphen and underscore read as one space."""
+    return " ".join(text.replace("-", " ").replace("_", " ").split())
+
 
 def extractor_key(entity_type: EntityType) -> tuple[ExtractorKind, str]:
     """What a type actually extracts, ignoring the name it was given.

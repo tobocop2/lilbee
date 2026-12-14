@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import ValidationError
 
+import lilbee.retrieval.entities.schema as schema_module
 from lilbee.retrieval.entities import (
     EntitySchema,
     EntityType,
@@ -104,6 +105,66 @@ class TestSchemaPersistence:
         assert schema.type_for_noun("part numbers") is not None
         assert schema.type_for_noun("Part Number") is not None
         assert schema.type_for_noun("vessels") is None
+
+    @pytest.mark.parametrize(
+        ("phrase", "expected"),
+        [
+            ("part numbers are filed", "part_number"),
+            ("people go to", "person"),
+            ("are part numbers filed", "part_number"),
+            ("of the part numbers", "part_number"),
+            ("separate people are on the list", "person"),
+        ],
+    )
+    def test_type_in_phrase_finds_a_type_at_any_start_position(self, phrase, expected):
+        found = EntitySchema(types=[PART, PERSON]).type_in_phrase(phrase)
+        assert found is not None
+        assert found.name == expected
+
+    def test_type_in_phrase_takes_the_longest_match_first(self):
+        number = EntityType(name="number", kind=ExtractorKind.REGEX, pattern=r"\d+")
+        schema = EntitySchema(types=[number, PART])
+        found = schema.type_in_phrase("of the part numbers")
+        assert found is not None
+        assert found.name == "part_number"
+
+    @pytest.mark.parametrize(
+        "phrase",
+        ["the part-numbers are filed", "of the Part-Number list", "people-and-part-numbers"],
+    )
+    def test_type_in_phrase_reads_a_hyphen_as_a_space(self, phrase):
+        found = EntitySchema(types=[PART]).type_in_phrase(phrase)
+        assert found is not None
+        assert found.name == "part_number"
+
+    def test_type_in_phrase_reads_a_hyphen_in_a_synonym_as_a_space(self):
+        schema = EntitySchema(
+            types=[EntityType(name="grade", kind=ExtractorKind.REGEX, synonyms=["year-group"])]
+        )
+        found = schema.type_in_phrase("how many year groups")
+        assert found is not None
+        assert found.name == "grade"
+
+    def test_type_in_phrase_looks_up_only_windows_as_long_as_the_longest_name(self):
+        words = ["walk", "to", "the", "old", "hall"] * 40
+        calls: list[str] = []
+
+        def counting(noun: str) -> set[str]:
+            calls.append(noun)
+            return real(noun)
+
+        real = schema_module.noun_variants
+        schema = EntitySchema(types=[PART, PERSON])
+        with mock.patch.object(schema_module, "noun_variants", counting):
+            assert schema.type_in_phrase(" ".join(words)) is None
+        assert max(len(call.split()) for call in calls) == 2
+        assert len(calls) <= 2 * len(words) + 10
+
+    def test_type_in_phrase_matches_whole_words_only(self):
+        schema = EntitySchema(types=[PART])
+        assert schema.type_in_phrase("partners are listed") is None
+        assert schema.type_in_phrase("vessels of the depot") is None
+        assert schema.type_in_phrase("") is None
 
     def test_type_for_noun_matches_irregular_plurals(self):
         schema = EntitySchema(types=[PERSON])

@@ -1600,14 +1600,15 @@ class Searcher:
             return []
         return [memory_to_chunk(memory) for memory in self._memory_facts(question)]
 
-    def _answer_aggregate(self, aggregate: AggregateQuery) -> str:
+    def _answer_aggregate(self, aggregate: AggregateQuery) -> str | None:
         """Answer a count-shaped question with an exact full-corpus scan.
 
         Top-k retrieval sees a handful of chunks out of the whole corpus, so
         it structurally cannot count; the faithful-but-useless outcome is a
         model hedging that "the context does not provide precise counts".
         Counting is a scan, and a scan needs no language model: the numbers
-        below are exact, not generated.
+        below are exact, not generated. ``None`` means the question counts
+        something the library holds no records of, so it is searched.
         """
         if aggregate.kind is AggregateKind.TOTAL_SOURCES:
             sources = self._store.count_sources()
@@ -1624,25 +1625,20 @@ class Searcher:
             typed = self._answer_typed_aggregate(aggregate)
             if typed is not None:
                 return typed
-        return self._decline_aggregate()
+        return self._decline_aggregate(aggregate)
 
-    def _decline_aggregate(self) -> str:
-        """The honest no-capability answer, naming what IS countable."""
+    def _decline_aggregate(self, aggregate: AggregateQuery) -> str | None:
+        """The refusal naming the countable types, or ``None`` when the noun is no type."""
         from lilbee.retrieval.entities import load_schema
 
         schema = load_schema(self._store)
-        if schema is not None and schema.types:
-            countable = ", ".join(sorted(t.name.replace("_", " ") for t in schema.types))
-            return (
-                "That count isn't answerable from the extracted records. Countable "
-                f"entity types in this index: {countable}. I can also count documents "
-                "or passages that mention a specific term."
-            )
+        if schema is None or schema.type_in_phrase(aggregate.noun) is None:
+            return None
+        countable = ", ".join(sorted(t.name.replace("_", " ") for t in schema.types))
         return (
-            "Answering that count needs structured records (dates, identifiers, or "
-            "entities) that aren't extracted from this corpus yet. I can count "
-            "documents or passages that mention a specific term, or you can ask for "
-            "the passages themselves and count from those."
+            "That count isn't answerable from the extracted records. Countable "
+            f"entity types in this index: {countable}. I can also count documents "
+            "or passages that mention a specific term."
         )
 
     def _answer_typed_aggregate(self, aggregate: AggregateQuery) -> str | None:
@@ -1723,8 +1719,10 @@ class Searcher:
             aggregate = (intent or self.begin_intent(question)).get().aggregate or aggregate
         if aggregate is None:
             return None
-        log.info("Aggregate route: %s for %r", aggregate.kind.value, question)
-        return self._answer_aggregate(aggregate)
+        answer = self._answer_aggregate(aggregate)
+        if answer is not None:
+            log.info("Aggregate route: %s for %r", aggregate.kind.value, question)
+        return answer
 
     def begin_intent(self, question: str) -> RequestIntent:
         """A classification of *question* for one request; it asks when first used."""

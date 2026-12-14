@@ -369,6 +369,45 @@ class TestParseAggregate:
         assert agg.kind is AggregateKind.DISTINCT_TYPE
         assert agg.noun == "part numbers"
 
+    @pytest.mark.parametrize(
+        ("question", "leading"),
+        [
+            ("how many pupils go to the school?", "pupils go to the school"),
+            ("Roughly how many screws fix the pump?", "screws fix the pump"),
+            (
+                "how many of the admission references are filed?",
+                "of the admission references are filed",
+            ),
+            ("how many Müller-Braun's cats are there?", "Müller-Braun's cats are there"),
+            ("how many clubs run, and is uniform required?", "clubs run and is uniform required"),
+            (
+                "how many, if any, admission references are filed?",
+                "if any admission references are filed",
+            ),
+            ("how many pupils go there. Is it big?", "pupils go there"),
+            ("how many clubs run; which year groups join?", "clubs run"),
+            ("how many clubs run: Which year groups join?", "clubs run"),
+            ("how many clubs run! Which year groups join?", "clubs run"),
+            ("how many clubs run? Which year groups join?", "clubs run"),
+            ("how many pupils go there.", "pupils go there"),
+            ("how many pupils go there. 3 of them walk", "pupils go there 3 of them walk"),
+            ("how many pupils go there. of them walk", "pupils go there of them walk"),
+            (
+                "how many of the rev 2.1 admission references?",
+                "of the rev 2 1 admission references",
+            ),
+            ("how many of the approx. 40 references?", "of the approx 40 references"),
+            ("how many of the 10:30 references?", "of the 10 30 references"),
+            ("how many e.g. year groups are there?", "e g year groups are there"),
+            ("how many?", ""),
+        ],
+    )
+    def test_unsupported_count_carries_the_words_after_how_many(self, question, leading):
+        agg = parse_aggregate(question)
+        assert agg is not None
+        assert agg.kind is AggregateKind.UNSUPPORTED
+        assert agg.noun == leading
+
     def test_unmatched_typed_count_is_unsupported_not_topical(self):
         """Counts the parser cannot shape must be declined precisely, not fed
         to retrieval that cannot count."""
