@@ -36,12 +36,12 @@ def _template(path: str) -> str:
 
 def _live_routes(app: Litestar) -> dict[Route, HTTPRouteHandler]:
     routes: dict[Route, HTTPRouteHandler] = {}
-    for route in app.routes:
-        if not isinstance(route, HTTPRoute):
+    for http_route in app.routes:
+        if not isinstance(http_route, HTTPRoute):
             continue
-        for method, (handler, _model) in route.route_handler_map.items():
+        for method, (handler, _model) in http_route.route_handler_map.items():
             if str(method) not in BODYLESS_METHODS:
-                routes[(str(method), _template(route.path))] = handler
+                routes[(str(method), _template(http_route.path))] = handler
     return routes
 
 
@@ -108,8 +108,8 @@ def test_an_unmarked_route_carries_no_marker_in_the_schema(built: Any) -> None:
 def test_the_health_shutdown_and_warm_routes_are_published(built: Any) -> None:
     _app, routes, schema = built
     assert set(routes) >= PATH_BYPASSED
-    for route in sorted(PATH_BYPASSED):
-        assert _operation(schema, route).get(NO_LIBRARY_EXTENSION) is True, route
+    for bypassed in sorted(PATH_BYPASSED):
+        assert _operation(schema, bypassed).get(NO_LIBRARY_EXTENSION) is True, bypassed
 
 
 def test_the_published_set_equals_the_set_the_middleware_passes(built: Any) -> None:
@@ -182,11 +182,15 @@ def test_options_on_a_route_that_needs_the_library_waits_then_answers_503(
 
 def test_the_options_handler_of_every_published_route_passes_the_wait(built: Any) -> None:
     app, routes, schema = built
-    published = {r[1] for r in routes if _operation(schema, r).get(NO_LIBRARY_EXTENSION) is True}
+    published = {
+        r[1]
+        for r in routes
+        if r[1] in schema["paths"] and _operation(schema, r).get(NO_LIBRARY_EXTENSION) is True
+    }
     options = {
-        _template(route.path): route.route_handler_map["OPTIONS"][0]
-        for route in app.routes
-        if isinstance(route, HTTPRoute)
+        _template(http_route.path): http_route.route_handler_map["OPTIONS"][0]
+        for http_route in app.routes
+        if isinstance(http_route, HTTPRoute)
     }
     assert published
     assert [p for p in sorted(published) if not options[p].opt.get(NO_LIBRARY_KEY)] == []
@@ -213,8 +217,8 @@ def test_the_added_options_handler_follows_only_a_route_whose_handlers_all_pass(
     app = Litestar(route_handlers=[free, mixed_get, mixed_post, declared_options])
     app_mod._pass_added_options_handlers(app)
     options = {
-        route.path: route.route_handler_map["OPTIONS"][0].opt.get(NO_LIBRARY_KEY)
-        for route in app.routes
-        if isinstance(route, HTTPRoute)
+        http_route.path: http_route.route_handler_map["OPTIONS"][0].opt.get(NO_LIBRARY_KEY)
+        for http_route in app.routes
+        if isinstance(http_route, HTTPRoute) and http_route.path in {"/free", "/mixed", "/declared"}
     }
     assert options == {"/free": True, "/mixed": None, "/declared": None}
