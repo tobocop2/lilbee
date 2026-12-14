@@ -161,7 +161,10 @@ def _keep_stop_handlers() -> Iterator[None]:
         signal.signal(sig, handler)
 
 
-def _gate_process(engine: _Engine, lock: Path, mode: str) -> subprocess.Popen[bytes]:
+def _gate_process(
+    engine: _Engine, lock: Path, mode: str, *, sweep_dir: Path | None = None
+) -> subprocess.Popen[bytes]:
+    """A gate process over *engine*; *sweep_dir* adds the sweep an unpinned launch passes."""
     env = dict(os.environ)
     env["PYTHONPATH"] = child_pythonpath(Path(lilbee.__file__).resolve().parent.parent)
     argv = [
@@ -174,9 +177,10 @@ def _gate_process(engine: _Engine, lock: Path, mode: str) -> subprocess.Popen[by
         str(_HOST["lock"]),
         "--lock",
         str(lock),
-        "--",
-        *engine.argv(mode),
     ]
+    if sweep_dir is not None:
+        argv += [SWEEP_FLAG, str(sweep_dir)]
+    argv += ["--", *engine.argv(mode)]
     gate = subprocess.Popen(argv, env=env, start_new_session=not _on_windows())
     if not _on_windows():
         assert os.getpgid(gate.pid) != os.getpgrp()
@@ -557,6 +561,31 @@ class TestGateProcess:
         finally:
             first.wait(timeout=60)
 
+    def test_a_launch_with_a_named_card_lock_and_the_sweep_holds_both_until_health(
+        self, engine: _Engine, tmp_path: Path
+    ) -> None:
+        lock_dir = tmp_path / "locks"
+        lock_dir.mkdir()
+        named = lock_dir / CardKey(CUDA_VISIBLE_VAR, "3").lock_name
+        swept = lock_dir / CardKey(CUDA_VISIBLE_VAR, "7").lock_name
+        swept.write_text("", encoding="utf-8")
+        gate = _gate_process(engine, named, "serve", sweep_dir=lock_dir)
+        try:
+            _wait_for(lambda: engine.marked("started"), "the engine start")
+            assert (_lock_is_held(named), _lock_is_held(swept)) == (True, True)
+            _wait_for(lambda: engine.marked("ready"), "the engine to answer health")
+            _wait_for(
+                lambda: not _lock_is_held(named) and not _lock_is_held(swept),
+                "both card locks to be freed",
+            )
+            assert psutil.pid_exists(engine.pid("started"))
+            assert gate.wait(timeout=60) == 0
+        finally:
+            gate.kill()
+            gate.wait(timeout=30)
+            if engine.marked("started") and psutil.pid_exists(engine.pid("started")):
+                psutil.Process(engine.pid("started")).kill()
+
     @posix_only
     def test_a_stop_signal_to_the_gate_reaches_the_engine(
         self, engine: _Engine, tmp_path: Path
@@ -665,35 +694,48 @@ class TestMain:
         assert refused.value.code == 2
 
 
+def _frozen_driver(tmp_path: Path) -> Path:
+    """A driver that runs ``lilbee.__main__`` as a frozen build reinvoking the launch gate."""
+    driver = tmp_path / "frozen_driver.py"
+    driver.write_text(
+        "import runpy, sys\n"
+        "sys.frozen = True\n"
+        "sys.argv = ['lilbee', '-m', 'lilbee.providers.fleet.launch_gate', *sys.argv[1:]]\n"
+        "runpy.run_module('lilbee.__main__', run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    return driver
+
+
+def _run_frozen_gate(tmp_path: Path, engine_payload: str) -> int:
+    """The exit code of a frozen process that ran the launch gate over an engine payload."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = child_pythonpath(Path(lilbee.__file__).resolve().parent.parent)
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(_frozen_driver(tmp_path)),
+            "--port",
+            str(_free_port()),
+            ANY_LOCK_FLAG,
+            str(tmp_path / "host" / HOST_LOCK_NAME),
+            "--",
+            sys.executable,
+            "-c",
+            engine_payload,
+        ],
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    return done.returncode
+
+
 class TestFrozenDispatch:
     def test_the_exit_code_of_the_engine_is_the_exit_code_of_the_frozen_process(
         self, tmp_path: Path
     ) -> None:
-        driver = tmp_path / "frozen_driver.py"
-        driver.write_text(
-            "import runpy, sys\n"
-            "sys.frozen = True\n"
-            "sys.argv = ['lilbee', '-m', 'lilbee.providers.fleet.launch_gate', *sys.argv[1:]]\n"
-            "runpy.run_module('lilbee.__main__', run_name='__main__')\n",
-            encoding="utf-8",
-        )
-        env = dict(os.environ)
-        env["PYTHONPATH"] = child_pythonpath(Path(lilbee.__file__).resolve().parent.parent)
-        done = subprocess.run(
-            [
-                sys.executable,
-                str(driver),
-                "--port",
-                str(_free_port()),
-                ANY_LOCK_FLAG,
-                str(tmp_path / "host" / HOST_LOCK_NAME),
-                "--",
-                sys.executable,
-                "-c",
-                "raise SystemExit(3)",
-            ],
-            env=env,
-            timeout=120,
-            check=False,
-        )
-        assert done.returncode == 3
+        assert _run_frozen_gate(tmp_path, "raise SystemExit(3)") == 3
+
+    def test_a_clean_engine_exit_ends_the_frozen_process_with_code_0(self, tmp_path: Path) -> None:
+        assert _run_frozen_gate(tmp_path, "raise SystemExit(0)") == 0
