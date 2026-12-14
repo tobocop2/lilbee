@@ -42,6 +42,9 @@ class FigureImage(Protocol):
 
 _T = TypeVar("_T", bound=FigureImage)
 
+# An image with at least this share of its page's area is the scan of that page.
+_COVERS_PAGE_FRACTION = 0.5
+
 
 @dataclass(frozen=True)
 class Figure:
@@ -51,20 +54,39 @@ class Figure:
     caption: str
 
 
-def pick_figures(images: Sequence[_T], scanned_pages: Sequence[int]) -> list[_T]:
-    """The images to caption: one per bounding box, the largest, none from a scanned page.
+def _covers_page(box: _Box | None, page_size: tuple[float, float] | None) -> bool:
+    """Whether an image fills the page, so that it is a scan and not a figure.
+
+    An image whose box or page size is unknown counts as covering the page.
+    """
+    if box is None or page_size is None:
+        return True
+    return (box.x1 - box.x0) * (box.y1 - box.y0) >= _COVERS_PAGE_FRACTION * (
+        page_size[0] * page_size[1]
+    )
+
+
+def pick_figures(
+    images: Sequence[_T],
+    scanned_pages: Sequence[int],
+    page_size: tuple[float, float] | None,
+) -> list[_T]:
+    """The images to caption: one per bounding box, the largest, none that is a scan.
 
     A figure comes back with a small duplicate in the same box, so each box keeps its
-    largest image. A scanned page is one full-page image that OCR reads, not a figure.
-    An image with no page number cannot be placed, so it is dropped.
+    largest image. On a scanned page, the image that covers the page is the scan that OCR
+    reads; a smaller image on that page is a figure. An image with no page number cannot
+    be placed, so it is dropped.
     """
-    skipped = set(scanned_pages)
+    scanned = set(scanned_pages)
     best: dict[tuple[int, object], _T] = {}
     for image in images:
         page = image.page_number
-        if page is None or page in skipped:
+        if page is None:
             continue
         box = image.bounding_box
+        if page in scanned and _covers_page(box, page_size):
+            continue
         # An image with no box cannot be matched to a duplicate, so it stands alone.
         where = image.image_index if box is None else (box.x0, box.y0, box.x1, box.y1)
         key = (page, where)

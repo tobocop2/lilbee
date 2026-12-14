@@ -10,6 +10,8 @@ from lilbee.data.extract.figures import Figure, caption_figures, pick_figures
 from lilbee.providers.base import ProviderError
 from lilbee.runtime.cancellation import TaskCancelledError
 
+PAGE = (595.0, 842.0)
+
 
 def _image(page, box, data, index=0):
     bounding_box = (
@@ -23,30 +25,41 @@ class TestPickFigures:
         small = _image(1, (0, 0, 5, 5), b"s", index=0)
         large = _image(1, (0, 0, 5, 5), b"large", index=1)
         other_page = _image(2, (0, 0, 5, 5), b"o", index=2)
-        assert pick_figures([small, large, other_page], []) == [large, other_page]
+        assert pick_figures([small, large, other_page], [], PAGE) == [large, other_page]
 
     def test_the_larger_image_first_stays_and_the_smaller_duplicate_is_dropped(self):
         large = _image(1, (0, 0, 5, 5), b"large", index=0)
         small = _image(1, (0, 0, 5, 5), b"s", index=1)
-        assert pick_figures([large, small], []) == [large]
+        assert pick_figures([large, small], [], PAGE) == [large]
 
     def test_images_with_no_box_each_stand_alone(self):
         first = _image(1, None, b"a", index=0)
         second = _image(1, None, b"b", index=1)
-        assert pick_figures([first, second], []) == [first, second]
+        assert pick_figures([first, second], [], PAGE) == [first, second]
 
-    def test_drops_every_image_of_a_scanned_page(self):
-        scan = _image(1, (0, 0, 9, 9), b"scan")
-        figure = _image(2, (0, 0, 9, 9), b"fig")
-        assert pick_figures([scan, figure], [1]) == [figure]
+    def test_drops_the_image_that_covers_a_scanned_page(self):
+        scan = _image(1, (40, 60, 540, 760), b"scan")
+        figure = _image(2, (40, 60, 540, 760), b"fig")
+        assert pick_figures([scan, figure], [1], PAGE) == [figure]
+
+    def test_keeps_a_figure_smaller_than_its_scanned_page(self):
+        chart = _image(2, (90, 504, 506, 764), b"chart")
+        scan = _image(2, (0, 0, 595, 842), b"scan")
+        assert pick_figures([chart, scan], [2], PAGE) == [chart]
+
+    def test_an_image_on_a_scanned_page_with_no_box_or_page_size_is_a_scan(self):
+        boxless = _image(1, None, b"a")
+        sized = _image(1, (90, 504, 506, 764), b"b")
+        assert pick_figures([boxless], [1], PAGE) == []
+        assert pick_figures([sized], [1], None) == []
 
     def test_an_image_with_no_page_number_is_dropped(self):
         placed = _image(1, (0, 0, 9, 9), b"fig")
         unplaced = _image(None, (0, 0, 9, 9), b"fig")
-        assert pick_figures([unplaced, placed], []) == [placed]
+        assert pick_figures([unplaced, placed], [], PAGE) == [placed]
 
     def test_no_images_give_no_figures(self):
-        assert pick_figures([], [1, 2]) == []
+        assert pick_figures([], [1, 2], PAGE) == []
 
 
 class TestCaptionFigures:

@@ -6664,10 +6664,45 @@ class TestFigureCaptions:
 
     async def test_an_image_on_a_scanned_page_is_not_captioned(self, captioned, isolated_env):
         images = [_make_image(1, (0, 0, 9, 9), b"scan"), _make_image(2, (0, 0, 9, 9), b"fig")]
-        with mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]):
+        with (
+            mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]),
+            mock.patch("lilbee.data.extract.document._page_size", return_value=(10.0, 10.0)),
+        ):
             records = await self._ingest(isolated_env, images)
         assert [c.args[0] for c in captioned.call_args_list] == [b"fig"]
         assert records[-1]["page_start"] == 2
+
+    async def test_a_figure_smaller_than_its_scanned_page_is_captioned(
+        self, captioned, isolated_env
+    ):
+        images = [_make_image(1, (0, 0, 9, 9), b"chart")]
+        with (
+            mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]),
+            mock.patch("lilbee.data.extract.document._page_size", return_value=(100.0, 100.0)),
+        ):
+            records = await self._ingest(isolated_env, images)
+        assert [c.args[0] for c in captioned.call_args_list] == [b"chart"]
+        assert records[-1]["page_start"] == 1
+
+    def test_page_size_reads_the_pdf_width_and_height(self):
+        from xberg import FormatMetadata, PdfMetadata
+
+        from lilbee.data.extract.document import _page_size
+
+        fmt = FormatMetadata.from_pdf(PdfMetadata(page_count=1, width=595, height=842))
+        assert _page_size(mock.MagicMock(metadata=Metadata(format=fmt))) == (595, 842)
+
+    def test_page_size_is_none_without_pdf_metadata_or_a_size(self):
+        from xberg import FormatMetadata, PdfMetadata
+
+        from lilbee.data.extract.document import _page_size
+
+        assert _page_size(mock.MagicMock(metadata=Metadata())) is None
+        no_pdf = mock.MagicMock(format=mock.MagicMock(pdf=None))
+        assert _page_size(mock.MagicMock(metadata=no_pdf)) is None
+        for size in ({}, {"width": 595}, {"height": 842}):
+            fmt = FormatMetadata.from_pdf(PdfMetadata(page_count=1, **size))
+            assert _page_size(mock.MagicMock(metadata=Metadata(format=fmt))) is None
 
     async def test_a_file_that_is_not_a_pdf_is_not_captioned(self, captioned, isolated_env):
         records = await self._ingest(

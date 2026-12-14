@@ -625,7 +625,7 @@ def _document_figures(
     """The captioned figures of a PDF, when figure captions are on; none for any other file."""
     if content_type != PDF_CONTENT_TYPE or not _captions_figures():
         return []
-    picked = pick_figures(doc.images or [], _scanned_pages(doc))
+    picked = pick_figures(doc.images or [], _scanned_pages(doc), _page_size(doc))
     return caption_figures(
         picked,
         get_services().provider,
@@ -813,6 +813,15 @@ def _scanned_pages(doc: ExtractedDocument) -> list[int]:
     fmt = doc.metadata.format
     pdf = fmt.pdf if fmt is not None else None
     return list(pdf.scanned_pages or []) if pdf is not None else []
+
+
+def _page_size(doc: ExtractedDocument) -> tuple[float, float] | None:
+    """The page width and height of a PDF in points, or None when xberg reports neither."""
+    fmt = doc.metadata.format
+    pdf = fmt.pdf if fmt is not None else None
+    if pdf is None or not pdf.width or not pdf.height:
+        return None
+    return (pdf.width, pdf.height)
 
 
 async def _probe_pages(data: bytes, filename: str) -> _PageProbe:
