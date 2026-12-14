@@ -6613,6 +6613,277 @@ class TestTableChunks:
         assert records[0]["chunk_index"] == 0
 
 
+def _make_image(page, box, data, index=0, size=(100, 100)):
+    """A mock xberg ExtractedImage: page, bounding box, the PNG bytes and the pixel size."""
+    bounding_box = (
+        None if box is None else mock.MagicMock(x0=box[0], y0=box[1], x1=box[2], y1=box[3])
+    )
+    return mock.MagicMock(
+        page_number=page,
+        bounding_box=bounding_box,
+        data=data,
+        image_index=index,
+        width=size[0],
+        height=size[1],
+    )
+
+
+class TestFigureCaptions:
+    """Figure captions in ingest_document, driven by cfg.figure_captions and cfg.vision_model."""
+
+    @pytest.fixture
+    def captioned(self, monkeypatch, mock_svc):
+        """Figure captions on, a vision model set, and a provider that captions by image size."""
+        monkeypatch.setattr(cfg, "figure_captions", True)
+        monkeypatch.setattr(cfg, "vision_model", "ollama/vision-model")
+        mock_svc.provider.vision_ocr.side_effect = lambda png, model, prompt, **kw: (
+            f"caption of {len(png)} bytes"
+        )
+        return mock_svc.provider.vision_ocr
+
+    async def _ingest(self, isolated_env, images, content_type="pdf", **kwargs):
+        from lilbee.data.ingest import ingest_document
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document", new_callable=mock.AsyncMock
+        ) as mock_kf:
+            result = _make_xberg_result()
+            result.images = images
+            mock_kf.return_value = result
+            f = isolated_env / f"test.{content_type}"
+            f.write_bytes(b"fake")
+            records, _, _, _ = await ingest_document(
+                f, f"test.{content_type}", content_type, **kwargs
+            )
+        return records
+
+    async def test_each_figure_becomes_a_figure_chunk_with_its_page(self, captioned, isolated_env):
+        from lilbee.data.store import ChunkType
+
+        images = [_make_image(2, (0, 0, 9, 9), b"x" * 30), _make_image(5, (0, 0, 4, 4), b"y" * 20)]
+        records = await self._ingest(isolated_env, images)
+        figures = [r for r in records if r["chunk_type"] == ChunkType.FIGURE]
+        assert [(r["chunk"], r["page_start"], r["page_end"]) for r in figures] == [
+            ("caption of 30 bytes", 2, 2),
+            ("caption of 20 bytes", 5, 5),
+        ]
+        assert [r["chunk_index"] for r in records] == [0, 1, 2]
+        assert all(r["vector"] and r["content_type"] == "pdf" for r in figures)
+
+    async def test_the_caption_call_asks_the_vision_model_with_the_figure_prompt(
+        self, captioned, isolated_env
+    ):
+        from lilbee.vision import FIGURE_CAPTION_PROMPT
+
+        cancel = threading.Event()
+        await self._ingest(isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")], cancel=cancel)
+        args, kwargs = captioned.call_args
+        assert args == (b"png", cfg.vision_model, FIGURE_CAPTION_PROMPT)
+        assert kwargs["cancel"] is cancel
+        assert kwargs["timeout"] == cfg.ocr_timeout
+
+    async def test_the_small_duplicate_in_one_box_is_not_captioned(self, captioned, isolated_env):
+        images = [
+            _make_image(2, (1, 2, 3, 4), b"s" * 5, index=0),
+            _make_image(2, (1, 2, 3, 4), b"L" * 50, index=1),
+        ]
+        records = await self._ingest(isolated_env, images)
+        assert captioned.call_count == 1
+        assert records[-1]["chunk"] == "caption of 50 bytes"
+
+    async def test_setting_off_makes_no_vision_call_and_no_figure_chunk(
+        self, captioned, isolated_env, monkeypatch
+    ):
+        from lilbee.data.store import ChunkType
+
+        monkeypatch.setattr(cfg, "figure_captions", False)
+        records = await self._ingest(isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")])
+        assert captioned.call_count == 0
+        assert [r["chunk_type"] for r in records] == [ChunkType.RAW]
+
+    async def test_setting_on_without_a_vision_model_makes_no_figure_chunk(
+        self, captioned, isolated_env, monkeypatch
+    ):
+        from lilbee.data.store import ChunkType
+
+        monkeypatch.setattr(cfg, "vision_model", "")
+        records = await self._ingest(isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")])
+        assert captioned.call_count == 0
+        assert [r["chunk_type"] for r in records] == [ChunkType.RAW]
+
+    async def test_a_figure_the_model_fails_on_is_skipped_and_the_rest_are_written(
+        self, captioned, isolated_env
+    ):
+        from lilbee.data.store import ChunkType
+        from lilbee.providers.base import ProviderError
+
+        def flaky(png, model, prompt, **kw):
+            if png == b"bad":
+                raise ProviderError("no projector")
+            return "a chart"
+
+        captioned.side_effect = flaky
+        images = [_make_image(1, (0, 0, 1, 1), b"bad"), _make_image(2, (0, 0, 2, 2), b"ok")]
+        records = await self._ingest(isolated_env, images)
+        assert [(r["chunk_type"], r["page_start"]) for r in records] == [
+            (ChunkType.RAW, 0),
+            (ChunkType.FIGURE, 2),
+        ]
+
+    async def test_a_blank_caption_writes_no_chunk(self, captioned, isolated_env):
+        captioned.side_effect = lambda *a, **kw: "  \n"
+        records = await self._ingest(isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")])
+        assert len(records) == 1
+
+    async def test_an_image_on_a_scanned_page_is_not_captioned(self, captioned, isolated_env):
+        images = [_make_image(1, (0, 0, 9, 9), b"scan"), _make_image(2, (0, 0, 9, 9), b"fig")]
+        with (
+            mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]),
+            mock.patch("lilbee.data.extract.document._page_sizes", return_value={1: (10.0, 10.0)}),
+        ):
+            records = await self._ingest(isolated_env, images)
+        assert [c.args[0] for c in captioned.call_args_list] == [b"fig"]
+        assert records[-1]["page_start"] == 2
+
+    async def test_a_figure_smaller_than_its_scanned_page_is_captioned(
+        self, captioned, isolated_env
+    ):
+        images = [_make_image(1, (0, 0, 9, 9), b"chart")]
+        with (
+            mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]),
+            mock.patch(
+                "lilbee.data.extract.document._page_sizes", return_value={1: (100.0, 100.0)}
+            ),
+        ):
+            records = await self._ingest(isolated_env, images)
+        assert [c.args[0] for c in captioned.call_args_list] == [b"chart"]
+        assert records[-1]["page_start"] == 1
+
+    async def test_a_scan_after_a_larger_first_page_is_not_captioned(self, captioned, isolated_env):
+        images = [
+            _make_image(1, (100, 800, 500, 1100), b"chart"),
+            _make_image(2, (5, 5, 295, 395), b"scan"),
+        ]
+        sizes = {1: (1200.0, 1600.0), 2: (300.0, 400.0)}
+        with (
+            mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[2]),
+            mock.patch("lilbee.data.extract.document._page_sizes", return_value=sizes),
+        ):
+            await self._ingest(isolated_env, images)
+        assert [c.args[0] for c in captioned.call_args_list] == [b"chart"]
+
+    def test_page_sizes_reads_the_size_of_each_page(self):
+        from xberg import PageDimensions, PageInfo, PageStructure, PageUnitType
+
+        from lilbee.data.extract.document import _page_sizes
+
+        pages = [
+            PageInfo(1, False, dimensions=PageDimensions(1200.0, 1600.0)),
+            PageInfo(2, False, dimensions=PageDimensions(300.0, 400.0)),
+            PageInfo(3, False),
+        ]
+        structure = PageStructure(3, PageUnitType.PAGE, pages=pages)
+        doc = mock.MagicMock(metadata=Metadata(pages=structure))
+        assert _page_sizes(doc) == {1: (1200.0, 1600.0), 2: (300.0, 400.0)}
+
+    def test_page_sizes_is_empty_without_page_structure(self):
+        from xberg import PageStructure, PageUnitType
+
+        from lilbee.data.extract.document import _page_sizes
+
+        assert _page_sizes(mock.MagicMock(metadata=Metadata())) == {}
+        bare = PageStructure(1, PageUnitType.PAGE)
+        assert _page_sizes(mock.MagicMock(metadata=Metadata(pages=bare))) == {}
+
+    async def test_a_pdf_of_figures_alone_still_gets_its_figure_chunks(
+        self, captioned, isolated_env
+    ):
+        from lilbee.data.ingest import ingest_document
+        from lilbee.data.store import ChunkType
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document", new_callable=mock.AsyncMock
+        ) as mock_kf:
+            result = _make_empty_result()
+            result.images = [_make_image(1, (0, 0, 9, 9), b"png")]
+            mock_kf.return_value = result
+            f = isolated_env / "figures.pdf"
+            f.write_bytes(b"fake")
+            records, _, _, _ = await ingest_document(f, "figures.pdf", "pdf")
+        assert [(r["chunk_type"], r["page_start"]) for r in records] == [(ChunkType.FIGURE, 1)]
+
+    async def test_a_pdf_with_no_text_and_no_figure_is_empty_as_before(
+        self, captioned, isolated_env
+    ):
+        from lilbee.data.ingest import ingest_document
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document", new_callable=mock.AsyncMock
+        ) as mock_kf:
+            result = _make_empty_result()
+            result.images = []
+            mock_kf.return_value = result
+            f = isolated_env / "blank.pdf"
+            f.write_bytes(b"fake")
+            records, _, _, _ = await ingest_document(f, "blank.pdf", "pdf")
+        assert records == []
+        assert captioned.call_count == 0
+
+    async def test_a_logo_on_every_page_is_captioned_once_on_its_first_page(
+        self, captioned, isolated_env
+    ):
+        logos = [_make_image(page, (400, 700, 520, 780), b"logo") for page in (1, 2, 3, 4)]
+        records = await self._ingest(isolated_env, logos)
+        assert captioned.call_count == 1
+        assert [(r["chunk"], r["page_start"]) for r in records[1:]] == [("caption of 4 bytes", 1)]
+
+    async def test_a_tiny_icon_is_not_captioned(self, captioned, isolated_env):
+        icon = _make_image(1, (400, 700, 408, 708), b"icon", size=(8, 8))
+        records = await self._ingest(isolated_env, [icon])
+        assert captioned.call_count == 0
+        assert len(records) == 1
+
+    async def test_a_file_that_is_not_a_pdf_is_not_captioned(self, captioned, isolated_env):
+        records = await self._ingest(
+            isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")], content_type="docx"
+        )
+        assert captioned.call_count == 0
+        assert len(records) == 1
+
+    async def test_a_long_caption_is_cut_to_the_token_budget_and_each_piece_keeps_its_page(
+        self, captioned, isolated_env, monkeypatch
+    ):
+        seen = {}
+
+        def cut(content, budget):
+            seen["call"] = (content, budget)
+            return ["first half", "second half"]
+
+        captioned.side_effect = lambda *a, **kw: "a long description"
+        monkeypatch.setattr("lilbee.data.extract.document.token_budget", lambda: 64)
+        monkeypatch.setattr("lilbee.data.extract.document.fit_token_budget", cut)
+        records = await self._ingest(isolated_env, [_make_image(3, (0, 0, 9, 9), b"png")])
+        pieces = [r for r in records if r["chunk_type"] == "figure"]
+        assert [(r["chunk"], r["page_start"]) for r in pieces] == [
+            ("first half", 3),
+            ("second half", 3),
+        ]
+        assert [r["chunk_index"] for r in records] == list(range(len(records)))
+        assert seen["call"] == ("a long description", 64)
+
+    def test_image_extraction_is_requested_only_when_figures_are_captioned(
+        self, monkeypatch, mock_svc
+    ):
+        from lilbee.data.ingest import ExtractMode, extraction_config
+
+        monkeypatch.setattr(cfg, "vision_model", "ollama/vision-model")
+        assert extraction_config(ExtractMode.PAGINATED).images is None
+        monkeypatch.setattr(cfg, "figure_captions", True)
+        assert extraction_config(ExtractMode.PAGINATED).images.extract_images is True
+        monkeypatch.setattr(cfg, "vision_model", "")
+        assert extraction_config(ExtractMode.PAGINATED).images is None
+
+
 class TestClassifyXbergParityFormats:
     """Formats xberg extracts that the map must not silently drop."""
 
