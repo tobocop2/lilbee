@@ -169,6 +169,12 @@ def test_a_waiver_issue_must_be_a_number(tmp_path: Path, issue: str) -> None:
         load_waivers(path)
 
 
+def test_every_waiver_of_a_cli_option_carries_its_reason_as_a_ruling() -> None:
+    options = [w for w in load_waivers() if w.surface.startswith(f"{Kind.CLI_OPTION}:")]
+    assert options
+    assert [w.surface for w in options if not w.ruling] == []
+
+
 def test_a_waiver_with_a_ruling_alone_is_accepted(tmp_path: Path) -> None:
     path = tmp_path / "waivers.toml"
     path.write_text('[[waiver]]\nsurface = "cli:*"\nruling = "rulings/x.md"\n', encoding="utf-8")
