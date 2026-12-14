@@ -15,6 +15,7 @@ import sys
 import time
 import uuid
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -481,6 +482,8 @@ def _check_wheel(lock: PinLock, wheel: Path) -> None:
         text = _pack_metadata(lock, archive)
         found = [(name, info) for info in archive.infolist() if (name := _notice_name(info))]
         _refuse_repeated_notices(lock, [info.filename for _, info in found])
+        # The METADATA and notice refusals name their own ambiguity, so they run first.
+        _refuse_repeated_entries(lock, archive)
         notices = _verified_notices((name, _read_entry(archive, info)) for name, info in found)
         _refuse_copyleft_files(
             lock,
@@ -665,6 +668,17 @@ def _refuse_linked_binary(lock: PinLock, archive: zipfile.ZipFile) -> None:
         raise UnsafeWheelError(
             f"The wheel for engine {lock.engine} {lock.version} holds the tool {name!r} "
             f"as a symbolic link."
+        )
+
+
+def _refuse_repeated_entries(lock: PinLock, archive: zipfile.ZipFile) -> None:
+    """Refuse a wheel that holds one entry name twice: readers disagree on which copy to take."""
+    counts = Counter(archive.namelist())
+    repeated = sorted(name for name, count in counts.items() if count > 1)
+    if repeated:
+        raise UnsafeWheelError(
+            f"The wheel for engine {lock.engine} {lock.version} holds two entries named "
+            f"{repeated[0]!r}, so lilbee cannot tell which copy to install."
         )
 
 
