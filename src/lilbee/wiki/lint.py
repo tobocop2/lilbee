@@ -15,7 +15,7 @@ from pathlib import Path
 from lilbee.core.config import Config, cfg
 from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.data.ingest import file_hash
-from lilbee.data.store import CitationRecord, Store
+from lilbee.data.store import CitationRecord, SourceType, Store
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.wiki.citations import (
     CitationStatus,
@@ -98,6 +98,7 @@ class LintReport:
 def _lint_citation(
     rec: CitationRecord,
     store: Store,
+    config: Config,
 ) -> LintIssue | None:
     """Check a single citation record against the filesystem and the chunk store.
     Returns a LintIssue if the citation is stale or broken, None if valid.
@@ -105,10 +106,16 @@ def _lint_citation(
     from lilbee.data.ingest.discovery import resolve_source_path_checked
 
     wiki_source = rec["wiki_source"]
-    # A registered root legitimately lives outside documents_dir, so containment
-    # is checked against every allowed root: a key that climbs out of all of them
-    # (a crafted ``../`` citation) is rejected before any file is read.
-    source_path = resolve_source_path_checked(rec["source_filename"])
+    source_path: Path | None
+    if rec["source_filename"] in store.source_ids({rec["source_filename"]}, SourceType.WIKI):
+        # A cited wiki page lives under the data root: its source row's type
+        # picks the folder, as wiki prune does.
+        source_path = config.data_root / rec["source_filename"]
+    else:
+        # A registered root legitimately lives outside documents_dir, so containment
+        # is checked against every allowed root: a key that climbs out of all of them
+        # (a crafted ``../`` citation) is rejected before any file is read.
+        source_path = resolve_source_path_checked(rec["source_filename"])
     if source_path is None:
         return LintIssue(
             wiki_source=wiki_source,
@@ -209,7 +216,7 @@ def lint_wiki_page(
 
     citations = store.get_citations_for_wiki(wiki_source)
     for rec in citations:
-        issue = _lint_citation(rec, store)
+        issue = _lint_citation(rec, store, config)
         if issue is not None:
             issues.append(issue)
 
