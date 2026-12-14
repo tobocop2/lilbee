@@ -245,7 +245,7 @@ class _TerminalStdin:
 
 
 class _SysOnATerminal:
-    """The engine module's ``sys``, whose stdin is a terminal at the time of the read."""
+    """The shared check's ``sys``: stdin and stdout are terminals at the time of the read."""
 
     @property
     def stdin(self) -> _TerminalStdin:
@@ -253,14 +253,20 @@ class _SysOnATerminal:
 
         return _TerminalStdin(sys.stdin)
 
+    @property
+    def stdout(self) -> _TerminalStdin:
+        import sys
+
+        return _TerminalStdin(sys.stdout)
+
 
 def _ask(monkeypatch: pytest.MonkeyPatch, answer: str):
     from typer.testing import CliRunner
 
     from lilbee.cli import app as cli_app
-    from lilbee.cli import engine as cli_engine
+    from lilbee.cli import helpers as cli_helpers
 
-    monkeypatch.setattr(cli_engine, "sys", _SysOnATerminal())
+    monkeypatch.setattr(cli_helpers, "sys", _SysOnATerminal())
     with mock.patch.object(
         engine_service, "use_for_role", wraps=engine_service.use_for_role
     ) as action:

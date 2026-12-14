@@ -16,6 +16,7 @@ from lilbee.app.services import (
     report_library_upgrade,
 )
 from lilbee.app.version import get_version
+from lilbee.cli.helpers import is_interactive_terminal
 from lilbee.cli.helpers import json_output as json_out
 from lilbee.cli.log_redaction import (
     install_redacting_excepthook,
@@ -299,7 +300,7 @@ def _default(
         if cfg.json_mode:
             json_out({"error": "Interactive chat requires a terminal, not --json"})
             raise SystemExit(1)
-        if not sys.stdin.isatty() or not sys.stdout.isatty():
+        if not is_interactive_terminal():
             typer.echo("Error: Interactive chat requires a terminal.", err=True)
             raise SystemExit(1)
         from lilbee.cli.tui import run_tui
