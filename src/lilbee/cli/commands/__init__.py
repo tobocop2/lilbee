@@ -52,6 +52,7 @@ app.command()(setup_module.token)
 app.command()(search_chat.topics)
 app.command()(setup_module.login)
 app.command(name="mcp")(servers.mcp_cmd)
+app.command(name="acp")(servers.acp_cmd)
 
 # Sub-typers come last so `setup` and `wiki` follow the top-level commands
 # in `--help`.

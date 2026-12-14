@@ -863,16 +863,17 @@ class TestCliShowsTheUpgrade:
         assert "\x1b" not in result.stderr
         assert _UPGRADING not in result.stdout
 
-    @pytest.mark.parametrize("command", ["serve", "mcp"])
-    def test_serve_and_mcp_show_the_upgrade_as_log_lines(self, monkeypatch, command):
+    @pytest.mark.parametrize("command", ["serve", "mcp", "acp"])
+    def test_serve_mcp_and_acp_show_the_upgrade_as_log_lines(self, monkeypatch, command):
         from typer.testing import CliRunner
 
-        from lilbee import mcp_server
+        from lilbee import acp_server, mcp_server
         from lilbee.cli import app
         from lilbee.cli.commands import servers
 
         monkeypatch.setattr(servers, "setup_server_logging", mock.Mock(side_effect=SystemExit(3)))
         monkeypatch.setattr(mcp_server, "main", mock.Mock(side_effect=SystemExit(3)))
+        monkeypatch.setattr(acp_server, "main", mock.Mock(side_effect=SystemExit(3)))
         # The real exit ends the whole test process; the command re-raises the code after it.
         monkeypatch.setattr(servers, "exit_after_signal", mock.Mock())
         monkeypatch.delenv("LILBEE_DATA", raising=False)

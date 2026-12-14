@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+`lilbee acp` is new. It runs lilbee as an agent for editors that speak the Agent Client Protocol. The editor starts the command and chats with your library over stdio. Answers stream as they are written, each cited source arrives as a link to its file, and a saved session can be loaded again from the editor. The agent reads text prompts only and refuses an attachment with an error that names it.
+
 You can now set the OCR mode and the OCR timeout for one run from the Python API and from the chat. `Lilbee.add`, `Lilbee.sync` and `Lilbee.rebuild` take `ocr` and `ocr_timeout`. The chat has a new `/sync` command, and `/add` and `/sync` take `--ocr MODE` and `--ocr-timeout SECONDS`. A mode or timeout that is not valid is refused with an error that names it. The run does not change the setting. `/add` refuses the options for a URL, because OCR does not apply to a crawled page.
 
 A REST client can now cancel an add. Give `POST /api/add` or `POST /api/add/upload` an `add_id`, then send `POST /api/add/cancel` with that id. As with Ctrl+C on `lilbee add`, the cancel removes what the add did not finish: a source with no file indexed is no longer added, and an uploaded file that the server did not index is deleted. The stream of the add ends with a `done` event that carries `cancelled` and `not_added`. A stream that only closes still keeps every source.

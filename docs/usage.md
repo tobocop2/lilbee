@@ -674,6 +674,12 @@ lilbee_memory_recall({"query": "where are retrieval settings"})
 # -> returns that note next session; lilbee_search results never mix in memory
 ```
 
+### Editor chat over the Agent Client Protocol
+
+`lilbee acp` runs lilbee as an agent for editors that speak the Agent Client Protocol. The editor starts the command and talks to it over stdin and stdout. Each prompt is one chat turn: the answer streams back as it is written, and each cited source arrives as a link to its file.
+
+The agent reads text prompts only. It refuses an attachment with an error that names the block. A session is saved when `sessions_enabled` is on, so the editor can load it again, and the TUI and the REST API can continue it. The command refuses `--json`, because stdout carries the protocol.
+
 ### JSON CLI fallback
 
 Every lilbee CLI command accepts `--json` (or `-j`) before the subcommand for
