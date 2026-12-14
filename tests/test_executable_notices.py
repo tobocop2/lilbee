@@ -300,6 +300,40 @@ def test_the_stage_copies_the_runtime_notices_of_the_build_tool(
     }
 
 
+def test_the_stage_command_line_excludes_the_names_after_the_target_from_the_copy(
+    tmp_path: Path, runtime_site: Path, psf: Path
+) -> None:
+    target = tmp_path / "stage"
+    stage.main(["--runtime", "devtool", str(runtime_site), str(target), "devtool", "beta"])
+    names = [p.name for p in (target / "lib" / "site-packages").iterdir()]
+    assert names == ["alpha-1.0.dist-info"]
+    other = tmp_path / "plain"
+    stage.main([str(runtime_site), str(other), "devtool"])
+    names = sorted(p.name for p in (other / "lib" / "site-packages").iterdir())
+    assert names == ["alpha-1.0.dist-info", "beta-2.0.dist-info"]
+
+
+def test_the_stage_command_line_prints_usage_when_the_runtime_option_has_no_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        stage.main(["--runtime", "devtool"])
+    assert stopped.value.code == stage.__doc__
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_stage_finds_a_runtime_tool_whose_dist_info_name_holds_a_hyphen(
+    tmp_path: Path, runtime_site: Path, psf: Path
+) -> None:
+    (runtime_site / "devtool-3.0.dist-info").rename(runtime_site / "dev-tool-3.0.dist-info")
+    (runtime_site / "devtool").rename(runtime_site / "dev-tool")
+    target = tmp_path / "stage"
+    assert stage.stage(runtime_site, target, [], runtime="dev-tool") == []
+    base = target / "runtime" / "dev-tool-runtime"
+    assert (base / "NOTICE.txt").read_text(encoding="utf-8") == "copyright"
+
+
 def test_the_stage_stages_no_runtime_notice_without_the_option(
     tmp_path: Path, runtime_site: Path, psf: Path
 ) -> None:

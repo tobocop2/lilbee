@@ -158,7 +158,9 @@ def _allowed(path: Path | None) -> frozenset[str]:
     """The package names that <path> lists, in the form of PEP 503."""
     if path is None:
         return frozenset()
-    lines = (line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines())
+    lines = (
+        line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines()
+    )
     return frozenset(_normal(line) for line in lines if line)
 
 
@@ -173,7 +175,11 @@ def _problems(
 ) -> list[str]:
     name = dist.name.removesuffix(".dist-info")
     metadata = dist / "METADATA"
-    fields = _fields(metadata.read_text(encoding="utf-8", errors="replace")) if metadata.is_file() else {}
+    fields = (
+        _fields(metadata.read_text(encoding="utf-8", errors="replace"))
+        if metadata.is_file()
+        else {}
+    )
     files = _licence_files(dist)
     extra, replaced = supplied.pop(name, (None, None))
     copies = {path: _target(dist, out, name, path) for path in files}
@@ -192,8 +198,12 @@ def _problems(
     texts = [p.read_bytes()[:HEADING_BYTES].decode("utf-8", errors="replace") for p in files]
     found = _terms(fields, texts)
     problems = []
-    declared = [v for k in ("License-Expression", "License", "Classifier") for v in fields.get(k, [])]
-    problems += [f"{name}: {v} is copyleft" for v in declared if COPYLEFT.search(v) and len(v) <= SHORT_FIELD]
+    declared = [
+        v for k in ("License-Expression", "License", "Classifier") for v in fields.get(k, [])
+    ]
+    problems += [
+        f"{name}: {v} is copyleft" for v in declared if COPYLEFT.search(v) and len(v) <= SHORT_FIELD
+    ]
     if not found:
         problems.append(f"{name}: names no licence that this script reads")
     if not files:
@@ -250,7 +260,10 @@ def collect(
     problems = [
         p for dist in dists for p in _problems(dist, out, collected, terms, mpl, named, allowed_gnu)
     ]
-    problems += [f"{package}: a licence file is supplied for a package the tree does not hold" for package in named]
+    problems += [
+        f"{package}: a licence file is supplied for a package the tree does not hold"
+        for package in named
+    ]
     interpreter = _interpreter_problems(site)
     if not interpreter:
         terms.add("PSF-2.0")
@@ -275,9 +288,7 @@ def _bundled(variant: dict) -> list[str]:
     ]
 
 
-def interpreter_licences(
-    metadata: Path, tree: Path, out: Path
-) -> tuple[set[str], list[str]]:
+def interpreter_licences(metadata: Path, tree: Path, out: Path) -> tuple[set[str], list[str]]:
     """The terms of the libraries in the interpreter tree and the problems found.
 
     The licence texts are copied to *out* only when nothing is wrong.
@@ -299,7 +310,9 @@ def interpreter_licences(
         text = metadata / name
         if not text.is_file() or not text.read_bytes().strip():
             problems.append(f"{owner}: the licence text {name} is missing or empty")
-        elif GNU_HEADING.search(text.read_text(encoding="utf-8", errors="replace")) or _store_refuses(text):
+        elif GNU_HEADING.search(
+            text.read_text(encoding="utf-8", errors="replace")
+        ) or _store_refuses(text):
             problems.append(f"{owner}: {text.name} holds a GNU licence text")
         else:
             texts[text.name] = text

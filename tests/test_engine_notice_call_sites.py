@@ -159,7 +159,13 @@ def _uv_versions(workflow: str) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "workflow", ["release.yml", "build-gpu-executables.yml", "build-oldmac-executables.yml"]
+    "workflow",
+    [
+        "release.yml",
+        "build-gpu-executables.yml",
+        "build-oldmac-executables.yml",
+        "flatpak-validate.yml",
+    ],
 )
 def test_the_executable_builds_pin_the_uv_that_writes_the_release_of_the_interpreter(
     workflow: str,

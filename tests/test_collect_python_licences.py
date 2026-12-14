@@ -592,6 +592,21 @@ def test_a_public_domain_library_ships_its_text_and_adds_no_term(tmp_path: pathl
     ]
 
 
+def test_a_licence_text_with_a_byte_outside_utf8_is_read_and_shipped(
+    tmp_path: pathlib.Path,
+) -> None:
+    meta, tree = _interpreter(
+        tmp_path,
+        {"_bz2": _extension(["bzip2-1.0.6"], ["licenses/LICENSE.bzip2.txt"])},
+        {"LICENSE.bzip2.txt": _BZIP2},
+    )
+    (meta / "licenses" / "LICENSE.bzip2.txt").write_bytes(b"Copyright \xa9 the authors\n")
+    done = _run_interpreter(meta, tree, tmp_path)
+    assert done.returncode == 0, done.stderr
+    shipped = tmp_path / "out" / "LICENSE.bzip2.txt"
+    assert shipped.read_bytes() == b"Copyright \xa9 the authors\n"
+
+
 def test_refuses_an_interpreter_whose_licence_text_is_missing(tmp_path: pathlib.Path) -> None:
     meta, tree = _interpreter(
         tmp_path,

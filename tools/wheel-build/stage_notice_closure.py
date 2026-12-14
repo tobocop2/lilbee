@@ -54,7 +54,11 @@ def stage_runtime(site: Path, target: Path, tool: str) -> list[str]:
     if not dists:
         return [f"{tool} has no dist-info in {site}"]
     out = target / "runtime" / f"{tool}-runtime"
-    own = [p for p in sorted((dists[0] / "licenses").glob("*")) if p.is_file() and p.name != COMPILER_LICENCE]
+    own = [
+        p
+        for p in sorted((dists[0] / "licenses").glob("*"))
+        if p.is_file() and p.name != COMPILER_LICENCE
+    ]
     build = site / tool / "build"
     named = {
         name
@@ -67,9 +71,15 @@ def stage_runtime(site: Path, target: Path, tool: str) -> list[str]:
         for name in sorted(named)
         if (build / "inline_copy" / name).is_dir()
     }
-    found = [f"{tool}: the inline copy {name} has no licence file" for name, files in inline.items() if not files]
+    found = [
+        f"{tool}: the inline copy {name} has no licence file"
+        for name, files in inline.items()
+        if not files
+    ]
     if not own or not inline:
-        found.append(f"{tool}: the runtime licence or the licences of its inline copies are missing")
+        found.append(
+            f"{tool}: the runtime licence or the licences of its inline copies are missing"
+        )
     if not found:
         out.mkdir(parents=True)
         for path in own:
