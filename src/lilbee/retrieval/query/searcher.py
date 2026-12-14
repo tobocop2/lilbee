@@ -47,7 +47,6 @@ from lilbee.providers.base import (
 from lilbee.providers.fleet import first_use
 from lilbee.providers.truncation import truncation_scope
 from lilbee.retrieval.embedder import Embedder
-from lilbee.retrieval.language import noun_variants, query_language
 from lilbee.retrieval.query.compaction import (
     COMPACT_PROMPT,
     CompactionResult,
@@ -85,8 +84,8 @@ from lilbee.retrieval.query.history_window import estimate_text_tokens
 from lilbee.retrieval.query.intent import (
     INTENT_CLASSIFY_DATE_MAX_TOKENS,
     INTENT_CLASSIFY_MAX_TOKENS,
-    AggregateKind,
     AggregateQuery,
+    IntentKind,
     QueryIntent,
     RequestIntent,
     contains_reference,
@@ -95,10 +94,7 @@ from lilbee.retrieval.query.intent import (
     matches_reference,
     matches_stored_title,
     matches_title,
-    parse_aggregate,
     parse_llm_intent,
-    refers_to_history,
-    title_candidates,
 )
 from lilbee.retrieval.query.memory import format_memory_block, memory_to_chunk
 from lilbee.retrieval.query.neighbors import NeighborCache, expand_neighbors
@@ -180,13 +176,6 @@ def _bm25_confidence(score: float | None) -> float:
     if score is None or score <= 0.0:
         return 0.0
     return score / (score + _BM25_HALF_SATURATION)
-
-
-def _noun_names_type(noun: str, type_name: str) -> bool:
-    """Whether the question's noun IS the type (modulo case/space/plural),
-    as opposed to reaching it through a synonym."""
-    named = noun_variants(type_name) | noun_variants(type_name.replace("_", " "))
-    return bool(noun_variants(noun) & named)
 
 
 # RAG mode answer when retrieval finds no usable sources: a grounded refusal
@@ -875,12 +864,15 @@ class Searcher:
         if top_k == 0:
             top_k = self._config.top_k
         with truncation_scope():
+            intent = self.begin_intent(question)
             if self._config.intent_routing and self._parse_structured_query(question).mode is None:
-                known_item = self._known_item_results(question, self._retrieval_scope(chunk_type))
+                known_item = self._known_item_results(
+                    question, intent, self._retrieval_scope(chunk_type)
+                )
                 if known_item:
                     return SearchReport(known_item[:top_k])
             degraded: list[HealthWarning] = []
-            candidates = self._candidates(question, top_k, chunk_type, degraded)
+            candidates = self._candidates(question, top_k, chunk_type, degraded, intent)
             _note_install_warnings(degraded)
             kept = filter_results(
                 candidates, self._config.max_distance, self._config.min_relevance_score
@@ -1106,7 +1098,7 @@ class Searcher:
         return ""
 
     def _known_item_results(
-        self, question: str, chunk_type: ChunkType | None = None
+        self, question: str, intent: RequestIntent, chunk_type: ChunkType | None = None
     ) -> list[SearchChunk]:
         """Resolve a document named in *question* to its own chunks.
 
@@ -1131,10 +1123,11 @@ class Searcher:
             if chunks:
                 log.info("Known-item route: %r resolved to %s", ref, filename)
                 return chunks
-        # No explicit reference: a known-item question shape may name the
-        # document by its human title ("summarize Frankenstein" against
-        # Frankenstein.txt), which has no filename, quote, or number cue.
-        for title in title_candidates(question):
+        # No explicit reference: the intent call may name the document by its
+        # human title ("summarize Frankenstein" against Frankenstein.txt),
+        # which has no filename or quote cue.
+        title = intent.get().title
+        if title:
             filename = self._resolve_title_filename(title)
             chunks = self._document_chunks(filename)
             if chunks:
@@ -1155,16 +1148,20 @@ class Searcher:
     def _resolve_title_filename(self, title: str) -> str | None:
         """The one source whose stem or stored title *title* names, or ``None``.
 
-        The article-stripped title pre-filters candidates by substring (over
-        filename and stored title), then the token-exact comparison decides;
-        only a unique winner routes, so shared titles fall back to topical
-        retrieval.
+        The title, and the title without its first word, pre-filter candidates
+        by substring (over filename and stored title), then the token-exact
+        comparison decides; only a unique winner routes, so shared titles fall
+        back to topical retrieval.
         """
-        stripped = query_language().leading_article_pattern.sub("", title.strip())
-        candidates = self._store.get_sources(search=stripped, limit=_KNOWN_ITEM_CANDIDATES)
+        words = title.split()
+        searches = [title.strip(), *([" ".join(words[1:])] if len(words) > 1 else [])]
+        candidates: dict[str, dict[str, Any]] = {}
+        for search in searches:
+            for source in self._store.get_sources(search=search, limit=_KNOWN_ITEM_CANDIDATES):
+                candidates.setdefault(str(source["filename"]), source)
         matches = [
             s
-            for s in candidates
+            for s in candidates.values()
             if matches_title(title, s["filename"]) or matches_stored_title(title, s.get("title"))
         ]
         if len(matches) == 1:
@@ -1260,7 +1257,7 @@ class Searcher:
         """
         intent = intent or self.begin_intent(question)
         retrieval_query = question
-        if history and self._config.history_rewrite and refers_to_history(question):
+        if history and self._config.history_rewrite:
             retrieval_query = self._condense_question(question, history)
         rewrite = retrieval_query if retrieval_query != question else None
         # Resolve a wiki:/raw: scope prefix the way search() does, so the scope
@@ -1274,7 +1271,9 @@ class Searcher:
             requested = ChunkType(mode.value)
         scope = self._retrieval_scope(requested)
         known_item = (
-            self._known_item_results(clean_query, scope) if self._config.intent_routing else []
+            self._known_item_results(clean_query, intent, scope)
+            if self._config.intent_routing
+            else []
         )
         degraded: list[HealthWarning] = []
         if known_item:
@@ -1610,29 +1609,29 @@ class Searcher:
         below are exact, not generated. ``None`` means the question counts
         something the library holds no records of, so it is searched.
         """
-        if aggregate.kind is AggregateKind.TOTAL_SOURCES:
+        if aggregate.kind is IntentKind.TOTAL_SOURCES:
             sources = self._store.count_sources()
             chunks = self._store.count_chunks()
             return f"The index holds {sources} documents split into {chunks} searchable passages."
-        if aggregate.kind is AggregateKind.TERM_MENTIONS:
+        if aggregate.kind is IntentKind.TERM_MENTIONS:
             chunk_hits, source_hits = self._store.count_term_mentions(aggregate.term)
             return (
                 f"Exact scan of the whole index: {source_hits} documents mention "
                 f"{aggregate.term!r}, across {chunk_hits} passages. This counts literal "
                 f"mentions of the phrase, not paraphrases."
             )
-        if aggregate.kind in (AggregateKind.DISTINCT_TYPE, AggregateKind.TYPE_ASSOCIATION):
+        if aggregate.kind in (IntentKind.DISTINCT_TYPE, IntentKind.TYPE_ASSOCIATION):
             typed = self._answer_typed_aggregate(aggregate)
             if typed is not None:
                 return typed
         return self._decline_aggregate(aggregate)
 
     def _decline_aggregate(self, aggregate: AggregateQuery) -> str | None:
-        """The refusal naming the countable types, or ``None`` when the noun is no type."""
+        """The refusal naming the countable types, or ``None`` when the library holds no such type."""
         from lilbee.retrieval.entities import load_schema
 
         schema = load_schema(self._store)
-        if schema is None or schema.type_in_phrase(aggregate.noun) is None:
+        if schema is None or schema.type_named(aggregate.noun) is None:
             return None
         countable = ", ".join(sorted(t.name.replace("_", " ") for t in schema.types))
         return (
@@ -1647,17 +1646,17 @@ class Searcher:
         from lilbee.retrieval.entities import load_schema
 
         schema = load_schema(self._store)
-        counted = schema.type_for_noun(aggregate.noun) if schema else None
+        counted = schema.type_named(aggregate.noun) if schema else None
         if schema is None or counted is None:
             return None
-        if aggregate.kind is AggregateKind.DISTINCT_TYPE:
-            return self._answer_distinct_count(counted.name, asked_for=aggregate.noun)
-        grouped = schema.type_for_noun(aggregate.group_noun)
+        if aggregate.kind is IntentKind.DISTINCT_TYPE:
+            return self._answer_distinct_count(counted.name)
+        grouped = schema.type_named(aggregate.group_noun)
         if grouped is None:
             return None
         return self._answer_association_count(counted.name, grouped.name)
 
-    def _answer_distinct_count(self, type_name: str, asked_for: str = "") -> str:
+    def _answer_distinct_count(self, type_name: str) -> str:
         pretty = type_name.replace("_", " ")
         mentions, distinct = self._store.entity_value_counts(type_name)
         if mentions == 0:
@@ -1665,19 +1664,10 @@ class Searcher:
                 f"No {pretty} entities are extracted yet; "
                 "run a sync with entity extraction enabled first."
             )
-        answer = (
+        return (
             f"Exact scan of the extracted records: {distinct} distinct "
             f"{pretty} values, across {mentions} mentions."
         )
-        if asked_for and not _noun_names_type(asked_for, type_name):
-            # A synonym resolved the question's noun to a proxy type; counting
-            # one is not counting the other (one author writes many books),
-            # so the answer must say which quantity it actually measured.
-            answer += (
-                f" Note: this counts {pretty} values, the closest extracted type to "
-                f"{asked_for.strip()!r}, which may not be the same quantity."
-            )
-        return answer
 
     def _answer_association_count(self, counted: str, grouped: str) -> str:
         counted_pretty = counted.replace("_", " ")
@@ -1708,15 +1698,7 @@ class Searcher:
         """
         if not self._config.intent_routing:
             return None
-        aggregate = parse_aggregate(question)
-        if self._config.intent_llm and (
-            aggregate is None or aggregate.kind is AggregateKind.UNSUPPORTED
-        ):
-            # The deterministic patterns found no answerable count shape; let
-            # the chat model classify phrasings (and languages) they miss. A
-            # ``None`` here keeps whatever the patterns concluded, so an LLM
-            # failure can never lose a deterministic decline.
-            aggregate = (intent or self.begin_intent(question)).get().aggregate or aggregate
+        aggregate = (intent or self.begin_intent(question)).get().aggregate
         if aggregate is None:
             return None
         answer = self._answer_aggregate(aggregate)
@@ -1736,20 +1718,24 @@ class Searcher:
     def _classify_intent(self, question: str, now: datetime | None) -> QueryIntent:
         """One short classification call, mapped conservatively to a route and a date range.
 
-        Any provider failure or malformed reply means no route and no range -- the
-        same harmless degrade as a deterministic miss.
+        Any provider failure or malformed reply means no route and no range, so the
+        question is searched as a topical one.
         """
+        from lilbee.retrieval.entities import load_schema
+
+        schema = load_schema(self._store)
+        type_names = [t.name for t in schema.types] if schema else []
         dated = now is not None
         max_tokens = INTENT_CLASSIFY_DATE_MAX_TOKENS if dated else INTENT_CLASSIFY_MAX_TOKENS
         try:
             response = self._provider.chat(
-                [{"role": "user", "content": intent_prompt(question, now)}],
+                [{"role": "user", "content": intent_prompt(question, now, type_names)}],
                 stream=False,
                 options=self._repeatable_options(max_tokens, response_format=json_reply_format()),
                 internal=True,
             )
         except Exception:
-            log.debug("LLM intent classification failed; using pattern result", exc_info=True)
+            log.debug("Intent classification failed; searching as topical", exc_info=True)
             return QueryIntent()
         parsed = parse_llm_intent(response.text, now)
         if parsed.aggregate is not None:

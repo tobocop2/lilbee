@@ -18,8 +18,6 @@ from typing import TYPE_CHECKING
 import pyarrow as pa
 from pydantic import BaseModel, Field, field_validator
 
-from lilbee.retrieval.language import noun_variants
-
 if TYPE_CHECKING:
     from lilbee.data.store import Store
     from lilbee.data.store.types import EntitySchemaState
@@ -61,44 +59,18 @@ class EntitySchema(BaseModel):
 
     types: list[EntityType]
 
-    def type_for_noun(self, noun: str) -> EntityType | None:
-        """Resolve a question noun (singular or plural) to a type, if any."""
-        candidates = noun_variants(noun)
+    def type_named(self, name: str) -> EntityType | None:
+        """The type whose name or synonym is *name*, ignoring case, hyphens and underscores."""
+        wanted = _words(name)
         for entity_type in self.types:
-            names = {entity_type.name, entity_type.name.replace("_", " ")}
-            names.update(entity_type.synonyms)
-            expanded: set[str] = set()
-            for name in names:
-                expanded |= noun_variants(name)
-            if candidates & expanded:
+            if wanted in {_words(entity_type.name), *(_words(s) for s in entity_type.synonyms)}:
                 return entity_type
-        return None
-
-    def type_in_phrase(self, phrase: str) -> EntityType | None:
-        """Resolve the longest run of words anywhere in *phrase* that names a type.
-
-        Hyphens count as spaces in the phrase and in the type names. Only runs as
-        long as the longest type name are tried, so the cost is linear in the phrase.
-        """
-        by_name: dict[str, EntityType] = {}
-        for entity_type in self.types:
-            for name in {entity_type.name, *entity_type.synonyms}:
-                for variant in noun_variants(_words(name)):
-                    by_name.setdefault(_words(variant), entity_type)
-        words = _words(phrase).split()
-        longest = max((len(name.split()) for name in by_name), default=0)
-        for size in range(min(longest, len(words)), 0, -1):
-            for start in range(len(words) - size + 1):
-                for variant in noun_variants(" ".join(words[start : start + size])):
-                    found = by_name.get(variant)
-                    if found is not None:
-                        return found
         return None
 
 
 def _words(text: str) -> str:
-    """*text* with every hyphen and underscore read as one space."""
-    return " ".join(text.replace("-", " ").replace("_", " ").split())
+    """*text* lowercased, with every hyphen and underscore read as one space."""
+    return " ".join(text.replace("-", " ").replace("_", " ").split()).casefold()
 
 
 def extractor_key(entity_type: EntityType) -> tuple[ExtractorKind, str]:

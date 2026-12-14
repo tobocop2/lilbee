@@ -76,6 +76,11 @@ def _text_result(text: str, *reasoning: str) -> ChatResult:
     )
 
 
+def _intent_reply(mock_svc, **fields) -> None:
+    """Make the chat model answer every call with a JSON reply of *fields*."""
+    mock_svc.provider.chat.return_value = _text_result(json.dumps(fields, ensure_ascii=False))
+
+
 def _hold_schema(mock_svc, schema: EntitySchema) -> EntitySchema:
     """Make the mock store hold *schema* as the library's extraction schema."""
     mock_svc.store.entity_schema_state.return_value = {
@@ -2832,7 +2837,6 @@ class TestTemporalFilter:
 
     def test_with_the_filter_off_routing_asks_the_model_every_time(self, mock_svc, monkeypatch):
         monkeypatch.setattr(cfg, "temporal_filtering", False)
-        monkeypatch.setattr(cfg, "intent_llm", True)
         monkeypatch.setattr(cfg, "intent_routing", True)
         mock_svc.store.count_term_mentions.return_value = (12, 5)
         searcher = get_services().searcher
@@ -2851,7 +2855,6 @@ class TestTemporalFilter:
     def test_routing_and_the_filter_ask_separately_when_no_classification_is_passed(
         self, mock_svc, monkeypatch
     ):
-        monkeypatch.setattr(cfg, "intent_llm", True)
         monkeypatch.setattr(cfg, "intent_routing", True)
         searcher = get_services().searcher
         mock_svc.provider.chat.return_value = _text_result(self._reply("2026-03-09", "2026-03-15"))
@@ -2864,7 +2867,6 @@ class TestTemporalFilter:
     def test_routing_and_the_filter_share_one_call_through_a_passed_classification(
         self, mock_svc, monkeypatch
     ):
-        monkeypatch.setattr(cfg, "intent_llm", True)
         monkeypatch.setattr(cfg, "intent_routing", True)
         searcher = get_services().searcher
         mock_svc.provider.chat.return_value = _text_result(self._reply("2026-03-09", "2026-03-15"))
@@ -2881,7 +2883,6 @@ class TestTemporalFilter:
         self, mock_svc, monkeypatch
     ):
         monkeypatch.setattr(cfg, "temporal_filtering", False)
-        monkeypatch.setattr(cfg, "intent_llm", True)
         monkeypatch.setattr(cfg, "intent_routing", True)
         searcher = get_services().searcher
         mock_svc.provider.chat.return_value = _text_result(self._reply("2026-03-09", "2026-03-15"))
@@ -3060,138 +3061,62 @@ class TestMemoryGroundedFallback:
             cfg.memory_enabled = False
 
 
-class TestLlmIntentRouting:
-    """The config-gated LLM classifier: consulted only when the deterministic
-    patterns find nothing answerable, never able to lose a decline, and any
-    failure degrades to ordinary retrieval."""
+class TestIntentCall:
+    """The one intent call: what it sends, and how every failure degrades to a search."""
 
-    _CLASSIFY_JSON = '{"kind": "term_mentions", "term": "blood"}'
+    _TERM_REPLY = {"kind": "term_mentions", "term": "blood"}
 
-    def test_off_by_default_no_llm_call(self, mock_svc):
-        cfg.intent_llm = False
-        answer = get_services().searcher.route_direct_answer("count the books that mention blood")
-        assert answer is None
-        mock_svc.provider.chat.assert_not_called()
-
-    def test_llm_routes_unmatched_phrasing_to_exact_scan(self, mock_svc):
-        cfg.intent_llm = True
-        try:
-            mock_svc.provider.chat.return_value = _text_result(self._CLASSIFY_JSON)
-            mock_svc.store.count_term_mentions.return_value = (12, 5)
-            answer = get_services().searcher.route_direct_answer("how many tomes mention blood?")
-            assert answer is not None
-            assert "5 documents" in answer
-            mock_svc.provider.chat.assert_called_once()
-        finally:
-            cfg.intent_llm = False
-
-    def test_llm_route_repeats_with_a_seed_and_no_prompt_cache(self, mock_svc):
+    def test_the_call_repeats_with_a_seed_and_no_prompt_cache(self, mock_svc):
         """An unseeded, cached classification can pick another route on a second run."""
         from lilbee.retrieval.query.expansion import SEARCH_SEED
 
-        cfg.intent_llm = True
-        try:
-            mock_svc.provider.chat.return_value = _text_result(self._CLASSIFY_JSON)
-            mock_svc.store.count_term_mentions.return_value = (12, 5)
-            get_services().searcher.route_direct_answer("how many tomes mention blood?")
-            options = mock_svc.provider.chat.call_args.kwargs["options"]
-            assert options["seed"] == SEARCH_SEED
-            assert options["cache_prompt"] is False
-            assert "response_format" in options
-        finally:
-            cfg.intent_llm = False
+        _intent_reply(mock_svc, **self._TERM_REPLY)
+        mock_svc.store.count_term_mentions.return_value = (12, 5)
+        get_services().searcher.route_direct_answer("combien de livres mentionnent le sang ?")
+        options = mock_svc.provider.chat.call_args.kwargs["options"]
+        assert options["seed"] == SEARCH_SEED
+        assert options["cache_prompt"] is False
+        assert "response_format" in options
 
-    def test_deterministic_hit_skips_llm(self, mock_svc):
-        cfg.intent_llm = True
-        try:
-            mock_svc.store.count_term_mentions.return_value = (12, 5)
-            answer = get_services().searcher.route_direct_answer(
-                "how many documents mention blood?"
-            )
-            assert answer is not None
-            mock_svc.provider.chat.assert_not_called()
-        finally:
-            cfg.intent_llm = False
-
-    def test_llm_failure_degrades_to_retrieval(self, mock_svc):
-        """A failed classification on a pattern-missed question routes nowhere:
-        the question flows to ordinary retrieval, never an error."""
-        cfg.intent_llm = True
-        try:
-            mock_svc.provider.chat.side_effect = RuntimeError("server busy")
-            answer = get_services().searcher.route_direct_answer(
-                "count the books that mention blood"
-            )
-            assert answer is None
-        finally:
-            cfg.intent_llm = False
-
-    def test_llm_failure_keeps_deterministic_decline(self, mock_svc):
-        """A count of a held record type keeps its precise decline even when the
-        classifier call fails."""
-        _hold_schema(mock_svc, _PART_SCHEMA)
-        cfg.intent_llm = True
-        try:
-            mock_svc.provider.chat.side_effect = RuntimeError("server busy")
-            answer = get_services().searcher.route_direct_answer(
-                "how many part numbers are filed here?"
-            )
-            assert answer is not None
-            assert "Countable entity types" in answer
-        finally:
-            cfg.intent_llm = False
-
-    def test_intent_llm_topical_reply_is_searched(self, mock_svc):
-        """A count of a noun the schema does not hold is searched when the classifier
-        calls the question topical."""
-        _hold_schema(mock_svc, _PART_SCHEMA)
-        cfg.intent_llm = True
-        try:
-            mock_svc.provider.chat.return_value = _text_result('{"kind": "topical"}')
-            answer = get_services().searcher.route_direct_answer("how many angels are there here?")
-            assert answer is None
-            mock_svc.provider.chat.assert_called_once()
-        finally:
-            cfg.intent_llm = False
-
-    def test_llm_topical_reply_keeps_the_decline_of_a_held_noun(self, mock_svc):
-        _hold_schema(mock_svc, _PART_SCHEMA)
-        cfg.intent_llm = True
-        try:
-            mock_svc.provider.chat.return_value = _text_result('{"kind": "topical"}')
-            answer = get_services().searcher.route_direct_answer(
-                "how many part numbers are filed here?"
-            )
-            assert answer is not None
-            assert "Countable entity types" in answer
-        finally:
-            cfg.intent_llm = False
-
-    def test_llm_noun_that_resolves_to_nothing_is_searched(self, mock_svc):
-        _hold_schema(mock_svc, _PART_SCHEMA)
-        cfg.intent_llm = True
-        try:
-            mock_svc.provider.chat.return_value = _text_result(
-                '{"kind": "distinct_type", "noun": "vessels"}'
-            )
-            answer = get_services().searcher.route_direct_answer(
-                "combien de navires sont recenses ?"
-            )
-            assert answer is None
-        finally:
-            cfg.intent_llm = False
-
-    def test_classification_turns_thinking_off(self, mock_svc):
+    def test_the_call_turns_thinking_off(self, mock_svc):
         """One short JSON verdict on a small cap: a thinking template burns the
-        cap before the JSON, and every question degrades to the pattern result."""
-        cfg.intent_llm = True
-        try:
-            mock_svc.provider.chat.return_value = _text_result(self._CLASSIFY_JSON)
-            mock_svc.store.count_term_mentions.return_value = (12, 5)
-            get_services().searcher.route_direct_answer("how many tomes mention blood?")
-        finally:
-            cfg.intent_llm = False
+        cap before the JSON, and every question degrades to a search."""
+        _intent_reply(mock_svc, **self._TERM_REPLY)
+        mock_svc.store.count_term_mentions.return_value = (12, 5)
+        get_services().searcher.route_direct_answer("how many tomes mention blood?")
         assert mock_svc.provider.chat.call_args.kwargs["options"]["think"] is False
+
+    def test_the_prompt_carries_the_question_and_the_held_record_types(self, mock_svc):
+        _hold_schema(mock_svc, _PART_SCHEMA)
+        _intent_reply(mock_svc, kind="topical")
+        get_services().searcher.route_direct_answer("Wie viele Teilenummern gibt es?")
+        prompt = mock_svc.provider.chat.call_args.args[0][0]["content"]
+        assert "Question: Wie viele Teilenummern gibt es?" in prompt
+        assert "Record types of this collection: part_number, depot." in prompt
+
+    def test_a_failed_call_degrades_to_retrieval(self, mock_svc):
+        mock_svc.provider.chat.side_effect = RuntimeError("server busy")
+        assert get_services().searcher.route_direct_answer("how many books mention blood?") is None
+
+    def test_a_failed_call_loses_the_refusal_too(self, mock_svc):
+        """With no reply the question is a topical one: the refusal needs the call."""
+        _hold_schema(mock_svc, _PART_SCHEMA)
+        mock_svc.provider.chat.side_effect = RuntimeError("server busy")
+        assert get_services().searcher.route_direct_answer("how many part numbers?") is None
+
+    @pytest.mark.parametrize("text", ["", "no idea", '{"kind": "banana"}', '{"kind": 3}'])
+    def test_an_unusable_reply_degrades_to_retrieval(self, mock_svc, text):
+        mock_svc.provider.chat.return_value = _text_result(text)
+        assert get_services().searcher.route_direct_answer("how many books mention blood?") is None
+
+    def test_a_reply_after_a_thinking_block_is_read(self, mock_svc):
+        mock_svc.store.count_term_mentions.return_value = (12, 5)
+        mock_svc.provider.chat.return_value = _text_result(
+            '<think>a count question</think>{"kind": "term_mentions", "term": "blood"}'
+        )
+        answer = get_services().searcher.route_direct_answer("how many books mention blood?")
+        assert answer is not None
+        assert "5 documents" in answer
 
 
 class TestSearchStructured:
@@ -3373,48 +3298,86 @@ class TestKnownItemTitleRoute:
         ]
 
     @pytest.mark.parametrize(
-        "question",
+        ("question", "title"),
         [
-            "summarize Frankenstein",
-            "Summarize Frankenstein.",
-            "what is Frankenstein about?",
-            "give me a summary of Frankenstein",
-            "describe frankenstein",
+            ("summarize Frankenstein", "Frankenstein"),
+            ("Résume Frankenstein.", "Frankenstein"),
+            ("Fasse Frankenstein zusammen", "Frankenstein"),
+            ("what is Frankenstein about?", "Frankenstein"),
+            ("describe frankenstein", "frankenstein"),
         ],
     )
-    def test_title_shapes_resolve_the_document(self, mock_svc, question):
+    def test_title_shapes_resolve_the_document(self, mock_svc, question, title):
         self._index(mock_svc, ["Frankenstein.txt", "The Prince.txt"])
+        _intent_reply(mock_svc, kind="known_item", title=title)
         results = get_services().searcher.search(question)
         assert [r.chunk for r in results] == ["opening", "ending"]
         assert all(r.score == 1.0 for r in results)
         mock_svc.store.search.assert_not_called()
 
-    def test_leading_article_matches_stem(self, mock_svc):
-        self._index(mock_svc, ["The Prince.txt", "Frankenstein.txt"])
-        results = get_services().searcher.search("summarize the prince")
-        assert results
-        mock_svc.store.get_chunks_by_source.assert_called_once_with(
-            "The Prince.txt", SourceType.DOCUMENT
-        )
+    @pytest.mark.parametrize(
+        ("filenames", "title", "resolved"),
+        [
+            (["The Prince.txt", "Frankenstein.txt"], "prince", "The Prince.txt"),
+            (["The Prince.txt", "Frankenstein.txt"], "the prince", "The Prince.txt"),
+            (["Plan de refroidissement.md", "Notes.md"], "le plan de refroidissement", "Plan de refroidissement.md"),
+            (["Plan de refroidissement.md", "Notes.md"], "un nouveau plan de refroidissement", None),
+            (["Cooling Loop Redesign.md", "Notes.md"], "the cooling loop redesign", "Cooling Loop Redesign.md"),
+        ],
+        ids=["file-has-article", "both-have-article", "title-has-article-fr", "two-extra-words", "title-has-article"],
+    )
+    def test_one_leading_word_may_differ_between_title_and_stem(
+        self, mock_svc, filenames, title, resolved
+    ):
+        self._index(mock_svc, filenames)
+        _intent_reply(mock_svc, kind="known_item", title=title)
+        get_services().searcher.search("summarize it")
+        if resolved:
+            mock_svc.store.get_chunks_by_source.assert_called_once_with(resolved, SourceType.DOCUMENT)
+        else:
+            mock_svc.store.get_chunks_by_source.assert_not_called()
 
-    def test_topical_question_mentioning_a_title_word_is_not_hijacked(self, mock_svc):
-        """No known-item shape means no title route, even when a document
-        stem appears in the question."""
+    def test_a_topical_reply_naming_a_title_word_is_not_hijacked(self, mock_svc):
+        """A reply that is not a known item never reaches title resolution, even
+        when a document stem appears in the question."""
         self._index(mock_svc, ["Storms.txt"])
+        _intent_reply(mock_svc, kind="topical", title="Storms")
         mock_svc.store.search.return_value = [_make_result(source="Storms.txt")]
         get_services().searcher.search("how do storms form near the coast?")
         mock_svc.store.get_chunks_by_source.assert_not_called()
 
+    def test_a_known_item_reply_with_no_title_stays_topical(self, mock_svc):
+        self._index(mock_svc, ["Storms.txt"])
+        _intent_reply(mock_svc, kind="known_item", title="")
+        mock_svc.store.search.return_value = [_make_result(source="Storms.txt")]
+        get_services().searcher.search("summarize it")
+        mock_svc.store.get_chunks_by_source.assert_not_called()
+
+    def test_a_failed_call_stays_topical(self, mock_svc):
+        self._index(mock_svc, ["Frankenstein.txt"])
+        mock_svc.provider.chat.side_effect = RuntimeError("server busy")
+        mock_svc.store.search.return_value = [_make_result(source="Frankenstein.txt")]
+        get_services().searcher.search("summarize Frankenstein")
+        mock_svc.store.get_chunks_by_source.assert_not_called()
+
+    def test_a_filename_resolves_without_a_model_call(self, mock_svc):
+        self._index(mock_svc, ["Frankenstein.txt"])
+        get_services().searcher.search("summarize Frankenstein.txt")
+        mock_svc.store.get_chunks_by_source.assert_called_once()
+        mock_svc.provider.chat.assert_not_called()
+
     def test_partial_title_does_not_resolve(self, mock_svc):
-        """'summarize the report' against 'Annual Report 2020.txt' is not a
-        token-exact stem match; the turn stays topical."""
+        """'report' against 'Annual Report 2020.txt' is not a token-exact stem
+        match; the turn stays topical."""
         self._index(mock_svc, ["Annual Report 2020.txt"])
+        _intent_reply(mock_svc, kind="known_item", title="the report")
         mock_svc.store.search.return_value = [_make_result()]
         get_services().searcher.search("summarize the report")
         mock_svc.store.get_chunks_by_source.assert_not_called()
 
     def test_ambiguous_title_falls_back_to_topical(self, mock_svc):
         self._index(mock_svc, ["Notes.txt", "notes.md"])
+        _intent_reply(mock_svc, kind="known_item", title="notes")
         mock_svc.store.search.return_value = [_make_result()]
         get_services().searcher.search("summarize notes")
         mock_svc.store.get_chunks_by_source.assert_not_called()
@@ -3427,6 +3390,7 @@ class TestKnownItemTitleRoute:
             ["notes-2024.md", "The Prince.txt"],
             titles={"notes-2024.md": "Frankenstein Analysis"},
         )
+        _intent_reply(mock_svc, kind="known_item", title="Frankenstein Analysis")
         results = get_services().searcher.search("summarize Frankenstein Analysis")
         assert [r.chunk for r in results] == ["opening", "ending"]
         mock_svc.store.get_chunks_by_source.assert_called_once_with(
@@ -3439,9 +3403,17 @@ class TestKnownItemTitleRoute:
             ["a.md", "b.md"],
             titles={"a.md": "Weekly Sync", "b.md": "Weekly Sync"},
         )
+        _intent_reply(mock_svc, kind="known_item", title="Weekly Sync")
         mock_svc.store.search.return_value = [_make_result()]
         get_services().searcher.search("summarize Weekly Sync")
         mock_svc.store.get_chunks_by_source.assert_not_called()
+
+    def test_the_ask_path_resolves_the_title_from_the_original_question(self, mock_svc):
+        self._index(mock_svc, ["Frankenstein.txt"])
+        _intent_reply(mock_svc, kind="known_item", title="Frankenstein")
+        rag = get_services().searcher.build_rag_context("Résume Frankenstein")
+        assert [r.chunk for r in rag.results] == ["opening", "ending"]
+        mock_svc.store.search.assert_not_called()
 
 
 class TestKnownItemRoute:
@@ -3553,7 +3525,7 @@ class TestKnownItemRoute:
         mock_svc.store.get_chunks_by_source.return_value = [
             _make_result(source="ARC-REC-00000482.pdf", chunk="body", chunk_index=0)
         ]
-        rag = get_services().searcher.build_rag_context("summarize document 482")
+        rag = get_services().searcher.build_rag_context('summarize "482"')
         assert rag is not None
         mock_svc.store.get_chunks_by_source.assert_called_once_with(
             "ARC-REC-00000482.pdf", SourceType.DOCUMENT
@@ -3709,7 +3681,7 @@ class TestKnownItemRoute:
         mock_svc.store.get_chunks_by_source.return_value = [
             _make_result(source="scan_aa17.pdf", chunk="body", chunk_index=0)
         ]
-        rag = get_services().searcher.build_rag_context("summarize document 482")
+        rag = get_services().searcher.build_rag_context('summarize "482"')
         assert rag is not None
         mock_svc.store.get_chunks_by_source.assert_called_once_with(
             "scan_aa17.pdf", SourceType.DOCUMENT
@@ -3727,7 +3699,7 @@ class TestKnownItemRoute:
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
-            get_services().searcher.build_rag_context("summarize document 482")
+            get_services().searcher.build_rag_context('summarize "482"')
         finally:
             cfg.query_expansion_count = 3
         mock_svc.store.get_chunks_by_source.assert_not_called()
@@ -3744,7 +3716,7 @@ class TestKnownItemRoute:
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
-            get_services().searcher.build_rag_context("summarize document 482")
+            get_services().searcher.build_rag_context('summarize "482"')
         finally:
             cfg.query_expansion_count = 3
         mock_svc.store.get_chunks_by_source.assert_not_called()
@@ -3757,7 +3729,7 @@ class TestKnownItemRoute:
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
-            get_services().searcher.build_rag_context("summarize document 12")
+            get_services().searcher.build_rag_context('summarize "12"')
         finally:
             cfg.query_expansion_count = 3
         mock_svc.store.get_chunks_by_source.assert_not_called()
@@ -3766,8 +3738,9 @@ class TestKnownItemRoute:
     @pytest.mark.parametrize(
         ("question", "filename"),
         [
-            pytest.param("summarize the file we discussed", "notes/DSO Web Hosting.md", id="we"),
-            pytest.param("summarize document port", "Airport Signage.md", id="port"),
+            pytest.param('summarize "we"', "notes/DSO Web Hosting.md", id="we"),
+            pytest.param('summarize "port"', "Airport Signage.md", id="port"),
+
         ],
     )
     def test_reference_inside_a_word_stays_topical(self, mock_svc, question, filename):
@@ -3792,7 +3765,7 @@ class TestKnownItemRoute:
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
-            get_services().searcher.build_rag_context("summarize document 12")
+            get_services().searcher.build_rag_context('summarize "12"')
         finally:
             cfg.query_expansion_count = 3
         mock_svc.store.search.assert_called_once()
@@ -3822,69 +3795,69 @@ class TestKnownItemRoute:
 
 
 class TestAggregateRoute:
-    def test_term_count_answers_without_llm(self, mock_svc):
-        """A count question gets an exact scan answer; no model is called, so
-        no model can hedge or invent the number."""
+    """A count question gets an exact scan answer from the route the intent call names."""
+
+    @pytest.mark.parametrize(
+        ("question", "term"),
+        [
+            ("how many documents mention the observatory?", "observatory"),
+            ("Combien de documents mentionnent l'observatoire ?", "observatoire"),
+            ("観測所について書かれた文書はいくつありますか。", "観測所"),
+        ],
+        ids=["en", "fr", "ja"],
+    )
+    def test_term_count_answers_from_the_scan_in_any_language(self, mock_svc, question, term):
+        _intent_reply(mock_svc, kind="term_mentions", term=term)
         mock_svc.store.count_term_mentions.return_value = (412, 57)
-        result = get_services().searcher.ask_raw("how many documents mention the observatory?")
+        result = get_services().searcher.ask_raw(question)
         assert "57 documents" in result.answer
         assert "412 passages" in result.answer
-        mock_svc.provider.chat.assert_not_called()
+        assert f"{term!r}" in result.answer
+        mock_svc.provider.chat.assert_called_once()
         mock_svc.store.search.assert_not_called()
 
-    def test_total_count(self, mock_svc):
+    @pytest.mark.parametrize(
+        "question",
+        ["how many documents are there?", "Wie viele Dokumente gibt es?", "文書は全部でいくつ？"],
+        ids=["en", "de", "ja"],
+    )
+    def test_total_count_in_any_language(self, mock_svc, question):
+        _intent_reply(mock_svc, kind="total_sources")
         mock_svc.store.count_sources.return_value = 369
         mock_svc.store.count_chunks.return_value = 123456
-        result = get_services().searcher.ask_raw("how many documents are there?")
+        result = get_services().searcher.ask_raw(question)
         assert "369" in result.answer
         assert "123456" in result.answer
 
-    def test_possessive_total_count_answers_without_llm(self, mock_svc):
-        mock_svc.store.count_sources.return_value = 8
-        mock_svc.store.count_chunks.return_value = 8
-        result = get_services().searcher.ask_raw("how many documents do you have?")
-        assert "8 documents" in result.answer
-        mock_svc.provider.chat.assert_not_called()
-
-    def test_typed_count_without_schema_is_searched(self, mock_svc, tmp_path, monkeypatch):
-        monkeypatch.setattr(cfg, "data_dir", tmp_path / "no_schema_here")
-        monkeypatch.setattr(cfg, "query_expansion_count", 0)
-        mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = _text_result("an answer [1]")
-        get_services().searcher.ask_raw("how many shipments is each part number associated with?")
-        mock_svc.store.search.assert_called_once()
-        mock_svc.provider.chat.assert_called_once()
-
     def test_stream_path_routes_aggregates_too(self, mock_svc):
+        _intent_reply(mock_svc, kind="term_mentions", term="kerosene")
         mock_svc.store.count_term_mentions.return_value = (10, 3)
-        tokens = list(get_services().searcher.ask_stream("how many documents mention kerosene?"))
+        tokens = list(get_services().searcher.ask_stream("¿cuántos documentos mencionan queroseno?"))
         text = "".join(t.content for t in tokens)
         assert "3 documents" in text
-        mock_svc.provider.chat.assert_not_called()
+        mock_svc.provider.chat.assert_called_once()
 
-    def test_topical_question_unaffected(self, mock_svc):
+    def test_a_topical_reply_is_searched(self, mock_svc, monkeypatch):
+        monkeypatch.setattr(cfg, "query_expansion_count", 0)
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = _text_result("an answer [1]")
-        cfg.query_expansion_count = 0
-        try:
-            result = get_services().searcher.ask_raw("what did the keeper record in October?")
-        finally:
-            cfg.query_expansion_count = 3
+        mock_svc.provider.chat.side_effect = [
+            _text_result('{"kind": "topical"}'),
+            _text_result("an answer [1]"),
+        ]
+        result = get_services().searcher.ask_raw("what did the keeper record in October?")
         assert result.sources
         mock_svc.store.count_term_mentions.assert_not_called()
 
-    def test_disabled_by_config_goes_topical(self, mock_svc):
+    def test_disabled_by_config_makes_no_call_and_goes_topical(self, mock_svc, monkeypatch):
+        monkeypatch.setattr(cfg, "intent_routing", False)
+        monkeypatch.setattr(cfg, "query_expansion_count", 0)
+        monkeypatch.setattr(cfg, "temporal_filtering", False)
         mock_svc.store.search.return_value = [_make_result()]
         mock_svc.provider.chat.return_value = _text_result("an answer [1]")
-        cfg.intent_routing = False
-        cfg.query_expansion_count = 0
-        try:
-            get_services().searcher.ask_raw("how many documents mention the observatory?")
-        finally:
-            cfg.intent_routing = True
-            cfg.query_expansion_count = 3
+        get_services().searcher.ask_raw("how many documents mention the observatory?")
         mock_svc.store.count_term_mentions.assert_not_called()
         mock_svc.store.search.assert_called_once()
+        mock_svc.provider.chat.assert_called_once()
 
 
 class TestTypedAggregates:
@@ -3893,327 +3866,168 @@ class TestTypedAggregates:
         return _hold_schema(mock_svc, _PART_SCHEMA)
 
     def test_distinct_count_answers_exactly(self, mock_svc, part_schema):
+        _intent_reply(mock_svc, kind="distinct_type", type="part_number")
         mock_svc.store.entity_value_counts.return_value = (57, 12)
-        result = get_services().searcher.ask_raw("how many distinct part numbers are recorded?")
+        result = get_services().searcher.ask_raw("Combien de numéros de pièce distincts ?")
         assert "12 distinct part number values" in result.answer
         assert "57 mentions" in result.answer
-        mock_svc.provider.chat.assert_not_called()
+        mock_svc.store.entity_value_counts.assert_called_once_with("part_number")
+
+    def test_a_type_named_by_synonym_counts_that_type(self, mock_svc, part_schema):
+        _intent_reply(mock_svc, kind="distinct_type", type="part")
+        mock_svc.store.entity_value_counts.return_value = (57, 12)
+        result = get_services().searcher.ask_raw("how many distinct parts are recorded?")
+        assert "12 distinct part number values" in result.answer
 
     def test_association_answers_grouped_counts(self, mock_svc, part_schema):
+        _intent_reply(mock_svc, kind="type_association", type="part_number", group_type="depot")
         mock_svc.store.entity_association_counts.return_value = {"fresno": 3, "reno": 1}
-        result = get_services().searcher.ask_raw("how many parts is each depot associated with?")
+        result = get_services().searcher.ask_raw("Wie viele Teile hat jedes Depot?")
         assert "fresno: 3" in result.answer
         assert "reno: 1" in result.answer
         mock_svc.store.entity_association_counts.assert_called_once_with(
             "part_number", grouped_by="depot"
         )
 
-    def test_unresolvable_noun_is_searched(self, mock_svc, part_schema, monkeypatch):
+    def test_a_type_the_library_does_not_hold_is_searched(
+        self, mock_svc, part_schema, monkeypatch
+    ):
         monkeypatch.setattr(cfg, "query_expansion_count", 0)
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = _text_result("an answer [1]")
+        mock_svc.provider.chat.side_effect = [
+            _text_result('{"kind": "distinct_type", "type": "vessel"}'),
+            _text_result("an answer [1]"),
+        ]
         result = get_services().searcher.ask_raw("how many distinct vessels are recorded?")
         assert "Countable entity types" not in result.answer
         mock_svc.store.search.assert_called_once()
-        mock_svc.provider.chat.assert_called_once()
 
     def test_empty_extraction_says_so(self, mock_svc, part_schema):
+        _intent_reply(mock_svc, kind="distinct_type", type="part_number")
         mock_svc.store.entity_value_counts.return_value = (0, 0)
         result = get_services().searcher.ask_raw("how many distinct part numbers are there?")
         assert "extracted yet" in result.answer
 
-    def test_synonym_proxy_count_discloses_the_measured_type(self, mock_svc, part_schema):
-        """A noun resolved through a synonym gets the count of a DIFFERENT
-        quantity; the answer must say which type it actually measured."""
-        mock_svc.store.entity_value_counts.return_value = (57, 12)
-        result = get_services().searcher.ask_raw("how many distinct parts are recorded?")
-        assert "12 distinct part number values" in result.answer
-        assert "closest extracted type" in result.answer
-
-    def test_direct_type_name_carries_no_proxy_note(self, mock_svc, part_schema):
-        mock_svc.store.entity_value_counts.return_value = (57, 12)
-        result = get_services().searcher.ask_raw("how many distinct part numbers are recorded?")
-        assert "closest extracted type" not in result.answer
-
-    def test_association_with_unresolvable_group_noun_declines(self, mock_svc, part_schema):
+    def test_association_with_an_unheld_group_type_declines(self, mock_svc, part_schema):
+        _intent_reply(mock_svc, kind="type_association", type="part_number", group_type="vessel")
         result = get_services().searcher.ask_raw("how many parts is each vessel associated with?")
         assert "Countable entity types" in result.answer
 
     def test_association_with_no_extracted_rows_says_so(self, mock_svc, part_schema):
+        _intent_reply(mock_svc, kind="type_association", type="part_number", group_type="depot")
         mock_svc.store.entity_association_counts.return_value = {}
         result = get_services().searcher.ask_raw("how many parts is each depot associated with?")
         assert "extracted yet" in result.answer
 
-    def test_without_schema_a_count_is_searched(self, mock_svc, tmp_path, monkeypatch):
-        monkeypatch.setattr(cfg, "data_dir", tmp_path / "no_schema_here")
+    def test_without_a_schema_a_count_is_searched(self, mock_svc, monkeypatch):
         monkeypatch.setattr(cfg, "query_expansion_count", 0)
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = _text_result("an answer [1]")
-        result = get_services().searcher.ask_raw("how many parts is each depot associated with?")
-        assert "aren't extracted" not in result.answer
+        mock_svc.provider.chat.side_effect = [
+            _text_result('{"kind": "distinct_type", "type": "part_number"}'),
+            _text_result("an answer [1]"),
+        ]
+        result = get_services().searcher.ask_raw("how many distinct part numbers are there?")
+        assert result.answer == "an answer [1]"
         mock_svc.store.search.assert_called_once()
 
 
-class TestCountNounRouting:
-    """The count route refuses a count only when the counted noun is a type the library's
-    schema holds; any other "how many" question is searched."""
+class TestRecordCountRefusal:
+    """A record count is refused when the type the call names is held; anything else is searched."""
 
     @pytest.fixture(autouse=True)
     def _searchable(self, mock_svc, monkeypatch):
         monkeypatch.setattr(cfg, "query_expansion_count", 0)
         mock_svc.store.search.return_value = [_make_result()]
-        mock_svc.provider.chat.return_value = _text_result("an answer [1]")
-
-    def test_fact_question_with_unresolved_noun_is_searched(self, mock_svc):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        result = get_services().searcher.ask_raw("how many pupils go to the school?")
-        assert result.answer == "an answer [1]"
-        mock_svc.store.search.assert_called_once()
-        mock_svc.provider.chat.assert_called_once()
-
-    def test_compound_fact_question_is_searched_whole(self, mock_svc):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        result = get_services().searcher.ask_raw(
-            "how many after-school clubs run, and is uniform required?"
-        )
-        assert result.answer == "an answer [1]"
-        mock_svc.provider.chat.assert_called_once()
-
-    def test_count_question_with_schema_noun_keeps_refusal(self, mock_svc):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        result = get_services().searcher.ask_raw(
-            "how many admission references are filed in the library?"
-        )
-        assert "Countable entity types" in result.answer
-        assert "admission reference" in result.answer
-        mock_svc.store.search.assert_not_called()
-        mock_svc.provider.chat.assert_not_called()
-
-    def test_fact_question_naming_a_held_type_keeps_the_refusal(self, mock_svc):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        result = get_services().searcher.ask_raw(
-            "how many admission references does the Year 3 letter list?"
-        )
-        assert "Countable entity types" in result.answer
-        mock_svc.provider.chat.assert_not_called()
 
     @pytest.mark.parametrize(
-        ("schema", "question", "refused"),
+        ("schema", "question", "held"),
         [
-            (_SCHOOL_SCHEMA, "how many admission references are filed here?", True),
-            (_SCHOOL_SCHEMA, "how many part numbers are filed here?", False),
-            (_PART_SCHEMA, "how many part numbers are filed here?", True),
-            (_PART_SCHEMA, "how many admission references are filed here?", False),
-            (_SCHOOL_SCHEMA, "how many distinct part numbers are there?", False),
-            (_PART_SCHEMA, "how many distinct admission references are there?", False),
+            (_SCHOOL_SCHEMA, "how many admission references are filed in the library?", "admission_reference"),
+            (_SCHOOL_SCHEMA, "Combien de références d'admission sont classées ?", "admission_reference"),
+            (_PART_SCHEMA, "Wie viele Teilenummern sind abgelegt?", "part_number"),
+            (_PART_SCHEMA, "部品番号はいくつ登録されていますか。", "part_number"),
         ],
-        ids=[
-            "school-own",
-            "school-other",
-            "parts-own",
-            "parts-other",
-            "school-distinct",
-            "parts-distinct",
-        ],
+        ids=["school-en", "school-fr", "parts-de", "parts-ja"],
     )
-    def test_swap_domain_noun_routes_by_schema(self, mock_svc, schema, question, refused):
-        _hold_schema(mock_svc, schema)
-        answer = get_services().searcher.route_direct_answer(question)
-        if refused:
-            assert answer is not None
-            assert "Countable entity types" in answer
-        else:
-            assert answer is None
-
-    @pytest.mark.parametrize(
-        "question",
-        [
-            "how many admission references are filed here?",
-            "how many invoices are filed here?",
-            "how many documents are there?",
-            "how many documents mention uniform?",
-            "how many distinct admission references are there?",
-            "how many admission references is each year group associated with?",
-        ],
-    )
-    def test_intent_routing_off_never_routes(self, mock_svc, monkeypatch, question):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        monkeypatch.setattr(cfg, "intent_routing", False)
-        assert get_services().searcher.route_direct_answer(question) is None
-        result = get_services().searcher.ask_raw(question)
-        assert result.answer == "an answer [1]"
-
-    def test_total_term_distinct_association_counts_unchanged(self, mock_svc):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        searcher = get_services().searcher
-        mock_svc.store.count_sources.return_value = 9
-        mock_svc.store.count_chunks.return_value = 40
-        mock_svc.store.count_term_mentions.return_value = (5, 2)
-        mock_svc.store.entity_value_counts.return_value = (6, 4)
-        mock_svc.store.entity_association_counts.return_value = {"Year 3": 2}
-        answers = {
-            "total": searcher.route_direct_answer("how many documents are indexed?"),
-            "term": searcher.route_direct_answer("how many documents mention uniform?"),
-            "distinct": searcher.route_direct_answer(
-                "how many distinct admission references are there?"
-            ),
-            "association": searcher.route_direct_answer(
-                "how many admission references is each year group associated with?"
-            ),
-        }
-        assert "9 documents" in answers["total"]
-        assert "2 documents mention 'uniform'" in answers["term"]
-        assert "4 distinct admission reference values" in answers["distinct"]
-        assert "Year 3: 2" in answers["association"]
-        mock_svc.provider.chat.assert_not_called()
-
-    def test_count_with_no_noun_is_searched(self, mock_svc):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        assert get_services().searcher.route_direct_answer("how many?") is None
-
-    def test_a_type_name_inside_a_longer_word_is_searched(self, mock_svc):
-        _hold_schema(mock_svc, _PART_SCHEMA)
-        assert get_services().searcher.route_direct_answer("how many partners are listed?") is None
-
-    @pytest.mark.parametrize(
-        ("schema", "question"),
-        [
-            (_SCHOOL_SCHEMA, "how many of the admission references are filed?"),
-            (_SCHOOL_SCHEMA, "how many separate admission references are filed?"),
-            (_SCHOOL_SCHEMA, "how many are the admission references?"),
-            (_SCHOOL_SCHEMA, "how many of the year groups have a uniform?"),
-            (_PART_SCHEMA, "how many of the part numbers are listed?"),
-            (_PART_SCHEMA, "how many separate part numbers are listed?"),
-            (_PART_SCHEMA, "how many are part numbers?"),
-            (_PART_SCHEMA, "how many of the depots does the manual list?"),
-        ],
-    )
-    def test_a_held_type_anywhere_in_the_counted_phrase_keeps_the_refusal(
-        self, mock_svc, schema, question
+    def test_a_held_type_is_refused_in_any_language_and_domain(
+        self, mock_svc, schema, question, held
     ):
         _hold_schema(mock_svc, schema)
-        answer = get_services().searcher.route_direct_answer(question)
-        assert answer is not None
-        assert "Countable entity types" in answer
+        _intent_reply(mock_svc, kind="record_count", type=held)
+        result = get_services().searcher.ask_raw(question)
+        assert "Countable entity types" in result.answer
+        mock_svc.store.search.assert_not_called()
+        mock_svc.provider.chat.assert_called_once()
 
-    @pytest.mark.parametrize(
-        ("schema", "question"),
-        [
-            (_SCHOOL_SCHEMA, "how many of the invoices are filed?"),
-            (_PART_SCHEMA, "how many of the fault codes does the manual list?"),
-            (_SCHOOL_SCHEMA, "how many clubs run. Which year groups join?"),
-            (_PART_SCHEMA, "how many fault-codes are listed?"),
-            (EntitySchema(types=[]), "how many admission references are filed?"),
-        ],
-        ids=[
-            "school-unheld",
-            "parts-unheld",
-            "type-in-a-later-clause",
-            "unheld-hyphenated-noun",
-            "schema-with-no-types",
-        ],
-    )
-    def test_a_phrase_with_no_held_type_is_searched(self, mock_svc, schema, question):
-        _hold_schema(mock_svc, schema)
-        assert get_services().searcher.route_direct_answer(question) is None
-
-    @pytest.mark.parametrize(
-        "question",
-        [
-            "how many clubs run; which year groups join?",
-            "how many clubs run: Which year groups join?",
-            "how many clubs run! Which year groups join?",
-            "how many clubs run? Which year groups join?",
-        ],
-        ids=["semicolon", "colon", "exclamation-mark", "question-mark"],
-    )
-    def test_a_clause_end_hides_a_held_type_in_the_next_clause(self, mock_svc, question):
+    def test_the_refusal_lists_every_held_type_and_the_other_counts(self, mock_svc):
         _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        assert get_services().searcher.route_direct_answer(question) is None
-
-    @pytest.mark.parametrize(
-        ("schema", "question"),
-        [
-            (_SCHOOL_SCHEMA, "how many of the rev 2.1 admission references are filed?"),
-            (_SCHOOL_SCHEMA, "how many of the approx. 40 admission references are filed?"),
-            (_SCHOOL_SCHEMA, "how many of the U.S. year groups have a uniform?"),
-            (_SCHOOL_SCHEMA, "how many of the 10:30 admission references are filed?"),
-            (_SCHOOL_SCHEMA, "how many e.g. admission references are filed?"),
-            (_SCHOOL_SCHEMA, "how many, if any, admission references are filed?"),
-            (_PART_SCHEMA, "how many, if any, part numbers are listed?"),
-        ],
-        ids=[
-            "decimal",
-            "abbreviation-digit",
-            "abbreviation-dots",
-            "time",
-            "e.g.",
-            "comma",
-            "parts",
-        ],
-    )
-    def test_punctuation_inside_a_clause_keeps_the_refusal(self, mock_svc, schema, question):
-        _hold_schema(mock_svc, schema)
-        answer = get_services().searcher.route_direct_answer(question)
-        assert answer is not None
-        assert "Countable entity types" in answer
-
-    @pytest.mark.parametrize(
-        ("schema", "question"),
-        [
-            (_SCHOOL_SCHEMA, "how many admission-references are filed?"),
-            (_SCHOOL_SCHEMA, "how many year-groups are there?"),
-            (_SCHOOL_SCHEMA, "how many pupils are in year 3 of the admission-references office?"),
-            (_PART_SCHEMA, "how many part-numbers are listed?"),
-        ],
-    )
-    def test_a_hyphenated_held_type_keeps_the_refusal(self, mock_svc, schema, question):
-        _hold_schema(mock_svc, schema)
-        answer = get_services().searcher.route_direct_answer(question)
-        assert answer is not None
-        assert "Countable entity types" in answer
-
-    @pytest.mark.parametrize(
-        ("tail", "refused"),
-        [("", False), (" admission references", True)],
-        ids=["no-held-type", "held-type-at-the-end"],
-    )
-    def test_a_3000_word_question_with_no_clause_end_answers_fast(self, mock_svc, tail, refused):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        question = "how many pupils go to the school " + " ".join(["walk to the old hall"] * 600)
-        start = time.perf_counter()
-        answer = get_services().searcher.route_direct_answer(question + tail)
-        elapsed = time.perf_counter() - start
-        assert (answer is not None) is refused
-        assert elapsed < 1.0
-
-    def test_refusal_lists_every_held_type_and_the_other_counts(self, mock_svc):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        answer = get_services().searcher.route_direct_answer(
-            "how many admission references are filed?"
-        )
+        _intent_reply(mock_svc, kind="record_count", type="admission_reference")
+        answer = get_services().searcher.route_direct_answer("how many admission references?")
         assert answer == (
             "That count isn't answerable from the extracted records. Countable "
             "entity types in this index: admission reference, year group. I can "
             "also count documents or passages that mention a specific term."
         )
 
+    @pytest.mark.parametrize(
+        ("schema", "type_name"),
+        [(_SCHOOL_SCHEMA, "part_number"), (_PART_SCHEMA, "admission_reference")],
+        ids=["school-asks-parts", "parts-asks-school"],
+    )
+    def test_a_type_the_library_does_not_hold_is_searched(self, mock_svc, schema, type_name):
+        _hold_schema(mock_svc, schema)
+        _intent_reply(mock_svc, kind="record_count", type=type_name)
+        assert get_services().searcher.route_direct_answer("how many are filed here?") is None
+
+    def test_a_fact_question_is_searched_whole(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        mock_svc.provider.chat.side_effect = [
+            _text_result('{"kind": "topical"}'),
+            _text_result("an answer [1]"),
+        ]
+        result = get_services().searcher.ask_raw("how many pupils go to the school?")
+        assert result.answer == "an answer [1]"
+        mock_svc.store.search.assert_called_once()
+
+    def test_a_record_count_that_names_no_type_is_searched(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        _intent_reply(mock_svc, kind="record_count", type="")
+        assert get_services().searcher.route_direct_answer("how many are filed here?") is None
+
+    def test_a_hyphenated_or_spaced_type_name_still_resolves(self, mock_svc):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        _intent_reply(mock_svc, kind="record_count", type="Year-Group")
+        answer = get_services().searcher.route_direct_answer("how many year groups?")
+        assert answer is not None
+        assert "Countable entity types" in answer
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            {"kind": "record_count", "type": "admission_reference"},
+            {"kind": "total_sources"},
+            {"kind": "term_mentions", "term": "uniform"},
+            {"kind": "distinct_type", "type": "admission_reference"},
+            {"kind": "type_association", "type": "admission_reference", "group_type": "year_group"},
+        ],
+        ids=["records", "total", "term", "distinct", "association"],
+    )
+    def test_intent_routing_off_never_routes(self, mock_svc, monkeypatch, reply):
+        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
+        _intent_reply(mock_svc, **reply)
+        monkeypatch.setattr(cfg, "intent_routing", False)
+        assert get_services().searcher.route_direct_answer("how many are filed here?") is None
+
     def test_only_an_answered_count_logs_the_aggregate_route(self, mock_svc, caplog):
         _hold_schema(mock_svc, _SCHOOL_SCHEMA)
         searcher = get_services().searcher
         with caplog.at_level("INFO", logger="lilbee.retrieval.query.searcher"):
+            _intent_reply(mock_svc, kind="record_count", type="pupil")
             assert searcher.route_direct_answer("how many pupils go to the school?") is None
             assert "Aggregate route" not in caplog.text
+            _intent_reply(mock_svc, kind="record_count", type="admission_reference")
             assert searcher.route_direct_answer("how many admission references are filed?")
-            assert "Aggregate route: unsupported" in caplog.text
-
-    def test_association_with_held_noun_and_unheld_group_keeps_the_refusal(self, mock_svc):
-        _hold_schema(mock_svc, _SCHOOL_SCHEMA)
-        answer = get_services().searcher.route_direct_answer(
-            "how many admission references is each house associated with?"
-        )
-        assert answer is not None
-        assert "Countable entity types" in answer
+            assert "Aggregate route: record_count" in caplog.text
 
 
 class TestHistoryCondensation:
@@ -4226,18 +4040,30 @@ class TestHistoryCondensation:
     def _rewrite_on(self, monkeypatch):
         monkeypatch.setattr(cfg, "history_rewrite", True)
 
-    def test_standalone_question_with_history_is_searched_as_typed(self, mock_svc):
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "who designed the Split Rock lighthouse?",
+            "Qui a conçu le phare de Split Rock ?",
+            "スプリットロック灯台は誰が設計しましたか。",
+        ],
+        ids=["en", "fr", "ja"],
+    )
+    def test_a_question_the_model_hands_back_is_searched_as_typed(self, mock_svc, question):
+        """Every turn with history asks the model; a question that already stands
+        alone comes back unchanged, so retrieval sees it as typed and no rewrite
+        is reported."""
+        mock_svc.provider.chat.return_value = _text_result(question)
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
-            get_services().searcher.build_rag_context(
-                "who designed the Split Rock lighthouse?", history=list(self._HISTORY)
-            )
+            rag = get_services().searcher.build_rag_context(question, history=list(self._HISTORY))
         finally:
             cfg.query_expansion_count = 3
-        mock_svc.provider.chat.assert_not_called()
-        query = mock_svc.store.search.call_args[1]["query_text"]
-        assert query == "who designed the Split Rock lighthouse?"
+        assert rag.retrieval_query is None
+        assert mock_svc.store.search.call_args[1]["query_text"] == question
+        prompts = [c.args[0][0]["content"] for c in mock_svc.provider.chat.call_args_list]
+        assert any(question in p and "who kept the lighthouse journal" in p for p in prompts)
 
     def test_follow_up_is_rewritten_for_retrieval(self, mock_svc):
         """Retrieval must see the standalone rewrite, not the pronouns; the
@@ -4266,7 +4092,8 @@ class TestHistoryCondensation:
             get_services().searcher.build_rag_context("standalone question")
         finally:
             cfg.query_expansion_count = 3
-        mock_svc.provider.chat.assert_not_called()
+        [call] = mock_svc.provider.chat.call_args_list
+        assert call.args[0][0]["content"].startswith("Classify this question")
 
     def test_falls_back_to_original_on_provider_error(self, mock_svc):
         mock_svc.provider.chat.side_effect = RuntimeError("no provider")
@@ -4291,7 +4118,8 @@ class TestHistoryCondensation:
             )
         finally:
             cfg.query_expansion_count = 3
-        mock_svc.provider.chat.assert_not_called()
+        [call] = mock_svc.provider.chat.call_args_list
+        assert call.args[0][0]["content"].startswith("Classify this question")
         assert mock_svc.store.search.call_args[1]["query_text"] == "and when was it written?"
 
     def test_reasoning_stripped_from_rewrite(self, mock_svc):
@@ -4360,7 +4188,11 @@ class TestHistoryCondensation:
 
     def test_ask_raw_carries_the_rewrite(self, mock_svc):
         rewritten = "when was the Split Rock lighthouse journal written"
-        mock_svc.provider.chat.side_effect = [_text_result(rewritten), _text_result("In 1910 [1].")]
+        mock_svc.provider.chat.side_effect = [
+            _text_result('{"kind": "topical"}'),
+            _text_result(rewritten),
+            _text_result("In 1910 [1]."),
+        ]
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
@@ -4387,7 +4219,11 @@ class TestHistoryCondensation:
         from lilbee.retrieval.reasoning import RetrievalNotice
 
         rewritten = "when was the Split Rock lighthouse journal written"
-        mock_svc.provider.chat.side_effect = [_text_result(rewritten), iter(["In 1910 [1]."])]
+        mock_svc.provider.chat.side_effect = [
+            _text_result('{"kind": "topical"}'),
+            _text_result(rewritten),
+            iter(["In 1910 [1]."]),
+        ]
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
@@ -4405,11 +4241,15 @@ class TestHistoryCondensation:
     def test_ask_stream_announces_nothing_without_a_rewrite(self, mock_svc):
         from lilbee.retrieval.reasoning import RetrievalNotice
 
-        mock_svc.provider.chat.return_value = iter(["In 1910 [1]."])
+        mock_svc.provider.chat.side_effect = [
+            _text_result('{"kind": "topical"}'),
+            iter(["In 1910 [1]."]),
+        ]
         mock_svc.store.search.return_value = [_make_result()]
         cfg.query_expansion_count = 0
         try:
             events = list(get_services().searcher.ask_stream("standalone question"))
+
         finally:
             cfg.query_expansion_count = 3
         assert not any(isinstance(e, RetrievalNotice) for e in events)

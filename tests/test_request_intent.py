@@ -44,7 +44,6 @@ ENTRY_POINTS = {
 def _filter_and_routing_on(monkeypatch, frozen_clock, process_zone):
     """Both consumers of the classification run: the route and the date filter."""
     monkeypatch.setattr(cfg, "temporal_filtering", True)
-    monkeypatch.setattr(cfg, "intent_llm", True)
     monkeypatch.setattr(cfg, "intent_routing", True)
     monkeypatch.setattr(cfg, "concept_graph", False)
     monkeypatch.setattr(cfg, "chat_mode", "search")
@@ -86,7 +85,6 @@ def rewritten(svc, monkeypatch):
     """The searcher, set to condense every question with history, so the typed arm runs."""
     searcher = get_services().searcher
     monkeypatch.setattr(cfg, "history_rewrite", True)
-    monkeypatch.setattr("lilbee.retrieval.query.searcher.refers_to_history", lambda question: True)
     monkeypatch.setattr(searcher, "_condense_question", lambda q, h: "condensed question")
     return searcher
 
@@ -143,17 +141,20 @@ class TestOneCallPerRequest:
         searcher.build_rag_context(QUESTION, intent=intent)
         assert len(svc.classified) == 1
 
-    def test_with_intent_llm_off_the_filter_alone_adds_one_call(self, svc, monkeypatch):
-        """Main makes no model call here; the filter adds the one and routing adds none."""
-        monkeypatch.setattr(cfg, "intent_llm", False)
+    def test_with_the_filter_off_routing_alone_asks_once(self, svc, monkeypatch):
+        monkeypatch.setattr(cfg, "temporal_filtering", False)
         get_services().searcher.ask_raw(QUESTION)
         assert len(svc.classified) == 1
 
-    def test_with_the_filter_off_and_intent_llm_off_no_call_is_made(self, svc, monkeypatch):
-        monkeypatch.setattr(cfg, "intent_llm", False)
+    def test_with_routing_and_the_filter_off_no_call_is_made(self, svc, monkeypatch):
         monkeypatch.setattr(cfg, "temporal_filtering", False)
+        monkeypatch.setattr(cfg, "intent_routing", False)
         get_services().searcher.ask_raw(QUESTION)
         assert not svc.classified
+
+    def test_a_bare_search_asks_once_for_the_known_item_route(self, svc):
+        get_services().searcher.search(QUESTION)
+        assert len(svc.classified) == 1
 
     def test_a_second_request_for_the_same_question_asks_again(self, svc):
         searcher = get_services().searcher
@@ -180,7 +181,7 @@ class TestTheIntentCallTheProviderReceives:
     def test_the_dated_call_sends_one_user_message_and_asks_for_json(self, svc):
         get_services().searcher.build_rag_context(QUESTION)
         [([message], options)] = svc.sent
-        assert message == {"role": "user", "content": intent_prompt(QUESTION, NOW)}
+        assert message == {"role": "user", "content": intent_prompt(QUESTION, NOW, [])}
         assert TODAY_LINE in message["content"]
         assert options["response_format"] == json_reply_format()
 
@@ -188,13 +189,13 @@ class TestTheIntentCallTheProviderReceives:
         monkeypatch.setattr(cfg, "temporal_filtering", False)
         get_services().searcher.route_direct_answer(QUESTION)
         [(messages, options)] = svc.sent
-        assert messages == [{"role": "user", "content": intent_prompt(QUESTION, None)}]
+        assert messages == [{"role": "user", "content": intent_prompt(QUESTION, None, [])}]
         assert options["response_format"] == json_reply_format()
 
     @pytest.mark.parametrize("entry", ENTRY_POINTS.values(), ids=ENTRY_POINTS.keys())
     def test_every_entry_point_classifies_the_question_it_was_asked(self, svc, entry):
         entry(get_services().searcher)
-        assert svc.classified == [intent_prompt(QUESTION, NOW)]
+        assert svc.classified == [intent_prompt(QUESTION, NOW, [])]
 
 
 class TestAPassedClassificationIsNotAskedAgain:
@@ -203,12 +204,14 @@ class TestAPassedClassificationIsNotAskedAgain:
     def test_a_structured_question_asks_once(self, svc):
         question = f"vec: {QUESTION}"
         get_services().searcher.ask_raw(question)
-        assert svc.classified == [intent_prompt(question, NOW)]
+        assert svc.classified == [intent_prompt(question, NOW, [])
+]
 
     def test_a_structured_question_on_the_typed_arm_asks_once(self, svc, rewritten):
         question = f"vec: {QUESTION}"
         rewritten.ask_raw(question, history=HISTORY)
-        assert svc.classified == [intent_prompt(question, NOW)]
+        assert svc.classified == [intent_prompt(question, NOW, [])
+]
 
 
 class TestTheContextBuildReceivesTheCallersArguments:
