@@ -38,6 +38,7 @@ from lilbee.server.handlers import (
 )
 from lilbee.server.route_names import name_routes
 from tests._held import held_kinds, hold_failed
+from tests._part_stream import part_stream as _part_stream
 from tests.conftest import install_fake_model
 
 _SAMPLE_CHUNK = SearchChunk(
@@ -1693,34 +1694,6 @@ _CAP_REQ = CanonicalChatRequest(
 async def _aiter(events):
     for event in events:
         yield event
-
-
-def _part_stream(*blocks):
-    """A canonical stream of thinking and text blocks, each with its deltas, then the close."""
-    from lilbee.server.chat_dispatch.canonical import (
-        ContentBlockDelta,
-        ContentBlockStart,
-        ContentBlockStop,
-        MessageDelta,
-        MessageStart,
-        MessageStop,
-        StopReason,
-        TextBlock,
-        TextDelta,
-        ThinkingBlock,
-        ThinkingDelta,
-    )
-
-    events: list = [MessageStart(id="m", model=_CAP_REQ.model)]
-    for index, (kind, texts) in enumerate(blocks):
-        shell = ThinkingBlock(thinking="") if kind == "thinking" else TextBlock(text="")
-        events.append(ContentBlockStart(index=index, block=shell))
-        for text in texts:
-            delta = ThinkingDelta(text=text) if kind == "thinking" else TextDelta(text=text)
-            events.append(ContentBlockDelta(index=index, delta=delta))
-        events.append(ContentBlockStop(index=index))
-    events += [MessageDelta(stop_reason=StopReason.END_TURN, usage=None), MessageStop()]
-    return events
 
 
 class TestReasoningCapInTheStream:

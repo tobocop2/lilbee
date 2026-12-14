@@ -178,6 +178,19 @@ class TestPseudoThinkingStripOnResponse:
         )
         assert body.content == [{"type": "text", "text": "answer"}]
 
+    def test_off_keeps_a_pseudo_tag_that_follows_a_thinking_block_as_answer_text(self):
+        body = canonical_to_messages_response(
+            _response(
+                [
+                    ThinkingBlock(thinking="plan"),
+                    TextBlock(text="<thinking>plan two</thinking>answer"),
+                ]
+            ),
+            response_id="msg_1",
+            mode=ReasoningMode.OFF,
+        )
+        assert body.content == [{"type": "text", "text": "<thinking>plan two</thinking>answer"}]
+
     def test_off_leaves_mid_reply_markup_untouched(self):
         text = "use <anti_codeblock>markup</anti_codeblock> here"
         body = canonical_to_messages_response(

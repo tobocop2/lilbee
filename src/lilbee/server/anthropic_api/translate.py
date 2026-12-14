@@ -308,12 +308,13 @@ def canonical_to_messages_response(
     clean answer. INLINE folds them into the answer text, for clients that never
     render thinking blocks. OFF drops them: the caller asked for no thinking, and
     a template that ignores the request still thinks, so the block would
-    contradict the answer the caller asked for. OFF also drops a reply-initial
-    pseudo-thinking block a model emits as plain text.
+    contradict the answer the caller asked for. OFF also drops a pseudo-thinking
+    block a model emits as plain text at the very start of the reply; after a
+    thinking block it is answer text.
     """
     reasoning = thinking_parts_of(resp.content)
     answer = text_of(resp.content)
-    if mode is ReasoningMode.OFF:
+    if mode is ReasoningMode.OFF and any(isinstance(b, TextBlock) for b in resp.content[:1]):
         _, answer = split_think_tags(answer, pseudo=True)
     if mode is ReasoningMode.INLINE and reasoning:
         joined = "".join(reasoning)

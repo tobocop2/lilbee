@@ -24,6 +24,7 @@ from lilbee.server.chat_dispatch.canonical import (
     ToolUseBlock,
     ToolUseDelta,
 )
+from tests._part_stream import part_stream as _part_stream
 
 
 async def _drain(events, mode=ReasoningMode.SEPARATE):
@@ -394,6 +395,24 @@ class TestPseudoThinkingStripOnStream:
         assert joined == "answer <anti_codeblock>x</anti_codeblock>"
 
     @pytest.mark.asyncio
+    async def test_off_keeps_a_pseudo_tag_that_follows_a_thinking_block_as_answer_text(self):
+        pairs = await _drain(
+            _part_stream(("thinking", ["plan"]), ("text", ["<thinking>plan two</thinking>answer"])),
+            mode=ReasoningMode.OFF,
+        )
+        joined = "".join(delta["text"] for delta in _deltas(pairs))
+        assert joined == "<thinking>plan two</thinking>answer"
+
+    @pytest.mark.asyncio
+    async def test_off_keeps_a_pseudo_tag_that_opens_a_second_text_block_as_answer_text(self):
+        pairs = await _drain(
+            _part_stream(("text", ["first "]), ("text", ["<thinking>x</thinking>second"])),
+            mode=ReasoningMode.OFF,
+        )
+        joined = "".join(delta["text"] for delta in _deltas(pairs))
+        assert joined == "first <thinking>x</thinking>second"
+
+    @pytest.mark.asyncio
     async def test_separate_streams_pseudo_tags_verbatim(self):
         pairs = await _drain(
             _text_stream(["<anthropic_thinking> plan"]), mode=ReasoningMode.SEPARATE
@@ -440,20 +459,6 @@ async def test_off_drops_a_thinking_block_and_keeps_the_answer_index_order():
         (p["index"], p["content_block"]["type"]) for t, p in pairs if t == "content_block_start"
     ]
     assert starts == [(0, "text")]
-
-
-def _part_stream(*blocks):
-    """A canonical stream of thinking and text blocks, each with its deltas, then the close."""
-    events = [MessageStart(id="m", model="m")]
-    for index, (kind, texts) in enumerate(blocks):
-        shell = ThinkingBlock(thinking="") if kind == "thinking" else TextBlock(text="")
-        events.append(ContentBlockStart(index=index, block=shell))
-        for text in texts:
-            delta = ThinkingDelta(text=text) if kind == "thinking" else TextDelta(text=text)
-            events.append(ContentBlockDelta(index=index, delta=delta))
-        events.append(ContentBlockStop(index=index))
-    events += [MessageDelta(stop_reason=StopReason.END_TURN, usage=None), MessageStop()]
-    return events
 
 
 def _payloads(pairs, kind):
