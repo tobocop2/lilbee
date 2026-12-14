@@ -439,7 +439,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 1
 
     def test_keeps_excerpts_that_differ_only_in_whitespace(self):
@@ -469,7 +469,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 1
 
     def test_drops_unmatched_excerpts(self):
@@ -490,7 +490,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 0
 
     @pytest.mark.parametrize("claim_type", ["fact", "inference"])
@@ -498,13 +498,13 @@ class TestVerifyCitations:
         """The gate has to be able to fail: an unquoted footnote verifies nothing."""
         chunks = [_make_chunk("text")]
         recs = [make_citation(excerpt="", claim_type=claim_type)]
-        assert verify_citations(recs, chunks, "test", cfg) == []
+        assert verify_citations(recs, chunks, "test") == []
 
     def test_drops_excerpt_stitched_across_two_chunks(self):
         """Joining the chunk pool into one string would match a quote no source carries."""
         chunks = [_make_chunk("chunk one end"), _make_chunk("start chunk two", chunk_index=1)]
         recs = [make_citation(excerpt="chunk one end start chunk two")]
-        assert verify_citations(recs, chunks, "test", cfg) == []
+        assert verify_citations(recs, chunks, "test") == []
 
     @pytest.mark.parametrize(("source_filename", "kept"), [("a.md", 1), ("b.md", 0)])
     def test_verifies_against_the_source_the_record_names(self, source_filename: str, kept: int):
@@ -515,10 +515,10 @@ class TestVerifyCitations:
             _make_chunk("Chevrolet built the Bel Air.", source="b.md"),
         ]
         recs = [make_citation(source_filename=source_filename, excerpt="Ford built the Model T.")]
-        assert len(verify_citations(recs, chunks, "test", cfg)) == kept
+        assert len(verify_citations(recs, chunks, "test")) == kept
 
-    def test_skips_wiki_sourced_citations(self):
-        chunks = [_make_chunk("text")]
+    def test_a_document_under_the_wiki_folder_name_is_verified_against_its_chunks(self):
+        chunks = [_make_chunk("text", source="wiki/summaries/page.md")]
         recs: list[CitationRecord] = [
             {
                 "wiki_source": "",
@@ -535,8 +535,8 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
-        assert len(verified) == 0
+        verified = verify_citations(recs, chunks, "test")
+        assert len(verified) == 1
 
 
 class TestDroppedCitationMarkers:
@@ -592,6 +592,34 @@ class TestDroppedCitationMarkers:
         assert "[^src2]" not in body
         assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 1)
 
+    def test_a_document_under_the_wiki_folder_name_is_rendered_not_dropped(self):
+        from lilbee.wiki.page import generate_page
+
+        source = f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/a.md"
+        chunks = [_make_chunk("Disc brakes use friction pads.", source)]
+        response = (
+            "# Brakes\n\n> Disc brakes use friction pads.[^src1]\n\n---\n"
+            "<!-- citations (auto-generated from _citations table -- do not edit) -->\n"
+            f'[^src1]: {source}, excerpt: "Disc brakes use friction pads."\n'
+        )
+        stats = BuildStats()
+        page = generate_page(
+            label="Brakes",
+            prompt="p",
+            chunks=chunks,
+            citation_resolver=lambda parsed: _resolve_citations(parsed, source, "hash", chunks),
+            page_type=WikiSubdir.CONCEPTS,
+            slug="brakes",
+            source_names=[source],
+            provider=self._provider(response),
+            store=MagicMock(spec=Store),
+            config=cfg,
+            stats=stats,
+        )
+        assert page is not None
+        assert "[^src1]" in page.read_text(encoding="utf-8")
+        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 0)
+
     def test_a_scrubbed_claim_is_visible_to_the_unmarked_gate(self):
         chunks = [_make_chunk("Disc brakes use friction pads.", "a.txt")]
         page = self._generate(
@@ -600,22 +628,6 @@ class TestDroppedCitationMarkers:
         assert page is not None
         unmarked = find_unmarked_claims(page.read_text(encoding="utf-8"))
         assert any("invented in 1902" in claim for claim in unmarked)
-
-    def test_a_wiki_sourced_citation_is_skipped_not_dropped(self):
-        """Skipping a citation that names a wiki page must not skew the verify rate."""
-        resolved = [
-            make_citation(
-                source_filename="a.txt", excerpt="Disc brakes use friction pads.", source_hash="h"
-            ),
-            make_citation(
-                citation_key="src2",
-                source_filename=f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/other.md",
-                excerpt="Brakes were invented in 1902.",
-            ),
-        ]
-        stats = BuildStats()
-        assert self._generate(lambda _parsed: resolved, stats) is not None
-        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 0)
 
 
 class TestBuildWikiMessages:

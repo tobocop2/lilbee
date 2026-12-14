@@ -2,7 +2,6 @@
 
 import pytest
 
-from lilbee.core.config import cfg
 from lilbee.data.store import CitationRecord
 from lilbee.wiki.citations import (
     CitationStatus,
@@ -15,7 +14,6 @@ from lilbee.wiki.citations import (
     scrub_unverified_markers,
     strip_citation_block,
     verify_citation,
-    wiki_sourced_count,
 )
 from tests.conftest import make_citation as _citation_record
 
@@ -591,12 +589,3 @@ class TestFootnoteMarkerKeys:
         section pass the citation gate with no citation in its prose."""
         body = "Prose.[^src1]\n\n```markdown\nUse [^src2] markers\n```\n"
         assert footnote_marker_keys(body) == {"src1"}
-
-
-class TestWikiSourcedCount:
-    def test_counts_only_citations_naming_a_wiki_page(self):
-        records = [
-            _citation_record(source_filename=f"{cfg.wiki_dir}/summaries/page.md"),
-            _citation_record(source_filename="doc.md"),
-        ]
-        assert wiki_sourced_count(records, cfg) == 1
