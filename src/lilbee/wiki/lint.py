@@ -8,6 +8,7 @@ Two modes:
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -15,7 +16,7 @@ from pathlib import Path
 from lilbee.core.config import Config, cfg
 from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.data.ingest import file_hash
-from lilbee.data.store import CitationRecord, Store
+from lilbee.data.store import CitationRecord, SourceType, Store
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.wiki.citations import (
     CitationStatus,
@@ -95,9 +96,27 @@ class LintReport:
         return sum(1 for i in self.issues if i.severity == IssueSeverity.WARNING)
 
 
+def wiki_page_paths(names: Iterable[str], store: Store, config: Config) -> dict[str, Path | None]:
+    """Map each of *names* that a source row of the wiki type holds to its page path.
+
+    A wiki page lives under the data root, not the documents folder, so the
+    row's type picks the folder. The value is None when the path climbs out of
+    the data root. One store lookup serves all the names.
+    """
+    root = config.data_root
+    paths: dict[str, Path | None] = {}
+    for name in store.source_ids(names, SourceType.WIKI):
+        try:
+            paths[name] = validate_path_within(root / name, root)
+        except PathTraversalError:
+            paths[name] = None
+    return paths
+
+
 def _lint_citation(
     rec: CitationRecord,
     store: Store,
+    wiki_paths: dict[str, Path | None],
 ) -> LintIssue | None:
     """Check a single citation record against the filesystem and the chunk store.
     Returns a LintIssue if the citation is stale or broken, None if valid.
@@ -105,10 +124,14 @@ def _lint_citation(
     from lilbee.data.ingest.discovery import resolve_source_path_checked
 
     wiki_source = rec["wiki_source"]
-    # A registered root legitimately lives outside documents_dir, so containment
-    # is checked against every allowed root: a key that climbs out of all of them
-    # (a crafted ``../`` citation) is rejected before any file is read.
-    source_path = resolve_source_path_checked(rec["source_filename"])
+    source_path: Path | None
+    if rec["source_filename"] in wiki_paths:
+        source_path = wiki_paths[rec["source_filename"]]
+    else:
+        # A registered root legitimately lives outside documents_dir, so containment
+        # is checked against every allowed root: a key that climbs out of all of them
+        # (a crafted ``../`` citation) is rejected before any file is read.
+        source_path = resolve_source_path_checked(rec["source_filename"])
     if source_path is None:
         return LintIssue(
             wiki_source=wiki_source,
@@ -208,8 +231,9 @@ def lint_wiki_page(
     issues: list[LintIssue] = []
 
     citations = store.get_citations_for_wiki(wiki_source)
+    wiki_paths = wiki_page_paths({rec["source_filename"] for rec in citations}, store, config)
     for rec in citations:
-        issue = _lint_citation(rec, store)
+        issue = _lint_citation(rec, store, wiki_paths)
         if issue is not None:
             issues.append(issue)
 

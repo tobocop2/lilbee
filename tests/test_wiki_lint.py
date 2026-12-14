@@ -9,9 +9,10 @@ import pytest
 
 from conftest import make_citation, source_hash, write_source, write_wiki_page
 from lilbee.core.config import cfg
-from lilbee.data.store import SearchChunk, Store
+from lilbee.data.store import SearchChunk, SourceType, Store
 from lilbee.wiki.lint import (
     IssueSeverity,
+    IssueType,
     LintIssue,
     LintReport,
     _lint_model_changed,
@@ -20,6 +21,7 @@ from lilbee.wiki.lint import (
     lint_wiki_page,
 )
 from lilbee.wiki.shared import parse_frontmatter
+from tests.test_source_writes import _replace
 
 
 @pytest.fixture(autouse=True)
@@ -113,6 +115,96 @@ class TestLintWikiPage:
         ]
         store.get_chunks_by_source.return_value = []
         assert lint_wiki_page("wiki/summaries/doc.md", store) == []
+
+    def test_cited_wiki_page_on_disk_is_not_missing(self, tmp_path: Path):
+        """A synthesis page cites a wiki page. The real resolver looks under the documents
+        folder, so only the source row's wiki type sends the check to the wiki folder."""
+        member = write_wiki_page(tmp_path, "entities", "member", "# Member\n")
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1]\n")
+        store = Store(cfg)
+        _replace(store, "wiki/entities/member.md", SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename="wiki/entities/member.md",
+                    source_hash=source_hash(member),
+                    excerpt="member.md body",
+                )
+            ]
+        )
+        assert lint_wiki_page("wiki/synthesis/topic.md", store) == []
+
+    def test_cited_wiki_page_missing_from_disk_is_error(self, tmp_path: Path):
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1]\n")
+        store = Store(cfg)
+        _replace(store, "wiki/entities/member.md", SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename="wiki/entities/member.md",
+                )
+            ]
+        )
+        issues = lint_wiki_page("wiki/synthesis/topic.md", store)
+        assert [i.issue_type for i in issues] == [IssueType.SOURCE_MISSING]
+
+    def test_document_in_a_folder_named_like_the_wiki_is_not_a_page(self, tmp_path: Path):
+        """The row's type picks the folder: a document row under a wiki-looking name is read
+        from the documents folder, and a page file of that name does not stand in for it."""
+        write_wiki_page(tmp_path, "entities", "notes", "# Page\n")
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1]\n")
+        store = Store(cfg)
+        _replace(store, "wiki/entities/notes.md", SourceType.DOCUMENT)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename="wiki/entities/notes.md",
+                )
+            ]
+        )
+        issues = lint_wiki_page("wiki/synthesis/topic.md", store)
+        assert [i.issue_type for i in issues] == [IssueType.SOURCE_MISSING]
+
+    def test_wiki_row_climbing_out_of_the_data_root_is_path_traversal(self, tmp_path: Path):
+        outside = cfg.data_root.parent / "outside.md"
+        outside.write_text("secret\n", encoding="utf-8")
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1]\n")
+        store = Store(cfg)
+        _replace(store, "wiki/../../outside.md", SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename="wiki/../../outside.md",
+                    source_hash=source_hash(outside),
+                )
+            ]
+        )
+        issues = lint_wiki_page("wiki/synthesis/topic.md", store)
+        assert [i.issue_type for i in issues] == [IssueType.PATH_TRAVERSAL]
+
+    def test_citations_of_one_page_make_one_wiki_lookup(self, tmp_path: Path):
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1]\n")
+        store = Store(cfg)
+        for name in ("wiki/entities/a.md", "wiki/entities/b.md"):
+            _replace(store, name, SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename=name,
+                    citation_key=key,
+                )
+                for name, key in (("wiki/entities/a.md", "src1"), ("wiki/entities/b.md", "src2"))
+            ]
+        )
+        lookups = MagicMock(wraps=store.source_ids)
+        store.source_ids = lookups  # type: ignore[method-assign]
+        lint_wiki_page("wiki/synthesis/topic.md", store)
+        assert lookups.call_count == 1
 
     def test_deleted_source_is_error(self, tmp_path: Path):
         write_wiki_page(tmp_path, "summaries", "doc", "> Fact.[^src1]\n")

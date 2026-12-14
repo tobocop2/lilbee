@@ -18,8 +18,10 @@ from lilbee.wiki.prune import (
     _check_all_sources_deleted,
     _check_cluster_below_threshold,
     _check_stale_majority,
+    _live_sources,
     prune_wiki,
 )
+from tests.test_source_writes import _batch, _replace
 
 
 @pytest.fixture(autouse=True)
@@ -106,20 +108,84 @@ class TestCheckAllSourcesDeleted:
         store.source_ingested_at_map.return_value = {"kept.md": "2024-01-01"}
         assert not _check_all_sources_deleted("wiki/entities/kept.md", store)
 
-    def test_wiki_page_source_judged_by_file_presence(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ):
-        # A synthesis page cites other wiki pages, which never appear in the
-        # document registry; they stay live as long as the page file exists, so
-        # the registry check must not archive them.
-        page = write_wiki_page(tmp_path, "entities", "member", "# Member\n")
-        monkeypatch.setattr("lilbee.data.ingest.discovery.resolve_source_path", lambda _f: page)
-        store = MagicMock(spec=Store)
-        store.get_citations_for_wiki.return_value = [
-            make_citation(source_filename="wiki/entities/member.md"),
-        ]
-        store.source_ingested_at_map.return_value = {}
+    def test_cited_wiki_page_on_disk_is_live(self, tmp_path: Path):
+        # A synthesis page cites another wiki page. The page lives under the
+        # wiki folder, so the real resolver (which looks under documents) cannot
+        # find it; the source row's wiki type sends the check to the wiki folder.
+        write_wiki_page(tmp_path, "entities", "member", "# Member\n")
+        store = Store(cfg)
+        _replace(store, "wiki/entities/member.md", SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md", source_filename="wiki/entities/member.md"
+                )
+            ]
+        )
         assert not _check_all_sources_deleted("wiki/synthesis/topic.md", store)
+
+    def test_cited_wiki_page_missing_from_disk_is_not_live(self, tmp_path: Path):
+        store = Store(cfg)
+        _replace(store, "wiki/entities/member.md", SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md", source_filename="wiki/entities/member.md"
+                )
+            ]
+        )
+        assert _check_all_sources_deleted("wiki/synthesis/topic.md", store)
+
+    def test_document_in_a_folder_named_like_the_wiki_is_not_a_page(self, tmp_path: Path):
+        # documents/wiki/notes.md is a document, not a page: a page file of that
+        # name under the wiki folder must not keep a citation of the document live.
+        write_wiki_page(tmp_path, "entities", "notes", "# Page\n")
+        write_source(tmp_path, "wiki/entities/notes.md", "doc")
+        store = Store(cfg)
+        _batch(store, "wiki/entities/notes.md", SourceType.DOCUMENT)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md", source_filename="wiki/entities/notes.md"
+                )
+            ]
+        )
+        assert not _check_all_sources_deleted("wiki/synthesis/topic.md", store)
+        (tmp_path / "documents" / "wiki" / "entities" / "notes.md").unlink()
+        assert _check_all_sources_deleted("wiki/synthesis/topic.md", store)
+
+
+class TestLivePagesCounted:
+    def test_only_cited_wiki_pages_on_disk_count_as_live(self, tmp_path: Path):
+        write_wiki_page(tmp_path, "entities", "a", "# A\n")
+        write_wiki_page(tmp_path, "entities", "b", "# B\n")
+        store = Store(cfg)
+        names = ("wiki/entities/a.md", "wiki/entities/b.md", "wiki/entities/gone.md")
+        for name in names:
+            _replace(store, name, SourceType.WIKI)
+        citations = [
+            make_citation(
+                wiki_source="wiki/synthesis/topic.md", source_filename=name, citation_key=f"src{i}"
+            )
+            for i, name in enumerate(names)
+        ]
+        store.add_citations(citations)
+        assert _live_sources(citations, store, cfg) == {"wiki/entities/a.md", "wiki/entities/b.md"}
+        assert not _check_cluster_below_threshold("wiki/synthesis/topic.md", store, cfg, 2)
+        assert _check_cluster_below_threshold("wiki/synthesis/topic.md", store, cfg, 3)
+
+    def test_wiki_row_climbing_out_of_the_data_root_is_not_live(self, tmp_path: Path):
+        write_wiki_page(tmp_path, "entities", "member", "# Member\n")
+        (cfg.data_root.parent / "outside.md").write_text("secret\n", encoding="utf-8")
+        store = Store(cfg)
+        _replace(store, "wiki/../../outside.md", SourceType.WIKI)
+        citations = [
+            make_citation(
+                wiki_source="wiki/synthesis/topic.md", source_filename="wiki/../../outside.md"
+            )
+        ]
+        store.add_citations(citations)
+        assert _live_sources(citations, store, cfg) == set()
 
 
 class TestCheckClusterBelowThreshold:

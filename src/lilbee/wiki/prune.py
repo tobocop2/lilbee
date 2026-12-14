@@ -22,7 +22,7 @@ from lilbee.data.store import SourceType, Store
 from lilbee.data.store.types import CitationRecord
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.wiki.index import append_wiki_log, update_wiki_index
-from lilbee.wiki.lint import IssueType, lint_wiki_page
+from lilbee.wiki.lint import IssueType, lint_wiki_page, wiki_page_paths
 from lilbee.wiki.persistence import subdir_from_wiki_source
 from lilbee.wiki.shared import (
     MIN_CLUSTER_SOURCES,
@@ -137,20 +137,23 @@ def _live_sources(citations: list[CitationRecord], store: Store, config: Config)
     present on disk. ``lilbee remove`` unregisters a source while its file may
     remain on disk, and an on-disk delete removes the file; either drops it. A
     source whose raw chunks were pruned at publish (``wiki_prune_raw``) stays
-    registered and so stays live. Wiki-page sources (a synthesis page citing
-    other pages) never appear in the document registry, so they are judged by
-    file presence alone.
+    registered and so stays live. A wiki page (a synthesis page citing other
+    pages) is a source row of the wiki type; it lives under the data root, not
+    the documents folder, and is judged by file presence alone.
     """
     from lilbee.data.ingest.discovery import resolve_source_path
 
+    names = {c["source_filename"] for c in citations}
+    wiki_pages = wiki_page_paths(names, store, config)
     registered = store.source_ingested_at_map()
-    wiki_prefix = config.wiki_dir + "/"
     live: set[str] = set()
-    for source_filename in {c["source_filename"] for c in citations}:
-        if not resolve_source_path(source_filename).exists():
-            continue
-        if source_filename.startswith(wiki_prefix) or source_filename in registered:
-            live.add(source_filename)
+    for name in names:
+        if name in wiki_pages:
+            page = wiki_pages[name]
+            if page is not None and page.exists():
+                live.add(name)
+        elif name in registered and resolve_source_path(name).exists():
+            live.add(name)
     return live
 
 
