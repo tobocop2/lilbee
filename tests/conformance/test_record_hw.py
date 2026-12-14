@@ -7,18 +7,14 @@ device check reads the reply and the log.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
-import os
 import re
-import signal
 import socket
 import stat
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -58,8 +54,6 @@ port = int(argv[argv.index("--rest_port" if "--rest_port" in argv else "--port")
 if mode in ("cuda", "log-only"):
     print("Starting FlashBert model on Cuda(CudaDevice(DeviceId(0)))", flush=True)
 print("env", os.environ.get("HW_RUNTIME"), os.environ.get("HW_TARGET"), flush=True)
-with open(os.path.abspath(__file__) + ".pid", "a") as pids:
-    pids.write(str(os.getpid()) + "\\n")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -119,19 +113,30 @@ def _answers(url: str) -> bool:
     return True
 
 
-def _windows_shim(script: Path) -> Path:
-    """A ``.cmd`` file that runs *script* with Python: Windows cannot start a shebang script."""
-    shim = script.with_suffix(".cmd")
-    shim.write_text(
-        f'@"{sys.executable}" "{script}" %*\r\n@exit /b %ERRORLEVEL%\r\n', encoding="ascii"
-    )
+def _wrapper(script: Path) -> Path:
+    """A launcher that runs *script* with Python and does not replace itself with it.
+
+    The engine is then a child of the launcher. Windows cannot start a shebang script, so it gets
+    a ``.cmd`` file; other systems get a ``/bin/sh`` file of the same shape.
+    """
+    if sys.platform == "win32":
+        shim = script.with_suffix(".cmd")
+        shim.write_text(
+            f'@"{sys.executable}" "{script}" %*\r\n@exit /b %ERRORLEVEL%\r\n', encoding="ascii"
+        )
+        return shim
+    shim = script.with_name(script.name + "-wrapper")
+    shim.write_text(f'#!/bin/sh\n"{sys.executable}" "{script}" "$@"\nexit $?\n', encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
     return shim
 
 
 class _Run:
     """One call of the driver with the install, the model fetch and the recorder replaced."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, wrapped: bool = False
+    ) -> None:
         self.tmp = tmp_path
         self.commands: list[list[str]] = []
         self.installs: list[str] = []
@@ -143,8 +148,7 @@ class _Run:
         script = tmp_path / "engine"
         script.write_text(_ENGINE.format(python=sys.executable), encoding="utf-8")
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
-        self.script = script
-        binary = _windows_shim(script) if sys.platform == "win32" else script
+        binary = _wrapper(script) if wrapped or sys.platform == "win32" else script
         self.binary = binary
         monkeypatch.setattr(runnable, "session_host", lambda: _host(_L4))
         monkeypatch.setattr(engine_service, "install", self._install)
@@ -153,15 +157,6 @@ class _Run:
         monkeypatch.setattr(type(ADAPTERS[EngineName.OVMS]), "user_binary", lambda _self: binary)
         monkeypatch.setattr(record_hw, "fetch_model", self._fetch)
         monkeypatch.setattr(record_hw.subprocess, "call", self._record)
-
-    def stop_engines(self) -> None:
-        """End the engines the shim left running: ending the shim does not end its child."""
-        pid_file = Path(str(self.script) + ".pid")
-        if not pid_file.exists():
-            return
-        for pid in pid_file.read_text(encoding="utf-8").split():
-            with contextlib.suppress(OSError):
-                os.kill(int(pid), signal.SIGTERM)
 
     def _install(self, name: str) -> engine_service.InstalledBuild:
         self.installs.append(name)
@@ -217,11 +212,16 @@ class _Run:
 
 
 @pytest.fixture
-def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Run]:
+def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
     monkeypatch.setenv("FAKE_HW_DEVICE", "cuda")
-    engines = _Run(monkeypatch, tmp_path)
-    yield engines
-    engines.stop_engines()
+    return _Run(monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def wrapped_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
+    """A run whose engine starts through a launcher, as on Windows, on every system."""
+    monkeypatch.setenv("FAKE_HW_DEVICE", "cuda")
+    return _Run(monkeypatch, tmp_path, wrapped=True)
 
 
 def _flag(command: list[str], name: str) -> str:
@@ -337,6 +337,12 @@ class TestRun:
         assert "--embed-url" in command
         assert "--vision-url" in command
         assert "--rerank-url" not in command
+        assert not _answers(_flag(command, "--url"))
+        assert not _answers(_flag(command, "--embed-url"))
+
+    def test_a_run_stops_an_engine_that_a_launcher_started(self, wrapped_run: _Run) -> None:
+        assert wrapped_run.main("mistral.rs") == 0
+        (command,) = wrapped_run.commands
         assert not _answers(_flag(command, "--url"))
         assert not _answers(_flag(command, "--embed-url"))
 
