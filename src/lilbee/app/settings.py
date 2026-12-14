@@ -710,6 +710,20 @@ def apply_settings_update(
         return replace(result, receipt=receipt)
 
 
+def adopt_chat_model(ref: str, still_wanted: Callable[[], bool]) -> bool:
+    """Name *ref*, a chat model a request loaded, on the config of this run; config.toml stays.
+
+    The check and the write are one hold of the settings lock, so they come wholly
+    before or wholly after each settings update. Returns False, with nothing
+    written, when *still_wanted* answers false.
+    """
+    with _settings_transaction():
+        if not still_wanted():
+            return False
+        cfg.chat_model = ref
+        return True
+
+
 def _values_when_file_unread(updates: dict[str, Any]) -> dict[str, Any] | None:
     """The values to settle on under ``LILBEE_SKIP_TOML_CONFIG=1``; None when the file is read.
 

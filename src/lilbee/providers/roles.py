@@ -9,10 +9,14 @@ engine-specific module.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
+
+# Names a loaded chat model (first argument) on the config when the second argument
+# still answers true, and returns whether it did.
+ChatModelAdopt = Callable[[str, Callable[[], bool]], bool]
 
 
 class WorkerRole(StrEnum):

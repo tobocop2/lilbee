@@ -228,6 +228,7 @@ class TestWatchPool:
             config_refresh=None,
             held_writes=None,
             followed_keys=None,
+            adopt_chat_model=None,
         ):
             providers.append(MagicMock())
             return make_mock_services(provider=providers[-1])
@@ -941,6 +942,7 @@ class TestGetServicesThreadSafety:
             config_refresh=None,
             held_writes=None,
             followed_keys=None,
+            adopt_chat_model=None,
         ):
             builds.append(threading.get_ident())
             time.sleep(0.05)

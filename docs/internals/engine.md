@@ -536,16 +536,24 @@ chooses one.
   unmetered: every caller that routes to it once cooled is a probe (a success
   restores it, another connection failure re-starts the cool-down).
   A chat call that names another installed chat model switches the chat role to it:
-  under one lock, the provider waits until no chat request runs, writes the model to
-  the process config (never to config.toml) and reloads the chat role. Every chat
+  under one lock, the provider waits until no chat request runs, then loads the model
+  as a trial. During a trial the fleet work plans the trial's model in place of the
+  config's chat model, and the config stays as it was. When the model has loaded, the
+  provider names it on the process config (never in config.toml). That write runs
+  inside the lock of a settings write, so it comes wholly before or wholly after each
+  settings write. A settings write of the chat model ends a running trial: the fleet
+  work plans the written model, and the request that asked for the trial gets a
+  retryable error. The lock order is the switch lock, the lock of a settings write,
+  the fleet lock; the provider never starts a settings write while it holds the fleet
+  lock. Every chat
   pick takes the same lock, so no chat request starts during the wait, and the
   switch never cuts a running request. A request that asks for another model waits
   up to its wait limit, then gets a retryable error and the served model stays. The
   lock also covers each request from its model check to its client reservation, so
   no switch runs between the two. A request that a switch's restart of a shared
   server cuts gets an error that names the switch. A model that the plan
-  refuses, or that fails to load, puts the previous model back, and the caller gets
-  an error that names both. A request that names no model gets the model served at
+  refuses, or that fails to load, ends its trial: the fleet work plans the config's
+  model again, and the caller gets an error that names both. A request that names no model gets the model served at
   that moment. The log line `Chat model switched from <old> to <new> in <s> s`
   records each switch. A chat token count never switches: one that names another
   model is rejected. A per-call vision model that differs from the configured one
