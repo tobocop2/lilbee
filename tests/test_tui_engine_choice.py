@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -11,7 +12,9 @@ from unittest import mock
 
 import pytest
 from rich.console import Console
+from textual import events
 from textual.app import ComposeResult
+from textual.css.query import NoMatches
 from textual.widget import Widget
 from textual.widgets import KeyPanel, OptionList, Static
 from textual.widgets._key_panel import BindingsTable
@@ -1456,6 +1459,40 @@ async def test_a_press_on_the_engine_cell_opens_the_picker_of_its_role() -> None
     async with app.run_test(size=(120, 40)) as pilot:
         await _fleet_ready(app, pilot)
         app.query_one("#eng-embed", FleetPill).press()
+        assert await wait_until(pilot, lambda: _picker_is_open(app))
+        assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
+        assert sum(isinstance(screen, EnginePickerModal) for screen in app.screen_stack) == 1
+
+
+@pytest.mark.usefixtures("_default_fleet_view")
+async def test_the_picker_wait_holds_until_a_pressed_picker_mounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pressed pill puts the picker on the stack before its rows compose.
+
+    The picker waits must refuse that gap, or a row query raises NoMatches.
+    """
+    release = asyncio.Event()
+
+    class _HeldPicker(EnginePickerModal):
+        """A picker whose rows compose only once the test releases them."""
+
+        async def _on_compose(self, event: events.Compose) -> None:
+            await release.wait()
+            await super()._on_compose(event)
+
+    monkeypatch.setattr("lilbee.cli.tui.screens.engine_picker.EnginePickerModal", _HeldPicker)
+    from lilbee.cli.tui.widgets.fleet_body import FleetPill
+
+    app = _FleetApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _fleet_ready(app, pilot)
+        app.query_one("#eng-embed", FleetPill).press()
+        assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+        with pytest.raises(NoMatches):
+            app.screen.query_one("#engine-picker-title")
+        assert not _picker_is_open(app)
+        release.set()
         assert await wait_until(pilot, lambda: _picker_is_open(app))
         assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
         assert sum(isinstance(screen, EnginePickerModal) for screen in app.screen_stack) == 1
