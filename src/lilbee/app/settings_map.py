@@ -1373,7 +1373,7 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.RETRIEVAL,
         help_text=(
             "Drop tables of contents, indexes, running headers and classification-banner "
-            "cover pages from results"
+            "cover pages from results; neighbor expansion keeps running headers"
         ),
     ),
     "fts_language": SettingDef(
