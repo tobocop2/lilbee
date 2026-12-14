@@ -1329,3 +1329,162 @@ def test_a_macos_cpu_wheel_that_names_no_arch_is_rejected(tmp_path: Path) -> Non
     problems = acb.check(wheel)
     assert len(problems) == 1
     assert "cannot tell which architecture" in problems[0]
+
+
+_NO_SYMLINKS = pytest.mark.skipif(sys.platform == "win32", reason="symlinks need a privilege")
+
+
+@_NO_SYMLINKS
+def test_a_symlink_to_a_missing_file_is_one_problem_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _macos_dir(tmp_path, ("llama-server", *_MACOS_X86_VARIANTS), _thin_macho(_CPU_X86_64))
+    (root / "libgone.dylib").symlink_to(tmp_path / "nowhere")
+    problems = acb.check(root, "cpu", "macOS")
+    assert problems == [
+        f"{root}: libgone.dylib is a symlink to a file that does not exist "
+        "(the bundle cannot be read)"
+    ]
+    assert acb.main(["--backend", "cpu", "--platform", "macOS", str(root)]) == 1
+    assert capsys.readouterr().err.count("FAIL:") == 1
+
+
+@_NO_SYMLINKS
+def test_imports_only_reports_a_symlink_to_a_missing_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _runtime_bundle(tmp_path, {"mistralrs.exe": _KERNEL})
+    (root / "gone.dll").symlink_to(tmp_path / "nowhere")
+    assert acb.main(["--imports-only", str(root)]) == 1
+    assert capsys.readouterr().err == (
+        f"FAIL: {root}: gone.dll is a symlink to a file that does not exist "
+        "(the bundle cannot be read)\n"
+    )
+
+
+@_NO_SYMLINKS
+def test_prune_runtime_refuses_a_symlink_to_a_missing_file_before_it_deletes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _runtime_bundle(tmp_path, {"mistralrs.exe": _KERNEL, "vcomp140.dll": _KERNEL})
+    (root / "gone.dll").symlink_to(tmp_path / "nowhere")
+    assert acb.main(["--prune-runtime", str(root)]) == 1
+    assert _names(root) == ["gone.dll", "mistralrs.exe", "vcomp140.dll"]
+    assert capsys.readouterr().err == (
+        f"FAIL: {root}: gone.dll is a symlink to a file that does not exist "
+        "(the bundle cannot be read)\n"
+    )
+
+
+def _second_runtime_bundle(tmp_path: Path, files: dict[str, bytes]) -> Path:
+    """A second bin folder of Windows files, beside the one that `_runtime_bundle` makes."""
+    root = tmp_path / "other"
+    root.mkdir()
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    return root
+
+
+@_NO_SYMLINKS
+def test_imports_only_reports_a_dangling_symlink_in_a_later_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _runtime_bundle(tmp_path, {"mistralrs.exe": _KERNEL})
+    second = _second_runtime_bundle(tmp_path, {"mistralrs.exe": _KERNEL})
+    (second / "gone.dll").symlink_to(tmp_path / "nowhere")
+    assert acb.main(["--imports-only", str(first), str(second)]) == 1
+    assert capsys.readouterr().err == (
+        f"FAIL: {second}: gone.dll is a symlink to a file that does not exist "
+        "(the bundle cannot be read)\n"
+    )
+
+
+@_NO_SYMLINKS
+def test_prune_runtime_refuses_a_dangling_symlink_in_a_later_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = _runtime_bundle(tmp_path, {"mistralrs.exe": _KERNEL, "vcomp140.dll": _KERNEL})
+    second = _second_runtime_bundle(tmp_path, {"mistralrs.exe": _KERNEL})
+    (second / "gone.dll").symlink_to(tmp_path / "nowhere")
+    assert acb.main(["--prune-runtime", str(first), str(second)]) == 1
+    assert _names(first) == ["mistralrs.exe", "vcomp140.dll"]
+    assert capsys.readouterr().err == (
+        f"FAIL: {second}: gone.dll is a symlink to a file that does not exist "
+        "(the bundle cannot be read)\n"
+    )
+
+
+@_NO_SYMLINKS
+def test_every_dangling_symlink_is_reported_in_path_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _runtime_bundle(tmp_path, {"mistralrs.exe": _KERNEL})
+    for name in "mazcqexb":
+        (root / f"{name}.dll").symlink_to(tmp_path / "nowhere")
+    expected = [f"{root}: {n}.dll is a symlink" for n in "abcemqxz"]
+    lines = [
+        p.split(" to a file")[0] for p in acb.check(root, "cpu", "Windows") if " is a symlink" in p
+    ]
+    assert lines == expected
+    assert acb.main(["--imports-only", str(root)]) == 1
+    err_lines = capsys.readouterr().err.splitlines()
+    dangling = [line.split(" to a file")[0] for line in err_lines if "is a symlink" in line]
+    assert dangling == [f"FAIL: {e}" for e in expected]
+
+
+@_NO_SYMLINKS
+def test_a_symlink_to_a_missing_file_does_not_count_as_a_library(tmp_path: Path) -> None:
+    root = _macos_dir(tmp_path, ("llama-server",), _thin_macho(_CPU_ARM64))
+    (root / "libggml-cpu.dylib").symlink_to(tmp_path / "nowhere")
+    problems = acb.check(root, "cpu", "macOS")
+    assert any("symlink to a file that does not exist" in p for p in problems)
+    assert any("cpu executable is missing libggml-cpu.dylib" in p for p in problems)
+
+
+@_NO_SYMLINKS
+def test_a_symlink_to_a_real_file_is_read_like_any_other(tmp_path: Path) -> None:
+    root = _macos_dir(tmp_path, ("llama-server", "libggml-cpu.dylib"), _thin_macho(_CPU_ARM64))
+    (root / "libggml-cpu.0.dylib").symlink_to(root / "libggml-cpu.dylib")
+    assert acb.check(root, "cpu", "macOS") == []
+
+
+def _fat_header(count: int, *cpus: int, tail: bytes = b"") -> bytes:
+    slices = b"".join(cpu.to_bytes(4, "big") + bytes(16) for cpu in cpus)
+    return b"\xca\xfe\xba\xbe" + count.to_bytes(4, "big") + slices + tail
+
+
+@pytest.mark.timeout(5)
+def test_a_fat_header_that_claims_four_billion_slices_is_read_to_its_bytes() -> None:
+    assert acb._macho_archs(_fat_header(0xFFFFFFFF, _CPU_X86_64)) == {"x86_64"}
+
+
+def test_a_partial_slice_after_the_last_whole_one_is_not_read() -> None:
+    partial = _CPU_ARM64.to_bytes(4, "big") + bytes(15)
+    head = _fat_header(0xFFFFFFFF, _CPU_X86_64, tail=partial)
+    assert acb._macho_archs(head) == {"x86_64"}
+
+
+def test_every_whole_slice_is_read_when_the_count_overshoots() -> None:
+    head = _fat_header(0xFFFFFFFF, _CPU_X86_64, _CPU_ARM64)
+    assert acb._macho_archs(head) == {"x86_64", "arm64"}
+
+
+def test_a_count_of_two_reads_two_slices_of_three() -> None:
+    # Little endian, bytes 00 00 00 02 would be a huge count and take the third slice too.
+    head = _fat_header(2, _CPU_X86_64, 0x7, _CPU_ARM64)
+    assert acb._macho_archs(head) == {"x86_64"}
+
+
+def test_a_count_with_its_low_byte_first_is_not_taken_as_small() -> None:
+    # Big endian, bytes 03 00 00 00 are huge; little endian they would be 3 and skip the fourth.
+    head = _fat_header(0x03000000, _CPU_X86_64, 0x7, 0x7, _CPU_ARM64)
+    assert acb._macho_archs(head) == {"x86_64", "arm64"}
+
+
+def test_a_directory_with_a_mixed_arch_file_after_the_first_is_rejected(tmp_path: Path) -> None:
+    root = _bin_dir(tmp_path, ("llama-server", "libggml-cpu.dylib", "libz.dylib"))
+    (root / "libggml-cpu.dylib").write_bytes(_thin_macho(_CPU_X86_64))
+    (root / "libz.dylib").write_bytes(_thin_macho(_CPU_ARM64))
+    problems = acb.check(root, "cpu", "macOS")
+    assert len(problems) == 1
+    assert "cannot tell which architecture" in problems[0]
