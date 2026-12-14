@@ -279,8 +279,8 @@ def expand(scenario: Scenario) -> tuple[CellPath, ...]:
     """The five paths of an engine cell, in the order the recipe lists them."""
     return (
         _config_start(scenario),
-        _env_start(scenario),
         _restart(scenario),
+        _env_start(scenario),
         _sync_answer(scenario),
         _ask_serve(scenario),
     )

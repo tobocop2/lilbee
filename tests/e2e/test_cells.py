@@ -30,8 +30,8 @@ from tests.e2e.scenarios import (
 
 PATH_ORDER = [
     "config-start",
-    "env-start",
     "restart",
+    "env-start",
     "sync-answer",
     "ask-serve",
 ]
@@ -76,7 +76,7 @@ def test_config_start_writes_the_models_and_the_engine_of_each_model() -> None:
 
 def test_env_start_names_the_models_in_environment_variables_and_keeps_only_the_engines() -> None:
     scenario = _cell()
-    path = expand(scenario)[1]
+    path = expand(scenario)[2]
     assert path.setup.env == {
         "LILBEE_CHAT_MODEL": scenario.models["chat"],
         "LILBEE_EMBEDDING_MODEL": scenario.models["embed"],
@@ -87,7 +87,7 @@ def test_env_start_names_the_models_in_environment_variables_and_keeps_only_the_
 
 def test_a_vision_cell_names_the_vision_model_in_every_start() -> None:
     vision = next(s for s in _cells() if "vision" in s.engines)
-    config_start, env_start = expand(vision)[:2]
+    config_start, _, env_start = expand(vision)[:3]
     assert config_start.setup.config["vision_model"] == vision.models["vision"]
     assert env_start.setup.env["LILBEE_VISION_MODEL"] == vision.models["vision"]
 
@@ -172,8 +172,8 @@ def test_a_cell_installs_each_engine_that_does_not_ship_with_lilbee_and_pulls_ea
 
 def test_restart_continues_the_data_folder_of_the_path_before_it() -> None:
     paths = expand(_cell())
-    assert [p.continues for p in paths] == [False, False, True, False, False]
-    assert paths[2].steps == paths[0].steps
+    assert [p.continues for p in paths] == [False, True, False, False, False]
+    assert paths[1].steps == paths[0].steps
 
 
 def test_the_corpus_paths_sync_search_each_file_and_ask() -> None:
