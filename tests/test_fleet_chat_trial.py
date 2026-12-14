@@ -106,6 +106,8 @@ class _Settings:
         monkeypatch.setattr(cfg, "data_root", tmp_path)
         services = MagicMock()
         services.reload_role.side_effect = provider.reload_role
+        # The write is joined inside a fleet step here, so it does not wait for the switch.
+        services.provider.chat_write_refusal.return_value = None
         monkeypatch.setattr("lilbee.app.services.peek_services", lambda: services)
         # The provider of the server names a loaded model through the settings layer.
         monkeypatch.setattr(provider, "_adopt_chat_model", adopt_chat_model)

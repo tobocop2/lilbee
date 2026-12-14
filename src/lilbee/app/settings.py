@@ -707,7 +707,24 @@ def apply_settings_update(
             # A store error at the verdict comes after the write, so config.toml must go back too.
             _undo_update(receipt, invalidate_caches=True)
             raise
-        return replace(result, receipt=receipt)
+    return _with_chat_load_notice(replace(result, receipt=receipt))
+
+
+def _with_chat_load_notice(result: SettingsUpdateResult) -> SettingsUpdateResult:
+    """Add why a chat model set during a chat model switch is not the one served.
+
+    The engine answers once that switch ends, so the caller holds no settings lock.
+    """
+    if "chat_model" not in result.updated:
+        return result
+    # heavy: app.services pulls the provider stack (~70 ms)
+    from lilbee.app.services import peek_services
+
+    services = peek_services()
+    notice = None if services is None else services.provider.chat_write_refusal()
+    if notice is None:
+        return result
+    return replace(result, warnings=(*result.warnings, notice))
 
 
 def adopt_chat_model(ref: str, still_wanted: Callable[[], bool]) -> bool:
@@ -1163,12 +1180,13 @@ def reset_settings(
         persistent_settings.delete_values(cfg.data_root, targets)
         # Decide the reset now, before settle's other steps can raise.
         txn.needs_provider_reset = bool(changed & PROVIDER_SWITCHING_KEYS)
-        return _settle(
+        result = _settle(
             set(targets),
             embed_in_batch="embedding_model" in reindex_changed,
             changed=changed,
             reindex_changed=reindex_changed,
         )
+    return _with_chat_load_notice(result)
 
 
 def _values_before_reset(keys: list[str]) -> dict[str, Resolved]:

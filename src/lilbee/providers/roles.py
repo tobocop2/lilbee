@@ -202,6 +202,15 @@ def chat_switch_refused_message(requested: str, previous: str, reason: str) -> s
     )
 
 
+def chat_model_kept_message(written: str, kept: str, reason: str) -> str:
+    """User-facing notice for a saved chat model that could not start; *kept* runs in its place."""
+    return (
+        f"The chat model '{written}' is saved in the settings and could not start "
+        f"({reason.rstrip('.')}). The chat model '{kept}' keeps running. "
+        "Set a chat model that can start."
+    )
+
+
 def unserved_role_message(engine: str, role: WorkerRole, served: Iterable[WorkerRole]) -> str:
     """User-facing refusal for a role that *engine* does not serve; names the roles it serves."""
     names = sorted(served)

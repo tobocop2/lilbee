@@ -414,6 +414,10 @@ class RoutingProvider(LLMProvider):
         """The reload notice of the native engine, or None when none exists."""
         return None if self._local is None else self._local.reload_notice()
 
+    def chat_write_refusal(self) -> str | None:
+        """The answer of the native engine, or None when none exists."""
+        return None if self._local is None else self._local.chat_write_refusal()
+
     def replan_fleet(self, *, wait: bool = False) -> None:
         """Forward to the native engine; the SDK side has no GPU placement."""
         if self._local is not None:

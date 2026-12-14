@@ -105,6 +105,7 @@ from lilbee.providers.roles import (
     MODEL_FIELD_TO_ROLE,
     ChatModelAdopt,
     WorkerRole,
+    chat_model_kept_message,
     chat_switch_refused_message,
     configured_model_message,
 )
@@ -455,18 +456,36 @@ _plan_base: contextvars.ContextVar[_PlanBase | None] = contextvars.ContextVar(
 )
 
 
+@dataclasses.dataclass(frozen=True)
+class _KeptChat:
+    """The chat model that stays served because the config's chat model did not load."""
+
+    model: str
+    notice: str
+
+
+@dataclasses.dataclass
+class _SwitchOutcome:
+    """What a chat model switch leaves for a chat model write that lands during it."""
+
+    # Set when the running switch ends; None when none runs.
+    ended: threading.Event | None = None
+    # Planned in place of a config's chat model that did not load. A chat model write empties it.
+    kept: _KeptChat | None = None
+
+
 @contextmanager
-def _plan_scope(trial: _ChatTrial | None) -> Iterator[None]:
-    """Bind the Config one fleet step plans, with the chat model of *trial* in place of its own.
+def _plan_scope(chat_model: str | None) -> Iterator[None]:
+    """Bind the Config one fleet step plans, with *chat_model* in place of its own when given.
 
     The Config is a library call's own, else the published one.
     """
     base = _plan_base.get() or _PlanBase(library_config())
     token = _plan_base.set(base)
     config = base.library
-    if trial is not None:
+    if chat_model is not None:
         config = (published_config() if config is None else config).model_copy()
-        config.chat_model = trial.model
+        config.chat_model = chat_model
     scope = published_config_scope() if config is None else config_scope(config)
     try:
         with scope:
@@ -1881,6 +1900,9 @@ class FleetProvider:
         # Counts the chat model writes, so a switch sees one that lands before its trial.
         # Guarded by ``_lock``.
         self._chat_writes = 0
+        # What a switch leaves for a chat model write that lands during it. Guarded
+        # by ``_lock``.
+        self._after_write = _SwitchOutcome()
         # Spawn-lifecycle listeners, every one that add_spawn_listener was given, in
         # the order given. Warm-up calls each as it pre-loads each upstream.
         self._on_spawning: list[Callable[[WorkerRole], None]] = []
@@ -2148,10 +2170,10 @@ class FleetProvider:
                     self._end_fleet_work(failure)
                     break
                 seen = self._writes_wanted
-                trial = self._chat_trial
+                chat_model = self._chat_model_in_place()
             try:
                 # A write from any request is planned, not the config of the starter.
-                with _plan_scope(trial):
+                with _plan_scope(chat_model):
                     step()
             except BaseException as exc:  # the waiters hear it through result()
                 failure = exc
@@ -3237,6 +3259,8 @@ class FleetProvider:
         with self._lock:
             if self._fleet_work is not None and self._writes_wanted != self._writes_done:
                 return RELOADING_NOTICE
+            if self._after_write.kept is not None:
+                return self._after_write.kept.notice
             if self._reload_failed and not self._shut_down:
                 return RELOAD_FAILED_NOTICE if self._swaps else NO_ENGINE_NOTICE
         return None
@@ -3517,13 +3541,23 @@ class FleetProvider:
         config.toml. A model the plan refuses, or one that fails to load, raises a
         ``ProviderError`` that names it and the config's model, which the fleet work
         then serves. A chat model write during the trial ends it with a retryable
-        error, and the written model is served.
+        error, and the written model is served. If the written model does not load,
+        the model that ran before the switch is served.
         """
         with self._lock:
             writes = self._chat_writes
             previous = str(unpinned_config().chat_model)
             if canonical_ref(previous) == wanted and self._chat_serves(wanted):
                 return
+            before = self._loaded_chat_model()
+            ended = self._after_write.ended = threading.Event()
+        try:
+            self._try_chat_model(wanted, previous, writes, deadline)
+        finally:
+            self._end_chat_switch(before, writes, ended)
+
+    def _try_chat_model(self, wanted: str, previous: str, writes: int, deadline: float) -> None:
+        """Load *wanted* as a trial and name it on the config; raises when it is not served."""
         self._wait_chat_idle(wanted, deadline)
         started = time.monotonic()
         trial = _ChatTrial(wanted)
@@ -3532,8 +3566,13 @@ class FleetProvider:
             self._adopt_chat_trial(trial)
         except ProviderError as exc:
             stays = str(unpinned_config().chat_model)
+            with self._lock:
+                replaced = self._chat_trial is not trial
+            # An error of a model that a write put in place of the trial is not the asker's.
+            reason = _SWITCH_NOT_APPLIED if replaced else str(exc)
+            kind = ProviderErrorKind.STARTING if replaced else exc.kind
             raise ProviderError(
-                chat_switch_refused_message(wanted, stays, str(exc)), kind=exc.kind
+                chat_switch_refused_message(wanted, stays, reason), kind=kind
             ) from exc
         finally:
             self._end_chat_trial(trial)
@@ -3543,6 +3582,96 @@ class FleetProvider:
             wanted,
             time.monotonic() - started,
         )
+
+    def _end_chat_switch(self, before: str | None, writes: int, ended: threading.Event) -> None:
+        """Keep *before* served if a chat model written during the switch did not load."""
+        try:
+            if before is not None:
+                self._keep_chat_served(before, writes)
+        finally:
+            with self._lock:
+                self._after_write.ended = None
+            ended.set()
+
+    def _keep_chat_served(self, before: str, writes: int) -> None:
+        """Plan *before* in place of a chat model that was written since *writes* and did not load.
+
+        The config keeps the written model.
+        """
+        with self._lock:
+            seen = self._chat_writes
+            work = self._fleet_work
+        if seen == writes:
+            return
+        reason = self._chat_not_loaded(work)
+        written = str(unpinned_config().chat_model)
+        same = canonical_ref(written) == canonical_ref(before)
+        with self._lock:
+            if reason is None or same or self._chat_writes != seen:
+                return
+            notice = chat_model_kept_message(written, before, reason)
+            self._after_write.kept = _KeptChat(before, notice)
+            work = self._want_pass()
+        log.warning("%s", notice)
+        self._join_quietly(work)
+
+    def _chat_not_loaded(self, work: DaemonCall[None] | None) -> str | None:
+        """Why no chat model answers once *work* and its load end; None when one answers.
+
+        None also while the engines still start, when nothing is known yet.
+        """
+        try:
+            self._await_chat_load(work)
+        except ProviderError as exc:
+            return None if exc.kind is ProviderErrorKind.STARTING else str(exc)
+        with self._lock:
+            loaded = any(client.healthy for client in self._clients.get(WorkerRole.CHAT, ()))
+        return None if loaded else self._chat_load_failure()
+
+    def _await_chat_load(self, work: DaemonCall[None] | None) -> None:
+        """Wait for *work*, for the chat clients and for the load that the work started."""
+        if work is not None:
+            self._join_fleet_work(work)
+        self._require_clients(WorkerRole.CHAT)
+        with self._lock:
+            warm = self._warm_thread
+        if warm is not None:
+            warm.join()
+
+    def _join_quietly(self, work: DaemonCall[None] | None) -> None:
+        """Wait for *work*; a failure is logged, and the fleet work goes on to the next plan."""
+        try:
+            if work is not None:
+                self._join_fleet_work(work)
+        except Exception as exc:
+            log.warning("The chat model did not start after a switch ended: %s", exc)
+
+    def _loaded_chat_model(self) -> str | None:
+        """The model that every chat launch runs while a chat client answers, else None.
+
+        Caller holds ``_lock``.
+        """
+        models = {launch.model for launch in self._role_launches(WorkerRole.CHAT)}
+        answers = any(client.healthy for client in self._clients.get(WorkerRole.CHAT, ()))
+        return min(models) if answers and len(models) == 1 else None
+
+    def _chat_model_in_place(self) -> str | None:
+        """The chat model a fleet step plans in place of the config's, or None.
+
+        Caller holds ``_lock``.
+        """
+        if self._chat_trial is not None:
+            return self._chat_trial.model
+        return None if self._after_write.kept is None else self._after_write.kept.model
+
+    def chat_write_refusal(self) -> str | None:
+        """Why the chat model of the config is not the one served, after a running switch ends."""
+        with self._lock:
+            ended = self._after_write.ended
+        if ended is not None:
+            ended.wait(_FLEET_WAIT_S)
+        with self._lock:
+            return None if self._after_write.kept is None else self._after_write.kept.notice
 
     def _start_chat_trial(self, trial: _ChatTrial, writes: int) -> DaemonCall[None] | None:
         """Make *trial* the model the fleet work plans, and return the work that plans it.
@@ -3563,13 +3692,7 @@ class FleetProvider:
         Raises ``ProviderError`` with the plan's refusal, the engine's load failure, or
         a retryable error when a chat model write replaced the trial.
         """
-        if work is not None:
-            self._join_fleet_work(work)
-        self._require_clients(WorkerRole.CHAT)
-        with self._lock:
-            warm = self._warm_thread
-        if warm is not None:
-            warm.join()
+        self._await_chat_load(work)
         with self._lock:
             served = (
                 self._chat_trial is trial
@@ -3595,20 +3718,18 @@ class FleetProvider:
             if self._chat_trial is trial:
                 # The config names the model now, so its plan is the plan of the trial.
                 self._chat_trial = None
+                self._after_write.kept = None
 
     def _end_chat_trial(self, trial: _ChatTrial) -> None:
-        """Drop *trial* if it is still the planned model, and wait for the config's plan."""
+        """Drop *trial* if it is still the planned model, and wait for the plan without it."""
         work: DaemonCall[None] | None = None
         with self._lock:
             if self._chat_trial is trial:
                 self._chat_trial = None
                 work = self._want_pass()
         try:
-            if work is not None:
-                self._join_fleet_work(work)
-        except Exception as exc:
-            # The caller hears why the trial ended; the fleet work goes on to the config's plan.
-            log.warning("The configured chat model did not start after a switch ended: %s", exc)
+            # The caller hears why the trial ended.
+            self._join_quietly(work)
         finally:
             with self._lock:
                 self._chat_switching = False
@@ -4556,12 +4677,13 @@ class FleetProvider:
         (a restarted role's model still loads lazily), hears the outcome of the work
         it joined, and hears ``ProviderError`` at ``_FLEET_WAIT_S``; its write stays
         wanted, so the work applies it if it ends with a group up. A *chat_model_write*
-        ends the trial of a chat model switch in the same lock hold, so the work
-        plans the written model.
+        ends the trial of a chat model switch, and a model kept in place of the
+        config's, in the same lock hold, so the work plans the written model.
         """
         with self._lock:
             if chat_model_write:
                 self._chat_trial = None
+                self._after_write.kept = None
                 self._chat_writes += 1
             work = self._want_pass()
         if wait and work is not None:

@@ -553,7 +553,12 @@ chooses one.
   no switch runs between the two. A request that a switch's restart of a shared
   server cuts gets an error that names the switch. A model that the plan
   refuses, or that fails to load, ends its trial: the fleet work plans the config's
-  model again, and the caller gets an error that names both. A request that names no model gets the model served at
+  model again, and the caller gets an error that names both. If a settings write of
+  the chat model lands during a switch and the written model does not load, the config
+  and config.toml keep the written model, and the fleet work plans the model that ran
+  before the switch in its place. The response of that write, which waits for the
+  switch to end, and `/api/health` carry a notice that names both models and the
+  reason. The next settings write of the chat model ends this. A request that names no model gets the model served at
   that moment. The log line `Chat model switched from <old> to <new> in <s> s`
   records each switch. A chat token count never switches: one that names another
   model is rejected. A per-call vision model that differs from the configured one

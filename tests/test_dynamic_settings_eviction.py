@@ -33,6 +33,9 @@ class _RecordingProvider:
     def replan_fleet(self, *, wait: bool = False) -> None:
         self.replanned += 1
 
+    def chat_write_refusal(self) -> str | None:
+        return None
+
     def vision_ocr(
         self, image_bytes: bytes, model: str, prompt: str = "", *, timeout: float | None = None
     ) -> str:
