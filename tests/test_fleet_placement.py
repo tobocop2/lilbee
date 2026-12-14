@@ -64,6 +64,13 @@ def _never(_role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]) 
     )
 
 
+def _no_split_fits(
+    _role: WorkerRole, ratio: tuple[int, ...], _cards: tuple[int, ...]
+) -> tuple[int, ...]:
+    """Estimator whose 20 GiB per-card peak fits no card the plans below list."""
+    return tuple(20 * _GB for _ in ratio)
+
+
 def _even(*models: ModelPlacementInput) -> PeakEstimator:
     """Fake estimator: each model's footprint split evenly across the cards, no overhead."""
     by_role = {m.role: m.est_vram_bytes for m in models}
@@ -1471,6 +1478,49 @@ class TestAFitMovedChatIsPlacedPastItsCard:
         assert shortfall is None
         assert WorkerRole.CHAT not in swap.tight
         assert swap.classes == (_CHAT_RERANK, _VISION)
+
+    def test_a_whole_fit_chat_joins_the_rerank_class_from_a_plan(self) -> None:
+        # Two cards under 10 GiB, where the 1 GiB fit margin tops the 10% headroom:
+        # the fit places less than the packer's room, so a card keeps room after a
+        # whole placement. Rerank and vision share card 0, vision fitting only once
+        # rerank's charge is refunded, so the two form the swap group; the fit places
+        # the 8 GiB chat whole, 7 GiB on card 0 and 1 GiB on card 1, and the merge
+        # joins it to rerank's class.
+        plan = plan_placement(
+            [
+                ModelPlacementInput(WorkerRole.RERANK, _GB // 10),
+                ModelPlacementInput(WorkerRole.VISION, int(7.15 * _GB)),
+                self._chat(8 * _GB, engine_fits=True),
+            ],
+            [(0, 8 * _GB), (1, int(6.5 * _GB))],
+            estimate_peak=_no_split_fits,
+        )
+
+        assert plan.instances == (
+            InstancePlan(WorkerRole.RERANK, (0,)),
+            InstancePlan(WorkerRole.VISION, (0,)),
+            InstancePlan(WorkerRole.CHAT, (0, 1)),
+        )
+        assert plan.tight_roles == {}
+        assert plan.swap_classes == (_CHAT_RERANK, _VISION)
+
+    def test_a_tight_fit_chat_stays_out_of_the_rerank_class_from_a_plan(self) -> None:
+        # The same cards and swap group with a 14 GiB chat: the fit places 12.5 GiB
+        # of it, short by 1.5 GiB, so the tight placement adds the chat to the
+        # swap group's tight set and the merge leaves it its own class.
+        plan = plan_placement(
+            [
+                ModelPlacementInput(WorkerRole.RERANK, _GB // 10),
+                ModelPlacementInput(WorkerRole.VISION, int(7.15 * _GB)),
+                self._chat(14 * _GB, engine_fits=True),
+            ],
+            [(0, 8 * _GB), (1, int(6.5 * _GB))],
+            estimate_peak=_no_split_fits,
+        )
+
+        assert plan.instances[-1] == InstancePlan(WorkerRole.CHAT, (0, 1))
+        assert plan.tight_roles == {WorkerRole.CHAT: ceil(14 * _GB - 12.5 * _GB)}
+        assert plan.swap_classes == (_CHAT, _RERANK, _VISION)
 
     def test_the_same_chat_without_an_engine_fit_is_still_tight(self) -> None:
         plan = plan_placement(
