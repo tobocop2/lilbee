@@ -43,8 +43,7 @@ PATH_ORDER = [
 ]
 
 
-REAL_PICKER_ENGINES = cells.picker_engines
-REAL_SELECTABLE_ENGINES = cells.selectable_engines
+REAL_PICKER_ROWS = cells._picker_rows
 
 
 @pytest.fixture(autouse=True)
@@ -54,8 +53,7 @@ def every_engine_loads_every_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _rows_are(monkeypatch: pytest.MonkeyPatch, rows: list[str]) -> None:
-    monkeypatch.setattr(cells, "picker_engines", lambda ref: rows)
-    monkeypatch.setattr(cells, "selectable_engines", lambda ref: rows)
+    monkeypatch.setattr(cells, "_picker_rows", lambda ref: [(name, True) for name in rows])
 
 
 def _cells() -> list[Scenario]:
@@ -201,8 +199,6 @@ def test_the_down_count_follows_the_rows_the_picker_lists(monkeypatch: pytest.Mo
 def test_the_down_count_skips_a_row_the_picker_cursor_cannot_stop_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cells, "picker_engines", REAL_PICKER_ENGINES)
-    monkeypatch.setattr(cells, "selectable_engines", REAL_SELECTABLE_ENGINES)
     rows = [("llama.cpp", True), ("ik_llama.cpp", False), ("mistral.rs", True)]
     monkeypatch.setattr(cells, "_picker_rows", lambda ref: rows)
     scenario = next(s for s in _cells() if s.id == "macos-m3:mistral.rs:metal:chat")
@@ -213,7 +209,8 @@ def test_the_down_count_skips_a_row_the_picker_cursor_cannot_stop_on(
 def test_an_engine_the_picker_cursor_cannot_stop_on_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cells, "selectable_engines", lambda ref: ["llama.cpp", "mistral.rs"])
+    rows = [("llama.cpp", True), ("ik_llama.cpp", False), ("mistral.rs", True)]
+    monkeypatch.setattr(cells, "_picker_rows", lambda ref: rows)
     with pytest.raises(ScenarioError, match=r"the engine picker for .* stops on"):
         expand(_cell())
 
@@ -232,6 +229,56 @@ def test_an_engine_the_picker_does_not_list_is_refused(monkeypatch: pytest.Monke
     _rows_are(monkeypatch, ["llama.cpp", "mistral.rs"])
     with pytest.raises(ScenarioError, match=r"the engine picker for .* lists"):
         expand(_cell())
+
+
+@pytest.mark.parametrize(
+    ("listed", "selectable", "picks"),
+    [
+        (["llama.cpp", "ik_llama.cpp"], ["llama.cpp", "ik_llama.cpp"], True),
+        (["llama.cpp", "ik_llama.cpp"], ["llama.cpp"], False),
+        (["llama.cpp", "mistral.rs"], ["llama.cpp", "mistral.rs"], False),
+        (["mlx"], ["mlx"], True),
+    ],
+)
+def test_a_host_picks_the_chat_engine_of_a_cell_the_picker_lets_it_stop_on(
+    monkeypatch: pytest.MonkeyPatch, listed: list[str], selectable: list[str], picks: bool
+) -> None:
+    rows = [(name, name in selectable) for name in listed]
+    monkeypatch.setattr(cells, "_picker_rows", lambda ref: rows)
+    assert cells.host_picks_chat_engine(_cell()) is picks
+
+
+def test_the_cells_a_host_expands_leave_out_an_engine_the_picker_will_not_stop_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        cells, "_picker_rows", lambda ref: [("llama.cpp", True), ("ik_llama.cpp", False)]
+    )
+    found = list(cells.host_cells(_cells()))
+    assert found
+    assert {s.engines["chat"] for s in found} == {"llama.cpp"}
+    assert _cell() not in found
+
+
+def test_each_picker_is_read_once_per_call_and_once_per_chat_model_for_many_cells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[str] = []
+
+    def rows(ref: str) -> list[tuple[str, bool]]:
+        reads.append(ref)
+        return [("llama.cpp", True), ("ik_llama.cpp", True)]
+
+    monkeypatch.setattr(cells, "_picker_rows", rows)
+    assert cells.host_picks_chat_engine(_cell())
+    assert len(reads) == 1
+    reads.clear()
+    expand(_cell())
+    assert len(reads) == 1
+    reads.clear()
+    listed = list(cells.host_cells(_cells()))
+    assert len(reads) == len(set(reads))
+    assert len(listed) > len(reads) > 0
 
 
 def test_a_model_ref_names_the_format_of_an_engine_that_loads_no_gguf() -> None:
@@ -268,7 +315,7 @@ def test_the_picker_rows_script_prints_the_engines_the_product_lists_after_auto(
 
 
 def test_the_rows_come_from_a_fresh_interpreter_that_runs_the_script() -> None:
-    rows = cells._picker_rows("org/Repo-GGUF")
+    rows = REAL_PICKER_ROWS("org/Repo-GGUF")
     assert rows
     assert all(isinstance(name, str) and isinstance(flag, bool) for name, flag in rows)
     assert len({name for name, _ in rows}) == len(rows)
@@ -286,17 +333,9 @@ def test_the_fresh_interpreter_gets_no_coverage_variables(
     monkeypatch.setenv("COV_CORE_SOURCE", "x")
     monkeypatch.setenv("KEEP_ME", "1")
     monkeypatch.setattr(cells.subprocess, "run", run)
-    assert cells._picker_rows("org/Repo") == []
+    assert REAL_PICKER_ROWS("org/Repo") == []
     assert seen["KEEP_ME"] == "1"
     assert not [key for key in seen if key.startswith("COV_CORE")]
-
-
-def test_the_rows_are_split_into_the_listed_engines_and_the_ones_the_cursor_stops_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(cells, "_picker_rows", lambda ref: [("a", True), ("b", False)])
-    assert REAL_PICKER_ENGINES("org/Repo") == ["a", "b"]
-    assert REAL_SELECTABLE_ENGINES("org/Repo") == ["a"]
 
 
 def test_a_cell_installs_each_engine_that_does_not_ship_with_lilbee_and_pulls_each_model() -> None:
