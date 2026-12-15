@@ -7,6 +7,7 @@ chat launch and the published Config.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -478,3 +479,26 @@ def test_the_services_of_the_process_hand_the_settings_adopt_to_the_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert _one_off_provider_kwargs(monkeypatch)["adopt_chat_model"] is adopt_chat_model
+
+
+def test_a_switch_that_a_write_replaced_reports_no_failed_start(
+    engine_fleet: _Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A replaced trial has no plan of its own to wait for, so its end fails on nothing."""
+    provider, _swaps = engine_fleet
+    _install(monkeypatch, tmp_path, _WRITTEN_REF)
+    settings = _Settings(provider, monkeypatch, tmp_path)
+    _plans(monkeypatch, {_OTHER_CHAT_REF: lambda: settings.write(_WRITTEN_REF)})
+
+    with caplog.at_level(logging.WARNING, logger=prov_mod.log.name):
+        with pytest.raises(ProviderError, match=_REPLACED):
+            provider.chat(_QUESTION, model=_OTHER_CHAT_REF)
+        served = _settled(provider)
+
+    assert settings.errors == []
+    assert served == ([_WRITTEN_REF], _WRITTEN_REF)
+    warned = [r.getMessage() for r in caplog.records if r.name == prov_mod.log.name]
+    assert warned == []

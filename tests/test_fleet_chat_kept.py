@@ -26,6 +26,7 @@ from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.enums import LlmProvider
 from lilbee.providers.base import LLMProvider, ProviderError, ProviderErrorKind
 from lilbee.providers.factory import create_provider
+from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.provider import FleetProvider, _KeptChat
 from lilbee.providers.roles import WorkerRole, chat_model_kept_message
 from lilbee.providers.routing_provider import RoutingProvider
@@ -43,6 +44,7 @@ from tests.test_fleet_chat_trial import (
     _install,
     _install_too_big,
     _plans,
+    _served,
     _settled,
 )
 from tests.test_fleet_reload_plan import _CHAT_REF, _JOIN_S, _OTHER_CHAT_REF, _QUESTION
@@ -52,6 +54,8 @@ engine_fleet = trial_tests.engine_fleet
 real_planner = trial_tests.real_planner
 
 _NOTICE = "the notice of the engine"
+# How long the plan of the kept model is held while the asker could come back early.
+_KEPT_PLAN_HOLD_S = 0.3
 
 
 class _Server:
@@ -455,3 +459,49 @@ async def test_a_native_request_is_answered_by_the_kept_model_with_no_new_plan(
     assert planned.models == []
     assert served == ([_CHAT_REF], _TOO_BIG_REF)
     assert notice == warnings[0]
+
+
+def test_the_switch_ends_once_the_model_from_before_is_planned_again(
+    engine_fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The asker hears its error only after the plan that puts the kept model back."""
+    provider, _swaps = engine_fleet
+    _install_too_big(monkeypatch, tmp_path)
+    server = _Server(provider, monkeypatch, tmp_path)
+    asker_is_back = threading.Event()
+    _plans(
+        monkeypatch,
+        {
+            _OTHER_CHAT_REF: lambda: server.write(_TOO_BIG_REF),
+            _CHAT_REF: lambda: asker_is_back.wait(_KEPT_PLAN_HOLD_S),
+        },
+    )
+
+    with pytest.raises(ProviderError, match=_REPLACED):
+        provider.chat(_QUESTION, model=_OTHER_CHAT_REF)
+    served_at_the_error = _served(provider)
+    asker_is_back.set()
+
+    assert served_at_the_error == [_CHAT_REF]
+    assert _settled(provider) == ([_CHAT_REF], _TOO_BIG_REF)
+
+
+def test_the_answer_to_a_write_stops_waiting_for_a_switch_at_the_fleet_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A switch that never ends holds the answer to a write for ``_FLEET_WAIT_S`` at most."""
+    provider = FleetProvider()
+    monkeypatch.setattr(prov_mod, "_FLEET_WAIT_S", 0.05)
+    never_ends = threading.Event()
+    provider._after_write.ended = never_ends
+    answers: list[str | None] = []
+    writer = threading.Thread(
+        target=lambda: answers.append(provider.chat_write_refusal()), daemon=True
+    )
+    writer.start()
+    writer.join(_JOIN_S)
+    try:
+        assert not never_ends.is_set()
+        assert answers == [None]
+    finally:
+        never_ends.set()
