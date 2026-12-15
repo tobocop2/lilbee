@@ -1204,7 +1204,7 @@ async def test_the_picker_marks_no_engine_as_current_when_none_can_load_the_mode
                 "No installed engine loads the gguf format."
             )
             await pilot.press("e")
-            assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+            assert await wait_until(pilot, lambda: _picker_is_open(app))
         picked = app.screen.query_one(OptionList)
         labels = [str(picked.get_option_at_index(i).prompt) for i in range(picked.option_count)]
         assert not any("(now)" in label for label in labels)
