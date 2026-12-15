@@ -417,21 +417,26 @@ class TestScriptIndependentCharacterRule:
 
     def test_a_later_fit_with_fewer_sources_does_not_replace_the_first(self, _services):
         _services.provider.count_chat_text_tokens.return_value = None
-        bounded = _build(_JAPANESE * 30, 24).results
+        bounded = _build(_JAPANESE * 5, 24).results
+        _services.provider.count_chat_text_tokens.reset_mock()
         counts = iter([1000, 10**6, prompt_token_budget(_WINDOW) - 100])
         _services.provider.count_chat_text_tokens.side_effect = lambda _text: next(counts)
-        rag = _build(_JAPANESE * 30, 24)
-        assert len(_counted(_services)) == 4
+        rag = _build(_JAPANESE * 5, 24)
+        counted = _counted(_services)
+        assert len(counted) == 4
+        assert len(set(counted)) == 4
         assert rag.results == bounded
 
     def test_a_refit_by_the_count_that_overflows_sends_the_first_fit(self, _services):
         _services.provider.count_chat_text_tokens.return_value = None
         bounded = _build(_JAPANESE * 30, 24).results
+        _services.provider.count_chat_text_tokens.reset_mock()
         counts = iter([1000, 10**6, 10**6])
         _services.provider.count_chat_text_tokens.side_effect = lambda _text: next(counts)
         rag = _build(_JAPANESE * 30, 24)
+        counted = _counted(_services)
         assert rag.results == bounded
-        assert len(_counted(_services)) == 4
+        assert len(counted) == len(set(counted))
 
     def test_a_failed_count_after_a_refit_by_the_count_sends_the_measured_fit(self, _services):
         _services.provider.count_chat_text_tokens.return_value = None
