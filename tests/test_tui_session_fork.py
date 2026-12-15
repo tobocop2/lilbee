@@ -21,7 +21,7 @@ from lilbee.core.config import cfg
 from lilbee.retrieval.query.compaction import CompactionResult
 from lilbee.retrieval.reasoning import StreamToken
 from lilbee.sessions import MessageRole, SessionMessage, SessionOrigin, TitleSource
-from tests._async_wait import wait_for_turn_end
+from tests._async_wait import wait_for_turn_end, wait_until
 from tests._crafted_titles import CONTROL_TITLES, TERMINAL_CONTROL_RE
 from tests._lilbee_app_test_host import await_chat, pump_until
 from tests.conftest import make_mock_services
@@ -529,7 +529,7 @@ async def test_a_failed_turn_save_posts_its_toast_from_the_ui_thread(sessions, f
         ):
             await _submit(pilot, "Q3")
             await wait_for_turn_end(pilot, screen)
-            await pilot.pause()
+            assert await wait_until(pilot, lambda: bool(_save_failed_toasts(app)))
         assert threads
         assert set(threads) == {ui_thread}
         assert _save_failed_toasts(app)
@@ -546,7 +546,7 @@ async def test_a_failed_notes_save_posts_its_toast_from_the_ui_thread(sessions):
             _real_notify_threads(screen) as threads,
         ):
             await asyncio.to_thread(screen._save_notes, session_id, "NOTES")
-            await pilot.pause()
+            assert await wait_until(pilot, lambda: bool(_save_failed_toasts(app)))
         assert threads
         assert set(threads) == {ui_thread}
         assert _save_failed_toasts(app)

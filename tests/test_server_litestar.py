@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from typing import get_args
 from unittest import mock
 from unittest.mock import AsyncMock
 
@@ -1989,17 +1990,23 @@ class TestDocumentsRemoveRoute:
         assert resp.json()["detail"] == refused
 
 
-def _stream_routes(app: Litestar) -> list[tuple[str, str]]:
-    """The (method, openapi path) of every handler declared to return a bare ``Stream``."""
-    found = []
+INLINE_SSE_ROUTES = {("post", "/v1/chat/completions"), ("post", "/v1/messages")}
+JSON_SPEC_SSE_ROUTES = {("post", "/api/profiles/discard"), ("post", "/api/profiles/{name}/apply")}
+
+
+def _stream_routes(app: Litestar) -> dict[tuple[str, str], str]:
+    """The decorator media type of each (method, openapi path) whose handler holds a ``Stream``."""
+    found = {}
     for route in app.routes:
         # Litestar mixes HTTP, websocket and ASGI routes; only HTTP routes hold handlers
         if not isinstance(route, HTTPRoute):
             continue
         path = route.path.replace(":path}", "}").replace(":str}", "}")
         for handler in route.route_handlers:
-            if handler.parsed_fn_signature.return_type.annotation is Stream:
-                found.extend((method.lower(), path) for method in handler.http_methods)
+            annotation = handler.parsed_fn_signature.return_type.annotation
+            if annotation is Stream or Stream in get_args(annotation):
+                for method in handler.http_methods:
+                    found[(method.lower(), path)] = str(handler.media_type)
     return found
 
 
@@ -2008,15 +2015,33 @@ class TestOpenAPISchema:
         """Litestar reads the documented content type off the decorator, not off
         the returned Stream, so a missing media_type publishes these as JSON and
         no client can tell an SSE route from a body route. The routes are the ones
-        whose handler returns a Stream, so a new stream route joins the check."""
+        whose handler return annotation holds a Stream, bare or in a union with a
+        JSON response, so a new stream route joins the check. The OpenAI and
+        Anthropic chat routes set the media type on the Stream they return and
+        publish no SSE entry in the schema, so they are named and left out. The
+        profile discard and apply routes declare their 200 as JSON for the
+        non-stream arm, so only their decorator media type is checked."""
         schema = client.get("/schema/openapi.json").json()
         stream_routes = _stream_routes(client.app)
-        assert ("post", "/api/analyze") in stream_routes
-        assert ("post", "/api/wiki/generate/{slug}") in stream_routes
+        for route in [
+            ("post", "/api/analyze"),
+            ("post", "/api/wiki/generate/{slug}"),
+            ("post", "/api/wiki/build"),
+            *INLINE_SSE_ROUTES,
+            *JSON_SPEC_SSE_ROUTES,
+        ]:
+            assert route in stream_routes
+        checked = {
+            route: media_type
+            for route, media_type in stream_routes.items()
+            if route not in INLINE_SSE_ROUTES
+        }
+        assert {route for route, kind in checked.items() if kind != "text/event-stream"} == set()
         published_as_json = [
             (method, path)
-            for method, path in stream_routes
-            if "text/event-stream"
+            for method, path in checked
+            if (method, path) not in JSON_SPEC_SSE_ROUTES
+            and "text/event-stream"
             not in {
                 media_type
                 for response in schema["paths"][path][method]["responses"].values()

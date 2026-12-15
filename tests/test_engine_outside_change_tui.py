@@ -525,3 +525,23 @@ async def test_a_plain_check_before_a_publishing_check_ends_keeps_the_publish(
         assert await wait_until(pilot, lambda: watch.keys.count(CHOICES_KEY) >= 1)
         assert app.engines_stamp == before
         assert watch.keys.count(CHOICES_KEY) == 1
+
+
+async def test_a_cancelled_check_ending_before_a_publishing_check_keeps_the_publish(
+    world: Path,
+) -> None:
+    app = _App()
+    async with app.run_test(size=(140, 40)) as pilot:
+        assert await wait_until(pilot, lambda: app.engines_stamp is not None)
+        before = app.engines_stamp
+        assert before is not None
+        watch = Watch(app)
+
+        class Cancelled:
+            is_cancelled = True
+
+        publish_engines_changed(app)
+        app._take_engines_stamp(Cancelled(), before)  # type: ignore[arg-type]
+        assert watch.keys == []
+        assert await wait_until(pilot, lambda: watch.keys.count(CHOICES_KEY) >= 1)
+        assert watch.keys.count(CHOICES_KEY) == 1
