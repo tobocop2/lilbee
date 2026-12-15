@@ -93,8 +93,3 @@ def group(
 
     results.sort(key=lambda r: r.best_relevance, reverse=True)
     return results
-
-
-def to_dicts(results: list[DocumentResult]) -> list[dict[str, object]]:
-    """Serialize DocumentResults to JSON-safe dicts."""
-    return [r.model_dump() for r in results]

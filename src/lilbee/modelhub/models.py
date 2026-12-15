@@ -125,13 +125,6 @@ def pick_default_model(ram_gb: float, *, hf_client: "HfClient") -> ModelInfo:
     return max(eligible, key=lambda m: m.size_gb)
 
 
-def _model_download_size_gb(model: str, *, hf_client: "HfClient") -> float:
-    """Estimated download size in GiB for an HF model ref."""
-    catalog_sizes = {m.ref: m.size_gb for m in _get_model_catalog(hf_client=hf_client)}
-    fallback = 5.0  # reasonable default for unknown models
-    return catalog_sizes.get(model, fallback)
-
-
 def display_model_picker(
     ram_gb: float,
     free_disk_gb: float,

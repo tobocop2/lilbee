@@ -1,4 +1,4 @@
-"""Loader-mode constants and dynamic-context / GPU-memory helpers for llama-server."""
+"""Dynamic-context / GPU-memory helpers for llama-server."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import logging
 import platform
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import StrEnum
 
 from lilbee.core.config import active_config
 from lilbee.providers.fleet.gpu_backends.nvidia import CardTotal, card_totals
@@ -14,15 +13,6 @@ from lilbee.providers.fleet.gpu_env import CUDA_VISIBLE_VAR, cuda_visible_cards,
 from lilbee.providers.server_registry import loopback_reserve_bytes
 
 log = logging.getLogger(__name__)
-
-
-class LoaderMode(StrEnum):
-    """Which task to configure llama.cpp for at load time."""
-
-    CHAT = "chat"
-    EMBED = "embed"
-    RERANK = "rerank"
-
 
 # Fallback KV cache estimate when GGUF metadata can't be read.
 # 2048 bytes/token undershoots real KV size for modern models (Gemma3-4B is

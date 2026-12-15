@@ -352,13 +352,6 @@ async def run_profile() -> ProfileReport:  # noqa: C901, PLR0915 -- linear scree
     return report
 
 
-async def _switch_and_settle(app, pilot, expected_type, view_name) -> None:
-    app.switch_view(view_name)
-    await pilot.pause()
-    for _ in range(10):
-        await pilot.pause(0.05)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--json", action="store_true", help="emit JSON instead of text")
