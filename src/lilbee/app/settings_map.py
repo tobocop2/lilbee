@@ -1349,7 +1349,7 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         int,
         nullable=False,
         group=SettingGroup.OCR_TUNING,
-        help_text="Vision OCR servers in parallel (0 = auto, one per GPU; positive pins the count)",
+        help_text="Vision OCR servers in parallel (0 = auto, one per GPU; capped at one per GPU)",
         advanced=True,
     ),
     "candidate_multiplier": SettingDef(

@@ -192,7 +192,7 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 | `vision_load_budget_s` | `LILBEE_VISION_LOAD_BUDGET_S` | `float` | `300.0` | yes | yes | yes | `lilbee settings set` | yes | Wall-clock seconds reserved for the vision worker to load the model. Total PDF-OCR budget = load_budget + ocr_timeout * pages. With ocr_timeout 0, a page waits this long for a reload to bring the vision model back (0 = no wait). |
 | `vision_ocr_concurrency` | `LILBEE_VISION_OCR_CONCURRENCY` | `int` | `4` | yes | yes | yes | `lilbee settings set` | yes | Pages OCR'd concurrently per vision server; each slot adds KV cache memory. |
 | `vision_ocr_max_tokens` | `LILBEE_VISION_OCR_MAX_TOKENS` | `int` | `4096` | yes | yes | yes | `lilbee settings set` | yes | Hard cap on tokens generated per OCR page (bounds runaway repetition loops); raising it lengthens page generation, so give ocr_timeout headroom. |
-| `vision_replicas` | `LILBEE_VISION_REPLICAS` | `int` | `0` | yes | yes | yes | `lilbee settings set` | yes | Vision OCR servers in parallel (0 = auto, one per GPU; positive pins the count). |
+| `vision_replicas` | `LILBEE_VISION_REPLICAS` | `int` | `0` | yes | yes | yes | `lilbee settings set` | yes | Vision OCR servers in parallel (0 = auto, one per GPU; capped at one per GPU). |
 
 ## Wiki
 

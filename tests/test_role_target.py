@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -148,6 +149,45 @@ class TestSpecTargetClosedSet:
         with pytest.raises(PlacementError) as caught:
             PlacementSpec.from_json(f'{{"embed": {entry}}}')
         assert str(caught.value) == message
+
+
+class TestVisionReplicasAgainstDevices:
+    @pytest.mark.parametrize("devices", ["[0]", "[0, 1]"], ids=["one-card", "two-cards"])
+    def test_vision_replicas_above_one_are_refused_by_value(self, devices: str) -> None:
+        raw = '{"vision": {"devices": ' + devices + ', "replicas": 2}}'
+        cards = re.escape(devices)
+        with pytest.raises(
+            PlacementError,
+            match=rf"vision: replicas 2 would put 2 servers on card\(s\) {cards}; it runs one",
+        ):
+            PlacementSpec.from_json(raw)
+
+    def test_vision_one_replica_named_outright_is_accepted(self) -> None:
+        spec = PlacementSpec.from_json('{"vision": {"devices": [0], "replicas": 1}}')
+        assert spec.roles[WorkerRole.VISION].replicas == 1
+
+    def test_vision_zero_replicas_are_refused_naming_the_role(self) -> None:
+        with pytest.raises(PlacementError, match=r"^vision: replicas must be >= 1$"):
+            PlacementSpec.from_json('{"vision": {"devices": [0], "replicas": 0}}')
+
+    def test_a_gpu_entry_keeps_its_devices_replicas_and_target(self) -> None:
+        spec = PlacementSpec.from_json(
+            '{"chat": {"devices": [0, 1], "replicas": 2, "target": "gpu"}}'
+        )
+        placed = spec.roles[WorkerRole.CHAT]
+        assert (placed.devices, placed.replicas, placed.target) == ((0, 1), 2, RoleTarget.GPU)
+
+    def test_vision_one_replica_on_two_cards_is_accepted(self) -> None:
+        spec = PlacementSpec.from_json('{"vision": {"devices": [0, 1]}}')
+        assert spec.roles[WorkerRole.VISION].replicas == 1
+
+    def test_embed_replicas_above_its_devices_are_accepted(self) -> None:
+        spec = PlacementSpec.from_json('{"embed": {"devices": [0], "replicas": 2}}')
+        assert spec.roles[WorkerRole.EMBED].replicas == 2
+
+    def test_vision_replicas_on_a_cpu_target_are_accepted(self) -> None:
+        spec = PlacementSpec.from_json('{"vision": {"target": "cpu", "replicas": 2}}')
+        assert spec.roles[WorkerRole.VISION].replicas == 2
 
 
 class TestSpecOldFormSamePlan:

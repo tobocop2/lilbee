@@ -751,6 +751,26 @@ class TestOcrModeConfig:
             Config(ocr="some")
 
 
+class TestPlacementFromConfigToml:
+    """A saved placement the parser now refuses loads as auto and says why."""
+
+    def test_a_saved_vision_placement_with_stacked_replicas_loads_as_auto_with_a_warning(
+        self, tmp_path, caplog
+    ):
+        (tmp_path / "config.toml").write_text(
+            'placement = \'{"vision": {"devices": [0], "replicas": 2}}\'\n', encoding="utf-8"
+        )
+        with (
+            mock.patch.dict(os.environ, clean_env(tmp_path), clear=True),
+            caplog.at_level("WARNING"),
+        ):
+            loaded = Config()
+        assert loaded.placement is None
+        assert "placement" in caplog.text
+        assert "vision: replicas 2 would put 2 servers on card(s) [0]" in caplog.text
+        assert "placement uses its default" in caplog.text
+
+
 class TestOcrFromConfigToml:
     """A config.toml sets ocr through the ocr key alone."""
 

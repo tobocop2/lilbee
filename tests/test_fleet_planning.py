@@ -650,6 +650,14 @@ def test_replica_count_reads_per_role_knobs(monkeypatch) -> None:
     assert planning_mod._replica_count(WorkerRole.RERANK, device_count=4) == 1  # rerank never
 
 
+def test_vision_replica_knob_is_capped_at_the_device_count(monkeypatch) -> None:
+    monkeypatch.setattr(cfg, "vision_replicas", 4)
+    monkeypatch.setattr(cfg, "embed_replicas", 4)
+    assert planning_mod._replica_count(WorkerRole.VISION, device_count=2) == 2
+    assert planning_mod._replica_count(WorkerRole.VISION, device_count=1) == 1
+    assert planning_mod._replica_count(WorkerRole.EMBED, device_count=2) == 4
+
+
 def test_replica_count_auto_uses_device_count(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "embed_replicas", 0)  # 0 = auto = one per GPU
     monkeypatch.setattr(cfg, "vision_replicas", 0)

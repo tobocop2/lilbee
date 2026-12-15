@@ -17,13 +17,14 @@ from lilbee.core.config.enums import SettingSource
 from lilbee.core.config.resolve import ROOT_DERIVED_FIELDS, read_layers, resolve
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.placement import InstancePlan
-from lilbee.providers.fleet.placement_spec import PlacementSpec, RolePlacement
+from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec, RolePlacement
 from lilbee.providers.fleet.planning import ResolvedPlacement
 from lilbee.providers.roles import WorkerRole
 
 GIB = 1024**3
 PINNED = PlacementSpec({WorkerRole.CHAT: RolePlacement(devices=(0,))})
 SAVED = PlacementSpec({WorkerRole.CHAT: RolePlacement(devices=(1,))})
+STACKED_VISION = PlacementSpec({WorkerRole.VISION: RolePlacement(devices=(0,), replicas=2)})
 
 
 def _overlay_a_project() -> None:
@@ -94,6 +95,16 @@ class TestPlacementWriter:
         assert cfg.placement == SAVED.to_json()
         assert view.spec_json == SAVED.to_json()
         assert _diverged() == {}
+
+    def test_set_refuses_a_stacked_vision_spec_and_writes_nothing(self, no_fleet):
+        with pytest.raises(PlacementError, match=r"vision: replicas 2 would put 2 servers"):
+            app_placement.set_placement(STACKED_VISION)
+        assert "placement" not in settings.load(cfg.data_root)
+        assert cfg.placement is None
+
+    def test_preview_refuses_a_stacked_vision_spec(self, no_fleet):
+        with pytest.raises(PlacementError, match=r"vision: replicas 2 would put 2 servers"):
+            app_placement.preview_placement(STACKED_VISION)
 
     def test_clear_without_pin_returns_to_auto(self, no_fleet):
         app_placement.set_placement(SAVED)

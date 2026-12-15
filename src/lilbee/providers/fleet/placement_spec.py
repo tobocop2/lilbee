@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from lilbee.providers.roles import RoleTarget, WorkerRole
+from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, WorkerRole
 
 _KEY_DEVICES = "devices"
 _KEY_TENSOR_SPLIT = "tensor_split"
@@ -160,12 +160,21 @@ def _role_placement(role: WorkerRole, entry: object) -> RolePlacement:
             raise PlacementError(
                 f"{role.value}: tensor_split weights must be > 0, got {list(tensor_split)}"
             )
+    replicas = _replica_count(role, entry)
+    _refuse_stacked_servers(role, replicas, devices)
     return RolePlacement(
-        devices=devices,
-        tensor_split=tensor_split,
-        replicas=_replica_count(role, entry),
-        target=target,
+        devices=devices, tensor_split=tensor_split, replicas=replicas, target=target
     )
+
+
+def _refuse_stacked_servers(role: WorkerRole, replicas: int, devices: tuple[int, ...]) -> None:
+    """Refuse *replicas* above one for a one-server-per-card role: each would share its cards."""
+    if ROLE_REGISTRY[role].one_server_per_card and replicas > 1:
+        raise PlacementError(
+            f"{role.value}: replicas {replicas} would put {replicas} servers on card(s) "
+            f"{list(devices)}; it runs one server per card. Use replicas 1, or leave "
+            f"{role.value}_replicas to the automatic plan."
+        )
 
 
 def _role_target(role: WorkerRole, value: object) -> RoleTarget:

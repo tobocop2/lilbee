@@ -86,7 +86,10 @@ for it are unloaded automatically. This frees their VRAM so chat and search
 capacity is restored without a restart.
 
 If you set `embed_replicas` or `vision_replicas` explicitly in your config, that
-count is used during ingest and reclaimed the same way afterward. The default
+count is used during ingest and reclaimed the same way afterward, except that
+`vision_replicas` stops at one server per GPU. A saved `placement` that gives vision
+`replicas` above 1 is refused at load with a warning, and placement falls back to
+auto until the entry is corrected. The default
 (`0`) picks one replica per GPU, capped by whatever VRAM remains after the
 persistent query servers (chat, embed-0, rerank, vision-0) are placed.
 
