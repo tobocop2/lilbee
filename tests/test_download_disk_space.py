@@ -8,6 +8,7 @@ error that named neither the disk nor the file.
 
 from __future__ import annotations
 
+import os
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -211,10 +212,20 @@ def test_a_partial_that_will_not_delete_is_reported(
     partial = blobs / "abc123.4f2a91cc.incomplete"
     partial.write_bytes(b"x" * 16)
 
+    real_unlink = Path.unlink
+
     def _refuse(self: Path, missing_ok: bool = False) -> None:
+        # Only the partial's delete fails; every other delete happens for
+        # real, including the lock's probe file removed on the way in.
+        if self != partial:
+            real_unlink(self, missing_ok=missing_ok)
+            return
         raise PermissionError("the file is open in another process")
 
     monkeypatch.setattr(Path, "unlink", _refuse)
+    # Without O_TMPFILE, as on macOS, the lock's flock check deletes a
+    # named probe file on the way in, and that delete must stay clean.
+    monkeypatch.setattr(os, "O_TMPFILE", 0, raising=False)
 
     with caplog.at_level(logging.WARNING):
         dl.discard_partial_blobs(tmp_path, "acme/big-GGUF", ["abc123"])
