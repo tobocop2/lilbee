@@ -16,6 +16,11 @@ _TOOL_ROLE = "tool"
 # server adds around each message. Owned by base; retrieval budgets the same number.
 
 
+def _json_tokens(value: Any) -> int:
+    """Tokens of *value* as JSON, non-ASCII kept as characters so each costs its UTF-8 bytes."""
+    return estimate_tokens(json.dumps(value, ensure_ascii=False))
+
+
 def _is_image_part(part: Any) -> bool:
     return isinstance(part, dict) and part.get("type") == "image_url"
 
@@ -26,10 +31,9 @@ def _list_content_tokens(content: list[Any]) -> int:
     A list with no image is counted as one JSON text, as it was before images.
     """
     if not any(_is_image_part(part) for part in content):
-        return estimate_tokens(json.dumps(content))
+        return _json_tokens(content)
     return sum(
-        IMAGE_TOKEN_ESTIMATE if _is_image_part(part) else estimate_tokens(json.dumps(part))
-        for part in content
+        IMAGE_TOKEN_ESTIMATE if _is_image_part(part) else _json_tokens(part) for part in content
     )
 
 
@@ -43,7 +47,7 @@ def _message_tokens(message: dict[str, Any]) -> int:
         total += _list_content_tokens(content)
     tool_calls = message.get("tool_calls")
     if tool_calls:
-        total += estimate_tokens(json.dumps(tool_calls))
+        total += _json_tokens(tool_calls)
     return total
 
 
@@ -51,7 +55,7 @@ def _tools_tokens(tools: list[dict[str, Any]] | None) -> int:
     """Estimated tokens the tool schemas contribute to the rendered prompt."""
     if not tools:
         return 0
-    return estimate_tokens(json.dumps(tools))
+    return _json_tokens(tools)
 
 
 def _is_system(message: dict[str, Any]) -> bool:

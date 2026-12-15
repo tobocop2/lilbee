@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE
 from lilbee.providers.fleet.windowing import (
@@ -45,6 +47,32 @@ def test_message_tokens_handles_non_string_content() -> None:
     # vision multipart content (a list) is counted via its JSON, not skipped
     tokens = _message_tokens({"role": "user", "content": [{"type": "text", "text": "hello"}]})
     assert tokens > 0
+
+
+_JAPANESE = "東京" * 30
+_JAPANESE_BYTES = 180
+_TEXT_PART = {"type": "text", "text": _JAPANESE}
+_IMAGE_PART = {"type": "image_url", "image_url": {"url": "data:"}}
+_JAPANESE_CALL = {"type": "function", "function": {"name": "f", "arguments": _JAPANESE}}
+
+
+@pytest.mark.parametrize(
+    ("message", "fixed"),
+    [
+        ({"role": "user", "content": [_TEXT_PART]}, 0),
+        ({"role": "user", "content": [_TEXT_PART, _IMAGE_PART]}, IMAGE_TOKEN_ESTIMATE),
+        ({"role": "assistant", "content": "", "tool_calls": [_JAPANESE_CALL]}, 0),
+    ],
+    ids=["text parts", "text beside an image", "tool call"],
+)
+def test_japanese_json_costs_at_least_its_utf8_bytes(message, fixed) -> None:
+    text_tokens = _message_tokens(message) - CHAT_MESSAGE_OVERHEAD_TOKENS - fixed
+    assert text_tokens >= _JAPANESE_BYTES
+
+
+def test_a_japanese_tool_schema_costs_at_least_its_utf8_bytes() -> None:
+    tools = [{"type": "function", "function": {"name": "f", "description": _JAPANESE}}]
+    assert _tools_tokens(tools) >= _JAPANESE_BYTES
 
 
 def test_tools_tokens_zero_when_absent() -> None:
