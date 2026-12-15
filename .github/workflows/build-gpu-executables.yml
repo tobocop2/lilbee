@@ -188,7 +188,7 @@ jobs:
         run: echo "NUITKA_CACHE_DIR=${GITHUB_WORKSPACE}/nuitka-cache" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: uv sync --extra release && uv pip install 'nuitka[onefile]==4.3.1' pip
+        run: uv sync --extra release --no-dev && uv pip install 'nuitka[onefile]==4.3.1' pip
 
       - name: Verify extras installed in build venv
         shell: bash
@@ -283,6 +283,7 @@ jobs:
           BACKEND: ${{ matrix.backend }}
         run: |
           set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then uv pip install --require-hashes -r tools/wheel-build/windows-bundle-tools.constraints; fi
           # Nuitka names the standalone tree after the entry module (__main__.dist);
           # find it by shape rather than by that name.
           bin_dir=$(bash tools/qa/find_engine_bin.sh dist)

@@ -103,6 +103,53 @@ def test_every_nuitka_install_site_is_counted() -> None:
     assert sites == 5
 
 
+def _release_syncs() -> list[str]:
+    """Every `uv sync` command with the release extra, in any workflow or action file."""
+    files = [*_WORKFLOWS.glob("*.y*ml"), *_ACTIONS.rglob("*.y*ml")]
+    syncs: list[str] = []
+    for path in files:
+        text = path.read_text(encoding="utf-8").replace("\\\n", " ")
+        for command in re.findall(r"uv sync\b[^&|;\n]*", text):
+            if re.search(r"(?:--extra[ =]|-E ?)release\b", command):
+                syncs.append(f"{path.name}: {command.strip()}")
+    return syncs
+
+
+def test_every_release_environment_sync_leaves_out_the_dev_group() -> None:
+    syncs = _release_syncs()
+
+    assert len(syncs) >= 3
+    assert all(re.search(r"\s--no-dev\b", sync) for sync in syncs), syncs
+
+
+_WINDOWS_PREDICATE = re.compile(r'^if \[ "\$\{RUNNER_OS\}" = "Windows" \]; then (?P<body>.+); fi$')
+_PEFILE_INSTALL = (
+    "uv pip install --require-hashes -r tools/wheel-build/windows-bundle-tools.constraints"
+)
+
+
+def _command_lines(run: str) -> list[str]:
+    stripped = (re.sub(r"(^|\s)#.*$", "", line).strip() for line in run.splitlines())
+    return [line for line in stripped if line]
+
+
+@pytest.mark.parametrize("name", ["release.yml", "build-gpu-executables.yml"])
+def test_the_windows_bundle_check_installs_pefile_before_it_runs(name: str) -> None:
+    steps = [s for job in _load(_WORKFLOWS / name)["jobs"].values() for s in job.get("steps", [])]
+    checks = [s["run"] for s in steps if "assert_engine_bundle.py" in s.get("run", "")]
+
+    assert checks
+    for run in checks:
+        lines = _command_lines(run)
+        installs = [line for line in lines if "pefile" in line or "windows-bundle-tools" in line]
+        assert len(installs) == 1, installs
+        guard = _WINDOWS_PREDICATE.match(installs[0])
+        assert guard is not None, installs[0]
+        assert guard["body"] == _PEFILE_INSTALL
+        check = next(i for i, line in enumerate(lines) if "assert_engine_bundle.py" in line)
+        assert lines.index(installs[0]) < check
+
+
 def _load(path: Path) -> dict[str, Any]:
     loaded: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
     return loaded
