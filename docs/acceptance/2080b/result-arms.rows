@@ -1,0 +1,36 @@
+LILBEE /home/jobs/l-des-2080b/base/src/lilbee/__init__.py arm=bound-evicts budget=2944
+SUMMARY arm=bound-evicts rows=586 red=106 err=0 red_keep=0 open=84 domains=kitchen,orbit
+ARM-VERDICT bound-evicts rule=R2 expected_red=['H-plain-llama-kitchen-ja', 'H-tools-llama-orbit-zh', 'S-share-llama-kitchen-ja'] RED-AS-EXPECTED
+LILBEE /home/jobs/l-des-2080b/base/src/lilbee/__init__.py arm=count-first budget=2944
+SUMMARY arm=count-first rows=586 red=44 err=0 red_keep=0 open=84 domains=kitchen,orbit
+ARM-VERDICT count-first rule=R1 expected_red=['F-plain-llama-kitchen-en-ascii', 'F-plain-missing-kitchen-en-ascii'] RED-AS-EXPECTED
+LILBEE /home/jobs/l-des-2080b/base/src/lilbee/__init__.py arm=latin-grows budget=2944
+SUMMARY arm=latin-grows rows=586 red=49 err=0 red_keep=19 open=84 domains=kitchen,orbit
+ARM-VERDICT latin-grows rule=R4 expected_red=['H-plain-llama-kitchen-en', 'S-share-llama-orbit-en'] RED-AS-EXPECTED
+LILBEE /home/jobs/l-des-2080b/base/src/lilbee/__init__.py arm=no-count-chars budget=2944
+SUMMARY arm=no-count-chars rows=586 red=252 err=0 red_keep=6 open=84 domains=kitchen,orbit
+ARM-VERDICT no-count-chars rule=R3 expected_red=['H-plain-mlx-kitchen-ja', 'H-stream-ovms-orbit-zh'] RED-AS-EXPECTED
+LILBEE /home/jobs/l-des-2080b/base/src/lilbee/__init__.py arm=ref budget=2944
+SUMMARY arm=ref rows=586 red=12 err=0 red_keep=0 open=84 domains=kitchen,orbit
+ARM-VERDICT ref RED 12
+LILBEE /home/jobs/l-des-2080b/base/src/lilbee/__init__.py arm=refuse-by-bound budget=2944
+SUMMARY arm=refuse-by-bound rows=586 red=126 err=0 red_keep=6 open=84 domains=kitchen,orbit
+ARM-VERDICT refuse-by-bound rule=R1 expected_red=['F-plain-llama-kitchen-ja-fits', 'F-tools-openvino-orbit-zh-fits'] RED-AS-EXPECTED
+LILBEE /home/jobs/l-des-2080b/head/src/lilbee/__init__.py arm=bound-evicts budget=2944
+SUMMARY arm=bound-evicts rows=586 red=92 err=0 red_keep=0 open=84 domains=kitchen,orbit
+ARM-VERDICT bound-evicts rule=R2 expected_red=['H-plain-llama-kitchen-ja', 'H-tools-llama-orbit-zh', 'S-share-llama-kitchen-ja'] RED-AS-EXPECTED
+LILBEE /home/jobs/l-des-2080b/head/src/lilbee/__init__.py arm=count-first budget=2944
+SUMMARY arm=count-first rows=586 red=32 err=0 red_keep=0 open=84 domains=kitchen,orbit
+ARM-VERDICT count-first rule=R1 expected_red=['F-plain-llama-kitchen-en-ascii', 'F-plain-missing-kitchen-en-ascii'] RED-AS-EXPECTED
+LILBEE /home/jobs/l-des-2080b/head/src/lilbee/__init__.py arm=latin-grows budget=2944
+SUMMARY arm=latin-grows rows=586 red=37 err=0 red_keep=19 open=84 domains=kitchen,orbit
+ARM-VERDICT latin-grows rule=R4 expected_red=['H-plain-llama-kitchen-en', 'S-share-llama-orbit-en'] RED-AS-EXPECTED
+LILBEE /home/jobs/l-des-2080b/head/src/lilbee/__init__.py arm=no-count-chars budget=2944
+SUMMARY arm=no-count-chars rows=586 red=240 err=0 red_keep=6 open=84 domains=kitchen,orbit
+ARM-VERDICT no-count-chars rule=R3 expected_red=['H-plain-mlx-kitchen-ja', 'H-stream-ovms-orbit-zh'] RED-AS-EXPECTED
+LILBEE /home/jobs/l-des-2080b/head/src/lilbee/__init__.py arm=ref budget=2944
+SUMMARY arm=ref rows=586 red=0 err=0 red_keep=0 open=84 domains=kitchen,orbit
+ARM-VERDICT ref ALL-GREEN
+LILBEE /home/jobs/l-des-2080b/head/src/lilbee/__init__.py arm=refuse-by-bound budget=2944
+SUMMARY arm=refuse-by-bound rows=586 red=114 err=0 red_keep=6 open=84 domains=kitchen,orbit
+ARM-VERDICT refuse-by-bound rule=R1 expected_red=['F-plain-llama-kitchen-ja-fits', 'F-tools-openvino-orbit-zh-fits'] RED-AS-EXPECTED
