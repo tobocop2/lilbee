@@ -16,6 +16,14 @@ _TOC = (
     "Table of Contents\nIntroduction ........ 1\nHydraulic Systems ........ 4\n"
     "Gaskets and Seals ........ 9\nElectrical ........ 14\nAppendix ........ 22"
 )
+_TOC_CONTINUED = (
+    "Table of Contents (continued)\nOperation ........ 23\nTroubleshooting ........ 31\n"
+    "Specifications ........ 40\nGlossary ........ 47\nIndex ........ 52"
+)
+_TOC_LAST = (
+    "Table of Contents (last page)\nWarranty ........ 53\nService Centres ........ 58\n"
+    "Spare Parts ........ 61\nWiring Diagrams ........ 67\nNotes ........ 72"
+)
 _BODY_1 = "Replace the hydraulic valve seal every 400 hours. Inspect the cover before refitting it."
 _BODY_2 = "Torque the actuator bolts evenly. Record the reading in the log after each service."
 _SOUP = "Simmer the onions in butter until soft, then add stock and cook slowly for an hour."
@@ -98,6 +106,21 @@ def test_title_arm_keeps_the_first_chunk_of_a_document_with_no_prose_chunk(
     assert _title_arm(store) == [("toc.pdf", 0)]
 
 
+def test_title_arm_keeps_chunk_zero_of_a_multi_chunk_document_with_no_prose_chunk(
+    tmp_path: Path,
+) -> None:
+    store = _store(
+        tmp_path,
+        {
+            "toc.pdf": ("Maintenance Manual", [_TOC, _TOC_CONTINUED, _TOC_LAST]),
+            "cooking.md": ("Cooking Notes", [_SOUP]),
+        },
+        filter_structural_chunks=True,
+    )
+
+    assert _title_arm(store) == [("toc.pdf", 0)]
+
+
 def test_search_drops_a_title_matched_table_of_contents(tmp_path: Path) -> None:
     store = _store(tmp_path, _MANUAL, filter_structural_chunks=True)
     config = store._config.model_copy(
@@ -159,8 +182,8 @@ def test_representative_is_the_lowest_index_chunk_whatever_the_row_order() -> No
     assert {source: row.chunk_index for source, row in kept.items()} == {"a.pdf": 0, "b.pdf": 1}
 
 
-def test_representative_falls_back_to_chunk_zero_when_prose_is_outside_the_window() -> None:
-    # The first prose chunk of long.pdf is chunk 40, past the fetched window, so it is not a row.
+def test_representative_falls_back_to_chunk_zero_when_a_source_has_no_prose_row() -> None:
+    # long.pdf has only structural rows, so its lowest index stands in; short.pdf has a prose row.
     long_document = [_chunk("long.pdf", index, _TOC) for index in (2, 0, 3, 1)]
     rows = [*long_document, _chunk("short.pdf", 1, _TOC), _chunk("short.pdf", 5, _BODY_1)]
 
