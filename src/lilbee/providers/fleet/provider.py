@@ -3625,7 +3625,7 @@ class FleetProvider:
         except ProviderError as exc:
             return None if exc.kind is ProviderErrorKind.STARTING else str(exc)
         with self._lock:
-            loaded = any(client.healthy for client in self._clients.get(WorkerRole.CHAT, ()))
+            loaded = self._chat_answers()
         return None if loaded else self._chat_load_failure()
 
     def _await_chat_load(self, work: DaemonCall[None] | None) -> None:
@@ -3646,13 +3646,17 @@ class FleetProvider:
         except Exception as exc:
             log.warning("The chat model did not start after a switch ended: %s", exc)
 
+    def _chat_answers(self) -> bool:
+        """Whether a chat client is healthy. Caller holds ``_lock``."""
+        return any(client.healthy for client in self._clients.get(WorkerRole.CHAT, ()))
+
     def _loaded_chat_model(self) -> str | None:
         """The model that every chat launch runs while a chat client answers, else None.
 
         Caller holds ``_lock``.
         """
         models = {launch.model for launch in self._role_launches(WorkerRole.CHAT)}
-        answers = any(client.healthy for client in self._clients.get(WorkerRole.CHAT, ()))
+        answers = self._chat_answers()
         return min(models) if answers and len(models) == 1 else None
 
     def _chat_model_in_place(self) -> str | None:
@@ -3696,7 +3700,7 @@ class FleetProvider:
         self._await_chat_load(work)
         with self._lock:
             served = bool(self._role_launches(WorkerRole.CHAT)) and self._chat_serves(trial.model)
-            loaded = any(client.healthy for client in self._clients.get(WorkerRole.CHAT, ()))
+            loaded = self._chat_answers()
         if not served:
             raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
         if not loaded:
