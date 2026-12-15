@@ -195,7 +195,6 @@ class SseEventQueue(asyncio.Queue[str | None]):
         super().__init__()
         self._max_events = max_events
         self._put_droppable = False
-        self.dropped_events = 0
         # Set once the queue is full of undroppable events, i.e. the consumer
         # has stopped reading. See put_nowait.
         self.stalled = False
@@ -217,7 +216,6 @@ class SseEventQueue(asyncio.Queue[str | None]):
         for index, event in enumerate(self._queue):
             if event.droppable:
                 del self._queue[index]
-                self.dropped_events += 1
                 return True
         return False
 
@@ -237,7 +235,6 @@ class SseEventQueue(asyncio.Queue[str | None]):
             self.put_nowait(payload)
             return
         if self.qsize() >= self._max_events and not self._evict_oldest_droppable():
-            self.dropped_events += 1
             return
         self._put_droppable = True
         try:

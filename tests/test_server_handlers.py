@@ -3004,7 +3004,6 @@ class TestSseEventQueue:
         for i in range(1000):
             queue.put_event_nowait(self._progress_payload(i), EventType.FILE_DONE)
         assert queue.qsize() == 10
-        assert queue.dropped_events == 990
 
     async def test_plan_progress_sheds_under_pressure(self):
         from lilbee.runtime.progress import EventType
@@ -3014,7 +3013,6 @@ class TestSseEventQueue:
         for i in range(100):
             queue.put_event_nowait(self._progress_payload(i), EventType.PLAN_PROGRESS)
         assert queue.qsize() == 5
-        assert queue.dropped_events == 95
 
     async def test_oldest_progress_dropped_first(self):
         from lilbee.runtime.progress import EventType
@@ -3067,7 +3065,6 @@ class TestSseEventQueue:
         for i in range(100):
             queue.put_event_nowait(self._download_progress_payload(i), SseEvent.PROGRESS)
         assert queue.qsize() == 5
-        assert queue.dropped_events == 95
 
     async def test_download_done_and_error_always_delivered_when_full(self):
         from lilbee.runtime.progress import SseEvent
@@ -3116,7 +3113,6 @@ class TestSseEventQueue:
         for i in range(10):
             queue.put_event_nowait(f'event: analyze\ndata: {{"done": {i}}}\n\n', EventType.ANALYZE)
         assert queue.qsize() == 2
-        assert queue.dropped_events == 8
 
     async def test_concept_progress_sheds_under_backpressure(self):
         from lilbee.runtime.progress import EventType
@@ -3128,7 +3124,6 @@ class TestSseEventQueue:
                 f'event: concept_progress\ndata: {{"done": {i}}}\n\n', EventType.CONCEPT_PROGRESS
             )
         assert queue.qsize() == 2
-        assert queue.dropped_events == 8
 
     @pytest.mark.parametrize(
         "event_type",
@@ -7785,7 +7780,6 @@ class TestSseQueueEviction:
         queue.put_nowait("token-2")
 
         assert queue.qsize() == 3
-        assert queue.dropped_events == 1
         # The shed one is the oldest progress, not the token at the head.
         drained = [queue.get_nowait() for _ in range(queue.qsize())]
         assert drained == ["token-1", "progress-2", "token-2"]
@@ -7802,7 +7796,6 @@ class TestSseQueueEviction:
         queue.put_event_nowait("progress-1", EventType.EMBED)
 
         assert queue.qsize() == 2
-        assert queue.dropped_events == 1
         drained = [queue.get_nowait() for _ in range(queue.qsize())]
         assert drained == ["token-1", "token-2"]
 
@@ -7815,7 +7808,6 @@ class TestSseQueueEviction:
 
         drained = [queue.get_nowait() for _ in range(queue.qsize())]
         assert drained == ["token-1", "token-2", "done"]
-        assert queue.dropped_events == 0
 
 
 def _data_root_tree() -> list[str]:
