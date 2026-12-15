@@ -2073,11 +2073,21 @@ class TestBuildFrontmatter:
         from lilbee.wiki.page import build_frontmatter
 
         monkeypatch.setattr(cfg, "wiki_entity_mode", WikiEntityMode.LLM_TAGGED)
+        monkeypatch.setattr(cfg, "chat_model", "")
         chunks = [_make_chunk("body", source="doc.md", chunk_index=0)]
         fm = build_frontmatter(cfg, ["doc.md"], 0.85, chunks=chunks)
-        # LLM_TAGGED isn't implemented; it falls back to ner_entities at run time.
         assert "extraction_method: ner_entities" in fm
         assert "llm_tagged" not in fm
+
+    def test_provenance_records_llm_tagged_when_a_chat_model_is_set(self, monkeypatch):
+        from lilbee.core.config.enums import WikiEntityMode
+        from lilbee.wiki.page import build_frontmatter
+
+        monkeypatch.setattr(cfg, "wiki_entity_mode", WikiEntityMode.LLM_TAGGED)
+        monkeypatch.setattr(cfg, "chat_model", "test/Test-Model-GGUF/test-Q4_K_M.gguf")
+        chunks = [_make_chunk("body", source="doc.md", chunk_index=0)]
+        fm = build_frontmatter(cfg, ["doc.md"], 0.85, chunks=chunks)
+        assert "extraction_method: llm_tagged" in fm
 
     def test_provenance_round_trips_through_parse_frontmatter(self):
         from lilbee.core.frontmatter import parse_frontmatter

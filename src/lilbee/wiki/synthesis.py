@@ -26,7 +26,7 @@ from typing import Any, TypeGuard
 
 import yaml
 
-from lilbee.core.config import Config
+from lilbee.core.config import Config, WikiEntityMode
 from lilbee.core.text import clean_label_for_display, make_slug
 from lilbee.data.store import CitationRecord, SearchChunk, Store
 from lilbee.providers.base import LLMProvider, StructuredOutputRefusedError
@@ -41,6 +41,9 @@ from lilbee.wiki.citations import (
     resolve_multi_source_citations,
 )
 from lilbee.wiki.entity_extractor import EntityKind, ExtractedEntity
+from lilbee.wiki.entity_extractor.base import mention_rows_by_source
+from lilbee.wiki.entity_extractor.factory import effective_entity_mode
+from lilbee.wiki.entity_extractor.llm_tagged import ground_subjects
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.page import (
     chunks_to_text,
@@ -71,15 +74,24 @@ _CONCEPT_DECLARATION_LABEL = "CONCEPTS"
 _CONCEPT_DECLARATION_PREFIX = f"{_CONCEPT_DECLARATION_LABEL}:"
 _CONCEPT_DECLARATION_SEPARATOR = ";"
 
+# The same contract for the subjects of an ``llm_tagged`` build.
+_ENTITY_DECLARATION_LABEL = "ENTITIES"
+_ENTITY_DECLARATION_PREFIX = f"{_ENTITY_DECLARATION_LABEL}:"
+
 # Markdown decoration models wrap the declaration line in: blockquote and
 # heading markers, bold/italic runs, inline code. Stripped from the line and
 # from each parsed label. The labels stay on one line, so only spaces and tabs
 # are tolerated around the colon.
+_CONCEPT_LABEL_DECORATION = " \t*_`"
 _CONCEPT_DECLARATION_RE = re.compile(
     rf"^[ \t>#*_`]*{_CONCEPT_DECLARATION_LABEL}[*_`]*[ \t]*:[ \t]*(?P<labels>[^\n]+)$",
     re.MULTILINE | re.IGNORECASE,
 )
-_CONCEPT_LABEL_DECORATION = " \t*_`"
+_ENTITY_DECLARATION_RE = re.compile(
+    rf"^[ \t>#*_`]*{_ENTITY_DECLARATION_LABEL}[*_`]*[ \t]*:[ \t]*(?P<labels>[^\n]+)$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_DECLARATION_RES = (_CONCEPT_DECLARATION_RE, _ENTITY_DECLARATION_RE)
 
 # Cap on the published concept names fed back into the batch prompt for reuse.
 # The list is a nudge toward established names, not a complete index, and an
@@ -165,7 +177,10 @@ def _split_batched_output(
     # substring-matches the labels it declares. Excised from the preamble only:
     # a body line starting with "concepts:" is section prose, not a declaration.
     preamble_end = _declaration_scope_end(text)
-    text = _CONCEPT_DECLARATION_RE.sub("", text[:preamble_end]) + text[preamble_end:]
+    preamble = text[:preamble_end]
+    for declaration_re in _DECLARATION_RES:
+        preamble = declaration_re.sub("", preamble)
+    text = preamble + text[preamble_end:]
     concepts = expected_concept_labels or set()
     recovered: dict[str, tuple[EntityKind, str]] = {}
     matches = list(_SECTION_HEADER_RE.finditer(text))
@@ -200,25 +215,30 @@ def _declaration_scope_end(text: str) -> int:
     part of the preamble and does not end the scope.
     """
     for match in _SECTION_HEADER_RE.finditer(text):
-        if not _CONCEPT_DECLARATION_RE.search(match.group(0)):
+        if not any(declaration_re.search(match.group(0)) for declaration_re in _DECLARATION_RES):
             return match.start()
     return len(text)
 
 
-def _parse_declared_concepts(text: str) -> set[str]:
-    """Read the ``CONCEPTS: a; b; c`` line the batched prompt requires.
+def _parse_declaration(text: str, declaration_re: re.Pattern[str]) -> set[str]:
+    """Read the labels of the declaration line *declaration_re* matches in the preamble.
 
-    An absent declaration means the response curated no concepts, so every
-    non-entity header in it is noise. Only the preamble before the first
-    section header is searched, per the prompt contract that the declaration
-    comes before any section; body prose starting with "concepts:" is content.
+    An absent declaration declares nothing, so every header outside the expected
+    entities is noise. Only the preamble before the first section header is
+    searched, per the prompt contract that a declaration comes before any
+    section; body prose starting with "concepts:" is content.
     """
-    match = _CONCEPT_DECLARATION_RE.search(text[: _declaration_scope_end(text)])
+    match = declaration_re.search(text[: _declaration_scope_end(text)])
     if match is None:
         return set()
     parts = match.group("labels").split(_CONCEPT_DECLARATION_SEPARATOR)
     stripped = (part.strip(_CONCEPT_LABEL_DECORATION) for part in parts)
     return {part for part in stripped if part}
+
+
+def _parse_declared_concepts(text: str) -> set[str]:
+    """Read the ``CONCEPTS: a; b; c`` line the batched prompt requires."""
+    return _parse_declaration(text, _CONCEPT_DECLARATION_RE)
 
 
 def _prefix_heading(label: str, body: str) -> str:
@@ -281,6 +301,24 @@ def _concept_instruction(
     )
 
 
+def _subject_instruction(fmt: BatchFormat) -> str:
+    """Subject-declaration paragraph for an ``llm_tagged`` batch call."""
+    if fmt is BatchFormat.JSON:
+        declaration = "List them in the `entities` array before writing any section. "
+    else:
+        declaration = (
+            f"Declare them on a single line as `{_ENTITY_DECLARATION_PREFIX} "
+            f"first{_CONCEPT_DECLARATION_SEPARATOR} second` right after the concepts line. "
+        )
+    return (
+        "Also name the SUBJECTS of the source: the people, organisations, places and "
+        "other proper names it mentions, each written exactly as the source writes it, "
+        "in the source's own language. "
+        f"{declaration}"
+        "Then write a wiki section for each subject.\n\n"
+    )
+
+
 def _format_instruction(fmt: BatchFormat) -> str:
     """Output-format and citation-block paragraph for the batch prompt."""
     if fmt is BatchFormat.JSON:
@@ -304,7 +342,7 @@ def _format_instruction(fmt: BatchFormat) -> str:
     )
 
 
-def _batch_response_format(extract_concepts: bool) -> dict[str, Any]:
+def _batch_response_format(extract_concepts: bool, extract_subjects: bool) -> dict[str, Any]:
     """The json_schema request option for a structured batch call."""
     string = {"type": "string"}
     properties: dict[str, Any] = {
@@ -329,6 +367,8 @@ def _batch_response_format(extract_concepts: bool) -> dict[str, Any]:
     }
     if extract_concepts:
         properties["concepts"] = {"type": "array", "items": string}
+    if extract_subjects:
+        properties["entities"] = {"type": "array", "items": string}
     return {
         "type": "json_schema",
         "json_schema": {
@@ -354,17 +394,20 @@ def _recompose_structured(text: str, source: str) -> str | None:
         return None
     sections, citations = data.get("sections"), data.get("citations")
     concepts = data.get("concepts", [])
+    subjects = data.get("entities", [])
     if not (
         _is_object_list(sections, "heading", "body")
         and _is_object_list(citations, "key", "excerpt")
-        and isinstance(concepts, list)
-        and all(isinstance(c, str) for c in concepts)
+        and _is_string_list(concepts)
+        and _is_string_list(subjects)
     ):
         return None
     parts: list[str] = []
+    separator = f"{_CONCEPT_DECLARATION_SEPARATOR} "
     if concepts:
-        separator = f"{_CONCEPT_DECLARATION_SEPARATOR} "
         parts.append(f"{_CONCEPT_DECLARATION_PREFIX} {separator.join(concepts)}")
+    if subjects:
+        parts.append(f"{_ENTITY_DECLARATION_PREFIX} {separator.join(subjects)}")
     parts.extend(f"## {s['heading']}\n\n{s['body']}" for s in sections)
     if citations:
         lines = [CITATION_BLOCK_SEP, CITATION_BLOCK_COMMENT]
@@ -375,6 +418,11 @@ def _recompose_structured(text: str, source: str) -> str | None:
         )
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
+
+
+def _is_string_list(value: object) -> TypeGuard[list[str]]:
+    """True for a list whose items are all strings."""
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
 def _is_object_list(value: object, *keys: str) -> TypeGuard[list[dict[str, str]]]:
@@ -463,25 +511,41 @@ def generate_source_batch(
     wiki_root = config.data_root / config.wiki_dir
     drafts_dir = wiki_root / WikiSubdir.DRAFTS
     existing_concepts = _existing_concept_labels(wiki_root) if extract_concepts else []
+    with_subjects = extract_concepts and _subjects_declared(config)
 
     def render_for(
-        batch: list[ExtractedEntity], fmt: BatchFormat, chunks_text: str, *, with_concepts: bool
+        batch: list[ExtractedEntity],
+        fmt: BatchFormat,
+        chunks_text: str,
+        *,
+        with_concepts: bool,
+        with_subjects: bool = False,
     ) -> str:
         instruction = _concept_instruction(existing_concepts, fmt) if with_concepts else ""
+        if with_subjects:
+            instruction += _subject_instruction(fmt)
         return _build_batch_prompt(source, batch, chunks_text, instruction, config, fmt)
 
     # Budget against the prompt as it renders: the concept instruction and the
     # entity list are per-call substitutions the raw template does not carry.
     overhead = max(
-        len(render_for(entities, fmt, "", with_concepts=extract_concepts)) for fmt in BatchFormat
+        len(
+            render_for(
+                entities, fmt, "", with_concepts=extract_concepts, with_subjects=with_subjects
+            )
+        )
+        for fmt in BatchFormat
     )
     budgeted = truncate_chunks_to_budget(chunks, config, overhead)
     chunks_text = chunks_to_text(budgeted)
     text, structured = _request_batch_sections(
         source,
-        functools.partial(render_for, entities, with_concepts=extract_concepts),
+        functools.partial(
+            render_for, entities, with_concepts=extract_concepts, with_subjects=with_subjects
+        ),
         chunks_text,
         extract_concepts,
+        with_subjects,
         provider,
         config,
         stats,
@@ -493,6 +557,8 @@ def generate_source_batch(
         _write_pending_markers(entities, set(), source, drafts_dir, stats)
         return []
 
+    subjects = _grounded_subjects(text, entities, budgeted, config) if with_subjects else []
+    named = entities + subjects
     source_names = [source]
     finalize_for = functools.partial(
         _finalize_for_text,
@@ -509,12 +575,14 @@ def generate_source_batch(
         source=source,
         written_concept_slugs=written_concept_slugs,
         drafts_dir=drafts_dir,
-        scoring_chunks_by_label=_entity_scoring_chunks(entities, budgeted),
+        scoring_chunks_by_label=_entity_scoring_chunks(named, budgeted),
         stats=stats,
     )
     declared_concepts = _parse_declared_concepts(text) if extract_concepts else set()
-    parsed = _split_batched_output(text, {e.label for e in entities}, declared_concepts)
+    parsed = _split_batched_output(text, {e.label for e in named}, declared_concepts)
     pages, written_labels = _finalize_sections(parsed, finalize_for(text))
+    if subjects:
+        _record_subjects(store, source, named, config)
     missing = [e for e in entities if e.label not in written_labels]
     if missing:
         log.info(
@@ -524,25 +592,76 @@ def generate_source_batch(
             len(entities),
             structured,
         )
-        for entity in missing[:_MAX_ENTITY_RETRIES]:
-            retry_prompt = render_for(
-                [entity], BatchFormat.MARKDOWN, chunks_text, with_concepts=False
-            )
-            retry_text = request_wiki_text(source, retry_prompt, provider, config, stats)
-            if retry_text is None:
-                break
-            retried = _split_batched_output(retry_text, {entity.label})
-            retry_pages, retry_written = _finalize_sections(retried, finalize_for(retry_text))
-            pages.extend(retry_pages)
-            written_labels |= retry_written
-        if len(missing) > _MAX_ENTITY_RETRIES:
-            log.warning(
-                "Left %d entities of %s without a retry; the next build retries them",
-                len(missing) - _MAX_ENTITY_RETRIES,
+        retry_pages, retry_written = _retry_missing_entities(
+            missing,
+            source,
+            lambda entity: request_wiki_text(
                 source,
-            )
+                render_for([entity], BatchFormat.MARKDOWN, chunks_text, with_concepts=False),
+                provider,
+                config,
+                stats,
+            ),
+            finalize_for,
+        )
+        pages.extend(retry_pages)
+        written_labels |= retry_written
     _write_pending_markers(entities, written_labels, source, drafts_dir, stats)
     return pages
+
+
+def _retry_missing_entities(
+    missing: list[ExtractedEntity],
+    source: str,
+    request_text: Callable[[ExtractedEntity], str | None],
+    finalize_for: Callable[[str], Callable[..., Path | None]],
+) -> tuple[list[Path], set[str]]:
+    """Resend each entity the batch missed on its own, up to the retry cap."""
+    pages: list[Path] = []
+    written: set[str] = set()
+    for entity in missing[:_MAX_ENTITY_RETRIES]:
+        retry_text = request_text(entity)
+        if retry_text is None:
+            break
+        sections = _split_batched_output(retry_text, {entity.label})
+        retry_pages, retry_written = _finalize_sections(sections, finalize_for(retry_text))
+        pages.extend(retry_pages)
+        written |= retry_written
+    if len(missing) > _MAX_ENTITY_RETRIES:
+        log.warning(
+            "Left %d entities of %s without a retry; the next build retries them",
+            len(missing) - _MAX_ENTITY_RETRIES,
+            source,
+        )
+    return pages, written
+
+
+def _subjects_declared(config: Config) -> bool:
+    """Whether the batched call asks the model to declare the subjects of its source."""
+    return effective_entity_mode(config.wiki_entity_mode, config) is WikiEntityMode.LLM_TAGGED
+
+
+def _grounded_subjects(
+    text: str, entities: list[ExtractedEntity], chunks: list[SearchChunk], config: Config
+) -> list[ExtractedEntity]:
+    """The subjects *text* declares that the *chunks* name often enough for a page.
+
+    Subjects an extracted entity already covers are left to it.
+    """
+    known = {e.slug for e in entities}
+    grounded = ground_subjects(sorted(_parse_declaration(text, _ENTITY_DECLARATION_RE)), chunks)
+    floor = config.wiki_entity_min_mentions
+    return [s for s in grounded if s.slug not in known and len(s.chunk_refs) >= floor]
+
+
+def _record_subjects(
+    store: Store, source: str, named: list[ExtractedEntity], config: Config
+) -> None:
+    """Keep *named* as the subjects *source* mentions, for the extractor to read back."""
+    cap = config.wiki_stub_max_chunk_refs
+    store.replace_wiki_mentions_for_source(
+        source, mention_rows_by_source(named, cap).get(source, [])
+    )
 
 
 def _finalize_for_text(text: str, **finalize_kwargs: Any) -> Callable[..., Path | None]:
@@ -586,6 +705,7 @@ def _request_batch_sections(
     render: Callable[[BatchFormat, str], str],
     chunks_text: str,
     extract_concepts: bool,
+    extract_subjects: bool,
     provider: LLMProvider,
     config: Config,
     stats: BuildStats,
@@ -608,7 +728,7 @@ def _request_batch_sections(
                 provider,
                 config,
                 stats,
-                _batch_response_format(extract_concepts),
+                _batch_response_format(extract_concepts, extract_subjects),
             )
         except StructuredOutputRefusedError:
             stats.structured_output_refused = True

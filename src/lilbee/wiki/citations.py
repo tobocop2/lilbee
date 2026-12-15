@@ -443,7 +443,7 @@ def render_provenance(config: Config, chunks: list[SearchChunk]) -> str:
         "provenance": {
             # Record the extractor that actually runs (config mode may fall back),
             # so the audit reflects reality, not the requested setting.
-            "extraction_method": effective_entity_mode(config.wiki_entity_mode).value,
+            "extraction_method": effective_entity_mode(config.wiki_entity_mode, config).value,
             "chunks": [{"source": c.source, "chunk_index": c.chunk_index} for c in chunks],
         }
     }

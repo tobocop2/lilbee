@@ -20,9 +20,8 @@ from lilbee.wiki.entity_extractor.ner_concepts import (
     NerConceptsExtractor,
     pre_clean_for_ner,
 )
-from lilbee.wiki.entity_extractor.ner_concepts_plus_llm_types import (
-    NerConceptsPlusLlmTypesExtractor,
-)
+
+GREEK_LABEL = "αβγ"
 
 
 @dataclass
@@ -46,8 +45,9 @@ class _FakeDoc:
 class _FakePipeline:
     """Mimics ``spacy.language.Language.pipe``: returns one doc per text."""
 
-    def __init__(self, doc_map: dict[str, _FakeDoc]) -> None:
+    def __init__(self, doc_map: dict[str, _FakeDoc], lang: str = "en") -> None:
         self._doc_map = doc_map
+        self.lang = lang
         self.pipe_calls: list[dict[str, int]] = []
 
     def pipe(self, texts: Any, **options: int) -> Any:
@@ -262,14 +262,12 @@ class TestAvailability:
             assert extractor.available() is False
 
     @pytest.mark.parametrize("quiet", [False, True], ids=["with-work", "quiet"])
-    @pytest.mark.parametrize("extractor", [LlmTaggedExtractor, NerConceptsPlusLlmTypesExtractor])
-    def test_llm_backed_extractors_report_available(
-        self, extractor: type, quiet: bool, caplog: pytest.LogCaptureFixture
+    def test_llm_tagged_extractor_reports_available(
+        self, quiet: bool, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """The LLM-schema extractors have no loadable backend to miss, so they
-        report available; their extract raises NotImplementedError on use."""
+        """It has no loadable backend to miss, so it reports available."""
         with caplog.at_level("DEBUG"):
-            assert extractor(MagicMock(), cfg).available(quiet=quiet) is True
+            assert LlmTaggedExtractor(MagicMock(), cfg).available(quiet=quiet) is True
         assert caplog.records == []
 
 
@@ -343,13 +341,33 @@ class TestReturnRecordShape:
         assert isinstance(rec, ExtractedEntity)
         assert rec.slug == "ford-motor-company"
 
-    def test_unicode_label_passes_sanity_but_slugs_empty(self) -> None:
-        doc = _FakeDoc(ents=[_FakeSpan("αβγ", "PERSON"), _FakeSpan("Ford", "ORG")])
+    @pytest.mark.parametrize(
+        "label",
+        ["豊田章男", "Москва", "Сергей Королёв", "القاهرة", "नई दिल्ली", GREEK_LABEL, "Ford Москва"],
+    )
+    def test_a_label_outside_the_model_script_is_dropped(self, label: str) -> None:
+        doc = _FakeDoc(ents=[_FakeSpan(label, "PERSON"), _FakeSpan("Ford", "ORG")])
         extractor = NerConceptsExtractor(MagicMock(), cfg)
         with _patch_pipeline({"t": doc}):
             result = extractor.extract([_chunk("s.txt", 0, "t")])
-        labels = {e.label for e in result}
-        assert labels == {"Ford"}
+        assert [e.label for e in result] == ["Ford"]
+
+    def test_a_latin_label_with_diacritics_is_kept_in_nfc(self) -> None:
+        doc = _FakeDoc(ents=[_FakeSpan("Müller", "PERSON")])
+        extractor = NerConceptsExtractor(MagicMock(), cfg)
+        with _patch_pipeline({"t": doc}):
+            result = extractor.extract([_chunk("s.txt", 0, "t")])
+        assert [(e.label, e.slug) for e in result] == [("Müller", "müller")]
+
+    def test_a_model_language_with_no_script_entry_keeps_every_label(self) -> None:
+        doc = _FakeDoc(ents=[_FakeSpan("Москва", "GPE")])
+        extractor = NerConceptsExtractor(MagicMock(), cfg)
+        with patch(
+            "lilbee.wiki.entity_extractor.ner_concepts._load_spacy",
+            return_value=_FakePipeline({"t": doc}, lang="xx"),
+        ):
+            result = extractor.extract([_chunk("s.txt", 0, "t")])
+        assert [e.label for e in result] == ["Москва"]
 
 
 class TestWrappedSurfaces:
@@ -456,6 +474,8 @@ class TestExtractorAppliesPreClean:
         seen_texts: list[str] = []
 
         class _CapturingPipeline:
+            lang = "en"
+
             def pipe(self, texts: Any) -> Any:
                 for text in texts:
                     seen_texts.append(text)
@@ -591,6 +611,8 @@ class TestNlpLockSerialization:
         locked_during: list[bool] = []
 
         class _LockProbePipeline:
+            lang = "en"
+
             def pipe(self, texts: Any) -> Any:
                 for _text in texts:
                     locked_during.append(ner_concepts._NLP_LOCK.locked())

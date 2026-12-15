@@ -995,11 +995,11 @@ _ENTITY_MODES = list(Config.model_fields["wiki_entity_mode"].annotation)
 
 def _stand_in_lines(mode) -> list[str]:
     """What the factory logs when it builds the extractor of a mode that another stands in for."""
-    stand_in = effective_entity_mode(mode)
+    stand_in = effective_entity_mode(mode, cfg)
     if stand_in is mode:
         return []
     return [
-        f"Entity-extraction mode {mode.value!r} is not yet implemented; "
+        f"Entity-extraction mode {mode.value!r} needs a chat model; "
         f"falling back to {stand_in.value!r}"
     ]
 
@@ -1024,12 +1024,16 @@ _INSTALLS = {
 class _NoNames:
     """A spaCy pipeline that finds no entity in any text."""
 
+    lang = "en"
+
     def pipe(self, texts):
         return [SimpleNamespace(ents=()) for _ in texts]
 
 
 class _OneName:
     """A spaCy pipeline that finds the same person in every text."""
+
+    lang = "en"
 
     def pipe(self, texts):
         found = SimpleNamespace(text="Henry Ford", label_="PERSON")

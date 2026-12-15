@@ -24,6 +24,7 @@ from lilbee.core.config import cfg
 from lilbee.data.store import SourceType
 
 from .entity_extractor import EntityKind, get_entity_extractor
+from .entity_extractor.base import mention_rows_by_source
 from .entity_extractor.factory import effective_entity_mode
 from .generation import _corpus_chunks
 from .shared import (
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
     from lilbee.core.config import Config
     from lilbee.data.store import SearchChunk, Store
 
-    from .entity_extractor import EntityExtractor, ExtractedEntity
+    from .entity_extractor import EntityExtractor
 
 log = logging.getLogger(__name__)
 
@@ -219,37 +220,6 @@ def _recut_refs(stub: WikiStub, cap: int) -> WikiStub:
     )
 
 
-def _mention_rows_by_source(
-    entities: list[ExtractedEntity], cap: int
-) -> dict[str, list[dict[str, Any]]]:
-    """Split extracted entities into per-(subject, source) store rows.
-
-    One extraction pass yields entities whose refs span every source; the store
-    keeps them per source so a later sync can replace one source's evidence
-    without re-reading the rest. ``mention_count`` is the true per-source count;
-    the indices are capped, since the aggregate re-caps across sources anyway.
-    """
-    by_source: dict[str, list[dict[str, Any]]] = {}
-    for entity in entities:
-        per_source: dict[str, list[int]] = {}
-        for ref in entity.chunk_refs:
-            per_source.setdefault(ref.source, []).append(ref.chunk_index)
-        for source, indices in per_source.items():
-            unique = sorted(set(indices))
-            by_source.setdefault(source, []).append(
-                {
-                    "slug": entity.slug,
-                    "label": entity.label,
-                    "kind": entity.kind.value,
-                    "type_hint": entity.type_hint,
-                    "source": source,
-                    "mention_count": len(unique),
-                    "chunk_indices": unique[:cap],
-                }
-            )
-    return by_source
-
-
 def _stubs_from_mention_rows(
     rows: list[dict[str, Any]], config: Config, cap: int
 ) -> dict[str, WikiStub]:
@@ -301,7 +271,7 @@ def _write_source_mentions(
     A source that named something and now names nothing is still replaced, with
     an empty set, so its stale rows go.
     """
-    rows_by_source = _mention_rows_by_source(extractor.extract(chunks), cap)
+    rows_by_source = mention_rows_by_source(extractor.extract(chunks), cap)
     affected: set[str] = set()
     for source in sources:
         rows = rows_by_source.get(source, [])
@@ -336,7 +306,7 @@ def _extractor_can_run(config: Config) -> bool:
 
     It asks for the mode that runs, so the factory has no other mode to report.
     """
-    mode = effective_entity_mode(config.wiki_entity_mode)
+    mode = effective_entity_mode(config.wiki_entity_mode, config)
     return get_entity_extractor(mode, get_services().provider, config).available(quiet=True)
 
 
@@ -369,7 +339,7 @@ def _rebuild(
     # the table; incremental passes maintain it from there.
     if sources is None or not store.has_wiki_mentions():
         seen = store.wiki_mention_snapshot()
-        by_source = _mention_rows_by_source(extractor.extract(_corpus_chunks(store)), cap)
+        by_source = mention_rows_by_source(extractor.extract(_corpus_chunks(store)), cap)
         store.replace_all_wiki_mentions([row for rows in by_source.values() for row in rows], seen)
         stubs = _stubs_from_mention_rows(store.wiki_mention_rows(), config, cap)
     else:

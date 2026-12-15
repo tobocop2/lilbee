@@ -1310,10 +1310,9 @@ class Config(BaseSettings):
     # Strategy used to extract entities for the concept/entity wiki.
     # NER_ENTITIES (default) pulls typed NER entities with spaCy; concept
     # pages are proposed by the LLM inside the per-source batched call,
-    # not by the extractor. NER_CONCEPTS_PLUS_LLM_TYPES layers an
-    # LLM-proposed domain schema on top. LLM_TAGGED asks the LLM to tag
-    # every chunk (most expensive). Unimplemented modes fall back to
-    # NER_ENTITIES.
+    # not by the extractor. LLM_TAGGED takes subjects in any language from
+    # the same per-source call, and falls back to NER_ENTITIES with no chat
+    # model.
     wiki_entity_mode: WikiEntityMode = ConfigField(
         default=WikiEntityMode.NER_ENTITIES, writable=True
     )

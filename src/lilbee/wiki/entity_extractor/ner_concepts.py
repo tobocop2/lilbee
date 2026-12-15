@@ -11,6 +11,7 @@ import functools
 import logging
 import re
 import threading
+import unicodedata
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from lilbee.core.text import collapse_whitespace, is_valid_label, make_slug, strip_possessive
@@ -34,6 +35,8 @@ _CHUNKS_PER_PROCESS = 250
 # Chunks in one batch handed to a worker process; small enough that every worker
 # gets a batch before the corpus runs out.
 _PARALLEL_BATCH_SIZE = 64
+# Unicode name prefix of the script each spaCy model language is written in.
+_MODEL_LANGUAGE_SCRIPT = {"en": "LATIN"}
 
 
 # Pre-spaCy markdown-noise strippers. Compiled once at module scope so
@@ -108,7 +111,7 @@ class NerConceptsExtractor:
             for chunk, doc in zip(chunks, docs, strict=True):
                 ref = ChunkRef(source=chunk.source, chunk_index=chunk.chunk_index)
                 _accumulate_doc_entities(
-                    doc, ref, entity_records, allowed_ent_types, funnel, debug_enabled
+                    doc, ref, entity_records, allowed_ent_types, funnel, debug_enabled, nlp.lang
                 )
 
         _merge_possessives(entity_records)
@@ -132,6 +135,14 @@ class NerConceptsExtractor:
         return results
 
 
+def _in_model_script(label: str, model_language: str) -> bool:
+    """True when every letter of *label* is in the script of the model language."""
+    script = _MODEL_LANGUAGE_SCRIPT.get(model_language)
+    if script is None:
+        return True
+    return all(unicodedata.name(ch, "").startswith(script) for ch in label if ch.isalpha())
+
+
 def _pipe_options(chunk_count: int) -> dict[str, int]:
     """Keyword arguments for ``nlp.pipe``: worker processes once the corpus is large."""
     processes = min(cpu_quota(), chunk_count // _CHUNKS_PER_PROCESS)
@@ -147,6 +158,7 @@ def _accumulate_doc_entities(
     allowed_ent_types: set[str] | frozenset[str],
     funnel: dict[str, int],
     debug_enabled: bool,
+    model_language: str,
 ) -> None:
     """Fold one spaCy doc's entities into ``entity_records`` (mutated in place)."""
     for ent in doc.ents:
@@ -157,8 +169,8 @@ def _accumulate_doc_entities(
         # Collapse first: spaCy spans cross wrapped lines constantly in PDF
         # text, and the label is interpolated raw into a single-line marker.
         # Rejecting the wrapped form instead would lose the mention entirely.
-        surface = collapse_whitespace(ent.text)
-        if not is_valid_label(surface):
+        surface = collapse_whitespace(unicodedata.normalize("NFC", ent.text))
+        if not (is_valid_label(surface) and _in_model_script(surface, model_language)):
             funnel["label_sanity_dropped_entities"] += 1
             if debug_enabled:
                 log.debug("label-sanity: rejected entity %r", surface)

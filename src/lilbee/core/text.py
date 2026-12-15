@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
-_SLUG_CLEAN_RE = re.compile(r"[^a-z0-9-]")
 _WHITESPACE_RE = re.compile(r"\s+")
 # ECMA-48 escape sequences: CSI, string commands (OSC and the like) up to their terminator,
 # and two-character escapes. A C1 byte stands for its ESC form.
@@ -59,15 +59,19 @@ _STRUCTURAL_CHARS = frozenset("|#>")
 _DISPLAY_STRUCTURAL_RE = re.compile(f"[{re.escape(''.join(_STRUCTURAL_CHARS))}]+")
 
 LABEL_SANITY_MIN_LEN = 3
+# A word in these scripts is one or two characters.
+LABEL_SANITY_MIN_LEN_LOGOGRAPHIC = 2
+_LOGOGRAPHIC_NAME_PREFIXES = ("CJK UNIFIED", "HIRAGANA", "KATAKANA", "HANGUL")
 LABEL_SANITY_MIN_ALNUM_RATIO = 0.5
 
 
 def make_slug(label: str) -> str:
     """Turn a concept label into a filesystem-safe slug.
 
-    Lowercases, maps whitespace to single hyphens and slashes to double
-    hyphens (path encoding), strips anything outside ``[a-z0-9-]``, and
-    trims leading and trailing hyphens. Returns ``""`` when no sluggable
+    Normalizes to NFC, lowercases, maps whitespace to single hyphens and
+    slashes to double hyphens (path encoding), keeps letters and digits of any
+    script plus hyphens, and trims leading and trailing hyphens. Diacritics
+    stay, so ``Müller`` and ``Mller`` are two slugs. Returns ``""`` when no sluggable
     characters remain; callers must treat an empty slug as "skip this
     entity" so the generator never writes a file called ``.md``.
 
@@ -77,10 +81,17 @@ def make_slug(label: str) -> str:
     """
     # ``--`` is the reserved encoding for ``/``, so collapse whitespace first:
     # a double space would produce it and collide two entities onto one page.
-    slug = collapse_whitespace(label.lower())
+    slug = collapse_whitespace(unicodedata.normalize("NFC", label).lower())
     slug = slug.replace("/", "--").replace(" ", "-")
-    slug = _SLUG_CLEAN_RE.sub("", slug)
+    slug = "".join(ch for ch in slug if ch.isalnum() or ch == "-")
     return slug.strip("-")
+
+
+def _min_label_length(text: str) -> int:
+    """The shortest label *text* may be, by the scripts it is written in."""
+    if any(unicodedata.name(ch, "").startswith(_LOGOGRAPHIC_NAME_PREFIXES) for ch in text):
+        return LABEL_SANITY_MIN_LEN_LOGOGRAPHIC
+    return LABEL_SANITY_MIN_LEN
 
 
 def is_valid_label(label: str) -> bool:
@@ -88,7 +99,7 @@ def is_valid_label(label: str) -> bool:
 
     Catches the noise patterns observed in QA (bb-8b7s):
 
-    - empty or sub-three-char fragments,
+    - empty or sub-three-char fragments (two chars in Han, kana and Hangul),
     - markdown table delimiters (``| | designer``),
     - page-number-prefixed tokens (``158 vehicle``),
     - paren-prefixed numerics (``(7.0 l)``: would otherwise slug to
@@ -114,7 +125,7 @@ def is_valid_label(label: str) -> bool:
     catch those downstream.
     """
     stripped = label.strip()
-    if len(stripped) < LABEL_SANITY_MIN_LEN:
+    if len(stripped) < _min_label_length(stripped):
         return False
     if not stripped[0].isalpha():
         return False

@@ -105,14 +105,12 @@ class ClustererBackend(StrEnum):
 class WikiEntityMode(StrEnum):
     """Strategy used to extract entities for the wiki.
 
-    The extractor emits typed NER entities only. Concept pages are
-    proposed by the LLM inside the per-source batched call in
-    :mod:`lilbee.wiki.generation`. The enum values reflect that
-    extractor responsibility.
+    ``ner_entities`` emits typed NER entities. ``llm_tagged`` emits the subjects
+    the per-source batched call in :mod:`lilbee.wiki.generation` declared.
+    Concept pages come from that call in both modes.
     """
 
     NER_ENTITIES = "ner_entities"
-    NER_CONCEPTS_PLUS_LLM_TYPES = "ner_concepts_plus_llm_types"
     LLM_TAGGED = "llm_tagged"
 
 

@@ -10,9 +10,6 @@ from lilbee.core.config import WikiEntityMode
 from lilbee.wiki.entity_extractor.base import EntityExtractor
 from lilbee.wiki.entity_extractor.llm_tagged import LlmTaggedExtractor
 from lilbee.wiki.entity_extractor.ner_concepts import NerConceptsExtractor
-from lilbee.wiki.entity_extractor.ner_concepts_plus_llm_types import (
-    NerConceptsPlusLlmTypesExtractor,
-)
 
 if TYPE_CHECKING:
     from lilbee.core.config import Config
@@ -25,23 +22,19 @@ _EXTRACTOR_BY_MODE: dict[
     Callable[[LLMProvider, Config], EntityExtractor],
 ] = {
     WikiEntityMode.NER_ENTITIES: NerConceptsExtractor,
-    WikiEntityMode.NER_CONCEPTS_PLUS_LLM_TYPES: NerConceptsPlusLlmTypesExtractor,
     WikiEntityMode.LLM_TAGGED: LlmTaggedExtractor,
 }
 
-# Implementations whose ``extract`` actually runs. Modes outside this set
-# are accepted for forward compatibility (so config files and env vars
-# keep parsing) but fall back to ``NER_ENTITIES`` with a warning.
-_IMPLEMENTED_MODES: frozenset[WikiEntityMode] = frozenset({WikiEntityMode.NER_ENTITIES})
 
+def effective_entity_mode(mode: WikiEntityMode, config: Config) -> WikiEntityMode:
+    """The mode that will actually run for *mode*.
 
-def effective_entity_mode(mode: WikiEntityMode) -> WikiEntityMode:
-    """The mode that will actually run for *mode*, applying the fallback.
-
-    Unimplemented strategies resolve to ``NER_ENTITIES``; provenance records this
-    so the audit reflects the extractor that ran, not the configured request.
+    ``LLM_TAGGED`` needs a chat model and resolves to ``NER_ENTITIES`` without one;
+    provenance records this so the audit reflects the extractor that ran.
     """
-    return mode if mode in _IMPLEMENTED_MODES else WikiEntityMode.NER_ENTITIES
+    if mode is WikiEntityMode.LLM_TAGGED and not config.chat_model:
+        return WikiEntityMode.NER_ENTITIES
+    return mode
 
 
 def get_entity_extractor(
@@ -49,16 +42,14 @@ def get_entity_extractor(
 ) -> EntityExtractor:
     """Return an ``EntityExtractor`` implementation for *mode*.
 
-    Unimplemented strategies fall back to ``NER_ENTITIES`` with a
-    warning so a user who flips the config to a stub never crashes a
-    build or sync mid-flight.
+    A mode with no chat model to run on falls back to ``NER_ENTITIES`` with a
+    warning, so a build or sync never fails mid-flight on it.
     """
-    if mode not in _IMPLEMENTED_MODES:
+    effective = effective_entity_mode(mode, config)
+    if effective is not mode:
         log.warning(
-            "Entity-extraction mode %r is not yet implemented; falling back to %r",
+            "Entity-extraction mode %r needs a chat model; falling back to %r",
             mode.value,
-            WikiEntityMode.NER_ENTITIES.value,
+            effective.value,
         )
-    effective = effective_entity_mode(mode)
-    factory = _EXTRACTOR_BY_MODE[effective]
-    return factory(provider, config)
+    return _EXTRACTOR_BY_MODE[effective](provider, config)
