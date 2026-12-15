@@ -193,3 +193,19 @@ def test_no_ready_role_builds_nothing() -> None:
     ):
         body(app)
     adopt.assert_not_called()
+
+
+@pytest.mark.parametrize(("chat", "embedding"), [(True, False), (False, True)])
+def test_the_recorded_chat_readiness_is_the_chat_answer_alone(chat: bool, embedding: bool) -> None:
+    """The flag handed to the UI thread follows chat, whatever embedding says."""
+    body = LilbeeApp.refresh_readiness.__wrapped__
+    app = LilbeeAppHost()
+    chat_pin, embed_pin = _readiness(chat, embedding)
+    with (
+        chat_pin,
+        embed_pin,
+        patch("lilbee.cli.tui.app.peek_services", return_value=object()),
+        patch("lilbee.cli.tui.app.call_from_thread") as hand_over,
+    ):
+        body(app)
+    hand_over.assert_called_once_with(app, app._apply_readiness, chat)
