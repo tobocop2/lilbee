@@ -1,0 +1,398 @@
+{
+ "server": "ovms-windows-cpu",
+ "version": "ovms 2026.4.1 windows-x86_64-openvino",
+ "roles": [
+  "chat",
+  "embed",
+  "rerank",
+  "vision"
+ ],
+ "models": {
+  "chat": "default_model",
+  "embed": "default_model",
+  "rerank": "default_model",
+  "vision": "default_model"
+ },
+ "rerank_wire": "v1",
+ "embed_dim": 1024,
+ "strict": true,
+ "engine": "ovms",
+ "results": {
+  "template": {
+   "ok": true,
+   "detail": "finish=stop"
+  },
+  "tool": {
+   "ok": true,
+   "detail": "tool_calls=['get_weather']"
+  },
+  "overflow": {
+   "ok": true,
+   "detail": "kind=context_overflow"
+  },
+  "json_object": {
+   "ok": true,
+   "detail": "format dropped, scan found an object=True finish=stop"
+  },
+  "json_schema": {
+   "ok": true,
+   "detail": "refused kind=bad_request"
+  },
+  "reasoning": {
+   "ok": true,
+   "detail": "finish=stop"
+  },
+  "embed": {
+   "ok": true,
+   "detail": "dims=[1024]"
+  },
+  "rerank": {
+   "ok": true,
+   "detail": "best=1"
+  },
+  "vision": {
+   "ok": true,
+   "detail": "red_named=True blue_called_red=False"
+  },
+  "named": {
+   "ok": true,
+   "detail": "log=['served by engine=ovms-windows-cpu version=preset build=none role=rerank model=ovms-windows-cpu/default_model'] status={<WorkerRole.RERANK: 'rerank'>: 'ovms-windows-cpu'}"
+  }
+ },
+ "error_answers": [
+  [
+   400,
+   "{\"error\":\"Mediapipe execution failed. MP status - INVALID_ARGUMENT: CalculatorGraph::Run() failed: \\nCalculator::Process() for node \\\"LLMExecutor\\\" failed: Number of prompt tokens: 60009 exceeds model max length: 40960\"}"
+  ]
+ ],
+ "exchanges": [
+  {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "request": {
+    "model": "default_model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Look something up."
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "id": "probe-1",
+        "type": "function",
+        "function": {
+         "name": "probe",
+         "arguments": "{\"query\": \"x\"}"
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "probe-1",
+      "content": "first result"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "id": "probe-2",
+        "type": "function",
+        "function": {
+         "name": "probe",
+         "arguments": "{\"query\": \"x\"}"
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "probe-2",
+      "content": "second result"
+     },
+     {
+      "role": "user",
+      "content": "Summarize."
+     }
+    ],
+    "stream": false,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "probe",
+       "description": "Probe whether the chat template renders a tool exchange.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "query"
+        ]
+       }
+      }
+     }
+    ],
+    "max_tokens": 1
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"choices\":[{\"finish_reason\":\"length\",\"index\":0,\"logprobs\":null,\"message\":{\"content\":\"\",\"role\":\"assistant\",\"tool_calls\":[]}}],\"created\":1797311194,\"model\":\"default_model\",\"object\":\"chat.completion\",\"usage\":{\"prompt_tokens\":236,\"completion_tokens\":1,\"total_tokens\":237}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "request": {
+    "model": "default_model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You answer in one short sentence."
+     },
+     {
+      "role": "user",
+      "content": "What is the capital of France?"
+     },
+     {
+      "role": "assistant",
+      "content": "Paris."
+     },
+     {
+      "role": "user",
+      "content": "And of Italy?"
+     }
+    ],
+    "stream": false,
+    "temperature": 0.0,
+    "seed": 7,
+    "max_tokens": 1024
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"logprobs\":null,\"message\":{\"content\":\"\\n\\nThe capital of Italy is Rome.\",\"reasoning_content\":\"\\nOkay, the user asked for the capital of France and then followed up with Italy. I remember that Paris is the capital of France. For Italy, the capital is Rome. Let me make sure I got that right. Rome is the capital of Italy, and I should confirm that. No, wait, is there any chance I mixed it up? Let me think. Yes, Rome is the capital of Italy. I should double-check. No, I think that's correct. So the answer is Rome. But I need to make sure there's no confusion with another city. For example, some people might confuse Rome with Florence, but Florence is the capital of Tuscany, not Italy. So yeah, Rome is the correct answer. Alright, I'll go with that.\\n\",\"role\":\"assistant\",\"tool_calls\":[]}}],\"created\":1797311197,\"model\":\"default_model\",\"object\":\"chat.completion\",\"usage\":{\"prompt_tokens\":43,\"completion_tokens\":169,\"total_tokens\":212}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "request": {
+    "model": "default_model",
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is the weather in Paris? Use the tool."
+     }
+    ],
+    "stream": false,
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Get the weather for a city.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": "auto",
+    "temperature": 0.0,
+    "seed": 7,
+    "max_tokens": 1024
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"index\":0,\"logprobs\":null,\"message\":{\"content\":\"\",\"reasoning_content\":\"\\nOkay, the user is asking for the weather in Paris. I need to use the get_weather tool. Let me check the function parameters. The tool requires a 'city' parameter, which should be a string. The user mentioned Paris, so I'll set the city to \\\"Paris\\\". I'll structure the tool call with the city name. Make sure the JSON is correctly formatted with the city as the argument. Alright, that's all I need for this query.\\n\",\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"oSVpAqZEM\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}}]}}],\"created\":1797311204,\"model\":\"default_model\",\"object\":\"chat.completion\",\"usage\":{\"prompt_tokens\":158,\"completion_tokens\":118,\"total_tokens\":276}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "request": {
+    "model": "default_model",
+    "messages": [
+     {
+      "role": "user",
+      "content": "w w w w w w w w w w w w w w w w w w w w ...[120000 chars]"
+     }
+    ],
+    "stream": false,
+    "temperature": 0.0,
+    "seed": 7,
+    "max_tokens": 16
+   },
+   "status": 400,
+   "content_type": "application/json",
+   "body": "{\"error\":\"Mediapipe execution failed. MP status - INVALID_ARGUMENT: CalculatorGraph::Run() failed: \\nCalculator::Process() for node \\\"LLMExecutor\\\" failed: Number of prompt tokens: 60009 exceeds model max length: 40960\"}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "request": {
+    "model": "default_model",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Reply with a JSON object for Paris: city is the name and pop is the population."
+     }
+    ],
+    "stream": false,
+    "temperature": 0.0,
+    "seed": 7,
+    "max_tokens": 256,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"logprobs\":null,\"message\":{\"content\":\"{\\n  \\\"Paris\\\": {\\n    \\\"city\\\": \\\"Paris\\\",\\n    \\\"pop\\\": 2140000\\n  }\\n}\",\"role\":\"assistant\",\"tool_calls\":[]}}],\"created\":1797311209,\"model\":\"default_model\",\"object\":\"chat.completion\",\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":30,\"total_tokens\":60}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Think it through, then answer: what is 17 plus 25?"
+     }
+    ],
+    "model": "default_model",
+    "stream": false,
+    "temperature": 0,
+    "seed": 7
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"logprobs\":null,\"message\":{\"content\":\"\\n\\nThe sum of 17 and 25 is **42**. \\n\\n**Step-by-Step Explanation:**  \\n1. Break down 25 into 20 + 5.  \\n2. Add 17 + 20 = 37.  \\n3. Then add 5 to 37: 37 + 5 = **42**.  \\n\\n**Answer:** 17 + 25 = **42**.\",\"reasoning_content\":\"\\nOkay, let's see. The user is asking what 17 plus 25 is. Hmm, I need to calculate 17 plus 25. Let me think. Well, 17 plus 25. Maybe I can break it down. Let's see, 17 plus 20 would be 37, and then add the remaining 5, so 37 plus 5 is 42. Wait, is that right? Let me check again. 17 plus 25. If I add 10 and 10, that's 20, so 17 plus 20 is 37, then plus 5 more is 42. Yeah, that seems right. Alternatively, I can add 25 and 17. Let's do 25 plus 17. 25 plus 10 is 35, plus 7 is 42. Yep, same result. So 17 plus 25 equals 42. I think that's correct. But wait, maybe I should check with another method. Like, 17 plus 25. If I add 17 and 25, the sum is 42. Yeah, that's straightforward. I don't think there's any trick here. The answer should be 42.\\n\",\"role\":\"assistant\",\"tool_calls\":[]}}],\"created\":1797311211,\"model\":\"default_model\",\"object\":\"chat.completion\",\"usage\":{\"prompt_tokens\":25,\"completion_tokens\":390,\"total_tokens\":415}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/embeddings",
+   "request": {
+    "model": "default_model",
+    "input": [
+     "alpha",
+     "beta gamma"
+    ],
+    "encoding_format": "base64"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"embedding\":\"CXrSPGv/Jr1fGnS8hV6kvGBwNz1+84A8wEeNO7M1jj2A+z68aZrQu5BuyrwrGQi9O/WvPdPtfrxjS669iiqsPcBa/rwcWHU9EMFGPdMejr3q7Ic7S6M0Paiq5bz8XDk+LwKjPcQbEjvVqkO9xuTWPetdQjyi4hy8hoYYPJWUqDomVau8giWbvLFSAb223Ie85qXtuxUS8bzc0vu8qhocPVSPozznkfo7a9mIuxfIDT1QcK+88JxrPSbdQj0PtnA8rI9iPStdsbx8tr68s2nVOe9gJDwuNgE8vbl1upx1KL1mpCY8s60Dvaj+Kz31uxm9uUmDvXO/ET79uPu8JSgdvJiO4Lve8Z49DwK1PJjTyTw4mL68PHGevDwmpzybveG7HVaVvBf9MzwbBrW7U8DfPCQnLTzE5oa9pUe0PFmpCD0CBc473ZSsPX4qET26pIY6id31vFdcRj16u5o94rVSvexYlTxIDbE8zS94OzYBsz0WOkI6GGhDPLhiczww0V86IlmPO1+6TryD5xq84BIKvEcW7rz7rvO8SKv3O8nhKzwZO4+8XNDPPfkQyL0r5AA8y1elvEOACb1Llwa8e5YLOq+dOry3OPg8AZC8PAMELL1QKhe5ZQUUvYVZab0drO677izxuxHA1jzE+Qm9fAQYPJPUEzz/O0M9ynvfvEsfPLxcqjg9rwdIvac2JDz9WJO9bJrCvDNXeDxbvKg8PDTfu9v2wzwrtkU8+q48PfpT3rnRfVy9cX2UvEKjU7wOKBe9CeGmPFsqn7yhUo88L9NIPJTDuzwvHku7I8HNu5YNt7oupCa9yyOZvO9pirzG1IE94w0iuwR6qrxQdGc9URnJPADGSTw5kLc83AxFOxcTjrxMpuO8iyAIPfVNCL3JijG90ZVKvL9f8Dxixes6CwP6Oz7MpTz1E0U8vBDcuwLaibx9ODq91akkvVu9/7yzs7C7pHq5O4OuCb2NSkS78wAFu7l31DsSOQI9gn2GPD3WwLt3K1e73YIgO2lvoLy1DaW8rRdBvXoEOjnVoaK8mR8OvcW1NzzV1eK8j2QUvGOrj7oa3dm88HCePGi2KTwJUdo8V14DvVN4jTysiwI9w0klOmc0T71nNzu99OC+PAlQeDw7G7G8HZwcPejvlTtwpeG7NyO6vGQP2TwNBFK7FzRyPLj1DT0XxiY8tXMGPLWBlDpSRDM9SO5hvS1VMj1Vl0O8Z190PI/YIj2P0AC8ieTTvPJDoLumRJw8rO9ZPcqwSLvujkw87bZHvOeJ+Tzw9a08GTrvO0coaDuu1m+7x0fXvCroTLwDQro8Kl2tvKjxUDzt3em8zrzfvLHNHj3fKcW9vy3WvDvytbwE2rM86hSBPOiFoDqMl1C74dtfvOwTBz3+DxG8ZFAgvUAgvrxMUmw9FNliPaT9Gj36Kw+8e1LKPNT7gbwp6Ay9gVXcO7RYXj3088Q8d18Wu9p4Jru//Mu8RFQCvLtzp7zfpO48pZJ8PVE0M71Zix+79qj3vC8RrbyUdsq48bwOPQogEz0k8cw7Pbk4PDgRAz0R8bk72lAvu3ATCrzX92o7qQMJvYYAjzyB9LQ8pLSzPWu9yjwKS/o74OUru6IaJb3IvUg7E+97ulvuaru4MJk7y/biPJnRQL0zb627TVTDvIiNlT22k1Q7gECFPEqhdLwhTmO8G1K5u5cfy7zo5jc9RDYKPFlgTTvQkl474+YYPabbTL2UTG68SkvUvJwIsjxgFPg88q8cPXDdCr0ifT68L0jqvDGTs7rsiWQ9x+gqvVsjdbt4alY9z9E9vDpsozx8Qw09hGMLOEK2DjxI+YC7uCUDve9tvTt4Eki9P6hqvUbzObzLUCI9fKHaPL3LYLy+mum8Z8YbPUeQ9zsyT4G8kZkivRarnzvzXsw6If2euyT+Pb2ySkY8ZjXQOyOAxb1GnAs9DfBcvIBLATuspEs8FVymvAo1ybwHcDU9JFLTvAowdb1LxgS9A6AGPQGiFD18jr49qR9Uu6ngkTxVCTq7W0UGvO3Sirw02V88sjhLPFJ/E7z6CZU84SqCvIYyCb29Rt28mV7fOsdYVjvLtfe8HG6pPAOEmrrRQk48R2WVvDkGYDw+dn68AM/BvTI/hDnTvk08TP2HvHnro7tfVtk8XxVavf44kboGCz88TIOyvHG+jjw8Qh69JcN9PAhBSbwnmZM9lLqbPG6AJL25D6e7fKgWPIEUm7xa3K89afKRO6u5Dz2Gzw48RNXiu33qbz0k2jq9S19bPGfjsLwjMcY5pPAlvclZM70vYQE8ZlegPXqFhDyaC5O87airvPyc4jxnpkG96b6tvB5PqT2Q7FS7wwUtPIuvNL3A3Kw8R58GPaTVrbvTdHS8FC1NPEoW0DubJeQ8D3f9vMRK4zxVI688ihZRPJsEPL3HLVW8uJdTvGgrarzpI0q9sOgpu7ndOTzorhs8HogNPRhA77x6Lgo9hJvcvJF9QjwALa27EO1YPFBYnjob0Lo5U1lSPeGWbb3Sv5K8rtP+O8d75jsJstG8hSaBO0vD+jvom+27AKobvRZ84byk++88ho/aPHysaLug7ZI8bb4rveu4jz1PTEC9kDSAO2iLV70F81q9Pw3Xu+yj3zzqwWw8WxM9vCfvX70xmlW7t0uevIzNe72E0Qe9cNy6vQI4hjyXvrq8Y7KjPOX5mLzNMAw9VGksvMXEpDwDAaS8QFKOvI3Q/zwIGTk9nefcu2BhxLzRqxu92I+pPCJTD7vpWRc8xjhCPWUR/jzbqvm8WGiQPMCI5zwcSiC8sIa1O/gooDxfARw7RHcnPeme1Txs85m8oQXuu1KL/zxiGP08FPOUPJHP+Dxg8kM8NnIcPJ1gM7st8BE9+O1RvHAZAjyJ7nE8Vx01vGep9LsSvGo8mCEGPPGjNDzATe07LC4AvU/mvzwtF4S8zLL5OKLfwTyaMKm6PaKnPQtCHrsw0AA9W2ckvVYhFj0zvd68Y3bsPLsnzLy0puu8EEyOO6YuFT3EGOS8fcPzvAbsdjzBaZW8t+vQPD80Pz2Vywg8jU9UPf9CprvSbEY9A8waPLozn7s6NAC9Bh6gOvCj6zwNJDC7JWMKvRbGs7tRWhQ9+HOtu0gf4ryNtCi9uhiivG9EtjygY1U97EkaPQBCl73Dpb88JqRIvVBkTbyQ7kO9iv9NPWGNb7zhki292dQBveH1CL3l5MG8Rz++vCOc1DxoMSU9Q2TiPBzcsroZTIk8ABKGvVHgjDz5tBS9xL0bumAoUrzkZBY66cENvQwhlDy9q+e51QXBvMQIjbwas6o8JF3LvKVOqb1PMh49+INMu/uXZzqtf9s8aw5ovIisoDwzaPo8sJ/KO1/6lTzhoY28ZbH4vCpwOTxor666t/IKPIFnXDztV7c8Fd73vDUN9ztENxA8FnXVvHBP37y1VBa9A74WPNtFn7xGTDY88RUSPVwIWLya80c63ZbuPKQbwzpQzSA9QSCuOy3TjjwqZpe6Q7tOvSSzrzzswdC8suBGu11eAz0hsyS96kTFPLwDFb3nEmk8vSliurkJkL2weE+9qaXYPF5fIT3xixc8l2WvvFs7DzwR2UO9o4YmvUqSnbyoacU8Q0DJvHNoO72iCdW8Ge9fvUXD1LzKRPy6U7gDvQq80TwUede88uoqPToW8bxhhT28o6mWO4nBQT0IKf28Pj4VvWO0ybyQr1Q8b2QUvQVp1DtgrN08ALT7u8GHML1IBAe9furQvIjkt7xUeGo8jenavByBVTpNIDm8s+ppvddPkb1Lm+S7TLqSvABtm7xQxS89pcWaOt2pSL3YJVC8WdtTPdF6qzwZupQ8goySu87eErw3hmW8WRISPSRwizuqjHI9em8APayAYrzcdIa89Mp7PQaQgzzTPgk8KrknuwqfgrxWZcK8YMgSPJj7cjzE/ZW8J8sIPedDcT3lmjA8SyAxvEnCcDyIaQM8jwEdPWGqyzxRKjW8/MgXPEmL9Txs8IO87HI1vVourDzQjAM8OU1GPCAcEL0Q5pK81A6aPTy0x7xbxtW8gw6BvCUQuTxJjUc9SEUoPcnRPr1RWiu8pB85O++z/Dy7hjQ96puaO1HQgjy6UQm998YDvNM7O736tBo9UNbou6jijbwD8w09BEvfOjw3irw+LD49WG7ovOeTrbxsV8+8/m6xPCfq0DtAHZA8S+MvPctW3LyiQ8c8hDboPHdTSbzaX1k95pIKPRdnPDzeR+E8Lpueu7uMOjyNwyY8zRGJPYDkvrwxXVg8jJfLvKrJQjxioBG9vv0LPTv4F71S3yk7NvsdPYTsR7uYIxW9R2itPWVghjw10wa99K9fPQ4/oT3jNli8EbhLPPgAO72nH0s97oGIvMUbIzwPtAK90XrGu/Ez4zuSyVM72kw6Pa641zytIQm8Mo4mvPzaCD2p0jo61LdavWhsNjiO4Eo8XyHXvFT/1jwRogC6bKx1PfjcNjvndgo7IFAVu9qm9bsqcuc8EiWPPAC5dDxIKxG7gcm6PErl8Ts2hq88fG/yO7vvZDxTBKI8J48KPNYagDzwpAE90LhTvN7m6DmQg6S8rpcUPfwVZbss58A8CEIcvVHIuzyGZvS8+9m6vB6s77wJ9UC9VlOMPEPEejzjqyo8QPtLPVVh4Dwp6Ei84LloPNd0ADuNPK08Mg1ZPAN+Ob3vnK885oatOu2V7Tw2ybY8FNxmPScAizugTu081ynzPNYTA72UKbS8tWZNvB9IpDwUup27kM1JvQlAHr182xw9b1YBvf+vibljra84vBCXvU++wLsEvo87ZPCxPCzAyjyNCha9mw7xPGkVfL0aPdq8/WRCvXI8RLw+HTo8idNEPaSWxbw9Au67zh2ivBamiby0NRk96oscOL/pnLtKckW8NLstPJepOb109I68BbVWvNWT57tXx8w8MU1VPFBh1zzSH1I9mOKCOxjNJbyKMCw8I0ibO4WE37yBgKo8bQ7oPHxd3Txda3Y9GB61PDDPwryF4NS8FORjPRKiUL3jvqU8qJW6PNuXOj1kGTC9QTUlPdNATjxouMY85DF8vLWPVjzZ9jU8Ry9iPZAKizsc6PY7YWOKOztB7TxZt1m8jel4OocLhb0lvwq9qYjrOzcKQL3Z88I7sdvsu30XnbyTh1A9rVFPPMGCsjwrhno8iVbyvNQqdj3xTAE8xBM+O2+pm7tpbJU7HmoiPb34lDskVZs8JhqjPJglS73XQgy7T9kKu54Z9LyTjrm8TgqcvOL8rjxzpOc80yCVvPL9XruNl608DB40PTiGED3AXDi9O+LnPGWR9Dyxu6E7sQLtvP0YazusFuW7m1RLu9CwDD0mXY+86tmYuypNkry+RBK8QJUGPb1n/DvHPNm7ww6aOkZxV73sbSQ9lF0ovJ2t8Lt9XZu81vSkPPWEpLxenQO8tP9LvFYJu7vL1pi8xNSZulODNr0846I8U0HDu0fjHbwgmZs7ag6ROg==\",\"index\":0},{\"object\":\"embedding\",\"embedding\":\"x2u2O93tab2kaIO87jrrOutbaD3V4tg8FqAkvexhdz0onkq8PTLJPMl9Hr15mNK6xIPhPde9frx7vpi9NVPRPYreDb2HwLI9JQUNPdBiZjvrgOa8gH+fPC0Z9bzB+Uk+TfnnPCLFzDzIcG69KKQpPTzxBDyqa188iezgPJlO97wzcQ885kduvVI+A72E/J28cOgmveCeTry1rcS76+swPUx4FD3Gfas8/t9OvDor2TycAEy6ZFCau4uddz3Rc+c8LiMbPed8c7uAG7e8rR7MuudX6jvA7h28zxSYvIQkvDq7GpM8jzrbvBYjfjwQ1oK8gApdvVFvzj1VVNm8RZA/u5Pdk7znIHk9jwjOPKAVGTxqCgG9lGAkvRejEjzdZEy9rtuQvOE53TzFqDm87mVvPPCuHDx2QhS9ETfSPI0vFT13JfY7DsBaPYxikjstP8M8z7ROvdOERj3E5Ok8WDExvTwI2Dx23Zg8JJrpujS7vz1UEDK7i++9vGUq9TwSCKm72x2MPHYlNbqdH/G8iZpqvPmI2byBCX68yALUPHVayzxXKBY7OSrZPeH3zb3PtQK8D1ANvbz3u7z1V8q8/lPSPLCK3bz285o7jD96PKdkiLy/Sgi90zUnvDVz0rxRPya8wYtkvGve0jzysZ68B2K1u5olbDwnhx09uIGJvVyeFDnvEyc9mZpMvQ/1eLsbygK9Jsjmu/jLCLzXf0Q8LlQevNd1DDwLtiA62RNbPYx6Ej3l2Ya9ZLABvdMVOrpxEh698SW+PP/v1jvMyks88w05PB4azTyvn5Q8Z3jJO5psEbuJOC28UngvvK+ZUL0D9t88hkdtvJrKLLzn2zU9oHnZPJs7OrvsHpU8PTfWPJd88ryRyTa8vRaoPJRPwbwBVKW8TZxVvEaHfzxjxdW6/1lLPE/ysbsLjhU9WQhBvI0vjrxAnFS9xzMMvd/RE727ycW7gegvPMmk9by5nMK7SNshPPWnlDtQ0XU9vGyfPE4dI7xUGXy7/3ehu+Wd2jt3wdG8Qg9IvcTSPTu+XjA6RmmyvCdmZj30Uv282SfAu7PiirvdwsS8J1BCPFCiDLtYn6M8PTXuvA+BOz2yi5Q8BrosvMcvLb3I4Xu9WR/aPA7yGTvw3se8PbPZPPbRojtLfwE9/Cx+vIqiOj1AsSi8w/DJPF7dPT1ftNE8uDGXPC3o0jtGEJO8ieojvSNQ0jyOpK+81IE3PGv38zyTbsq7J4AyvS1G1jtMpz89Chs9PcZ2n7oGJpo8GaIePItjULtvBbU8atOaO+p4kbya0ke8Co94O0OJPrxL6nI8YHuHvFJpjbwp9O68Feo5vOftTj2YFLq9FbzDvDt80Tq6C9I8Z/IAOlXuADy2jSg7o5SPuxdYmjxgBi683R++vDglFL0K6Fs8m5QTPaaSkTz20G4732ZDPYeDgbxUaJG8abO5vMtWFj1eTpq8c/eIvG/hSzy+F9y8/Gr0u8TiIr1xq9s82tVuPRa+Kb0ttIy8kTwJvQczoTu4swg8WREGPd1DzTsHkCA9DB45vEzsDz1ciiu8R81OO3qwSL0sUtg8z7NAvCetmDxQlqu7UqPNPcNjq7uri5g63r4hvEtPnLz4rYk88CkyO++X8zpiCIm8QHBDPLHYUb3Y3s08/SZ2vX1VvT0NEiI86HbbPO2zpLyN+Ei7dGN4vKfq3bzwqfU8wmWOOiht6TzuiEq9PRXxu04hAr0BEvC6naw7vFikCTxQ21s9l6rCO6JsrryDyt+7U1JNvb9rarzePm09McGqu4a3YztqKNU8T+/zPG6ntDzmDkU9BTjkPMTFHDwSoTe9wQq0vIMVm7zpzDe8zvKVvN0Cj7spNSU9H1EFPDgKt7yRaVS7HVvkPDZD9rv6UNu8ZyqKvbD+mbyRwxS9FrsUPXUiK70zvZI8JW7WPBNAl73merY8oxf0vJmTp7wVYlk8Na4mux80Mb24mG099nkWvKVCkb3KHMO8vPhLPHpHfDyudaw9s7irO2cOMz0wFwg7K8KYPGyc+by64I088S4RPFSrzLyxSWi7JQrGvLsERrs+5tc7j3ksuwN8njzYCRO970r+u+YhjDwtWZE8lzU5vV6bEz284Xc8UBD4vR8M0jxbrSS9dl0kPDE+cDxN1b28Qrg6vRGYCT2flpo8N07NvIEyYD0b1ga9EGSuvBhAEDySD1Y9BX1oPJ4YcrxJrE466LZHPWrhmbwp5Vg9ziUAO4D8QD0jvXc8MwkEvfOgfTy1wUi98iHZOzWdkbsolCY8so9WvXYUV72LvNW7eU1oPVBrErzhdBy8EbSMvJKhWz2jiAG9fcmNvUgCez3e+Zu6RcPEOqkcMr2ubNk8YiSkupCFqTvmBxO8JqGWO9WGqzkib8E8CiM5vNj6N7zDPrg7pesNPQ/jEr08otE7Ygi3vDoEBrxNZ4q9j2GJu0W61zueIVi8vC2BPW0Wf71TXIk86OlbOstdIj0ciCk86xY/PWjIKztY4/W8Icu7PBfoBb3dny+8IQyKPJJjpjx4KmC9Da8POzYAErte9de8dMeKvVSZCr09MCE9P63tPGS1t7vCmKk8MdiqvYMtfT0R/2O9uFYyuzb4pbznmGS9OUBDPONqkbswlg88igFRvUV4WL1ee2I9eHdxPKUpv7wYKEe931WhvSmxDz3ytBa9c+jGu//zAr3ZoAc9336ovDPkUTzXmwW9a2eKvAAZ+TzdGhU9g1Igu3rqgbywLBe9pCqbPEyBazwmb/E7Y3s0O1E37zwYL0c7w9cDPeHMlTqI+4a7lOCyPB+PHDykO027B46NPR4kyLoHXtq6cgHhPFEfXzx+cU88PCgJPSsr1TyLfzY7jzpqvHxvITwTQBU9lvZ0PBlGajz6fQe5aQRXvK2M8TymSQ69isRvvbeh/jxJZK+8lD8FvAYMxDsO0Iy8L21yuwPL6bvYoYK8HQNiPZnb7bwQiQc9qjIRvRFRYT3hBBQ8sWZJPKzPOb1NT6C8qRy/O2UnHj0o3te8ysxVPKr6CbzDHXm8nyNUPN6kRT2udw88oyUvPYczGLzvkrQ8e2kdPa8ZqrxDoiC9VpSxvKoWqTwADnQ8cXcgvfhNCj0+ZUg8M1OxO6UF0rz5RRm9nAjIu2XBJT3HLkQ9N90+PRSjQb02TPQ8xmoavRz7kLwu5gY6tseVPQFG9Txu2JO9Zvj2Oyb1jLyBlaa8jVMvvFpnGD1g24M8X/ymPClYwbumUxk9vhWLvUV6aD3EEZC8qxpIPK6OAb1/fbW7DlM1OzutcDyrFCQ8h8bdvNqQBL3izGY9euOFvGwFhL2tqtA8HrskPHnLerzfDGg9Qltjuzp0abvx0oA9MigJu1Sw+rvRa5y6WD0CvWGlx7sQlz+8NEuTPBCB1zw4vd88+fdUvIZhJT2mzh+5J3z1OUQOHb3kLhq9wqLYO5Dm6Dvl11i8TqoFPYTmhLw8Rp48PRATPcxttLwO8WI94MgHOsolHbsv7QG8I1nBvLZyGz37zwY8KzyUO6KLQT2nGEY5zGC9OtFDUr3pwCQ7RNmYvMi3Ab0HpYw7T7nXPFuPCD3GI/88LOoCvF1HvLtZWpm9D+/DvIN45ToSfdu8cKNKvA36ML0wIHk7C4uDvEmYEb2LvNm8sKtCvOmcuzuxxgm9Bt/rPDBXHLzqRQm8nmAAvJZ6bDyQPe68yuxBvRli5jvE68C7b/PqvFe2MjujM5o8LThpvI5KVbyMQO28aB4MvSMrq7wGYYG8iRQMvfMSBTwvQCs8Aw7fvK2wHL2DP+e89zvXvH8fG7xOyxA9KyRzN4DT9rxKfSC9M7yOOx2EVD3IJLk8/XigPKt1PL3vV/s6DhniPETBLDytKcQ8C0XiOozaAjwI4hO8wdoLPTV0cT1b8Qg84l+/vPjifjxFmLK8KVaAvPBXHjvVTte6AYMXPHkDiT3DzBy81vEuvG5rfTwKYqE8DpPuvIE5jTycxnq6dm2+u3eDUT0dlCe9xLuJvJQREz3e2uE8dknhPI7fpbyccQM8k9hYPXn747scdtW853EvvKbs6jsMFXW8eKwxPKslxLxS5Q29QAK8PON+TD1gIws937Lgu36hAD1dRCu9p4mvvE8rwbzW7Li7ANOivPEdBT2RGDs9cSeHu66rlLsbe6o8HYOzvMxeCLmlPJo6XtQcPefPFjxJkA49QLrQPDuEJL0xSiE9ZlTKPNCiKrxCwIs9VR0YPcP0CLwNyg097EwdvJtK9TxcM/A6oV4KPRypH71zhfg8b85QvNj7dDyqIx+82IgpPQSPBr2BKci8uV0IPa+yCTx2klW9O0JyPYT1N7wev668Op97PFcI8Tz+75Q8vMUIPE/6OL1stZk9Ec2Ju/jWLz3JnqK6qAbeuPZra7szIH88rPc+PQr0Ujya4g69ItVHPSZOSD2ppt27k2kYvXWmkjvBjJu8FwiCvbWEnTyIAFA8gnkzPZy6AD3bNiM875+HvB6I/zxWa/M70uFEPf1dzjtkcRS8IepJPEdhZryFcmU8xsWWPAEnAD0pU1u8hBCpPJ7qkTx24tM8Pi5HOzD8DrxdOGK8wIMbPTWe4TzpJPs82kYTvf+UAj353Bq80OY9u20XAr3GCzK8SrBhvN3AEz1NKUm8JugdPbis8zwA/ou8SSKwPDJdfrxBTqE7qb63u+/Vnb2fAvg75JajvIJFSDoDVr48G9XEPDIbgLzjOSQ95cPoPIH0vrzDKT693PZRu3F1+juG1mG9aH1NvY79lr0J+XG804UKO/Nwi7wPKb881OauvZhEKLysE288eo8eO1K0LTyZPzu9aHOqPGW8r7xwn7u8UwWEvXFoxDuiygu8QCfguxQxnzwWkby8h9LRvLnG77xBiG09/UPHO0Ajirw4DSC8V0alO0p1U711EJ67WZ2nPBuOzby8uSE9pOUBvHBadbtEAmk9GpaAu10BlTvHdwY9SpfqPHYmKjzFsGI99HlCPKDN6jz3hJo8nyuMPWmXLrx5lSO9DgdfOzwZY7rKA0g9iA/sO5ZkBzlMcAm94axdPdpwVjyjhPk88ByfO2j39Txa/u47gRxzPXy/sbw2b6W7hIIBPVS1bj2GbVc8AEAKvN+LP733WWe7z9j+O1/NDr0vGyQ9rWfXvK8oXb0ZpM47ITsPPe41Dz3c/fY8onjau659/Dx8xnM8567nvOLxuLy9qxg8qkn+O6q0WTu3Olu7kV5sPfo1E72GGZm7nRPMvD+tVT2SAcK8yLZNvO4xtTx73mM8D4ogPHFvnjuMtfQ8qzbOPPDoHDyNnym9EC2gO7FjOT3X1Mo84RpwPPYlJ7x8LxM90wfwPLJPoDx+ky+7kvxjvMnBKLzN/K27Ow3TvI0gFjxyysw8djAsPKmvGb19WF09iCE7O3GQZ7zof6k73BGYO75QZbwvzUM8DZ4NvbPNNDxRSe87hl70vI46brunBzI97hY7PPvTGrwNTcy8gzmqOw==\",\"index\":1}],\"usage\":{\"prompt_tokens\":5,\"total_tokens\":5}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/rerank",
+   "request": {
+    "documents": [
+     "Bananas are yellow.",
+     "Paris is the capital of France.",
+     "Dogs bark."
+    ],
+    "model": "default_model",
+    "query": "What is the capital of France?"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"results\":[{\"index\":1,\"relevance_score\":0.9926320314407349},{\"index\":0,\"relevance_score\":0.0487242229282856},{\"index\":2,\"relevance_score\":0.025629878044128418}]}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "request": {
+    "model": "default_model",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0K..."
+        }
+       },
+       {
+        "type": "text",
+        "text": "What colour is this image? Answer in one word."
+       }
+      ]
+     }
+    ],
+    "stream": false,
+    "temperature": 0.0,
+    "seed": 7,
+    "max_tokens": 64
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"logprobs\":null,\"message\":{\"content\":\" red\",\"role\":\"assistant\",\"tool_calls\":[]}}],\"created\":1797311228,\"model\":\"default_model\",\"object\":\"chat.completion\",\"usage\":{\"prompt_tokens\":27,\"completion_tokens\":2,\"total_tokens\":29}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "request": {
+    "model": "default_model",
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw0K..."
+        }
+       },
+       {
+        "type": "text",
+        "text": "What colour is this image? Answer in one word."
+       }
+      ]
+     }
+    ],
+    "stream": false,
+    "temperature": 0.0,
+    "seed": 7,
+    "max_tokens": 64
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"logprobs\":null,\"message\":{\"content\":\" blue\",\"role\":\"assistant\",\"tool_calls\":[]}}],\"created\":1797311231,\"model\":\"default_model\",\"object\":\"chat.completion\",\"usage\":{\"prompt_tokens\":27,\"completion_tokens\":2,\"total_tokens\":29}}"
+  },
+  {
+   "method": "POST",
+   "path": "/v1/rerank",
+   "request": {
+    "documents": [
+     "Bananas are yellow.",
+     "Paris is the capital of France.",
+     "Dogs bark."
+    ],
+    "model": "default_model",
+    "query": "What is the capital of France?"
+   },
+   "status": 200,
+   "content_type": "application/json",
+   "body": "{\"results\":[{\"index\":1,\"relevance_score\":0.9926320314407349},{\"index\":0,\"relevance_score\":0.0487242229282856},{\"index\":2,\"relevance_score\":0.025629878044128418}]}"
+  }
+ ]
+}
