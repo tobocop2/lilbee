@@ -268,6 +268,16 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         ),
         advanced=True,
     ),
+    "pdf_backend": SettingDef(
+        str,
+        nullable=False,
+        group=SettingGroup.INGEST,
+        help_text=(
+            "PDF reader: native (bundled) or pdfium (needs the pdfium library installed;"
+            " it cannot apply table extraction, layout detection or OCR page options)"
+            " (changes invalidate the index)"
+        ),
+    ),
     "batch_extraction": SettingDef(
         bool,
         nullable=False,
