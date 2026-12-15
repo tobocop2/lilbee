@@ -157,3 +157,16 @@ def test_representative_is_the_lowest_index_chunk_whatever_the_row_order() -> No
 
     assert {source: row.chunk_index for source, row in skipped.items()} == {"a.pdf": 2, "b.pdf": 4}
     assert {source: row.chunk_index for source, row in kept.items()} == {"a.pdf": 0, "b.pdf": 1}
+
+
+def test_representative_falls_back_to_chunk_zero_when_prose_is_outside_the_window() -> None:
+    # The first prose chunk of long.pdf is chunk 40, past the fetched window, so it is not a row.
+    long_document = [_chunk("long.pdf", index, _TOC) for index in (2, 0, 3, 1)]
+    rows = [*long_document, _chunk("short.pdf", 1, _TOC), _chunk("short.pdf", 5, _BODY_1)]
+
+    chosen = core._title_representatives(rows, skip_structural=True)
+
+    assert {source: row.chunk_index for source, row in chosen.items()} == {
+        "long.pdf": 0,
+        "short.pdf": 5,
+    }
