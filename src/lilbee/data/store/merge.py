@@ -168,10 +168,10 @@ def _relative_key(path: str, roots: Sequence[Path]) -> str:
     return path
 
 
-def _hash_of(file: Path, key: str) -> str:
-    """The content hash of *file*, or a refusal naming *key* when it cannot be read."""
+def _hash_of(file: Path, key: str) -> str | None:
+    """The hash of *file*, None when it is no file; a refusal naming *key* when unreadable."""
     try:
-        return file_hash(file)
+        return file_hash(file) if file.is_file() else None
     except OSError as exc:
         raise MergeRefused(f"{key} cannot be read to check it: {exc}") from exc
 
@@ -184,10 +184,10 @@ def _check_current(item: _Loaded, corpus_root: Path) -> list[str]:
         if row[SOURCE_TYPE] == SourceType.WIKI or row[FILE_HASH] is None:
             continue
         key = _relative_key(row[PATH], roots)
-        file = item.partition.corpus_root / key
-        if not file.is_file():
+        current = _hash_of(item.partition.corpus_root / key, key)
+        if current is None:
             absent.append(key)
-        elif _hash_of(file, key) != row[FILE_HASH]:
+        elif current != row[FILE_HASH]:
             raise MergeRefused(f"{key} changed on disk since {item.partition.store} read it")
     return absent
 
