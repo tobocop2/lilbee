@@ -267,7 +267,7 @@ class TestAvailability:
     ) -> None:
         """It has no loadable backend to miss, so it reports available."""
         with caplog.at_level("DEBUG"):
-            assert LlmTaggedExtractor(MagicMock(), cfg).available(quiet=quiet) is True
+            assert LlmTaggedExtractor(MagicMock(), cfg, MagicMock()).available(quiet=quiet) is True
         assert caplog.records == []
 
 

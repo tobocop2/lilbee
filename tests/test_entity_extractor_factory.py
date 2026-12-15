@@ -56,7 +56,7 @@ class TestFactoryDispatch:
     @pytest.mark.no_mutation_copy
     def test_implemented_mode_returns_its_class(self) -> None:
         provider = MagicMock()
-        extractor = get_entity_extractor(WikiEntityMode.NER_ENTITIES, provider, cfg)
+        extractor = get_entity_extractor(WikiEntityMode.NER_ENTITIES, provider, cfg, MagicMock())
         assert isinstance(extractor, NerConceptsExtractor)
         # Implementations must satisfy the runtime-checkable protocol.
         assert isinstance(extractor, EntityExtractor)
@@ -71,17 +71,30 @@ class TestLlmTaggedMode:
     ) -> None:
         config = cfg.model_copy(update={"chat_model": CHAT_MODEL_REF})
         with caplog.at_level("DEBUG"):
-            extractor = get_entity_extractor(WikiEntityMode.LLM_TAGGED, MagicMock(), config)
+            extractor = get_entity_extractor(
+                WikiEntityMode.LLM_TAGGED, MagicMock(), config, MagicMock()
+            )
         assert isinstance(extractor, LlmTaggedExtractor)
         assert isinstance(extractor, EntityExtractor)
         assert caplog.records == []
+
+    def test_the_llm_tagged_extractor_reads_the_store_it_was_given(self) -> None:
+        config = cfg.model_copy(update={"chat_model": CHAT_MODEL_REF})
+        store = MagicMock()
+        store.wiki_mention_rows.return_value = []
+        extractor = get_entity_extractor(WikiEntityMode.LLM_TAGGED, MagicMock(), config, store)
+        chunk = MagicMock(source="doc.txt", chunk_index=0, chunk="text")
+        assert extractor.extract([chunk]) == []
+        store.wiki_mention_rows.assert_called_once_with()
 
     def test_no_chat_model_falls_back_to_ner_entities_with_a_warning(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         config = cfg.model_copy(update={"chat_model": ""})
         with caplog.at_level("WARNING"):
-            extractor = get_entity_extractor(WikiEntityMode.LLM_TAGGED, MagicMock(), config)
+            extractor = get_entity_extractor(
+                WikiEntityMode.LLM_TAGGED, MagicMock(), config, MagicMock()
+            )
         assert isinstance(extractor, NerConceptsExtractor)
         assert any("needs a chat model" in r.message for r in caplog.records)
 

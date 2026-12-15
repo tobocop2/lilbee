@@ -6,13 +6,12 @@ import unicodedata
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-from lilbee.app.services import get_services
 from lilbee.core.text import collapse_whitespace, is_valid_label, make_slug
 from lilbee.wiki.entity_extractor.base import ChunkRef, EntityKind, ExtractedEntity
 
 if TYPE_CHECKING:
     from lilbee.core.config import Config
-    from lilbee.data.store import SearchChunk
+    from lilbee.data.store import SearchChunk, Store
     from lilbee.providers.base import LLMProvider
 
 LLM_SUBJECT_TYPE = "SUBJECT"
@@ -73,9 +72,10 @@ class LlmTaggedExtractor:
     it is given, so the subjects a sync lists never name text a document dropped.
     """
 
-    def __init__(self, provider: LLMProvider, config: Config) -> None:
+    def __init__(self, provider: LLMProvider, config: Config, store: Store) -> None:
         self._provider = provider
         self._config = config
+        self._store = store
 
     def available(self, *, quiet: bool = False) -> bool:
         return True
@@ -84,7 +84,7 @@ class LlmTaggedExtractor:
         if not chunks:
             return []
         labels_by_source: dict[str, list[str]] = {}
-        for row in get_services().store.wiki_mention_rows():
+        for row in self._store.wiki_mention_rows():
             labels_by_source.setdefault(row["source"], []).append(row["label"])
         chunks_by_source: dict[str, list[SearchChunk]] = {}
         for chunk in chunks:

@@ -403,7 +403,7 @@ class TestRefresh:
         save_stub_index({"ford": _stub("ford", ("b.md",), per_source=9)})
         seen: list[int] = []
 
-        def fake_get_extractor(mode, provider, config):
+        def fake_get_extractor(mode, provider, config, store):
             seen.append(config.wiki_entity_min_mentions)
             extractor = MagicMock()
             extractor.extract.return_value = [_entity("ford", [("a.md", 0)])]
@@ -427,8 +427,11 @@ class TestRefresh:
         cfg.wiki_entity_min_mentions = 4
         seen: list[int] = []
 
-        def fake_get_extractor(mode, provider, config):
+        stores: list[object] = []
+
+        def fake_get_extractor(mode, provider, config, store):
             seen.append(config.wiki_entity_min_mentions)
+            stores.append(store)
             extractor = MagicMock()
             extractor.available.return_value = True
             extractor.extract.return_value = []
@@ -441,6 +444,7 @@ class TestRefresh:
         ):
             refresh_stub_index(store, cfg)
         assert seen == [1]
+        assert stores == [store]
 
     def test_an_empty_store_rebuilds_in_full_rather_than_truncating(self):
         """An incremental pass over a store with no mention rows -- a cold or

@@ -270,7 +270,7 @@ class TestIncrementalUpdateHonorsThePassedConfig:
         )
         built: dict[str, object] = {}
 
-        def _capture(mode: object, provider: object, config: object) -> MagicMock:
+        def _capture(mode: object, provider: object, config: object, store: object) -> MagicMock:
             built["mode"] = mode
             built["config"] = config
             return extractor

@@ -301,23 +301,24 @@ def shown_sources(stub: WikiStub, store: Store) -> list[str]:
     return sorted(store.source_paths(stub.sources).values())
 
 
-def _extractor_can_run(config: Config) -> bool:
+def _extractor_can_run(config: Config, store: Store) -> bool:
     """Whether the backend of the extractor *config* names can run. Logs nothing.
 
     It asks for the mode that runs, so the factory has no other mode to report.
     """
     mode = effective_entity_mode(config.wiki_entity_mode, config)
-    return get_entity_extractor(mode, get_services().provider, config).available(quiet=True)
+    return get_entity_extractor(mode, get_services().provider, config, store).available(quiet=True)
 
 
-def _available_extractor(config: Config) -> EntityExtractor | None:
+def _available_extractor(config: Config, store: Store) -> EntityExtractor | None:
     """The extractor *config* names, or None when its backend cannot run.
 
     It extracts at a floor of one: the store keeps every mention, and
     _stubs_from_mention_rows judges the real floor over the corpus-wide aggregate.
     """
     pass_config = config.model_copy(update={"wiki_entity_min_mentions": 1})
-    extractor = get_entity_extractor(config.wiki_entity_mode, get_services().provider, pass_config)
+    provider = get_services().provider
+    extractor = get_entity_extractor(config.wiki_entity_mode, provider, pass_config, store)
     return extractor if extractor.available() else None
 
 
@@ -381,7 +382,7 @@ def refresh_stub_index(
     if config is None:
         config = cfg
     with WIKI_BUILD_LOCK:
-        extractor = _available_extractor(config)
+        extractor = _available_extractor(config, store)
         if extractor is None:
             # An unavailable backend extracts nothing, which is indistinguishable
             # from a corpus that names nothing. Rebuilding on that would drop the
@@ -396,13 +397,15 @@ def _owed_sources(store: Store, config: Config, since: str) -> tuple[set[str], s
     return set(store.sources_ingested_since(since)), _gone_sources(store, load_stub_index(config))
 
 
-def _extractor_for_the_pass(config: Config, named: set[str]) -> EntityExtractor | None:
+def _extractor_for_the_pass(
+    config: Config, store: Store, named: set[str]
+) -> EntityExtractor | None:
     """The extractor of a pass with something to give, or None with a line only for *named*."""
     # With no file of its own to give, a sync first asks whether an extractor can run.
-    if not named and not _extractor_can_run(config):
+    if not named and not _extractor_can_run(config, store):
         log.debug(_NO_EXTRACTOR)
         return None
-    extractor = _available_extractor(config)
+    extractor = _available_extractor(config, store)
     if extractor is None:
         log.warning(_NO_EXTRACTOR)
     return extractor
@@ -410,7 +413,7 @@ def _extractor_for_the_pass(config: Config, named: set[str]) -> EntityExtractor 
 
 def _refresh_corpus(store: Store, config: Config, named: set[str]) -> None:
     """Give the index the whole corpus: no record covers any source row."""
-    extractor = _extractor_for_the_pass(config, named)
+    extractor = _extractor_for_the_pass(config, store, named)
     if extractor is None:
         return
     checkpoint = store.sources_checkpoint()
@@ -443,7 +446,7 @@ def refresh_owed_sources(store: Store, config: Config, named: set[str]) -> set[s
         written, gone = _owed_sources(store, config, covered.time)
         owed = written | named
         if owed or gone:
-            extractor = _extractor_for_the_pass(config, named)
+            extractor = _extractor_for_the_pass(config, store, named)
             if extractor is None:
                 return set()
             _rebuild(store, config, extractor, owed, gone)

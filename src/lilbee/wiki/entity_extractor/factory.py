@@ -13,16 +13,26 @@ from lilbee.wiki.entity_extractor.ner_concepts import NerConceptsExtractor
 
 if TYPE_CHECKING:
     from lilbee.core.config import Config
+    from lilbee.data.store import Store
     from lilbee.providers.base import LLMProvider
 
 log = logging.getLogger(__name__)
 
+
+def _build_ner_entities(provider: LLMProvider, config: Config, store: Store) -> EntityExtractor:
+    return NerConceptsExtractor(provider, config)
+
+
+def _build_llm_tagged(provider: LLMProvider, config: Config, store: Store) -> EntityExtractor:
+    return LlmTaggedExtractor(provider, config, store)
+
+
 _EXTRACTOR_BY_MODE: dict[
     WikiEntityMode,
-    Callable[[LLMProvider, Config], EntityExtractor],
+    Callable[[LLMProvider, Config, Store], EntityExtractor],
 ] = {
-    WikiEntityMode.NER_ENTITIES: NerConceptsExtractor,
-    WikiEntityMode.LLM_TAGGED: LlmTaggedExtractor,
+    WikiEntityMode.NER_ENTITIES: _build_ner_entities,
+    WikiEntityMode.LLM_TAGGED: _build_llm_tagged,
 }
 
 
@@ -38,7 +48,7 @@ def effective_entity_mode(mode: WikiEntityMode, config: Config) -> WikiEntityMod
 
 
 def get_entity_extractor(
-    mode: WikiEntityMode, provider: LLMProvider, config: Config
+    mode: WikiEntityMode, provider: LLMProvider, config: Config, store: Store
 ) -> EntityExtractor:
     """Return an ``EntityExtractor`` implementation for *mode*.
 
@@ -52,4 +62,4 @@ def get_entity_extractor(
             mode.value,
             effective.value,
         )
-    return _EXTRACTOR_BY_MODE[effective](provider, config)
+    return _EXTRACTOR_BY_MODE[effective](provider, config, store)

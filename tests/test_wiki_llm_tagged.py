@@ -130,16 +130,15 @@ class TestGroundSubjects:
 
 
 def _extractor(
-    monkeypatch: pytest.MonkeyPatch,
     rows: list[dict[str, Any]],
     floor: int = 1,
     provider: MagicMock | None = None,
 ) -> tuple[LlmTaggedExtractor, MagicMock]:
-    services = MagicMock()
-    services.store.wiki_mention_rows.return_value = rows
-    monkeypatch.setattr("lilbee.wiki.entity_extractor.llm_tagged.get_services", lambda: services)
+    store = MagicMock()
+    store.wiki_mention_rows.return_value = rows
     config = cfg.model_copy(update={"wiki_entity_min_mentions": floor})
-    return LlmTaggedExtractor(provider if provider is not None else MagicMock(), config), services
+    provider = provider if provider is not None else MagicMock()
+    return LlmTaggedExtractor(provider, config, store), store
 
 
 def _row(label: str, source: str = SOURCE) -> dict[str, Any]:
@@ -147,63 +146,51 @@ def _row(label: str, source: str = SOURCE) -> dict[str, Any]:
 
 
 class TestLlmTaggedExtract:
-    def test_it_reports_available_and_names_no_chunks_for_an_empty_corpus(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        extractor, services = _extractor(monkeypatch, [])
+    def test_it_reports_available_and_names_no_chunks_for_an_empty_corpus(self) -> None:
+        extractor, store = _extractor([])
         assert extractor.available() is True
         assert extractor.extract([]) == []
-        services.store.wiki_mention_rows.assert_not_called()
+        store.wiki_mention_rows.assert_not_called()
 
-    def test_it_makes_no_llm_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_it_makes_no_llm_call(self) -> None:
         provider = MagicMock()
-        extractor, _ = _extractor(monkeypatch, [_row(ENGLISH_PERSON)], provider=provider)
+        extractor, _ = _extractor([_row(ENGLISH_PERSON)], provider=provider)
         assert extractor.extract([_chunk(ENGLISH_SENTENCE)])
         assert provider.mock_calls == []
 
-    def test_a_kept_subject_is_returned_with_its_refs_in_the_given_chunks(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        extractor, _ = _extractor(monkeypatch, [_row(ENGLISH_PERSON)])
+    def test_a_kept_subject_is_returned_with_its_refs_in_the_given_chunks(self) -> None:
+        extractor, _ = _extractor([_row(ENGLISH_PERSON)])
         (entity,) = extractor.extract([_chunk(ENGLISH_SENTENCE, 4), _chunk("none", 5)])
         assert entity.label == ENGLISH_PERSON
         assert entity.type_hint == LLM_SUBJECT_TYPE
         assert entity.chunk_refs == (ChunkRef(SOURCE, 4),)
 
-    def test_a_subject_the_chunks_no_longer_name_is_dropped(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        extractor, _ = _extractor(monkeypatch, [_row(ENGLISH_PERSON)])
+    def test_a_subject_the_chunks_no_longer_name_is_dropped(self) -> None:
+        extractor, _ = _extractor([_row(ENGLISH_PERSON)])
         assert extractor.extract([_chunk("The text changed.")]) == []
 
-    def test_a_subject_kept_for_another_source_is_not_read_into_this_one(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        extractor, _ = _extractor(monkeypatch, [_row(ENGLISH_PERSON, OTHER_SOURCE)])
+    def test_a_subject_kept_for_another_source_is_not_read_into_this_one(self) -> None:
+        extractor, _ = _extractor([_row(ENGLISH_PERSON, OTHER_SOURCE)])
         assert extractor.extract([_chunk(ENGLISH_SENTENCE, source=SOURCE)]) == []
 
-    def test_a_subject_named_in_two_sources_is_one_entity_with_both_sources_refs(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_subject_named_in_two_sources_is_one_entity_with_both_sources_refs(self) -> None:
         rows = [_row(ENGLISH_PERSON, SOURCE), _row(ENGLISH_PERSON.upper(), OTHER_SOURCE)]
-        extractor, _ = _extractor(monkeypatch, rows)
+        extractor, _ = _extractor(rows)
         chunks = [_chunk(ENGLISH_SENTENCE, 0), _chunk(ENGLISH_SENTENCE, 0, OTHER_SOURCE)]
         (entity,) = extractor.extract(chunks)
         assert entity.label == ENGLISH_PERSON
         assert entity.chunk_refs == (ChunkRef(SOURCE, 0), ChunkRef(OTHER_SOURCE, 0))
 
-    def test_the_mention_floor_applies_to_the_refs_over_every_source(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_mention_floor_applies_to_the_refs_over_every_source(self) -> None:
         rows = [_row(ENGLISH_PERSON, SOURCE), _row(ENGLISH_PERSON, OTHER_SOURCE)]
         chunks = [_chunk(ENGLISH_SENTENCE, 0), _chunk(ENGLISH_SENTENCE, 0, OTHER_SOURCE)]
-        below, _ = _extractor(monkeypatch, rows, floor=3)
+        below, _ = _extractor(rows, floor=3)
         assert below.extract(chunks) == []
-        at_floor, _ = _extractor(monkeypatch, rows, floor=2)
+        at_floor, _ = _extractor(rows, floor=2)
         assert len(at_floor.extract(chunks)) == 1
 
-    def test_entities_come_back_in_slug_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        extractor, _ = _extractor(monkeypatch, [_row(ENGLISH_PERSON), _row(ENGLISH_ORG)])
+    def test_entities_come_back_in_slug_order(self) -> None:
+        extractor, _ = _extractor([_row(ENGLISH_PERSON), _row(ENGLISH_ORG)])
         slugs = [e.slug for e in extractor.extract([_chunk(ENGLISH_SENTENCE)])]
         assert slugs == sorted(slugs)
         assert len(slugs) == 2
