@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from collections.abc import Callable, Iterator
 from itertools import pairwise
 from typing import Any
 from unittest.mock import MagicMock, call
@@ -1113,8 +1116,68 @@ class _SyncFakeStream:
         self.closed = True
 
 
+class _BlockingStream:
+    """A provider generator whose first read blocks until released; records its reads and close."""
+
+    def __init__(self, close_requested: asyncio.Event) -> None:
+        self.read_entered = threading.Event()
+        self.release = threading.Event()
+        self.events: list[str] = []
+        self.read_thread: int | None = None
+        self.close_thread: int | None = None
+        self._close_requested = close_requested
+        self._frames = self._generate()
+
+    def _generate(self) -> Iterator[str]:
+        self.events.append("read-start")
+        self.read_entered.set()
+        self.release.wait()
+        self.events.append("read-end")
+        yield "late"
+
+    def __iter__(self) -> _BlockingStream:
+        return self
+
+    def __next__(self) -> str:
+        self.read_thread = threading.get_ident()
+        return next(self._frames)
+
+    @property
+    def close(self) -> Callable[[], None]:
+        # Read on the event loop when the dispatch hands the close to a thread.
+        self._close_requested.set()
+        return self._close
+
+    def _close(self) -> None:
+        self.close_thread = threading.get_ident()
+        self.events.append("close")
+        self._frames.close()
+
+
 class TestDispatchChatStreamSyncProvider:
     """``dispatch_chat_stream`` must work for providers whose stream is sync-only."""
+
+    async def test_a_cancel_mid_read_closes_the_stream_after_the_read_returns(
+        self, services_with_model
+    ) -> None:
+        close_requested = asyncio.Event()
+        stream = _BlockingStream(close_requested)
+        services_with_model.provider.chat.return_value = stream
+
+        async def consume() -> None:
+            async for _event in dispatch_chat_stream(_req()):
+                pass
+
+        consumer = asyncio.create_task(consume())
+        await asyncio.to_thread(stream.read_entered.wait)
+        consumer.cancel()
+        await close_requested.wait()
+        stream.release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+        assert stream.events == ["read-start", "read-end", "close"]
+        assert stream.close_thread == stream.read_thread
 
     async def _drain(self, gen):
         return [event async for event in gen]

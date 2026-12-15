@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from lilbee.app.services import get_services
 from lilbee.catalog.types import ModelTask
@@ -127,6 +130,8 @@ _TEMPLATE_PER_TOOL_TOKENS = 32
 _PIECE_SEPARATOR = "\n"
 # Names the tool call that an image part answers; {tool_use_id} is the call's id.
 _TOOL_IMAGE_LABEL = "Image returned by tool call {tool_use_id}:"
+_STREAM_READER_PREFIX = "chat-stream-reader"
+_T = TypeVar("_T")
 
 
 class _OpenBlockKind(StrEnum):
@@ -236,39 +241,42 @@ async def dispatch_chat_stream(
             stream=True, **_provider_chat_kwargs(req, canonical_model)
         )
     )
+    reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix=_STREAM_READER_PREFIX)
     try:
         yield MessageStart(id=_new_message_id(), model=canonical_model)
         state = _StreamState()
-        async for frame in _async_iter_provider_stream(stream):
+        async for frame in _async_iter_provider_stream(stream, reader):
             for event in state.feed(frame):
                 yield event
         for event in state.finish():
             yield event
         yield MessageStop()
     finally:
-        # close() tears down the provider HTTP connection and can block; offload
-        # it like the open and per-frame reads so the event loop stays responsive.
-        await asyncio.to_thread(stream.close)
+        # The one reader thread runs close after a read a cancel left in flight.
+        try:
+            await _on_reader(reader, stream.close)
+        finally:
+            reader.shutdown(wait=False)
+
+
+async def _on_reader(reader: ThreadPoolExecutor, call: Callable[[], _T]) -> _T:
+    """Run *call* on *reader* in a copy of the caller's context, as ``asyncio.to_thread`` does."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(reader, contextvars.copy_context().run, call)
 
 
 async def _async_iter_provider_stream(
-    stream: Iterator[ChatStreamItem],
+    stream: Iterator[ChatStreamItem], reader: ThreadPoolExecutor
 ) -> AsyncIterator[ChatStreamItem]:
-    """Iterate a provider chat stream without blocking the event loop.
+    """Iterate a provider chat stream on *reader* without blocking the event loop.
 
     ``LLMProvider.chat`` types a streaming result as a ClosableIterator, and
     every provider in the tree returns a plain sync generator; iterating one
-    inline on the event loop would block, so each ``next()`` runs in a worker
-    thread via ``asyncio.to_thread``.
-
-    There used to be an async-native branch here for a provider shape that
-    does not exist. It was dead and also wrong: the caller's cleanup is
-    ``await asyncio.to_thread(stream.close)``, which an async-native stream
-    would not satisfy. Adding one means changing the Protocol and that
-    cleanup together, not restoring a branch nothing reaches.
+    inline on the event loop would block, so each ``next()`` runs on the
+    stream's single reader thread, which also runs its ``close()``.
     """
     while True:
-        frame = await asyncio.to_thread(_next_or_done, stream)
+        frame = await _on_reader(reader, functools.partial(_next_or_done, stream))
         if frame is _STREAM_DONE:
             return
         yield frame
