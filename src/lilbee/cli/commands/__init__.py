@@ -15,6 +15,7 @@ from lilbee.cli.commands import (
     dataset,
     ingest_sync,
     memory,
+    merge,
     meta,
     profile,
     search_chat,
@@ -36,6 +37,7 @@ app.command()(ingest_sync.chunks)
 app.command()(ingest_sync.remove)
 app.command(name="export")(dataset.export_cmd)
 app.command(name="import")(dataset.import_cmd)
+app.command(name="merge-stores")(merge.merge_stores_cmd)
 app.command()(search_chat.ask)
 app.command()(search_chat.chat)
 app.command(name="use-embedder")(search_chat.use_embedder)
