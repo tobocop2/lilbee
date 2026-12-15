@@ -453,9 +453,16 @@ def share_rows() -> None:
     from lilbee.core.config import cfg
     from lilbee.retrieval.query.compaction import history_budget
 
+    before = (cfg.chat_n_ctx_target, cfg.chat_compaction)
     cfg.chat_n_ctx_target = CTX
     cfg.chat_compaction = False
-    share = history_budget(CTX)
+    try:
+        _share_rows(history_budget(CTX))
+    finally:
+        cfg.chat_n_ctx_target, cfg.chat_compaction = before
+
+
+def _share_rows(share: int) -> None:
     for site, drive in SHARE_SITES.items():
         for name, adapter, cls in engines():
             if name not in ("llama", "mlx"):
