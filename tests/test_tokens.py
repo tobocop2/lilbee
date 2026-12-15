@@ -1,4 +1,4 @@
-"""Token estimates: a UTF-8 bytes bound for non-ASCII text, a character rule for ASCII."""
+"""Token estimates: a UTF-8 bytes bound for non-Latin text, a character rule for Latin."""
 
 from __future__ import annotations
 
@@ -40,10 +40,17 @@ class TestEstimateTokens:
 
     @pytest.mark.parametrize(
         ("character", "tokens"),
-        [("é", 2), ("ÿ", 2), ("д", 2), ("Ω", 2), ("ש", 2), ("ع", 2), ("東", 3), ("한", 3)],
+        [("ɐ", 2), ("д", 2), ("Ω", 2), ("ש", 2), ("ع", 2), ("東", 3), ("한", 3)],
     )
-    def test_a_non_ascii_character_costs_its_utf8_bytes(self, character: str, tokens: int) -> None:
+    def test_a_non_latin_character_costs_its_utf8_bytes(self, character: str, tokens: int) -> None:
         assert estimate_tokens(character * 6) == 6 * tokens
+
+    @pytest.mark.parametrize("character", ["é", "ÿ", "ß", "ɏ"])
+    def test_an_accented_latin_character_costs_a_third_of_a_token_like_ascii(
+        self, character: str
+    ) -> None:
+        assert estimate_tokens(character * 6) == 2
+        assert estimate_tokens("Gemüse" * 3) == estimate_tokens("Gemuse" * 3)
 
     def test_a_two_byte_script_costs_two_tokens_a_character(self) -> None:
         assert estimate_tokens("Привет") == 12
@@ -76,14 +83,17 @@ class TestEstimateTokens:
 
 
 class TestMeasureText:
-    def test_ascii_is_all_ascii(self) -> None:
-        assert measure_text("hello") == TextWeight(ascii_chars=5, other_units=0)
+    def test_ascii_is_all_latin(self) -> None:
+        assert measure_text("hello") == TextWeight(latin_chars=5, other_units=0)
 
-    def test_mixed_text_splits_ascii_characters_from_other_bytes(self) -> None:
-        assert measure_text("gpuを使う") == TextWeight(ascii_chars=3, other_units=9)
+    def test_mixed_text_splits_latin_characters_from_other_bytes(self) -> None:
+        assert measure_text("gpuを使う") == TextWeight(latin_chars=3, other_units=9)
 
-    def test_accented_latin_is_counted_by_bytes(self) -> None:
-        assert measure_text("café") == TextWeight(ascii_chars=3, other_units=2)
+    def test_accented_latin_is_counted_by_characters(self) -> None:
+        assert measure_text("café") == TextWeight(latin_chars=4, other_units=0)
+
+    def test_the_latin_range_ends_below_u0250(self) -> None:
+        assert measure_text("ɏɐ") == TextWeight(latin_chars=1, other_units=2)
 
     def test_weights_add_per_field(self) -> None:
         assert TextWeight(1, 2) + TextWeight(3, 4) == TextWeight(4, 6)
@@ -92,8 +102,8 @@ class TestMeasureText:
         assert measure_text("a" * 7).tokens(PROSE_CHARS_PER_TOKEN) == 2
         assert estimate_tokens("a" * 7, PROSE_CHARS_PER_TOKEN) == 1
 
-    def test_a_weight_adds_its_ascii_share_to_its_bytes(self) -> None:
-        assert TextWeight(ascii_chars=4, other_units=9).tokens() == 11
+    def test_a_weight_adds_its_latin_share_to_its_bytes(self) -> None:
+        assert TextWeight(latin_chars=4, other_units=9).tokens() == 11
 
 
 class TestCutToTokens:
