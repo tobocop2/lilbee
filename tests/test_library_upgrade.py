@@ -886,38 +886,112 @@ class TestCliShowsTheUpgrade:
 
 
 class TestTuiShowsTheUpgrade:
-    async def test_the_start_screen_shows_each_step_while_it_opens_the_library(self, library):
+    async def test_the_app_shows_each_step_while_a_thread_opens_the_library(self, library):
+        from tests._async_wait import wait_until
+        from tests._lilbee_app_test_host import LilbeeAppHost
+
+        app = LilbeeAppHost()
+        async with app.run_test(size=(80, 24)) as pilot:
+            shown: list[LibraryUpgradeEvent] = []
+            real_show = app.task_bar.show_library_upgrade
+
+            def _record(event):
+                shown.append(event)
+                real_show(event)
+
+            store = Store(library, on_upgrade=app._announce_library_upgrade)
+            with mock.patch.object(app.task_bar, "show_library_upgrade", _record):
+                opener = threading.Thread(target=store.get_db)
+                opener.start()
+                finished = await wait_until(
+                    pilot, lambda: shown and shown[-1].phase is UpgradePhase.DONE, timeout=10
+                )
+                opener.join(timeout=30)
+
+            assert finished
+            assert [(e.tables_done, e.work, e.table) for e in shown[:-1]] == _PROGRESS
+            assert app.task_bar.library_upgrade is None
+            assert store.is_open is True
+
+    async def test_the_finished_line_is_one_information_toast(self):
+        from tests._async_wait import wait_until
+        from tests._lilbee_app_test_host import LilbeeAppHost
+
+        app = LilbeeAppHost()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await asyncio.to_thread(
+                app._announce_library_upgrade, EventType.LIBRARY_UPGRADE, _done()
+            )
+            toasted = await wait_until(pilot, lambda: bool(posted_toasts()))
+            await pilot.pause()
+            finished = [n for n in posted_toasts() if n.message == f"{_FINISHED} 3.0 s."]
+
+            assert toasted
+            assert [n.severity for n in finished] == ["information"]
+
+    async def test_the_finished_and_failed_toasts_last_their_named_times(self):
+        from lilbee.cli.tui.app import _UPGRADE_DONE_TOAST_S, _UPGRADE_FAILED_TOAST_S
+        from tests._async_wait import wait_until
+        from tests._lilbee_app_test_host import LilbeeAppHost
+
+        failed = LibraryUpgradeEvent(phase=UpgradePhase.FAILED, elapsed_s=2.5)
+        app = LilbeeAppHost()
+        async with app.run_test(size=(80, 24)) as pilot:
+            for event in (_done(), failed):
+                await asyncio.to_thread(
+                    app._announce_library_upgrade, EventType.LIBRARY_UPGRADE, event
+                )
+            toasted = await wait_until(pilot, lambda: len(posted_toasts()) >= 2)
+            timeouts = {n.severity: n.timeout for n in posted_toasts()}
+
+        assert toasted
+        assert timeouts == {
+            "information": _UPGRADE_DONE_TOAST_S,
+            "error": _UPGRADE_FAILED_TOAST_S,
+        }
+
+    async def test_the_app_ignores_an_event_that_is_not_a_library_upgrade(self):
+        from tests._lilbee_app_test_host import LilbeeAppHost
+
+        app = LilbeeAppHost()
+        async with app.run_test(size=(80, 24)):
+            with mock.patch("lilbee.cli.tui.app.post_from_thread") as post:
+                app._announce_library_upgrade(
+                    EventType.FILE_START, FileStartEvent(file="a.md", total_files=1, current_file=1)
+                )
+
+            post.assert_not_called()
+
+    async def test_the_app_takes_the_reporter_on_mount_and_gives_it_up_on_unmount(self):
+        from tests._lilbee_app_test_host import LilbeeAppHost
+
+        app = LilbeeAppHost()
+        async with app.run_test(size=(80, 24)):
+            assert services_mod._state.on_upgrade == app._announce_library_upgrade
+
+        assert services_mod._state.on_upgrade is None
+
+    async def test_an_upgrade_after_the_start_screen_shows_on_the_bar_not_the_gate(self):
         from lilbee.cli.tui.screens.startup_gate import StartupGate
-        from tests.conftest import make_mock_services
+        from tests._async_wait import wait_until
+        from tests._lilbee_app_test_host import LilbeeAppHost
 
-        store = services_mod.build_services(library, provider=mock.MagicMock()).store
-        services_mod.set_services(make_mock_services(store=store))
-        gate = StartupGate()
-        gate._ui_app = mock.MagicMock()
-        with (
-            mock.patch.object(StartupGate, "is_mounted", new=mock.PropertyMock(return_value=True)),
-            mock.patch.object(StartupGate, "_stopping", return_value=False),
-        ):
-            StartupGate._boot_worker.__wrapped__(gate)
+        app = LilbeeAppHost()
+        async with app.run_test(size=(120, 24)) as pilot:
+            with mock.patch.object(StartupGate, "show_library_upgrade") as to_gate:
+                await asyncio.to_thread(
+                    app._announce_library_upgrade, EventType.LIBRARY_UPGRADE, _table(1)
+                )
+                shown = await wait_until(
+                    pilot,
+                    lambda: (
+                        app.task_bar.library_upgrade is not None
+                        and "Tables done: 1 of 2" in str(app.task_bar.library_upgrade_line())
+                    ),
+                )
 
-        shown = [
-            call.args[1]
-            for call in gate._ui_app.call_from_thread.call_args_list
-            if call.args[0] == gate._show_event
-        ]
-        assert [(e.tables_done, e.work, e.table) for e in shown[:-1]] == _PROGRESS
-        assert shown[-1].phase is UpgradePhase.DONE
-        assert store.is_open is True
-
-    async def test_a_gate_no_longer_on_screen_shows_nothing(self):
-        from lilbee.cli.tui.screens.startup_gate import StartupGate
-
-        gate = StartupGate()
-        gate._ui_app = mock.MagicMock()
-
-        gate._show_upgrade(EventType.LIBRARY_UPGRADE, LibraryUpgradeEvent(phase=UpgradePhase.DONE))
-
-        gate._ui_app.call_from_thread.assert_not_called()
+            assert shown
+            to_gate.assert_not_called()
 
     async def test_the_elapsed_time_ticks_while_a_slow_upgrade_runs_then_stops(
         self, library, monkeypatch
@@ -936,7 +1010,7 @@ class TestTuiShowsTheUpgrade:
             gate = StartupGate()
             with mock.patch.object(StartupGate, "_retire_splash"):
                 await app.push_screen(gate)
-            store = Store(library, on_upgrade=gate._show_upgrade)
+            store = Store(library, on_upgrade=app._announce_library_upgrade)
             with _upgrade_held(release):
                 opener = threading.Thread(target=store.get_db)
                 opener.start()
@@ -968,7 +1042,7 @@ class TestTuiShowsTheUpgrade:
             gate = StartupGate()
             with mock.patch.object(StartupGate, "_retire_splash"):
                 await app.push_screen(gate)
-            gate._show_event(_table(1))
+            gate.show_library_upgrade(_table(1))
             await wait_until(pilot, lambda: gate._upgrade_timer is not None)
             ticking = gate._upgrade_timer
             with mock.patch.object(StartupGate, "_release"):
@@ -987,29 +1061,45 @@ class TestTuiShowsTheUpgrade:
             gate = StartupGate()
             with mock.patch.object(StartupGate, "_retire_splash"):
                 await app.push_screen(gate)
-            gate._show_event(_table(1))
-            gate._show_event(_done())
+            for event in (_table(1), _done()):
+                await asyncio.to_thread(
+                    app._announce_library_upgrade, EventType.LIBRARY_UPGRADE, event
+                )
             app.pop_screen()
             toasted = await wait_until(
                 pilot, lambda: any(n.message == f"{_FINISHED} 3.0 s." for n in posted_toasts())
             )
+            await pilot.pause()
+            finished = [n for n in posted_toasts() if n.message == f"{_FINISHED} 3.0 s."]
 
             assert toasted
+            assert len(finished) == 1
             assert gate._upgrade_timer is None
 
-    async def test_a_failed_upgrade_leaves_the_toast_to_the_failed_start(self):
+    async def test_a_failed_upgrade_is_an_error_toast_and_the_gate_says_it_stopped(self):
         from lilbee.cli.tui.screens.startup_gate import StartupGate
+        from tests._async_wait import wait_until
         from tests._lilbee_app_test_host import LilbeeAppHost
 
         app = LilbeeAppHost()
-        async with app.run_test(size=(80, 24)):
+        async with app.run_test(size=(80, 24)) as pilot:
             gate = StartupGate()
             with mock.patch.object(StartupGate, "_retire_splash"):
                 await app.push_screen(gate)
-            with mock.patch.object(app, "notify") as notify:
-                gate._show_event(LibraryUpgradeEvent(phase=UpgradePhase.FAILED))
+            await asyncio.to_thread(
+                app._announce_library_upgrade,
+                EventType.LIBRARY_UPGRADE,
+                LibraryUpgradeEvent(phase=UpgradePhase.FAILED, elapsed_s=2.5),
+            )
+            stopped = await wait_until(
+                pilot,
+                lambda: any(
+                    n.message == "Library upgrade stopped after 2.5 s." and n.severity == "error"
+                    for n in posted_toasts()
+                ),
+            )
 
-            notify.assert_not_called()
+            assert stopped
             assert _gate_text(gate).strip().startswith("Library upgrade stopped after")
 
     @pytest.mark.parametrize("size", [(80, 24), (120, 36)])
@@ -1025,7 +1115,7 @@ class TestTuiShowsTheUpgrade:
                 await app.push_screen(gate)
             await pilot.pause()
             before = [gate.query_one(f"#gate-{part}").region for part in ("logo", "bar", "status")]
-            gate._show_event(_table(1))
+            gate.show_library_upgrade(_table(1))
             await wait_until(pilot, lambda: "Tables done" in _gate_text(gate))
             after = [gate.query_one(f"#gate-{part}").region for part in ("logo", "bar", "status")]
 
@@ -1042,7 +1132,7 @@ class TestTuiShowsTheUpgrade:
             gate = StartupGate()
             with mock.patch.object(StartupGate, "_retire_splash"):
                 await app.push_screen(gate)
-            gate._show_event(waiting)
+            gate.show_library_upgrade(waiting)
             await wait_until(pilot, lambda: "125 s" in _gate_text(gate))
             shown = " ".join(_gate_text(gate).split())
 
@@ -1068,7 +1158,7 @@ class TestTuiShowsTheUpgrade:
             gate = StartupGate()
             with mock.patch.object(StartupGate, "_retire_splash"):
                 await app.push_screen(gate)
-            gate._show_event(event)
+            gate.show_library_upgrade(event)
             await wait_until(pilot, lambda: "Tables done" in _gate_text(gate))
             shown = " ".join(_gate_text(gate).split())
             status = gate.query_one("#gate-status")

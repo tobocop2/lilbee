@@ -175,6 +175,27 @@ async def test_gate_releases_once_services_build_even_with_a_cold_engine(monkeyp
     assert order == ["adopt", "reveal"]
 
 
+async def test_gate_boot_leaves_the_upgrade_reporter_to_the_app():
+    """The app owns the upgrade reporter; the boot worker never replaces it."""
+    from lilbee.app import services as services_mod
+    from lilbee.cli.tui.screens.startup_gate import StartupGate
+
+    def app_reporter(_event_type, _event):
+        raise AssertionError("never called")
+
+    gate, _app = _gate_with_app()
+    services_mod.report_library_upgrade(app_reporter)
+    try:
+        with (
+            mock.patch.object(StartupGate, "query_one"),
+            mock.patch.object(StartupGate, "_stopping", return_value=False),
+        ):
+            StartupGate._boot_worker.__wrapped__(gate)
+        assert services_mod._state.on_upgrade is app_reporter
+    finally:
+        services_mod.report_library_upgrade(None)
+
+
 async def test_gate_failure_surfaces_the_error_and_still_reveals_chat():
     """A failed start must not lock the user out of Catalog and Settings."""
     from lilbee.cli.tui.screens.startup_gate import StartupGate
