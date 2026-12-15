@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from lilbee.core.results import DocumentResult, to_dicts
+from lilbee.core.results import DocumentResult
 from lilbee.core.results import group as _group
 from lilbee.data.store import SearchChunk
 
@@ -111,14 +111,14 @@ def test_nonzero_page_line_values_preserved() -> None:
 
 def test_vector_field_stripped() -> None:
     results = group([_chunk()])
-    doc_dict = to_dicts(results)[0]
+    doc_dict = results[0].model_dump()
     for excerpt in doc_dict["excerpts"]:
         assert "vector" not in excerpt
 
 
-def test_to_dicts_json_serializable() -> None:
+def test_dumped_results_are_json_serializable() -> None:
     results = group([_chunk(distance=0.3, page_start=1, line_start=5)])
-    dicts = to_dicts(results)
+    dicts = [result.model_dump() for result in results]
     serialized = json.dumps(dicts)
     assert isinstance(serialized, str)
     parsed = json.loads(serialized)
