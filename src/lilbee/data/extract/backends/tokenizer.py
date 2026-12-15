@@ -37,19 +37,24 @@ class LilbeeTokenizerBackend:
     """Counts chunk-sizing tokens with lilbee's embedder tokenizer.
 
     ``count_fn`` is read live (an embedding-model swap needs no re-registration).
-    Only a backend without a local tokenizer degrades to the character estimate;
-    any other failure raises to the caller. xberg requires a non-zero count for
-    non-empty text, so a zero count degrades to the estimate as well.
+    Only a backend without a local tokenizer degrades to ``fallback`` (the sizing
+    estimate by default); any other failure raises to the caller. xberg requires a
+    non-zero count for non-empty text, so a zero count degrades to it as well.
     After :meth:`probe`, xberg's registration probe is answered once without a
     provider call, so a provider that stops after the probe cannot fail the
     registration. Later counts of the same text go to the provider.
     """
 
     def __init__(
-        self, *, count_fn: Callable[[str], int], name: str = TokenizerBackendName.LILBEE
+        self,
+        *,
+        count_fn: Callable[[str], int],
+        name: str = TokenizerBackendName.LILBEE,
+        fallback: Callable[[str], int] = sizing_tokens,
     ) -> None:
         self._count_fn = count_fn
         self._name = name
+        self._fallback = fallback
         self._probe_count: int | None = None
 
     def name(self) -> str:
@@ -77,8 +82,8 @@ class LilbeeTokenizerBackend:
             count = self._count_fn(text)
         except NotImplementedError:  # SDK embedders expose no local tokenizer
             log.debug("exact token count failed; using character estimate", exc_info=True)
-            return sizing_tokens(text)
-        return count if count > 0 else sizing_tokens(text)
+            return self._fallback(text)
+        return count if count > 0 else self._fallback(text)
 
 
 class TokenCountError(ProviderError):

@@ -5729,19 +5729,44 @@ def test_count_text_tokens_without_tokenize_route_is_none() -> None:
     assert _no_route_client(handler).count_text_tokens("x" * 10) is None
 
 
-def test_count_tokens_without_tokenize_route_estimates_by_characters() -> None:
+def test_count_tokens_without_a_count_route_raises_not_implemented() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError(f"no request expected, got {request.url.path}")
 
-    client = _no_route_client(handler)
-    assert client.count_tokens("x" * 10) == 4
+    with pytest.raises(NotImplementedError, match="no token count route"):
+        _no_route_client(handler).count_tokens("x" * 10)
 
 
-def test_count_tokens_without_tokenize_route_charges_a_cjk_character_its_bytes() -> None:
+@pytest.mark.parametrize(("text", "tokens"), [("x" * 10, 4), ("猫" * 10, 10), ("д" * 9, 6)])
+def test_chunk_sizing_on_an_engine_with_no_count_route_uses_the_sizing_estimate(
+    text: str, tokens: int
+) -> None:
+    from lilbee.data.extract.backends.tokenizer import LilbeeTokenizerBackend
+
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError(f"no request expected, got {request.url.path}")
 
-    assert _no_route_client(handler).count_tokens("猫" * 10) == 30
+    backend = LilbeeTokenizerBackend(count_fn=_no_route_client(handler).count_tokens)
+    assert backend.count_tokens(text) == tokens
+
+
+def test_the_embed_window_on_an_engine_with_no_count_route_holds_the_bytes_bound() -> None:
+    from unittest.mock import MagicMock
+
+    from lilbee.app.services import set_services
+    from lilbee.data.extract.chunk import bound_embed_tokens, count_embed_tokens
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"no request expected, got {request.url.path}")
+
+    services = MagicMock()
+    services.provider.count_tokens = _no_route_client(handler).count_tokens
+    set_services(services)
+    try:
+        assert bound_embed_tokens("猫" * 10) == 30
+        assert count_embed_tokens("猫" * 10) == 10
+    finally:
+        set_services(None)
 
 
 def _tei_client(handler) -> LlamaServerClient:

@@ -753,6 +753,7 @@ _NO_RERANK_PAIR_ERROR = (
     "The reranker's model file names no start or end token, so its query and "
     "candidate pairs cannot be built. Choose another reranker GGUF."
 )
+_NO_COUNT_ROUTE_ERROR = "This inference engine has no token count route."
 _HEALTH_PATH = "/health"
 _CHAT_PATH = "/v1/chat/completions"
 _CONTEXT_OVERFLOW_TEXT = (
@@ -2631,9 +2632,11 @@ class LlamaServerClient:
         return retry_on_gateway_error(_call)
 
     def count_tokens(self, text: str) -> int:
-        """Tokens in *text* under the server's tokenizer, or a character estimate with no route."""
+        """Tokens in *text* under the server's tokenizer; ``NotImplementedError`` with no route."""
         tokens = self._first_answer(lambda: self.count_text_tokens(text))
-        return estimate_tokens(text) if tokens is None else tokens
+        if tokens is None:
+            raise NotImplementedError(_NO_COUNT_ROUTE_ERROR)
+        return tokens
 
     def count_text_tokens(self, text: str) -> int | None:
         """Tokens in *text* under the server's tokenizer, or None when the engine has no route."""

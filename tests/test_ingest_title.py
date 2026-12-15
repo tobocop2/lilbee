@@ -238,6 +238,16 @@ class TestEmbedInputsKeepTheChunk:
         counted = [call.args[0] for call in svc.provider.count_tokens.call_args_list]
         assert counted.count("Annual Report") == 1
 
+    def test_a_cjk_title_without_an_engine_count_takes_the_headroom_at_its_utf8_bytes(self):
+        from lilbee.core.tokens import estimate_tokens
+        from lilbee.providers.engine_params import INPUT_HEADROOM_TOKENS
+
+        title = "河川管理局年次報告書" * 40
+        [sent] = self._inputs(_no_tokenizer, [_FULL_CHUNK_ESTIMATED], title)
+        head = sent.removesuffix(f"\n{_FULL_CHUNK_ESTIMATED}")
+        room = INPUT_HEADROOM_TOKENS - estimate_tokens(_NOMIC_PREFIX) - estimate_tokens("\n")
+        assert estimate_tokens(head) <= room < estimate_tokens(title[: len(head) + 1])
+
     def test_the_head_budget_is_the_headroom_less_the_prefix_and_newline(self):
         from lilbee.data.extract.document import _head_budget
         from lilbee.providers.engine_params import INPUT_HEADROOM_TOKENS

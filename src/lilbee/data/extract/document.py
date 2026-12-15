@@ -51,8 +51,8 @@ from .batch import active_extract_batcher
 from .chunk import (
     ChunkLimitError,
     build_chunking_config,
+    bound_embed_tokens,
     chunk_text,
-    count_embed_tokens,
     enforce_chunk_limit,
     fit_table_budget,
     fit_token_budget,
@@ -182,8 +182,8 @@ def _head_budget() -> _HeadBudget:
     full = config.chunk_size + INPUT_HEADROOM_TOKENS
     window = get_services().provider.embed_token_cap()
     total = full if window is None else min(window, full)
-    room = total - config.chunk_size - count_embed_tokens(prefix) - count_embed_tokens("\n")
-    return _HeadBudget(room, count_embed_tokens)
+    room = total - config.chunk_size - bound_embed_tokens(prefix) - bound_embed_tokens("\n")
+    return _HeadBudget(room, bound_embed_tokens)
 
 
 def _bounded_head(head: str, budget: _HeadBudget) -> str:
