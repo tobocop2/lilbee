@@ -2897,6 +2897,20 @@ def test_the_same_gpl_text_under_another_name_is_refused(
     assert store.installed() == []
 
 
+@pytest.mark.parametrize(("term", "notice", "text"), _COPYLEFT_NOTICES)
+def test_a_copyleft_notice_outside_a_dist_info_folder_is_refused(
+    store: EngineStore, tmp_path: Path, term: str, notice: str, text: str
+) -> None:
+    path = tmp_path / "k.whl"
+    misplaced = f"p/licenses/{notice}"
+    sha = _cuda_wheel(
+        path, notice=True, licence=f"MIT AND {term}", notice_path=misplaced, notice_text=text
+    )
+    with pytest.raises(LicenceRefusedError, match=f"carries a GPL.*{re.escape(misplaced)}"):
+        store.install_from_wheel(pin(sha, licences=(f"MIT AND {term}",)), path)
+    assert store.installed() == []
+
+
 @pytest.mark.parametrize(
     ("notice", "text"),
     [
