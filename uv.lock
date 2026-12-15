@@ -60,6 +60,19 @@ wheels = [
 ]
 
 [[package]]
+name = "agent-client-protocol"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "pydantic-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1b/36/d3b373c96fbfe5dd76ad70b25826b2017cf5ffe61df2a19d85e5947c0d0c/agent_client_protocol-1.1.0.tar.gz", hash = "sha256:1ef6932a0d95aed6bed4fc9680ce78f3d552780b7fe4704722a177a1ea445040", size = 204148, upload-time = "2026-11-26T00:49:55.969Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a9/d1/2566083a7bd351a19a68c767974167271c4cdb754443c3137fe14653deb2/agent_client_protocol-1.1.0-py3-none-any.whl", hash = "sha256:41c0860f28eee5dcc32c1e22d451008eb8280872dad5f938360a252021e52fd1", size = 134977, upload-time = "2026-11-26T00:49:54.504Z" },
+]
+
+[[package]]
 name = "annotated-doc"
 version = "0.0.4"
 source = { registry = "https://pypi.org/simple" }
@@ -1348,6 +1361,7 @@ name = "lilbee"
 version = "0.6.90b693"
 source = { editable = "." }
 dependencies = [
+    { name = "agent-client-protocol" },
     { name = "cachetools" },
     { name = "diskcache" },
     { name = "filelock" },
@@ -1447,6 +1461,7 @@ license-check = [
 [package.metadata]
 requires-dist = [
     { name = "ada-url", marker = "extra == 'crawler'", specifier = ">=4.0.0" },
+    { name = "agent-client-protocol", specifier = ">=1.1,<2" },
     { name = "cachetools", specifier = ">=7.1.4" },
     { name = "crawlberg", marker = "extra == 'crawler'", specifier = ">=1.12.4" },
     { name = "diskcache", specifier = ">=5.6.1" },

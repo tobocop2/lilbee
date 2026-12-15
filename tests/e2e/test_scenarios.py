@@ -527,6 +527,18 @@ def test_a_cli_step_takes_stdin_text() -> None:
     assert parse_scenario(_raw(), SOURCE).steps[0].stdin == ""
 
 
+def test_a_cli_step_holds_stdin_open_until_the_output_shows_a_text() -> None:
+    step = {**CLI_STEP, "stdin": "line\n", "stdin_until": "agentInfo"}
+    assert parse_scenario(_raw(steps=[step]), SOURCE).steps[0].stdin_until == "agentInfo"
+    assert parse_scenario(_raw(), SOURCE).steps[0].stdin_until == ""
+
+
+def test_stdin_until_needs_stdin_text() -> None:
+    step = {**CLI_STEP, "stdin_until": "agentInfo"}
+    with pytest.raises(ScenarioError, match="stdin_until needs stdin"):
+        parse_scenario(_raw(steps=[step]), SOURCE)
+
+
 def test_a_cli_step_takes_a_watch_on_a_host_command() -> None:
     watch = {"argv": ["pmset", "-g", "assertions"], "contains": ["lilbee"]}
     step = parse_scenario(_raw(steps=[{**CLI_STEP, "watch": watch}]), SOURCE).steps[0]

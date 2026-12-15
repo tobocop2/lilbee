@@ -2346,6 +2346,13 @@ class TestARefusedVariableStopsEveryEntry:
         assert result.exit_code == 1
         mcp_main.assert_not_called()
 
+    def test_acp_stops_before_the_agent_starts(self, tmp_path, variable, value, stored, line):
+        with mock.patch("lilbee.acp_server.main") as acp_main:
+            result = runner.invoke(app, ["acp", "-d", str(tmp_path)], env={variable: value})
+        assert result.output.splitlines() == [f"Error: {line}"]
+        assert result.exit_code == 1
+        acp_main.assert_not_called()
+
     def test_the_tui_stops_before_it_starts(
         self, monkeypatch, capsys, variable, value, stored, line
     ):

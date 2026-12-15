@@ -74,6 +74,7 @@ _ENTRY_POINTS = {
     "tui": "sys.argv = ['lilbee']\nrunpy.run_module('lilbee', run_name='__main__')",
     "python_api": "from lilbee import Lilbee",
     "mcp": "import lilbee.mcp_server",
+    "acp": "import lilbee.acp_server",
     "http_server": "import lilbee.server.app",
 }
 

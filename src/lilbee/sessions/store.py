@@ -83,13 +83,14 @@ class SessionOrigin(StrEnum):
     MCP = "mcp"
     HTTP = "http"
     CLI = "cli"
+    ACP = "acp"
 
 
 # The surfaces a human drives directly. Their sessions are one conversation
 # space (start in Obsidian, continue in the TUI); agent sessions are working
 # state and stay out of it unless asked for.
 HUMAN_ORIGINS: frozenset[SessionOrigin] = frozenset(
-    {SessionOrigin.TUI, SessionOrigin.HTTP, SessionOrigin.CLI}
+    {SessionOrigin.TUI, SessionOrigin.HTTP, SessionOrigin.CLI, SessionOrigin.ACP}
 )
 
 
