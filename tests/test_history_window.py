@@ -37,9 +37,26 @@ class TestFitHistory:
         assert fit.messages == windowed_history(history, max_tokens=400)
         assert fit.tokens == sum(estimate_message_tokens(m) for m in fit.messages)
 
-    def test_a_history_the_bound_fits_is_not_counted(self) -> None:
+    def test_a_history_whose_utf8_bytes_fit_is_not_counted(self) -> None:
         history = _cjk_history(4)
         assert fit_history(history, max_tokens=10_000, count=_refuses).messages == history
+
+    def test_a_dense_latin_history_the_estimate_keeps_whole_is_counted(self) -> None:
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i:02x}" * 100}
+            for i in range(36)
+        ]
+        asked: list[int] = []
+
+        def count(text: str) -> int:
+            asked.append(text.count("\n") + 1)
+            return len(text) * 3 // 4
+
+        assert fit_history(history, max_tokens=2048, count=None).messages == history
+        fit = fit_history(history, max_tokens=2048, count=count)
+        assert fit.messages == history[-12:]
+        assert fit.tokens == (12 * 200 + 11) * 3 // 4
+        assert asked[0] == 36
 
     def test_the_history_share_on_a_count_engine_keeps_the_turns_its_count_fits(self) -> None:
         history = _cjk_history(20)

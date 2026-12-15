@@ -80,10 +80,19 @@ def _bound_fit(messages: list[ChatMessage], max_tokens: int) -> HistoryFit:
     return HistoryFit(kept, sum(estimate_message_tokens(m) for m in kept))
 
 
+def _joined(kept: list[ChatMessage]) -> str:
+    return "\n".join(m["content"] for m in kept)
+
+
+def _utf8_length(kept: list[ChatMessage]) -> int:
+    """UTF-8 bytes of the joined *kept* contents, which no byte-level count exceeds."""
+    return len(_joined(kept).encode("utf-8"))
+
+
 def _count_of(kept: list[ChatMessage], count: TextCount) -> int | None:
     """The engine's count of the joined *kept* contents, None when it cannot count them."""
     try:
-        return count("\n".join(m["content"] for m in kept))
+        return count(_joined(kept))
     except ProviderError:
         log.debug("Chat engine tokenize failed; the history share keeps the bytes bound.")
         return None
@@ -129,11 +138,11 @@ def fit_history(
 ) -> HistoryFit:
     """The newest turns of *messages* for a share of *max_tokens*, dropped in pairs.
 
-    With no count the bytes bound keeps the turns, and a history the bound fits is never
-    counted. With one, the character fit is cut further only as far as the count requires.
+    With no count the bytes bound keeps the turns, and a history whose UTF-8 bytes fit is
+    never counted. With one, the character fit is cut further only as far as the count requires.
     """
     bound = _bound_fit(messages, max_tokens)
-    if count is None or len(bound.messages) == len(messages):
+    if count is None or _utf8_length(messages) <= max_tokens:
         return bound
     kept = windowed_history(messages, max_tokens=max_tokens, estimator=_character_message_tokens)
     counted = _count_of(kept, count)
