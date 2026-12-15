@@ -70,6 +70,7 @@ dependencies = [
     "numpy>=2.4.6,<2.5",
     # Entity schema patterns are LLM-authored, so their matches need a wall-clock
     # bound; regex takes a per-match timeout where the stdlib re module cannot.
+    # Its Unicode property classes also define the word-token class.
     # Already present transitively via tiktoken.
     "regex>=2026.7.10",
     # llama.cpp's own Python package, for the ggml block and type sizes the
