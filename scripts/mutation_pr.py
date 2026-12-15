@@ -5,8 +5,11 @@ usage: python scripts/mutation_pr.py BASE   (make mutation-pr MUTATION_BASE=orig
 
 BASE is the branch or commit that the change targets. The run mutates each function under src/lilbee
 that the diff from the merge base to the working tree changes, and judges the mutants with the tests
-that name the changed modules. mutmut does the mutating and the judging. This script only picks the
-functions, writes the mutmut settings, runs `mutmut run` and `mutmut results`, and prints the log.
+that name the changed modules. A module under src/lilbee that git does not track yet is new in full,
+so every line of it is a changed line. The run drops the mutmut cache in mutants/ first, so no
+result of an earlier run survives into this one. mutmut does the mutating and the judging. This
+script only picks the functions, writes the mutmut settings, runs `mutmut run` and `mutmut
+results`, and prints the log.
 
 The log has one result line, two lines for each surviving mutant, and an end line:
 
@@ -15,11 +18,16 @@ The log has one result line, two lines for each surviving mutant, and an end lin
     mutation-pr: lived <file>:<line> <mutator>
     mutation-pr: end count=N printed=P
 
+The mutator label is the name of the mutmut operator function that made the mutant (mutmut prints
+no operator of its own), or MUTATION when the changed text fits no operator. Every count holds one
+scope: a mutant counts only when it sits on a line the change touched.
+
 A change with nothing to mutate prints `not applicable` or `no candidate` in place of the
 counts line. The end line is the last line of a complete log. A run that stops early prints no
 end line and exits non-zero. A surviving mutant, or a mutant that no run judged, also exits
-non-zero. A mutant that times out is counted and reported, and does not fail the run. At most
-50 surviving mutants are printed.
+non-zero. A mutant that times out is counted and reported when other mutants were killed. A run
+where every counted mutant timed out, so no test killed one, prints the error line and no end
+line, because it proved nothing. At most 50 surviving mutants are printed.
 """
 
 from __future__ import annotations
@@ -45,16 +53,6 @@ HUNK_ANY = re.compile(r"^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@")
 PLAIN_WRAPPERS = ("staticmethod", "classmethod")
 # A mutated method sits in a class at the top level, never in a class inside a class.
 MAX_CLASS_DEPTH = 1
-# Tests that fail on the plain mutants tree, because they read the product source or the tree.
-DESELECT = (
-    "tests/test_settings_reference.py::TestReferenceIsCurrent"
-    "::test_committed_file_matches_the_generator",
-    "tests/test_settings_reference.py::TestGeneratedFileIsMachineIndependent",
-    "tests/test_settings_reference.py::TestEnvironmentOnlyVariables",
-    "tests/test_placement_properties.py",
-    "tests/test_config_startup_gap.py"
-    "::test_the_default_path_takes_a_write_made_before_the_product_started",
-)
 # The statuses of `mutmut results` for a mutant that the tests did not kill.
 LIVED_STATUSES = ("survived", "no tests", "suspicious")
 # The statuses of a mutant that a run judged and the tests (or the type check) killed.
@@ -117,7 +115,10 @@ def spans(tree: ast.Module) -> list[tuple[int, int, str, bool]]:
 
 
 def changed_lines(base: str) -> dict[str, list[int]]:
-    """For each changed .py file under src/lilbee, the new lines that the diff adds or sits on."""
+    """For each changed .py file under src/lilbee, the new lines that the diff adds or sits on.
+
+    An untracked module is new in full, so every line of it is a changed line.
+    """
     merge_base = git("merge-base", base, "HEAD").strip()
     diff = git("diff", "-U0", "--no-color", "--no-renames", merge_base, "--", SOURCE)
     lines: dict[str, list[int]] = {}
@@ -129,7 +130,16 @@ def changed_lines(base: str) -> dict[str, list[int]]:
             start = int(found.group(1))
             count = 1 if found.group(2) is None else int(found.group(2))
             lines.setdefault(path, []).extend(range(start, start + max(count, 1)))
+    for module in untracked_modules():
+        count = len(Path(module).read_text(encoding="utf-8").splitlines())
+        lines[module] = list(range(1, count + 1))
     return lines
+
+
+def untracked_modules() -> list[str]:
+    """The .py modules under src/lilbee that no git index holds and no ignore rule hides."""
+    listed = git("ls-files", "--others", "--exclude-standard", "-z", "--", SOURCE)
+    return sorted(row for row in listed.split("\0") if row.endswith(".py"))
 
 
 def pick_globs(lines: dict[str, list[int]]) -> list[str]:
@@ -180,12 +190,15 @@ def write_settings(tests: list[str]) -> None:
     rows = ["[mutmut]", "source_paths=", f"    {SOURCE}/", "also_copy="]
     rows += [f"    {p}" for p in tracked_roots()]
     rows += ["pytest_add_cli_args=", "    -p", "    no:cacheprovider", "    -q"]
-    for node in DESELECT:
-        rows += ["    --deselect", f"    {node}"]
     rows += ["pytest_add_cli_args_test_selection="]
     rows += [f"    {t}" for t in tests]
     rows += ["mutate_only_covered_lines=false"]
     Path("setup.cfg").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def clean_cache() -> None:
+    """Drop the results cache in mutants/, so no run reuses an earlier run's judgment."""
+    shutil.rmtree("mutants", ignore_errors=True)
 
 
 def mutmut(*args: str) -> subprocess.CompletedProcess[str]:
@@ -211,42 +224,189 @@ def results(globs: list[str]) -> dict[str, str]:
     return found
 
 
+# mutmut 3.8.1 names each operator with the function that applies it (mutation/mutators.py). A
+# survivor's label is that name, read from the changed text against the operator's own tables.
+TOKEN = re.compile(r"\w+|//=?|<<=?|>>=?|\*\*=?|<=|>=|==|!=|[+\-*/%&|^]=|~|[+\-*/%&|^<>]")
+NUMBER = re.compile(r"\d+[jJ]?|\d+\.\d*[jJ]?")
+AUGMENTED = re.compile(
+    r"^(?P<target>[\w.\[\]'\"]+)\s*(?P<op>//|<<|>>|\*\*|[+\-*/%&|^])=(?P<value>.+)$"
+)
+# `is` to `is not` and `in` to `not in`: the phrase that appears, and the phrase it appears in.
+KEYWORD_PHRASES = ((" is not ", " is "), (" not in ", " in "))
+KEYWORD_STATEMENTS = (("break", "return"), ("continue", "break"))
+UNARY_TOKENS = frozenset(("not", "-", "~"))
+SWAP_PAIRS = frozenset(
+    frozenset(pair)
+    for pair in (
+        ("+", "-"),
+        ("*", "/"),
+        ("//", "/"),
+        ("%", "/"),
+        ("<<", ">>"),
+        ("&", "|"),
+        ("^", "&"),
+        ("**", "*"),
+        ("<", "<="),
+        (">", ">="),
+        ("==", "!="),
+        ("and", "or"),
+        ("+=", "-="),
+        ("*=", "/="),
+        ("//=", "/="),
+        ("%=", "/="),
+        ("<<=", ">>="),
+        ("&=", "|="),
+        ("^=", "&="),
+        ("**=", "*="),
+    )
+)
+NAME_SWAPS = frozenset((frozenset(("True", "False")), frozenset(("deepcopy", "copy"))))
+SYMMETRIC_METHOD_SWAPS = frozenset(
+    frozenset(pair)
+    for pair in (
+        ("lower", "upper"),
+        ("lstrip", "rstrip"),
+        ("find", "rfind"),
+        ("ljust", "rjust"),
+        ("index", "rindex"),
+        ("removeprefix", "removesuffix"),
+        ("partition", "rpartition"),
+    )
+)
+UNSYMMETRICAL_METHOD_SWAPS = frozenset((frozenset(("split", "rsplit")),))
+
+
 def classify(old: str, new: str) -> str:
-    """A one-word name for the change that a mutant makes to a line. mutmut names no mutator."""
+    """The name of the mutmut operator that made the change, or MUTATION for no operator."""
     for pattern, label in MUTATORS:
         if pattern(old, new):
             return label
     return "MUTATION"
 
 
-def _swapped(table: tuple[str, ...]) -> Callable[[str, str], bool]:
+def _delta(old: str, new: str) -> tuple[Counter[str], Counter[str]]:
+    """The word and operator tokens the change lost and gained."""
+    before = Counter(TOKEN.findall(old))
+    after = Counter(TOKEN.findall(new))
+    return before - after, after - before
+
+
+def _pair(old: str, new: str) -> tuple[str, str] | None:
+    """The one token the change lost and the one it gained, or None for any other shape."""
+    lost, gained = _delta(old, new)
+    if len(lost) != 1 or len(gained) != 1:
+        return None
+    return next(iter(lost)), next(iter(gained))
+
+
+def _padded(text: str) -> str:
+    """The text as one spaced line, so a phrase check sees the line ends too."""
+    return f" {' '.join(text.split())} "
+
+
+def _if_exp(old: str, new: str) -> bool:
+    lost, gained = _delta(old, new)
+    forced = (Counter({"and": 1, "False": 1}), Counter({"or": 1, "True": 1}))
+    return not lost and gained in forced and " if " in old and " else " in old
+
+
+def _keyword_phrase(old: str, new: str) -> bool:
+    before, after = _padded(old), _padded(new)
+    return any(
+        abs(after.count(added) - before.count(added)) == 1
+        and after.count(kept) == before.count(kept)
+        for added, kept in KEYWORD_PHRASES
+    )
+
+
+def _keyword_statement(old: str, new: str) -> bool:
+    return any(
+        old.split()[:1] == [was] and new.split()[:1] == [now] for was, now in KEYWORD_STATEMENTS
+    )
+
+
+def _lambda_body(old: str, new: str) -> bool:
+    lost, gained = _delta(old, new)
+    return "lambda" in old and (
+        (gained == Counter({"None": 1}) and "None" not in lost)
+        or (lost == Counter({"None": 1}) and gained == Counter({"0": 1}))
+    )
+
+
+def _augmented_assignment(old: str, new: str) -> bool:
+    found = AUGMENTED.match(old)
+    if found is None:
+        return False
+    plain = f"{found.group('target')} = {found.group('value').strip()}"
+    return " ".join(new.split()) == plain
+
+
+def _assignment(old: str, new: str) -> bool:
+    old_target, old_sep, old_value = old.partition(" = ")
+    new_target, new_sep, new_value = new.partition(" = ")
+    if not (old_sep and new_sep and old_target == new_target):
+        return False
+    return (new_value.strip() == "None" and old_value.strip() != "None") or (
+        old_value.strip() == "None" and new_value.strip() == '""'
+    )
+
+
+def _dict_arguments(old: str, new: str) -> bool:
+    pair = _pair(old, new)
+    return pair is not None and "dict(" in old.replace(" ", "") and pair[1] == f"{pair[0]}XX"
+
+
+def _string(old: str, new: str) -> bool:
+    pair = _pair(old, new)
+    if pair is None:
+        return False
+    was, now = pair
+    return now == f"XX{was}XX" or (now != was and now in (was.lower(), was.upper()))
+
+
+def _number(old: str, new: str) -> bool:
+    pair = _pair(old, new)
+    return pair is not None and all(NUMBER.fullmatch(token) for token in pair)
+
+
+def _swaps(pairs: frozenset[frozenset[str]]) -> Callable[[str, str], bool]:
     def check(old: str, new: str) -> bool:
-        return any(a in old and b in new and a not in new for a in table for b in table if a != b)
+        pair = _pair(old, new)
+        return pair is not None and frozenset(pair) in pairs
 
     return check
 
 
-def _gained(word: str) -> Callable[[str, str], bool]:
-    return lambda old, new: new.count(word) > old.count(word)
+def _remove_unary(old: str, new: str) -> bool:
+    lost, gained = _delta(old, new)
+    return not gained and len(lost) == 1 and next(iter(lost)) in UNARY_TOKENS
 
 
-def _lost(word: str) -> Callable[[str, str], bool]:
-    return lambda old, new: new.count(word) < old.count(word)
+def _arg_removal(old: str, new: str) -> bool:
+    lost, gained = _delta(old, new)
+    if "(" not in old:
+        return False
+    replaced = gained == Counter({"None": 1}) and len(lost) == 1 and "None" not in lost
+    dropped = not gained and len(lost) == 1 and next(iter(lost)) not in UNARY_TOKENS
+    return replaced or dropped
 
 
 MUTATORS: tuple[tuple[Callable[[str, str], bool], str], ...] = (
-    (
-        lambda old, new: new.strip().endswith("None") and not old.strip().endswith("None"),
-        "NONE_VALUE",
-    ),
-    (_swapped((" and ", " or ")), "BOOLEAN_OPERATOR"),
-    (_swapped(("True", "False")), "BOOLEAN_CONSTANT"),
-    (_gained("not "), "NEGATION_ADDED"),
-    (_lost("not "), "NEGATION_REMOVED"),
-    (_swapped(("==", "!=", "<=", ">=", " < ", " > ", " is ", " in ")), "COMPARISON"),
-    (_swapped((" + ", " - ", " * ", " / ", " // ", " % ", " ** ")), "ARITHMETIC"),
-    (lambda old, new: "XX" in new and "XX" not in old, "STRING"),
-    (lambda old, new: re.findall(r"\d+", old) != re.findall(r"\d+", new), "NUMBER"),
+    (_if_exp, "operator_if_exp"),
+    (_keyword_phrase, "operator_keywords"),
+    (_keyword_statement, "operator_keywords"),
+    (_lambda_body, "operator_lambda"),
+    (_augmented_assignment, "operator_augmented_assignment"),
+    (_assignment, "operator_assignment"),
+    (_dict_arguments, "operator_dict_arguments"),
+    (_string, "operator_string"),
+    (_swaps(SYMMETRIC_METHOD_SWAPS), "operator_symmetric_string_methods_swap"),
+    (_swaps(UNSYMMETRICAL_METHOD_SWAPS), "operator_unsymmetrical_string_methods_swap"),
+    (_swaps(NAME_SWAPS), "operator_name"),
+    (_number, "operator_number"),
+    (_swaps(SWAP_PAIRS), "operator_swap_op"),
+    (_remove_unary, "operator_remove_unary_ops"),
+    (_arg_removal, "operator_arg_removal"),
 )
 
 
@@ -315,6 +475,7 @@ def report(base: str) -> int:
             f"no test file names {' '.join(sorted(lines))}, so no test would judge a mutant"
         )
     write_settings(tests)
+    clean_cache()
     mutmut("run", "--max-children", os.environ.get("MUTATION_CHILDREN", "4"), *globs)
     found = results(globs)
     counts = Counter(found.values())
@@ -322,21 +483,26 @@ def report(base: str) -> int:
         if status not in JUDGED_STATUSES:
             raise ToolError(f"{counts[status]} selected mutant(s) have the status {status!r}")
     table = span_table(sorted(lines))
-    # mutmut mutates the whole function. A survivor on a line that the change left alone is not
-    # a finding of this change, so it is neither counted nor printed.
+    # mutmut mutates a whole function, so a mutant can sit on a line the change left alone.
+    # Every count holds one scope: only a mutant on a changed line counts, whatever its status.
     located = [
-        spot
-        for name in sorted(n for n, s in found.items() if s in LIVED_STATUSES)
+        (status, spot)
+        for name, status in sorted(found.items())
         if (spot := where(name, table))[1] in lines[spot[0]]
     ]
-    killed = sum(counts[status] for status in KILLED_STATUSES)
-    timed = counts["timeout"]
-    lived = len(located)
-    applied = killed + lived + timed
-    if applied == 0:
+    counted = Counter(status for status, _ in located)
+    killed = sum(counted[status] for status in KILLED_STATUSES)
+    timed = counted["timeout"]
+    lived = sum(counted[status] for status in LIVED_STATUSES)
+    if not located:
         raise ToolError(f"no mutant ran for {len(globs)} selected function(s)")
-    say(f"applied={applied} killed={killed} lived={lived} timed_out={timed}")
-    shown = located[:MAX_PRINTED]
+    if killed == 0 and lived == 0 and timed:
+        raise ToolError(
+            f"no test killed a mutant: every one of the {timed} on the changed lines timed out"
+        )
+    say(f"applied={len(located)} killed={killed} lived={lived} timed_out={timed}")
+    findings = [spot for status, spot in located if status in LIVED_STATUSES]
+    shown = findings[:MAX_PRINTED]
     for file, line, mutator in shown:
         print(f"finding: {file}:{line}: a mutant lived: {mutator}")
     for file, line, mutator in shown:

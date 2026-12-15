@@ -32,6 +32,8 @@ from lilbee.providers.fleet.placement import (
 )
 from lilbee.providers.roles import WorkerRole
 
+pytestmark = pytest.mark.no_mutation_copy
+
 _GB = 1024**3
 
 # Device pools as the planner sees them: a handful of cards with free bytes.

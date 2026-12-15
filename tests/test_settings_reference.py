@@ -72,6 +72,7 @@ class TestReferenceIsCurrent:
         assert named == _TAKES_DEFAULT_WHEN_REFUSED
 
 
+@pytest.mark.no_mutation_copy
 class TestGeneratedFileIsMachineIndependent:
     """A committed generated file must not bake in one machine's answer.
 
@@ -85,7 +86,6 @@ class TestGeneratedFileIsMachineIndependent:
         with patch("lilbee.core.system._read_total_memory_bytes", return_value=total_gb * 1024**3):
             return generator.render()
 
-    @pytest.mark.no_mutation_copy
     def test_output_is_identical_on_a_small_and_a_large_host(self, generator):
         small = self._render_for_host(generator, 8)
         large = self._render_for_host(generator, 256)
@@ -101,10 +101,10 @@ class TestGeneratedFileIsMachineIndependent:
             assert generator._render_default(key) == phrase
 
 
+@pytest.mark.no_mutation_copy
 class TestEnvironmentOnlyVariables:
     """Variables read from os.environ are invisible to Config-driven generation."""
 
-    @pytest.mark.no_mutation_copy
     def test_every_env_var_read_in_src_is_documented_or_registered(self, generator):
         # Drive the generator's own scan rather than restating it, so the test
         # cannot pass while the check the build relies on is broken.

@@ -61,6 +61,13 @@ SHOW = """\
 +    return a - b
 """
 
+TWO_LINED = "def plain(a, b):\n    y = a + b\n    y = a - b\n"
+ON_LINE_2 = "--- a\n+++ b\n@@ -1,2 +1,2 @@\n def plain(a, b):\n-    y = a + b\n+    y = a - b\n"
+ON_LINE_3 = (
+    "--- a\n+++ b\n@@ -1,3 +1,3 @@\n"
+    " def plain(a, b):\n     y = a + b\n-    y = a - b\n+    y = a + b\n"
+)
+
 
 class TestSpans:
     def test_names_follow_mutmut_and_decorated_functions_are_skipped(self):
@@ -99,24 +106,60 @@ class TestClassify:
     @pytest.mark.parametrize(
         ("old", "new", "label"),
         [
-            ("x = f(a)", "x = None", "NONE_VALUE"),
-            ("if a and b:", "if a or b:", "BOOLEAN_OPERATOR"),
-            ("return True", "return False", "BOOLEAN_CONSTANT"),
-            ("if a:", "if not a:", "NEGATION_ADDED"),
-            ("if not a:", "if a:", "NEGATION_REMOVED"),
-            ("if a == b:", "if a != b:", "COMPARISON"),
-            ("return a + b", "return a - b", "ARITHMETIC"),
-            ('x = "a"', 'x = "XXaXX"', "STRING"),
-            ("x = 1", "x = 2", "NUMBER"),
+            ("if a in b:", "if a not in b:", "operator_keywords"),
+            ("if a is None:", "if a is not None:", "operator_keywords"),
+            ("if a not in b:", "if a in b:", "operator_keywords"),
+            ("if a is not None:", "if a is None:", "operator_keywords"),
+            ("break", "return", "operator_keywords"),
+            ("continue", "break", "operator_keywords"),
+            ("f = lambda: a + 1", "f = lambda: None", "operator_lambda"),
+            ("n += 1", "n = 1", "operator_augmented_assignment"),
+            ("n += 1", "n -= 1", "operator_swap_op"),
+            ("return -n", "return +n", "operator_swap_op"),
+            ("if a and b:", "if a or b:", "operator_swap_op"),
+            ("if a == b:", "if a != b:", "operator_swap_op"),
+            ("if a < b:", "if a <= b:", "operator_swap_op"),
+            ("return a + b", "return a - b", "operator_swap_op"),
+            ("return True", "return False", "operator_name"),
+            ("x = deepcopy(y)", "x = copy(y)", "operator_name"),
+            ("x = 1", "x = 2", "operator_number"),
+            ('x = "a"', 'x = "XXaXX"', "operator_string"),
+            ('x = "Abc"', 'x = "abc"', "operator_string"),
+            ("s = d.lower()", "s = d.upper()", "operator_symmetric_string_methods_swap"),
+            (
+                "parts = s.split(sep)",
+                "parts = s.rsplit(sep)",
+                "operator_unsymmetrical_string_methods_swap",
+            ),
+            ("d = dict(a=b)", "d = dict(aXX=b)", "operator_dict_arguments"),
+            ("y = a if c else b", "y = a if (c) and False else b", "operator_if_exp"),
+            ("if not a:", "if a:", "operator_remove_unary_ops"),
+            ("return -n", "return n", "operator_remove_unary_ops"),
+            ("x = f(a)", "x = None", "operator_assignment"),
+            ("x = None", 'x = ""', "operator_assignment"),
+            ("f(a, b)", "f(a)", "operator_arg_removal"),
+            ("f(a, b)", "f(None, b)", "operator_arg_removal"),
             ("f(a)", "g(a)", "MUTATION"),
+            ("if a:", "if not a:", "MUTATION"),
         ],
     )
-    def test_names_the_change(self, old, new, label):
+    def test_names_the_mutmut_operator(self, old, new, label):
         assert mp.classify(old, new) == label
 
 
 def _run(
-    monkeypatch, capsys, *, lines, results, show=SHOW, tests=("tests/test_mod.py",), calls=None
+    monkeypatch,
+    capsys,
+    *,
+    lines,
+    results,
+    show=SHOW,
+    shows=None,
+    table=None,
+    source=SOURCE,
+    tests=("tests/test_mod.py",),
+    calls=None,
+    rmtree=None,
 ):
     """Run the report with git and mutmut faked. Returns (exit code, printed lines)."""
     monkeypatch.setattr(mp, "changed_lines", lambda base: lines)
@@ -126,20 +169,27 @@ def _run(
     monkeypatch.setattr(mp, "test_files", lambda paths: list(tests))
     monkeypatch.setattr(mp, "write_settings", lambda found: None)
     monkeypatch.setattr(
-        mp, "span_table", lambda paths: {"lilbee.mod.x_plain": ("src/lilbee/mod.py", 6, 7)}
+        mp,
+        "span_table",
+        lambda paths: table or {"lilbee.mod.x_plain": ("src/lilbee/mod.py", 6, 7)},
     )
-    monkeypatch.setattr(mp.Path, "read_text", lambda self, encoding=None: SOURCE)
+    monkeypatch.setattr(mp.Path, "read_text", lambda self, encoding=None: source)
 
     def fake_mutmut(*args, check=True):
         if calls is not None:
             calls.append(args)
         if args[0] == "show":
-            return subprocess.CompletedProcess(args, 0, show, "")
+            text = (shows or {}).get(args[1].rpartition("__mutmut_")[2], show)
+            return subprocess.CompletedProcess(args, 0, text, "")
         if args[0] == "results":
             return subprocess.CompletedProcess(args, 0, results, "")
         return subprocess.CompletedProcess(args, 0, "", "")
 
+    def quiet_rmtree(path, ignore_errors=False):
+        return None
+
     monkeypatch.setattr(mp, "mutmut", fake_mutmut)
+    monkeypatch.setattr(mp.shutil, "rmtree", rmtree or quiet_rmtree)
     code = mp.report("origin/main")
     return code, capsys.readouterr().out.splitlines()
 
@@ -176,18 +226,61 @@ class TestReport:
             "mutation-pr: end count=0 printed=0",
         ]
 
-    def test_a_survivor_on_a_line_the_change_left_alone_is_not_a_finding(self, monkeypatch, capsys):
+    def test_a_run_whose_mutants_all_sit_off_the_changed_lines_is_a_tool_error(
+        self, monkeypatch, capsys
+    ):
+        with pytest.raises(mp.ToolError, match="no mutant ran"):
+            _run(
+                monkeypatch,
+                capsys,
+                lines={"src/lilbee/mod.py": [6]},
+                results=_results(**{"1": "killed", "2": "survived"}),
+            )
+
+    def test_only_the_mutants_on_changed_lines_count_in_every_count(self, monkeypatch, capsys):
         code, out = _run(
             monkeypatch,
             capsys,
-            lines={"src/lilbee/mod.py": [6]},
-            results=_results(**{"1": "killed", "2": "survived"}),
+            lines={"src/lilbee/mod.py": [2]},
+            results=_results(**{"1": "killed", "2": "killed", "3": "timeout", "4": "survived"}),
+            shows={"1": ON_LINE_2, "2": ON_LINE_3, "3": ON_LINE_3, "4": ON_LINE_2},
+            table={"lilbee.mod.x_plain": ("src/lilbee/mod.py", 1, 3)},
+            source=TWO_LINED,
         )
-        assert code == 0
+        assert code == 1
         assert out == [
-            "mutation-pr: applied=1 killed=1 lived=0 timed_out=0",
-            "mutation-pr: end count=0 printed=0",
+            "mutation-pr: applied=2 killed=1 lived=1 timed_out=0",
+            "finding: src/lilbee/mod.py:2: a mutant lived: operator_swap_op",
+            "mutation-pr: lived src/lilbee/mod.py:2 operator_swap_op",
+            "mutation-pr: end count=1 printed=1",
         ]
+
+    def test_a_run_where_every_mutant_timed_out_is_a_tool_error(self, monkeypatch, capsys):
+        with pytest.raises(mp.ToolError, match="no test killed a mutant"):
+            _run(
+                monkeypatch,
+                capsys,
+                lines={"src/lilbee/mod.py": [7]},
+                results=_results(**{"1": "timeout", "2": "timeout"}),
+            )
+
+    def test_the_run_drops_the_results_cache_before_any_mutant_runs(self, monkeypatch, capsys):
+        events = []
+
+        def fake_rmtree(path, ignore_errors=False):
+            events.append(("rmtree", path, ignore_errors))
+
+        monkeypatch.delenv("MUTATION_CHILDREN", raising=False)
+        _run(
+            monkeypatch,
+            capsys,
+            lines={"src/lilbee/mod.py": [7]},
+            results=_results(**{"1": "killed"}),
+            calls=events,
+            rmtree=fake_rmtree,
+        )
+        assert events[0] == ("rmtree", "mutants", True)
+        assert events[1] == ("run", "--max-children", "4", "lilbee.mod.x_plain__mutmut_*")
 
     def test_a_lived_mutant_prints_two_lines_and_fails(self, monkeypatch, capsys):
         code, out = _run(
@@ -199,8 +292,8 @@ class TestReport:
         assert code == 1
         assert out == [
             "mutation-pr: applied=2 killed=1 lived=1 timed_out=0",
-            "finding: src/lilbee/mod.py:7: a mutant lived: ARITHMETIC",
-            "mutation-pr: lived src/lilbee/mod.py:7 ARITHMETIC",
+            "finding: src/lilbee/mod.py:7: a mutant lived: operator_swap_op",
+            "mutation-pr: lived src/lilbee/mod.py:7 operator_swap_op",
             "mutation-pr: end count=1 printed=1",
         ]
 
@@ -258,7 +351,11 @@ class TestWhere:
             mp, "mutmut", lambda *args: subprocess.CompletedProcess(args, 0, show, "")
         )
         table = {"lilbee.mod.x_f": ("src/lilbee/mod.py", 4, 7)}
-        assert mp.where("lilbee.mod.x_f__mutmut_1", table) == ("src/lilbee/mod.py", 6, "ARITHMETIC")
+        assert mp.where("lilbee.mod.x_f__mutmut_1", table) == (
+            "src/lilbee/mod.py",
+            6,
+            "operator_swap_op",
+        )
 
     def test_a_diff_with_no_changed_line_is_a_tool_error(self, monkeypatch):
         monkeypatch.setattr(mp.Path, "read_text", lambda self, encoding=None: SOURCE)
@@ -310,25 +407,40 @@ class TestMain:
 DIFF_HEAD = "diff --git a/src/lilbee/a.py b/src/lilbee/a.py\n--- a/src/lilbee/a.py\n"
 
 
-def _changed(monkeypatch, diff):
+def _changed(monkeypatch, diff, others=""):
     """Run changed_lines on a canned `git diff -U0` text. Returns (lines, the git calls)."""
     calls = []
 
     def fake_git(*args):
         calls.append(args)
-        return "abc123\n" if args[0] == "merge-base" else diff
+        if args[0] == "merge-base":
+            return "abc123\n"
+        if args[0] == "ls-files":
+            return others
+        return diff
 
     monkeypatch.setattr(mp, "git", fake_git)
     return mp.changed_lines("origin/main"), calls
 
 
 class TestChangedLines:
-    def test_the_diff_is_read_with_no_context_against_the_merge_base(self, monkeypatch):
+    def test_the_diff_is_read_with_no_context_and_the_untracked_are_listed(self, monkeypatch):
         _, calls = _changed(monkeypatch, "")
         assert calls == [
             ("merge-base", "origin/main", "HEAD"),
             ("diff", "-U0", "--no-color", "--no-renames", "abc123", "--", "src/lilbee"),
+            ("ls-files", "--others", "--exclude-standard", "-z", "--", "src/lilbee"),
         ]
+
+    def test_an_untracked_module_is_new_in_full_and_a_non_py_file_is_not(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        Path("src/lilbee").mkdir(parents=True)
+        Path("src/lilbee/new.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        listing = "src/lilbee/new.py\0src/lilbee/notes.txt\0"
+        found, _ = _changed(monkeypatch, "", others=listing)
+        assert found == {"src/lilbee/new.py": [1, 2]}
 
     def test_a_hunk_marks_each_line_it_adds(self, monkeypatch):
         diff = DIFF_HEAD + "+++ b/src/lilbee/a.py\n@@ -20,0 +21,3 @@\n"
@@ -444,13 +556,10 @@ class TestTrackedRoots:
 
 
 class TestWriteSettings:
-    def test_the_settings_file_has_the_roots_the_deselects_and_the_tests(
-        self, tmp_path, monkeypatch
-    ):
+    def test_the_settings_file_holds_the_roots_and_the_tests(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(mp, "tracked_roots", lambda: ["Makefile", "docs/"])
         mp.write_settings(["tests/test_a.py", "tests/test_b.py"])
-        reference = "tests/test_settings_reference.py"
         expected = [
             "[mutmut]",
             "source_paths=",
@@ -462,23 +571,26 @@ class TestWriteSettings:
             "    -p",
             "    no:cacheprovider",
             "    -q",
-            "    --deselect",
-            f"    {reference}::TestReferenceIsCurrent::test_committed_file_matches_the_generator",
-            "    --deselect",
-            f"    {reference}::TestGeneratedFileIsMachineIndependent",
-            "    --deselect",
-            f"    {reference}::TestEnvironmentOnlyVariables",
-            "    --deselect",
-            "    tests/test_placement_properties.py",
-            "    --deselect",
-            "    tests/test_config_startup_gap.py"
-            "::test_the_default_path_takes_a_write_made_before_the_product_started",
             "pytest_add_cli_args_test_selection=",
             "    tests/test_a.py",
             "    tests/test_b.py",
             "mutate_only_covered_lines=false",
         ]
         assert Path("setup.cfg").read_text(encoding="utf-8").splitlines() == expected
+
+
+class TestCleanCache:
+    def test_a_missing_cache_directory_is_not_an_error(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        mp.clean_cache()
+        assert not Path("mutants").exists()
+
+    def test_an_existing_cache_directory_is_removed(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        Path("mutants/src/lilbee").mkdir(parents=True)
+        Path("mutants/src/lilbee/mod.py").write_text("x = 1\n", encoding="utf-8")
+        mp.clean_cache()
+        assert not Path("mutants").exists()
 
 
 class TestSpanLines:
@@ -502,7 +614,7 @@ class TestWhereLine:
         """Lines 5 and 7 read the same, so only the hunk start tells which one changed."""
         show = "--- a\n+++ a\n@@ -4 +4 @@\n-    y = a + b\n+    y = a - b\n"
         found = self._where(monkeypatch, self.SOURCE, show, 4, 8)
-        assert found == ("src/lilbee/mod.py", 7, "ARITHMETIC")
+        assert found == ("src/lilbee/mod.py", 7, "operator_swap_op")
 
     def test_a_line_that_does_not_read_the_same_is_found_by_its_text(self, monkeypatch):
         source = "def f():\n    a = 1\n    return a\n"
