@@ -3960,7 +3960,7 @@ class FleetProvider:
         With no chat client the count is offered, and asking it reports the missing engine.
         """
         clients = self._clients.get(WorkerRole.CHAT) or []
-        if clients and clients[0].profile.tokenize_path is None:
+        if any(client.profile.tokenize_path is None for client in clients):
             return None
         return lambda kept: self._render_count(kept, tools, tool_choice, options)
 
