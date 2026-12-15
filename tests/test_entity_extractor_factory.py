@@ -65,6 +65,7 @@ class TestFactoryDispatch:
 class TestLlmTaggedMode:
     """``llm_tagged`` runs on a chat model and falls back to NER_ENTITIES without one."""
 
+    @pytest.mark.no_mutation_copy
     def test_a_chat_model_gets_the_llm_tagged_extractor_with_no_log_line(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
