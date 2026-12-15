@@ -22,7 +22,6 @@ from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.runtime.cancellation import TaskCancelledError
 
 WORKERS = 12
-HOLD_SECONDS = 0.02
 JOIN_SECONDS = 10
 
 
@@ -44,6 +43,11 @@ class _Peak:
             self.now -= 1
 
 
+def _hold_until_full(limit: int) -> threading.Barrier:
+    """A barrier that trips only when *limit* callers are inside at once."""
+    return threading.Barrier(limit, timeout=JOIN_SECONDS)
+
+
 def _run_all(work, count: int = WORKERS) -> None:
     with ThreadPoolExecutor(max_workers=count) as pool:
         for future in [pool.submit(work, index) for index in range(count)]:
@@ -55,11 +59,12 @@ class TestVisionRequestGate:
     def test_callers_inside_never_exceed_the_limit(self, limit):
         gate = VisionRequestGate()
         inside = _Peak()
+        full = _hold_until_full(limit)
 
         def work(_index):
             with gate.slot(lambda: limit):
                 inside.enter()
-                time.sleep(HOLD_SECONDS)
+                full.wait()
                 inside.leave()
 
         _run_all(work)
@@ -107,22 +112,41 @@ class TestVisionRequestGate:
         with gate.slot(lambda: 1):
             pass
 
-    def test_a_limit_that_grows_admits_the_waiting_callers(self):
+    def test_a_caller_arriving_after_the_limit_grows_is_admitted(self):
         gate = VisionRequestGate()
         limit = [1]
         admitted = threading.Event()
 
-        def waiter():
+        def late_caller():
             with gate.slot(lambda: limit[0]):
                 admitted.set()
 
         with gate.slot(lambda: limit[0]):
-            thread = threading.Thread(target=waiter)
-            thread.start()
-            assert not admitted.wait(2 * gate_module.CANCEL_POLL_SECONDS)
             limit[0] = 2
+            thread = threading.Thread(target=late_caller)
+            thread.start()
             assert admitted.wait(JOIN_SECONDS)
         thread.join(JOIN_SECONDS)
+
+    def test_a_waiter_reads_the_limit_once_however_long_it_waits(self, monkeypatch):
+        monkeypatch.setattr(gate_module, "CANCEL_POLL_SECONDS", 0.001)
+        gate = VisionRequestGate()
+        reads: list[int] = []
+
+        def limit_fn():
+            reads.append(1)
+            return 1
+
+        def waiter():
+            with gate.slot(limit_fn):
+                pass
+
+        with gate.slot(lambda: 1):
+            thread = threading.Thread(target=waiter)
+            thread.start()
+            time.sleep(100 * gate_module.CANCEL_POLL_SECONDS)
+        thread.join(JOIN_SECONDS)
+        assert reads == [1]
 
 
 class TestVisionSlotLimit:
@@ -169,10 +193,11 @@ class TestVisionSlotLimit:
 class TestEveryVisionRequestIsGated:
     def test_the_ocr_backend_holds_requests_at_the_slot_count(self):
         inside = _Peak()
+        full = _hold_until_full(2)
 
         def ocr_fn(image_bytes, model, prompt, /, *, timeout, cancel):
             inside.enter()
-            time.sleep(HOLD_SECONDS)
+            full.wait()
             inside.leave()
             return "text"
 
@@ -216,10 +241,11 @@ class TestEveryVisionRequestIsGated:
         inside = _Peak()
         provider = mock.MagicMock()
         provider.vision_slot_capacity.return_value = 2
+        full = _hold_until_full(2)
 
         def vision_ocr(png_bytes, model, prompt, *, timeout, cancel):
             inside.enter()
-            time.sleep(HOLD_SECONDS)
+            full.wait()
             inside.leave()
             return "a chart"
 
