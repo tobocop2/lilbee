@@ -252,11 +252,11 @@ async def dispatch_chat_stream(
             yield event
         yield MessageStop()
     finally:
-        # The one reader thread runs close after a read a cancel left in flight.
-        try:
-            await _on_reader(reader, stream.close)
-        finally:
-            reader.shutdown(wait=False)
+        # The reader runs close after any read in flight, which has no time bound.
+        # The shield keeps a cancel of this wait from dropping the queued close.
+        closing = reader.submit(contextvars.copy_context().run, stream.close)
+        reader.shutdown(wait=False)
+        await asyncio.shield(asyncio.wrap_future(closing))
 
 
 async def _on_reader(reader: ThreadPoolExecutor, call: Callable[[], _T]) -> _T:

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from itertools import pairwise
 from typing import Any
 from unittest.mock import MagicMock, call
 
 import pytest
+from litestar.response.streaming import ASGIStreamingResponse
 
 from lilbee.app.services import set_services
 from lilbee.catalog.types import ModelTask
@@ -1116,12 +1117,16 @@ class _SyncFakeStream:
         self.closed = True
 
 
+_CLOSE_WAIT_S = 10.0
+
+
 class _BlockingStream:
     """A provider generator whose first read blocks until released; records its reads and close."""
 
     def __init__(self, close_requested: asyncio.Event) -> None:
         self.read_entered = threading.Event()
         self.release = threading.Event()
+        self.closed = threading.Event()
         self.events: list[str] = []
         self.read_thread: int | None = None
         self.close_thread: int | None = None
@@ -1152,6 +1157,7 @@ class _BlockingStream:
         self.close_thread = threading.get_ident()
         self.events.append("close")
         self._frames.close()
+        self.closed.set()
 
 
 class TestDispatchChatStreamSyncProvider:
@@ -1176,6 +1182,31 @@ class TestDispatchChatStreamSyncProvider:
 
         with pytest.raises(asyncio.CancelledError):
             await consumer
+        assert stream.events == ["read-start", "read-end", "close"]
+        assert stream.close_thread == stream.read_thread
+
+    async def test_a_client_disconnect_mid_read_closes_the_stream_after_the_read_returns(
+        self, services_with_model
+    ) -> None:
+        stream = _BlockingStream(asyncio.Event())
+        services_with_model.provider.chat.return_value = stream
+
+        async def body() -> AsyncIterator[bytes]:
+            async for _event in dispatch_chat_stream(_req()):
+                yield b"event"
+
+        async def receive() -> Any:
+            await asyncio.to_thread(stream.read_entered.wait)
+            return {"type": "http.disconnect"}
+
+        async def send(_message: Any) -> None:
+            return None
+
+        response = ASGIStreamingResponse(iterator=body())
+        await response.send_body(send, receive)
+        stream.release.set()
+
+        assert await asyncio.to_thread(stream.closed.wait, _CLOSE_WAIT_S)
         assert stream.events == ["read-start", "read-end", "close"]
         assert stream.close_thread == stream.read_thread
 
