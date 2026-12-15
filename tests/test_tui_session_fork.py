@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
@@ -474,6 +475,81 @@ async def test_a_failed_save_still_finishes_the_turn_and_says_so(sessions):
             await pilot.pause()
         finish.assert_called_once()
         assert _notified(notify) == [msg.SESSIONS_SAVE_FAILED.format(error="disk full")]
+
+
+def _failing_user_save(store, error: Exception):
+    """An add_message that raises *error* for the question and saves everything else."""
+    real_add = store.add_message
+
+    def add(session_id, message, **kwargs):
+        if message.role == MessageRole.USER:
+            raise error
+        real_add(session_id, message, **kwargs)
+
+    return add
+
+
+@contextmanager
+def _real_notify_threads(screen: ChatScreen):
+    """Let the screen's real notify run and record the thread of each call."""
+    threads: list[int] = []
+    real_notify = screen.notify
+
+    def recording(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return real_notify(*args, **kwargs)
+
+    with patch.object(screen, "notify", side_effect=recording):
+        yield threads
+
+
+def _save_failed_toasts(app: LilbeeApp) -> list[str]:
+    toasts = [n.message for n in app._notifications]
+    return [text for text in toasts if text == msg.SESSIONS_SAVE_FAILED.format(error="disk full")]
+
+
+@pytest.mark.parametrize(
+    "failing_save",
+    [_failing_user_save, _failing_assistant_save],
+    ids=["user-turn", "assistant-turn"],
+)
+async def test_a_failed_turn_save_posts_its_toast_from_the_ui_thread(sessions, failing_save):
+    source = _seed(sessions)
+    app = LilbeeApp()
+    ui_thread = threading.get_ident()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        screen.resume_session(source)
+        await pilot.pause()
+        add = failing_save(sessions, OSError("disk full"))
+        with (
+            _answering(_Reply("A3")),
+            patch.object(sessions, "add_message", side_effect=add),
+            _real_notify_threads(screen) as threads,
+        ):
+            await _submit(pilot, "Q3")
+            await wait_for_turn_end(pilot, screen)
+            await pilot.pause()
+        assert threads
+        assert set(threads) == {ui_thread}
+        assert _save_failed_toasts(app)
+
+
+async def test_a_failed_notes_save_posts_its_toast_from_the_ui_thread(sessions):
+    session_id = sessions.create(model_ref=cfg.chat_model, scope="both")
+    app = LilbeeApp()
+    ui_thread = threading.get_ident()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        with (
+            patch.object(sessions, "set_summary", side_effect=OSError("disk full")),
+            _real_notify_threads(screen) as threads,
+        ):
+            await asyncio.to_thread(screen._save_notes, session_id, "NOTES")
+            await pilot.pause()
+        assert threads
+        assert set(threads) == {ui_thread}
+        assert _save_failed_toasts(app)
 
 
 async def test_an_unexpected_save_error_still_clears_the_busy_gate(sessions):
