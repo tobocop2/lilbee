@@ -306,7 +306,7 @@ jobs:
             --format requirements-txt -o intel-constraints.txt
           uv pip install --python-platform x86_64-apple-darwin \
             --constraint intel-constraints.txt \
-            lancedb==0.40.0+compat 'xberg===1.5.4' '.[release]' \
+            lancedb==0.40.0+compat 'xberg===1.5.5' '.[release]' \
             'nuitka[onefile]==4.3.1' pip
 
       - name: Verify extras installed in build venv

@@ -23,7 +23,7 @@
   soft: true
   march: x86-64-v2
 # macos_floor is the OS this asset actually runs on, and every bundled
-# dylib is checked against it. xberg 1.5.4 ships macosx_15_0 wheels only,
+# dylib is checked against it. xberg 1.5.5 ships macosx_15_0 wheels only,
 # so 15.0 is the floor of the main macOS assets.
 - os: macos-latest
   asset_name: lilbee-macos-arm64
@@ -34,7 +34,7 @@
 # default Homebrew formula carries an Intel url, and Homebrew refuses to
 # load a formula that has no url for the host architecture, so a release
 # without this asset breaks `brew install lilbee` on every Intel Mac.
-# xberg 1.5.4 ships macosx_15_0 wheels only, so this asset needs macOS 15.
+# xberg 1.5.5 ships macosx_15_0 wheels only, so this asset needs macOS 15.
 # Older Intel Macs use the compat asset that oldmac-cells.yml builds. The
 # engine picks its CPU variant at runtime (see cmake_args.sh).
 - os: macos-15-intel
