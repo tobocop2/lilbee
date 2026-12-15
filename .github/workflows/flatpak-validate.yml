@@ -47,7 +47,9 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
-          version: "latest"
+          # 0.13.8 installs Python 3.12.16 from python-build-standalone 20261110 and writes the
+          # BUILD file that the notice step reads. A newer uv moves to another release.
+          version: "0.13.8"
 
       - name: Set up Python
         run: uv python install 3.12

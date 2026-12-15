@@ -251,3 +251,119 @@ def test_the_interpreter_licence_is_found_in_the_stdlib_folder_or_the_prefix(
     assert stage.interpreter_licence() == prefix / "LICENSE.txt"
     (stdlib / "LICENSE.txt").write_text("psf", encoding="utf-8")
     assert stage.interpreter_licence() == stdlib / "LICENSE.txt"
+
+
+@pytest.fixture
+def runtime_site(site: Path) -> Path:
+    """The *site* plus a build tool whose runtime links two inline copies, one of them absent."""
+    licences = site / "devtool-3.0.dist-info" / "licenses"
+    licences.mkdir()
+    (licences / "LICENSE.txt").write_text("the tool's own licence", encoding="utf-8")
+    (licences / "LICENSE-RUNTIME.txt").write_text("runtime exception", encoding="utf-8")
+    (licences / "NOTICE.txt").write_text("copyright", encoding="utf-8")
+    build = site / "devtool" / "build"
+    (build / "inline_copy" / "libone").mkdir(parents=True)
+    (build / "inline_copy" / "libtwo").mkdir()
+    (build / "inline_copy" / "unlinked").mkdir()
+    (build / "inline_copy" / "libone" / "LICENSE").write_text("libone terms", encoding="utf-8")
+    (build / "inline_copy" / "libtwo" / "LICENSE.txt").write_text("libtwo terms", encoding="utf-8")
+    (build / "inline_copy" / "unlinked" / "LICENSE").write_text("not linked", encoding="utf-8")
+    (build / "Link.scons").write_text(
+        'x = getInlineCopyFolderIfExists("libtwo")\n', encoding="utf-8"
+    )
+    (build / "SconsCompilerSettings.py").write_text(
+        'a = getInlineCopyFolderIfExists("libone")\nb = getInlineCopyFolderIfExists("absent")\n',
+        encoding="utf-8",
+    )
+    return site
+
+
+def _staged(target: Path) -> dict[str, str]:
+    base = target / "runtime" / "devtool-runtime"
+    return {
+        p.relative_to(base).as_posix(): p.read_text(encoding="utf-8")
+        for p in sorted(base.rglob("*"))
+        if p.is_file()
+    }
+
+
+def test_the_stage_copies_the_runtime_notices_of_the_build_tool(
+    tmp_path: Path, runtime_site: Path, psf: Path
+) -> None:
+    target = tmp_path / "stage"
+    stage.main(["--runtime", "devtool", str(runtime_site), str(target), "devtool"])
+    assert _staged(target) == {
+        "LICENSE-RUNTIME.txt": "runtime exception",
+        "NOTICE.txt": "copyright",
+        "inline_copy/libone/LICENSE": "libone terms",
+        "inline_copy/libtwo/LICENSE.txt": "libtwo terms",
+    }
+
+
+def test_the_stage_command_line_excludes_the_names_after_the_target_from_the_copy(
+    tmp_path: Path, runtime_site: Path, psf: Path
+) -> None:
+    target = tmp_path / "stage"
+    stage.main(["--runtime", "devtool", str(runtime_site), str(target), "devtool", "beta"])
+    names = [p.name for p in (target / "lib" / "site-packages").iterdir()]
+    assert names == ["alpha-1.0.dist-info"]
+    other = tmp_path / "plain"
+    stage.main([str(runtime_site), str(other), "devtool"])
+    names = sorted(p.name for p in (other / "lib" / "site-packages").iterdir())
+    assert names == ["alpha-1.0.dist-info", "beta-2.0.dist-info"]
+
+
+def test_the_stage_command_line_prints_usage_when_the_runtime_option_has_no_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        stage.main(["--runtime", "devtool"])
+    assert stopped.value.code == stage.__doc__
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_stage_finds_a_runtime_tool_whose_dist_info_name_holds_a_hyphen(
+    tmp_path: Path, runtime_site: Path, psf: Path
+) -> None:
+    (runtime_site / "devtool-3.0.dist-info").rename(runtime_site / "dev-tool-3.0.dist-info")
+    (runtime_site / "devtool").rename(runtime_site / "dev-tool")
+    target = tmp_path / "stage"
+    assert stage.stage(runtime_site, target, [], runtime="dev-tool") == []
+    base = target / "runtime" / "dev-tool-runtime"
+    assert (base / "NOTICE.txt").read_text(encoding="utf-8") == "copyright"
+
+
+def test_the_stage_stages_no_runtime_notice_without_the_option(
+    tmp_path: Path, runtime_site: Path, psf: Path
+) -> None:
+    target = tmp_path / "stage"
+    assert stage.stage(runtime_site, target, ["devtool"]) == []
+    assert not (target / "runtime").exists()
+
+
+def test_the_stage_stops_when_the_runtime_tool_is_not_installed(
+    tmp_path: Path, site: Path, psf: Path
+) -> None:
+    problems = stage.stage(site, tmp_path / "stage", ["devtool"], runtime="absent-tool")
+    assert problems == [f"absent-tool has no dist-info in {site}"]
+
+
+def test_the_stage_stops_when_an_inline_copy_has_no_licence_file(
+    tmp_path: Path, runtime_site: Path, psf: Path
+) -> None:
+    (runtime_site / "devtool" / "build" / "inline_copy" / "libone" / "LICENSE").unlink()
+    problems = stage.stage(runtime_site, tmp_path / "stage", ["devtool"], runtime="devtool")
+    assert problems == ["devtool: the inline copy libone has no licence file"]
+    assert not (tmp_path / "stage" / "runtime").exists()
+
+
+def test_the_stage_stops_when_the_runtime_names_no_inline_copy(
+    tmp_path: Path, runtime_site: Path, psf: Path
+) -> None:
+    (runtime_site / "devtool" / "build" / "Link.scons").write_text("", encoding="utf-8")
+    (runtime_site / "devtool" / "build" / "SconsCompilerSettings.py").unlink()
+    problems = stage.stage(runtime_site, tmp_path / "stage", ["devtool"], runtime="devtool")
+    assert problems == [
+        "devtool: the runtime licence or the licences of its inline copies are missing"
+    ]

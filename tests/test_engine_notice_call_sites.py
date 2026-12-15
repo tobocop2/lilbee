@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from tests._workflow_steps import commands, steps
@@ -109,5 +110,66 @@ def test_the_binary_build_stages_the_environment_without_the_build_tool() -> Non
     stage = script.index("stage_notice_closure.py ")
     collect = script.index("collect_python_licences.py")
     assert stage < collect
-    assert "stage_notice_closure.py $NOTICE_SITE $NOTICE_STAGE nuitka " in script
+    assert "stage_notice_closure.py --runtime nuitka $NOTICE_SITE $NOTICE_STAGE nuitka " in script
     assert "||" not in script[stage:collect]
+
+
+def test_each_rocm_notice_names_the_libraries_that_it_covers() -> None:
+    pack = (_ROOT / "tools" / "wheel-build" / "llama_gpu_manylinux.sh").read_text(encoding="utf-8")
+    rocm = pack[pack.index("owners=") : pack.index("esac", pack.index("owners="))]
+    assert "rpm -qf" in rocm
+    assert rocm.index("Shipped libraries of the ${pkg} package") < rocm.index('cat "${out}"')
+    assert "$1 == pkg" in rocm
+
+
+def test_the_binary_build_ships_the_interpreter_and_compiler_runtime_notices() -> None:
+    script = _build_script()
+    nuitka = script.index("-m nuitka")
+    interpreter = script.index("--interpreter $PBS_DIR/python $PY_PREFIX")
+    assert script.index("SOURCE-MPL-2.0") < interpreter < nuitka
+    assert "$NOTICE_OUT/python-${PY_VERSION}" in script[interpreter:nuitka]
+    assert "cp -R $NOTICE_STAGE/runtime/. $NOTICE_OUT/" in script[interpreter:nuitka]
+    assert "||" not in script[script.index("PY_PREFIX=") : nuitka]
+
+
+def test_the_binary_build_reads_the_release_of_the_interpreter_and_checks_the_archive() -> None:
+    script = _build_script()
+    tag = script[script.index("PBS_TAG=") : script.index("-m nuitka")]
+    assert "sys.base_prefix, 'BUILD'" in tag
+    assert "has no BUILD file" in tag
+    assert "SHA256SUMS" in tag
+    assert "if [ $PBS_GOT != $PBS_SHA256 ]" in tag
+    assert tag.index("SHA256SUMS") < tag.index("zstd -dc")
+
+
+def _uv_versions(workflow: str) -> list[str]:
+    """The uv version of each setup-uv step in a job that runs the binary build script."""
+    text = (_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    versions = []
+    for job in yaml.safe_load(text)["jobs"].values():
+        job_steps = job.get("steps", [])
+        if not any("build_lilbee_binary.sh" in s.get("run", "") for s in job_steps):
+            continue
+        versions += [
+            s["with"]["version"]
+            for s in job_steps
+            if str(s.get("uses", "")).startswith("astral-sh/setup-uv@")
+        ]
+    return versions
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        "release.yml",
+        "build-gpu-executables.yml",
+        "build-oldmac-executables.yml",
+        "flatpak-validate.yml",
+    ],
+)
+def test_the_executable_builds_pin_the_uv_that_writes_the_release_of_the_interpreter(
+    workflow: str,
+) -> None:
+    versions = _uv_versions(workflow)
+    assert versions, f"{workflow} has no setup-uv step in a job that builds an executable"
+    assert set(versions) == {"0.13.8"}

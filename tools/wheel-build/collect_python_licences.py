@@ -35,10 +35,11 @@ The ``--interpreter`` mode reads the licences of the libraries that the bundled 
 <metadata> is the ``python`` folder of the python-build-standalone ``full`` archive of the
 interpreter: its ``PYTHON.json`` and its ``licenses`` folder. <tree> is the bundled interpreter that
 the wheel copies. The script stops when the version in ``PYTHON.json`` is not the version of the tree
-(``include/python3.N/patchlevel.h``), when the target is not Apple Silicon macOS, when a library that
+(``include/python3.N/patchlevel.h``, or ``include/patchlevel.h`` on Windows), when a library that
 the interpreter links in has no licence text, or when a text is missing, is empty or is a GNU
-licence. It copies each text to <out> and adds the terms of the libraries to <terms>, which must
-exist.
+licence. A library that the metadata marks as public domain needs no term. It copies each text, and
+the licence of the interpreter itself, to <out> and adds the terms of the libraries to <terms>,
+which must exist.
 """
 
 from __future__ import annotations
@@ -60,7 +61,6 @@ SHORT_FIELD = 200
 HEADING_BYTES = 2000
 INTERPRETER = "LICENSE.txt"
 METADATA_FILE = "PYTHON.json"
-INTERPRETER_TARGET = "aarch64-apple-darwin"
 PY_VERSION = re.compile(r'^#define\s+PY_VERSION\s+"([^"]+)"', re.MULTILINE)
 MPL_TERM = "MPL-2.0"
 JOINER = re.compile(r"\s+(?:AND|OR)\s+")
@@ -158,7 +158,9 @@ def _allowed(path: Path | None) -> frozenset[str]:
     """The package names that <path> lists, in the form of PEP 503."""
     if path is None:
         return frozenset()
-    lines = (line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines())
+    lines = (
+        line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines()
+    )
     return frozenset(_normal(line) for line in lines if line)
 
 
@@ -173,7 +175,11 @@ def _problems(
 ) -> list[str]:
     name = dist.name.removesuffix(".dist-info")
     metadata = dist / "METADATA"
-    fields = _fields(metadata.read_text(encoding="utf-8", errors="replace")) if metadata.is_file() else {}
+    fields = (
+        _fields(metadata.read_text(encoding="utf-8", errors="replace"))
+        if metadata.is_file()
+        else {}
+    )
     files = _licence_files(dist)
     extra, replaced = supplied.pop(name, (None, None))
     copies = {path: _target(dist, out, name, path) for path in files}
@@ -192,8 +198,12 @@ def _problems(
     texts = [p.read_bytes()[:HEADING_BYTES].decode("utf-8", errors="replace") for p in files]
     found = _terms(fields, texts)
     problems = []
-    declared = [v for k in ("License-Expression", "License", "Classifier") for v in fields.get(k, [])]
-    problems += [f"{name}: {v} is copyleft" for v in declared if COPYLEFT.search(v) and len(v) <= SHORT_FIELD]
+    declared = [
+        v for k in ("License-Expression", "License", "Classifier") for v in fields.get(k, [])
+    ]
+    problems += [
+        f"{name}: {v} is copyleft" for v in declared if COPYLEFT.search(v) and len(v) <= SHORT_FIELD
+    ]
     if not found:
         problems.append(f"{name}: names no licence that this script reads")
     if not files:
@@ -250,7 +260,10 @@ def collect(
     problems = [
         p for dist in dists for p in _problems(dist, out, collected, terms, mpl, named, allowed_gnu)
     ]
-    problems += [f"{package}: a licence file is supplied for a package the tree does not hold" for package in named]
+    problems += [
+        f"{package}: a licence file is supplied for a package the tree does not hold"
+        for package in named
+    ]
     interpreter = _interpreter_problems(site)
     if not interpreter:
         terms.add("PSF-2.0")
@@ -259,7 +272,8 @@ def collect(
 
 def _tree_version(tree: Path) -> str | None:
     """The PY_VERSION of the interpreter tree, or None when its header is missing."""
-    for header in sorted(tree.glob("include/python3.*/patchlevel.h")):
+    headers = [*sorted(tree.glob("include/python3.*/patchlevel.h")), tree / "include/patchlevel.h"]
+    for header in (h for h in headers if h.is_file()):
         if found := PY_VERSION.search(header.read_text(encoding="utf-8", errors="replace")):
             return found.group(1)
     return None
@@ -274,9 +288,7 @@ def _bundled(variant: dict) -> list[str]:
     ]
 
 
-def interpreter_licences(
-    metadata: Path, tree: Path, out: Path
-) -> tuple[set[str], list[str]]:
+def interpreter_licences(metadata: Path, tree: Path, out: Path) -> tuple[set[str], list[str]]:
     """The terms of the libraries in the interpreter tree and the problems found.
 
     The licence texts are copied to *out* only when nothing is wrong.
@@ -286,8 +298,6 @@ def interpreter_licences(
         return set(), [f"{metadata} holds no {METADATA_FILE}"]
     info = json.loads(path.read_text(encoding="utf-8"))
     problems = []
-    if info.get("target_triple") != INTERPRETER_TARGET:
-        problems.append(f"the metadata is for {info.get('target_triple')}, not {INTERPRETER_TARGET}")
     version = _tree_version(tree)
     if version != info.get("python_version"):
         problems.append(
@@ -295,20 +305,27 @@ def interpreter_licences(
         )
     terms: set[str] = set()
     texts: dict[str, Path] = {}
+
+    def take(owner: str, name: str) -> None:
+        text = metadata / name
+        if not text.is_file() or not text.read_bytes().strip():
+            problems.append(f"{owner}: the licence text {name} is missing or empty")
+        elif GNU_HEADING.search(
+            text.read_text(encoding="utf-8", errors="replace")
+        ) or _store_refuses(text):
+            problems.append(f"{owner}: {text.name} holds a GNU licence text")
+        else:
+            texts[text.name] = text
+
+    take("the interpreter", info["license_path"])
     for module, variants in sorted(info["build_info"]["extensions"].items()):
         for variant in variants:
             names = variant.get("license_paths", [])
             if not names and (bundled := _bundled(variant)):
                 problems.append(f"{module}: links {', '.join(bundled)} and names no licence text")
             for name in names:
-                text = metadata / name
-                if not text.is_file() or not text.read_bytes().strip():
-                    problems.append(f"{module}: the licence text {name} is missing or empty")
-                elif GNU_HEADING.search(text.read_text(encoding="utf-8", errors="replace")) or _store_refuses(text):
-                    problems.append(f"{module}: {text.name} holds a GNU licence text")
-                else:
-                    texts[text.name] = text
-            if names and not variant.get("licenses"):
+                take(module, name)
+            if names and not variant.get("licenses") and not variant.get("license_public_domain"):
                 problems.append(f"{module}: names a licence text and no licence")
             terms.update(variant.get("licenses", []))
     if not problems:
