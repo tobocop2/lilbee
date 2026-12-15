@@ -460,3 +460,4 @@ class SseStream:
             task.cancel()
             if getter is not None:
                 getter.cancel()
+            raise
