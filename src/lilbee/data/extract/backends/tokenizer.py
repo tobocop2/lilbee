@@ -81,7 +81,7 @@ class LilbeeTokenizerBackend:
         try:
             count = self._count_fn(text)
         except NotImplementedError:  # SDK embedders expose no local tokenizer
-            log.debug("exact token count failed; using character estimate", exc_info=True)
+            log.debug("exact token count failed; using the fallback estimate", exc_info=True)
             return self._fallback(text)
         return count if count > 0 else self._fallback(text)
 
