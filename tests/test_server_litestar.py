@@ -11,12 +11,15 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
+from litestar import Litestar
 from litestar.exceptions import (
     ClientException,
     HTTPException,
     NotAuthorizedException,
     NotFoundException,
 )
+from litestar.response import Stream
+from litestar.routes import HTTPRoute
 from litestar.testing import TestClient
 
 from lilbee.catalog.types import ModelTask
@@ -1986,39 +1989,41 @@ class TestDocumentsRemoveRoute:
         assert resp.json()["detail"] == refused
 
 
-SSE_ROUTES = [
-    ("get", "/api/warm/stream"),
-    ("get", "/api/gpus/stream"),
-    ("post", "/api/ask/stream"),
-    ("post", "/api/chat/stream"),
-    ("post", "/api/sync"),
-    ("post", "/api/add"),
-    ("post", "/api/add/upload"),
-    ("post", "/api/import"),
-    ("post", "/api/models/pull"),
-    ("post", "/api/crawl"),
-    ("post", "/setup/crawler"),
-    ("post", "/api/wiki/build"),
-    ("post", "/api/wiki/synthesize"),
-    ("patch", "/api/wiki/update"),
-]
+def _stream_routes(app: Litestar) -> list[tuple[str, str]]:
+    """The (method, openapi path) of every handler declared to return a bare ``Stream``."""
+    found = []
+    for route in app.routes:
+        # Litestar mixes HTTP, websocket and ASGI routes; only HTTP routes hold handlers
+        if not isinstance(route, HTTPRoute):
+            continue
+        path = route.path.replace(":path}", "}").replace(":str}", "}")
+        for handler in route.route_handlers:
+            if handler.parsed_fn_signature.return_type.annotation is Stream:
+                found.extend((method.lower(), path) for method in handler.http_methods)
+    return found
 
 
 class TestOpenAPISchema:
-    @pytest.mark.parametrize(("method", "path"), SSE_ROUTES)
-    def test_streaming_routes_publish_the_sse_media_type(self, client, method, path):
+    def test_streaming_routes_publish_the_sse_media_type(self, client):
         """Litestar reads the documented content type off the decorator, not off
         the returned Stream, so a missing media_type publishes these as JSON and
-        no client can tell an SSE route from a body route."""
+        no client can tell an SSE route from a body route. The routes are the ones
+        whose handler returns a Stream, so a new stream route joins the check."""
         schema = client.get("/schema/openapi.json").json()
-        operation = schema["paths"][path][method]
-        streamed = [
-            media_type
-            for response in operation["responses"].values()
-            for media_type in (response.get("content") or {})
-            if media_type == "text/event-stream"
+        stream_routes = _stream_routes(client.app)
+        assert ("post", "/api/analyze") in stream_routes
+        assert ("post", "/api/wiki/generate/{slug}") in stream_routes
+        published_as_json = [
+            (method, path)
+            for method, path in stream_routes
+            if "text/event-stream"
+            not in {
+                media_type
+                for response in schema["paths"][path][method]["responses"].values()
+                for media_type in (response.get("content") or {})
+            }
         ]
-        assert streamed == ["text/event-stream"]
+        assert published_as_json == []
 
     def test_greedy_path_params_publish_the_path_format(self, client):
         """OpenAPI writes ``{slug:path}`` as ``{slug}``, the same as a one-segment
