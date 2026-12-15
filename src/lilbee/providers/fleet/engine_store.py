@@ -381,14 +381,6 @@ class InstalledEngine:
     binary: Path | None
 
 
-@dataclass(frozen=True)
-class RemoveResult:
-    """What a removal deleted, and whether an index may depend on it."""
-
-    path: Path
-    canary_warning: bool
-
-
 def licence_permitted(expression: str, notices: frozenset[str] = frozenset()) -> bool:
     """True when every OR/AND term of *expression* is permissive.
 
@@ -1155,7 +1147,7 @@ class EngineStore:
         in_use: Callable[[str, str, str], bool],
         *,
         wait_s: float = _LOCK_TIMEOUT_S,
-    ) -> RemoveResult:
+    ) -> None:
         """Delete one build; refuse while *in_use* says a launch uses it.
 
         The install lock of the engine is awaited for *wait_s* seconds.
@@ -1187,7 +1179,6 @@ class EngineStore:
                 discard_build(target, _REMOVE_AGAIN)
             except FileNotFoundError as exc:
                 raise EngineNotInstalledError(absent) from exc
-        return RemoveResult(path=target, canary_warning=True)
 
     def prune(
         self, keep: set[tuple[str, str, str]], in_use: Callable[[str, str, str], bool]
@@ -1481,7 +1472,6 @@ __all__ = [
     "PackUrlError",
     "PinLock",
     "PlatformAsset",
-    "RemoveResult",
     "StorePathError",
     "UnsafeWheelError",
     "UnsupportedPlatformError",
