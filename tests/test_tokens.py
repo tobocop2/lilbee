@@ -113,6 +113,9 @@ class TestCutToTokens:
         assert estimate_tokens(cut) <= 20
         assert estimate_tokens(text[: len(cut) + 1]) > 20
 
+    def test_a_limit_below_the_first_character_cuts_to_nothing(self) -> None:
+        assert cut_to_tokens("東京", 2) == ""
+
     def test_the_prose_ratio_keeps_more_ascii_text(self) -> None:
         assert cut_to_tokens("a" * 30, 4, PROSE_CHARS_PER_TOKEN) == "a" * 16
 
@@ -128,6 +131,8 @@ class TestSizingTokens:
             ("д" * 3, 2),
             ("東京", 2),
             ("😀", 3),
+            ("a" * 4, 2),
+            ("東京a", 3),
         ],
     )
     def test_a_latin_character_is_a_third_and_others_a_third_of_their_bytes(
