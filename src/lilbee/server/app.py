@@ -11,12 +11,14 @@ from typing import TYPE_CHECKING, Any
 import anyio.to_thread
 from litestar import Litestar, MediaType, Request, Response
 from litestar.config.cors import CORSConfig
+from litestar.enums import HttpMethod
 from litestar.exceptions import HTTPException, ValidationException
 from litestar.exceptions.responses import create_exception_response
 from litestar.middleware import ASGIMiddleware
 from litestar.middleware.base import DefineMiddleware
 from litestar.openapi import OpenAPIConfig
 from litestar.openapi.spec import Components, SecurityScheme
+from litestar.routes import HTTPRoute
 from litestar.status_codes import HTTP_503_SERVICE_UNAVAILABLE
 
 from lilbee.app import services as app_services
@@ -46,6 +48,7 @@ from lilbee.server.chat_completions_api.errors import CompletionsErrorCode, comp
 from lilbee.server.chat_completions_api.routes import completions_router
 from lilbee.server.content_disposition import CONTENT_DISPOSITION
 from lilbee.server.mcp_mount import build_mcp_mount
+from lilbee.server.no_library_schema import NoLibrarySchemaPlugin
 from lilbee.server.provider_status import APP_ERROR_STATUSES, retry_after_headers
 from lilbee.server.route_names import name_routes
 from lilbee.server.routes import engines as engine_routes
@@ -294,12 +297,7 @@ class _LibraryOpenWait(ASGIMiddleware):
     for, and the request passes without building them.
     """
 
-    exclude_path_pattern = (
-        "^/api/health$",
-        "^/api/warm/stream$",
-        "^/api/shutdown$",
-        f"^{MCP_PATH}(/.*)?$",
-    )
+    exclude_path_pattern = (f"^{MCP_PATH}(/.*)?$",)
     exclude_opt_key = engine_routes.NO_LIBRARY_KEY
 
     async def handle(self, scope: Scope, receive: Receive, send: Send, next_app: ASGIApp) -> None:
@@ -487,6 +485,18 @@ def _config_unreadable_response(request: Request, exc: ConfigReadError) -> Respo
     return _json_error_response(request, unavailable)
 
 
+def _pass_added_options_handlers(app: Litestar) -> None:
+    """Mark the OPTIONS handler litestar adds to a route that has a declared free handler."""
+    for route in app.routes:
+        if not isinstance(route, HTTPRoute):
+            continue
+        added = [h for h in route.route_handlers if set(h.http_methods) == {HttpMethod.OPTIONS}]
+        declared = [h for h in route.route_handlers if h not in added]
+        if any(h.opt.get(engine_routes.NO_LIBRARY_KEY) for h in declared):
+            for handler in added:
+                handler.opt[engine_routes.NO_LIBRARY_KEY] = True
+
+
 def create_app() -> Litestar:
     """Create the Litestar application instance."""
     cors = CORSConfig(
@@ -497,7 +507,7 @@ def create_app() -> Litestar:
         expose_headers=[CONTENT_DISPOSITION, SEARCH_WARNINGS_HEADER],
     )
     mcp_route, mcp_session_lifespan = build_mcp_mount()
-    return Litestar(
+    app = Litestar(
         lifespan=[_lifespan, mcp_session_lifespan],
         logging_config=None,
         middleware=[DefineMiddleware(AuthMiddleware), _LibraryOpenWait(), _ConfigFileReload()],
@@ -622,5 +632,7 @@ def create_app() -> Litestar:
                 security_schemes={BEARER_SCHEME: SecurityScheme(type="http", scheme="bearer")}
             ),
         ),
-        plugins=[GuardSchemaPlugin()],
+        plugins=[GuardSchemaPlugin(), NoLibrarySchemaPlugin()],
     )
+    _pass_added_options_handlers(app)
+    return app

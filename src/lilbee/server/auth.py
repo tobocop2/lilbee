@@ -6,7 +6,7 @@ import hmac
 import json
 import logging
 import secrets
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -207,21 +207,27 @@ class AuthMiddleware:
 BEARER_SCHEME = "bearerAuth"
 
 
-def _document_guard(handlers: Iterable[Any]) -> None:
-    """Add the 401 and the bearer requirement to every handler, which all answer 401."""
-    requirement: dict[str, list[str]] = {BEARER_SCHEME: []}
+def iter_http_handlers(handlers: Iterable[Any]) -> Iterator[HTTPRouteHandler]:
+    """Yield every HTTP route handler under the given handlers and routers."""
     for handler in handlers:
         if isinstance(handler, Router):
             for route in handler.routes:
                 if isinstance(route, HTTPRoute):
-                    _document_guard(route.route_handlers)
+                    yield from iter_http_handlers(route.route_handlers)
         elif isinstance(handler, HTTPRouteHandler):
-            raises = list(handler.raises or [])
-            if NotAuthorizedException not in raises:
-                handler.raises = [*raises, NotAuthorizedException]
-            security = list(handler.security or [])
-            if requirement not in security:
-                handler.security = [*security, requirement]
+            yield handler
+
+
+def _document_guard(handlers: Iterable[Any]) -> None:
+    """Add the 401 and the bearer requirement to every handler, which all answer 401."""
+    requirement: dict[str, list[str]] = {BEARER_SCHEME: []}
+    for handler in iter_http_handlers(handlers):
+        raises = list(handler.raises or [])
+        if NotAuthorizedException not in raises:
+            handler.raises = [*raises, NotAuthorizedException]
+        security = list(handler.security or [])
+        if requirement not in security:
+            handler.security = [*security, requirement]
 
 
 class GuardSchemaPlugin(InitPlugin):
