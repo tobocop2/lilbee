@@ -182,10 +182,7 @@ class TestConfigProvider:
         # validation (round 4).
         env["LILBEE_DATA"] = str(tmp_path)
         env["LILBEE_SKIP_MODEL_TASK_VALIDATION"] = "1"
-        with (
-            mock.patch.dict(__import__("os").environ, env, clear=True),
-            mock.patch("lilbee.core.settings.get", return_value=None),
-        ):
+        with mock.patch.dict(__import__("os").environ, env, clear=True):
             from lilbee.core.config import Config
 
             c = Config()

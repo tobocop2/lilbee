@@ -622,9 +622,10 @@ def gpu_footprint(tmp_path, monkeypatch):
         def record(role, model, estimated_bytes, actual_bytes, *, tolerance):
             seen.append(actual_bytes)
 
-        monkeypatch.setattr(readback, "report_divergence", record)
         readback.engine_log_path(tmp_path, "footprint").write_text(text, encoding="utf-8")
-        readback.check_launch(tmp_path, "footprint", WorkerRole.CHAT, "model", 1)
+        with monkeypatch.context() as scoped:
+            scoped.setattr(readback, "report_divergence", record)
+            readback.check_launch(tmp_path, "footprint", WorkerRole.CHAT, "model", 1)
         return seen[-1]
 
     return footprint
