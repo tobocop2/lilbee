@@ -85,10 +85,6 @@ class TaskRegistry:
     def __init__(self) -> None:
         self.tasks: dict[str, CrawlTask] = {}
 
-    def clear(self) -> None:
-        """Remove all tasks from the registry."""
-        self.tasks.clear()
-
 
 _registry = TaskRegistry()
 
@@ -233,8 +229,3 @@ def cancel_crawl(task_id: str) -> bool:
         return False
     task.cancel.set()
     return True
-
-
-def clear_tasks() -> None:
-    """Remove all tasks from the registry (for testing)."""
-    _registry.clear()

@@ -75,7 +75,7 @@ from tests._crafted_titles import CONTROL_TITLES, TERMINAL_CONTROL_RE
 from tests._crawlberg_stub import StubCrawlberg
 from tests._held import held_hashes, held_kinds, held_reasons, hold_failed, hold_removed
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat, patch_model_write, pump_until
-from tests._settings_test_app import LazySettingsTestApp, SettingsTestApp
+from tests._settings_test_app import LazySettingsTestApp, SettingsTestApp, populate_every_pane
 from tests._toasts import posted_toasts
 from tests._tui_screen_fixtures import (  # noqa: F401
     _isolated_cfg,
@@ -2032,15 +2032,10 @@ async def test_chat_slash_set_bool():
 
 async def test_chat_slash_set_echoes_what_a_bool_setting_stored(monkeypatch, tmp_path):
     """/set shows the stored value, and auto when no value clears a nullable bool."""
-    from lilbee.core import settings as persisted
-
     monkeypatch.setattr(cfg, "flash_attention", None)
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
-        with (
-            patch.object(app.screen, "notify") as mock_notify,
-            patch.object(persisted, "set_value"),
-        ):
+        with patch.object(app.screen, "notify") as mock_notify:
             app.screen._cmd_set("flash_attention 1")
             assert mock_notify.call_args[0][0] == "flash_attention = True"
             app.screen._cmd_set("flash_attention")
@@ -2057,7 +2052,7 @@ async def test_chat_slash_set_refuses_text_a_bool_setting_cannot_read(tmp_path):
         before = cfg.flash_attention
         with (
             patch.object(app.screen, "notify") as mock_notify,
-            patch.object(persisted, "set_value") as write,
+            patch.object(persisted, "update_values", wraps=persisted.update_values) as write,
         ):
             app.screen._cmd_set("flash_attention maybe")
         assert cfg.flash_attention == before
@@ -15985,7 +15980,7 @@ async def test_settings_invalid_regex_error_shows_brackets_as_written():
         async with app.run_test(size=(120, 40)) as pilot:
             screen = app.screen
             assert isinstance(screen, SettingsScreen)
-            screen.populate_all_panes()
+            populate_every_pane(screen)
             await pilot.pause()
             event = MagicMock()
             event.control.name = "crawl_exclude_patterns"
@@ -16265,7 +16260,7 @@ async def test_chat_slash_set_stores_a_list_setting_as_the_list_the_user_meant(t
         with patch.object(app.screen, "notify") as mock_notify:
             app.screen._cmd_set("crawl_browser_extra_args --no-sandbox")
         assert cfg.crawl_browser_extra_args == ["--no-sandbox"]
-        assert persisted.get(cfg.data_root, "crawl_browser_extra_args") == "--no-sandbox"
+        assert persisted.load(cfg.data_root).get("crawl_browser_extra_args") == "--no-sandbox"
         assert mock_notify.call_args[0][0] == "crawl_browser_extra_args = ['--no-sandbox']"
 
 

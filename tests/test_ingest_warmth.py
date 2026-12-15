@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import reset_ingest_pool_size
 from lilbee.core.config import cfg
 from lilbee.data import offload
 from lilbee.providers.fleet import provider as prov_mod
@@ -90,7 +91,7 @@ class TestKeepFleetWarm:
         monkeypatch.setattr(pipeline, "embed_inflight_target", lambda: 64)
         monkeypatch.setattr(offload, "fleet_inflight_target", lambda: 64)
         assert pipeline._max_concurrent() == 64  # max(cpu_quota=8, 64)
-        offload.reset_max_workers()  # resolve against the patched fleet probe
+        reset_ingest_pool_size()  # resolve against the patched fleet probe
         assert offload.max_workers() == 64  # pool lifts to feed it too
 
     def test_embed_inflight_target_single_card_is_zero(self, monkeypatch):
@@ -110,7 +111,7 @@ class TestKeepFleetWarm:
         cfg.ingest_max_inflight = 0
         assert offload.max_workers() <= 32  # default cap
         cfg.ingest_max_inflight = 96
-        offload.reset_max_workers()  # the ceiling is cached per cfg value
+        reset_ingest_pool_size()  # the ceiling is cached per cfg value
         assert offload.max_workers() == 96
 
     def test_signal_propagates_into_a_worker_thread(self, tmp_path):

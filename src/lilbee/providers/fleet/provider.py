@@ -321,7 +321,7 @@ def _sum_held(first: HeldMemory | None, second: HeldMemory | None) -> HeldMemory
     cards = dict(first.bytes_by_pci)
     for address, used in second.bytes_by_pci.items():
         cards[address] = cards.get(address, 0) + used
-    return HeldMemory(cards, first.source)
+    return HeldMemory(cards)
 
 
 def _by_role(launches: list[InstanceLaunch]) -> dict[WorkerRole, list[InstanceLaunch]]:

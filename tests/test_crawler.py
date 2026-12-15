@@ -1434,6 +1434,10 @@ class TestBootstrapChromium:
         progress_events = [d for e, d in events if e == EventType.SETUP_PROGRESS]
         assert len(progress_events) >= 1
         assert isinstance(events[0][1], SetupStartEvent)
+        assert events[0][1].model_dump() == {
+            "component": "chromium",
+            "size_estimate_bytes": 188743680,
+        }
         assert isinstance(progress_events[0], SetupProgressEvent)
 
     async def test_raises_crawler_browser_missing_on_subprocess_failure(self, monkeypatch):
@@ -3109,11 +3113,10 @@ class TestRefusedEngineOnEachEntryPoint:
     async def test_mcp_crawl_task_fails_for_a_bad_pattern(
         self, isolated_env, render_mode: CrawlRenderMode, depth: int
     ):
-        from lilbee.crawler.task import clear_tasks, get_task
+        from lilbee.crawler.task import get_task
         from lilbee.mcp_server import crawl, crawl_status
 
         _refused_pattern()
-        clear_tasks()
         with _refusing_stub().installed():
             started = await crawl(url=SEED, depth=depth, render_mode=render_mode)
             task = get_task(started["task_id"])
@@ -3126,11 +3129,10 @@ class TestRefusedEngineOnEachEntryPoint:
     async def test_mcp_crawl_task_fails_with_the_reason(
         self, isolated_env, configure, render_mode: CrawlRenderMode, depth: int, message: str
     ):
-        from lilbee.crawler.task import clear_tasks, get_task
+        from lilbee.crawler.task import get_task
         from lilbee.mcp_server import crawl, crawl_status
 
         configure()
-        clear_tasks()
         with _refusing_stub().installed():
             started = await crawl(url=SEED, depth=depth, render_mode=render_mode)
             task = get_task(started["task_id"])

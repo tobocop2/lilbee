@@ -201,4 +201,3 @@ class TaskRow(Widget, can_focus=True):
     def on_click(self) -> None:
         """Ask the screen to show this task's detail."""
         self.post_message(self.DetailRequested(self._task_id))
-

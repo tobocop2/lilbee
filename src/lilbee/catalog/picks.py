@@ -229,13 +229,6 @@ class ModelPicks:
                 self._next_attempt_at = time.monotonic() + _RETRY_BACKOFF_S
             return self._picks or ()
 
-    def seed(self, picks: tuple[CatalogModel, ...]) -> None:
-        """Install *picks* directly, skipping resolution. For tests."""
-        with self._lock:
-            self._picks = picks
-            self._complete = True
-            self._next_attempt_at = 0.0
-
     def reset(self) -> None:
         """Drop the memo so the next read resolves again."""
         with self._lock:
@@ -264,11 +257,6 @@ def find_pick(ref: str, *, hf_client: HfClient) -> CatalogModel | None:
         return None
     wanted = hf_repo_from_ref(ref).lower()
     return next((m for m in get_picks(hf_client=hf_client) if m.hf_repo.lower() == wanted), None)
-
-
-def seed_picks(picks: tuple[CatalogModel, ...]) -> None:
-    """Install *picks* directly, skipping resolution. For tests."""
-    _PICKS.seed(picks)
 
 
 def reset_picks() -> None:

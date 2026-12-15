@@ -83,15 +83,6 @@ def _fleet_sized_workers() -> int:
     return max(_default_workers(), inflight)
 
 
-def reset_max_workers() -> None:
-    """Forget the fleet-sized pool count and the warned override values.
-
-    The next ``max_workers`` call sizes the pool again and warns again about a bad override.
-    """
-    _fleet_sized_workers.cache_clear()
-    _warn_ignored_override.cache_clear()
-
-
 def max_workers() -> int:
     """The ingest pool's worker count -- its hard concurrency ceiling.
 

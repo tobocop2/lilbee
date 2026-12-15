@@ -91,4 +91,3 @@ class MemoryEstimate:
     def resident_footprint(self, *, unified: bool) -> int:
         """Bytes a shared pool must back: the unified figure plus the mapped weights."""
         return self.shared_bytes + self.mapped_weights_bytes if unified else self.device_bytes
-

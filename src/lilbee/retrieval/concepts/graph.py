@@ -676,4 +676,3 @@ class ConceptGraph:
         if not self._config.concept_graph:
             return False
         return self._store.open_table(CONCEPT_NODES_TABLE) is not None
-

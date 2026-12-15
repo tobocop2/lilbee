@@ -8,7 +8,7 @@ import psutil
 import pytest
 
 from lilbee.providers.fleet import swap_manager as sm
-from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory, MemorySource
+from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import SwapGroup
 from tests._fake_process import FakeProcess, process_table
 
@@ -96,8 +96,8 @@ def test_held_reads_each_launched_model_through_one_probe(
     )
     held = _manager(tmp_path, {"chat": _PORT, "embed": _PORT + 1}).held()
     assert held == {
-        "chat": HeldMemory({_CARD: 40 * _MIB}, MemorySource.NVIDIA_SMI),
-        "embed": HeldMemory({_CARD: 7 * _MIB}, MemorySource.NVIDIA_SMI),
+        "chat": HeldMemory({_CARD: 40 * _MIB}),
+        "embed": HeldMemory({_CARD: 7 * _MIB}),
     }
     assert calls == [1]
 
@@ -154,4 +154,4 @@ def test_the_tool_runs_when_only_some_models_have_a_process(
     _table(monkeypatch, [_Server(100, _PORT)])
     monkeypatch.setattr(sm, "probe_compute_apps", lambda: _smi((100, 40)))
     held = _manager(tmp_path, {"chat": _PORT, "embed": _PORT + 1}).held()
-    assert held == {"chat": HeldMemory({_CARD: 40 * _MIB}, MemorySource.NVIDIA_SMI), "embed": None}
+    assert held == {"chat": HeldMemory({_CARD: 40 * _MIB}), "embed": None}

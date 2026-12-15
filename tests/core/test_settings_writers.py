@@ -8,7 +8,7 @@ from pathlib import Path
 WRITERS = 8
 WRITE = (
     "from pathlib import Path; from lilbee.core import settings; "
-    "settings.set_value(Path({root!r}), {key!r}, {value})"
+    "settings.update_values(Path({root!r}), {{{key!r}: {value}}})"
 )
 
 

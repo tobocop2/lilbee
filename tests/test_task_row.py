@@ -277,5 +277,3 @@ async def test_update_shows_state_classes_for_every_status() -> None:
         ]:
             row.update(_task(status=status), 0)
             assert row.has_class(cls), f"row missing {cls} after update with status {status}"
-
-

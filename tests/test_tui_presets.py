@@ -756,7 +756,7 @@ class TestPane:
 
     async def test_a_new_key_in_the_dialog_replaces_a_stored_bad_key(self):
         row = {"name": "omlx", "url": LOCAL, "roles": ["chat"], "api_key": "tab\tkey"}
-        settings.set_value(cfg.data_root, "server_presets", json.dumps([row]))
+        settings.update_values(cfg.data_root, {"server_presets": json.dumps([row])})
         app = _ChatApp()
         async with app.run_test(size=(120, 50)) as pilot:
             pane = await _open_pane(pilot, app)

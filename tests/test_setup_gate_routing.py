@@ -119,7 +119,7 @@ async def test_chat_stays_reachable_without_models() -> None:
 
 @pytest.mark.asyncio
 async def test_settling_records_the_answer_before_it_returns() -> None:
-    """The flags are written by the time settle_landing returns.
+    """The flag is written by the time settle_landing returns.
 
     Driven from a worker thread, as the gate drives it: the marshalled apply
     has to have landed by the time the call returns, or the gate could hand
@@ -127,11 +127,9 @@ async def test_settling_records_the_answer_before_it_returns() -> None:
     """
     app = LilbeeAppHost()
     async with app.run_test(size=(120, 40)):
-        chat_pin, embed_pin = _readiness(False, True)
-        with chat_pin, embed_pin:
+        with patch("lilbee.cli.tui.app.chat_ready", return_value=False):
             await asyncio.to_thread(app.settle_landing)
         assert app.chat_is_ready is False
-        assert app.embedding_is_ready is True
 
 
 @pytest.mark.asyncio

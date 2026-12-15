@@ -351,7 +351,6 @@ class TestCardCounts:
 # The colon of a real slot name is illegal in a Windows path.
 @pytest.mark.skipif(sys.platform == "win32", reason="sysfs slot names hold colons")
 class TestInstalledGpus:
-
     def test_a_non_display_device_before_a_card_does_not_end_the_walk(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -395,4 +394,3 @@ class TestInstalledGpusWithoutAnAddress:
         monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
 
         assert gpu_hardware.installed_gpu_counts() == {NVIDIA: 1}
-

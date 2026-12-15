@@ -213,7 +213,7 @@ def _registry() -> dict[str, str]:
 
 def _register_work(notes: Path) -> None:
     roots = {"work": str((notes / "work").resolve())}
-    settings.set_value(cfg.data_root, "linked_roots", roots)
+    settings.update_values(cfg.data_root, {"linked_roots": roots})
     cfg.linked_roots = roots
 
 

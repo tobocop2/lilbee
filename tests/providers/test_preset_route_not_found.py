@@ -28,11 +28,8 @@ def _isolated_config(tmp_path: Any) -> Iterator[None]:
     snapshot = cfg.model_copy()
     cfg.data_root = tmp_path
     cfg.server_presets = None
-    settings.set_value(
-        cfg.data_root,
-        "server_presets",
-        json.dumps([{"name": "wired", "url": URL, "roles": ["chat", "embed", "rerank"]}]),
-    )
+    wired = [{"name": "wired", "url": URL, "roles": ["chat", "embed", "rerank"]}]
+    settings.update_values(cfg.data_root, {"server_presets": json.dumps(wired)})
     yield
     for name in Config.model_fields:
         setattr(cfg, name, getattr(snapshot, name))

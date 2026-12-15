@@ -392,7 +392,7 @@ def _resolve_citations(
 class TestResolveCitations:
     def test_resolves_excerpt_to_chunk_location(self):
         chunks = [_make_chunk("Python supports typing.", page_start=3, page_end=3)]
-        parsed = [ParsedCitation("src1", 'doc.pdf, excerpt: "Python supports typing."', 1)]
+        parsed = [ParsedCitation("src1", 'doc.pdf, excerpt: "Python supports typing."')]
         records = _resolve_citations(parsed, "doc.pdf", "hash123", chunks)
         assert len(records) == 1
         assert records[0]["page_start"] == 3
@@ -401,7 +401,7 @@ class TestResolveCitations:
     def test_missing_excerpt_is_still_a_fact_claim(self):
         """A footnote the model left unquoted is a parse failure, not an inference."""
         chunks = [_make_chunk("Some text")]
-        parsed = [ParsedCitation("src1", "doc.md, no excerpt here", 1)]
+        parsed = [ParsedCitation("src1", "doc.md, no excerpt here")]
         records = _resolve_citations(parsed, "doc.md", "hash", chunks)
         assert records[0]["claim_type"] == "fact"
         assert records[0]["excerpt"] == ""
@@ -414,7 +414,7 @@ class TestResolveCitations:
         is not in the source reads as located and verified when it is neither.
         """
         chunks = [_make_chunk("Different text entirely", page_start=5, page_end=5)]
-        parsed = [ParsedCitation("src1", 'doc.md, excerpt: "Not in any chunk"', 1)]
+        parsed = [ParsedCitation("src1", 'doc.md, excerpt: "Not in any chunk"')]
         records = _resolve_citations(parsed, "doc.md", "hash", chunks)
         assert records[0]["page_start"] == 0
         assert records[0]["line_start"] == 0
@@ -889,8 +889,8 @@ class TestResolveMultiSourceCitations:
         chunks_a = [_make_chunk("Alpha fact.", source="a.md", page_start=1, page_end=1)]
         chunks_b = [_make_chunk("Beta fact.", source="b.md")]
         parsed = [
-            ParsedCitation("src1", 'a.md, excerpt: "Alpha fact."', 1),
-            ParsedCitation("src2", 'b.md, excerpt: "Beta fact."', 2),
+            ParsedCitation("src1", 'a.md, excerpt: "Alpha fact."'),
+            ParsedCitation("src2", 'b.md, excerpt: "Beta fact."'),
         ]
         records = resolve_multi_source_citations(
             parsed,
@@ -905,7 +905,7 @@ class TestResolveMultiSourceCitations:
 
     def test_falls_back_to_excerpt_search(self):
         chunks = {"a.md": [_make_chunk("Special text", source="a.md")]}
-        parsed = [ParsedCitation("src1", 'excerpt: "Special text"', 1)]
+        parsed = [ParsedCitation("src1", 'excerpt: "Special text"')]
         records = resolve_multi_source_citations(
             parsed,
             ["a.md"],
@@ -917,7 +917,7 @@ class TestResolveMultiSourceCitations:
     def test_drops_unattributable_citation(self, caplog: pytest.LogCaptureFixture):
         """Defaulting to the first source would invent the provenance."""
         caplog.set_level("WARNING", logger="lilbee.wiki.citations")
-        parsed = [ParsedCitation("src1", 'excerpt: "Not found anywhere"', 1)]
+        parsed = [ParsedCitation("src1", 'excerpt: "Not found anywhere"')]
         records = resolve_multi_source_citations(
             parsed,
             ["fallback.md"],

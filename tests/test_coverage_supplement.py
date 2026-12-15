@@ -22,6 +22,7 @@ from lilbee.core.config import cfg
 from lilbee.data.types import OcrReport, SyncResult
 from lilbee.runtime.progress import OcrBackendUsed
 from tests._lilbee_app_test_host import LilbeeAppHost
+from tests._settings_test_app import populate_every_pane
 from tests._toasts import posted_toasts
 
 
@@ -1362,7 +1363,7 @@ class TestSettingsTabNavFallbacks:
             await pilot.pause()
             screen = pilot.app.screen
             assert isinstance(screen, SettingsScreen)
-            screen.populate_all_panes()
+            populate_every_pane(screen)
             await pilot.pause()
             with mock.patch.object(screen.app, "action_focus_next") as mock_next:
                 # focused is None at this point: walks the fallback path.
@@ -1389,7 +1390,7 @@ class TestSettingsTabNavFallbacks:
             await pilot.pause()
             screen = pilot.app.screen
             assert isinstance(screen, SettingsScreen)
-            screen.populate_all_panes()
+            populate_every_pane(screen)
             await pilot.pause()
             tabs = screen.query_one(TabbedContent)
             active_pane_id = tabs.active

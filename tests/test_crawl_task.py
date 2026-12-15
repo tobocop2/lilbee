@@ -12,7 +12,6 @@ from lilbee.crawler.task import (
     CrawlTask,
     TaskStatus,
     _registry,
-    clear_tasks,
     get_task,
     make_progress_updater,
     now_iso,
@@ -31,9 +30,9 @@ def isolated_env(tmp_path):
     cfg.data_dir = tmp_path / "data"
     cfg.data_dir.mkdir()
     cfg.lancedb_dir = tmp_path / "data" / "lancedb"
-    clear_tasks()
+    _registry.tasks.clear()
     yield tmp_path
-    clear_tasks()
+    _registry.tasks.clear()
     for name in type(cfg).model_fields:
         setattr(cfg, name, getattr(snapshot, name))
 
@@ -347,13 +346,6 @@ class TestTaskRegistry:
 
     def test_get_nonexistent(self):
         assert get_task("nonexistent") is None
-
-    @patch("lilbee.crawler.task.run_crawl", new_callable=AsyncMock)
-    async def test_clear_tasks(self, mock_run):
-        task_id = start_crawl("https://example.com")
-        assert get_task(task_id) is not None
-        clear_tasks()
-        assert get_task(task_id) is None
 
     @patch("lilbee.crawler.task.run_crawl", new_callable=AsyncMock)
     async def test_concurrent_tasks(self, mock_run):

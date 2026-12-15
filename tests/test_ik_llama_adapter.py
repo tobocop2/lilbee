@@ -326,7 +326,7 @@ def test_auto_never_picks_the_installed_engine(system: str, build: Path, monkeyp
     got = engine_choice.resolve_engines(cfg).choices[WorkerRole.CHAT]
     assert got.name is not EngineName.IK_LLAMA
     assert got.name is not None
-    assert got.notice_kind is None
+    assert got.notice is None
 
 
 def test_the_installed_engine_is_chosen_when_the_user_names_it(build: Path, monkeypatch) -> None:

@@ -260,10 +260,8 @@ class TestSecondHostEachEntryPoint:
         assert not _carries_login(site.seen("/landing"))
 
     async def test_the_mcp_tool_sends_no_login_to_a_second_host(self, site):
-        from lilbee.crawler.task import clear_tasks
         from lilbee.mcp_server import crawl, crawl_status
 
-        clear_tasks()
         started = await crawl(
             site.url("/away"), render_mode=CrawlRenderMode.HTTP, authorization=TOKEN, cookie=COOKIE
         )
@@ -344,10 +342,8 @@ NON_ASCII_TOKEN = "Bearer Ck-café-6Hy"
 
 async def _status_after_the_crawl(site, **login) -> dict:
     """Start a crawl through the MCP tool, wait for it to end and return its status answer."""
-    from lilbee.crawler.task import clear_tasks
     from lilbee.mcp_server import crawl, crawl_status
 
-    clear_tasks()
     started = await crawl(site.url("/basic/"), depth=0, render_mode=CrawlRenderMode.HTTP, **login)
     assert started["status"] == "started"
     for _ in range(200):

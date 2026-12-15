@@ -81,7 +81,7 @@ def dns(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
 
 
 def _store(*entries: dict[str, Any]) -> None:
-    settings.set_value(cfg.data_root, "server_presets", json.dumps(list(entries)))
+    settings.update_values(cfg.data_root, {"server_presets": json.dumps(list(entries))})
 
 
 def _preset(
@@ -174,7 +174,7 @@ class TestRouteFor:
         assert parse_model_ref("local/x").name == "local/x"
 
     def test_a_store_that_does_not_parse_routes_nothing(self) -> None:
-        settings.set_value(cfg.data_root, "server_presets", "not json")
+        settings.update_values(cfg.data_root, {"server_presets": "not json"})
         assert route_for("wired") is None
 
     def test_a_preset_another_process_writes_is_seen_at_once(self) -> None:

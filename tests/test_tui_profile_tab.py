@@ -72,7 +72,7 @@ from tests._profile_fixtures import (
     isolated_cfg,  # noqa: F401 -- autouse fixture, applied by import
     sources_totaling,
 )
-from tests._settings_test_app import _wait_for_pane_rows
+from tests._settings_test_app import _wait_for_pane_rows, populate_every_pane
 from tests._toasts import posted_toasts
 
 
@@ -524,7 +524,7 @@ async def test_apply_sets_cfg_and_refreshes_the_ingest_editor_and_the_line(sourc
     app = _SettingsApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = await _loaded(app, pilot, "Default")
-        screen.populate_all_panes()
+        populate_every_pane(screen)
         assert await _until(pilot, lambda: bool(screen.query("#ed-table_extraction")))
         editor = screen.query_one("#ed-table_extraction", Checkbox)
         assert editor.value is False
@@ -1170,7 +1170,7 @@ async def test_a_value_you_set_elsewhere_reaches_an_unfocused_editor_but_not_a_f
     app = _SettingsApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = await _loaded(app, pilot, "Default")
-        screen.populate_all_panes()
+        populate_every_pane(screen)
         assert await _until(pilot, lambda: bool(screen.query("#ed-chunk_overlap")))
         chunk = screen.query_one("#ed-chunk_size", Input)
         overlap = screen.query_one("#ed-chunk_overlap", Input)

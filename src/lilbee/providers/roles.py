@@ -1,7 +1,7 @@
 """Engine-neutral role identifiers shared across the provider stack.
 
 ``WorkerRole`` names the four inference roles a local engine serves; the fleet
-maps each to one llama-server instance. ``OcrBackend`` names the PDF-OCR paths.
+maps each to one llama-server instance.
 ``EngineBackend`` names the compute backend the engine serves those roles on.
 These outlive any particular engine, so they live here rather than inside an
 engine-specific module.
@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
 
 
 class WorkerRole(StrEnum):
@@ -170,10 +169,6 @@ REPLICATED_ROLES: tuple[WorkerRole, ...] = tuple(
     role for role, info in ROLE_REGISTRY.items() if info.replicated
 )
 """Roles whose ``*_replicas`` knob scales data-parallel instances; others run one."""
-
-
-OcrBackend = Literal["vision"]
-"""PDF-OCR backends routed to the engine. Tesseract runs inline, not on a server."""
 
 
 def configured_model_message(role: WorkerRole, configured: str, requested: str) -> str:

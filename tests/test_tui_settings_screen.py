@@ -396,7 +396,7 @@ async def test_settings_first_pane_populate_is_deferred():
     budget; deferring lets the screen paint empty first.
 
     Uses a stub instead of the eager test fixture because the fixture's
-    ``populate_all_panes`` would itself call ``_populate_pane`` and mask
+    ``populate_every_pane`` would itself call ``_populate_pane`` and mask
     the production code path under inspection.
     """
     from unittest.mock import MagicMock, patch

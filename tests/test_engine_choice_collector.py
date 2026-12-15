@@ -87,8 +87,8 @@ def test_launch_through_the_collector_equals_the_adapter_launch() -> None:
 def test_two_roles_hold_two_engines() -> None:
     assignment = EngineAssignment(
         {
-            WorkerRole.CHAT: EngineChoice(EngineName.LLAMA, None, None),
-            WorkerRole.EMBED: EngineChoice(EngineName.MLX, None, None),
+            WorkerRole.CHAT: EngineChoice(EngineName.LLAMA, None),
+            WorkerRole.EMBED: EngineChoice(EngineName.MLX, None),
         }
     )
     assert assignment.for_role(WorkerRole.CHAT).name is EngineName.LLAMA
@@ -385,14 +385,14 @@ def _rule(role: WorkerRole, preferred: str = "auto", override: str | None = None
 
 def test_a_preferred_engine_that_does_not_serve_rerank_leaves_rerank_on_the_next_engine() -> None:
     rerank = _rule(WorkerRole.RERANK, preferred="mistral.rs")
-    assert (rerank.name, rerank.notice_kind, rerank.notice) == (EngineName.LLAMA, None, None)
+    assert (rerank.name, rerank.notice) == (EngineName.LLAMA, None)
     for role in (WorkerRole.CHAT, WorkerRole.VISION):
         assert _rule(role, preferred="mistral.rs").name is EngineName.MISTRAL
 
 
 def test_a_gguf_embed_model_never_goes_to_mistral_by_preference() -> None:
     embed = _rule(WorkerRole.EMBED, preferred="mistral.rs")
-    assert (embed.name, embed.notice_kind, embed.notice) == (EngineName.LLAMA, None, None)
+    assert (embed.name, embed.notice) == (EngineName.LLAMA, None)
 
 
 def test_a_stored_override_of_mistral_for_a_gguf_embed_falls_back_and_names_the_format() -> None:
