@@ -20,7 +20,7 @@ from lilbee.core.config.enums import ChatMode
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.llm_json import json_reply_format
 from lilbee.core.structural import is_structural_chunk
-from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
+from lilbee.core.tokens import BUDGET_CHARS_PER_TOKEN, PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.core.vectors import Vector
 from lilbee.data.store import (
     INGEST_FAILURES,
@@ -370,12 +370,17 @@ class _Measurement(NamedTuple):
 
 
 def _scaled_cost(ratio: float) -> Callable[[str], int]:
-    """The character rule scaled by *ratio*.
+    """The token estimate scaled by *ratio*, never below one token per three characters."""
+    return lambda text: max(
+        -(-len(text) // BUDGET_CHARS_PER_TOKEN), 1, math.ceil(estimate_tokens(text) * ratio)
+    )
 
-    The ratio never drops below 1, so a text never costs less than the
-    provider's own window check charges for it.
-    """
-    return lambda text: max(1, math.ceil(estimate_tokens(text) * ratio))
+
+def _more_sources(kept: _Assembly | None, assembly: _Assembly) -> _Assembly:
+    """Whichever of two measured fits keeps more sources; the earlier one on a tie."""
+    if kept is None or len(assembly.fitted) > len(kept.fitted):
+        return assembly
+    return kept
 
 
 def _rag_messages(
@@ -1355,35 +1360,43 @@ class Searcher:
         history: list[ChatMessage] | None,
         scale: float,
     ) -> _Assembly:
-        """Fit *results* by estimate, then measure the assembled prompt until it fits.
+        """Fit *results* by estimate, then measure the assembled prompt and refit by the count.
 
         Each measurement is one tokenize request for the prompt as it is sent, so
         its cost is bounded by the window, not by the candidate count. An
         overflow scales the estimate by the measured ratio, keeps
-        _REFIT_MARGIN of the source budget free, and fits again. After
-        _MAX_SCALED_MEASUREMENTS overflows, or when a refit repeats the prompt
-        that overflowed, a binary search over the kept count finds the most
-        sources that a measurement says fit. No prompt is measured twice. A
-        failed measurement sends the best fit already measured in the search,
-        or else the latest assembly, which the character rule bounds.
+        _REFIT_MARGIN of the source budget free, and fits again. A fit whose
+        measured ratio is below both the current ratio and 1 fits again at that
+        ratio, and the measured fit with the most sources is sent. After
+        _MAX_SCALED_MEASUREMENTS measurements, or when a refit repeats the
+        prompt just measured, the best measured fit is sent, else a binary
+        search over the kept count finds the most sources that a measurement
+        says fit. A failed measurement sends the assembly, which the estimate bounds.
         """
         target = prompt_token_budget(self._chat_window())
         ratio, fill = 1.0, scale
-        overflowed: _Assembly | None = None
+        best: _Assembly | None = None
+        last: _Assembly | None = None
         # Each refit widens the same passages again; the rows and seams stay the same.
         neighbors = NeighborCache()
         for _ in range(_MAX_SCALED_MEASUREMENTS):
             assembly = self._assemble_by_estimate(
                 results, system, question, history, fill, ratio, neighbors=neighbors
             )
-            if overflowed is not None and assembly.messages == overflowed.messages:
+            if last is not None and assembly.messages == last.messages:
                 break
-            overflowed = assembly
+            last = assembly
             measured = self._measure(assembly.messages)
-            if measured is None or measured.tokens <= target:
+            if measured is None:
                 return assembly
-            ratio, fill = max(ratio, measured.ratio), scale * (1 - _REFIT_MARGIN)
-        return self._search_kept_count(assembly, system, question, history, target)
+            if measured.tokens > target:
+                ratio, fill = max(ratio, measured.ratio), scale * (1 - _REFIT_MARGIN)
+                continue
+            best = _more_sources(best, assembly)
+            if measured.ratio >= min(ratio, 1.0):
+                return best
+            ratio = measured.ratio
+        return best or self._search_kept_count(assembly, system, question, history, target)
 
     def _assemble_by_estimate(
         self,

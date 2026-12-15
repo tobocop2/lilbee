@@ -20,6 +20,7 @@ _DENSE_CHUNK = "4471 0482 " * 100
 _CHUNKS = 12
 # A fixed cost on every request that a per-character ratio cannot capture.
 _FIXED_TOKENS = 6000
+_JAPANESE = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。"
 
 
 @pytest.fixture(autouse=True)
@@ -385,8 +386,7 @@ class TestScriptIndependentCharacterRule:
 
     def test_japanese_sources_fit_the_window_when_the_engine_cannot_count(self, _services):
         _services.provider.count_chat_text_tokens.return_value = None
-        sentence = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。"
-        rag = _build(sentence * 30, 24)
+        rag = _build(_JAPANESE * 30, 24)
         # A dense tokenizer: a token per non-ASCII UTF-8 byte and per four ASCII characters.
         assert 0 < len(rag.results) < 24
         sent = _sent(rag)
@@ -394,3 +394,32 @@ class TestScriptIndependentCharacterRule:
         dense = len(sent.encode("utf-8")) - ascii_chars + math.ceil(ascii_chars / 4)
         sent_tokens = dense + CHAT_MESSAGE_OVERHEAD_TOKENS * len(rag.messages)
         assert sent_tokens <= prompt_token_budget(_WINDOW)
+
+    def test_japanese_sources_fill_the_window_by_the_engine_count(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = len(_build(_JAPANESE * 30, 24).results)
+        _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
+        rag = _build(_JAPANESE * 30, 24)
+        assert len(rag.results) > bounded
+        assert _measured(rag, _mixed_tokens) <= prompt_token_budget(_WINDOW)
+
+    def test_of_two_measured_fits_the_one_with_more_sources_is_sent(self, _services):
+        from lilbee.retrieval.query.searcher import _Assembly, _more_sources
+
+        top, second = _make_result(source="a.pdf"), _make_result(source="b.pdf")
+        two = _Assembly([top, second], [], [], [top, second])
+        one = _Assembly([top], [], [second], [top])
+        other_two = _Assembly([second, top], [], [], [second, top])
+        assert _more_sources(None, one) is one
+        assert _more_sources(one, two) is two
+        assert _more_sources(two, one) is two
+        assert _more_sources(two, other_two) is two
+
+    def test_a_refit_by_the_count_that_overflows_sends_the_first_fit(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = _build(_JAPANESE * 30, 24).results
+        counts = iter([1000, 10**6, 10**6])
+        _services.provider.count_chat_text_tokens.side_effect = lambda _text: next(counts)
+        rag = _build(_JAPANESE * 30, 24)
+        assert rag.results == bounded
+        assert len(_counted(_services)) == 4

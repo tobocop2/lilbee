@@ -1750,19 +1750,44 @@ def test_fit_chat_context_windows_overlong_history() -> None:
 def test_fit_chat_context_raises_context_overflow_when_unfixable() -> None:
     from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
+    client = _fake_client()
+    client.count_chat_prompt_tokens.return_value = 3000
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
     p._chat_ctx = 64
     msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 9000}]
-    with pytest.raises(ProviderError) as excinfo:
+    with pytest.raises(ProviderError, match="Prompt of about 3000 tokens") as excinfo:
         p._fit_chat_context(msgs, None, None, "qwen")
     assert excinfo.value.kind is ProviderErrorKind.CONTEXT_OVERFLOW
+
+
+def test_fit_chat_context_sends_a_prompt_the_engine_count_fits_and_the_estimate_does_not() -> None:
+    client = _fake_client()
+    client.count_chat_prompt_tokens.return_value = 500
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    p._chat_ctx = 2048  # a prompt budget of 896 tokens
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "東京" * 200}]
+
+    assert p._fit_chat_context(msgs, None, None, "m") == msgs
+    client.count_chat_prompt_tokens.assert_called_once()
+
+
+def test_fit_chat_context_counts_nothing_when_the_estimate_fits() -> None:
+    client = _fake_client()
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    p._chat_ctx = 2048
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 900}]
+
+    assert p._fit_chat_context(msgs, None, None, "m") == msgs
+    client.count_chat_prompt_tokens.assert_not_called()
 
 
 def test_fit_chat_context_overflow_names_the_real_size_when_only_a_tool_result_fits() -> None:
     from lilbee.providers.base import ProviderError
     from lilbee.providers.fleet.windowing import _message_tokens
 
-    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
+    client = _fake_client()
+    client.count_chat_prompt_tokens.side_effect = NotImplementedError("no render route")
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
     p._chat_ctx = 2048  # a prompt budget of 896 tokens
     system = {"role": "system", "content": "s"}
     call = {
@@ -1840,7 +1865,9 @@ def test_fit_chat_context_honors_a_small_output_reservation() -> None:
 def test_fit_chat_context_raises_when_even_the_floor_cannot_fit() -> None:
     from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
+    client = _fake_client()
+    client.count_chat_prompt_tokens.side_effect = NotImplementedError("no render route")
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
     p._chat_ctx = 2000
     # far beyond ctx minus the floor reserve: no reservation shrink can save it
     msgs = [{"role": "user", "content": "x" * 40_000}]

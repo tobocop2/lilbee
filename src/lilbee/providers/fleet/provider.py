@@ -98,7 +98,7 @@ from lilbee.providers.fleet.swap_manager import (
     recorded_states,
     stop_engine,
 )
-from lilbee.providers.fleet.windowing import window_messages
+from lilbee.providers.fleet.windowing import WindowResult, window_messages
 from lilbee.providers.model_ref import parse_model_ref
 from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
@@ -3907,8 +3907,9 @@ class FleetProvider:
     ) -> list[ChatMessage]:
         """Drop oldest turns so the prompt fits the served context.
 
-        A prompt that carries tools is counted as the engine renders it, because
-        the chat template adds a tool preamble the wire JSON does not show. An
+        A prompt that carries tools, or one the estimate does not fit, is counted
+        as the engine renders it: the chat template adds a tool preamble the wire
+        JSON does not show, and the estimate over-counts non-Latin text. An
         engine with no render route falls back to the estimate.
 
         A ``num_predict`` reservation larger than the default generation room is
@@ -3934,18 +3935,9 @@ class FleetProvider:
         requested = (options or {}).get("num_predict")
         reserve = min(requested, GENERATION_RESERVE_TOKENS) if requested else None
         budget = prompt_token_budget(self._chat_ctx, reserve)
-        if tools:
-            try:
-                result = window_messages(
-                    messages,
-                    tools,
-                    budget,
-                    lambda kept: self._render_count(kept, tools, tool_choice, options),
-                )
-            except NotImplementedError:
-                result = window_messages(messages, tools, budget)
-        else:
-            result = window_messages(messages, tools, budget)
+        result = None if tools else window_messages(messages, tools, budget)
+        if result is None or not result.fits:
+            result = self._window_by_count(messages, tools, budget, tool_choice, options)
         if not result.fits:
             raise ProviderError(
                 f"Prompt of about {result.prompt_tokens} tokens exceeds the "
@@ -3955,6 +3947,25 @@ class FleetProvider:
                 kind=ProviderErrorKind.CONTEXT_OVERFLOW,
             )
         return result.messages
+
+    def _window_by_count(
+        self,
+        messages: list[ChatMessage],
+        tools: list[dict[str, Any]] | None,
+        budget: int,
+        tool_choice: str | dict[str, Any] | None,
+        options: dict[str, Any] | None,
+    ) -> WindowResult:
+        """*messages* windowed by the engine's count of the rendered prompt, else by estimate."""
+        try:
+            return window_messages(
+                messages,
+                tools,
+                budget,
+                lambda kept: self._render_count(kept, tools, tool_choice, options),
+            )
+        except NotImplementedError:
+            return window_messages(messages, tools, budget)
 
     def _render_count(
         self,
