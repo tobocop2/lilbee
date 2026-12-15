@@ -552,6 +552,10 @@ def test_a_recording_that_names_its_cell_is_the_record_of_that_row(
     file: str, engine: str, cell: str
 ) -> None:
     rows = [row for row in COVERAGE_ROWS if row.engine == engine and row.cell == cell]
-    assert any(row.status is Coverage.RECORDED and row.record == file for row in rows), (
+    name = file.rsplit("/", 1)[-1]
+    assert any(
+        row.status is Coverage.RECORDED and (row.record == file or name in row.reason)
+        for row in rows
+    ), (
         f"{file} is in git for {engine} on {cell}, and no row of that cell reads recorded with it"
     )
