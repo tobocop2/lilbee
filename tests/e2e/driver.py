@@ -743,7 +743,7 @@ def provision(scenario: Scenario, install: Install, folder: Path) -> None:
 
 
 def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, corpus: Path) -> None:
-    """Run the six paths of an engine cell, write its cell.json, and fail when a path failed."""
+    """Run the paths of an engine cell, write its cell.json, and fail when a path failed."""
     folder = out / scenario_folder_name(scenario)
     paths: dict[str, str] = {}
     failures: dict[str, str] = {}

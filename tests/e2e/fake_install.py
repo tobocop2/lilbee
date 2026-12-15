@@ -1,6 +1,6 @@
 """Builds an executable that stands in for lilbee, for the tests of the driver and the cells.
 
-It shares no constant with cells.py: its texts, rows and refs are its own.
+It shares no constant with cells.py: its texts and refs are its own.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from lilbee.app import engine_service
 from tests.e2e.driver import Install, Target
 from tests.e2e.scenarios import Scenario
 
@@ -30,30 +29,17 @@ def _ref(engine: str, repo: str) -> str:
     return repo + QUALIFIERS.get(engine, "")
 
 
-def _picker_rows(scenario: Scenario) -> tuple[list[str], list[str]]:
-    """The engine rows the picker lists for the chat model, and the rows its cursor stops on.
-
-    The product's own listing is the source. The cursor skips a row that is not selectable.
-    """
-    ref = _ref(scenario.engines["chat"], scenario.models["chat"])
-    options = [o for o in engine_service.engine_options(ref) if o.name != "auto"]
-    return [o.name for o in options], [o.name for o in options if o.selectable]
-
-
 def fake_install(folder: Path, scenario: Scenario | None = None, **extra: Any) -> Install:
     """A script in `folder` that runs fake_lilbee.py with a sidecar of the scenario's facts.
 
     `extra` adds keys to the sidecar; `ignore_choices` makes the fake ignore engine choices.
     """
-    listed, stops = _picker_rows(scenario) if scenario else ([], [])
     sidecar = {
         "gpus": CARDS.get(scenario.device or "", []) if scenario else [],
         "models": [_ref(scenario.engines[r], m) for r, m in scenario.models.items()]
         if scenario
         else [],
         "keywords": KEYWORDS,
-        "picker_rows": listed,
-        "picker_order": stops,
         **extra,
     }
     sidecar_file = folder / "sidecar.json"
