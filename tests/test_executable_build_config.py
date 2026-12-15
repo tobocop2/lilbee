@@ -576,3 +576,90 @@ def test_the_old_mac_cells_are_not_in_the_release_matrix() -> None:
 
     assert names
     assert not names & {c["asset_name"] for c in _oldmac_cells()}
+
+
+_CACHE_SCAN_LEG_MARKER = "# Leg 6:"
+_LEG_SUMMARY_MARKER = 'skipped=""'
+_CHAT_CACHE_FOLDER = "models--Qwen--Qwen3-0.6B-GGUF"
+
+
+def _cache_scan_leg() -> str:
+    """The smoke script's cache-scan leg, its backslash continuations joined."""
+    script = (_ROOT / "tools" / "qa" / "artifact_smoke.sh").read_text(encoding="utf-8")
+    start = script.find(_CACHE_SCAN_LEG_MARKER)
+    assert start != -1, "the smoke script lost its cache-scan leg"
+    end = script.find(_LEG_SUMMARY_MARKER, start)
+    assert end != -1, "the cache-scan leg no longer ends at the summary block"
+    return script[start:end].replace("\\\n", " ")
+
+
+def _leg_code(leg: str) -> list[str]:
+    """The leg's executable lines: continuations joined, comments dropped, stripped."""
+    stripped = [line.strip() for line in leg.splitlines()]
+    return [line for line in stripped if line and not line.startswith("#")]
+
+
+def test_the_smoke_boot_resolves_the_chat_model_from_a_cache_only_models_dir() -> None:
+    """The artifact smoke must boot the server against a models dir with no download records."""
+    leg = _cache_scan_leg()
+
+    assert 'if [ "${crawl}"' not in leg, "the cache-scan leg must not be gated on the crawl legs"
+    boot = [line for line in _leg_code(leg) if " serve --port 9124" in line]
+    assert len(boot) == 1, "the leg must boot exactly one server"
+    assert 'LILBEE_MODELS_DIR="${cache_models}"' in boot[0]
+    assert 'LILBEE_EMBEDDING_MODEL=""' in boot[0]
+    assert '"${exe}" --data-dir "${cache_scan_data}"' in boot[0]
+
+
+def test_the_cache_scan_leg_copies_only_the_chat_cache_folder() -> None:
+    """The leg's models dir holds the cache folder, never the manifests tree."""
+    code = _leg_code(_cache_scan_leg())
+
+    copies = [line for line in code if line.startswith("cp -R ")]
+    assert copies == ['cp -R "${models_dir}/${chat_cache_folder}" "${cache_models}/"']
+    assert f'chat_cache_folder="{_CHAT_CACHE_FOLDER}"' in code
+    assert 'mkdir -p "${cache_models}"' in code
+    assert not any("manifests" in line for line in code), (
+        "the leg must not carry the mirror's download records into the scan dir"
+    )
+
+
+def test_the_cache_scan_leg_keeps_the_bare_chat_ref_and_fails_a_broken_scan() -> None:
+    """A full-ref or path override would resolve off the cache filesystem without the scan."""
+    script = (_ROOT / "tools" / "qa" / "artifact_smoke.sh").read_text(encoding="utf-8")
+    code = _leg_code(_cache_scan_leg())
+
+    assert 'export LILBEE_CHAT_MODEL="Qwen/Qwen3-0.6B-GGUF"' in script.splitlines()
+    assert not any(line.startswith("LILBEE_CHAT_MODEL=") for line in code)
+    assert not any("--chat-model-path" in line for line in code)
+    posts = [line for line in code if "/v1/chat/completions" in line]
+    assert len(posts) == 1
+    assert '"{\\"model\\":\\"${LILBEE_CHAT_MODEL}\\"' in posts[0]
+    assert any('*\'"chat_status":"error"\'*' in line for line in code)
+    assert any('*\'"chat_status":"ready"\'*' in line for line in code)
+    assert "chat_warmed=1" in code
+    assert any('if [ "${chat_warmed}" -ne 1 ]' in line for line in code)
+    assert any("tr -d '[:space:]'" in line for line in code)
+    assert any("grep -q '\"choices\"'" in line for line in code)
+    assert any('grep -q \'"content":"[^"]\'' in line for line in code)
+
+
+def test_the_cache_scan_leg_is_bounded_and_leaves_no_server_behind() -> None:
+    script = (_ROOT / "tools" / "qa" / "artifact_smoke.sh").read_text(encoding="utf-8")
+    code = _leg_code(_cache_scan_leg())
+
+    assert "trap kill_cache_scan_server EXIT" in code
+    assert any("${WARM_TIMEOUT:-300}" in line for line in code)
+    assert "#   WARM_TIMEOUT" in script, "the timeout knob must stay documented"
+    posts = [line for line in code if "/v1/chat/completions" in line]
+    assert posts and posts[0].startswith("cache_scan_answer=$(with_timeout 120 curl")
+
+
+def test_the_smoke_summary_names_the_cache_scan_leg() -> None:
+    script = (_ROOT / "tools" / "qa" / "artifact_smoke.sh").read_text(encoding="utf-8")
+    passed = [
+        line for line in script.splitlines() if line.startswith('echo "ARTIFACT SMOKE PASSED')
+    ]
+
+    assert len(passed) == 1
+    assert ", cache scan" in passed[0]

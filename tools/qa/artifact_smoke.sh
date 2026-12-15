@@ -4,7 +4,8 @@
 # bundled extras (self-check-extras), engine inference
 # (self-check: chat + embedding), document ingest + search, a RAG ask, and an
 # http-mode crawl, and a browser-mode crawl that proves the frozen binary loads
-# the crawler's native library and starts Chromium. Models come from a pre-populated models
+# the crawler's native library and starts Chromium, and a server boot that
+# resolves the bare chat model ref from the HuggingFace cache alone. Models come from a pre-populated models
 # directory (the ci-models mirror in CI); nothing here contacts HuggingFace.
 #
 # Reads:
@@ -15,6 +16,8 @@
 #                runner cannot resolve the crawl host name after a retried probe.
 #   BROWSER_TIMEOUT  seconds the browser-mode crawl may run, including the
 #                    first-use Chromium download (default: 900)
+#   WARM_TIMEOUT  seconds the cache-scan leg may wait for the chat engine to
+#                 warm over the scanned cache (default: 300)
 
 set -euxo pipefail
 
@@ -178,7 +181,95 @@ if [ "${crawl}" = "run" ]; then
   echo "${browser_out}" | grep -qi "domain is for use in" || { echo "FAIL: browser-crawled page not searchable" >&2; exit 1; }
 fi
 
+# Leg 6: the HuggingFace cache scan. The legs above resolve the chat ref from
+# the mirror's download records, so the executable never runs the cache scan
+# there and a build that leaves huggingface_hub's scan module out ships green.
+# This leg points LILBEE_MODELS_DIR at a copy of the chat model's cache folder
+# with no manifests, then boots the server: the boot warm resolves the bare
+# chat ref, and with no download records the resolution must go through the
+# cache scan. ask cannot drive this leg, because its bootstrap refuses a
+# models dir with no installed chat model, so the leg boots serve and drives
+# one completion through it. Links into the cache folder are unreliable on
+# the Windows runners, so the leg copies it (about 600 MB).
+chat_cache_folder="models--Qwen--Qwen3-0.6B-GGUF"
+[ -d "${models_dir}/${chat_cache_folder}" ] \
+  || { echo "FAIL: chat model cache folder not found under ${models_dir}" >&2; exit 1; }
+cache_models="${work}/cache-models"
+mkdir -p "${cache_models}"
+cp -R "${models_dir}/${chat_cache_folder}" "${cache_models}/"
+cache_scan_data="${work}/cache-scan-data"
+mkdir -p "${cache_scan_data}"
+# 9124 because the release job's own server leg used 9123 earlier in this
+# step. A blank embedding ref leaves the embed role unset, so the warm
+# resolves and loads only the chat model this leg is about.
+LILBEE_MODELS_DIR="${cache_models}" LILBEE_EMBEDDING_MODEL="" \
+  "${exe}" --data-dir "${cache_scan_data}" serve --port 9124 \
+  > "${work}/cache-scan-serve.log" 2>&1 &
+cache_scan_pid=$!
+kill_cache_scan_server() {
+  kill "${cache_scan_pid}" 2>/dev/null || true
+  wait "${cache_scan_pid}" 2>/dev/null || true
+}
+trap kill_cache_scan_server EXIT
+cache_scan_token=""
+cache_scan_health=""
+chat_warmed=0
+warm_deadline=$(( $(date +%s) + ${WARM_TIMEOUT:-300} ))
+while [ "$(date +%s)" -lt "${warm_deadline}" ]; do
+  if ! kill -0 "${cache_scan_pid}" 2>/dev/null; then
+    echo "FAIL: the cache-scan server exited before the chat warm" >&2
+    cat "${work}/cache-scan-serve.log" >&2
+    exit 1
+  fi
+  if [ -z "${cache_scan_token}" ]; then
+    server_json=$(find "${cache_scan_data}" -name server.json 2>/dev/null | head -1)
+    if [ -n "${server_json}" ]; then
+      cache_scan_token=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${server_json}")
+    fi
+  fi
+  if [ -n "${cache_scan_token}" ]; then
+    rc=0
+    cache_scan_health=$(curl -sf -H "Authorization: Bearer ${cache_scan_token}" \
+      "http://127.0.0.1:9124/api/health") || rc=$?
+    if [ "${rc}" -eq 0 ]; then
+      cache_scan_compact=$(echo "${cache_scan_health}" | tr -d '[:space:]')
+      case "${cache_scan_compact}" in
+        *'"chat_status":"error"'*)
+          echo "FAIL: the cache scan could not warm the chat engine" >&2
+          echo "${cache_scan_health}" >&2
+          exit 1
+          ;;
+        *'"chat_status":"ready"'*)
+          chat_warmed=1
+          break
+          ;;
+      esac
+    fi
+  fi
+  sleep 2
+done
+if [ "${chat_warmed}" -ne 1 ]; then
+  echo "FAIL: the chat engine never warmed over the cache scan" >&2
+  if [ -n "${cache_scan_health}" ]; then echo "${cache_scan_health}" >&2; fi
+  cat "${work}/cache-scan-serve.log" >&2
+  exit 1
+fi
+# The warm proves the scan resolved and loaded the model; one completion proves
+# the served engine answers, the same inference a real client drives.
+rc=0
+cache_scan_answer=$(with_timeout 120 curl -sf -X POST "http://127.0.0.1:9124/v1/chat/completions" \
+  -H "Authorization: Bearer ${cache_scan_token}" \
+  -H "content-type: application/json" \
+  --data "{\"model\":\"${LILBEE_CHAT_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"2+2=\"}],\"max_tokens\":8}") || rc=$?
+echo "${cache_scan_answer}"
+[ "${rc}" -eq 0 ] || { echo "FAIL: the cache-scan completion exited ${rc}" >&2; exit 1; }
+cache_scan_compact_answer=$(echo "${cache_scan_answer}" | tr -d '[:space:]')
+echo "${cache_scan_compact_answer}" | grep -q '"choices"' \
+  || { echo "FAIL: the cache-scan completion returned no choice" >&2; exit 1; }
+echo "${cache_scan_compact_answer}" | grep -q '"content":"[^"]' \
+  || { echo "FAIL: the cache-scan completion answer was empty" >&2; exit 1; }
+
 skipped=""
 [ "${crawl}" = "off" ] && skipped=" (extras and crawl skipped)"
 [ "${crawl}" = "skip" ] && skipped=", crawl skipped: ${crawl_host} did not resolve"
-echo "ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask${browser}${skipped}"
+echo "ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask${browser}, cache scan${skipped}"
