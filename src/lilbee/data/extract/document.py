@@ -50,8 +50,8 @@ from .backends.vision_ocr import backend_options_for, ocr_request
 from .batch import active_extract_batcher
 from .chunk import (
     ChunkLimitError,
-    build_chunking_config,
     bound_embed_tokens,
+    build_chunking_config,
     chunk_text,
     enforce_chunk_limit,
     fit_table_budget,

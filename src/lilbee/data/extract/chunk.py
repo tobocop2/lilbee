@@ -6,9 +6,11 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from lilbee.core.config import active_config
-from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens, sizing_tokens
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from xberg import (
         ChunkingConfig,
         ChunkSizing,
@@ -33,21 +35,22 @@ def _embed_token_cap(*, known_only: bool = False) -> int | None:
 
 def count_embed_tokens(text: str) -> int:
     """Tokens in *text* under the embedder's tokenizer, or the sizing estimate without one."""
-    from lilbee.app.services import get_services
-
-    from .backends.tokenizer import LilbeeTokenizerBackend
-
-    return LilbeeTokenizerBackend(count_fn=get_services().provider.count_tokens).count_tokens(text)
+    return _embed_tokens(text, sizing_tokens)
 
 
 def bound_embed_tokens(text: str) -> int:
     """Tokens in *text* under the embedder's tokenizer, or the UTF-8 bytes bound without one."""
+    return _embed_tokens(text, estimate_tokens)
+
+
+def _embed_tokens(text: str, fallback: Callable[[str], int]) -> int:
+    """Tokens in *text* under the embedder's tokenizer, or *fallback* without one."""
     from lilbee.app.services import get_services
 
     from .backends.tokenizer import LilbeeTokenizerBackend
 
     backend = LilbeeTokenizerBackend(
-        count_fn=get_services().provider.count_tokens, fallback=estimate_tokens
+        count_fn=get_services().provider.count_tokens, fallback=fallback
     )
     return backend.count_tokens(text)
 

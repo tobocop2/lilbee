@@ -80,11 +80,7 @@ class TestEngineTokenizerBudget:
         assert 0 < len(rag.results) < _CHUNKS
 
     def test_sparse_text_never_costs_less_than_the_provider_window_check(self, _services):
-        """The provider refuses a prompt its own 3-character estimate puts over the window.
-
-        An engine that counts six characters per token must not make retrieval
-        keep more than the character rule keeps, or the provider rejects the prompt.
-        """
+        """An engine that counts six characters per token keeps what the character rule keeps."""
         _services.provider.count_chat_text_tokens.return_value = None
         fallback_kept = len(_build(count=30).results)
         assert 0 < fallback_kept < 30
@@ -125,18 +121,22 @@ class TestEngineTokenizerBudget:
         assert _measured(rag, _mixed_tokens) <= prompt_token_budget(_WINDOW)
         assert _sent(rag) in _counted(_services)
 
-    def test_a_mixed_dense_and_sparse_list_is_measured_once(self, _services):
-        """The estimate prices dense text at its own cost, so the first assembly fits."""
+    def test_a_mixed_list_the_count_reads_below_the_estimate_keeps_more_sources(self, _services):
+        """The estimate prices dense text at its bytes, so the count refits to keep more."""
         dense = "一二三四" * 400
         sparse = "plain english words " * 120
-        _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
         results = [
             _make_result(source=f"d{i}.pdf", chunk=dense, chunk_index=i) for i in range(3)
         ] + [_make_result(source=f"s{i}.pdf", chunk=sparse, chunk_index=i) for i in range(10)]
-        rag = get_services().searcher._finalize_context(results, "what is in them?", None)
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = len(get_services().searcher._finalize_context(results, "q?", None).results)
+        _services.provider.count_chat_text_tokens.reset_mock()
+        _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
+        rag = get_services().searcher._finalize_context(results, "q?", None)
         counted = _counted(_services)
-        assert len(counted) == 1
-        assert counted[-1] == _sent(rag)
+        assert len(rag.results) > bounded
+        assert 1 < len(counted) <= 3
+        assert _sent(rag) in counted
         assert _measured(rag, _mixed_tokens) <= prompt_token_budget(_WINDOW)
 
     def test_long_source_paths_do_not_make_the_refit_cheaper_than_the_character_rule(
@@ -268,8 +268,9 @@ class TestEngineTokenizerBudget:
         _services.provider.count_chat_text_tokens.side_effect = just_under
         rag = _build()
         counted = _counted(_services)
-        assert len(counted) == 2
-        assert counted[1] == _sent(rag)
+        assert len(counted) > 1
+        assert _sent(rag) != counted[0]
+        assert _sent(rag) in counted[1:]
 
     def test_the_top_source_stays_when_it_alone_overflows(self, _services):
         _services.provider.count_chat_text_tokens.return_value = 10**6
@@ -423,3 +424,18 @@ class TestScriptIndependentCharacterRule:
         rag = _build(_JAPANESE * 30, 24)
         assert rag.results == bounded
         assert len(_counted(_services)) == 4
+
+    def test_a_failed_count_after_a_refit_by_the_count_sends_the_measured_fit(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = _build(_JAPANESE * 30, 24).results
+        counts = iter([1000])
+
+        def second_fails(_text: str) -> int:
+            tokens = next(counts, None)
+            if tokens is None:
+                raise ProviderError("engine down", kind=ProviderErrorKind.CONNECTION)
+            return tokens
+
+        _services.provider.count_chat_text_tokens.side_effect = second_fails
+        rag = _build(_JAPANESE * 30, 24)
+        assert rag.results == bounded

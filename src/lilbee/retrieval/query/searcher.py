@@ -1371,7 +1371,8 @@ class Searcher:
         _MAX_SCALED_MEASUREMENTS measurements, or when a refit repeats the
         prompt just measured, the best measured fit is sent, else a binary
         search over the kept count finds the most sources that a measurement
-        says fit. A failed measurement sends the assembly, which the estimate bounds.
+        says fit. A failed measurement sends the best measured fit, else the
+        assembly, which the estimate bounds.
         """
         target = prompt_token_budget(self._chat_window())
         ratio, fill = 1.0, scale
@@ -1388,7 +1389,7 @@ class Searcher:
             last = assembly
             measured = self._measure(assembly.messages)
             if measured is None:
-                return assembly
+                return best or assembly
             if measured.tokens > target:
                 ratio, fill = max(ratio, measured.ratio), scale * (1 - _REFIT_MARGIN)
                 continue
