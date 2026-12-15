@@ -76,6 +76,45 @@ class TestBoundaryConditions:
         assert result == "[[ford]]'s mission statement"
 
 
+class TestScriptsWithoutSpaces:
+    def test_japanese_name_followed_by_particle_links(self) -> None:
+        result = rewrite_wiki_links("豊田章男は東京で会社を設立した。", {"豊田章男": "toyoda-akio"})
+        assert result == "[[toyoda-akio]]は東京で会社を設立した。"
+
+    def test_name_preceded_by_text_links(self) -> None:
+        result = rewrite_wiki_links("創業者の豊田章男", {"豊田章男": "toyoda-akio"})
+        assert result == "創業者の[[toyoda-akio]]"
+
+    def test_longer_name_wins_over_name_inside_it(self) -> None:
+        surfaces = {"東京": "tokyo", "東京大学": "university-of-tokyo"}
+        result = rewrite_wiki_links("東京大学は有名だ", surfaces)
+        assert result == "[[university-of-tokyo]]は有名だ"
+
+    def test_katakana_name_ending_in_prolonged_sound_mark_links(self) -> None:
+        result = rewrite_wiki_links("コンピューターは便利", {"コンピューター": "computer"})
+        assert result == "[[computer]]は便利"
+
+    def test_thai_name_links_inside_running_text(self) -> None:
+        result = rewrite_wiki_links("ฉันไปกรุงเทพมหานครวันนี้", {"กรุงเทพมหานคร": "bangkok"})
+        assert result == "ฉันไป[[bangkok]]วันนี้"
+
+    def test_latin_name_does_not_link_inside_longer_word(self) -> None:
+        result = rewrite_wiki_links("A category of cats", {"cat": "cat"})
+        assert result == "A category of cats"
+
+    def test_latin_name_next_to_han_text_still_needs_a_boundary(self) -> None:
+        result = rewrite_wiki_links("category東京", {"cat": "cat", "東京": "tokyo"})
+        assert result == "category[[tokyo]]"
+
+    def test_mixed_name_checks_each_edge_by_its_own_script(self) -> None:
+        result = rewrite_wiki_links("GPT東京は", {"東京": "tokyo", "GPT東京": "gpt-tokyo"})
+        assert result == "[[gpt-tokyo]]は"
+
+    def test_name_inside_existing_link_stays_unlinked(self) -> None:
+        content = "[[東京]]は大きい"
+        assert rewrite_wiki_links(content, {"東京": "tokyo"}) == content
+
+
 class TestSkipRegions:
     def test_frontmatter_not_rewritten(self) -> None:
         content = (
