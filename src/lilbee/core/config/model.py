@@ -50,6 +50,7 @@ from .enums import (
     LlmProvider,
     OcrMode,
     OcrPageStrategy,
+    PdfBackend,
     ProfileScope,
     ReasoningMode,
     RerankerType,
@@ -433,6 +434,10 @@ class Config(BaseSettings):
     # Table structure model; only applied when layout_detection is on.
     table_model: TableModel = ConfigField(
         default=TableModel.SLANET_AUTO, writable=True, reindex=True
+    )
+    # PDF reader; a different reader gives different text, so a change marks a rebuild.
+    pdf_backend: PdfBackend = ConfigField(
+        default=PdfBackend.NATIVE, writable=True, profile=ProfileScope.INGEST, reindex=True
     )
     # Wall-clock cap per file for one xberg extraction, seconds. 0 = no cap.
     # xberg's own default is 600s and applies on its batch path, so leaving this
