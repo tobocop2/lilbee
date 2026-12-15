@@ -16,6 +16,7 @@ name: Executable check
 # mirror and the release attach whenever `only_asset` is set.
 on:
   pull_request:
+    branches: [main]
     paths:
       - 'pyproject.toml'
       - 'uv.lock'
