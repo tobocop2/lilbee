@@ -553,7 +553,6 @@ def _manage_history(
     on_batch: Callable[[int, int], None] | None = None,
 ) -> tuple[list[ChatMessage], CompactionInfo | None]:
     """Apply the TUI's pre-turn context discipline to an HTTP conversation."""
-    budget = history_budget(cfg.chat_n_ctx_target)
     info: CompactionInfo | None = None
     if _compaction_pending(history, summary):
         dropped = foldable(history)
@@ -563,7 +562,17 @@ def _manage_history(
         info = CompactionInfo(
             summary=result.summary, condensed=result.condensed, stranded=result.stranded
         )
-    return prompt_history(history, summary, max_tokens=budget), info
+    return _history_share(history, summary), info
+
+
+def _history_share(history: list[ChatMessage], summary: str) -> list[ChatMessage]:
+    """The history this turn carries, fitted by the chat engine's count where it has one."""
+    return prompt_history(
+        history,
+        summary,
+        max_tokens=history_budget(cfg.chat_n_ctx_target),
+        count=get_services().provider.count_chat_text_tokens,
+    )
 
 
 async def _context_management_frames(
@@ -577,7 +586,7 @@ async def _context_management_frames(
     save goes on *record*, so the error follows the answer instead of ending it.
     """
     if not _compaction_pending(history, summary):
-        # Windowing only: pure arithmetic over the messages, no model call to wait on.
+        # Windowing only: no summary call to announce; the share may ask the engine's count.
         yield await asyncio.to_thread(_manage_history, history, summary)
         return
 
@@ -606,8 +615,7 @@ async def _context_management_frames(
         # which is what this turn would have done with compaction off. Losing the
         # summary costs context; failing the turn costs the user their answer.
         log.warning("Compaction failed; falling back to windowing", exc_info=True)
-        budget = history_budget(cfg.chat_n_ctx_target)
-        yield (prompt_history(history, summary, max_tokens=budget), None)
+        yield (await asyncio.to_thread(_history_share, history, summary), None)
         return
     if compaction is not None:
         record.notes_unsaved = await asyncio.to_thread(_persist_summary, session_id, compaction)

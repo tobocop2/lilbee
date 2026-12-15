@@ -2,10 +2,84 @@
 
 from __future__ import annotations
 
+import pytest
+
+from lilbee.providers.base import ProviderError
 from lilbee.retrieval.query.history_window import (
+    HistoryFit,
     estimate_message_tokens,
+    fit_history,
     windowed_history,
 )
+
+_CJK = "東京の人口は約千四百万人です。" * 4
+
+
+def _cjk_history(turns: int) -> list[dict[str, str]]:
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i}{_CJK}"}
+        for i in range(turns)
+    ]
+
+
+def _fails(text: str) -> int | None:
+    raise ProviderError("tokenize failed")
+
+
+def _refuses(text: str) -> int | None:
+    raise AssertionError("the engine must not be asked")
+
+
+class TestFitHistory:
+    def test_with_no_count_it_keeps_the_bound_fit(self) -> None:
+        history = _cjk_history(20)
+        fit = fit_history(history, max_tokens=400, count=None)
+        assert fit.messages == windowed_history(history, max_tokens=400)
+        assert fit.tokens == sum(estimate_message_tokens(m) for m in fit.messages)
+
+    def test_a_history_the_bound_fits_is_not_counted(self) -> None:
+        history = _cjk_history(4)
+        assert fit_history(history, max_tokens=10_000, count=_refuses).messages == history
+
+    def test_the_history_share_on_a_count_engine_keeps_the_turns_its_count_fits(self) -> None:
+        history = _cjk_history(20)
+        by_bound = fit_history(history, max_tokens=400, count=None)
+        counted = fit_history(history, max_tokens=400, count=lambda text: 1)
+        assert len(counted.messages) > len(by_bound.messages)
+        assert counted.tokens == 1
+        assert counted.messages == history[-len(counted.messages) :]
+
+    def test_a_count_engine_starts_from_the_character_fit(self) -> None:
+        history = _cjk_history(20)
+        by_chars = windowed_history(
+            history, max_tokens=60, estimator=lambda m: max(1, len(m["content"]) // 4)
+        )
+        assert len(by_chars) < len(history)
+        assert fit_history(history, max_tokens=60, count=lambda text: 1).messages == by_chars
+
+    def test_it_drops_pairs_until_the_count_fits(self) -> None:
+        history = _cjk_history(20)
+        seen: list[int] = []
+
+        def count(text: str) -> int:
+            seen.append(text.count(_CJK))
+            return 50 * text.count(_CJK)
+
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == HistoryFit(history[-8:], 400)
+        assert seen[-1] == 8
+        assert len(seen) < len(history)
+
+    def test_the_newest_pair_the_count_puts_over_is_kept(self) -> None:
+        history = _cjk_history(4)
+        fit = fit_history(history, max_tokens=30, count=lambda text: 9_999)
+        assert fit == HistoryFit(history[-2:], 9_999)
+
+    @pytest.mark.parametrize("count", [_fails, lambda text: None], ids=["error", "no route"])
+    def test_a_count_that_cannot_answer_keeps_the_bound_fit(self, count) -> None:
+        history = _cjk_history(20)
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == fit_history(history, max_tokens=400, count=None)
 
 
 def _msg(role: str, chars: int, marker: str = "") -> dict[str, str]:

@@ -174,6 +174,34 @@ def test_a_summary_that_cannot_fit_is_dropped_not_stacked() -> None:
     assert with_summary == without, "and the prompt is exactly what it would be without one"
 
 
+def _cjk_msgs(n: int) -> list[dict[str, str]]:
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i}" + "東京" * 30}
+        for i in range(n)
+    ]
+
+
+def test_prompt_history_fits_the_turns_by_the_engine_count() -> None:
+    history = _cjk_msgs(10)
+    without_count = prompt_history(history, "", max_tokens=400)
+    counted = prompt_history(history, "", max_tokens=400, count=lambda text: 10)
+    assert len(without_count) < len(counted) == len(history)
+
+
+def test_prompt_history_charges_the_summary_against_the_counted_turns() -> None:
+    history = _cjk_msgs(10)
+    out = prompt_history(history, "notes", max_tokens=400, count=lambda text: 10)
+    assert out[:2] == summary_messages("notes")
+    assert out[2:] == history
+
+
+def test_prompt_history_drops_a_summary_the_counted_turns_leave_no_room_for() -> None:
+    history = _cjk_msgs(4)
+    out = prompt_history(history, "notes", max_tokens=200, count=lambda text: 9_999)
+    assert all(m["content"] != SUMMARY_REQUEST for m in out)
+    assert out == history[-2:]
+
+
 class TestFoldableAlignment:
     """The fold boundary must leave the kept window opening on a user turn."""
 

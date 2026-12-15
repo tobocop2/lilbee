@@ -149,6 +149,27 @@ class TestManageHistory:
         assert len(managed) < len(history)
 
 
+    def test_rag_history_fitted_by_the_count_reaches_the_engine(
+        self, mock_svc, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(cfg, "chat_compaction", False)
+        monkeypatch.setattr(cfg, "chat_n_ctx_target", 2048)
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i}" + "東京" * 100}
+            for i in range(12)
+        ]
+        mock_svc.provider.count_chat_text_tokens.return_value = None
+        by_bound, _ = _rag._manage_history(history, "")
+        mock_svc.provider.count_chat_text_tokens.return_value = 100
+
+        managed, info = _rag._manage_history(history, "")
+
+        assert info is None
+        assert len(by_bound) < len(managed)
+        assert managed == history[-len(managed) :]
+        mock_svc.provider.count_chat_text_tokens.assert_called()
+
+
 class TestPersistSummary:
     def test_writes_fresh_notes_to_the_session(self, mock_svc, monkeypatch) -> None:
         monkeypatch.setattr(cfg, "sessions_enabled", True)

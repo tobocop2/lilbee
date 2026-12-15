@@ -150,6 +150,33 @@ class TestStreamResponseDispatch:
         assert "model server stopped answering" in rendered
         assert "Send your message again" in rendered
 
+    def test_the_history_share_is_fitted_by_the_chat_engine_count(self, monkeypatch):
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "chat_n_ctx_target", 2048)
+        screen = self._screen()
+        screen._compact_history = MagicMock()  # type: ignore[method-assign]
+        turns = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i}" + "東京" * 100}
+            for i in range(12)
+        ]
+        screen._history = [*turns, {"role": "user", "content": "q"}]
+        services = MagicMock()
+        services.provider.count_chat_text_tokens.return_value = 100
+        services.searcher.ask_stream.side_effect = RuntimeError("stop")
+        with (
+            patch("lilbee.cli.tui.screens.chat.get_services", return_value=services),
+            patch(
+                "lilbee.cli.tui.screens.chat.call_from_thread",
+                side_effect=lambda _node, fn, *a, **k: fn(*a, **k),
+            ),
+        ):
+            screen._do_stream_response(_Turn("q", MagicMock(), 0, None, "both"), None)
+        sent = services.searcher.ask_stream.call_args.kwargs["history"]
+        assert len(sent) > 2
+        assert sent == turns[-len(sent) :]
+        services.provider.count_chat_text_tokens.assert_called()
+
     def test_other_error_shows_stream_error(self):
         screen = self._screen()
         widget = MagicMock()

@@ -14,7 +14,9 @@ from typing import TYPE_CHECKING
 
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, cut_to_tokens
 from lilbee.retrieval.query.history_window import (
+    TextCount,
     estimate_message_tokens,
+    fit_history,
     windowed_history,
 )
 
@@ -143,7 +145,11 @@ def summary_messages(summary: str) -> list[ChatMessage]:
 
 
 def prompt_history(
-    history: list[ChatMessage], summary: str, *, max_tokens: int
+    history: list[ChatMessage],
+    summary: str,
+    *,
+    max_tokens: int,
+    count: TextCount | None = None,
 ) -> list[ChatMessage]:
     """Assemble the history a prompt should carry: the summary, then recent turns.
 
@@ -156,13 +162,15 @@ def prompt_history(
     would push the prompt further past the budget than carrying no summary at
     all -- and overflow is an engine failure, not a worse answer. Faced with a
     turn too big to share, the live question beats notes about old ones.
+
+    *count* is the chat engine's text count; the turns are fitted by :func:`fit_history`.
     """
     pair = summary_messages(summary)
     reserved = sum(estimate_message_tokens(m) for m in pair)
-    recent = windowed_history(history, max_tokens=max(1, max_tokens - reserved))
-    if reserved + sum(estimate_message_tokens(m) for m in recent) > max_tokens:
-        return windowed_history(history, max_tokens=max_tokens)
-    return pair + recent
+    recent = fit_history(history, max_tokens=max(1, max_tokens - reserved), count=count)
+    if reserved + recent.tokens > max_tokens:
+        return fit_history(history, max_tokens=max_tokens, count=count).messages
+    return pair + recent.messages
 
 
 def overflow(history: list[ChatMessage], *, max_tokens: int) -> list[ChatMessage]:

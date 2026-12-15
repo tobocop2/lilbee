@@ -2,18 +2,37 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
+from lilbee.providers.base import ProviderError
 
 if TYPE_CHECKING:
     from lilbee.retrieval.query.searcher import ChatMessage
 
+log = logging.getLogger(__name__)
+
+TextCount = Callable[[str], int | None]
+"""The chat engine's token count of a text, None when its engine has no tokenize route."""
+
+
+class HistoryFit(NamedTuple):
+    """The turns a history share keeps and their tokens, counted when the engine counted."""
+
+    messages: list[ChatMessage]
+    tokens: int
+
 
 def estimate_message_tokens(message: ChatMessage) -> int:
-    """Token estimate for one message, ASCII at 4 characters per token."""
+    """Token estimate for one message, Latin at 4 characters per token."""
     return estimate_tokens(message["content"], PROSE_CHARS_PER_TOKEN)
+
+
+def _character_message_tokens(message: ChatMessage) -> int:
+    """One token per 4 characters of one message, whatever its script."""
+    return max(1, len(message["content"]) // PROSE_CHARS_PER_TOKEN)
 
 
 def windowed_history(
@@ -53,3 +72,43 @@ def windowed_history(
             total -= sizes[i]
         start += drop
     return list(messages[start:])
+
+
+def _bound_fit(messages: list[ChatMessage], max_tokens: int) -> HistoryFit:
+    kept = windowed_history(messages, max_tokens=max_tokens)
+    return HistoryFit(kept, sum(estimate_message_tokens(m) for m in kept))
+
+
+def _count_of(kept: list[ChatMessage], count: TextCount) -> int | None:
+    """The engine's count of the joined *kept* contents, None when it cannot count them."""
+    try:
+        return count("\n".join(m["content"] for m in kept))
+    except ProviderError:
+        log.debug("Chat engine tokenize failed; the history share keeps the bytes bound.")
+        return None
+
+
+def fit_history(
+    messages: list[ChatMessage], *, max_tokens: int, count: TextCount | None
+) -> HistoryFit:
+    """The newest turns of *messages* for a share of *max_tokens*, dropped in pairs.
+
+    With no count the bytes bound keeps the turns, and a history the bound fits is never
+    counted. With one, the character fit is cut further only as far as the count requires:
+    each round drops pairs whose bound covers the counted overshoot, then counts again.
+    """
+    bound = _bound_fit(messages, max_tokens)
+    if count is None or len(bound.messages) == len(messages):
+        return bound
+    kept = windowed_history(messages, max_tokens=max_tokens, estimator=_character_message_tokens)
+    while True:
+        counted = _count_of(kept, count)
+        if counted is None:
+            return bound
+        if counted <= max_tokens:
+            return HistoryFit(kept, counted)
+        room = sum(estimate_message_tokens(m) for m in kept) - (counted - max_tokens)
+        shrunk = windowed_history(kept, max_tokens=max(1, room))
+        if len(shrunk) == len(kept):
+            return HistoryFit(kept, counted)
+        kept = shrunk

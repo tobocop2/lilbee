@@ -2263,7 +2263,12 @@ class ChatScreen(Screen[None]):
                 # [:-1] drops the question, which ask_stream takes separately.
                 recent = self._history[:-1]
                 summary = self._summary
-            history_snapshot = prompt_history(recent, summary, max_tokens=self._history_budget())
+            history_snapshot = prompt_history(
+                recent,
+                summary,
+                max_tokens=self._history_budget(),
+                count=get_services().provider.count_chat_text_tokens,
+            )
             stream = get_services().searcher.ask_stream(
                 turn.question, history=history_snapshot, chunk_type=chunk_type
             )
