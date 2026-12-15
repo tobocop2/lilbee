@@ -708,14 +708,20 @@ markers in `drafts/` that the user resolves via `wiki drafts accept/reject`.
 re-ingest never churns concept slugs; the cap is
 `cfg.wiki_ingest_update_cap` (default 20 touched wiki pages).
 
-**Retrieval inside wiki generation**. There is none: nothing in the wiki
-path calls search. Extracted entities are assigned to the source that
-mentions them most (their `chunk_refs`), and the batched call for that
-source receives the source's own chunks from
-`store.get_chunks_by_source`. Synthesis pages take the chunks of every
-source in the cluster. Either way `wiki/page.py:truncate_chunks_to_budget`
-drops trailing chunks so the prompt plus its output cap fits the context
-window. No hybrid search, reranker, or diversity cap is involved.
+**Retrieval inside wiki generation**. Nothing in the wiki path calls
+search. Extracted entities are assigned to the source that mentions them
+most (their `chunk_refs`), and the batched call for that source receives
+the source's own chunks from `store.get_chunks_by_source`. When those
+chunks fit the context window the call carries all of them. When they do
+not, `wiki/section_select.py` ranks the loaded chunks for each section
+(its `chunk_refs`, their neighbours, then the nearest chunks by cosine of
+the label vector to the chunk vectors), groups sections whose chunks fit
+one prompt, and each group goes through the same batch call with only its
+chunks; the concept call keeps the leading chunks that fit. Synthesis
+pages take the chunks of every source in the cluster, and
+`wiki/page.py:truncate_chunks_to_budget` drops trailing chunks so the
+prompt plus its output cap fits the context window. No hybrid search,
+reranker, diversity cap or new index is involved.
 
 **`[[wiki links]]`**. After each build, `wiki/links.py:rewrite_wiki_links`
 rewrites plain-text slug surface forms to Obsidian `[[slug]]` links
