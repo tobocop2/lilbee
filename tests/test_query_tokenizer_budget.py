@@ -268,9 +268,8 @@ class TestEngineTokenizerBudget:
         _services.provider.count_chat_text_tokens.side_effect = just_under
         rag = _build()
         counted = _counted(_services)
-        assert len(counted) > 1
-        assert _sent(rag) != counted[0]
-        assert _sent(rag) in counted[1:]
+        assert len(counted) == 2
+        assert counted[1] == _sent(rag)
 
     def test_the_top_source_stays_when_it_alone_overflows(self, _services):
         _services.provider.count_chat_text_tokens.return_value = 10**6
@@ -415,6 +414,15 @@ class TestScriptIndependentCharacterRule:
         assert _more_sources(one, two) is two
         assert _more_sources(two, one) is two
         assert _more_sources(two, other_two) is two
+
+    def test_a_later_fit_with_fewer_sources_does_not_replace_the_first(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = _build(_JAPANESE * 30, 24).results
+        counts = iter([1000, 10**6, prompt_token_budget(_WINDOW) - 100])
+        _services.provider.count_chat_text_tokens.side_effect = lambda _text: next(counts)
+        rag = _build(_JAPANESE * 30, 24)
+        assert len(_counted(_services)) == 4
+        assert rag.results == bounded
 
     def test_a_refit_by_the_count_that_overflows_sends_the_first_fit(self, _services):
         _services.provider.count_chat_text_tokens.return_value = None

@@ -1368,8 +1368,8 @@ class Searcher:
         _REFIT_MARGIN of the source budget free, and fits again. A fit whose
         measured ratio is below both the current ratio and 1 fits again at that
         ratio, and the measured fit with the most sources is sent. After
-        _MAX_SCALED_MEASUREMENTS measurements, or when a refit repeats the
-        prompt just measured, the best measured fit is sent, else a binary
+        _MAX_SCALED_MEASUREMENTS measurements, or when a refit repeats a prompt
+        already measured, the best measured fit is sent, else a binary
         search over the kept count finds the most sources that a measurement
         says fit. A failed measurement sends the best measured fit, else the
         assembly, which the estimate bounds.
@@ -1377,16 +1377,16 @@ class Searcher:
         target = prompt_token_budget(self._chat_window())
         ratio, fill = 1.0, scale
         best: _Assembly | None = None
-        last: _Assembly | None = None
+        measured_prompts: list[list[ChatMessage]] = []
         # Each refit widens the same passages again; the rows and seams stay the same.
         neighbors = NeighborCache()
         for _ in range(_MAX_SCALED_MEASUREMENTS):
             assembly = self._assemble_by_estimate(
                 results, system, question, history, fill, ratio, neighbors=neighbors
             )
-            if last is not None and assembly.messages == last.messages:
+            if assembly.messages in measured_prompts:
                 break
-            last = assembly
+            measured_prompts.append(assembly.messages)
             measured = self._measure(assembly.messages)
             if measured is None:
                 return best or assembly
