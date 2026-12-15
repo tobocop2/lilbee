@@ -1956,14 +1956,16 @@ def test_fit_chat_context_falls_back_to_the_estimate_with_no_render_route() -> N
     assert p._fit_chat_context(msgs, [_SEARCH_TOOL], None, "m") == msgs
 
 
-def test_fit_chat_context_renders_twice_when_one_drop_clears_the_overshoot() -> None:
+def test_fit_chat_context_keeps_the_most_turns_the_render_fits_by_bisection() -> None:
+    """Eight turns at 140 rendered tokens each: four fit, found in 1 + log2(8) renders."""
     client = _fake_client()
     client.count_chat_prompt_tokens.side_effect = _rendered_count
     p = _tool_convo_near_budget_provider(client)
 
-    p._fit_chat_context(_tool_convo(), [_SEARCH_TOOL], None, "m")
+    out = p._fit_chat_context(_tool_convo(), [_SEARCH_TOOL], None, "m")
 
-    assert client.count_chat_prompt_tokens.call_count == 2
+    assert out == [_tool_convo()[0], *_tool_convo()[5:]]
+    assert client.count_chat_prompt_tokens.call_count == 4
 
 
 def test_fit_chat_context_renders_once_far_under_the_budget() -> None:

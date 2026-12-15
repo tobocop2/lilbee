@@ -297,16 +297,12 @@ def test_window_measure_drops_a_turn_for_an_overshoot_of_one_token() -> None:
     assert result.dropped == 1
 
 
-def test_window_measure_stops_dropping_when_the_estimate_equals_the_overshoot() -> None:
+@pytest.mark.parametrize("extra", [0, 1, 1_000])
+def test_window_measure_drops_one_turn_when_the_count_fits_after_one_drop(extra: int) -> None:
+    """The count decides how many turns drop, not the estimate of the overshoot."""
     first_turn_estimate = _message_tokens(_long_convo(4)[1])
-    result = _counted(_long_convo(4), _NEAR_BUDGET, _shrinking_measure(first_turn_estimate))
+    result = _counted(_long_convo(4), _NEAR_BUDGET, _shrinking_measure(first_turn_estimate + extra))
     assert result.dropped == 1
-
-
-def test_window_measure_adds_up_the_estimates_of_the_dropped_turns() -> None:
-    first_turn_estimate = _message_tokens(_long_convo(4)[1])
-    result = _counted(_long_convo(4), _NEAR_BUDGET, _shrinking_measure(first_turn_estimate + 1))
-    assert result.dropped == 2
 
 
 def test_window_system_only_fits_a_budget_equal_to_its_estimate() -> None:
