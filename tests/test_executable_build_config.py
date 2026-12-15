@@ -249,6 +249,51 @@ def test_every_windows_trigger_also_triggers_the_check() -> None:
     assert set(_windows_filter()) <= set(paths)
 
 
+_GLOB_METACHARACTERS = ("*", "?", "[", "]")
+
+
+def _filter_covers(entry: str, changed: str) -> bool:
+    """One paths-filter entry against one changed file, as the action matches it."""
+    if entry.endswith("/**"):
+        # A changed-file list holds files only, never a bare directory, so a
+        # `dir/**` entry covers exactly the files under dir/.
+        return changed.startswith(entry[: -len("/**")] + "/")
+    return changed == entry
+
+
+def _windows_cell_runs(changed: list[str]) -> bool:
+    """True when a pull request whose whole diff touches `changed` builds Windows."""
+    return any(_filter_covers(entry, path) for entry in _windows_filter() for path in changed)
+
+
+def test_a_smoke_script_change_runs_the_windows_cell() -> None:
+    # The Windows cell builds its executable and then runs
+    # tools/qa/artifact_smoke.sh against it, so a change to the script is a
+    # change to what the cell runs.
+    assert _windows_cell_runs(["tools/qa/artifact_smoke.sh"])
+
+
+def test_a_wheel_build_change_runs_the_windows_cell() -> None:
+    # Positive control for the planted-input pins: the filter's `dir/**` form,
+    # the only glob form the filter uses.
+    assert _windows_cell_runs(["tools/wheel-build/build_lilbee_binary.sh"])
+
+
+def test_a_uv_lock_change_alone_builds_linux_only() -> None:
+    # The workflow's header comment: a dependency change compiles the Linux
+    # cell only, the cell that compiles the whole Python graph.
+    assert not _windows_cell_runs(["uv.lock"])
+
+
+def test_the_windows_filter_stays_within_the_forms_the_pins_cover() -> None:
+    # _filter_covers reads exact paths and `dir/**` prefixes. An entry in any
+    # other glob form would match on the runner but not in these pins, so it
+    # fails here instead of passing silently.
+    for entry in _windows_filter():
+        globbed = any(char in entry for char in _GLOB_METACHARACTERS)
+        assert entry.endswith("/**") or not globbed, entry
+
+
 _PACKAGE = "src/lilbee"
 _CODE_SUFFIXES = (".py", ".pyc")
 _WHOLE_PACKAGE_DATA = "--include-package-data=lilbee"
