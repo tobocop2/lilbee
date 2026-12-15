@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import unicodedata
+from pathlib import Path
 
 import pytest
 
-from lilbee.core.text import is_valid_label, make_slug
+from lilbee.core.text import SLUG_MAX_BYTES, is_valid_label, make_slug
 
 JAPANESE_PERSON = "豊田章男"
 JAPANESE_ORG = "トヨタ自動車"
@@ -24,6 +25,8 @@ ARABIC_PLACE = "القاهرة"
 ARABIC_PERSON = "نجيب محفوظ"
 ARABIC_PAIR = "ال"
 HINDI_PLACE = "नई दिल्ली"
+HINDI_KI = "कि"
+HINDI_KU = "कु"
 GREEK_PLACE = "Ελλάδα"
 GERMAN_PLACE = "München"
 GERMAN_PLACE_SLUG = "münchen"
@@ -52,7 +55,7 @@ class TestSlugsInAnyScript:
     ) -> None:
         slug = make_slug(label)
         assert slug
-        assert all(ch.isalnum() or ch == "-" for ch in slug)
+        assert all(ch.isalnum() or ch == "-" or unicodedata.category(ch)[0] == "M" for ch in slug)
 
     def test_a_japanese_label_keeps_its_characters(self) -> None:
         assert make_slug(JAPANESE_PERSON) == JAPANESE_PERSON
@@ -68,6 +71,27 @@ class TestSlugsInAnyScript:
     def test_diacritics_are_kept_so_names_that_differ_by_one_stay_apart(self) -> None:
         names = (GERMAN_NAME, GERMAN_NAME_WITHOUT_UMLAUT, GERMAN_NAME_FOLDED)
         assert len({make_slug(name) for name in names}) == len(names)
+
+    def test_combining_marks_are_kept_so_a_hindi_label_keeps_its_vowel_signs(self) -> None:
+        assert make_slug(HINDI_PLACE) == HINDI_PLACE.replace(" ", "-")
+
+    def test_labels_that_differ_only_by_a_vowel_sign_stay_apart(self) -> None:
+        assert make_slug(HINDI_KI) != make_slug(HINDI_KU)
+
+    def test_a_long_label_in_a_three_byte_script_gets_a_slug_that_fits_a_file_name(
+        self, tmp_path: Path
+    ) -> None:
+        slug = make_slug(JAPANESE_PERSON * 30)
+        assert 0 < len(slug.encode("utf-8")) <= SLUG_MAX_BYTES
+        assert slug == (JAPANESE_PERSON * 30)[: len(slug)]
+        (tmp_path / f"{slug}.md").write_text("page", encoding="utf-8")
+
+    def test_the_byte_cap_cuts_between_characters_and_leaves_no_trailing_hyphen(self) -> None:
+        label = "a" * (SLUG_MAX_BYTES - 1) + " " + JAPANESE_PLACE
+        assert make_slug(label) == "a" * (SLUG_MAX_BYTES - 1)
+
+    def test_a_label_of_exactly_the_cap_is_not_cut(self) -> None:
+        assert make_slug("a" * SLUG_MAX_BYTES) == "a" * SLUG_MAX_BYTES
 
     def test_the_path_encoding_of_a_slash_holds_in_any_script(self) -> None:
         assert make_slug(f"{RUSSIAN_PLACE}/{JAPANESE_PLACE}") == (

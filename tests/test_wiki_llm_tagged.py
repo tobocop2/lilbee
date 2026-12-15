@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lilbee.core.config import WikiEntityMode, cfg
-from lilbee.core.text import make_slug
+from lilbee.core.text import SLUG_MAX_BYTES, make_slug
 from lilbee.data.store import SearchChunk
 from lilbee.providers.base import ChatResult, FinishReason
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
@@ -21,12 +21,16 @@ from lilbee.wiki.entity_extractor.llm_tagged import (
     LlmTaggedExtractor,
     ground_subjects,
 )
+from lilbee.wiki.page import truncate_chunks_to_budget
 from lilbee.wiki.shared import WikiSubdir
 from lilbee.wiki.stats import BuildStats
 from lilbee.wiki.synthesis import (
+    _ENTITY_DECLARATION_RE,
     BatchFormat,
     _grounded_subjects,
+    _parse_declaration,
     _recompose_structured,
+    _record_subjects,
     _split_batched_output,
     _subject_instruction,
     generate_source_batch,
@@ -113,6 +117,17 @@ class TestGroundSubjects:
         )
         assert [s.label for s in subjects] == [ENGLISH_PERSON]
 
+    def test_a_dropped_label_does_not_end_the_labels_after_it(self) -> None:
+        labels = ["ab", ENGLISH_PERSON, ENGLISH_PERSON.upper(), ENGLISH_ORG]
+        subjects = ground_subjects(labels, [_chunk(ENGLISH_SENTENCE)])
+        assert [s.label for s in subjects] == [ENGLISH_PERSON, ENGLISH_ORG]
+
+    def test_a_long_label_in_a_three_byte_script_has_a_slug_that_fits_a_file_name(self) -> None:
+        label = JAPANESE_PERSON * 23
+        (subject,) = ground_subjects([label], [_chunk(label)])
+        assert len(label) == 92
+        assert len(subject.slug.encode("utf-8")) <= SLUG_MAX_BYTES
+
 
 def _extractor(
     monkeypatch: pytest.MonkeyPatch,
@@ -152,6 +167,7 @@ class TestLlmTaggedExtract:
         extractor, _ = _extractor(monkeypatch, [_row(ENGLISH_PERSON)])
         (entity,) = extractor.extract([_chunk(ENGLISH_SENTENCE, 4), _chunk("none", 5)])
         assert entity.label == ENGLISH_PERSON
+        assert entity.type_hint == LLM_SUBJECT_TYPE
         assert entity.chunk_refs == (ChunkRef(SOURCE, 4),)
 
     def test_a_subject_the_chunks_no_longer_name_is_dropped(
@@ -230,6 +246,10 @@ class TestEntitiesDeclaration:
         text = f"## ENTITIES: {ENGLISH_PERSON}\n\n## {ENGLISH_PERSON}\nbody text"
         parsed = _split_batched_output(text, {ENGLISH_PERSON})
         assert list(parsed) == [ENGLISH_PERSON]
+
+    def test_a_header_declaring_nothing_does_not_end_the_preamble(self) -> None:
+        text = f"## CONCEPTS: \nENTITIES: {ENGLISH_PERSON}\n\n## {ENGLISH_PERSON}\nbody text"
+        assert _parse_declaration(text, _ENTITY_DECLARATION_RE) == {ENGLISH_PERSON}
 
     def test_json_entities_become_the_declaration_line(self) -> None:
         text = json.dumps(
@@ -315,13 +335,20 @@ def isolated(wiki_isolated_env: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return wiki_isolated_env
 
 
-def _run(provider: _Provider, text: str, *, concepts: bool = True) -> tuple[list[Path], MagicMock]:
+def _run(
+    provider: _Provider,
+    text: str | list[str],
+    *,
+    concepts: bool = True,
+    entities: list[ExtractedEntity] | None = None,
+) -> tuple[list[Path], MagicMock]:
     store = MagicMock()
     store.source_ids.return_value = {}
+    texts = [text] if isinstance(text, str) else text  # a str is one chunk, a list is several
     pages = generate_source_batch(
         source=SOURCE,
-        entities=[],
-        chunks=[_chunk(text)],
+        entities=entities or [],
+        chunks=[_chunk(t, index) for index, t in enumerate(texts)],
         provider=provider,  # type: ignore[arg-type]
         store=store,
         config=cfg,
@@ -425,3 +452,86 @@ class TestLlmTaggedBuild:
         _, store = _run(provider, JAPANESE_SENTENCE)
         assert "SUBJECTS" not in provider.calls[0]["prompt"]
         store.replace_wiki_mentions_for_source.assert_not_called()
+
+
+def _scoring_chunk_texts(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    scored: list[list[str]] = []
+
+    def record(chunks: list[SearchChunk], *_a: Any, **_kw: Any) -> float:
+        scored.append([c.chunk for c in chunks])
+        return 1.0
+
+    monkeypatch.setattr("lilbee.wiki.batch.check_faithfulness", record)
+    return scored
+
+
+def _prompt_overheads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    overheads: list[int] = []
+
+    def spy(chunks: list[SearchChunk], config: Any, prompt_chars: int | None = None) -> Any:
+        assert prompt_chars is not None
+        overheads.append(prompt_chars)
+        return truncate_chunks_to_budget(chunks, config, prompt_chars)
+
+    monkeypatch.setattr("lilbee.wiki.synthesis.truncate_chunks_to_budget", spy)
+    return overheads
+
+
+class TestSubjectCallSites:
+    def test_a_subject_is_scored_against_the_chunks_that_name_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        scored = _scoring_chunk_texts(monkeypatch)
+        answer = _json_answer([JAPANESE_PERSON], [JAPANESE_PERSON], JAPANESE_EXCERPT)
+        _run(_Provider(lambda _c: answer), ["関係のない文。", JAPANESE_SENTENCE])
+        assert scored == [[JAPANESE_SENTENCE]]
+
+    def test_the_prompt_budget_counts_the_subject_instruction(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        overheads = _prompt_overheads(monkeypatch)
+        answer = _json_answer([], [], JAPANESE_EXCERPT)
+        _run(_Provider(lambda _c: answer), JAPANESE_SENTENCE)
+        cfg.wiki_entity_mode = WikiEntityMode.NER_ENTITIES
+        _run(_Provider(lambda _c: answer), JAPANESE_SENTENCE)
+        with_subjects, without_subjects = overheads
+        shortest = min(len(_subject_instruction(fmt)) for fmt in BatchFormat)
+        assert with_subjects - without_subjects >= shortest
+
+    def test_a_prompt_that_asks_for_subjects_still_asks_for_concepts(self) -> None:
+        provider = _Provider(lambda _c: _json_answer([], [], JAPANESE_EXCERPT))
+        _run(provider, JAPANESE_SENTENCE)
+        prompt = provider.calls[0]["prompt"]
+        assert "SUBJECTS" in prompt
+        assert "3-5 CONCEPTS" in prompt
+
+    def test_the_retry_of_a_missing_entity_does_not_ask_for_subjects(self) -> None:
+        missing = _subject(ENGLISH_PERSON, (ChunkRef(SOURCE, 0),))
+        provider = _Provider(lambda _c: _json_answer([], [], ENGLISH_EXCERPT))
+        _run(provider, ENGLISH_SENTENCE, entities=[missing])
+        batch_call, retry_call = provider.calls[:2]
+        assert "SUBJECTS" in batch_call["prompt"]
+        assert "SUBJECTS" not in retry_call["prompt"]
+
+    def test_a_declaration_in_a_mode_that_did_not_ask_for_subjects_is_not_read(self) -> None:
+        cfg.wiki_entity_mode = WikiEntityMode.NER_ENTITIES
+        answer = _json_answer([JAPANESE_PERSON], [JAPANESE_PERSON], JAPANESE_EXCERPT)
+        _, store = _run(_Provider(lambda _c: answer), JAPANESE_SENTENCE)
+        assert _entity_pages() == set()
+        store.replace_wiki_mentions_for_source.assert_not_called()
+
+
+class TestRecordSubjects:
+    def test_the_chunk_indices_of_a_row_are_capped_and_the_count_is_not(self) -> None:
+        refs = tuple(ChunkRef(SOURCE, index) for index in range(3))
+        store = MagicMock()
+        config = cfg.model_copy(update={"wiki_stub_max_chunk_refs": 2})
+        _record_subjects(store, SOURCE, [_subject(ENGLISH_PERSON, refs)], config)
+        ((_, rows),) = [call.args for call in store.replace_wiki_mentions_for_source.mock_calls]
+        assert [(r["mention_count"], r["chunk_indices"]) for r in rows] == [(3, [0, 1])]
+
+    def test_a_source_none_of_the_named_subjects_mention_keeps_an_empty_list(self) -> None:
+        elsewhere = _subject(ENGLISH_PERSON, (ChunkRef(OTHER_SOURCE, 0),))
+        store = MagicMock()
+        _record_subjects(store, SOURCE, [elsewhere], cfg)
+        store.replace_wiki_mentions_for_source.assert_called_once_with(SOURCE, [])

@@ -63,6 +63,9 @@ LABEL_SANITY_MIN_LEN = 3
 LABEL_SANITY_MIN_LEN_LOGOGRAPHIC = 2
 _LOGOGRAPHIC_NAME_PREFIXES = ("CJK UNIFIED", "HIRAGANA", "KATAKANA", "HANGUL")
 LABEL_SANITY_MIN_ALNUM_RATIO = 0.5
+# A file name is at most 255 bytes on common file systems; the cap leaves room for ".md".
+SLUG_MAX_BYTES = 200
+_COMBINING_MARK_CATEGORY_PREFIX = "M"
 
 
 def make_slug(label: str) -> str:
@@ -70,8 +73,10 @@ def make_slug(label: str) -> str:
 
     Normalizes to NFC, lowercases, maps whitespace to single hyphens and
     slashes to double hyphens (path encoding), keeps letters and digits of any
-    script plus hyphens, and trims leading and trailing hyphens. Diacritics
-    stay, so ``Müller`` and ``Mller`` are two slugs. Returns ``""`` when no sluggable
+    script plus their combining marks and hyphens, trims leading and trailing
+    hyphens, and cuts the result to ``SLUG_MAX_BYTES`` of UTF-8 on a character
+    boundary. Diacritics and vowel signs stay, so ``Müller`` and ``Mller`` are
+    two slugs. Returns ``""`` when no sluggable
     characters remain; callers must treat an empty slug as "skip this
     entity" so the generator never writes a file called ``.md``.
 
@@ -83,8 +88,18 @@ def make_slug(label: str) -> str:
     # a double space would produce it and collide two entities onto one page.
     slug = collapse_whitespace(unicodedata.normalize("NFC", label).lower())
     slug = slug.replace("/", "--").replace(" ", "-")
-    slug = "".join(ch for ch in slug if ch.isalnum() or ch == "-")
-    return slug.strip("-")
+    slug = "".join(ch for ch in slug if _is_slug_character(ch))
+    capped = slug.encode("utf-8")[:SLUG_MAX_BYTES].decode("utf-8", errors="ignore")
+    return capped.strip("-")
+
+
+def _is_slug_character(char: str) -> bool:
+    """Whether *char* may appear in a slug: a letter, digit, combining mark or hyphen."""
+    return (
+        char.isalnum()
+        or char == "-"
+        or unicodedata.category(char).startswith(_COMBINING_MARK_CATEGORY_PREFIX)
+    )
 
 
 def _min_label_length(text: str) -> int:
