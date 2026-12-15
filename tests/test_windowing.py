@@ -53,6 +53,14 @@ def test_message_tokens_counts_content_and_tool_calls() -> None:
     assert with_calls > plain  # tool-call JSON adds tokens
 
 
+def test_a_message_with_no_content_costs_its_overhead_and_tool_calls() -> None:
+    calls = [{"id": "c0", "type": "function", "function": {"name": "search", "arguments": "{}"}}]
+    message = {"role": "assistant", "content": None, "tool_calls": calls}
+    expected = CHAT_MESSAGE_OVERHEAD_TOKENS + estimate_tokens(json.dumps(calls, ensure_ascii=False))
+    assert _message_tokens(message) == expected
+    assert _message_tokens({"role": "assistant", "content": None}) == CHAT_MESSAGE_OVERHEAD_TOKENS
+
+
 def test_message_tokens_handles_non_string_content() -> None:
     # vision multipart content (a list) is counted via its JSON, not skipped
     tokens = _message_tokens({"role": "user", "content": [{"type": "text", "text": "hello"}]})
