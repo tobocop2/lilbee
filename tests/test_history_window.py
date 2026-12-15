@@ -70,6 +70,36 @@ class TestFitHistory:
         assert seen[-1] == 8
         assert len(seen) < len(history)
 
+    def test_a_latin_history_the_count_reads_above_its_estimate_keeps_every_pair_it_fits(
+        self,
+    ) -> None:
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i:02d}" + "a" * 98}
+            for i in range(20)
+        ]
+        seen: list[int] = []
+
+        def count(text: str) -> int:
+            seen.append(text.count("\n") + 1)
+            return len(text) // 2
+
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == HistoryFit(history[-6:], (6 * 100 + 5) // 2)
+        assert len(seen) < len(history) // 2
+
+    def test_a_count_that_fails_during_the_search_keeps_the_bound_fit(self) -> None:
+        history = _cjk_history(20)
+        answers = iter([9_999])
+
+        def count(text: str) -> int:
+            answer = next(answers, None)
+            if answer is None:
+                raise ProviderError("tokenize failed")
+            return answer
+
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == fit_history(history, max_tokens=400, count=None)
+
     def test_the_newest_pair_the_count_puts_over_is_kept(self) -> None:
         history = _cjk_history(4)
         fit = fit_history(history, max_tokens=30, count=lambda text: 9_999)

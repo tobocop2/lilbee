@@ -743,8 +743,8 @@ The order is fixed:
 
 The history share of a RAG prompt (`fit_history` in
 `retrieval/query/history_window.py`) follows the same rule on a counting
-engine: it starts from the 4-characters-per-token fit and drops pairs
-until the engine's count fits.
+engine: it starts from the 4-characters-per-token fit and keeps the
+most pairs the engine's count fits, found by bisection.
 
 A refusal raises a `CONTEXT_OVERFLOW` `ProviderError`, which the
 chat-completions route maps to a clean 400 `context_length_exceeded`

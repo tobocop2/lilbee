@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from bisect import bisect_left
 from collections.abc import Callable
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -88,27 +89,57 @@ def _count_of(kept: list[ChatMessage], count: TextCount) -> int | None:
         return None
 
 
+def _pair_starts(messages: list[ChatMessage]) -> list[int]:
+    """Each start :func:`windowed_history` can cut *messages* at, ending at the newest pair."""
+    starts: list[int] = []
+    start = 0
+    while start < len(messages) - 2:
+        starts.append(start)
+        start += 2 if messages[start]["role"] == "user" else 1
+    starts.append(start)
+    return starts
+
+
+def _count_fit(
+    kept: list[ChatMessage], kept_tokens: int, max_tokens: int, count: TextCount
+) -> HistoryFit | None:
+    """The longest whole-pair suffix of *kept* the count fits, else the newest pair.
+
+    The suffix is found by bisection, so a history of n pairs costs about log2(n) counts.
+    None when the count cannot answer.
+    """
+    counted: dict[int, int | None] = {0: kept_tokens}
+
+    def fits(start: int) -> bool:
+        tokens = _count_of(kept[start:], count)
+        counted[start] = tokens
+        return tokens is None or tokens <= max_tokens
+
+    starts = _pair_starts(kept)
+    index = bisect_left(starts, True, lo=1, key=fits)
+    chosen = starts[min(index, len(starts) - 1)]
+    tokens = counted[chosen]
+    if tokens is None or None in counted.values():
+        return None
+    return HistoryFit(kept[chosen:], tokens)
+
+
 def fit_history(
     messages: list[ChatMessage], *, max_tokens: int, count: TextCount | None
 ) -> HistoryFit:
     """The newest turns of *messages* for a share of *max_tokens*, dropped in pairs.
 
     With no count the bytes bound keeps the turns, and a history the bound fits is never
-    counted. With one, the character fit is cut further only as far as the count requires:
-    each round drops pairs whose bound covers the counted overshoot, then counts again.
+    counted. With one, the character fit is cut further only as far as the count requires.
     """
     bound = _bound_fit(messages, max_tokens)
     if count is None or len(bound.messages) == len(messages):
         return bound
     kept = windowed_history(messages, max_tokens=max_tokens, estimator=_character_message_tokens)
-    while True:
-        counted = _count_of(kept, count)
-        if counted is None:
-            return bound
-        if counted <= max_tokens:
-            return HistoryFit(kept, counted)
-        room = sum(estimate_message_tokens(m) for m in kept) - (counted - max_tokens)
-        shrunk = windowed_history(kept, max_tokens=max(1, room))
-        if len(shrunk) == len(kept):
-            return HistoryFit(kept, counted)
-        kept = shrunk
+    counted = _count_of(kept, count)
+    if counted is None:
+        return bound
+    if counted <= max_tokens:
+        return HistoryFit(kept, counted)
+    fit = _count_fit(kept, counted, max_tokens, count)
+    return bound if fit is None else fit

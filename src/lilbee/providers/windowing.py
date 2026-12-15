@@ -154,8 +154,7 @@ class _Window:
 def _shrink_by_count(window: _Window, start: int, budget: int, count: ChatCount) -> WindowResult:
     """Drop the oldest kept turns until the engine's count fits; the last turn is never dropped.
 
-    Each round drops turns whose bound covers the measured overshoot, which never drops a
-    turn the count would keep, then counts again.
+    Each round drops turns whose bound covers the measured overshoot, then counts again.
     """
     while True:
         counted = count(window.kept(start))
@@ -176,7 +175,7 @@ def fit_chat_window(
     (system messages, tools, the newest turn) over the budget by the character estimate is
     refused before any request, except a tool prompt that the engine counts. With no count,
     turns are kept by the bytes bound. With one, a prompt the bound fits is sent uncounted,
-    and any other keeps the character fit, cut further only as far as the count requires.
+    and any other keeps the character fit, cut by the bound until the count fits.
     System messages stay where the client sent them, and a kept suffix never opens with an
     orphan ``tool`` result.
     """
