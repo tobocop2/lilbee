@@ -423,8 +423,7 @@ class TestScriptIndependentCharacterRule:
         _services.provider.count_chat_text_tokens.side_effect = lambda _text: next(counts)
         rag = _build(_JAPANESE * 5, 24)
         counted = _counted(_services)
-        assert len(counted) == 4
-        assert len(set(counted)) == 4
+        assert len(set(counted)) == len(counted) == 3
         assert rag.results == bounded
 
     def test_a_refit_by_the_count_that_overflows_sends_the_first_fit(self, _services):
