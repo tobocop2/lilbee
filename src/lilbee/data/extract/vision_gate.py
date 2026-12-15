@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
@@ -14,6 +15,7 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 CANCEL_POLL_SECONDS = 0.1
+_OLDEST = 0
 
 
 def vision_slot_limit(provider: LLMProvider) -> int:
@@ -27,33 +29,63 @@ def vision_slot_limit(provider: LLMProvider) -> int:
 
 
 class VisionRequestGate:
-    """Counts vision requests in flight and holds a caller until a slot is free."""
+    """Admits vision requests in arrival order while fewer than the slot limit are in flight."""
 
     def __init__(self) -> None:
-        self._freed = threading.Condition()
+        self._changed = threading.Condition()
         self._in_flight = 0
+        self._limit = 0
+        self._waiters: deque[object] = deque()
 
     @contextmanager
     def slot(
         self, limit_fn: Callable[[], int], cancel: CancelSignal | None = None
     ) -> Generator[None, None, None]:
-        """Hold one slot for the block; the limit is read once, before the lock is taken.
-
-        A *cancel* that sets while waiting raises.
-        """
+        """Hold one slot for the block; a failed limit read or a set *cancel* raises without one."""
         limit = limit_fn()
-        with self._freed:
-            while self._in_flight >= limit:
-                if cancel is not None and cancel.is_set():
-                    raise TaskCancelledError
-                self._freed.wait(CANCEL_POLL_SECONDS)
-            self._in_flight += 1
+        with self._changed:
+            self._limit = limit
+            self._enter(limit_fn, cancel)
         try:
             yield
         finally:
-            with self._freed:
+            with self._changed:
                 self._in_flight -= 1
-                self._freed.notify()
+                self._changed.notify_all()
+
+    def _enter(self, limit_fn: Callable[[], int], cancel: CancelSignal | None) -> None:
+        """Queue the caller behind every earlier waiter and take a slot on its turn."""
+        ticket = object()
+        self._waiters.append(ticket)
+        try:
+            self._wait_turn(ticket, limit_fn, cancel)
+        except BaseException:
+            self._waiters.remove(ticket)
+            self._changed.notify_all()
+            raise
+        self._waiters.popleft()
+        self._in_flight += 1
+        self._changed.notify_all()
+
+    def _wait_turn(
+        self, ticket: object, limit_fn: Callable[[], int], cancel: CancelSignal | None
+    ) -> None:
+        """Wait until *ticket* is the oldest waiter and a slot is free; the oldest re-reads."""
+        while not (self._waiters[_OLDEST] is ticket and self._in_flight < self._limit):
+            if cancel is not None and cancel.is_set():
+                raise TaskCancelledError
+            self._changed.wait(CANCEL_POLL_SECONDS)
+            if self._waiters[_OLDEST] is ticket:
+                self._reread(limit_fn)
+
+    def _reread(self, limit_fn: Callable[[], int]) -> None:
+        """Store a fresh limit, read with the gate lock released."""
+        self._changed.release()
+        try:
+            limit = limit_fn()
+        finally:
+            self._changed.acquire()
+        self._limit = limit
 
 
 vision_gate = VisionRequestGate()

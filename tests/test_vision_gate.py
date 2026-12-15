@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
@@ -46,6 +48,53 @@ class _Peak:
 def _hold_until_full(limit: int) -> threading.Barrier:
     """A barrier that trips only when *limit* callers are inside at once."""
     return threading.Barrier(limit, timeout=JOIN_SECONDS)
+
+
+class _Limit:
+    """A settable slot limit that counts its reads and lets a test wait for a read count."""
+
+    def __init__(self, value: int, on_read: Callable[[], None] | None = None) -> None:
+        self.value = value
+        self.reads = 0
+        self.error: Exception | None = None
+        self._on_read = on_read
+        self._read = threading.Condition()
+
+    def __call__(self) -> int:
+        if self._on_read is not None:
+            self._on_read()
+        with self._read:
+            self.reads += 1
+            self._read.notify_all()
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+    def wait_reads(self, count: int) -> bool:
+        with self._read:
+            return self._read.wait_for(lambda: self.reads >= count, JOIN_SECONDS)
+
+
+def _caller(gate: VisionRequestGate, limit_fn, admitted: threading.Event) -> threading.Thread:
+    """A thread that takes one slot, sets *admitted* and leaves."""
+
+    def run() -> None:
+        with gate.slot(limit_fn):
+            admitted.set()
+
+    return threading.Thread(target=run)
+
+
+def _record_entry(gate: VisionRequestGate, limit_fn, order: list[str], name: str) -> None:
+    with gate.slot(limit_fn):
+        order.append(name)
+
+
+def _gate_lock_owned(gate: VisionRequestGate) -> bool:
+    """Whether the calling thread owns any condition the gate keeps."""
+    conditions = [v for v in vars(gate).values() if isinstance(v, threading.Condition)]
+    assert conditions, "the gate keeps no condition to check"
+    return any(condition._is_owned() for condition in conditions)
 
 
 def _run_all(work, count: int = WORKERS) -> None:
@@ -128,25 +177,127 @@ class TestVisionRequestGate:
             assert admitted.wait(JOIN_SECONDS)
         thread.join(JOIN_SECONDS)
 
-    def test_a_waiter_reads_the_limit_once_however_long_it_waits(self, monkeypatch):
+    def test_a_waiter_is_admitted_when_the_limit_grows_without_a_release(self):
+        gate = VisionRequestGate()
+        limit = _Limit(1)
+        admitted = threading.Event()
+        waiter = _caller(gate, limit, admitted)
+        with gate.slot(lambda: 1):
+            waiter.start()
+            assert limit.wait_reads(1)
+            limit.value = 2
+            assert admitted.wait(JOIN_SECONDS), "the grow never admitted the waiter"
+        waiter.join(JOIN_SECONDS)
+
+    def test_no_request_is_admitted_after_a_shrink_until_in_flight_is_under_the_new_limit(self):
+        gate = VisionRequestGate()
+        limit = _Limit(2)
+        admitted = threading.Event()
+        waiter = _caller(gate, limit, admitted)
+        with gate.slot(lambda: 2):
+            with gate.slot(lambda: 2):
+                waiter.start()
+                assert limit.wait_reads(1)
+                limit.value = 1
+                limit.wait_reads(2)
+            reads_after_release = limit.reads
+            limit.wait_reads(reads_after_release + 2)
+            assert not admitted.is_set(), "admitted with 1 in flight on 1 slot"
+        assert admitted.wait(JOIN_SECONDS)
+        waiter.join(JOIN_SECONDS)
+
+    def test_a_returning_caller_queues_behind_an_older_waiter(self):
+        gate = VisionRequestGate()
+        limit = _Limit(1)
+        order: list[str] = []
+        waiter = threading.Thread(target=_record_entry, args=(gate, limit, order, "waiter"))
+        switch_interval = sys.getswitchinterval()
+        try:
+            with gate.slot(lambda: 1):
+                waiter.start()
+                limit.wait_reads(2)
+                sys.setswitchinterval(JOIN_SECONDS)
+            _record_entry(gate, lambda: 1, order, "returning")
+        finally:
+            sys.setswitchinterval(switch_interval)
+        waiter.join(JOIN_SECONDS)
+        assert order == ["waiter", "returning"]
+
+    def test_only_the_oldest_waiter_rereads_the_limit(self, monkeypatch):
         monkeypatch.setattr(gate_module, "CANCEL_POLL_SECONDS", 0.001)
         gate = VisionRequestGate()
-        reads: list[int] = []
+        oldest, younger = _Limit(1), _Limit(1)
+        first = _caller(gate, oldest, threading.Event())
+        second = _caller(gate, younger, threading.Event())
+        with gate.slot(lambda: 1):
+            first.start()
+            oldest.wait_reads(2)
+            second.start()
+            assert younger.wait_reads(1)
+            oldest.wait_reads(oldest.reads + 20)
+            assert younger.reads == 1
+        first.join(JOIN_SECONDS)
+        second.join(JOIN_SECONDS)
+        assert not first.is_alive() and not second.is_alive()
 
-        def limit_fn():
-            reads.append(1)
-            return 1
+    def test_the_limit_is_read_with_the_gate_lock_released(self, monkeypatch):
+        monkeypatch.setattr(gate_module, "CANCEL_POLL_SECONDS", 0.001)
+        gate = VisionRequestGate()
+        owned_at_read: list[bool] = []
+        limit = _Limit(1, on_read=lambda: owned_at_read.append(_gate_lock_owned(gate)))
+        waiter = _caller(gate, limit, threading.Event())
+        with gate.slot(lambda: 1):
+            waiter.start()
+            limit.wait_reads(5)
+        waiter.join(JOIN_SECONDS)
+        assert owned_at_read
+        assert not any(owned_at_read)
 
-        def waiter():
-            with gate.slot(limit_fn):
-                pass
+    def test_a_failed_limit_read_takes_no_slot_and_the_next_waiter_enters(self):
+        gate = VisionRequestGate()
+        limit = _Limit(1)
+        admitted = threading.Event()
+        waiter = _caller(gate, limit, admitted)
+
+        def failing():
+            raise RuntimeError("probe failed")
 
         with gate.slot(lambda: 1):
-            thread = threading.Thread(target=waiter)
-            thread.start()
-            time.sleep(100 * gate_module.CANCEL_POLL_SECONDS)
-        thread.join(JOIN_SECONDS)
-        assert reads == [1]
+            waiter.start()
+            assert limit.wait_reads(1)
+            with pytest.raises(RuntimeError, match="probe failed"), gate.slot(failing):
+                pytest.fail("the gate admitted a caller whose limit read failed")
+        assert admitted.wait(JOIN_SECONDS)
+        waiter.join(JOIN_SECONDS)
+        with gate.slot(lambda: 1):
+            pass
+
+    def test_a_failed_reread_raises_to_the_oldest_waiter_and_the_next_one_enters(self):
+        gate = VisionRequestGate()
+        failing = _Limit(1)
+        behind = _Limit(1)
+        failed: list[RuntimeError] = []
+        admitted = threading.Event()
+
+        def oldest():
+            try:
+                with gate.slot(failing):
+                    pytest.fail("the gate admitted a caller whose limit read failed")
+            except RuntimeError as exc:
+                failed.append(exc)
+
+        first = threading.Thread(target=oldest)
+        second = _caller(gate, behind, admitted)
+        with gate.slot(lambda: 1):
+            first.start()
+            assert failing.wait_reads(2), "the oldest waiter never re-read the limit"
+            second.start()
+            assert behind.wait_reads(1)
+            failing.error = RuntimeError("probe failed")
+            first.join(JOIN_SECONDS)
+            assert [str(exc) for exc in failed] == ["probe failed"]
+        assert admitted.wait(JOIN_SECONDS)
+        second.join(JOIN_SECONDS)
 
 
 class TestVisionSlotLimit:
