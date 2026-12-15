@@ -266,7 +266,7 @@ jobs:
 
       - name: Install dependencies
         if: matrix.os != 'macos-15-intel'
-        run: uv sync --extra release && uv pip install 'nuitka[onefile]==4.3.1' pip
+        run: uv sync --extra release --no-dev && uv pip install 'nuitka[onefile]==4.3.1' pip
 
       # Intel Mac: `uv sync` can't run here -- stock lancedb 0.40.0 ships no
       # macosx_x86_64 wheel. One install resolves the whole cell: lancedb comes
@@ -431,6 +431,7 @@ jobs:
           BACKEND: ${{ matrix.backend }}
         run: |
           set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then uv pip install --require-hashes -r tools/wheel-build/windows-bundle-tools.constraints; fi
           bin_dir=$(bash tools/qa/find_engine_bin.sh dist)
           uv run --no-sync python tools/qa/assert_engine_bundle.py \
             --backend "${BACKEND}" --platform "${RUNNER_OS}" "${bin_dir}"
