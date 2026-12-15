@@ -14,7 +14,7 @@ import pytest
 
 from lilbee.core.config import active_config, cfg, config_scope
 from lilbee.core.config.context import request_config_scope
-from lilbee.core.config.model import published_config
+from lilbee.core.config.model import Config, published_config
 from lilbee.providers.base import ChatResult, FinishReason, ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.provider import FleetProvider, _ChatTrial
@@ -673,3 +673,63 @@ def test_a_thread_of_a_trial_step_plans_the_published_config_in_later_work(monke
         p._chat_trial = None
     of_the_trial_step[0].run(lambda: p.reload_role(WorkerRole.CHAT, wait=True))
     assert planned == [B, A]
+
+
+def _library_config(chat_model: str) -> Config:
+    """The Config of a library call: a copy of the published one that names *chat_model*."""
+    own = published_config().model_copy()
+    own.chat_model = chat_model
+    return own
+
+
+def test_a_refused_switch_in_a_library_call_leaves_the_model_of_its_config(monkeypatch) -> None:
+    """The model that stays is the chat model of the call's Config, not the published one."""
+    fleet = _Fleet(monkeypatch)
+    own = _library_config(B)
+    with config_scope(own), pytest.raises(ProviderError, match="does not fit") as excinfo:
+        fleet.p.chat(MESSAGES, model=TOO_BIG)
+    assert f"The chat model stays '{B}'" in str(excinfo.value)
+    assert fleet.reloads == [TOO_BIG, B]
+    assert fleet.served() == B
+    assert str(own.chat_model) == B
+    assert str(published_config().chat_model) == A
+
+
+def test_a_library_call_for_the_model_of_its_config_starts_no_switch(monkeypatch) -> None:
+    """A request for the served model that the call's Config names reloads nothing."""
+    fleet = _Fleet(monkeypatch)
+    with config_scope(_library_config(B)):
+        fleet.p.reload_role(WorkerRole.CHAT, wait=True)
+        assert fleet.p.chat(MESSAGES, model=B).text == B
+    assert fleet.reloads == [B]
+    assert fleet.served() == B
+    assert str(published_config().chat_model) == A
+
+
+def test_a_library_write_that_does_not_load_keeps_the_model_from_before(monkeypatch) -> None:
+    """The switch end reads the written model from the call's Config, not the published one."""
+    fleet = _Fleet(monkeypatch)
+    own = _library_config(A)
+    reload_pass = fleet.reload_pass
+
+    def write_after_the_plan_of_the_trial() -> None:
+        reload_pass()
+        if fleet.reloads == [B]:
+            own.chat_model = TOO_BIG
+            fleet.p.reload_role(WorkerRole.CHAT)
+
+    monkeypatch.setattr(fleet, "reload_pass", write_after_the_plan_of_the_trial)
+    with (
+        config_scope(own),
+        pytest.raises(ProviderError, match="another chat model started in its place") as excinfo,
+    ):
+        fleet.p.chat(MESSAGES, model=B)
+    assert excinfo.value.kind is ProviderErrorKind.STARTING
+    assert fleet.reloads == [B, TOO_BIG, A]
+    assert fleet.served() == A
+    notice = fleet.p.chat_write_refusal()
+    assert notice is not None
+    assert f"The chat model '{TOO_BIG}' is saved in the settings and could not start" in notice
+    assert f"The chat model '{A}' keeps running" in notice
+    assert str(own.chat_model) == TOO_BIG
+    assert str(published_config().chat_model) == A
