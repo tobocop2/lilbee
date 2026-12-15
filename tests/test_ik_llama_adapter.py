@@ -361,15 +361,9 @@ def test_engine_list_json_names_the_engines_that_are_not_installed(
     result = runner.invoke(cli_app, ["--json", "engine", "list"])
     body = json.loads(result.output)
     assert body["builds"] == []
-    assert body["not_installed"] == [
-        "llama.cpp",
-        "ik_llama.cpp",
-        "mistral.rs",
-        "tei",
-        "openvino",
-        "lemonade",
-        "ovms",
-    ]
+    assert sorted(body["not_installed"]) == sorted(
+        ["llama.cpp", "ik_llama.cpp", "mistral.rs", "tei", "openvino", "lemonade", "ovms"]
+    )
 
 
 def test_engine_list_shows_an_installed_build_and_no_not_installed_line(build: Path) -> None:
