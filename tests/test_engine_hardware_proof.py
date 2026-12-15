@@ -35,6 +35,8 @@ ROUTES = [routes.engine_builds_route, routes.engine_install_route]
 MAC = collect(system="Darwin", machine="arm64", cpu_info={}, nvidia=None, mac_ver="15.2")
 MAC_CELL = "macos-arm64-metal"
 LINUX = collect(system="Linux", machine="x86_64", cpu_info={}, nvidia=None)
+# Spelled here, not read from the product: the statuses that mean a real run was recorded.
+RECORDED_STATUSES = frozenset({"compared", "recorded"})
 
 
 def _row(engine: str, cell: str, label: str, status: str) -> dict[str, Any]:
@@ -224,7 +226,7 @@ def _unrecorded_devices(engine: EngineName, backend: str) -> list[str]:
             for row in rows
             if row["engine"] == engine.value
             and row["cell"] == cell
-            and row["status"] not in proof.HAS_RECORD
+            and row["status"] not in RECORDED_STATUSES
         )
     )
 
