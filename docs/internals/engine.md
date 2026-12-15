@@ -289,8 +289,9 @@ The spec is per-role. Each role entry accepts:
 - `devices` (required): list of GPU indices to use for that role.
 - `tensor_split` (optional): per-device weight proportions for a tensor-split
   instance. When omitted, the model is split evenly across the listed devices.
-- `replicas` (optional): how many independent servers to run for embed and
-  vision roles. Defaults to 1.
+- `replicas` (optional): how many independent servers to run for the embed
+  role. Defaults to 1. Vision runs one server per card, so a vision entry
+  with `replicas` above 1 is refused; `vision_replicas` sets its count.
 
 ```json
 {
@@ -417,7 +418,9 @@ chooses one.
   vision roles can run as N independent servers, fanning embedding and OCR across
   the box during ingest. Setting either value to `0` (the default) means auto: one
   replica per GPU, capped by how much VRAM remains after the query fleet is placed.
-  A positive value pins the replica count to exactly that number. The provider
+  A positive embed value pins the replica count to exactly that number. Vision runs
+  at most one server per GPU: `vision_replicas` above the GPU count is capped at it,
+  and a second vision server never lands on a card that already holds one. The provider
   holds a client pool per role and round-robins to the least-busy replica. Each
   replica is its own llama-swap model id (`<role>-<n>`); a role is ready once any
   replica is. Replicas are ingest-only and reclaimed after ingest completes.

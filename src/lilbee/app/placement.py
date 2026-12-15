@@ -19,7 +19,11 @@ from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import class_roles
 from lilbee.providers.fleet.model_memory import tight_memory_text, unknown_size_text
-from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec
+from lilbee.providers.fleet.placement_spec import (
+    PlacementError,
+    PlacementSpec,
+    normalize_placement,
+)
 from lilbee.providers.fleet.planning import (
     ResolvedPlacement,
     clear_read_device_cache,
@@ -498,6 +502,7 @@ def size_unknown_notices(role: WorkerRole) -> list[str]:
 
 def preview_placement(spec: PlacementSpec | None = None) -> PlacementView:
     """Dry-run: what spec (or auto, when None) would place. No persistence or reload."""
+    normalize_placement(spec)
     reading = _planning_engines()
     resolved = _resolve(spec, reading)
     if spec is None:
@@ -544,8 +549,8 @@ def set_placement(spec: PlacementSpec | None) -> PlacementView:
     fleet would report our own residency as unavailable and poison the chat
     context sizing, while charging stays against total capacity (bb-a8f).
     """
+    spec_json = normalize_placement(spec)
     reading = _planning_engines()
-    spec_json = None if spec is None else spec.to_json()
     resolved = _plan_for_write(spec, reading)
     _persist(spec_json)
     settings.sync_from_resolver(cfg, [_PLACEMENT_KEY])

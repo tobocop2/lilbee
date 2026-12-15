@@ -15,6 +15,8 @@ from lilbee.providers.fleet.placement import (
     Placement,
     _equalized_ratio,
     _fit_charges,
+    _place_elastic,
+    _place_replicas,
     _place_spilling,
     _place_tight,
     _ratios_to_try,
@@ -278,10 +280,10 @@ class TestPerDeviceSplit:
 
     def test_charges_each_card_its_own_share(self) -> None:
         # Chat splits with an uneven per-device charge (20 GiB, 2 GiB). The elastic
-        # vision replica, placed after chat, fits only the less-charged card. A summed
+        # embed replica, placed after chat, fits only the less-charged card. A summed
         # charge (22 GiB on both) would leave it nowhere to go.
         chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
-        vision = ModelPlacementInput(WorkerRole.VISION, 6 * _GB, replicas=2)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 6 * _GB, replicas=2)
 
         def peak(
             _role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]
@@ -289,11 +291,11 @@ class TestPerDeviceSplit:
             return (20 * _GB, 2 * _GB)
 
         plan = plan_placement(
-            [chat, vision],
+            [chat, embed],
             [(0, 24 * _GB), (1, 24 * _GB)],
             estimate_peak=peak,
         )
-        elastic = next(i for i in plan.instances if i.role is WorkerRole.VISION and i.replica == 1)
+        elastic = next(i for i in plan.instances if i.role is WorkerRole.EMBED and i.replica == 1)
         assert elastic.devices == (0,)  # card 0 (charged 2) has room; card 1 (charged 20) does not
         assert plan.co_tenants == frozenset()
 
@@ -449,6 +451,48 @@ class TestContextAwareChatSplit:
             estimate_peak=_fits_any_count(chat),
             chat_ctx_fit=fit,
             chat_ctx_target=8192,
+        )
+        assert fit.calls[0] == [card_budget(24 * _GB, 4 * _GB)] * 2
+
+    def test_the_fitter_keeps_a_vision_replica_off_the_card_of_replica_zero(self) -> None:
+        # Vision replica 0 takes card 0 and the shard leaves it the most room, but a second
+        # vision server never joins the first, so the replica is charged to card 1.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        vision = ModelPlacementInput(WorkerRole.VISION, 4 * _GB, replicas=2)
+        fit = _CtxByCount({2: 16384})
+
+        def peak(
+            _role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
+            return (16 * _GB, 4 * _GB)
+
+        plan_placement(
+            [chat, vision],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=peak,
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+        )
+        assert fit.calls[0] == [card_budget(24 * _GB, 4 * _GB)] * 2
+
+    def test_the_refusing_packer_keeps_a_vision_replica_off_the_card_of_replica_zero(self) -> None:
+        # The refusing packer hands its fitter the roles it placed, as the plain packer does.
+        chat = ModelPlacementInput(WorkerRole.CHAT, 30 * _GB)
+        vision = ModelPlacementInput(WorkerRole.VISION, 4 * _GB, replicas=2)
+        fit = _CtxByCount({2: 16384})
+
+        def peak(
+            _role: WorkerRole, _ratio: tuple[int, ...], _cards: tuple[int, ...]
+        ) -> tuple[int, ...]:
+            return (16 * _GB, 4 * _GB)
+
+        plan_placement(
+            [chat, vision],
+            [(0, 24 * _GB), (1, 24 * _GB)],
+            estimate_peak=peak,
+            chat_ctx_fit=fit,
+            chat_ctx_target=8192,
+            refuse_oversize=True,
         )
         assert fit.calls[0] == [card_budget(24 * _GB, 4 * _GB)] * 2
 
@@ -691,6 +735,76 @@ class TestReplicas:
         assert sorted(i.devices[0] for i in embeds) == [0, 0, 1, 1]
         assert {i.replica for i in embeds} == {0, 1, 2, 3}
 
+    def _visions(self, plan: Placement) -> list[tuple[int, ...]]:
+        return sorted(i.devices for i in plan.instances if i.role is WorkerRole.VISION)
+
+    @pytest.mark.parametrize(
+        ("cards_gb", "chat_gb", "replicas", "expected"),
+        [
+            ([24, 8], 0, 2, [(0,), (1,)]),
+            ([48, 12, 8], 0, 3, [(0,), (1,), (2,)]),
+            ([24, 24], 20, 2, [(0,)]),
+        ],
+        ids=["unequal-cards", "three-unequal-cards", "chat-fills-the-other-card"],
+    )
+    def test_vision_replica_avoids_the_card_of_replica_zero(
+        self, cards_gb: list[int], chat_gb: int, replicas: int, expected: list[tuple[int, ...]]
+    ) -> None:
+        models = [ModelPlacementInput(WorkerRole.VISION, 4 * _GB, replicas=replicas)]
+        if chat_gb:
+            models.insert(0, ModelPlacementInput(WorkerRole.CHAT, chat_gb * _GB))
+        plan = plan_placement(
+            models, [(i, gb * _GB) for i, gb in enumerate(cards_gb)], estimate_peak=_never
+        )
+        assert self._visions(plan) == expected
+
+    @pytest.mark.parametrize(
+        ("cards_gb", "vision_gb", "replicas", "expected"),
+        [
+            ([24], 4, 4, [(0,)]),
+            ([24, 24], 2, 5, [(0,), (1,)]),
+        ],
+        ids=["one-card", "two-cards"],
+    )
+    def test_vision_replicas_above_cards_place_one_per_card_not_wrapped(
+        self, cards_gb: list[int], vision_gb: int, replicas: int, expected: list[tuple[int, ...]]
+    ) -> None:
+        plan = plan_placement(
+            [ModelPlacementInput(WorkerRole.VISION, vision_gb * _GB, replicas=replicas)],
+            [(i, gb * _GB) for i, gb in enumerate(cards_gb)],
+            estimate_peak=_never,
+        )
+        assert self._visions(plan) == expected
+        assert {i.replica for i in plan.instances} == set(range(len(expected)))
+
+    def test_refusing_packer_places_one_vision_per_card(self) -> None:
+        vision = ModelPlacementInput(WorkerRole.VISION, 4 * _GB, replicas=4)
+        unequal = plan_placement(
+            [vision],
+            [(0, 24 * _GB), (1, 8 * _GB)],
+            estimate_peak=_never,
+            refuse_oversize=True,
+        )
+        one_card = plan_placement(
+            [vision], [(0, 24 * _GB)], estimate_peak=_never, refuse_oversize=True
+        )
+        assert self._visions(unequal) == [(0,), (1,)]
+        assert self._visions(one_card) == [(0,)]
+
+    def test_split_vision_replica_zero_holds_both_cards_against_a_second_server(self) -> None:
+        vision = ModelPlacementInput(WorkerRole.VISION, 30 * _GB, replicas=2)
+        plan = plan_placement([vision], [(0, 24 * _GB), (1, 24 * _GB)], estimate_peak=_even(vision))
+        assert self._visions(plan) == [(0, 1)]
+
+    def test_unified_pool_runs_one_vision_server(self) -> None:
+        plan = plan_placement(
+            [ModelPlacementInput(WorkerRole.VISION, 2 * _GB, replicas=3)],
+            [],
+            estimate_peak=_never,
+            unified_budget=16 * _GB,
+        )
+        assert [i.role for i in plan.instances] == [WorkerRole.VISION]
+
     def test_oversize_replicated_role_loads_one_tight_instance(self) -> None:
         # The persistent single loads tight; the drained card leaves the elastic
         # replica nowhere to go, so exactly one instance serves the role.
@@ -746,6 +860,32 @@ class TestReplicas:
         embeds = self._embeds(plan)
         assert len(embeds) == 2
         assert {i.replica for i in embeds} == {0, 1}
+
+
+class TestReplicaPlacers:
+    """_place_replicas and _place_elastic called directly."""
+
+    def test_a_call_without_start_places_replica_zero(self) -> None:
+        model = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=2)
+        plans = _place_replicas(model, {0: 24.0 * _GB, 1: 24.0 * _GB})
+        assert [plan.replica for plan in plans] == [0, 1]
+
+    def test_a_role_without_the_card_limit_shares_the_one_card_with_room(self) -> None:
+        model = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=2)
+        plans = _place_replicas(model, {0: 9.0 * _GB, 1: 1.0 * _GB})
+        assert [plan.devices for plan in plans] == [(0,), (0,)]
+
+    def test_a_capped_co_tenant_gets_no_elastic_replica_and_the_next_role_still_does(self) -> None:
+        vision = ModelPlacementInput(WorkerRole.VISION, 4 * _GB, replicas=2)
+        embed = ModelPlacementInput(WorkerRole.EMBED, 4 * _GB, replicas=2)
+        placed = [
+            InstancePlan(role=WorkerRole.VISION, devices=(0,)),
+            InstancePlan(role=WorkerRole.EMBED, devices=(0,)),
+        ]
+        plans = _place_elastic(
+            [vision, embed], placed, {0: 20.0 * _GB, 1: 24.0 * _GB}, frozenset({WorkerRole.VISION})
+        )
+        assert [(plan.role, plan.devices) for plan in plans] == [(WorkerRole.EMBED, (1,))]
 
 
 class TestPersistentSingleElasticSplit:
@@ -1214,12 +1354,11 @@ class TestSharedMemoryCoTenancy:
         assert plan.unplaceable_roles == ()
         assert plan.swap_classes == (_CHAT_RERANK, _VISION)
 
-    def test_co_tenant_vision_drops_to_one_replica_in_shared_memory(self) -> None:
-        # The elastic vision replicas are refunded with the rest of vision's pool;
-        # a swap:true group would evict them anyway.
+    def test_co_tenant_vision_keeps_one_server_in_shared_memory(self) -> None:
+        # Vision takes one server in the pool; chat then needs vision's room, so the two
+        # share a swap group and vision stays at its single instance.
         models = [
-            ModelPlacementInput(WorkerRole.CHAT, 18 * _GB),
-            ModelPlacementInput(WorkerRole.EMBED, 1 * _GB),
+            ModelPlacementInput(WorkerRole.CHAT, 21 * _GB),
             ModelPlacementInput(WorkerRole.VISION, 2 * _GB, replicas=3),
         ]
         plan = plan_placement(models, [], estimate_peak=_never, unified_budget=22 * _GB)
