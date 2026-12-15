@@ -16,7 +16,8 @@ The rule (rulings/2080b.md):
       rule by the count, from the base's share estimate. The share is driven the way the
       product calls it: the server's history step (S-share rows) and the chat screen's stream
       body with its own prune (S-tui rows), which must leave exactly the turns it sends.
-      Token-dense Latin (hex, code) is under R2 on a count engine: the count cuts it too.
+      Token-dense Latin (hex, code) is under R2 on a count engine: the count cuts it too, also
+      when the share's estimate keeps the whole history (the -whole rows).
   R3  engines with no count route. The sent prompt holds the budget by the real count, and
       keeps at least the turns a pure UTF-8 bytes bound fits.
   R4  unchanged contexts. ASCII rows (en) equal the base: kept turns, sources, refusal
@@ -462,15 +463,29 @@ def share_rows() -> None:
         cfg.chat_n_ctx_target, cfg.chat_compaction = before
 
 
+def whole_history(domain: str, script: str, share: int) -> list[dict[str, Any]]:
+    """The most pairs whose estimate (ceil(chars / 4) each, the base's share estimate) fits *share*."""
+    history = conversation(domain, script, 40, "whole")
+    end = 2
+    while end + 2 <= len(history) and sum(math.ceil(len(m["content"]) / 4) for m in history[:end + 2]) <= share:
+        end += 2
+    return history[:end]
+
+
+def share_histories(domain: str, share: int) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    """(script, row suffix, history): 40 turns per script, plus a dense history the estimate keeps whole."""
+    cases = [(script, "", conversation(domain, script, 40, "share")) for script in (*SCRIPTS, *DENSE)]
+    return cases + [(script, "-whole", whole_history(domain, script, share)) for script in DENSE]
+
+
 def _share_rows(share: int) -> None:
     for site, drive in SHARE_SITES.items():
         for name, adapter, cls in engines():
             if name not in ("llama", "mlx"):
                 continue
             for domain in DOMAINS:
-                for script in (*SCRIPTS, *DENSE):
-                    rid = f"S-{site}-{name}-{domain}-{script}"
-                    history = conversation(domain, script, 40, "share")
+                for script, variant, history in share_histories(domain, share):
+                    rid = f"S-{site}-{name}-{domain}-{script}{variant}"
                     engine = Engine(adapter)
                     provider = provider_for(engine)
                     try:
@@ -497,8 +512,10 @@ def _share_rows(share: int) -> None:
                     elif cls == "count":
                         low, high = pairs_fit_band(history, share)
                         low, high = min(base_kept, low), min(base_kept, high)
-                        row(rid, "RULE", "R2", domain, low <= kept <= high and used <= share and pruned_to_sent,
-                            f"{detail} want={low}..{high}")
+                        over = min(measure(history) for measure in SHARE_MEASURES) > share
+                        row(rid, "RULE", "R2", domain,
+                            low <= kept <= high and used <= share and pruned_to_sent and (over or not variant),
+                            f"{detail} want={low}..{high} whole_over_share={over}")
                     else:
                         row(rid, "RULE", "R3", domain, used <= share and pruned_to_sent, detail)
 
