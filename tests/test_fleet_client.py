@@ -5737,11 +5737,11 @@ def test_count_tokens_without_tokenize_route_estimates_by_characters() -> None:
     assert client.count_tokens("x" * 10) == 4
 
 
-def test_count_tokens_without_tokenize_route_charges_a_cjk_character_a_token() -> None:
+def test_count_tokens_without_tokenize_route_charges_a_cjk_character_its_bytes() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError(f"no request expected, got {request.url.path}")
 
-    assert _no_route_client(handler).count_tokens("猫" * 10) == 10
+    assert _no_route_client(handler).count_tokens("猫" * 10) == 30
 
 
 def _tei_client(handler) -> LlamaServerClient:
@@ -7117,8 +7117,7 @@ def test_a_cjk_input_is_cut_to_the_cap_when_the_engine_has_no_tokenize_route(tex
         _stub_without_a_tokenize_route(), text, cap, estimate=True
     )
     assert count == cap
-    # One token per character is the dense end of the real count for these scripts.
-    assert 0 < len(sent) <= cap
+    assert len(sent) == cap // 3
 
 
 def test_a_latin_input_is_cut_to_three_characters_per_token_without_a_tokenize_route() -> None:

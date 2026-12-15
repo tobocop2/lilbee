@@ -20,7 +20,7 @@ from typing import Any
 from lilbee.app.services import get_services
 from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import DEFAULT_NUM_CTX, Config
-from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, TextWeight, estimate_tokens, measure_text
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, TextWeight, measure_text
 from lilbee.data.extract.chunk import chunk_text
 from lilbee.data.store import (
     ChunkType,
@@ -125,8 +125,8 @@ def prompt_overhead_tokens(config: Config, prompt: str | None = None) -> int:
 
 
 def _prompt_tokens(text: str) -> int:
-    """Token cost of *text*, Latin text at 4 characters per token."""
-    return estimate_tokens(text, PROSE_CHARS_PER_TOKEN)
+    """Token cost of *text*, ASCII at 4 characters per token rounded up."""
+    return measure_text(text).tokens(PROSE_CHARS_PER_TOKEN)
 
 
 def truncate_chunks_to_budget(

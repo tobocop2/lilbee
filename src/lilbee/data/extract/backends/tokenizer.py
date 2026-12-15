@@ -13,7 +13,7 @@ import threading
 import weakref
 from typing import TYPE_CHECKING
 
-from lilbee.core.tokens import estimate_tokens
+from lilbee.core.tokens import sizing_tokens
 from lilbee.data.types import TokenizerBackendName
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 
@@ -77,8 +77,8 @@ class LilbeeTokenizerBackend:
             count = self._count_fn(text)
         except NotImplementedError:  # SDK embedders expose no local tokenizer
             log.debug("exact token count failed; using character estimate", exc_info=True)
-            return estimate_tokens(text)
-        return count if count > 0 else estimate_tokens(text)
+            return sizing_tokens(text)
+        return count if count > 0 else sizing_tokens(text)
 
 
 class TokenCountError(ProviderError):

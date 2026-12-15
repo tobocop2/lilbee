@@ -120,9 +120,9 @@ def test_a_single_oversized_turn_is_clipped_rather_than_sent_to_fail() -> None:
     assert batches[0][0]["content"].endswith("[…clipped]")
 
 
-def test_a_clipped_japanese_turn_keeps_one_character_per_token() -> None:
+def test_a_clipped_japanese_turn_keeps_a_character_per_three_tokens() -> None:
     clipped = _truncated({"role": "user", "content": "猫" * 5000}, 100)
-    assert clipped["content"] == "猫" * 100 + " […clipped]"
+    assert clipped["content"] == "猫" * 33 + " […clipped]"
 
 
 def test_no_overflow_yields_no_batches() -> None:
@@ -147,10 +147,10 @@ def test_an_oversized_turn_flushes_the_batch_being_built() -> None:
 
 def test_a_summary_that_fits_buys_its_room_from_recent_turns() -> None:
     """Carrying the summary must not push the prompt past the limit it enforces."""
-    history = _msgs(10)  # ~101 tokens each, ~1010 total
+    history = _msgs(10)  # ~100 tokens each, ~1000 total
     # Sized so the summary (~312 with its request line) forces turns out, while
     # the newest pair still fits the remainder: the buy-back case, not the drop.
-    budget = 1010
+    budget = 1000
     with_summary = prompt_history(history, "s" * 1200, max_tokens=budget)
     without = prompt_history(history, "", max_tokens=budget)
     assert with_summary[0]["content"] == SUMMARY_REQUEST, "the summary rode along"

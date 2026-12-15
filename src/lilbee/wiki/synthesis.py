@@ -28,7 +28,6 @@ import yaml
 
 from lilbee.core.config import Config
 from lilbee.core.text import clean_label_for_display, make_slug
-from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.data.store import CitationRecord, SearchChunk, Store
 from lilbee.providers.base import LLMProvider, StructuredOutputRefusedError
 from lilbee.wiki.batch import (
@@ -46,6 +45,7 @@ from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.page import (
     chunks_to_text,
     generate_page,
+    prompt_overhead_tokens,
     request_wiki_text,
     truncate_chunks_to_budget,
 )
@@ -475,7 +475,7 @@ def generate_source_batch(
     # entity list are per-call substitutions the raw template does not carry.
     longest_prompt = max(
         (render_for(entities, fmt, "", with_concepts=extract_concepts) for fmt in BatchFormat),
-        key=lambda prompt: estimate_tokens(prompt, PROSE_CHARS_PER_TOKEN),
+        key=lambda prompt: prompt_overhead_tokens(config, prompt),
     )
     budgeted = truncate_chunks_to_budget(chunks, config, longest_prompt)
     chunks_text = chunks_to_text(budgeted)

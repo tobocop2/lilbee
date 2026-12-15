@@ -2670,14 +2670,23 @@ class TestWritePendingMarker:
 
 
 class TestTruncateCjkChunks:
-    def test_japanese_chunks_fit_the_window_at_one_token_per_character(self):
+    def test_japanese_chunks_fit_the_window_at_their_utf8_bytes(self):
         cfg.num_ctx = 4096
         cfg.wiki_summary_max_tokens = 512
         sentence = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。"
         chunks = [_make_chunk(sentence * 8, chunk_index=i) for i in range(30)]
         kept = truncate_chunks_to_budget(chunks, cfg)
         assert 0 < len(kept) < len(chunks)
-        assert len(chunks_to_text(kept)) <= cfg.num_ctx - cfg.wiki_summary_max_tokens
+        text = chunks_to_text(kept)
+        ascii_chars = sum(1 for c in text if c.isascii())
+        utf8_tokens = len(text.encode("utf-8")) - ascii_chars + -(-ascii_chars // 4)
+        spent = utf8_tokens + prompt_overhead_tokens(cfg)
+        assert spent <= cfg.num_ctx - cfg.wiki_summary_max_tokens
+
+    def test_the_prompt_overhead_rounds_a_partial_group_of_four_up(self):
+        """The nine characters of the ``/no_think`` prefix cost three tokens, not two."""
+        assert prompt_overhead_tokens(cfg, "") == 3
+        assert prompt_overhead_tokens(cfg, "東") == 6
 
     def test_the_same_characters_in_english_keep_more_chunks(self):
         cfg.num_ctx = 4096

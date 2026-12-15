@@ -1002,7 +1002,7 @@ class TestReasoningCapOnRoute:
     async def test_budget_at_the_floor_cuts_japanese_reasoning_by_tokens(
         self, services_with_chat_model, _auth_token, monkeypatch
     ):
-        """1500 Japanese characters are 1500 tokens, over 1024, though under 4096 characters."""
+        """1500 Japanese characters cost 4500 tokens, over 1024, though under 4096 characters."""
         self._cap(monkeypatch, 64_000)
         services_with_chat_model.provider.chat.side_effect = [
             FakeProviderStream([ReasoningDelta("東京の人口は" * 250), "ignored"]),

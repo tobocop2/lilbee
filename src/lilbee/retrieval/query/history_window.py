@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 
 def estimate_message_tokens(message: ChatMessage) -> int:
-    """Token estimate for one message, Latin text at 4 characters per token."""
+    """Token estimate for one message, ASCII at 4 characters per token."""
     return estimate_tokens(message["content"], PROSE_CHARS_PER_TOKEN)
 
 

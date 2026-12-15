@@ -375,19 +375,22 @@ class TestEngineTokenizerBudget:
 
 class TestScriptIndependentCharacterRule:
     def test_the_measured_ratio_is_the_engine_count_over_the_character_rule(self, _services):
-        _services.provider.count_chat_text_tokens.return_value = 60
+        _services.provider.count_chat_text_tokens.return_value = 180
         messages = [{"role": "user", "content": "猫" * 30}]
         measurement = _services.searcher._measure(messages)
         assert measurement is not None
-        # The character rule charges one token per Japanese character (30), so 60 is 2.0.
+        # The rule charges a Japanese character its three UTF-8 bytes (90), so 180 is 2.0.
         assert measurement.ratio == 2.0
-        assert measurement.tokens == 60 + CHAT_MESSAGE_OVERHEAD_TOKENS
+        assert measurement.tokens == 180 + CHAT_MESSAGE_OVERHEAD_TOKENS
 
     def test_japanese_sources_fit_the_window_when_the_engine_cannot_count(self, _services):
         _services.provider.count_chat_text_tokens.return_value = None
         sentence = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。"
         rag = _build(sentence * 30, 24)
-        # One token per Japanese character is the dense end of the real count.
+        # A dense tokenizer: a token per non-ASCII UTF-8 byte and per four ASCII characters.
         assert 0 < len(rag.results) < 24
-        sent_tokens = _prompt_chars(rag) + CHAT_MESSAGE_OVERHEAD_TOKENS * len(rag.messages)
+        sent = _sent(rag)
+        ascii_chars = sum(1 for c in sent if c.isascii())
+        dense = len(sent.encode("utf-8")) - ascii_chars + math.ceil(ascii_chars / 4)
+        sent_tokens = dense + CHAT_MESSAGE_OVERHEAD_TOKENS * len(rag.messages)
         assert sent_tokens <= prompt_token_budget(_WINDOW)

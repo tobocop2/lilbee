@@ -465,13 +465,15 @@ def test_an_image_costs_tokens_and_overflows_a_budget_below_the_estimate() -> No
     assert result.fits is False
 
 
-def test_a_japanese_history_is_windowed_by_one_token_per_character() -> None:
+def test_a_japanese_history_is_windowed_by_its_utf8_bytes() -> None:
     turn = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。" * 3
     messages = [_SYS] + [
         {"role": "user" if i % 2 == 0 else "assistant", "content": turn} for i in range(16)
     ]
     budget = 1500
     result = window_messages(messages, None, budget)
-    spent = sum(len(m["content"]) + CHAT_MESSAGE_OVERHEAD_TOKENS for m in result.messages)
+    spent = sum(
+        len(m["content"].encode("utf-8")) + CHAT_MESSAGE_OVERHEAD_TOKENS for m in result.messages
+    )
     assert 1 < len(result.messages) < len(messages)
     assert spent <= budget

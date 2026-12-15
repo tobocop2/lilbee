@@ -2194,8 +2194,8 @@ class LlamaServerClient:
     def _embed_subbatch(self, sub_batch: list[str]) -> list[dict[str, Any]]:
         """Embed one estimate-budgeted sub-batch, re-truncating exactly on overflow.
 
-        ``estimate_tokens`` is character-based and can under-count token-dense inputs
-        (XML, code), so an estimate-trusted input may still exceed the server's
+        ``estimate_tokens`` counts ASCII by characters and can under-count token-dense
+        ASCII inputs (XML, code), so an estimate-trusted input may still exceed the server's
         context. On that error -- and only that -- redo the batch with exact
         server-side tokenization, which truncates the oversize input to the cap.
         An engine with no tokenize route cannot truncate more exactly than the

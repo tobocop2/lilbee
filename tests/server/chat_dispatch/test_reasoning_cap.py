@@ -153,26 +153,31 @@ def _patched_dispatch(*responses):
 
 _JAPANESE_DELTA = "東京の人口は"
 _ENGLISH_DELTA = "abcde"
+# Each Japanese delta is 6 characters of 3 UTF-8 bytes: 18 tokens, so the second passes 30.
+_JAPANESE_BUDGET = 30
 
 
 class TestTokenBudget:
     """A per-request ``budget_tokens`` bounds reasoning by its estimated tokens, in any script."""
 
     @pytest.mark.asyncio
-    async def test_japanese_reasoning_hits_a_ten_token_budget_after_ten_characters(self):
+    async def test_japanese_reasoning_passes_a_thirty_token_budget_in_its_second_delta(self):
         with patch(
             "lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream",
             return_value=_stream_of("forced"),
         ) as dispatch:
             events = await _collect(
-                _think_stream([_JAPANESE_DELTA] * 5), _request(), cap_chars=0, budget_tokens=10
+                _think_stream([_JAPANESE_DELTA] * 5),
+                _request(),
+                cap_chars=0,
+                budget_tokens=_JAPANESE_BUDGET,
             )
         dispatch.assert_called_once()
         assert _thinking_deltas(events).startswith(_JAPANESE_DELTA * 2)
         assert _JAPANESE_DELTA * 3 not in _thinking_deltas(events)
 
     @pytest.mark.asyncio
-    async def test_the_same_number_of_english_characters_stays_under_the_budget(self):
+    async def test_english_reasoning_of_fifteen_characters_stays_under_ten_tokens(self):
         with patch("lilbee.server.chat_dispatch.reasoning_cap.dispatch_chat_stream") as dispatch:
             events = await _collect(
                 _think_stream([_ENGLISH_DELTA] * 3, "answer"),
@@ -190,7 +195,10 @@ class TestTokenBudget:
             return_value=_stream_of("forced"),
         ):
             events = await _collect(
-                _think_stream([_JAPANESE_DELTA] * 5), _request(), cap_chars=0, budget_tokens=10
+                _think_stream([_JAPANESE_DELTA] * 5),
+                _request(),
+                cap_chars=0,
+                budget_tokens=_JAPANESE_BUDGET,
             )
         spent = len(_JAPANESE_DELTA) * 2
         assert _thinking_deltas(events).endswith(CAP_NOTICE_TEMPLATE.format(chars=spent))
@@ -222,7 +230,9 @@ class TestTokenBudget:
     def test_a_japanese_turn_over_the_budget_is_cut_to_the_budget(self):
         first = _response("", reasoning=(_JAPANESE_DELTA * 6,))
         with _patched_dispatch(first, _response("answer")):
-            out = cap_aware_chat(_request(), canonical_model=_MODEL, cap_chars=0, budget_tokens=10)
+            out = cap_aware_chat(
+                _request(), canonical_model=_MODEL, cap_chars=0, budget_tokens=_JAPANESE_BUDGET
+            )
         kept = (_JAPANESE_DELTA * 6)[:10]
         assert _thinking_of(out) == kept + CAP_NOTICE_TEMPLATE.format(chars=10)
         assert _text_of(out) == "answer"

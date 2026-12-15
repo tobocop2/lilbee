@@ -1,4 +1,4 @@
-"""Script-independent token estimates."""
+"""Token estimates: a UTF-8 bytes bound for non-ASCII text, a character rule for ASCII."""
 
 from __future__ import annotations
 
@@ -11,14 +11,21 @@ from lilbee.core.tokens import (
     cut_to_tokens,
     estimate_tokens,
     measure_text,
+    sizing_tokens,
 )
 
-_ONE_TOKEN_PER_CHARACTER = {
+_SCRIPT_SAMPLES = {
     "japanese": "東京の人口は約1400万人で、日本の首都として政治と経済の中心になっています。",
     "chinese": "北京的人口约为2189万人,是中国的首都和政治文化中心。",
     "korean": "서울의 인구는 약 천만 명이며 대한민국의 수도입니다.",
     "thai": "กรุงเทพมหานครเป็นเมืองหลวงของประเทศไทย",
+    "russian": "Комитет рассмотрел годовой бюджет.",
+    "hebrew": "הוועדה בחנה את התקציב השנתי.",
 }
+
+
+def _non_ascii_bytes(text: str) -> int:
+    return sum(len(character.encode("utf-8")) for character in text if not character.isascii())
 
 
 class TestEstimateTokens:
@@ -26,76 +33,108 @@ class TestEstimateTokens:
         ("text", "tokens"),
         [("", 1), ("abc", 1), ("abcd", 2), ("a" * 9, 3), ("a" * 10, 4)],
     )
-    def test_latin_text_costs_a_token_per_three_characters_and_at_least_one(
+    def test_ascii_text_costs_a_token_per_three_characters_and_at_least_one(
         self, text: str, tokens: int
     ) -> None:
         assert estimate_tokens(text) == tokens
 
-    def test_accented_latin_costs_one_unit_per_character_not_per_byte(self) -> None:
-        assert estimate_tokens("ä" * 9) == 3
-        assert estimate_tokens("é" * 9) == estimate_tokens("e" * 9)
+    @pytest.mark.parametrize(
+        ("character", "tokens"),
+        [("é", 2), ("ÿ", 2), ("д", 2), ("Ω", 2), ("ש", 2), ("ع", 2), ("東", 3), ("한", 3)],
+    )
+    def test_a_non_ascii_character_costs_its_utf8_bytes(self, character: str, tokens: int) -> None:
+        assert estimate_tokens(character * 6) == 6 * tokens
 
-    @pytest.mark.parametrize("script", sorted(_ONE_TOKEN_PER_CHARACTER))
-    def test_a_script_of_one_token_per_character_never_reads_below_its_length(
-        self, script: str
-    ) -> None:
-        text = _ONE_TOKEN_PER_CHARACTER[script]
-        wide_characters = sum(1 for character in text if not character.isascii())
-        assert wide_characters > 0
-        assert estimate_tokens(text) >= wide_characters
+    def test_a_two_byte_script_costs_two_tokens_a_character(self) -> None:
+        assert estimate_tokens("Привет") == 12
+        assert estimate_tokens("שלום") == 8
 
-    def test_each_han_character_costs_one_token(self) -> None:
-        assert estimate_tokens("東京") == 2
+    def test_a_character_beyond_the_bmp_costs_four_tokens(self) -> None:
+        assert estimate_tokens("😀") == 4
+        assert estimate_tokens("😀😀") == 8
 
-    def test_a_character_beyond_the_bmp_costs_three_tokens(self) -> None:
-        assert estimate_tokens("😀") == 3
-        assert estimate_tokens("😀😀") == 6
+    @pytest.mark.parametrize("script", sorted(_SCRIPT_SAMPLES))
+    def test_a_non_ascii_text_never_reads_below_its_utf8_bytes(self, script: str) -> None:
+        text = _SCRIPT_SAMPLES[script]
+        assert _non_ascii_bytes(text) > 0
+        assert estimate_tokens(text) >= _non_ascii_bytes(text)
 
-    def test_hebrew_costs_its_two_utf8_bytes_over_three(self) -> None:
-        assert estimate_tokens("שלום") == 3
-
-    def test_the_prose_ratio_changes_latin_text_and_leaves_other_scripts(self) -> None:
+    def test_the_prose_ratio_rounds_ascii_down(self) -> None:
         assert estimate_tokens("a" * 8, PROSE_CHARS_PER_TOKEN) == 2
+        assert estimate_tokens("a" * 11, PROSE_CHARS_PER_TOKEN) == 2
+        assert estimate_tokens("abc", PROSE_CHARS_PER_TOKEN) == 1
+
+    def test_the_budget_ratio_rounds_ascii_up(self) -> None:
         assert estimate_tokens("a" * 8, BUDGET_CHARS_PER_TOKEN) == 3
+        assert estimate_tokens("a" * 7, BUDGET_CHARS_PER_TOKEN) == 3
+
+    def test_the_ratio_leaves_non_ascii_text_alone(self) -> None:
         assert estimate_tokens("東京" * 4, PROSE_CHARS_PER_TOKEN) == estimate_tokens("東京" * 4)
 
-    def test_a_lone_surrogate_does_not_raise(self) -> None:
-        assert estimate_tokens("a\ud800") >= 1
+    def test_a_lone_surrogate_costs_its_three_bytes(self) -> None:
+        assert estimate_tokens("a\ud800") == 4
 
 
 class TestMeasureText:
-    def test_ascii_is_all_latin(self) -> None:
-        assert measure_text("hello") == TextWeight(latin_chars=5, other_units=0)
+    def test_ascii_is_all_ascii(self) -> None:
+        assert measure_text("hello") == TextWeight(ascii_chars=5, other_units=0)
 
-    def test_mixed_text_splits_latin_characters_from_other_units(self) -> None:
-        assert measure_text("gpuを使う") == TextWeight(latin_chars=3, other_units=9)
+    def test_mixed_text_splits_ascii_characters_from_other_bytes(self) -> None:
+        assert measure_text("gpuを使う") == TextWeight(ascii_chars=3, other_units=9)
+
+    def test_accented_latin_is_counted_by_bytes(self) -> None:
+        assert measure_text("café") == TextWeight(ascii_chars=3, other_units=2)
 
     def test_weights_add_per_field(self) -> None:
         assert TextWeight(1, 2) + TextWeight(3, 4) == TextWeight(4, 6)
 
-    def test_the_prose_ratio_of_a_weight_matches_the_estimate_of_its_text(self) -> None:
-        text = "report 東京 ä"
-        assert measure_text(text).tokens(PROSE_CHARS_PER_TOKEN) == estimate_tokens(
-            text, PROSE_CHARS_PER_TOKEN
-        )
+    def test_a_weight_rounds_ascii_up_where_the_prose_estimate_rounds_down(self) -> None:
+        assert measure_text("a" * 7).tokens(PROSE_CHARS_PER_TOKEN) == 2
+        assert estimate_tokens("a" * 7, PROSE_CHARS_PER_TOKEN) == 1
+
+    def test_a_weight_adds_its_ascii_share_to_its_bytes(self) -> None:
+        assert TextWeight(ascii_chars=4, other_units=9).tokens() == 11
 
 
 class TestCutToTokens:
     def test_a_text_within_the_limit_is_returned_whole(self) -> None:
         assert cut_to_tokens("abcdef", 2) == "abcdef"
 
-    def test_latin_text_is_cut_at_three_characters_per_token(self) -> None:
+    def test_ascii_text_is_cut_at_three_characters_per_token(self) -> None:
         assert cut_to_tokens("a" * 30, 4) == "a" * 12
 
-    def test_han_text_is_cut_at_one_character_per_token(self) -> None:
-        assert cut_to_tokens("東京の人口" * 10, 7) == ("東京の人口" * 10)[:7]
+    def test_han_text_is_cut_at_three_tokens_a_character(self) -> None:
+        assert cut_to_tokens("東京の人口" * 10, 7) == "東京"
 
-    @pytest.mark.parametrize("script", sorted(_ONE_TOKEN_PER_CHARACTER))
+    @pytest.mark.parametrize("script", sorted(_SCRIPT_SAMPLES))
     def test_the_cut_holds_the_limit_and_one_more_character_would_not(self, script: str) -> None:
-        text = _ONE_TOKEN_PER_CHARACTER[script] * 4
+        text = _SCRIPT_SAMPLES[script] * 4
         cut = cut_to_tokens(text, 20)
         assert estimate_tokens(cut) <= 20
         assert estimate_tokens(text[: len(cut) + 1]) > 20
 
-    def test_the_prose_ratio_keeps_more_latin_text(self) -> None:
+    def test_the_prose_ratio_keeps_more_ascii_text(self) -> None:
         assert cut_to_tokens("a" * 30, 4, PROSE_CHARS_PER_TOKEN) == "a" * 16
+
+
+class TestSizingTokens:
+    @pytest.mark.parametrize(
+        ("text", "tokens"),
+        [
+            ("", 1),
+            ("a" * 9, 3),
+            ("ä" * 3, 1),
+            ("ɏ" * 3, 1),
+            ("д" * 3, 2),
+            ("東京", 2),
+            ("😀", 3),
+        ],
+    )
+    def test_a_latin_character_is_a_third_and_others_a_third_of_their_bytes(
+        self, text: str, tokens: int
+    ) -> None:
+        assert sizing_tokens(text) == tokens
+
+    def test_sizing_reads_below_the_bound_for_cjk(self) -> None:
+        text = _SCRIPT_SAMPLES["japanese"]
+        assert sizing_tokens(text) < estimate_tokens(text)

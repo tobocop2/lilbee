@@ -542,6 +542,13 @@ class TestPromptBudget:
         assert len(longer_prompt) > len(self._rendered(shorter, concepts=False))
         assert self._budgeted_prompt(monkeypatch, concepts=False) == longer_prompt
 
+    def test_the_budget_uses_the_costlier_prompt_not_the_longer_one(self, monkeypatch):
+        texts = {BatchFormat.JSON: "J" * 400, BatchFormat.MARKDOWN: "東" * 150}
+        monkeypatch.setattr("lilbee.wiki.synthesis._format_instruction", lambda fmt: texts[fmt])
+        markdown_prompt = self._rendered(BatchFormat.MARKDOWN, concepts=False)
+        assert len(markdown_prompt) < len(self._rendered(BatchFormat.JSON, concepts=False))
+        assert self._budgeted_prompt(monkeypatch, concepts=False) == markdown_prompt
+
     def test_the_budget_counts_the_concept_instruction_of_a_concept_run(self, monkeypatch):
         budgeted = self._budgeted_prompt(monkeypatch, concepts=True)
         longest_with = max((self._rendered(fmt, concepts=True) for fmt in BatchFormat), key=len)

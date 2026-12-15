@@ -8,7 +8,7 @@ import threading
 import pytest
 from xberg import ChunkingConfig, ChunkSizing, ExtractedDocument, ExtractionConfig
 
-from lilbee.core.tokens import estimate_tokens
+from lilbee.core.tokens import sizing_tokens
 from lilbee.data.extract.backends import tokenizer as tokenizer_module
 from lilbee.data.extract.backends.tokenizer import (
     _XBERG_PROBE_TEXT,
@@ -25,6 +25,7 @@ from tests.conftest import make_mock_services
 
 _NOTE = b"A note about turbines and pumps. " * 20
 _HOLD_S = 5.0
+_JAPANESE = "東京の人口"
 
 
 def test_name_is_lilbee():
@@ -111,15 +112,15 @@ def test_empty_text_is_zero_without_calling_count_fn():
     assert calls == []
 
 
-def test_not_implemented_falls_back_to_char_estimate():
-    """SDK embedders expose no local tokenizer, so the count degrades to a guess."""
+def test_not_implemented_falls_back_to_the_sizing_estimate():
+    """SDK embedders expose no local tokenizer, so the count degrades to a typical count."""
 
     def boom(_text: str) -> int:
         raise NotImplementedError("SDK backends have no local tokenizer")
 
     backend = LilbeeTokenizerBackend(count_fn=boom)
-    text = "x" * 9
-    assert backend.count_tokens(text) == estimate_tokens(text)
+    assert backend.count_tokens("x" * 9) == 3
+    assert backend.count_tokens(_JAPANESE) == sizing_tokens(_JAPANESE) == 5
 
 
 def test_unexpected_error_raises_instead_of_estimating():
@@ -136,8 +137,7 @@ def test_unexpected_error_raises_instead_of_estimating():
 def test_zero_count_for_non_empty_text_falls_back_to_estimate():
     """xberg rejects a zero count for non-empty text; degrade to the estimate."""
     backend = LilbeeTokenizerBackend(count_fn=lambda _t: 0)
-    text = "x" * 9
-    assert backend.count_tokens(text) == estimate_tokens(text)
+    assert backend.count_tokens(_JAPANESE) == sizing_tokens(_JAPANESE) == 5
 
 
 class _Provider:

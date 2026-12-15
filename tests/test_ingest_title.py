@@ -194,13 +194,13 @@ class TestEmbedInputsKeepTheChunk:
 
     @pytest.mark.parametrize("title_chars", [368, 1000])
     def test_a_long_english_title_leaves_the_estimated_chunk_whole(self, title_chars):
-        from lilbee.core.tokens import estimate_tokens
+        from lilbee.core.tokens import sizing_tokens
 
         title = ("Annual report of the river authority " * 40)[:title_chars]
         [sent] = self._inputs(_no_tokenizer, [_FULL_CHUNK_ESTIMATED], title)
         assert sent.endswith(f"\n{_FULL_CHUNK_ESTIMATED}")
         assert sent.startswith("Annual report")
-        assert estimate_tokens(_NOMIC_PREFIX + sent) <= _INPUT_LIMIT
+        assert sizing_tokens(_NOMIC_PREFIX + sent) <= _INPUT_LIMIT
 
     def test_a_long_cjk_title_leaves_the_counted_chunk_whole(self):
         title = "河川管理局年次報告書" * 40
@@ -322,15 +322,17 @@ class TestTheEmbedInputFollowsTheWindow:
         assert sent.endswith("\n" + chunk)
         assert len(sent) == embed_char_budget(self.cfg)
 
-    def test_a_remote_cjk_chunk_at_the_estimate_cap_stays_whole_under_a_long_title(self):
+    def test_a_remote_cjk_chunk_stays_whole_under_a_title_longer_than_the_room(self):
         from lilbee.data.extract.document import _embed_inputs
         from lilbee.retrieval.embedder import embed_char_budget
 
         self.monkeypatch.setattr(self.cfg, "embedding_model", _REMOTE_EMBEDDER)
         chunk = "猫" * 512
+        title = "T" * 3 * embed_char_budget(self.cfg)
         with _counting_services(_no_tokenizer, None):
-            [sent] = _embed_inputs([chunk], title=_LONG_TITLE)
+            [sent] = _embed_inputs([chunk], title=title)
         assert sent.endswith("\n" + chunk)
+        assert sent.startswith("T")
         assert len(_NOMIC_PREFIX + sent) <= embed_char_budget(self.cfg)
 
 
