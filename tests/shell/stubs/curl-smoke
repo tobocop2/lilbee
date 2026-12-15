@@ -2,12 +2,46 @@
 # Stand-in for curl in the artifact smoke bats suite: answers the host-name probe.
 #
 # Reads:
-#   SMOKE_CURL_CALLS       file each call is appended to (required)
+#   SMOKE_CURL_CALLS       file each probe call is appended to (required)
 #   SMOKE_RESOLVE_FAILS    number of calls that fail with curl's "could not resolve host"
 #                          exit 6 before calls succeed; "always" never succeeds (default: 0)
 #   SMOKE_CURL_EXIT        exit code of every call when set, for a tool failure
+#   SMOKE_SCAN_CALLS       file each cache-scan leg call is appended to (required)
+#   SMOKE_CHAT_STATUS      the leg's health answer: ready, loading or error (default: ready)
+#   SMOKE_CHAT_COMPLETION  answered or empty: the leg's one-shot completion (default: answered)
 
 set -euo pipefail
+
+# The cache-scan leg's server calls answer here, before the probe logic below:
+# they are not name probes, so they neither count nor pollute the probe log,
+# and a forced probe exit code must not fail the leg.
+case "$*" in
+  *"/api/health"*)
+    echo "$*" >> "${SMOKE_SCAN_CALLS:?SMOKE_SCAN_CALLS is required}"
+    case "${SMOKE_CHAT_STATUS:-ready}" in
+      error)
+        printf '%s\n' \
+          '{"status":"ok","chat_ready":false,"chat_status":"error","chat_error":"No module named huggingface_hub.utils._cache_manager"}'
+        ;;
+      loading)
+        printf '%s\n' '{"status":"ok","chat_ready":false,"chat_status":"loading"}'
+        ;;
+      ready)
+        printf '%s\n' '{"status":"ok","chat_ready":true,"chat_status":"ready"}'
+        ;;
+    esac
+    exit 0
+    ;;
+  *"/v1/chat/completions"*)
+    echo "$*" >> "${SMOKE_SCAN_CALLS:?SMOKE_SCAN_CALLS is required}"
+    if [ "${SMOKE_CHAT_COMPLETION:-answered}" = "empty" ]; then
+      printf '%s\n' '{"choices":[{"message":{"content":""}}]}'
+    else
+      printf '%s\n' '{"choices":[{"message":{"content":"4"}}]}'
+    fi
+    exit 0
+    ;;
+esac
 
 echo "$*" >> "${SMOKE_CURL_CALLS:?SMOKE_CURL_CALLS is required}"
 

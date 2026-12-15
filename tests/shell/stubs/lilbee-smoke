@@ -13,7 +13,9 @@
 
 set -euo pipefail
 
+data_dir=""
 if [ "${1:-}" = "--data-dir" ]; then
+  data_dir="${2}"
   shift 2
 fi
 sub="${1:-}"
@@ -68,5 +70,15 @@ case "${sub}" in
   ask)
     fail_leg ask
     echo "The blue quartz resonator is calibrated to 432 megahertz."
+    ;;
+  serve)
+    # The smoke's cache-scan leg boots this stub as the resolving server.
+    # Record the models dir and model refs it was given, hand the leg's poll
+    # loop its session file, then stay up until the smoke's trap kills us.
+    echo "serve models_dir=${LILBEE_MODELS_DIR:-} embedding_ref=${LILBEE_EMBEDDING_MODEL:-}" \
+      >> "${SMOKE_CALLS:?SMOKE_CALLS is required}"
+    mkdir -p "${data_dir:?the serve arm needs --data-dir}"
+    printf '{"token": "stub-session-token"}\n' > "${data_dir}/server.json"
+    exec /bin/sleep 600
     ;;
 esac

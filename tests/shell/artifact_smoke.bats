@@ -5,7 +5,7 @@ setup() {
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   SCRIPT="${REPO_ROOT}/tools/qa/artifact_smoke.sh"
   FIXTURE="${BATS_TEST_TMPDIR}/fx"
-  mkdir -p "${FIXTURE}/bin" "${FIXTURE}/models"
+  mkdir -p "${FIXTURE}/bin" "${FIXTURE}/models" "${FIXTURE}/models/models--Qwen--Qwen3-0.6B-GGUF"
   touch "${FIXTURE}/models/Qwen3-0.6B-Q8_0.gguf" \
         "${FIXTURE}/models/nomic-embed-text-v1.5.Q4_K_M.gguf"
   cp "${BATS_TEST_DIRNAME}/stubs/lilbee-smoke" "${FIXTURE}/bin/lilbee"
@@ -16,9 +16,11 @@ setup() {
   CALLS="${FIXTURE}/calls"
   CURL_CALLS="${FIXTURE}/curl-calls"
   SLEEPS="${FIXTURE}/sleeps"
+  SCAN_CALLS="${FIXTURE}/scan-calls"
   : > "${CALLS}"
   : > "${CURL_CALLS}"
   : > "${SLEEPS}"
+  : > "${SCAN_CALLS}"
 }
 
 smoke() {
@@ -27,6 +29,8 @@ smoke() {
   SMOKE_FAIL_LEG="${SMOKE_FAIL_LEG:-}" SMOKE_BROWSER_INDEXED="${SMOKE_BROWSER_INDEXED:-1}" \
   SMOKE_NO_BROWSER="${SMOKE_NO_BROWSER:-0}" SMOKE_BROWSER_URL_ONLY="${SMOKE_BROWSER_URL_ONLY:-0}" \
   SMOKE_CURL_CALLS="${CURL_CALLS}" SMOKE_RESOLVE_FAILS="${SMOKE_RESOLVE_FAILS:-0}" \
+  SMOKE_SCAN_CALLS="${SCAN_CALLS}" SMOKE_CHAT_STATUS="${SMOKE_CHAT_STATUS:-ready}" \
+  SMOKE_CHAT_COMPLETION="${SMOKE_CHAT_COMPLETION:-answered}" WARM_TIMEOUT="${WARM_TIMEOUT:-}" \
   SMOKE_CURL_EXIT="${SMOKE_CURL_EXIT:-}" SLEEP_LOG="${SLEEPS}" \
   SKIP_CRAWL="${SKIP_CRAWL:-0}" PATH="${FIXTURE}/bin:${PATH}" \
   bash "${SCRIPT}"
@@ -206,7 +210,7 @@ slept() {
   SMOKE_RESOLVE_FAILS=always run smoke
   [ "$status" -eq 0 ]
   [[ "$output" == *"::warning::"*"example.com"* ]]
-  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, crawl skipped: example.com did not resolve"* ]]
+  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, cache scan, crawl skipped: example.com did not resolve"* ]]
   [[ "$output" != *"browser crawl"* ]]
   [[ "$(cat "${CALLS}")" != *"add https://"* ]]
 }
@@ -294,6 +298,51 @@ slept() {
   SKIP_CRAWL=1 SMOKE_RESOLVE_FAILS=always run smoke
   [ "$status" -eq 0 ]
   [ ! -s "${CURL_CALLS}" ]
-  [[ "$output" == *"ask (extras and crawl skipped)"* ]]
+  [[ "$output" == *"ask, cache scan (extras and crawl skipped)"* ]]
   [[ "$output" != *"::warning::"* ]]
+}
+
+@test "the cache-scan leg boots serve against a cache-only models dir with the bare chat ref" {
+  run smoke
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^serve --port 9124' "${CALLS}")" -eq 1 ]
+  [[ "$(grep '^serve models_dir=' "${CALLS}")" == *"cache-models"* ]]
+  [[ "$(grep '^serve models_dir=' "${CALLS}")" == *"embedding_ref=" ]]
+  [[ "$(cat "${SCAN_CALLS}")" == *"/api/health"* ]]
+  [[ "$(cat "${SCAN_CALLS}")" == *"Bearer stub-session-token"* ]]
+  [[ "$(cat "${SCAN_CALLS}")" == *"/v1/chat/completions"* ]]
+  [[ "$(cat "${SCAN_CALLS}")" == *"Qwen/Qwen3-0.6B-GGUF"* ]]
+  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, browser crawl, cache scan"* ]]
+}
+
+@test "a chat warm that errors over the cache scan fails the gate" {
+  SMOKE_CHAT_STATUS=error run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: the cache scan could not warm the chat engine"* ]]
+  [[ "$output" == *"chat_error"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "a chat engine that never warms over the cache scan fails within its bound" {
+  started=${SECONDS}
+  WARM_TIMEOUT=3 SMOKE_CHAT_STATUS=loading run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: the chat engine never warmed over the cache scan"* ]]
+  [ $(( SECONDS - started )) -lt 60 ]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "a cache-scan completion with an empty answer fails the gate" {
+  SMOKE_CHAT_COMPLETION=empty run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: the cache-scan completion answer was empty"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "a missing chat cache folder fails the gate at the cache-scan leg" {
+  rm -rf "${FIXTURE}/models/models--Qwen--Qwen3-0.6B-GGUF"
+  run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"chat model cache folder not found"* ]]
+  [[ "$(cat "${CALLS}")" == *"ask What frequency"* ]]
 }
