@@ -1781,7 +1781,9 @@ class Store:
             CANARY_VECTORS_COLUMN: state.vectors if state else None,
             "canary_trigger": state.trigger if state else None,
             "canary_verified": state.verified if state else None,
-            CHUNK_SETTINGS_COLUMN: None if stamp is None else json.dumps(dict(stamp)),
+            CHUNK_SETTINGS_COLUMN: None
+            if stamp is None
+            else json.dumps(dict(stamp), sort_keys=True),
         }
         self.get_db().create_table(META_TABLE, [row], schema=_meta_schema(), mode="overwrite")
         # A rebuild is the remedy the prefix warning names, so the next query

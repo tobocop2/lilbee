@@ -1290,3 +1290,19 @@ ruling = "The question needs a second installed engine that runs the embedder. A
 [[waiver]]
 surface = "cli-opt:engine use:--yes"
 ruling = "The question needs a second installed engine that runs the embedder. A test host has only llama.cpp, so `engine use embed <model> llama.cpp` sets it with no question, and every other engine answers 'Engine openvino is not installed' (they need NVIDIA, Apple or Intel GPU hardware)."
+
+[[waiver]]
+surface = "cli:merge-stores"
+issue = "#1948"
+
+[[waiver]]
+surface = "cli-opt:merge-stores:--corpus"
+ruling = "A run needs finished slice stores from a partitioned ingest, which a scenario does not build; tests/test_cli_merge_stores.py runs the option."
+
+[[waiver]]
+surface = "cli-opt:merge-stores:--data-dir"
+ruling = "A run needs finished slice stores from a partitioned ingest, which a scenario does not build; tests/test_cli_merge_stores.py runs the command in a data folder of its own."
+
+[[waiver]]
+surface = "cli-opt:merge-stores:--global"
+ruling = "A run needs finished slice stores from a partitioned ingest, which a scenario does not build, and the option writes the user's global library."

@@ -1056,6 +1056,7 @@ happens if you edit `config.toml` to point the folder at its new place.
 | `lilbee rebuild` | Drop the index and re-ingest every document |
 | `lilbee export pages.parquet` | Write a per-page text dataset (parquet or jsonl, no vectors) |
 | `lilbee import pages.parquet` | Import a dataset, re-embedding it with the current model |
+| `lilbee merge-stores slice0/lancedb slice1/lancedb` | Merge the libraries that hosts built from slices of one corpus into this data folder's library. Any conflict refuses the merge: another embedding model, width or chunk setting, a file with two contents, a slice that did not finish, a library that already exists here. `--corpus DIR` also refuses when a file under `DIR` is in no slice. Indexes are rebuilt over the merged rows; concept, wiki and citation tables are not carried over |
 | `lilbee reset` | Factory reset. Deletes all documents and data. Refuses while a sync, an import or a wiki build runs on the same library |
 
 A file that fails to ingest is held out of later syncs, and `lilbee status`
