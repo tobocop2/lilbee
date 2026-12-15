@@ -263,7 +263,7 @@ def test_every_formula_seed_conflicts_with_every_other_lilbee_binary_formula():
     for name in names:
         seed = _SEEDS.joinpath(f"{name}.rb").read_text(encoding="utf-8")
         for other in names - {name}:
-            assert f'conflicts_with "tobocop2/lilbee/{other}"' in seed, (name, other)
+            assert f'conflicts_with "tobocop2/tap/{other}"' in seed, (name, other)
 
 
 def test_the_default_formula_refuses_each_mac_asset_below_the_floor_of_its_cell():
@@ -284,3 +284,17 @@ def test_the_default_formula_refuses_each_mac_asset_below_the_floor_of_its_cell(
     assert len(floors) == 4
     # A whole-formula macOS dependency would refuse the compat builds on the Macs they serve.
     assert "depends_on macos:" not in seed
+
+
+def test_the_publish_pushes_to_the_shared_tap_and_formulas_name_it():
+    action = _SEEDS.parents[1] / ".github/actions/publish-homebrew-formula/action.yml"
+    run = yaml.safe_load(action.read_text(encoding="utf-8"))["runs"]["steps"][0]["run"]
+    assert "github.com/tobocop2/homebrew-tap.git" in run
+    seeds = list(_SEEDS.glob("*.rb"))
+    assert len(seeds) == 5
+    for seed in seeds:
+        text = seed.read_text(encoding="utf-8")
+        assert not re.search(r"tobocop2/lilbee/lilbee|tap tobocop2/lilbee", text), seed.name
+    assert 'conflicts_with "tobocop2/tap/lilbee"' in _SEEDS.joinpath("lilbee-cuda.rb").read_text(
+        encoding="utf-8"
+    )

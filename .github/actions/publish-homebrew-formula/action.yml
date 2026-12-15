@@ -1,9 +1,9 @@
 name: Publish Homebrew formula
-description: "Clone the homebrew-lilbee tap, write the formula from its template in packaging/homebrew, commit, and push. Used by publish-packages and publish-cuda-packages."
+description: "Clone the shared homebrew-tap, write the formula from its template in packaging/homebrew, commit, and push. Used by publish-packages and publish-cuda-packages."
 
 inputs:
   tap-token:
-    description: "Token with push rights to the homebrew-lilbee tap."
+    description: "Token with push rights to the homebrew-tap repository."
     required: true
   formula-path:
     description: "Formula filename inside the tap (e.g. Formula/lilbee.rb)."
@@ -29,7 +29,7 @@ runs:
         set -euo pipefail
         git config --global user.name "lilbee-bot"
         git config --global user.email "lilbee-bot@users.noreply.github.com"
-        git clone "https://x-access-token:${TAP_TOKEN}@github.com/tobocop2/homebrew-lilbee.git" /tmp/tap
+        git clone "https://x-access-token:${TAP_TOKEN}@github.com/tobocop2/homebrew-tap.git" /tmp/tap
         # Every publish writes the formula from the template this repo keeps, never from
         # the tap's copy: a block one release drops (a missing old-Mac digest) must come
         # back in the next, and a new channel needs no formula in the tap first.

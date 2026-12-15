@@ -4,10 +4,10 @@ class LilbeeRocm < Formula
   version "0.0.0"
   license "MIT"
 
-  conflicts_with "tobocop2/lilbee/lilbee", because: "both install the lilbee binary"
-  conflicts_with "tobocop2/lilbee/lilbee-cuda", because: "both install the lilbee binary"
-  conflicts_with "tobocop2/lilbee/lilbee-compat", because: "both install the lilbee binary"
-  conflicts_with "tobocop2/lilbee/lilbee-compat-cuda", because: "both install the lilbee binary"
+  conflicts_with "tobocop2/tap/lilbee", because: "both install the lilbee binary"
+  conflicts_with "tobocop2/tap/lilbee-cuda", because: "both install the lilbee binary"
+  conflicts_with "tobocop2/tap/lilbee-compat", because: "both install the lilbee binary"
+  conflicts_with "tobocop2/tap/lilbee-compat-cuda", because: "both install the lilbee binary"
 
   on_linux do
     on_intel do
@@ -36,7 +36,7 @@ class LilbeeRocm < Formula
       `lilbee` installed, uninstall it first:
 
         brew uninstall lilbee
-        brew install tobocop2/lilbee/lilbee-rocm
+        brew install tobocop2/tap/lilbee-rocm
     EOS
   end
 
