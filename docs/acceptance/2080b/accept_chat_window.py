@@ -13,11 +13,18 @@ The rule (rulings/2080b.md):
       character estimate keeps, cut further only as far as the engine's count requires: kept
       turns equal min(character-estimate fit, most turns the count fits), and the sent prompt
       fits by the count. The history share of a conversation (half the window) follows the same
-      rule by the count, from the base's share estimate.
+      rule by the count, from the base's share estimate. The share is driven the way the
+      product calls it: the server's history step (S-share rows) and the chat screen's stream
+      body with its own prune (S-tui rows), which must leave exactly the turns it sends.
+      Token-dense Latin (hex, code) is under R2 on a count engine: the count cuts it too.
   R3  engines with no count route. The sent prompt holds the budget by the real count, and
       keeps at least the turns a pure UTF-8 bytes bound fits.
   R4  unchanged contexts. ASCII rows (en) equal the base: kept turns, sources, refusal
-      kind and request counts, on every site and engine class.
+      kind and request counts, on every site and engine class. Dense Latin on an engine
+      with no count equals the base too.
+  R5  compaction on. The trigger has no engine to ask (the server reads it on the event
+      loop), so it is an estimate: non-Latin text fires no later than its real count reaches
+      the trigger, and Latin text fires where the base fires.
 
 Oracles that are not the code under test: tiktoken o200k_base and cl100k_base (the larger is
 the real count; the stub engine counts with it), the render below (role markers plus content),
@@ -35,8 +42,9 @@ import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 HERE = Path(__file__).resolve().parent
 PINS_PATH = Path(os.environ.get("ACC_PINS", HERE / "pins-chat-window.json"))
@@ -56,6 +64,10 @@ PINS: dict[str, Any] = {} if RECORD or not PINS_PATH.exists() else json.loads(PI
 NEW_PINS: dict[str, Any] = {}
 SCRIPTS = ("en", "de", "ja", "zh", "ru")
 LATIN = ("en",)
+DENSE = ("hex", "code")
+HEX_DIGITS = "0123456789abcdef"
+CODE_PIECES = ["if(x[i]!=y){", "}else{", "a+=b*c;", "fn(&mut v);", "x->y.z()", "0x1f,0x2e,"]
+QUESTION = "What did we decide?"
 JOINER = {"ja": "", "zh": ""}
 DOMAINS: dict[str, dict[str, list[str]]] = {
     "kitchen": {
@@ -134,6 +146,10 @@ def pin(key: str, value: Any) -> Any:
 
 
 def message_text(domain: str, script: str, rng: random.Random) -> str:
+    if script == "hex":
+        return "".join(rng.choice(HEX_DIGITS) for _ in range(rng.randint(40, 400)))
+    if script == "code":
+        return " ".join(rng.choice(CODE_PIECES) for _ in range(rng.randint(8, 60)))
     pool = DOMAINS[domain][script]
     return JOINER.get(script, " ").join(rng.choice(pool) for _ in range(rng.randint(2, 4)))
 
@@ -269,9 +285,9 @@ def history_rows() -> None:
         tools = TOOLS if site == "tools" else None
         for name, adapter, cls in engines():
             for domain in DOMAINS:
-                for script in SCRIPTS:
+                for script in (*SCRIPTS, *DENSE):
                     rid = f"H-{site}-{name}-{domain}-{script}"
-                    convo = conversation(domain, script, 41, "chat")
+                    convo = conversation(domain, script, 61 if script in DENSE else 41, "chat")
                     system = [{"role": "system", "content": SYSTEM}]
                     engine = Engine(adapter)
                     try:
@@ -287,6 +303,8 @@ def history_rows() -> None:
                     detail = f"class={cls} kept={kept}/{len(convo)} base={base_kept} real={used} budget={budget()}"
                     if accented_open(script, cls):
                         row(rid, "OPEN", "OPEN-Q3", domain, True, f"{detail} within={used <= budget()}")
+                    elif script in DENSE and cls == "nocount":
+                        row(rid, "KEEP", "R4", domain, kept == base_kept, f"{detail} within={used <= budget()}")
                     elif script in LATIN:
                         row(rid, "KEEP", "R4", domain, kept == base_kept and used <= budget(), detail)
                     elif cls == "count":
@@ -392,44 +410,147 @@ def refusal_rows() -> None:
                             row(rid, "RULE", rule, domain, got == want, detail)
 
 
+def server_share(history: list[dict[str, Any]], provider: Any) -> tuple[list[dict[str, Any]], int]:
+    """The history the server carries into a prompt: its own history step, compaction off."""
+    from lilbee.server.handlers import rag
+
+    services = SimpleNamespace(provider=provider, searcher=MagicMock())
+    with patch.object(rag, "get_services", return_value=services):
+        kept, _ = rag._manage_history(list(history), "")
+    return list(kept), len(kept)
+
+
+def screen_share(history: list[dict[str, Any]], provider: Any) -> tuple[list[dict[str, Any]], int]:
+    """The history the chat screen sends, and the turns its prune leaves: the real stream body."""
+    from lilbee.cli.tui.screens import chat
+    from tests.test_chat_embedder_adopt import TestStreamResponseDispatch
+
+    screen = TestStreamResponseDispatch()._screen()
+    screen._conversation_generation = 0
+    screen._on_history_trimmed = MagicMock()
+    screen._history = [*history, {"role": "user", "content": QUESTION}]
+    searcher = MagicMock()
+    searcher.ask_stream.side_effect = RuntimeError("the row ends at the ask")
+    services = SimpleNamespace(provider=provider, searcher=searcher)
+    with (
+        patch.object(chat, "get_services", return_value=services),
+        patch.object(chat, "call_from_thread", side_effect=lambda _node, fn, *a, **k: fn(*a, **k)),
+    ):
+        screen._do_stream_response(chat._Turn(QUESTION, MagicMock(), 0, None, "both"), None)
+    if not searcher.ask_stream.called:
+        raise RuntimeError("the chat screen never reached the ask")
+    return list(searcher.ask_stream.call_args.kwargs["history"]), len(screen._history) - 1
+
+
+SHARE_SITES: dict[str, Callable[[list[dict[str, Any]], Any], tuple[list[dict[str, Any]], int]]] = {
+    "share": server_share,
+    "tui": screen_share,
+}
+
+
 def share_rows() -> None:
-    """The history share (half the window) that the TUI and the server carry into a prompt."""
-    from lilbee.retrieval.query.compaction import history_budget, prompt_history
+    """The history share (half the window) as the server and the chat screen carry it."""
+    from lilbee.core.config import cfg
+    from lilbee.retrieval.query.compaction import history_budget
 
+    cfg.chat_n_ctx_target = CTX
+    cfg.chat_compaction = False
     share = history_budget(CTX)
-    for name, adapter, cls in engines():
-        if name not in ("llama", "mlx"):
-            continue
-        for domain in DOMAINS:
-            for script in SCRIPTS:
-                rid = f"S-share-{name}-{domain}-{script}"
-                history = conversation(domain, script, 40, "share")
-                engine = Engine(adapter)
-                provider = provider_for(engine)
-                kept_messages = ARM_SHARE(history, share, provider) if ARM else prompt_history(history, "", max_tokens=share)
-                kept = len(kept_messages)
-                used = sum(real(m["content"]) for m in kept_messages)
-                base_kept = pin(rid, kept)
-                detail = f"class={cls} kept={kept}/{len(history)} base={base_kept} real={used} share={share}"
-                if accented_open(script, cls):
-                    row(rid, "OPEN", "OPEN-Q3", domain, True, f"{detail} within={used <= share}")
-                elif script in LATIN:
-                    row(rid, "KEEP", "R4", domain, kept == base_kept, detail)
-                elif cls == "count":
-                    want = min(base_kept, pairs_fit(history, share))
-                    row(rid, "RULE", "R2", domain, kept == want and used <= share, f"{detail} want={want}")
-                else:
-                    row(rid, "RULE", "R3", domain, used <= share, detail)
+    for site, drive in SHARE_SITES.items():
+        for name, adapter, cls in engines():
+            if name not in ("llama", "mlx"):
+                continue
+            for domain in DOMAINS:
+                for script in (*SCRIPTS, *DENSE):
+                    rid = f"S-{site}-{name}-{domain}-{script}"
+                    history = conversation(domain, script, 40, "share")
+                    engine = Engine(adapter)
+                    provider = provider_for(engine)
+                    try:
+                        if ARM:
+                            kept_messages = ARM_SHARE(history, share, provider)
+                            left = len(kept_messages)
+                        else:
+                            kept_messages, left = drive(history, provider)
+                    except Exception as exc:
+                        row(rid, "RULE", "R2" if cls == "count" else "R3", domain, False,
+                            f"class={cls} raised {type(exc).__name__}: {str(exc)[:100]}")
+                        continue
+                    kept = len(kept_messages)
+                    used = min(measure(kept_messages) for measure in SHARE_MEASURES) if kept_messages else 0
+                    base_kept = pin(rid, kept)
+                    requests, _ = engine.counts()
+                    detail = (f"class={cls} kept={kept}/{len(history)} left={left} base={base_kept} real={used} "
+                              f"share={share} count_requests={requests}")
+                    pruned_to_sent = left == kept
+                    if accented_open(script, cls):
+                        row(rid, "OPEN", "OPEN-Q3", domain, True, f"{detail} within={used <= share}")
+                    elif script in LATIN or (script in DENSE and cls == "nocount"):
+                        row(rid, "KEEP", "R4", domain, kept == base_kept and pruned_to_sent, detail)
+                    elif cls == "count":
+                        low, high = pairs_fit_band(history, share)
+                        low, high = min(base_kept, low), min(base_kept, high)
+                        row(rid, "RULE", "R2", domain, low <= kept <= high and used <= share and pruned_to_sent,
+                            f"{detail} want={low}..{high}")
+                    else:
+                        row(rid, "RULE", "R3", domain, used <= share and pruned_to_sent, detail)
 
 
-def pairs_fit(history: list[dict[str, Any]], share: int) -> int:
+def _summed(messages: list[dict[str, Any]]) -> int:
+    return sum(real(m["content"]) for m in messages)
+
+
+def _joined_by_line(messages: list[dict[str, Any]]) -> int:
+    return real("\n".join(m["content"] for m in messages))
+
+
+def _joined(messages: list[dict[str, Any]]) -> int:
+    return real("".join(m["content"] for m in messages))
+
+
+SHARE_MEASURES: tuple[Callable[[list[dict[str, Any]]], int], ...] = (_summed, _joined_by_line, _joined)
+"""The real count of a kept history, however its turns are put together for the count."""
+
+
+def pairs_fit(history: list[dict[str, Any]], share: int, measure: Callable[[list[dict[str, Any]]], int] = _summed,
+              tail: list[dict[str, Any]] | None = None) -> int:
     """Messages kept when oldest pairs drop until the real count fits (the newest pair stays)."""
-    sizes = [real(m["content"]) for m in history]
-    start, total = 0, sum(sizes)
-    while start < len(history) - 2 and total > share:
-        total -= sizes[start] + sizes[start + 1]
+    start = 0
+    while start < len(history) - 2 and measure([*history[start:], *(tail or [])]) > share:
         start += 2
     return len(history) - start
+
+
+def pairs_fit_band(history: list[dict[str, Any]], share: int) -> tuple[int, int]:
+    """The fewest and the most messages a real count keeps: each joining, with and without the question."""
+    question = [{"role": "user", "content": QUESTION}]
+    fits = [pairs_fit(history, share, measure, tail) for measure in SHARE_MEASURES for tail in (None, question)]
+    return min(fits), max(fits)
+
+
+def due_rows() -> None:
+    """Compaction on: the history length at which the trigger first fires, per script."""
+    from lilbee.retrieval.query.compaction import COMPACT_TRIGGER_FRACTION, compaction_due, history_budget
+
+    share = history_budget(CTX)
+    trigger = share * COMPACT_TRIGGER_FRACTION
+    for domain in DOMAINS:
+        for script in (*SCRIPTS, *DENSE):
+            rid = f"C-due-{domain}-{script}"
+            history = conversation(domain, script, 400, "due")
+            lengths = range(2, len(history) + 1, 2)
+            fired = next((n for n in lengths if compaction_due(history[:n], "", max_tokens=share)), 0)
+            real_over = next((n for n in lengths if _summed(history[:n]) > trigger), 0)
+            base_fired = pin(rid, fired)
+            fill = _summed(history[:fired]) / trigger if fired else 0.0
+            detail = (f"fired_at={fired} base={base_fired} real_over_at={real_over} "
+                      f"real_fill_at_fire={fill:.2f} trigger={trigger:.0f}")
+            if not fired or not real_over:
+                row(rid, "ERR", "driver", domain, False, f"{detail}: the history never reached the trigger")
+            elif script in ("en", "de", *DENSE):
+                row(rid, "KEEP", "R5", domain, fired == base_fired, detail)
+            else:
+                row(rid, "RULE", "R5", domain, fired <= real_over, detail)
 
 
 def rag_rows() -> None:
@@ -557,7 +678,8 @@ ARMS: dict[str, tuple[str, list[str]]] = {
     "ref": ("all", []),
     "count-first": ("R1", ["F-plain-llama-kitchen-en-ascii", "F-plain-missing-kitchen-en-ascii"]),
     "refuse-by-bound": ("R1", ["F-plain-llama-kitchen-ja-fits", "F-tools-openvino-orbit-zh-fits"]),
-    "bound-evicts": ("R2", ["H-plain-llama-kitchen-ja", "H-tools-llama-orbit-zh", "S-share-llama-kitchen-ja"]),
+    "bound-evicts": ("R2", ["H-plain-llama-kitchen-ja", "H-tools-llama-orbit-zh", "S-share-llama-kitchen-ja",
+                            "S-tui-llama-kitchen-ja"]),
     "no-count-chars": ("R3", ["H-plain-mlx-kitchen-ja", "H-stream-ovms-orbit-zh"]),
     "latin-grows": ("R4", ["H-plain-llama-kitchen-en", "S-share-llama-orbit-en"]),
 }
@@ -571,7 +693,7 @@ def main() -> int:
 
     print(f"LILBEE {lilbee.__file__} arm={ARM or 'none'} budget={budget()}", flush=True)
     print("CLASSES " + " ".join(f"{n}={c}" for n, _, c in engines()), flush=True)
-    for step in (refusal_rows, history_rows, share_rows, rag_rows):
+    for step in (refusal_rows, history_rows, share_rows, due_rows, rag_rows):
         try:
             step()
         except Exception as exc:  # a failing step is a row, never a silent skip
@@ -584,7 +706,7 @@ def main() -> int:
     print(f"SUMMARY arm={ARM or 'none'} rows={len(ROWS)} red={len(red)} err={sum(1 for r in red if r['kind'] == 'ERR')} "
           f"red_keep={sum(1 for r in red if r['kind'] == 'KEEP')} open={sum(1 for r in ROWS if r['kind'] == 'OPEN')} "
           f"domains={','.join(sorted(domains))}")
-    for rule in ("R1", "R2", "R3", "R4", "driver"):
+    for rule in ("R1", "R2", "R3", "R4", "R5", "driver"):
         ids = [r["id"] for r in red if r["rule"] == rule]
         print(f"RED-{rule} {len(ids)} {' '.join(ids)[:900]}")
     if ARM in ARMS:
