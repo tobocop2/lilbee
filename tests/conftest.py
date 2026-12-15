@@ -395,24 +395,25 @@ def _download_without_a_child_process(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _restore_interactive_intent():
-    """Snapshot the interactive flag, the upgrade reporter and the config follower per test.
+    """Snapshot the interactive flag and the upgrade reporter; give each test no config follower.
 
     mark_interactive_session flips process state; a leak arms the TUI's
     straggler exit inside a test worker, which then exits the worker. The CLI
     callback installs its stderr reporter, which must not reach a later test.
-    A follower holds the reading of one test's config.toml, so each test builds its own.
+    A follower holds the reading of one test's config.toml, and a wider-scoped fixture
+    that builds an app leaves a long-running one behind, so each test builds its own.
     """
     from lilbee.app import services as services_mod
 
     before = services_mod._state.interactive
     reporter = services_mod._state.on_upgrade
-    follower = services_mod._state.follower
+    services_mod._state.follower = None
     watchers = list(services_mod._state.pool_watchers)
     built_watchers = list(services_mod._state.built_watchers)
     yield
     services_mod._state.interactive = before
     services_mod._state.on_upgrade = reporter
-    services_mod._state.follower = follower
+    services_mod._state.follower = None
     services_mod._state.pool_watchers[:] = watchers
     services_mod._state.built_watchers[:] = built_watchers
 
