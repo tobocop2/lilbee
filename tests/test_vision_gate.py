@@ -146,6 +146,13 @@ class TestVisionSlotLimit:
         monkeypatch.setattr(cfg, "vision_ocr_concurrency", 4)
         assert vision_slot_limit(services.provider) == 32
 
+    def test_the_estimate_never_falls_below_one_slot(self, monkeypatch):
+        services = self._services(monkeypatch, None)
+        monkeypatch.setattr("lilbee.providers.fleet.replicas.sizing_device_count", lambda _a: 1)
+        monkeypatch.setattr("lilbee.providers.fleet.replicas.resolve_replica_count", lambda *_a: 0)
+        monkeypatch.setattr(cfg, "vision_ocr_concurrency", 1)
+        assert vision_slot_limit(services.provider) == 1
+
     @pytest.mark.parametrize("kind", list(ProviderErrorKind), ids=str)
     def test_a_failed_device_probe_sizes_one_replica(self, monkeypatch, kind):
         services = self._services(monkeypatch, None)
@@ -225,6 +232,40 @@ class TestEveryVisionRequestIsGated:
 
         _run_all(work)
         assert inside.peak == 2
+
+    def test_an_unnumbered_image_does_not_stop_the_numbered_ones_after_it(self):
+        provider = mock.MagicMock()
+        provider.vision_slot_capacity.return_value = 1
+        provider.vision_ocr.return_value = "a chart"
+        images = [
+            mock.MagicMock(page_number=None, data=b"loose"),
+            mock.MagicMock(page_number=2, data=b"png"),
+        ]
+        figures = caption_figures(images, provider, "m", timeout=0.0, cancel=None)
+        assert [(figure.page, figure.caption) for figure in figures] == [(2, "a chart")]
+        assert provider.vision_ocr.call_count == 1
+
+    def test_a_caption_waiting_for_a_slot_is_refused_when_the_run_is_cancelled(self):
+        cancel = threading.Event()
+        provider = mock.MagicMock()
+        provider.vision_slot_capacity.return_value = 1
+        images = [mock.MagicMock(page_number=1, data=b"png")]
+        refused: list[TaskCancelledError] = []
+
+        def caption() -> None:
+            try:
+                caption_figures(images, provider, "m", timeout=0.0, cancel=cancel)
+            except TaskCancelledError as exc:
+                refused.append(exc)
+
+        with gate_module.vision_gate.slot(lambda: 1):
+            thread = threading.Thread(target=caption, daemon=True)
+            thread.start()
+            time.sleep(2 * gate_module.CANCEL_POLL_SECONDS)
+            cancel.set()
+            thread.join(JOIN_SECONDS)
+        assert len(refused) == 1
+        provider.vision_ocr.assert_not_called()
 
 
 def _ocr_config(backend_options=None):
