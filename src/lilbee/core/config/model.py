@@ -940,9 +940,9 @@ class Config(BaseSettings):
     # servers, round-robined, so large-scale ingest fans the embedding / OCR work
     # across the whole box. 0 means "auto": one replica per detected GPU, capped by
     # the VRAM left after the persistent query fleet (chat, one embed, rerank, one
-    # vision) is reserved. A positive value pins the count. The extra replicas are
-    # ingest-only and reclaimed when ingest ends; the persistent query embedder /
-    # vision (replica 0) always exists if its model fits.
+    # vision) is reserved. A positive value pins the count; vision stops at one per GPU.
+    # The extra replicas are ingest-only and reclaimed when ingest ends; the persistent
+    # query embedder / vision (replica 0) always exists if its model fits.
     embed_replicas: int = ConfigField(default=0, ge=0, writable=True, derived=True)
     vision_replicas: int = ConfigField(default=0, ge=0, writable=True, derived=True)
 

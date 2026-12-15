@@ -38,7 +38,24 @@ def test_explicit_replica_count_wins_over_device_count(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "embed_replicas", 2)
     monkeypatch.setattr(cfg, "vision_replicas", 5)
     assert resolve_replica_count(WorkerRole.EMBED, 8) == 2
-    assert resolve_replica_count(WorkerRole.VISION, 1) == 5
+    assert resolve_replica_count(WorkerRole.VISION, 8) == 5
+
+
+@pytest.mark.parametrize(
+    ("knob", "device_count", "expected"),
+    [(4, 2, 2), (4, 1, 1), (4, 0, 1), (2, 4, 2)],
+    ids=["above-cards", "one-card", "gpu-less", "below-cards"],
+)
+def test_vision_replicas_stop_at_the_device_count(
+    monkeypatch, knob: int, device_count: int, expected: int
+) -> None:
+    monkeypatch.setattr(cfg, "vision_replicas", knob)
+    assert resolve_replica_count(WorkerRole.VISION, device_count) == expected
+
+
+def test_embed_replicas_above_the_device_count_stay_explicit(monkeypatch) -> None:
+    monkeypatch.setattr(cfg, "embed_replicas", 4)
+    assert resolve_replica_count(WorkerRole.EMBED, 2) == 4
 
 
 def test_non_replicated_roles_always_run_one(monkeypatch) -> None:

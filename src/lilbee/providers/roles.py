@@ -87,6 +87,7 @@ class RoleInfo:
     config_field: str  # the cfg ``*_model`` field whose value this role serves
     replicated: bool  # runs N data-parallel replicas (embed/vision)
     replica_knob: str | None  # cfg int field scaling replicas, None when not replicated
+    one_server_per_card: bool  # never two instances on one card; replicas stop at the cards
     offload_all_layers: bool  # loader offloads every layer, ignoring cfg.n_gpu_layers
     flash_attn: bool  # runs with flash attention (chat/vision)
     pooled: bool  # pooled single-slot search role (embed/cross-encoder rerank)
@@ -100,6 +101,7 @@ ROLE_REGISTRY: dict[WorkerRole, RoleInfo] = {
         config_field="chat_model",
         replicated=False,
         replica_knob=None,
+        one_server_per_card=False,
         offload_all_layers=False,
         flash_attn=True,
         pooled=False,
@@ -111,6 +113,7 @@ ROLE_REGISTRY: dict[WorkerRole, RoleInfo] = {
         config_field="embedding_model",
         replicated=True,
         replica_knob="embed_replicas",
+        one_server_per_card=False,
         offload_all_layers=True,
         flash_attn=False,
         pooled=True,
@@ -122,6 +125,7 @@ ROLE_REGISTRY: dict[WorkerRole, RoleInfo] = {
         config_field="reranker_model",
         replicated=False,
         replica_knob=None,
+        one_server_per_card=False,
         offload_all_layers=True,
         flash_attn=False,
         pooled=True,
@@ -133,6 +137,7 @@ ROLE_REGISTRY: dict[WorkerRole, RoleInfo] = {
         config_field="vision_model",
         replicated=True,
         replica_knob="vision_replicas",
+        one_server_per_card=True,
         offload_all_layers=True,
         flash_attn=True,
         pooled=False,

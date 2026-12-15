@@ -26,15 +26,18 @@ def resolve_replica_count(role: WorkerRole, device_count: int) -> int:
     """Requested data-parallel instances for *role* (0 = auto = one per GPU).
 
     Embed and vision honor their ``*_replicas`` knob; an explicit value wins,
-    0 means one replica per GPU (falling to one when GPU-less). Other roles run
-    one instance. Capping to residual VRAM happens in placement.
+    0 means one replica per GPU (falling to one when GPU-less). A one-server-per-card
+    role stops at its device count. Other roles run one instance. Capping to residual
+    VRAM happens in placement.
     """
     from lilbee.core.config import active_config
 
-    knob = ROLE_REGISTRY[role].replica_knob
-    if knob is None:
+    info = ROLE_REGISTRY[role]
+    if info.replica_knob is None:
         return _MIN_REPLICAS
-    return getattr(active_config(), knob) or max(_MIN_REPLICAS, device_count)
+    cards = max(_MIN_REPLICAS, device_count)
+    requested = getattr(active_config(), info.replica_knob) or cards
+    return min(requested, cards) if info.one_server_per_card else requested
 
 
 def sizing_device_count(engine: EngineAdapter) -> int:
