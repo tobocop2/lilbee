@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -138,29 +139,33 @@ class _Window:
             start -= 1
         return _first_whole_unit(self.convo, start)
 
-    def cut(self, start: int, overshoot: int) -> int:
-        """*start* moved past the oldest turns whose bound covers *overshoot*, the last kept."""
-        dropped = 0
-        cut = start
-        while cut < len(self.convo) - 1 and dropped < overshoot:
-            dropped += _message_tokens(self.convo[cut])
-            cut += 1
-        return _first_whole_unit(self.convo, cut)
+    def whole_starts(self, start: int) -> list[int]:
+        """Each start from *start* to the last kept turn that keeps whole tool units, ascending."""
+        return sorted({_first_whole_unit(self.convo, s) for s in range(start, self.last + 1)})
 
     def result(self, start: int, tokens: int, budget: int) -> WindowResult:
         return WindowResult(self.kept(start), tokens <= budget, tokens, start)
 
 
 def _shrink_by_count(window: _Window, start: int, budget: int, count: ChatCount) -> WindowResult:
-    """Drop the oldest kept turns until the engine's count fits; the last turn is never dropped.
+    """The most turns from *start* on that the engine's count fits; the last turn is never dropped.
 
-    Each round drops turns whose bound covers the measured overshoot, then counts again.
+    *start* is counted first. When it does not fit, the latest start that fits is found by
+    bisection over the starts that keep whole tool units, about log2(turns) more counts.
     """
-    while True:
-        counted = count(window.kept(start))
-        if counted <= budget or start >= window.last:
-            return window.result(start, counted, budget)
-        start = window.cut(start, counted - budget)
+    counted: dict[int, int] = {}
+
+    def tokens(first: int) -> int:
+        if first not in counted:
+            counted[first] = count(window.kept(first))
+        return counted[first]
+
+    starts = window.whole_starts(start)
+    if tokens(start) <= budget:
+        return window.result(start, tokens(start), budget)
+    index = bisect_left(starts, True, lo=1, key=lambda first: tokens(first) <= budget)
+    chosen = starts[min(index, len(starts) - 1)]
+    return window.result(chosen, tokens(chosen), budget)
 
 
 def fit_chat_window(
@@ -175,7 +180,7 @@ def fit_chat_window(
     (system messages, tools, the newest turn) over the budget by the character estimate is
     refused before any request, except a tool prompt that the engine counts. With no count,
     turns are kept by the bytes bound. With one, a prompt the bound fits is sent uncounted,
-    and any other keeps the character fit, cut by the bound until the count fits.
+    and any other keeps the character fit, cut to the most turns the count fits.
     System messages stay where the client sent them, and a kept suffix never opens with an
     orphan ``tool`` result.
     """

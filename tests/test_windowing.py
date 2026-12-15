@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import random
 
 import pytest
 
@@ -214,7 +216,7 @@ def test_window_measure_drops_turns_the_estimate_keeps() -> None:
     assert measured.messages[-1]["content"] == "q"
 
 
-def test_window_measure_measures_again_after_each_drop() -> None:
+def test_window_measure_bisects_to_the_most_turns_the_count_fits() -> None:
     calls: list[int] = []
 
     def measure(messages: list[dict]) -> int:
@@ -223,8 +225,8 @@ def test_window_measure_measures_again_after_each_drop() -> None:
 
     result = _counted(_long_convo(4), _NEAR_BUDGET, measure)
     assert result.fits is True
-    assert calls == [10, 9, 8, 7, 6, 5, 4]
-    assert len(calls) <= len(_long_convo(4))
+    assert len(result.messages) == 4
+    assert calls == [10, 5, 3, 4]
 
 
 def test_window_measure_is_called_once_far_under_the_budget() -> None:
@@ -429,7 +431,7 @@ def test_window_measure_drops_the_older_of_two_kept_turns_when_both_still_oversh
         return _NEAR_BUDGET + 1 if len(messages) >= 3 else 800
 
     result = _counted(msgs, _NEAR_BUDGET, measure)
-    assert calls == [4, 3, 2]
+    assert calls == [4, 2, 3]
     assert result.messages == [_SYS, msgs[-1]]
     assert result.fits is True
     assert result.prompt_tokens == 800
@@ -633,3 +635,69 @@ def test_accented_latin_history_on_a_count_engine_equals_the_character_fit() -> 
     counted = fit_chat_window(msgs, None, budget, lambda m: 1)
     assert counted.messages == _character_fit(msgs, budget)
     assert counted.messages == fit_chat_window(msgs, None, budget, None).messages
+
+
+_DENSE_BUDGET = 2944
+_DENSE_TURNS = 61
+_DENSE_SYSTEM = {"role": "system", "content": "Answer the question from the conversation."}
+_HEX_DIGITS = "0123456789abcdef"
+_CODE_PIECES = ["if(x[i]!=y){", "}else{", "a+=b*c;", "fn(&mut v);", "x->y.z()", "0x1f,0x2e,"]
+# Tokens per character under the stub count; the character estimate reads one per three.
+_DENSE_RATES = {"hex": 0.75, "code": 0.5}
+# One count of the character fit, then a bisection over at most 61 starts.
+_DENSE_MOST_COUNTS = 1 + math.ceil(math.log2(_DENSE_TURNS)) + 1
+
+
+def _dense_text(kind: str, rng: random.Random) -> str:
+    if kind == "hex":
+        return "".join(rng.choice(_HEX_DIGITS) for _ in range(rng.randint(40, 400)))
+    return " ".join(rng.choice(_CODE_PIECES) for _ in range(rng.randint(8, 60)))
+
+
+def _dense_turns(kind: str, seed: int) -> list[dict[str, str]]:
+    rng = random.Random(f"{kind}:{seed}")
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": _dense_text(kind, rng)}
+        for i in range(_DENSE_TURNS)
+    ]
+
+
+def _dense_count(kept: list[dict[str, str]], rate: float) -> int:
+    return sum(math.ceil(len(m["content"]) * rate) + 8 for m in kept)
+
+
+def _most_dense_turns(turns: list[dict[str, str]], rate: float) -> int:
+    """The most newest turns whose count, with the system message, fits the budget."""
+    return max(
+        n
+        for n in range(1, len(turns) + 1)
+        if _dense_count([_DENSE_SYSTEM, *turns[-n:]], rate) <= _DENSE_BUDGET
+    )
+
+
+@pytest.mark.parametrize("kind", ["hex", "code"])
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5, 6])
+def test_a_dense_latin_history_keeps_every_turn_the_count_fits(kind: str, seed: int) -> None:
+    rate = _DENSE_RATES[kind]
+    turns = _dense_turns(kind, seed)
+    result = fit_chat_window(
+        [_DENSE_SYSTEM, *turns], None, _DENSE_BUDGET, lambda kept: _dense_count(kept, rate)
+    )
+    most = _most_dense_turns(turns, rate)
+    assert result.fits
+    assert result.messages == [_DENSE_SYSTEM, *turns[-most:]]
+    assert result.prompt_tokens == _dense_count(result.messages, rate)
+
+
+@pytest.mark.parametrize("kind", ["hex", "code"])
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5, 6])
+def test_the_count_search_of_a_dense_history_asks_about_log2_counts(kind: str, seed: int) -> None:
+    rate = _DENSE_RATES[kind]
+    asked: list[int] = []
+
+    def count(kept: list[dict[str, str]]) -> int:
+        asked.append(len(kept))
+        return _dense_count(kept, rate)
+
+    fit_chat_window([_DENSE_SYSTEM, *_dense_turns(kind, seed)], None, _DENSE_BUDGET, count)
+    assert 1 <= len(asked) <= _DENSE_MOST_COUNTS
