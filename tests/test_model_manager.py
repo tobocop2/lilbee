@@ -1905,6 +1905,7 @@ class TestKnownModelCache:
         assert cache._expires_at == 0.0
 
 
+@pytest.mark.real_discovery_http
 class TestDiscoveryHttpSeam:
     """The probes go through one shared client, not per-call httpx.get."""
 
@@ -1971,6 +1972,7 @@ def keyed_lm_studio() -> Iterator[tuple[str, list[str | None]]]:
         thread.join(timeout=5)
 
 
+@pytest.mark.real_discovery_http
 class TestKeyedLmStudioDiscovery:
     """Discovery sends the key the chat request sends, so a keyed LM Studio lists its models."""
 

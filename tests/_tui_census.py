@@ -442,8 +442,8 @@ async def probe_widget(cls: type, size: tuple[int, int], index: int, how: str) -
 
 
 def is_reached(screen: Screen[Any], widget: Widget) -> bool:
-    """True when a click at the centre of the widget lands on it or on a child of it."""
-    region = widget.region
+    """True when a click at the centre of the visible part of the widget lands on it or a child."""
+    region = widget.region.intersection(screen.find_widget(widget).clip)
     if region.width <= 0 or region.height <= 0:
         return False
     x, y = region.x + region.width // 2, region.y + region.height // 2
