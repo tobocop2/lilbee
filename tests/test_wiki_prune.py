@@ -188,6 +188,37 @@ class TestLivenessByCitedType:
         assert _live_sources(citations, store, cfg) == {self.NAME}
 
 
+class TestADocumentCitedBesideAPageOfTheSameName:
+    NAME = "wiki/entities/notes.md"
+
+    def _citations(self, store: Store) -> list[CitationRecord]:
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename=self.NAME,
+                    source_type=SourceType.WIKI,
+                    citation_key="src1",
+                ),
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename=self.NAME,
+                    citation_key="src2",
+                ),
+            ]
+        )
+        return store.get_citations_for_wiki("wiki/synthesis/topic.md")
+
+    def test_the_document_keeps_its_name_live_while_the_page_file_is_gone(self, tmp_path: Path):
+        write_source(tmp_path, self.NAME, "the document")
+        store = Store(cfg)
+        _batch(store, self.NAME, SourceType.DOCUMENT)
+        _replace(store, self.NAME, SourceType.WIKI)
+        citations = self._citations(store)
+        assert _live_sources(citations, store, cfg) == {self.NAME}
+        assert not _check_all_sources_deleted("wiki/synthesis/topic.md", store)
+
+
 class TestLivePagesCounted:
     def test_only_cited_wiki_pages_on_disk_count_as_live(self, tmp_path: Path):
         write_wiki_page(tmp_path, "entities", "a", "# A\n")

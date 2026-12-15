@@ -8,12 +8,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import write_source, write_wiki_page
+from conftest import make_citation, write_source, write_wiki_page
 from lilbee.app.cited_source import cited_wiki_lookup
 from lilbee.app.search import clean_result, resolve_vault_path
 from lilbee.app.services import services_scope
 from lilbee.core.config import cfg
-from lilbee.data.ingest.discovery import wiki_page_paths
+from lilbee.data.ingest.discovery import cited_page_paths, wiki_page_paths
 from lilbee.data.store import SearchChunk, SourceType, Store
 from lilbee.retrieval.query.formatting import (
     SourceRef,
@@ -198,6 +198,19 @@ class TestKeysThatAreNotPages:
         vault.mkdir()
         cfg.vault_base = vault
         assert resolve_vault_path(PAGE) is None
+
+
+class TestCitedPagePaths:
+    def test_only_a_record_citing_a_page_names_one(self, store: Store, isolated_env: Path):
+        write_wiki_page(isolated_env, "entities", "notes", "# Page\n")
+        _batch(store, NOTES, SourceType.DOCUMENT)
+        _replace(store, NOTES, SourceType.WIKI)
+        document = make_citation(source_filename=NOTES)
+        page = make_citation(source_filename=NOTES, source_type=SourceType.WIKI)
+        assert cited_page_paths([document], store, cfg) == {}
+        paths = cited_page_paths([document, page], store, cfg)
+        assert list(paths) == [NOTES]
+        assert paths[NOTES] is not None and paths[NOTES].name == "notes.md"
 
 
 class TestKeysThatClimbOutOfTheWikiFolder:

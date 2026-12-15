@@ -8104,6 +8104,30 @@ class TestSourceLabelsOnTheWire:
         await handlers.search("q")
         assert seen == {"wiki/p.md": SourceType.WIKI, "d.md": SourceType.DOCUMENT}
 
+    @pytest.mark.parametrize(
+        ("first", "last", "expected"),
+        [
+            ("raw", "wiki", SourceType.DOCUMENT),
+            ("wiki", "raw", SourceType.WIKI),
+        ],
+    )
+    async def test_a_source_of_two_types_resolves_by_the_first_hit(
+        self, mock_svc, monkeypatch, first, last, expected
+    ):
+        seen: list[SourceType | None] = []
+
+        def resolve(source: str, source_type: SourceType | None = None) -> None:
+            seen.append(source_type)
+
+        monkeypatch.setattr("lilbee.server.handlers.rag.resolve_vault_path", resolve)
+        hits = [
+            _SAMPLE_CHUNK.model_copy(update={"source": "notes.md", "chunk_type": kind})
+            for kind in (first, last)
+        ]
+        mock_svc.searcher.search_report.return_value = SearchReport(hits)
+        await handlers.search("q")
+        assert seen == [expected]
+
 
 class TestRefusedChatCarriesTheFailedSteps:
     async def test_chat_refusal_lists_the_steps_that_failed(self, mock_svc):

@@ -317,6 +317,30 @@ class TestWikiEnabled:
         assert body["slug"] == "summaries/cited"
         assert body["citations"] == []
 
+    async def test_page_citations_returns_the_records_of_the_page(
+        self, isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from conftest import make_citation, make_mock_services
+
+        mock_svc = make_mock_services()
+        record = make_citation(
+            wiki_source="wiki/summaries/cited.md",
+            source_filename="doc.md",
+            excerpt="quoted words",
+            citation_key="src7",
+            line_start=3,
+            line_end=5,
+        )
+        mock_svc.store.get_citations_for_wiki.return_value = [record]
+        set_services(mock_svc)
+        _make_wiki_page(isolated_env / "wiki", "summaries", "cited")
+        async with AsyncTestClient(_create_app()) as client:
+            resp = await client.get("/api/wiki/summaries/cited/citations", headers=_h())
+        assert resp.status_code == 200
+        mock_svc.store.get_citations_for_wiki.assert_called_once_with("wiki/summaries/cited.md")
+        [shown] = resp.json()["citations"]
+        assert {key: shown[key] for key in record} == record
+
     async def test_page_citations_missing_page(self, monkeypatch: pytest.MonkeyPatch):
         from conftest import make_mock_services
 

@@ -214,7 +214,8 @@ async def _citations_for_slug(slug: str) -> WikiCitationsResult:
     records = await asyncio.to_thread(
         svc_mod.get_services().store.get_citations_for_wiki, wiki_source
     )
-    return WikiCitationsResult(slug=slug, citations=[WikiCitationRecord.model_validate(r) for r in records]
+    return WikiCitationsResult(
+        slug=slug, citations=[WikiCitationRecord.model_validate(r) for r in records]
     )
 
 

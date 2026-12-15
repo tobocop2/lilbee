@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -672,3 +673,83 @@ class TestLintCancellation:
 
         lint_all(store, cancel=threading.Event())
         assert store.get_citations_for_wiki.call_count == 2
+
+
+class TestACitationAmongPageCitationsOfTheSameName:
+    def test_a_document_citation_is_read_from_the_documents_folder_beside_a_page_citation(
+        self, tmp_path: Path
+    ):
+        name = "wiki/entities/notes.md"
+        document = write_source(tmp_path, name, "the document")
+        page = write_wiki_page(tmp_path, "entities", "notes", "# Page\n")
+        write_wiki_page(tmp_path, "synthesis", "topic", "> Fact.[^src1] More.[^src2]\n")
+        store = Store(cfg)
+        _batch(store, name, SourceType.DOCUMENT)
+        _replace(store, name, SourceType.WIKI)
+        store.add_citations(
+            [
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename=name,
+                    source_type=SourceType.WIKI,
+                    source_hash=source_hash(page),
+                    excerpt="notes.md body",
+                    citation_key="src1",
+                ),
+                make_citation(
+                    wiki_source="wiki/synthesis/topic.md",
+                    source_filename=name,
+                    source_hash=source_hash(document),
+                    excerpt="notes.md body",
+                    citation_key="src2",
+                ),
+            ]
+        )
+        assert lint_wiki_page("wiki/synthesis/topic.md", store) == []
+
+
+class TestEachIssueNamesItsPage:
+    PAGE = "wiki/summaries/doc.md"
+
+    def _lint(self, tmp_path: Path, record: dict[str, Any], content: str) -> list[LintIssue]:
+        write_wiki_page(tmp_path, "summaries", "doc", content)
+        store = MagicMock(spec=Store)
+        store.get_citations_for_wiki.return_value = [make_citation(**record)]
+        store.get_chunks_by_source.return_value = [_chunk("Other text entirely.")]
+        return lint_wiki_page(self.PAGE, store)
+
+    def test_a_citation_climbing_out_of_every_root(self, tmp_path: Path):
+        issues = self._lint(tmp_path, {"source_filename": "../../outside.md"}, "> Fact.[^src1]\n")
+        assert [(i.issue_type, i.wiki_source) for i in issues] == [
+            (IssueType.PATH_TRAVERSAL, self.PAGE)
+        ]
+
+    def test_a_deleted_source(self, tmp_path: Path):
+        issues = self._lint(tmp_path, {"source_filename": "gone.md"}, "> Fact.[^src1]\n")
+        assert [(i.issue_type, i.wiki_source) for i in issues] == [
+            (IssueType.SOURCE_MISSING, self.PAGE)
+        ]
+
+    def test_a_changed_source(self, tmp_path: Path):
+        write_source(tmp_path, "doc.md", "changed")
+        issues = self._lint(tmp_path, {"source_hash": "old"}, "> Fact.[^src1]\n")
+        assert [(i.issue_type, i.wiki_source) for i in issues] == [
+            (IssueType.STALE_HASH, self.PAGE)
+        ]
+
+    def test_an_excerpt_missing_from_the_source(self, tmp_path: Path):
+        source = write_source(tmp_path, "doc.md", "the document")
+        record = {"source_hash": source_hash(source), "excerpt": "absent words"}
+        issues = self._lint(tmp_path, record, "> Fact.[^src1]\n")
+        assert [(i.issue_type, i.wiki_source) for i in issues] == [
+            (IssueType.EXCERPT_MISSING, self.PAGE)
+        ]
+
+    def test_an_unmarked_claim_and_a_changed_model(self, tmp_path: Path):
+        content = "---\ngenerated_by: old/model\n---\n\nPlain.\n"
+        write_wiki_page(tmp_path, "summaries", "doc", content)
+        store = MagicMock(spec=Store)
+        store.get_citations_for_wiki.return_value = []
+        issues = lint_wiki_page(self.PAGE, store)
+        assert {i.issue_type for i in issues} == {IssueType.UNMARKED_CLAIM, IssueType.MODEL_CHANGED}
+        assert {i.wiki_source for i in issues} == {self.PAGE}

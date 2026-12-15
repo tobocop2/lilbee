@@ -416,6 +416,14 @@ class TestMarkdownSourceLine:
         line = markdown_source_line(SourceRef("my_notes.md", "my_notes.md", 1, "page 2"))
         assert line == f"[my\\_notes.md]({_file_url('my_notes.md')}), page 2"
 
+    def test_a_given_url_replaces_the_computed_one_and_a_missing_one_leaves_plain_text(self):
+        from lilbee.retrieval.query.formatting import markdown_source_line
+
+        ref = SourceRef("my_notes.md", "my_notes.md", 1, "page 2")
+        linked = markdown_source_line(ref, {"my_notes.md": "file:///elsewhere/notes.md"})
+        assert linked == "[my\\_notes.md](file:///elsewhere/notes.md), page 2"
+        assert markdown_source_line(ref, {"my_notes.md": None}) == "my\\_notes.md, page 2"
+
     @pytest.mark.parametrize(
         "source",
         [
