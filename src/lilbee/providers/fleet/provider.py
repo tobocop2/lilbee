@@ -3603,13 +3603,7 @@ class FleetProvider:
             ) from None
 
     def vision_slot_capacity(self) -> int | None:
-        """Total fitted ``--parallel`` slots across the running vision replicas.
-
-        ``None`` before the fleet is up (no launch snapshot yet), so the ingest
-        fan-out keeps its own estimate until real capacity is known. A modest
-        card that fit fewer slots than requested reports the smaller real number,
-        so the fan-out never queues more pages than the servers can serve.
-        """
+        """Total fitted ``--parallel`` slots across the running vision replicas, else None."""
         launches = self._role_launches(WorkerRole.VISION)
         if not launches:
             return None

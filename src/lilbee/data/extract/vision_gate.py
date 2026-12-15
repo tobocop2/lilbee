@@ -37,9 +37,13 @@ class VisionRequestGate:
     def slot(
         self, limit_fn: Callable[[], int], cancel: CancelSignal | None = None
     ) -> Generator[None, None, None]:
-        """Hold one slot for the block; a *cancel* that sets while waiting raises."""
+        """Hold one slot for the block; the limit is read once, before the lock is taken.
+
+        A *cancel* that sets while waiting raises.
+        """
+        limit = limit_fn()
         with self._freed:
-            while self._in_flight >= limit_fn():
+            while self._in_flight >= limit:
                 if cancel is not None and cancel.is_set():
                     raise TaskCancelledError
                 self._freed.wait(CANCEL_POLL_SECONDS)
