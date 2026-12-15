@@ -87,7 +87,6 @@ def test_boot_worker_holds_off_full_collections_around_the_build_only(
     with (
         mock.patch("lilbee.cli.tui.screens.startup_gate.peek_services", return_value=object()),
         mock.patch("lilbee.cli.tui.screens.startup_gate.get_services", return_value=services),
-        mock.patch("lilbee.cli.tui.screens.startup_gate.report_library_upgrade"),
     ):
         StartupGate._boot_worker.__wrapped__(gate)
     timers[0].join()

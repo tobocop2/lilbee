@@ -27,7 +27,7 @@ from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.crawler import bootstrap_chromium, chromium_installed
 from lilbee.runtime import asyncio_loop
 from lilbee.runtime.cancellation import TaskCancelledError
-from lilbee.runtime.progress import EventType, SetupProgressEvent
+from lilbee.runtime.progress import EventType, LibraryUpgradeEvent, SetupProgressEvent
 
 if TYPE_CHECKING:
     from lilbee.catalog import CatalogModel
@@ -195,6 +195,9 @@ class TaskBarController:
         # per role so the chat screen isn't drowned in implementation
         # detail on first prompt.
         self.spawning_roles: set[str] = set()
+        # The latest event of a library upgrade that runs, and when that upgrade began.
+        self.library_upgrade: LibraryUpgradeEvent | None = None
+        self._library_upgrade_started = 0.0
         # Called on the main thread once at each end of a task's work.
         self._work_end_listeners: list[Callable[[], None]] = []
 
@@ -369,6 +372,20 @@ class TaskBarController:
     def mark_role_spawned(self, role: str) -> None:
         """Drop *role* from the spawn-in-progress set; harmless if already absent."""
         self.spawning_roles.discard(role)
+
+    def show_library_upgrade(self, event: LibraryUpgradeEvent) -> None:
+        """Keep *event* for the bar while its upgrade runs; an end event clears it."""
+        if event.running:
+            self.library_upgrade = event
+            self._library_upgrade_started = time.monotonic() - event.elapsed_s
+        else:
+            self.library_upgrade = None
+
+    def library_upgrade_line(self) -> str | None:
+        """The progress line of the running upgrade, timed to now; None when none runs."""
+        if self.library_upgrade is None:
+            return None
+        return self.library_upgrade.line_at(time.monotonic() - self._library_upgrade_started)
 
     def start_detect_pending(self) -> None:
         """Run the cheap sync-detection (filesystem walk + hash compare) on a daemon thread.

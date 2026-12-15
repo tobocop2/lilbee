@@ -7813,7 +7813,7 @@ async def test_warm_line_survives_an_active_background_task() -> None:
         warm = bar._warm_line()
         assert warm is not None
         # Not idle: a task is active, yet the warm line still wins the summary.
-        _dot, summary = bar._status_line([mock.MagicMock()], [], [], 0, warm, idle=False)
+        _dot, summary = bar._status_line([mock.MagicMock()], [], [], 0, warm, None, idle=False)
         assert summary == warm
 
 

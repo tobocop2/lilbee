@@ -33,6 +33,7 @@ from lilbee.app.services import (
     follow_config_long_running,
     get_services,
     peek_services,
+    report_library_upgrade,
     watch_built,
     watch_pool,
 )
@@ -71,6 +72,7 @@ from lilbee.core.config.enums import SettingSource
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
+from lilbee.runtime.progress import EventType, LibraryUpgradeEvent, ProgressEvent, UpgradePhase
 
 if TYPE_CHECKING:
     from lilbee.cli.tui.screens.analyze_report import FinishedAnalysis
@@ -100,6 +102,9 @@ class TypeAheadKey(StrEnum):
 _TYPE_AHEAD_KEYS = {key.value: key for key in TypeAheadKey}
 # Long enough that a model-fallback notice or a load warning is readable before it fades.
 _FALLBACK_TOAST_TIMEOUT_S = 10.0
+# How long the toast of a finished or stopped library upgrade stays.
+_UPGRADE_DONE_TOAST_S = 6.0
+_UPGRADE_FAILED_TOAST_S = 10.0
 
 
 def _view_screen_name(view_name: str) -> str:
@@ -175,6 +180,14 @@ def get_views() -> dict[str, Callable[[], Screen]]:
 
 class ServicesBuilt(Message):
     """The services container was built; widgets that read its readiness repaint."""
+
+
+class LibraryUpgradeReported(Message):
+    """A library upgrade event, posted from the thread that opens the library."""
+
+    def __init__(self, event: LibraryUpgradeEvent) -> None:
+        super().__init__()
+        self.event = event
 
 
 class LilbeeApp(App[None]):
@@ -418,6 +431,7 @@ class LilbeeApp(App[None]):
         self.settings_changed_signal.subscribe(self, self._fan_out_provider_availability)
         self.settings_changed_signal.subscribe(self, self._recheck_models_on_model_change)
         self.check_engines()
+        report_library_upgrade(self._announce_library_upgrade)
         if self._test_skip_auto_init:
             return
         # Paint the gate before any other work so the terminal is never blank
@@ -570,6 +584,25 @@ class LilbeeApp(App[None]):
     def _announce_services_built(self) -> None:
         """Ask the app to repaint the model bar; runs on whichever thread built the container."""
         post_from_thread(self, ServicesBuilt())
+
+    def _announce_library_upgrade(self, _event_type: EventType, event: ProgressEvent) -> None:
+        """Hand a library upgrade event to the app; runs on the thread that opens the library."""
+        # The reporter takes the whole progress union; the store passes it upgrade events only.
+        if isinstance(event, LibraryUpgradeEvent):
+            post_from_thread(self, LibraryUpgradeReported(event))
+
+    def on_library_upgrade_reported(self, message: LibraryUpgradeReported) -> None:
+        """Show a library upgrade on the bar and on the start screen, and toast its end."""
+        from lilbee.cli.tui.screens.startup_gate import StartupGate
+
+        event = message.event
+        self.task_bar.show_library_upgrade(event)
+        if isinstance(self.screen, StartupGate):
+            self.screen.show_library_upgrade(event)
+        if event.phase is UpgradePhase.DONE:
+            self.notify(event.text, timeout=_UPGRADE_DONE_TOAST_S)
+        elif event.phase is UpgradePhase.FAILED:
+            self.notify(event.text, severity="error", timeout=_UPGRADE_FAILED_TOAST_S)
 
     def on_services_built(self, _message: ServicesBuilt) -> None:
         """Repaint the Search toggle: a remote embedder reads ready only once services exist."""
@@ -942,6 +975,7 @@ class LilbeeApp(App[None]):
         a worker inside its task may be about to leave. The wait keeps this loop running, so
         each worker's calls into the app complete and its thread returns.
         """
+        report_library_upgrade(None)
         await self.task_bar.wait_for_exit()
 
     async def action_quit(self) -> None:
