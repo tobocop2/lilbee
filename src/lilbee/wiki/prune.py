@@ -18,7 +18,7 @@ from pathlib import Path
 
 from lilbee.core.config import Config, cfg
 from lilbee.core.file_replace import move_past_sharing_refusal
-from lilbee.data.ingest.discovery import wiki_page_paths
+from lilbee.data.ingest.discovery import cited_page_paths, cites_page
 from lilbee.data.store import SourceType, Store
 from lilbee.data.store.types import CitationRecord
 from lilbee.runtime.cancellation import CancelSignal
@@ -144,12 +144,12 @@ def _live_sources(citations: list[CitationRecord], store: Store, config: Config)
     """
     from lilbee.data.ingest.discovery import resolve_source_path
 
-    names = {c["source_filename"] for c in citations}
-    wiki_pages = wiki_page_paths(names, store, config)
+    wiki_pages = cited_page_paths(citations, store, config)
     registered = store.source_ingested_at_map()
     live: set[str] = set()
-    for name in names:
-        if name in wiki_pages:
+    for citation in citations:
+        name = citation["source_filename"]
+        if cites_page(citation) and name in wiki_pages:
             page = wiki_pages[name]
             if page is not None and page.exists():
                 live.add(name)

@@ -305,9 +305,9 @@ class TestSourceRefLine:
             _make_result(source="memory:m1", content_type="memory"),
         ]
         assert source_refs(results, {page: "The Guide"}) == [
-            SourceRef("a.md", "a.md", 1),
-            SourceRef(page, "example.com · The Guide", 2),
-            SourceRef("memory:m1", "memory:m1", 3),
+            SourceRef("a.md", "a.md", 1, source_type=SourceType.DOCUMENT),
+            SourceRef(page, "example.com · The Guide", 2, source_type=SourceType.DOCUMENT),
+            SourceRef("memory:m1", "memory:m1", 3, source_type=SourceType.DOCUMENT),
         ]
         # The numbers are the [n] build_context gives each source.
         context = build_context(results)
@@ -415,6 +415,14 @@ class TestMarkdownSourceLine:
 
         line = markdown_source_line(SourceRef("my_notes.md", "my_notes.md", 1, "page 2"))
         assert line == f"[my\\_notes.md]({_file_url('my_notes.md')}), page 2"
+
+    def test_a_given_url_replaces_the_computed_one_and_a_missing_one_leaves_plain_text(self):
+        from lilbee.retrieval.query.formatting import markdown_source_line
+
+        ref = SourceRef("my_notes.md", "my_notes.md", 1, "page 2")
+        linked = markdown_source_line(ref, {"my_notes.md": "file:///elsewhere/notes.md"})
+        assert linked == "[my\\_notes.md](file:///elsewhere/notes.md), page 2"
+        assert markdown_source_line(ref, {"my_notes.md": None}) == "my\\_notes.md, page 2"
 
     @pytest.mark.parametrize(
         "source",
@@ -1732,8 +1740,8 @@ class TestAskStream:
         assert all(isinstance(e, StreamToken) for e in events[:-1])
         assert not any("Sources:" in e.content for e in events[:-1])
         assert events[-1].refs() == [
-            SourceRef("a.pdf", "a.pdf", 1, "page 1"),
-            SourceRef("b.pdf", "b.pdf", 2, "page 1"),
+            SourceRef("a.pdf", "a.pdf", 1, "page 1", SourceType.DOCUMENT),
+            SourceRef("b.pdf", "b.pdf", 2, "page 1", SourceType.DOCUMENT),
         ]
 
     def test_a_context_without_results_streams_the_answer_and_no_sources(self, mock_svc):

@@ -19,7 +19,7 @@ from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.core.system import is_ignored_dir
 from lilbee.data.extract.code_chunker import is_code_file
 from lilbee.data.ingest.ignore import IgnoreRules
-from lilbee.data.store.types import SourceType
+from lilbee.data.store.types import CitationRecord, SourceType
 from lilbee.data.types import CODE_CONTENT_TYPE, IMAGE_CONTENT_TYPE, PDF_CONTENT_TYPE, ShardId
 
 if TYPE_CHECKING:
@@ -313,6 +313,19 @@ def wiki_page_paths(names: Iterable[str], store: Store, config: Config) -> dict[
         except PathTraversalError:
             paths[name] = None
     return paths
+
+
+def cites_page(record: CitationRecord) -> bool:
+    """Whether *record* cites a wiki page, not a document of the same name."""
+    return record.get("source_type") == SourceType.WIKI
+
+
+def cited_page_paths(
+    records: Iterable[CitationRecord], store: Store, config: Config
+) -> dict[str, Path | None]:
+    """The page path of each source that a record of *records* cites as a wiki page."""
+    names = {r["source_filename"] for r in records if cites_page(r)}
+    return wiki_page_paths(names, store, config) if names else {}
 
 
 def _resolve_unless_looped(path: Path) -> Path | None:
