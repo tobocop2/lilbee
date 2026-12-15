@@ -13,6 +13,7 @@ from lilbee.providers.base import ProviderError
 if TYPE_CHECKING:
     from lilbee.core.config import Config
     from lilbee.providers.base import LLMProvider
+    from lilbee.providers.roles import ChatModelAdopt
     from lilbee.providers.sdk_backend import LlmSdkBackend
     from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 
@@ -54,6 +55,7 @@ def create_provider(
     config_refresh: Callable[[], None] | None = None,
     held_writes: Callable[[], Mapping[str, object]] | None = None,
     followed_keys: Callable[[], frozenset[str]] | None = None,
+    adopt_chat_model: ChatModelAdopt | None = None,
 ) -> LLMProvider:
     """Create a new LLM provider instance from the given config.
 
@@ -67,7 +69,8 @@ def create_provider(
     held keys config.toml changed during this run; the local engine asks it before
     it starts a private fleet beside one it cannot bind. *followed_keys* names the
     fleet reload keys this process takes from config.toml; the local engine records
-    them on the fleets it plans.
+    them on the fleets it plans. *adopt_chat_model* names a chat model that a request
+    loaded on the config; the local engine calls it when the model has loaded.
     """
     match config.llm_provider:
         case LlmProvider.AUTO:
@@ -79,6 +82,7 @@ def create_provider(
                 config_refresh=config_refresh,
                 held_writes=held_writes,
                 followed_keys=followed_keys,
+                adopt_chat_model=adopt_chat_model,
             )
 
         case LlmProvider.REMOTE:

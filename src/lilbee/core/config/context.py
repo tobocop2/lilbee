@@ -36,6 +36,20 @@ def active_config() -> Config:
     return pin.config
 
 
+def library_config() -> Config | None:
+    """Return the library call's Config if one is bound, else None."""
+    pin = active_pin.get()
+    if pin is None or pin.follows_writes:
+        return None
+    return pin.config
+
+
+def unpinned_config() -> Config:
+    """Return the library call's Config if one is bound, else the Config published last."""
+    own = library_config()
+    return published_config() if own is None else own
+
+
 def validate_ocr_timeout(ocr_timeout: float | None) -> None:
     """Raise ``ValueError`` unless *ocr_timeout* satisfies the config field's own bound.
 

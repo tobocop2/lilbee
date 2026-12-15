@@ -535,9 +535,35 @@ chooses one.
   the pool after a short cool-down, where recovery is probed by live traffic and
   unmetered: every caller that routes to it once cooled is a probe (a success
   restores it, another connection failure re-starts the cool-down).
-  A per-call model that differs from the role's configured model
-  is rejected (switching models is a config change that respawns the server), and a
-  role with no healthy server surfaces a `ProviderError`. Fleet build is single-flight
+  A chat call that names another installed chat model switches the chat role to it:
+  under one lock, the provider waits until no chat request runs, then loads the model
+  as a trial. During a trial the fleet work plans the trial's model in place of the
+  config's chat model, and the config stays as it was. When the model has loaded, the
+  provider names it on the process config (never in config.toml). That write runs
+  inside the lock of a settings write, so it comes wholly before or wholly after each
+  settings write. A settings write of the chat model ends a running trial: the fleet
+  work plans the written model, and the request that asked for the trial gets a
+  retryable error. The lock order is the switch lock, the lock of a settings write,
+  the fleet lock; the provider never starts a settings write while it holds the fleet
+  lock. Every chat
+  pick takes the same lock, so no chat request starts during the wait, and the
+  switch never cuts a running request. A request that asks for another model waits
+  up to its wait limit, then gets a retryable error and the served model stays. The
+  lock also covers each request from its model check to its client reservation, so
+  no switch runs between the two. A request that a switch's restart of a shared
+  server cuts gets an error that names the switch. A model that the plan
+  refuses, or that fails to load, ends its trial: the fleet work plans the config's
+  model again, and the caller gets an error that names both. If a settings write of
+  the chat model lands during a switch and the written model does not load, the config
+  and config.toml keep the written model, and the fleet work plans the model that ran
+  before the switch in its place. The response of that write, which waits for the
+  switch to end, and `/api/health` carry a notice that names both models and the
+  reason. The next settings write of the chat model ends this. A request that names no model gets the model served at
+  that moment. `/api/chat`, `/api/ask`, their streams and the terminal chat name no
+  model. The log line `Chat model switched from <old> to <new> in <s> s`
+  records each switch. A chat token count never switches: one that names another
+  model is rejected. A per-call vision model that differs from the configured one
+  is rejected, and a role with no healthy server surfaces a `ProviderError`. Fleet build is single-flight
   and the in-flight counter is atomic, because the HTTP and MCP servers route concurrently.
 - **Binary** (`binary.py`): the bundled wheel ships `llama-server`; resolution falls
   back to `LILBEE_LLAMA_SERVER_PATH` / PATH. Never auto-downloaded.

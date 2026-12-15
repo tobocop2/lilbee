@@ -183,7 +183,7 @@ def test_a_messages_503_carries_retry_after_only_when_it_clears(
     client: TestClient, kind: ProviderErrorKind, carries: bool
 ) -> None:
     with mock.patch(
-        "lilbee.server.anthropic_api.routes.resolve_served_model",
+        "lilbee.server.anthropic_api.routes.resolve_counted_model",
         side_effect=ProviderError("x", kind=kind),
     ):
         response = client.post("/v1/messages/count_tokens", json=_COMPLETIONS_BODY)

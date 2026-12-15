@@ -801,17 +801,6 @@ def test_count_chat_prompt_tokens_translates_options_as_chat_does() -> None:
     )
 
 
-def test_count_chat_prompt_tokens_rejects_a_model_the_fleet_does_not_serve() -> None:
-    from lilbee.providers.base import ProviderError
-
-    chat = _fake_client()
-    chat.count_chat_prompt_tokens.return_value = 21
-    p = _provider_with_clients({WorkerRole.CHAT: [chat]})
-    with pytest.raises(ProviderError, match="chat model"):
-        p.count_chat_prompt_tokens(_COUNT_MESSAGES, model="other/Model-GGUF/other-Q4.gguf")
-    chat.count_chat_prompt_tokens.assert_not_called()
-
-
 def test_count_chat_prompt_tokens_without_server_raises() -> None:
     from lilbee.providers.base import ProviderError
 
@@ -2157,33 +2146,14 @@ def test_vision_ocr_cancel_aborts_a_page_whose_headers_have_not_arrived(
         server.close()
 
 
-def test_vision_ocr_model_override_raises(monkeypatch) -> None:
-    from lilbee.providers.base import ProviderError
+def test_the_vision_role_still_refuses_a_named_model(monkeypatch) -> None:
+    from lilbee.providers.base import ProviderError, ProviderErrorKind
 
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     p = _provider_with_clients({WorkerRole.VISION: [_fake_client()]})
     # override != the server's configured vision model -> hard error (no fallback)
-    with pytest.raises(ProviderError, match="serves the configured vision model"):
+    with pytest.raises(ProviderError, match="serves the configured vision model") as excinfo:
         p.vision_ocr(b"png", "org/repo/other.gguf")
-
-
-def test_chat_model_override_raises(monkeypatch) -> None:
-    from lilbee.providers.base import ProviderError
-
-    monkeypatch.setattr(cfg, "chat_model", "org/repo/configured.gguf")
-    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-    with pytest.raises(ProviderError, match="serves the configured chat model"):
-        p.chat([{"role": "user", "content": "hi"}], model="org/repo/other.gguf")
-
-
-def test_chat_model_override_error_is_bad_request_kind(monkeypatch) -> None:
-    """The mismatch is a client error; BAD_REQUEST maps it to a 400 envelope, not a 500."""
-    from lilbee.providers.base import ProviderError, ProviderErrorKind
-
-    monkeypatch.setattr(cfg, "chat_model", "org/repo/configured.gguf")
-    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-    with pytest.raises(ProviderError) as excinfo:
-        p.chat([{"role": "user", "content": "hi"}], model="org/repo/other.gguf")
     assert excinfo.value.kind is ProviderErrorKind.BAD_REQUEST
 
 
@@ -3321,22 +3291,6 @@ def test_chat_fits_the_context_to_the_configured_model(monkeypatch, invoke) -> N
     assert seen == [
         (_CHAT_MESSAGES, _CHAT_TOOLS, {"temperature": 0.2}, "org/repo/configured.gguf", None)
     ]
-
-
-@pytest.mark.parametrize(
-    "invoke",
-    [
-        lambda p, model: p.chat_with_tools(_CHAT_MESSAGES, tools=_CHAT_TOOLS, model=model),
-        lambda p, model: p.count_chat_prompt_tokens(_CHAT_MESSAGES, model=model),
-    ],
-    ids=["chat_with_tools", "count_chat_prompt_tokens"],
-)
-def test_chat_calls_accept_only_the_configured_model(monkeypatch, invoke) -> None:
-    monkeypatch.setattr(cfg, "chat_model", "org/repo/configured.gguf")
-    p = _provider_with_clients({WorkerRole.CHAT: [_counting_client()]})
-    invoke(p, "org/repo/configured.gguf")
-    with pytest.raises(ProviderError, match=r"configured chat model \(org/repo/configured.gguf\)"):
-        invoke(p, "org/repo/other.gguf")
 
 
 @pytest.mark.parametrize(
@@ -6105,14 +6059,6 @@ class TestChatWithTools:
         p = _provider_with_clients({})
         with pytest.raises(ProviderError, match="No chat model server is running"):
             p.chat_with_tools([{"role": "user", "content": "hi"}], tools=[])
-
-    def test_model_override_raises(self, monkeypatch) -> None:
-        from lilbee.providers.base import ProviderError
-
-        monkeypatch.setattr(cfg, "chat_model", "org/repo/configured.gguf")
-        p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-        with pytest.raises(ProviderError, match="serves the configured chat model"):
-            p.chat_with_tools([], tools=[], model="org/repo/other.gguf")
 
 
 class TestChatCapacityAndCtxGetters:
