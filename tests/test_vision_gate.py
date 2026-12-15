@@ -71,6 +71,7 @@ class _Limit:
         return self.value
 
     def wait_reads(self, count: int) -> bool:
+        """Wait for *count* reads; False at the timeout, which a gate that never re-reads hits."""
         with self._read:
             return self._read.wait_for(lambda: self.reads >= count, JOIN_SECONDS)
 
