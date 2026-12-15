@@ -18,7 +18,6 @@ from lilbee.catalog.runnable import (
     EngineState,
     HiddenReason,
     explain,
-    hidden_reason,
     hidden_summary,
     runnable_formats,
 )
@@ -117,7 +116,7 @@ def _fake_offer(state: EngineState = EngineState.INSTALLED) -> EngineOffer:
 def test_unknown_field_keeps_the_model_visible_and_says_why() -> None:
     host = _host(avx2=UNKNOWN, gpus=GPU)
     offers = [_fake_offer()]
-    assert hidden_reason({ModelFormat.SAFETENSORS}, host, offers) is None
+    assert explain({ModelFormat.SAFETENSORS}, host, offers) is None
     assert offers[0].adapter.host_gate(host).reason == "could not be read"
 
 
@@ -161,9 +160,9 @@ def test_no_engine_for_the_format_hides_it() -> None:
 
 def test_unavailable_engine_does_not_count() -> None:
     offers = [_fake_offer(EngineState.UNAVAILABLE)]
-    assert (
-        hidden_reason({ModelFormat.SAFETENSORS}, _host(gpus=GPU), offers) is HiddenReason.NO_ENGINE
-    )
+    hidden = explain({ModelFormat.SAFETENSORS}, _host(gpus=GPU), offers)
+    assert hidden is not None
+    assert hidden.reason is HiddenReason.NO_ENGINE
 
 
 def test_runnable_formats_drops_what_no_engine_runs() -> None:

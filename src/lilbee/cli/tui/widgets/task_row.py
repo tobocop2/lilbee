@@ -202,6 +202,3 @@ class TaskRow(Widget, can_focus=True):
         """Ask the screen to show this task's detail."""
         self.post_message(self.DetailRequested(self._task_id))
 
-    def flash_completed(self) -> None:
-        """Mark the row as 'just completed' for a 2-second visual flash."""
-        self.add_class("-just-completed")

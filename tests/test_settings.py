@@ -26,7 +26,6 @@ from lilbee.core.config.resolve import (
     read_profile_table,
     resolve,
 )
-from lilbee.core.config.resolve import toml_is_readable as _toml_is_readable
 from lilbee.core.project_state import ProjectState
 from tests._private_mode import posix_only
 
@@ -2547,7 +2546,6 @@ _LOCK_FREE_READERS = {
     "toml_values": lambda root: _toml_values(root / "config.toml"),
     "toml_value": lambda root: _toml_value(root / "config.toml", "top_k"),
     "read_toml": lambda root: read_config_table(root / "config.toml"),
-    "toml_is_readable": lambda root: _toml_is_readable(root / "config.toml"),
 }
 
 

@@ -235,11 +235,6 @@ def cancel_crawl(task_id: str) -> bool:
     return True
 
 
-def list_tasks() -> list[CrawlTask]:
-    """Return all tracked crawl tasks (active and completed)."""
-    return list(_registry.tasks.values())
-
-
 def clear_tasks() -> None:
     """Remove all tasks from the registry (for testing)."""
     _registry.clear()

@@ -1030,7 +1030,7 @@ class TestModelInfoModal:
 
         async with _Probe().run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            md = modal._build_markdown()
+            md = "\n".join(modal._markdown_parts())
             for needle in (
                 "A small chat model.",
                 "**Task:** chat",
@@ -1059,7 +1059,7 @@ class TestModelInfoModal:
             installed=False,
             catalog_model=None,
         )
-        md = ModelInfoModal(row)._build_markdown()
+        md = "\n".join(ModelInfoModal(row)._markdown_parts())
         assert "**Task:** chat" in md
         assert "**Parameters:**" not in md
         assert "**Download size:**" not in md

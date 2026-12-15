@@ -14,7 +14,6 @@ from lilbee.crawler.task import (
     _registry,
     clear_tasks,
     get_task,
-    list_tasks,
     make_progress_updater,
     now_iso,
     run_crawl,
@@ -350,18 +349,11 @@ class TestTaskRegistry:
         assert get_task("nonexistent") is None
 
     @patch("lilbee.crawler.task.run_crawl", new_callable=AsyncMock)
-    async def test_list_tasks(self, mock_run):
-        start_crawl("https://a.com")
-        start_crawl("https://b.com")
-        tasks = list_tasks()
-        assert len(tasks) == 2
-
-    @patch("lilbee.crawler.task.run_crawl", new_callable=AsyncMock)
     async def test_clear_tasks(self, mock_run):
-        start_crawl("https://example.com")
-        assert len(list_tasks()) == 1
+        task_id = start_crawl("https://example.com")
+        assert get_task(task_id) is not None
         clear_tasks()
-        assert len(list_tasks()) == 0
+        assert get_task(task_id) is None
 
     @patch("lilbee.crawler.task.run_crawl", new_callable=AsyncMock)
     async def test_concurrent_tasks(self, mock_run):

@@ -726,24 +726,28 @@ def test_effect_of_names_when_a_profile_setting_takes_effect(key, effect):
     assert profiles.effect_of(key) is effect
 
 
+def _your_changes():
+    return profiles._changes_in(read_layers(cfg.data_root))
+
+
 def test_your_changes_lists_your_profile_settings_against_the_profile(store, monkeypatch):
     monkeypatch.setenv("LILBEE_CHUNK_OVERLAP", "40")
     _apply_chunked(store)
     _prepend_config("chunk_size = 900\ntop_k = 7\nchunk_overlap = 50\nauto_sync = false\n")
-    assert profiles.your_changes() == (
+    assert _your_changes() == (
         profiles.ChangeRow(
             "chunk_size", 900, 384, SettingSource.PROFILE, profiles.ProfileEffect.REINDEX
         ),
         profiles.ChangeRow("top_k", 7, 12, SettingSource.BUILT_IN, profiles.ProfileEffect.NOW),
     )
     profiles.discard()
-    assert profiles.your_changes() == ()
+    assert _your_changes() == ()
 
 
 def test_your_changes_lists_only_the_values_that_differ_from_the_profile(store):
     _apply_chunked(store)
     _prepend_config("chunk_size = 384\ntop_k = 7\n")
-    assert [row.key for row in profiles.your_changes()] == ["top_k"]
+    assert [row.key for row in _your_changes()] == ["top_k"]
     assert [row.key for row in profiles.active(store).changes] == ["top_k"]
 
 
@@ -752,7 +756,7 @@ def test_your_changes_treats_an_int_and_a_float_of_the_same_number_as_equal(stor
     _write(_global_dir(), "mine", "[values]\nmax_distance = 1.0\n")
     profiles.apply(store, "mine")
     _prepend_config("max_distance = 1\n")
-    assert profiles.your_changes() == ()
+    assert _your_changes() == ()
 
 
 @pytest.mark.parametrize(
@@ -775,7 +779,7 @@ def test_your_changes_compares_values_as_the_setting_holds_them(
     _write(_global_dir(), "mine", f"[values]\n{profile_line}\n")
     profiles.apply(store, "mine")
     _prepend_config(f"{your_line}\n")
-    assert bool(profiles.your_changes()) is listed
+    assert bool(_your_changes()) is listed
 
 
 def test_a_value_its_setting_refuses_is_compared_as_written():
@@ -791,7 +795,7 @@ def test_a_value_its_setting_refuses_is_compared_as_written():
 
 def test_your_changes_under_default_compare_with_the_built_in_value():
     _write_config("chunk_size = 900\n")
-    assert profiles.your_changes() == (
+    assert _your_changes() == (
         profiles.ChangeRow(
             "chunk_size", 900, 512, SettingSource.BUILT_IN, profiles.ProfileEffect.REINDEX
         ),
@@ -821,7 +825,7 @@ def test_active_carries_your_changes_under_default_and_an_applied_profile(store)
     ]
     _apply_chunked(store)
     applied = profiles.active(store)
-    assert applied.changes == profiles.your_changes()
+    assert applied.changes == _your_changes()
     assert [(row.key, row.profile_value) for row in applied.changes] == [("chunk_size", 384)]
     profiles.discard()
     assert profiles.active(store).changes == ()

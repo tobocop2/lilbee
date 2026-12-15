@@ -56,6 +56,7 @@ from lilbee.cli.tui.widgets.slash_command_catalog import CATALOG_GROUPS
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
+from lilbee.core.config.resolve import read_layers
 from lilbee.core.profile_files import PROFILES_DIRNAME, ProfileFolder, ProfileStore
 from lilbee.core.system import default_data_dir
 from lilbee.data.store.types import HeldOut, HeldRecord
@@ -853,7 +854,7 @@ async def test_save_as_refuses_a_builtin_name_then_saves_to_this_project() -> No
         assert await _until(pilot, lambda: not screen.query_one("#profile-changes").display)
     saved = cfg.data_root / PROFILES_DIRNAME / "my-filings.toml"
     assert tomllib.loads(saved.read_text(encoding="utf-8"))["values"]["chunk_size"] == 384
-    assert profiles.your_changes() == ()
+    assert profiles._changes_in(read_layers(cfg.data_root)) == ()
     assert set(seen) == {"chunk_size", "layout_detection", "max_chunks_per_file"}
 
 

@@ -97,7 +97,6 @@ class _Backend:
     complete_calls: list[CompletionRequest] = field(default_factory=list)
     embed_calls: list[EmbeddingRequest] = field(default_factory=list)
     rerank_calls: list[RerankRequest] = field(default_factory=list)
-    provider_name: str = "fake"
 
     def available(self) -> bool:
         return True

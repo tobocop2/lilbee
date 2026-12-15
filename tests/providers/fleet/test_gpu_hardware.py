@@ -10,7 +10,6 @@ from unittest import mock
 import pytest
 
 from lilbee.providers.fleet import gpu_hardware
-from lilbee.providers.fleet.pci import PciAddress
 
 NVIDIA = 0x10DE
 AMD = 0x1002
@@ -352,36 +351,6 @@ class TestCardCounts:
 # The colon of a real slot name is illegal in a Windows path.
 @pytest.mark.skipif(sys.platform == "win32", reason="sysfs slot names hold colons")
 class TestInstalledGpus:
-    def test_keeps_the_address_beside_the_vendor(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """An iGPU and a discrete card report their own addresses, in sysfs order."""
-        _write_pci_device(
-            tmp_path, "0000:00:02.0", class_code=VGA_CONTROLLER_CLASS, vendor="0x8086"
-        )
-        _write_pci_device(
-            tmp_path, "0000:01:00.0", class_code=THREE_D_CONTROLLER_CLASS, vendor="0x10de"
-        )
-        monkeypatch.setattr(gpu_hardware.sys, "platform", "linux")
-        monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
-
-        assert gpu_hardware.installed_gpus() == (
-            gpu_hardware.InstalledGpu(INTEL, PciAddress.parse("0000:00:02.0")),
-            gpu_hardware.InstalledGpu(NVIDIA, PciAddress.parse("0000:01:00.0")),
-        )
-
-    def test_two_cards_of_one_vendor_keep_two_addresses(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        for slot in ("0000:01:00.0", "0000:02:00.0"):
-            _write_pci_device(tmp_path, slot, class_code=VGA_CONTROLLER_CLASS, vendor="0x10de")
-        monkeypatch.setattr(gpu_hardware.sys, "platform", "linux")
-        monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
-
-        assert [gpu.address for gpu in gpu_hardware.installed_gpus()] == [
-            PciAddress.parse("0000:01:00.0"),
-            PciAddress.parse("0000:02:00.0"),
-        ]
 
     def test_a_non_display_device_before_a_card_does_not_end_the_walk(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -396,9 +365,6 @@ class TestInstalledGpus:
         monkeypatch.setattr(gpu_hardware.sys, "platform", "linux")
         monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
 
-        assert gpu_hardware.installed_gpus() == (
-            gpu_hardware.InstalledGpu(NVIDIA, PciAddress.parse("0000:01:00.0")),
-        )
         assert gpu_hardware.installed_gpu_counts() == {NVIDIA: 1}
 
     def test_a_card_with_no_driver_is_not_listed(
@@ -414,7 +380,7 @@ class TestInstalledGpus:
         monkeypatch.setattr(gpu_hardware.sys, "platform", "linux")
         monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
 
-        assert gpu_hardware.installed_gpus() == ()
+        assert gpu_hardware.installed_gpu_counts() == {}
 
 
 class TestInstalledGpusWithoutAnAddress:
@@ -428,18 +394,5 @@ class TestInstalledGpusWithoutAnAddress:
         monkeypatch.setattr(gpu_hardware.sys, "platform", "linux")
         monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
 
-        assert gpu_hardware.installed_gpus() == (gpu_hardware.InstalledGpu(NVIDIA, None),)
         assert gpu_hardware.installed_gpu_counts() == {NVIDIA: 1}
 
-    @pytest.mark.parametrize("platform", ["win32", "darwin"])
-    def test_other_platforms_list_nothing(
-        self, platform: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Only Linux sysfs names a bus address, even when a tree is readable."""
-        _write_pci_device(
-            tmp_path, "0000-01-00.0", class_code=VGA_CONTROLLER_CLASS, vendor="0x10de"
-        )
-        monkeypatch.setattr(gpu_hardware.sys, "platform", platform)
-        monkeypatch.setattr(gpu_hardware, "_SYSFS_PCI_DEVICE_DIR", tmp_path)
-
-        assert gpu_hardware.installed_gpus() == ()

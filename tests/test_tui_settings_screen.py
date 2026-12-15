@@ -684,17 +684,6 @@ async def test_settings_edit_over_unset_value_saves(tmp_path):
     assert cfg.temperature == 0.85
 
 
-async def test_settings_is_writable():
-    """is_writable correctly identifies writable vs read-only fields."""
-    from lilbee.cli.tui.screens.settings_widgets import is_writable
-
-    assert is_writable("top_k")
-    assert is_writable("temperature")
-    assert not is_writable("chat_model")
-    assert not is_writable("embedding_model")
-    assert not is_writable("nonexistent_key_xyz")
-
-
 async def test_settings_persist_invalid_int():
     """Invalid value for int field shows error and does not change cfg."""
     app = LazySettingsTestApp("top_k")

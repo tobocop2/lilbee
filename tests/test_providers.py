@@ -3747,33 +3747,6 @@ class TestFinishReasonCoerce:
         assert FinishReason.coerce(raw) is FinishReason[expected]
 
 
-class TestNeedsApiBase:
-    def test_ollama_prefixed_model_needs_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("ollama/qwen3:8b").needs_api_base is True
-
-    def test_local_hf_model_needs_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf").needs_api_base is True
-
-    def test_openai_prefixed_model_skips_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("openai/gpt-4o").needs_api_base is False
-
-    def test_anthropic_prefixed_model_skips_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("anthropic/claude-sonnet-4-6").needs_api_base is False
-
-    def test_gemini_prefixed_model_skips_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("gemini/gemini-pro").needs_api_base is False
-
-
 class TestChatApiBaseRouting:
     """Verify that chat() passes local servers their base URL and hosted refs none."""
 

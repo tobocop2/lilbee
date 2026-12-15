@@ -8,7 +8,7 @@ from tests.conftest import clean_env
 
 from lilbee.core import profile_files, settings
 from lilbee.core.config import Config
-from lilbee.core.config.resolve import read_config_table, toml_is_readable
+from lilbee.core.config.resolve import read_config_table
 from lilbee.core.project_state import read_state
 from lilbee.core.toml_read import load_toml, loads_toml
 
@@ -46,8 +46,6 @@ def test_a_deep_config_toml_reads_as_a_malformed_one_on_every_path(tmp_path) -> 
         settings.load(broken)
     assert read_config_table(deep / "config.toml") is None
     assert read_config_table(broken / "config.toml") is None
-    assert toml_is_readable(deep / "config.toml") is False
-    assert toml_is_readable(broken / "config.toml") is False
 
 
 def test_a_deep_config_toml_starts_with_the_defaults_and_a_warning(

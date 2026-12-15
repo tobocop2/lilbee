@@ -602,16 +602,6 @@ class EngineAssignment:
 
     choices: Mapping[WorkerRole, EngineChoice]
 
-    @classmethod
-    def for_test(cls, engines: Mapping[str, str]) -> EngineAssignment:
-        """An assignment with no notices, from role and engine names."""
-        return cls(
-            {
-                WorkerRole(role): EngineChoice(EngineName(name), None, None)
-                for role, name in engines.items()
-            }
-        )
-
     def for_role(self, role: WorkerRole) -> RoleEngine:
         """The engine for *role*; raises ``NoEngineError`` when none loads its model."""
         choice = self.choices[role]

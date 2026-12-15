@@ -151,7 +151,7 @@ flowchart LR
   planner charges whichever matches the host. For a multi-GPU tensor-split it passes
   `--tensor-split`, so gguf-parser returns the **per-device** breakdown; placement
   then charges each card its own share and gates on each card's headroom, with the
-  busiest card (`peak_footprint`) as the binding constraint, because a split OOMs on
+  busiest card as the binding constraint, because a split OOMs on
   whichever GPU is fullest, not on the summed total. The estimate also carries the
   same `--batch-size`/`--ubatch-size` the launch will use (pooled embed/rerank raise
   them to the full context), so the compute-buffer estimate matches what the server

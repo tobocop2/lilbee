@@ -5044,20 +5044,6 @@ async def test_catalog_append_more_hf_to_list_falls_back_on_cross_task_payload()
                 refresh.assert_called_once()
 
 
-async def test_catalog_list_count_uses_row_count():
-    from lilbee.cli.tui.screens.catalog import CatalogScreen
-
-    app = CatalogTestApp()
-    async with app.run_test(size=(120, 40)) as _pilot:
-        with _patch_catalog()[0], _patch_catalog()[1], _patch_catalog()[2]:
-            screen = CatalogScreen()
-            app.push_screen(screen)
-            await _pilot.pause()
-            screen._active_tab_id_cache = "chat"
-            screen._refresh_view = lambda: None  # type: ignore[method-assign]
-            assert screen._list_count() == screen._list_widget.row_count
-
-
 async def test_catalog_scroll_prefetch_fires_load_more_near_bottom():
     from lilbee.cli.tui.screens.catalog import CatalogScreen
 

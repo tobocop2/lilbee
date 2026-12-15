@@ -24,6 +24,7 @@ from lilbee.providers.fleet.engines.base import EngineName, LaunchRequest
 from lilbee.providers.fleet.engines.choice import (
     ADAPTERS,
     EngineAssignment,
+    EngineChoice,
     NoEngineError,
     choose_engine,
     installed_engines,
@@ -84,7 +85,12 @@ def test_launch_through_the_collector_equals_the_adapter_launch() -> None:
 
 
 def test_two_roles_hold_two_engines() -> None:
-    assignment = EngineAssignment.for_test({"chat": "llama.cpp", "embed": "mlx"})
+    assignment = EngineAssignment(
+        {
+            WorkerRole.CHAT: EngineChoice(EngineName.LLAMA, None, None),
+            WorkerRole.EMBED: EngineChoice(EngineName.MLX, None, None),
+        }
+    )
     assert assignment.for_role(WorkerRole.CHAT).name is EngineName.LLAMA
     assert assignment.for_role(WorkerRole.EMBED).name is EngineName.MLX
 

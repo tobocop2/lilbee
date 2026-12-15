@@ -269,7 +269,6 @@ class ModelVariant:
     param_count: str
     quant: str
     size_mb: int
-    mmproj_filename: str = ""
     compat: ModelCompat = ModelCompat.UNKNOWN
     safety_stripped: bool = False
 

@@ -19,7 +19,6 @@ from lilbee.providers.model_ref import ProviderModelRef
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import RerankWire
 
-_PROVIDER_NAME = "remote"
 _BAD_REQUEST_CLASS = "BadRequestError"
 
 # User-facing message per recognised error kind. Each names the problem against

@@ -279,14 +279,3 @@ async def test_update_shows_state_classes_for_every_status() -> None:
             assert row.has_class(cls), f"row missing {cls} after update with status {status}"
 
 
-@pytest.mark.asyncio
-async def test_flash_completed_adds_class() -> None:
-    app = _Host()
-    async with app.run_test() as pilot:
-        host = app.query_one("#host", VerticalScroll)
-        row = TaskRow("t1")
-        await host.mount(row)
-        for _ in range(3):
-            await pilot.pause()
-        row.flash_completed()
-        assert row.has_class("-just-completed")
