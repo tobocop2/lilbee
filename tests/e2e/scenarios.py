@@ -45,7 +45,9 @@ SCENARIO_KEYS = frozenset(
         "recipe",
     }
 )
-CLI_STEP_KEYS = frozenset({"kind", "argv", "stdin", "json", "timeout", "expect", "watch"})
+CLI_STEP_KEYS = frozenset(
+    {"kind", "argv", "stdin", "stdin_until", "json", "timeout", "expect", "watch"}
+)
 WATCH_KEYS = frozenset({"argv", "contains"})
 TUI_STEP_KEYS = frozenset({"kind", "argv", "keys", "wait_for", "timeout", "size", "expect"})
 SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout", "args", "expect"})
@@ -139,6 +141,8 @@ class Step:
     argv: tuple[str, ...] = ()
     # Text that a CLI step writes to the standard input of the command, then closes it.
     stdin: str = ""
+    # Keep stdin open after the text, until stdout shows this text; empty closes stdin at once.
+    stdin_until: str = ""
     json: bool = False
     rc: int = 0
     stdout_contains: tuple[str, ...] = ()
@@ -305,6 +309,8 @@ def _cli_step(raw: dict[str, Any], where: str) -> Step:
     watch = _watch(raw.get("watch"), where)
     if watch and raw.get("stdin"):
         raise ScenarioError(f"{where}: a watched step takes no stdin")
+    if raw.get("stdin_until") and not raw.get("stdin"):
+        raise ScenarioError(f"{where}: stdin_until needs stdin")
     return Step(
         kind=StepKind.CLI,
         argv=argv,
@@ -317,6 +323,7 @@ def _cli_step(raw: dict[str, Any], where: str) -> Step:
         json_checks=tuple(_json_check(c, f"{where}.expect.json") for c in expect.get("json", [])),
         role_checks=tuple(_role_check(r, f"{where}.expect.roles") for r in expect.get("roles", [])),
         stdin=str(raw.get("stdin", "")),
+        stdin_until=str(raw.get("stdin_until", "")),
         timeout=float(raw.get("timeout", CLI_TIMEOUT)),
         watch=watch,
     )

@@ -7,6 +7,7 @@ id = "cli-options:data-dir"
 title = "Every command reads the folder that --data-dir names, not the folder of the run"
 frame = 2
 covers = [
+  "cli-opt:acp:--data-dir",
   "cli-opt:add:--data-dir",
   "cli-opt:agent-config claude:--data-dir",
   "cli-opt:agent-config hermes:--data-dir",
@@ -489,6 +490,14 @@ expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["serverInfo"]
 
 [[scenario.steps]]
 kind = "cli"
+argv = ["acp", "--data-dir", "alt"]
+stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": 1}}\n"
+stdin_until = "agentInfo"
+timeout = 120
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["agentInfo", "lilbee"] }
+
+[[scenario.steps]]
+kind = "cli"
 argv = ["profile", "list", "--data-dir", "alt"]
 expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["Default", "builtin"] }
 
@@ -600,6 +609,7 @@ title = "Every command reads the global folder when --global is given"
 frame = 2
 host = "linux-cpu"
 covers = [
+  "cli-opt:acp:--global",
   "cli-opt:add:--global",
   "cli-opt:agent-config claude:--global",
   "cli-opt:agent-config hermes:--global",
@@ -1076,6 +1086,14 @@ argv = ["mcp", "--global"]
 stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2024-11-05\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"e2e\", \"version\": \"0\"}}}\n"
 timeout = 120
 expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["serverInfo"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["acp", "--global"]
+stdin = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": 1}}\n"
+stdin_until = "agentInfo"
+timeout = 120
+expect = { stderr_contains = ["ocr = 'bogus'"], stdout_contains = ["agentInfo", "lilbee"] }
 
 [[scenario.steps]]
 kind = "cli"

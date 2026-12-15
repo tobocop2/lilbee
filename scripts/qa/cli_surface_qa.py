@@ -32,6 +32,7 @@ def _traceback(cp: subprocess.CompletedProcess[str]) -> bool:
 # Every top-level command (from the `lilbee --help` Commands panel). --help must
 # register cleanly -- a failure here means a command's module fails to import.
 COMMANDS = [
+    "acp",
     "add",
     "agent-config",
     "ask",

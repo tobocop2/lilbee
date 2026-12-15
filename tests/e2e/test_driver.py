@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -168,6 +169,45 @@ def test_cli_writes_the_stdin_text_and_then_closes_it(tmp_path: Path) -> None:
     assert cli.run(("-c", script)).stdout.strip() == ""
 
 
+HELD_ANSWER = (
+    "import sys, threading, time\n"
+    "sys.stdin.readline()\n"
+    "ends = threading.Thread(target=sys.stdin.read, daemon=True)\n"
+    "ends.start()\n"
+    "time.sleep(0.8)\n"
+    "print('answer' if ends.is_alive() else 'stdin closed early', flush=True)\n"
+    "ends.join()\n"
+    "print('end of stdin')\n"
+)
+
+
+def test_cli_holds_stdin_open_until_the_output_shows_the_text(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    result = cli.run(("-c", HELD_ANSWER), stdin="ask\n", stdin_until="answer")
+    assert (result.rc, result.stdout.split()) == (0, ["answer", "end", "of", "stdin"])
+
+
+def test_cli_stdin_until_runs_past_a_command_that_exits_without_the_text(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    result = cli.run(
+        ("-c", "print('bye'); import sys; sys.exit(4)"), stdin="x", stdin_until="never"
+    )
+    assert (result.rc, result.stdout.strip()) == (4, "bye")
+
+
+def test_cli_stdin_until_fails_on_the_timeout_when_the_text_never_comes(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    with pytest.raises(subprocess.TimeoutExpired):
+        cli.run(("-c", "import sys; sys.stdin.read()"), stdin="x", stdin_until="never", timeout=1)
+
+
+def test_cli_stdin_until_fails_on_the_timeout_when_the_command_does_not_end(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    script = "import time; print('answer', flush=True); time.sleep(30)"
+    with pytest.raises(subprocess.TimeoutExpired):
+        cli.run(("-c", script), stdin="x", stdin_until="answer", timeout=2)
+
+
 def test_cli_leaves_unparsable_output_unparsed(tmp_path: Path) -> None:
     cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
     result = cli.run(("-c", "import sys; print('plain'); sys.exit(3)"), json_output=True)
@@ -212,6 +252,19 @@ def test_a_watched_step_writes_the_poll_as_evidence(tmp_path: Path) -> None:
     step = Step(kind=StepKind.CLI, argv=("-c", "import time; time.sleep(0.5)"), watch=watch)
     run_scenario(_scenario(step), install, tmp_path)
     assert (tmp_path / "unit_driver" / "1.watch").read_text(encoding="utf-8").strip() == "seen lamp"
+
+
+def test_a_step_with_stdin_until_runs_the_scenario_with_stdin_held_open(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    step = Step(
+        kind=StepKind.CLI,
+        argv=("-c", HELD_ANSWER),
+        stdin="ask\n",
+        stdin_until="answer",
+        stdout_contains=("answer",),
+        stdout_not_contains=("closed early",),
+    )
+    run_scenario(_scenario(step), install, tmp_path)
 
 
 def _on(monkeypatch: pytest.MonkeyPatch, host_os: str, arch: str) -> None:

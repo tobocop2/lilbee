@@ -45,6 +45,7 @@ dependencies = [
     "textual>=8.2.8",
     # Floor is 2.2.0: it bounds StreamableHTTP sessions (CVE-2026-59951); 1.x lacks mcp.server.mcpserver.
     "mcp>=2.2.0,<3",
+    "agent-client-protocol>=1.1,<2",
     "pillow>=13.0.0",
     # 2.24 caches routing on the router class, so each finished app stays alive
     # (litestar-org/litestar#4876); 2.25.0 keeps the cache per router.
@@ -218,6 +219,8 @@ ignore_packages = [
     "nvidia-cublas-cu12",
     "nvidia-cuda-nvrtc-cu12",
     "nvidia-cuda-runtime-cu12",
+    # Apache-2.0 by the LICENSE in its wheel and repository; the PyPI metadata has no licence field.
+    "agent-client-protocol",
 ]
 
 [tool.pytest.ini_options]

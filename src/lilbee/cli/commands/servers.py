@@ -1,4 +1,4 @@
-"""Serve (HTTP API) and mcp (stdio) server-boot commands."""
+"""Serve (HTTP API), mcp and acp (stdio) server-boot commands."""
 
 from __future__ import annotations
 
@@ -50,6 +50,8 @@ from lilbee.runtime.lock import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import uvicorn
     from filelock import FileLock
 
@@ -65,6 +67,10 @@ LOCK_REFUSAL_EXIT_CODE = 3
 Distinct from a generic failure so a supervisor can tell "another server owns
 this" apart from a crash without parsing output.
 """
+
+ACP_JSON_REFUSAL = "lilbee: --json does not apply to acp. The protocol stream is JSON-RPC."
+ACP_JSON_REFUSAL_EXIT_CODE = 2
+"""The usage-error exit code for a flag that acp refuses."""
 
 _STARTUP_FAILED_EXIT_STATUS = 1
 """Exit code for a server whose startup failed, such as a failed services build."""
@@ -302,6 +308,26 @@ def mcp_cmd(
     _report_upgrade_as_log_lines()
     from lilbee.mcp_server import main
 
+    _run_stdio_protocol("MCP server", main)
+
+
+def acp_cmd(
+    data_dir: Path | None = data_dir_option,
+    use_global: bool = global_option,
+) -> None:
+    """Run lilbee as an Agent Client Protocol agent (stdio transport) for editors."""
+    if cfg.json_mode:
+        typer.echo(ACP_JSON_REFUSAL, err=True)
+        raise typer.Exit(ACP_JSON_REFUSAL_EXIT_CODE)
+    apply_overrides(data_dir=data_dir, use_global=use_global)
+    _report_upgrade_as_log_lines()
+    from lilbee.acp_server import main
+
+    _run_stdio_protocol("Agent Client Protocol agent", main)
+
+
+def _run_stdio_protocol(label: str, main: Callable[[], None]) -> None:
+    """Run a stdio protocol server to its end, then tear the services down."""
     # Set before the loop starts, so Ctrl-C has this handler while no loop runs. The
     # serving loop takes the routed signals as callbacks and gives these handlers back
     # when it ends, so a late signal still reaches the stop.
@@ -314,9 +340,9 @@ def mcp_cmd(
     except Exception as exc:
         # A failed build logged its own error. Any other failure keeps its traceback in the
         # debug log. Stderr gets one plain line, and stdout stays the protocol's.
-        logging.getLogger(__name__).debug("The MCP server failed.", exc_info=True)
+        logging.getLogger(__name__).debug("The %s failed.", label, exc_info=True)
         failure = redact_output(str(exc)) or type(exc).__name__
-        typer.echo(f"lilbee: the MCP server failed: {failure}", err=True)
+        typer.echo(f"lilbee: the {label} failed: {failure}", err=True)
         raise typer.Exit(1) from exc
     # The teardown runs here, not at atexit, so a signal that lands during it sets the status.
     reset_services_on_exit()
