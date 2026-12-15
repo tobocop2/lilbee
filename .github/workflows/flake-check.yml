@@ -13,6 +13,7 @@ on:
       - sources-compat-cuda.json
       - .github/workflows/flake-check.yml
   pull_request:
+    branches: [main]
     paths:
       - flake.nix
       - flake.lock
