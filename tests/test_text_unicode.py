@@ -28,6 +28,10 @@ HINDI_PLACE = "नई दिल्ली"
 HINDI_KI = "कि"
 HINDI_KU = "कु"
 GREEK_PLACE = "Ελλάδα"
+THAI_WORD = "สวัสดี"
+COMBINING_ACUTE = "́"
+HEART_EMOJI = "❤️"
+AIRPLANE_EMOJI = "✈️"
 GERMAN_PLACE = "München"
 GERMAN_PLACE_SLUG = "münchen"
 GERMAN_NAME = "Müller"
@@ -100,6 +104,28 @@ class TestSlugsInAnyScript:
 
     def test_a_label_of_only_punctuation_still_has_no_slug(self) -> None:
         assert make_slug("?! ...") == ""
+
+    def test_a_bare_variation_selector_has_no_slug(self) -> None:
+        assert make_slug(HEART_EMOJI) == ""
+
+    def test_a_mark_whose_base_was_dropped_is_dropped_with_it(self) -> None:
+        assert make_slug(f"{AIRPLANE_EMOJI} Trip notes") == "trip-notes"
+
+    def test_a_leading_bare_mark_is_dropped(self) -> None:
+        assert make_slug(f"{COMBINING_ACUTE}abc") == "abc"
+
+    def test_a_mark_after_a_hyphen_is_dropped(self) -> None:
+        assert make_slug(f"a -{COMBINING_ACUTE}b") == "a--b"
+
+    def test_a_decomposed_accent_is_kept_with_its_letter(self) -> None:
+        assert make_slug(f"cafe{COMBINING_ACUTE}") == unicodedata.normalize("NFC", "café")
+
+    def test_stacked_marks_after_a_letter_are_all_kept(self) -> None:
+        stacked = unicodedata.normalize("NFC", f"a{COMBINING_ACUTE * 2}")
+        assert make_slug(stacked) == stacked
+
+    def test_a_thai_word_keeps_its_vowel_and_tone_signs(self) -> None:
+        assert make_slug(THAI_WORD) == THAI_WORD
 
 
 class TestLabelLengthByScript:

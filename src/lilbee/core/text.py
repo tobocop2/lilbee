@@ -73,12 +73,11 @@ def make_slug(label: str) -> str:
 
     Normalizes to NFC, lowercases, maps whitespace to single hyphens and
     slashes to double hyphens (path encoding), keeps letters and digits of any
-    script plus their combining marks and hyphens, trims leading and trailing
+    script plus the combining marks that follow them, and hyphens, trims leading and trailing
     hyphens, and cuts the result to ``SLUG_MAX_BYTES`` of UTF-8 on a character
     boundary. Diacritics and vowel signs stay, so ``Müller`` and ``Mller`` are
-    two slugs. Returns ``""`` when no sluggable
-    characters remain; callers must treat an empty slug as "skip this
-    entity" so the generator never writes a file called ``.md``.
+    two slugs. Returns ``""`` when no sluggable characters remain; callers must
+    treat an empty slug as "skip this entity" so the generator never writes a file called ``.md``.
 
     Internal hyphen runs from the ``/`` path encoding are preserved;
     only leading and trailing hyphens (e.g. ``--body`` from a stripped
@@ -88,18 +87,24 @@ def make_slug(label: str) -> str:
     # a double space would produce it and collide two entities onto one page.
     slug = collapse_whitespace(unicodedata.normalize("NFC", label).lower())
     slug = slug.replace("/", "--").replace(" ", "-")
-    slug = "".join(ch for ch in slug if _is_slug_character(ch))
+    slug = _keep_slug_characters(slug)
     capped = slug.encode("utf-8")[:SLUG_MAX_BYTES].decode("utf-8", errors="ignore")
     return capped.strip("-")
 
 
-def _is_slug_character(char: str) -> bool:
-    """Whether *char* may appear in a slug: a letter, digit, combining mark or hyphen."""
-    return (
-        char.isalnum()
-        or char == "-"
-        or unicodedata.category(char).startswith(_COMBINING_MARK_CATEGORY_PREFIX)
-    )
+def _keep_slug_characters(text: str) -> str:
+    """Keep letters, digits, hyphens and the combining marks that follow a kept letter or digit."""
+    kept: list[str] = []
+    for char in text:
+        follows_base = bool(kept) and kept[-1] != "-" and _is_combining_mark(char)
+        if char.isalnum() or char == "-" or follows_base:
+            kept.append(char)
+    return "".join(kept)
+
+
+def _is_combining_mark(char: str) -> bool:
+    """Whether *char* is a Unicode mark (category M)."""
+    return unicodedata.category(char).startswith(_COMBINING_MARK_CATEGORY_PREFIX)
 
 
 def _min_label_length(text: str) -> int:
