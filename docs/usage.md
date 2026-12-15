@@ -1552,7 +1552,7 @@ faster and dodges the Vulkan-loader crash that affects NVIDIA-on-Windows
 setups. Same `lilbee` command, links straight against your NVIDIA driver:
 
 ```bash
-brew install tobocop2/lilbee/lilbee-cuda
+brew install tobocop2/tap/lilbee-cuda
 paru -S lilbee-cuda
 nix run github:tobocop2/lilbee#lilbee-cuda
 pip install --pre lilbee   # devs; downloads the CUDA engine pack
@@ -1572,7 +1572,7 @@ bundled, so it needs NVIDIA driver 550+ on Linux and 551.61+ on Windows. It
 conflicts with `lilbee` and provides it, like the other variants:
 
 ```bash
-brew install tobocop2/lilbee/lilbee-compat-cuda
+brew install tobocop2/tap/lilbee-compat-cuda
 paru -S lilbee-compat-cuda
 nix run github:tobocop2/lilbee#lilbee-compat-cuda
 scoop install lilbee-compat-cuda
