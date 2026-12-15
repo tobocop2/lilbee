@@ -12,6 +12,7 @@ from lilbee.retrieval.query.intent import (
     NO_RECORD_TYPES,
     AggregateQuery,
     IntentKind,
+    _tokens,
     contains_reference,
     document_references,
     intent_prompt,
@@ -406,6 +407,93 @@ class TestContainsReference:
     )
     def test_matches_whole_token_runs(self, ref, filename, expected):
         assert contains_reference(ref, filename) is expected
+
+
+ZWNJ = "‌"
+ZWJ = "‍"
+PERSIAN_WORD = f"می{ZWNJ}خواهم"
+DEVANAGARI_CONJUNCT = f"क्{ZWJ}षत्रिय"
+
+
+class TestJoinedWords:
+    def test_tokens_keep_a_joiner_between_two_letters(self):
+        assert _tokens(PERSIAN_WORD) == [PERSIAN_WORD]
+
+    def test_tokens_keep_both_joiners_in_one_text(self):
+        assert _tokens(f"a{ZWNJ}b{ZWJ}c") == [f"a{ZWNJ}b{ZWJ}c"]
+
+    def test_tokens_keep_a_joiner_between_two_marks(self):
+        assert _tokens(f"क्{ZWJ}ष") == [f"क्{ZWJ}ष"]
+        assert _tokens(f"के{ZWJ}ं") == [f"के{ZWJ}ं"]
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            pytest.param(f"{ZWNJ}abc", ["abc"], id="leading"),
+            pytest.param(f"abc{ZWJ}", ["abc"], id="trailing"),
+            pytest.param(f"abc {ZWNJ} def", ["abc", "def"], id="alone"),
+            pytest.param(f"a{ZWNJ}{ZWNJ}b", ["a", "b"], id="doubled"),
+            pytest.param(f"7{ZWNJ}b", ["7", "b"], id="beside-digit"),
+            pytest.param(f"b{ZWNJ}7", ["b", "7"], id="before-digit"),
+        ],
+    )
+    def test_tokens_drop_edge_and_lone_joiners(self, text, expected):
+        assert _tokens(text) == expected
+
+    @pytest.mark.parametrize("separator", ["​", "­", "﻿", "‎"])
+    def test_tokens_split_at_other_format_characters(self, separator):
+        assert _tokens(f"ab{separator}cd") == ["ab", "cd"]
+
+    def test_matches_reference_takes_a_whole_joined_word(self):
+        assert matches_reference(PERSIAN_WORD, f"{PERSIAN_WORD}.txt")
+        assert matches_reference(DEVANAGARI_CONJUNCT, f"{DEVANAGARI_CONJUNCT}.txt")
+
+    @pytest.mark.parametrize("half", ["می", "خواهم"])
+    def test_matches_reference_refuses_half_a_joined_word(self, half):
+        assert not matches_reference(half, f"{PERSIAN_WORD}.txt")
+
+    @pytest.mark.parametrize("half", ["می", "خواهم"])
+    def test_contains_reference_refuses_half_a_joined_word(self, half):
+        assert not contains_reference(half, f"{PERSIAN_WORD}.txt")
+
+    @pytest.mark.parametrize("half", ["می", "خواهم"])
+    def test_title_matchers_refuse_half_a_joined_word(self, half):
+        assert not matches_title(half, f"{PERSIAN_WORD}.txt")
+        assert not matches_stored_title(half, PERSIAN_WORD)
+
+    def test_document_references_keeps_a_joined_filename(self):
+        assert document_references(f"درباره {PERSIAN_WORD}.pdf بگو") == [f"{PERSIAN_WORD}.pdf"]
+
+    def test_document_references_keeps_a_devanagari_filename(self):
+        assert document_references(f"summarize {DEVANAGARI_CONJUNCT}.pdf") == [
+            f"{DEVANAGARI_CONJUNCT}.pdf"
+        ]
+
+    @pytest.mark.parametrize(
+        ("question", "expected"),
+        [
+            pytest.param(f"summarize report.pdf{ZWNJ} please", ["report.pdf"], id="file-trailing"),
+            pytest.param(f"درباره کتاب.pdf{ZWNJ} بگو", ["کتاب.pdf"], id="persian-file-trailing"),
+        ],
+    )
+    def test_document_references_ignore_an_edge_joiner(self, question, expected):
+        assert document_references(question) == expected
+
+    @pytest.mark.parametrize(
+        ("question", "expected"),
+        [
+            pytest.param("open .notes.md now", [".notes.md"], id="leading-dot"),
+            pytest.param("open -draft.md now", ["-draft.md"], id="leading-hyphen"),
+            pytest.param("see docs/guide/intro.md", ["docs/guide/intro.md"], id="slash"),
+            pytest.param("open a.md now", ["a.md"], id="one-letter-stem"),
+            pytest.param("open README.MD now", ["README.MD"], id="upper-case"),
+            pytest.param("open _draft.md now", ["_draft.md"], id="leading-underscore"),
+            pytest.param("open x.pdfs now", [], id="extension-prefix"),
+            pytest.param("open x.pdf_y now", [], id="extension-then-underscore"),
+        ],
+    )
+    def test_document_references_bare_filename_shapes(self, question, expected):
+        assert document_references(question) == expected
 
 
 class TestCountTermMentions:

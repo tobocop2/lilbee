@@ -22,11 +22,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 from lilbee.core.llm_json import first_json_object
+from lilbee.core.token_pattern import TOKEN_RE, compile_token_pattern, no_token_after, token_unit
 from lilbee.runtime.temporal import DateRange, parse_llm_date_range
 
 
@@ -61,9 +61,11 @@ class AggregateQuery:
 # No spaces: a name containing them arrives quoted and the quote pattern
 # catches it; allowing spaces here would swallow leading sentence words.
 # Language-neutral: filenames look the same in every language.
-_FILENAME_RE = re.compile(
-    r"[\w.-][\w./-]*\.(?:pdf|md|txt|docx?|rst|html?|epub|csv|py|rs|js|ts|java|go)\b",
-    re.IGNORECASE,
+_FILENAME_RE = compile_token_pattern(
+    token_unit(r"_.\-")
+    + token_unit(r"_./\-")
+    + r"*\.(?:pdf|md|txt|docx?|rst|html?|epub|csv|py|rs|js|ts|java|go)"
+    + no_token_after("_")
 )
 
 # Quoted names: 'harbor survey 2002' / "harbor survey 2002". A quote only
@@ -106,15 +108,6 @@ def _fold(text: str) -> str:
     return unicodedata.normalize("NFC", text.lower())
 
 
-def _is_token_char(char: str) -> bool:
-    """Whether *char* belongs inside a token: letter, digit or combining mark.
-
-    The underscore is not alphanumeric, so it still separates tokens. Marks
-    stay in so vowel signs (Devanagari, Thai) do not cut a word apart.
-    """
-    return char.isalnum() or unicodedata.category(char).startswith("M")
-
-
 def matches_reference(ref: str, filename: str) -> bool:
     """Whether *filename* names the document *ref* refers to, token-exactly.
 
@@ -148,8 +141,9 @@ def _same_number(token: str, ref_token: str) -> bool:
 
 
 def _tokens(text: str) -> list[str]:
-    """Folded tokens of *text*: runs of letters, digits and combining marks."""
-    return ["".join(run) for keep, run in groupby(_fold(text), _is_token_char) if keep]
+    """Folded tokens of *text*: runs of letters, digits, marks and joined joiners."""
+    tokens: list[str] = TOKEN_RE.findall(_fold(text))
+    return tokens
 
 
 def contains_reference(ref: str, filename: str) -> bool:

@@ -3565,6 +3565,27 @@ class TestKnownItemRoute:
         mock_svc.store.search.assert_not_called()
         mock_svc.embedder.embed_query.assert_not_called()
 
+    def test_known_item_route_resolves_a_joined_bare_filename(self, mock_svc):
+        filename = "می‌خواهم.pdf"
+        mock_svc.store.get_sources.return_value = [self._source(filename)]
+        mock_svc.store.get_chunks_by_source.return_value = [
+            _make_result(source=filename, chunk="first", chunk_index=0)
+        ]
+        results = get_services().searcher.search(f"درباره {filename} بگو")
+        assert [r.source for r in results] == [filename]
+        mock_svc.store.search.assert_not_called()
+
+    def test_known_item_route_refuses_half_a_joined_word(self, mock_svc):
+        filename = "می‌خواهم.txt"
+        mock_svc.store.get_sources.return_value = [self._source(filename)]
+        mock_svc.store.search.return_value = [_make_result()]
+        cfg.query_expansion_count = 0
+        try:
+            get_services().searcher.search('درباره "می" بگو')
+        finally:
+            cfg.query_expansion_count = 3
+        mock_svc.store.get_chunks_by_source.assert_not_called()
+
     def test_bare_search_route_caps_at_return_budget(self, mock_svc):
         """A huge named document fills top_k with its head, past the per-source cap."""
         cfg.diversity_max_per_source = 1

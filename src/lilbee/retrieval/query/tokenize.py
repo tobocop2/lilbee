@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import math
-import re
+
+from lilbee.core.token_pattern import TOKEN_WITH_UNDERSCORE_RE
 
 _MIN_TOKEN_LEN = 1
-_TOKEN_SPLIT_RE = re.compile(r"\W+")
 
 # A single-character match counts at most this much: enough to prefer the
 # chunk naming the subject (C, R, W-2), too little for a stray contraction
@@ -15,8 +15,9 @@ _SINGLE_CHAR_MAX_WEIGHT = 1.0
 
 
 def _tokenize(text: str) -> list[str]:
-    """Lowercase alphanumeric tokens, split on any non-alnum run."""
-    return [word for word in _TOKEN_SPLIT_RE.split(text.lower()) if len(word) >= _MIN_TOKEN_LEN]
+    """Lowercase tokens of letters, digits, marks, underscores and joined joiners."""
+    tokens: list[str] = TOKEN_WITH_UNDERSCORE_RE.findall(text.lower())
+    return [word for word in tokens if len(word) >= _MIN_TOKEN_LEN]
 
 
 def _idf_weights(
