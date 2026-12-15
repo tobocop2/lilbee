@@ -344,6 +344,7 @@ def _pack_tree(
     folder = tmp_path / "archive" / "python"
     (folder / "licenses").mkdir(parents=True)
     (folder / "licenses" / "LICENSE.bzip2.txt").write_text("bzip2 licence", encoding="utf-8")
+    (folder / "licenses" / "LICENSE.cpython.txt").write_text("cpython licence", encoding="utf-8")
     extension = {
         "licenses": ["bzip2-1.0.6"],
         "license_paths": ["licenses/LICENSE.bzip2.txt"],
@@ -354,6 +355,7 @@ def _pack_tree(
             {
                 "python_version": version,
                 "target_triple": "aarch64-apple-darwin",
+                "license_path": "licenses/LICENSE.cpython.txt",
                 "build_info": {"extensions": {"_bz2": [extension]}},
             }
         ),
@@ -427,6 +429,7 @@ def test_the_wheel_carries_the_licences_and_terms_of_the_interpreter_libraries(
     dist = _dist(tmp_path)
     licences = dist / "licenses" / "THIRD-PARTY" / "mlx" / "python"
     assert (licences / "LICENSE.bzip2.txt").read_text(encoding="utf-8") == "bzip2 licence"
+    assert (licences / "LICENSE.cpython.txt").read_text(encoding="utf-8") == "cpython licence"
     metadata = (dist / "METADATA").read_text(encoding="utf-8")
     assert "License-Expression: MIT AND MPL-2.0 AND PSF-2.0 AND bzip2-1.0.6\n" in metadata
     assert "License-File: THIRD-PARTY/mlx/python/LICENSE.bzip2.txt\n" in metadata

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import pathlib
 import subprocess
@@ -401,19 +402,31 @@ def test_the_executable_supplies_a_file_that_exists_for_each_named_package() -> 
 
 
 _TARGET = "aarch64-apple-darwin"
+_PSF_TEXT = "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2"
 _BZIP2 = "This program, bzip2, is licensed under a BSD-style licence."
 _TCL = "This software is copyrighted by the Regents of the University of California."
 _ZLIB = "zlib licence: altered source versions must be plainly marked."
 
 
 def _extension(
-    terms: list[str], paths: list[str], link: str | None = "path_static"
+    terms: list[str],
+    paths: list[str],
+    link: str | None = "path_static",
+    public_domain: bool = False,
 ) -> list[dict[str, object]]:
     if link == "system":
         links = [{"name": "lib", "system": True}]
     else:
         links = [{"name": "lib", link: "build/lib/lib.a"}] if link else []
-    return [{"variant": "default", "licenses": terms, "license_paths": paths, "links": links}]
+    return [
+        {
+            "variant": "default",
+            "licenses": terms,
+            "license_paths": paths,
+            "license_public_domain": public_domain,
+            "links": links,
+        }
+    ]
 
 
 def _interpreter(
@@ -423,15 +436,19 @@ def _interpreter(
     *,
     version: str = "3.12.16",
     target: str = _TARGET,
+    cpython: bool = True,
 ) -> tuple[pathlib.Path, pathlib.Path]:
     """The metadata folder of a full archive and an interpreter tree of the same version."""
     meta = tmp / "pbs" / "python"
     (meta / "licenses").mkdir(parents=True)
     for name, text in texts.items():
         (meta / "licenses" / name).write_text(text, encoding="utf-8")
+    if cpython:
+        (meta / "licenses" / "LICENSE.cpython.txt").write_text(_PSF_TEXT, encoding="utf-8")
     info = {
         "python_version": version,
         "target_triple": target,
+        "license_path": "licenses/LICENSE.cpython.txt",
         "build_info": {"extensions": extensions},
     }
     (meta / "PYTHON.json").write_text(json.dumps(info), encoding="utf-8")
@@ -491,6 +508,7 @@ def test_copies_the_libraries_of_the_interpreter_and_adds_their_terms(
     out = tmp_path / "out"
     assert sorted(p.name for p in out.iterdir()) == [
         "LICENSE.bzip2.txt",
+        "LICENSE.cpython.txt",
         "LICENSE.tcl.txt",
         "LICENSE.zlib.txt",
     ]
@@ -559,6 +577,52 @@ def test_refuses_a_licence_text_that_is_missing_empty_or_gnu(
     assert (tmp_path / "terms").read_text(encoding="utf-8") == "MIT\nPSF-2.0\n"
 
 
+def test_a_public_domain_library_ships_its_text_and_adds_no_term(tmp_path: pathlib.Path) -> None:
+    meta, tree = _interpreter(
+        tmp_path,
+        {"_sqlite3": _extension([], ["licenses/LICENSE.sqlite.txt"], public_domain=True)},
+        {"LICENSE.sqlite.txt": "The author disclaims copyright to this source code.\n"},
+    )
+    done = _run_interpreter(meta, tree, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "terms").read_text(encoding="utf-8").split() == ["MIT", "PSF-2.0"]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == [
+        "LICENSE.cpython.txt",
+        "LICENSE.sqlite.txt",
+    ]
+
+
+def test_a_licence_text_with_a_byte_outside_utf8_is_read_and_shipped(
+    tmp_path: pathlib.Path,
+) -> None:
+    meta, tree = _interpreter(
+        tmp_path,
+        {"_bz2": _extension(["bzip2-1.0.6"], ["licenses/LICENSE.bzip2.txt"])},
+        {"LICENSE.bzip2.txt": _BZIP2},
+    )
+    (meta / "licenses" / "LICENSE.bzip2.txt").write_bytes(b"Copyright \xa9 the authors\n")
+    done = _run_interpreter(meta, tree, tmp_path)
+    assert done.returncode == 0, done.stderr
+    shipped = tmp_path / "out" / "LICENSE.bzip2.txt"
+    assert shipped.read_bytes() == b"Copyright \xa9 the authors\n"
+
+
+def test_refuses_an_interpreter_whose_licence_text_is_missing(tmp_path: pathlib.Path) -> None:
+    meta, tree = _interpreter(
+        tmp_path,
+        {"_bz2": _extension(["bzip2-1.0.6"], ["licenses/LICENSE.bzip2.txt"])},
+        {"LICENSE.bzip2.txt": _BZIP2},
+        cpython=False,
+    )
+    done = _run_interpreter(meta, tree, tmp_path)
+    assert done.returncode == 1
+    assert (
+        "the interpreter: the licence text licenses/LICENSE.cpython.txt is missing or empty"
+        in done.stderr
+    )
+    assert not (tmp_path / "out").exists()
+
+
 def test_refuses_a_licence_text_that_names_no_licence(tmp_path: pathlib.Path) -> None:
     meta, tree = _interpreter(
         tmp_path,
@@ -574,7 +638,6 @@ def test_refuses_a_licence_text_that_names_no_licence(tmp_path: pathlib.Path) ->
     ("changes", "message"),
     [
         ({"version": "3.12.17"}, "the tree is Python 3.12.16 and the metadata is for 3.12.17"),
-        ({"target": "x86_64-apple-darwin"}, "the metadata is for x86_64-apple-darwin"),
     ],
 )
 def test_refuses_metadata_that_is_not_for_the_tree(
@@ -589,6 +652,57 @@ def test_refuses_metadata_that_is_not_for_the_tree(
     done = _run_interpreter(meta, tree, tmp_path)
     assert done.returncode == 1
     assert message in done.stderr
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"],
+)
+def test_reads_the_libraries_of_an_interpreter_for_any_target(
+    tmp_path: pathlib.Path, target: str
+) -> None:
+    meta, tree = _interpreter(
+        tmp_path,
+        {"_bz2": _extension(["bzip2-1.0.6"], ["licenses/LICENSE.bzip2.txt"])},
+        {"LICENSE.bzip2.txt": _BZIP2},
+        target=target,
+    )
+    done = _run_interpreter(meta, tree, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "out" / "LICENSE.bzip2.txt").read_text(encoding="utf-8") == _BZIP2
+
+
+def test_reads_the_version_header_of_a_windows_tree(tmp_path: pathlib.Path) -> None:
+    meta, tree = _interpreter(
+        tmp_path,
+        {"_bz2": _extension(["bzip2-1.0.6"], ["licenses/LICENSE.bzip2.txt"])},
+        {"LICENSE.bzip2.txt": _BZIP2},
+    )
+    unix = tree / "include" / "python3.12" / "patchlevel.h"
+    (tree / "include" / "patchlevel.h").write_text(
+        unix.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    unix.unlink()
+    done = _run_interpreter(meta, tree, tmp_path)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_runtime_exception_text_of_the_compiler_is_not_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    text = (
+        'This Runtime Library Exception ("Exception") is an additional permission\n'
+        'under section 7 of the GNU Affero General Public License, version 3 ("AGPLv3").\n'
+    )
+    path = tmp_path / "LICENSE-RUNTIME.txt"
+    path.write_text(text, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("collect_python_licences", _SCRIPT)
+    assert spec is not None and spec.loader is not None
+    collect = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(collect)
+    assert collect.GNU_HEADING.search("GNU GENERAL PUBLIC LICENSE")
+    assert not collect.GNU_HEADING.search(text)
+    assert not collect._store_refuses(path)
 
 
 def test_refuses_a_tree_that_has_no_version_header(tmp_path: pathlib.Path) -> None:
