@@ -8,7 +8,6 @@ import pytest
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.data.store import SourceType, Store
-from lilbee.providers.base import ProviderError, ProviderErrorKind
 
 
 @pytest.fixture(autouse=True)
@@ -279,111 +278,20 @@ class TestSourceTracking:
 class TestMaxConcurrent:
     """``_max_concurrent`` scales ingest file-concurrency to the replica fleet."""
 
-    @staticmethod
-    def _stub_vision_capacity(monkeypatch, value: int | None) -> None:
-        """Force ``provider.vision_slot_capacity()`` so the estimate vs fitted path is
-        deterministic without a running fleet."""
+    def test_a_vision_model_does_not_change_admission(self, monkeypatch) -> None:
         from unittest.mock import MagicMock
 
         from lilbee.data.ingest import pipeline
 
         services = MagicMock()
-        services.provider.vision_slot_capacity.return_value = value
+        services.provider.vision_slot_capacity.return_value = 1
         monkeypatch.setattr(pipeline, "get_services", lambda: services)
-        monkeypatch.setattr("lilbee.providers.fleet.replicas.gpu_device_count", lambda _engine: 1)
-
-    def test_defaults_to_cpu_quota_without_vision(self, monkeypatch) -> None:
-        from lilbee.data.ingest import pipeline
-
         monkeypatch.setattr(pipeline, "cpu_quota", lambda: 6)
-        monkeypatch.setattr(cfg, "vision_model", "")
-        monkeypatch.setattr(cfg, "embed_replicas", 1)
-        assert pipeline._max_concurrent() == 6
-
-    def test_ocr_off_sizes_to_cpu_quota_despite_a_vision_model(self, monkeypatch) -> None:
-        # ocr = off means no page reaches the vision server, so its slots do not bound
-        # admission and the fleet is never asked for them.
-        from lilbee.data.ingest import pipeline
-
-        self._stub_vision_capacity(monkeypatch, 5)
-        monkeypatch.setattr(pipeline, "cpu_quota", lambda: 6)
-        monkeypatch.setattr(cfg, "ocr", OcrMode.OFF)
+        monkeypatch.setattr(cfg, "ocr", OcrMode.AUTO)
         monkeypatch.setattr(cfg, "vision_model", "org/repo/model.gguf")
         monkeypatch.setattr(cfg, "embed_replicas", 1)
         assert pipeline._max_concurrent() == 6
-        pipeline.get_services().provider.vision_slot_capacity.assert_not_called()
-
-    def test_scales_to_total_vision_slots_when_replicated(self, monkeypatch) -> None:
-        # Before the fleet is up (capacity None) the estimate stands: 8 vision replicas
-        # (one per card) x 4 OCR slots each = 32, which must outvote a 4-core quota so GPUs
-        # aren't starved.
-        from lilbee.data.ingest import pipeline
-
-        self._stub_vision_capacity(monkeypatch, None)
-        monkeypatch.setattr("lilbee.providers.fleet.replicas.gpu_device_count", lambda _engine: 8)
-        monkeypatch.setattr(pipeline, "cpu_quota", lambda: 4)
-        monkeypatch.setattr(cfg, "vision_model", "org/repo/model.gguf")
-        monkeypatch.setattr(cfg, "vision_replicas", 8)
-        monkeypatch.setattr(cfg, "vision_ocr_concurrency", 4)
-        monkeypatch.setattr(cfg, "embed_replicas", 1)
-        assert pipeline._max_concurrent() == 32
-
-    @pytest.mark.parametrize("kind", list(ProviderErrorKind), ids=str)
-    def test_vision_admission_with_a_failed_probe_sizes_one_replica(
-        self, monkeypatch, kind: ProviderErrorKind
-    ) -> None:
-        from lilbee.data.ingest import pipeline
-
-        self._stub_vision_capacity(monkeypatch, None)
-
-        def failing(_engine):
-            raise ProviderError("probe failed", kind=kind)
-
-        monkeypatch.setattr("lilbee.providers.fleet.replicas.gpu_device_count", failing)
-        monkeypatch.setattr(pipeline, "cpu_quota", lambda: 4)
-        monkeypatch.setattr(cfg, "vision_model", "org/repo/model.gguf")
-        monkeypatch.setattr(cfg, "vision_replicas", 0)
-        monkeypatch.setattr(cfg, "vision_ocr_concurrency", 3)
-        assert pipeline._max_concurrent() == 3
-
-    def test_prefers_fitted_vision_slots_when_fleet_up(self, monkeypatch) -> None:
-        # Once the fleet is up the fan-out sizes to the servers' real fitted slots, not
-        # the requested concurrency a modest card could not fit.
-        from lilbee.data.ingest import pipeline
-
-        self._stub_vision_capacity(monkeypatch, 5)
-        monkeypatch.setattr(pipeline, "cpu_quota", lambda: 4)
-        monkeypatch.setattr(cfg, "vision_model", "org/repo/model.gguf")
-        monkeypatch.setattr(cfg, "vision_replicas", 8)
-        monkeypatch.setattr(cfg, "vision_ocr_concurrency", 4)  # would estimate 32
-        monkeypatch.setattr(cfg, "embed_replicas", 1)
-        assert pipeline._max_concurrent() == 5
-
-    def test_single_replica_caps_at_vision_slots(self, monkeypatch) -> None:
-        # A single vision server has vision_ocr_concurrency continuous-batching slots;
-        # file-concurrency tracks that capacity so all slots stay fed.
-        from lilbee.data.ingest import pipeline
-
-        self._stub_vision_capacity(monkeypatch, None)
-        monkeypatch.setattr(pipeline, "cpu_quota", lambda: 4)
-        monkeypatch.setattr(cfg, "vision_model", "org/repo/model.gguf")
-        monkeypatch.setattr(cfg, "vision_replicas", 1)
-        monkeypatch.setattr(cfg, "vision_ocr_concurrency", 8)
-        monkeypatch.setattr(cfg, "embed_replicas", 1)
-        assert pipeline._max_concurrent() == 8
-
-    def test_single_vision_server_not_flooded_by_cpu_quota(self, monkeypatch) -> None:
-        # The 429-storm bug: a many-core box must NOT fan cpu_quota (dozens) of OCR
-        # requests at one vision server's few slots; the cap is the vision capacity.
-        from lilbee.data.ingest import pipeline
-
-        self._stub_vision_capacity(monkeypatch, None)
-        monkeypatch.setattr(pipeline, "cpu_quota", lambda: 32)
-        monkeypatch.setattr(cfg, "vision_model", "org/repo/model.gguf")
-        monkeypatch.setattr(cfg, "vision_replicas", 1)
-        monkeypatch.setattr(cfg, "vision_ocr_concurrency", 4)
-        monkeypatch.setattr(cfg, "embed_replicas", 1)
-        assert pipeline._max_concurrent() == 4
+        services.provider.vision_slot_capacity.assert_not_called()
 
     def test_scales_to_embed_replicas_when_no_vision(self, monkeypatch) -> None:
         from lilbee.data import offload

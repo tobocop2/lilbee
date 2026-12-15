@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
+from lilbee.data.extract.vision_gate import vision_gate, vision_slot_limit
 from lilbee.providers.base import LLMProvider, ProviderError
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.vision import FIGURE_CAPTION_PROMPT
@@ -128,9 +129,10 @@ def caption_figures(
         if page is None:
             continue
         try:
-            caption = provider.vision_ocr(
-                image.data, model, FIGURE_CAPTION_PROMPT, timeout=timeout, cancel=cancel
-            )
+            with vision_gate.slot(lambda: vision_slot_limit(provider), cancel):
+                caption = provider.vision_ocr(
+                    image.data, model, FIGURE_CAPTION_PROMPT, timeout=timeout, cancel=cancel
+                )
         except ProviderError as exc:
             log.warning("Skipped a figure on page %d: %s", page, exc)
             continue
