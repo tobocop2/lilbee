@@ -23,6 +23,7 @@ from lilbee.cli.tui.widgets.task_bar_controller import ProgressReporter, TaskBar
 from lilbee.core.config import cfg
 from lilbee.data.store import Store
 from tests._async_wait import poll_until, wait_until
+from tests._closing_run import closing_run
 from tests._lilbee_app_test_host import await_chat, pump_until, ready_services
 
 # The longest a test waits for work a task worker thread does.
@@ -210,10 +211,8 @@ async def test_do_add_force_propagates_to_register_sources(tmp_path: Path) -> No
                     patch("lilbee.app.ingest.register_sources", new=mock_register),
                     patch(
                         "lilbee.runtime.asyncio_loop.run",
-                        new=MagicMock(
-                            return_value=__import__(
-                                "lilbee.data.ingest", fromlist=["SyncResult"]
-                            ).SyncResult()
+                        new=closing_run(
+                            __import__("lilbee.data.ingest", fromlist=["SyncResult"]).SyncResult()
                         ),
                     ),
                 ):
@@ -262,10 +261,8 @@ async def test_do_add_passes_taken_names_through_register_result(tmp_path: Path)
                     patch("lilbee.app.ingest.register_sources", new=mock_register),
                     patch(
                         "lilbee.runtime.asyncio_loop.run",
-                        new=MagicMock(
-                            return_value=__import__(
-                                "lilbee.data.ingest", fromlist=["SyncResult"]
-                            ).SyncResult()
+                        new=closing_run(
+                            __import__("lilbee.data.ingest", fromlist=["SyncResult"]).SyncResult()
                         ),
                     ),
                 ):
@@ -1484,7 +1481,7 @@ def test_do_sync_notifies_on_skipped(tmp_path: Path) -> None:
         with (
             patch(
                 "lilbee.runtime.asyncio_loop.run",
-                new=MagicMock(return_value=SyncResult(skipped=["scan.pdf"])),
+                new=closing_run(SyncResult(skipped=["scan.pdf"])),
             ),
             patch(
                 "lilbee.cli.tui.screens.chat.call_from_thread",
@@ -1519,7 +1516,7 @@ def test_do_sync_names_ocr_off_for_a_scan_skipped_with_ocr_off(tmp_path: Path) -
 
     def _worker() -> None:
         with (
-            patch("lilbee.runtime.asyncio_loop.run", new=MagicMock(return_value=result)),
+            patch("lilbee.runtime.asyncio_loop.run", new=closing_run(result)),
             patch(
                 "lilbee.cli.tui.screens.chat.call_from_thread",
                 side_effect=lambda *a, **kw: notify_calls.append(a),
@@ -1558,7 +1555,7 @@ def test_do_sync_names_the_tui_log_for_a_scan_vision_could_not_read(tmp_path: Pa
 
     def _worker() -> None:
         with (
-            patch("lilbee.runtime.asyncio_loop.run", new=MagicMock(return_value=result)),
+            patch("lilbee.runtime.asyncio_loop.run", new=closing_run(result)),
             patch(
                 "lilbee.cli.tui.screens.chat.call_from_thread",
                 side_effect=lambda *a, **kw: notify_calls.append(a),
@@ -1605,7 +1602,7 @@ def test_do_add_names_ocr_off_when_the_only_file_skipped_with_ocr_off(tmp_path: 
                     "lilbee.app.ingest.register_sources",
                     return_value=RegisterResult(registered=[src.name]),
                 ),
-                patch("lilbee.runtime.asyncio_loop.run", new=MagicMock(return_value=result)),
+                patch("lilbee.runtime.asyncio_loop.run", new=closing_run(result)),
                 patch("lilbee.cli.tui.screens.chat.unregister_added_roots"),
             ):
                 screen._do_add([src], reporter)
@@ -1644,10 +1641,8 @@ def test_do_add_skipped_alongside_indexed_is_partial_success(tmp_path: Path) -> 
                 patch("lilbee.app.ingest.register_sources", return_value=reg_result),
                 patch(
                     "lilbee.runtime.asyncio_loop.run",
-                    new=MagicMock(
-                        return_value=SyncResult(
-                            added=["corpus/store.py"], skipped=["corpus/__init__.py"]
-                        )
+                    new=closing_run(
+                        SyncResult(added=["corpus/store.py"], skipped=["corpus/__init__.py"])
                     ),
                 ),
                 patch("lilbee.cli.tui.screens.chat.unregister_added_roots", new=unregister),
@@ -1693,8 +1688,8 @@ def test_do_add_names_the_tui_log_for_a_scan_vision_could_not_read(tmp_path: Pat
                 patch("lilbee.app.ingest.register_sources", return_value=reg_result),
                 patch(
                     "lilbee.runtime.asyncio_loop.run",
-                    new=MagicMock(
-                        return_value=SyncResult(
+                    new=closing_run(
+                        SyncResult(
                             added=["corpus/store.py"],
                             skipped=["corpus/scan.pdf"],
                             skipped_ocr={
@@ -1751,7 +1746,7 @@ def test_do_add_raises_when_nothing_indexed(tmp_path: Path) -> None:
                 patch("lilbee.app.ingest.register_sources", return_value=reg_result),
                 patch(
                     "lilbee.runtime.asyncio_loop.run",
-                    new=MagicMock(return_value=SyncResult(skipped=["scan.pdf"])),
+                    new=closing_run(SyncResult(skipped=["scan.pdf"])),
                 ),
                 patch("lilbee.cli.tui.screens.chat.unregister_added_roots", new=unregister),
             ):
@@ -1792,10 +1787,8 @@ def test_do_add_other_sources_do_not_mask_a_dead_add(tmp_path: Path) -> None:
                 patch("lilbee.app.ingest.register_sources", return_value=reg_result),
                 patch(
                     "lilbee.runtime.asyncio_loop.run",
-                    new=MagicMock(
-                        return_value=SyncResult(
-                            added=["other-doc.md"], unchanged=5, skipped=["scan.pdf"]
-                        )
+                    new=closing_run(
+                        SyncResult(added=["other-doc.md"], unchanged=5, skipped=["scan.pdf"])
                     ),
                 ),
                 patch("lilbee.cli.tui.screens.chat.unregister_added_roots", new=unregister),
