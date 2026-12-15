@@ -8,6 +8,7 @@ on:
       - packaging/tools/render_pkgbuild.sh
       - .github/workflows/aur-check.yml
   pull_request:
+    branches: [main]
     paths:
       - packaging/aur/**
       - packaging/tools/render_pkgbuild.sh

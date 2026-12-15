@@ -7,6 +7,7 @@ name: Minimum versions
 # that starts to use a newer API without a change to pyproject.toml.
 on:
   pull_request:
+    branches: [main]
     paths:
       - pyproject.toml
       - .github/workflows/min-versions.yml
