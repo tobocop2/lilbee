@@ -1,4 +1,4 @@
-"""Tests for fleet chat-context windowing."""
+"""Tests for chat-context windowing."""
 
 from __future__ import annotations
 
@@ -8,15 +8,25 @@ import pytest
 
 from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE
-from lilbee.providers.fleet.windowing import (
+from lilbee.providers.windowing import (
+    _CHARACTERS,
+    ChatCount,
     WindowResult,
     _message_tokens,
+    _shrink_by_count,
     _tools_tokens,
-    window_messages,
+    _Window,
+    fit_chat_window,
 )
 
 _SYS = {"role": "system", "content": "you are a helpful assistant"}
 _USER = {"role": "user", "content": "final question"}
+
+
+def _counted(messages: list[dict], budget: int, count: ChatCount) -> WindowResult:
+    """The count path entered from the character fit, as a prompt the bound does not fit."""
+    window = _Window(messages, None)
+    return _shrink_by_count(window, window.newest_fit(budget, _CHARACTERS), budget, count)
 
 
 def _pair(i: int, arg_len: int = 200, result_len: int = 400) -> list[dict]:
@@ -87,7 +97,7 @@ def test_tools_tokens_counts_schema() -> None:
 
 def test_window_keeps_everything_when_it_fits() -> None:
     msgs = [_SYS, _USER]
-    result = window_messages(msgs, None, budget=10_000)
+    result = fit_chat_window(msgs, None, 10_000, None)
     assert result.fits is True
     assert result.dropped == 0
     assert result.messages == msgs
@@ -99,7 +109,7 @@ def test_window_drops_oldest_turns_keeps_system_and_final() -> None:
         msgs.extend(_pair(i))
     msgs.append(_USER)
 
-    result = window_messages(msgs, None, budget=300)
+    result = fit_chat_window(msgs, None, 300, None)
     assert result.fits is True
     assert result.dropped > 0
     assert result.messages[0] == _SYS  # system always survives
@@ -114,7 +124,7 @@ def test_window_never_starts_with_orphan_tool_result() -> None:
         msgs.extend(_pair(i))
     msgs.append(_USER)
 
-    result = window_messages(msgs, None, budget=400)
+    result = fit_chat_window(msgs, None, 400, None)
     non_system = [m for m in result.messages if m["role"] != "system"]
     assert non_system[0]["role"] != "tool"
 
@@ -134,7 +144,7 @@ def test_window_trims_orphan_tool_when_only_result_fits() -> None:
         {"role": "tool", "tool_call_id": "c0", "content": "ok"},
         _USER,
     ]
-    result = window_messages(msgs, None, budget=40)
+    result = fit_chat_window(msgs, None, 40, None)
     roles = [m["role"] for m in result.messages]
     assert "tool" not in roles
     assert roles[-1] == "user"
@@ -142,7 +152,7 @@ def test_window_trims_orphan_tool_when_only_result_fits() -> None:
 
 def test_window_overflow_when_system_and_final_exceed_budget() -> None:
     msgs = [_SYS, {"role": "user", "content": "x" * 9000}]
-    result = window_messages(msgs, None, budget=50)
+    result = fit_chat_window(msgs, None, 50, None)
     assert result.fits is False
     # best-effort: still returns system + the final message for the error path
     assert result.messages[0] == _SYS
@@ -150,8 +160,8 @@ def test_window_overflow_when_system_and_final_exceed_budget() -> None:
 
 
 def test_window_system_only_respects_budget() -> None:
-    assert window_messages([_SYS], None, budget=10_000).fits is True
-    assert window_messages([_SYS], None, budget=1).fits is False
+    assert fit_chat_window([_SYS], None, 10_000, None).fits is True
+    assert fit_chat_window([_SYS], None, 1, None).fits is False
 
 
 def test_window_budget_accounts_for_tools() -> None:
@@ -162,7 +172,7 @@ def test_window_budget_accounts_for_tools() -> None:
         }
     ]
     # tools alone blow the budget => even the lone user turn cannot fit
-    result = window_messages([_USER], tools, budget=50)
+    result = fit_chat_window([_USER], tools, 50, None)
     assert result.fits is False
 
 
@@ -186,8 +196,8 @@ _NEAR_BUDGET = 850
 
 def test_window_measure_drops_turns_the_estimate_keeps() -> None:
     msgs = _long_convo(4)
-    assert window_messages(msgs, None, budget=_NEAR_BUDGET).dropped == 0
-    measured = window_messages(msgs, None, budget=_NEAR_BUDGET, measure=_chars_over_two)
+    assert fit_chat_window(msgs, None, _NEAR_BUDGET, None).dropped == 0
+    measured = _counted(msgs, _NEAR_BUDGET, _chars_over_two)
     assert measured.dropped > 0
     assert measured.fits is True
     assert measured.prompt_tokens == _chars_over_two(measured.messages)
@@ -203,7 +213,7 @@ def test_window_measure_measures_again_after_each_drop() -> None:
         calls.append(len(messages))
         return 830 + 5 * len(messages)
 
-    result = window_messages(_long_convo(4), None, budget=_NEAR_BUDGET, measure=measure)
+    result = _counted(_long_convo(4), _NEAR_BUDGET, measure)
     assert result.fits is True
     assert calls == [10, 9, 8, 7, 6, 5, 4]
     assert len(calls) <= len(_long_convo(4))
@@ -216,7 +226,7 @@ def test_window_measure_is_called_once_far_under_the_budget() -> None:
         calls.append(len(messages))
         return 1
 
-    result = window_messages(_long_convo(4), None, budget=5_000, measure=measure)
+    result = _counted(_long_convo(4), 5_000, measure)
     assert calls == [10]
     assert result.dropped == 0
     assert result.prompt_tokens == 1
@@ -229,8 +239,8 @@ def test_window_measure_catches_a_fixed_preamble_the_estimate_leaves_just_under(
     # The estimate (842) is 158 tokens under the budget (1000), 16 percent: under any
     # ratio gate. The preamble is 300, so the real prompt is over.
     budget = 1_000
-    assert window_messages(_long_convo(4), None, budget=budget).dropped == 0
-    result = window_messages(_long_convo(4), None, budget=budget, measure=with_preamble)
+    assert fit_chat_window(_long_convo(4), None, budget, None).dropped == 0
+    result = _counted(_long_convo(4), budget, with_preamble)
     assert result.dropped > 0
     assert result.fits is True
     assert result.prompt_tokens == with_preamble(result.messages)
@@ -244,7 +254,7 @@ def test_window_measure_is_called_once_near_the_budget() -> None:
         calls.append(len(messages))
         return 800
 
-    result = window_messages(_long_convo(4), None, budget=_NEAR_BUDGET, measure=measure)
+    result = _counted(_long_convo(4), _NEAR_BUDGET, measure)
     assert calls == [10]
     assert result.prompt_tokens == 800
     assert result.dropped == 0
@@ -257,7 +267,7 @@ def test_window_measure_fits_a_prompt_that_measures_exactly_the_budget() -> None
         calls.append(len(messages))
         return _NEAR_BUDGET
 
-    result = window_messages(_long_convo(4), None, budget=_NEAR_BUDGET, measure=measure)
+    result = _counted(_long_convo(4), _NEAR_BUDGET, measure)
     assert calls == [10]
     assert result.dropped == 0
     assert result.fits is True
@@ -273,56 +283,44 @@ def _shrinking_measure(over: int, first_len: int = 10):
 
 
 def test_window_measure_drops_a_turn_for_an_overshoot_of_one_token() -> None:
-    result = window_messages(
-        _long_convo(4), None, budget=_NEAR_BUDGET, measure=_shrinking_measure(1)
-    )
+    result = _counted(_long_convo(4), _NEAR_BUDGET, _shrinking_measure(1))
     assert result.dropped == 1
 
 
 def test_window_measure_stops_dropping_when_the_estimate_equals_the_overshoot() -> None:
     first_turn_estimate = _message_tokens(_long_convo(4)[1])
-    result = window_messages(
-        _long_convo(4),
-        None,
-        budget=_NEAR_BUDGET,
-        measure=_shrinking_measure(first_turn_estimate),
-    )
+    result = _counted(_long_convo(4), _NEAR_BUDGET, _shrinking_measure(first_turn_estimate))
     assert result.dropped == 1
 
 
 def test_window_measure_adds_up_the_estimates_of_the_dropped_turns() -> None:
     first_turn_estimate = _message_tokens(_long_convo(4)[1])
-    result = window_messages(
-        _long_convo(4),
-        None,
-        budget=_NEAR_BUDGET,
-        measure=_shrinking_measure(first_turn_estimate + 1),
-    )
+    result = _counted(_long_convo(4), _NEAR_BUDGET, _shrinking_measure(first_turn_estimate + 1))
     assert result.dropped == 2
 
 
 def test_window_system_only_fits_a_budget_equal_to_its_estimate() -> None:
-    assert window_messages([_SYS], None, budget=_message_tokens(_SYS)).fits is True
+    assert fit_chat_window([_SYS], None, _message_tokens(_SYS), None).fits is True
 
 
 def test_window_keeps_a_turn_that_fills_the_budget_exactly() -> None:
     older = {"role": "user", "content": "x" * 30}
     budget = _message_tokens(_SYS) + _message_tokens(older) + _message_tokens(_USER)
-    result = window_messages([_SYS, older, _USER], None, budget=budget)
+    result = fit_chat_window([_SYS, older, _USER], None, budget, None)
     assert result.dropped == 0
     assert result.fits is True
 
 
 def test_window_measure_keeps_the_last_call_with_its_result_and_reports_the_measured_size() -> None:
     msgs = [_SYS, *_pair(0), *_pair(1)]
-    result = window_messages(msgs, None, budget=270, measure=lambda m: 2_000)
+    result = _counted(msgs, 270, lambda m: 2_000)
     assert result.fits is False
     assert result.messages == [_SYS, *_pair(1)]
     assert result.prompt_tokens == 2_000
 
 
 def test_window_measure_unfixable_keeps_the_last_turn_and_reports_the_count() -> None:
-    result = window_messages(_long_convo(2), None, budget=20, measure=_chars_over_two)
+    result = _counted(_long_convo(2), 20, _chars_over_two)
     assert result.fits is False
     assert result.messages[-1]["content"] == "q"
     assert result.prompt_tokens == _chars_over_two(result.messages)
@@ -332,7 +330,7 @@ def test_window_measure_not_called_without_a_conversation() -> None:
     def measure(messages: list[dict]) -> int:
         raise AssertionError("no conversation to measure")
 
-    assert window_messages([_SYS], None, budget=10_000, measure=measure).fits is True
+    assert fit_chat_window([_SYS], None, 10_000, measure).fits is True
 
 
 _NOTE = {"role": "system", "content": "n"}
@@ -345,7 +343,7 @@ def test_window_keeps_a_mid_conversation_system_message_in_place() -> None:
         _NOTE,
         {"role": "user", "content": "q"},
     ]
-    result = window_messages(msgs, None, budget=10_000)
+    result = fit_chat_window(msgs, None, 10_000, None)
     assert result.messages == msgs
     assert result.dropped == 0
 
@@ -356,7 +354,7 @@ def test_window_drops_only_conversation_turns_around_a_mid_conversation_system_m
         {"role": "assistant", "content": "a"},
         {"role": "user", "content": "q"},
     )
-    result = window_messages([_SYS, first, answer, _NOTE, last], None, budget=50)
+    result = fit_chat_window([_SYS, first, answer, _NOTE, last], None, 50, None)
     assert result.messages == [_SYS, answer, _NOTE, last]
     assert result.dropped == 1
 
@@ -369,24 +367,24 @@ def test_window_measures_the_messages_in_the_order_they_are_sent() -> None:
         seen.append(messages)
         return 0
 
-    window_messages(msgs, None, budget=10_000, measure=measure)
+    _counted(msgs, 10_000, measure)
     assert seen == [msgs]
 
 
 def test_window_keeps_the_call_when_only_its_result_fits_and_reports_the_real_size() -> None:
     call, result_msg = _pair(0, arg_len=3000, result_len=2)
     msgs = [_SYS, {"role": "user", "content": "q"}, call, result_msg]
-    result = window_messages(msgs, None, budget=40)
+    result = fit_chat_window(msgs, None, 40, None)
     assert result.messages == [_SYS, call, result_msg]
     assert result.fits is False
-    assert result.prompt_tokens == sum(_message_tokens(m) for m in result.messages)
+    assert result.prompt_tokens == sum(_message_tokens(m, _CHARACTERS) for m in result.messages)
     assert result.prompt_tokens > 40
     assert result.dropped == 1
 
 
 def test_window_keeps_a_lone_orphan_tool_result_when_no_call_exists() -> None:
     orphan = {"role": "tool", "tool_call_id": "c0", "content": "y" * 600}
-    result = window_messages([_SYS, orphan], None, budget=40)
+    result = fit_chat_window([_SYS, orphan], None, 40, None)
     assert result.messages == [_SYS, orphan]
     assert result.fits is False
     assert result.prompt_tokens == _message_tokens(_SYS) + _message_tokens(orphan)
@@ -395,7 +393,7 @@ def test_window_keeps_a_lone_orphan_tool_result_when_no_call_exists() -> None:
 def test_window_keeps_a_lone_orphan_tool_result_the_client_sent_when_it_fits() -> None:
     # The client sent a result with no call; windowing dropped nothing, so it is sent as-is.
     orphan = {"role": "tool", "tool_call_id": "c0", "content": "ok"}
-    result = window_messages([_SYS, orphan], None, budget=10_000)
+    result = fit_chat_window([_SYS, orphan], None, 10_000, None)
     assert result.messages == [_SYS, orphan]
     assert result.fits is True
     assert result.dropped == 0
@@ -407,7 +405,7 @@ def test_window_keeps_two_leading_orphan_tool_results_the_client_sent() -> None:
         {"role": "tool", "tool_call_id": "c0", "content": "y" * 600},
         {"role": "tool", "tool_call_id": "c1", "content": "z" * 600},
     )
-    result = window_messages([_SYS, first, second], None, budget=300)
+    result = fit_chat_window([_SYS, first, second], None, 300, None)
     assert result.messages == [_SYS, first, second]
     assert result.dropped == 0
     assert result.fits is False
@@ -422,7 +420,7 @@ def test_window_measure_drops_the_older_of_two_kept_turns_when_both_still_oversh
         calls.append(len(messages))
         return _NEAR_BUDGET + 1 if len(messages) >= 3 else 800
 
-    result = window_messages(msgs, None, budget=_NEAR_BUDGET, measure=measure)
+    result = _counted(msgs, _NEAR_BUDGET, measure)
     assert calls == [4, 3, 2]
     assert result.messages == [_SYS, msgs[-1]]
     assert result.fits is True
@@ -432,7 +430,7 @@ def test_window_measure_drops_the_older_of_two_kept_turns_when_both_still_oversh
 
 def test_window_system_only_reports_its_messages_size_and_no_drops() -> None:
     tools = [{"type": "function", "function": {"name": "search", "parameters": {}}}]
-    result = window_messages([_SYS, _NOTE], tools, budget=10_000)
+    result = fit_chat_window([_SYS, _NOTE], tools, 10_000, None)
     assert result == WindowResult(
         [_SYS, _NOTE],
         True,
@@ -465,7 +463,7 @@ def test_an_image_part_costs_the_fixed_estimate_whatever_its_bytes() -> None:
 
 
 def test_a_turn_holding_a_large_image_fits_a_small_budget() -> None:
-    result = window_messages([_SYS, _image_message(3_000_000)], None, 8000)
+    result = fit_chat_window([_SYS, _image_message(3_000_000)], None, 8000, None)
     assert result.fits is True
 
 
@@ -489,7 +487,7 @@ def test_a_message_costs_its_overhead_beside_its_content_and_tool_calls() -> Non
 
 def test_an_image_costs_tokens_and_overflows_a_budget_below_the_estimate() -> None:
     assert IMAGE_TOKEN_ESTIMATE > 0
-    result = window_messages([_SYS, _image_message(10)], None, IMAGE_TOKEN_ESTIMATE - 1)
+    result = fit_chat_window([_SYS, _image_message(10)], None, IMAGE_TOKEN_ESTIMATE - 1, None)
     assert result.fits is False
 
 
@@ -499,9 +497,131 @@ def test_a_japanese_history_is_windowed_by_its_utf8_bytes() -> None:
         {"role": "user" if i % 2 == 0 else "assistant", "content": turn} for i in range(16)
     ]
     budget = 1500
-    result = window_messages(messages, None, budget)
+    result = fit_chat_window(messages, None, budget, None)
     spent = sum(
         len(m["content"].encode("utf-8")) + CHAT_MESSAGE_OVERHEAD_TOKENS for m in result.messages
     )
     assert 1 < len(result.messages) < len(messages)
     assert spent <= budget
+
+
+def _refusing_count(messages: list[dict]) -> int:
+    raise AssertionError("the engine must not be asked")
+
+
+_CJK_TURN = "東京の人口は約千四百万人で、日本の首都です。" * 4
+_TOOL = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
+_LONG_ASK = [_SYS, {"role": "user", "content": "x" * 3000}]
+
+
+def _cjk_convo(turns: int) -> list[dict]:
+    msgs: list[dict] = [_SYS]
+    for i in range(turns):
+        msgs.append({"role": "user" if i % 2 == 0 else "assistant", "content": _CJK_TURN})
+    msgs.append({"role": "user", "content": "q"})
+    return msgs
+
+
+def _chars(messages: list[dict]) -> int:
+    return sum(_message_tokens(m, _CHARACTERS) for m in messages)
+
+
+def _character_fit(messages: list[dict], budget: int) -> list[dict]:
+    window = _Window(messages, None)
+    return window.kept(window.newest_fit(budget, _CHARACTERS))
+
+
+def test_a_floor_over_by_characters_is_refused_before_the_engine_is_asked() -> None:
+    result = fit_chat_window(_LONG_ASK, None, 500, _refusing_count)
+    assert (result.fits, result.prompt_tokens) == (False, _chars(_LONG_ASK))
+
+
+def test_a_floor_over_by_characters_is_refused_with_no_engine_count() -> None:
+    result = fit_chat_window(_LONG_ASK, None, 500, None)
+    assert (result.fits, result.prompt_tokens) == (False, _chars(_LONG_ASK))
+
+
+def test_a_tool_chat_on_a_count_engine_is_counted_before_any_refusal() -> None:
+    seen: list[int] = []
+
+    def count(messages: list[dict]) -> int:
+        seen.append(len(messages))
+        return 4000
+
+    result = fit_chat_window(_LONG_ASK, _TOOL, 500, count)
+    assert seen == [2]
+    assert (result.fits, result.prompt_tokens) == (False, 4000)
+
+
+def test_a_tool_chat_the_count_fits_is_sent_whole_though_its_characters_do_not() -> None:
+    result = fit_chat_window(_LONG_ASK, _TOOL, 500, lambda m: 400)
+    assert (result.fits, result.messages, result.prompt_tokens) == (True, _LONG_ASK, 400)
+
+
+def test_a_count_engine_sends_a_prompt_the_bound_fits_uncounted() -> None:
+    msgs = _cjk_convo(4)
+    result = fit_chat_window(msgs, None, 10_000, _refusing_count)
+    assert (result.fits, result.dropped, result.messages) == (True, 0, msgs)
+
+
+def test_a_count_engine_keeps_the_cjk_turns_its_count_fits_past_the_bound() -> None:
+    msgs = _cjk_convo(8)
+    budget = _chars(msgs) + 1
+    by_bound = fit_chat_window(msgs, None, budget, None)
+    result = fit_chat_window(msgs, None, budget, lambda m: 10)
+    assert by_bound.dropped > 0
+    assert (result.fits, result.dropped, result.prompt_tokens) == (True, 0, 10)
+
+
+def test_a_count_engine_never_keeps_more_than_the_character_fit() -> None:
+    msgs = _cjk_convo(8)
+    budget = _chars(msgs) - 1
+    seen: list[int] = []
+
+    def count(messages: list[dict]) -> int:
+        seen.append(len(messages))
+        return 10
+
+    result = fit_chat_window(msgs, None, budget, count)
+    assert result.messages == _character_fit(msgs, budget)
+    assert result.dropped > 0
+    assert seen == [len(result.messages)]
+
+
+def test_a_count_engine_refuses_a_floor_its_count_puts_over() -> None:
+    msgs = _cjk_convo(2)
+    floor = [_SYS, msgs[-1]]
+    result = fit_chat_window(msgs, None, _chars(floor) + 1, lambda m: 9_999)
+    assert (result.fits, result.prompt_tokens, result.messages) == (False, 9_999, floor)
+
+
+def test_a_no_count_engine_holds_the_window_by_the_bound() -> None:
+    msgs = _cjk_convo(8)
+    budget = _chars(msgs) + 1
+    result = fit_chat_window(msgs, None, budget, None)
+    assert (result.fits, result.dropped > 0) == (True, True)
+    assert result.prompt_tokens == sum(_message_tokens(m) for m in result.messages)
+    assert result.prompt_tokens <= budget
+
+
+def test_a_no_count_engine_refuses_a_floor_only_the_bound_puts_over() -> None:
+    msgs = [_SYS, {"role": "user", "content": _CJK_TURN}]
+    result = fit_chat_window(msgs, None, _chars(msgs), None)
+    assert result.fits is False
+    assert result.prompt_tokens == sum(_message_tokens(m) for m in msgs)
+
+
+def test_a_count_engine_with_only_system_messages_is_not_counted() -> None:
+    result = fit_chat_window([_SYS, _NOTE], None, 10_000, _refusing_count)
+    assert (result.fits, result.messages) == (True, [_SYS, _NOTE])
+
+
+def test_accented_latin_history_on_a_count_engine_equals_the_character_fit() -> None:
+    msgs: list[dict] = [_SYS]
+    for i in range(12):
+        msgs.append({"role": "user" if i % 2 == 0 else "assistant", "content": "Gemüse " * 40})
+    msgs.append({"role": "user", "content": "q"})
+    budget = _chars(msgs) // 2
+    counted = fit_chat_window(msgs, None, budget, lambda m: 1)
+    assert counted.messages == _character_fit(msgs, budget)
+    assert counted.messages == fit_chat_window(msgs, None, budget, None).messages

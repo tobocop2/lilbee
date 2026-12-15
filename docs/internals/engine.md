@@ -715,22 +715,37 @@ a shared engine. The reaper exits with the engine.
 The fleet provider windows the request messages to fit the served chat
 context before sending them to llama-server (`_fit_chat_context` in
 `providers/fleet/provider.py`, the fitting logic in
-`providers/fleet/windowing.py`). The budget is the served `n_ctx` minus
-a generation reserve (the request's `num_predict`, else a default) and
-a safety margin; the oldest conversation turns are dropped until the
-estimated prompt fits. System messages and the most recent turn are
+`fit_chat_window` in `providers/windowing.py`). The budget is the served
+`n_ctx` minus a generation reserve (the request's `num_predict`, else a
+default) and a safety margin; the oldest conversation turns are dropped
+until the prompt fits. System messages and the most recent turn are
 always kept, and a kept suffix never starts with an orphan tool result
 whose originating call was dropped.
 
-The estimate does not tokenize the real rendered prompt (llama-server
-renders the chat template server-side at inference time); it counts
-characters at a conservative 3 chars per token for ASCII text (one token
-per UTF-8 byte for every other character, which no byte-level tokenizer
-exceeds) and adds a per-message
-overhead for role markers and template wrappers, so the window errs
-toward dropping more rather than overflowing.
+Two estimates size a prompt, each with a per-message overhead for role
+markers and template wrappers. The character estimate is one token per
+3 characters. The bytes bound costs Latin text (below U+0250) the same,
+and every other character its UTF-8 bytes, which no byte-level tokenizer
+exceeds.
 
-When even the system messages, tools, and the final turn exceed the
-budget, the provider raises a `CONTEXT_OVERFLOW` `ProviderError`, which
-the chat-completions route maps to a clean 400 `context_length_exceeded`
+The order is fixed:
+
+1. The floor (system messages, tools and the newest turn) is sized by
+   the character estimate. Over the budget, it is refused before any
+   request, on every engine and with no engine running. A tool chat on
+   an engine with a tokenize route is the exception: it is always
+   counted, so its refusal comes after the count and before the chat.
+2. An engine with a tokenize route (llama, ik_llama, openvino) sends a
+   prompt the bytes bound fits uncounted. Any other prompt starts from
+   the character fit and drops oldest turns until the engine's own count
+   of the rendered prompt fits; a floor the count puts over is refused.
+3. An engine with no tokenize route keeps turns by the bytes bound.
+
+The history share of a RAG prompt (`fit_history` in
+`retrieval/query/history_window.py`) follows the same rule on a counting
+engine: it starts from the 4-characters-per-token fit and drops pairs
+until the engine's count fits.
+
+A refusal raises a `CONTEXT_OVERFLOW` `ProviderError`, which the
+chat-completions route maps to a clean 400 `context_length_exceeded`
 rather than a 500 from the server.

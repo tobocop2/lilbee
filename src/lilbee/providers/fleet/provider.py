@@ -98,7 +98,6 @@ from lilbee.providers.fleet.swap_manager import (
     recorded_states,
     stop_engine,
 )
-from lilbee.providers.fleet.windowing import WindowResult, window_messages
 from lilbee.providers.model_ref import parse_model_ref
 from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
@@ -116,6 +115,7 @@ from lilbee.providers.warm_progress import (
     WarmProgressTracker,
     is_active_warm,
 )
+from lilbee.providers.windowing import ChatCount, fit_chat_window
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.engine_lock import (
@@ -3907,10 +3907,9 @@ class FleetProvider:
     ) -> list[ChatMessage]:
         """Drop oldest turns so the prompt fits the served context.
 
-        A prompt that carries tools, or one the estimate does not fit, is counted
-        as the engine renders it: the chat template adds a tool preamble the wire
-        JSON does not show, and the estimate over-counts non-Latin text. An
-        engine with no render route falls back to the estimate.
+        :func:`fit_chat_window` owns the order: an oversize floor is refused before any
+        request, and an engine with a tokenize route is held to its own count of the
+        rendered prompt. An engine with no render route is held to the bytes bound.
 
         A ``num_predict`` reservation larger than the default generation room is
         capped to it, so an agent client that over-reserves keeps its history
@@ -3935,9 +3934,11 @@ class FleetProvider:
         requested = (options or {}).get("num_predict")
         reserve = min(requested, GENERATION_RESERVE_TOKENS) if requested else None
         budget = prompt_token_budget(self._chat_ctx, reserve)
-        result = None if tools else window_messages(messages, tools, budget)
-        if result is None or not result.fits:
-            result = self._window_by_count(messages, tools, budget, tool_choice, options)
+        count = self._chat_count(tools, tool_choice, options)
+        try:
+            result = fit_chat_window(messages, tools, budget, count)
+        except NotImplementedError:
+            result = fit_chat_window(messages, tools, budget, None)
         if not result.fits:
             raise ProviderError(
                 f"Prompt of about {result.prompt_tokens} tokens exceeds the "
@@ -3948,24 +3949,20 @@ class FleetProvider:
             )
         return result.messages
 
-    def _window_by_count(
+    def _chat_count(
         self,
-        messages: list[ChatMessage],
         tools: list[dict[str, Any]] | None,
-        budget: int,
         tool_choice: str | dict[str, Any] | None,
         options: dict[str, Any] | None,
-    ) -> WindowResult:
-        """*messages* windowed by the engine's count of the rendered prompt, else by estimate."""
-        try:
-            return window_messages(
-                messages,
-                tools,
-                budget,
-                lambda kept: self._render_count(kept, tools, tool_choice, options),
-            )
-        except NotImplementedError:
-            return window_messages(messages, tools, budget)
+    ) -> ChatCount | None:
+        """The chat engine's count of a rendered prompt, None when its profile has no route.
+
+        With no chat client the count is offered, and asking it reports the missing engine.
+        """
+        clients = self._clients.get(WorkerRole.CHAT) or []
+        if clients and clients[0].profile.tokenize_path is None:
+            return None
+        return lambda kept: self._render_count(kept, tools, tool_choice, options)
 
     def _render_count(
         self,

@@ -35,7 +35,7 @@ T_co = TypeVar("T_co", covariant=True)
 GENERATION_RESERVE_TOKENS = 1024
 CONTEXT_WINDOW_MARGIN_TOKENS = 128
 # Per-message tokens the chat template adds around each message. One owner:
-# the fleet windowing ENFORCES it and retrieval BUDGETS it, so a prompt
+# the chat windowing ENFORCES it and retrieval BUDGETS it, so a prompt
 # retrieval assembles fits the check the provider runs.
 CHAT_MESSAGE_OVERHEAD_TOKENS = 8
 

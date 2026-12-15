@@ -45,9 +45,9 @@ from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch
 from lilbee.providers.fleet.provider import FleetProvider, _least_in_flight
 from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness
-from lilbee.providers.fleet.windowing import window_messages
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
+from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
 from lilbee.providers.warm_progress import WarmLease
 from tests._async_wait import poll_until
 from tests._exit_probe import assert_probe_exits
@@ -1734,7 +1734,9 @@ def test_fit_chat_context_passthrough_when_ctx_unknown() -> None:
 
 
 def test_fit_chat_context_windows_overlong_history() -> None:
-    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
+    client = _fake_client()
+    client.count_chat_prompt_tokens.return_value = 500
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
     p._chat_ctx = 2048
     msgs: list[dict] = [{"role": "system", "content": "s"}]
     for _ in range(30):
@@ -1755,9 +1757,10 @@ def test_fit_chat_context_raises_context_overflow_when_unfixable() -> None:
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
     p._chat_ctx = 64
     msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 9000}]
-    with pytest.raises(ProviderError, match="Prompt of about 3000 tokens") as excinfo:
+    with pytest.raises(ProviderError, match="Prompt of about 3017 tokens") as excinfo:
         p._fit_chat_context(msgs, None, None, "qwen")
     assert excinfo.value.kind is ProviderErrorKind.CONTEXT_OVERFLOW
+    client.count_chat_prompt_tokens.assert_not_called()
 
 
 def test_fit_chat_context_sends_a_prompt_the_engine_count_fits_and_the_estimate_does_not() -> None:
@@ -1781,9 +1784,8 @@ def test_fit_chat_context_counts_nothing_when_the_estimate_fits() -> None:
     client.count_chat_prompt_tokens.assert_not_called()
 
 
-def test_fit_chat_context_overflow_names_the_real_size_when_only_a_tool_result_fits() -> None:
+def test_fit_chat_context_overflow_names_the_floor_size_when_only_a_tool_result_fits() -> None:
     from lilbee.providers.base import ProviderError
-    from lilbee.providers.fleet.windowing import _message_tokens
 
     client = _fake_client()
     client.count_chat_prompt_tokens.side_effect = NotImplementedError("no render route")
@@ -1799,13 +1801,14 @@ def test_fit_chat_context_overflow_names_the_real_size_when_only_a_tool_result_f
     }
     result = {"role": "tool", "tool_call_id": "c0", "content": "ok"}
     msgs = [system, {"role": "user", "content": "q"}, call, result]
-    real_size = sum(_message_tokens(m) for m in (system, call, result))
+    floor_size = sum(_message_tokens(m, _CHARACTERS) for m in (system, call, result))
 
     with pytest.raises(ProviderError) as excinfo:
         p._fit_chat_context(msgs, None, None, "m")
 
-    assert real_size > 896
-    assert f"Prompt of about {real_size} tokens exceeds the 896-token" in str(excinfo.value)
+    assert floor_size > 896
+    assert f"Prompt of about {floor_size} tokens exceeds the 896-token" in str(excinfo.value)
+    client.count_chat_prompt_tokens.assert_not_called()
 
 
 def test_fit_chat_context_clamps_a_greedy_output_reservation() -> None:
@@ -1848,7 +1851,9 @@ def test_fit_chat_context_keeps_history_a_greedy_reservation_would_evict() -> No
 
 def test_fit_chat_context_honors_a_small_output_reservation() -> None:
     """Capping the reserve at the default must not shrink a modest request."""
-    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
+    client = _fake_client()
+    client.count_chat_prompt_tokens.return_value = 10
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
     p._chat_ctx = 8192
     msgs: list[dict] = [{"role": "system", "content": "s"}]
     for i in range(200):
@@ -1988,7 +1993,7 @@ def test_fit_chat_context_refuses_a_tool_prompt_the_estimate_leaves_under_the_bu
     client.count_chat_prompt_tokens.return_value = 5000
     p = _provider_with_clients({WorkerRole.CHAT: [client]})
     p._chat_ctx = 2048
-    estimate = window_messages(_short_tool_convo(), [_SEARCH_TOOL], 10**6).prompt_tokens
+    estimate = fit_chat_window(_short_tool_convo(), [_SEARCH_TOOL], 10**6, None).prompt_tokens
     assert estimate < 0.8 * 896  # under any 0.937 ratio gate
 
     with pytest.raises(ProviderError, match="Prompt of about 5000 tokens") as excinfo:
@@ -2044,6 +2049,55 @@ def test_render_count_retries_through_the_chat_role(monkeypatch) -> None:
 
     assert p._render_count(_tool_convo(), [_SEARCH_TOOL], None, None) == 10
     assert roles == [WorkerRole.CHAT]
+
+
+def _no_route_client() -> MagicMock:
+    client = _fake_client()
+    client.profile = SimpleNamespace(tokenize_path=None)
+    client.count_chat_prompt_tokens.side_effect = AssertionError("no tokenize route")
+    return client
+
+
+def test_chat_count_is_none_for_an_engine_with_no_tokenize_route() -> None:
+    p = _provider_with_clients({WorkerRole.CHAT: [_no_route_client()]})
+    assert p._chat_count([_SEARCH_TOOL], None, None) is None
+
+
+def test_chat_count_asks_the_engine_for_its_rendered_count() -> None:
+    client = _fake_client()
+    client.count_chat_prompt_tokens.return_value = 42
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    count = p._chat_count([_SEARCH_TOOL], "auto", None)
+    assert count is not None
+    assert count(_tool_convo()) == 42
+    assert client.count_chat_prompt_tokens.call_args.kwargs["tool_choice"] == "auto"
+
+
+def test_a_no_count_engine_holds_a_tool_chat_by_the_bound_without_counting() -> None:
+    p = _provider_with_clients({WorkerRole.CHAT: [_no_route_client()]})
+    p._chat_ctx = 2048
+    msgs = _tool_convo()
+    assert p._fit_chat_context(msgs, [_SEARCH_TOOL], None, "m") == msgs
+
+
+def test_an_oversize_floor_is_refused_before_any_engine_request() -> None:
+    client = _fake_client()
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    p._chat_ctx = 2048
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 9000}]
+    with pytest.raises(ProviderError) as excinfo:
+        p._fit_chat_context(msgs, None, None, "m")
+    assert excinfo.value.kind is ProviderErrorKind.CONTEXT_OVERFLOW
+    client.count_chat_prompt_tokens.assert_not_called()
+
+
+def test_an_oversize_floor_is_refused_with_no_engine_running(engine_installed: Path) -> None:
+    p = _provider_with_clients({})
+    p._chat_ctx = 2048
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 9000}]
+    with pytest.raises(ProviderError) as excinfo:
+        p._fit_chat_context(msgs, None, None, "m")
+    assert excinfo.value.kind is ProviderErrorKind.CONTEXT_OVERFLOW
 
 
 def test_fit_chat_context_does_not_render_a_prompt_without_tools() -> None:
