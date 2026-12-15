@@ -25,6 +25,7 @@ from lilbee.runtime.lock import (
     LibraryUnlockableError,
     LockingUnsupportedError,
 )
+from tests._closing_run import closing_run
 from tests._held import held_hashes, held_kinds, held_reasons, hold_failed, hold_removed
 from tests.conftest import (
     filesystem_without_locking,
@@ -1222,7 +1223,7 @@ class TestEveryEntryPoint:
         reporter.is_set.return_value = False
         with (
             mock.patch("lilbee.cli.tui.screens.chat.call_from_thread", notify),
-            mock.patch("lilbee.runtime.asyncio_loop.run", return_value=SyncResult()),
+            mock.patch("lilbee.runtime.asyncio_loop.run", new=closing_run(SyncResult())),
             mock.patch("lilbee.cli.tui.screens.chat.forget_unfinished_on_cancel") as rollback,
         ):
             screen._do_add([notes], reporter)
@@ -1243,7 +1244,9 @@ class TestEveryEntryPoint:
         reporter.is_set.return_value = False
         with (
             mock.patch("lilbee.cli.tui.screens.chat.call_from_thread"),
-            mock.patch("lilbee.runtime.asyncio_loop.run", side_effect=RuntimeError("disk")),
+            mock.patch(
+                "lilbee.runtime.asyncio_loop.run", new=closing_run(raises=RuntimeError("disk"))
+            ),
             pytest.raises(RuntimeError, match="disk"),
         ):
             screen._do_add([notes], reporter)

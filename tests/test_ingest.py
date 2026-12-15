@@ -23,6 +23,7 @@ from lilbee.core.config.enums import OcrMode
 from lilbee.data.store import REMOVED_REASON, FailedPage, HeldOut, HeldRecord
 from lilbee.data.types import ExtractMode, OcrBackendName
 from lilbee.runtime.progress import OcrBackendUsed
+from tests._closing_run import closing_run
 from tests._held import (
     ENGINE_ERROR,
     FAILED_ANSWER,
@@ -10604,7 +10605,7 @@ class TestTuiSurface:
                 "lilbee.app.ingest.register_sources",
                 return_value=RegisterResult(overlapping=["papers"]),
             ),
-            mock.patch("lilbee.runtime.asyncio_loop.run", return_value=SyncResult()) as run,
+            mock.patch("lilbee.runtime.asyncio_loop.run", new=closing_run(SyncResult())) as run,
         ):
             screen._do_add([tmp_path / "papers"], MagicMock(spec=ProgressReporter))
 
@@ -10631,7 +10632,7 @@ class TestTuiSurface:
         reporter.is_set.return_value = False
         with (
             mock.patch("lilbee.cli.tui.screens.chat.call_from_thread", notify),
-            mock.patch("lilbee.runtime.asyncio_loop.run", return_value=SyncResult()),
+            mock.patch("lilbee.runtime.asyncio_loop.run", new=closing_run(SyncResult())),
         ):
             screen._do_add([papers, around], reporter)
 
@@ -10661,7 +10662,9 @@ class TestTuiSurface:
                 "lilbee.app.ingest.register_sources",
                 return_value=RegisterResult(tracked=["owned.txt"]),
             ),
-            mock.patch("lilbee.runtime.asyncio_loop.run", side_effect=asyncio.CancelledError),
+            mock.patch(
+                "lilbee.runtime.asyncio_loop.run", new=closing_run(raises=asyncio.CancelledError())
+            ),
             mock.patch("lilbee.app.ingest.settings.load", side_effect=OSError("unreadable")),
             pytest.raises(TaskCancelledError) as raised,
         ):
