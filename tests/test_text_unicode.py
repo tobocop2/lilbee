@@ -37,6 +37,25 @@ GERMAN_PLACE_SLUG = "münchen"
 GERMAN_NAME = "Müller"
 GERMAN_NAME_WITHOUT_UMLAUT = "Mller"
 GERMAN_NAME_FOLDED = "Muller"
+VS15 = unicodedata.lookup("VARIATION SELECTOR-15")
+VS16 = unicodedata.lookup("VARIATION SELECTOR-16")
+IDEOGRAPHIC_VS = unicodedata.lookup("VARIATION SELECTOR-17")
+ZWJ = unicodedata.lookup("ZERO WIDTH JOINER")
+GRAPHEME_JOINER = unicodedata.lookup("COMBINING GRAPHEME JOINER")
+ENCLOSING_KEYCAP = unicodedata.lookup("COMBINING ENCLOSING KEYCAP")
+HANGUL_FILLER = unicodedata.lookup("HANGUL FILLER")
+HANGUL_CHOSEONG_FILLER = unicodedata.lookup("HANGUL CHOSEONG FILLER")
+DEVANAGARI_QA = unicodedata.lookup("DEVANAGARI LETTER QA")
+SUN = "☀"
+RIGHT_ARROW = "→"
+INFORMATION_SOURCE = "ℹ"
+HAN_CHARACTER = "漢"
+SANSKRIT_WORD = "क्षत्रिय"
+THAI_TONE_WORD = "ที่"
+THAI_ELDER_WORD = "ผู้ใหญ่"
+A_ACUTE = "á"
+DECOMPOSED_Q = f"q{COMBINING_ACUTE}"
+DECOMPOSED_Q_BYTES = len(DECOMPOSED_Q.encode("utf-8"))
 
 
 class TestSlugsInAnyScript:
@@ -126,6 +145,77 @@ class TestSlugsInAnyScript:
 
     def test_a_thai_word_keeps_its_vowel_and_tone_signs(self) -> None:
         assert make_slug(THAI_WORD) == THAI_WORD
+
+
+class TestSlugCombiningSequences:
+    @pytest.mark.parametrize(
+        ("label", "slug"),
+        [
+            (f"a{HEART_EMOJI}", "a"),
+            (f"Trip{AIRPLANE_EMOJI}", "trip"),
+            (f"I{HEART_EMOJI}NY", "iny"),
+            (f"5{SUN}{VS16}C", "5c"),
+            (f"a.{COMBINING_ACUTE}b", "ab"),
+            (f"a!{COMBINING_ACUTE}", "a"),
+            (f"a{ZWJ}{COMBINING_ACUTE}", "a"),
+            (f"x{RIGHT_ARROW}{COMBINING_ACUTE}y", "xy"),
+            (f"{JAPANESE_PLACE}{HEART_EMOJI}", JAPANESE_PLACE),
+        ],
+        ids=ascii,
+    )
+    def test_a_mark_whose_base_was_dropped_never_survives(self, label: str, slug: str) -> None:
+        assert make_slug(label) == slug
+
+    @pytest.mark.parametrize(
+        ("label", "slug"),
+        [
+            (f"a{VS15}", "a"),
+            (f"{HAN_CHARACTER}{IDEOGRAPHIC_VS}", HAN_CHARACTER),
+            (f"{INFORMATION_SOURCE}{VS16} Info", f"{INFORMATION_SOURCE}-info"),
+        ],
+        ids=ascii,
+    )
+    def test_a_variation_selector_never_survives(self, label: str, slug: str) -> None:
+        assert make_slug(label) == slug
+
+    def test_an_enclosing_mark_never_survives(self) -> None:
+        assert make_slug(f"1{VS16}{ENCLOSING_KEYCAP} First") == "1-first"
+
+    @pytest.mark.parametrize(
+        ("label", "slug"),
+        [(HANGUL_FILLER, ""), (f"a{HANGUL_FILLER}b", "ab"), (HANGUL_CHOSEONG_FILLER, "")],
+        ids=ascii,
+    )
+    def test_a_default_ignorable_letter_never_survives(self, label: str, slug: str) -> None:
+        assert make_slug(label) == slug
+
+    def test_a_dropped_joiner_leaves_nfc(self) -> None:
+        assert make_slug(f"a{GRAPHEME_JOINER}{COMBINING_ACUTE}") == A_ACUTE
+
+    @pytest.mark.parametrize(
+        ("label", "slug"),
+        [
+            (SANSKRIT_WORD, SANSKRIT_WORD),
+            (DEVANAGARI_QA, unicodedata.normalize("NFC", DEVANAGARI_QA)),
+            (THAI_TONE_WORD, THAI_TONE_WORD),
+            (THAI_ELDER_WORD, THAI_ELDER_WORD),
+        ],
+        ids=ascii,
+    )
+    def test_marks_of_devanagari_and_thai_stay_on_their_base(self, label: str, slug: str) -> None:
+        assert slug
+        assert make_slug(label) == slug
+
+    @pytest.mark.parametrize(
+        ("label", "slug"),
+        [
+            (DECOMPOSED_Q * 150, DECOMPOSED_Q * (SLUG_MAX_BYTES // DECOMPOSED_Q_BYTES)),
+            ("a" * (SLUG_MAX_BYTES - 1) + DECOMPOSED_Q, "a" * (SLUG_MAX_BYTES - 1)),
+        ],
+        ids=["decomposed-q-x150", "a-x199-then-decomposed-q"],
+    )
+    def test_the_byte_cap_never_splits_a_sequence(self, label: str, slug: str) -> None:
+        assert make_slug(label) == slug
 
 
 class TestLabelLengthByScript:

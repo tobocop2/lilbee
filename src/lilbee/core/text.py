@@ -4,6 +4,14 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
+
+from lilbee.core.token_pattern import (
+    CombiningSequence,
+    combining_sequences,
+    is_slug_base,
+    visible_combining_marks,
+)
 
 _WHITESPACE_RE = re.compile(r"\s+")
 # ECMA-48 escape sequences: CSI, string commands (OSC and the like) up to their terminator,
@@ -65,19 +73,22 @@ _LOGOGRAPHIC_NAME_PREFIXES = ("CJK UNIFIED", "HIRAGANA", "KATAKANA", "HANGUL")
 LABEL_SANITY_MIN_ALNUM_RATIO = 0.5
 # A file name is at most 255 bytes on common file systems; the cap leaves room for ".md".
 SLUG_MAX_BYTES = 200
-_COMBINING_MARK_CATEGORY_PREFIX = "M"
+_SLUG_HYPHEN = "-"
+_SLUG_ENCODING = "utf-8"
 
 
 def make_slug(label: str) -> str:
     """Turn a concept label into a filesystem-safe slug.
 
     Normalizes to NFC, lowercases, maps whitespace to single hyphens and
-    slashes to double hyphens (path encoding), keeps letters and digits of any
-    script plus the combining marks that follow them, and hyphens, trims leading and trailing
-    hyphens, and cuts the result to ``SLUG_MAX_BYTES`` of UTF-8 on a character
-    boundary. Diacritics and vowel signs stay, so ``Müller`` and ``Mller`` are
-    two slugs. Returns ``""`` when no sluggable characters remain; callers must
-    treat an empty slug as "skip this entity" so the generator never writes a file called ``.md``.
+    slashes to double hyphens (path encoding), and keeps each combining
+    character sequence whose base is a visible letter or digit of any script,
+    with its non-enclosing visible marks, plus hyphens. The kept text is NFC
+    again, trimmed of leading and trailing hyphens, and cut between sequences
+    to ``SLUG_MAX_BYTES`` of UTF-8. Diacritics and vowel signs stay, so
+    ``Müller`` and ``Mller`` are two slugs. Returns ``""`` when nothing remains;
+    callers treat an empty slug as "skip this entity" so the generator never
+    writes a file called ``.md``.
 
     Internal hyphen runs from the ``/`` path encoding are preserved;
     only leading and trailing hyphens (e.g. ``--body`` from a stripped
@@ -86,25 +97,41 @@ def make_slug(label: str) -> str:
     # ``--`` is the reserved encoding for ``/``, so collapse whitespace first:
     # a double space would produce it and collide two entities onto one page.
     slug = collapse_whitespace(unicodedata.normalize("NFC", label).lower())
-    slug = slug.replace("/", "--").replace(" ", "-")
-    slug = _keep_slug_characters(slug)
-    capped = slug.encode("utf-8")[:SLUG_MAX_BYTES].decode("utf-8", errors="ignore")
-    return capped.strip("-")
+    slug = slug.replace("/", "--").replace(" ", _SLUG_HYPHEN)
+    kept = "".join(_kept_text(sequence) for sequence in combining_sequences(slug))
+    kept = unicodedata.normalize("NFC", kept)
+    return _cut_between_sequences(kept, SLUG_MAX_BYTES, _utf8_size)
 
 
-def _keep_slug_characters(text: str) -> str:
-    """Keep letters, digits, hyphens and the combining marks that follow a kept letter or digit."""
+def cut_slug(slug: str, max_chars: int) -> str:
+    """*slug* cut between combining sequences to at most *max_chars*, without end hyphens."""
+    return _cut_between_sequences(slug, max_chars, len)
+
+
+def _kept_text(sequence: CombiningSequence) -> str:
+    """What a slug keeps of *sequence*: a hyphen, a visible base with its marks, or nothing."""
+    if sequence.base == _SLUG_HYPHEN:
+        return _SLUG_HYPHEN
+    if not is_slug_base(sequence.base):
+        return ""
+    return sequence.base + visible_combining_marks(sequence.marks)
+
+
+def _utf8_size(text: str) -> int:
+    """The length of *text* in UTF-8 bytes."""
+    return len(text.encode(_SLUG_ENCODING))
+
+
+def _cut_between_sequences(text: str, limit: int, size: Callable[[str], int]) -> str:
+    """*text*'s leading sequences whose total *size* fits *limit*, without end hyphens."""
     kept: list[str] = []
-    for char in text:
-        follows_base = bool(kept) and kept[-1] != "-" and _is_combining_mark(char)
-        if char.isalnum() or char == "-" or follows_base:
-            kept.append(char)
-    return "".join(kept)
-
-
-def _is_combining_mark(char: str) -> bool:
-    """Whether *char* is a Unicode mark (category M)."""
-    return unicodedata.category(char).startswith(_COMBINING_MARK_CATEGORY_PREFIX)
+    used = 0
+    for sequence in combining_sequences(text):
+        used += size(sequence.text)
+        if used > limit:
+            break
+        kept.append(sequence.text)
+    return "".join(kept).strip(_SLUG_HYPHEN)
 
 
 def _min_label_length(text: str) -> int:
