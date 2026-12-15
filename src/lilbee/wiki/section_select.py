@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+import numpy as np
+
 from lilbee.core.vectors import Vector
-from lilbee.data.store import SearchChunk, cosine_sim
+from lilbee.data.store import SearchChunk
 from lilbee.wiki.entity_extractor import ExtractedEntity
 from lilbee.wiki.page import chunks_fit_budget
 
@@ -24,20 +26,36 @@ class SectionGroup:
     chunks: list[SearchChunk]
 
 
-def _similarity(chunk: SearchChunk, query: Vector) -> float:
-    """Cosine of *query* against the chunk vector; 0.0 for a chunk with no vector."""
-    return cosine_sim(query, chunk.vector) if chunk.vector else 0.0
+def _unit_rows(matrix: np.ndarray) -> np.ndarray:
+    """Rows scaled to length 1; a zero row stays zero."""
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    return matrix / np.where(norms == 0.0, 1.0, norms)
+
+
+def chunk_similarities(
+    chunks: Sequence[SearchChunk], queries: Sequence[Vector]
+) -> list[dict[int, float]]:
+    """Per query, the cosine to each chunk keyed by chunk index; 0.0 for a chunk with no vector."""
+    rows = [dict.fromkeys((chunk.chunk_index for chunk in chunks), 0.0) for _ in queries]
+    vectored = [chunk for chunk in chunks if chunk.vector]
+    if not vectored or not queries:
+        return rows
+    chunk_rows = _unit_rows(np.asarray([chunk.vector for chunk in vectored], dtype=np.float64))
+    query_rows = _unit_rows(np.asarray(queries, dtype=np.float64))
+    for row, scores in zip(rows, query_rows @ chunk_rows.T, strict=True):
+        row.update(zip((chunk.chunk_index for chunk in vectored), scores.tolist(), strict=True))
+    return rows
 
 
 def _rank_chunks(
     entity: ExtractedEntity,
-    query: Vector,
+    similarity: Mapping[int, float],
     source: str,
     chunks_by_index: dict[int, SearchChunk],
 ) -> list[int]:
     """Chunk indexes in priority order: the entity's refs, their neighbours, the nearest others.
 
-    Each tier is ordered by cosine to *query*. Only the first ``NEAREST_EXTRA_CHUNKS``
+    Each tier is ordered by *similarity*. Only the first ``NEAREST_EXTRA_CHUNKS``
     of the last tier are kept. Refs into other sources are ignored.
     """
     ref_indexes = (ref.chunk_index for ref in entity.chunk_refs if ref.source == source)
@@ -54,7 +72,7 @@ def _rank_chunks(
     others = [i for i in chunks_by_index if i not in taken]
 
     def by_similarity(indexes: list[int]) -> list[int]:
-        return sorted(indexes, key=lambda i: -_similarity(chunks_by_index[i], query))
+        return sorted(indexes, key=lambda i: -similarity[i])
 
     return (
         by_similarity(refs)
@@ -71,14 +89,14 @@ def _in_source_order(
 
 def select_section_chunks(
     entity: ExtractedEntity,
-    query: Vector,
+    similarity: Mapping[int, float],
     source: str,
     chunks_by_index: dict[int, SearchChunk],
     budget_chars: int,
 ) -> set[int]:
     """Choose the chunk indexes for one section, best first, while they fit *budget_chars*."""
     chosen: set[int] = set()
-    for index in _rank_chunks(entity, query, source, chunks_by_index):
+    for index in _rank_chunks(entity, similarity, source, chunks_by_index):
         candidate = _in_source_order(chosen | {index}, chunks_by_index)
         if not chunks_fit_budget(candidate, budget_chars):
             break
@@ -95,14 +113,16 @@ def plan_section_groups(
 ) -> list[SectionGroup]:
     """Group consecutive sections while the union of their chunks fits one call.
 
-    ``queries[i]`` is the vector of ``entities[i]``'s label. ``budget_for`` gives the chunk
-    budget of a call that writes the given entities.
+    ``queries[i]`` is the vector of ``entities[i]``'s label, and one query per entity is
+    required. ``budget_for`` gives the chunk budget of a call that writes the given entities.
     """
     chunks_by_index = {chunk.chunk_index: chunk for chunk in chunks}
     members: list[list[ExtractedEntity]] = []
     unions: list[set[int]] = []
-    for entity, query in zip(entities, queries, strict=True):
-        picked = select_section_chunks(entity, query, source, chunks_by_index, budget_for([entity]))
+    for entity, similarity in zip(entities, chunk_similarities(chunks, queries), strict=True):
+        picked = select_section_chunks(
+            entity, similarity, source, chunks_by_index, budget_for([entity])
+        )
         if members:
             merged = _in_source_order(unions[-1] | picked, chunks_by_index)
             if chunks_fit_budget(merged, budget_for([*members[-1], entity])):

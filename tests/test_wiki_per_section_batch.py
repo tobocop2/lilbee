@@ -218,6 +218,19 @@ class TestLongSource:
         assert concept_page.exists()
         assert all(_footnote_carries_fact(label) for label in labels)
 
+    def test_an_embedder_that_returns_too_few_vectors_writes_no_section(
+        self, domain: str, wiki_env: MagicMock
+    ) -> None:
+        labels = DOMAINS[domain]
+        wiki_env.embedder.embed_batch.side_effect = lambda texts, **kw: [
+            _bow(t, cfg.embedding_dim) for t in texts[:-1]
+        ]
+        provider = ScriptedProvider()
+        with pytest.raises(ValueError, match="shorter than"):
+            _run(labels, LONG_CHUNKS, provider)
+        assert provider.prompts == []
+        assert [_page(label) for label in labels] == [None] * len(labels)
+
     def test_a_source_with_no_sections_keeps_one_call(self, domain: str) -> None:
         provider = ScriptedProvider()
         store = MagicMock()
