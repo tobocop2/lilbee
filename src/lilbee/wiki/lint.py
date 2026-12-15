@@ -16,7 +16,7 @@ from lilbee.core.config import Config, cfg
 from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.data.ingest import file_hash
-from lilbee.data.ingest.discovery import wiki_page_paths
+from lilbee.data.ingest.discovery import cited_page_paths, cites_page
 from lilbee.data.store import CitationRecord, SourceType, Store
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.wiki.citations import (
@@ -108,7 +108,7 @@ def _lint_citation(
 
     wiki_source = rec["wiki_source"]
     source_path: Path | None
-    if rec["source_filename"] in wiki_paths:
+    if cites_page(rec) and rec["source_filename"] in wiki_paths:
         source_path = wiki_paths[rec["source_filename"]]
     else:
         # A registered root legitimately lives outside documents_dir, so containment
@@ -215,7 +215,7 @@ def lint_wiki_page(
     issues: list[LintIssue] = []
 
     citations = store.get_citations_for_wiki(wiki_source)
-    wiki_paths = wiki_page_paths({rec["source_filename"] for rec in citations}, store, config)
+    wiki_paths = cited_page_paths(citations, store, config)
     for rec in citations:
         issue = _lint_citation(rec, store, wiki_paths)
         if issue is not None:

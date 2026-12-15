@@ -445,7 +445,7 @@ class PageTextRecord(TypedDict):
 
 
 class CitationRecord(TypedDict):
-    """A citation linking a wiki chunk to a specific source location."""
+    """A citation of a source location; an absent source_type cites a document."""
 
     wiki_source: str
     wiki_chunk_index: int
@@ -459,6 +459,7 @@ class CitationRecord(TypedDict):
     line_end: int
     excerpt: str
     created_at: str
+    source_type: NotRequired[SourceType]
 
 
 class MemoryKind(StrEnum):

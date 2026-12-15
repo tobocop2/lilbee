@@ -15,6 +15,7 @@ from markdown_it.token import Token
 from lilbee.core.text import collapse_whitespace, strip_control_characters
 from lilbee.core.web_names import INDEX_STEM, WEB_PREFIX, is_web_source, page_stem
 from lilbee.data.store import SearchChunk, is_memory_source
+from lilbee.data.store.types import SourceType, source_type_of
 from lilbee.data.types import CODE_CONTENT_TYPE
 
 CONTEXT_TEMPLATE = """Context:
@@ -94,13 +95,13 @@ def markdown_text(text: str) -> str:
     return _LIST_NUMBER_RE.sub(r"\1\\\2", escaped)
 
 
-def _source_file_url(source: str) -> str | None:
+def _source_file_url(source: str, source_type: SourceType | None = None) -> str | None:
     """A ``file://`` URL to the source on disk, so a reader can click it open, or
     None when the path is unresolvable or lies outside every document root."""
     from lilbee.app.cited_source import cited_source_path_checked
 
     try:
-        resolved = cited_source_path_checked(source)
+        resolved = cited_source_path_checked(source, source_type)
     except (OSError, ValueError):
         return None
     return None if resolved is None else resolved.as_uri()
@@ -139,13 +140,13 @@ def source_file_urls(refs: Sequence[SourceRef]) -> dict[str, str | None]:
     A wiki source reads the store, so a caller on a UI thread asks from a worker and
     passes the result to the renderers as *urls*.
     """
-    return {r.source: _source_url(r.source) for r in refs}
+    return {r.source: _source_url(r.source, r.source_type) for r in refs}
 
 
 def source_ref_link(ref: SourceRef, urls: Mapping[str, str | None] | None = None) -> str:
     """*ref* as the ``[label](file-url)`` link of a Sources line, the label as plain text;
     the plain label when no path resolves. *urls* gives the file URLs already resolved."""
-    return _linked_label(ref.source, ref.label, urls)
+    return _linked_label(ref, ref.label, urls)
 
 
 def source_ref_line(ref: SourceRef, urls: Mapping[str, str | None] | None = None) -> str:
@@ -156,7 +157,7 @@ def source_ref_line(ref: SourceRef, urls: Mapping[str, str | None] | None = None
 def markdown_source_line(ref: SourceRef, urls: Mapping[str, str | None] | None = None) -> str:
     """*ref* as a Markdown renderer shows its Sources line: its label and locator as
     written, linked to the file of its own source."""
-    line = _linked_label(ref.source, markdown_text(ref.label), urls)
+    line = _linked_label(ref, markdown_text(ref.label), urls)
     return f"{line}, {markdown_text(ref.locator)}" if ref.locator else line
 
 
@@ -165,16 +166,16 @@ def located(name: str, ref: SourceRef) -> str:
     return f"{name}, {ref.locator}" if ref.locator else name
 
 
-def _source_url(source: str) -> str | None:
+def _source_url(source: str, source_type: SourceType | None = None) -> str | None:
     """The file URL of *source*, None for a memory source or one with no file."""
     if not source or is_memory_source(source):
         return None
-    return _source_file_url(source)
+    return _source_file_url(source, source_type)
 
 
-def _linked_label(source: str, label: str, urls: Mapping[str, str | None] | None = None) -> str:
-    """*label* linked to the file of *source*, or plain when *source* has no file."""
-    url = _source_url(source) if urls is None else urls.get(source)
+def _linked_label(ref: SourceRef, label: str, urls: Mapping[str, str | None] | None = None) -> str:
+    """*label* linked to the file of *ref*'s source, or plain when it has no file."""
+    url = _source_url(ref.source, ref.source_type) if urls is None else urls.get(ref.source)
     return f"[{label}]({url})" if url else label
 
 
@@ -202,6 +203,7 @@ class SourceRef:
     label: str
     citation_number: int | None
     locator: str = ""
+    source_type: SourceType | None = None
 
 
 def _chunk_ref(result: SearchChunk, title: str, number: int | None) -> SourceRef:
@@ -209,7 +211,11 @@ def _chunk_ref(result: SearchChunk, title: str, number: int | None) -> SourceRef
     if result.memory_id is not None:
         return SourceRef(result.source, source_label(result.source), number)
     return SourceRef(
-        result.source, source_label(result.source, title), number, _location_suffix(result)
+        result.source,
+        source_label(result.source, title),
+        number,
+        _location_suffix(result),
+        source_type_of(result.chunk_type),
     )
 
 

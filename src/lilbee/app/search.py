@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from lilbee.app.cited_source import cited_wiki_lookup
 from lilbee.core.config import active_config
+from lilbee.data.store.types import SourceType, source_type_of
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -25,16 +26,16 @@ def _vault_relative(page: Path, vault_base: Path) -> str | None:
     return relative.as_posix() if page.is_file() else None
 
 
-def resolve_vault_path(source_filename: str) -> str | None:
+def resolve_vault_path(source_filename: str, source_type: SourceType | None = None) -> str | None:
     """Return *source_filename* as a vault-relative path, or None if unresolvable.
 
     Resolves symlinks on both sides and rejects ``..`` escapes from
-    ``documents_dir``.
+    ``documents_dir``. A *source_type* of document skips the wiki lookup.
     """
     config = active_config()
     if config.vault_base is None:
         return None
-    wiki = cited_wiki_lookup(source_filename)
+    wiki = cited_wiki_lookup(source_filename, source_type)
     if source_filename in wiki:
         page = wiki[source_filename]
         return None if page is None else _vault_relative(page, config.vault_base)
@@ -57,7 +58,7 @@ def clean_result(result: SearchChunk, ref: SourceRef | None = None) -> dict:
     """Return SearchChunk as a JSON dict, stamping vault_path when resolvable and the
     ``label`` and ``citation_number`` of *ref*, the number only when it has one."""
     payload = result.model_dump(exclude={"vector"}, exclude_none=True)
-    vault_path = resolve_vault_path(result.source)
+    vault_path = resolve_vault_path(result.source, source_type_of(result.chunk_type))
     if vault_path is not None:
         payload["vault_path"] = vault_path
     if ref is not None:

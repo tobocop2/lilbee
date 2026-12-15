@@ -16,6 +16,7 @@ from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.cli.tui.widgets.message import AssistantMessage, UserMessage, _answer_markdown_parser
 from lilbee.cli.tui.widgets.thinking_header import ThinkingHeader
 from lilbee.core.config import Config, cfg
+from lilbee.data.store import SourceType
 from lilbee.retrieval.query.compaction import CompactionResult
 from lilbee.retrieval.query.formatting import SourceRef
 from lilbee.retrieval.reasoning import StreamToken
@@ -1130,7 +1131,7 @@ async def test_a_live_turn_resolves_its_source_links_off_the_ui_thread(sessions)
     ui_thread = threading.get_ident()
     resolved_on: list[int] = []
 
-    def resolve(source: str) -> str:
+    def resolve(source: str, source_type: SourceType | None = None) -> str:
         resolved_on.append(threading.get_ident())
         return f"file:///pages/{source}"
 

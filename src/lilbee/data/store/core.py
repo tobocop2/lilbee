@@ -975,6 +975,11 @@ def _is_wiki(source_type: str) -> bool:
     return source_type == SourceType.WIKI
 
 
+def _cited_type(record: CitationRecord) -> SourceType:
+    """The type of the source *record* cites; a record that names none cites a document."""
+    return record.get("source_type", SourceType.DOCUMENT)
+
+
 def _write_paths(write: _SourceWrite, locations: SourceLocations) -> tuple[str, ...]:
     """Where the row *write* finds can be: its key, then, for a non-wiki source, its other form."""
     if _is_wiki(write.source_type):
@@ -4684,13 +4689,45 @@ class Store:
     def _keyed_citations_unlocked(self, records: Iterable[CitationRecord]) -> list[dict]:
         """Citation rows that name each cited source by id. Caller holds the lock."""
         records = list(records)
-        ids = self._ensure_ids_unlocked(_documents(record["source_filename"] for record in records))
-        return _keyed(records, "source_filename", ids)
+        ids = {
+            cites_page: self._ensure_ids_unlocked(
+                (record["source_filename"], _cited_type(record))
+                for record in records
+                if _is_wiki(_cited_type(record)) == cites_page
+            )
+            for cites_page in (False, True)
+        }
+        return [
+            {
+                **{
+                    name: value
+                    for name, value in record.items()
+                    if name not in (_SOURCE_TYPE, "source_filename")
+                },
+                _SOURCE_ID: ids[_is_wiki(_cited_type(record))][record["source_filename"]],
+            }
+            for record in records
+        ]
 
     def _shown_citations(self, rows: list[dict[str, Any]]) -> list[CitationRecord]:
-        """Citation *rows* as records, each naming its source by path."""
-        paths = self.source_paths(row[_SOURCE_ID] for row in rows)
-        return cast("list[CitationRecord]", _pathed(rows, "source_filename", paths))
+        """Citation *rows* as records, each naming its source by path; a page's holds its type."""
+        wanted = {row[_SOURCE_ID] for row in rows}
+        found = {
+            source[_SOURCE_ID]: source
+            for source in self._rows_where(_SOURCE_ID, wanted, [_PATH, _SOURCE_TYPE])
+        }
+        name = self._locations().name
+        shown: list[dict[str, Any]] = []
+        for row in rows:
+            source = found.get(row[_SOURCE_ID])
+            if source is None:
+                continue
+            record = {key: value for key, value in row.items() if key != _SOURCE_ID}
+            record["source_filename"] = name(source[_PATH])
+            if _is_wiki(source[_SOURCE_TYPE]):
+                record[_SOURCE_TYPE] = SourceType.WIKI
+            shown.append(record)
+        return cast("list[CitationRecord]", shown)
 
     def get_citations_for_wiki(self, wiki_source: str) -> list[CitationRecord]:
         """Get all citations for a wiki page."""

@@ -3418,6 +3418,42 @@ class TestCitationCrud:
     def test_add_empty_list_returns_zero(self, store):
         assert store.add_citations([]) == 0
 
+    def test_a_citation_of_a_page_reads_back_as_a_page(self, store):
+        store.replace_chunks("wiki/e/a.md", ChunkType.WIKI, _page_records("wiki/e/a.md", 1))
+        store.add_citations(
+            [_make_citation(source_filename="wiki/e/a.md", source_type=SourceType.WIKI)]
+        )
+        [read] = store.get_citations_for_wiki("wiki/summaries/doc.md")
+        assert (read["source_filename"], read["source_type"]) == ("wiki/e/a.md", SourceType.WIKI)
+
+    def test_a_citation_of_a_document_reads_back_with_no_type(self, store):
+        store.add_citations([_make_citation(source_filename="docs/a.md")])
+        [read] = store.get_citations_for_wiki("wiki/summaries/doc.md")
+        assert "source_type" not in read
+
+    def test_a_document_and_a_page_of_one_name_are_cited_by_their_own_rows(self, store):
+        name = "wiki/e/a.md"
+        store.replace_chunks(name, ChunkType.WIKI, _page_records(name, 1))
+        store.upsert_source(name, "h", 1, SourceType.DOCUMENT)
+        page = _make_citation(source_filename=name, citation_key="page")
+        page["source_type"] = SourceType.WIKI
+        store.add_citations([_make_citation(source_filename=name, citation_key="doc"), page])
+        read = store.get_citations_for_wiki("wiki/summaries/doc.md")
+        assert {r["citation_key"]: r.get("source_type") for r in read} == {
+            "doc": None,
+            "page": SourceType.WIKI,
+        }
+        assert [r["citation_key"] for r in store.get_citations_for_source(name)] == ["doc"]
+
+    def test_a_citation_whose_source_row_is_gone_is_not_read_back(self, store):
+        store.add_citations([_make_citation(source_filename="docs/b.md", citation_key="kept")])
+        table = store.open_table(CITATIONS_TABLE)
+        assert table is not None
+        rows = table.search().limit(None).to_list()
+        orphan = {**rows[0], "source_id": "no-such-id", "citation_key": "gone"}
+        read = store._shown_citations([orphan, rows[0]])
+        assert [r["citation_key"] for r in read] == ["kept"]
+
     def test_get_citations_for_nonexistent_wiki(self, store):
         assert store.get_citations_for_wiki("nonexistent.md") == []
 
