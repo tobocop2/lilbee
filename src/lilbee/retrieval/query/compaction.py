@@ -182,8 +182,9 @@ def overflow(
 
 
 def compaction_due(history: list[ChatMessage], summary: str, *, max_tokens: int) -> bool:
-    """Whether the conversation has filled enough of its budget to compact.
+    """Whether the conversation has filled enough of its budget to compact, by the bound.
 
+    The trigger is the bytes-bound estimate on every engine, never the engine's count.
     Deliberately below the limit: waiting until the prompt no longer fits means
     compacting on every subsequent turn, because folding just the overflow leaves
     it full again. See COMPACT_TRIGGER_FRACTION.

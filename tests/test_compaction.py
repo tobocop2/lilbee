@@ -5,9 +5,11 @@ from __future__ import annotations
 from lilbee.retrieval.query.compaction import (
     COMPACT_KEEP_RECENT,
     COMPACT_MAX_TOKENS,
+    COMPACT_TRIGGER_FRACTION,
     SUMMARY_REQUEST,
     _truncated,
     batch_overflow,
+    compaction_due,
     foldable,
     overflow,
     prompt_history,
@@ -186,6 +188,19 @@ def _kanji_turns(total: int = 40) -> list[dict[str, str]]:
         {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i} " + "京" * 100}
         for i in range(total)
     ]
+
+
+def test_prompt_history_counts_the_fit_made_after_the_summary_is_dropped() -> None:
+    history = _cjk_msgs(10)
+    out = prompt_history(history, "s" * 2000, max_tokens=400, count=lambda text: 10)
+    assert out == history
+
+
+def test_compaction_is_due_by_the_bytes_bound_before_a_cjk_history_fills_its_share() -> None:
+    history = _cjk_msgs(10)
+    characters = sum(len(m["content"]) for m in history) // 4
+    assert characters < 1000 * COMPACT_TRIGGER_FRACTION
+    assert compaction_due(history, "", max_tokens=1000)
 
 
 def test_overflow_drops_only_the_turns_the_engine_count_does_not_fit() -> None:

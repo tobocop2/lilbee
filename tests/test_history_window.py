@@ -117,6 +117,17 @@ class TestFitHistory:
         fit = fit_history(history, max_tokens=400, count=count)
         assert fit == fit_history(history, max_tokens=400, count=None)
 
+    def test_a_count_that_answers_none_during_the_search_keeps_the_bound_fit(self) -> None:
+        history = _cjk_history(20)
+        answers = {20: 1000, 10: None, 14: 300}
+
+        def count(text: str) -> int | None:
+            turns = text.count(_CJK)
+            return answers.get(turns, 50 * turns)
+
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == fit_history(history, max_tokens=400, count=None)
+
     def test_the_newest_pair_the_count_puts_over_is_kept(self) -> None:
         history = _cjk_history(4)
         fit = fit_history(history, max_tokens=30, count=lambda text: 9_999)

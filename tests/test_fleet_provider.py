@@ -2063,6 +2063,16 @@ def test_chat_count_is_none_for_an_engine_with_no_tokenize_route() -> None:
     assert p._chat_count([_SEARCH_TOOL], None, None) is None
 
 
+def test_the_count_is_withheld_when_one_chat_client_has_no_tokenize_route() -> None:
+    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client(), _no_route_client()]})
+    assert p._chat_count(None, None, None) is None
+
+
+def test_the_count_is_offered_with_no_chat_client() -> None:
+    p = _provider_with_clients({WorkerRole.CHAT: []})
+    assert p._chat_count(None, None, None) is not None
+
+
 def test_chat_count_asks_the_engine_for_its_rendered_count() -> None:
     client = _fake_client()
     client.count_chat_prompt_tokens.return_value = 42
