@@ -1274,7 +1274,12 @@ def _block_the_loop_thread() -> tuple[asyncio.AbstractEventLoop, threading.Threa
 
 @contextmanager
 def _no_runtime_warning() -> Iterator[None]:
-    """Fail when the block, or a garbage collection after it, warns, as "never awaited" does."""
+    """Fail when the block, or a garbage collection after it, warns, as "never awaited" does.
+
+    The collect before the window finalizes garbage an earlier test left, outside
+    the recording, so only this block's own warnings can fail the assert.
+    """
+    gc.collect()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         yield
@@ -1298,6 +1303,32 @@ def test_shutdown_with_a_stuck_loop_thread_stays_within_its_budget() -> None:
         thread.join(5.0)
         assert not thread.is_alive()
         assert loop.is_closed(), "the loop thread closes the loop it stopped"
+
+
+def test_the_budget_trap_ignores_garbage_an_earlier_test_left() -> None:
+    """A coroutine another test dropped must not fail this suite's warning trap.
+
+    A stub of ``asyncio_loop.run`` that ignores its argument leaves the product's
+    real coroutine un-awaited, and the corpse rides the stub's garbage cycle until
+    some later collection; under load that collection lands in the budget test's
+    trap (#2226). A self-holding cycle is freed only by the collector, and the
+    quiescent collector pins the corpse's survival to the trap, as load does.
+    """
+    gc.disable()  # no automatic pass may free the corpse before the trap
+    try:
+
+        async def sync() -> None:
+            await asyncio.sleep(0)
+
+        holder: list[object] = []
+        holder.append(holder)  # only the collector frees a cycle that holds itself
+        holder.append(sync())  # a never-started coroutine rides in it
+        del holder
+
+        with pytest.warns(RuntimeWarning, match="never awaited"), _no_runtime_warning():
+            pass
+    finally:
+        gc.enable()
 
 
 def test_get_loop_after_a_shutdown_that_timed_out_gives_a_working_loop() -> None:
