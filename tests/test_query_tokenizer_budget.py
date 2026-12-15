@@ -6,6 +6,7 @@ import pytest
 
 from lilbee.app.services import get_services, set_services
 from lilbee.core.config import cfg
+from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import (
     CHAT_MESSAGE_OVERHEAD_TOKENS,
     ProviderError,
@@ -301,6 +302,55 @@ class TestEngineTokenizerBudget:
         (text,) = _counted(_services)
         assert "earlier question about marigolds" in text
         assert "earlier answer about marigolds" in text
+
+    def test_a_prompt_measured_exactly_at_the_target_is_sent(self, _services):
+        target = prompt_token_budget(_WINDOW)
+        overhead = CHAT_MESSAGE_OVERHEAD_TOKENS * 2  # the system message and the question
+
+        def at_target_then_huge(_text: str) -> int:
+            first = _services.provider.count_chat_text_tokens.call_count == 1
+            return target - overhead if first else 10**6
+
+        _services.provider.count_chat_text_tokens.side_effect = at_target_then_huge
+        rag = _build()
+        assert len(rag.messages) == 2
+        assert _sent(rag) == _counted(_services)[0]
+
+    def test_a_refit_after_an_overflow_returns_at_a_ratio_between_one_and_the_measured(
+        self, _services
+    ):
+        """An overflow at three times the estimate, then a fit at one and a half: sent at once."""
+
+        def triple_then_one_and_a_half(text: str) -> int:
+            factor = 3 if _services.provider.count_chat_text_tokens.call_count == 1 else 1.5
+            return int(factor * estimate_tokens(text))
+
+        _services.provider.count_chat_text_tokens.side_effect = triple_then_one_and_a_half
+        rag = _build()
+        counted = _counted(_services)
+        assert len(counted) == 2
+        assert _sent(rag) == counted[1]
+
+    def test_the_end_search_measures_the_prompt_with_its_question(self, _services):
+        _services.provider.count_chat_text_tokens.side_effect = _fixed_cost_tokens
+        rag = _build(count=30)
+        probes = _counted(_services)[3:]
+        assert probes
+        assert all("what is in them?" in text for text in probes)
+        assert "what is in them?" in rag.messages[-1]["content"]
+
+    def test_the_end_search_keeps_the_history_in_the_sent_prompt(self, _services):
+        _services.provider.count_chat_text_tokens.side_effect = _fixed_cost_tokens
+        history = [
+            {"role": "user", "content": "earlier question about marigolds"},
+            {"role": "assistant", "content": "earlier answer about marigolds"},
+        ]
+        results = [
+            _make_result(source=f"{i}.pdf", chunk=_DENSE_CHUNK, chunk_index=i) for i in range(30)
+        ]
+        rag = get_services().searcher._finalize_context(results, "what is in them?", history)
+        assert len(_counted(_services)) > 3
+        assert rag.messages[1:3] == history
 
     def test_neighbor_widening_spends_the_engine_measured_leftover(self, _services):
         """Widening stops where the engine's count says the window is full."""
