@@ -261,11 +261,11 @@ def test_the_prompt_never_exceeds_its_budget_over_a_long_conversation() -> None:
             history.append({"role": role, "content": "w " * rng.randint(5, 300)})
             # what chat does each turn: fold the overflow, then build the prompt
             reserved = sum(estimate_message_tokens(m) for m in summary_messages(summary))
-            dropped = overflow(history, max_tokens=max(1, budget - reserved))
+            dropped = overflow(history, max_tokens=max(1, budget - reserved), count=None)
             if dropped:
                 del history[: len(dropped)]
                 summary = "notes " * rng.randint(1, 40)
-            prompt = prompt_history(history, summary, max_tokens=budget)
+            prompt = prompt_history(history, summary, max_tokens=budget, count=None)
             cost = sum(estimate_message_tokens(m) for m in prompt)
             # The one documented escape: windowed_history keeps the newest PAIR
             # even when it alone busts the budget, because an empty prompt is
@@ -320,7 +320,7 @@ def test_the_default_path_never_calls_the_model_however_long_the_chat() -> None:
     for _ in range(200):
         history.append({"role": "user", "content": "q " * 50})
         history.append({"role": "assistant", "content": "a " * 300})
-        dropped = overflow(history, max_tokens=budget)
+        dropped = overflow(history, max_tokens=budget, count=None)
         if dropped:
             del history[: len(dropped)]
         # the whole default path: a window and a slice, no model in sight

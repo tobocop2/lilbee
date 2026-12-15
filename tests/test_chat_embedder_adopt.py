@@ -15,6 +15,28 @@ from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.chat import ChatScreen, _Turn
 from lilbee.data.store import EmbeddingModelMismatchError
 
+_PRUNE_WINDOW = 4096
+_PRUNE_QUESTION = {"role": "user", "content": "q"}
+_KANJI_PER_TURN = 100
+# Each turn is 100 tokens by the kanji count, 300 by the bytes bound: 20 and 6 fit the share.
+_KANJI_FIT_BY_COUNT = 20
+_KANJI_FIT_BY_BOUND = 6
+
+
+def _kanji_count(text: str) -> int:
+    """One token per kanji; digits, spaces and line breaks cost nothing."""
+    return text.count("京")
+
+
+def _kanji_turns(total: int = 40) -> list[dict[str, str]]:
+    return [
+        {
+            "role": "user" if i % 2 == 0 else "assistant",
+            "content": f"{i} " + "京" * _KANJI_PER_TURN,
+        }
+        for i in range(total)
+    ]
+
 
 def _mismatch(*, dims_match: bool = True) -> EmbeddingModelMismatchError:
     return EmbeddingModelMismatchError(
@@ -155,7 +177,6 @@ class TestStreamResponseDispatch:
 
         monkeypatch.setattr(cfg, "chat_n_ctx_target", 2048)
         screen = self._screen()
-        screen._compact_history = MagicMock()  # type: ignore[method-assign]
         turns = [
             {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i}" + "東京" * 100}
             for i in range(12)
@@ -176,6 +197,47 @@ class TestStreamResponseDispatch:
         assert len(sent) > 2
         assert sent == turns[-len(sent) :]
         services.provider.count_chat_text_tokens.assert_called()
+
+    def _send_through_the_prune(self, monkeypatch, turns, count):
+        """Run the real stream body, prune included, up to the ask."""
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "chat_n_ctx_target", _PRUNE_WINDOW)
+        monkeypatch.setattr(cfg, "chat_compaction", False)
+        screen = self._screen()
+        screen._conversation_generation = 0
+        screen._on_history_trimmed = MagicMock()  # type: ignore[method-assign]
+        screen._history = [*turns, _PRUNE_QUESTION]
+        services = MagicMock()
+        services.provider.count_chat_text_tokens.side_effect = count
+        services.searcher.ask_stream.side_effect = RuntimeError("stop")
+        with (
+            patch("lilbee.cli.tui.screens.chat.get_services", return_value=services),
+            patch(
+                "lilbee.cli.tui.screens.chat.call_from_thread",
+                side_effect=lambda _node, fn, *a, **k: fn(*a, **k),
+            ),
+        ):
+            screen._do_stream_response(_Turn("q", MagicMock(), 0, None, "both"), None)
+        return screen, services.searcher.ask_stream.call_args.kwargs["history"]
+
+    def test_the_chat_screen_sends_every_cjk_turn_the_engine_count_fits(self, monkeypatch):
+        turns = _kanji_turns()
+        _screen, sent = self._send_through_the_prune(monkeypatch, turns, _kanji_count)
+        assert sent == turns[-_KANJI_FIT_BY_COUNT:]
+
+    def test_the_chat_screen_prune_leaves_exactly_the_turns_it_sends(self, monkeypatch):
+        turns = _kanji_turns()
+        screen, sent = self._send_through_the_prune(monkeypatch, turns, _kanji_count)
+        assert screen._history == [*sent, _PRUNE_QUESTION]
+        assert len(screen._history) == _KANJI_FIT_BY_COUNT + 1
+        screen._on_history_trimmed.assert_called_once_with(len(turns) - _KANJI_FIT_BY_COUNT)
+
+    def test_the_chat_screen_prune_keeps_the_bound_fit_with_no_engine_count(self, monkeypatch):
+        turns = _kanji_turns()
+        screen, sent = self._send_through_the_prune(monkeypatch, turns, lambda text: None)
+        assert sent == turns[-_KANJI_FIT_BY_BOUND:]
+        assert screen._history == [*sent, _PRUNE_QUESTION]
 
     def test_other_error_shows_stream_error(self):
         screen = self._screen()

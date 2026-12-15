@@ -17,7 +17,6 @@ from lilbee.retrieval.query.history_window import (
     TextCount,
     estimate_message_tokens,
     fit_history,
-    windowed_history,
 )
 
 if TYPE_CHECKING:
@@ -149,7 +148,7 @@ def prompt_history(
     summary: str,
     *,
     max_tokens: int,
-    count: TextCount | None = None,
+    count: TextCount | None,
 ) -> list[ChatMessage]:
     """Assemble the history a prompt should carry: the summary, then recent turns.
 
@@ -173,9 +172,11 @@ def prompt_history(
     return pair + recent.messages
 
 
-def overflow(history: list[ChatMessage], *, max_tokens: int) -> list[ChatMessage]:
-    """The oldest turns that do not fit *max_tokens*, i.e. what compaction folds away."""
-    kept = windowed_history(history, max_tokens=max_tokens)
+def overflow(
+    history: list[ChatMessage], *, max_tokens: int, count: TextCount | None
+) -> list[ChatMessage]:
+    """The oldest turns :func:`fit_history` does not keep in *max_tokens*, by *count* if any."""
+    kept = fit_history(history, max_tokens=max_tokens, count=count).messages
     dropped = len(history) - len(kept)
     return history[:dropped] if dropped > 0 else []
 

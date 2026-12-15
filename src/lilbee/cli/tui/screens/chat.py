@@ -2632,7 +2632,11 @@ class ChatScreen(Screen[None]):
             # model call. The summary is charged against the same budget so a
             # session compacted on earlier hardware still carries its notes.
             reserved = sum(estimate_message_tokens(m) for m in summary_messages(summary))
-            dropped = overflow(history, max_tokens=max(1, budget - reserved))
+            dropped = overflow(
+                history,
+                max_tokens=max(1, budget - reserved),
+                count=get_services().provider.count_chat_text_tokens,
+            )
             if not dropped:
                 return
             with self._history_lock:
