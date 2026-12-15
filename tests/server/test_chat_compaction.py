@@ -148,7 +148,6 @@ class TestManageHistory:
         mock_svc.searcher.summarize_history.assert_not_called()
         assert len(managed) < len(history)
 
-
     def test_rag_history_fitted_by_the_count_reaches_the_engine(
         self, mock_svc, monkeypatch
     ) -> None:

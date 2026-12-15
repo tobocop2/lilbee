@@ -47,8 +47,8 @@ from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
-from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
 from lilbee.providers.warm_progress import WarmLease
+from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
 from tests._async_wait import poll_until
 from tests._exit_probe import assert_probe_exits
 from tests._fleet_engines import engines_for_all_roles
