@@ -298,3 +298,16 @@ def test_the_publish_pushes_to_the_shared_tap_and_formulas_name_it():
     assert 'conflicts_with "tobocop2/tap/lilbee"' in _SEEDS.joinpath("lilbee-cuda.rb").read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.parametrize(
+    "page", ["site/index.html", "README.md", "docs/install.md", "docs/usage.md"]
+)
+def test_install_pages_name_the_shared_tap(page):
+    text = (_SEEDS.parents[1] / page).read_text(encoding="utf-8")
+    assert not re.search(r"tobocop2/lilbee/lilbee|tap tobocop2/lilbee", text), page
+
+
+def test_the_install_page_lists_five_shared_tap_commands():
+    text = (_SEEDS.parents[1] / "site/index.html").read_text(encoding="utf-8")
+    assert len(re.findall(r"brew install tobocop2/tap/lilbee[\w-]*<", text)) == 5
