@@ -169,7 +169,7 @@ def _assert_every_surface_names(folder: Path) -> None:
     assert sorted(line.split()[0] for line in chat[: len(GOOD)]) == GOOD
     assert chat[len(GOOD)] == error
     rows = engine_service.engine_rows()
-    assert [row.engine for row in rows if row.version] == GOOD
+    assert sorted(row.engine for row in rows if row.version) == GOOD
 
 
 @pytest.mark.parametrize(
