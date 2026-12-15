@@ -9,6 +9,11 @@
 # HOME (opencode writes a global config), while LILBEE_ENGINE_DIR pins one
 # shared machine slot for everyone: the property under test. Exit 0 means
 # every load-bearing assertion held; $RESULTS/report.txt has the record.
+# The assertion protocol is check "<name>" $? right after a [ ] condition:
+# $? then IS the condition's status, exactly what check wants, so SC2319 is
+# a false positive at those sites (its per-line form cannot reach a second
+# command on the same line, hence the file-level disable).
+# shellcheck disable=SC2319
 set -uo pipefail
 
 REPO_DIR="${REPO_DIR:-/workspace/lilbee}"
@@ -38,12 +43,14 @@ check() { # check <name> <0-for-pass>
 engine_llama_servers() { pgrep -fc "lilbee_engine_llama_cpp/bin/llama-server"; }
 engine_swaps() { pgrep -fc "lilbee_engine_llama_cpp/bin/llama-swap"; }
 vram_used_mb() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1; }
+# shellcheck disable=SC2012  # engine-user lock names are <pid>.lock; consumed as a count only
 user_locks() { ls "$LILBEE_ENGINE_DIR/engine-users/" 2>/dev/null | wc -l; }
 
 # ── Phase 0: fixtures ───────────────────────────────────────────────
 note "phase 0: fixtures (4 project roots, per-project KBs, shared models+slot)"
 for i in 1 2 3 4; do
   PROJ="$AGENTS_ROOT/proj$i"
+  # shellcheck disable=SC2115  # PROJ always contains the literal /proj (i is a loop literal), never empty
   rm -rf "$PROJ/kb" "$PROJ/.lilbee/data" "$PROJ/home"
   mkdir -p "$PROJ/.lilbee" "$PROJ/kb" "$PROJ/home"
   cp "$REPO_DIR/docs/usage.md" "$REPO_DIR/docs/architecture.md" "$REPO_DIR"/docs/internals/*.md "$PROJ/kb/" 2>/dev/null
@@ -132,6 +139,7 @@ PY
 run_agent() { # run_agent <proj-index>
   local proj="$AGENTS_ROOT/proj$1"
   (
+    # shellcheck disable=SC2164  # phase 0 mkdir'd $proj for every i before run_agent can run
     cd "$proj"
     HOME="$proj/home" PATH="$PATH" timeout "$AGENT_TIMEOUT_S" \
       opencode run "$(cat prompt.txt)" > "$RESULTS/agent$1.log" 2>&1

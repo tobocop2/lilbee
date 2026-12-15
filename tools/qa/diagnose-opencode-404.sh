@@ -14,6 +14,7 @@ PORT=6001
 TRACE=/tmp/lilbee-trace.log
 : >"$TRACE"
 
+# shellcheck disable=SC2164  # a failed cd changes nothing later read: every consumer below is an absolute path
 cd "$WORKSPACE"
 LILBEE_LOG_LEVEL=DEBUG uv --project /root/lilbee run lilbee serve --port "$PORT" >"$TRACE" 2>&1 &
 SERVE_PID=$!

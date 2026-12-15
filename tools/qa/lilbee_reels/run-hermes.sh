@@ -4,6 +4,7 @@
 # then records `lilbee launch hermes` doing real work on the lilbee source.
 set -uo pipefail
 
+# shellcheck source=/dev/null
 source /workspace/qa_env.sh 2>/dev/null || true
 REPO=/workspace/lilbee
 REEL_MODEL="${REEL_MODEL:?set REEL_MODEL}"
@@ -31,6 +32,7 @@ cat > /usr/local/bin/hermes <<WRAP
 exec env -u UV_PROJECT_ENVIRONMENT -u VIRTUAL_ENV uv run --project $HERMES_DIR hermes "\$@"
 WRAP
 chmod +x /usr/local/bin/hermes
+# shellcheck disable=SC2015  # the || arm is the intended not-on-PATH handler
 command -v hermes >/dev/null && log "hermes shim ready: $(command -v hermes)" || { log "hermes NOT on PATH"; echo "REELS_FAILED hermes-install" > "$OUT/DONE-hermes"; exit 2; }
 
 # hermes builds its TUI deps on the FIRST TUI launch ("Installing TUI dependencies").
@@ -148,6 +150,7 @@ Screenshot hermes.png
 TAPE
 
 log "recording hermes reel"
+# shellcheck disable=SC2015  # the || arm is the intended vhs-failure handler
 ( cd "$OUT" && VHS_NO_SANDBOX=true vhs hermes.tape > "$OUT/vhs-hermes.log" 2>&1 ) \
   && log "hermes reel recorded" \
   || { log "vhs FAILED"; tail -8 "$OUT/vhs-hermes.log"; echo "REELS_FAILED vhs" > "$OUT/DONE-hermes"; exit 4; }
