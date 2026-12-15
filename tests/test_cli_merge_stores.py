@@ -41,6 +41,7 @@ class TestMergeStoresCommand:
             "sources": 2,
             "chunks": 2,
             "pages": 2,
+            "absent": ["x.md", "z.md"],
             "target": str(_target(data_root)),
         }
         merged = Store(
@@ -90,3 +91,73 @@ class TestMergeStoresCommand:
 
         assert result.exit_code == 1
         assert json.loads(result.output) == {"error": "store is unreadable"}
+
+    def test_the_slices_are_read_against_this_hosts_documents_folder(self, tmp_path, data_root):
+        first = _slice(tmp_path, "a", {"x.md": "alpha"})
+        documents = data_root / "documents"
+        documents.mkdir(parents=True)
+        (documents / "x.md").write_text("alpha, edited", encoding="utf-8")
+
+        result = runner.invoke(app, ["--json", "merge-stores", str(first.store)])
+
+        assert result.exit_code == 1
+        assert "x.md changed on disk" in json.loads(result.output)["error"]
+        assert not _target(data_root).exists()
+
+    def test_data_dir_picks_the_folder_the_library_is_written_to(self, tmp_path, data_root):
+        first = _slice(tmp_path, "a", {"x.md": "alpha"})
+        chosen = tmp_path / "chosen"
+
+        result = runner.invoke(
+            app, ["--json", "merge-stores", str(first.store), "--data-dir", str(chosen)]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["target"] == str(_target(chosen))
+        assert _target(chosen).is_dir()
+        assert not _target(data_root).exists()
+
+    def test_global_picks_the_global_folder_the_library_is_written_to(
+        self, tmp_path, data_root, monkeypatch
+    ):
+        first = _slice(tmp_path, "a", {"x.md": "alpha"})
+        global_root = tmp_path / "global"
+        monkeypatch.setattr("lilbee.core.system.default_data_dir", lambda: global_root)
+
+        result = runner.invoke(app, ["--json", "merge-stores", str(first.store), "--global"])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["target"] == str(_target(global_root))
+        assert not _target(data_root).exists()
+
+    def test_global_and_data_dir_together_are_refused(self, tmp_path, data_root):
+        first = _slice(tmp_path, "a", {"x.md": "alpha"})
+
+        result = runner.invoke(
+            app,
+            ["merge-stores", str(first.store), "--global", "--data-dir", str(tmp_path / "chosen")],
+        )
+
+        assert result.exit_code != 0
+        assert not _target(data_root).exists()
+
+    def test_a_source_with_no_file_here_is_named_in_text_mode(self, tmp_path, data_root):
+        first = _slice(tmp_path, "a", {"x.md": "alpha"})
+
+        result = runner.invoke(app, ["merge-stores", str(first.store)])
+
+        assert result.exit_code == 0, result.output
+        text = " ".join(result.output.split())
+        assert "1 source file(s) are not under" in text
+        assert "first: x.md" in text
+
+    def test_a_merge_with_every_file_here_prints_no_absent_line(self, tmp_path, data_root):
+        first = _slice(tmp_path, "a", {"x.md": "alpha"})
+        documents = data_root / "documents"
+        documents.mkdir(parents=True)
+        (documents / "x.md").write_text("alpha", encoding="utf-8")
+
+        result = runner.invoke(app, ["merge-stores", str(first.store)])
+
+        assert result.exit_code == 0, result.output
+        assert "not under" not in result.output

@@ -104,7 +104,9 @@ class TestMerge:
 
         summary = _merge(tmp_path, first, second)
 
-        assert summary == MergeSummary(partitions=2, sources=3, chunks=3, pages=3)
+        assert summary == MergeSummary(
+            partitions=2, sources=3, chunks=3, pages=3, absent=("x.md", "y.md", "z.md")
+        )
         merged = _merged(tmp_path)
         paths = sorted(row["path"] for row in _table(merged, SOURCES_TABLE).search().to_list())
         assert paths == ["x.md", "y.md", "z.md"]
@@ -257,6 +259,19 @@ class TestRefusals:
         assert str(first.store) in str(refused.value)
         assert not (tmp_path / "merged" / "lancedb").exists()
 
+    def test_another_schema_version_is_refused_with_both_values(self, tmp_path):
+        first = _slice(tmp_path, "a", {"x.md": "alpha"})
+        second = _slice(tmp_path, "b", {"z.md": "gamma"})
+        current = _table(first, META_TABLE).to_arrow().to_pylist()[0]["schema_version"]
+        _table(second, META_TABLE).update(values={"schema_version": current + 1})
+
+        with pytest.raises(
+            MergeRefused, match=rf"schema_version differs: {current} .*{current + 1}"
+        ):
+            _merge(tmp_path, first, second)
+
+        assert not (tmp_path / "merged" / "lancedb").exists()
+
     def test_chunk_settings_in_another_key_order_are_the_same_settings(self, tmp_path):
         first = _slice(tmp_path, "a", {"x.md": "alpha"})
         second = _slice(tmp_path, "b", {"z.md": "gamma"})
@@ -332,6 +347,53 @@ class TestRefusals:
 
         with pytest.raises(MergeRefused, match=r"did not finish x\.md"):
             _merge(tmp_path, first)
+
+    @pytest.mark.parametrize("kind", ["failed", "removed"])
+    def test_a_source_held_out_with_no_hash_is_carried_as_it_is(self, tmp_path, kind):
+        first = _slice(tmp_path, "a", {"x.md": "alpha", "y.md": "beta"})
+        ids = {
+            row["path"]: row["source_id"] for row in _table(first, SOURCES_TABLE).search().to_list()
+        }
+        _table(first, SOURCES_TABLE).update(
+            where="path = 'x.md'", values={"file_hash": None, "chunk_count": 0, "held_out": kind}
+        )
+        _table(first, CHUNKS_TABLE).delete(f"source_id = '{ids['x.md']}'")
+        first.corpus_root.mkdir()
+        (first.corpus_root / "x.md").write_text("alpha", encoding="utf-8")
+
+        summary = _merge(tmp_path, first)
+
+        assert (summary.sources, summary.chunks) == (2, 1)
+        carried = {
+            row["path"]: row for row in _table(_merged(tmp_path), SOURCES_TABLE).search().to_list()
+        }
+        assert (carried["x.md"]["file_hash"], carried["x.md"]["held_out"]) == (None, kind)
+        assert summary.absent == ("y.md",)
+
+    def test_a_file_that_cannot_be_read_is_refused_and_named(self, tmp_path, monkeypatch):
+        first = _slice(tmp_path, "a", {"x.md": "alpha"})
+        first.corpus_root.mkdir()
+        (first.corpus_root / "x.md").write_text("alpha", encoding="utf-8")
+
+        def denied(_file):
+            raise PermissionError("permission denied")
+
+        monkeypatch.setattr("lilbee.data.store.merge.file_hash", denied)
+
+        with pytest.raises(MergeRefused, match=r"x\.md cannot be read to check it.*denied"):
+            _merge(tmp_path, first)
+
+        assert not (tmp_path / "merged" / "lancedb").exists()
+
+    def test_sources_whose_file_is_not_on_this_host_are_listed(self, tmp_path):
+        first = _slice(tmp_path, "a", {"x.md": "alpha", "y.md": "beta"})
+        second = _slice(tmp_path, "b", {"y.md": "beta", "z.md": "gamma"})
+        first.corpus_root.mkdir()
+        (first.corpus_root / "x.md").write_text("alpha", encoding="utf-8")
+
+        summary = _merge(tmp_path, first, second)
+
+        assert summary.absent == ("y.md", "z.md")
 
     def test_a_slice_with_no_chunk_table_has_no_counts(self, tmp_path):
         first = _slice(tmp_path, "a", {"x.md": "alpha"})

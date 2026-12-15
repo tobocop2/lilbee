@@ -7,7 +7,7 @@ import os
 import shutil
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any
@@ -40,6 +40,7 @@ HELD_OUT = "held_out"
 CHUNK_COUNT = "chunk_count"
 SOURCE_TYPE = "source_type"
 UPDATED_AT = "updated_at"
+UNWRITTEN_HASH = ""
 IDENTITY_FIELDS = ("embedding_model", "embedding_dim", "schema_version", CHUNK_SETTINGS_COLUMN)
 STORE_DIR_NAME = "lancedb"
 WORK_DIR_FORMAT = ".{name}.merge"
@@ -65,12 +66,13 @@ class Partition:
 
 @dataclass(frozen=True)
 class MergeSummary:
-    """What a merge wrote."""
+    """What a merge wrote, and the sources whose file is not under the merging host's root."""
 
     partitions: int
     sources: int
     chunks: int
     pages: int
+    absent: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -149,7 +151,7 @@ def _check_finished(item: _Loaded) -> None:
     for row in item.sources:
         if row[SOURCE_TYPE] == SourceType.WIKI:
             continue
-        unfinished = not row[FILE_HASH] or (
+        unfinished = row[FILE_HASH] == UNWRITTEN_HASH or (
             row[HELD_OUT] is None and counts[row[SOURCE_ID]] != row[CHUNK_COUNT]
         )
         if unfinished:
@@ -166,18 +168,28 @@ def _relative_key(path: str, roots: Sequence[Path]) -> str:
     return path
 
 
-def _check_current(item: _Loaded, corpus_root: Path) -> None:
-    """Refuse a partition holding a file whose bytes changed since the partition read them."""
+def _hash_of(file: Path, key: str) -> str:
+    """The content hash of *file*, or a refusal naming *key* when it cannot be read."""
+    try:
+        return file_hash(file)
+    except OSError as exc:
+        raise MergeRefused(f"{key} cannot be read to check it: {exc}") from exc
+
+
+def _check_current(item: _Loaded, corpus_root: Path) -> list[str]:
+    """Refuse a file changed since the partition read it; the keys of the sources with no file."""
     roots = (item.partition.corpus_root, corpus_root)
+    absent: list[str] = []
     for row in item.sources:
+        if row[SOURCE_TYPE] == SourceType.WIKI or row[FILE_HASH] is None:
+            continue
         key = _relative_key(row[PATH], roots)
         file = item.partition.corpus_root / key
-        if (
-            row[SOURCE_TYPE] != SourceType.WIKI
-            and file.is_file()
-            and file_hash(file) != row[FILE_HASH]
-        ):
+        if not file.is_file():
+            absent.append(key)
+        elif _hash_of(file, key) != row[FILE_HASH]:
             raise MergeRefused(f"{key} changed on disk since {item.partition.store} read it")
+    return absent
 
 
 def _plan_sources(
@@ -323,6 +335,8 @@ def merge_stores(
     path with two hashes, a partition that died midway, a target that is not empty,
     and with *corpus* a file of it that no partition holds. The search indexes are
     built over the merged rows; concept, wiki and citation tables are not carried over.
+    A source with no hash (failed or removed) is carried as it is; a source whose file is
+    not under the merging host's root is listed in the summary, not checked.
     An absolute path under a partition's root or *corpus_root* is stored relative to it.
     The target appears whole or not at all.
     """
@@ -331,9 +345,10 @@ def merge_stores(
     _check_target(target)
     loaded = [_load(partition) for partition in partitions]
     _check_identity(loaded)
+    absent: set[str] = set()
     for item in loaded:
         _check_finished(item)
-        _check_current(item, corpus_root)
+        absent.update(_check_current(item, corpus_root))
     rows, left_out = _plan_sources(loaded, corpus_root)
     if corpus is not None:
         _check_corpus(corpus, {row[PATH] for row in rows})
@@ -341,7 +356,7 @@ def merge_stores(
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     try:
-        summary = _build(work, loaded, rows, left_out)
+        summary = replace(_build(work, loaded, rows, left_out), absent=tuple(sorted(absent)))
         if target.exists():
             target.rmdir()
         os.replace(work / STORE_DIR_NAME, target)

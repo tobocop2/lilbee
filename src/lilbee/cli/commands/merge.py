@@ -12,7 +12,7 @@ from lilbee.cli.app import apply_overrides, console, data_dir_option, global_opt
 from lilbee.cli.commands._shared import fail
 from lilbee.cli.helpers import json_output
 from lilbee.core.config import cfg
-from lilbee.data.store.merge import MergeError, Partition, merge_stores
+from lilbee.data.store.merge import MISSING_SHOWN, MergeError, Partition, merge_stores
 from lilbee.runtime.console import styled
 
 _stores_argument = typer.Argument(
@@ -57,3 +57,9 @@ def merge_stores_cmd(
             (str(cfg.lancedb_dir), theme.ACCENT),
         )
     )
+    if summary.absent:
+        shown = ", ".join(summary.absent[:MISSING_SHOWN])
+        console.print(
+            f"{len(summary.absent)} source file(s) are not under {cfg.documents_dir}, "
+            f"so were not checked, first: {shown}"
+        )
