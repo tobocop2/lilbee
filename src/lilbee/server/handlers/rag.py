@@ -301,7 +301,6 @@ def _run_llm_stream(
             get_services().provider,
             cast("list[dict[str, Any]]", messages),
             options=opts,
-            model=cfg.chat_model,
             show_reasoning=cfg.show_reasoning,
             cap_chars=effective_reasoning_cap(),
         )
@@ -1127,11 +1126,12 @@ _CANONICAL_ROLE_BY_WIRE: dict[str, Literal["user", "assistant", "tool"]] = {
 def _build_canonical_request(
     messages: list[ChatMessage], options: dict[str, Any] | None
 ) -> CanonicalChatRequest:
-    """Convert a wire-shaped message list to a no-tools ``CanonicalChatRequest``."""
+    """Convert a wire-shaped message list to a no-tools request that names no model."""
     opts = filter_options(options or {})
     system, chat_msgs = _split_system(messages)
     return CanonicalChatRequest(
         model=cfg.chat_model,
+        names_model=False,
         messages=[
             CanonicalMessage.from_string(role=_canonical_role(m["role"]), text=m["content"])
             for m in chat_msgs

@@ -163,6 +163,9 @@ class CanonicalChatRequest:
     # user turn (tool results of other turns included), and every image sent to a
     # model with no vision projector.
     dropped_images: int = 0
+    # False for a request that names no model: ``model`` holds the configured chat model
+    # for the checks, and the provider answers with the chat model it serves.
+    names_model: bool = True
 
 
 # Tells the client how many image parts the server dropped from its request.

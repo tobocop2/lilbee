@@ -1904,7 +1904,6 @@ class Searcher:
             self._provider,
             cast("list[dict[str, Any]]", provider_messages),
             options=opts,
-            model=self._config.chat_model,
             show_reasoning=self._config.show_reasoning,
             cap_chars=effective_reasoning_cap(),
         )
@@ -1957,7 +1956,6 @@ class Searcher:
             self._provider,
             cast("list[dict[str, Any]]", provider_messages),
             options=opts,
-            model=self._config.chat_model,
             show_reasoning=self._config.show_reasoning,
             cap_chars=effective_reasoning_cap(),
         )

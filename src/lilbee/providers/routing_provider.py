@@ -24,7 +24,7 @@ from lilbee.providers.base import (
 )
 from lilbee.providers.factory import create_sdk_provider
 from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
-from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole
+from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, WorkerRole
 from lilbee.providers.serving import (
     ServingEngine,
     log_name,
@@ -58,6 +58,7 @@ class RoutingProvider(LLMProvider):
         config_refresh: Callable[[], None] | None = None,
         held_writes: Callable[[], Mapping[str, object]] | None = None,
         followed_keys: Callable[[], frozenset[str]] | None = None,
+        adopt_chat_model: ChatModelAdopt | None = None,
     ) -> None:
         self._noticed: dict[WorkerRole, str] = {}
         self._unread: dict[WorkerRole, str] = {}
@@ -69,6 +70,7 @@ class RoutingProvider(LLMProvider):
         self._config_refresh = config_refresh
         self._held_writes = held_writes
         self._followed_keys = followed_keys
+        self._adopt_chat_model = adopt_chat_model
         # Guards both lazy inits so two concurrent first-callers on the shared
         # daemon don't each build a backend and leak the loser. (Construction is
         # cheap field init; FleetProvider defers the role-server spawn to first
@@ -90,6 +92,7 @@ class RoutingProvider(LLMProvider):
                         config_refresh=self._config_refresh,
                         held_writes=self._held_writes,
                         followed_keys=self._followed_keys,
+                        adopt_chat_model=self._adopt_chat_model,
                     )
         return self._local
 
@@ -410,6 +413,10 @@ class RoutingProvider(LLMProvider):
     def reload_notice(self) -> str | None:
         """The reload notice of the native engine, or None when none exists."""
         return None if self._local is None else self._local.reload_notice()
+
+    def chat_write_refusal(self) -> str | None:
+        """The answer of the native engine, or None when none exists."""
+        return None if self._local is None else self._local.chat_write_refusal()
 
     def replan_fleet(self, *, wait: bool = False) -> None:
         """Forward to the native engine; the SDK side has no GPU placement."""

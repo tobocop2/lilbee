@@ -659,6 +659,7 @@ class TestRoutingProvider:
                 config_refresh: object = None,
                 held_writes: object = None,
                 followed_keys: object = None,
+                adopt_chat_model: object = None,
             ) -> None:
                 with count_lock:
                     construct_count["n"] += 1
@@ -709,6 +710,7 @@ class TestRoutingProvider:
                 config_refresh=None,
                 held_writes=None,
                 followed_keys=None,
+                adopt_chat_model=None,
             ) -> None:
                 built.update(
                     config_refresh=config_refresh,
