@@ -385,6 +385,47 @@ class TestRefusals:
 
         assert not (tmp_path / "merged" / "lancedb").exists()
 
+    def test_a_file_under_a_directory_that_cannot_be_searched_is_refused_and_named(
+        self, tmp_path, monkeypatch
+    ):
+        first = _slice(tmp_path, "a", {"sub/x.md": "alpha"})
+        (first.corpus_root / "sub").mkdir(parents=True)
+        (first.corpus_root / "sub" / "x.md").write_text("alpha", encoding="utf-8")
+        is_file = Path.is_file
+
+        def searched(path):
+            if path.name == "x.md":
+                raise PermissionError("permission denied")
+            return is_file(path)
+
+        monkeypatch.setattr(Path, "is_file", searched)
+
+        with pytest.raises(MergeRefused, match=r"sub/x\.md cannot be read to check it.*denied"):
+            _merge(tmp_path, first)
+
+        assert not (tmp_path / "merged" / "lancedb").exists()
+
+    def test_a_source_with_no_hash_does_not_end_the_check_of_the_rows_after_it(self, tmp_path):
+        first = _slice(tmp_path, "a", {"x.md": "alpha", "y.md": "beta", "z.md": "gamma"})
+        _table(first, SOURCES_TABLE).update(
+            where="path = 'x.md'",
+            values={"file_hash": None, "chunk_count": 0, "held_out": "failed"},
+        )
+        _table(first, SOURCES_TABLE).update(where="path = 'z.md'", values={"chunk_count": 1})
+        first.corpus_root.mkdir()
+        (first.corpus_root / "z.md").write_text("gamma, edited", encoding="utf-8")
+
+        with pytest.raises(MergeRefused, match=r"z\.md changed on disk since"):
+            _merge(tmp_path, first)
+
+    def test_a_wiki_source_does_not_end_the_check_for_a_died_source_after_it(self, tmp_path):
+        first = _slice(tmp_path, "a", {"x.md": "alpha", "y.md": "beta"})
+        _table(first, SOURCES_TABLE).update(where="path = 'x.md'", values={"source_type": "wiki"})
+        _table(first, SOURCES_TABLE).update(where="path = 'y.md'", values={"file_hash": ""})
+
+        with pytest.raises(MergeRefused, match=r"did not finish y\.md"):
+            _merge(tmp_path, first)
+
     def test_sources_whose_file_is_not_on_this_host_are_listed(self, tmp_path):
         first = _slice(tmp_path, "a", {"x.md": "alpha", "y.md": "beta"})
         second = _slice(tmp_path, "b", {"y.md": "beta", "z.md": "gamma"})

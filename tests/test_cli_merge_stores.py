@@ -151,6 +151,20 @@ class TestMergeStoresCommand:
         assert "1 source file(s) are not under" in text
         assert "first: x.md" in text
 
+    def test_the_absent_names_are_listed_up_to_five_and_separated_by_commas(
+        self, tmp_path, data_root
+    ):
+        names = [f"n{number}.md" for number in range(1, 7)]
+        first = _slice(tmp_path, "a", dict.fromkeys(names, "alpha"))
+
+        result = runner.invoke(app, ["merge-stores", str(first.store)])
+
+        assert result.exit_code == 0, result.output
+        text = " ".join(result.output.split())
+        assert "6 source file(s) are not under" in text
+        assert "first: n1.md, n2.md, n3.md, n4.md, n5.md" in text
+        assert "n6.md" not in text
+
     def test_a_merge_with_every_file_here_prints_no_absent_line(self, tmp_path, data_root):
         first = _slice(tmp_path, "a", {"x.md": "alpha"})
         documents = data_root / "documents"
