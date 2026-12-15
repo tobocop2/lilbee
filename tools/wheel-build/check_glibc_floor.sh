@@ -33,7 +33,7 @@ command -v objdump > /dev/null || { echo "FLOOR: objdump is not on PATH" >&2; ex
 # Does the file start with the ELF magic, or with the part of it that a cut-short file keeps?
 elf_identity() {
   local head="" magic=$'\x7fELF'
-  IFS= LC_ALL=C read -r -n 4 head < "$1" || true
+  IFS= LC_ALL=C read -r -n 4 -d '' head < "$1" || true
   [ -n "${head}" ] && [ "${magic:0:${#head}}" = "${head}" ]
 }
 

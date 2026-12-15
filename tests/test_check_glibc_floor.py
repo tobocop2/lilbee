@@ -247,6 +247,25 @@ def test_fails_on_a_cut_short_elf_file(tmp_path, content):
     assert "FLOOR libcut.so: ELF file that objdump cannot read" in result.stderr
 
 
+@pytest.mark.parametrize("content", [b"\x7f\x0a", b"\x7f\x45\x0a"])
+def test_a_newline_in_the_first_four_bytes_is_not_elf(tmp_path, content):
+    """A newline byte is data, so a file that breaks the magic with one is skipped."""
+    files = {"table.dat": _refuses(content=content)}
+    result = _run(tmp_path, {**files, "liba.so": _undefined("GLIBC_2.17")})
+    assert result.returncode == 0, result.stderr
+    assert "floor: 1 files checked" in result.stdout
+    assert result.stderr == ""
+
+
+def test_four_bytes_decide_the_elf_identity(tmp_path):
+    """One magic byte and three other bytes make data, not a cut-short ELF file."""
+    files = {"table.dat": _refuses(content=b"\x7fXYZ")}
+    result = _run(tmp_path, {**files, "liba.so": _undefined("GLIBC_2.17")})
+    assert result.returncode == 0, result.stderr
+    assert "floor: 1 files checked" in result.stdout
+    assert result.stderr == ""
+
+
 def test_an_object_with_no_dynamic_symbols_is_skipped(tmp_path):
     """A static executable or a relocatable object has no imports to check."""
     static = _refuses(sections=_section_table(".text", ".data"))
