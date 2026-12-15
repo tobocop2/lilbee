@@ -56,7 +56,13 @@ def _cell_json(out: Path, scenario: Scenario) -> dict:
 @pytest.mark.timeout(600)
 @pytest.mark.parametrize(
     "scenario_id",
-    [OTHER_ENGINE, "linux-cpu:tei:cpu:rerank", "linux-cpu:ovms:cpu:vision"],
+    [
+        OTHER_ENGINE,
+        "linux-cpu:mistral.rs:cpu:chat",
+        "linux-cpu:ovms:cpu:chat",
+        "linux-cpu:tei:cpu:rerank",
+        "linux-cpu:ovms:cpu:vision",
+    ],
 )
 def test_a_cell_passes_its_five_paths_and_records_what_the_product_reported(
     scenario_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -82,6 +88,25 @@ def test_a_cell_passes_its_five_paths_and_records_what_the_product_reported(
         encoding="utf-8"
     )
     assert hashlib.sha256(screen.encode("utf-8")).hexdigest() == cell["screen_hash"]
+
+
+def test_the_five_path_test_runs_a_chat_cell_of_every_linux_cpu_engine() -> None:
+    needed = {
+        scenario.engines["chat"]
+        for scenario in load_scenarios()
+        if scenario.host == "linux-cpu"
+        and scenario.recipe
+        and scenario.engines["chat"] != "llama.cpp"
+    }
+    assert needed >= {"ik_llama.cpp", "mistral.rs", "ovms"}
+    marks = test_a_cell_passes_its_five_paths_and_records_what_the_product_reported.pytestmark
+    (scenario_ids,) = [mark.args[1] for mark in marks if mark.name == "parametrize"]
+    scenarios = [
+        _a_cell_on_another_chat_engine() if scenario_id == OTHER_ENGINE else _scenario(scenario_id)
+        for scenario_id in scenario_ids
+    ]
+    run = {scenario.engines["chat"] for scenario in scenarios}
+    assert needed - run == set()
 
 
 @needs_tmux
