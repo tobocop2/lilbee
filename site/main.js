@@ -9,6 +9,35 @@
   // can activate a tab without synthesizing clicks.
   var tabSelects = new Map();
 
+  /** Start a muted demo, which loads it first; a blocked play leaves the controls. */
+  function play(video) {
+    var playing = video.play();
+    if (playing) playing.catch(function () {});
+  }
+
+  /** Only the selected tab's demo loads and plays. */
+  function playOnlyIfActive(pane, active) {
+    var video = pane.querySelector('video');
+    if (!video) return;
+    if (active) play(video);
+    else video.pause();
+  }
+
+  /** A demo outside the tabs plays while it is on screen and pauses after. */
+  function initOnScreenVideos() {
+    var videos = Array.prototype.filter.call(document.querySelectorAll('video'), function (video) {
+      return !video.closest('[role="tabpanel"]');
+    });
+    if (!videos.length) return;
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) play(entry.target);
+        else entry.target.pause();
+      });
+    }, { threshold: 0.25 });
+    videos.forEach(function (video) { observer.observe(video); });
+  }
+
   /** Wire every [role="tablist"] on the page (install-method tabs, tutorial reel,
       anything else with the same ARIA shape). Click selection plus left/right
       arrow-key navigation. */
@@ -23,11 +52,17 @@
           candidate.setAttribute('aria-selected', active ? 'true' : 'false');
           candidate.tabIndex = active ? 0 : -1;
           var pane = document.getElementById(candidate.getAttribute('aria-controls'));
-          if (pane) pane.hidden = !active;
+          if (!pane) return;
+          pane.hidden = !active;
+          playOnlyIfActive(pane, active);
         });
       }
 
       tabs.forEach(function (tab) { tabSelects.set(tab, select); });
+      var initial = tabs.filter(function (tab) {
+        return tab.getAttribute('aria-selected') === 'true';
+      })[0];
+      if (initial) select(initial);
 
       tablist.addEventListener('click', function (event) {
         var tab = event.target.closest('[role="tab"]');
@@ -197,6 +232,7 @@
   }
 
   initTablists();
+  initOnScreenVideos();
   initMenus();
   initDeepLinks();
   initDetailsToggles();
