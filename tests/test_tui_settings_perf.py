@@ -10,6 +10,7 @@ from textual.widgets import Footer, Input, TabbedContent
 
 from lilbee.cli.tui.widgets.stable_footer import StableFooter
 from tests._lilbee_app_test_host import LilbeeAppHost
+from tests._settings_test_app import populate_every_pane
 
 
 def _make_eager_settings_screen():
@@ -31,7 +32,7 @@ def _make_eager_settings_screen():
 
         # Textual runs the on_mount of every class in the tree, SettingsScreen's after this one.
         def on_mount(self) -> None:
-            self.populate_all_panes()
+            populate_every_pane(self)
 
     return _EagerSettingsScreen
 

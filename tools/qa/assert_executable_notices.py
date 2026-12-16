@@ -53,16 +53,16 @@ def problems(tree: Path, site: Path) -> list[str]:
     index = base / INDEX
     text = index.read_text(encoding="utf-8", errors="replace") if index.is_file() else ""
     if not text.strip():
-        return [f"{NOTICE_DIR / INDEX} is missing or empty"]
+        return [f"{(NOTICE_DIR / INDEX).as_posix()} is missing or empty"]
     named = set(text.split())
     found = []
     for name in sorted(bundled(tree, site)):
         folder = base / name
         files = [p for p in folder.rglob("*") if p.is_file() and p.stat().st_size]
         if not files:
-            found.append(f"{name}: no non-empty notice file under {NOTICE_DIR / name}")
+            found.append(f"{name}: no non-empty notice file under {(NOTICE_DIR / name).as_posix()}")
         if name not in named:
-            found.append(f"{name}: not named in {NOTICE_DIR / INDEX}")
+            found.append(f"{name}: not named in {(NOTICE_DIR / INDEX).as_posix()}")
     return found
 
 

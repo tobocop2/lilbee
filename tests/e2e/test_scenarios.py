@@ -580,6 +580,7 @@ def test_a_cli_step_takes_file_checks() -> None:
     [
         {"path": "/etc/passwd"},
         {"path": "C:\\Windows\\win.ini"},
+        {"path": "C:win.ini"},
         {"path": "\\etc\\passwd"},
         {"path": "a\\..\\..\\outside.txt"},
         {"path": "../outside.txt"},

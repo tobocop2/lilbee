@@ -1562,14 +1562,11 @@ def test_install_reads_no_hold_when_the_build_is_absent(
     assert len(store.installed()) == 1
 
 
-def test_remove_deletes_an_idle_build_with_a_canary_warning(
-    store: EngineStore, tmp_path: Path
-) -> None:
+def test_remove_deletes_an_idle_build(store: EngineStore, tmp_path: Path) -> None:
     installed_store(store, tmp_path)
     seen: list[tuple[str, str, str]] = []
-    result = store.remove("fx", "1", "cpu", in_use=lambda e, v, b: seen.append((e, v, b)) or False)
+    store.remove("fx", "1", "cpu", in_use=lambda e, v, b: seen.append((e, v, b)) or False)
     assert seen == [("fx", "1", "cpu")]
-    assert result.canary_warning is True
     assert names(store.root / "fx") == []
     assert store.installed() == []
 
@@ -2894,6 +2891,21 @@ def test_the_same_gpl_text_under_another_name_is_refused(
     )  # fmt: skip
     with pytest.raises(LicenceRefusedError, match=re.escape(notice)):
         store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+@pytest.mark.parametrize("folder", ["p", "p-1.dist-info.bak", "dist-info-p"])
+@pytest.mark.parametrize(("term", "notice", "text"), _COPYLEFT_NOTICES)
+def test_a_copyleft_notice_outside_a_dist_info_folder_is_refused(
+    store: EngineStore, tmp_path: Path, folder: str, term: str, notice: str, text: str
+) -> None:
+    path = tmp_path / "k.whl"
+    misplaced = f"{folder}/licenses/{notice}"
+    sha = _cuda_wheel(
+        path, notice=True, licence=f"MIT AND {term}", notice_path=misplaced, notice_text=text
+    )
+    with pytest.raises(LicenceRefusedError, match=f"carries a GPL.*{re.escape(misplaced)}"):
+        store.install_from_wheel(pin(sha, licences=(f"MIT AND {term}",)), path)
     assert store.installed() == []
 
 

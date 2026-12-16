@@ -3983,6 +3983,16 @@ class TestStatShortCircuit:
     _CAPTURE_MARGIN_NS = 1_000_000_000
 
     @classmethod
+    def _age_mtime(cls, path: Path) -> None:
+        """Move the file's mtime one second back, so the fresh capture is later than it.
+
+        The Windows clock tick is coarser than the NTFS timestamp, so a file written now can
+        carry an mtime at or after the capture that the planner takes next.
+        """
+        aged = path.stat().st_mtime_ns - cls._CAPTURE_MARGIN_NS
+        os.utime(path, ns=(aged, aged))
+
+    @classmethod
     def _record(cls, name: str, fhash: str, path: Path | None = None) -> dict:
         from lilbee.data.store import SOURCE_STAT_UNKNOWN
 
@@ -4030,6 +4040,7 @@ class TestStatShortCircuit:
 
         f = isolated_env / "racy.txt"
         f.write_text("racy content!!")
+        self._age_mtime(f)
         record = self._record("racy.txt", file_hash(f), f)
         record["stat_captured_ns"] = f.stat().st_mtime_ns  # capture tied with mtime
 
@@ -4052,6 +4063,7 @@ class TestStatShortCircuit:
 
         f = isolated_env / "precapture.txt"
         f.write_text("pre-capture row")
+        self._age_mtime(f)
         record = self._record("precapture.txt", file_hash(f), f)
         del record["stat_captured_ns"]
 
@@ -9884,8 +9896,8 @@ class TestRegisterSources:
 
         # A root registered to a path that no longer exists (the source moved):
         # re-adding the new location re-points the label, no force needed.
-        settings.set_value(
-            cfg.data_root, "linked_roots", {"corpus": str(tmp_path / "old" / "corpus")}
+        settings.update_values(
+            cfg.data_root, {"linked_roots": {"corpus": str(tmp_path / "old" / "corpus")}}
         )
         moved = tmp_path / "new" / "corpus"
         moved.mkdir(parents=True)
@@ -9925,7 +9937,7 @@ class TestRegisterSources:
 
         other = tmp_path / "a" / "other"
         other.mkdir(parents=True)
-        settings.set_value(cfg.data_root, "linked_roots", {"other": str(other)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"other": str(other)}})
         cfg.linked_roots = {}  # stale snapshot: does not know about "other"
 
         mine = tmp_path / "b" / "mine"
@@ -11187,7 +11199,7 @@ class TestSyncLoadsThePersistedRegistry:
         from lilbee.data.ingest import sync
 
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {}  # what a server started before the add still holds
 
         result = await sync(quiet=True)
@@ -11201,7 +11213,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         (isolated_env / "owned.txt").write_text("owned text", encoding="utf-8")
-        settings.set_value(cfg.data_root, "linked_roots", {})
+        settings.update_values(cfg.data_root, {"linked_roots": {}})
         cfg.linked_roots = {"work": str(work)}
 
         result = await sync(quiet=True)
@@ -11544,7 +11556,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {"work": str(work)}
 
         monkeypatch.setenv("LILBEE_SKIP_TOML_CONFIG", "1")
@@ -11584,7 +11596,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {"work": str(work)}
 
         result = await sync(quiet=True, shard=ShardId(index=0, count=1, corpus_root=cfg.data_root))
@@ -11601,7 +11613,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {"work": str(work)}
         scoped = cfg.model_copy(update={"linked_roots": {}})
 

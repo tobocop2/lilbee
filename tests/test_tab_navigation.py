@@ -30,6 +30,7 @@ from lilbee.core.config import cfg
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat
 from tests._lilbee_app_test_host import ready_services as _ready_services
+from tests._settings_test_app import populate_every_pane
 
 
 @pytest.fixture(autouse=True)
@@ -276,7 +277,7 @@ async def test_settings_tab_rolls_over_to_next_pane() -> None:
         await _show_view(app, pilot, "Settings", SettingsScreen)
         screen = app.screen
         assert isinstance(screen, SettingsScreen)
-        screen.populate_all_panes()
+        populate_every_pane(screen)
         tabs = screen.query_one(TabbedContent)
         starting_pane = tabs.active
         body = screen.query_one(f"#{starting_pane}-body", _LazyGroupBody)
@@ -316,7 +317,7 @@ async def test_settings_tab_advances_within_pane() -> None:
         await _show_view(app, pilot, "Settings", SettingsScreen)
         screen = app.screen
         assert isinstance(screen, SettingsScreen)
-        screen.populate_all_panes()
+        populate_every_pane(screen)
         tabs = screen.query_one(TabbedContent)
         starting_pane = tabs.active
         body = screen.query_one(f"#{starting_pane}-body", _LazyGroupBody)

@@ -688,6 +688,14 @@ class LLMProvider(Protocol):
         """What is true of the engines while a reload runs or after one failed; None here."""
         return None
 
+    def chat_write_refusal(self) -> str | None:
+        """Why the chat model of the config is not the one served; None here.
+
+        The fleet answers after a running chat model switch ends, so a settings
+        write calls it with no settings lock held.
+        """
+        return None
+
     def replan_fleet(self, *, wait: bool = False) -> None:
         """Re-plan the fleet from current cfg, restarting only moved roles.
 

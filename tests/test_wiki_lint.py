@@ -19,7 +19,6 @@ from lilbee.wiki.lint import (
     LintReport,
     _lint_model_changed,
     lint_all,
-    lint_changed_sources,
     lint_wiki_page,
 )
 from tests.test_source_writes import _batch, _replace
@@ -323,58 +322,6 @@ class TestLintWikiPage:
         store.get_citations_for_wiki.return_value = []
         issues = lint_wiki_page("wiki/summaries/doc.md", store)
         assert issues == []
-
-
-class TestLintChangedSources:
-    def test_lints_pages_citing_changed_source(self, tmp_path: Path):
-        write_wiki_page(tmp_path, "summaries", "doc", "> Fact.[^src1]\n")
-        store = MagicMock(spec=Store)
-        store.get_citations_for_source.return_value = [
-            make_citation(source_filename="doc.md"),
-        ]
-        store.get_citations_for_wiki.return_value = [
-            make_citation(source_filename="doc.md"),
-        ]
-        report = lint_changed_sources(["doc.md"], store)
-        assert isinstance(report, LintReport)
-        # Source doesn't exist, so we get an error
-        assert report.error_count >= 1
-
-    def test_deduplicates_pages(self, tmp_path: Path):
-        write_wiki_page(tmp_path, "summaries", "doc", "> Fact.[^src1]\n")
-        rec = make_citation(source_filename="doc.md")
-        store = MagicMock(spec=Store)
-        # Both changed sources point to the same wiki page
-        store.get_citations_for_source.return_value = [rec]
-        store.get_citations_for_wiki.return_value = [rec]
-        lint_changed_sources(["doc.md", "doc2.md"], store)
-        # Should only lint the page once
-        store.get_citations_for_wiki.assert_called_once()
-
-    def test_an_explicit_config_is_used_for_the_lint(self, tmp_path: Path):
-        other_root = tmp_path / "other"
-        write_wiki_page(other_root, "summaries", "doc", "# Title\n\nUnmarked claim here.\n")
-        store = MagicMock(spec=Store)
-        store.get_citations_for_source.return_value = [make_citation(source_filename="doc.md")]
-        store.get_citations_for_wiki.return_value = []
-        explicit = cfg.model_copy(update={"data_root": other_root})
-        assert explicit.data_root != cfg.data_root
-        report = lint_changed_sources(["doc.md"], store, config=explicit)
-        # The page exists only under the explicit config's root, so a lint that read the
-        # global config would find nothing to flag.
-        assert any("unmarked" in i.message.lower() for i in report.issues)
-
-    def test_empty_sources_returns_empty_report(self):
-        store = MagicMock(spec=Store)
-        report = lint_changed_sources([], store)
-        assert report.error_count == 0
-        assert report.warning_count == 0
-
-    def test_no_citations_for_source(self):
-        store = MagicMock(spec=Store)
-        store.get_citations_for_source.return_value = []
-        report = lint_changed_sources(["orphan.md"], store)
-        assert report.issues == []
 
 
 class TestLintAll:

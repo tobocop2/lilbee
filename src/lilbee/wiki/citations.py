@@ -59,7 +59,6 @@ class ParsedCitation:
 
     citation_key: str  # e.g. "src1"
     source_ref: str  # human-readable ref, e.g. "python-docs/typing.md, lines 12-45"
-    line_number: int  # 1-based line number in the markdown
 
 
 def fence_flags(lines: list[str]) -> list[bool]:
@@ -102,7 +101,6 @@ def parse_wiki_citations(markdown: str) -> list[ParsedCitation]:
                 ParsedCitation(
                     citation_key=match.group(1),
                     source_ref=match.group(2).strip(),
-                    line_number=line_idx + 1,  # 1-based
                 )
             )
     return citations

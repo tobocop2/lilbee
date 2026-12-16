@@ -108,10 +108,6 @@ _PARSE_KILL_WAIT_S = 5.0
 # them back, which spawns gguf-parser again to recompute what was just measured.
 _CACHE_SIZE = 256
 
-# Mirrors vLLM's gpu_memory_utilization default: never charge a GPU past 90% of
-# its free VRAM, leaving headroom for allocator fragmentation and driver overhead.
-# The default for cfg.usable_vram_fraction, which is what callers should read.
-USABLE_VRAM_FRACTION = 0.9
 # The free memory llama-server's own fit leaves on a card when ``--fit-target`` is not given.
 _ENGINE_FIT_MARGIN_MIB = 1024
 
@@ -143,7 +139,7 @@ class GgufVramEstimate:
 
     ``per_device_*`` carry the per-GPU breakdown gguf-parser returns once a
     ``tensor_split`` is supplied. A tensor-split instance OOMs on its busiest card,
-    so the planner fits/charges ``peak_footprint`` (the max device), never the sum.
+    so the planner fits/charges the largest device, never the sum.
     """
 
     vram_bytes: int
@@ -164,15 +160,6 @@ class GgufVramEstimate:
     def footprint(self, *, unified: bool) -> int:
         """Total bytes to charge against a shared budget for this memory model."""
         return self.unified_bytes if unified else self.vram_bytes
-
-    def peak_footprint(self, *, unified: bool) -> int:
-        """The busiest single device's bytes -- what must fit on one GPU.
-
-        Falls back to the total when there is no per-device breakdown (a
-        single-device estimate, or an estimate run without a tensor split).
-        """
-        per_device = self.per_device_unified if unified else self.per_device_vram
-        return max(per_device) if per_device else self.footprint(unified=unified)
 
 
 def estimate_instance_footprint(

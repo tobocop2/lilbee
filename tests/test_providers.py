@@ -182,10 +182,7 @@ class TestConfigProvider:
         # validation (round 4).
         env["LILBEE_DATA"] = str(tmp_path)
         env["LILBEE_SKIP_MODEL_TASK_VALIDATION"] = "1"
-        with (
-            mock.patch.dict(__import__("os").environ, env, clear=True),
-            mock.patch("lilbee.core.settings.get", return_value=None),
-        ):
+        with mock.patch.dict(__import__("os").environ, env, clear=True):
             from lilbee.core.config import Config
 
             c = Config()
@@ -659,6 +656,7 @@ class TestRoutingProvider:
                 config_refresh: object = None,
                 held_writes: object = None,
                 followed_keys: object = None,
+                adopt_chat_model: object = None,
             ) -> None:
                 with count_lock:
                     construct_count["n"] += 1
@@ -709,6 +707,7 @@ class TestRoutingProvider:
                 config_refresh=None,
                 held_writes=None,
                 followed_keys=None,
+                adopt_chat_model=None,
             ) -> None:
                 built.update(
                     config_refresh=config_refresh,
@@ -3745,33 +3744,6 @@ class TestFinishReasonCoerce:
         from lilbee.providers.base import FinishReason
 
         assert FinishReason.coerce(raw) is FinishReason[expected]
-
-
-class TestNeedsApiBase:
-    def test_ollama_prefixed_model_needs_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("ollama/qwen3:8b").needs_api_base is True
-
-    def test_local_hf_model_needs_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf").needs_api_base is True
-
-    def test_openai_prefixed_model_skips_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("openai/gpt-4o").needs_api_base is False
-
-    def test_anthropic_prefixed_model_skips_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("anthropic/claude-sonnet-4-6").needs_api_base is False
-
-    def test_gemini_prefixed_model_skips_api_base(self) -> None:
-        from lilbee.providers.model_ref import parse_model_ref
-
-        assert parse_model_ref("gemini/gemini-pro").needs_api_base is False
 
 
 class TestChatApiBaseRouting:

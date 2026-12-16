@@ -51,6 +51,8 @@ ENGLISH_ORG = "Analytical Society"
 ENGLISH_SENTENCE = f"{ENGLISH_PERSON} joined the {ENGLISH_ORG} in London."
 ENGLISH_EXCERPT = "joined the"
 
+SPLIT_NUM_CTX = 4096
+
 GERMAN_PLACE = "München"
 GERMAN_SENTENCE = f"Das Werk steht in {GERMAN_PLACE}."
 
@@ -499,6 +501,25 @@ class TestSubjectCallSites:
         batch_call, retry_call = provider.calls[:2]
         assert "SUBJECTS" in batch_call["prompt"]
         assert "SUBJECTS" not in retry_call["prompt"]
+
+    def test_a_source_split_over_calls_asks_once_and_keeps_every_entity(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cfg.num_ctx = SPLIT_NUM_CTX
+        services = MagicMock()
+        services.embedder.embed_batch.side_effect = lambda texts, **kw: [
+            [0.1] * cfg.embedding_dim for _ in texts
+        ]
+        monkeypatch.setattr("lilbee.wiki.synthesis.get_services", lambda: services)
+        extracted = _subject(ENGLISH_ORG, (ChunkRef(SOURCE, 0),))
+        filler = [f"Entry {i} notes the routine tally of the day. " * 8 for i in range(1, 60)]
+        provider = _Provider(lambda _c: _json_answer([], [ENGLISH_PERSON], ENGLISH_EXCERPT))
+        _, store = _run(provider, [ENGLISH_SENTENCE, *filler], entities=[extracted])
+        asking = [call for call in provider.calls if "SUBJECTS" in call["prompt"]]
+        assert len(provider.calls) > 1
+        assert len(asking) == 1
+        ((_, rows),) = [call.args for call in store.replace_wiki_mentions_for_source.mock_calls]
+        assert {row["label"] for row in rows} == {ENGLISH_ORG, ENGLISH_PERSON}
 
     def test_a_declaration_in_a_mode_that_did_not_ask_for_subjects_is_not_read(self) -> None:
         cfg.wiki_entity_mode = WikiEntityMode.NER_ENTITIES

@@ -10,20 +10,12 @@ import pytest
 
 from conftest import clean_env
 from lilbee.core.config import Config, refuse_environment
-from lilbee.core.config.load_warnings import forget_shown
 from lilbee.core.config.model import _build_cfg
 
 _WARNING = (
     "LILBEE_LINKED_ROOTS is not a setting and is ignored; "
     "register a folder with `lilbee add`, or edit linked_roots in config.toml"
 )
-
-
-@pytest.fixture(autouse=True)
-def _fresh_marks():
-    forget_shown()
-    yield
-    forget_shown()
 
 
 def _built_with(tmp_path: Path, **env: str) -> tuple[Config, tuple[str, ...]]:

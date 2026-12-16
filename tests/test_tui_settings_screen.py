@@ -396,7 +396,7 @@ async def test_settings_first_pane_populate_is_deferred():
     budget; deferring lets the screen paint empty first.
 
     Uses a stub instead of the eager test fixture because the fixture's
-    ``populate_all_panes`` would itself call ``_populate_pane`` and mask
+    ``populate_every_pane`` would itself call ``_populate_pane`` and mask
     the production code path under inspection.
     """
     from unittest.mock import MagicMock, patch
@@ -682,17 +682,6 @@ async def test_settings_edit_over_unset_value_saves(tmp_path):
         await pilot.press("enter")
         await pump_until(pilot, lambda: cfg.temperature == 0.85)
     assert cfg.temperature == 0.85
-
-
-async def test_settings_is_writable():
-    """is_writable correctly identifies writable vs read-only fields."""
-    from lilbee.cli.tui.screens.settings_widgets import is_writable
-
-    assert is_writable("top_k")
-    assert is_writable("temperature")
-    assert not is_writable("chat_model")
-    assert not is_writable("embedding_model")
-    assert not is_writable("nonexistent_key_xyz")
 
 
 async def test_settings_persist_invalid_int():

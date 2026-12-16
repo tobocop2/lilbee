@@ -241,41 +241,6 @@ def lint_wiki_page(
     return issues
 
 
-def lint_changed_sources(
-    changed_sources: list[str],
-    store: Store,
-    config: Config | None = None,
-) -> LintReport:
-    """Lightweight lint for wiki pages citing changed or removed sources.
-
-    Callable from tools that already know the set of changed sources
-    (e.g. a future `lilbee wiki check <source>` command); the sync
-    pipeline uses `lilbee.wiki.ingest.incremental_update` instead, which runs full
-    extraction rather than citation replay.
-    """
-    if config is None:
-        config = cfg
-    report = LintReport()
-
-    seen_pages: set[str] = set()
-    for source_name in changed_sources:
-        citations = store.get_citations_for_source(source_name)
-        for rec in citations:
-            wiki_source = rec["wiki_source"]
-            if wiki_source in seen_pages:
-                continue
-            seen_pages.add(wiki_source)
-            report.issues.extend(lint_wiki_page(wiki_source, store, config))
-
-    if report.issues:
-        log.info(
-            "Wiki lint: %d error(s), %d warning(s)",
-            report.error_count,
-            report.warning_count,
-        )
-    return report
-
-
 def lint_all(
     store: Store,
     config: Config | None = None,

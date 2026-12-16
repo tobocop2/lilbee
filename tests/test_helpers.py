@@ -46,7 +46,7 @@ class TestRegisterPaths:
 
         one = tmp_path / "a" / "corpus"
         one.mkdir(parents=True)
-        settings.set_value(cfg.data_root, "linked_roots", {"corpus": str(one)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"corpus": str(one)}})
         two = tmp_path / "b" / "corpus"
         two.mkdir(parents=True)
         con = Console(quiet=True)
@@ -65,7 +65,7 @@ class TestRegisterPaths:
 
         one = tmp_path / "a" / "man[ual]"
         one.mkdir(parents=True)
-        settings.set_value(cfg.data_root, "linked_roots", {"man[ual]": str(one)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"man[ual]": str(one)}})
         two = tmp_path / "b" / "man[ual]"
         two.mkdir(parents=True)
         con = Console(quiet=True)

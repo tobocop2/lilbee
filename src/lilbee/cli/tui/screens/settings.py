@@ -453,11 +453,6 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
             body.populated for body in self.query(f"#{pane_id}-body").results(_LazyGroupBody)
         )
 
-    def populate_all_panes(self) -> None:
-        """Force every tab body to populate now (test/agent helper)."""
-        for pane_id in self._pane_ids:
-            self._populate_pane(pane_id)
-
     def _populate_pane(self, pane_id: str) -> None:
         """Populate a pane's body if known and the body widget is mounted."""
         build = self._pane_builder(pane_id)

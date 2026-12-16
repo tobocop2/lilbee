@@ -122,10 +122,6 @@ class ModelInfoModal(Dialog[None]):
         tail.append(msg.MODEL_INFO_HF_LINK.format(repo=row.ref))
         return "\n".join(head), "\n".join(tail)
 
-    def _build_markdown(self) -> str:
-        head, tail = self._markdown_parts()
-        return head + "\n" + tail
-
     def action_pick_engine(self) -> None:
         """Open the engine picker for this model."""
         ref = self._row.ref

@@ -143,13 +143,6 @@ def load_finished(text: str) -> bool:
     return _LOAD_FINISHED_RE.search(text) is not None
 
 
-def device_footprint(text: str) -> int:
-    """Total GPU bytes the engine reported, host buffers excluded."""
-    return sum(
-        size for device, size in parse_device_buffers(text).items() if not _is_host_device(device)
-    )
-
-
 def device_label(device: FleetDevice) -> str:
     """The name the engine prints for *device*, and the join between the two sides.
 

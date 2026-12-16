@@ -403,11 +403,6 @@ def _your_profile_keys(layers: SettingLayers) -> tuple[str, ...]:
     return tuple(key for key in PROFILE_FIELDS if key in layers.user)
 
 
-def your_changes() -> tuple[ChangeRow, ...]:
-    """Your config.toml values that differ from the profile's; env-set and equal keys stay out."""
-    return _changes_in(read_layers(cfg.data_root))
-
-
 def _changes_in(layers: SettingLayers) -> tuple[ChangeRow, ...]:
     underneath = replace(layers, user={})
     rows = (

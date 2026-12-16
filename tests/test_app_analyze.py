@@ -529,7 +529,7 @@ def test_a_project_with_documents_or_an_added_root_still_gets_the_tip(tmp_path):
     (cfg.documents_dir / "notes").mkdir(parents=True)
     (cfg.documents_dir / "notes" / "a.md").write_text("# A\n", encoding="utf-8")
     assert tip_shows(cfg.data_root) is True
-    settings.set_value(cfg.data_root, "linked_roots", {"papers": str(tmp_path / "papers")})
+    settings.update_values(cfg.data_root, {"linked_roots": {"papers": str(tmp_path / "papers")}})
     assert tip_shows(cfg.data_root) is True
 
 

@@ -84,7 +84,7 @@ class TestPlacementWriter:
         assert _diverged() == {}
 
     def test_clear_under_env_pin_keeps_env_value(self, placement_pinned):
-        settings.set_value(cfg.data_root, "placement", SAVED.to_json())
+        settings.update_values(cfg.data_root, {"placement": SAVED.to_json()})
         app_placement.set_placement(None)
         assert cfg.placement == PINNED.to_json()
         assert "placement" not in settings.load(cfg.data_root)
@@ -133,7 +133,7 @@ class TestLinkedRootsWriters:
 
     def test_register_picks_up_a_root_another_process_saved(self, tmp_path):
         other = _corpus(tmp_path, "other")
-        settings.set_value(cfg.data_root, "linked_roots", {"other": str(other.resolve())})
+        settings.update_values(cfg.data_root, {"linked_roots": {"other": str(other.resolve())}})
         corpus = _corpus(tmp_path)
         app_ingest.register_sources([corpus])
         assert set(cfg.linked_roots) == {"corpus", "other"}

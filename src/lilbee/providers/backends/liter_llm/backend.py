@@ -22,7 +22,6 @@ from lilbee.providers.backends.liter_llm.config import (
 from lilbee.providers.backends.liter_llm.errors import (
     _CHAT_FAILED,
     _EMBED_FAILED,
-    _PROVIDER_NAME,
     _RERANK_FAILED,
     PresetCall,
     _preset_call,
@@ -64,7 +63,6 @@ from lilbee.providers.sdk_backend import (
     RerankResult,
     SdkToolCallDelta,
     StreamChunk,
-    detect_backend_name,
 )
 from lilbee.runtime import asyncio_loop
 
@@ -172,15 +170,6 @@ class LiterLlmBackend:
         # holds a process-wide lock while it tries, so a retry on each count could
         # wait for a network timeout every time.
         self._failed_tokenizers: set[str] = set()
-
-    @property
-    def provider_name(self) -> str:
-        """Stable identifier used when wrapping errors in ``ProviderError``."""
-        return _PROVIDER_NAME
-
-    def active_backend_name(self, base_url: str) -> str:
-        """Return the display name of the backend ``base_url`` points at."""
-        return detect_backend_name(base_url)
 
     def available(self) -> bool:
         """Return True if the underlying SDK is installed."""

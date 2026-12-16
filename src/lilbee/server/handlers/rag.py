@@ -16,7 +16,6 @@ from lilbee.app.search import clean_results, resolve_vault_path, source_labels
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_payload
-from lilbee.core.results import DocumentResult, group
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.store import ChunkType, EmbeddingEngineChangedError, EmbeddingModelMismatchError
 from lilbee.data.store.types import SourceType, source_type_of
@@ -85,10 +84,11 @@ from lilbee.server.models import (
     MemoryExtractedEvent,
     MemoryExtractedItem,
 )
+from lilbee.server.results import DocumentResult, group
 from lilbee.sessions import SessionNotFoundError, sessions_enabled
 
 if TYPE_CHECKING:
-    from lilbee.core.results import SearchChunk
+    from lilbee.data.store import SearchChunk
     from lilbee.retrieval.query import ChatMessage
     from lilbee.retrieval.query.searcher import Searcher
 
@@ -301,7 +301,6 @@ def _run_llm_stream(
             get_services().provider,
             cast("list[dict[str, Any]]", messages),
             options=opts,
-            model=cfg.chat_model,
             show_reasoning=cfg.show_reasoning,
             cap_chars=effective_reasoning_cap(),
         )
@@ -1127,11 +1126,12 @@ _CANONICAL_ROLE_BY_WIRE: dict[str, Literal["user", "assistant", "tool"]] = {
 def _build_canonical_request(
     messages: list[ChatMessage], options: dict[str, Any] | None
 ) -> CanonicalChatRequest:
-    """Convert a wire-shaped message list to a no-tools ``CanonicalChatRequest``."""
+    """Convert a wire-shaped message list to a no-tools request that names no model."""
     opts = filter_options(options or {})
     system, chat_msgs = _split_system(messages)
     return CanonicalChatRequest(
         model=cfg.chat_model,
+        names_model=False,
         messages=[
             CanonicalMessage.from_string(role=_canonical_role(m["role"]), text=m["content"])
             for m in chat_msgs

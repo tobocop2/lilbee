@@ -3112,7 +3112,7 @@ class TestRemove:
         source = tmp_path / "corpus"
         source.mkdir()
         (source / "a.txt").write_text("keep")
-        settings.set_value(cfg.data_root, "linked_roots", {"corpus": str(source)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"corpus": str(source)}})
 
         mock_svc.store.get_sources.return_value = [{"filename": "corpus/a.txt"}]
         mock_svc.store.remove_documents.side_effect = lambda names, held=None: RemoveResult(
@@ -9125,8 +9125,8 @@ class TestSelfCheck:
         with mock.patch("lilbee.cli.commands.setup._self_check_chat") as check_chat:
             result = runner.invoke(app, ["self-check", "--max-tokens", bad])
         assert result.exit_code == 2, result.output
-        assert "--max-tokens" in result.output
-        assert "greater than or equal to 1" in result.output
+        assert "--max-tokens" in plain_cli_text(result.output)
+        assert "greater than or equal to 1" in plain_cli_text(result.output)
         check_chat.assert_not_called()
 
     def test_self_check_passes_a_positive_max_tokens_to_the_chat_leg(self, tmp_path: Path) -> None:

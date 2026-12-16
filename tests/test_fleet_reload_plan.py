@@ -17,7 +17,13 @@ from filelock import Timeout as FileLockTimeout
 from lilbee.app.settings import _reload_changed_roles
 from lilbee.core.config import cfg
 from lilbee.providers import engine_params, model_cache
-from lilbee.providers.base import SERVER_STOPPING_MESSAGE, ProviderError, ProviderErrorKind
+from lilbee.providers.base import (
+    SERVER_STOPPING_MESSAGE,
+    FinishReason,
+    ProviderError,
+    ProviderErrorKind,
+    StreamFinish,
+)
 from lilbee.providers.fleet import planning as planning_mod
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.client import LlamaServerClient, StreamInterruptedError
@@ -1442,4 +1448,104 @@ def test_a_caller_that_waits_for_a_reload_waits_as_long_as_the_drain_and_the_sta
 
     work.wait_unless_woken.assert_called_once_with(
         prov_mod._SHUTDOWN_WORK_WAIT_S + prov_mod._RELOAD_START_WAIT_S
+    )
+
+
+def _ask_in_thread(provider: FleetProvider, model: str, answers: list[object]) -> threading.Thread:
+    """Start a chat that names *model*; its answer or error goes to *answers*."""
+
+    def ask() -> None:
+        try:
+            answers.append(provider.chat(_QUESTION, model=model))
+        except ProviderError as err:
+            answers.append(err)
+
+    return threading.Thread(target=ask, daemon=True)
+
+
+def test_a_switch_waits_past_the_drain_limit_for_a_running_stream(
+    engine_fleet: tuple[FleetProvider, list[_EngineSwap]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream on the served model ends whole however long it runs; the switch follows it."""
+    provider, swaps = engine_fleet
+    monkeypatch.setattr(prov_mod, "_SHUTDOWN_WORK_WAIT_S", _DRAIN_LIMIT_S)
+    old = provider._swap_for(WorkerRole.CHAT)
+    answers: list[object] = []
+    asker = _ask_in_thread(provider, _OTHER_CHAT_REF, answers)
+    stream = provider.chat(_QUESTION, stream=True)
+    try:
+        assert old.engine.started.wait(_JOIN_S)
+        asker.start()
+        # Five drain limits later the old engine still runs the stream.
+        assert not old.engine.stopped.wait(_DRAIN_LIMIT_S * 5)
+        assert answers == []
+        old.engine.release.set()
+        items = list(stream)
+    finally:
+        stream.close()
+        old.engine.release.set()
+        asker.join(_JOIN_S)
+        _join_fleet_threads()
+
+    assert StreamFinish(FinishReason.STOP) in items
+    assert old.answers_at_stop == 1
+    assert _texts(answers) == ["the answer"]
+    assert swaps[-1] is not old
+    assert swaps[-1].engine.requests == 1
+    assert provider._role_launches(WorkerRole.CHAT)[0].model == _OTHER_CHAT_REF
+
+
+def test_a_request_for_another_model_gives_up_while_a_stream_runs_and_nothing_switches(
+    engine_fleet: tuple[FleetProvider, list[_EngineSwap]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider, swaps = engine_fleet
+    monkeypatch.setattr(prov_mod, "_SHUTDOWN_WORK_WAIT_S", _DRAIN_LIMIT_S)
+    monkeypatch.setattr(prov_mod, "_RELOAD_GAP_WAIT_S", _DRAIN_LIMIT_S)
+    old = provider._swap_for(WorkerRole.CHAT)
+    stream = provider.chat(_QUESTION, stream=True)
+    try:
+        assert old.engine.started.wait(_JOIN_S)
+        with pytest.raises(ProviderError) as caught:
+            provider.chat(_QUESTION, model=_OTHER_CHAT_REF)
+        old.engine.release.set()
+        items = list(stream)
+    finally:
+        stream.close()
+        old.engine.release.set()
+        _join_fleet_threads()
+
+    assert str(caught.value) == (
+        f"The chat model is still switching, so '{_OTHER_CHAT_REF}' could not start yet. "
+        "Wait for the switch to finish, then try again."
+    )
+    assert caught.value.kind is ProviderErrorKind.STARTING
+    assert StreamFinish(FinishReason.STOP) in items
+    assert not old.engine.stopped.is_set()
+    assert swaps[-1] is old
+    assert provider._role_launches(WorkerRole.CHAT)[0].model == _CHAT_REF
+    assert str(cfg.chat_model) == _CHAT_REF
+
+
+def test_a_request_cut_while_a_switch_reloads_names_the_switch(
+    engine_fleet: tuple[FleetProvider, list[_EngineSwap]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request that the reload of a switch stops gets the switch's line, not a settings change."""
+    provider, _swaps = engine_fleet
+    monkeypatch.setattr(prov_mod, "_SHUTDOWN_WORK_WAIT_S", 0.0)
+    old = provider._swap_for(WorkerRole.CHAT)
+    stream = provider.chat(_QUESTION, stream=True)
+    try:
+        assert old.engine.started.wait(_JOIN_S)
+        provider._chat_switching = True
+        _reload_chat_model(provider)
+        assert poll_until(lambda: old.engine.stopped.is_set())
+        with pytest.raises(ProviderError) as caught:
+            list(stream)
+    finally:
+        stream.close()
+        _join_fleet_threads()
+
+    assert str(caught.value) == (
+        "The chat model server restarted for a chat model switch, so this request was cut. "
+        "Send your request again."
     )

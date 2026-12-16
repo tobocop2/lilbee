@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
 
@@ -62,7 +61,6 @@ class ThinkingHeader(Static):
         self._frame: int = 0
         self._detail: str = ""
         self._timer: Timer | None = None
-        self._target: Callable[[Content], None] | None = None
 
     def on_mount(self) -> None:
         self._timer = self.set_interval(_FRAME_INTERVAL, self._tick)
@@ -76,10 +74,6 @@ class ThinkingHeader(Static):
             self._timer.stop()
             self._timer = None
 
-    def redirect_to(self, target: Callable[[Content], None] | None) -> None:
-        """Send each frame's content to *target* instead of painting self."""
-        self._target = target
-
     def set_status(self, detail: str) -> None:
         """Show *detail* beside the scanner track from the next frame on."""
         self._detail = detail
@@ -87,7 +81,4 @@ class ThinkingHeader(Static):
     def _tick(self) -> None:
         self._frame += 1
         content = _frame_content(self._frame, self._detail)
-        if self._target is not None:
-            self._target(content)
-        else:
-            self.update(content)
+        self.update(content)

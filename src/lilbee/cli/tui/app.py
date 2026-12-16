@@ -271,12 +271,11 @@ class LilbeeApp(App[None]):
         Binding("S", "run_sync", "Sync", show=False, priority=True),
     ]
 
-    # Per-role readiness, settled by the startup gate before it hands over any
-    # screen and re-answered whenever a model role is reassigned. They drive
-    # empty states and the landing view; no view is gated on them. Reactive so
-    # screens can watch them instead of polling.
+    # Chat readiness, settled by the startup gate before it hands over any
+    # screen and re-answered whenever a model role is reassigned. It drives
+    # empty states and the landing view; no view is gated on it. Reactive so
+    # screens can watch it instead of polling.
     chat_is_ready: reactive[bool] = reactive(True)
-    embedding_is_ready: reactive[bool] = reactive(True)
 
     def __init__(self, *, initial_view: str | None = None) -> None:
         # Both terminal questions are answered once, here: resolve_term_program can
@@ -524,12 +523,12 @@ class LilbeeApp(App[None]):
         self.task_bar.start_detect_pending()
 
     def settle_landing(self) -> None:
-        """Answer per-role readiness and record it.
+        """Answer chat readiness and record it.
 
         Blocks the calling thread until the answer is recorded on the UI
         thread, so a handover ordered after it cannot read a stale flag.
         """
-        call_from_thread(self, self._apply_readiness, chat_ready(), embedding_ready())
+        call_from_thread(self, self._apply_readiness, chat_ready())
 
     @work(thread=True, name="setup_state", exit_on_error=False)
     def refresh_readiness(self) -> None:
@@ -540,7 +539,7 @@ class LilbeeApp(App[None]):
             # The first model landed after the gate stepped aside, so nothing
             # has built the container yet and this thread is the one that should.
             self.adopt_services()
-        call_from_thread(self, self._apply_readiness, chat, embedding)
+        call_from_thread(self, self._apply_readiness, chat)
 
     def adopt_services(self) -> None:
         """Build the services container and subscribe this app to it.
@@ -552,10 +551,9 @@ class LilbeeApp(App[None]):
         get_services()
         self._wire_worker_pool_notifications()
 
-    def _apply_readiness(self, chat: bool, embedding: bool) -> None:
-        """Record the per-role readiness answers."""
+    def _apply_readiness(self, chat: bool) -> None:
+        """Record the chat readiness answer."""
         self.chat_is_ready = chat
-        self.embedding_is_ready = embedding
 
     def _recheck_models_on_model_change(self, payload: tuple[str, object]) -> None:
         """Re-answer readiness whenever a model role is reassigned.

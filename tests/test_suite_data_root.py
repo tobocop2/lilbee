@@ -68,9 +68,9 @@ def test_a_setting_saved_to_the_default_library_leaves_the_real_config_alone():
     # Checked before the save, so a run that fails here never writes the real file.
     _assert_temporary(restored)
 
-    settings.set_value(restored, _PROBE_KEY, "saved")
+    settings.update_values(restored, {_PROBE_KEY: "saved"})
     try:
-        assert settings.get(restored, _PROBE_KEY) == "saved"
+        assert settings.load(restored).get(_PROBE_KEY) == "saved"
     finally:
         settings.delete_value(restored, _PROBE_KEY)
 

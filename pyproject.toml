@@ -176,7 +176,7 @@ dev = [
     # does not ship it: its probe runs machine code, which crashes in the executable.
     "py-cpuinfo>=9.0.0",
     # The end-to-end driver in tests/e2e reads the TUI screen through a tmux server on macOS and Linux.
-    "libtmux>=0.46; sys_platform != 'win32'",
+    "libtmux>=0.58.1; sys_platform != 'win32'",
     # On Windows it reads the screen through a ConPTY console.
     "pywinpty>=3.1.2; sys_platform == 'win32'",
     # The Windows backend of the driver, and the QA TUI driver, read the screen through a screen model.

@@ -191,20 +191,6 @@ def _same(held: Any, value: Any) -> bool:
     return type(held) is type(value) and held == value
 
 
-def get(data_root: Path, key: str) -> str | None:
-    """Look up a single key from config.toml, as text for callers that want text."""
-    value = load(data_root).get(key)
-    return None if value is None else str(value)
-
-
-def set_value(data_root: Path, key: str, value: Any) -> None:
-    """Read-modify-write a single key in config.toml."""
-    with _config_write_lock(data_root):
-        current = load(data_root)
-        current[key] = value
-        save(data_root, current)
-
-
 def delete_value(data_root: Path, key: str) -> None:
     """Remove a key from config.toml. No-op if key doesn't exist."""
     with _config_write_lock(data_root):
@@ -311,7 +297,7 @@ def mutate_value(
 
     ``fn`` receives the key's persisted value (or None if absent) read *inside*
     the lock and returns ``(new_value, result)``; the new value is written and
-    the result is returned. Unlike a read-then-:func:`set_value`, the whole
+    the result is returned. Unlike a read-then-:func:`update_values`, the whole
     compound update is serialized across threads and processes, so two callers
     updating a dict-valued key cannot lose each other's change.
 
