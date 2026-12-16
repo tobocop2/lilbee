@@ -140,8 +140,12 @@ class _Window:
         return _first_whole_unit(self.convo, start)
 
     def whole_starts(self, start: int) -> list[int]:
-        """Each start from *start* to the last kept turn that keeps whole tool units, ascending."""
-        return sorted({_first_whole_unit(self.convo, s) for s in range(start, self.last + 1)})
+        """Each start from *start* to the last kept turn that keeps whole tool units, ascending.
+
+        *start* is whole; past it, a whole start is any turn that is not a ``tool`` result.
+        """
+        inner = (s for s in range(start + 1, self.last) if self.convo[s].get("role") != _TOOL_ROLE)
+        return sorted({start, *inner, self.last})
 
     def result(self, start: int, tokens: int, budget: int) -> WindowResult:
         return WindowResult(self.kept(start), tokens <= budget, tokens, start)

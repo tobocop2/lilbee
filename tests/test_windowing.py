@@ -14,6 +14,7 @@ from lilbee.providers.windowing import (
     _CHARACTERS,
     ChatCount,
     WindowResult,
+    _first_whole_unit,
     _message_tokens,
     _shrink_by_count,
     _tools_tokens,
@@ -697,3 +698,15 @@ def test_the_count_search_of_a_dense_history_asks_about_log2_counts(kind: str, s
 
     fit_chat_window([_DENSE_SYSTEM, *_dense_turns(kind, seed)], None, _DENSE_BUDGET, count)
     assert 1 <= len(asked) <= _DENSE_MOST_COUNTS
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_whole_starts_are_the_starts_that_keep_whole_tool_units(seed: int) -> None:
+    rng = random.Random(seed)
+    roles = [rng.choice(["user", "assistant", "tool", "tool"]) for _ in range(rng.randint(1, 14))]
+    window = _Window([{"role": role, "content": "x"} for role in roles], None)
+    whole = [s for s in range(window.last + 1) if _first_whole_unit(window.convo, s) == s]
+    assert whole
+    for start in whole:
+        expected = {_first_whole_unit(window.convo, s) for s in range(start, window.last + 1)}
+        assert window.whole_starts(start) == sorted(expected)
