@@ -3983,6 +3983,16 @@ class TestStatShortCircuit:
     _CAPTURE_MARGIN_NS = 1_000_000_000
 
     @classmethod
+    def _age_mtime(cls, path: Path) -> None:
+        """Move the file's mtime one second back, so the fresh capture is later than it.
+
+        The Windows clock tick is coarser than the NTFS timestamp, so a file written now can
+        carry an mtime at or after the capture that the planner takes next.
+        """
+        aged = path.stat().st_mtime_ns - cls._CAPTURE_MARGIN_NS
+        os.utime(path, ns=(aged, aged))
+
+    @classmethod
     def _record(cls, name: str, fhash: str, path: Path | None = None) -> dict:
         from lilbee.data.store import SOURCE_STAT_UNKNOWN
 
@@ -4030,6 +4040,7 @@ class TestStatShortCircuit:
 
         f = isolated_env / "racy.txt"
         f.write_text("racy content!!")
+        self._age_mtime(f)
         record = self._record("racy.txt", file_hash(f), f)
         record["stat_captured_ns"] = f.stat().st_mtime_ns  # capture tied with mtime
 
@@ -4052,6 +4063,7 @@ class TestStatShortCircuit:
 
         f = isolated_env / "precapture.txt"
         f.write_text("pre-capture row")
+        self._age_mtime(f)
         record = self._record("precapture.txt", file_hash(f), f)
         del record["stat_captured_ns"]
 
