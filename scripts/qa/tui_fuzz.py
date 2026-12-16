@@ -80,7 +80,6 @@ class _ErrorLogCapture(logging.Handler):
 
 def _check_invariants(app) -> str | None:
     """Return a violation description, or None when the app looks structurally sound."""
-    from lilbee.cli.tui.widgets.grid_select import GridSelect
     from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
     if app._exception is not None:
@@ -93,8 +92,6 @@ def _check_invariants(app) -> str | None:
         return f"focused widget is unmounted: {focused!r}"
     if isinstance(focused, ModelGrid) and focused.rows and focused.highlighted is None:
         return f"focused ModelGrid has rows but no highlight: {focused!r}"
-    if isinstance(focused, GridSelect) and focused.children and focused.highlighted is None:
-        return f"focused GridSelect has children but no highlight: {focused!r}"
     return None
 
 

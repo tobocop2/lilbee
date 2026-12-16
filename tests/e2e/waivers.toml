@@ -644,42 +644,6 @@ surface = "tui-key:GridListToggle:space:flip"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:GridSelect:down:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridSelect:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridSelect:h:cursor_left"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridSelect:l:cursor_right"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridSelect:left:cursor_left"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridSelect:right:cursor_right"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridSelect:shift+tab:tab_previous"
-ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
-
-[[waiver]]
-surface = "tui-key:GridSelect:tab:tab_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridSelect:up:cursor_up"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:LilbeeApp:S:run_sync"
 issue = "#2070"
 

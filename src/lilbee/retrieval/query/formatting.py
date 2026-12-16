@@ -97,11 +97,11 @@ def markdown_text(text: str) -> str:
 
 def _source_file_url(source: str, source_type: SourceType | None = None) -> str | None:
     """A ``file://`` URL to the source on disk, so a reader can click it open, or
-    None when the path is unresolvable or lies outside every document root."""
+    None when the path is unresolvable, lies outside every document root or is gone."""
     from lilbee.app.cited_source import cited_source_path_checked
 
     try:
-        resolved = cited_source_path_checked(source, source_type)
+        resolved = cited_source_path_checked(source, source_type, must_exist=True)
     except (OSError, ValueError):
         return None
     return None if resolved is None else resolved.as_uri()

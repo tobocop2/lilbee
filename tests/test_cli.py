@@ -996,6 +996,7 @@ class TestAsk:
         announce.assert_called_once_with("rewrite")
         assert len(firsts) == 1
 
+    @pytest.mark.usefixtures("source_files_exist")
     def test_the_sources_event_prints_its_list_after_the_answer(self):
         """The typed sources event renders as the Sources list under the answer,
         after the code block the answer left open, and is not a first token."""
@@ -4216,6 +4217,7 @@ class TestBackendUnavailable:
         assert "Connection refused" in result.output
 
 
+@pytest.mark.usefixtures("source_files_exist")
 class TestEnsureChatModelWiring:
     """Verify that ask and chat call ensure_chat_model before running."""
 
