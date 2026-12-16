@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from lilbee.wiki.links import apply_rewriter, compile_rewriter, rewrite_wiki_links
 
 
@@ -74,6 +76,77 @@ class TestBoundaryConditions:
     def test_possessive_not_treated_as_part_of_surface(self) -> None:
         result = rewrite_wiki_links("Ford's mission statement", {"ford": "ford"})
         assert result == "[[ford]]'s mission statement"
+
+
+class TestScriptsWithoutSpaces:
+    def test_japanese_name_followed_by_particle_links(self) -> None:
+        result = rewrite_wiki_links("豊田章男は東京で会社を設立した。", {"豊田章男": "toyoda-akio"})
+        assert result == "[[toyoda-akio]]は東京で会社を設立した。"
+
+    def test_name_preceded_by_text_links(self) -> None:
+        result = rewrite_wiki_links("創業者の豊田章男", {"豊田章男": "toyoda-akio"})
+        assert result == "創業者の[[toyoda-akio]]"
+
+    def test_longer_name_wins_over_name_inside_it(self) -> None:
+        surfaces = {"東京": "tokyo", "東京大学": "university-of-tokyo"}
+        result = rewrite_wiki_links("東京大学は有名だ", surfaces)
+        assert result == "[[university-of-tokyo]]は有名だ"
+
+    def test_katakana_name_ending_in_prolonged_sound_mark_links(self) -> None:
+        result = rewrite_wiki_links("コンピューターは便利", {"コンピューター": "computer"})
+        assert result == "[[computer]]は便利"
+
+    def test_thai_name_links_inside_running_text(self) -> None:
+        result = rewrite_wiki_links("ฉันไปกรุงเทพมหานครวันนี้", {"กรุงเทพมหานคร": "bangkok"})
+        assert result == "ฉันไป[[bangkok]]วันนี้"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "東京大阪名古屋",
+            "ひらがなのもじ",
+            "カタカナモジ",
+            "กรุงเทพมหานคร",
+            "ກຸງເທບມະຫານະຄອນ",
+            "ភ្នំពេញរាជធានី",
+            "မြန်မာနိုင်ငံ",
+            "𗀀𗀁𗀂𗀃𗀄",
+            "ᨠᨡᨣᨤᨥ",
+            "ᥐᥑᥒᥓᥔ",
+            "ᦀᦁᦂᦃᦄ",
+            "ꀀꀁꀂꀃꀄ",
+            "ㄅㄆㄇㄈㄉ",
+        ],
+    )
+    def test_name_inside_text_of_a_script_without_spaces_links(self, text: str) -> None:
+        name = text[1:3]
+        result = rewrite_wiki_links(text, {name: "name"})
+        assert result == f"{text[0]}[[name]]{text[3:]}"
+
+    @pytest.mark.parametrize("text", ["한국어이름입니다", "имяслово", "ελληνικά"])
+    def test_name_inside_text_of_a_spaced_script_stays_unlinked(self, text: str) -> None:
+        assert rewrite_wiki_links(text, {text[1:3]: "name"}) == text
+
+    def test_latin_name_does_not_link_inside_longer_word(self) -> None:
+        result = rewrite_wiki_links("A category of cats", {"cat": "cat"})
+        assert result == "A category of cats"
+
+    def test_latin_name_next_to_han_text_still_needs_a_boundary(self) -> None:
+        result = rewrite_wiki_links("category東京", {"cat": "cat", "東京": "tokyo"})
+        assert result == "category[[tokyo]]"
+
+    def test_mixed_name_checks_each_edge_by_its_own_script(self) -> None:
+        result = rewrite_wiki_links("GPT東京は", {"東京": "tokyo", "GPT東京": "gpt-tokyo"})
+        assert result == "[[gpt-tokyo]]は"
+
+    def test_name_inside_existing_link_stays_unlinked(self) -> None:
+        content = "[[東京]]は大きい"
+        assert rewrite_wiki_links(content, {"東京": "tokyo"}) == content
+
+    def test_page_does_not_link_to_itself(self) -> None:
+        surfaces = {"東京": "tokyo", "大阪": "osaka"}
+        result = rewrite_wiki_links("東京と大阪", surfaces, skip_slug="tokyo")
+        assert result == "東京と[[osaka]]"
 
 
 class TestSkipRegions:

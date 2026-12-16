@@ -9,12 +9,15 @@ either the provenance trail or illustrative code blocks.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+import regex
+
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CODE_FENCE_RE
+
+_UNSPACED_SCRIPT_RE = regex.compile(r"[\p{LB=SA}\p{LB=ID}\p{LB=CJ}]")
 
 
 @dataclass(frozen=True)
@@ -29,7 +32,7 @@ class CompiledRewriter:
     rewriter mid-loop.
     """
 
-    pattern: re.Pattern[str]
+    pattern: regex.Pattern[str]
     lookup: Mapping[str, str]
 
 
@@ -99,35 +102,48 @@ def apply_rewriter(
     return result
 
 
-def _compile_surface_pattern(surface_to_slug: dict[str, str]) -> re.Pattern[str]:
+def _compile_surface_pattern(surface_to_slug: dict[str, str]) -> regex.Pattern[str]:
     """Compile one alternation regex ordered longest-first.
 
     Longest-first matters so ``"ford motor company"`` beats ``"ford"``
     when both are in the slug set. The lookbehind blocks matching
     inside an existing ``[[...]]`` link by rejecting a preceding ``[``,
-    and the lookahead blocks matching inside the closing ``]]``.
+    and the lookahead blocks matching inside the closing ``]]``. A name
+    edge in a script written without spaces (Unicode line-break class SA,
+    ID or CJ) needs no word boundary, so a short name inside a longer word
+    in such a script still links.
     """
     sorted_surfaces = sorted(surface_to_slug, key=len, reverse=True)
-    alternation = "|".join(re.escape(s) for s in sorted_surfaces if s)
-    return re.compile(
-        r"(?<![\w\[])(" + alternation + r")(?![\w\]])",
-        re.IGNORECASE,
-    )
+    alternation = "|".join(_surface_branch(s) for s in sorted_surfaces if s)
+    return regex.compile(alternation, regex.IGNORECASE)
+
+
+def _surface_branch(surface: str) -> str:
+    """Return the pattern for one surface form, bounded at each edge in a spaced script."""
+    before = "" if _is_unspaced(surface[0]) else r"\w"
+    after = "" if _is_unspaced(surface[-1]) else r"\w"
+    return rf"(?<![{before}\[]){regex.escape(surface)}(?![{after}\]])"
+
+
+def _is_unspaced(char: str) -> bool:
+    return _UNSPACED_SCRIPT_RE.match(char) is not None
 
 
 def _rewrite_line(
     line: str,
-    pattern: re.Pattern[str],
+    pattern: regex.Pattern[str],
     lookup: Mapping[str, str],
     skip_slug: str | None = None,
 ) -> str:
-    def replace(match: re.Match[str]) -> str:
-        slug = lookup[match.group(0).lower()]
+    def replace(match: regex.Match[str]) -> str:
+        matched: str = match.group(0)
+        slug = lookup[matched.lower()]
         if slug == skip_slug:
-            return match.group(0)
+            return matched
         return f"[[{slug}]]"
 
-    return pattern.sub(replace, line)
+    rewritten: str = pattern.sub(replace, line)
+    return rewritten
 
 
 def _classify_lines(lines: list[str]) -> list[tuple[str, bool]]:
