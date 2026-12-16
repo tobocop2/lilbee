@@ -16,7 +16,7 @@ from lilbee.catalog.refs import parse_model_ref as parse_catalog_ref
 from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import DEFAULT_HTTP_TIMEOUT
 from lilbee.core.security import validate_path_within
-from lilbee.modelhub.model_manager.types import ModelNotFoundError
+from lilbee.modelhub.model_manager.types import ModelNotFoundError, ReadOnlySourceError
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.local_servers import LOCAL_SERVERS, local_server_for_key
 from lilbee.providers.model_ref import parse_model_ref
@@ -230,7 +230,7 @@ class ModelManager:
         if source is not ModelSource.NATIVE:
             spec = local_server_for_key(source.value)
             where = spec.display_name if spec is not None else "the configured server"
-            raise ValueError(
+            raise ReadOnlySourceError(
                 f"lilbee runs {where} models but doesn't download them. "
                 f"Add the model in {where}, then pick it here."
             )
