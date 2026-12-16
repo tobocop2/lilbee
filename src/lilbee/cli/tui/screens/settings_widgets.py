@@ -198,12 +198,6 @@ def effective_value(key: str) -> str:
     return str(getattr(cfg, key, None))
 
 
-def is_writable(key: str) -> bool:
-    """Check if a setting key is writable (derived from SETTINGS_MAP)."""
-    defn = SETTINGS_MAP.get(key)
-    return defn is not None and defn.writable
-
-
 def type_pill(defn: SettingDef) -> Content:
     """Create a colored pill badge for a setting's type."""
     type_name = defn.type.__name__

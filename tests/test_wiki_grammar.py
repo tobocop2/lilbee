@@ -20,9 +20,6 @@ class TestStructuralDelimiters:
         assert grammar.CITATION_BLOCK_COMMENT.endswith("-->")
         assert "auto-generated" in grammar.CITATION_BLOCK_COMMENT
 
-    def test_code_fence_prefix_is_triple_backtick(self) -> None:
-        assert grammar.CODE_FENCE_PREFIX == "```"
-
 
 class TestCitationPatterns:
     def test_cite_re_matches_inline_ref(self) -> None:
@@ -45,12 +42,6 @@ class TestCitationPatterns:
         matches = list(grammar.FOOTNOTE_RE.finditer(text))
         assert len(matches) == 1
         assert matches[0].group(1) == "src2"
-
-    def test_inference_re_matches_marker(self) -> None:
-        assert grammar.INFERENCE_RE.search("this is [*inference*] text") is not None
-
-    def test_inference_re_rejects_plain_text(self) -> None:
-        assert grammar.INFERENCE_RE.search("this is inference text") is None
 
 
 class TestLinkAndStructurePatterns:

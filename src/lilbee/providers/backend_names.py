@@ -13,10 +13,4 @@ class BackendName(StrEnum):
 
     OLLAMA = "Ollama"
     LM_STUDIO = "LM Studio"
-    OPENROUTER = "OpenRouter"
-    GEMINI = "Gemini"
-    ANTHROPIC = "Anthropic"
-    OPENAI = "OpenAI"
-    MISTRAL = "Mistral"
-    DEEPSEEK = "DeepSeek"
     REMOTE = "Remote"

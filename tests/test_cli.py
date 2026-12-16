@@ -3112,7 +3112,7 @@ class TestRemove:
         source = tmp_path / "corpus"
         source.mkdir()
         (source / "a.txt").write_text("keep")
-        settings.set_value(cfg.data_root, "linked_roots", {"corpus": str(source)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"corpus": str(source)}})
 
         mock_svc.store.get_sources.return_value = [{"filename": "corpus/a.txt"}]
         mock_svc.store.remove_documents.side_effect = lambda names, held=None: RemoveResult(

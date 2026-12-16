@@ -24,7 +24,6 @@ from lilbee.cli.tui.color_compat import (
     needs_eight_bit,
     resolve_term_program,
 )
-from lilbee.cli.tui.task_queue import STATUS_ICONS
 
 # The surfaces that must stay visually distinct: without them, every panel edge
 # and every card lift disappears into a single flat fill.
@@ -583,11 +582,6 @@ class TestCapableTerminalsKeepTheBlockRails:
 
 
 class TestNoEmoji:
-    def test_status_icons_are_all_one_cell_wide(self):
-        """A double-width icon shifts its row out of the column the others share."""
-        wide = {status: icon for status, icon in STATUS_ICONS.items() if cell_len(icon) != 1}
-        assert not wide
-
     def test_no_emoji_in_tui_source(self):
         """Emoji need a fallback font, render in their own colors and are double-width."""
         root = pathlib.Path(__file__).parent.parent / "src" / "lilbee" / "cli" / "tui"

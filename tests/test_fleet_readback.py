@@ -9,7 +9,6 @@ import pytest
 
 from lilbee.providers.fleet.readback import (
     MIB,
-    device_footprint,
     load_finished,
     parse_device_buffers,
     report_divergence,
@@ -62,14 +61,14 @@ class TestParseDeviceBuffers:
         assert parse_device_buffers("llama_model_loader: loaded meta data\n") == {}
 
 
-class TestDeviceFootprint:
-    def test_excludes_host_buffers(self) -> None:
+class TestGpuFootprint:
+    def test_excludes_host_buffers(self, gpu_footprint) -> None:
         # CPU_Mapped is the mmapped weights and CPU is host scratch. Charging
         # either against a card reports a phantom overrun on every partial offload.
-        assert device_footprint(_CUDA_LOAD) == _mib(4589.31, 1152.00, 304.00)
+        assert gpu_footprint(_CUDA_LOAD) == _mib(4589.31, 1152.00, 304.00)
 
-    def test_sums_every_card_of_a_split(self) -> None:
-        assert device_footprint(_SPLIT_LOAD) == _mib(2000.00, 512.00) + _mib(2048.00, 512.00)
+    def test_sums_every_card_of_a_split(self, gpu_footprint) -> None:
+        assert gpu_footprint(_SPLIT_LOAD) == _mib(2000.00, 512.00) + _mib(2048.00, 512.00)
 
 
 class TestReportDivergence:
@@ -212,9 +211,9 @@ class TestAgainstRealEngineOutput:
         buffers = parse_device_buffers(self._fixture())
         assert buffers["MTL0"] == _mib(82.41, 45.00, 97.12)
 
-    def test_charges_only_the_gpu(self) -> None:
+    def test_charges_only_the_gpu(self, gpu_footprint) -> None:
         # CPU_Mapped weights and the CPU output/compute buffers are host memory.
-        assert device_footprint(self._fixture()) == _mib(82.41, 45.00, 97.12)
+        assert gpu_footprint(self._fixture()) == _mib(82.41, 45.00, 97.12)
 
 
 class TestTheCheckRunsOnARealLog:
@@ -384,9 +383,9 @@ class TestAgainstRealCudaOutput:
     def _fixture() -> str:
         return (Path(__file__).parent / "fixtures" / "engine-load-cuda-split.log").read_text()
 
-    def test_pinned_host_memory_is_not_charged_to_a_card(self) -> None:
+    def test_pinned_host_memory_is_not_charged_to_a_card(self, gpu_footprint) -> None:
         # CUDA_Host holds the output and compute staging buffers in host RAM.
-        assert device_footprint(self._fixture()) == _mib(37.86, 24.00, 24.91) + _mib(
+        assert gpu_footprint(self._fixture()) == _mib(37.86, 24.00, 24.91) + _mib(
             61.08, 21.00, 24.91
         )
 

@@ -3212,10 +3212,6 @@ class TestModelVariantDataclass:
         with pytest.raises(AttributeError):
             v.hf_repo = "nope"  # type: ignore[misc]
 
-    def test_default_mmproj(self) -> None:
-        v = ModelVariant("repo", "file.gguf", "8B", "Q4_K_M", 5000)
-        assert v.mmproj_filename == ""
-
 
 class TestModelFamilyDataclass:
     def test_frozen(self) -> None:

@@ -95,15 +95,11 @@ SERVER_BOOT_TIMEOUT_WITH_MODELS = 180.0
 HTTP_FAST_TIMEOUT = 15.0
 HTTP_SLOW_TIMEOUT = 30.0
 CLI_FAST_TIMEOUT = 60.0
-# MCP tool calls (call_tool, startup) can take longer than HTTP probes
-# because the MCP server cold-starts a fresh subprocess for every test.
-MCP_CALL_TIMEOUT = 60.0
 # Wiki build/synthesize/dry-run all share the same per-step CLI budget.
 WIKI_FAST_TIMEOUT = 240.0
-# Token / extras probes can run cold-start on Windows binary; bump
+# Token probes can run cold-start on Windows binary; bump
 # accordingly so a slow but-not-hung process doesn't trip pytest-timeout.
 TOKEN_FETCH_TIMEOUT = 90.0
-EXTRAS_PROBE_TIMEOUT = 120.0
 # `lilbee --json model list` walks the on-disk registry; allow headroom
 # for a cold-start binary on Windows so a slow enumeration doesn't trip.
 MODEL_LIST_TIMEOUT = 180.0

@@ -128,11 +128,6 @@ class ProviderModelRef:
         """Human-readable name for UI."""
         return self.raw
 
-    @property
-    def needs_api_base(self) -> bool:
-        """True if the SDK needs an explicit api_base (Ollama/local)."""
-        return not self.is_api
-
 
 def format_remote_ref(name: str, provider: str) -> str:
     """Render a remote model as a canonical ``provider/name`` ref.

@@ -355,7 +355,7 @@ class TestAddEndpoint:
 
         one = tmp_path / "a" / "dup"
         one.mkdir(parents=True)
-        settings.set_value(cfg.data_root, "linked_roots", {"dup": str(one)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"dup": str(one)}})
         two = tmp_path / "b" / "dup"
         two.mkdir(parents=True)
 

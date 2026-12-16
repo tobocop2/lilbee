@@ -42,7 +42,7 @@ def locked_config(tmp_path: Path) -> Iterator[Path]:
     """A data root whose config.toml holds a preset and refuses every read."""
     previous = cfg.data_root
     cfg.data_root = tmp_path
-    settings.set_value(tmp_path, "server_presets", json.dumps([_PRESET]))
+    settings.update_values(tmp_path, {"server_presets": json.dumps([_PRESET])})
     config = tmp_path / "config.toml"
     if sys.platform == "win32":
         yield from _held_open_without_sharing(config, previous)

@@ -87,14 +87,12 @@ class TestBuffersThatBelongToNoOneCard:
         )
         assert set(parse_device_buffers(text)) == {"SYCL0"}
 
-    def test_an_amx_repack_buffer_is_host_memory(self) -> None:
-        from lilbee.providers.fleet.readback import device_footprint
-
+    def test_an_amx_repack_buffer_is_host_memory(self, gpu_footprint) -> None:
         text = (
             "load_tensors:        CUDA0 model buffer size =   100.00 MiB\n"
             "load_tensors:          AMX model buffer size =   500.00 MiB\n"
         )
-        assert device_footprint(text) == 100 * 1024 * 1024
+        assert gpu_footprint(text) == 100 * 1024 * 1024
 
 
 class TestARealVulkanLoad:
@@ -117,11 +115,9 @@ class TestARealVulkanLoad:
 
         assert set(parse_device_buffers(self._log())) == {"CPU", "Vulkan0", "Vulkan_Host"}
 
-    def test_only_the_card_counts_toward_the_gpu_footprint(self) -> None:
-        from lilbee.providers.fleet.readback import device_footprint
-
+    def test_only_the_card_counts_toward_the_gpu_footprint(self, gpu_footprint) -> None:
         # 98.87 model + 45.00 KV + 13.26 compute; CPU_Mapped and Vulkan_Host out.
-        assert round(device_footprint(self._log()) / 1024**2, 2) == 157.13
+        assert round(gpu_footprint(self._log()) / 1024**2, 2) == 157.13
 
     def test_the_load_finished_marker_matches_this_build(self) -> None:
         from lilbee.providers.fleet.readback import engine_build, load_finished
@@ -161,12 +157,10 @@ class TestARealROCmLoad:
         assert _is_host_device("ROCm_Host")
         assert not _is_host_device("ROCm0")
 
-    def test_only_the_card_counts_toward_the_gpu_footprint(self) -> None:
-        from lilbee.providers.fleet.readback import device_footprint
-
+    def test_only_the_card_counts_toward_the_gpu_footprint(self, gpu_footprint) -> None:
         # 136.56 model + 45.00 KV + 14.38 and 21.00 compute; CPU_Mapped, CPU and
         # ROCm_Host out. Reconciled by hand against the log's own buffer lines.
-        assert round(device_footprint(self._log()) / 1024**2, 2) == 216.94
+        assert round(gpu_footprint(self._log()) / 1024**2, 2) == 216.94
 
     def test_the_projector_is_absent_from_every_buffer_line(self) -> None:
         # The mmproj weights are reported as prose and allocated in no buffer line,

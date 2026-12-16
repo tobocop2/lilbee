@@ -85,7 +85,6 @@ class NoticeKind(StrEnum):
 
     OVERRIDE_UNUSABLE = "override-unusable"
     PREFERRED_UNUSABLE = "preferred-unusable"
-    NONE = "none"
 
 
 class NoEngineError(ProviderError):
@@ -97,7 +96,6 @@ class EngineChoice:
     """The engine picked for one model, or no engine and the notice that says why."""
 
     name: EngineName | None
-    notice_kind: NoticeKind | None
     notice: str | None
 
     def require(self) -> EngineName:
@@ -308,7 +306,7 @@ def _by_default(
     """The host default with no notice, or no engine and the notice that says why."""
     default = _default(fmt, host, installed, role)
     if default is not None:
-        return EngineChoice(default, None, None)
+        return EngineChoice(default, None)
     candidates = _candidates(fmt, installed, role, host)
     if candidates:
         text = f"No engine is chosen by default for the {fmt} format{of_model}. "
@@ -326,7 +324,7 @@ def _by_default(
         )
     else:
         text = f"No installed engine loads the {fmt} format{of_model}. {LIST_HINT}"
-    return EngineChoice(None, NoticeKind.NONE, f"For {role.value}: {text}" if role else text)
+    return EngineChoice(None, f"For {role.value}: {text}" if role else text)
 
 
 def choose_engine(
@@ -359,7 +357,7 @@ def choose_engine(
     )
     answer = host_answer(name, host) if loads and serves else PASS
     if loads and serves and answer.ok:
-        return EngineChoice(EngineName(name), None, None)
+        return EngineChoice(EngineName(name), None)
     # A cause that holds for every role names no role, so one engine gives one notice text.
     subject = f"Engine {name}"
     role_subject = f"{subject} for {role.value}" if role else subject
@@ -371,7 +369,7 @@ def choose_engine(
     elif not loads:
         reason = f"{role_subject} cannot load the {fmt} format{of_model}."
         if kind is NoticeKind.OVERRIDE_UNUSABLE:
-            return EngineChoice(None, kind, f"{reason} Choose an engine that loads {fmt}.")
+            return EngineChoice(None, f"{reason} Choose an engine that loads {fmt}.")
     elif role is not None and refuses_format_for_role(name, role, fmt):
         reason = f"{role_subject} cannot load the {fmt} format{of_model}."
         left = f"loads the {fmt} format for {role}"
@@ -389,11 +387,11 @@ def choose_engine(
             if candidates
             else f"No installed engine {left}."
         )
-        return EngineChoice(None, kind, f"{reason} {tail}")
+        return EngineChoice(None, f"{reason} {tail}")
     if loads and not serves and kind is NoticeKind.PREFERRED_UNUSABLE:
         # A preference that skips a role leaves it on the next engine without a notice.
-        return EngineChoice(default, None, None)
-    return EngineChoice(default, kind, f"{reason} Using {default}.{hint}")
+        return EngineChoice(default, None)
+    return EngineChoice(default, f"{reason} Using {default}.{hint}")
 
 
 def unchosen_only_loader(
@@ -601,16 +599,6 @@ class EngineAssignment:
     """The choice for each role, so two roles can run on two engines."""
 
     choices: Mapping[WorkerRole, EngineChoice]
-
-    @classmethod
-    def for_test(cls, engines: Mapping[str, str]) -> EngineAssignment:
-        """An assignment with no notices, from role and engine names."""
-        return cls(
-            {
-                WorkerRole(role): EngineChoice(EngineName(name), None, None)
-                for role, name in engines.items()
-            }
-        )
 
     def for_role(self, role: WorkerRole) -> RoleEngine:
         """The engine for *role*; raises ``NoEngineError`` when none loads its model."""

@@ -52,14 +52,6 @@ def mock_svc():
     svc_mod.set_services(None)
 
 
-@pytest.fixture(autouse=True)
-def reset_singletons(mock_svc):
-    """Reset ConceptGraph nlp cache between tests."""
-    mock_svc.concepts.reset_nlp_cache()
-    yield
-    mock_svc.concepts.reset_nlp_cache()
-
-
 @pytest.fixture()
 def cg(mock_svc):
     """Return the real ConceptGraph from the mock services."""
@@ -305,7 +297,6 @@ class TestGetNlp:
     def test_caches_nlp_model(self, mock_ensure, cg):
         """ConceptGraph._ensure_nlp caches the spaCy model after first call."""
         mock_ensure.return_value = MagicMock()
-        cg.reset_nlp_cache()
         nlp1 = cg._ensure_nlp()
         nlp2 = cg._ensure_nlp()
         mock_ensure.assert_called_once()
@@ -323,7 +314,6 @@ class TestGetNlp:
             def __exit__(self, *exc):
                 return False
 
-        cg.reset_nlp_cache()
         cg._nlp_lock = _LoadsWhileWaiting()
         assert cg._ensure_nlp() is loaded
         mock_ensure.assert_not_called()
@@ -836,31 +826,6 @@ class TestTopCommunities:
         )
         mock_svc.store.open_table.return_value = mock_table
         assert cg.top_communities() == []
-
-
-class TestGetChunkConcepts:
-    def test_get_chunk_concepts(self, cg, mock_svc):
-        mock_table = MagicMock()
-        mock_table.search.return_value.where.return_value.to_list.return_value = [
-            {"concept": "python"},
-            {"concept": "ml"},
-        ]
-        mock_svc.store.open_table.return_value = mock_table
-
-        concepts = cg.get_chunk_concepts("doc.md", 0)
-        assert concepts == ["python", "ml"]
-        mock_svc.store.source_ids.assert_called_once_with(["doc.md"], SourceType.DOCUMENT)
-
-    def test_get_chunk_concepts_no_table(self, cg, mock_svc):
-        mock_svc.store.open_table.return_value = None
-        assert cg.get_chunk_concepts("doc.md", 0) == []
-
-    def test_get_chunk_concepts_exception(self, cg, mock_svc):
-        mock_table = MagicMock()
-        mock_table.search.side_effect = RuntimeError("query failed")
-        mock_svc.store.open_table.return_value = mock_table
-
-        assert cg.get_chunk_concepts("doc.md", 0) == []
 
 
 class TestRebuildClusters:
@@ -1456,14 +1421,6 @@ class TestGetGraph:
         mock_svc.store.open_table.return_value = None
         cfg.concept_graph = True
         assert cg.get_graph() is False
-
-
-class TestResetGraph:
-    def test_clears_nlp_cache(self, cg):
-        """reset_nlp_cache clears the spaCy model cache."""
-        cg._nlp = MagicMock()
-        cg.reset_nlp_cache()
-        assert cg._nlp is None
 
 
 class TestComputePmi:
