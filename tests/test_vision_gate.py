@@ -98,6 +98,18 @@ def _gate_lock_owned(gate: VisionRequestGate) -> bool:
     return any(condition._is_owned() for condition in conditions)
 
 
+def _wait_sleepers(gate: VisionRequestGate, count: int) -> bool:
+    """Wait until *count* threads sleep on the gate's condition; False at the timeout."""
+    conditions = [v for v in vars(gate).values() if isinstance(v, threading.Condition)]
+    assert conditions, "the gate keeps no condition to count sleepers on"
+    deadline = time.monotonic() + JOIN_SECONDS
+    while sum(len(condition._waiters) for condition in conditions) < count:
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.001)
+    return True
+
+
 def _run_all(work, count: int = WORKERS) -> None:
     with ThreadPoolExecutor(max_workers=count) as pool:
         for future in [pool.submit(work, index) for index in range(count)]:
@@ -223,6 +235,42 @@ class TestVisionRequestGate:
             sys.setswitchinterval(switch_interval)
         waiter.join(JOIN_SECONDS)
         assert order == ["waiter", "returning"]
+
+    def test_a_release_and_an_admission_each_wake_the_next_waiter(self, monkeypatch):
+        monkeypatch.setattr(gate_module, "CANCEL_POLL_SECONDS", 3 * JOIN_SECONDS)
+        gate = VisionRequestGate()
+        younger_asleep = threading.Event()
+
+        def wait_for_younger_to_sleep() -> None:
+            if younger_asleep.is_set():
+                return
+            if oldest.value == 3:
+                assert _wait_sleepers(gate, 1)
+                younger_asleep.set()
+
+        oldest, younger = _Limit(1, wait_for_younger_to_sleep), _Limit(1)
+        first_in, second_in, hold = threading.Event(), threading.Event(), threading.Event()
+
+        def hold_slot() -> None:
+            with gate.slot(oldest):
+                first_in.set()
+                hold.wait(JOIN_SECONDS)
+
+        first = threading.Thread(target=hold_slot, daemon=True)
+        second = _caller(gate, younger, second_in)
+        second.daemon = True
+        with gate.slot(lambda: 1):
+            first.start()
+            assert _wait_sleepers(gate, 1)
+            second.start()
+            assert _wait_sleepers(gate, 2)
+            oldest.value = younger.value = 3
+        assert first_in.wait(JOIN_SECONDS), "the release never woke the oldest waiter"
+        assert younger_asleep.is_set()
+        assert second_in.wait(JOIN_SECONDS), "the admission never woke the next waiter"
+        hold.set()
+        first.join(JOIN_SECONDS)
+        second.join(JOIN_SECONDS)
 
     def test_only_the_oldest_waiter_rereads_the_limit(self, monkeypatch):
         monkeypatch.setattr(gate_module, "CANCEL_POLL_SECONDS", 0.001)
