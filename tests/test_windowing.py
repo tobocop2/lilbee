@@ -710,3 +710,13 @@ def test_whole_starts_are_the_starts_that_keep_whole_tool_units(seed: int) -> No
     for start in whole:
         expected = {_first_whole_unit(window.convo, s) for s in range(start, window.last + 1)}
         assert window.whole_starts(start) == sorted(expected)
+
+
+def test_the_count_search_never_keeps_a_suffix_that_opens_with_a_tool_result() -> None:
+    call, first_result = _pair(1, arg_len=1, result_len=1)
+    second_result = {**first_result, "content": "z"}
+    reply = {"role": "assistant", "content": "a"}
+    msgs = [_SYS, {"role": "user", "content": "u"}, call, first_result, second_result, reply, _USER]
+    # 100 tokens a message: the latest start under 450 is the second result, an orphan.
+    result = fit_chat_window(msgs, _TOOL, 450, lambda kept: 100 * len(kept))
+    assert (result.fits, result.messages, result.dropped) == (True, [_SYS, reply, _USER], 4)
