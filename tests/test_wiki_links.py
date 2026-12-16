@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from lilbee.wiki.links import apply_rewriter, compile_rewriter, rewrite_wiki_links
 
 
@@ -97,6 +99,33 @@ class TestScriptsWithoutSpaces:
     def test_thai_name_links_inside_running_text(self) -> None:
         result = rewrite_wiki_links("ฉันไปกรุงเทพมหานครวันนี้", {"กรุงเทพมหานคร": "bangkok"})
         assert result == "ฉันไป[[bangkok]]วันนี้"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "東京大阪名古屋",
+            "ひらがなのもじ",
+            "カタカナモジ",
+            "กรุงเทพมหานคร",
+            "ກຸງເທບມະຫານະຄອນ",
+            "ភ្នំពេញរាជធានី",
+            "ရန်ကုန်မြို့တော်",
+            "𗀀𗀁𗀂𗀃𗀄",
+            "ᨠᨡᨣᨤᨥ",
+            "ᥐᥑᥒᥓᥔ",
+            "ᦀᦁᦂᦃᦄ",
+            "ꀀꀁꀂꀃꀄ",
+            "ㄅㄆㄇㄈㄉ",
+        ],
+    )
+    def test_name_inside_text_of_a_script_without_spaces_links(self, text: str) -> None:
+        name = text[1:3]
+        result = rewrite_wiki_links(text, {name: "name"})
+        assert result == f"{text[0]}[[name]]{text[3:]}"
+
+    @pytest.mark.parametrize("text", ["한국어이름입니다", "имяслово", "ελληνικά"])
+    def test_name_inside_text_of_a_spaced_script_stays_unlinked(self, text: str) -> None:
+        assert rewrite_wiki_links(text, {text[1:3]: "name"}) == text
 
     def test_latin_name_does_not_link_inside_longer_word(self) -> None:
         result = rewrite_wiki_links("A category of cats", {"cat": "cat"})
