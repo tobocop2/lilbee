@@ -151,3 +151,47 @@ def test_asking_the_routing_provider_does_not_start_the_local_engine() -> None:
     routing = RoutingProvider()
     routing.held_by_role()
     assert routing._local is None
+
+
+def _two_groups(
+    chat_swap: _Swap, embed_swap: _Swap, chat: InstanceLaunch, embed: InstanceLaunch
+) -> FleetProvider:
+    provider = FleetProvider()
+    provider._swaps[SwapGroup.CHAT] = chat_swap  # type: ignore[assignment]
+    provider._swaps[SwapGroup.EMBED] = embed_swap  # type: ignore[assignment]
+    provider._launches[SwapGroup.CHAT] = (chat,)
+    provider._launches[SwapGroup.EMBED] = (embed,)
+    return provider
+
+
+def test_each_swap_group_reports_its_own_role_beside_the_other_group() -> None:
+    chat, embed = _launch(WorkerRole.CHAT), _launch(WorkerRole.EMBED)
+    chat_swap = _Swap({chat.model_id: HeldMemory({_CARD_A: 10})})
+    embed_swap = _Swap({embed.model_id: HeldMemory({_CARD_B: 2})})
+    held = _two_groups(chat_swap, embed_swap, chat, embed).held_by_role()
+    assert held == {
+        WorkerRole.CHAT: HeldMemory({_CARD_A: 10}),
+        WorkerRole.EMBED: HeldMemory({_CARD_B: 2}),
+    }
+
+
+def test_a_swap_is_asked_only_about_the_launches_of_its_own_group() -> None:
+    """The embed swap holds a model id of the chat role; the chat launch must not read it."""
+    chat, embed = _launch(WorkerRole.CHAT), _launch(WorkerRole.EMBED)
+    embed_swap = _Swap(
+        {embed.model_id: HeldMemory({_CARD_B: 2}), chat.model_id: HeldMemory({_CARD_A: 999})}
+    )
+    chat_swap = _Swap({chat.model_id: HeldMemory({_CARD_A: 10})})
+    provider = _two_groups(chat_swap, embed_swap, chat, embed)
+    assert provider.held_by_role()[WorkerRole.CHAT] == HeldMemory({_CARD_A: 10})
+    assert provider.held_by_role()[WorkerRole.EMBED] == HeldMemory({_CARD_B: 2})
+
+
+def test_a_group_with_no_launch_adds_nothing_beside_a_group_with_one() -> None:
+    chat = _launch(WorkerRole.CHAT)
+    reading = HeldMemory({_CARD_A: 4})
+    provider = FleetProvider()
+    provider._swaps[SwapGroup.CHAT] = _Swap({chat.model_id: reading})  # type: ignore[assignment]
+    provider._swaps[SwapGroup.EMBED] = _Swap({})  # type: ignore[assignment]
+    provider._launches[SwapGroup.CHAT] = (chat,)
+    assert provider.held_by_role() == {WorkerRole.CHAT: reading}
