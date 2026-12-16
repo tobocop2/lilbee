@@ -69,7 +69,7 @@ def test_reset_unregisters_linked_roots(isolated_cfg: Path, tmp_path: Path) -> N
     corpus = tmp_path / "corpus"
     corpus.mkdir()
     (corpus / "doc.md").write_text("linked", encoding="utf-8")
-    settings.set_value(cfg.data_root, "linked_roots", {"corpus": str(corpus)})
+    settings.update_values(cfg.data_root, {"linked_roots": {"corpus": str(corpus)}})
     cfg.linked_roots = {"corpus": str(corpus)}
 
     perform_reset()
@@ -104,12 +104,12 @@ def test_reset_drops_the_held_out_files_of_an_older_lilbee(isolated_cfg: Path) -
 
 def test_reset_keeps_other_settings(isolated_cfg: Path) -> None:
     """Reset deletes data, not configuration: other config.toml keys survive."""
-    settings.set_value(cfg.data_root, "chat_model", "qwen3:8b")
-    settings.set_value(cfg.data_root, "linked_roots", {"corpus": "/somewhere"})
+    settings.update_values(cfg.data_root, {"chat_model": "qwen3:8b"})
+    settings.update_values(cfg.data_root, {"linked_roots": {"corpus": "/somewhere"}})
 
     perform_reset()
 
-    assert settings.get(cfg.data_root, "chat_model") == "qwen3:8b"
+    assert settings.load(cfg.data_root).get("chat_model") == "qwen3:8b"
 
 
 def test_reset_with_a_held_config_lock_deletes_nothing(
@@ -125,7 +125,7 @@ def test_reset_with_a_held_config_lock_deletes_nothing(
     doc.write_text("mine", encoding="utf-8")
     record = cfg.data_dir / "keep.bin"
     record.write_text("index", encoding="utf-8")
-    settings.set_value(cfg.data_root, "linked_roots", {"corpus": "/somewhere"})
+    settings.update_values(cfg.data_root, {"linked_roots": {"corpus": "/somewhere"}})
     cfg.linked_roots = {"corpus": "/somewhere"}
     held = FileLock(str(cfg.data_root / "config.toml") + ".lock")
     held.acquire()

@@ -15,7 +15,7 @@ from lilbee.app.services import get_services, set_services
 from lilbee.core.config import cfg
 from lilbee.data.extract import code_chunker
 from lilbee.data.ingest import sync
-from lilbee.data.store import Store
+from lilbee.data.store import SourceType, Store
 from tests._profile_fixtures import (
     gate_releases_at_once,  # noqa: F401 -- autouse fixture, applied by import
     isolated_cfg,  # noqa: F401 -- autouse fixture, applied by import
@@ -65,7 +65,7 @@ async def test_code_files_sync_through_the_code_chunker_as_content_type_code():
 
     store = get_services().store
     for name, text in SOURCES.items():
-        rows = store.get_chunks_by_source(name)
+        rows = store.get_chunks_by_source(name, SourceType.DOCUMENT)
         assert rows, f"{name} stored no chunks"
         assert {row.content_type for row in rows} == {"code"}, name
         # The chunker prepends a header naming the source; the text splitter does not.

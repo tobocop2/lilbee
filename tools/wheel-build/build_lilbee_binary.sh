@@ -5,7 +5,7 @@
 #   ASSET_NAME       output filename, e.g. lilbee-macos-arm64
 #   PRODUCT_VERSION  Nuitka --product-version (int-tuple, e.g. 0.6.66.456)
 #
-# Run from the repo root after `uv sync --extra release` and
+# Run from the repo root after `uv sync --extra release --no-dev` and
 # `uv pip install 'nuitka[onefile]==4.3.1'`.
 
 set -euxo pipefail
@@ -108,6 +108,78 @@ CHILD_MODULE_FLAGS=(
     --include-module=lilbee.providers.fleet.engine_reaper
 )
 
+# Third-party notices. The executable carries the licence text of each distribution of the build
+# environment, which includes each distribution that it bundles, in lilbee/third_party, and
+# `lilbee licenses` prints them. The collector reads the
+# dist-info folders of the build environment, not of the lock: Nuitka bundles each installed package
+# that the program imports, also through an optional import of a dependency, so the lock does not
+# name what the executable holds and the environment does. The build tool Nuitka is not bundled.
+# The collector stops the build, under `set -e`, when a package names a GPL-family licence or has no licence
+# file. tools/qa/assert_executable_notices.py checks the built tree against these texts after the
+# build.
+NOTICE_PROJECT=packaging/lilbee-executable
+NOTICE_STAGE=build/notices
+NOTICE_OUT="${NOTICE_STAGE}/third_party"
+mkdir -p build
+# purelib, not getsitepackages()[0]: on Windows the first entry is the prefix. tr drops the CR.
+NOTICE_SITE=$(uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('purelib'))" | tr -d '\r')
+uv run --no-sync python tools/wheel-build/stage_notice_closure.py --runtime nuitka "$NOTICE_SITE" "$NOTICE_STAGE" nuitka
+mkdir -p "$NOTICE_OUT"
+uv run --no-sync python -I tools/wheel-build/collect_python_licences.py \
+    --mpl "$NOTICE_STAGE/mpl.txt" \
+    --allow-gnu-text "$NOTICE_PROJECT/gnu-text-allowed.txt" \
+    --index "$NOTICE_OUT/NOTICES.txt" \
+    "$NOTICE_STAGE/lib/site-packages" "$NOTICE_OUT" "$NOTICE_STAGE/terms.txt" \
+    "$NOTICE_PROJECT/supplied-licences.txt"
+uv run --no-sync python -I tools/wheel-build/mpl_pypi_notice.py \
+    "$NOTICE_STAGE/mpl.txt" "$NOTICE_PROJECT/SOURCE-MPL-2.0" "$NOTICE_OUT/SOURCE-MPL-2.0"
+
+# The runtime that Nuitka links into the executable, and the interpreter with its libraries, are
+# bundled too. The first comes from Nuitka's own dist-info (staged above). The second comes from the
+# python-build-standalone `full` archive of the release that built the interpreter: its PYTHON.json
+# names each library that the interpreter links and its licence text. uv writes that release tag to
+# the BUILD file of the install. A uv that writes none stops the build.
+PY_PREFIX=$(uv run --no-sync python -c "import sys; print(sys.base_prefix)" | tr -d '\r')
+PY_VERSION=$(uv run --no-sync python -c "import platform; print(platform.python_version())" | tr -d '\r')
+PBS_TAG=$(uv run --no-sync python -c "import pathlib, sys; b = pathlib.Path(sys.base_prefix, 'BUILD'); print(b.read_text(encoding='utf-8').strip() if b.is_file() else '')" | tr -d '\r')
+case "$PBS_TAG" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *) echo "ERROR: the interpreter at $PY_PREFIX has no BUILD file naming its python-build-standalone release, so its library notices cannot be read. Install it with a current uv." >&2; exit 1 ;;
+esac
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64)  PBS_TARGET="x86_64-unknown-linux-gnu-pgo+lto" ;;
+    Darwin-arm64)  PBS_TARGET="aarch64-apple-darwin-pgo+lto" ;;
+    Darwin-x86_64) PBS_TARGET="x86_64-apple-darwin-pgo+lto" ;;
+    MINGW*-*|MSYS*-*|CYGWIN*-*) PBS_TARGET="x86_64-pc-windows-msvc-pgo" ;;
+    *) echo "ERROR: no python-build-standalone target for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+esac
+# The build unpacks the python-build-standalone metadata with zstd; a missing zstd stops it here.
+zstd --version
+PBS_DIR="$NOTICE_STAGE/pbs"
+PBS_NAME="cpython-${PY_VERSION}+${PBS_TAG}-${PBS_TARGET}-full.tar.zst"
+PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}"
+mkdir -p "$PBS_DIR"
+curl -fsSL --retry 3 -o "$PBS_DIR/SHA256SUMS" "${PBS_URL}/SHA256SUMS"
+PBS_SHA256=$(awk -v name="$PBS_NAME" '$2 == name { print $1 }' "$PBS_DIR/SHA256SUMS")
+if [ -z "$PBS_SHA256" ]; then
+    echo "ERROR: the python-build-standalone release $PBS_TAG lists no $PBS_NAME" >&2
+    exit 1
+fi
+curl -fsSL --retry 3 -o "$PBS_DIR/full.tar.zst" "${PBS_URL}/${PBS_NAME//+/%2B}"
+PBS_GOT=$(uv run --no-sync python -I -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" "$PBS_DIR/full.tar.zst" | tr -d '\r')
+if [ "$PBS_GOT" != "$PBS_SHA256" ]; then
+    echo "ERROR: $PBS_NAME does not match the sha256 that the release lists" >&2
+    exit 1
+fi
+zstd -dc "$PBS_DIR/full.tar.zst" | tar -x -C "$PBS_DIR" python/PYTHON.json python/licenses
+uv run --no-sync python -I tools/wheel-build/collect_python_licences.py \
+    --interpreter "$PBS_DIR/python" "$PY_PREFIX" "$NOTICE_OUT/python-${PY_VERSION}" "$NOTICE_STAGE/terms.txt"
+cp -R "$NOTICE_STAGE/runtime/." "$NOTICE_OUT/"
+printf '%s\n' \
+    "The folder python-${PY_VERSION} holds the notices of the interpreter and of the libraries that it links." \
+    "The folder nuitka-runtime holds the notices of the runtime that the compiler links into the executable." \
+    >> "$NOTICE_OUT/NOTICES.txt"
+
 # One cache directory per build: two builds of one version sharing {VERSION}
 # rewrite each other's files, which fails on Windows while the other build runs.
 ONEFILE_BUILD_KEY=${ASSET_NAME#lilbee-}
@@ -120,6 +192,12 @@ ONEFILE_BUILD_KEY=${ONEFILE_BUILD_KEY%.exe}
 # filelock loads its read-write and soft lock classes on first access by module
 # name, which Nuitka cannot follow. Without the whole package, importing
 # ReadWriteLock or AsyncReadWriteLock raises ImportError at startup.
+#
+# huggingface_hub loads its utils submodules lazily from a name table, which
+# Nuitka cannot follow. Without the whole package, scan_cache_dir is missing.
+#
+# lilbee finds its engines by walking the engines package and importing each
+# module by a computed name, which Nuitka cannot follow either.
 #
 # lilbee reads its own data files (TUI styles, built-in profiles, the engine
 # pack record) at runtime. --include-package-data=lilbee ships every one of
@@ -162,7 +240,9 @@ uv run --no-sync python -m nuitka \
     --include-package=litestar           --include-package-data=litestar \
     --include-package=mcp                --include-package-data=mcp \
     --include-package=hf_xet \
+    --include-package=huggingface_hub \
     --include-package=filelock \
+    --include-package=lilbee.providers.fleet.engines \
     --include-distribution-metadata=lilbee \
     --include-distribution-metadata=liter-llm \
     --include-distribution-metadata=spacy \
@@ -173,6 +253,7 @@ uv run --no-sync python -m nuitka \
     --include-data-files=src/lilbee/cli/launchers/probes/hermes_probe.py=lilbee/cli/launchers/probes/hermes_probe.py \
     --include-data-dir=plugins/lilbee/skills/lilbee-mcp=lilbee/skills/lilbee_mcp \
     --include-data-dir=packages/lilbee/plugin=lilbee/agent_plugin \
+    --include-data-dir="$NOTICE_OUT"=lilbee/third_party \
     "${CHILD_MODULE_FLAGS[@]}" \
     "${MYPYC_FLAGS[@]}" \
     "${LLAMA_SERVER_FLAGS[@]}" \

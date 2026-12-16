@@ -2,6 +2,8 @@
 # scripts/release_watch.sh against a stubbed gh CLI. Every leg is a fixture file
 # under $FIXTURE/runs, so a scenario is one jq edit away.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
@@ -134,6 +136,24 @@ summary() { cat "${FIXTURE}/summary.md"; }
   run watch
   [ "$status" -eq 1 ]
   [ "$(grep -c 'dispatch publish-docker.yml' "${FIXTURE}/actions.log")" -eq 1 ]
+}
+
+@test "a state folder that cannot be removed keeps the exit code of a pass" {
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm"
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}"
+  run --separate-stderr watch
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"could not remove"* ]]
+}
+
+@test "a state folder that cannot be removed keeps the exit code of a defect" {
+  set_conclusion publish-flatpak.yml failure
+  echo 2 > "${FIXTURE}/attempts/107"
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm"
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}"
+  run --separate-stderr watch
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"could not remove"* ]]
 }
 
 @test "a re-dispatched leg that lands is green" {

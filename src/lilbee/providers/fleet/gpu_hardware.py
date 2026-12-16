@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lilbee.providers.fleet.pci import PciAddress
 from lilbee.providers.fleet.vulkan_icd_discovery import (
     PNP_DISPLAY_ADAPTER_CLASS_GUID,
     iter_pnp_class_subkeys,
@@ -50,20 +49,11 @@ _PCI_VENDOR_ID_PATTERN = re.compile(r"ven_([0-9a-f]{4})", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
-class InstalledGpu:
-    """One display controller with a bound driver: its PCI vendor ID and bus address."""
-
-    vendor_id: int
-    address: PciAddress | None
-
-
-@dataclass(frozen=True, slots=True)
 class _DisplayController:
     """One readable sysfs display controller, bound to a driver or not."""
 
     vendor_id: int
     bound: bool
-    address: PciAddress | None
 
 
 def installed_gpu_vendor_ids() -> frozenset[int]:
@@ -91,22 +81,6 @@ def installed_gpu_counts() -> Counter[int]:
     return Counter()
 
 
-def installed_gpus() -> tuple[InstalledGpu, ...]:
-    """Each driver-bound display controller with its PCI address, in sysfs order.
-
-    Only Linux sysfs names the bus address of a controller, so every other platform
-    answers empty. ``address`` is ``None`` for a controller whose sysfs name is not an
-    address. Empty means "cannot tell", as in ``installed_gpu_vendor_ids``.
-    """
-    if not sys.platform.startswith("linux"):
-        return ()
-    return tuple(
-        InstalledGpu(card.vendor_id, card.address)
-        for card in _linux_display_controllers()
-        if card.bound
-    )
-
-
 def undriven_gpu_vendor_ids() -> frozenset[int]:
     """PCI vendor IDs of display controllers with no bound kernel driver.
 
@@ -120,7 +94,7 @@ def undriven_gpu_vendor_ids() -> frozenset[int]:
 
 
 def _linux_display_controllers() -> Iterator[_DisplayController]:
-    """Yield each readable display controller: vendor ID, driver bound, PCI address."""
+    """Yield each readable display controller: vendor ID and whether a driver is bound."""
     try:
         devices = sorted(_SYSFS_PCI_DEVICE_DIR.iterdir())
     except OSError:
@@ -138,15 +112,7 @@ def _linux_display_controllers() -> Iterator[_DisplayController]:
             bound = (device / _SYSFS_DRIVER_LINK).exists()
         except OSError:
             continue
-        yield _DisplayController(vendor_id, bound, _address_of(device))
-
-
-def _address_of(device: Path) -> PciAddress | None:
-    """The bus address a sysfs device directory is named after, ``None`` when it is not one."""
-    try:
-        return PciAddress.parse(device.name)
-    except ValueError:
-        return None
+        yield _DisplayController(vendor_id, bound)
 
 
 def _read_sysfs_hex(path: Path) -> int | None:

@@ -187,11 +187,8 @@ class TestHuman:
         assert "tei" not in row
 
     def test_an_invalid_stored_entry_is_marked(self):
-        settings.set_value(
-            cfg.data_root,
-            "server_presets",
-            json.dumps([{"name": "bad", "url": "ftp://x.test/", "roles": ["chat"]}]),
-        )
+        bad = [{"name": "bad", "url": "ftp://x.test/", "roles": ["chat"]}]
+        settings.update_values(cfg.data_root, {"server_presets": json.dumps(bad)})
         result = runner.invoke(app, ["preset", "list"], env={"COLUMNS": "120"})
         assert "(invalid)" in result.output
 

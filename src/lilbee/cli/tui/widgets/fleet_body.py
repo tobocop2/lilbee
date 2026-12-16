@@ -42,11 +42,16 @@ from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.gpu_fleet_panel import Badge, GpuFleetPanel
 from lilbee.providers.fleet.groups import swap_summary
-from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec, RolePlacement
-from lilbee.providers.roles import REPLICATED_ROLES, RoleTarget, WorkerRole
+from lilbee.providers.fleet.placement_spec import (
+    PlacementError,
+    PlacementSpec,
+    RolePlacement,
+    normalize_placement,
+)
+from lilbee.providers.roles import REPLICATED_ROLES, ROLE_REGISTRY, RoleTarget, WorkerRole
 
 if TYPE_CHECKING:
-    from lilbee.app.placement import PlacementView
+    from lilbee.app.placement import PlacementView, RolePlacementView
     from lilbee.cli.tui.app import LilbeeApp
 
 log = logging.getLogger(__name__)
@@ -187,6 +192,31 @@ class _RoleEdit:
     # The engine that runs the model of the role, for the Engine column; None when unknown.
     engine: str | None = None
 
+    @property
+    def replica_ceiling(self) -> int | None:
+        """The most replicas the row may hold; None when the role has no limit."""
+        one_per_card = ROLE_REGISTRY[self.role].one_server_per_card
+        return 1 if one_per_card and self.target is not RoleTarget.CPU else None
+
+    def clamp_replicas(self) -> None:
+        """Hold the replica count to the ceiling of the row."""
+        ceiling = self.replica_ceiling
+        if ceiling is not None:
+            self.replicas = min(self.replicas, ceiling)
+
+    def step_replicas(self, delta: int) -> None:
+        """Move the replica count by *delta*; a plan's own servers per card step down to one."""
+        ceiling = self.replica_ceiling
+        stacked = ceiling is not None and self.replicas > ceiling
+        if stacked and delta > 0:
+            return
+        if stacked:
+            self.devices = {min(self.devices)}
+            self.tensor_split = None
+        self.planned = False
+        self.replicas = max(1, self.replicas + delta)
+        self.clamp_replicas()
+
 
 def _engine_cell(edit: _RoleEdit) -> Content:
     """The Engine column of one role row: the color mark and the name, or why there is none."""
@@ -195,6 +225,12 @@ def _engine_cell(edit: _RoleEdit) -> Content:
     if not edit.engine:
         return Content.styled(msg.ENGINE_NEEDS, "$warning")
     return engine_pill(edit.engine)
+
+
+def _runs_a_server_per_card(row: RolePlacementView) -> bool:
+    """Whether the plan runs a one-server-per-card role as several servers on cards."""
+    one_per_card = ROLE_REGISTRY[row.role].one_server_per_card
+    return one_per_card and row.replicas > 1 and row.target is not RoleTarget.CPU
 
 
 def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
@@ -215,7 +251,7 @@ def _edits_from_view(view: PlacementView) -> dict[WorkerRole, _RoleEdit]:
                 set(r.devices),
                 r.replicas,
                 r.tensor_split,
-                planned=r.role in view.co_tenants,
+                planned=r.role in view.co_tenants or _runs_a_server_per_card(r),
                 engine=r.engine,
             )
         elif view.rejected_spec_json:
@@ -627,7 +663,9 @@ class FleetBody(MountWhenAttached, Widget):
             roles[edit.role] = RolePlacement(
                 devices=devices, replicas=edit.replicas, tensor_split=split, target=edit.target
             )
-        return PlacementSpec(roles=roles)
+        spec = PlacementSpec(roles=roles)
+        normalize_placement(spec)
+        return spec
 
     def _choose_target(self, key: str) -> None:
         """Toggle the cpu or auto choice named by *key* (``role-target``) on its role."""
@@ -657,6 +695,7 @@ class FleetBody(MountWhenAttached, Widget):
             # A card pressed on a cpu or auto role puts the role on that card alone.
             edit.target = None
             edit.devices = {idx}
+            edit.clamp_replicas()
             self._build_editor()
         elif role in _SINGLE_ROLES:
             # Single pinned instance: the picked card becomes the only one.
@@ -696,8 +735,7 @@ class FleetBody(MountWhenAttached, Widget):
             role_value, op = bid.removeprefix("rep-").rsplit("-", 1)
             role = WorkerRole(role_value)
             edit = self._edits[role]
-            edit.planned = False
-            edit.replicas = max(1, edit.replicas + (1 if op == "inc" else -1))
+            edit.step_replicas(1 if op == "inc" else -1)
             self.query_one(f"#repn-{role.value}", Label).update(f"x{edit.replicas}")
         else:
             return

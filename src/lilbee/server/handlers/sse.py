@@ -89,6 +89,23 @@ def sse_event(event: str, data: Any) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+class SseFrame(NamedTuple):
+    """One event decoded from a chunk of the stream."""
+
+    event: str
+    data: Any
+
+
+def decode_sse_frames(chunk: str) -> list[SseFrame]:
+    """Split a chunk made of ``sse_event`` strings into its events; blocks with no event drop."""
+    frames: list[SseFrame] = []
+    for block in chunk.split("\n\n"):
+        fields = dict(line.partition(": ")[::2] for line in block.splitlines())
+        if "event" in fields:
+            frames.append(SseFrame(fields["event"], json.loads(fields.get("data") or "null")))
+    return frames
+
+
 def sse_error(
     message: str, *, code: SseErrorCodeValue | None = None, detail: str | None = None
 ) -> str:
@@ -195,7 +212,6 @@ class SseEventQueue(asyncio.Queue[str | None]):
         super().__init__()
         self._max_events = max_events
         self._put_droppable = False
-        self.dropped_events = 0
         # Set once the queue is full of undroppable events, i.e. the consumer
         # has stopped reading. See put_nowait.
         self.stalled = False
@@ -217,7 +233,6 @@ class SseEventQueue(asyncio.Queue[str | None]):
         for index, event in enumerate(self._queue):
             if event.droppable:
                 del self._queue[index]
-                self.dropped_events += 1
                 return True
         return False
 
@@ -237,7 +252,6 @@ class SseEventQueue(asyncio.Queue[str | None]):
             self.put_nowait(payload)
             return
         if self.qsize() >= self._max_events and not self._evict_oldest_droppable():
-            self.dropped_events += 1
             return
         self._put_droppable = True
         try:

@@ -59,7 +59,6 @@ class ParsedCitation:
 
     citation_key: str  # e.g. "src1"
     source_ref: str  # human-readable ref, e.g. "python-docs/typing.md, lines 12-45"
-    line_number: int  # 1-based line number in the markdown
 
 
 def fence_flags(lines: list[str]) -> list[bool]:
@@ -102,7 +101,6 @@ def parse_wiki_citations(markdown: str) -> list[ParsedCitation]:
                 ParsedCitation(
                     citation_key=match.group(1),
                     source_ref=match.group(2).strip(),
-                    line_number=line_idx + 1,  # 1-based
                 )
             )
     return citations
@@ -165,20 +163,6 @@ def _scrub_line(line: str, verified_keys: set[str]) -> str:
     """One unfenced body line with unverified markers and chunk labels removed."""
     line = CITE_RE.sub(lambda m: m.group(0) if m.group(1) in verified_keys else "", line)
     return CHUNK_MARKER_RE.sub("", line)
-
-
-def wiki_sourced_count(records: list[CitationRecord], config: Config) -> int:
-    """Number of *records* citing a wiki page rather than a raw source.
-
-    :func:`verify_citations` skips these, so they are neither rendered nor
-    dropped as unverified.
-    """
-    return sum(1 for rec in records if _is_wiki_sourced(rec, config))
-
-
-def _is_wiki_sourced(record: CitationRecord, config: Config) -> bool:
-    """Whether a citation names a wiki page as its source."""
-    return record["source_filename"].startswith(config.wiki_dir + "/")
 
 
 def excerpt_in_chunks(excerpt: str, chunk_texts: list[str]) -> bool:
@@ -420,7 +404,6 @@ def verify_citations(
     citation_records: list[CitationRecord],
     chunks: list[SearchChunk],
     label: str,
-    config: Config,
 ) -> list[CitationRecord]:
     """Filter citation records, keeping only those whose excerpts are in their own source.
 
@@ -435,9 +418,6 @@ def verify_citations(
         chunk_texts_by_source[chunk.source].append(chunk.chunk)
     verified: list[CitationRecord] = []
     for rec in citation_records:
-        if _is_wiki_sourced(rec, config):
-            log.debug("Skipping wiki-sourced citation %s", rec["citation_key"])
-            continue
         if excerpt_in_chunks(rec["excerpt"], chunk_texts_by_source[rec["source_filename"]]):
             verified.append(rec)
         else:

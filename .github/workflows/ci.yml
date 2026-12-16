@@ -1,7 +1,7 @@
 name: CI
 
-# Every pull request and push to main starts the run, so the one required check,
-# ci-result, always reports. The jobs run only when the paths they test changed.
+# Every pull request into main and every push to main starts the run, so the one
+# required check, ci-result, always reports there. The jobs run only when the paths they test changed.
 on:
   push:
     # chore/engine-pin-sync is the rolling engine bump branch. The bot opens its
@@ -10,6 +10,7 @@ on:
     # starts this run without approval, with the engine build that gates the bump.
     branches: [main, chore/engine-pin-sync]
   pull_request:
+    branches: [main]
   workflow_call:
   workflow_dispatch:
 
@@ -18,8 +19,8 @@ on:
 # group holds the run id, so each run has its own group. A shared group would
 # also drop a pending run when a newer one queues.
 concurrency:
-  group: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/engine-foundations') && format('ci-{0}-{1}', github.ref, github.run_id) || format('ci-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/engine-foundations' }}
+  group: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/landing-2026-12') && format('ci-{0}-{1}', github.ref, github.run_id) || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/landing-2026-12' }}
 
 jobs:
   changes:
@@ -80,6 +81,9 @@ jobs:
               - 'tools/wheel-build/bundle_windows_runtime.sh'
               - 'tools/wheel-build/cmake_args.sh'
               - 'tools/wheel-build/install_gpu_toolkit.sh'
+              - 'tools/wheel-build/pack_common.sh'
+              - 'tools/wheel-build/collect_vendored_licences.sh'
+              - 'tools/wheel-build/write_cuda_notice.py'
               - '.github/workflows/build-multigpu.yml'
 
   lint:

@@ -12,6 +12,8 @@ from xberg import (
     ConcurrencyConfig,
     ExtractedDocument,
     ExtractionConfig,
+    PdfBackend,
+    PdfConfig,
     ProcessingWarning,
     ProgressEvent,
 )
@@ -37,7 +39,7 @@ class _FakeError:
 
 def test_first_returns_single_document():
     doc = object()
-    assert xberg_extract._first(_FakeResult([doc])) is doc
+    assert xberg_extract._first(_FakeResult([doc]), ExtractionConfig()) is doc
 
 
 def test_first_raises_with_the_error_message():
@@ -49,12 +51,12 @@ def test_first_raises_with_the_error_message():
     """
     err = _FakeError(0, "Extraction timed out after 601000ms (limit: 600000ms)")
     with pytest.raises(RuntimeError, match="timed out after 601000ms"):
-        xberg_extract._first(_FakeResult([], errors=[err]))
+        xberg_extract._first(_FakeResult([], errors=[err]), ExtractionConfig())
 
 
 def test_first_raises_when_no_document():
     with pytest.raises(RuntimeError, match="no document"):
-        xberg_extract._first(_FakeResult([]))
+        xberg_extract._first(_FakeResult([]), ExtractionConfig())
 
 
 @pytest.mark.asyncio
@@ -383,3 +385,183 @@ def test_failed_ocr_pages_keeps_every_record_of_a_long_list():
     failures = [_failure(number, "boom", False) for number in range(1, 201)]
     pages = xberg_extract.failed_ocr_pages(_doc(failures), "scan.pdf")
     assert [page.page for page in pages] == list(range(1, 201))
+
+
+def _pdfium_config():
+    return ExtractionConfig(pdf_options=PdfConfig(backend=PdfBackend.PDFIUM))
+
+
+def _pdfium_doc(*messages):
+    return SimpleNamespace(
+        processing_warnings=[ProcessingWarning("pdf", message) for message in messages]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_pdfium_read_logs_each_processing_warning_of_the_document(caplog):
+    doc = _pdfium_doc("the pdfium backend cannot apply pdf_options.extract_tables", "second")
+
+    async def fake_extract(_input, _config, _on_progress):
+        return _FakeResult([doc])
+
+    with (
+        mock.patch("xberg.progress.extract", fake_extract),
+        caplog.at_level(logging.WARNING, logger=xberg_extract.log.name),
+    ):
+        await xberg_extract.aextract_document(
+            b"%PDF", "application/pdf", filename="a.pdf", config=_pdfium_config()
+        )
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert messages == [
+        "PDF reader pdfium on a.pdf: the pdfium backend cannot apply pdf_options.extract_tables",
+        "PDF reader pdfium on a.pdf: second",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_read_config_not_the_active_setting_decides_whether_warnings_log(caplog):
+    """A pdfium config logs while the active setting is native; a native config does not."""
+    doc = _pdfium_doc("a limit")
+
+    async def fake_extract(_input, _config, _on_progress):
+        return _FakeResult([doc])
+
+    with (
+        mock.patch("xberg.progress.extract", fake_extract),
+        caplog.at_level(logging.WARNING, logger=xberg_extract.log.name),
+    ):
+        await xberg_extract.aextract_document(b"%PDF", filename="a.pdf", config=ExtractionConfig())
+        assert caplog.records == []
+        await xberg_extract.aextract_document(b"%PDF", filename="a.pdf", config=_pdfium_config())
+    assert [r.getMessage() for r in caplog.records] == ["PDF reader pdfium on a.pdf: a limit"]
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_asks_for_no_warnings_logs_none_under_pdfium(caplog):
+    doc = _pdfium_doc("a limit")
+
+    async def fake_extract(_input, _config, _on_progress):
+        return _FakeResult([doc])
+
+    with (
+        mock.patch("xberg.progress.extract", fake_extract),
+        caplog.at_level(logging.WARNING, logger=xberg_extract.log.name),
+    ):
+        await xberg_extract.aextract_document(
+            b"%PDF", filename="a.pdf", config=_pdfium_config(), log_warnings=False
+        )
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
+async def test_a_native_read_with_pdf_options_logs_no_warning_and_adds_no_hint(caplog):
+    """A native PdfConfig that carries a flag is not the pdfium reader."""
+    config = ExtractionConfig(pdf_options=PdfConfig(backend=PdfBackend.NATIVE, extract_tables=True))
+    doc = _pdfium_doc("a limit")
+
+    async def fake_extract(_input, _config, _on_progress):
+        return _FakeResult([doc])
+
+    async def failing_extract(_input, _config, _on_progress):
+        return _FakeResult([], errors=[_FakeError(0, "pdfium could not open the file")])
+
+    with caplog.at_level(logging.WARNING, logger=xberg_extract.log.name):
+        with mock.patch("xberg.progress.extract", fake_extract):
+            await xberg_extract.aextract_document(b"%PDF", filename="a.pdf", config=config)
+        with (
+            mock.patch("xberg.progress.extract", failing_extract),
+            pytest.raises(RuntimeError, match=r"^pdfium could not open the file$"),
+        ):
+            await xberg_extract.aextract_document(b"%PDF", filename="a.pdf", config=config)
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
+async def test_a_pdfium_batch_logs_the_warnings_under_each_inputs_filename(caplog):
+    docs = [_pdfium_doc("w0"), _pdfium_doc("w2")]
+
+    async def fake_batch(_inputs, _config, _on_progress):
+        return _FakeResult(docs, errors=[_FakeError(1, "bad")])
+
+    with (
+        mock.patch("xberg.progress.extract_batch", fake_batch),
+        caplog.at_level(logging.WARNING, logger=xberg_extract.log.name),
+    ):
+        await xberg_extract.aextract_batch(_items(3), _pdfium_config())
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages == ["PDF reader pdfium on f0: w0", "PDF reader pdfium on f2: w2"]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_pdfium_library_failure_names_the_setting_to_change():
+    from xberg.exceptions import MissingDependencyError
+
+    async def fake_extract(_input, _config, _on_progress):
+        raise MissingDependencyError("Missing dependency: pdfium: could not load the library")
+
+    with (
+        mock.patch("xberg.progress.extract", fake_extract),
+        pytest.raises(RuntimeError, match=r"pdfium: could not load.*Set pdf_backend"),
+    ):
+        await xberg_extract.aextract_document(b"%PDF", config=_pdfium_config())
+
+
+@pytest.mark.asyncio
+async def test_a_missing_pdfium_library_fails_a_batch_naming_the_setting():
+    from xberg.exceptions import MissingDependencyError
+
+    async def fake_batch(_inputs, _config, _on_progress):
+        raise MissingDependencyError("Missing dependency: pdfium")
+
+    with (
+        mock.patch("xberg.progress.extract_batch", fake_batch),
+        pytest.raises(RuntimeError, match="Set pdf_backend to native"),
+    ):
+        await xberg_extract.aextract_batch(_items(1), _pdfium_config())
+
+
+@pytest.mark.asyncio
+async def test_a_pdfium_extraction_error_item_names_the_setting():
+    err = _FakeError(0, "pdfium could not open the file")
+
+    async def fake_extract(_input, _config, _on_progress):
+        return _FakeResult([], errors=[err])
+
+    with (
+        mock.patch("xberg.progress.extract", fake_extract),
+        pytest.raises(RuntimeError, match=r"open the file\. Set pdf_backend to native"),
+    ):
+        await xberg_extract.aextract_document(b"%PDF", config=_pdfium_config())
+
+
+@pytest.mark.asyncio
+async def test_a_batch_error_item_about_pdfium_names_the_setting():
+    async def fake_batch(_inputs, _config, _on_progress):
+        return _FakeResult([], errors=[_FakeError(0, "pdfium failed.")])
+
+    with mock.patch("xberg.progress.extract_batch", fake_batch):
+        result = await xberg_extract.aextract_batch(_items(1), _pdfium_config())
+    assert str(result[0]) == "pdfium failed. Set pdf_backend to native to read PDFs without pdfium."
+
+
+@pytest.mark.asyncio
+async def test_a_failure_not_about_pdfium_keeps_its_text_under_either_reader():
+    async def fake_extract(_input, _config, _on_progress):
+        return _FakeResult([], errors=[_FakeError(0, "timed out")])
+
+    with mock.patch("xberg.progress.extract", fake_extract):
+        for config in (ExtractionConfig(), _pdfium_config()):
+            with pytest.raises(RuntimeError, match=r"^timed out$"):
+                await xberg_extract.aextract_document(b"x", config=config)
+
+
+@pytest.mark.asyncio
+async def test_a_pdfium_failure_under_the_native_reader_keeps_its_text():
+    async def fake_extract(_input, _config, _on_progress):
+        return _FakeResult([], errors=[_FakeError(0, "pdfium could not open the file")])
+
+    with (
+        mock.patch("xberg.progress.extract", fake_extract),
+        pytest.raises(RuntimeError, match=r"^pdfium could not open the file$"),
+    ):
+        await xberg_extract.aextract_document(b"x", config=ExtractionConfig())

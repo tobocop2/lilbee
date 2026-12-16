@@ -373,6 +373,23 @@ def test_human_surfaces_do_not_append_to_agent_sessions(store: SessionStore) -> 
         )
 
 
+def test_an_editor_session_is_one_conversation_space_with_the_human_surfaces(
+    store: SessionStore,
+) -> None:
+    """ACP is a surface a person drives: its sessions list with the human ones, and the
+    human surfaces and ACP append to each other. The MCP agent still needs a claim."""
+    editor = store.create(model_ref="m", scope="both", origin=SessionOrigin.ACP)
+    agent = store.create(model_ref="m", scope="both", origin=SessionOrigin.MCP)
+    message = SessionMessage(role=MessageRole.USER, content="q")
+    store.add_message(editor, message, surface=SessionOrigin.TUI)
+    store.add_message(store.create(model_ref="m", scope="both"), message, surface=SessionOrigin.ACP)
+    with pytest.raises(SessionOwnershipError):
+        store.add_message(agent, message, surface=SessionOrigin.ACP)
+    listed = {m.id for m in store.list(origins=HUMAN_ORIGINS)}
+    assert editor in listed
+    assert agent not in listed
+
+
 def test_list_filters_by_origin(store: SessionStore) -> None:
     """Surfaces scope their listings: human surfaces never see agent working
     state, agents never see human conversations."""

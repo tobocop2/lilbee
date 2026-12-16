@@ -16,7 +16,6 @@ from lilbee.cli.tui.screens.chat_helpers import ingest_report, report_ingest
 from lilbee.cli.tui.screens.task_center import TaskCenter
 from lilbee.cli.tui.screens.task_detail import TaskDetailModal
 from lilbee.cli.tui.task_queue import (
-    STATUS_ICONS,
     Task,
     TaskQueue,
     TaskReport,
@@ -170,11 +169,6 @@ class TestQueuePartialStatus:
         queue = TaskQueue()
         queue.set_report("missing", _report())
         assert queue.get_task("missing") is None
-
-    def test_the_partial_icon_is_one_cell_and_its_own(self) -> None:
-        icon = STATUS_ICONS[TaskStatus.PARTIAL]
-        assert len(icon) == 1
-        assert list(STATUS_ICONS.values()).count(icon) == 1
 
 
 class TestControllerOutcome:

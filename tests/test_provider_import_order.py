@@ -148,6 +148,27 @@ def test_core_module_imports_nothing_from_providers(path: Path) -> None:
     assert _upward_import_lines(source, _package_of(path), "providers") == []
 
 
+@pytest.mark.parametrize(
+    ("source", "package"),
+    [
+        ("import lilbee.data", "lilbee.core"),
+        ("from lilbee.data.store import SearchChunk", "lilbee.core"),
+        ("from lilbee import data", "lilbee.core"),
+        ("def f():\n    from lilbee.data.store import SearchChunk\n", "lilbee.core"),
+        ("def f():\n    from ...data import store\n", "lilbee.core.config"),
+    ],
+)
+def test_the_rule_catches_each_way_to_reach_data(source: str, package: str) -> None:
+    assert _upward_import_lines(source, package, "data") != []
+
+
+@pytest.mark.parametrize("path", sorted(_CORE_DIR.rglob("*.py")), ids=lambda p: p.name)
+def test_core_module_imports_nothing_from_data(path: Path) -> None:
+    """core sits below data, so a caller passes the store's rows in, also inside a function."""
+    source = path.read_text(encoding="utf-8")
+    assert _upward_import_lines(source, _package_of(path), "data") == []
+
+
 def test_the_core_census_finds_the_config_modules() -> None:
     assert {p.name for p in _CORE_DIR.rglob("*.py")} >= {"model.py", "provider_rules.py"}
 

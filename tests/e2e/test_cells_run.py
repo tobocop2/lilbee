@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -20,11 +21,29 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in li
 # Every cell serves on the same fixed port, so these tests share one xdist worker.
 pytestmark = pytest.mark.xdist_group("cell-serve-port")
 HEAD = "0123456789abcdef0123456789abcdef01234567"
-PATHS = {"config-start", "env-start", "tui-pick", "restart", "sync-answer", "ask-serve"}
+PATHS = {"config-start", "env-start", "restart", "sync-answer", "ask-serve"}
+
+
+OTHER_ENGINE = "an engine beside llama.cpp"
 
 
 def _scenario(scenario_id: str) -> Scenario:
     return next(s for s in load_scenarios() if s.id == scenario_id)
+
+
+def _a_cell_on_another_chat_engine() -> Scenario:
+    """The first linux-cpu cell on a chat engine that is not llama.cpp.
+
+    A host whose cells all run llama.cpp for chat skips the test.
+    """
+    for scenario in load_scenarios():
+        if (
+            scenario.host == "linux-cpu"
+            and scenario.recipe
+            and scenario.engines["chat"] != "llama.cpp"
+        ):
+            return scenario
+    pytest.skip("no linux-cpu cell runs a chat engine beside llama.cpp")
 
 
 def _cell_json(out: Path, scenario: Scenario) -> dict:
@@ -37,13 +56,21 @@ def _cell_json(out: Path, scenario: Scenario) -> dict:
 @pytest.mark.timeout(600)
 @pytest.mark.parametrize(
     "scenario_id",
-    ["linux-cpu:ik_llama.cpp:cpu:chat", "linux-cpu:tei:cpu:rerank", "linux-cpu:ovms:cpu:vision"],
+    [
+        OTHER_ENGINE,
+        "linux-cpu:mistral.rs:cpu:chat",
+        "linux-cpu:ovms:cpu:chat",
+        "linux-cpu:tei:cpu:rerank",
+        "linux-cpu:ovms:cpu:vision",
+    ],
 )
-def test_a_cell_passes_its_six_paths_and_records_what_the_product_reported(
+def test_a_cell_passes_its_five_paths_and_records_what_the_product_reported(
     scenario_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("LILBEE_E2E_HEAD", HEAD)
-    scenario = _scenario(scenario_id)
+    scenario = (
+        _a_cell_on_another_chat_engine() if scenario_id == OTHER_ENGINE else _scenario(scenario_id)
+    )
     install = fake_install(tmp_path, scenario)
     out = tmp_path / "out"
     run_scenario(scenario, install, out)
@@ -51,6 +78,7 @@ def test_a_cell_passes_its_six_paths_and_records_what_the_product_reported(
     assert cell["paths"] == dict.fromkeys(PATHS, "pass")
     assert cell["failures"] == {}
     assert (cell["id"], cell["head"], cell["host_kind"]) == (scenario.id, HEAD, "linux-cpu")
+    assert cell["terminal"] == ("pty" if sys.platform == "win32" else "tmux")
     assert cell["roles"] == {
         role: {"engine": engine, "model": cells.model_ref(engine, scenario.models[role])}
         for role, engine in scenario.engines.items()
@@ -62,6 +90,25 @@ def test_a_cell_passes_its_six_paths_and_records_what_the_product_reported(
     assert hashlib.sha256(screen.encode("utf-8")).hexdigest() == cell["screen_hash"]
 
 
+def test_the_five_path_test_runs_a_chat_cell_of_every_linux_cpu_engine() -> None:
+    needed = {
+        scenario.engines["chat"]
+        for scenario in load_scenarios()
+        if scenario.host == "linux-cpu"
+        and scenario.recipe
+        and scenario.engines["chat"] != "llama.cpp"
+    }
+    assert needed >= {"ik_llama.cpp", "mistral.rs", "ovms"}
+    marks = test_a_cell_passes_its_five_paths_and_records_what_the_product_reported.pytestmark
+    (scenario_ids,) = [mark.args[1] for mark in marks if mark.name == "parametrize"]
+    scenarios = [
+        _a_cell_on_another_chat_engine() if scenario_id == OTHER_ENGINE else _scenario(scenario_id)
+        for scenario_id in scenario_ids
+    ]
+    run = {scenario.engines["chat"] for scenario in scenarios}
+    assert needed - run == set()
+
+
 @needs_tmux
 @posix_only
 @pytest.mark.timeout(600)
@@ -70,24 +117,24 @@ def test_a_product_that_ignores_the_engine_choices_fails_the_paths_that_read_the
 ) -> None:
     monkeypatch.setenv("LILBEE_E2E_HEAD", HEAD)
     monkeypatch.setattr(cells, "POLL_TIMEOUT", 2.0)
-    scenario = _scenario("linux-cpu:ik_llama.cpp:cpu:chat")
+    scenario = _a_cell_on_another_chat_engine()
     install = fake_install(tmp_path, scenario, ignore_choices=True)
     out = tmp_path / "out"
-    match = r"config-start: .*role chat runs on llama.cpp, not ik_llama.cpp.*after 2 s of polling"
+    engine = re.escape(scenario.engines["chat"])
+    match = rf"config-start: .*role chat runs on llama.cpp, not {engine}.*after 2 s of polling"
     with pytest.raises(StepFailure, match=match):
         run_scenario(scenario, install, out)
     cell = _cell_json(out, scenario)
     assert {name for name, result in cell["paths"].items() if result == "fail"} == {
         "config-start",
         "env-start",
-        "tui-pick",
         "restart",
     }
     assert {name for name, result in cell["paths"].items() if result == "pass"} == {
         "sync-answer",
         "ask-serve",
     }
-    assert set(cell["failures"]) == {"config-start", "env-start", "tui-pick", "restart"}
+    assert set(cell["failures"]) == {"config-start", "env-start", "restart"}
     assert cell["roles"]["chat"]["engine"] == "llama.cpp"
 
 

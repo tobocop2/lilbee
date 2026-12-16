@@ -1,6 +1,6 @@
 """Tests for the app-layer memory service and owner predicate builders."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import numpy as np
 import pytest
@@ -8,6 +8,7 @@ import pytest
 from lilbee.app import memory as app_memory
 from lilbee.app.services import set_services
 from lilbee.core.config import cfg
+from lilbee.core.llm_json import json_reply_format
 from lilbee.data.store import (
     LOCAL_OWNER,
     MemoryKind,
@@ -17,8 +18,8 @@ from lilbee.data.store import (
     human_recall_predicate,
     local_owner_predicate,
 )
-from lilbee.providers.base import ChatResult, FinishReason
-from lilbee.retrieval.query.memory_extract import MEMORY_EXTRACT_MAX_TOKENS
+from lilbee.providers.base import ChatResult, FinishReason, aux_options
+from lilbee.retrieval.query.memory_extract import MEMORY_EXTRACT_MAX_TOKENS, build_extract_messages
 from tests.conftest import make_mock_services
 
 
@@ -149,9 +150,11 @@ class TestListForgetFlags:
         svc.store.update_memory.assert_called_once_with("u1", shared=True, owner=LOCAL_OWNER)
 
 
-def _chat_result(text: str) -> ChatResult:
+def _chat_result(text: str, *reasoning: str) -> ChatResult:
     """A non-streaming chat result carrying ``text`` (what auto_extract reads)."""
-    return ChatResult(text=text, tool_calls=(), finish_reason=FinishReason.STOP)
+    return ChatResult(
+        text=text, tool_calls=(), finish_reason=FinishReason.STOP, reasoning=reasoning
+    )
 
 
 class TestAutoExtract:
@@ -190,12 +193,12 @@ class TestAutoExtract:
         assert record.source is MemorySource.EXTRACTED
 
     def test_reasoning_text_is_not_stored(self, svc):
-        """A JSON array inside the reasoning block never becomes a memory."""
+        """A JSON array in the reasoning parts never becomes a memory."""
         cfg.memory_enabled = True
         cfg.memory_auto_extract = True
         svc.provider.chat.return_value = _chat_result(
-            '<think>[{"text": "a draft", "kind": "fact"}]</think>'
-            '[{"text": "the user prefers rust", "kind": "fact"}]'
+            '[{"text": "the user prefers rust", "kind": "fact"}]',
+            '[{"text": "a draft", "kind": "fact"}]',
         )
         stored = app_memory.auto_extract("I love rust", "Rust is great.")
         assert [m.text for m in stored] == ["the user prefers rust"]
@@ -210,6 +213,20 @@ class TestAutoExtract:
         assert options["num_predict"] == MEMORY_EXTRACT_MAX_TOKENS
         assert options["think"] is False
         assert "response_format" in options
+
+    def test_the_memory_extraction_call_sends_its_messages_unstreamed_with_a_json_reply_format(
+        self, svc
+    ):
+        cfg.memory_enabled = True
+        cfg.memory_auto_extract = True
+        svc.provider.chat.return_value = _chat_result("[]")
+        app_memory.auto_extract("hi", "hello")
+        assert svc.provider.chat.call_args == call(
+            build_extract_messages("hi", "hello"),
+            stream=False,
+            options=aux_options(MEMORY_EXTRACT_MAX_TOKENS, response_format=json_reply_format()),
+            internal=True,
+        )
 
     def test_nothing_extracted_stores_nothing(self, svc):
         cfg.memory_enabled = True

@@ -33,7 +33,8 @@ tag="rocm-${ENGINE_ROCM_VERSION}"
 project="projects/hipblas"
 
 work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
+# A delete that fails is reported, and it does not change the exit code.
+trap 'rm -rf "${work}" || echo "build_hipblas_without_solver: could not remove ${work}" >&2' EXIT
 
 # hipBLAS lives in the rocm-libraries monorepo from ROCm 7. Take only its directory.
 git clone --quiet --depth 1 --filter=blob:none --sparse --branch "${tag}" "${repo}" "${work}/src"

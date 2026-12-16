@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from lilbee.cli import app
 from tests.e2e.inventory import Kind, inventory
-from tests.e2e.scenarios import Scenario, ScenarioError, Waiver, load_scenarios, load_waivers
+from tests.e2e.scenarios import (
+    Scenario,
+    ScenarioError,
+    Waiver,
+    load_scenarios,
+    load_waivers,
+    parse_scenario,
+)
 from tests.e2e.surface_coverage import coverage_problems
 
 SURFACES = {
@@ -160,6 +169,12 @@ def test_a_waiver_issue_must_be_a_number(tmp_path: Path, issue: str) -> None:
         load_waivers(path)
 
 
+def test_every_waiver_of_a_cli_option_carries_its_reason_as_a_ruling() -> None:
+    options = [w for w in load_waivers() if w.surface.startswith(f"{Kind.CLI_OPTION}:")]
+    assert options
+    assert [w.surface for w in options if not w.ruling] == []
+
+
 def test_a_waiver_with_a_ruling_alone_is_accepted(tmp_path: Path) -> None:
     path = tmp_path / "waivers.toml"
     path.write_text('[[waiver]]\nsurface = "cli:*"\nruling = "rulings/x.md"\n', encoding="utf-8")
@@ -177,3 +192,54 @@ def test_a_waiver_with_an_empty_ruling_or_surface_is_refused(tmp_path: Path) -> 
     path.write_text('[[waiver]]\nsurface = "a"\nissue = "#1"\nwhy = "x"\n', encoding="utf-8")
     with pytest.raises(ScenarioError, match="unknown key 'why'"):
         load_waivers(path)
+
+
+SEES_TEXT = {"screen_contains": ["Catalog"]}
+TUI_COVERS = {
+    "screen": "tui-screen:CatalogScreen",
+    "slash": "tui-slash:/model",
+    "key": "tui-key:CatalogScreen:ctrl+r:refresh",
+}
+
+
+def _tui_scenario(cover: str, steps: list[dict[str, Any]]) -> Scenario:
+    raw = {"id": "t", "covers": [cover], "steps": steps}
+    return parse_scenario(raw, Path("t.toml"))
+
+
+@pytest.mark.parametrize("cover", sorted(TUI_COVERS.values()))
+def test_a_tui_surface_with_no_step_that_sends_keys_fails(cover: str) -> None:
+    steps = [{"kind": "tui", "wait_for": "Catalog", "expect": SEES_TEXT}]
+    with pytest.raises(ScenarioError, match=re.escape(f"covers '{cover}', but no step drives it")):
+        _tui_scenario(cover, steps)
+
+
+@pytest.mark.parametrize("cover", sorted(TUI_COVERS.values()))
+def test_a_tui_surface_whose_scenario_reads_no_effect_fails(cover: str) -> None:
+    steps = [{"kind": "tui", "keys": ["literal:/model", "C-r", "Enter"], "wait_for": "x"}]
+    wanted = re.escape(f"covers '{cover}', but no step reads its effect")
+    with pytest.raises(ScenarioError, match=wanted):
+        _tui_scenario(cover, steps)
+
+
+@pytest.mark.parametrize("cover", sorted(TUI_COVERS.values()))
+def test_a_tui_surface_that_a_step_drives_and_the_scenario_reads_is_accepted(cover: str) -> None:
+    steps = [{"kind": "tui", "keys": ["literal:/model", "C-r", "Enter"], "expect": SEES_TEXT}]
+    assert _tui_scenario(cover, steps).covers == {cover}
+
+
+def test_a_slash_command_is_driven_by_its_own_name_and_no_other() -> None:
+    steps = [{"kind": "tui", "keys": ["literal:/models x", "Enter"], "expect": SEES_TEXT}]
+    with pytest.raises(ScenarioError, match="covers 'tui-slash:/model', but no step drives it"):
+        _tui_scenario("tui-slash:/model", steps)
+    steps = [{"kind": "tui", "keys": ["literal:/model x", "Enter"], "expect": SEES_TEXT}]
+    assert _tui_scenario("tui-slash:/model", steps)
+
+
+def test_a_key_binding_is_driven_by_its_own_key_and_no_other() -> None:
+    steps = [{"kind": "tui", "keys": ["Enter", "C-x"], "expect": SEES_TEXT}]
+    with pytest.raises(ScenarioError, match="but no step drives it"):
+        _tui_scenario(TUI_COVERS["key"], steps)
+    for sent, bound in (("PageUp", "pageup"), ("Escape", "escape"), ("literal:?", "question_mark")):
+        steps = [{"kind": "tui", "keys": [sent], "expect": SEES_TEXT}]
+        assert _tui_scenario(f"tui-key:S:{bound}:act", steps)

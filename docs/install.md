@@ -28,7 +28,7 @@ lilbee               # start the terminal app and pick your models
 
 | How                   | Command                                                                                  | Notes |
 | --------------------- | ---------------------------------------------------------------------------------------- | ----- |
-| **Homebrew**          | `brew tap tobocop2/lilbee && brew install lilbee`                                        | macOS (Apple silicon and Intel) and Linux x86_64. Below macOS 15 it installs the [compat build](#on-older-macos). Clears the macOS quarantine flag for you. |
+| **Homebrew**          | `brew install tobocop2/tap/lilbee`                                        | macOS (Apple silicon and Intel) and Linux x86_64. Below macOS 15 it installs the [compat build](#on-older-macos). Clears the macOS quarantine flag for you. |
 | **AUR**               | `paru -S lilbee`                                                                         | Arch Linux. Works with `yay`, `pacaur` or any helper. |
 | **Docker**            | `docker run --rm -v lilbee-data:/home/lilbee/data ghcr.io/tobocop2/lilbee:latest --help` | GHCR image, tagged by version and `latest`. Mount a volume at `/home/lilbee/data`. The `:cuda` and `:rocm` tags carry the vendor builds. |
 | **Nix**               | `nix run github:tobocop2/lilbee`                                                         | NixOS, nix-darwin, or any host with nix. On Linux the flake bundles `glibc`, `libgomp` and `vulkan-loader`, so it runs on bare NixOS. |
@@ -45,7 +45,7 @@ The default Vulkan build works on NVIDIA cards. The CUDA build is faster, and it
 
 |              | Command |
 | ------------ | ------- |
-| **Homebrew** | `brew install tobocop2/lilbee/lilbee-cuda` |
+| **Homebrew** | `brew install tobocop2/tap/lilbee-cuda` |
 | **AUR**      | `paru -S lilbee-cuda` |
 | **Nix**      | `nix run github:tobocop2/lilbee#lilbee-cuda` |
 | **Flatpak**  | `flatpak install lilbee io.github.tobocop2.lilbee.cuda` |
@@ -62,7 +62,7 @@ The default Vulkan build works on AMD cards and stays the fallback when ROCm is 
 
 |              | Command |
 | ------------ | ------- |
-| **Homebrew** | `brew install tobocop2/lilbee/lilbee-rocm` |
+| **Homebrew** | `brew install tobocop2/tap/lilbee-rocm` |
 | **AUR**      | `paru -S lilbee-rocm` |
 | **Nix**      | `nix run github:tobocop2/lilbee#lilbee-rocm` |
 | **Flatpak**  | `flatpak install lilbee io.github.tobocop2.lilbee.rocm` |
@@ -90,7 +90,7 @@ Intel CPUs before 2013 and AMD CPUs before Zen lack [AVX2](https://en.wikipedia.
 
 |              | Command |
 | ------------ | ------- |
-| **Homebrew** | `brew install tobocop2/lilbee/lilbee-compat` |
+| **Homebrew** | `brew install tobocop2/tap/lilbee-compat` |
 | **AUR**      | `paru -S lilbee-compat` |
 | **Nix**      | `nix run github:tobocop2/lilbee#lilbee-compat` |
 | **Scoop**    | `scoop install lilbee-compat` |
@@ -106,7 +106,7 @@ For an older CPU with an NVIDIA GPU (AVX, 2011+), `lilbee-compat-cuda` is the co
 
 |              | Command |
 | ------------ | ------- |
-| **Homebrew** | `brew install tobocop2/lilbee/lilbee-compat-cuda` |
+| **Homebrew** | `brew install tobocop2/tap/lilbee-compat-cuda` |
 | **AUR**      | `paru -S lilbee-compat-cuda` |
 | **Nix**      | `nix run github:tobocop2/lilbee#lilbee-compat-cuda` |
 | **Scoop**    | `scoop install lilbee-compat-cuda` |
@@ -137,7 +137,7 @@ The main Mac builds need macOS 15. The compat Mac builds run on macOS 12.3 to 14
 | Channel | macOS 15 and newer | macOS 12 to 14 (Apple silicon: 12.3 to 14) |
 | ------- | ------------------ | ------------------------------------------ |
 | **Executable** | `lilbee-macos-arm64` or `lilbee-macos-x86_64` | [`lilbee-compat-macos-arm64`](https://github.com/tobocop2/lilbee/releases/latest) or [`lilbee-compat-macos-x86_64`](https://github.com/tobocop2/lilbee/releases/latest) |
-| **Homebrew** | `brew tap tobocop2/lilbee && brew install lilbee` | The same command. Homebrew picks the compat build. |
+| **Homebrew** | `brew install tobocop2/tap/lilbee` | The same command. Homebrew picks the compat build. |
 | **npm** | `npm install -g lilbee` | The same command. The launcher picks the compat build. |
 | **Install script** | `curl -fsSL https://lilbee.sh/install.sh \| sh` | `curl -fsSL https://lilbee.sh/install.sh \| LILBEE_VARIANT=compat sh` |
 | **pip** | [pip and uv](#pip-and-uv) | The commands below |

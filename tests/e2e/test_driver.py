@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from tests.e2e import driver
@@ -23,10 +27,10 @@ from tests.e2e.driver import (
     CliResult,
     Install,
     NotSupportedYet,
+    Run,
     Server,
     StepFailure,
     Target,
-    Tui,
     apply_setup,
     cli_problems,
     guard_violations,
@@ -38,9 +42,11 @@ from tests.e2e.driver import (
     role_problems,
     run_scenario,
     screen_problems,
+    terminal_env,
     this_host,
     tui_env,
 )
+from tests.e2e.engine_matrix import HostKind
 from tests.e2e.fake_install import fake_install
 from tests.e2e.scenarios import (
     CORPUS_DIR,
@@ -56,9 +62,20 @@ from tests.e2e.scenarios import (
     Watch,
     load_scenarios,
 )
+from tests.e2e.scripted_chat import LOG_NAME, ChatMode, ScriptedChat
+from tests.e2e.terminal import runs_windows_cells
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 CAT = shutil.which("cat") or "cat"
+
+
+def _recipe_cell() -> Scenario:
+    """A cell with a recipe from a host kind that this machine runs."""
+    return next(
+        s
+        for s in load_scenarios()
+        if s.recipe and (s.host == HostKind.WINDOWS_NVIDIA) == runs_windows_cells()
+    )
 
 
 def _cli_step(**changes: Any) -> Step:
@@ -152,6 +169,45 @@ def test_cli_writes_the_stdin_text_and_then_closes_it(tmp_path: Path) -> None:
     assert cli.run(("-c", script)).stdout.strip() == ""
 
 
+HELD_ANSWER = (
+    "import sys, threading, time\n"
+    "sys.stdin.readline()\n"
+    "ends = threading.Thread(target=sys.stdin.read, daemon=True)\n"
+    "ends.start()\n"
+    "time.sleep(0.8)\n"
+    "print('answer' if ends.is_alive() else 'stdin closed early', flush=True)\n"
+    "ends.join()\n"
+    "print('end of stdin')\n"
+)
+
+
+def test_cli_holds_stdin_open_until_the_output_shows_the_text(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    result = cli.run(("-c", HELD_ANSWER), stdin="ask\n", stdin_until="answer")
+    assert (result.rc, result.stdout.split()) == (0, ["answer", "end", "of", "stdin"])
+
+
+def test_cli_stdin_until_runs_past_a_command_that_exits_without_the_text(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    result = cli.run(
+        ("-c", "print('bye'); import sys; sys.exit(4)"), stdin="x", stdin_until="never"
+    )
+    assert (result.rc, result.stdout.strip()) == (4, "bye")
+
+
+def test_cli_stdin_until_fails_on_the_timeout_when_the_text_never_comes(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    with pytest.raises(subprocess.TimeoutExpired):
+        cli.run(("-c", "import sys; sys.stdin.read()"), stdin="x", stdin_until="never", timeout=1)
+
+
+def test_cli_stdin_until_fails_on_the_timeout_when_the_command_does_not_end(tmp_path: Path) -> None:
+    cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
+    script = "import time; print('answer', flush=True); time.sleep(30)"
+    with pytest.raises(subprocess.TimeoutExpired):
+        cli.run(("-c", script), stdin="x", stdin_until="answer", timeout=2)
+
+
 def test_cli_leaves_unparsable_output_unparsed(tmp_path: Path) -> None:
     cli = Cli(Install(Target.SOURCE, Path(sys.executable)), tmp_path, {})
     result = cli.run(("-c", "import sys; print('plain'); sys.exit(3)"), json_output=True)
@@ -198,6 +254,19 @@ def test_a_watched_step_writes_the_poll_as_evidence(tmp_path: Path) -> None:
     assert (tmp_path / "unit_driver" / "1.watch").read_text(encoding="utf-8").strip() == "seen lamp"
 
 
+def test_a_step_with_stdin_until_runs_the_scenario_with_stdin_held_open(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    step = Step(
+        kind=StepKind.CLI,
+        argv=("-c", HELD_ANSWER),
+        stdin="ask\n",
+        stdin_until="answer",
+        stdout_contains=("answer",),
+        stdout_not_contains=("closed early",),
+    )
+    run_scenario(_scenario(step), install, tmp_path)
+
+
 def _on(monkeypatch: pytest.MonkeyPatch, host_os: str, arch: str) -> None:
     monkeypatch.setattr(driver, "this_host", lambda: (host_os, arch))
 
@@ -234,35 +303,36 @@ def test_this_host_names_the_system_and_chip_of_a_host_kind(
 
 
 def test_the_source_install_points_next_to_the_interpreter() -> None:
-    assert Install.source().executable == Path(sys.executable).parent / "lilbee"
+    suffix = ".exe" if sys.platform == "win32" else ""
+    assert Install.source().executable == Path(sys.executable).parent / f"lilbee{suffix}"
     assert Install.frozen(Path("/x/lilbee")).target is Target.FROZEN
 
 
-@needs_tmux
-def test_the_tui_reads_what_a_program_prints_and_sees_it_exit(tmp_path: Path) -> None:
-    tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="driver-cat")
-    try:
-        tui.start((80, 24))
-        tui.send(("literal:hello e2e", "Enter"))
-        screen = tui.wait_for("hello e2e", 10)
-        assert "hello e2e" in screen
-        assert tui.has_exited(0.5) is False
-        tui.send(("C-d",))
-        assert tui.has_exited(10) is True
-    finally:
-        tui.quit()
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows machine runs these cells")
+def test_a_cell_for_a_windows_host_is_refused_on_another_machine(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    windows = next(s for s in load_scenarios() if s.host == HostKind.WINDOWS_NVIDIA)
+    with pytest.raises(NotSupportedYet, match="windows-nvidia cells run on a Windows host"):
+        run_scenario(windows, install, tmp_path)
 
 
-@needs_tmux
-def test_the_tui_wait_fails_with_the_screen_when_the_text_never_shows(tmp_path: Path) -> None:
-    tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="driver-wait")
-    try:
-        tui.start((80, 24))
-        tui.send(("literal:present",))
-        with pytest.raises(StepFailure, match="'absent' is not on the screen after 1 s"):
-            tui.wait_for("absent", 1)
-    finally:
-        tui.quit()
+def test_a_scenario_cannot_put_no_color_on_the_terminal(tmp_path: Path) -> None:
+    env = terminal_env(tmp_path, {"NO_COLOR": "1", "A": "b"})
+    assert env["A"] == "b"
+    assert env["LILBEE_DATA"] == str(tmp_path)
+    assert "NO_COLOR" not in env
+
+
+def test_the_terminal_environment_keeps_the_windows_variables_that_a_process_needs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SYSTEMROOT", "C:\\Windows")
+    monkeypatch.setenv("LOCALAPPDATA", "C:\\Users\\e2e\\AppData\\Local")
+    env = tui_env(tmp_path)
+    assert (env["SYSTEMROOT"], env["LOCALAPPDATA"]) == (
+        "C:\\Windows",
+        "C:\\Users\\e2e\\AppData\\Local",
+    )
 
 
 @needs_tmux
@@ -337,69 +407,6 @@ def test_the_tui_environment_holds_only_what_it_needs(
     assert set(env) <= {*TUI_ENV_KEYS, "LILBEE_DATA", "TERM"}
 
 
-def test_a_scenario_cannot_put_no_color_on_the_tui(tmp_path: Path) -> None:
-    tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {"NO_COLOR": "1", "A": "b"}, name="n")
-    assert tui._env["A"] == "b"
-    assert "NO_COLOR" not in tui._env
-
-
-@needs_tmux
-def test_the_pane_environment_is_the_allowlist_whatever_the_parent_holds(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("NO_COLOR", "1")
-    monkeypatch.setenv("E2E_SECRET_TOKEN", "hunter2")
-    printer = tmp_path / "print-env"
-    printer.write_text("#!/bin/sh\nenv\nexec cat\n", encoding="utf-8")
-    printer.chmod(0o755)
-    tui = Tui(Install(Target.SOURCE, printer), tmp_path, {"E2E_SCENARIO_VAR": "x"}, name="env")
-    try:
-        tui.start((300, 60))
-        screen = tui.wait_for("LILBEE_DATA=", 10)
-    finally:
-        tui.quit()
-    names = set(re.findall(r"^([A-Za-z_]\w*)=", screen, flags=re.MULTILINE))
-    assert {"LILBEE_DATA", "TERM", "E2E_SCENARIO_VAR"} <= names
-    assert "NO_COLOR" not in names
-    assert "E2E_SECRET_TOKEN" not in names
-    shell_added = {"PWD", "OLDPWD", "SHLVL", "_"}
-    assert names <= {*TUI_ENV_KEYS, "LILBEE_DATA", "TERM", "E2E_SCENARIO_VAR", *shell_added}
-
-
-def test_two_runs_of_one_scenario_get_their_own_tmux_socket(tmp_path: Path) -> None:
-    first = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
-    second = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
-    assert first._server.socket_name != second._server.socket_name
-
-
-def test_the_tmux_socket_path_of_every_scenario_fits_in_107_bytes(tmp_path: Path) -> None:
-    folder = "/tmp/tmux-1000/"
-    for scenario in load_scenarios():
-        name = driver.scenario_folder_name(scenario)
-        socket = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name=name)._server.socket_name
-        assert len(folder + str(socket)) <= 107, scenario.id
-
-
-@needs_tmux
-def test_two_runs_of_one_scenario_can_hold_a_tui_at_once(tmp_path: Path) -> None:
-    first = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
-    second = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="same")
-    try:
-        first.start((80, 24))
-        second.start((80, 24))
-        assert first.has_exited(0.5) is False
-        assert second.has_exited(0.5) is False
-    finally:
-        first.quit()
-        second.quit()
-
-
-def test_a_tui_that_was_never_started_has_no_pane(tmp_path: Path) -> None:
-    tui = Tui(Install(Target.SOURCE, Path(CAT)), tmp_path, {}, name="driver-none")
-    with pytest.raises(StepFailure, match="not started"):
-        tui.screen()
-
-
 def _scenario(*steps: Step, setup: Setup | None = None) -> Scenario:
     return Scenario(
         id="unit:driver",
@@ -451,6 +458,52 @@ def test_data_in_a_scenario_env_value_is_the_data_folder(tmp_path: Path) -> None
     code = "import os; print(os.environ['E2E_WHERE'] == os.getcwd() + '/moved')"
     step = Step(kind=StepKind.CLI, argv=("-c", code), stdout_contains=("True",))
     run_scenario(_scenario(step, setup=Setup(env={"E2E_WHERE": "{data}/moved"})), install, tmp_path)
+
+
+def test_path_in_a_scenario_env_value_is_the_path_of_this_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PATH", f"{os.environ['PATH']}{os.pathsep}/marker-tail")
+    install = Install(Target.SOURCE, Path(sys.executable))
+    code = (
+        "import os; "
+        "print(os.environ['E2E_PATH'] == os.getcwd() + '/bin:' + os.environ['PATH'] "
+        "and os.environ['PATH'].endswith('/marker-tail'))"
+    )
+    step = Step(kind=StepKind.CLI, argv=("-c", code), stdout_contains=("True",))
+    setup = Setup(env={"E2E_PATH": "{data}/bin:{path}"})
+    run_scenario(_scenario(step, setup=setup), install, tmp_path)
+
+
+def test_a_write_step_makes_a_file_in_the_data_folder_for_the_next_step(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    write = Step(kind=StepKind.WRITE, path="sub/note.txt", text="lamp at dusk")
+    read = _file_step(FileCheck("sub/note.txt", ("lamp at dusk",)), code="pass")
+    run_scenario(_scenario(write, read), install, tmp_path)
+
+
+def test_a_file_that_no_write_step_made_is_missing_for_the_next_step(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    read = _file_step(FileCheck("sub/note.txt", ("lamp at dusk",)), code="pass")
+    with pytest.raises(StepFailure, match=re.escape("file sub/note.txt is missing")):
+        run_scenario(_scenario(read), install, tmp_path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
+def test_the_data_folder_env_value_names_the_folder_under_a_symlinked_temp_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """macOS keeps its temp root behind a symlink, and a child process reads its cwd resolved."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(link))
+    install = Install(Target.SOURCE, Path(sys.executable))
+    code = "import os; print(os.environ['E2E_WHERE'] == os.getcwd() + '/moved')"
+    step = Step(kind=StepKind.CLI, argv=("-c", code), stdout_contains=("True",))
+    setup = Setup(env={"E2E_WHERE": "{data}/moved"})
+    run_scenario(_scenario(step, setup=setup), install, tmp_path / "out")
 
 
 def test_a_polled_step_repeats_until_its_checks_hold(tmp_path: Path) -> None:
@@ -518,15 +571,6 @@ def test_a_tui_step_that_fails_a_guard_or_a_wait_or_an_exit_is_a_failure(tmp_pat
         run_scenario(_scenario(stays), install, tmp_path)
     settle = Step(kind=StepKind.TUI, keys=("literal:z",), timeout=5)
     run_scenario(_scenario(settle), install, tmp_path)
-
-
-def test_a_cell_for_a_windows_host_is_refused_until_it_has_a_terminal_backend(
-    tmp_path: Path,
-) -> None:
-    install = Install(Target.SOURCE, Path(sys.executable))
-    windows = next(s for s in load_scenarios() if s.host == "windows-nvidia")
-    with pytest.raises(NotSupportedYet, match="windows-nvidia host has no terminal backend"):
-        run_scenario(windows, install, tmp_path)
 
 
 def test_the_json_ops_filled_and_includes() -> None:
@@ -622,8 +666,17 @@ def test_a_setup_that_names_a_missing_fixture_or_corpus_file_is_refused(tmp_path
 def test_a_cell_whose_setup_fails_still_writes_its_cell_json(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    _a_failed_setup_writes_its_cell_json(monkeypatch, tmp_path)
+
+
+def _a_cell_this_host_expands() -> Scenario:
+    """The first engine cell that does not need a Windows terminal."""
+    return next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
+
+
+def _a_failed_setup_writes_its_cell_json(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
-    cell = next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
+    cell = _a_cell_this_host_expands()
     corpus_path = [p for p in expand(cell) if p.name == "sync-answer"]
     monkeypatch.setattr(driver, "expand", lambda scenario: tuple(corpus_path))
     monkeypatch.setattr(driver, "provision", lambda *args: None)
@@ -684,21 +737,21 @@ def test_a_cell_whose_expansion_fails_still_writes_its_cell_json(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("LILBEE_E2E_HEAD", "abc")
-    cell = next(s for s in load_scenarios() if s.recipe and s.host != "windows-nvidia")
+    cell = _recipe_cell()
 
     def refuse(scenario: Scenario) -> tuple[Any, ...]:
-        raise ScenarioError(f"{scenario.id}: the engine picker lists nothing")
+        raise ScenarioError(f"{scenario.id}: the cell has no model for a role")
 
     monkeypatch.setattr(driver, "expand", refuse)
     monkeypatch.setattr(driver, "provision", lambda *args: None)
     install = Install(Target.SOURCE, Path(CAT))
-    with pytest.raises(StepFailure, match=r"the engine picker lists nothing"):
+    with pytest.raises(StepFailure, match=r"the cell has no model for a role"):
         run_scenario(cell, install, tmp_path / "out", corpus=tmp_path)
     document = json.loads(
         (tmp_path / "out" / cell.id.replace(":", "_") / "cell.json").read_text(encoding="utf-8")
     )
     assert document["paths"] == {}
-    assert "the engine picker lists nothing" in document["failures"]["expand"]
+    assert "the cell has no model for a role" in document["failures"]["expand"]
 
 
 def test_a_scenario_run_applies_its_setup_to_the_data_folder_the_command_sees(
@@ -869,3 +922,193 @@ def test_a_frozen_build_names_its_head_in_the_environment(
         head_ref(frozen)
     monkeypatch.setenv("LILBEE_E2E_HEAD", "def")
     assert head_ref(frozen) == "def"
+
+
+def _chat_url(data: Path) -> str:
+    config = tomllib.loads((data / "config.toml").read_text(encoding="utf-8"))
+    return str(config["lm_studio_base_url"])
+
+
+def test_a_run_with_a_scripted_chat_points_the_config_at_a_server_that_close_stops(
+    tmp_path: Path,
+) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    setup = Setup(chat=ChatMode.CITED, config={"top_k": 3})
+    run = Run(_scenario(setup=setup), install, tmp_path / "evidence", setup)
+    url = _chat_url(run.data)
+    try:
+        config = tomllib.loads((run.data / "config.toml").read_text(encoding="utf-8"))
+        assert config["top_k"] == 3
+        assert config["chat_model"] == "lm_studio/scripted-writer"
+        assert httpx.get(f"{url}/models").status_code == 200
+    finally:
+        run.close()
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(f"{url}/models")
+
+
+def _pier_page(run: Run) -> str:
+    """The page the scripted chat of *run* writes for one inbox file."""
+    (run.data / "inbox").mkdir(exist_ok=True)
+    (run.data / "inbox" / "a.md").write_text("The pier opens at dawn.", encoding="utf-8")
+    prompt = (
+        "Subject: Pier\nSources:\n- a.md\n\n"
+        "Chunks:\n[Chunk 1]:\nThe pier opens at dawn.\n\nWrite the page."
+    )
+    body = {"messages": [{"role": "user", "content": prompt}]}
+    reply = httpx.post(f"{_chat_url(run.data)}/chat/completions", json=body)
+    return str(reply.json()["choices"][0]["message"]["content"])
+
+
+def test_a_scripted_chat_cites_the_files_of_the_inbox_and_logs_in_the_data_folder(
+    tmp_path: Path,
+) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    setup = Setup(chat=ChatMode.CITED)
+    run = Run(_scenario(setup=setup), install, tmp_path / "evidence", setup)
+    try:
+        assert "The pier opens at dawn. [^src1]" in _pier_page(run)
+        log = (run.data / LOG_NAME).read_text(encoding="utf-8").splitlines()
+        assert [json.loads(line)["label"] for line in log] == ["Pier"]
+        assert not (tmp_path / "evidence" / LOG_NAME).exists()
+    finally:
+        run.close()
+
+
+def test_a_scripted_chat_of_the_uncited_mode_cites_nothing(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    setup = Setup(chat=ChatMode.UNCITED)
+    run = Run(_scenario(setup=setup), install, tmp_path / "evidence", setup)
+    try:
+        page = _pier_page(run)
+        assert "The pier opens at dawn." in page
+        assert "[^src" not in page
+    finally:
+        run.close()
+
+
+def test_a_run_without_a_scripted_chat_starts_no_server(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    run = Run(_scenario(), install, tmp_path / "evidence", Setup())
+    try:
+        assert run.chat is None
+    finally:
+        run.close()
+
+
+def test_a_run_whose_setup_fails_stops_the_scripted_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    started: list[ScriptedChat] = []
+
+    class Recorded(ScriptedChat):
+        def __init__(self, *args: Any) -> None:
+            super().__init__(*args)
+            started.append(self)
+
+    monkeypatch.setattr(driver, "ScriptedChat", Recorded)
+    install = Install(Target.SOURCE, Path(sys.executable))
+    setup = Setup(data="fixture:nope", chat=ChatMode.CITED)
+    with pytest.raises(StepFailure, match="the fixture 'nope' is not a folder of"):
+        Run(_scenario(setup=setup), install, tmp_path / "evidence", setup, fixtures=tmp_path)
+    assert len(started) == 1
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(f"{started[0].config['lm_studio_base_url']}/models")
+
+
+@posix_only
+def test_the_server_starts_in_the_data_folder_so_a_relative_data_dir_lands_there(
+    tmp_path: Path,
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    probe = tmp_path / "probe"
+    probe.write_text('#!/bin/sh\npwd > "$LILBEE_DATA/cwd.txt"\nexit 3\n', encoding="utf-8")
+    probe.chmod(0o755)
+    server = Server(Install(Target.SOURCE, probe), data, {}, tmp_path / "probe.log")
+    with pytest.raises(StepFailure, match="the server exited with rc 3"):
+        server.start(_free_port(), 30)
+    assert Path((data / "cwd.txt").read_text(encoding="utf-8").strip()).resolve() == data.resolve()
+
+
+def _arg_recorder(tmp_path: Path) -> tuple[Path, Path]:
+    """A stand-in lilbee that writes its arguments to a file, one on each line, then exits."""
+    record = tmp_path / "args.txt"
+    script = tmp_path / "record-args"
+    script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {record}\nexit 3\n", encoding="utf-8")
+    script.chmod(0o755)
+    return script, record
+
+
+@posix_only
+def test_the_server_starts_with_the_options_that_the_step_gives_it(tmp_path: Path) -> None:
+    script, record = _arg_recorder(tmp_path)
+    server = Server(Install(Target.SOURCE, script), tmp_path, {}, tmp_path / "args.log")
+    with pytest.raises(StepFailure, match="the server exited with rc 3"):
+        server.start(_free_port(), 30, ("--host", "127.0.0.1", "--global"))
+    given = record.read_text(encoding="utf-8").splitlines()
+    assert given[0] == "serve"
+    assert given[3:] == ["--host", "127.0.0.1", "--global"]
+
+
+@posix_only
+def test_a_serve_step_passes_its_options_to_the_server(tmp_path: Path) -> None:
+    script, record = _arg_recorder(tmp_path)
+    port = _free_port()
+    step = Step(
+        kind=StepKind.SERVE,
+        argv=("serve", "--port", str(port), "--host", "127.0.0.1"),
+        port=port,
+        timeout=30,
+    )
+    with pytest.raises(StepFailure, match="step 1: the server exited with rc 3"):
+        run_scenario(_scenario(step), Install(Target.SOURCE, script), tmp_path / "out")
+    assert record.read_text(encoding="utf-8").splitlines() == [
+        "serve",
+        "--port",
+        str(port),
+        "--host",
+        "127.0.0.1",
+    ]
+
+
+def _announcing_server(tmp_path: Path) -> Path:
+    """A stand-in lilbee that logs where it runs, then listens on the port of its arguments."""
+    script = tmp_path / "announce"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import socket, sys, time\n"
+        "print('Uvicorn running on http://0.0.0.0:' + sys.argv[3], flush=True)\n"
+        "s = socket.socket()\n"
+        "s.bind(('127.0.0.1', int(sys.argv[3])))\n"
+        "s.listen()\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return script
+
+
+@posix_only
+def test_a_serve_step_passes_when_the_log_shows_its_texts(tmp_path: Path) -> None:
+    step = Step(
+        kind=StepKind.SERVE,
+        port=_free_port(),
+        log_contains=("Uvicorn running on http://0.0.0.0:",),
+        timeout=30,
+    )
+    install = Install(Target.SOURCE, _announcing_server(tmp_path))
+    run_scenario(_scenario(step), install, tmp_path / "out")
+
+
+@posix_only
+def test_a_serve_step_fails_when_the_log_lacks_a_text(tmp_path: Path) -> None:
+    step = Step(
+        kind=StepKind.SERVE,
+        port=_free_port(),
+        log_contains=("Uvicorn running on http://127.0.0.1:",),
+        timeout=3,
+    )
+    install = Install(Target.SOURCE, _announcing_server(tmp_path))
+    with pytest.raises(StepFailure, match=r"the server log lacks 'Uvicorn running on http://127"):
+        run_scenario(_scenario(step), install, tmp_path / "out")

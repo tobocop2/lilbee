@@ -636,7 +636,8 @@ def test_a_real_child_that_ignores_the_stop_is_killed_and_reaped(splash_env: Any
         [sys.executable, "-I", "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL
     )
     splash.stop(_handle(proc))
-    assert proc.returncode == -signal.SIGKILL
+    # Windows has no SIGKILL: a killed child reports the exit code 1 that TerminateProcess sets.
+    assert proc.returncode == (1 if sys.platform == "win32" else -signal.SIGKILL)
 
 
 def test_a_child_that_exits_in_time_is_not_killed(splash_env: Any) -> None:

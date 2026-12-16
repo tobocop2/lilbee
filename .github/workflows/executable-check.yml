@@ -16,6 +16,7 @@ name: Executable check
 # mirror and the release attach whenever `only_asset` is set.
 on:
   pull_request:
+    branches: [main]
     paths:
       - 'pyproject.toml'
       - 'uv.lock'
@@ -68,6 +69,10 @@ jobs:
               - '.github/workflows/build-gpu-executables.yml'
               - '.github/workflows/flatpak-validate.yml'
               - '.github/workflows/executable-check.yml'
+              - 'tools/qa/artifact_smoke.sh'
+              - 'scripts/assert_launcher_boots.sh'
+              - '.github/actions/bundle-llama-server/**'
+              - '.github/actions/restore-ci-models/**'
 
   linux:
     needs: [changes]

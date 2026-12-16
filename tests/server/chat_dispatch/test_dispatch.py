@@ -10,10 +10,12 @@ from unittest.mock import MagicMock, call
 import pytest
 
 from lilbee.app.services import set_services
+from lilbee.catalog.types import ModelTask
 from lilbee.providers.base import (
     IMAGE_TOKEN_ESTIMATE,
     ChatResult,
     FinishReason,
+    ReasoningDelta,
     StreamFinish,
     TokenUsage,
     ToolCall,
@@ -39,6 +41,8 @@ from lilbee.server.chat_dispatch.canonical import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     TokenCountAccuracy,
     ToolResultBlock,
     ToolUseBlock,
@@ -56,6 +60,7 @@ from lilbee.server.chat_dispatch.dispatch import (
     dispatch_chat,
     dispatch_chat_stream,
     preflight_chat_request,
+    resolve_counted_model,
     resolve_served_model,
 )
 
@@ -123,6 +128,33 @@ class TestDispatchChat:
         assert resp.content == [TextBlock(text="hello")]
         assert resp.stop_reason == StopReason.END_TURN
         assert resp.id.startswith("msg_")
+
+    def test_reasoning_parts_become_thinking_blocks_ahead_of_the_text(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.chat.return_value = ChatResult(
+            text="hello",
+            tool_calls=(),
+            finish_reason=FinishReason.STOP,
+            reasoning=("first", "", "second"),
+        )
+        resp = dispatch_chat(_req())
+        assert resp.content == [
+            ThinkingBlock(thinking="first"),
+            ThinkingBlock(thinking="second"),
+            TextBlock(text="hello"),
+        ]
+
+    def test_usage_carries_the_reasoning_token_count(self, services_with_model) -> None:
+        services_with_model.provider.chat.return_value = ChatResult(
+            text="hello",
+            tool_calls=(),
+            finish_reason=FinishReason.STOP,
+            usage=TokenUsage(prompt_tokens=8, completion_tokens=20, reasoning_tokens=12),
+        )
+        resp = dispatch_chat(_req())
+        assert resp.usage.reasoning_tokens == 12
+        assert resp.usage.output_tokens == 20
 
     def test_tool_calls_force_tool_use_even_when_the_provider_says_stop(
         self, services_with_model
@@ -288,6 +320,23 @@ class TestDispatchChat:
         with pytest.raises(ModelNotFoundError) as exc_info:
             dispatch_chat(_req(model="missing/model::Q4"))
         assert exc_info.value.model == "missing/model::Q4"
+
+    def test_a_request_that_names_no_model_passes_none_and_keeps_its_options(
+        self, services_with_model
+    ) -> None:
+        resp = dispatch_chat(_req(names_model=False, temperature=0.25))
+        sent = services_with_model.provider.chat.call_args.kwargs
+        assert sent["model"] is None
+        assert sent["options"]["temperature"] == 0.25
+        assert resp.model == "vendor/model::Q4"
+
+    def test_a_request_that_names_no_model_still_checks_the_configured_model(
+        self, services_with_model
+    ) -> None:
+        with pytest.raises(ModelNotFoundError) as exc_info:
+            dispatch_chat(_req(model="missing/model::Q4", names_model=False))
+        assert exc_info.value.model == "missing/model::Q4"
+        services_with_model.provider.chat.assert_not_called()
 
     def test_remote_prefixed_ref_resolves_via_cache(self, services_with_model) -> None:
         """A canonical ``ollama/...`` ref lands directly in the discovered set;
@@ -594,40 +643,80 @@ class _FakeStream:
         self.closed = True
 
 
-class TestConfiguredModelPreflight:
-    """An installed-but-not-configured local model is rejected before dispatch."""
+def _installed_manifest(task: ModelTask) -> MagicMock:
+    manifest = MagicMock()
+    manifest.task = task
+    return manifest
 
-    def test_local_model_not_configured_rejected_before_provider_call(
+
+class TestServedModelPreflight:
+    """Any installed chat model passes the preflight; another task's model is refused."""
+
+    def test_a_request_naming_another_installed_chat_model_is_served(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(ModelTask.CHAT)
+        assert dispatch_chat(_req()).content == [TextBlock(text="hello")]
+        services_with_model.registry.get_manifest.assert_called_once_with("vendor/model::Q4")
+        assert services_with_model.provider.chat.call_args.kwargs["model"] == "vendor/model::Q4"
+
+    def test_a_request_naming_an_installed_embedding_model_is_refused_as_not_a_chat_model(
         self, services_with_model, monkeypatch
     ) -> None:
         from lilbee.core.config import cfg
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
         monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
-        with pytest.raises(ProviderError) as exc_info:
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(
+            ModelTask.EMBEDDING
+        )
+        with pytest.raises(ProviderError, match="is not a chat model") as exc_info:
             dispatch_chat(_req())
         assert exc_info.value.kind is ProviderErrorKind.BAD_REQUEST
-        assert "set it as the chat model in lilbee settings" in str(exc_info.value)
-        assert "vendor/other::Q4" in str(exc_info.value)
+        assert "'vendor/model::Q4'" in str(exc_info.value)
+        assert "set it as the chat model" not in str(exc_info.value)
         services_with_model.provider.chat.assert_not_called()
+
+    def test_a_local_model_with_no_manifest_goes_to_the_provider(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        """A model the registry does not list, such as a GGUF path, is the fleet's to load."""
+        from lilbee.core.config import cfg
+
+        monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = None
+        assert preflight_chat_request(_req()) == "vendor/model::Q4"
+
+    def test_an_uninstalled_model_is_still_not_found(self, services_with_model) -> None:
+        with pytest.raises(ModelNotFoundError):
+            preflight_chat_request(_req(model="vendor/missing::Q4"))
+        services_with_model.registry.get_manifest.assert_not_called()
 
     def test_configured_local_model_passes_preflight(self, services_with_model) -> None:
         assert preflight_chat_request(_req()) == "vendor/model::Q4"
+        services_with_model.registry.get_manifest.assert_not_called()
 
     def test_remote_ref_differing_from_configured_passes_preflight(
         self, services_with_model
     ) -> None:
         assert preflight_chat_request(_req(model="ollama/gemma4:26b")) == "ollama/gemma4:26b"
+        services_with_model.registry.get_manifest.assert_not_called()
 
-    async def test_stream_rejects_not_configured_model_before_yielding(
+    async def test_stream_refuses_an_embedding_model_before_yielding(
         self, services_with_model, monkeypatch
     ) -> None:
         from lilbee.core.config import cfg
         from lilbee.providers.base import ProviderError
 
         monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(
+            ModelTask.EMBEDDING
+        )
         gen = dispatch_chat_stream(_req())
-        with pytest.raises(ProviderError, match="set it as the chat model in lilbee settings"):
+        with pytest.raises(ProviderError, match="is not a chat model"):
             await gen.__anext__()
         services_with_model.provider.chat.assert_not_called()
 
@@ -657,6 +746,53 @@ class TestDispatchChatStream:
         assert events[5].stop_reason == StopReason.END_TURN
         assert isinstance(events[-1], MessageStop)
         assert stream.closed is True
+
+    async def test_reasoning_deltas_open_a_thinking_block_before_the_text_block(
+        self, services_with_model
+    ) -> None:
+        stream = _FakeStream([ReasoningDelta("pl"), ReasoningDelta("an"), "answer"])
+        services_with_model.provider.chat.return_value = stream
+        events = await self._drain(dispatch_chat_stream(_req()))
+        starts = [e for e in events if isinstance(e, ContentBlockStart)]
+        assert [(e.index, type(e.block)) for e in starts] == [(0, ThinkingBlock), (1, TextBlock)]
+        deltas = [e for e in events if isinstance(e, ContentBlockDelta)]
+        assert [(e.index, e.delta) for e in deltas] == [
+            (0, ThinkingDelta(text="pl")),
+            (0, ThinkingDelta(text="an")),
+            (1, TextDelta(text="answer")),
+        ]
+        stops = [e.index for e in events if isinstance(e, ContentBlockStop)]
+        assert stops == [0, 1]
+
+    async def test_a_thinking_block_opens_with_empty_thinking(self, services_with_model) -> None:
+        services_with_model.provider.chat.return_value = _FakeStream([ReasoningDelta("r")])
+        events = await self._drain(dispatch_chat_stream(_req()))
+        starts = [e for e in events if isinstance(e, ContentBlockStart)]
+        assert starts[0] == ContentBlockStart(index=0, block=ThinkingBlock(thinking=""))
+
+    async def test_text_then_reasoning_then_text_opens_three_blocks(
+        self, services_with_model
+    ) -> None:
+        stream = _FakeStream(["a", ReasoningDelta("b"), "c"])
+        services_with_model.provider.chat.return_value = stream
+        events = await self._drain(dispatch_chat_stream(_req()))
+        starts = [e for e in events if isinstance(e, ContentBlockStart)]
+        assert [(e.index, type(e.block)) for e in starts] == [
+            (0, TextBlock),
+            (1, ThinkingBlock),
+            (2, TextBlock),
+        ]
+
+    async def test_stream_usage_frame_carries_reasoning_tokens(self, services_with_model) -> None:
+        stream = _FakeStream(
+            ["hi", TokenUsage(prompt_tokens=8, completion_tokens=20, reasoning_tokens=12)]
+        )
+        services_with_model.provider.chat.return_value = stream
+        events = await self._drain(dispatch_chat_stream(_req()))
+        msg_delta = next(e for e in events if isinstance(e, MessageDelta))
+        assert msg_delta.usage == CanonicalUsage(
+            input_tokens=8, output_tokens=20, reasoning_tokens=12
+        )
 
     async def test_stream_usage_frame_attaches_to_message_delta(self, services_with_model) -> None:
         """A trailing TokenUsage frame becomes the closing MessageDelta usage. (F4)"""
@@ -1222,6 +1358,38 @@ class TestCountRequestTokens:
         with pytest.raises(ModelNotFoundError):
             resolve_served_model(_req(model="nope/missing"))
 
+    def test_a_count_for_another_installed_chat_model_is_refused(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        """A count never switches the chat model, so it keeps the configured-model 400."""
+        from lilbee.core.config import cfg
+        from lilbee.providers.base import ProviderError, ProviderErrorKind
+
+        monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(ModelTask.CHAT)
+        with pytest.raises(ProviderError, match=r"serves the configured chat model") as exc_info:
+            resolve_counted_model(_req())
+        assert exc_info.value.kind is ProviderErrorKind.BAD_REQUEST
+        assert "(vendor/other::Q4)" in str(exc_info.value)
+        assert "'vendor/model::Q4'" in str(exc_info.value)
+
+    def test_a_count_for_the_served_or_a_remote_model_resolves(self, services_with_model) -> None:
+        assert resolve_counted_model(_req()) == "vendor/model::Q4"
+        assert resolve_counted_model(_req(model="ollama/gemma4:26b")) == "ollama/gemma4:26b"
+
+    def test_a_count_for_an_embedding_model_says_it_is_not_a_chat_model(
+        self, services_with_model, monkeypatch
+    ) -> None:
+        from lilbee.core.config import cfg
+        from lilbee.providers.base import ProviderError
+
+        monkeypatch.setattr(cfg, "chat_model", "vendor/other::Q4")
+        services_with_model.registry.get_manifest.return_value = _installed_manifest(
+            ModelTask.EMBEDDING
+        )
+        with pytest.raises(ProviderError, match="is not a chat model"):
+            resolve_counted_model(_req())
+
     def test_a_backend_without_a_tokenizer_is_estimated(self, services_with_model) -> None:
         services_with_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError
         count = count_request_tokens(_req(), canonical_model="vendor/model::Q4")
@@ -1675,3 +1843,26 @@ def test_an_image_only_turn_to_a_text_model_keeps_the_turns_alternating(
 def test_two_text_blocks_of_a_turn_join_with_no_separator(services_with_model) -> None:
     msg = CanonicalMessage(role="user", content=[TextBlock(text="ab"), TextBlock(text="cd")])
     assert _provider_messages(_req(messages=[msg])) == [{"role": "user", "content": "abcd"}]
+
+
+class TestThinkingBlocksInTheEstimate:
+    """A thinking block carries no text of its own into the counted prompt."""
+
+    def test_a_thinking_block_adds_an_empty_piece_to_the_counted_text(
+        self, services_with_model
+    ) -> None:
+        services_with_model.provider.count_chat_prompt_tokens.side_effect = NotImplementedError
+        req = _req(
+            messages=[
+                CanonicalMessage(role="user", content=[TextBlock(text="hi")]),
+                CanonicalMessage(
+                    role="assistant",
+                    content=[ThinkingBlock(thinking="secret " * 50), TextBlock(text="ok")],
+                ),
+            ]
+        )
+
+        count_request_tokens(req, canonical_model="vendor/model::Q4")
+
+        counted = services_with_model.provider.estimate_chat_tokens.call_args.args[0]
+        assert counted == "\nhi\n\nok"

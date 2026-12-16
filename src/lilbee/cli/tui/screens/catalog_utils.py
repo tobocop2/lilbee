@@ -93,21 +93,6 @@ def next_source_mode(current: SourceMode) -> SourceMode:
     return _SOURCE_MODE_CYCLE[(idx + 1) % len(_SOURCE_MODE_CYCLE)]
 
 
-def task_to_tab_id(task: ModelTask | str) -> str:
-    """Return the per-task tab id for a ModelTask or its string value.
-
-    Accepts the string form because catalog rows carry ``task`` as a
-    raw string (matching how HF API and the row builders return it),
-    while the routing tables are keyed on the enum.
-    """
-    if isinstance(task, ModelTask):
-        return TASK_TO_TAB_ID[task]
-    try:
-        return TASK_TO_TAB_ID[ModelTask(task)]
-    except (KeyError, ValueError) as exc:
-        raise KeyError(f"unknown task: {task!r}") from exc
-
-
 # SI thresholds for short download counts ("12.3M" / "456K") and binary
 # thresholds for sizes ("4.2 GB" / "768 MB").
 _DOWNLOADS_PER_M = 1_000_000

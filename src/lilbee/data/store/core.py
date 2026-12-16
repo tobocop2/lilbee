@@ -67,6 +67,7 @@ from lilbee.runtime.progress import (
 
 from .canary import CANARY_MAX_DISTANCE, CANARY_TEXTS, CanaryProbe, CanaryState, canary_distance
 from .crawl_pages import CrawlPages, import_legacy_crawl_files, legacy_crawl_files
+from .draft_keying import key_drafts
 from .fusion import adaptive_weight_scale, fuse_arms, normalized_bm25, vector_similarity
 from .held_import import legacy_files, read_legacy_records, remove_legacy_files
 from .lance_helpers import (
@@ -136,6 +137,7 @@ from .types import (
     SourceType,
     StoreMeta,
     failed_page_from_row,
+    source_type_of,
 )
 
 if TYPE_CHECKING:
@@ -305,14 +307,35 @@ def _fts_search(table: Table, query: FullTextQuery) -> LanceQueryBuilder:
     return table.search(query, query_type="fts")  # type: ignore[call-overload]
 
 
+def _mark_fts_config() -> FTS:
+    """The FTS settings of the mark index: the mark is one literal token, kept as written."""
+    from lancedb.index import FTS
+
+    return FTS(with_position=False, remove_stop_words=False, stem=False, lower_case=False)
+
+
+def _demoting_marked(query: FullTextQuery) -> FullTextQuery:
+    """*query*, with the score of each marked chunk lowered. The table must have a mark index."""
+    from lancedb.query import BoostQuery
+
+    mark = _match_clause(_STRUCTURAL_MARK, _STRUCTURE_COLUMN)
+    return BoostQuery(query, mark, negative_boost=_STRUCTURAL_PENALTY)
+
+
 def _match_query(
     table: LanceTable,
     query: FullTextQuery,
     limit: int,
     chunk_type: ChunkType | None,
+    *,
+    demote: bool,
 ) -> list[dict[str, Any]]:
-    """Stable top rows of one full-text *query* over the chunks table."""
-    builder = _fts_search(table, query)
+    """Stable top rows of one full-text *query* over the chunks table.
+
+    Every full-text path ends here, so a marked chunk is demoted, never dropped, on all of them.
+    *demote* is true when the table has its mark index; the store knows that without a listing.
+    """
+    builder = _fts_search(table, _demoting_marked(query) if demote else query)
     if chunk_type:
         builder = builder.where(_chunk_type_predicate(chunk_type))
     return _stable_top(table, builder, limit, _SCORE_COLUMN)
@@ -324,6 +347,8 @@ def _exact_rows(
     limit: int,
     chunk_type: ChunkType | None,
     column: str = _CHUNK_COLUMN,
+    *,
+    demote: bool = False,
 ) -> list[dict[str, Any]]:
     """Exact BM25 rows for *query_text* over a single FTS *column*.
 
@@ -331,7 +356,8 @@ def _exact_rows(
     cannot widen to the title index and a quoted span cannot reach LanceDB as a
     phrase (which the positionless index rejects).
     """
-    return _match_query(table, _match_clause(query_text, column), limit, chunk_type)
+    clause = _match_clause(query_text, column)
+    return _match_query(table, clause, limit, chunk_type, demote=demote)
 
 
 def _fuzzy_edits(word: str) -> int:
@@ -375,6 +401,7 @@ def _fuzzy_rows(
     limit: int,
     chunk_type: ChunkType | None,
     column: str,
+    demote: bool,
 ) -> list[dict[str, Any]]:
     """Rows where every word the index keeps has a near neighbour in *column*."""
     from lancedb.query import BooleanQuery, Occur
@@ -387,7 +414,7 @@ def _fuzzy_rows(
         (Occur.MUST, _match_clause(word, column, _fuzzy_edits(word), _FUZZY_PREFIX))
         for word in kept
     ]
-    return _match_query(table, BooleanQuery(clauses), limit, chunk_type)
+    return _match_query(table, BooleanQuery(clauses), limit, chunk_type, demote=demote)
 
 
 def _lexical_rows(
@@ -396,12 +423,14 @@ def _lexical_rows(
     limit: int,
     chunk_type: ChunkType | None,
     column: str = _CHUNK_COLUMN,
+    *,
+    demote: bool = False,
 ) -> list[dict[str, Any]]:
     """Exact BM25 rows, or a fuzzy match of the same column when the exact query has no row."""
-    rows = _exact_rows(table, query_text, limit, chunk_type, column)
+    rows = _exact_rows(table, query_text, limit, chunk_type, column, demote=demote)
     if rows:
         return rows
-    return _fuzzy_rows(table, query_text, limit, chunk_type, column)
+    return _fuzzy_rows(table, query_text, limit, chunk_type, column, demote)
 
 
 # Vector ANN index. IVF_PQ compresses vectors so search scales to millions;
@@ -455,6 +484,15 @@ _ANALYZER_SETTINGS = (
     "ascii_folding",
     "custom_stop_words",
 )
+# Structure column of the chunks table: the mark text of a chunk that lists page references
+# (contents, index, running header), NULL for any other chunk. Its own full-text index lets a
+# query lower the score of a marked chunk. The mark is never a word of any document.
+_STRUCTURE_COLUMN = "structure"
+_STRUCTURAL_MARK = "structural"
+# Score taken from a marked chunk: the mark's own BM25 score times this factor.
+_STRUCTURAL_PENALTY = 64.0
+# Chunk rows read per batch when marking the rows of a pre-mark table.
+_MARK_BACKFILL_BATCH_ROWS = 10_000
 # The scratch index that tells which query words the index analyzer keeps.
 _SCRATCH_TABLE = "words"
 _SCRATCH_COLUMN = "word"
@@ -593,6 +631,10 @@ _WIKI_REFRESHED_UNREADABLE = "Cannot read %s (%s): the wiki index reads every so
 # Beside the tables: a token that changes each time the wiki mention table is cleared.
 _WIKI_MENTIONS_CLEARED_NAME = ".wiki_mentions_cleared"
 _WIKI_MENTIONS_CLEARED_UNREADABLE = "Cannot read %s (%s): read as never cleared"
+# Beside the tables: it marks that the upgrade has recorded the source ids of the wiki drafts.
+_WIKI_DRAFTS_KEYED_NAME = ".wiki_drafts_keyed"
+# The folder of the wiki's drafts under the wiki folder; a test pins it to the wiki's own name.
+_WIKI_DRAFTS_SUBDIR = "drafts"
 # Beside the tables: the checkpoint up to which the concept graph covers the source rows.
 _CONCEPTS_COVERED_NAME = ".concepts_covered"
 _CONCEPTS_COVERED_UNREADABLE = "Cannot read %s (%s): the concept graph reads every source again"
@@ -639,7 +681,7 @@ def _title_representatives(
         seen = first.get(row.source)
         if seen is None or row.chunk_index < seen.chunk_index:
             first[row.source] = row
-        if skip_structural and not is_structural_chunk(row.chunk):
+        if skip_structural and not is_structural_chunk(row.chunk, row.title):
             seen = prose.get(row.source)
             if seen is None or row.chunk_index < seen.chunk_index:
                 prose[row.source] = row
@@ -812,14 +854,22 @@ def _new_source_id() -> str:
     return uuid.uuid4().hex
 
 
+def _structure_mark(row: Mapping[str, Any]) -> str | None:
+    """The mark of a chunk *row*: set when its text is a contents, index or running header."""
+    structural = is_structural_chunk(row[_CHUNK_COLUMN], row.get(_TITLE_COLUMN))
+    return _STRUCTURAL_MARK if structural else None
+
+
 def _chunk_rows(table: LanceTable, rows: list[dict]) -> pa.Table:
-    """*rows* as an Arrow table of the chunk table's own schema.
+    """*rows* as an Arrow table of the chunk table's own schema, each marked by its shape.
 
     LanceDB takes the columns of a list of dicts from the first dict. Built
     against the schema, a row that lacks an optional column gets NULL for that
-    row only, and never decides the columns of the rows after it.
+    row only, and never decides the columns of the rows after it. The mark is
+    computed here, once, for every writer of chunk rows.
     """
-    return pa.Table.from_pylist(rows, schema=table.schema)
+    marked = [{**row, _STRUCTURE_COLUMN: _structure_mark(row)} for row in rows]
+    return pa.Table.from_pylist(marked, schema=table.schema)
 
 
 def _keyed(rows: Iterable[Mapping[str, Any]], key: str, ids: Mapping[str, str]) -> list[dict]:
@@ -916,11 +966,6 @@ def _documents(names: Iterable[str]) -> Iterator[tuple[str, SourceType]]:
     return ((name, SourceType.DOCUMENT) for name in names)
 
 
-def _source_type_of(chunk_type: str) -> SourceType:
-    """The type of the source a chunk of *chunk_type* is of: a wiki page, else a document."""
-    return SourceType.WIKI if chunk_type == ChunkType.WIKI else SourceType.DOCUMENT
-
-
 # The order a lookup by a name with no type tries the types in.
 _READ_ORDER = (SourceType.WIKI, SourceType.IMPORTED, SourceType.DOCUMENT)
 
@@ -928,6 +973,11 @@ _READ_ORDER = (SourceType.WIKI, SourceType.IMPORTED, SourceType.DOCUMENT)
 def _is_wiki(source_type: str) -> bool:
     """Whether *source_type* is a wiki page's, the one type no other source shares a row with."""
     return source_type == SourceType.WIKI
+
+
+def _cited_type(record: CitationRecord) -> SourceType:
+    """The type of the source *record* cites; a record that names none cites a document."""
+    return record.get("source_type", SourceType.DOCUMENT)
 
 
 def _write_paths(write: _SourceWrite, locations: SourceLocations) -> tuple[str, ...]:
@@ -1025,6 +1075,17 @@ def _listed_matching(search: str | None, locations: SourceLocations) -> str:
     if not search:
         return _LISTED
     return f"{_LISTED} AND {locations.search_filter(search, _PATH, _TITLE_COLUMN)}"
+
+
+def _keyed_ids(db: LanceDBConnection, names: Iterable[str]) -> dict[str, str]:
+    """The id the keying of an older library gave each of *names*, when a row of *db* holds it."""
+    keyed = {name: _md5(name) for name in names}
+    sources = open_committed(db, SOURCES_TABLE)
+    if sources is None or not keyed:
+        return {}
+    query = sources.search().where(f"{_SOURCE_ID} IN ({_in_list(sorted(set(keyed.values())))})")
+    held = {row[_SOURCE_ID] for row in query.select([_SOURCE_ID]).limit(None).to_list()}
+    return {name: source_id for name, source_id in keyed.items() if source_id in held}
 
 
 def _md5(text: str) -> str:
@@ -1417,6 +1478,8 @@ class Store:
         self._open_lock = threading.Lock()
         self._fts_ready: bool = False
         self._title_fts_ready: bool = False
+        # True when the chunks table has its structure-mark index, so queries demote marked chunks.
+        self._mark_fts_ready: bool = False
         self._doc_prefix_warned: bool = False
         # Degradations the health endpoint reports; set where they are detected.
         self._fts_degraded: bool = False
@@ -1524,17 +1587,52 @@ class Store:
                 pa.field("chunk", pa.utf8()),
                 pa.field(_CHUNK_INDEX, pa.int32()),
                 pa.field(_TITLE_COLUMN, pa.utf8()),
+                pa.field(_STRUCTURE_COLUMN, pa.utf8()),
                 pa.field("vector", pa.list_(pa.float32(), self._config.embedding_dim)),
             ]
         )
 
     def _chunks_table(self) -> LanceTable:
-        """Open/create the chunks table, adding the title column to pre-title tables."""
+        """Open/create the chunks table, adding the title and structure columns to older tables."""
         table = ensure_table(self.get_db(), CHUNKS_TABLE, self._chunks_schema())
         if _TITLE_COLUMN not in table.schema.names:
             table.add_columns({_TITLE_COLUMN: _NULL_TEXT_SQL})
             self._backfill_stem_titles_unlocked(table)
+        if _STRUCTURE_COLUMN not in table.schema.names:
+            table.add_columns({_STRUCTURE_COLUMN: _NULL_TEXT_SQL})
+            self._mark_structural_rows_unlocked(table)
         return table
+
+    def _mark_structural_rows_unlocked(self, table: LanceTable) -> None:
+        """Mark the structural rows of a pre-mark table. Caller holds ``write_lock()``.
+
+        Failure leaves the rows unmarked, so they rank as before until ``lilbee rebuild``.
+        """
+        try:
+            arrow = (
+                table.search()
+                .select([_SOURCE_ID, _CHUNK_INDEX, _CHUNK_COLUMN, _TITLE_COLUMN])
+                .limit(None)
+                .to_arrow()
+            )
+            marked: dict[str, list[int]] = {}
+            for batch in arrow.to_batches(max_chunksize=_MARK_BACKFILL_BATCH_ROWS):
+                for row in batch.to_pylist():
+                    if is_structural_chunk(row[_CHUNK_COLUMN] or "", row[_TITLE_COLUMN]):
+                        marked.setdefault(row[_SOURCE_ID], []).append(row[_CHUNK_INDEX])
+            if marked:
+                # One write for the table: one new dataset version, however many sources.
+                where = " OR ".join(
+                    f"({_SOURCE_ID} = '{escape_sql_string(source_id)}'"
+                    f" AND {_CHUNK_INDEX} IN ({', '.join(map(str, indexes))}))"
+                    for source_id, indexes in marked.items()
+                )
+                table.update(where=where, values={_STRUCTURE_COLUMN: _STRUCTURAL_MARK})
+        except Exception:
+            log.warning(
+                "Structure marking failed; pre-upgrade rows stay unmarked until `lilbee rebuild`",
+                exc_info=True,
+            )
 
     def _backfill_stem_titles_unlocked(self, table: LanceTable) -> None:
         """Backfill filename-stem titles for pre-upgrade rows. Caller holds ``write_lock()``.
@@ -1688,7 +1786,9 @@ class Store:
             CANARY_VECTORS_COLUMN: state.vectors if state else None,
             "canary_trigger": state.trigger if state else None,
             "canary_verified": state.verified if state else None,
-            CHUNK_SETTINGS_COLUMN: None if stamp is None else json.dumps(dict(stamp)),
+            CHUNK_SETTINGS_COLUMN: None
+            if stamp is None
+            else json.dumps(dict(stamp), sort_keys=True),
         }
         self.get_db().create_table(META_TABLE, [row], schema=_meta_schema(), mode="overwrite")
         # A rebuild is the remedy the prefix warning names, so the next query
@@ -2183,12 +2283,16 @@ class Store:
 
     def _upgrade_needed(self, db: LanceDBConnection) -> bool:
         """Whether *db* is keyed by path, keeps the older record files, or keys a row by label."""
+        return self._other_upgrade_needed(db) or _holds_label_keys(db, self._locations())
+
+    def _other_upgrade_needed(self, db: LanceDBConnection) -> bool:
+        """Whether *db* needs an upgrade step other than storing the locations."""
         return (
             _upgrade_pending(db)
             or _held_unmigrated(db, self._config.data_root)
             or _lacks_failed_pages(db)
-            or _holds_label_keys(db, self._locations())
             or bool(legacy_crawl_files(self._config.data_dir))
+            or self._drafts_unkeyed()
         )
 
     def _upgrade_library(self, db: LanceDBConnection) -> None:
@@ -2197,14 +2301,20 @@ class Store:
         try:
             self._record_upgrade_running()
             with ExitStack() as held:
+                waited = False
                 try:
                     held.enter_context(write_lock(self._config.lancedb_dir, timeout=0.0))
                 except LockTimeoutError:
+                    waited = True
                     self._report_upgrade(UpgradePhase.WAITING)
                     held.enter_context(write_lock(self._config.lancedb_dir, timeout=None))
                     self._report_upgrade(UpgradePhase.TABLE)
                 # Another process can have upgraded it during the wait.
-                if self._upgrade_needed(db):
+                other = self._other_upgrade_needed(db)
+                if other or _holds_label_keys(db, self._locations()):
+                    # A run that only stores locations has no table step to announce it.
+                    if not waited and not other:
+                        self._report_upgrade(UpgradePhase.TABLE)
                     self._upgrade_unlocked(db)
         except BaseException:
             self._report_upgrade(UpgradePhase.FAILED)
@@ -2225,6 +2335,29 @@ class Store:
         if legacy_crawl_files(self._config.data_dir):
             import_legacy_crawl_files(db, self._config.data_dir)
         _fill_locations(db, self._locations())
+        if self._drafts_unkeyed():
+            self._key_wiki_drafts_unlocked(db)
+
+    def _wiki_drafts_dir(self) -> Path:
+        return self._config.data_root / self._config.wiki_dir / _WIKI_DRAFTS_SUBDIR
+
+    def _drafts_unkeyed(self) -> bool:
+        """Whether a wiki draft waits for the upgrade to record its source ids."""
+        done = (self._config.lancedb_dir / _WIKI_DRAFTS_KEYED_NAME).exists()
+        return not done and next(self._wiki_drafts_dir().rglob("*.md"), None) is not None
+
+    def _key_wiki_drafts_unlocked(self, db: LanceDBConnection) -> None:
+        """Record the source ids in each wiki draft that names none, then mark it done.
+
+        Reads ``_sources`` through *db*: the open holds the lock the public lookups take.
+        The mark goes last, so a run that was killed is finished by the next open.
+        """
+        key_drafts(self._wiki_drafts_dir(), lambda names: _keyed_ids(db, names))
+        marker = self._config.lancedb_dir / _WIKI_DRAFTS_KEYED_NAME
+        try:
+            write_private_text(marker, uuid.uuid4().hex)
+        except OSError as exc:
+            log.warning("Cannot write %s (%s): the next open keys the drafts again", marker, exc)
 
     def _record_upgrade_running(self) -> None:
         """Record the upgrade as running with no table in hand, without reporting an event."""
@@ -2343,6 +2476,7 @@ class Store:
         indices = _index_registry(probe, self._config.lancedb_dir)
         if indices is not None and _has_fts_index(indices):
             self._fts_ready = True
+            self._mark_fts_ready = _has_fts_index(indices, _STRUCTURE_COLUMN)
         try:
             with self._index_build_lock(blocking):
                 self._ensure_fts_index_unlocked(force=force)
@@ -2357,6 +2491,7 @@ class Store:
         if table is None:
             return
         try:
+            table = self._with_structure_column(table)
             indices = _index_registry(table, self._config.lancedb_dir)
             if indices is None:
                 self._repair_fts_registry(table)
@@ -2390,8 +2525,34 @@ class Store:
             # Only the opt-in title arm needs the title index.
             if self._config.title_search:
                 self._ensure_title_fts_unlocked(table)
+            self._ensure_mark_fts_unlocked(table)
         except Exception:
             log.debug("FTS index ensure failed (empty table?)", exc_info=True)
+
+    def _with_structure_column(self, table: LanceTable) -> LanceTable:
+        """*table*, reopened through the chunk-table setup when it has no structure column."""
+        return table if _STRUCTURE_COLUMN in table.schema.names else self._chunks_table()
+
+    def _ensure_mark_fts_unlocked(self, table: LanceTable) -> None:
+        """Create the structure-mark FTS index when the column has none. Caller holds the lock.
+
+        Failure leaves the table without the index, so a query ranks marked chunks as any other.
+        """
+        indices = _listed_indices(table)
+        if indices is None:
+            return
+        if _has_fts_index(indices, _STRUCTURE_COLUMN):
+            self._mark_fts_ready = True
+            return
+        try:
+            table.create_index(_STRUCTURE_COLUMN, config=_mark_fts_config(), replace=False)
+            self._mark_fts_ready = True
+            log.debug("Structure FTS index created on '%s'", CHUNKS_TABLE)
+        except Exception:
+            log.warning(
+                "Structure FTS index creation failed; marked chunks keep their full-text rank",
+                exc_info=True,
+            )
 
     def _ensure_title_fts_unlocked(self, table: LanceTable) -> None:
         """Create the title FTS index when the column exists. Caller holds ``write_lock()``.
@@ -2453,6 +2614,8 @@ class Store:
             table.create_index(_CHUNK_COLUMN, config=self._fts_config(), replace=True)
             if self._config.title_search and _TITLE_COLUMN in table.schema.names:
                 table.create_index(_TITLE_COLUMN, config=self._fts_config(), replace=True)
+            table.create_index(_STRUCTURE_COLUMN, config=_mark_fts_config(), replace=True)
+            self._mark_fts_ready = True
             log.warning("Rebuilt the FTS index because %s", reason)
         except Exception:
             log.warning(
@@ -2475,10 +2638,15 @@ class Store:
         columns = [_CHUNK_COLUMN]
         if self._config.title_search and _TITLE_COLUMN in table.schema.names:
             columns.append(_TITLE_COLUMN)
+        if _STRUCTURE_COLUMN in table.schema.names:
+            columns.append(_STRUCTURE_COLUMN)
         for column in columns:
             try:
-                table.create_index(column, config=self._fts_config(), replace=True)
+                config = _mark_fts_config() if column == _STRUCTURE_COLUMN else self._fts_config()
+                table.create_index(column, config=config, replace=True)
             except Exception:
+                if column == _STRUCTURE_COLUMN:
+                    self._mark_fts_ready = False
                 log.warning(
                     "Could not rebuild the FTS index on '%s.%s'", table.name, column, exc_info=True
                 )
@@ -2490,8 +2658,10 @@ class Store:
             )
             if column == _CHUNK_COLUMN:
                 self._fts_ready = True
-            else:
+            elif column == _TITLE_COLUMN:
                 self._title_fts_ready = True
+            else:
+                self._mark_fts_ready = True
         indices = _index_registry(table, self._config.lancedb_dir)
         if indices is None:
             log.warning(
@@ -2680,12 +2850,13 @@ class Store:
         embedding_dim = self._config.embedding_dim
         self._ensure_embedding_compat()
         self._fts_ready = False
+        self._mark_fts_ready = False
         self._scalar_ready = False
         if not records:
             return 0
         _check_vector_dims(records, embedding_dim)
         ids = self._ensure_ids_unlocked(
-            (record["source"], _source_type_of(record[_CHUNK_TYPE])) for record in records
+            (record["source"], source_type_of(record[_CHUNK_TYPE])) for record in records
         )
         table = self._chunks_table()
         keyed = _keyed(records, "source", ids)
@@ -2732,7 +2903,7 @@ class Store:
         with self._write_lock():
             self._ensure_embedding_compat()
             _check_vector_dims(records, self._config.embedding_dim)
-            source_id = self._ensure_ids_unlocked([(source, _source_type_of(chunk_type))])[source]
+            source_id = self._ensure_ids_unlocked([(source, source_type_of(chunk_type))])[source]
             table = self._chunks_table()
             table.delete(f"{_SOURCE_ID} = '{source_id}' AND {_chunk_type_predicate(chunk_type)}")
             return self._add_chunks_unlocked(records)
@@ -2752,9 +2923,8 @@ class Store:
         if not self._fts_ready:
             return []
         try:
-            results = self._with_paths(
-                _id_chunks(_exact_rows(table, query_text, top_k, chunk_type))
-            )
+            rows = _exact_rows(table, query_text, top_k, chunk_type, demote=self._mark_fts_ready)
+            results = self._with_paths(_id_chunks(rows))
             norms = normalized_bm25([r.bm25_score or 0.0 for r in results])
             return [
                 r.model_copy(update={"score": norm}) for r, norm in zip(results, norms, strict=True)
@@ -2913,7 +3083,8 @@ class Store:
         chunk_type: ChunkType | None,
     ) -> list[SearchChunk]:
         """BM25-arm candidates over the chunk text."""
-        return _id_chunks(_lexical_rows(table, query_text, limit, chunk_type))
+        rows = _lexical_rows(table, query_text, limit, chunk_type, demote=self._mark_fts_ready)
+        return _id_chunks(rows)
 
     def _title_arm(
         self,
@@ -2950,7 +3121,14 @@ class Store:
         fetch = max(limit * _TITLE_FETCH_FACTOR, _TITLE_MIN_FETCH)
         while True:
             try:
-                hits = _lexical_rows(table, query_text, fetch, chunk_type, column=_TITLE_COLUMN)
+                hits = _lexical_rows(
+                    table,
+                    query_text,
+                    fetch,
+                    chunk_type,
+                    column=_TITLE_COLUMN,
+                    demote=self._mark_fts_ready,
+                )
             except Exception:
                 log.debug("Title arm search failed; contributing no title rows", exc_info=True)
                 return []
@@ -3250,28 +3428,30 @@ class Store:
         table = self.open_table(CHUNKS_TABLE)
         return table.count_rows() if table is not None else 0
 
-    def get_chunks_by_source(self, source: str) -> list[SearchChunk]:
-        """Return every chunk whose ``source`` equals *source*.
+    def get_chunks_by_source(self, source: str, source_type: SourceType) -> list[SearchChunk]:
+        """Return every chunk of the source named *source* that has *source_type*.
 
         The database does the filtering, so only the matching rows are read.
         A query failure raises rather than falling back to a whole-table scan:
         a document's chunks are a bounded read, and the scan that would rescue
         it costs the entire index, vectors included, in memory.
         """
-        return self._chunks_of(source, "1 = 1")
+        return self._chunks_of(source, source_type, "1 = 1")
 
-    def _chunks_of(self, source: str, predicate: str) -> list[SearchChunk]:
-        """*source*'s chunk rows that *predicate* also matches."""
+    def _chunks_of(self, source: str, source_type: SourceType, predicate: str) -> list[SearchChunk]:
+        """The chunk rows of *source* with *source_type* that *predicate* also matches."""
         table = self.open_table(CHUNKS_TABLE)
-        source_id = self.source_ids([source], None).get(source)
+        source_id = self.source_ids([source], source_type).get(source)
         if table is None or source_id is None:
             return []
         query = table.search().where(f"{_SOURCE_ID} = '{source_id}' AND {predicate}")
         rows = _pathed(query.limit(None).to_list(), "source", {source_id: source})
         return [SearchChunk(**row) for row in rows]
 
-    def get_chunks_by_indices(self, source: str, indices: Sequence[int]) -> list[SearchChunk]:
-        """Return *source*'s chunks whose ``chunk_index`` is in *indices*.
+    def get_chunks_by_indices(
+        self, source: str, source_type: SourceType, indices: Sequence[int]
+    ) -> list[SearchChunk]:
+        """Return the chunks of *source* of *source_type* at the positions *indices*.
 
         Rows come back in ``chunk_index`` order; indices past either end of
         the document are simply absent from the result. Filtering happens in
@@ -3282,7 +3462,7 @@ class Store:
         if not indices:
             return []
         wanted = ", ".join(str(int(i)) for i in indices)
-        rows = self._chunks_of(source, f"chunk_index IN ({wanted})")
+        rows = self._chunks_of(source, source_type, f"chunk_index IN ({wanted})")
         return sorted(rows, key=lambda c: c.chunk_index)
 
     def _delete_rows_of_unlocked(self, source_ids: Iterable[str]) -> None:
@@ -3475,6 +3655,21 @@ class Store:
         if offset:
             query = query.offset(offset)
         return [_source_record(row, locations) for row in query.limit(limit).to_list()]
+
+    def source_hashes(self) -> set[str]:
+        """The file hash of every listed source; a closed library is read and stays closed."""
+        db = self._db
+        if db is None:
+            if not self._config.lancedb_dir.is_dir():
+                return set()
+            from lancedb.db import LanceDBConnection
+
+            db = LanceDBConnection(str(self._config.lancedb_dir))
+        table = open_committed(db, SOURCES_TABLE)
+        if table is None:
+            return set()
+        rows = table.search().where(_LISTED).select(["file_hash"]).limit(None).to_list()
+        return {row["file_hash"] for row in rows}
 
     def source_names(self, term: str = "", *, limit: int) -> list[str]:
         """Up to *limit* listed source names holding *term* (a name only, never a title).
@@ -3881,19 +4076,14 @@ class Store:
             query = table.search().where(f"{column} IN ({batch})").select([column, *others])
             yield from query.limit(None).to_list()
 
-    def source_ids(self, paths: Iterable[str], source_type: SourceType | None) -> dict[str, str]:
+    def source_ids(self, paths: Iterable[str], source_type: SourceType) -> dict[str, str]:
         """The id of each of the names *paths* that a source row of *source_type* holds.
 
         A name finds its source at the key of each type of the class of *source_type*
-        (a wiki page, or not), the class a write keeps one row per name in. With
-        *source_type* None, a name finds a wiki page first.
+        (a wiki page, or not), the class a write keeps one row per name in.
         """
         names = list(paths)
-        types = [
-            kind
-            for kind in _READ_ORDER
-            if source_type is None or _is_wiki(kind) == _is_wiki(source_type)
-        ]
+        types = [kind for kind in _READ_ORDER if _is_wiki(kind) == _is_wiki(source_type)]
         key = self._locations().key
         wanted = [((key(name, kind), kind), name) for kind in types for name in names]
         rows = self._rows_where(_PATH, {at[0] for at, _ in wanted}, [_SOURCE_TYPE, _SOURCE_ID])
@@ -4007,6 +4197,7 @@ class Store:
             embedding_dim = self._config.embedding_dim
             self._ensure_embedding_compat()
             self._fts_ready = False
+            self._mark_fts_ready = False
             self._scalar_ready = False
             all_records = [rec for it in items for rec in it.records]
             _check_vector_dims(all_records, embedding_dim)
@@ -4500,13 +4691,45 @@ class Store:
     def _keyed_citations_unlocked(self, records: Iterable[CitationRecord]) -> list[dict]:
         """Citation rows that name each cited source by id. Caller holds the lock."""
         records = list(records)
-        ids = self._ensure_ids_unlocked(_documents(record["source_filename"] for record in records))
-        return _keyed(records, "source_filename", ids)
+        ids = {
+            cites_page: self._ensure_ids_unlocked(
+                (record["source_filename"], _cited_type(record))
+                for record in records
+                if _is_wiki(_cited_type(record)) == cites_page
+            )
+            for cites_page in (False, True)
+        }
+        return [
+            {
+                **{
+                    name: value
+                    for name, value in record.items()
+                    if name not in (_SOURCE_TYPE, "source_filename")
+                },
+                _SOURCE_ID: ids[_is_wiki(_cited_type(record))][record["source_filename"]],
+            }
+            for record in records
+        ]
 
     def _shown_citations(self, rows: list[dict[str, Any]]) -> list[CitationRecord]:
-        """Citation *rows* as records, each naming its source by path."""
-        paths = self.source_paths(row[_SOURCE_ID] for row in rows)
-        return cast("list[CitationRecord]", _pathed(rows, "source_filename", paths))
+        """Citation *rows* as records, each naming its source by path; a page's holds its type."""
+        wanted = {row[_SOURCE_ID] for row in rows}
+        found = {
+            source[_SOURCE_ID]: source
+            for source in self._rows_where(_SOURCE_ID, wanted, [_PATH, _SOURCE_TYPE])
+        }
+        name = self._locations().name
+        shown: list[dict[str, Any]] = []
+        for row in rows:
+            source = found.get(row[_SOURCE_ID])
+            if source is None:
+                continue
+            record = {key: value for key, value in row.items() if key != _SOURCE_ID}
+            record["source_filename"] = name(source[_PATH])
+            if _is_wiki(source[_SOURCE_TYPE]):
+                record[_SOURCE_TYPE] = SourceType.WIKI
+            shown.append(record)
+        return cast("list[CitationRecord]", shown)
 
     def get_citations_for_wiki(self, wiki_source: str) -> list[CitationRecord]:
         """Get all citations for a wiki page."""
@@ -4945,6 +5168,7 @@ class Store:
         self._db = None
         self._fts_ready = False
         self._title_fts_ready = False
+        self._mark_fts_ready = False
         self._scalar_ready = False
 
     def drop_all(self, embed: Callable[[list[str]], list[Vector]] | None = None) -> None:
@@ -4976,6 +5200,7 @@ class Store:
                 self._swap_memories(reembedded)
             self._fts_ready = False
             self._title_fts_ready = False
+            self._mark_fts_ready = False
             self._scalar_ready = False
             db = self.get_db()
             # Before the tables: a record that outlives them would describe the next ones.

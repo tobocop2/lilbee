@@ -640,7 +640,7 @@ class TestInstalledEncoder:
         assert time.monotonic() - start < 5
 
 
-class TestWeightsFromFiles:
+class TestIrWeightBytes:
     def test_counts_only_the_ir_model_files(self) -> None:
         sizes = {
             "openvino_model.xml": 10,
@@ -649,7 +649,7 @@ class TestWeightsFromFiles:
             "pytorch_model.bin": 9000,
             "model.onnx": 9000,
         }
-        assert mm.weights_from_files(sizes) == 1010
+        assert mm._ir_weight_bytes(sizes) == 1010
 
     def test_quantized_variant_is_not_counted_twice(self) -> None:
         sizes = {
@@ -658,7 +658,7 @@ class TestWeightsFromFiles:
             "openvino_model_qint8_quantized.xml": 10,
             "openvino_model_qint8_quantized.bin": 400,
         }
-        assert mm.weights_from_files(sizes) == 1010
+        assert mm._ir_weight_bytes(sizes) == 1010
 
     def test_uses_the_shallowest_folder_that_holds_the_ir(self) -> None:
         sizes = {
@@ -667,7 +667,7 @@ class TestWeightsFromFiles:
             "a/b/openvino_model.xml": 1,
             "a/b/openvino_model.bin": 5000,
         }
-        assert mm.weights_from_files(sizes) == 101
+        assert mm._ir_weight_bytes(sizes) == 101
 
     def test_a_vision_model_counts_every_pair_but_the_tokenizers(self) -> None:
         sizes = {
@@ -682,11 +682,11 @@ class TestWeightsFromFiles:
             "openvino_detokenizer.xml": 10,
             "openvino_detokenizer.bin": 500,
         }
-        assert mm.weights_from_files(sizes) == 1530
+        assert mm._ir_weight_bytes(sizes) == 1530
 
     def test_a_vision_part_without_its_bin_is_not_counted(self) -> None:
         sizes = {"openvino_language_model.xml": 10, "openvino_vision_model.bin": 70}
-        assert mm.weights_from_files(sizes) == RESERVE
+        assert mm._ir_weight_bytes(sizes) is None
 
     def test_a_vision_model_uses_the_shallowest_folder_that_holds_a_pair(self) -> None:
         sizes = {
@@ -695,13 +695,13 @@ class TestWeightsFromFiles:
             "a/b/openvino_vision_model.xml": 1,
             "a/b/openvino_vision_model.bin": 5000,
         }
-        assert mm.weights_from_files(sizes) == 101
+        assert mm._ir_weight_bytes(sizes) == 101
 
     def test_a_listing_with_no_ir_is_the_reserve(self) -> None:
-        assert mm.weights_from_files({"pytorch_model.bin": 9000}) == RESERVE
+        assert mm._ir_weight_bytes({"pytorch_model.bin": 9000}) is None
 
     def test_an_empty_listing_is_the_reserve(self) -> None:
-        assert mm.weights_from_files({}) == RESERVE
+        assert mm._ir_weight_bytes({}) is None
 
     def test_a_repo_with_only_a_variant_counts_its_bin_files(self) -> None:
         sizes = {
@@ -709,15 +709,15 @@ class TestWeightsFromFiles:
             "openvino_model_qint8_quantized.bin": 400,
             "pytorch_model.bin": 9000,
         }
-        assert mm.weights_from_files(sizes) == 400
+        assert mm._ir_weight_bytes(sizes) == 400
 
     def test_an_xml_without_its_bin_falls_back_to_the_variant_bins(self) -> None:
         sizes = {"openvino_model.xml": 10, "openvino_model_fp16.bin": 70}
-        assert mm.weights_from_files(sizes) == 70
+        assert mm._ir_weight_bytes(sizes) == 70
 
     def test_zero_byte_ir_files_are_the_reserve(self) -> None:
         sizes = {"openvino_model.xml": 0, "openvino_model.bin": 0}
-        assert mm.weights_from_files(sizes) == RESERVE
+        assert mm._ir_weight_bytes(sizes) is None
 
     def test_a_vision_ir_is_the_sum_of_its_part_files(self) -> None:
         parts = ("language", "text_embeddings", "vision_embeddings")
@@ -731,7 +731,7 @@ class TestWeightsFromFiles:
             "openvino_tokenizer.xml": 5,
             "pytorch_model.bin": 9000,
         }
-        assert mm.weights_from_files(sizes) == 2 * (1000 + 2000 + 3000)
+        assert mm._ir_weight_bytes(sizes) == 2 * (1000 + 2000 + 3000)
 
     def test_a_vision_ir_part_without_its_bin_is_not_counted_as_a_pair(self) -> None:
         sizes = {
@@ -739,7 +739,7 @@ class TestWeightsFromFiles:
             "openvino_language_model.bin": 1000,
             "openvino_vision_embeddings_model.xml": 10,
         }
-        assert mm.weights_from_files(sizes) == RESERVE
+        assert mm._ir_weight_bytes(sizes) is None
 
     def test_a_vision_ir_counts_only_the_shallowest_folder(self) -> None:
         sizes = {
@@ -748,32 +748,7 @@ class TestWeightsFromFiles:
             "a/b/openvino_language_model.xml": 1,
             "a/b/openvino_language_model.bin": 5000,
         }
-        assert mm.weights_from_files(sizes) == 101
-
-
-class TestWeightsFromGgufReport:
-    def test_reads_the_file_size(self) -> None:
-        assert mm.weights_from_gguf_report({"metadata": {"fileSize": 639}}) == 639
-
-    @pytest.mark.parametrize(
-        "report",
-        [
-            {},
-            {"metadata": None},
-            {"metadata": {}},
-            {"metadata": []},
-            {"metadata": {"fileSize": None}},
-            {"metadata": {"fileSize": 0}},
-            {"metadata": {"fileSize": "abc"}},
-            {"metadata": {"fileSize": "12"}},
-            {"metadata": {"fileSize": -4}},
-            {"metadata": {"fileSize": float("nan")}},
-            {"metadata": {"fileSize": float("inf")}},
-        ],
-        ids=repr,
-    )
-    def test_a_report_without_a_usable_size_is_the_reserve(self, report: dict) -> None:
-        assert mm.weights_from_gguf_report(report) == RESERVE
+        assert mm._ir_weight_bytes(sizes) == 101
 
 
 class TestInstalledEstimate:

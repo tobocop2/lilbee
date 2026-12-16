@@ -151,14 +151,21 @@ class ChunkType(StrEnum):
     """Values for the ``chunk_type`` column.
 
     Documents ingest as ``RAW``, extracted tables as ``TABLE`` (when table
-    extraction is on), and wiki pages written by the wiki producer as
-    ``WIKI``. Callers filter with ``Store.search(chunk_type=...)``; a ``RAW``
-    filter also covers table chunks, since both are document content.
+    extraction is on), captioned figures as ``FIGURE`` (when figure captions
+    are on), and wiki pages written by the wiki producer as ``WIKI``. Callers
+    filter with ``Store.search(chunk_type=...)``; a ``RAW`` filter also covers
+    table and figure chunks, since all three are document content.
     """
 
     RAW = "raw"
     TABLE = "table"
+    FIGURE = "figure"
     WIKI = "wiki"
+
+
+def source_type_of(chunk_type: str) -> SourceType:
+    """The type of the source a chunk of *chunk_type* is of: a wiki page, else a document."""
+    return SourceType.WIKI if chunk_type == ChunkType.WIKI else SourceType.DOCUMENT
 
 
 # ``schema_version`` is an integer for forward-compat. Bump only if we ever need to
@@ -267,6 +274,11 @@ class SearchChunk(BaseModel):
     # the store): the memory id, so consumers can tell a memory source apart
     # from a retrieved passage and link it back to /api/memories.
     memory_id: str | None = None
+
+    @property
+    def source_type(self) -> SourceType:
+        """The type of the source this chunk is read from."""
+        return source_type_of(self.chunk_type)
 
 
 class SourceRecord(TypedDict):
@@ -433,7 +445,7 @@ class PageTextRecord(TypedDict):
 
 
 class CitationRecord(TypedDict):
-    """A citation linking a wiki chunk to a specific source location."""
+    """A citation of a source location; an absent source_type cites a document."""
 
     wiki_source: str
     wiki_chunk_index: int
@@ -447,6 +459,7 @@ class CitationRecord(TypedDict):
     line_end: int
     excerpt: str
     created_at: str
+    source_type: NotRequired[SourceType]
 
 
 class MemoryKind(StrEnum):

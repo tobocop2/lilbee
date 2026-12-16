@@ -475,6 +475,202 @@ async def test_no_replica_stepper_for_chat(monkeypatch):
             app.screen.query_one("#rep-chat-inc", FleetPill)
 
 
+def _make_vision_view(*, replicas: int = 1, devices: tuple[int, ...] = (0,)):
+    from lilbee.app.placement import GpuInfo, PlacementView, RolePlacementView
+    from lilbee.providers.roles import WorkerRole
+
+    return PlacementView(
+        gpus=tuple(
+            GpuInfo(i, "CUDA", f"CUDA{i}", "NVIDIA A40", 44 * GIB, 44 * GIB) for i in range(2)
+        ),
+        roles=(
+            RolePlacementView(
+                WorkerRole.VISION, "org/vision.gguf", devices, None, replicas, "llama.cpp"
+            ),
+        ),
+        unplaceable=(),
+        manual=False,
+        spec_json=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_vision_stepper_stays_at_one_on_a_gpu(monkeypatch):
+    """A vision row on cards never steps past one server: a second would share its card."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_vision_view())
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#rep-vision-inc", FleetPill).press()
+        await pilot.pause()
+        assert "replicas" not in _generated(app)
+
+
+@pytest.mark.asyncio
+async def test_vision_replicas_on_the_cpu_step_up_and_clamp_back_on_a_card(monkeypatch):
+    """The cpu target takes any count; pressing a card puts the role on it at one server."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_vision_view())
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await _step_until_generated(pilot, "#tgt-vision-cpu", app, lambda g: '"cpu"' in g)
+        await _step_until_generated(pilot, "#rep-vision-inc", app, lambda g: '"replicas": 2' in g)
+        await _step_until_generated(pilot, "#rep-vision-inc", app, lambda g: '"replicas": 3' in g)
+        await _step_until_generated(
+            pilot, "#dev-vision-0", app, lambda g: '"devices": [0]' in g and "replicas" not in g
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_vision_row_edited_above_one_server_is_refused_on_apply(monkeypatch):
+    """A vision row pinned to two servers raises the refusal the parser words."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from lilbee.providers.fleet.placement_spec import PlacementError
+    from lilbee.providers.roles import WorkerRole
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_vision_view(replicas=2))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        body = app.screen.query_one(FleetBody)
+        body._edits[WorkerRole.VISION].planned = False
+        with pytest.raises(PlacementError, match=r"vision: replicas 2 would put 2 servers"):
+            body._spec_from_editor()
+
+
+@pytest.mark.asyncio
+async def test_an_auto_plan_of_two_vision_servers_saves_unedited(monkeypatch):
+    """An auto plan with one vision server per card applies as the automatic plan."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from lilbee.providers.roles import RoleTarget, WorkerRole
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_vision_view(replicas=2, devices=(0, 1)))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        spec = app.screen.query_one(FleetBody)._spec_from_editor()
+        assert spec is not None
+        vision = spec.roles[WorkerRole.VISION]
+        assert vision.target is RoleTarget.AUTO
+        assert vision.devices == ()
+
+
+@pytest.mark.asyncio
+async def test_the_vision_minus_pill_drops_a_server_instead_of_splitting_one(monkeypatch):
+    """Stepping two vision servers down leaves one server on one card, not one split server."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from lilbee.providers.roles import WorkerRole
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_vision_view(replicas=2, devices=(0, 1)))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#rep-vision-dec", FleetPill).press()
+        await pilot.pause()
+        vision = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.VISION]
+        assert vision.devices == (0,)
+        assert vision.replicas == 1
+
+
+@pytest.mark.asyncio
+async def test_the_vision_plus_pill_keeps_the_servers_of_an_auto_plan(monkeypatch):
+    """The plus pill on a row at the server count of its plan changes nothing."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from lilbee.providers.roles import RoleTarget, WorkerRole
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_vision_view(replicas=2, devices=(0, 1)))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#rep-vision-inc", FleetPill).press()
+        await pilot.pause()
+        vision = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.VISION]
+        assert vision.target is RoleTarget.AUTO
+
+
+def _one_role_view(role, *, replicas: int, devices: tuple[int, ...]):  # type: ignore[no-untyped-def]
+    from lilbee.app.placement import GpuInfo, PlacementView, RolePlacementView
+
+    return PlacementView(
+        gpus=tuple(
+            GpuInfo(i, "CUDA", f"CUDA{i}", "NVIDIA A40", 44 * GIB, 44 * GIB) for i in range(2)
+        ),
+        roles=(RolePlacementView(role, "org/model.gguf", devices, None, replicas, "llama.cpp"),),
+        unplaceable=(),
+        manual=False,
+        spec_json=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_auto_plan_of_one_vision_server_saves_pinned(monkeypatch):
+    """One vision server is a plain row: it saves pinned to its card, not as the automatic plan."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from lilbee.providers.roles import RoleTarget, WorkerRole
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_vision_view(replicas=1, devices=(0,)))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        vision = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.VISION]
+        assert vision.target is not RoleTarget.AUTO
+        assert vision.devices == (0,)
+
+
+@pytest.mark.asyncio
+async def test_an_auto_plan_of_two_chat_replicas_saves_pinned(monkeypatch):
+    """A role that is not one-server-per-card keeps its replicas pinned, never the auto plan."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from lilbee.providers.roles import RoleTarget, WorkerRole
+
+    view = _one_role_view(WorkerRole.CHAT, replicas=2, devices=(0, 1))
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        chat = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.CHAT]
+        assert chat.target is not RoleTarget.AUTO
+        assert chat.devices == (0, 1)
+        assert chat.replicas == 2
+
+
+@pytest.mark.asyncio
+async def test_the_vision_minus_pill_keeps_the_cards_of_one_split_server(monkeypatch):
+    """One vision server split across two cards is not stacked: minus leaves both cards."""
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.cli.tui.widgets.fleet_body import FleetBody
+    from lilbee.providers.roles import WorkerRole
+
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_vision_view(replicas=1, devices=(0, 1)))
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#rep-vision-dec", FleetPill).press()
+        await pilot.pause()
+        vision = app.screen.query_one(FleetBody)._spec_from_editor().roles[WorkerRole.VISION]
+        assert vision.devices == (0, 1)
+        assert vision.replicas == 1
+
+
 @pytest.mark.asyncio
 async def test_preview_uses_edited_spec(monkeypatch):
     """ctrl+r resolves the placement built from the toggles, not a stale value."""

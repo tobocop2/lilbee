@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Generator
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -21,7 +22,6 @@ from lilbee.providers.backends.liter_llm.config import (
 from lilbee.providers.backends.liter_llm.errors import (
     _CHAT_FAILED,
     _EMBED_FAILED,
-    _PROVIDER_NAME,
     _RERANK_FAILED,
     PresetCall,
     _preset_call,
@@ -37,7 +37,13 @@ from lilbee.providers.backends.liter_llm.events import (
     _tool_call_delta,
     _usage,
 )
-from lilbee.providers.base import ClosableIterator, ProviderError, ProviderErrorKind
+from lilbee.providers.base import (
+    ClosableIterator,
+    ProviderError,
+    ProviderErrorKind,
+    ReasoningDelta,
+    TokenUsage,
+)
 from lilbee.providers.local_servers import (
     OLLAMA,
     LocalServerSpec,
@@ -46,7 +52,7 @@ from lilbee.providers.local_servers import (
     openai_models_url,
 )
 from lilbee.providers.model_ref import ProviderModelRef
-from lilbee.providers.reasoning import ThinkInliner, inline_reasoning
+from lilbee.providers.reasoning import ThinkTagSplitter, message_parts
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import (
     CompletionRequest,
@@ -57,7 +63,6 @@ from lilbee.providers.sdk_backend import (
     RerankResult,
     SdkToolCallDelta,
     StreamChunk,
-    detect_backend_name,
 )
 from lilbee.runtime import asyncio_loop
 
@@ -118,6 +123,44 @@ class _OpenStream:
         _close_chunk_stream(self._stream)
 
 
+def _item_chunk(item: str | ReasoningDelta) -> StreamChunk:
+    """The stream chunk that carries one split item: answer text or a reasoning delta."""
+    if isinstance(item, ReasoningDelta):
+        return StreamChunk(content="", reasoning=item.text)
+    return StreamChunk(content=item)
+
+
+def _delta_chunks(
+    items: list[str | ReasoningDelta],
+    finish_reason: str | None,
+    tool_call_deltas: tuple[SdkToolCallDelta, ...],
+    usage: TokenUsage | None,
+) -> list[StreamChunk]:
+    """The chunks of one engine delta; finish, tool-call and usage fields ride on the last text."""
+    chunks = [_item_chunk(item) for item in items]
+    if not (finish_reason or tool_call_deltas or usage is not None):
+        return chunks
+    if chunks and not chunks[-1].reasoning:
+        last = replace(
+            chunks[-1], finish_reason=finish_reason, tool_call_deltas=tool_call_deltas, usage=usage
+        )
+        return [*chunks[:-1], last]
+    return [
+        *chunks,
+        StreamChunk(
+            content="", finish_reason=finish_reason, tool_call_deltas=tool_call_deltas, usage=usage
+        ),
+    ]
+
+
+def _message_parts(message: Any) -> tuple[tuple[str, ...], str]:
+    """A reply message's reasoning parts and answer text; its field comes first."""
+    if message is None:
+        return (), ""
+    extracted = _reasoning(message)
+    return message_parts(extracted, _text(message.content))
+
+
 class LiterLlmBackend:
     """``LlmSdkBackend`` adapter backed by the ``liter-llm`` SDK."""
 
@@ -127,15 +170,6 @@ class LiterLlmBackend:
         # holds a process-wide lock while it tries, so a retry on each count could
         # wait for a network timeout every time.
         self._failed_tokenizers: set[str] = set()
-
-    @property
-    def provider_name(self) -> str:
-        """Stable identifier used when wrapping errors in ``ProviderError``."""
-        return _PROVIDER_NAME
-
-    def active_backend_name(self, base_url: str) -> str:
-        """Return the display name of the backend ``base_url`` points at."""
-        return detect_backend_name(base_url)
 
     def available(self) -> bool:
         """Return True if the underlying SDK is installed."""
@@ -192,11 +226,13 @@ class LiterLlmBackend:
             ) from exc
         choice = response.choices[0] if response.choices else None
         message = choice.message if choice is not None else None
-        content = _text(message.content) if message is not None else ""
-        if message is not None and request.role is WorkerRole.CHAT:
-            content = inline_reasoning(_reasoning(message), content)
+        if request.role is WorkerRole.CHAT:
+            reasoning, content = _message_parts(message)
+        else:
+            reasoning, content = (), _text(message.content) if message is not None else ""
         return CompletionResult(
             content=content,
+            reasoning=reasoning,
             finish_reason=_finish_reason(choice.finish_reason) if choice is not None else None,
             usage=_usage(response.usage),
             model=response.model or None,
@@ -237,7 +273,7 @@ class LiterLlmBackend:
 
     @staticmethod
     def _stream_chunks(
-        stream: Any, first: Any, model: str, preset: PresetCall | None, inline: bool
+        stream: Any, first: Any, model: str, preset: PresetCall | None, lift: bool
     ) -> Generator[StreamChunk]:
         """Yield ``StreamChunk`` values from a liter-llm chunk stream.
 
@@ -246,31 +282,28 @@ class LiterLlmBackend:
         where the SDK failed.
         """
         chunk = first
-        inliner = ThinkInliner(enabled=inline)
+        splitter = ThinkTagSplitter()
         try:
             while chunk is not None:
                 choice = chunk.choices[0] if chunk.choices else None
-                text = ""
+                items: list[str | ReasoningDelta] = []
                 finish_reason = None
                 tool_call_deltas: tuple[SdkToolCallDelta, ...] = ()
                 if choice is not None:
                     delta = choice.delta
-                    text = inliner.feed(_reasoning(delta), delta.content or "")
+                    items = (
+                        splitter.feed_fields(_reasoning(delta), delta.content or "")
+                        if lift
+                        else ([delta.content] if delta.content else [])
+                    )
                     finish_reason = _finish_reason(choice.finish_reason)
                     tool_call_deltas = tuple(_tool_call_delta(c) for c in delta.tool_calls or [])
                 usage = _usage(chunk.usage) if chunk.usage is not None else None
                 if finish_reason:
-                    text += inliner.finish()
-                if text or finish_reason or tool_call_deltas or usage is not None:
-                    yield StreamChunk(
-                        content=text,
-                        finish_reason=finish_reason,
-                        tool_call_deltas=tool_call_deltas,
-                        usage=usage,
-                    )
+                    items += splitter.finish()
+                yield from _delta_chunks(items, finish_reason, tool_call_deltas, usage)
                 chunk = asyncio_loop.run(_next_chunk(stream))
-            if tail := inliner.finish():
-                yield StreamChunk(content=tail)
+            yield from map(_item_chunk, splitter.finish())
         except Exception as exc:
             raise _provider_error(_CHAT_FAILED, exc, model, preset=preset) from exc
 

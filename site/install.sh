@@ -28,8 +28,9 @@ die() { printf 'lilbee: error: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 cleanup() {
-  [ -z "${partial}" ] || rm -f "${partial}"
-  [ -z "${work}" ] || rm -rf "${work}"
+  # A delete that fails is reported, and it does not change the exit code.
+  [ -z "${partial}" ] || rm -f "${partial}" || warn "could not remove ${partial}"
+  [ -z "${work}" ] || rm -rf "${work}" || warn "could not remove ${work}"
 }
 
 # True when dotted version $1 is at least $2.

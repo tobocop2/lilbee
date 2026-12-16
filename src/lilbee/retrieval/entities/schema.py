@@ -18,8 +18,6 @@ from typing import TYPE_CHECKING
 import pyarrow as pa
 from pydantic import BaseModel, Field, field_validator
 
-from lilbee.retrieval.language import noun_variants
-
 if TYPE_CHECKING:
     from lilbee.data.store import Store
     from lilbee.data.store.types import EntitySchemaState
@@ -61,18 +59,18 @@ class EntitySchema(BaseModel):
 
     types: list[EntityType]
 
-    def type_for_noun(self, noun: str) -> EntityType | None:
-        """Resolve a question noun (singular or plural) to a type, if any."""
-        candidates = noun_variants(noun)
+    def type_named(self, name: str) -> EntityType | None:
+        """The type whose name or synonym is *name*, ignoring case, hyphens and underscores."""
+        wanted = _words(name)
         for entity_type in self.types:
-            names = {entity_type.name, entity_type.name.replace("_", " ")}
-            names.update(entity_type.synonyms)
-            expanded: set[str] = set()
-            for name in names:
-                expanded |= noun_variants(name)
-            if candidates & expanded:
+            if wanted in {_words(entity_type.name), *(_words(s) for s in entity_type.synonyms)}:
                 return entity_type
         return None
+
+
+def _words(text: str) -> str:
+    """*text* lowercased, with every hyphen and underscore read as one space."""
+    return " ".join(text.replace("-", " ").replace("_", " ").split()).casefold()
 
 
 def extractor_key(entity_type: EntityType) -> tuple[ExtractorKind, str]:

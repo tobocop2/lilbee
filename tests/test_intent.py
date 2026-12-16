@@ -9,16 +9,17 @@ from lilbee.retrieval.query.intent import (
     INTENT_CLASSIFY_DATE_MAX_TOKENS,
     INTENT_CLASSIFY_MAX_TOKENS,
     INTENT_CLASSIFY_PROMPT,
-    AggregateKind,
+    NO_RECORD_TYPES,
     AggregateQuery,
+    IntentKind,
+    _tokens,
     contains_reference,
     document_references,
     intent_prompt,
     matches_reference,
-    parse_aggregate,
-    parse_llm_aggregate,
+    matches_stored_title,
+    matches_title,
     parse_llm_intent,
-    refers_to_history,
 )
 
 
@@ -26,8 +27,8 @@ class TestDocumentReferences:
     def test_filename_reference(self):
         assert document_references("summarize survey_report.pdf for me") == ["survey_report.pdf"]
 
-    def test_document_number_reference(self):
-        assert document_references("summarize Document 214") == ["214"]
+    def test_a_number_after_a_document_noun_is_not_a_reference(self):
+        assert document_references("summarize Document 214") == []
 
     def test_quoted_reference(self):
         assert document_references('what does "harbor survey 2010" say') == ["harbor survey 2010"]
@@ -39,9 +40,9 @@ class TestDocumentReferences:
         refs = document_references("compare report.pdf with REPORT.pdf and Report.pdf")
         assert refs == ["report.pdf"]
 
-    def test_filename_beats_doc_number(self):
-        refs = document_references("compare report 12 with summary_final.md")
-        assert refs[0] == "summary_final.md"
+    def test_filename_beats_quoted_name(self):
+        refs = document_references('compare "harbor log" with summary_final.md')
+        assert refs == ["summary_final.md", "harbor log"]
 
     def test_topical_question_yields_nothing(self):
         assert document_references("which documents mention the harbor?") == []
@@ -59,57 +60,12 @@ class TestDocumentReferences:
     def test_mismatched_quote_characters_do_not_pair(self):
         assert document_references("it was labeled \"harbor log' by someone") == []
 
-    def test_generic_noun_after_document_is_not_a_reference(self):
-        assert document_references("is there a document that lists the deliveries?") == []
+    def test_filename_in_a_french_question_is_a_reference(self):
+        assert document_references("Résume « rapport.pdf »") == ["rapport.pdf"]
 
 
-class TestTermMentionPhrasings:
-    """Natural corpus-noun phrasings must route to the exact scan (bb repro:
-    'how many of these books mention blood?' declined while the answer was a
-    pure scan). Entity nouns (people, aircraft) must NOT route here: the scan
-    counts documents, which would answer a different question than asked."""
-
-    @pytest.mark.parametrize(
-        ("question", "term"),
-        [
-            ("how many of these books mention blood?", "blood"),
-            ("how many books mention blood?", "blood"),
-            ("how many novels mention a wedding?", "wedding"),
-            ("how many of those texts reference the sea?", "sea"),
-            ("how many works discuss whaling", "whaling"),
-            ("how many of the stories contain a storm?", "storm"),
-            ("how many articles mention Paris?", "Paris"),
-        ],
-    )
-    def test_corpus_noun_phrasings_route_to_exact_scan(self, question, term):
-        parsed = parse_aggregate(question)
-        assert parsed is not None
-        assert parsed.kind is AggregateKind.TERM_MENTIONS
-        assert parsed.term == term
-
-    def test_empty_quoted_term_is_not_a_term_count(self):
-        parsed = parse_aggregate('how many books mention ""?')
-        assert parsed is not None
-        assert parsed.kind is AggregateKind.UNSUPPORTED
-        assert parsed.term == ""
-
-    def test_known_item_with_only_quotes_yields_no_title(self):
-        from lilbee.retrieval.query.intent import title_candidates
-
-        assert title_candidates('summarize ""') == []
-        assert title_candidates("summarize Frankenstein") == ["Frankenstein"]
-
-    @pytest.mark.parametrize(
-        "question",
-        [
-            "how many people mention blood?",
-            "how many characters mention the king?",
-        ],
-    )
-    def test_entity_nouns_do_not_route_to_document_counts(self, question):
-        parsed = parse_aggregate(question)
-        assert parsed is not None
-        assert parsed.kind is AggregateKind.UNSUPPORTED
+def _aggregate(text):
+    return parse_llm_intent(text, None).aggregate
 
 
 class TestParseLlmAggregate:
@@ -117,12 +73,12 @@ class TestParseLlmAggregate:
     anything unexpected (None means no route, so retrieval proceeds)."""
 
     def test_term_mentions(self):
-        parsed = parse_llm_aggregate('{"kind": "term_mentions", "term": "blood"}')
-        assert parsed == AggregateQuery(AggregateKind.TERM_MENTIONS, term="blood")
+        parsed = _aggregate('{"kind": "term_mentions", "term": "blood"}')
+        assert parsed == AggregateQuery(IntentKind.TERM_MENTIONS, term="blood")
 
     def test_total_sources(self):
-        parsed = parse_llm_aggregate('{"kind": "total_sources"}')
-        assert parsed == AggregateQuery(AggregateKind.TOTAL_SOURCES)
+        parsed = _aggregate('{"kind": "total_sources"}')
+        assert parsed == AggregateQuery(IntentKind.TOTAL_SOURCES)
 
     @pytest.mark.parametrize(
         "reply",
@@ -135,26 +91,26 @@ class TestParseLlmAggregate:
     def test_route_survives_prose_around_the_object(self, reply):
         """A greedy brace span runs to the last brace in the reply, so any
         trailing text containing one silently dropped the route."""
-        assert parse_llm_aggregate(reply) == AggregateQuery(AggregateKind.TOTAL_SOURCES)
+        assert _aggregate(reply) == AggregateQuery(IntentKind.TOTAL_SOURCES)
 
     def test_distinct_type(self):
-        parsed = parse_llm_aggregate('{"kind": "distinct_type", "noun": "people"}')
-        assert parsed == AggregateQuery(AggregateKind.DISTINCT_TYPE, noun="people")
+        parsed = _aggregate('{"kind": "distinct_type", "type": "people"}')
+        assert parsed == AggregateQuery(IntentKind.DISTINCT_TYPE, noun="people")
 
     def test_type_association(self):
-        parsed = parse_llm_aggregate(
-            '{"kind": "type_association", "noun": "flights", "group_noun": "person"}'
+        parsed = _aggregate(
+            '{"kind": "type_association", "type": "flights", "group_type": "person"}'
         )
         assert parsed == AggregateQuery(
-            AggregateKind.TYPE_ASSOCIATION, noun="flights", group_noun="person"
+            IntentKind.TYPE_ASSOCIATION, noun="flights", group_noun="person"
         )
 
     def test_topical_is_no_route(self):
-        assert parse_llm_aggregate('{"kind": "topical"}') is None
+        assert _aggregate('{"kind": "topical"}') is None
 
     def test_json_embedded_in_prose(self):
-        parsed = parse_llm_aggregate('Sure! {"kind": "term_mentions", "term": "war"} there.')
-        assert parsed == AggregateQuery(AggregateKind.TERM_MENTIONS, term="war")
+        parsed = _aggregate('Sure! {"kind": "term_mentions", "term": "war"} there.')
+        assert parsed == AggregateQuery(IntentKind.TERM_MENTIONS, term="war")
 
     @pytest.mark.parametrize(
         "text",
@@ -165,7 +121,7 @@ class TestParseLlmAggregate:
             '{"kind": "term_mentions"}',
             '{"kind": "term_mentions", "term": ""}',
             '{"kind": "distinct_type"}',
-            '{"kind": "type_association", "noun": "flights"}',
+            '{"kind": "type_association", "type": "flights"}',
             '{"kind": 3}',
             '{"kind": ["term_mentions"], "term": "war"}',
             '{"kind": {"name": "term_mentions"}, "term": "war"}',
@@ -173,14 +129,27 @@ class TestParseLlmAggregate:
         ],
     )
     def test_anything_malformed_is_no_route(self, text):
-        assert parse_llm_aggregate(text) is None
+        assert _aggregate(text) is None
 
-    def test_llm_never_returns_unsupported(self):
-        assert parse_llm_aggregate('{"kind": "unsupported"}') is None
+    def test_record_count_names_its_type(self):
+        parsed = _aggregate('{"kind": "record_count", "type": "invoice"}')
+        assert parsed == AggregateQuery(IntentKind.RECORD_COUNT, noun="invoice")
+
+    def test_record_count_without_a_type_is_no_route(self):
+        assert _aggregate('{"kind": "record_count", "type": ""}') is None
+
+    def test_a_known_item_is_no_aggregate(self):
+        assert _aggregate('{"kind": "known_item", "title": "Moby Dick"}') is None
+
+    def test_the_old_unsupported_kind_is_no_route(self):
+        assert _aggregate('{"kind": "unsupported"}') is None
+
+    def test_a_non_text_field_is_empty(self):
+        assert _aggregate('{"kind": "term_mentions", "term": 7}') is None
 
     def test_date_fields_never_change_the_route(self):
-        plain = parse_llm_aggregate('{"kind": "term_mentions", "term": "vault"}')
-        dated = parse_llm_aggregate(
+        plain = _aggregate('{"kind": "term_mentions", "term": "vault"}')
+        dated = _aggregate(
             '{"kind": "term_mentions", "term": "vault", "start": "2025-03-10", "end": null}'
         )
         assert plain is not None
@@ -191,26 +160,39 @@ class TestIntentPrompt:
     NOW = datetime(2026, 3, 22, 15, 30, tzinfo=UTC)
 
     def test_without_a_date_the_prompt_is_the_plain_classifier(self):
-        assert intent_prompt("how many files?", None) == INTENT_CLASSIFY_PROMPT.format(
-            question="how many files?"
+        assert intent_prompt("how many files?", None, ["person"]) == INTENT_CLASSIFY_PROMPT.format(
+            question="how many files?", types="person"
         )
 
+    def test_the_prompt_lists_every_record_type_of_the_library(self):
+        prompt = intent_prompt("q", None, ["invoice", "street_name"])
+        assert "Record types of this collection: invoice, street_name." in prompt
+
+    def test_a_library_without_types_says_so(self):
+        prompt = intent_prompt("q", None, [])
+        assert f"Record types of this collection: {NO_RECORD_TYPES}." in prompt
+
+    def test_the_prompt_names_every_kind_the_reply_may_carry(self):
+        prompt = intent_prompt("q", None, [])
+        assert all(f'"{kind.value}"' in prompt for kind in IntentKind)
+        assert len(IntentKind) > 0
+
     def test_with_a_date_the_prompt_states_today_and_asks_for_start_and_end(self):
-        prompt = intent_prompt("what changed last week?", self.NOW)
+        prompt = intent_prompt("what changed last week?", self.NOW, [])
         assert "Today is 2026-03-22 (Sunday)." in prompt
         assert '"start" and "end"' in prompt
         assert prompt.endswith("Question: what changed last week?\n")
 
     def test_the_question_is_not_read_as_a_template(self):
-        assert "{today}" in intent_prompt("what is {today}?", self.NOW)
+        assert "{today}" in intent_prompt("what is {today}?", self.NOW, [])
 
     def test_the_date_prompt_keeps_every_plain_instruction(self):
-        plain = INTENT_CLASSIFY_PROMPT.format(question="q")
-        dated = intent_prompt("q", self.NOW)
+        plain = INTENT_CLASSIFY_PROMPT.format(question="q", types=NO_RECORD_TYPES)
+        dated = intent_prompt("q", self.NOW, [])
         assert dated.startswith(plain.removesuffix("Question: q\n"))
 
     def test_every_weekday_has_its_english_name(self):
-        prompts = [intent_prompt("q", self.NOW + timedelta(days=n)) for n in range(7)]
+        prompts = [intent_prompt("q", self.NOW + timedelta(days=n), []) for n in range(7)]
         found = [re.search(r"Today is [\d-]+ \((\w+)\)", p) for p in prompts]
         names = [m.group(1) if m else None for m in found]
         assert names == [
@@ -233,16 +215,30 @@ class TestParseLlmIntent:
 
     def test_reads_the_route_and_the_range_from_one_reply(self):
         got = parse_llm_intent(self.REPLY, self.NOW)
-        assert got.aggregate == AggregateQuery(AggregateKind.TOTAL_SOURCES)
+        assert got.aggregate == AggregateQuery(IntentKind.TOTAL_SOURCES)
         assert got.date_range is not None
         assert got.date_range.start is not None
 
     def test_ignores_the_range_when_no_date_was_asked_for(self):
         got = parse_llm_intent(self.REPLY, None)
-        assert got.aggregate == AggregateQuery(AggregateKind.TOTAL_SOURCES)
+        assert got.aggregate == AggregateQuery(IntentKind.TOTAL_SOURCES)
         assert got.date_range is None
 
+    def test_a_known_item_reply_carries_its_title(self):
+        got = parse_llm_intent('{"kind": "known_item", "title": " Moby Dick "}', None)
+        assert got.title == "Moby Dick"
+        assert got.aggregate is None
+
+    def test_a_title_outside_a_known_item_reply_is_dropped(self):
+        got = parse_llm_intent('{"kind": "topical", "title": "Moby Dick"}', None)
+        assert got.title == ""
+
+    def test_a_reply_that_is_not_json_is_an_empty_intent(self):
+        got = parse_llm_intent("no idea", self.NOW)
+        assert (got.aggregate, got.date_range, got.title) == (None, None, "")
+
     def test_a_reply_with_no_route_can_still_carry_a_range(self):
+
         got = parse_llm_intent('{"kind": "topical", "start": "2026-03-09"}', self.NOW)
         assert got.aggregate is None
         assert got.date_range is not None
@@ -284,6 +280,118 @@ class TestMatchesReference:
         assert not matches_reference("482", "ARC-REC-483.pdf")
 
 
+class TestNonAsciiReferences:
+    @pytest.mark.parametrize(
+        ("ref", "filename"),
+        [
+            pytest.param("café", "café.pdf", id="accented-latin"),
+            pytest.param("война", "война-и-мир.txt", id="cyrillic-token"),
+            pytest.param("東京の天気", "東京の天気.md", id="japanese-whole-stem"),
+            pytest.param("DÉJÀ", "café-déjà-vu.pdf", id="accented-case-folded"),
+        ],
+    )
+    def test_matches_reference_keeps_non_ascii_letters(self, ref, filename):
+        assert matches_reference(ref, filename)
+
+    def test_matches_reference_does_not_match_the_ascii_remnant(self):
+        assert not matches_reference("caf", "café.pdf")
+        assert not matches_reference("j", "café-déjà-vu.pdf")
+
+    @pytest.mark.parametrize(
+        ("ref", "filename", "expected"),
+        [
+            pytest.param("Война и мир", "война-и-мир.txt", True, id="cyrillic-run"),
+            pytest.param("東京の天気", "東京の天気.md", True, id="japanese"),
+            pytest.param("Café déjà vu", "café-déjà-vu.pdf", True, id="accented-run"),
+            pytest.param("Café déjà vu", "caf-d-j-vu.pdf", False, id="ascii-remnant"),
+        ],
+    )
+    def test_contains_reference_keeps_non_ascii_letters(self, ref, filename, expected):
+        assert contains_reference(ref, filename) is expected
+
+    @pytest.mark.parametrize(
+        ("ref", "filename"),
+        [
+            pytest.param("a b c", "a_b-c.pdf", id="underscore-still-splits"),
+            pytest.param("Война и мир", "война_и_мир.txt", id="cyrillic-underscore"),
+        ],
+    )
+    def test_contains_reference_splits_on_non_word_characters(self, ref, filename):
+        assert contains_reference(ref, filename)
+
+    @pytest.mark.parametrize(
+        ("ref", "filename"),
+        [
+            pytest.param("हिंदी", "हिंदी.txt", id="devanagari"),
+            pytest.param("ภาษาไทย", "ภาษาไทย-notes.txt", id="thai"),
+            pytest.param("café", "café.pdf", id="nfd-file-nfc-ref"),
+            pytest.param("café", "café.pdf", id="nfc-file-nfd-ref"),
+            pytest.param("café", "café.pdf", id="nfd-both"),
+            pytest.param("café.pdf", "café.pdf", id="nfd-file-name-with-extension"),
+        ],
+    )
+    def test_combining_marks_stay_inside_the_token(self, ref, filename):
+        assert matches_reference(ref, filename)
+
+    @pytest.mark.parametrize(
+        ("ref", "filename", "expected"),
+        [
+            pytest.param("हिं", "हिंदी.txt", False, id="devanagari-fragment"),
+            pytest.param("हिंदी भाषा", "हिंदी-भाषा.txt", True, id="devanagari-run"),
+            pytest.param("cafe", "café.pdf", False, id="nfd-base-letter-alone"),
+            pytest.param("Café déjà vu", "café-déjà-vu.pdf", True, id="nfd-run"),
+        ],
+    )
+    def test_combining_marks_do_not_make_fragments(self, ref, filename, expected):
+        assert contains_reference(ref, filename) is expected
+
+
+class TestOneLeadingWordMayDiffer:
+    @pytest.mark.parametrize(
+        ("title", "filename", "expected"),
+        [
+            pytest.param("the prince", "Prince.txt", True, id="title-has-the-extra-word"),
+            pytest.param("prince", "The Prince.txt", True, id="file-has-the-extra-word"),
+            pytest.param("The Prince", "The Prince.txt", True, id="equal"),
+            pytest.param("report", "Annual Report 2020.pdf", False, id="a-middle-word-is-not-it"),
+            pytest.param("a big red barn", "Red Barn.txt", False, id="two-extra-words"),
+            pytest.param("", "Prince.txt", False, id="empty-title"),
+            pytest.param("prince", ".txt", False, id="empty-stem"),
+        ],
+    )
+    def test_matches_title(self, title, filename, expected):
+        assert matches_title(title, filename) is expected
+
+
+class TestNonAsciiTitles:
+    @pytest.mark.parametrize(
+        ("title", "filename", "expected"),
+        [
+            pytest.param("Война и мир", "Война и мир.txt", True, id="cyrillic"),
+            pytest.param("東京の天気", "東京の天気.md", True, id="japanese"),
+            pytest.param("Café", "Café.txt", True, id="accented"),
+            pytest.param("Café", "Cafè.txt", False, id="other-accent"),
+            pytest.param("Café", "café.txt", True, id="nfd-file"),
+            pytest.param("हिंदी", "हिंदी.txt", True, id="devanagari"),
+            pytest.param("हिं", "हिंदी.txt", False, id="devanagari-fragment"),
+        ],
+    )
+    def test_matches_title(self, title, filename, expected):
+        assert matches_title(title, filename) is expected
+
+    @pytest.mark.parametrize(
+        ("title", "stored", "expected"),
+        [
+            pytest.param("Война и мир", "Война и мир", True, id="cyrillic"),
+            pytest.param("Café", "Cafè", False, id="other-accent"),
+            pytest.param("Café", "café", True, id="nfd-stored"),
+            pytest.param("हिं", "हिंदी", False, id="devanagari-fragment"),
+        ],
+    )
+    def test_matches_stored_title(self, title, stored, expected):
+        assert matches_stored_title(title, stored) is expected
+
+
 class TestContainsReference:
     @pytest.mark.parametrize(
         ("ref", "filename", "expected"),
@@ -301,80 +409,91 @@ class TestContainsReference:
         assert contains_reference(ref, filename) is expected
 
 
-class TestParseAggregate:
-    def test_non_count_question_is_none(self):
-        assert parse_aggregate("what did the keeper record?") is None
+ZWNJ = "‌"
+ZWJ = "‍"
+PERSIAN_WORD = f"می{ZWNJ}خواهم"
+DEVANAGARI_CONJUNCT = f"क्{ZWJ}षत्रिय"
 
-    def test_term_mention_count(self):
-        agg = parse_aggregate("how many documents mention the observatory?")
-        assert agg is not None
-        assert agg.kind is AggregateKind.TERM_MENTIONS
-        assert agg.term == "observatory"
 
-    def test_roughly_prefix(self):
-        agg = parse_aggregate("Roughly how many passages reference kerosene?")
-        assert agg is not None
-        assert agg.kind is AggregateKind.TERM_MENTIONS
-        assert agg.term == "kerosene"
+class TestJoinedWords:
+    def test_tokens_keep_a_joiner_between_two_letters(self):
+        assert _tokens(PERSIAN_WORD) == [PERSIAN_WORD]
 
-    def test_total_sources(self):
-        agg = parse_aggregate("how many documents are there?")
-        assert agg is not None
-        assert agg.kind is AggregateKind.TOTAL_SOURCES
+    def test_tokens_keep_both_joiners_in_one_text(self):
+        assert _tokens(f"a{ZWNJ}b{ZWJ}c") == [f"a{ZWNJ}b{ZWJ}c"]
+
+    def test_tokens_keep_a_joiner_between_two_marks(self):
+        assert _tokens(f"क्{ZWJ}ष") == [f"क्{ZWJ}ष"]
+        assert _tokens(f"के{ZWJ}ं") == [f"के{ZWJ}ं"]
 
     @pytest.mark.parametrize(
-        "question",
+        ("text", "expected"),
         [
-            "how many documents do you have?",
-            "how many files do you have?",
-            "how many documents do I have?",
-            "how many papers do we have?",
-            "how many documents have you got?",
-            "how many sources have I got?",
+            pytest.param(f"{ZWNJ}abc", ["abc"], id="leading"),
+            pytest.param(f"abc{ZWJ}", ["abc"], id="trailing"),
+            pytest.param(f"abc {ZWNJ} def", ["abc", "def"], id="alone"),
+            pytest.param(f"a{ZWNJ}{ZWNJ}b", ["a", "b"], id="doubled"),
+            pytest.param(f"7{ZWNJ}b", ["7", "b"], id="beside-digit"),
+            pytest.param(f"b{ZWNJ}7", ["b", "7"], id="before-digit"),
         ],
     )
-    def test_possessive_phrasings_route_to_total(self, question):
-        agg = parse_aggregate(question)
-        assert agg is not None
-        assert agg.kind is AggregateKind.TOTAL_SOURCES
+    def test_tokens_drop_edge_and_lone_joiners(self, text, expected):
+        assert _tokens(text) == expected
+
+    @pytest.mark.parametrize("separator", ["​", "­", "﻿", "‎"])
+    def test_tokens_split_at_other_format_characters(self, separator):
+        assert _tokens(f"ab{separator}cd") == ["ab", "cd"]
+
+    def test_matches_reference_takes_a_whole_joined_word(self):
+        assert matches_reference(PERSIAN_WORD, f"{PERSIAN_WORD}.txt")
+        assert matches_reference(DEVANAGARI_CONJUNCT, f"{DEVANAGARI_CONJUNCT}.txt")
+
+    @pytest.mark.parametrize("half", ["می", "خواهم"])
+    def test_matches_reference_refuses_half_a_joined_word(self, half):
+        assert not matches_reference(half, f"{PERSIAN_WORD}.txt")
+
+    @pytest.mark.parametrize("half", ["می", "خواهم"])
+    def test_contains_reference_refuses_half_a_joined_word(self, half):
+        assert not contains_reference(half, f"{PERSIAN_WORD}.txt")
+
+    @pytest.mark.parametrize("half", ["می", "خواهم"])
+    def test_title_matchers_refuse_half_a_joined_word(self, half):
+        assert not matches_title(half, f"{PERSIAN_WORD}.txt")
+        assert not matches_stored_title(half, PERSIAN_WORD)
+
+    def test_document_references_keeps_a_joined_filename(self):
+        assert document_references(f"درباره {PERSIAN_WORD}.pdf بگو") == [f"{PERSIAN_WORD}.pdf"]
+
+    def test_document_references_keeps_a_devanagari_filename(self):
+        assert document_references(f"summarize {DEVANAGARI_CONJUNCT}.pdf") == [
+            f"{DEVANAGARI_CONJUNCT}.pdf"
+        ]
 
     @pytest.mark.parametrize(
-        "question",
+        ("question", "expected"),
         [
-            "how many people do you have?",
-            "how many documents do researchers have?",
-            "how many documents do you have about birds?",
+            pytest.param(f"summarize report.pdf{ZWNJ} please", ["report.pdf"], id="file-trailing"),
+            pytest.param(f"درباره کتاب.pdf{ZWNJ} بگو", ["کتاب.pdf"], id="persian-file-trailing"),
         ],
     )
-    def test_entity_and_filtered_counts_still_decline(self, question):
-        agg = parse_aggregate(question)
-        assert agg is not None
-        assert agg.kind is AggregateKind.UNSUPPORTED
+    def test_document_references_ignore_an_edge_joiner(self, question, expected):
+        assert document_references(question) == expected
 
-    def test_association_question_parses_both_nouns(self):
-        agg = parse_aggregate("how many shipments is each part number associated with?")
-        assert agg is not None
-        assert agg.kind is AggregateKind.TYPE_ASSOCIATION
-        assert (agg.noun, agg.group_noun) == ("shipments", "part number")
-
-    def test_per_question_parses_both_nouns(self):
-        agg = parse_aggregate("how many deliveries per depot?")
-        assert agg is not None
-        assert agg.kind is AggregateKind.TYPE_ASSOCIATION
-        assert (agg.noun, agg.group_noun) == ("deliveries", "depot")
-
-    def test_distinct_question_parses_noun(self):
-        agg = parse_aggregate("how many distinct part numbers are recorded?")
-        assert agg is not None
-        assert agg.kind is AggregateKind.DISTINCT_TYPE
-        assert agg.noun == "part numbers"
-
-    def test_unmatched_typed_count_is_unsupported_not_topical(self):
-        """Counts the parser cannot shape must be declined precisely, not fed
-        to retrieval that cannot count."""
-        agg = parse_aggregate("how many of the entries were amended twice?")
-        assert agg is not None
-        assert agg.kind is AggregateKind.UNSUPPORTED
+    @pytest.mark.parametrize(
+        ("question", "expected"),
+        [
+            pytest.param("open .notes.md now", [".notes.md"], id="leading-dot"),
+            pytest.param("open -draft.md now", ["-draft.md"], id="leading-hyphen"),
+            pytest.param("see docs/guide/intro.md", ["docs/guide/intro.md"], id="slash"),
+            pytest.param("open a.md now", ["a.md"], id="one-letter-stem"),
+            pytest.param("open README.MD now", ["README.MD"], id="upper-case"),
+            pytest.param("open _draft.md now", ["_draft.md"], id="leading-underscore"),
+            pytest.param("open x.pdfs now", [], id="extension-prefix"),
+            pytest.param("open x.pdf_y now", [], id="extension-then-underscore"),
+        ],
+    )
+    def test_document_references_bare_filename_shapes(self, question, expected):
+        assert document_references(question) == expected
 
 
 class TestCountTermMentions:
@@ -431,29 +550,3 @@ class TestCountTermMentions:
 
     def test_count_chunks(self, store):
         assert store.count_chunks() == 4
-
-
-class TestRefersToHistory:
-    @pytest.mark.parametrize(
-        "question",
-        [
-            "and when was it written?",
-            "How much oil does it take?",
-            "what about the brother?",
-            "Why?",
-            "Who wrote the same report for 2019?",
-        ],
-    )
-    def test_follow_up_shapes_refer_to_history(self, question):
-        assert refers_to_history(question)
-
-    @pytest.mark.parametrize(
-        "question",
-        [
-            "What engine does the Crown Victoria have?",
-            "Which fuse protects the fuel pump?",
-            "summarize survey_report.pdf",
-        ],
-    )
-    def test_standalone_questions_do_not(self, question):
-        assert not refers_to_history(question)

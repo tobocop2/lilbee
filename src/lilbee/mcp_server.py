@@ -1367,11 +1367,11 @@ def wiki_index() -> dict[str, Any]:
 def wiki_generate(slug: str) -> dict[str, Any]:
     """Generate one indexed wiki page. Costs a single LLM call and is GPU-heavy."""
     from lilbee.wiki.browse import page_slug
-    from lilbee.wiki.lazy import UnknownStubError, generate_stub_page
+    from lilbee.wiki.lazy import NoValidCitationError, UnknownStubError, generate_stub_page
 
     try:
         path = generate_stub_page(slug, get_services().store)
-    except UnknownStubError as exc:
+    except (UnknownStubError, NoValidCitationError) as exc:
         return _error(str(exc))
     if path is None:
         return _error(f"index entry for {slug} is stale; its sources are gone")

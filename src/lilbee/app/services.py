@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from lilbee.modelhub.model_manager.discovery import KnownModelCache
     from lilbee.modelhub.registry import ModelRegistry
     from lilbee.providers.base import LLMProvider
-    from lilbee.providers.roles import WorkerRole
+    from lilbee.providers.roles import ChatModelAdopt, WorkerRole
     from lilbee.retrieval.clustering import Clusterer
     from lilbee.retrieval.concepts import ConceptGraph
     from lilbee.retrieval.embedder import Embedder
@@ -163,6 +163,20 @@ class Services:
     add_registry: AddRegistry = field(default_factory=AddRegistry)
     engine_install_registry: AddRegistry = field(default_factory=AddRegistry)
     """The engine installs that run, keyed by engine name, with the function that stops each."""
+    background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    """The tasks a request starts and outlives; each holds its own reference until it ends."""
+    image_ingest_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    """Held by one chat image ingest at a time, from its file check to its file cleanup."""
+
+    def cancel_background_tasks(self) -> None:
+        """Cancel each running background task on its own loop. Safe from any thread.
+
+        A task whose loop is closed ended with it, so there is nothing to cancel.
+        """
+        for task in tuple(self.background_tasks):
+            if not task.done():
+                with suppress(RuntimeError):
+                    task.get_loop().call_soon_threadsafe(task.cancel)
 
     def cancel_inference(self) -> None:
         """Interrupt any in-flight generation. Idempotent.
@@ -299,6 +313,7 @@ def build_services(
     config_refresh: Callable[[], None] | None = None,
     held_writes: Callable[[], Mapping[str, object]] | None = None,
     followed_keys: Callable[[], frozenset[str]] | None = None,
+    adopt_chat_model: ChatModelAdopt | None = None,
 ) -> Services:
     """Build a full Services container bound to *config*, without caching it.
 
@@ -307,8 +322,10 @@ def build_services(
     follower. *held_writes* is what the engine asks before it starts a private
     fleet beside a fleet it cannot bind: the held keys config.toml changed during
     this run. *followed_keys* names the fleet reload keys the follower takes, which
-    the engine records on the fleets it plans. A container of the library API gets
-    none of them, so its engine takes nothing from the file.
+    the engine records on the fleets it plans. *adopt_chat_model* names a chat model
+    that a request loaded on the config, in order with the settings writes. A
+    container of the library API gets none of them, so its engine takes nothing
+    from the file and names such a model on its own Config.
 
     ``get_services()`` calls this with the process-global cfg; the library API
     calls it per instance. Service modules are imported inside the function to
@@ -347,6 +364,7 @@ def build_services(
         config_refresh=config_refresh,
         held_writes=held_writes,
         followed_keys=followed_keys,
+        adopt_chat_model=adopt_chat_model,
     )
     store: Store | None = None
     try:
@@ -429,7 +447,7 @@ def get_services() -> Services:
         if _lifecycle.stop_requested:
             raise ServicesStoppingError
 
-        from lilbee.app.settings import reconcile_embedding_dim
+        from lilbee.app.settings import adopt_chat_model, reconcile_embedding_dim
         from lilbee.modelhub.registry import ModelRegistry
 
         registry = ModelRegistry(cfg.models_dir)
@@ -443,6 +461,7 @@ def get_services() -> Services:
             config_refresh=_take_through_the_process_follower,
             held_writes=_held_writes_of_the_process_follower,
             followed_keys=_followed_keys_of_the_process_follower,
+            adopt_chat_model=adopt_chat_model,
         )
         # A stop asked for during the build may already have swapped the singleton
         # out, so this container is shut down here instead of outliving the stop.
@@ -682,6 +701,7 @@ def reset_services() -> None:
         old = _state.singleton
         _state.singleton = None
     if old is not None:
+        old.cancel_background_tasks()
         old.provider.shutdown()
         old.store.close()
 

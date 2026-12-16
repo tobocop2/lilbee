@@ -11,6 +11,10 @@ OCR_PROMPT = (
     "Include all rows, columns, headers, and page text exactly as shown."
 )
 
+FIGURE_CAPTION_PROMPT = (
+    "Describe this figure in two sentences. Name every label, axis, number and arrow it shows."
+)
+
 # Lowercase family token (as in the model ref or GGUF path) -> the model's
 # documented OCR prompt. Unlisted models fall back to OCR_PROMPT.
 _NATIVE_OCR_PROMPTS: tuple[tuple[str, str], ...] = (

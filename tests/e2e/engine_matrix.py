@@ -15,6 +15,8 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.providers.fleet.engines import proof
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS
+from lilbee.providers.fleet.engines.openvino import OPENVINO, Presence
+from lilbee.providers.roles import RoleTarget
 from tests.conformance.record_hw import _MODELS
 
 SEATS = ("chat", "embed", "rerank", "vision")
@@ -52,6 +54,8 @@ class HostSpec:
 
     A host kind with classes runs only the CUDA rows that name one of them.
     """
+    intel: bool = False
+    """Whether the host kind has Intel graphics; the OpenVINO rule decides its OpenVINO rows."""
 
 
 HOSTS: Mapping[HostKind, HostSpec] = {
@@ -68,21 +72,13 @@ HOSTS: Mapping[HostKind, HostSpec] = {
         frozenset({"vulkan", "intel-igpu", "cuda"}),
         "the owner's ThinkPad",
         cuda_classes=frozenset({"sm75"}),
+        intel=True,
     ),
     HostKind.WINDOWS_NVIDIA: HostSpec(
         "windows", "x86_64", frozenset({"cuda", "cpu"}), "rented Windows GCP host"
     ),
     HostKind.MACOS_M3: HostSpec("macos", "arm64", frozenset({"metal"}), "the owner's M3 (ssh m3)"),
 }
-
-UNRUN: Mapping[tuple[str, str], str] = {
-    ("openvino", "cpu"): "no host kind runs openvino on cpu; linux-intel lists gpu only",
-}
-"""Each ``(engine, device)`` row of the coverage table that no scenario runs, with the reason.
-
-A row of a host kind is a cell or a row of this table. ``test_engine_matrix_coverage.py`` fails on
-any other row.
-"""
 
 _EXCLUDED = "excluded"
 _RANK = {"excluded": 0, "deferred": 1, "recorded": 2, "compared": 3}
@@ -123,7 +119,7 @@ class MixedRow:
 
 
 def host_rows(coverage: Iterable[Mapping[str, Any]], host: HostKind) -> list[Mapping[str, Any]]:
-    """The coverage rows that the host kind could run, before the ``UNRUN`` table applies."""
+    """The coverage rows that the host kind could run."""
     return [row for row in coverage if _row_host(row, host)]
 
 
@@ -138,9 +134,40 @@ def _row_host(row: Mapping[str, Any], host: HostKind) -> bool:
     return (
         row["status"] != _EXCLUDED
         and row["cell"].startswith(f"{spec.os}-{spec.arch}-")
-        and row["device"] in spec.devices
+        and _has_device(row, spec)
         and not wrong_card
+        and _offered(row, spec)
     )
+
+
+_OPENVINO_ROW_TARGET = {
+    "cpu": RoleTarget.CPU,
+    "intel-igpu": RoleTarget.GPU,
+    "intel-arc": RoleTarget.GPU,
+    "npu": RoleTarget.NPU,
+}
+
+
+def _is_openvino(row: Mapping[str, Any]) -> bool:
+    return bool(row["engine"] == EngineName.OPENVINO.value)
+
+
+def _has_device(row: Mapping[str, Any], spec: HostSpec) -> bool:
+    """Whether the host kind owns the device of the row.
+
+    The CPU device of OpenVINO is owned by the rule of the adapter, not by a hand-kept set:
+    the rule offers it exactly on a host kind with Intel graphics.
+    """
+    return row["device"] in spec.devices or (_is_openvino(row) and row["device"] == "cpu")
+
+
+def _offered(row: Mapping[str, Any], spec: HostSpec) -> bool:
+    """False for an OpenVINO row whose device the adapter's rule does not offer on the host kind."""
+    if not _is_openvino(row):
+        return True
+    graphics = Presence.PRESENT if spec.intel else Presence.ABSENT
+    offered = OPENVINO.offered_targets(graphics, Presence.ABSENT)
+    return _OPENVINO_ROW_TARGET[row["device"]] in offered
 
 
 def engine_devices(
@@ -155,8 +182,6 @@ def engine_devices(
     found: dict[tuple[str, str], tuple[str, str]] = {}
     for row in host_rows(coverage, host):
         key = (row["engine"], row["device"])
-        if key in UNRUN:
-            continue
         label = _CLASS.sub("", row["device_label"])
         status = row["status"]
         if key in found and _RANK[found[key][1]] >= _RANK[status]:
@@ -354,8 +379,6 @@ def _header(unrun: Mapping[str, str]) -> str:
         "# that the fleet panel shows for each role.",
         "# Engines with no scenario, and why:",
         *(f"#   {engine}: {reason}" for engine, reason in unrun.items()),
-        "# Rows of the coverage table with no scenario, and why:",
-        *(f"#   {engine} on {device}: {reason}" for (engine, device), reason in UNRUN.items()),
         "",
     ]
     return "\n".join(lines)

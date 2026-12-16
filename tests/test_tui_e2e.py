@@ -23,6 +23,7 @@ from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines import LLAMA
 from tests._async_wait import wait_for_widget, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat, pump_until
+from tests._settings_test_app import populate_every_pane
 
 
 async def settle_on_first_tab(pilot, app) -> None:
@@ -1848,7 +1849,7 @@ class TestSettingsInteractions:
             app.switch_view("Settings")
             await pilot.pause()
             assert isinstance(app.screen, SettingsScreen)
-            app.screen.populate_all_panes()
+            populate_every_pane(app.screen)
             await pilot.pause()
 
             from lilbee.cli.tui.widgets.list_text_area import ListTextArea
@@ -1872,7 +1873,7 @@ class TestSettingsInteractions:
             app.switch_view("Settings")
             await pilot.pause()
             assert isinstance(app.screen, SettingsScreen)
-            app.screen.populate_all_panes()
+            populate_every_pane(app.screen)
             await pilot.pause()
             editor = app.screen.query_one("#ed-rag_system_prompt", ListTextArea)
             # Same value -> no persist call.
@@ -1893,7 +1894,7 @@ class TestSettingsInteractions:
             app.switch_view("Settings")
             await pilot.pause()
             assert isinstance(app.screen, SettingsScreen)
-            app.screen.populate_all_panes()
+            populate_every_pane(app.screen)
             await pilot.pause()
             stray = ListTextArea(text="x", show_line_numbers=False, name=None)
             with mock.patch.object(app.screen, "_persist_value") as mock_persist:
@@ -1913,7 +1914,7 @@ class TestSettingsInteractions:
             app.switch_view("Settings")
             await pilot.pause()
             assert isinstance(app.screen, SettingsScreen)
-            app.screen.populate_all_panes()
+            populate_every_pane(app.screen)
             await pilot.pause()
             stray = ListTextArea(text="x", show_line_numbers=False, name="not_a_real_setting")
             with mock.patch.object(app.screen, "_persist_value") as mock_persist:
@@ -1941,7 +1942,7 @@ class TestSettingsInteractions:
             app.switch_view("Settings")
             await pilot.pause()
             assert isinstance(app.screen, SettingsScreen)
-            app.screen.populate_all_panes()
+            populate_every_pane(app.screen)
             await pilot.pause()
 
             checkbox = app.screen.query_one("#ed-show_reasoning", Checkbox)
@@ -1968,7 +1969,7 @@ class TestSettingsInteractions:
             app.switch_view("Settings")
             await pilot.pause()
             assert isinstance(app.screen, SettingsScreen)
-            app.screen.populate_all_panes()
+            populate_every_pane(app.screen)
             await pilot.pause()
 
             from lilbee.app.settings_map import SETTINGS_MAP
@@ -2050,7 +2051,7 @@ class TestSettingsInteractions:
             app.switch_view("Settings")
             await pilot.pause()
             assert isinstance(app.screen, SettingsScreen)
-            app.screen.populate_all_panes()
+            populate_every_pane(app.screen)
             await pilot.pause()
 
             from lilbee.cli.tui.widgets.list_text_area import ListTextArea

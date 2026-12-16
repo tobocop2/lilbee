@@ -63,10 +63,10 @@ def test_L2_json_404_on_apply_template_falls_back_to_an_estimate() -> None:
 
 @pytest.mark.xfail(strict=True, raises=_FAILS_AS_STATED, reason="L3, owner item 1180")
 def test_L3_reasoning_field_is_read_as_well_as_reasoning_content() -> None:
-    """An engine that names the field `reasoning` still gets its reasoning shown as <think> text."""
+    """An engine that names the field `reasoning` still gets its reasoning kept as a part."""
     with FakeEngine(PROFILES["mlx_lm"].behaviour) as engine:
-        text = _client(engine, "m-chat", inline_reasoning=True).chat(_TURN)
-    assert text.startswith("<think>")
+        result = _client(engine, "m-chat").chat_result(_TURN)
+    assert result.reasoning
 
 
 def test_L4_sequence_length_overflow_text_is_a_context_overflow() -> None:

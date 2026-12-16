@@ -15,6 +15,7 @@ from lilbee.cli.commands import (
     dataset,
     ingest_sync,
     memory,
+    merge,
     meta,
     profile,
     search_chat,
@@ -36,10 +37,12 @@ app.command()(ingest_sync.chunks)
 app.command()(ingest_sync.remove)
 app.command(name="export")(dataset.export_cmd)
 app.command(name="import")(dataset.import_cmd)
+app.command(name="merge-stores")(merge.merge_stores_cmd)
 app.command()(search_chat.ask)
 app.command()(search_chat.chat)
 app.command(name="use-embedder")(search_chat.use_embedder)
 app.command()(meta.version)
+app.command()(meta.licenses)
 app.command(name="self-check")(setup_module.self_check_cmd)
 app.command(name="self-check-extras")(setup_module.self_check_extras_cmd)
 app.command()(meta.status)
@@ -51,6 +54,7 @@ app.command()(setup_module.token)
 app.command()(search_chat.topics)
 app.command()(setup_module.login)
 app.command(name="mcp")(servers.mcp_cmd)
+app.command(name="acp")(servers.acp_cmd)
 
 # Sub-typers come last so `setup` and `wiki` follow the top-level commands
 # in `--help`.

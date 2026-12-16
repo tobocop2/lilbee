@@ -871,7 +871,7 @@ def test_launch_opencode_interactive_accept_runs_setup(tmp_path):
     completed = MagicMock(returncode=0)
     with (
         patch("lilbee.cli.launchers.opencode.shutil.which", return_value="/usr/local/bin/opencode"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=True),
         patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed) as run,
     ):
@@ -886,7 +886,7 @@ def test_launch_opencode_interactive_decline_skips_setup_and_launch(tmp_path):
     config_path = tmp_path / ".config" / "opencode" / "opencode.json"
     with (
         patch("lilbee.cli.launchers.opencode.shutil.which", return_value="/usr/local/bin/opencode"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=False),
         patch("lilbee.cli.launchers.launcher.subprocess.run") as run,
     ):
@@ -902,7 +902,7 @@ def test_launch_opencode_yes_flag_skips_prompt_when_interactive(tmp_path):
     completed = MagicMock(returncode=0)
     with (
         patch("lilbee.cli.launchers.opencode.shutil.which", return_value="/usr/local/bin/opencode"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm") as confirm,
         patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed),
     ):

@@ -29,7 +29,7 @@ from lilbee.runtime.lock import (
 from lilbee.runtime.progress import EventType, WikiPhase
 from lilbee.wiki import lazy as wiki_lazy
 from lilbee.wiki.generation import run_full_build, run_full_synthesize
-from lilbee.wiki.lazy import generate_stub_page
+from lilbee.wiki.lazy import NoValidCitationError, generate_stub_page
 from tests.conftest import make_mock_services
 
 _SYNC_LOCK = "sync"
@@ -185,6 +185,7 @@ class _Builds:
         config_refresh=None,
         held_writes=None,
         followed_keys=None,
+        adopt_chat_model=None,
     ):
         self.held_at_build.append(self._takes.held())
         self.held_anywhere_at_build.append(self._takes.held_anywhere())
@@ -213,7 +214,7 @@ def _registry() -> dict[str, str]:
 
 def _register_work(notes: Path) -> None:
     roots = {"work": str((notes / "work").resolve())}
-    settings.set_value(cfg.data_root, "linked_roots", roots)
+    settings.update_values(cfg.data_root, {"linked_roots": roots})
     cfg.linked_roots = roots
 
 
@@ -272,7 +273,8 @@ def _single_page(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wiki_lazy, "truncate_chunks_to_budget", lambda chunks, config, n: chunks)
     monkeypatch.setattr(wiki_lazy, "hash_existing_sources", lambda names: {})
     monkeypatch.setattr(wiki_lazy, "generate_page", lambda **kwargs: None)
-    generate_stub_page("plan", Store(cfg))
+    with pytest.raises(NoValidCitationError):
+        generate_stub_page("plan", Store(cfg))
 
 
 def _sync(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -83,7 +83,7 @@ def world(tmp_path):
     )
     (tmp_path / "data").mkdir()
     with config_scope(config):
-        settings.set_value(config.data_root, "linked_roots", dict(roots))
+        settings.update_values(config.data_root, {"linked_roots": dict(roots)})
         yield {
             "tmp": tmp_path,
             "docs": docs,
@@ -355,7 +355,7 @@ class TestRootThatIsASymlink:
             }
         )
         with config_scope(config):
-            settings.set_value(config.data_root, "linked_roots", {"notes": str(notes)})
+            settings.update_values(config.data_root, {"linked_roots": {"notes": str(notes)}})
             assert f"]({(real_docs / 'a.md').resolve().as_uri()})" in source_ref_link(_ref("a.md"))
             assert f"]({(real_notes / 'a.md').resolve().as_uri()})" in source_ref_link(
                 _ref("notes/a.md")

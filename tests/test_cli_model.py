@@ -1131,7 +1131,7 @@ class TestBrowseCmd:
 
     def test_tty_launches_tui_with_catalog(self, fake_manager):
         with (
-            patch("lilbee.cli.model._is_interactive_terminal", return_value=True),
+            patch("lilbee.cli.model.is_interactive_terminal", return_value=True),
             patch("lilbee.cli.tui.run_tui") as run_tui,
         ):
             result = runner.invoke(app, ["model", "browse"])

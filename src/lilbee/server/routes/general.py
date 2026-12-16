@@ -39,13 +39,13 @@ from lilbee.server.models import (
 from lilbee.server.routes.engines import NO_LIBRARY_KEY
 
 
-@get("/api/health")
+@get("/api/health", opt={NO_LIBRARY_KEY: True})
 async def health_route() -> HealthResponse:
     """Service health check returning server version and uptime status."""
     return await handlers.health()
 
 
-@get("/api/warm/stream", media_type=SSE_MEDIA_TYPE)
+@get("/api/warm/stream", media_type=SSE_MEDIA_TYPE, opt={NO_LIBRARY_KEY: True})
 async def warm_stream_route() -> Stream:
     """Stream chat-model cold-load progress as SSE for a launcher's warm indicator."""
     return Stream(handlers.warm_stream(), media_type=SSE_MEDIA_TYPE)
@@ -63,7 +63,7 @@ async def _stop_server() -> None:
         signal.raise_signal(signal.SIGTERM)
 
 
-@post("/api/shutdown", status_code=HTTP_202_ACCEPTED)
+@post("/api/shutdown", status_code=HTTP_202_ACCEPTED, opt={NO_LIBRARY_KEY: True})
 async def shutdown_route() -> Response[ShutdownResponse]:
     """Gracefully stop the server through its serving loop.
 

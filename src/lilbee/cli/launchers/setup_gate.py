@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 from collections.abc import Callable
 from functools import partial
@@ -12,6 +11,7 @@ from typing import Protocol
 
 import typer
 
+from lilbee.cli.helpers import is_interactive_terminal
 from lilbee.core.config import cfg
 from lilbee.core.file_replace import replace_past_sharing_refusal
 
@@ -43,11 +43,6 @@ def _record_setup(marker_name: str) -> None:
         raise
 
 
-def _is_interactive() -> bool:
-    """True when stdin is a TTY, so a confirmation prompt can be answered."""
-    return sys.stdin.isatty()
-
-
 def confirm_first_run_setup(
     *,
     marker_name: str,
@@ -59,14 +54,14 @@ def confirm_first_run_setup(
     """Prompt before a client's first setup; True means proceed.
 
     Skipped when this setup or a wider one named in *covered_by* is already
-    recorded, when *assume_yes* is set, or when stdin is
-    not a TTY (scripts/CI: invoking the launch is the consent there). The
+    recorded, when *assume_yes* is set, or when stdin or stdout is not a
+    terminal (scripts/CI: invoking the launch is the consent there). The
     choice is remembered so later launches don't re-prompt.
     """
     if any(_marker_path(name).exists() for name in (marker_name, *covered_by)):
         return True
     print_plan()
-    if assume_yes or not _is_interactive():
+    if assume_yes or not is_interactive_terminal():
         _record_setup(marker_name)
         return True
     if not typer.confirm(f"Proceed with {client_name} setup?", default=True):

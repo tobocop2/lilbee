@@ -249,23 +249,6 @@ class ConceptGraph:
             boosted.append(r)
         return boosted
 
-    def get_chunk_concepts(self, source: str, chunk_index: int) -> list[str]:
-        """Get concepts associated with a specific chunk."""
-        table = self._store.open_table(CHUNK_CONCEPTS_TABLE)
-        source_id = self._store.source_ids([source], None).get(source)
-        if table is None or source_id is None:
-            return []
-        try:
-            rows = (
-                table.search()
-                .where(f"source_id = '{source_id}' AND chunk_index = {int(chunk_index)}")
-                .to_list()
-            )
-        except Exception:
-            log.debug("get_chunk_concepts query failed for %r", source, exc_info=True)
-            return []
-        return [r["concept"] for r in rows]
-
     @staticmethod
     def _chunk_concepts_batch(
         table: Any, chunks: set[tuple[str, int]]
@@ -693,8 +676,3 @@ class ConceptGraph:
         if not self._config.concept_graph:
             return False
         return self._store.open_table(CONCEPT_NODES_TABLE) is not None
-
-    def reset_nlp_cache(self) -> None:
-        """Clear the spaCy model cache. For testing only."""
-        self._nlp = None
-        self._nlp_unavailable = False

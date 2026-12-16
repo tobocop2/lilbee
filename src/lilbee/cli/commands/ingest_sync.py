@@ -61,6 +61,7 @@ from lilbee.core.text import strip_control_characters
 from lilbee.crawler import is_url
 from lilbee.crawler.models import NO_LOGIN, CrawlLogin
 from lilbee.crawler.url_filter import without_userinfo
+from lilbee.data.store import SourceType
 from lilbee.providers.base import ProviderError
 from lilbee.runtime.asyncio_loop import run_interruptible
 from lilbee.runtime.cancellation import (
@@ -974,7 +975,7 @@ def chunks(
         print_prefixed(console, "Source not found: ", source, style=theme.ERROR)
         raise SystemExit(1)
 
-    raw_chunks = store.get_chunks_by_source(source)
+    raw_chunks = store.get_chunks_by_source(source, SourceType.DOCUMENT)
     cleaned = sorted(
         clean_results(raw_chunks),
         key=lambda c: c.get("chunk_index", 0),

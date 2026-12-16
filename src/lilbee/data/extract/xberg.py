@@ -105,7 +105,31 @@ def _count_failed_since(config: ExtractionConfig) -> Callable[[], bool]:
     return lambda: start is None or provider_tokenizers.failures(name) != start
 
 
-def _first(result: ExtractionResult) -> ExtractedDocument:
+def _reads_with_pdfium(config: ExtractionConfig) -> bool:
+    """True when *config* picks the pdfium reader for PDFs."""
+    from xberg import PdfBackend
+
+    return config.pdf_options is not None and config.pdf_options.backend == PdfBackend.PDFIUM
+
+
+def _named_failure(message: str, config: ExtractionConfig) -> str:
+    """*message*, with the setting to change added when a failure comes from the pdfium reader."""
+    if _reads_with_pdfium(config) and "pdfium" in message.lower():
+        return f"{message.rstrip('.')}. Set pdf_backend to native to read PDFs without pdfium."
+    return message
+
+
+def _log_pdfium_warnings(
+    doc: ExtractedDocument, name: str | None, config: ExtractionConfig
+) -> None:
+    """Log each processing warning of a pdfium read, which lists the options it cannot apply."""
+    if not _reads_with_pdfium(config):
+        return
+    for warning in doc.processing_warnings:
+        log.warning("PDF reader pdfium on %s: %s", name or "document", warning.message)
+
+
+def _first(result: ExtractionResult, config: ExtractionConfig) -> ExtractedDocument:
     """Return the single extracted document, or raise on an extraction error.
 
     The error item carries the reason in ``message``; it has no ``__str__``, so
@@ -115,7 +139,7 @@ def _first(result: ExtractionResult) -> ExtractedDocument:
     if result.results:
         return result.results[0]
     if result.errors:
-        raise RuntimeError(result.errors[0].message)
+        raise RuntimeError(_named_failure(result.errors[0].message, config))
     raise RuntimeError("xberg extraction returned no document")
 
 
@@ -126,6 +150,7 @@ async def aextract_document(
     filename: str | None = None,
     config: ExtractionConfig,
     on_progress: ProgressCallback | None = None,
+    log_warnings: bool = True,
 ) -> ExtractedDocument:
     """Extract one in-memory document. For callers already on the event loop.
 
@@ -133,12 +158,19 @@ async def aextract_document(
     swallows whatever it raises. It also swallows a failed token count, so a count
     that fails during the extraction raises :class:`TokenCountError` here.
     """
+    from xberg.exceptions import MissingDependencyError
     from xberg.progress import extract
 
     count_failed = _count_failed_since(config)
-    doc = _first(
-        await extract(_input(data, mime_type, filename), _with_concurrency(config), on_progress)
-    )
+    try:
+        result = await extract(
+            _input(data, mime_type, filename), _with_concurrency(config), on_progress
+        )
+    except MissingDependencyError as exc:
+        raise RuntimeError(_named_failure(str(exc), config)) from exc
+    doc = _first(result, config)
+    if log_warnings:
+        _log_pdfium_warnings(doc, filename, config)
     if count_failed():
         raise TokenCountError
     return doc
@@ -172,6 +204,7 @@ async def aextract_batch(
     fails during the batch makes every extracted input a :class:`TokenCountError`.
     """
     from xberg import ExtractInput, ExtractInputKind, FileExtractionConfig
+    from xberg.exceptions import MissingDependencyError
     from xberg.progress import extract_batch
 
     inputs = [
@@ -185,12 +218,19 @@ async def aextract_batch(
         for item in items
     ]
     count_failed = _count_failed_since(config)
-    result = await extract_batch(inputs, _with_concurrency(config), _route_by_input(items))
-    failed: dict[int, Exception] = {e.index: RuntimeError(e.message) for e in result.errors}
+    try:
+        result = await extract_batch(inputs, _with_concurrency(config), _route_by_input(items))
+    except MissingDependencyError as exc:
+        raise RuntimeError(_named_failure(str(exc), config)) from exc
+    failed: dict[int, Exception] = {
+        e.index: RuntimeError(_named_failure(e.message, config)) for e in result.errors
+    }
     success_indices = [i for i in range(len(items)) if i not in failed]
     by_index: dict[int, ExtractedDocument | Exception] = dict(
         zip(success_indices, result.results, strict=True)
     )
+    for index, doc in zip(success_indices, result.results, strict=True):
+        _log_pdfium_warnings(doc, items[index].filename, config)
     if count_failed():
         by_index.update({i: TokenCountError() for i in success_indices})
     by_index.update(failed)

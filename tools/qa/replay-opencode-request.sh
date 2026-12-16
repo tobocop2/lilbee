@@ -11,6 +11,7 @@ PORT=6001
 pkill -f "lilbee serve" 2>/dev/null || true
 sleep 2
 
+# shellcheck disable=SC2164  # a failed cd changes nothing later read: every consumer below is an absolute path
 cd "$WORKSPACE"
 LILBEE_LOG_LEVEL=DEBUG uv --project /root/lilbee run lilbee serve --port "$PORT" >/tmp/lilbee-trace.log 2>&1 &
 SERVE_PID=$!
@@ -23,6 +24,7 @@ echo "==> serve up; replaying opencode request bodies"
 # Find latest opencode log files containing requestBodyValues; extract the
 # JSON body of each request as raw bytes.
 LOGDIR=/root/.local/share/opencode/log
+# shellcheck disable=SC2012  # opencode writes these timestamped log names itself; diagnostic replay only
 LATEST=$(ls -t "$LOGDIR" | head -10)
 
 i=0

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import multiprocessing
 import os
 import queue as queue_mod
 import subprocess
 import sys
 import threading
 import time
+from multiprocessing.connection import Connection, Pipe
 
 import pytest
 import rich.progress
@@ -474,6 +474,16 @@ class TestAggregate:
         assert total == (8, 10)
 
 
+class _PipeMessages:
+    """The put end of a process pipe, standing in for the shard queue."""
+
+    def __init__(self, sender: Connection) -> None:
+        self._sender = sender
+
+    def put(self, message: object) -> None:
+        self._sender.send(message)
+
+
 class TestRunShard:
     def test_a_worker_syncs_its_own_slice_and_reports_the_result(self, monkeypatch):
         seen = {}
@@ -549,12 +559,19 @@ class TestRunShard:
 
         monkeypatch.setattr("lilbee.data.ingest.pipeline.sync", fake_sync)
         monkeypatch.setattr(fanout, "_pin_shard", lambda spec: None)
-        # The queue a real fan-out uses: it pickles each message on put and unpickles it on get.
-        messages = multiprocessing.get_context("spawn").Queue()
+        # A process pipe pickles each message on send and unpickles it on recv, as the shard
+        # queue does, and starts no resource tracker process.
+        receiver, sender = Pipe(duplex=False)
         fanout.run_shard(
-            _spec(0), fanout.ShardOptions(parent_pid=os.getppid()), messages, threading.Event()
+            _spec(0),
+            fanout.ShardOptions(parent_pid=os.getppid()),
+            _PipeMessages(sender),
+            threading.Event(),
         )
-        verdict = messages.get(timeout=_CANCEL_BOUND_S)
+        assert receiver.poll(_CANCEL_BOUND_S)
+        verdict = receiver.recv()
+        sender.close()
+        receiver.close()
         assert verdict.result is None
         assert verdict.error == str(refusal)
         assert type(verdict.refusal) is type(refusal)

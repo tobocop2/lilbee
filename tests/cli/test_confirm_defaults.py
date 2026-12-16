@@ -91,7 +91,7 @@ def _remove_glob(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], MagicMock]
 
 def _engine_prefer(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], MagicMock]:
     monkeypatch.setattr(cfg, "json_mode", False)
-    monkeypatch.setattr("lilbee.cli.engine._interactive", lambda: True)
+    monkeypatch.setattr("lilbee.cli.engine.is_interactive_terminal", lambda: True)
     write = MagicMock(return_value="openvino")
 
     def prefer(name: str, confirmed: bool = False) -> str:

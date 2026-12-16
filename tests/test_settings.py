@@ -26,7 +26,6 @@ from lilbee.core.config.resolve import (
     read_profile_table,
     resolve,
 )
-from lilbee.core.config.resolve import toml_is_readable as _toml_is_readable
 from lilbee.core.project_state import ProjectState
 from tests._private_mode import posix_only
 
@@ -877,39 +876,26 @@ class TestSaveRefusesAReadOnlyFile:
         assert [p.name for p in tmp_path.iterdir()] == ["config.toml"]
 
 
-class TestGet:
-    def test_get_existing_key(self, tmp_path):
-        (tmp_path / "config.toml").write_text('chat_model = "llama3"\n')
-        assert settings.get(tmp_path, "chat_model") == "llama3"
+class TestUpdateValues:
+    def test_update_values_creates_file(self, tmp_path):
+        settings.update_values(tmp_path, {"chat_model": "mistral"})
+        assert settings.load(tmp_path).get("chat_model") == "mistral"
 
-    def test_get_missing_key(self, tmp_path):
-        (tmp_path / "config.toml").write_text('chat_model = "llama3"\n')
-        assert settings.get(tmp_path, "nonexistent") is None
-
-    def test_get_missing_file(self, tmp_path):
-        assert settings.get(tmp_path, "anything") is None
-
-
-class TestSetValue:
-    def test_set_value_creates_file(self, tmp_path):
-        settings.set_value(tmp_path, "chat_model", "mistral")
-        assert settings.get(tmp_path, "chat_model") == "mistral"
-
-    def test_set_value_preserves_existing(self, tmp_path):
+    def test_update_values_preserves_existing(self, tmp_path):
         (tmp_path / "config.toml").write_text('existing = "keep"\n')
-        settings.set_value(tmp_path, "chat_model", "phi3")
+        settings.update_values(tmp_path, {"chat_model": "phi3"})
         result = settings.load(tmp_path)
         assert result == {"existing": "keep", "chat_model": "phi3"}
 
-    def test_set_value_overwrites_key(self, tmp_path):
-        settings.set_value(tmp_path, "chat_model", "llama3")
-        settings.set_value(tmp_path, "chat_model", "mistral")
-        assert settings.get(tmp_path, "chat_model") == "mistral"
+    def test_update_values_overwrites_key(self, tmp_path):
+        settings.update_values(tmp_path, {"chat_model": "llama3"})
+        settings.update_values(tmp_path, {"chat_model": "mistral"})
+        assert settings.load(tmp_path).get("chat_model") == "mistral"
 
 
 class TestMutateValue:
     def test_reads_persisted_value_inside_the_lock(self, tmp_path):
-        settings.set_value(tmp_path, "linked_roots", {"a": "/x"})
+        settings.update_values(tmp_path, {"linked_roots": {"a": "/x"}})
 
         seen = {}
 
@@ -934,7 +920,7 @@ class TestMutateValue:
         assert settings.load(tmp_path)["linked_roots"] == {"only": "/z"}
 
     def test_preserves_sibling_keys(self, tmp_path):
-        settings.set_value(tmp_path, "chat_model", "keep-me")
+        settings.update_values(tmp_path, {"chat_model": "keep-me"})
         settings.mutate_value(tmp_path, "linked_roots", lambda cur: ({"a": "/x"}, None))
         loaded = settings.load(tmp_path)
         assert loaded["chat_model"] == "keep-me"
@@ -943,20 +929,20 @@ class TestMutateValue:
 
 class TestDeleteValue:
     def test_delete_existing_key(self, tmp_path):
-        settings.set_value(tmp_path, "temperature", "0.5")
+        settings.update_values(tmp_path, {"temperature": "0.5"})
         settings.delete_value(tmp_path, "temperature")
-        assert settings.get(tmp_path, "temperature") is None
+        assert settings.load(tmp_path).get("temperature") is None
 
     def test_delete_preserves_other_keys(self, tmp_path):
-        settings.set_value(tmp_path, "chat_model", "llama3")
-        settings.set_value(tmp_path, "temperature", "0.5")
+        settings.update_values(tmp_path, {"chat_model": "llama3"})
+        settings.update_values(tmp_path, {"temperature": "0.5"})
         settings.delete_value(tmp_path, "temperature")
-        assert settings.get(tmp_path, "chat_model") == "llama3"
+        assert settings.load(tmp_path).get("chat_model") == "llama3"
 
     def test_delete_missing_key_is_noop(self, tmp_path):
-        settings.set_value(tmp_path, "chat_model", "llama3")
+        settings.update_values(tmp_path, {"chat_model": "llama3"})
         settings.delete_value(tmp_path, "nonexistent")
-        assert settings.get(tmp_path, "chat_model") == "llama3"
+        assert settings.load(tmp_path).get("chat_model") == "llama3"
 
     def test_delete_from_empty_file(self, tmp_path):
         settings.delete_value(tmp_path, "anything")
@@ -965,33 +951,33 @@ class TestDeleteValue:
 
 class TestTomlEscaping:
     def test_escape_double_quotes(self, tmp_path):
-        settings.set_value(tmp_path, "prompt", 'say "hello"')
-        assert settings.get(tmp_path, "prompt") == 'say "hello"'
+        settings.update_values(tmp_path, {"prompt": 'say "hello"'})
+        assert settings.load(tmp_path).get("prompt") == 'say "hello"'
 
     def test_escape_backslashes(self, tmp_path):
-        settings.set_value(tmp_path, "path", r"C:\Users\test")
-        assert settings.get(tmp_path, "path") == r"C:\Users\test"
+        settings.update_values(tmp_path, {"path": r"C:\Users\test"})
+        assert settings.load(tmp_path).get("path") == r"C:\Users\test"
 
     def test_escape_newlines(self, tmp_path):
-        settings.set_value(tmp_path, "msg", "line1\nline2")
-        assert settings.get(tmp_path, "msg") == "line1\nline2"
+        settings.update_values(tmp_path, {"msg": "line1\nline2"})
+        assert settings.load(tmp_path).get("msg") == "line1\nline2"
 
     def test_escape_tab(self, tmp_path):
-        settings.set_value(tmp_path, "msg", "col1\tcol2")
-        assert settings.get(tmp_path, "msg") == "col1\tcol2"
+        settings.update_values(tmp_path, {"msg": "col1\tcol2"})
+        assert settings.load(tmp_path).get("msg") == "col1\tcol2"
 
     def test_escape_mixed(self, tmp_path):
         val = 'He said "hello" at C:\\home\n'
-        settings.set_value(tmp_path, "mixed", val)
-        assert settings.get(tmp_path, "mixed") == val
+        settings.update_values(tmp_path, {"mixed": val})
+        assert settings.load(tmp_path).get("mixed") == val
 
     def test_escape_preserves_normal_values(self, tmp_path):
-        settings.set_value(tmp_path, "model", "qwen3:8b")
-        assert settings.get(tmp_path, "model") == "qwen3:8b"
+        settings.update_values(tmp_path, {"model": "qwen3:8b"})
+        assert settings.load(tmp_path).get("model") == "qwen3:8b"
 
     def test_escape_empty_string(self, tmp_path):
-        settings.set_value(tmp_path, "key", "")
-        assert settings.get(tmp_path, "key") == ""
+        settings.update_values(tmp_path, {"key": ""})
+        assert settings.load(tmp_path).get("key") == ""
 
     @pytest.mark.parametrize(
         ("label", "value"),
@@ -1006,13 +992,13 @@ class TestTomlEscaping:
     )
     def test_control_characters_round_trip(self, tmp_path, label, value):
         """TOML forbids raw control characters; writing one used to break the whole file."""
-        settings.set_value(tmp_path, label, value)
-        assert settings.get(tmp_path, label) == value
+        settings.update_values(tmp_path, {label: value})
+        assert settings.load(tmp_path).get(label) == value
 
     def test_one_control_character_does_not_discard_the_rest_of_the_config(self, tmp_path):
         """A parse failure makes the reader drop every setting, not just the bad key."""
-        settings.set_value(tmp_path, "model", "qwen3:8b")
-        settings.set_value(tmp_path, "reranker_prompt", "rank\x1bthese")
+        settings.update_values(tmp_path, {"model": "qwen3:8b"})
+        settings.update_values(tmp_path, {"reranker_prompt": "rank\x1bthese"})
         assert settings.load(tmp_path) == {"model": "qwen3:8b", "reranker_prompt": "rank\x1bthese"}
 
     @pytest.mark.parametrize(
@@ -1021,20 +1007,20 @@ class TestTomlEscaping:
     )
     def test_a_value_survives_the_round_trip_verbatim(self, tmp_path, value):
         """Escaping is only correct if the reader gives the string back unchanged."""
-        settings.set_value(tmp_path, "reranker_prompt", value)
+        settings.update_values(tmp_path, {"reranker_prompt": value})
         assert settings.load(tmp_path)["reranker_prompt"] == value
 
     def test_a_list_value_round_trips_as_a_list(self, tmp_path):
         """The hand-rolled emitter stringified anything non-scalar, so a list
         was persisted as the quoted repr "['a', 'b']" and read back as text."""
-        settings.set_value(tmp_path, "exclude", ["a", "b"])
+        settings.update_values(tmp_path, {"exclude": ["a", "b"]})
         assert settings.load(tmp_path)["exclude"] == ["a", "b"]
 
     def test_a_none_value_is_dropped_rather_than_written_as_text(self, tmp_path):
         """It used to land as the string "None", which then read back as a
         truthy setting rather than an absent one."""
-        settings.set_value(tmp_path, "model", "qwen3:8b")
-        settings.set_value(tmp_path, "reranker_prompt", None)
+        settings.update_values(tmp_path, {"model": "qwen3:8b"})
+        settings.update_values(tmp_path, {"reranker_prompt": None})
         assert settings.load(tmp_path) == {"model": "qwen3:8b"}
 
 
@@ -1173,6 +1159,26 @@ class TestTableExtractionSetting:
         assert "table_extraction" in REINDEX_FIELDS
 
 
+class TestFigureCaptionsSetting:
+    """The figure-captions flag is writable, off by default, grouped with ingest, reindex-marked."""
+
+    def test_figure_captions_in_settings_map(self):
+        from lilbee.app.settings_map import SETTINGS_MAP
+
+        defn = SETTINGS_MAP["figure_captions"]
+        assert defn.writable is True
+        assert defn.nullable is False
+        assert defn.type is bool
+        assert defn.group == "Ingest"
+        assert builtin_value("figure_captions") is False
+
+    def test_figure_captions_requires_reindex(self):
+        from lilbee.config_meta import REINDEX_FIELDS, WRITABLE_CONFIG_FIELDS
+
+        assert "figure_captions" in WRITABLE_CONFIG_FIELDS
+        assert "figure_captions" in REINDEX_FIELDS
+
+
 class TestLayoutDetectionSetting:
     """The layout-detection flag is writable, grouped with ingest, and reindex-marked."""
 
@@ -1240,6 +1246,63 @@ class TestTableModelSetting:
         monkeypatch.setattr(appset.cfg, "layout_detection", False)
         both = appset.apply_settings_update({"table_model": "disabled", "layout_detection": True})
         assert both.reindex_required is True
+
+
+class TestPdfBackendSetting:
+    """The PDF reader choice is writable, grouped with ingest, and reindex-marked."""
+
+    def test_pdf_backend_in_settings_map(self):
+        from lilbee.app.settings_map import SETTINGS_MAP
+
+        defn = SETTINGS_MAP["pdf_backend"]
+        assert defn.writable is True
+        assert defn.nullable is False
+        assert defn.group == "Ingest"
+        assert defn.choices == ("native", "pdfium")
+        assert builtin_value("pdf_backend") == "native"
+
+    def test_pdf_backend_requires_reindex(self):
+        from lilbee.config_meta import REINDEX_FIELDS, WRITABLE_CONFIG_FIELDS
+
+        assert "pdf_backend" in WRITABLE_CONFIG_FIELDS
+        assert "pdf_backend" in REINDEX_FIELDS
+
+    def test_pdf_backend_is_an_ingest_profile_field(self):
+        from lilbee.core.config.enums import ProfileScope
+        from lilbee.core.config.resolve import PROFILE_FIELDS
+
+        assert PROFILE_FIELDS["pdf_backend"] is ProfileScope.INGEST
+
+    def test_the_pdf_backend_enum_has_the_two_readers(self):
+        from lilbee.core.config.enums import PdfBackend
+
+        assert [reader.value for reader in PdfBackend] == ["native", "pdfium"]
+        assert PdfBackend.NATIVE == "native"
+        assert PdfBackend.PDFIUM == "pdfium"
+
+    @pytest.mark.usefixtures("index_holds_chunks")
+    def test_pdf_backend_change_flags_a_reindex_when_the_index_holds_chunks(self, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
+        result = appset.apply_settings_update({"pdf_backend": "pdfium"})
+        assert result.updated == ["pdf_backend"]
+        assert result.reindex_required is True
+
+    @pytest.mark.usefixtures("index_is_empty")
+    def test_pdf_backend_change_flags_no_reindex_when_the_index_is_empty(self, monkeypatch):
+        from lilbee.app import settings as appset
+
+        monkeypatch.setattr(appset.persistent_settings, "update_values", lambda *_a, **_k: None)
+        result = appset.apply_settings_update({"pdf_backend": "pdfium"})
+        assert result.updated == ["pdf_backend"]
+        assert result.reindex_required is False
+
+    def test_pdf_backend_rejects_an_unknown_reader_by_name(self):
+        from lilbee.app import settings as appset
+
+        with pytest.raises(ValueError, match="foxit"):
+            appset.apply_settings_update({"pdf_backend": "foxit"})
 
 
 class TestSemanticChunkingSetting:
@@ -2166,7 +2229,7 @@ class TestConcurrentConfigWrites:
                 real_save(root, values)
             settings.save = slow_save
 
-            settings.set_value(Path({str(tmp_path)!r}), sys.argv[1], sys.argv[1])
+            settings.update_values(Path({str(tmp_path)!r}), {{sys.argv[1]: sys.argv[1]}})
             """
         )
         procs = [subprocess.Popen([sys.executable, "-c", script, f"key{i}"]) for i in range(4)]
@@ -2179,7 +2242,6 @@ class TestConcurrentConfigWrites:
     @staticmethod
     def _writes():
         return {
-            "set_value": lambda root: settings.set_value(root, "key", "new"),
             "delete_value": lambda root: settings.delete_value(root, "keep"),
             "update_values": lambda root: settings.update_values(root, {"key": "new"}),
             "delete_values": lambda root: settings.delete_values(root, ["keep"]),
@@ -2189,7 +2251,7 @@ class TestConcurrentConfigWrites:
         }
 
     @pytest.mark.parametrize(
-        "write", ["set_value", "delete_value", "update_values", "delete_values", "mutate_value"]
+        "write", ["delete_value", "update_values", "delete_values", "mutate_value"]
     )
     def test_a_write_that_cannot_take_the_lock_fails_and_changes_nothing(
         self, tmp_path, monkeypatch, write
@@ -2243,7 +2305,7 @@ class TestConcurrentConfigWrites:
 
         monkeypatch.setattr(filelock.FileLock, "acquire", refuse)
         with pytest.raises(FileLockUnavailableError, match="cannot be taken"):
-            settings.set_value(tmp_path, "key", "new")
+            settings.update_values(tmp_path, {"key": "new"})
         assert (tmp_path / "config.toml").read_bytes() == before
 
     @posix_only
@@ -2261,7 +2323,7 @@ class TestConcurrentConfigWrites:
 
         monkeypatch.setattr(fcntl, "flock", no_locks)
         with pytest.raises(FileLockUnavailableError, match="No locks available"):
-            settings.set_value(tmp_path, "key", "new")
+            settings.update_values(tmp_path, {"key": "new"})
         assert (tmp_path / "config.toml").read_bytes() == before
 
     @pytest.mark.parametrize("lock_file_exists", [False, True])
@@ -2292,8 +2354,8 @@ class TestConcurrentConfigWrites:
         monkeypatch.setattr(pathlib.Path, "chmod", refuse_chmod)
         monkeypatch.setattr(fcntl, "flock", recording_flock)
         with caplog.at_level("WARNING"):
-            settings.set_value(tmp_path, "key", "new")
-        assert settings.get(tmp_path, "key") == "new"
+            settings.update_values(tmp_path, {"key": "new"})
+        assert settings.load(tmp_path).get("key") == "new"
         assert fcntl.LOCK_EX in [op & ~fcntl.LOCK_NB for op in flocks]
 
     def test_the_write_goes_ahead_once_the_holder_lets_go(self, tmp_path, monkeypatch):
@@ -2306,10 +2368,10 @@ class TestConcurrentConfigWrites:
         held = FileLock(str(tmp_path / "config.toml") + ".lock")
         held.acquire()
         with pytest.raises(FileLockUnavailableError):
-            settings.set_value(tmp_path, "key", "value")
+            settings.update_values(tmp_path, {"key": "value"})
         held.release()
-        settings.set_value(tmp_path, "key", "value")
-        assert settings.get(tmp_path, "key") == "value"
+        settings.update_values(tmp_path, {"key": "value"})
+        assert settings.load(tmp_path).get("key") == "value"
 
     def test_reading_the_registry_still_proceeds_when_the_lock_is_busy(
         self, tmp_path, monkeypatch, caplog
@@ -2470,7 +2532,6 @@ _LOCK_FREE_READERS = {
     "toml_values": lambda root: _toml_values(root / "config.toml"),
     "toml_value": lambda root: _toml_value(root / "config.toml", "top_k"),
     "read_toml": lambda root: read_config_table(root / "config.toml"),
-    "toml_is_readable": lambda root: _toml_is_readable(root / "config.toml"),
 }
 
 
@@ -3328,10 +3389,9 @@ class TestHfTokenWrite:
         from lilbee.app import settings as appset
 
         monkeypatch.setattr(appset.cfg, "hf_token", "")
-        with mock.patch.object(appset.persistent_settings, "set_value"):
-            appset.apply_settings_update(
-                {"hf_token": "hf_FakeToken-0123_abc"}
-            )  # pragma: allowlist secret
+        appset.apply_settings_update(
+            {"hf_token": "hf_FakeToken-0123_abc"}
+        )  # pragma: allowlist secret
         assert appset.cfg.hf_token == "hf_FakeToken-0123_abc"  # pragma: allowlist secret
 
 
@@ -3347,7 +3407,6 @@ class TestUnreadableConfigIsAReadFailure:
     @pytest.mark.parametrize(
         "call",
         [
-            lambda root: settings.set_value(root, "top_k", 7),
             lambda root: settings.update_values(root, {"top_k": 7}),
             lambda root: settings.delete_value(root, "top_k"),
             lambda root: settings.delete_values(root, ["top_k"]),
@@ -3410,11 +3469,3 @@ class TestThePersistedValuesReadTheFileOnce:
         table = read_profile_table(tmp_path)
         assert (table.name, dict(table.values)) == (None, {})
         assert read_layers(tmp_path).user == {}
-
-    @pytest.mark.parametrize(
-        ("stored", "readable"), [("top_k = 4\n", True), ("top_k = = 9\n", False)]
-    )
-    def test_toml_is_readable_says_whether_the_file_parses(self, tmp_path, stored, readable):
-        path = tmp_path / "config.toml"
-        path.write_text(stored, encoding="utf-8")
-        assert _toml_is_readable(path) is readable

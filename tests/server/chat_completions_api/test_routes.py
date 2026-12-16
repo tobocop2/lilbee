@@ -12,11 +12,12 @@ import pytest
 from litestar import Litestar
 from litestar.testing import AsyncTestClient
 
-from lilbee.app.services import set_services
+from lilbee.app.services import get_services, set_services
 from lilbee.providers.base import (
     ChatResult,
     FinishReason,
     ProviderError,
+    ReasoningDelta,
     ToolCall,
     ToolCallDelta,
 )
@@ -187,6 +188,25 @@ class TestListModelsEndpoint:
         assert all(m["object"] == "model" for m in body["data"])
         assert all(m["owned_by"] == "lilbee" for m in body["data"])
 
+    async def test_models_list_leads_with_the_served_model(
+        self, services_with_chat_model, _auth_token, monkeypatch
+    ):
+        """After a switch writes the process config, the served model leads with its window."""
+        from lilbee.core.config import cfg
+
+        other_ref = "vendor/Other-GGUF/other-Q4.gguf"
+        installed = [_installed_chat_model(), _installed_chat_model(other_ref)]
+        services_with_chat_model.registry.list_installed = MagicMock(return_value=installed)
+        services_with_chat_model.provider.served_chat_ctx.return_value = 8192
+        _populate_known_models(services_with_chat_model, installed)
+        monkeypatch.setattr(cfg, "chat_model", other_ref)
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.get("/v1/models", headers=_h())
+        data = resp.json()["data"]
+        assert [m["id"] for m in data] == [other_ref, INSTALLED_REF]
+        assert data[0]["context_window"] == 8192
+        assert "context_window" not in data[1]
+
     async def test_skips_non_chat_models(self, services_with_chat_model, _auth_token):
         chat = _installed_chat_model("a/Model/a.gguf")
         embed = _installed_chat_model("b/Embed/e.gguf")
@@ -334,26 +354,23 @@ class TestListModelsEndpoint:
         finally:
             set_services(None)
 
-    async def test_non_active_local_model_is_advertised_then_instructively_rejected(
+    async def test_non_active_local_model_is_advertised_then_served_by_name(
         self, _auth_token, monkeypatch
     ):
-        """The switchable-models contract, pinned as deliberate.
-
-        /v1/models advertises every installed chat model (the launcher and
-        agent-config pickers list them so users can discover what they could
-        switch to); requesting a non-active local one returns a 400 whose
-        message teaches the switch flow rather than serving it silently.
-        """
+        """/v1/models advertises every installed chat model, and a request for one is served."""
         from lilbee.core.config import cfg
 
         active = "a/Active-GGUF/active.gguf"
         other = "b/Other-GGUF/other.gguf"
         monkeypatch.setattr(cfg, "chat_model", active)
         provider = MagicMock()
-        provider.supports_tools.return_value = False
-        services = _services_with(
-            provider, [_installed_chat_model(active), _installed_chat_model(other)]
+        provider.chat.return_value = ChatResult(
+            text="ok", tool_calls=(), finish_reason=FinishReason.STOP
         )
+        provider.supports_tools.return_value = False
+        installed = [_installed_chat_model(active), _installed_chat_model(other)]
+        services = _services_with(provider, installed)
+        services.registry.get_manifest = MagicMock(return_value=installed[1])
         set_services(services)
         try:
             async with AsyncTestClient(_build_app()) as client:
@@ -365,10 +382,9 @@ class TestListModelsEndpoint:
                     headers=_h(),
                     json={"model": other, "messages": [{"role": "user", "content": "hi"}]},
                 )
-            assert completion.status_code == 400
-            message = completion.json()["error"]["message"]
-            assert active in message  # names the configured model
-            assert "settings" in message  # and teaches the switch flow
+            assert completion.status_code == 200
+            assert completion.json()["model"] == other
+            assert provider.chat.call_args.kwargs["model"] == other
         finally:
             set_services(None)
 
@@ -1025,43 +1041,23 @@ class TestNonStreamingCompletion:
         assert "127.0.0.1" not in body["error"]["message"]
         assert chat_gate().in_flight == 0
 
-    async def test_installed_but_not_configured_model_returns_actionable_400(
+    async def test_a_refused_switch_returns_a_400_naming_the_model(
         self, services_with_chat_model, _auth_token
     ):
-        """The fleet's configured-model mismatch surfaces as a 400 with its message."""
-        from lilbee.providers.fleet.provider import FleetProvider
-        from lilbee.providers.roles import WorkerRole
+        """A chat model the fleet cannot start surfaces as a 400 with its reason."""
+        from lilbee.providers.base import ProviderErrorKind
+        from lilbee.providers.roles import chat_switch_refused_message
 
-        fleet = FleetProvider.__new__(FleetProvider)
-        with pytest.raises(ProviderError, match="vendor/Other-GGUF") as excinfo:
-            fleet._require_configured_model(
-                INSTALLED_REF, "vendor/Other-GGUF/o.gguf", WorkerRole.CHAT
-            )
-        services_with_chat_model.provider.chat.side_effect = excinfo.value
-        async with AsyncTestClient(_build_app()) as client:
-            resp = await client.post(
-                "/v1/chat/completions",
-                headers=_h(),
-                json={
-                    "model": INSTALLED_REF,
-                    "messages": [{"role": "user", "content": "x"}],
-                },
-            )
-        assert resp.status_code == 400
-        body = resp.json()
-        assert body["error"]["code"] == "invalid_request"
-        assert "set it as the chat model in lilbee settings" in body["error"]["message"]
-        assert chat_gate().in_flight == 0
-
-    async def test_non_stream_not_configured_model_rejected_at_preflight(
-        self, services_with_chat_model, _auth_token
-    ):
-        """The preflight rejects an installed-but-not-configured local model
-        before the provider is ever called, mirroring the fleet's own guard."""
         other_ref = "vendor/Other-GGUF/other-Q4.gguf"
         installed = [_installed_chat_model(), _installed_chat_model(other_ref)]
         services_with_chat_model.registry.list_installed = MagicMock(return_value=installed)
+        services_with_chat_model.registry.get_manifest = MagicMock(return_value=installed[1])
         _populate_known_models(services_with_chat_model, installed)
+        reason = f"chat model {other_ref} does not fit available memory and will not be served"
+        services_with_chat_model.provider.chat.side_effect = ProviderError(
+            chat_switch_refused_message(other_ref, INSTALLED_REF, reason),
+            kind=ProviderErrorKind.BAD_REQUEST,
+        )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
                 "/v1/chat/completions",
@@ -1074,8 +1070,31 @@ class TestNonStreamingCompletion:
         assert resp.status_code == 400
         body = resp.json()
         assert body["error"]["code"] == "invalid_request"
-        assert "set it as the chat model in lilbee settings" in body["error"]["message"]
-        services_with_chat_model.provider.chat.assert_not_called()
+        assert "does not fit available memory" in body["error"]["message"]
+        assert f"The chat model stays '{INSTALLED_REF}'" in body["error"]["message"]
+        assert chat_gate().in_flight == 0
+
+    async def test_a_request_naming_another_installed_chat_model_is_dispatched(
+        self, services_with_chat_model, _auth_token
+    ):
+        """An installed chat model that is not configured goes to the provider by name."""
+        other_ref = "vendor/Other-GGUF/other-Q4.gguf"
+        installed = [_installed_chat_model(), _installed_chat_model(other_ref)]
+        services_with_chat_model.registry.list_installed = MagicMock(return_value=installed)
+        services_with_chat_model.registry.get_manifest = MagicMock(return_value=installed[1])
+        _populate_known_models(services_with_chat_model, installed)
+        async with AsyncTestClient(_build_app()) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=_h(),
+                json={
+                    "model": other_ref,
+                    "messages": [{"role": "user", "content": "x"}],
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json()["model"] == other_ref
+        assert services_with_chat_model.provider.chat.call_args.kwargs["model"] == other_ref
         assert chat_gate().in_flight == 0
 
     async def test_remote_ref_not_subject_to_configured_model_preflight(
@@ -1189,21 +1208,24 @@ class TestStreamingCompletion:
         assert body["error"]["code"] == "model_not_found"
         assert chat_gate().in_flight == 0
 
-    async def test_stream_installed_but_not_configured_model_returns_400_preflush(
+    async def test_stream_naming_an_embedding_model_returns_400_preflush(
         self, services_with_chat_model, _auth_token
     ):
-        """A local model that is installed but not the configured chat model is
-        rejected with the actionable 400 before headers flush, not a 200 SSE body."""
-        other_ref = "vendor/Other-GGUF/other-Q4.gguf"
-        installed = [_installed_chat_model(), _installed_chat_model(other_ref)]
+        """An installed model that is not a chat model is refused with a 400 before
+        headers flush, not a 200 SSE body."""
+        embed_ref = "vendor/Embed-GGUF/embed-Q8.gguf"
+        embed = _installed_chat_model(embed_ref)
+        embed.task = "embedding"
+        installed = [_installed_chat_model(), embed]
         services_with_chat_model.registry.list_installed = MagicMock(return_value=installed)
+        services_with_chat_model.registry.get_manifest = MagicMock(return_value=embed)
         _populate_known_models(services_with_chat_model, installed)
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
                 "/v1/chat/completions",
                 headers=_h(),
                 json={
-                    "model": other_ref,
+                    "model": embed_ref,
                     "messages": [{"role": "user", "content": "x"}],
                     "stream": True,
                 },
@@ -1212,8 +1234,9 @@ class TestStreamingCompletion:
         assert resp.headers["content-type"].startswith("application/json")
         body = resp.json()
         assert body["error"]["code"] == "invalid_request"
-        assert "set it as the chat model in lilbee settings" in body["error"]["message"]
-        assert INSTALLED_REF in body["error"]["message"]
+        assert body["error"]["message"] == (
+            f"'{embed_ref}' is not a chat model. Name an installed chat model."
+        )
         services_with_chat_model.provider.chat.assert_not_called()
         assert chat_gate().in_flight == 0
 
@@ -2002,15 +2025,16 @@ class TestStreamErrorFrameKeepsTheStreamId:
 class TestReasoningModeOnRoute:
     """The reasoning mode: request field first, then the completions_reasoning setting."""
 
-    _THINKING_TEXT = "<think>weighing</think>Answer."
-    # What inline mode delivers: the thinking as ordinary content with the tag
-    # markers stripped -- a client that ignores reasoning_content renders raw
-    # <think> text literally, which is what inline exists to avoid.
+    # What inline mode delivers: the thinking as ordinary content, ahead of the
+    # answer, for a client that ignores reasoning_content.
     _INLINE_TEXT = "weighing\n\nAnswer."
 
     def _thinking_provider(self, services) -> None:
         services.provider.chat.return_value = ChatResult(
-            text=self._THINKING_TEXT, tool_calls=(), finish_reason=FinishReason.STOP
+            text="Answer.",
+            tool_calls=(),
+            finish_reason=FinishReason.STOP,
+            reasoning=("weighing",),
         )
 
     async def test_request_inline_keeps_thinking_in_content(
@@ -2093,7 +2117,7 @@ class TestReasoningModeOnRoute:
         self, services_with_chat_model, _auth_token
     ):
         services_with_chat_model.provider.chat.return_value = FakeProviderStream(
-            ["<think>", "why", "</think>", "hi"]
+            [ReasoningDelta("why"), "hi"]
         )
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -2148,7 +2172,9 @@ class TestReasoningCapOnRoute:
     ):
         self._cap(monkeypatch, 10)
         services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream(["<think>", "x" * 40, "still thinking", "</think>", "ignored"]),
+            FakeProviderStream(
+                [ReasoningDelta("x" * 40), ReasoningDelta("still thinking"), "ignored"]
+            ),
             FakeProviderStream(["forced answer"]),
         ]
         async with AsyncTestClient(_build_app()) as client:
@@ -2174,9 +2200,10 @@ class TestReasoningCapOnRoute:
         self._cap(monkeypatch, 10)
         services_with_chat_model.provider.chat.side_effect = [
             ChatResult(
-                text="<think>" + "x" * 50 + "</think>",
+                text="",
                 tool_calls=(),
                 finish_reason=FinishReason.STOP,
+                reasoning=("x" * 50,),
             ),
             ChatResult(text="forced answer", tool_calls=(), finish_reason=FinishReason.STOP),
         ]
@@ -2196,7 +2223,7 @@ class TestReasoningCapOnRoute:
     ):
         self._cap(monkeypatch, 0)
         services_with_chat_model.provider.chat.side_effect = [
-            FakeProviderStream(["<think>", "x" * 400, "</think>", "answer"]),
+            FakeProviderStream([ReasoningDelta("x" * 400), "answer"]),
         ]
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
@@ -2220,9 +2247,10 @@ class TestReasoningCapOnRoute:
         self._cap(monkeypatch, 10)
         services_with_chat_model.provider.chat.side_effect = [
             ChatResult(
-                text="<think>" + "x" * 50 + "</think>real answer",
+                text="real answer",
                 tool_calls=(),
                 finish_reason=FinishReason.STOP,
+                reasoning=("x" * 50,),
             ),
         ]
         async with AsyncTestClient(_build_app()) as client:
@@ -2281,15 +2309,15 @@ class TestModelNamedByPath:
             )
         assert resp.status_code == 200
 
-    async def test_another_file_is_refused_as_not_the_configured_model(
-        self, loose_model, _auth_token
-    ):
+    async def test_another_file_goes_to_the_provider_by_its_path(self, loose_model, _auth_token):
         _, other = loose_model
         async with AsyncTestClient(_build_app()) as client:
             resp = await client.post(
                 "/v1/chat/completions", json=_path_body(str(other)), headers=_h()
             )
-        assert resp.status_code == 400
+        provider = get_services().provider
+        assert resp.status_code == 200
+        assert provider.chat.call_args.kwargs["model"] == str(other)
 
     async def test_models_list_includes_the_configured_path(self, loose_model, _auth_token):
         gguf, other = loose_model

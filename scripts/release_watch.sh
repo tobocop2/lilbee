@@ -48,7 +48,8 @@ publish-flatpak.yml|Publish Flatpak|yes
 verify-release.yml|Verify release|no'
 
 state_dir="$(mktemp -d "${TMPDIR:-/tmp}/release-watch.XXXXXX")"
-trap 'rm -rf "${state_dir}"' EXIT
+# A delete that fails is reported, and it does not change the exit code.
+trap 'rm -rf "${state_dir}" || echo "release_watch: could not remove ${state_dir}" >&2' EXIT
 
 # Set when the candidate's dropped cells could not be established. The legs may
 # all be green while a build cell is missing, so the report cannot claim success.

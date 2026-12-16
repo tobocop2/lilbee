@@ -16,9 +16,9 @@ from lilbee.app.search import clean_results, resolve_vault_path, source_labels
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_payload
-from lilbee.core.results import DocumentResult, group
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.store import ChunkType, EmbeddingEngineChangedError, EmbeddingModelMismatchError
+from lilbee.data.store.types import SourceType, source_type_of
 from lilbee.providers.base import ProviderError, ProviderErrorKind, filter_options
 from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval.query.compaction import (
@@ -43,10 +43,8 @@ from lilbee.retrieval.reasoning import (
     REASONING_EXHAUSTED_NOTICE,
     CapNotice,
     StreamToken,
-    TagParser,
     effective_reasoning_cap,
     stream_chat_with_cap,
-    strip_reasoning,
 )
 from lilbee.runtime.progress import SseErrorCode, SseEvent
 from lilbee.server.chat_completions_api.errors import (
@@ -58,8 +56,10 @@ from lilbee.server.chat_dispatch.canonical import (
     CanonicalChatRequest,
     CanonicalMessage,
     ContentBlockDelta,
-    TextBlock,
     TextDelta,
+    ThinkingDelta,
+    text_of,
+    thinking_parts_of,
 )
 from lilbee.server.chat_dispatch.dispatch import (
     ModelDoesNotSupportToolsError,
@@ -84,10 +84,11 @@ from lilbee.server.models import (
     MemoryExtractedEvent,
     MemoryExtractedItem,
 )
+from lilbee.server.results import DocumentResult, group
 from lilbee.sessions import SessionNotFoundError, sessions_enabled
 
 if TYPE_CHECKING:
-    from lilbee.core.results import SearchChunk
+    from lilbee.data.store import SearchChunk
     from lilbee.retrieval.query import ChatMessage
     from lilbee.retrieval.query.searcher import Searcher
 
@@ -155,12 +156,21 @@ async def search(
     report = await asyncio.to_thread(
         get_services().searcher.search_report, q, top_k=resolved_top_k, chunk_type=chunk_type
     )
-    labels = source_labels(report.rows)
-    documents = [
-        r.model_copy(update={"label": labels[r.source]})
-        for r in group(report.rows, resolve_vault_path)
-    ]
+    # A wiki hit reads the store for its page path, so grouping runs on a worker too.
+    documents = await asyncio.to_thread(_labelled_documents, report.rows)
     return SearchResponse(documents, report.degraded)
+
+
+def _labelled_documents(rows: list[SearchChunk]) -> list[DocumentResult]:
+    """*rows* grouped by source, each group with its label and vault path."""
+    labels = source_labels(rows)
+    types: dict[str, SourceType] = {}
+    for row in rows:
+        types.setdefault(row.source, source_type_of(row.chunk_type))
+    return [
+        r.model_copy(update={"label": labels[r.source]})
+        for r in group(rows, lambda source: resolve_vault_path(source, types[source]))
+    ]
 
 
 async def ask(
@@ -291,7 +301,6 @@ def _run_llm_stream(
             get_services().provider,
             cast("list[dict[str, Any]]", messages),
             options=opts,
-            model=cfg.chat_model,
             show_reasoning=cfg.show_reasoning,
             cap_chars=effective_reasoning_cap(),
         )
@@ -748,10 +757,12 @@ async def chat(
         return turn.early
     req = _build_canonical_request(turn.messages, options)
     response = await asyncio.to_thread(dispatch_chat, req)
-    text = _join_text_blocks(response.content)
-    answer = text if cfg.show_reasoning else strip_reasoning(text)
-    if not answer.strip() and text.strip():
-        # The model emitted only reasoning (stripped to nothing) and no final
+    answer = text_of(response.content)
+    reasoning = thinking_parts_of(response.content)
+    if cfg.show_reasoning:
+        answer = "\n\n".join([*reasoning, answer] if answer else reasoning)
+    if not cfg.show_reasoning and not answer.strip() and any(part.strip() for part in reasoning):
+        # The model emitted only reasoning (none of it shown) and no final
         # answer. Surface that distinctly instead of a silent empty string the
         # caller can't tell apart from a legitimate empty response (bb-cpu). The
         # synthetic notice is not an answer, so -- like the search-needs-embedder
@@ -922,49 +933,61 @@ async def _cap_aware_chat_events(
     show = cfg.show_reasoning
     answered = False
 
-    first_parser = TagParser(show=show)
-    async for tok in _drive_stream(dispatch_chat_stream(req), first_parser, cap_chars):
+    first = _ReasoningTally()
+    async for tok in _drive_stream(dispatch_chat_stream(req), first, show, cap_chars):
         answered = answered or (not tok.is_reasoning and bool(tok.content))
         yield tok
 
-    if cap_chars > 0 and first_parser.reasoning_chars > cap_chars:
+    if cap_chars > 0 and first.chars > cap_chars:
         yield CapNotice(cap_chars=cap_chars)
         nudged = nudged_request(req)
-        cont_parser = TagParser(show=show)
-        async for tok in _drive_stream(dispatch_chat_stream(nudged), cont_parser, cap_chars=0):
+        async for tok in _drive_stream(
+            dispatch_chat_stream(nudged), _ReasoningTally(), show, cap_chars=0
+        ):
             answered = answered or bool(tok.content)
             # Continuation tokens are always treated as final-answer text.
             yield StreamToken(content=tok.content, is_reasoning=False)
 
-    if first_parser.reasoning_chars > 0 and not answered:
+    if first.chars > 0 and not answered:
         # The model spent its budget reasoning and produced no final answer;
         # a distinct notice tells a reasoning-only run apart from a completed one.
         yield StreamToken(content=REASONING_EXHAUSTED_NOTICE, is_reasoning=False)
 
 
+@dataclass
+class _ReasoningTally:
+    """Characters of reasoning one stream has carried, hidden or shown."""
+
+    chars: int = 0
+
+
 async def _drive_stream(
     stream: AsyncIterator[Any],
-    parser: TagParser,
+    tally: _ReasoningTally,
+    show: bool,
     cap_chars: int,
 ) -> AsyncIterator[StreamToken]:
-    """Feed *stream* through *parser*; yield ``StreamToken``s; stop on cap-fire."""
+    """Classify the text and thinking deltas of *stream*; stop on cap-fire.
+
+    Reasoning counts toward *tally* whether or not *show* lets it through.
+    """
     cap_fired = False
     try:
         async for event in stream:
-            text = _text_from_event(event)
-            if not text:
+            if not isinstance(event, ContentBlockDelta):
                 continue
-            for tok in parser.feed(text):
-                yield tok
-            if cap_chars > 0 and parser.reasoning_chars > cap_chars:
-                cap_fired = True
-                break
+            if isinstance(event.delta, ThinkingDelta):
+                tally.chars += len(event.delta.text)
+                if show and event.delta.text:
+                    yield StreamToken(content=event.delta.text, is_reasoning=True)
+                if cap_chars > 0 and tally.chars > cap_chars:
+                    cap_fired = True
+                    break
+            elif isinstance(event.delta, TextDelta) and event.delta.text:
+                yield StreamToken(content=event.delta.text, is_reasoning=False)
     finally:
         if cap_fired:
             await _aclose(stream)
-    tail = parser.flush()
-    if tail is not None and tail.content:
-        yield tail
 
 
 async def _aclose(stream: AsyncIterator[Any]) -> None:
@@ -1028,13 +1051,6 @@ def _chat_answer_tail_frame(
         return ""
     answer_parts.append(tail)
     return sse_event(SseEvent.TOKEN, {"token": tail})
-
-
-def _text_from_event(event: Any) -> str:
-    """Return the text payload of a canonical event, or '' if not a text delta."""
-    if isinstance(event, ContentBlockDelta) and isinstance(event.delta, TextDelta):
-        return event.delta.text
-    return ""
 
 
 def _retrieval_off(searcher: Searcher, top_k: int | None) -> bool:
@@ -1110,11 +1126,12 @@ _CANONICAL_ROLE_BY_WIRE: dict[str, Literal["user", "assistant", "tool"]] = {
 def _build_canonical_request(
     messages: list[ChatMessage], options: dict[str, Any] | None
 ) -> CanonicalChatRequest:
-    """Convert a wire-shaped message list to a no-tools ``CanonicalChatRequest``."""
+    """Convert a wire-shaped message list to a no-tools request that names no model."""
     opts = filter_options(options or {})
     system, chat_msgs = _split_system(messages)
     return CanonicalChatRequest(
         model=cfg.chat_model,
+        names_model=False,
         messages=[
             CanonicalMessage.from_string(role=_canonical_role(m["role"]), text=m["content"])
             for m in chat_msgs
@@ -1148,8 +1165,3 @@ def _split_system(
     if messages and messages[0]["role"] == "system":
         return messages[0]["content"], messages[1:]
     return None, list(messages)
-
-
-def _join_text_blocks(content: list[Any]) -> str:
-    """Concatenate the text from every ``TextBlock`` in a canonical content list."""
-    return "".join(block.text for block in content if isinstance(block, TextBlock))

@@ -34,6 +34,7 @@ from lilbee.providers.fleet.vram import GgufVramEstimate
 from lilbee.providers.reload_keys import ENGINE_TUNING_KEYS, FLEET_RELOAD_KEYS
 from lilbee.providers.roles import WorkerRole
 from lilbee.server.models import StatusConfigInfo
+from tests._engine_launch_argv import list_intel_graphics
 from tests._fleet_engines import CardEngine, Role
 
 SETTING = "mtp_speculation"
@@ -221,7 +222,10 @@ class TestTheEngines:
         [(LLAMA, MTP_VALUE), (OPENVINO, MTP_VALUE), (IK_LLAMA, "mtp:n_max=3")],
         ids=["llama", "openvino", "ik_llama"],
     )
-    def test_each_llama_family_engine_names_the_type_in_its_own_words(self, engine, token) -> None:
+    def test_each_llama_family_engine_names_the_type_in_its_own_words(
+        self, engine, token, monkeypatch
+    ) -> None:
+        list_intel_graphics(monkeypatch)
         spec = engine.role_spec(WorkerRole.CHAT, None, None)
         off = engine.launch_argv(spec, _request())
         on = engine.launch_argv(spec, _request(speculation=SpecType.DRAFT_MTP))

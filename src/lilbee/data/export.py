@@ -223,7 +223,7 @@ def _reconstruct_from_chunks(store: Store, source: str) -> list[PageTextRecord]:
     """Rebuild per-page rows for *source* by joining its chunks per page."""
     by_page: dict[int, list[tuple[int, str]]] = {}
     content_type = ""
-    for chunk in store.get_chunks_by_source(source):
+    for chunk in store.get_chunks_by_source(source, SourceType.DOCUMENT):
         content_type = chunk.content_type or content_type
         by_page.setdefault(chunk.page_start, []).append((chunk.chunk_index, chunk.chunk))
     rows: list[PageTextRecord] = []

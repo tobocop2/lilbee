@@ -21,26 +21,17 @@ from lilbee.app.services import (
     get_services,
     note_boot_started,
     peek_services,
-    report_library_upgrade,
 )
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.runtime.bee_logo import BEE_LINES
-from lilbee.runtime.progress import (
-    UPGRADE_HEADLINE,
-    EventType,
-    LibraryUpgradeEvent,
-    ProgressEvent,
-    UpgradePhase,
-)
+from lilbee.runtime.progress import UPGRADE_HEADLINE, LibraryUpgradeEvent, UpgradePhase
 
 log = logging.getLogger(__name__)
 
 _LOGO = "\n".join(BEE_LINES)
 # How often the status line redraws the elapsed time of a library upgrade.
 _UPGRADE_TICK_SECONDS = 1.0
-# How long the finished upgrade's toast stays on the landing view.
-_UPGRADE_DONE_TOAST_SECONDS = 6
 # Full collections wait for this many young collections while the app builds (#1790).
 _STARTUP_FULL_COLLECTION_THRESHOLD = 1_000_000
 # How long after the handover the normal collector setting returns.
@@ -150,7 +141,6 @@ class StartupGate(Screen[None]):
         thread, behind the loading bar, and so does opening the library: an open
         that upgrades it shows each step in the status line.
         """
-        report_library_upgrade(self._show_upgrade)
         try:
             with startup_collector_leash():
                 if peek_services() is None:
@@ -166,22 +156,11 @@ class StartupGate(Screen[None]):
             return
         self._marshal(self._release)
 
-    def _show_upgrade(self, _event_type: EventType, event: ProgressEvent) -> None:
-        """Hand a library upgrade event to the UI thread, from the opening thread."""
-        # The reporter takes the whole progress union; the store passes it upgrade events only.
-        if isinstance(event, LibraryUpgradeEvent) and self.is_mounted:
-            self._ui_app.call_from_thread(self._show_event, event)
-
-    def _show_event(self, event: LibraryUpgradeEvent) -> None:
-        """Show *event* under the bar; while the upgrade runs its time redraws each second.
-
-        The finished line is also a toast, so it outlives the gate's handover.
-        """
+    def show_library_upgrade(self, event: LibraryUpgradeEvent) -> None:
+        """Show *event* under the bar; while the upgrade runs its time redraws each second."""
         if not event.running:
             self._stop_ticking()
             self._set_status(event.text)
-            if event.phase is UpgradePhase.DONE:
-                self._ui_app.notify(event.text, timeout=_UPGRADE_DONE_TOAST_SECONDS)
             return
         self._upgrade_event = event
         self._upgrade_started = monotonic() - event.elapsed_s

@@ -114,37 +114,6 @@ build_go_tools() {
   cp "${WORK}/gguf-parser-go/LICENSE" "${WHEEL_TREE}/LICENSE-gguf-parser"
 }
 
-golicenses() {
-  go run "github.com/google/go-licenses/v2@${GO_LICENSES_VERSION}" "$@"
-}
-
-# Fail on a copyleft or unknown licence, save the texts of the modules that the binary links, and add their SPDX names
-# to names.txt.
-collect_modules() {  # name folder [extra ignore arguments]
-  local name="$1" dir="$2" save="${PWD}/${WHEEL_TREE}/THIRD-PARTY/$1"
-  shift 2
-  (
-    cd "${dir}"
-    golicenses check . "$@" --disallowed_types=forbidden,restricted,reciprocal,unknown
-    golicenses save . "$@" --save_path "${save}"
-    golicenses report . "$@" --template "${WORK}/names.tmpl" >> "${WORK}/names.txt"
-  )
-}
-
-collect_go_licences() {
-  local std pkg goroot ignore=()
-  # go-licenses cannot read the standard library, so every standard package is ignored. The licence of the library is
-  # copied from GOROOT.
-  std="$(go list std | tr -d '\r')"
-  while IFS= read -r pkg; do ignore+=(--ignore "${pkg}"); done <<< "${std}"
-  printf '{{ range . }}{{ .LicenseName }}\n{{ end }}' > "${WORK}/names.tmpl"
-  collect_modules llama-swap "${WORK}/llama-swap" "${ignore[@]}"
-  # The binary lives in a nested module that has no licence file of its own; the licence file at the repository root covers it.
-  collect_modules gguf-parser "${WORK}/gguf-parser-go/cmd/gguf-parser" "${ignore[@]}" --ignore github.com/gpustack/gguf-parser-go/cmd/gguf-parser
-  goroot="$(go env GOROOT | tr -d '\r')"
-  cp "${goroot//\\//}/LICENSE" "${WHEEL_TREE}/LICENSE-Go"
-}
-
 # Collect the licences of llama.cpp and the code it carries.
 collect_llama_licences() {
   local args=(--skip tools/ui) deps="" source repo tag
@@ -197,7 +166,7 @@ build_tools_and_licences() {
   if [ "$(host_os)" = macOS ]; then LC_ALL=en_US.UTF-8; fi
   gh api -H "Accept: application/vnd.github.raw" "repos/${UPSTREAM_REPO}/contents/LICENSE?ref=${UPSTREAM_TAG}" > "${WHEEL_TREE}/LICENSE-llama.cpp"
   build_go_tools
-  collect_go_licences
+  collect_go_licences "${PWD}/${WHEEL_TREE}" "${WORK}/llama-swap" "${WORK}/gguf-parser-go/cmd/gguf-parser"
   collect_llama_licences
   name_licences
 }

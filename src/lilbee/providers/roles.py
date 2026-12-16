@@ -1,7 +1,7 @@
 """Engine-neutral role identifiers shared across the provider stack.
 
 ``WorkerRole`` names the four inference roles a local engine serves; the fleet
-maps each to one llama-server instance. ``OcrBackend`` names the PDF-OCR paths.
+maps each to one llama-server instance.
 ``EngineBackend`` names the compute backend the engine serves those roles on.
 These outlive any particular engine, so they live here rather than inside an
 engine-specific module.
@@ -9,10 +9,13 @@ engine-specific module.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
+
+# Names a loaded chat model (first argument) on the config when the second argument
+# still answers true, and returns whether it did.
+ChatModelAdopt = Callable[[str, Callable[[], bool]], bool]
 
 
 class WorkerRole(StrEnum):
@@ -87,6 +90,7 @@ class RoleInfo:
     config_field: str  # the cfg ``*_model`` field whose value this role serves
     replicated: bool  # runs N data-parallel replicas (embed/vision)
     replica_knob: str | None  # cfg int field scaling replicas, None when not replicated
+    one_server_per_card: bool  # never two instances on one card; replicas stop at the cards
     offload_all_layers: bool  # loader offloads every layer, ignoring cfg.n_gpu_layers
     flash_attn: bool  # runs with flash attention (chat/vision)
     pooled: bool  # pooled single-slot search role (embed/cross-encoder rerank)
@@ -100,6 +104,7 @@ ROLE_REGISTRY: dict[WorkerRole, RoleInfo] = {
         config_field="chat_model",
         replicated=False,
         replica_knob=None,
+        one_server_per_card=False,
         offload_all_layers=False,
         flash_attn=True,
         pooled=False,
@@ -111,6 +116,7 @@ ROLE_REGISTRY: dict[WorkerRole, RoleInfo] = {
         config_field="embedding_model",
         replicated=True,
         replica_knob="embed_replicas",
+        one_server_per_card=False,
         offload_all_layers=True,
         flash_attn=False,
         pooled=True,
@@ -122,6 +128,7 @@ ROLE_REGISTRY: dict[WorkerRole, RoleInfo] = {
         config_field="reranker_model",
         replicated=False,
         replica_knob=None,
+        one_server_per_card=False,
         offload_all_layers=True,
         flash_attn=False,
         pooled=True,
@@ -133,6 +140,7 @@ ROLE_REGISTRY: dict[WorkerRole, RoleInfo] = {
         config_field="vision_model",
         replicated=True,
         replica_knob="vision_replicas",
+        one_server_per_card=True,
         offload_all_layers=True,
         flash_attn=True,
         pooled=False,
@@ -167,16 +175,34 @@ REPLICATED_ROLES: tuple[WorkerRole, ...] = tuple(
 """Roles whose ``*_replicas`` knob scales data-parallel instances; others run one."""
 
 
-OcrBackend = Literal["vision"]
-"""PDF-OCR backends routed to the engine. Tesseract runs inline, not on a server."""
-
-
 def configured_model_message(role: WorkerRole, configured: str, requested: str) -> str:
     """User-facing rejection for a per-call model that differs from the configured one."""
     return (
         f"This engine serves the configured {role} model ({configured}). "
         f"To use '{requested}', set it as the {role} model in lilbee settings "
         f"(TUI /settings), then retry; the engine reloads automatically."
+    )
+
+
+def not_a_chat_model_message(requested: str) -> str:
+    """User-facing refusal for a chat request that names an installed model of another task."""
+    return f"'{requested}' is not a chat model. Name an installed chat model."
+
+
+def chat_switch_refused_message(requested: str, previous: str, reason: str) -> str:
+    """User-facing refusal for a chat model that could not replace the served one."""
+    return (
+        f"The chat model '{requested}' could not start ({reason.rstrip('.')}). "
+        f"The chat model stays '{previous}'."
+    )
+
+
+def chat_model_kept_message(written: str, kept: str, reason: str) -> str:
+    """User-facing notice for a saved chat model that could not start; *kept* runs in its place."""
+    return (
+        f"The chat model '{written}' is saved in the settings and could not start "
+        f"({reason.rstrip('.')}). The chat model '{kept}' keeps running. "
+        "Set a chat model that can start."
     )
 
 

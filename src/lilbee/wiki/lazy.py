@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
 from lilbee.core.text import clean_label_for_display
+from lilbee.data.store import SourceType
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.runtime.lock import SyncMarkWaitCancelledError, source_keys_in_use
 from lilbee.runtime.progress import (
@@ -55,6 +56,16 @@ class UnknownStubError(LookupError):
     """Raised when a slug names no entry in the wiki index."""
 
 
+class NoValidCitationError(RuntimeError):
+    """Raised when the model answered but no citation in the answer checked out."""
+
+    def __init__(self, slug: str) -> None:
+        super().__init__(
+            f"The chat model gave no valid citation for {slug}, so no page was written. "
+            "Try again, or use a larger chat model."
+        )
+
+
 def _chunks_for_stub(stub: WikiStub, store: Store) -> tuple[dict[str, list[SearchChunk]], int]:
     """The stub's chunks grouped by source, plus how many refs went unresolved.
 
@@ -82,7 +93,9 @@ def _chunks_for_stub(stub: WikiStub, store: Store) -> tuple[dict[str, list[Searc
     by_source: dict[str, list[SearchChunk]] = {}
     resolved = 0
     for source in order:
-        available = {c.chunk_index: c for c in store.get_chunks_by_source(source)}
+        available = {
+            c.chunk_index: c for c in store.get_chunks_by_source(source, SourceType.DOCUMENT)
+        }
         indexes = wanted[source] or set(available)
         kept = [available[i] for i in sorted(indexes) if i in available]
         resolved += len(kept)
@@ -118,6 +131,9 @@ def generate_stub_page(
     cancel: CancelSignal | None = None,
 ) -> Path | None:
     """Write the page for one indexed subject. Returns its path, or None.
+
+    None means the index entry is stale or the run was cancelled. Raises
+    :class:`NoValidCitationError` when the model's answer held no valid citation.
 
     Runs the same citation verification, faithfulness gate, and drafts
     quarantine a build does; nothing here bypasses them. Holds the wiki mutex,
@@ -186,16 +202,19 @@ def generate_stub_page(
             supersedes_sources=False,
         )
         stats.raise_if_nothing_written(0 if path is None else 1)
-        if path is not None:
-            # The link pass a build runs; without it the page has no [[links]]
-            # and sits alone in the graph. No entities: the surface map is then
-            # built from the pages on disk, this one included, so links go both
-            # ways.
-            rewrite_links_across_wiki([], config)
-            on_progress(
-                EventType.WIKI_PAGE,
-                WikiPageEvent(label=stub.label, pages=1, current=1, total=1),
-            )
+        if path is None:
+            # A failed model call raised above, so the model answered and no
+            # citation in the answer verified.
+            raise NoValidCitationError(slug)
+        # The link pass a build runs; without it the page has no [[links]]
+        # and sits alone in the graph. No entities: the surface map is then
+        # built from the pages on disk, this one included, so links go both
+        # ways.
+        rewrite_links_across_wiki([], config)
+        on_progress(
+            EventType.WIKI_PAGE,
+            WikiPageEvent(label=stub.label, pages=1, current=1, total=1),
+        )
         return path
     log.info("Generation of %s cancelled during the wait for the sync mark", slug)
     return None

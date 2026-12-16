@@ -63,7 +63,7 @@ from lilbee.crawler import (
     url_to_filename,
 )
 from lilbee.data.ingest import sync
-from lilbee.data.store import CrawlPage, Store
+from lilbee.data.store import CrawlPage, SourceType, Store
 from lilbee.retrieval.query.formatting import source_label
 from lilbee.wiki.entity_extractor import EntityKind
 from lilbee.wiki.stubs import WikiStub, load_stub_index, save_stub_index
@@ -707,7 +707,7 @@ async def _recrawl_guide(monkeypatch: pytest.MonkeyPatch) -> None:
 def _guide_after_recrawl(store: Store) -> dict[str, object]:
     """What the library holds of the guide page once it was crawled again and synced."""
     renamed = f"_web/{url_to_filename(_SITE + _GUIDE)}"
-    chunks = store.get_chunks_by_source(renamed)
+    chunks = store.get_chunks_by_source(renamed, SourceType.DOCUMENT)
     return {
         "sources": sorted(s["filename"] for s in store.get_sources()),
         "earlier file": (cfg.documents_dir / _GUIDE_SOURCE).exists(),
@@ -737,14 +737,14 @@ class TestLibraryMainSaved:
         _write_earlier_guide()
         await sync(quiet=True)
         library.add_citations([make_citation(_GUIDE_WIKI, _GUIDE_SOURCE)])
-        earlier_id = library.source_ids([_GUIDE_SOURCE], None)[_GUIDE_SOURCE]
+        earlier_id = library.source_ids([_GUIDE_SOURCE], SourceType.DOCUMENT)[_GUIDE_SOURCE]
 
         await _recrawl_guide(monkeypatch)
         await sync(quiet=True)
 
         renamed = f"_web/{url_to_filename(_SITE + _GUIDE)}"
         assert _guide_after_recrawl(library) == _expected_guide()
-        assert library.source_ids([renamed], None)[renamed] != earlier_id
+        assert library.source_ids([renamed], SourceType.DOCUMENT)[renamed] != earlier_id
 
     @pytest.mark.timeout(120)
     async def test_a_page_main_indexed_by_path_is_upgraded_before_its_name_moves(
@@ -792,7 +792,7 @@ class TestRecrawlForgetsInWikiIndex:
         _write_earlier_guide()
         (cfg.documents_dir / "notes.md").write_text(_text("notes", "1"), encoding="utf-8")
         await sync(quiet=True)
-        ids = library.source_ids([_GUIDE_SOURCE, "notes.md"], None)
+        ids = library.source_ids([_GUIDE_SOURCE, "notes.md"], SourceType.DOCUMENT)
         save_stub_index(
             {
                 "guide": _subject("guide", ids[_GUIDE_SOURCE]),
@@ -1392,7 +1392,9 @@ async def _crawl_text(
 def _titles(store: Store, source: str) -> tuple[object, set[object]]:
     """The title of the source row of *source* and the set of titles of its chunks."""
     rows = {s["filename"]: s.get("title") for s in store.get_sources()}
-    return rows.get(source), {chunk.title for chunk in store.get_chunks_by_source(source)}
+    return rows.get(source), {
+        chunk.title for chunk in store.get_chunks_by_source(source, SourceType.DOCUMENT)
+    }
 
 
 def _source(path: str) -> str:
@@ -1499,11 +1501,11 @@ class TestPageTitle:
         await _crawl_titled(monkeypatch, _FORUM, "1", _FORUM_TITLE)
         await sync(quiet=True)
         source = _source(_FORUM)
-        before = library.source_ids([source], None)[source]
+        before = library.source_ids([source], SourceType.DOCUMENT)[source]
         moved = "_web/title.test/moved.md"
         (cfg.documents_dir / source).rename(cfg.documents_dir / moved)
         await sync(quiet=True)
-        assert library.source_ids([moved], None) == {moved: before}
+        assert library.source_ids([moved], SourceType.DOCUMENT) == {moved: before}
         assert _titles(library, moved) == (_FORUM_TITLE, {_FORUM_TITLE})
 
     @pytest.mark.timeout(120)
@@ -1572,7 +1574,7 @@ class TestEverySurfaceShowsTheStoredTitle:
         from lilbee.retrieval.query.formatting import AnswerSources
 
         source = await _crawled_forum(monkeypatch)
-        chunks = library.get_chunks_by_source(source)
+        chunks = library.get_chunks_by_source(source, SourceType.DOCUMENT)
         block = AnswerSources(chunks, library.web_titles([source, "notes.md"])).block("")
         assert f"1. [{_FORUM_LABEL}](file://" in block
 
@@ -1641,7 +1643,7 @@ class TestEverySurfaceShowsTheStoredTitle:
         unknown = "_web/title.test/never-crawled~0123456789abcdef.md"
         assert library.web_titles([unknown, "notes.md"]) == {}
         assert library.web_titles(["notes.md"]) == {}
-        chunks = library.get_chunks_by_source(source)
+        chunks = library.get_chunks_by_source(source, SourceType.DOCUMENT)
         block = AnswerSources(chunks, {}).block("")
         assert f"1. [title.test · {Path(source).name.rpartition('~')[0]}](file://" in block
 
@@ -1652,7 +1654,7 @@ class TestEverySurfaceShowsTheStoredTitle:
         source = await _crawled_forum(monkeypatch)
         (cfg.documents_dir / "notes.md").write_text(_text("notes", "1"), encoding="utf-8")
         await sync(quiet=True)
-        assert library.source_ids(["notes.md"], None)
+        assert library.source_ids(["notes.md"], SourceType.DOCUMENT)
         assert library.web_titles([source, "notes.md"]) == {source: _FORUM_TITLE}
 
 

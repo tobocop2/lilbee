@@ -320,6 +320,10 @@ _TARGET_REFUSED = {
     ),
     RoleTarget.NPU: "this engine's installed build cannot run on an NPU. Choose a GPU or the CPU.",
 }
+_NO_TARGET_REFUSED = (
+    "this engine's installed build lists no device that it can run on. "
+    "Use another engine for this role."
+)
 _PIN_REFUSED = (
     "this engine cannot be told which GPU to use. "
     "Set its target to cpu, or use another engine for this role."
@@ -4654,8 +4658,10 @@ def _unusable_targets(
         if entry is None or entry.target is None or entry.target is RoleTarget.AUTO:
             continue
         engine = engines[role]
-        if entry.target not in _engine_targets(engine):
-            refused[role] = f"{role.value}: {_TARGET_REFUSED[entry.target]}"
+        targets = _engine_targets(engine)
+        if entry.target not in targets:
+            reason = _TARGET_REFUSED[entry.target] if targets else _NO_TARGET_REFUSED
+            refused[role] = f"{role.value}: {reason}"
     return refused
 
 

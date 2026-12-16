@@ -23,6 +23,7 @@ from lilbee.core.config.enums import OcrMode
 from lilbee.data.store import REMOVED_REASON, FailedPage, HeldOut, HeldRecord
 from lilbee.data.types import ExtractMode, OcrBackendName
 from lilbee.runtime.progress import OcrBackendUsed
+from tests._closing_run import closing_run
 from tests._held import (
     ENGINE_ERROR,
     FAILED_ANSWER,
@@ -3014,19 +3015,23 @@ class TestAnswerAfterEveryIngestFailed:
         assert held_kinds() == dict.fromkeys(self._NAMES, HeldOut.RETRY)
         assert self._answer() == FAILED_ANSWER
 
-    async def test_a_worker_result_crosses_the_spawn_queue_whole(self):
-        """The worker's result reaches the parent through a real spawn queue unchanged."""
-        import multiprocessing
+    async def test_a_worker_result_crosses_a_process_pipe_whole(self):
+        """The worker's result reaches the parent through a real process pipe unchanged.
+
+        A pipe pickles as the shard queue does, and starts no resource tracker process.
+        """
+        from multiprocessing.connection import Pipe
 
         from lilbee.data.ingest.fanout import ShardDone, aggregate_results
         from lilbee.data.types import ShardId
 
         shard = ShardId(index=0, count=1, corpus_root=cfg.data_root)
         result = await fail_every_ingest(self._NAMES, shard=shard)
-        messages = multiprocessing.get_context("spawn").Queue()
-        messages.put(ShardDone(kind="done", index=0, result=result, error=None))
-        received = messages.get(timeout=30)
-        messages.close()
+        receiver, sender = Pipe(duplex=False)
+        sender.send(ShardDone(kind="done", index=0, result=result, error=None))
+        received = receiver.recv()
+        sender.close()
+        receiver.close()
 
         assert received.result == result
         assert sorted(aggregate_results([received]).failed) == sorted(self._NAMES)
@@ -3620,6 +3625,68 @@ class TestPlanProgress:
                 progress.tick()
         assert not any("Planning:" in r.getMessage() for r in caplog.records)
 
+    @pytest.mark.parametrize("workers", [1, 2], ids=["serial", "shared_pool"])
+    async def test_the_rate_ignores_the_waits_on_ingest(
+        self, isolated_env, mock_svc, monkeypatch, caplog, workers
+    ):
+        import re
+        import time
+        import types
+
+        from lilbee.data.ingest import pipeline
+
+        # A fake clock: each examined file costs 0.01 s (100 files/s) and each
+        # pause of the consumer between pulls costs 100 s. The planner idles
+        # through that pause, as it does while ingest drains its buffer. With two
+        # workers the plan runs on the shared pool, the path of a streamed plan.
+        now = [0.0]
+        monkeypatch.setattr(
+            pipeline,
+            "time",
+            types.SimpleNamespace(monotonic=lambda: now[0], time_ns=time.time_ns, sleep=time.sleep),
+        )
+        monkeypatch.setattr(pipeline, "_PLAN_LOG_INTERVAL_S", 0.0)
+        monkeypatch.setattr(pipeline, "_PLAN_SHARD_MIN_FILES", 2)
+        monkeypatch.setattr(pipeline, "_PLAN_SHARD_MAX_FILES", 2)
+        monkeypatch.setattr(pipeline, "_plan_workers", lambda: workers)
+        real_tick = pipeline._PlanProgress.tick
+
+        def tick(self):
+            # The progress ticks on the one thread that collects verdicts, so the
+            # clock does not depend on how the pool workers interleave.
+            now[0] += 0.01
+            real_tick(self)
+
+        monkeypatch.setattr(pipeline._PlanProgress, "tick", tick)
+        consumer_paused = threading.Semaphore(0)
+        real_plan_items = pipeline._plan_items
+        batches_started: list[int] = []
+
+        def plan_items(*args, **kwargs):
+            if batches_started:
+                assert consumer_paused.acquire(timeout=30), "the consumer never paused"
+            batches_started.append(1)
+            return real_plan_items(*args, **kwargs)
+
+        monkeypatch.setattr(pipeline, "_plan_items", plan_items)
+        disk = {f"doc{i}.txt": isolated_env / f"doc{i}.txt" for i in range(6)}
+        for path in disk.values():
+            path.write_text("content", encoding="utf-8")
+
+        stream = pipeline._plan_batches(
+            disk, {}, {}, pipeline._MovePool([], {}), pipeline._StreamedPlan(), None
+        )
+        with caplog.at_level("WARNING", logger=pipeline.log.name):
+            async for _shard in stream:
+                now[0] += 100.0
+                consumer_paused.release()
+        rates = [
+            int(m.group(1))
+            for r in caplog.records
+            if (m := re.search(r"(\d+) files/s", r.getMessage()))
+        ]
+        assert rates == [100] * 6
+
 
 class TestScanProgress:
     def test_logs_periodic_scan_progress_at_warning(self, caplog, monkeypatch):
@@ -3916,6 +3983,16 @@ class TestStatShortCircuit:
     _CAPTURE_MARGIN_NS = 1_000_000_000
 
     @classmethod
+    def _age_mtime(cls, path: Path) -> None:
+        """Move the file's mtime one second back, so the fresh capture is later than it.
+
+        The Windows clock tick is coarser than the NTFS timestamp, so a file written now can
+        carry an mtime at or after the capture that the planner takes next.
+        """
+        aged = path.stat().st_mtime_ns - cls._CAPTURE_MARGIN_NS
+        os.utime(path, ns=(aged, aged))
+
+    @classmethod
     def _record(cls, name: str, fhash: str, path: Path | None = None) -> dict:
         from lilbee.data.store import SOURCE_STAT_UNKNOWN
 
@@ -3963,6 +4040,7 @@ class TestStatShortCircuit:
 
         f = isolated_env / "racy.txt"
         f.write_text("racy content!!")
+        self._age_mtime(f)
         record = self._record("racy.txt", file_hash(f), f)
         record["stat_captured_ns"] = f.stat().st_mtime_ns  # capture tied with mtime
 
@@ -3985,6 +4063,7 @@ class TestStatShortCircuit:
 
         f = isolated_env / "precapture.txt"
         f.write_text("pre-capture row")
+        self._age_mtime(f)
         record = self._record("precapture.txt", file_hash(f), f)
         del record["stat_captured_ns"]
 
@@ -5977,6 +6056,57 @@ class TestExtractionConfig:
         config = extraction_config(ExtractMode.PAGINATED)
         assert config.pdf_options is None
 
+    def test_pdfium_reader_without_flags_sets_only_the_backend(self, monkeypatch):
+        from xberg import PdfBackend as XbergPdfBackend
+        from xberg import PdfConfig
+
+        from lilbee.core.config import cfg
+        from lilbee.core.config.enums import PdfBackend
+        from lilbee.data.ingest import ExtractMode, extraction_config
+
+        monkeypatch.setattr(cfg, "pdf_backend", PdfBackend.PDFIUM)
+        options = extraction_config(ExtractMode.PAGINATED).pdf_options
+        assert options.backend == XbergPdfBackend.PDFIUM
+        assert options.extract_tables == PdfConfig().extract_tables
+        assert options.reading_order == PdfConfig().reading_order
+
+    def test_pdfium_reader_keeps_the_flags_and_markdown_mode_has_no_pdf_options(self, monkeypatch):
+        from xberg import PdfBackend as XbergPdfBackend
+
+        from lilbee.core.config import cfg
+        from lilbee.core.config.enums import PdfBackend
+        from lilbee.data.ingest import ExtractMode, extraction_config
+
+        monkeypatch.setattr(cfg, "pdf_backend", PdfBackend.PDFIUM)
+        monkeypatch.setattr(cfg, "table_extraction", True)
+        monkeypatch.setattr(cfg, "layout_detection", True)
+        options = extraction_config(ExtractMode.PAGINATED).pdf_options
+        assert options.backend == XbergPdfBackend.PDFIUM
+        assert options.extract_tables is True
+        assert options.reading_order is True
+        assert extraction_config(ExtractMode.MARKDOWN).pdf_options is None
+
+    def test_native_reader_with_a_flag_names_native_in_the_options(self, monkeypatch):
+        from xberg import PdfBackend as XbergPdfBackend
+
+        from lilbee.core.config import cfg
+        from lilbee.data.ingest import ExtractMode, extraction_config
+
+        monkeypatch.setattr(cfg, "table_extraction", True)
+        options = extraction_config(ExtractMode.PAGINATED).pdf_options
+        assert options.backend == XbergPdfBackend.NATIVE
+
+    def test_page_count_probe_reads_with_the_chosen_reader(self, monkeypatch):
+        from xberg import PdfBackend as XbergPdfBackend
+
+        from lilbee.core.config import cfg
+        from lilbee.core.config.enums import PdfBackend
+        from lilbee.data.extract.document import _page_count_config
+
+        assert _page_count_config().pdf_options is None
+        monkeypatch.setattr(cfg, "pdf_backend", PdfBackend.PDFIUM)
+        assert _page_count_config().pdf_options.backend == XbergPdfBackend.PDFIUM
+
     def test_table_extraction_sets_pdf_options_and_table_chunking(self, monkeypatch):
         """The flag turns on xberg table recognition and header-repeating splits."""
         from xberg import TableChunkingMode
@@ -6101,6 +6231,19 @@ class TestProbePages:
             return_value=probe,
         ):
             assert (await _probe_pages(b"pdf bytes", "f.pdf")).pages == 7
+
+    async def test_the_probe_leaves_the_reader_warnings_to_the_real_read(self):
+        """The metadata pass asks not to log the reader's warnings, so a file logs them once."""
+        from lilbee.data.extract.document import _probe_pages
+
+        probe = mock.MagicMock(counts=mock.MagicMock(pages=2), metadata=Metadata())
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document",
+            new_callable=mock.AsyncMock,
+            return_value=probe,
+        ) as extract:
+            await _probe_pages(b"pdf bytes", "f.pdf")
+        assert extract.await_args.kwargs["log_warnings"] is False
 
     async def test_falls_back_to_an_empty_probe_when_it_raises(self, caplog):
         """A probe failure returns 0 pages and no scans, not an exception."""
@@ -6545,6 +6688,277 @@ class TestTableChunks:
         assert len(records) == 1
         assert records[0]["chunk_type"] == ChunkType.TABLE
         assert records[0]["chunk_index"] == 0
+
+
+def _make_image(page, box, data, index=0, size=(100, 100)):
+    """A mock xberg ExtractedImage: page, bounding box, the PNG bytes and the pixel size."""
+    bounding_box = (
+        None if box is None else mock.MagicMock(x0=box[0], y0=box[1], x1=box[2], y1=box[3])
+    )
+    return mock.MagicMock(
+        page_number=page,
+        bounding_box=bounding_box,
+        data=data,
+        image_index=index,
+        width=size[0],
+        height=size[1],
+    )
+
+
+class TestFigureCaptions:
+    """Figure captions in ingest_document, driven by cfg.figure_captions and cfg.vision_model."""
+
+    @pytest.fixture
+    def captioned(self, monkeypatch, mock_svc):
+        """Figure captions on, a vision model set, and a provider that captions by image size."""
+        monkeypatch.setattr(cfg, "figure_captions", True)
+        monkeypatch.setattr(cfg, "vision_model", "ollama/vision-model")
+        mock_svc.provider.vision_ocr.side_effect = lambda png, model, prompt, **kw: (
+            f"caption of {len(png)} bytes"
+        )
+        return mock_svc.provider.vision_ocr
+
+    async def _ingest(self, isolated_env, images, content_type="pdf", **kwargs):
+        from lilbee.data.ingest import ingest_document
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document", new_callable=mock.AsyncMock
+        ) as mock_kf:
+            result = _make_xberg_result()
+            result.images = images
+            mock_kf.return_value = result
+            f = isolated_env / f"test.{content_type}"
+            f.write_bytes(b"fake")
+            records, _, _, _ = await ingest_document(
+                f, f"test.{content_type}", content_type, **kwargs
+            )
+        return records
+
+    async def test_each_figure_becomes_a_figure_chunk_with_its_page(self, captioned, isolated_env):
+        from lilbee.data.store import ChunkType
+
+        images = [_make_image(2, (0, 0, 9, 9), b"x" * 30), _make_image(5, (0, 0, 4, 4), b"y" * 20)]
+        records = await self._ingest(isolated_env, images)
+        figures = [r for r in records if r["chunk_type"] == ChunkType.FIGURE]
+        assert [(r["chunk"], r["page_start"], r["page_end"]) for r in figures] == [
+            ("caption of 30 bytes", 2, 2),
+            ("caption of 20 bytes", 5, 5),
+        ]
+        assert [r["chunk_index"] for r in records] == [0, 1, 2]
+        assert all(r["vector"] and r["content_type"] == "pdf" for r in figures)
+
+    async def test_the_caption_call_asks_the_vision_model_with_the_figure_prompt(
+        self, captioned, isolated_env
+    ):
+        from lilbee.vision import FIGURE_CAPTION_PROMPT
+
+        cancel = threading.Event()
+        await self._ingest(isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")], cancel=cancel)
+        args, kwargs = captioned.call_args
+        assert args == (b"png", cfg.vision_model, FIGURE_CAPTION_PROMPT)
+        assert kwargs["cancel"] is cancel
+        assert kwargs["timeout"] == cfg.ocr_timeout
+
+    async def test_the_small_duplicate_in_one_box_is_not_captioned(self, captioned, isolated_env):
+        images = [
+            _make_image(2, (1, 2, 3, 4), b"s" * 5, index=0),
+            _make_image(2, (1, 2, 3, 4), b"L" * 50, index=1),
+        ]
+        records = await self._ingest(isolated_env, images)
+        assert captioned.call_count == 1
+        assert records[-1]["chunk"] == "caption of 50 bytes"
+
+    async def test_setting_off_makes_no_vision_call_and_no_figure_chunk(
+        self, captioned, isolated_env, monkeypatch
+    ):
+        from lilbee.data.store import ChunkType
+
+        monkeypatch.setattr(cfg, "figure_captions", False)
+        records = await self._ingest(isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")])
+        assert captioned.call_count == 0
+        assert [r["chunk_type"] for r in records] == [ChunkType.RAW]
+
+    async def test_setting_on_without_a_vision_model_makes_no_figure_chunk(
+        self, captioned, isolated_env, monkeypatch
+    ):
+        from lilbee.data.store import ChunkType
+
+        monkeypatch.setattr(cfg, "vision_model", "")
+        records = await self._ingest(isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")])
+        assert captioned.call_count == 0
+        assert [r["chunk_type"] for r in records] == [ChunkType.RAW]
+
+    async def test_a_figure_the_model_fails_on_is_skipped_and_the_rest_are_written(
+        self, captioned, isolated_env
+    ):
+        from lilbee.data.store import ChunkType
+        from lilbee.providers.base import ProviderError
+
+        def flaky(png, model, prompt, **kw):
+            if png == b"bad":
+                raise ProviderError("no projector")
+            return "a chart"
+
+        captioned.side_effect = flaky
+        images = [_make_image(1, (0, 0, 1, 1), b"bad"), _make_image(2, (0, 0, 2, 2), b"ok")]
+        records = await self._ingest(isolated_env, images)
+        assert [(r["chunk_type"], r["page_start"]) for r in records] == [
+            (ChunkType.RAW, 0),
+            (ChunkType.FIGURE, 2),
+        ]
+
+    async def test_a_blank_caption_writes_no_chunk(self, captioned, isolated_env):
+        captioned.side_effect = lambda *a, **kw: "  \n"
+        records = await self._ingest(isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")])
+        assert len(records) == 1
+
+    async def test_an_image_on_a_scanned_page_is_not_captioned(self, captioned, isolated_env):
+        images = [_make_image(1, (0, 0, 9, 9), b"scan"), _make_image(2, (0, 0, 9, 9), b"fig")]
+        with (
+            mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]),
+            mock.patch("lilbee.data.extract.document._page_sizes", return_value={1: (10.0, 10.0)}),
+        ):
+            records = await self._ingest(isolated_env, images)
+        assert [c.args[0] for c in captioned.call_args_list] == [b"fig"]
+        assert records[-1]["page_start"] == 2
+
+    async def test_a_figure_smaller_than_its_scanned_page_is_captioned(
+        self, captioned, isolated_env
+    ):
+        images = [_make_image(1, (0, 0, 9, 9), b"chart")]
+        with (
+            mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[1]),
+            mock.patch(
+                "lilbee.data.extract.document._page_sizes", return_value={1: (100.0, 100.0)}
+            ),
+        ):
+            records = await self._ingest(isolated_env, images)
+        assert [c.args[0] for c in captioned.call_args_list] == [b"chart"]
+        assert records[-1]["page_start"] == 1
+
+    async def test_a_scan_after_a_larger_first_page_is_not_captioned(self, captioned, isolated_env):
+        images = [
+            _make_image(1, (100, 800, 500, 1100), b"chart"),
+            _make_image(2, (5, 5, 295, 395), b"scan"),
+        ]
+        sizes = {1: (1200.0, 1600.0), 2: (300.0, 400.0)}
+        with (
+            mock.patch("lilbee.data.extract.document._scanned_pages", return_value=[2]),
+            mock.patch("lilbee.data.extract.document._page_sizes", return_value=sizes),
+        ):
+            await self._ingest(isolated_env, images)
+        assert [c.args[0] for c in captioned.call_args_list] == [b"chart"]
+
+    def test_page_sizes_reads_the_size_of_each_page(self):
+        from xberg import PageDimensions, PageInfo, PageStructure, PageUnitType
+
+        from lilbee.data.extract.document import _page_sizes
+
+        pages = [
+            PageInfo(1, False, dimensions=PageDimensions(1200.0, 1600.0)),
+            PageInfo(2, False, dimensions=PageDimensions(300.0, 400.0)),
+            PageInfo(3, False),
+        ]
+        structure = PageStructure(3, PageUnitType.PAGE, pages=pages)
+        doc = mock.MagicMock(metadata=Metadata(pages=structure))
+        assert _page_sizes(doc) == {1: (1200.0, 1600.0), 2: (300.0, 400.0)}
+
+    def test_page_sizes_is_empty_without_page_structure(self):
+        from xberg import PageStructure, PageUnitType
+
+        from lilbee.data.extract.document import _page_sizes
+
+        assert _page_sizes(mock.MagicMock(metadata=Metadata())) == {}
+        bare = PageStructure(1, PageUnitType.PAGE)
+        assert _page_sizes(mock.MagicMock(metadata=Metadata(pages=bare))) == {}
+
+    async def test_a_pdf_of_figures_alone_still_gets_its_figure_chunks(
+        self, captioned, isolated_env
+    ):
+        from lilbee.data.ingest import ingest_document
+        from lilbee.data.store import ChunkType
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document", new_callable=mock.AsyncMock
+        ) as mock_kf:
+            result = _make_empty_result()
+            result.images = [_make_image(1, (0, 0, 9, 9), b"png")]
+            mock_kf.return_value = result
+            f = isolated_env / "figures.pdf"
+            f.write_bytes(b"fake")
+            records, _, _, _ = await ingest_document(f, "figures.pdf", "pdf")
+        assert [(r["chunk_type"], r["page_start"]) for r in records] == [(ChunkType.FIGURE, 1)]
+
+    async def test_a_pdf_with_no_text_and_no_figure_is_empty_as_before(
+        self, captioned, isolated_env
+    ):
+        from lilbee.data.ingest import ingest_document
+
+        with mock.patch(
+            "lilbee.data.extract.xberg.aextract_document", new_callable=mock.AsyncMock
+        ) as mock_kf:
+            result = _make_empty_result()
+            result.images = []
+            mock_kf.return_value = result
+            f = isolated_env / "blank.pdf"
+            f.write_bytes(b"fake")
+            records, _, _, _ = await ingest_document(f, "blank.pdf", "pdf")
+        assert records == []
+        assert captioned.call_count == 0
+
+    async def test_a_logo_on_every_page_is_captioned_once_on_its_first_page(
+        self, captioned, isolated_env
+    ):
+        logos = [_make_image(page, (400, 700, 520, 780), b"logo") for page in (1, 2, 3, 4)]
+        records = await self._ingest(isolated_env, logos)
+        assert captioned.call_count == 1
+        assert [(r["chunk"], r["page_start"]) for r in records[1:]] == [("caption of 4 bytes", 1)]
+
+    async def test_a_tiny_icon_is_not_captioned(self, captioned, isolated_env):
+        icon = _make_image(1, (400, 700, 408, 708), b"icon", size=(8, 8))
+        records = await self._ingest(isolated_env, [icon])
+        assert captioned.call_count == 0
+        assert len(records) == 1
+
+    async def test_a_file_that_is_not_a_pdf_is_not_captioned(self, captioned, isolated_env):
+        records = await self._ingest(
+            isolated_env, [_make_image(1, (0, 0, 9, 9), b"png")], content_type="docx"
+        )
+        assert captioned.call_count == 0
+        assert len(records) == 1
+
+    async def test_a_long_caption_is_cut_to_the_token_budget_and_each_piece_keeps_its_page(
+        self, captioned, isolated_env, monkeypatch
+    ):
+        seen = {}
+
+        def cut(content, budget):
+            seen["call"] = (content, budget)
+            return ["first half", "second half"]
+
+        captioned.side_effect = lambda *a, **kw: "a long description"
+        monkeypatch.setattr("lilbee.data.extract.document.token_budget", lambda: 64)
+        monkeypatch.setattr("lilbee.data.extract.document.fit_token_budget", cut)
+        records = await self._ingest(isolated_env, [_make_image(3, (0, 0, 9, 9), b"png")])
+        pieces = [r for r in records if r["chunk_type"] == "figure"]
+        assert [(r["chunk"], r["page_start"]) for r in pieces] == [
+            ("first half", 3),
+            ("second half", 3),
+        ]
+        assert [r["chunk_index"] for r in records] == list(range(len(records)))
+        assert seen["call"] == ("a long description", 64)
+
+    def test_image_extraction_is_requested_only_when_figures_are_captioned(
+        self, monkeypatch, mock_svc
+    ):
+        from lilbee.data.ingest import ExtractMode, extraction_config
+
+        monkeypatch.setattr(cfg, "vision_model", "ollama/vision-model")
+        assert extraction_config(ExtractMode.PAGINATED).images is None
+        monkeypatch.setattr(cfg, "figure_captions", True)
+        assert extraction_config(ExtractMode.PAGINATED).images.extract_images is True
+        monkeypatch.setattr(cfg, "vision_model", "")
+        assert extraction_config(ExtractMode.PAGINATED).images is None
 
 
 class TestClassifyXbergParityFormats:
@@ -8612,7 +9026,7 @@ class TestIngestDocumentOcrPath:
         seen: list[tuple[int, int, str]] = []
         during_extraction: list[tuple[int, int, str]] = []
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             if on_progress is None:
                 return mock.MagicMock(counts=mock.MagicMock(pages=0), metadata=Metadata())
             for page, total, completed, backend in reports:
@@ -8684,7 +9098,7 @@ class TestIngestDocumentOcrPath:
         probe_result = mock.MagicMock(counts=mock.MagicMock(pages=5))
         configs = []
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             configs.append(config)
             if config.disable_ocr:
                 return probe_result
@@ -8916,7 +9330,7 @@ class TestTesseractOcrStartEvent:
     async def _ingest(self, mock_kf, isolated_env, probe) -> list[tuple[object, object]]:
         order: list[tuple[object, object]] = []
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             if config.disable_ocr:
                 return probe
             order.append(("extract", None))
@@ -8963,7 +9377,7 @@ class TestTesseractOcrStartEvent:
         for page in text_pdf.pages:
             page.ocr_confidence = None
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             return probe if config.disable_ocr else text_pdf
 
         mock_kf.side_effect = fake_extract
@@ -9025,7 +9439,7 @@ class TestTesseractOcrStartEvent:
         cfg.ocr = ocr
         configs = []
 
-        async def fake_extract(data, *, filename=None, config, on_progress=None):
+        async def fake_extract(data, *, filename=None, config, on_progress=None, log_warnings=True):
             configs.append(config)
             return _make_xberg_result(num_chunks=1, has_pages=True)
 
@@ -9482,8 +9896,8 @@ class TestRegisterSources:
 
         # A root registered to a path that no longer exists (the source moved):
         # re-adding the new location re-points the label, no force needed.
-        settings.set_value(
-            cfg.data_root, "linked_roots", {"corpus": str(tmp_path / "old" / "corpus")}
+        settings.update_values(
+            cfg.data_root, {"linked_roots": {"corpus": str(tmp_path / "old" / "corpus")}}
         )
         moved = tmp_path / "new" / "corpus"
         moved.mkdir(parents=True)
@@ -9523,7 +9937,7 @@ class TestRegisterSources:
 
         other = tmp_path / "a" / "other"
         other.mkdir(parents=True)
-        settings.set_value(cfg.data_root, "linked_roots", {"other": str(other)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"other": str(other)}})
         cfg.linked_roots = {}  # stale snapshot: does not know about "other"
 
         mine = tmp_path / "b" / "mine"
@@ -10203,7 +10617,7 @@ class TestTuiSurface:
                 "lilbee.app.ingest.register_sources",
                 return_value=RegisterResult(overlapping=["papers"]),
             ),
-            mock.patch("lilbee.runtime.asyncio_loop.run", return_value=SyncResult()) as run,
+            mock.patch("lilbee.runtime.asyncio_loop.run", new=closing_run(SyncResult())) as run,
         ):
             screen._do_add([tmp_path / "papers"], MagicMock(spec=ProgressReporter))
 
@@ -10230,7 +10644,7 @@ class TestTuiSurface:
         reporter.is_set.return_value = False
         with (
             mock.patch("lilbee.cli.tui.screens.chat.call_from_thread", notify),
-            mock.patch("lilbee.runtime.asyncio_loop.run", return_value=SyncResult()),
+            mock.patch("lilbee.runtime.asyncio_loop.run", new=closing_run(SyncResult())),
         ):
             screen._do_add([papers, around], reporter)
 
@@ -10260,7 +10674,9 @@ class TestTuiSurface:
                 "lilbee.app.ingest.register_sources",
                 return_value=RegisterResult(tracked=["owned.txt"]),
             ),
-            mock.patch("lilbee.runtime.asyncio_loop.run", side_effect=asyncio.CancelledError),
+            mock.patch(
+                "lilbee.runtime.asyncio_loop.run", new=closing_run(raises=asyncio.CancelledError())
+            ),
             mock.patch("lilbee.app.ingest.settings.load", side_effect=OSError("unreadable")),
             pytest.raises(TaskCancelledError) as raised,
         ):
@@ -10783,7 +11199,7 @@ class TestSyncLoadsThePersistedRegistry:
         from lilbee.data.ingest import sync
 
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {}  # what a server started before the add still holds
 
         result = await sync(quiet=True)
@@ -10797,7 +11213,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         (isolated_env / "owned.txt").write_text("owned text", encoding="utf-8")
-        settings.set_value(cfg.data_root, "linked_roots", {})
+        settings.update_values(cfg.data_root, {"linked_roots": {}})
         cfg.linked_roots = {"work": str(work)}
 
         result = await sync(quiet=True)
@@ -11140,7 +11556,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {"work": str(work)}
 
         monkeypatch.setenv("LILBEE_SKIP_TOML_CONFIG", "1")
@@ -11180,7 +11596,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {"work": str(work)}
 
         result = await sync(quiet=True, shard=ShardId(index=0, count=1, corpus_root=cfg.data_root))
@@ -11197,7 +11613,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {"work": str(work)}
         scoped = cfg.model_copy(update={"linked_roots": {}})
 

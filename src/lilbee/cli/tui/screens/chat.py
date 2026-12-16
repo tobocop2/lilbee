@@ -146,7 +146,7 @@ from lilbee.retrieval.query.compaction import (
     prompt_history,
     summary_messages,
 )
-from lilbee.retrieval.query.formatting import AnswerSources, SourceRef
+from lilbee.retrieval.query.formatting import AnswerSources, SourceRef, source_file_urls
 from lilbee.retrieval.query.history_window import estimate_tokens
 from lilbee.retrieval.reasoning import RetrievalNotice
 from lilbee.runtime import asyncio_loop
@@ -700,7 +700,7 @@ class ChatScreen(Screen[None]):
                 self._chat_input.insert(piece)
 
     def _embedding_ready(self) -> bool:
-        """Quick check if the embedding model resolves (no network calls)."""
+        """Whether the embedding model resolves. Blocking: call it from a worker thread only."""
         return is_model_available(cfg.embedding_model, get_services().provider)
 
     def _on_settings_changed(self, payload: tuple[str, object]) -> None:
@@ -2491,7 +2491,9 @@ class ChatScreen(Screen[None]):
                 if isinstance(token, AnswerSources):
                     # Shown under the answer, saved beside it: never part of its text.
                     turn.source_refs = token.refs()
-                    call_from_thread(self, widget.show_sources, turn.source_refs)
+                    # The links resolve here, on the worker: a wiki source reads the store.
+                    urls = source_file_urls(turn.source_refs)
+                    call_from_thread(self, widget.show_sources, turn.source_refs, urls)
                     continue
                 self._buffer_token(token, reason_buf, content_buf, response_parts)
                 self._maybe_flush(flush, timings)
@@ -2586,12 +2588,14 @@ class ChatScreen(Screen[None]):
         if not turn.answer:
             return
         self._refresh_context_usage()
-        if (
-            cfg.chat_mode == ChatMode.SEARCH.value
-            and self._embedding_ready()
-            and not turn.source_refs
-        ):
-            self._notify_no_results()
+        if cfg.chat_mode == ChatMode.SEARCH.value and not turn.source_refs:
+            self._notify_no_results_if_search_ready()
+
+    @work(thread=True, exit_on_error=False)
+    def _notify_no_results_if_search_ready(self) -> None:
+        """Probe embedding readiness off the UI thread, then toast on the UI thread."""
+        if self._embedding_ready() and not _get_worker().is_cancelled:
+            call_from_thread(self, self._notify_no_results)
 
     def _notify_no_results(self) -> None:
         self.notify(msg.CHAT_MODE_SEARCH_NO_RESULTS, severity="warning")

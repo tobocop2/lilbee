@@ -16,6 +16,7 @@ import sys
 import threading
 import types
 from collections.abc import Callable
+from pathlib import PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 
@@ -30,6 +31,11 @@ WATCHED = ("fleet/provider.py", "providers/warm_progress.py", "contextlib.py")
 CHECK_AT = {"RESUME", "JUMP_BACKWARD"}
 CHECK_AFTER = {"CALL", "CALL_FUNCTION_EX"}
 KEPT: list[BaseException] = []
+
+
+def is_watched(filename: str) -> bool:
+    """True when the code file is one of the watched modules, whichever separator the OS uses."""
+    return PureWindowsPath(filename).as_posix().endswith(WATCHED)
 
 
 class _Swap:
@@ -57,7 +63,7 @@ class _Injector:
         self.previous: dict[int, str] = {}
 
     def global_trace(self, frame: types.FrameType, event: str, arg: object) -> Any:
-        if event == "call" and frame.f_code.co_filename.endswith(WATCHED):
+        if event == "call" and is_watched(frame.f_code.co_filename):
             frame.f_trace_opcodes = True
             self.previous[id(frame)] = ""
             return self.local_trace

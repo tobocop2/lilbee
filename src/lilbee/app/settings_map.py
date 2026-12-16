@@ -202,6 +202,12 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.INGEST,
         help_text="Run a sync before `lilbee ask` (disable on large static corpora)",
     ),
+    "ingest_chat_images": SettingDef(
+        bool,
+        nullable=False,
+        group=SettingGroup.INGEST,
+        help_text="Add each image a chat request carries to the library",
+    ),
     "entity_extraction": SettingDef(
         bool,
         nullable=False,
@@ -233,6 +239,15 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.INGEST,
         help_text="Index each extracted table as its own chunk (changes invalidate the index)",
     ),
+    "figure_captions": SettingDef(
+        bool,
+        nullable=False,
+        group=SettingGroup.INGEST,
+        help_text=(
+            "Caption each PDF figure with the vision model and index it as its own chunk; "
+            "needs a vision model (changes invalidate the index)"
+        ),
+    ),
     "layout_detection": SettingDef(
         bool,
         nullable=False,
@@ -252,6 +267,16 @@ SETTINGS_MAP: dict[str, SettingDef] = {
             "(changes invalidate the index)"
         ),
         advanced=True,
+    ),
+    "pdf_backend": SettingDef(
+        str,
+        nullable=False,
+        group=SettingGroup.INGEST,
+        help_text=(
+            "PDF reader: native (bundled) or pdfium (needs the pdfium library installed;"
+            " it cannot apply table extraction, layout detection or OCR page options)"
+            " (changes invalidate the index)"
+        ),
     ),
     "batch_extraction": SettingDef(
         bool,
@@ -1324,7 +1349,7 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         int,
         nullable=False,
         group=SettingGroup.OCR_TUNING,
-        help_text="Vision OCR servers in parallel (0 = auto, one per GPU; positive pins the count)",
+        help_text="Vision OCR servers in parallel (0 = auto, one per GPU; capped at one per GPU)",
         advanced=True,
     ),
     "candidate_multiplier": SettingDef(
@@ -1371,7 +1396,10 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         bool,
         nullable=False,
         group=SettingGroup.RETRIEVAL,
-        help_text="Drop tables-of-contents and classification-banner cover pages from results",
+        help_text=(
+            "Drop tables of contents, indexes, running headers and classification-banner "
+            "cover pages from results; neighbor expansion keeps running headers"
+        ),
     ),
     "fts_language": SettingDef(
         str,
@@ -1405,16 +1433,6 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         nullable=False,
         group=SettingGroup.RETRIEVAL,
         help_text="Route document-name lookups to exact retrieval, count questions to a scan",
-    ),
-    "intent_llm": SettingDef(
-        bool,
-        nullable=False,
-        group=SettingGroup.RETRIEVAL,
-        help_text=(
-            "Classify count questions with the chat model when the fast patterns "
-            "miss (covers phrasing variants and other languages; adds one short "
-            "LLM call to those turns)"
-        ),
     ),
     "ann_index_threshold": SettingDef(
         int,

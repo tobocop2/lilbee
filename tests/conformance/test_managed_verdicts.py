@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from tests.conformance import harness
 from tests.conformance.harness import Verdict, run_managed
 
 pytestmark = pytest.mark.skipif(
@@ -101,3 +102,22 @@ def test_harness_gives_the_stated_managed_verdict(
     want = {key: P for key in ("M1", "M2", "M3", "M4", "M5", "M6")}
     want.update(differs)
     assert got == want
+
+
+def test_harness_kills_a_server_that_ignores_sigterm(
+    make_binary: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = []
+    real_launch = harness.launch
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        result = real_launch(*args, **kwargs)
+        if result is not None:
+            started.append(result[0])
+        return result
+
+    monkeypatch.setattr(harness, "launch", spy)
+    got = run_managed(make_binary("kills", term="ignore"), pin=GOOD_PIN, timeout=15.0)
+    assert got["M6"] == F
+    assert started
+    assert all(proc.poll() is not None for proc in started)

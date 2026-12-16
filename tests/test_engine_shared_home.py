@@ -1,7 +1,6 @@
 """Two hosts on one shared home each keep, and only see, their own engine slot."""
 
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -28,7 +27,7 @@ from lilbee.runtime.engine_lock import (
 _OWNER_PID = 4242
 
 pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="the decoy engine is a symlink to the sleep binary"
+    sys.platform == "win32", reason="the decoy engine is a symlink to the Python interpreter"
 )
 
 
@@ -46,9 +45,13 @@ def decoy(tmp_path: Path) -> Iterator[subprocess.Popen[bytes]]:
     """A live process whose command line names llama-swap, so a stop would signal it."""
     link = tmp_path / "bin" / "llama-swap"
     link.parent.mkdir()
-    link.symlink_to(Path(shutil.which("sleep") or "sleep").resolve())
+    # A single binary that runs the same under any name. A multicall tool such as the
+    # uutils sleep refuses to start under a name that is not its own.
+    link.symlink_to(Path(sys.executable).resolve())
     # Its own session, as the product starts an engine: a stop signals the recorded group.
-    proc = subprocess.Popen([str(link), "60"], start_new_session=True)
+    proc = subprocess.Popen(
+        [str(link), "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
     assert os.getpgid(proc.pid) != os.getpgrp()
     yield proc
     proc.kill()

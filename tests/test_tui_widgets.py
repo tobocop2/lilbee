@@ -575,19 +575,6 @@ class TestThinkingHeader:
                 assert header._frame == start + 1
                 update_mock.assert_called_once()
 
-    async def test_redirect_to_routes_frames_to_target(self) -> None:
-        """``redirect_to`` swaps the render target so callers can intercept frames."""
-        app = _ThinkingHeaderApp()
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            header = app._header
-            sink = mock.Mock()
-            header.redirect_to(sink)
-            with mock.patch.object(header, "update") as update_mock:
-                header._tick()
-                update_mock.assert_not_called()
-                sink.assert_called_once()
-
     async def test_on_unmount_stops_timer(self) -> None:
         """Unmounting the header cancels the running interval."""
         app = _ThinkingHeaderApp()
@@ -738,15 +725,6 @@ class TestTaskBar:
         assert all(len(f) == _WARM_BAR_WIDTH for f in frames)  # fixed width every frame
         assert len({*frames}) > 1  # the lit window moves, so frames differ
         assert all(_WARM_BAR_FILL in f for f in frames)  # always shows a lit window
-
-    def test_spinner_frames_cycle_from_rich(self) -> None:
-        from lilbee.cli.tui.spinner import SPINNER_FRAMES, spinner_frame
-
-        assert len(SPINNER_FRAMES) > 1  # sourced from Rich's "dots" spinner
-        assert spinner_frame(0) == SPINNER_FRAMES[0]
-        assert spinner_frame(len(SPINNER_FRAMES)) == SPINNER_FRAMES[0]  # wraps
-        distinct = {spinner_frame(t) for t in range(len(SPINNER_FRAMES))}
-        assert len(distinct) == len(SPINNER_FRAMES)  # every frame is used
 
     async def test_warm_line_none_when_not_warming(self) -> None:
         from lilbee.cli.tui.widgets.task_bar import TaskBar
@@ -3828,12 +3806,11 @@ class TestMatchesSearchWidget:
 
 class TestLoginCommandRegistered:
     def test_login_in_registry(self) -> None:
-        from lilbee.cli.tui.command_registry import COMMANDS, build_dispatch_dict
+        from lilbee.cli.tui.command_registry import COMMANDS, get_command
 
         names = [c.name for c in COMMANDS]
         assert "/login" in names
-        dispatch = build_dispatch_dict()
-        assert dispatch["/login"] == "_cmd_login"
+        assert get_command("/login").handler == "_cmd_login"
 
 
 class TestRunTuiKeyboardInterrupt:
@@ -6415,64 +6392,6 @@ def _make_click(widget: Any, button: int = 1) -> Any:
     )
 
 
-class TestSearchHFCtaItem:
-    """Direct-construction tests for SearchHFCtaItem."""
-
-    def test_action_select_posts_message_with_term(self) -> None:
-        from lilbee.cli.tui.widgets.search_hf_cta_item import SearchHFCtaItem
-
-        item = SearchHFCtaItem("qwen3")
-        received: list[SearchHFCtaItem.Selected] = []
-        item.post_message = received.append  # type: ignore[method-assign]
-        item.action_select()
-        assert len(received) == 1
-        assert received[0].term == "qwen3"
-        assert received[0].control is item
-
-    def test_on_click_focuses_and_posts(self) -> None:
-        from lilbee.cli.tui.widgets.search_hf_cta_item import SearchHFCtaItem
-
-        item = SearchHFCtaItem("phi-3")
-        received: list[SearchHFCtaItem.Selected] = []
-        focus_calls: list[bool] = []
-        item.post_message = received.append  # type: ignore[method-assign]
-        item.focus = lambda: focus_calls.append(True)  # type: ignore[method-assign]
-        item.on_click(_make_click(item))
-        assert focus_calls == [True]
-        assert received and received[0].term == "phi-3"
-
-    async def test_compose_yields_label_with_term(self) -> None:
-        from textual.widgets import Static
-
-        from lilbee.cli.tui.widgets.search_hf_cta_item import SearchHFCtaItem
-
-        class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield SearchHFCtaItem("phi-3")
-
-        app = _App()
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            label = app.query_one("#cta-label", Static)
-            assert "phi-3" in str(label.render())
-
-    async def test_a_bracketed_query_renders_as_written(self) -> None:
-        """The query is user-typed; ``[/x]`` must not parse as a closing tag."""
-        from textual.widgets import Static
-
-        from lilbee.cli.tui.widgets.search_hf_cta_item import SearchHFCtaItem
-
-        class _App(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield SearchHFCtaItem("qwen[/x]")
-
-        app = _App()
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            label = app.query_one("#cta-label", Static)
-            assert "qwen[/x]" in str(label.render())
-
-
 def _vgrid_row(name: str = "phi-3") -> LocalCatalogRow:
     return LocalCatalogRow(
         name=name,
@@ -6501,6 +6420,13 @@ class TestModelGridOnClick:
         click.chain = chain
         return click
 
+    @staticmethod
+    def _record_focus(grid: object) -> list[dict[str, bool]]:
+        """Replace ``focus`` with a recorder of its keyword arguments."""
+        calls: list[dict[str, bool]] = []
+        grid.focus = lambda **kw: calls.append(kw)  # type: ignore[attr-defined]
+        return calls
+
     def test_single_click_highlights_double_click_selects(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
@@ -6508,7 +6434,7 @@ class TestModelGridOnClick:
         grid = ModelGrid(rows)
         grid._cards_per_row = 2
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
-        grid.focus = lambda: None  # type: ignore[method-assign]
+        grid.focus = lambda **_k: None  # type: ignore[method-assign]
         # Stub the size so _cell_at gets non-zero width without an app.
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         received: list[ModelGrid.Selected] = []
@@ -6519,6 +6445,19 @@ class TestModelGridOnClick:
         grid.on_click(self._click(60, 1, chain=2))
         assert received and isinstance(received[0], ModelGrid.Selected)
         assert received[0].row is rows[1]
+        assert received[0].grid is grid
+
+    def test_click_highlights_the_card_before_taking_focus(self) -> None:
+        from lilbee.cli.tui.widgets.model_grid import ModelGrid
+
+        grid = ModelGrid([_vgrid_row(f"m{i}") for i in range(2)])
+        grid._cards_per_row = 2
+        grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
+        grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
+        seen: list[int | None] = []
+        grid.focus = lambda **_k: seen.append(grid.highlighted)  # type: ignore[method-assign]
+        grid.on_click(self._click(60, 1))
+        assert seen == [1]
 
     def test_double_click_on_unhighlighted_card_only_highlights(self) -> None:
         """A double-click landing on a card other than the cursor's re-aims
@@ -6529,7 +6468,7 @@ class TestModelGridOnClick:
         grid = ModelGrid(rows)
         grid._cards_per_row = 2
         grid.watch_highlighted = lambda *_a, **_k: None  # type: ignore[method-assign]
-        grid.focus = lambda: None  # type: ignore[method-assign]
+        grid.focus = lambda **_k: None  # type: ignore[method-assign]
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         grid.highlighted = 0
         received: list[ModelGrid.Selected] = []
@@ -6545,8 +6484,10 @@ class TestModelGridOnClick:
         grid._cards_per_row = 4
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         click = self._click(70, 1)  # column 3 with only 1 row -> out of range
+        focused = self._record_focus(grid)
         grid.on_click(click)
         assert grid.highlighted is None
+        assert focused == [{"scroll_visible": False}]
 
     def test_click_below_grid_rows_is_ignored(self) -> None:
         """Clicks past the last data row land outside the grid and do nothing."""
@@ -6558,8 +6499,10 @@ class TestModelGridOnClick:
         grid._size = mock.Mock(width=60, height=20)  # type: ignore[attr-defined]
         # y just past the only mounted row of cards lands in empty space.
         click = self._click(0, _ROW_HEIGHT + 1)
+        focused = self._record_focus(grid)
         grid.on_click(click)
         assert grid.highlighted is None
+        assert focused == [{"scroll_visible": False}]
 
     def test_click_on_empty_grid_is_ignored(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
@@ -6567,8 +6510,10 @@ class TestModelGridOnClick:
         grid = ModelGrid([])
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         click = self._click(10, 1)
+        focused = self._record_focus(grid)
         grid.on_click(click)
         assert grid.highlighted is None
+        assert focused == [{"scroll_visible": False}]
 
     def test_click_at_negative_y_is_ignored(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import ModelGrid
@@ -6577,8 +6522,10 @@ class TestModelGridOnClick:
         grid._cards_per_row = 1
         grid._size = mock.Mock(width=80, height=20)  # type: ignore[attr-defined]
         click = self._click(10, -1)
+        focused = self._record_focus(grid)
         grid.on_click(click)
         assert grid.highlighted is None
+        assert focused == [{"scroll_visible": False}]
 
 
 class TestModelGridScrollIntoView:
@@ -7852,7 +7799,7 @@ async def test_warm_line_survives_an_active_background_task() -> None:
         warm = bar._warm_line()
         assert warm is not None
         # Not idle: a task is active, yet the warm line still wins the summary.
-        _dot, summary = bar._status_line([mock.MagicMock()], [], [], 0, warm, idle=False)
+        _dot, summary = bar._status_line([mock.MagicMock()], [], [], 0, warm, None, idle=False)
         assert summary == warm
 
 

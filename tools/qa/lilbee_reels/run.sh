@@ -5,6 +5,7 @@
 # Writes /workspace/reels-out/ and a DONE marker so the driver can tear down.
 set -uo pipefail
 
+# shellcheck source=/dev/null
 source /workspace/qa_env.sh 2>/dev/null || true
 REPO=/workspace/lilbee
 REEL_MODEL="${REEL_MODEL:?set REEL_MODEL}"
@@ -129,6 +130,7 @@ TAPE
 log "recording opencode reel"
 # VHS must run from the tape's dir with RELATIVE Output paths (absolute trips its
 # parser on the pod); the tape itself cd's into the repo for the commands.
+# shellcheck disable=SC2015  # the || arm is the intended vhs-failure handler
 ( cd "$OUT" && VHS_NO_SANDBOX=true vhs opencode.tape > "$OUT/vhs-opencode.log" 2>&1 ) \
   && log "opencode reel recorded" \
   || { log "vhs FAILED"; tail -8 "$OUT/vhs-opencode.log"; echo "REELS_FAILED vhs" > "$OUT/DONE"; exit 4; }

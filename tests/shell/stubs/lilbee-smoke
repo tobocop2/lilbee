@@ -6,15 +6,28 @@
 #   SMOKE_CALLS          file each subcommand is appended to (required)
 #   SMOKE_CRAWL_INDEXED  1 when the crawled page is searchable (default: 1)
 #   SMOKE_FAIL_LEG       leg that prints an error on stdout and exits 3
-#                        (search, ask, crawl, browser or browser-search; default: none)
+#                        (search, ask, cache-ask, crawl, browser or browser-search; default: none).
+#                        cache-ask-error and cache-ask-empty make the ask from the cache
+#                        folders exit 0 with an error line or with no output.
+#   SMOKE_ASK_MODELS     file that gets one line per ask: what its models folder holds (required)
 #   SMOKE_NO_BROWSER      1 when a browser-mode add ignores the setting and
 #                        installs no Chromium (default: 0)
 #   SMOKE_BROWSER_INDEXED  1 when the browser-mode crawl is searchable (default: 1)
+#   SMOKE_PULL           how a model pull behaves: progress (reports bytes), silent
+#                        (reports none) or dies (prints an error and exits 1; default: progress)
+#   SMOKE_PULL_DIR       file that receives the models dir the pull ran with (required for a pull)
+#   SMOKE_PULL_PID       file that receives the pull's pid (required for a pull)
+#   SMOKE_PULL_READY     file the pull creates once its output is written (required for a pull)
 
 set -euo pipefail
 
 if [ "${1:-}" = "--data-dir" ]; then
   shift 2
+fi
+json=0
+if [ "${1:-}" = "--json" ]; then
+  json=1
+  shift
 fi
 sub="${1:-}"
 shift || true
@@ -65,8 +78,53 @@ case "${sub}" in
         ;;
     esac
     ;;
+  model)
+    # The real pull relays only the bytes its child reports, so a percent above
+    # zero stands for a child that started. The stub records the models dir it
+    # was given and its own pid, which the tail below keeps for the whole run.
+    echo "${LILBEE_MODELS_DIR:-}" > "${SMOKE_PULL_DIR:?SMOKE_PULL_DIR is required}"
+    echo "$$" > "${SMOKE_PULL_PID:?SMOKE_PULL_PID is required}"
+    echo "pull-json=${json}" >> "${SMOKE_CALLS}"
+    # Without --json the real CLI prints progress for a person, not events.
+    pull_event() {
+      if [ "${json}" = 1 ]; then
+        printf '{"command": "model pull", "event": "progress", "model": "m", "percent": %s, "detail": "", "cache_hit": false}\n' "$1"
+      else
+        printf 'Downloading m: %s%%\n' "$1"
+      fi
+    }
+    pull_event 0.0
+    case "${SMOKE_PULL:-progress}" in
+      progress) pull_event 12.5 ;;
+      dies) echo '{"command": "model pull", "error": "the download process stopped"}' ;;
+      silent) ;;
+    esac
+    # The sleep stub waits for this file, so the poll reads the finished output.
+    : > "${SMOKE_PULL_READY:?SMOKE_PULL_READY is required}"
+    [ "${SMOKE_PULL:-progress}" != dies ] || exit 1
+    exec tail -f /dev/null
+    ;;
   ask)
-    fail_leg ask
+    # Record what the models folder holds, so a test sees which ask ran from
+    # a folder with the cache folder alone.
+    models_held=""
+    for entry in "${LILBEE_MODELS_DIR:-/nonexistent}"/*; do
+      [ -e "${entry}" ] || continue
+      models_held="${models_held}$(basename "${entry}") "
+    done
+    linked=""
+    if [ -n "$(find "${LILBEE_MODELS_DIR:-/nonexistent}" -type l 2>/dev/null)" ]; then
+      linked="LINK"
+    fi
+    echo "${models_held}${linked}" >> "${SMOKE_ASK_MODELS:?SMOKE_ASK_MODELS is required}"
+    if [ "${models_held}" = "models--Qwen--Qwen3-0.6B-GGUF models--nomic-ai--nomic-embed-text-v1.5-GGUF " ]; then
+      fail_leg cache-ask
+      # A CLI that prints an error or nothing and still exits 0.
+      [ "${SMOKE_FAIL_LEG:-}" != "cache-ask-error" ] || { echo "Error: the chat model was not found"; exit 0; }
+      [ "${SMOKE_FAIL_LEG:-}" != "cache-ask-empty" ] || exit 0
+    else
+      fail_leg ask
+    fi
     echo "The blue quartz resonator is calibrated to 432 megahertz."
     ;;
 esac

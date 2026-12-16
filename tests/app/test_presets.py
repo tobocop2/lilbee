@@ -58,7 +58,7 @@ def _stored():
 
 
 def _store(*entries):
-    settings.set_value(cfg.data_root, "server_presets", json.dumps(list(entries)))
+    settings.update_values(cfg.data_root, {"server_presets": json.dumps(list(entries))})
 
 
 def _entry(name, url=URL, **extra):
@@ -814,7 +814,7 @@ class TestOneBadEntry:
         assert KEY not in str(refused.value)
 
     def test_a_stored_list_nested_past_the_parser_limit_is_refused_as_unparsed(self):
-        settings.set_value(cfg.data_root, "server_presets", "[" * 200_000)
+        settings.update_values(cfg.data_root, {"server_presets": "[" * 200_000})
         before = (cfg.data_root / "config.toml").read_bytes()
         with pytest.raises(ValueError, match="do not parse"):
             presets.add_preset("good", URL, roles=["chat"])
@@ -901,7 +901,7 @@ class TestList:
     def test_a_stored_value_that_does_not_parse_is_refused_and_logged_with_no_key(
         self, raw, caplog
     ):
-        settings.set_value(cfg.data_root, "server_presets", raw)
+        settings.update_values(cfg.data_root, {"server_presets": raw})
         with (
             caplog.at_level(logging.WARNING, logger=presets.__name__),
             pytest.raises(ValueError, match="do not parse") as refused,
@@ -913,7 +913,7 @@ class TestList:
         assert refused.value.__cause__ is None
 
     def test_a_write_refuses_a_stored_value_that_does_not_parse(self):
-        settings.set_value(cfg.data_root, "server_presets", f"not json {KEY}")
+        settings.update_values(cfg.data_root, {"server_presets": f"not json {KEY}"})
         with pytest.raises(ValueError, match="do not parse") as refused:
             presets.add_preset("alpha", URL, roles=["chat"])
         assert KEY not in str(refused.value)
@@ -1023,7 +1023,7 @@ class TestMemoryReserve:
 
     def test_a_stored_row_out_of_range_is_unreadable(self):
         row = {"name": "alpha", "url": URL, "roles": ["chat"], "memory_reserve_gb": 99}
-        settings.set_value(cfg.data_root, "server_presets", json.dumps([row]))
+        settings.update_values(cfg.data_root, {"server_presets": json.dumps([row])})
         assert presets.list_presets()[0].valid is False
 
 

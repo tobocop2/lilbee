@@ -2,12 +2,21 @@
 # tools/qa/artifact_smoke.sh against a stubbed lilbee entrypoint.
 
 setup() {
+  load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   SCRIPT="${REPO_ROOT}/tools/qa/artifact_smoke.sh"
   FIXTURE="${BATS_TEST_TMPDIR}/fx"
   mkdir -p "${FIXTURE}/bin" "${FIXTURE}/models"
   touch "${FIXTURE}/models/Qwen3-0.6B-Q8_0.gguf" \
         "${FIXTURE}/models/nomic-embed-text-v1.5.Q4_K_M.gguf"
+  # The mirror holds download records beside the HuggingFace cache folders.
+  # Each cache folder links its snapshot file to a blob outside the folder.
+  mkdir -p "${FIXTURE}/models/manifests" "${FIXTURE}/models/blobs"
+  touch "${FIXTURE}/models/manifests/record.json" "${FIXTURE}/models/blobs/weights"
+  for cache_dir in models--Qwen--Qwen3-0.6B-GGUF models--nomic-ai--nomic-embed-text-v1.5-GGUF; do
+    mkdir -p "${FIXTURE}/models/${cache_dir}/snapshots/rev"
+    ln -s ../../../blobs/weights "${FIXTURE}/models/${cache_dir}/snapshots/rev/weights.gguf"
+  done
   cp "${BATS_TEST_DIRNAME}/stubs/lilbee-smoke" "${FIXTURE}/bin/lilbee"
   cp "${BATS_TEST_DIRNAME}/stubs/curl-smoke" "${FIXTURE}/bin/curl"
   cp "${BATS_TEST_DIRNAME}/stubs/sleep" "${FIXTURE}/bin/sleep"
@@ -16,6 +25,8 @@ setup() {
   CALLS="${FIXTURE}/calls"
   CURL_CALLS="${FIXTURE}/curl-calls"
   SLEEPS="${FIXTURE}/sleeps"
+  ASK_MODELS="${FIXTURE}/ask-models"
+  : > "${ASK_MODELS}"
   : > "${CALLS}"
   : > "${CURL_CALLS}"
   : > "${SLEEPS}"
@@ -23,11 +34,14 @@ setup() {
 
 smoke() {
   LILBEE_EXE="${FIXTURE}/bin/lilbee" MODELS_DIR="${FIXTURE}/models" \
-  SMOKE_CALLS="${CALLS}" SMOKE_CRAWL_INDEXED="${SMOKE_CRAWL_INDEXED:-1}" \
+  SMOKE_CALLS="${CALLS}" SMOKE_ASK_MODELS="${ASK_MODELS}" SMOKE_CRAWL_INDEXED="${SMOKE_CRAWL_INDEXED:-1}" \
   SMOKE_FAIL_LEG="${SMOKE_FAIL_LEG:-}" SMOKE_BROWSER_INDEXED="${SMOKE_BROWSER_INDEXED:-1}" \
   SMOKE_NO_BROWSER="${SMOKE_NO_BROWSER:-0}" SMOKE_BROWSER_URL_ONLY="${SMOKE_BROWSER_URL_ONLY:-0}" \
   SMOKE_CURL_CALLS="${CURL_CALLS}" SMOKE_RESOLVE_FAILS="${SMOKE_RESOLVE_FAILS:-0}" \
   SMOKE_CURL_EXIT="${SMOKE_CURL_EXIT:-}" SLEEP_LOG="${SLEEPS}" \
+  SMOKE_PULL="${SMOKE_PULL:-progress}" SMOKE_PULL_DIR="${FIXTURE}/pull-dir" \
+  SMOKE_PULL_PID="${FIXTURE}/pull-pid" SMOKE_PULL_READY="${FIXTURE}/pull-ready" \
+  SMOKE_HUB_RESOLVE_FAILS="${SMOKE_HUB_RESOLVE_FAILS:-0}" DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-5}" \
   SKIP_CRAWL="${SKIP_CRAWL:-0}" PATH="${FIXTURE}/bin:${PATH}" \
   bash "${SCRIPT}"
 }
@@ -93,6 +107,61 @@ printed_as_output() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"could not reach the engine"* ]]
   [[ "$output" == *"FAIL: ask exited 3"* ]]
+}
+
+@test "a second ask runs from a folder that holds only the two cache folders" {
+  run smoke
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${ASK_MODELS}")" -eq 2 ]
+  [[ "$(sed -n 1p "${ASK_MODELS}")" == *"manifests "* ]]
+  [ "$(sed -n 2p "${ASK_MODELS}")" = "models--Qwen--Qwen3-0.6B-GGUF models--nomic-ai--nomic-embed-text-v1.5-GGUF " ]
+}
+
+@test "a failing ask from the cache folder prints the error, then fails" {
+  SMOKE_FAIL_LEG=cache-ask run smoke
+  [ "$status" -eq 1 ]
+  [ "$(wc -l < "${ASK_MODELS}")" -eq 2 ]
+  [[ "$output" == *"could not reach the engine"* ]]
+  [[ "$output" == *"FAIL: ask from the cache folder exited 3"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "an ask from the cache folders that prints an error and exits 0 fails the gate" {
+  SMOKE_FAIL_LEG=cache-ask-error run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: ask from the cache folder surfaced an error"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "an ask from the cache folders that prints nothing fails the gate" {
+  SMOKE_FAIL_LEG=cache-ask-empty run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: ask from the cache folder returned an empty answer"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+}
+
+@test "the cache folders are copied with no link left in them" {
+  run smoke
+  [ "$status" -eq 0 ]
+  # Control: the mirror the first ask sees holds links, and the stub reports them.
+  [[ "$(sed -n 1p "${ASK_MODELS}")" == *LINK ]]
+  [ "$(sed -n 2p "${ASK_MODELS}")" = "models--Qwen--Qwen3-0.6B-GGUF models--nomic-ai--nomic-embed-text-v1.5-GGUF " ]
+}
+
+@test "a models folder without the chat cache folder fails before the cache ask" {
+  rm -r "${FIXTURE}/models/models--Qwen--Qwen3-0.6B-GGUF"
+  run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"models--Qwen--Qwen3-0.6B-GGUF not found under"* ]]
+  [ "$(wc -l < "${ASK_MODELS}")" -eq 1 ]
+}
+
+@test "a models folder without the embedding cache folder fails before the cache ask" {
+  rm -r "${FIXTURE}/models/models--nomic-ai--nomic-embed-text-v1.5-GGUF"
+  run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"models--nomic-ai--nomic-embed-text-v1.5-GGUF not found under"* ]]
+  [ "$(wc -l < "${ASK_MODELS}")" -eq 1 ]
 }
 
 @test "a failing crawl search leg prints the error the CLI printed, then fails" {
@@ -202,6 +271,16 @@ slept() {
   awk '{ total += $1 } END { print total + 0 }' "${SLEEPS}"
 }
 
+# The sleeps of the name probes: the one second sleeps belong to the download poll.
+probe_sleeps() {
+  grep -vx 1 "${SLEEPS}" || true
+}
+
+# Number of probes that went to a host.
+probes_of() {  # host
+  grep -cF -- "$1" "${CURL_CALLS}" || true
+}
+
 @test "a host name that never resolves skips both crawl legs with a warning" {
   SMOKE_RESOLVE_FAILS=always run smoke
   [ "$status" -eq 0 ]
@@ -239,21 +318,24 @@ slept() {
 @test "the name probe waits longer after each failed attempt" {
   SMOKE_RESOLVE_FAILS=always run smoke
   [ "$status" -eq 0 ]
-  [ "$(wc -l < "${SLEEPS}")" -ge 2 ]
+  [ "$(probe_sleeps | wc -l)" -ge 2 ]
   [ "$(slept)" -gt 0 ]
   prev=0
   while read -r secs; do
     [ "${secs}" -gt "${prev}" ]
     prev="${secs}"
-  done < "${SLEEPS}"
+  done < <(probe_sleeps)
 }
 
 @test "a curl exit other than could-not-resolve counts as a name that resolved" {
   for code in 7 28; do
     : > "${CALLS}"; : > "${CURL_CALLS}"
+    [ ! -e "${FIXTURE}/pull-ready" ] || mv "${FIXTURE}/pull-ready" "${FIXTURE}/pull-ready.${code}"
     SMOKE_CURL_EXIT="${code}" run smoke
     [ "$status" -eq 0 ]
-    [ "$(wc -l < "${CURL_CALLS}")" -eq 1 ]
+    [ "$(probes_of example.com)" -eq 1 ]
+    [ "$(probes_of huggingface.co)" -eq 1 ]
+    [[ "$(cat "${CALLS}")" == *"model pull"* ]]
     [[ "$(cat "${CALLS}")" == *"add https://example.com [render=browser]"* ]]
     [[ "$output" != *"::warning::"* ]]
   done
@@ -262,7 +344,7 @@ slept() {
 @test "a host name that resolves on a retry runs both crawl legs" {
   SMOKE_RESOLVE_FAILS=2 run smoke
   [ "$status" -eq 0 ]
-  [ "$(wc -l < "${CURL_CALLS}")" -eq 3 ]
+  [ "$(probes_of example.com)" -eq 3 ]
   [[ "$(cat "${CALLS}")" == *"add https://example.com [render=]"* ]]
   [[ "$(cat "${CALLS}")" == *"add https://example.com [render=browser]"* ]]
   [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, browser crawl"* ]]
@@ -272,8 +354,9 @@ slept() {
 @test "a host name that resolves on the first try is probed once" {
   run smoke
   [ "$status" -eq 0 ]
-  [ "$(wc -l < "${CURL_CALLS}")" -eq 1 ]
-  [ -z "$(cat "${SLEEPS}")" ]
+  [ "$(probes_of example.com)" -eq 1 ]
+  [ "$(probes_of huggingface.co)" -eq 1 ]
+  [ -z "$(probe_sleeps)" ]
 }
 
 @test "a crawl that fails after the name resolved still fails the gate" {
@@ -290,10 +373,120 @@ slept() {
   [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
 }
 
-@test "SKIP_CRAWL runs no name probe" {
+@test "SKIP_CRAWL probes no crawl host" {
   SKIP_CRAWL=1 SMOKE_RESOLVE_FAILS=always run smoke
   [ "$status" -eq 0 ]
-  [ ! -s "${CURL_CALLS}" ]
+  [ "$(probes_of example.com)" -eq 0 ]
+  [ "$(probes_of huggingface.co)" -eq 1 ]
   [[ "$output" == *"ask (extras and crawl skipped)"* ]]
   [[ "$output" != *"::warning::"* ]]
+}
+
+@test "the gate pulls one model into an empty models dir and stops the pull" {
+  run smoke
+  [ "$status" -eq 0 ]
+  [[ "$(cat "${CALLS}")" == *"model pull nomic-ai/nomic-embed-text-v1.5-GGUF"* ]]
+  [ "$(grep -c '^model pull' "${CALLS}")" -eq 1 ]
+  [[ "$(cat "${FIXTURE}/pull-dir")" == *"/download/models" ]]
+  [[ "$(cat "${FIXTURE}/pull-dir")" != "${FIXTURE}/models" ]]
+  [[ "$output" == *"ask, browser crawl, model download"* ]]
+  ! kill -0 "$(cat "${FIXTURE}/pull-pid")" 2> /dev/null
+}
+
+@test "a pull whose child reports no bytes fails the gate" {
+  SMOKE_PULL=silent run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: the model download child reported no progress"* ]]
+  [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+  ! kill -0 "$(cat "${FIXTURE}/pull-pid")" 2> /dev/null
+}
+
+@test "a pull that dies before any bytes fails the gate and prints its error" {
+  SMOKE_PULL=dies run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the download process stopped"* ]]
+  [[ "$output" == *"FAIL: the model download child reported no progress"* ]]
+}
+
+@test "a model hub name that never resolves skips the download leg with a warning" {
+  SMOKE_HUB_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::"*"download leg: huggingface.co did not resolve"* ]]
+  [[ "$(cat "${CALLS}")" != *"model pull"* ]]
+  [[ "$output" == *"browser crawl, download skipped: huggingface.co did not resolve"* ]]
+}
+
+@test "a model hub name that resolves on a retry runs the download leg" {
+  SMOKE_HUB_RESOLVE_FAILS=2 run smoke
+  [ "$status" -eq 0 ]
+  [ "$(probes_of huggingface.co)" -eq 3 ]
+  [[ "$(cat "${CALLS}")" == *"model pull"* ]]
+}
+
+@test "a crawl host name that never resolves still runs the download leg" {
+  SMOKE_RESOLVE_FAILS=always run smoke
+  [ "$status" -eq 0 ]
+  [[ "$(cat "${CALLS}")" == *"model pull"* ]]
+  [[ "$output" == *"crawl skipped: example.com did not resolve, model download"* ]]
+}
+
+@test "SKIP_CRAWL still runs the download leg" {
+  SKIP_CRAWL=1 run smoke
+  [ "$status" -eq 0 ]
+  [[ "$(cat "${CALLS}")" == *"model pull"* ]]
+}
+
+@test "the pull asks for JSON events" {
+  run smoke
+  [ "$status" -eq 0 ]
+  grep -qx 'pull-json=1' "${CALLS}"
+}
+
+@test "a pull that dies stops the poll at once instead of waiting out the timeout" {
+  SMOKE_PULL=dies DOWNLOAD_TIMEOUT=30 run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: the model download child reported no progress"* ]]
+  [ "$(grep -cx 1 "${SLEEPS}")" -le 3 ]
+}
+
+@test "the work folder is gone after a pass" {
+  mkdir -p "${FIXTURE}/tmp"
+  TMPDIR="${FIXTURE}/tmp" run smoke
+  [ "$status" -eq 0 ]
+  [ -z "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
+@test "a delete that fails keeps the exit code of a pass" {
+  mkdir -p "${FIXTURE}/tmp"
+  printf '#!/bin/sh\nexit 1\n' > "${FIXTURE}/bin/rm"
+  chmod +x "${FIXTURE}/bin/rm"
+  TMPDIR="${FIXTURE}/tmp" run smoke
+  [ "$status" -eq 0 ]
+  [ -n "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
+@test "a delete that fails keeps the exit code of a failed leg" {
+  mkdir -p "${FIXTURE}/tmp"
+  printf '#!/bin/sh\nexit 1\n' > "${FIXTURE}/bin/rm"
+  chmod +x "${FIXTURE}/bin/rm"
+  TMPDIR="${FIXTURE}/tmp" SMOKE_FAIL_LEG=ask run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: ask exited 3"* ]]
+  [ -n "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
+@test "a recursive delete that fails keeps the exit code of a pass and leaves the folder" {
+  mkdir -p "${FIXTURE}/tmp"
+  stub_failing_rm "${FIXTURE}/failrm"
+  PATH="${FIXTURE}/failrm:${PATH}" TMPDIR="${FIXTURE}/tmp" run smoke
+  [ "$status" -eq 0 ]
+  [ -n "$(ls -A "${FIXTURE}/tmp")" ]
+}
+
+@test "the work folder is gone after a failed leg" {
+  mkdir -p "${FIXTURE}/tmp"
+  TMPDIR="${FIXTURE}/tmp" SMOKE_FAIL_LEG=ask run smoke
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAIL: ask exited 3"* ]]
+  [ -z "$(ls -A "${FIXTURE}/tmp")" ]
 }

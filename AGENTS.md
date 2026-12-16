@@ -166,7 +166,7 @@ The package layers go bottom-up. A module may import from its own layer and any 
 
 | Layer | Packages | What lives here |
 |---|---|---|
-| 0 (foundation) | `core/` | Config singleton, settings I/O, security helpers, results. No upward imports. |
+| 0 (foundation) | `core/` | Config singleton, settings I/O, security helpers. No upward imports. |
 | 1 | `catalog/` | Featured catalog, HF ref helpers, downloads, **shared domain types** (`ModelTask`, `ModelSource`). |
 | 2 | `modelhub/`, `providers/`, `runtime/`, `data/` | Model registry, lifecycle, providers, ingest pipeline. May import catalog + core. |
 | 3 | `retrieval/`, `wiki/`, `crawler/` | Search, RAG, wiki generation, web crawl. May import any lower layer. |
@@ -571,11 +571,17 @@ closure. These rules exist because each one shipped a broken artifact once.
   default branch.** GitHub resolves the workflow by its default-branch path. Reach a
   renamed workflow through a caller that still exists there.
 - **Every release channel has a real-inference gate.** `tools/qa/artifact_smoke.sh`
-  runs `self-check` (real chat + embedding), ingest, search, a RAG ask, and an
-  http crawl, sourcing models from the `ci-models` mirror (no HuggingFace).
+  runs `self-check` (real chat + embedding), ingest, search, a RAG ask, an ask
+  that finds the chat model by scanning the HuggingFace cache folders alone, an
+  http crawl, and a model download from the built executable, sourcing models
+  from the `ci-models` mirror. The download leg waits for the first progress
+  event, so the download child process is proven to start; it is the only leg
+  that contacts HuggingFace. It stops the pull if it still runs; on a fast link
+  the whole model has arrived by then.
   If the runner cannot resolve the crawl host after a retried probe, the smoke skips
-  both crawl legs with a `::warning::`; a crawl that fails once the name resolves
-  still fails the gate.
+  both crawl legs with a `::warning::`. If it cannot resolve the HuggingFace host
+  after a retried probe, the smoke skips the download leg with a `::warning::`.
+  A leg that fails once its name resolves still fails the gate.
   Executable cells, the `smoke-wheels` PyPI-channel job, and `verify-release.yml`
   (against the downloadable assets) all run it. `--version`/`--help` passing is
   the "test passes but covers nothing" smell applied to a binary — it does not
@@ -702,14 +708,20 @@ markers in `drafts/` that the user resolves via `wiki drafts accept/reject`.
 re-ingest never churns concept slugs; the cap is
 `cfg.wiki_ingest_update_cap` (default 20 touched wiki pages).
 
-**Retrieval inside wiki generation**. There is none: nothing in the wiki
-path calls search. Extracted entities are assigned to the source that
-mentions them most (their `chunk_refs`), and the batched call for that
-source receives the source's own chunks from
-`store.get_chunks_by_source`. Synthesis pages take the chunks of every
-source in the cluster. Either way `wiki/page.py:truncate_chunks_to_budget`
-drops trailing chunks so the prompt plus its output cap fits the context
-window. No hybrid search, reranker, or diversity cap is involved.
+**Retrieval inside wiki generation**. Nothing in the wiki path calls
+search. Extracted entities are assigned to the source that mentions them
+most (their `chunk_refs`), and the batched call for that source receives
+the source's own chunks from `store.get_chunks_by_source`. When those
+chunks fit the context window the call carries all of them. When they do
+not, `wiki/section_select.py` ranks the loaded chunks for each section
+(its `chunk_refs`, their neighbours, then the nearest chunks by cosine of
+the label vector to the chunk vectors), groups sections whose chunks fit
+one prompt, and each group goes through the same batch call with only its
+chunks; the concept call keeps the leading chunks that fit. Synthesis
+pages take the chunks of every source in the cluster, and
+`wiki/page.py:truncate_chunks_to_budget` drops trailing chunks so the
+prompt plus its output cap fits the context window. No hybrid search,
+reranker, diversity cap or new index is involved.
 
 **`[[wiki links]]`**. After each build, `wiki/links.py:rewrite_wiki_links`
 rewrites plain-text slug surface forms to Obsidian `[[slug]]` links

@@ -19,7 +19,6 @@ from litestar.response import Response, Stream
 
 from lilbee.app.services import ServicesStoppingError, server_is_stopping
 from lilbee.core.health_warnings import warnings_payload
-from lilbee.core.results import DocumentResult
 from lilbee.data.store import EmbeddingEngineChangedError, EmbeddingModelMismatchError
 from lilbee.providers.base import SERVER_STOPPING_MESSAGE, ProviderError, ProviderErrorKind
 from lilbee.retrieval.query import ChatMessage as ChatMessageDict
@@ -44,6 +43,7 @@ from lilbee.server.models import (
     decode_chunk_type,
 )
 from lilbee.server.provider_status import CLIENT_FAULT_STATUSES, retry_after_headers
+from lilbee.server.results import DocumentResult
 from lilbee.server.route_names import name_routes, name_warnings
 
 _BAD_REQUEST_STATUS = 400

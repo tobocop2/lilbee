@@ -56,8 +56,9 @@ from lilbee.server.chat_dispatch.dispatch import (
     count_request_tokens,
     dispatch_chat_stream,
     preflight_chat_request,
-    resolve_served_model,
+    resolve_counted_model,
 )
+from lilbee.server.chat_dispatch.image_ingest import schedule_image_ingest
 from lilbee.server.chat_dispatch.reasoning_cap import (
     budget_capped_chars,
     cap_aware_chat,
@@ -100,6 +101,7 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
         # Wire-valid but untranslatable (an image that is not base64, bare tool choice).
         return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
 
+    sent_req = req
     preflight = await _preflight_and_admit(req)
     if isinstance(preflight, Response):
         return preflight
@@ -116,6 +118,7 @@ async def messages_endpoint(request: Request, data: MessagesRequest) -> Response
         )
 
     guard = ChatSlotGuard()
+    schedule_image_ingest(sent_req)
     if req.stream:
         # The after-send hook frees the slot when a disconnect lands before the
         # generator's first iteration (its finally never runs in that case).
@@ -143,7 +146,8 @@ async def count_tokens_endpoint(request: Request, data: CountTokensRequest) -> R
     so the only thing a request has to be is translatable: the tool-capability
     check ``/v1/messages`` runs is not applied. The count does not take a chat
     slot, so it never answers 429; a count that finds the model cold loads it,
-    as a chat call would.
+    as a chat call would. A count that names another local chat model is a 400:
+    unlike a chat call, it never switches the served model.
     """
     mode = resolve_reasoning_mode(data.thinking, default=cfg.messages_reasoning)
     try:
@@ -153,7 +157,7 @@ async def count_tokens_endpoint(request: Request, data: CountTokensRequest) -> R
         return _error_response(400, CompletionsErrorCode.INVALID_REQUEST, str(exc))
 
     try:
-        canonical_model = await asyncio.to_thread(resolve_served_model, req)
+        canonical_model = await asyncio.to_thread(resolve_counted_model, req)
         req = await asyncio.to_thread(admit_images, req, canonical_model)
         count = await asyncio.to_thread(count_request_tokens, req, canonical_model=canonical_model)
     except Exception as exc:

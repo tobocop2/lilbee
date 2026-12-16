@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from lilbee.core.config import Config, cfg
-from lilbee.data.store import SearchChunk
+from lilbee.data.store import SearchChunk, SourceType
 from lilbee.wiki.batch import match_label
 from lilbee.wiki.entity_extractor import (
     ChunkRef,
@@ -111,7 +111,9 @@ def _store_without_ids() -> MagicMock:
 
 def _mock_store_for_source(source: str, chunks: list[SearchChunk]) -> MagicMock:
     store = MagicMock()
-    store.get_chunks_by_source.side_effect = lambda name: chunks if name == source else []
+    store.get_chunks_by_source.side_effect = lambda name, source_type: (
+        chunks if name == source and source_type == SourceType.DOCUMENT else []
+    )
     store.get_sources.return_value = [{"filename": source, "chunk_count": len(chunks)}]
     return store
 
@@ -407,7 +409,7 @@ class TestGenerateSourceBatchEdgeCases:
 
     def test_empty_response_marks_every_entity_pending(self, stub_embedder, caplog):
         chunks = [_chunk("s.txt", 0, "body")]
-        # strip_reasoning + .strip() produces an empty string.
+        # A whitespace-only reply strips to an empty string.
         provider = _mock_batch_provider("   \n  \n")
         caplog.set_level("WARNING", logger="lilbee.wiki.synthesis")
         pages = generate_source_batch(
@@ -686,6 +688,25 @@ class TestBuildStatsForABatch:
             f"{cfg.wiki_dir}/{WikiSubdir.ENTITIES}/ford-motor.md": 1,
         }
         assert stats.citation_verify_rate == 1.0
+
+    def test_a_document_under_the_wiki_folder_name_counts_as_a_rendered_citation(
+        self, stub_embedder
+    ):
+        source = f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/s.md"
+        stats = BuildStats()
+        pages = generate_source_batch(
+            source=source,
+            entities=[_entity("henry-ford", "Henry Ford", [source])],
+            chunks=[_chunk(source, 0, _EXCERPT)],
+            provider=_mock_batch_provider(_section("Henry Ford") + _valid_citation_block(source)),
+            store=MagicMock(),
+            config=cfg,
+            extract_concepts=False,
+            written_concept_slugs={},
+            stats=stats,
+        )
+        assert len(pages) == 1
+        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 0)
 
     def test_each_section_claims_only_the_citations_it_references(self, stub_embedder):
         """The response's trailing citation block lands in the last section's body.
@@ -1353,7 +1374,9 @@ def _run_build_losing_source_t(monkeypatch, extracted: list[ExtractedEntity]):
     services = MagicMock()
     services.provider.chat.side_effect = chat
     services.provider.get_capabilities.return_value = []
-    services.store.get_chunks_by_source.side_effect = lambda name: chunks.get(name, [])
+    services.store.get_chunks_by_source.side_effect = lambda name, source_type: (
+        chunks.get(name, []) if source_type == SourceType.DOCUMENT else []
+    )
     services.store.get_sources.return_value = [
         {"filename": name, "chunk_count": 1} for name in chunks
     ]

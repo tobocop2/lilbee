@@ -68,7 +68,8 @@ from lilbee.providers.availability import provider_sdk_available as _real_provid
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.binary import EngineTool, resolve_engine_tool
 from lilbee.providers.fleet.engine_install import engine_install_hint
-from lilbee.providers.fleet.first_use import installed_tool
+from lilbee.providers.fleet.engine_store import EngineStore, engines_root
+from lilbee.providers.fleet.engines import LLAMA
 from lilbee.runtime.lock import _no_sync_running
 
 # The literal name, not read from the code under test: a wrong name must fail the tests.
@@ -270,7 +271,11 @@ def _record_factory_stays_in_the_test():
     factory = logging.getLogRecordFactory()
     hooks = (sys.excepthook, threading.excepthook, sys.unraisablehook)
     installed = log_redaction._printers.installed
+    handle_error = logging.Handler.handleError
+    format_warning = warnings.formatwarning
     yield
+    logging.Handler.handleError = handle_error
+    warnings.formatwarning = format_warning
     logging.setLogRecordFactory(factory)
     sys.excepthook, threading.excepthook, sys.unraisablehook = hooks
     log_redaction._printers.installed = installed
@@ -390,24 +395,25 @@ def _download_without_a_child_process(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _restore_interactive_intent():
-    """Snapshot the interactive flag, the upgrade reporter and the config follower per test.
+    """Snapshot the interactive flag and the upgrade reporter; give each test no config follower.
 
     mark_interactive_session flips process state; a leak arms the TUI's
     straggler exit inside a test worker, which then exits the worker. The CLI
     callback installs its stderr reporter, which must not reach a later test.
-    A follower holds the reading of one test's config.toml, so each test builds its own.
+    A follower holds the reading of one test's config.toml, and a wider-scoped fixture
+    that builds an app leaves a long-running one behind, so each test builds its own.
     """
     from lilbee.app import services as services_mod
 
     before = services_mod._state.interactive
     reporter = services_mod._state.on_upgrade
-    follower = services_mod._state.follower
+    services_mod._state.follower = None
     watchers = list(services_mod._state.pool_watchers)
     built_watchers = list(services_mod._state.built_watchers)
     yield
     services_mod._state.interactive = before
     services_mod._state.on_upgrade = reporter
-    services_mod._state.follower = follower
+    services_mod._state.follower = None
     services_mod._state.pool_watchers[:] = watchers
     services_mod._state.built_watchers[:] = built_watchers
 
@@ -604,14 +610,41 @@ def _fresh_session_host(request, monkeypatch):
     session_host.cache_clear()
 
 
+@pytest.fixture
+def gpu_footprint(tmp_path, monkeypatch):
+    """The GPU bytes the production launch check reads from an engine load report."""
+    from lilbee.providers.fleet import readback
+    from lilbee.providers.roles import WorkerRole
+
+    def footprint(text: str) -> int:
+        seen: list[int] = []
+
+        def record(role, model, estimated_bytes, actual_bytes, *, tolerance):
+            seen.append(actual_bytes)
+
+        readback.engine_log_path(tmp_path, "footprint").write_text(text, encoding="utf-8")
+        with monkeypatch.context() as scoped:
+            scoped.setattr(readback, "report_divergence", record)
+            readback.check_launch(tmp_path, "footprint", WorkerRole.CHAT, "model", 1)
+        return seen[-1]
+
+    return footprint
+
+
+def reset_ingest_pool_size() -> None:
+    """Forget the fleet-sized pool count and the warned override values."""
+    from lilbee.data import offload
+
+    offload._fleet_sized_workers.cache_clear()
+    offload._warn_ignored_override.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def _fresh_ingest_pool_size():
     """Size the ingest pool afresh per test; a cached count would fix it for later tests."""
-    from lilbee.data.offload import reset_max_workers
-
-    reset_max_workers()
+    reset_ingest_pool_size()
     yield
-    reset_max_workers()
+    reset_ingest_pool_size()
 
 
 @pytest.fixture(autouse=True)
@@ -727,29 +760,39 @@ def _sealed_engine_resolution(request, monkeypatch, _engine_free_path, _engine_f
     monkeypatch.setattr(shutil, "which", _engineless_which)
 
 
+def _no_gguf_parser_reason() -> str:
+    """The skip reason when no gguf-parser is at hand: the pinned pack, and what is installed."""
+    pin = LLAMA.pack_pin()
+    installed = ", ".join(
+        f"{build.engine} {build.version}-{build.backend}"
+        for build in EngineStore(engines_root(REAL_MODELS_DIR)).installed()
+    )
+    return (
+        "gguf-parser is not on PATH and the engines folder "
+        f"{engines_root(REAL_MODELS_DIR)} holds no gguf-parser for the pinned pack "
+        f"{LLAMA.name.value} {pin['version']}-{pin['backend']}"
+        + (f" (installed: {installed})" if installed else "")
+        + f". {engine_install_hint()}"
+    )
+
+
 @pytest.fixture
 def real_gguf_parser(monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the test at the developer's own engine store and return its gguf-parser.
 
-    The product lookup runs first, with no install: the bundled wheel, then PATH.
-    If it raises, the fixture reads the installed engine pack itself, in the real
-    engine store. Nothing is installed: a host with no gguf-parser skips, unless
-    LILBEE_REQUIRE_GGUF_PARSER is set, which turns the skip into a failure.
+    The product lookup runs with no install: the bundled wheel, the installed pack
+    in the real engine store, then PATH. Nothing is installed: a host with no
+    gguf-parser skips with the pinned pack named, unless LILBEE_REQUIRE_GGUF_PARSER
+    is set, which turns the skip into a failure naming it too.
     """
     monkeypatch.setattr(cfg, "models_dir", REAL_MODELS_DIR)
     try:
         return resolve_engine_tool(EngineTool.GGUF_PARSER, install=False)
     except ProviderError:
-        packed = installed_tool(EngineTool.GGUF_PARSER.value)
-    if packed is None:
-        message = (
-            "gguf-parser is not on PATH and the engine pack is not installed under "
-            f"{REAL_MODELS_DIR.parent}. {engine_install_hint()}"
-        )
+        message = _no_gguf_parser_reason()
         if os.environ.get("LILBEE_REQUIRE_GGUF_PARSER"):
             pytest.fail(message, pytrace=False)
         pytest.skip(message)
-    return packed
 
 
 @pytest.fixture(autouse=True)
@@ -766,6 +809,28 @@ def _sealed_gguf_header_probe(monkeypatch):
     from lilbee.catalog.header_probe import GgufHeader
 
     monkeypatch.setattr(compat, "probe_header", lambda _url: GgufHeader())
+
+
+@pytest.fixture(autouse=True)
+def _sealed_local_server_discovery(request, monkeypatch) -> None:
+    """Refuse every local-server listing GET, so no test lists the models of the host's servers.
+
+    Tests of discovery patch ``discovery._http_get`` again, which wins. ``real_discovery_http``
+    opts out for a test that drives the GET seam itself.
+    """
+    import httpx
+
+    from lilbee.modelhub.model_manager import discovery
+
+    if request.node.get_closest_marker("real_discovery_http"):
+        return
+
+    def _refused(
+        url: str, *, timeout: float, headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        raise httpx.ConnectError("sealed in tests", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(discovery, "_http_get", _refused)
 
 
 @pytest.fixture(autouse=True)
@@ -983,11 +1048,11 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
 
 
 @pytest.fixture(autouse=True)
-def _forget_shown_load_warnings():
+def _forget_shown_load_warnings(monkeypatch):
     """Start each test with no load warning marked as already logged by this process."""
-    from lilbee.core.config.load_warnings import forget_shown
-
-    forget_shown()
+    # The package attribute of the same name is the tuple of load warnings, not the module.
+    load_warnings = importlib.import_module("lilbee.core.config.load_warnings")
+    monkeypatch.setattr(load_warnings, "_shown", set())
 
 
 @pytest.fixture(scope="session")
@@ -1349,6 +1414,8 @@ def _default_provider_mock():
     provider.served_chat_slots.return_value = None
     provider.served_chat_ctx_steps.return_value = ()
     provider.chat_prefill_progress.return_value = None
+    # A chat model write adds this answer to its warnings (a list of str); default to no notice.
+    provider.chat_write_refusal.return_value = None
     # The chunker bounds its budget to the embed cap; None keeps the configured budget.
     provider.embed_token_cap.return_value = None
     # Four characters to a token, as the chunker assumed before it counted tokens; the
@@ -1865,8 +1932,8 @@ PICKS_RERANK: tuple[CatalogModel, ...] = tuple(m for m in SAMPLE_PICKS if m.task
 
 
 @pytest.fixture(autouse=True)
-def _seed_model_picks(request):
-    """Seed deterministic picks so no unit test fetches HuggingFace trending.
+def _seed_model_picks(request, monkeypatch):
+    """Resolve deterministic picks so no unit test fetches HuggingFace trending.
 
     Opt out with ``@pytest.mark.live_picks`` when a test drives the real
     resolution path itself.
@@ -1876,7 +1943,8 @@ def _seed_model_picks(request):
     if request.node.get_closest_marker("live_picks"):
         yield
         return
-    picks_mod.seed_picks(SAMPLE_PICKS)
+    monkeypatch.setattr(picks_mod, "_resolve_picks", lambda **_: SAMPLE_PICKS)
+    picks_mod.reset_picks()
     yield
     picks_mod.reset_picks()
 

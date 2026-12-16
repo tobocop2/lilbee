@@ -1,7 +1,8 @@
-"""Runs end-to-end scenarios on an installed lilbee: the CLI by subprocess, the TUI over tmux."""
+"""Runs end-to-end scenarios on an installed lilbee: the CLI by subprocess, the TUI by terminal."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,15 +14,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import httpx
-import libtmux
 import tomli_w
 
 from lilbee.runtime.progress.types import SseErrorCode
@@ -43,29 +43,32 @@ from tests.e2e.scenarios import (
     StepKind,
     Watch,
 )
+from tests.e2e.scripted_chat import LOG_NAME, ScriptedChat
+from tests.e2e.terminal import (
+    NO_COLOR,
+    POLL_PAUSE,
+    TUI_TERM,
+    StepFailure,
+    open_terminal,
+    runs_windows_cells,
+    terminal_kind,
+)
 
 HEAD_ENV = "LILBEE_E2E_HEAD"
-SOCKET_NAME_CHARS = 24
 INSTALL_TIMEOUT = 1800.0
 PULL_TIMEOUT = 3600.0
 CELL_FILE = "cell.json"
+SERVE_LOG = "serve.log"
 LOOPBACK = "127.0.0.1"
 SERVER_STOP_TIMEOUT = 30.0
 TOKEN_FILE = Path("data") / "server.json"
-# Host kinds whose cells need a terminal that tmux cannot give.
-NO_TMUX_HOSTS = frozenset({"windows-nvidia"})
+EXECUTABLE_SUFFIX = ".exe" if os.name == "nt" else ""
 # How `sys.platform` and `platform.machine()` name the operating systems and chips of a host kind.
 PLATFORM_OS = {"darwin": "macos", "linux": "linux", "win32": "windows"}
 MACHINE_ARCH = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}
-KEY_PAUSE = 0.2
 WATCH_PAUSE = 0.1
 WATCH_TIMEOUT = 30.0
-POLL_PAUSE = 0.25
-SETTLE_PAUSE = 0.5
-LITERAL_PREFIX = "literal:"
 DATA_ENV = "LILBEE_DATA"
-TUI_TERM = "xterm-256color"
-NO_COLOR = "NO_COLOR"
 TUI_ENV_KEYS = (
     "PATH",
     "HOME",
@@ -78,8 +81,22 @@ TUI_ENV_KEYS = (
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
     "HF_HOME",
+    # A Windows process needs these to start and to find its folders.
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "TEMP",
+    "TMP",
+    "USERNAME",
 )
-SESSION = "e2e"
 RAW_REPR = re.compile(r"<[\w.]+ object at ")
 GUARDS = {
     "the word None": re.compile(r"\bNone\b"),
@@ -95,16 +112,12 @@ class Target(StrEnum):
     FROZEN = "frozen"
 
 
-class StepFailure(AssertionError):
-    """A step whose result broke an expectation; the message names the evidence folder."""
-
-
 class CellSkipped(Exception):
     """A cell that the host cannot run; the message is the notice of the product."""
 
 
 class NotSupportedYet(StepFailure):
-    """A scenario for a host that the driver has no terminal backend for yet."""
+    """A scenario for a host kind that this machine cannot run."""
 
 
 @dataclass(frozen=True)
@@ -117,7 +130,7 @@ class Install:
     @classmethod
     def source(cls) -> Install:
         """The entry point of the virtual environment that runs this process."""
-        return cls(Target.SOURCE, Path(sys.executable).parent / "lilbee")
+        return cls(Target.SOURCE, Path(sys.executable).parent / f"lilbee{EXECUTABLE_SUFFIX}")
 
     @classmethod
     def frozen(cls, executable: Path) -> Install:
@@ -152,12 +165,20 @@ class Cli:
         json_output: bool = False,
         timeout: float = CLI_TIMEOUT,
         stdin: str = "",
+        stdin_until: str = "",
         watch: Watch | None = None,
     ) -> CliResult:
-        """Run one command; parse stdout as JSON when `json_output` is set."""
+        """Run one command; parse stdout as JSON when `json_output` is set.
+
+        A non-empty `stdin_until` keeps stdin open after the text is written, until stdout
+        shows that text, as an editor does with an agent: a closed stdin ends some commands
+        before they answer.
+        """
         command = [str(self._install.executable), *argv]
         watched = ""
-        if watch is None:
+        if stdin_until:
+            rc, stdout, stderr = self._run_held(command, timeout, stdin, stdin_until)
+        elif watch is None:
             done = subprocess.run(
                 command,
                 env=self._env,
@@ -179,6 +200,56 @@ class Cli:
             except json.JSONDecodeError:
                 parsed = None
         return CliResult(rc, stdout, stderr, parsed, watched)
+
+    def _run_held(
+        self, command: list[str], timeout: float, stdin: str, until: str
+    ) -> tuple[int, str, str]:
+        """Write stdin, close it once stdout shows `until` (or the command ends), then wait."""
+        deadline = time.monotonic() + timeout
+        shown = threading.Event()
+        lines: dict[str, list[str]] = {"out": [], "err": []}
+
+        def pump(stream: IO[str], name: str) -> None:
+            for line in stream:
+                lines[name].append(line)
+                if name == "out" and until in "".join(lines["out"]):
+                    shown.set()
+            if name == "out":
+                shown.set()
+
+        process = subprocess.Popen(
+            command,
+            env=self._env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            cwd=self._data,
+        )
+        assert process.stdin and process.stdout and process.stderr
+        pumps = [
+            threading.Thread(target=pump, args=(process.stdout, "out"), daemon=True),
+            threading.Thread(target=pump, args=(process.stderr, "err"), daemon=True),
+        ]
+        for thread in pumps:
+            thread.start()
+        try:
+            with contextlib.suppress(OSError):
+                process.stdin.write(stdin)
+                process.stdin.flush()
+            if not shown.wait(timeout):
+                raise subprocess.TimeoutExpired(command, timeout)
+            with contextlib.suppress(OSError):
+                process.stdin.close()
+            process.wait(timeout=max(deadline - time.monotonic(), 0))
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            for thread in pumps:
+                thread.join()
+        return process.returncode, "".join(lines["out"]), "".join(lines["err"])
 
     def _run_watched(
         self, command: list[str], timeout: float, watch: Watch
@@ -245,93 +316,10 @@ def tui_env(data: Path) -> dict[str, str]:
     return {**kept, DATA_ENV: str(data), "TERM": TUI_TERM}
 
 
-class Tui:
-    """One lilbee TUI in a private tmux server, read through its screen text."""
-
-    def __init__(self, install: Install, data: Path, env: dict[str, str], name: str) -> None:
-        self._install = install
-        merged = {**tui_env(data), **env}
-        self._env = {key: value for key, value in merged.items() if key != NO_COLOR}
-        # A socket path holds at most 107 bytes, and a mixed cell id is longer than that.
-        short = name[:SOCKET_NAME_CHARS]
-        self._server = libtmux.Server(socket_name=f"lilbee-e2e-{short}-{uuid.uuid4().hex[:12]}")
-        self._pane: libtmux.Pane | None = None
-
-    def start(self, size: tuple[int, int], argv: tuple[str, ...] = ()) -> None:
-        """Run `lilbee <argv>` in a new terminal of the given columns and rows.
-
-        Without `argv` this is the TUI that a bare `lilbee` opens.
-        """
-        assigns = [f"{key}={value}" for key, value in self._env.items()]
-        # `env -i` drops what the tmux server inherited from this process, so the allowlist
-        # in `self._env` is the whole environment of the pane (NO_COLOR crashes the TUI, #2084).
-        command = shlex.join(["env", "-i", *assigns, str(self._install.executable), *argv])
-        session = self._server.new_session(
-            session_name=SESSION,
-            window_command=command,
-            x=size[0],
-            y=size[1],
-            kill_session=True,
-            attach=False,
-        )
-        self._pane = session.active_window.active_pane
-
-    @property
-    def pane(self) -> libtmux.Pane:
-        """The pane that runs the TUI."""
-        if self._pane is None:
-            raise StepFailure("the TUI is not started")
-        return self._pane
-
-    def send(self, keys: tuple[str, ...]) -> None:
-        """Send tmux key names; a `literal:` entry sends its text as typed characters."""
-        for key in keys:
-            if key.startswith(LITERAL_PREFIX):
-                self.pane.send_keys(key[len(LITERAL_PREFIX) :], enter=False, literal=True)
-            else:
-                self.pane.send_keys(key, enter=False)
-            time.sleep(KEY_PAUSE)
-
-    def screen(self) -> str:
-        """The text of the screen now."""
-        return "\n".join(self.pane.capture_pane())
-
-    def settled_screen(self, timeout: float) -> str:
-        """The screen once two captures half a second apart are equal."""
-        deadline = time.monotonic() + timeout
-        last = self.screen()
-        while time.monotonic() < deadline:
-            time.sleep(SETTLE_PAUSE)
-            current = self.screen()
-            if current == last:
-                return current
-            last = current
-        raise StepFailure(f"the screen did not settle within {timeout:g} s:\n{last}")
-
-    def wait_for(self, text: str, timeout: float, seen: int = 0) -> str:
-        """The settled screen once `text` shows more than `seen` times."""
-        deadline = time.monotonic() + timeout
-        screen = self.screen()
-        while screen.count(text) <= seen:
-            if time.monotonic() >= deadline:
-                raise StepFailure(f"{text!r} is not on the screen after {timeout:g} s:\n{screen}")
-            time.sleep(POLL_PAUSE)
-            screen = self.screen()
-        return self.settled_screen(max(deadline - time.monotonic(), 2 * SETTLE_PAUSE))
-
-    def has_exited(self, timeout: float) -> bool:
-        """True once the session has ended, within the timeout."""
-        deadline = time.monotonic() + timeout
-        while self._server.has_session(SESSION):
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(POLL_PAUSE)
-        return True
-
-    def quit(self) -> None:
-        """Stop the tmux server and the TUI in it."""
-        if self._server.is_alive():
-            self._server.kill()
+def terminal_env(data: Path, scenario_env: dict[str, str]) -> dict[str, str]:
+    """The whole environment of the terminal: the allowlist and the scenario's, never NO_COLOR."""
+    merged = {**tui_env(data), **scenario_env}
+    return {key: value for key, value in merged.items() if key != NO_COLOR}
 
 
 def _listening(port: int) -> bool:
@@ -354,13 +342,14 @@ class Server:
         self._process: subprocess.Popen[bytes] | None = None
         self.port = 0
 
-    def start(self, port: int, timeout: float) -> None:
-        """Start the server and wait until its port accepts a connection."""
+    def start(self, port: int, timeout: float, args: tuple[str, ...] = ()) -> None:
+        """Start the server with the given options and wait until its port accepts a connection."""
         self.port = port
         with self._log.open("wb") as sink:
             self._process = subprocess.Popen(
-                [str(self._install.executable), "serve", "--port", str(port)],
+                [str(self._install.executable), "serve", "--port", str(port), *args],
                 env=self._env,
+                cwd=self._data,
                 stdin=subprocess.DEVNULL,
                 stdout=sink,
                 stderr=subprocess.STDOUT,
@@ -553,16 +542,31 @@ class Run:
         self.install = install
         self.evidence = evidence
         self.evidence.mkdir(parents=True, exist_ok=True)
+        self.chat: ScriptedChat | None = None
         if data is None:
-            data = Path(tempfile.mkdtemp(prefix="lilbee-e2e-"))
-            apply_setup(setup, data, fixtures, corpus)
+            # Resolved: a child process reads its cwd resolved, and macOS keeps its temp root
+            # behind a symlink, so an unresolved folder would differ from the cwd of a command.
+            data = Path(tempfile.mkdtemp(prefix="lilbee-e2e-")).resolve()
+            if setup.chat is not None:
+                self.chat = ScriptedChat(data / "inbox", data / LOG_NAME, setup.chat)
+                self.chat.start()
+                setup = replace(setup, config={**setup.config, **self.chat.config})
+            try:
+                apply_setup(setup, data, fixtures, corpus)
+            except StepFailure:
+                if self.chat is not None:
+                    self.chat.stop()
+                raise
         self.data = data
-        # {data} in an env value is the data folder, so a scenario can move a folder that a
-        # command writes outside it (the profile folder) into the scratch area.
-        env = {key: value.replace("{data}", str(data)) for key, value in setup.env.items()}
+        env = {key: expand_env_value(value, data) for key, value in setup.env.items()}
         self.cli = Cli(install, self.data, env)
-        self.tui = Tui(install, self.data, env, name=scenario_folder_name(scenario))
-        self.server = Server(install, self.data, env, self.evidence / "serve.log")
+        self.tui = open_terminal(
+            install.executable,
+            terminal_env(self.data, env),
+            scenario_folder_name(scenario),
+            self.data,
+        )
+        self.server = Server(install, self.data, env, self.evidence / SERVE_LOG)
         self.tui_started = False
         self.observed_roles: dict[str, dict[str, Any]] = {}
         self.last_screen = ""
@@ -587,6 +591,7 @@ class Run:
                     json_output=step.json,
                     timeout=step.timeout,
                     stdin=step.stdin,
+                    stdin_until=step.stdin_until,
                     watch=step.watch,
                 )
             except subprocess.TimeoutExpired as exc:
@@ -611,11 +616,27 @@ class Run:
 
     def serve_step(self, index: int, step: Step) -> None:
         """Start the server of this run and wait for its port."""
-        self.write(index, "cmd", f"{self.install.executable} serve --port {step.port}")
+        self.write(index, "cmd", f"{self.install.executable} {' '.join(step.argv)}")
         try:
-            self.server.start(step.port, step.timeout)
+            self.server.start(step.port, step.timeout, step.argv[3:])
         except StepFailure as exc:
             raise self.fail(index, [str(exc)]) from exc
+        deadline = time.monotonic() + step.timeout
+        while True:
+            log = (self.evidence / SERVE_LOG).read_text(encoding="utf-8", errors="replace")
+            missing = [f"the server log lacks {t!r}" for t in step.log_contains if t not in log]
+            if not missing:
+                return
+            if time.monotonic() >= deadline:
+                raise self.fail(index, missing)
+            time.sleep(POLL_PAUSE)
+
+    def write_step(self, index: int, step: Step) -> None:
+        """Write the text of a write step to its file in the data folder."""
+        self.write(index, "cmd", f"write {step.path}")
+        target = self.data / step.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(step.text, encoding="utf-8")
 
     def http_step(self, index: int, step: Step) -> None:
         """Send one request to the server of this run and check the answer."""
@@ -644,6 +665,8 @@ class Run:
                 self.tui_step(index, step)
             elif step.kind is StepKind.SERVE:
                 self.serve_step(index, step)
+            elif step.kind is StepKind.WRITE:
+                self.write_step(index, step)
             else:
                 self.http_step(index, step)
 
@@ -679,8 +702,10 @@ class Run:
             raise self.fail(index, problems)
 
     def close(self) -> None:
-        """Stop the server and the TUI if they run."""
+        """Stop the server, the scripted chat and the TUI if they run."""
         self.server.stop()
+        if self.chat is not None:
+            self.chat.stop()
         if self.tui_started:
             self.tui.quit()
 
@@ -688,6 +713,11 @@ class Run:
 def scenario_folder_name(scenario: Scenario) -> str:
     """The folder name of a scenario's evidence: its id with every odd character as `_`."""
     return re.sub(r"[^\w.-]", "_", scenario.id)
+
+
+def expand_env_value(value: str, data: Path) -> str:
+    """An env value with {data} as the data folder and {path} as the PATH of this process."""
+    return value.replace("{data}", str(data)).replace("{path}", os.environ.get("PATH", ""))
 
 
 def apply_setup(setup: Setup, data: Path, fixtures: Path, corpus: Path) -> None:
@@ -774,7 +804,7 @@ def provision(scenario: Scenario, install: Install, folder: Path) -> None:
 
 
 def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, corpus: Path) -> None:
-    """Run the six paths of an engine cell, write its cell.json, and fail when a path failed."""
+    """Run the paths of an engine cell, write its cell.json, and fail when a path failed."""
     folder = out / scenario_folder_name(scenario)
     paths: dict[str, str] = {}
     failures: dict[str, str] = {}
@@ -794,6 +824,7 @@ def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, co
             "id": scenario.id,
             "head": head_ref(install),
             "host_kind": scenario.host,
+            "terminal": terminal_kind(),
             "paths": dict.fromkeys(names, "skip"),
             "skipped": str(skipped),
         }
@@ -833,6 +864,7 @@ def run_cell(scenario: Scenario, install: Install, out: Path, fixtures: Path, co
         "head": head_ref(install),
         "version": installed_version(install, data),
         "host_kind": scenario.host,
+        "terminal": terminal_kind(),
         "roles": roles,
         "paths": paths,
         "failures": failures,
@@ -857,8 +889,10 @@ def run_scenario(
     corpus: Path = CORPUS_DIR,
 ) -> None:
     """Run every step of a scenario; raise a failure that names the evidence folder."""
-    if scenario.host in NO_TMUX_HOSTS:
-        raise NotSupportedYet(f"{scenario.id}: the {scenario.host} host has no terminal backend")
+    if scenario.host == HostKind.WINDOWS_NVIDIA and not runs_windows_cells():
+        raise NotSupportedYet(
+            f"{scenario.id}: the {HostKind.WINDOWS_NVIDIA} cells run on a Windows host"
+        )
     if scenario.recipe == ENGINE_CELL_RECIPE:
         run_cell(scenario, install, out, fixtures, corpus)
         return

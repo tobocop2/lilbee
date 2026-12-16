@@ -79,7 +79,9 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
-          version: "latest"
+          # 0.13.8 installs Python 3.12.16 from python-build-standalone 20261110 and writes the
+          # BUILD file that the notice step reads. A newer uv moves to another release.
+          version: "0.13.8"
 
       - name: Set up Python
         run: uv python install 3.12
@@ -170,6 +172,14 @@ jobs:
           CFLAGS: ${{ matrix.march && format('-march={0}', matrix.march) || '' }}
           CXXFLAGS: ${{ matrix.march && format('-march={0}', matrix.march) || '' }}
         run: bash tools/wheel-build/build_lilbee_binary.sh
+
+      # The executable ships the licence text of each distribution that it bundles. Read the
+      # standalone tree under dist/ before a later step deletes it.
+      - name: The executable carries a notice for each bundled distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-sync python tools/qa/assert_executable_notices.py dist
 
       # The runner is newer than the floor, so this proves the launcher boots, not that an old macOS loads it. The floor check above is the proof of the floor.
       - name: Smoke test

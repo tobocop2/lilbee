@@ -2762,6 +2762,92 @@ _TRAPS_SIGTERM = (
 )
 
 
+# A router that spawns a SIGTERM-trapping server in its own session, as llama-swap does.
+_SPAWNS_TRAPPING_SERVER = (
+    "import subprocess, sys, time\n"
+    "server = subprocess.Popen([sys.executable, '-c', sys.argv[1]], stdout=subprocess.PIPE,\n"
+    "                          start_new_session=True)\n"
+    "server.stdout.readline()\n"
+    "print(server.pid, flush=True)\n"
+    "time.sleep(900)\n"
+)
+_GRACE_S = 1.0
+
+
+def _record_live_router(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proc: subprocess.Popen[bytes]
+) -> Path:
+    path = tmp_path / sm._state_filename(os.getpid(), "chat")
+    path.write_text(
+        json.dumps(
+            {
+                "pid": proc.pid,
+                "pgid": os.getpgid(proc.pid),
+                "created_at": sm.psutil.Process(proc.pid).create_time(),
+                "member_ports": [],
+                "name": sm._LLAMA_SWAP_PROCESS_NAME,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: True)
+    monkeypatch.setattr(sm, "_ORPHAN_STOP_TIMEOUT_S", _GRACE_S)
+    return path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups")
+class TestStopEngineEndsAServerThatIgnoresSigterm:
+    """The engine stop escalates to SIGKILL when a process ignores SIGTERM."""
+
+    def test_a_recorded_router_that_traps_sigterm_is_killed_after_the_grace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _TRAPS_SIGTERM], stdout=subprocess.PIPE, start_new_session=True
+        )
+        try:
+            assert proc.stdout is not None and proc.stdout.readline() == b"ready\n"
+            path = _record_live_router(tmp_path, monkeypatch, proc)
+
+            begin = time.monotonic()
+            stopped = sm.stop_engine(tmp_path)
+            elapsed = time.monotonic() - begin
+
+            assert stopped == ["chat"]
+            assert not sm.psutil.pid_exists(proc.pid)
+            assert _GRACE_S <= elapsed < _GRACE_S + sm._KILL_WAIT_TIMEOUT_S
+            assert not path.exists()
+        finally:
+            proc.kill()
+            proc.wait(timeout=30)
+
+    def test_a_server_of_the_router_that_traps_sigterm_is_killed_after_the_grace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        router = subprocess.Popen(
+            [sys.executable, "-c", _SPAWNS_TRAPPING_SERVER, _TRAPS_SIGTERM],
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        server_pid = 0
+        try:
+            assert router.stdout is not None
+            server_pid = int(router.stdout.readline())
+            _record_live_router(tmp_path, monkeypatch, router)
+
+            begin = time.monotonic()
+            sm.stop_engine(tmp_path)
+            elapsed = time.monotonic() - begin
+
+            assert not sm.psutil.pid_exists(server_pid)
+            assert _GRACE_S <= elapsed < 2 * _GRACE_S + sm._KILL_WAIT_TIMEOUT_S
+        finally:
+            router.kill()
+            router.wait(timeout=30)
+            if server_pid and sm.psutil.pid_exists(server_pid):
+                sm.psutil.Process(server_pid).kill()
+
+
 class TestKillEngine:
     """The shutdown's stop of a starting engine: SIGKILL at once, no SIGTERM grace."""
 
@@ -3426,18 +3512,30 @@ def _spawn_router(tmp_path: Path, config: Path) -> subprocess.Popen[bytes]:
         os.link(interpreter, router)
     except OSError:
         shutil.copy2(interpreter, router)
+    # The macOS interpreter loads ``@executable_path/../lib/libpython*.dylib``, so the link needs
+    # that directory beside it or dyld aborts the child at launch.
+    (tmp_path / "lib").symlink_to(Path(interpreter).parent.parent / "lib")
+    ready = tmp_path / "router.ready"
     proc = subprocess.Popen(
-        [str(router), "-c", "import time; time.sleep(300)", "-config", str(config)],
-        env={**os.environ, "PYTHONHOME": sys.base_prefix},
+        [
+            str(router),
+            "-c",
+            "import os, pathlib, time; pathlib.Path(os.environ['ROUTER_READY']).touch();"
+            " time.sleep(300)",
+            "-config",
+            str(config),
+        ],
+        env={**os.environ, "PYTHONHOME": sys.base_prefix, "ROUTER_READY": str(ready)},
         start_new_session=True,
     )
     deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if psutil.Process(proc.pid).name() == "llama-swap":
+    while time.monotonic() < deadline and proc.poll() is None:
+        if ready.exists() and psutil.Process(proc.pid).name() == "llama-swap":
             return proc
         time.sleep(0.05)
     proc.kill()
-    raise AssertionError("the fake router never took the name llama-swap")
+    proc.wait()
+    raise AssertionError("the fake router never started under the name llama-swap")
 
 
 def _record_for(path: Path, pid: int) -> None:
@@ -3467,12 +3565,14 @@ class TestRouterLeftByAKilledStarter:
         self, data_dir: Path, leaked: subprocess.Popen[bytes]
     ) -> None:
         assert not list(data_dir.glob("llama-swap.state.*"))
+        assert leaked.poll() is None
         sm.reap_stale(data_dir)
         assert leaked.poll() is not None
 
     def test_the_stop_command_stops_a_router_that_no_record_names(
         self, data_dir: Path, leaked: subprocess.Popen[bytes]
     ) -> None:
+        assert leaked.poll() is None
         sm.stop_engine(data_dir)
         assert leaked.poll() is not None
 
@@ -3558,6 +3658,8 @@ class TestOwnFleetStopByConfigPath:
         ours = _spawn_router(tmp_path / "ours", ours_config)
         other = _spawn_router(tmp_path / "other", other_config)
         try:
+            assert ours.poll() is None
+            assert other.poll() is None
             sm._stop_own_fleet(ours_config, ())
             assert ours.poll() is not None
             assert other.poll() is None

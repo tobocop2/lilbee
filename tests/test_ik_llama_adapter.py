@@ -326,7 +326,7 @@ def test_auto_never_picks_the_installed_engine(system: str, build: Path, monkeyp
     got = engine_choice.resolve_engines(cfg).choices[WorkerRole.CHAT]
     assert got.name is not EngineName.IK_LLAMA
     assert got.name is not None
-    assert got.notice_kind is None
+    assert got.notice is None
 
 
 def test_the_installed_engine_is_chosen_when_the_user_names_it(build: Path, monkeypatch) -> None:
@@ -361,15 +361,9 @@ def test_engine_list_json_names_the_engines_that_are_not_installed(
     result = runner.invoke(cli_app, ["--json", "engine", "list"])
     body = json.loads(result.output)
     assert body["builds"] == []
-    assert body["not_installed"] == [
-        "llama.cpp",
-        "ik_llama.cpp",
-        "mistral.rs",
-        "tei",
-        "openvino",
-        "lemonade",
-        "ovms",
-    ]
+    assert sorted(body["not_installed"]) == sorted(
+        ["llama.cpp", "ik_llama.cpp", "mistral.rs", "tei", "openvino", "lemonade", "ovms"]
+    )
 
 
 def test_engine_list_shows_an_installed_build_and_no_not_installed_line(build: Path) -> None:

@@ -801,17 +801,6 @@ def test_count_chat_prompt_tokens_translates_options_as_chat_does() -> None:
     )
 
 
-def test_count_chat_prompt_tokens_rejects_a_model_the_fleet_does_not_serve() -> None:
-    from lilbee.providers.base import ProviderError
-
-    chat = _fake_client()
-    chat.count_chat_prompt_tokens.return_value = 21
-    p = _provider_with_clients({WorkerRole.CHAT: [chat]})
-    with pytest.raises(ProviderError, match="chat model"):
-        p.count_chat_prompt_tokens(_COUNT_MESSAGES, model="other/Model-GGUF/other-Q4.gguf")
-    chat.count_chat_prompt_tokens.assert_not_called()
-
-
 def test_count_chat_prompt_tokens_without_server_raises() -> None:
     from lilbee.providers.base import ProviderError
 
@@ -2157,33 +2146,14 @@ def test_vision_ocr_cancel_aborts_a_page_whose_headers_have_not_arrived(
         server.close()
 
 
-def test_vision_ocr_model_override_raises(monkeypatch) -> None:
-    from lilbee.providers.base import ProviderError
+def test_the_vision_role_still_refuses_a_named_model(monkeypatch) -> None:
+    from lilbee.providers.base import ProviderError, ProviderErrorKind
 
     monkeypatch.setattr(cfg, "vision_model", "org/repo/v.gguf")
     p = _provider_with_clients({WorkerRole.VISION: [_fake_client()]})
     # override != the server's configured vision model -> hard error (no fallback)
-    with pytest.raises(ProviderError, match="serves the configured vision model"):
+    with pytest.raises(ProviderError, match="serves the configured vision model") as excinfo:
         p.vision_ocr(b"png", "org/repo/other.gguf")
-
-
-def test_chat_model_override_raises(monkeypatch) -> None:
-    from lilbee.providers.base import ProviderError
-
-    monkeypatch.setattr(cfg, "chat_model", "org/repo/configured.gguf")
-    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-    with pytest.raises(ProviderError, match="serves the configured chat model"):
-        p.chat([{"role": "user", "content": "hi"}], model="org/repo/other.gguf")
-
-
-def test_chat_model_override_error_is_bad_request_kind(monkeypatch) -> None:
-    """The mismatch is a client error; BAD_REQUEST maps it to a 400 envelope, not a 500."""
-    from lilbee.providers.base import ProviderError, ProviderErrorKind
-
-    monkeypatch.setattr(cfg, "chat_model", "org/repo/configured.gguf")
-    p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-    with pytest.raises(ProviderError) as excinfo:
-        p.chat([{"role": "user", "content": "hi"}], model="org/repo/other.gguf")
     assert excinfo.value.kind is ProviderErrorKind.BAD_REQUEST
 
 
@@ -3321,22 +3291,6 @@ def test_chat_fits_the_context_to_the_configured_model(monkeypatch, invoke) -> N
     assert seen == [
         (_CHAT_MESSAGES, _CHAT_TOOLS, {"temperature": 0.2}, "org/repo/configured.gguf", None)
     ]
-
-
-@pytest.mark.parametrize(
-    "invoke",
-    [
-        lambda p, model: p.chat_with_tools(_CHAT_MESSAGES, tools=_CHAT_TOOLS, model=model),
-        lambda p, model: p.count_chat_prompt_tokens(_CHAT_MESSAGES, model=model),
-    ],
-    ids=["chat_with_tools", "count_chat_prompt_tokens"],
-)
-def test_chat_calls_accept_only_the_configured_model(monkeypatch, invoke) -> None:
-    monkeypatch.setattr(cfg, "chat_model", "org/repo/configured.gguf")
-    p = _provider_with_clients({WorkerRole.CHAT: [_counting_client()]})
-    invoke(p, "org/repo/configured.gguf")
-    with pytest.raises(ProviderError, match=r"configured chat model \(org/repo/configured.gguf\)"):
-        invoke(p, "org/repo/other.gguf")
 
 
 @pytest.mark.parametrize(
@@ -5478,7 +5432,6 @@ def test_warm_up_blocking_swallows_interpreter_shutdown_race(monkeypatch, caplog
 
 def test_preload_roles_warms_each_role_and_fires_listeners(monkeypatch) -> None:
     chat, embed = _fake_client(), _fake_client()
-    embed.embed.return_value = [[0.1]]
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     # Keep the unit hermetic: the chat warm path's shard prewarm reads cfg.chat_model
     # off disk, which this test isn't exercising.
@@ -5488,7 +5441,7 @@ def test_preload_roles_warms_each_role_and_fires_listeners(monkeypatch) -> None:
     p.add_spawn_listener(on_spawning=spawning.append, on_spawned=spawned.append)
     p._preload_roles()
     chat.chat_abortable.assert_called_once()  # chat warmed with a minimal completion
-    embed.embed.assert_called_once()  # embed warmed
+    embed.warm_embed.assert_called_once()  # embed warmed
     assert set(spawning) == {WorkerRole.CHAT, WorkerRole.EMBED}
     assert set(spawned) == {WorkerRole.CHAT, WorkerRole.EMBED}
 
@@ -5506,15 +5459,15 @@ def test_preload_roles_without_clients_for_requested_roles_starts_nothing(monkey
     assert started == []  # no warm-up thread
     ensure.assert_not_called()  # no engine spawned
     assert spawning == []
-    embed.embed.assert_not_called()
+    embed.warm_embed.assert_not_called()
 
 
 def test_preload_roles_skips_failing_role(monkeypatch) -> None:
     embed = _fake_client()
-    embed.embed.side_effect = RuntimeError("not loaded")
+    embed.warm_embed.side_effect = RuntimeError("not loaded")
     p = _provider_with_clients({WorkerRole.EMBED: [embed]})
     p._preload_roles()  # a per-role warm failure must not raise
-    embed.embed.assert_called_once()
+    embed.warm_embed.assert_called_once()
 
 
 def test_preload_roles_warms_roles_concurrently(monkeypatch) -> None:
@@ -5532,7 +5485,7 @@ def test_preload_roles_warms_roles_concurrently(monkeypatch) -> None:
         return MagicMock()
 
     chat.chat_abortable.side_effect = _blocked_chat
-    embed.embed.side_effect = lambda *a, **k: (embed_warmed.set(), [[0.1]])[1]
+    embed.warm_embed.side_effect = lambda *a, **k: embed_warmed.set()
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     monkeypatch.setattr(p, "_prewarm_chat_weights", lambda: None)
     preload = threading.Thread(target=p._preload_roles, daemon=True)
@@ -5626,7 +5579,7 @@ def test_preload_serializes_roles_sharing_a_device(monkeypatch) -> None:
     order: list[str] = []
     chat, embed = _fake_client(), _fake_client()
     chat.chat_abortable.side_effect = lambda *a, **k: (order.append("chat"), MagicMock())[1]
-    embed.embed.side_effect = lambda *a, **k: (order.append("embed"), [[0.1]])[1]
+    embed.warm_embed.side_effect = lambda *a, **k: order.append("embed")
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     p._launches = {
         SwapGroup.CHAT: (_pinned_launch(WorkerRole.CHAT, "0"),),
@@ -5647,9 +5600,8 @@ def test_preload_starts_chat_only_after_the_card_mate_finished_loading(monkeypat
         events.append("embed-start")
         time.sleep(0.05)
         events.append("embed-ready")
-        return [[0.1]]
 
-    embed.embed.side_effect = _embed
+    embed.warm_embed.side_effect = _embed
     chat.chat_abortable.side_effect = lambda *a, **k: (events.append("chat-start"), MagicMock())[1]
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     p._launches = {
@@ -5739,7 +5691,7 @@ def test_preload_runs_chains_in_parallel_and_waits_for_them(monkeypatch) -> None
         return value
 
     chat.chat_abortable.side_effect = lambda *a, **k: _meet(WorkerRole.CHAT, MagicMock())
-    embed.embed.side_effect = lambda *a, **k: _meet(WorkerRole.EMBED, [[0.1]])
+    embed.warm_embed.side_effect = lambda *a, **k: _meet(WorkerRole.EMBED, None)
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     monkeypatch.setattr(p, "_prewarm_chat_weights", lambda: None)
     p._preload_roles()
@@ -5753,7 +5705,6 @@ def test_preload_raises_first_chains_error_after_every_chain_finishes(monkeypatc
     never_set = threading.Event()
     chat_finished = threading.Event()
     chat, embed = _fake_client(), _fake_client()
-    embed.embed.return_value = [[0.1]]
     p = _provider_with_clients({WorkerRole.CHAT: [chat], WorkerRole.EMBED: [embed]})
     monkeypatch.setattr(p, "_prewarm_chat_weights", lambda: None)
 
@@ -5775,10 +5726,7 @@ def test_preload_raises_first_chains_error_after_every_chain_finishes(monkeypatc
 def test_preload_names_each_warm_thread_for_its_chain(monkeypatch) -> None:
     names: list[str] = []
     embed = _fake_client()
-    embed.embed.side_effect = lambda *a, **k: (
-        names.append(threading.current_thread().name),
-        [[0.1]],
-    )[1]
+    embed.warm_embed.side_effect = lambda *a, **k: names.append(threading.current_thread().name)
     p = _provider_with_clients({WorkerRole.EMBED: [embed]})
     p._preload_roles()
     assert names == ["fleet-preload-embed"]
@@ -5862,8 +5810,8 @@ def test_warm_role_dispatches_per_role() -> None:
     prov_mod._warm_role(WorkerRole.RERANK, rerank)
     prov_mod._warm_role(WorkerRole.VISION, vision)  # vision warms lazily -> no call
     chat.chat_abortable.assert_called_once()
-    embed.embed.assert_called_once_with([prov_mod._WARM_PROMPT])
-    rerank.rerank.assert_called_once()
+    embed.warm_embed.assert_called_once_with(prov_mod._WARM_PROMPT)
+    rerank.warm_rerank.assert_called_once_with(prov_mod._WARM_PROMPT, prov_mod._WARM_PROMPT)
     vision.chat.assert_not_called()
     vision.embed.assert_not_called()
 
@@ -6047,7 +5995,6 @@ class TestLifecycleMethods:
 
     def test_every_added_spawn_listener_hears_each_role_load(self) -> None:
         embed = _fake_client()
-        embed.embed.return_value = [[0.1]]
         p = _provider_with_clients({WorkerRole.EMBED: [embed]})
         first_spawning: list[WorkerRole] = []
         first_spawned: list[WorkerRole] = []
@@ -6070,7 +6017,6 @@ class TestLifecycleMethods:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         embed = _fake_client()
-        embed.embed.return_value = [[0.1]]
         p = _provider_with_clients({WorkerRole.EMBED: [embed]})
         second_spawning: list[WorkerRole] = []
         second_spawned: list[WorkerRole] = []
@@ -6084,7 +6030,7 @@ class TestLifecycleMethods:
             p._preload_roles()
 
         assert second_spawning == [WorkerRole.EMBED]
-        embed.embed.assert_called_once()
+        embed.warm_embed.assert_called_once()
         assert second_spawned == [WorkerRole.EMBED]
         assert caplog.text.count("A spawn listener failed for the embed role") == 2
 
@@ -6113,14 +6059,6 @@ class TestChatWithTools:
         p = _provider_with_clients({})
         with pytest.raises(ProviderError, match="No chat model server is running"):
             p.chat_with_tools([{"role": "user", "content": "hi"}], tools=[])
-
-    def test_model_override_raises(self, monkeypatch) -> None:
-        from lilbee.providers.base import ProviderError
-
-        monkeypatch.setattr(cfg, "chat_model", "org/repo/configured.gguf")
-        p = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
-        with pytest.raises(ProviderError, match="serves the configured chat model"):
-            p.chat_with_tools([], tools=[], model="org/repo/other.gguf")
 
 
 class TestChatCapacityAndCtxGetters:
@@ -10964,15 +10902,15 @@ class TestReportsReadAfterTheLoad:
 class TestAdoptGroupPins:
     """The values adoption hands to each client and to the retiring pool."""
 
-    def test_only_the_chat_client_inlines_reasoning(self, monkeypatch) -> None:
+    def test_only_the_chat_client_is_built_to_lift_reasoning(self, monkeypatch) -> None:
         launches = [_fake_launch(WorkerRole.CHAT), _fake_launch(WorkerRole.EMBED)]
         for launch in launches:
             launch.rerank_mode = None
             launch.model_id = launch.role
-        inline: dict[WorkerRole, object] = {}
+        lifted: dict[WorkerRole, object] = {}
 
         def _capture(_endpoint, model, **kw):
-            inline[model] = kw.get("inline_reasoning")
+            lifted[model] = kw.get("lift_reasoning")
             return _fake_client()
 
         monkeypatch.setattr(prov_mod, "SwapManager", lambda _data_dir, _group: _FakeSwap())
@@ -10983,8 +10921,7 @@ class TestAdoptGroupPins:
             lambda *, engines, roles=None: planning_mod.FleetPlan(tuple(launches)),
         )
         FleetProvider()._ensure_fleet(list(WorkerRole))
-        assert inline[WorkerRole.CHAT] is True
-        assert inline[WorkerRole.EMBED] is False
+        assert lifted == {WorkerRole.CHAT: True, WorkerRole.EMBED: False}
 
     def test_the_old_clients_wait_in_the_dir_of_the_group_they_ran_in(
         self, monkeypatch, tmp_path: Path

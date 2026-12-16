@@ -9,10 +9,12 @@ setup() {
 }
 
 # $1 is the report JSON text.
+# The cases match the checker's stdout; uv writes its resolve progress to stderr.
 copyleft() {
   printf '%s' "$1" > "${BATS_TEST_TMPDIR}/report.json"
   uv run --no-project --python 3.12 --with-requirements "${BATS_TEST_TMPDIR}/checker.txt" \
-    python -I tools/ci/check_copyleft.py "${BATS_TEST_TMPDIR}/report.json" pyproject.toml
+    python -I tools/ci/check_copyleft.py "${BATS_TEST_TMPDIR}/report.json" pyproject.toml \
+    2> "${BATS_TEST_TMPDIR}/uv.log"
 }
 
 @test "a GPL entry next to a permissive entry fails and the package is named" {

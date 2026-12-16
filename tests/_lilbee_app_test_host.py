@@ -94,6 +94,23 @@ async def pump_until(pilot, predicate, *, timeout_s: float = _PUMP_TIMEOUT_S) ->
         await asyncio.sleep(_GATE_POLL_S)
 
 
+async def pump_until_settled(pilot, predicate) -> None:
+    """Pump the bus until *predicate* holds, with no wall-clock bound.
+
+    A predicate that only becomes true once a deferred screen transition has
+    finished is gated on that transition, and a full parallel suite can starve
+    its hops past any fixed number of seconds, so the bus itself is the
+    completion signal: each pause flushes another hop and lets the app's own
+    timers drive the transition. pytest's per-test timeout bounds a real hang,
+    and an app that exits mid-wait fails at once instead of waiting it out.
+    """
+    app = pilot.app
+    while not predicate():
+        if app.return_code is not None:
+            raise AssertionError("the app exited before the awaited state settled")
+        await pilot.pause()
+
+
 @asynccontextmanager
 async def saved_setting(app: LilbeeApp, key: str):
     """Run the body's action, then wait until the app publishes a change of *key*.

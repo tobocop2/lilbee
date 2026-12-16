@@ -452,7 +452,9 @@ def _chunk(text: str, source: str = "a.md") -> SearchChunk:
 def _store_with_chunk(source: str = "a.md") -> MagicMock:
     chunk = _chunk(_EXCERPT, source)
     store = MagicMock()
-    store.get_chunks_by_source.side_effect = lambda name: [chunk] if name == source else []
+    store.get_chunks_by_source.side_effect = lambda name, source_type: (
+        [chunk] if name == source and source_type == SourceType.DOCUMENT else []
+    )
     return store
 
 
@@ -489,7 +491,7 @@ class TestAcceptRegistersCitations:
         draft = wiki_root / WikiSubdir.DRAFTS / "brakes.md"
         _write(draft, _cited_draft())
         store = _store_with_chunk()
-        store.get_chunks_by_source.side_effect = lambda name: [
+        store.get_chunks_by_source.side_effect = lambda name, source_type: [
             _chunk("Nothing this page quotes.", name)
         ]
         with pytest.raises(UnverifiedDraftError, match="no citation whose excerpt"):
@@ -1018,14 +1020,16 @@ def _base_draft(wiki_root: Path, sources: list[str]) -> Path:
 
 
 class TestADraftWrittenBeforeIds:
-    """A draft of an older library takes the id its library's keying gave each cited path."""
+    """A draft laid after the library opened takes the id its keying gave each cited path."""
 
     @pytest.fixture()
     def library(self, tmp_path: Path):
         from tests.test_store import _path_keyed_library
 
         config = cfg.model_copy(update={"data_root": tmp_path, "lancedb_dir": tmp_path / "db"})
-        return config, _path_keyed_library(config)
+        store = _path_keyed_library(config)
+        store.get_db()
+        return config, store
 
     def test_it_is_accepted_under_the_path_its_source_moved_to(self, library) -> None:
         from lilbee.data.store import SourceMove
@@ -1091,7 +1095,8 @@ class TestADraftWrittenBeforeIds:
 
 class TestSourceIdsField:
     def test_a_page_with_no_frontmatter_records_and_drops_nothing(self) -> None:
-        from lilbee.wiki.persistence import recorded_source_ids, with_source_ids, without_source_ids
+        from lilbee.data.store.draft_keying import with_source_ids
+        from lilbee.wiki.persistence import recorded_source_ids, without_source_ids
 
         page = "# No frontmatter\n\nbody\n"
 
@@ -1100,7 +1105,8 @@ class TestSourceIdsField:
         assert recorded_source_ids(page) is None
 
     def test_the_field_round_trips_and_a_hand_edited_value_reads_as_none(self) -> None:
-        from lilbee.wiki.persistence import recorded_source_ids, with_source_ids, without_source_ids
+        from lilbee.data.store.draft_keying import with_source_ids
+        from lilbee.wiki.persistence import recorded_source_ids, without_source_ids
 
         page = _draft_content("body")
         recorded = with_source_ids(page, {"b.md": "2", 'a "q".md': "1"})

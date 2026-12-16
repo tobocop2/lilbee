@@ -219,6 +219,7 @@ def adopt_embedder(ref: str) -> AdoptResult:
     also carries the warning of the download and the notices of the settings
     update, such as an embedder that no installed engine loads.
     """
+    from lilbee.app.engine_choice import pick_refusal
     from lilbee.app.settings import apply_settings_update
     from lilbee.catalog.types import ModelSource
 
@@ -227,6 +228,9 @@ def adopt_embedder(ref: str) -> AdoptResult:
     refusal = model_field_refusal("embedding_model", ref)
     if refusal is not None:
         raise ValueError(refusal)
+    unchosen = pick_refusal("embedding_model", ref, cfg)
+    if unchosen is not None:
+        raise ValueError(unchosen)
     manager = get_services().model_manager
     installed = manager.is_installed(ref, ModelSource.NATIVE)
     already_active = cfg.embedding_model == ref and installed

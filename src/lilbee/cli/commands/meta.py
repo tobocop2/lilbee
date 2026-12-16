@@ -33,6 +33,28 @@ _list_sources_option = typer.Option(
 )
 
 
+_THIRD_PARTY = Path(__file__).resolve().parents[2] / "third_party"
+_NOTICE_INDEX = "NOTICES.txt"
+_NO_NOTICES = (
+    "This install bundles no third-party notices. "
+    "Each dependency carries its own licence text in its dist-info folder."
+)
+
+
+def _read_notices(folder: Path) -> dict[str, str] | None:
+    """The index first, then every notice file by path; None when the folder is absent."""
+    if not folder.is_dir():
+        return None
+    files = sorted(
+        (p for p in folder.rglob("*") if p.is_file()),
+        key=lambda p: (p.name != _NOTICE_INDEX, p.relative_to(folder).as_posix()),
+    )
+    return {
+        p.relative_to(folder).as_posix(): p.read_text(encoding="utf-8", errors="replace")
+        for p in files
+    }
+
+
 def version() -> None:
     """Show the lilbee version."""
     ver = get_version()
@@ -40,6 +62,21 @@ def version() -> None:
         json_output({"command": "version", "version": ver})
         return
     console.print(f"lilbee {ver}")
+
+
+def licenses() -> None:
+    """Print the third-party notices bundled in this executable."""
+    notices = _read_notices(_THIRD_PARTY)
+    if cfg.json_mode:
+        json_output(
+            {"command": "licenses", "bundled": notices is not None, "notices": notices or {}}
+        )
+        return
+    if notices is None:
+        console.print(_NO_NOTICES, soft_wrap=True)
+        return
+    for name, text in notices.items():
+        console.print(Text(f"==== {name} ====\n{text}\n"), soft_wrap=True)
 
 
 def status(

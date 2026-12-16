@@ -30,6 +30,7 @@ from lilbee.providers.fleet.engines.base import PORT_SLOT, EngineAdapter, Launch
 from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.engines.mistral import MISTRAL
 from lilbee.providers.roles import RerankMode, RoleTarget, WorkerRole
+from tests.conformance.stop_procs import STOP_GRACE_S, stop_all
 
 _HF = "https://huggingface.co"
 _ENGINE_CORES = "0-7"
@@ -234,10 +235,7 @@ class _Servers:
         return f"http://127.0.0.1:{port}"
 
     def stop(self) -> None:
-        for proc in self.procs:
-            proc.terminate()
-        for proc in self.procs:
-            proc.wait(timeout=60)
+        stop_all(self.procs, STOP_GRACE_S)
         for handle in self.handles:
             handle.close()
 

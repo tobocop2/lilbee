@@ -10,6 +10,7 @@ from enum import StrEnum
 
 from lilbee.app.engine_choice import BookReading, EngineBook
 from lilbee.app.services import Services, peek_services
+from lilbee.app.settings import role_command
 from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.core.security import FileLockUnavailableError
@@ -18,7 +19,11 @@ from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.groups import class_roles
 from lilbee.providers.fleet.model_memory import tight_memory_text, unknown_size_text
-from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec
+from lilbee.providers.fleet.placement_spec import (
+    PlacementError,
+    PlacementSpec,
+    normalize_placement,
+)
 from lilbee.providers.fleet.planning import (
     ResolvedPlacement,
     clear_read_device_cache,
@@ -348,6 +353,22 @@ PREVIEW_WAITS_FOR_A_MODEL = (
 PREVIEW_PLACES_NO_ROLE = "This placement would not be used: it places no role on this machine."
 
 
+def _roles_without_a_model(spec: PlacementSpec) -> list[WorkerRole]:
+    """The roles *spec* names that have no model chosen, in role name order."""
+    return sorted(role for role in spec.roles if not getattr(cfg, ROLE_REGISTRY[role].config_field))
+
+
+def _preview_needs_a_model(roles: list[WorkerRole]) -> str:
+    """The sentence that says *roles* have no model, with the commands that choose one."""
+    names = " and ".join(role.value for role in roles)
+    commands = " or ".join(f"'{role_command(role)}'" for role in roles)
+    noun = "role" if len(roles) == 1 else "roles"
+    return (
+        f"This placement would not be used: no model is chosen for the {names} {noun}. "
+        f"Run {commands} to choose one."
+    )
+
+
 def get_placement() -> PlacementView:
     """The current effective placement (manual if a spec is set, else auto).
 
@@ -442,9 +463,12 @@ def _spec_view(
     """The view of an applied *spec*: manual when it places a role, else its reason."""
     if resolved.instances:
         return _view(resolved, engines, manual=True, spec_json=spec.to_json(), previewed=previewed)
+    unchosen = _roles_without_a_model(spec)
     if spec.roles.keys() & resolved.skipped_not_installed.keys():
         refusal = PREVIEW_WAITS_FOR_A_MODEL if previewed else SAVED_PLACEMENT_WAITS_FOR_A_MODEL
         kind = PlacementRefusal.WAITING_FOR_MODEL
+    elif previewed and unchosen and len(unchosen) == len(spec.roles):
+        refusal, kind = _preview_needs_a_model(unchosen), PlacementRefusal.REFUSED
     else:
         refusal = PREVIEW_PLACES_NO_ROLE if previewed else SAVED_PLACEMENT_PLACES_NO_ROLE
         kind = PlacementRefusal.REFUSED
@@ -478,6 +502,7 @@ def size_unknown_notices(role: WorkerRole) -> list[str]:
 
 def preview_placement(spec: PlacementSpec | None = None) -> PlacementView:
     """Dry-run: what spec (or auto, when None) would place. No persistence or reload."""
+    normalize_placement(spec)
     reading = _planning_engines()
     resolved = _resolve(spec, reading)
     if spec is None:
@@ -524,8 +549,8 @@ def set_placement(spec: PlacementSpec | None) -> PlacementView:
     fleet would report our own residency as unavailable and poison the chat
     context sizing, while charging stays against total capacity (bb-a8f).
     """
+    spec_json = normalize_placement(spec)
     reading = _planning_engines()
-    spec_json = None if spec is None else spec.to_json()
     resolved = _plan_for_write(spec, reading)
     _persist(spec_json)
     settings.sync_from_resolver(cfg, [_PLACEMENT_KEY])
@@ -686,7 +711,7 @@ def chat_engine_ready() -> bool:
 
     Positive readiness, not absence-of-warm: before the services container is
     built nothing is loading yet and nothing can answer, which a warm snapshot
-    cannot distinguish from a finished load.
+    cannot distinguish from a finished load. Blocking: it probes the engine over HTTP.
     """
     services = peek_services()
     if services is None:
@@ -694,27 +719,18 @@ def chat_engine_ready() -> bool:
     return services.provider.role_ready(WorkerRole.CHAT)
 
 
-def active_chat_warm_progress() -> WarmProgress | None:
-    """The chat warm snapshot while a cold load is genuinely in flight, else None.
+def active_chat_warm_snapshot() -> WarmProgress | None:
+    """The chat warm snapshot while a load is in flight, else None; attribute reads only.
 
-    A surface gates interactive input on this: ``None`` covers ready, no fleet, a
-    missing model, and a finished or failed warm, so nothing traps the input in a
-    locked state. Non-``None`` carries the phase and byte progress to render.
-
-    The in-process warm snapshot is checked before ``role_ready`` because the task
-    bar polls this on every tick: the snapshot is a free attribute read, while
-    ``role_ready`` is an HTTP probe of the engine. Ordering it this way keeps the
-    probe to the seconds a load is actually in flight instead of firing forever on
-    an idle TUI. The two orders return the same answer.
+    ``None`` covers no fleet, a missing model, and a finished or failed warm. The
+    snapshot can outlive the engine it describes: ``chat_engine_ready`` is the
+    engine's own answer, an HTTP probe that never belongs on the UI thread.
     """
     services = peek_services()
     if services is None:
         return None
-    provider = services.provider
-    snapshot = provider.warm_progress()
-    if not is_active_warm(snapshot):
-        return None
-    return None if provider.role_ready(WorkerRole.CHAT) else snapshot
+    snapshot = services.provider.warm_progress()
+    return snapshot if is_active_warm(snapshot) else None
 
 
 def chat_warm_in_flight() -> bool:

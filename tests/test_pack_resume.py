@@ -155,7 +155,11 @@ class Arena:
         self.server.budget = None
         assert outcome.kind == "download", f"attempt 1 should fail its download, got {outcome}"
         files = self.partials()
-        return files[0].stat().st_size if files else 0
+        kept = files[0].stat().st_size if files else 0
+        chunk = hub_constants.DOWNLOAD_CHUNK_SIZE
+        whole_chunks = self.size // 2 // chunk * chunk
+        assert kept == whole_chunks, f"{self.name}: the server sent {self.size // 2}, kept {kept}"
+        return kept
 
     def free_space(self, free: int) -> None:
         """Report *free* bytes on every volume, the layer the space check reads."""

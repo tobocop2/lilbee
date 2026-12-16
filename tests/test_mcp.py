@@ -27,7 +27,7 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode, SettingSource
 from lilbee.core.config.resolve import builtin_value, read_layers, resolve
 from lilbee.crawler.models import CrawlLogin
-from lilbee.crawler.task import clear_tasks, get_task
+from lilbee.crawler.task import get_task
 from lilbee.crawler.url_filter import UNPARSED_ADDRESS
 from lilbee.data.extract.backends.tokenizer import TokenCountError
 from lilbee.data.ingest import SyncResult
@@ -1329,7 +1329,7 @@ class TestAdd:
 
         one = tmp_path / "a" / "exist"
         one.mkdir(parents=True)
-        settings.set_value(cfg.data_root, "linked_roots", {"exist": str(one)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"exist": str(one)}})
         two = tmp_path / "b" / "exist"
         two.mkdir(parents=True)
 
@@ -1345,7 +1345,7 @@ class TestAdd:
 
         one = tmp_path / "a" / "exist"
         one.mkdir(parents=True)
-        settings.set_value(cfg.data_root, "linked_roots", {"exist": str(one)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"exist": str(one)}})
         two = tmp_path / "b" / "exist"
         two.mkdir(parents=True)
 
@@ -1363,7 +1363,7 @@ class TestAdd:
         root = tmp_path / "root"
         sub = root / "sub"
         sub.mkdir(parents=True)
-        settings.set_value(cfg.data_root, "linked_roots", {"root": str(root)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"root": str(root)}})
         logo = tmp_path / "logo.svg"
         logo.write_text("<svg/>", encoding="utf-8")
 
@@ -2118,7 +2118,6 @@ class TestCrawl:
         'no running event loop' and every MCP crawl call failed."""
         import lilbee.crawler.task as task_mod
 
-        clear_tasks()
         with mock.patch.object(task_mod, "run_crawl", new_callable=AsyncMock):
             result = await crawl(url="https://example.com", depth=0)
         assert result["status"] == "started"
@@ -2174,7 +2173,6 @@ class TestCrawlStatus:
 
     def test_not_found(self):
         """Unknown task_id returns an error."""
-        clear_tasks()
         result = crawl_status("nonexistent")
         assert "error" in result
 
@@ -2772,6 +2770,21 @@ class TestWikiIndexAndGenerate:
 
         monkeypatch.setattr(lazy_mod, "generate_stub_page", boom)
         assert "error" in wiki_generate("nope")
+
+    def test_generate_reports_no_valid_citation_without_blaming_the_index(
+        self, mock_svc, monkeypatch
+    ):
+        from lilbee.wiki import lazy as lazy_mod
+
+        cfg.wiki = True
+
+        def uncited(slug, store):
+            raise lazy_mod.NoValidCitationError(slug)
+
+        monkeypatch.setattr(lazy_mod, "generate_stub_page", uncited)
+        error = wiki_generate("greywick")["error"]
+        assert error == str(lazy_mod.NoValidCitationError("greywick"))
+        assert "stale" not in error
 
     def test_generate_reports_a_stale_entry_as_an_error(self, mock_svc, monkeypatch):
         from lilbee.wiki import lazy as lazy_mod

@@ -317,6 +317,30 @@ class TestWikiEnabled:
         assert body["slug"] == "summaries/cited"
         assert body["citations"] == []
 
+    async def test_page_citations_returns_the_records_of_the_page(
+        self, isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from conftest import make_citation, make_mock_services
+
+        mock_svc = make_mock_services()
+        record = make_citation(
+            wiki_source="wiki/summaries/cited.md",
+            source_filename="doc.md",
+            excerpt="quoted words",
+            citation_key="src7",
+            line_start=3,
+            line_end=5,
+        )
+        mock_svc.store.get_citations_for_wiki.return_value = [record]
+        set_services(mock_svc)
+        _make_wiki_page(isolated_env / "wiki", "summaries", "cited")
+        async with AsyncTestClient(_create_app()) as client:
+            resp = await client.get("/api/wiki/summaries/cited/citations", headers=_h())
+        assert resp.status_code == 200
+        mock_svc.store.get_citations_for_wiki.assert_called_once_with("wiki/summaries/cited.md")
+        [shown] = resp.json()["citations"]
+        assert {key: shown[key] for key in record} == record
+
     async def test_page_citations_missing_page(self, monkeypatch: pytest.MonkeyPatch):
         from conftest import make_mock_services
 
@@ -658,6 +682,26 @@ class TestWikiEnabled:
         event, data = events[0]
         assert event == "error"
         assert "stale" in data["message"]
+
+    async def test_generate_reports_no_valid_citation_as_a_stream_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from lilbee.wiki import lazy as lazy_mod
+
+        _save_stubs(_stub("ford", "Ford"))
+
+        def uncited(slug, store, *, on_progress, cancel):
+            raise lazy_mod.NoValidCitationError(slug)
+
+        monkeypatch.setattr(lazy_mod, "generate_stub_page", uncited)
+        async with AsyncTestClient(_create_app()) as client:
+            resp = await client.post("/api/wiki/generate/ford", headers=_h())
+        events = _sse_events(resp.text)
+        assert len(events) == 1
+        event, data = events[0]
+        assert event == "error"
+        assert str(lazy_mod.NoValidCitationError("ford")) in data["message"]
+        assert "stale" not in data["message"]
 
     async def test_generate_runs_off_the_event_loop(
         self, isolated_env: Path, monkeypatch: pytest.MonkeyPatch
@@ -1228,7 +1272,7 @@ class TestWikiDraftsEndpoints:
 
 class TestFrontmatterParsing:
     def test_valid_frontmatter(self):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         text = "---\ntitle: Hello\ngenerated_at: '2026-01-01'\n---\nBody"
         result = parse_frontmatter(text)
@@ -1236,17 +1280,17 @@ class TestFrontmatterParsing:
         assert result["generated_at"] == "2026-01-01"
 
     def test_no_frontmatter(self):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         assert parse_frontmatter("Just text") == {}
 
     def test_unclosed_frontmatter(self):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         assert parse_frontmatter("---\ntitle: Hello\nNo close") == {}
 
     def test_multiple_sources(self):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         text = "---\nsources: [a.txt, b.txt, c.txt]\n---\n"
         result = parse_frontmatter(text)

@@ -6,13 +6,13 @@ import unittest.mock as mock
 
 from lilbee.app import placement as app_placement
 from lilbee.providers.fleet.devices import FleetDevice
-from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory, MemorySource
+from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
 from lilbee.providers.fleet.placement import InstancePlan
 from lilbee.providers.fleet.planning import ResolvedPlacement
 from lilbee.providers.roles import WorkerRole
 
 GIB = 1024**3
-_READING = HeldMemory({"0000:03:00.0": 2 * GIB}, MemorySource.NVIDIA_SMI)
+_READING = HeldMemory({"0000:03:00.0": 2 * GIB})
 
 
 def _resolved() -> ResolvedPlacement:

@@ -3,47 +3,11 @@
 import os
 import shutil
 import sys
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from functools import cached_property
 from pathlib import Path
 
 #: Directory name for a project-local lilbee knowledge base (sibling of ``.git/``).
 LOCAL_ROOT_DIRNAME = ".lilbee"
-
-# Reentrant: a suppressed block can re-enter this (directly or via a native
-# helper wrapping its own stderr) and a plain Lock self-deadlocks. Nesting
-# restores correctly: the inner exit puts back the outer's devnull.
-_STDERR_LOCK = threading.RLock()
-
-
-@contextmanager
-def stderr_suppressed() -> Iterator[None]:
-    """Redirect fd 2 to /dev/null for the duration of the block.
-
-    Silences C-library stderr (native document extractors, GGUF readers) that
-    bypasses Python's logging. Holds a process lock so concurrent fd-2 swaps
-    can't clobber each other's saved descriptor. Wrap the whole native call, not
-    each inner iteration, so the lock doesn't serialize a hot loop.
-
-    On Windows, MSVC-built native extensions use GetStdHandle rather than the
-    CRT fd 2, so the fd-dup technique has no effect there. The context manager
-    is a no-op on Windows to avoid false suppression expectations.
-    """
-    if sys.platform == "win32":
-        yield
-        return
-    with _STDERR_LOCK:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        old_stderr = os.dup(2)
-        os.dup2(devnull, 2)
-        try:
-            yield
-        finally:
-            os.dup2(old_stderr, 2)
-            os.close(devnull)
-            os.close(old_stderr)
 
 
 def _dir_from_env(key: str, *home_relative: str) -> Path:

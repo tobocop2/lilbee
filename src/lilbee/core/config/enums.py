@@ -9,7 +9,7 @@ class ReasoningMode(StrEnum):
     ``separate`` reports thinking in the wire format's own reasoning channel:
     ``reasoning_content`` on ``/v1/chat/completions``, a ``thinking`` block on
     ``/v1/messages``. ``inline`` presents thinking as ordinary answer text with
-    the ``<think>`` markers stripped, for clients that never render the
+    no markers, for clients that never render the
     reasoning channel. ``off`` asks the model not to think, which only reaches
     the template on a locally served model; ``/v1/messages`` also drops
     thinking a model produces anyway, ``/v1/chat/completions`` still reports it
@@ -129,6 +129,13 @@ class TableModel(StrEnum):
     SLANET_PLUS = "slanet_plus"
     SLANET_WIRED = "slanet_wired"
     SLANET_WIRELESS = "slanet_wireless"
+
+
+class PdfBackend(StrEnum):
+    """The PDF reader: ``native`` is bundled, ``pdfium`` needs the pdfium library installed."""
+
+    NATIVE = "native"
+    PDFIUM = "pdfium"
 
 
 class OcrMode(StrEnum):

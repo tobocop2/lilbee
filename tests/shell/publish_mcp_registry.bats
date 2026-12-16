@@ -2,7 +2,10 @@
 # scripts/publish_mcp_registry.sh against a fake registry, fake cosign, a fake
 # npm and a fake publisher.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
+  load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   SCRIPT="${REPO_ROOT}/scripts/publish_mcp_registry.sh"
   FIXTURE="${BATS_TEST_TMPDIR}/fx"
@@ -178,4 +181,20 @@ publish() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"has no npm package"* ]]
   ! grep -q "^npm" "${CALLS}" || false
+}
+
+@test "a work folder that cannot be removed keeps the exit code of a pass" {
+  stub_failing_rm "${FIXTURE}/failrm"
+  PATH="${FIXTURE}/failrm:${PATH}" run --separate-stderr publish --validate "${SERVER_JSON}"
+  [ "$status" -eq 0 ]
+  grep -q "^publisher validate" "${CALLS}"
+  [[ "$stderr" == *"could not remove"* ]]
+}
+
+@test "a work folder that cannot be removed keeps the exit code of a failed signature check" {
+  stub_failing_rm "${FIXTURE}/failrm"
+  COSIGN_RC=1 PATH="${FIXTURE}/failrm:${PATH}" run --separate-stderr publish --validate "${SERVER_JSON}"
+  [ "$status" -eq 1 ]
+  grep -q "^cosign verify-blob" "${CALLS}"
+  [[ "$stderr" == *"could not remove"* ]]
 }

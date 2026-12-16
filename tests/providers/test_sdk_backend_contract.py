@@ -62,31 +62,6 @@ def _embedding_request(
     return EmbeddingRequest(**fields)
 
 
-class TestProviderName:
-    def test_provider_name_is_stable(self, backend: LlmSdkBackend) -> None:
-        assert backend.provider_name == "remote"
-
-
-class TestActiveBackendName:
-    def test_ollama_url_returns_ollama(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("http://localhost:11434") == "Ollama"
-
-    def test_openai_url_returns_openai(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("https://api.openai.com/v1") == "OpenAI"
-
-    def test_anthropic_url_returns_anthropic(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("https://api.anthropic.com") == "Anthropic"
-
-    def test_gemini_url_returns_gemini(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("https://generativelanguage.googleapis.com") == "Gemini"
-
-    def test_unknown_url_falls_back_to_remote(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("http://192.168.1.50:9000") == "Remote"
-
-    def test_case_insensitive(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("http://LOCALHOST:11434") == "Ollama"
-
-
 class TestAvailable:
     def test_reads_the_installed_distribution(self, backend: LlmSdkBackend) -> None:
         assert backend.available() is True
@@ -1382,3 +1357,43 @@ class TestUsage:
         usage = chunks[-1].usage
         assert usage is not None
         assert (usage.prompt_tokens, usage.completion_tokens) == (12, 30)
+
+
+class TestStreamChunkShape:
+    """How one engine delta maps to stream chunks: order, finish, usage and held tag text."""
+
+    def test_text_held_for_a_partial_tag_rides_on_the_finish_chunk(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        sdk.stream_chunks = [fakes.chunk("ab"), fakes.chunk("<th", finish="stop")]
+        chunks = list(backend.complete_stream(_completion_request()))
+        assert [(c.content, c.finish_reason) for c in chunks] == [("ab", None), ("<th", "stop")]
+
+    def test_text_held_for_a_partial_tag_comes_out_when_the_stream_ends_without_a_finish(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        sdk.stream_chunks = [fakes.chunk("ab"), fakes.chunk("<th")]
+        chunks = list(backend.complete_stream(_completion_request()))
+        assert [(c.content, c.finish_reason) for c in chunks] == [("ab", None), ("<th", None)]
+
+    def test_a_delta_with_reasoning_content_and_finish_keeps_all_three(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        sdk.stream_chunks = [fakes.chunk("ans", finish="stop", reasoning="why")]
+        chunks = list(backend.complete_stream(_completion_request()))
+        assert [(c.content, c.reasoning, c.finish_reason) for c in chunks] == [
+            ("", "why", None),
+            ("ans", "", "stop"),
+        ]
+
+    def test_usage_rides_on_the_last_text_chunk_of_its_delta(
+        self, backend: LlmSdkBackend, sdk: fakes.FakeSdk
+    ) -> None:
+        from lilbee.providers.base import TokenUsage
+
+        delta = fakes.chunk("x")
+        delta.usage = fakes.Usage(prompt_tokens=3, completion_tokens=4, reasoning_tokens=2)
+        sdk.stream_chunks = [delta]
+        (chunk,) = backend.complete_stream(_completion_request())
+        assert chunk.content == "x"
+        assert chunk.usage == TokenUsage(prompt_tokens=3, completion_tokens=4, reasoning_tokens=2)

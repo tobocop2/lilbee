@@ -35,3 +35,22 @@ def test_a_kept_interrupt_at_every_point_of_a_warm_leaves_no_warm_held() -> None
     assert all(int(points) > 0 for _name, points, _red in rows), result.stdout
     assert "RED" not in result.stdout, result.stdout
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("filename", "watched"),
+    [
+        ("/src/lilbee/providers/fleet/provider.py", True),
+        (r"C:\src\lilbee\providers\fleet\provider.py", True),
+        (r"C:\src\lilbee\providers\warm_progress.py", True),
+        (r"C:\Python312\Lib\contextlib.py", True),
+        (r"C:\src\lilbee\providers\fleet\other.py", False),
+        ("/src/lilbee/providers/fleet/provider.pyc", False),
+    ],
+)
+def test_the_sweep_watches_a_module_whichever_separator_its_path_uses(
+    filename: str, watched: bool
+) -> None:
+    from tests._warm_keep_sweep import is_watched
+
+    assert is_watched(filename) is watched

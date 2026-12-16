@@ -260,6 +260,40 @@ def _page_records(source, n, chunk_type=ChunkType.WIKI):
     return [{**record, "source": source} for record in _make_records(n, chunk_type=chunk_type)]
 
 
+class TestAReadOfOneNameTakesTheTypeItIsAskedFor:
+    @pytest.fixture()
+    def both(self, store):
+        store.add_chunks(_page_records("notes.md", 2, chunk_type="raw"))
+        store.add_chunks(_page_records("notes.md", 3))
+        return store
+
+    def test_the_document_rows_come_back_for_a_document(self, both):
+        rows = both.get_chunks_by_source("notes.md", SourceType.DOCUMENT)
+
+        assert [r.chunk_type for r in rows] == [ChunkType.RAW] * 2
+
+    def test_the_page_rows_come_back_for_a_wiki_page(self, both):
+        rows = both.get_chunks_by_source("notes.md", SourceType.WIKI)
+
+        assert [r.chunk_type for r in rows] == [ChunkType.WIKI] * 3
+
+    def test_an_index_read_takes_the_rows_of_the_asked_type(self, both):
+        document = both.get_chunks_by_indices("notes.md", SourceType.DOCUMENT, [0, 1])
+        page = both.get_chunks_by_indices("notes.md", SourceType.WIKI, [0, 1, 2])
+
+        assert [r.chunk_type for r in document] == [ChunkType.RAW] * 2
+        assert [r.chunk_type for r in page] == [ChunkType.WIKI] * 3
+
+    def test_a_chunk_knows_the_type_of_its_source(self, both):
+        types = {
+            row.chunk_type: row.source_type
+            for row in both.get_chunks_by_source("notes.md", SourceType.DOCUMENT)
+            + both.get_chunks_by_source("notes.md", SourceType.WIKI)
+        }
+
+        assert types == {ChunkType.RAW: SourceType.DOCUMENT, ChunkType.WIKI: SourceType.WIKI}
+
+
 class TestReplaceChunks:
     def test_replaces_the_source_rows_of_the_type_in_place(self, store):
         store.add_chunks(_page_records("wiki/a.md", 2))
@@ -271,12 +305,12 @@ class TestReplaceChunks:
         added = store.replace_chunks("wiki/a.md", ChunkType.WIKI, replacement)
 
         assert added == 1
-        rows = store.get_chunks_by_source("wiki/a.md")
+        rows = store.get_chunks_by_source("wiki/a.md", SourceType.WIKI)
         assert [(r.chunk_type, r.chunk) for r in rows] == [
             (ChunkType.WIKI, "the only wiki row left")
         ]
-        assert len(store.get_chunks_by_source("wiki/b.md")) == 1
-        assert len(store.get_chunks_by_source("a.md")) == 1
+        assert len(store.get_chunks_by_source("wiki/b.md", SourceType.WIKI)) == 1
+        assert len(store.get_chunks_by_source("a.md", SourceType.DOCUMENT)) == 1
 
     def test_empty_replacement_just_clears(self, store):
         store.add_chunks(_page_records("wiki/a.md", 2))
@@ -287,7 +321,9 @@ class TestReplaceChunks:
         store.replace_chunks("wiki/a.md", ChunkType.WIKI, _page_records("wiki/a.md", 1))
 
         assert store.get_sources() == []
-        assert [r.source for r in store.get_chunks_by_source("wiki/a.md")] == ["wiki/a.md"]
+        assert [r.source for r in store.get_chunks_by_source("wiki/a.md", SourceType.WIKI)] == [
+            "wiki/a.md"
+        ]
         types = store.open_table(SOURCES_TABLE).to_arrow().column("source_type").to_pylist()
         assert types == [SourceType.WIKI]
 
@@ -813,7 +849,7 @@ class TestEnsureFtsIndex:
         ):
             store.ensure_fts_index()
         rebuilt = [c for c in rebuild.call_args_list if c.kwargs.get("replace") is True]
-        assert [c.args[0] for c in rebuilt] == ["chunk", "title"]
+        assert [c.args[0] for c in rebuilt] == ["chunk", "title", "structure"]
         assert all(c.kwargs["config"].with_position is False for c in rebuilt)
 
     @pytest.mark.usefixtures("optimize_due")
@@ -846,10 +882,10 @@ class TestEnsureFtsIndex:
         with mock.patch.object(type(table), "create_index") as create_spy:
             store.ensure_fts_index()
 
-        create_spy.assert_called_once()
-        # Builds an FTS index on the chunk column, incrementally (replace was not
-        # True, which would defeat the purpose of incremental optimize()).
-        args, kwargs = create_spy.call_args
+        # The chunk index and the structure-mark index, each built incrementally
+        # (replace was not True, which would defeat the purpose of incremental optimize()).
+        assert [c.args[0] for c in create_spy.call_args_list] == ["chunk", "structure"]
+        args, kwargs = create_spy.call_args_list[0]
         assert args[0] == "chunk"
         assert isinstance(kwargs.get("config"), FTS)
         assert kwargs.get("config").with_position is False
@@ -866,7 +902,7 @@ class TestEnsureFtsIndex:
         with mock.patch.object(type(table), "create_index") as create_spy:
             store.ensure_fts_index()
 
-        assert [c.args[0] for c in create_spy.call_args_list] == ["chunk", "title"]
+        assert [c.args[0] for c in create_spy.call_args_list] == ["chunk", "title", "structure"]
         # Verify replace was NOT True (would defeat the purpose of incremental)
         assert all(c.kwargs.get("replace") is False for c in create_spy.call_args_list)
         # Both indexes are positionless: with_position=True overflows LanceDB's
@@ -1234,7 +1270,8 @@ class TestEnsureScalarIndexes:
         table = store.open_table("chunks")
         with mock.patch.object(type(table), "create_index") as create:
             store.ensure_fts_index()
-        assert create.call_args.kwargs["config"].language == "German"
+        chunk_build = next(c for c in create.call_args_list if c.args[0] == "chunk")
+        assert chunk_build.kwargs["config"].language == "German"
 
     def test_pre_prefix_store_warns_once_for_a_doc_prefix_family(self, store, test_config, caplog):
         """A store built before its family's document prefixes existed warns
@@ -1631,7 +1668,7 @@ class TestUnusableIndexRegistry:
             fresh.search([0.5] * cfg.embedding_dim, top_k=1, query_text="chunk number 2")
             fresh.ensure_scalar_indexes()
 
-        assert rebuilt == ["chunk"]
+        assert rebuilt == ["chunk", "structure"]
         assert scalar_builds == []
         assert caplog.text.count("still unusable after the FTS rebuild") == 1
         assert fresh._scalar_ready is False
@@ -1831,7 +1868,7 @@ class TestEnsureVectorIndex:
             mock.patch.object(type(table), "create_index") as create,
         ):
             assert store.ensure_vector_index(force=True) is False
-        assert [c.args[0] for c in create.call_args_list] == ["chunk"]
+        assert [c.args[0] for c in create.call_args_list] == ["chunk", "structure"]
 
     def test_build_failure_warns_and_returns_false(self, store, test_config, caplog):
         """bb-con: a real ANN build failure at scale is surfaced as a warning with
@@ -1910,8 +1947,8 @@ class TestWriteChunksBatch:
         ]
         added = store.write_chunks_batch(items)
         assert added == 5
-        assert len(store.get_chunks_by_source("a.md")) == 2
-        assert len(store.get_chunks_by_source("b.md")) == 3
+        assert len(store.get_chunks_by_source("a.md", SourceType.DOCUMENT)) == 2
+        assert len(store.get_chunks_by_source("b.md", SourceType.DOCUMENT)) == 3
         sources = {s["filename"]: s for s in store.get_sources()}
         assert sources["a.md"]["chunk_count"] == 2
         assert sources["b.md"]["file_hash"] == "hash_b"
@@ -1924,7 +1961,7 @@ class TestWriteChunksBatch:
         store.write_chunks_batch(
             [ChunkWrite("a.md", "h2", _records_for("a.md", 2), needs_cleanup=True)]
         )
-        assert len(store.get_chunks_by_source("a.md")) == 2
+        assert len(store.get_chunks_by_source("a.md", SourceType.DOCUMENT)) == 2
 
     def test_empty_batch_is_noop(self, store):
         assert store.write_chunks_batch([]) == 0
@@ -1978,7 +2015,12 @@ class TestWriteChunksBatch:
         self._flush(store, "d.md", chunks=1)
 
         names = ("a.md", "b.md", "c.md", "d.md")
-        assert [len(store.get_chunks_by_source(name)) for name in names] == [1, 3, 3, 1]
+        assert [len(store.get_chunks_by_source(name, SourceType.DOCUMENT)) for name in names] == [
+            1,
+            3,
+            3,
+            1,
+        ]
         rows = sorted((s["filename"], s["chunk_count"]) for s in store.get_sources())
         assert rows == [("a.md", 1), ("b.md", 3), ("c.md", 3), ("d.md", 1)]
 
@@ -1992,7 +2034,7 @@ class TestWriteChunksBatch:
         self._flush(store, "a.md", chunks=3)
         self._flush(store, "a.md", chunks=1)
 
-        assert len(store.get_chunks_by_source("a.md")) == 1
+        assert len(store.get_chunks_by_source("a.md", SourceType.DOCUMENT)) == 1
         assert [s["chunk_count"] for s in store.get_sources()] == [1]
 
     def test_a_refresh_that_keeps_failing_warns_once_for_each_table(
@@ -2098,7 +2140,7 @@ class TestWriteChunksBatch:
         assert sources["scan.pdf"]["file_hash"] == "h"
         assert [row["page"] for row in store.get_page_texts("scan.pdf")] == [1]
         # Read paths stay healthy with a zero-chunk source present.
-        assert store.get_chunks_by_source("scan.pdf") == []
+        assert store.get_chunks_by_source("scan.pdf", SourceType.DOCUMENT) == []
         assert store.search([0.0] * cfg.embedding_dim) == []
 
     def test_cleanup_deletes_are_constant_per_flush(self, store):
@@ -2140,7 +2182,7 @@ class TestWriteChunksBatch:
         assert sorted(spy.call_args.args[1]) == sorted(ids.values())
         # End state matches the per-item behavior: replaced rows, no orphans.
         for i in range(total):
-            assert len(store.get_chunks_by_source(f"f{i}.md")) == 2
+            assert len(store.get_chunks_by_source(f"f{i}.md", SourceType.DOCUMENT)) == 2
             assert [row["text"] for row in store.get_page_texts(f"f{i}.md")] == ["new"]
 
     def test_cleanup_delete_failure_propagates(self, store):
@@ -2175,7 +2217,7 @@ class TestWriteChunksBatch:
         store.write_chunks_batch(
             [ChunkWrite(name, "h2", _records_for(name, 2), needs_cleanup=True)]
         )
-        assert len(store.get_chunks_by_source(name)) == 2
+        assert len(store.get_chunks_by_source(name, SourceType.DOCUMENT)) == 2
 
     def test_page_texts_land_in_the_batch_and_survive_cleanup(self, store):
         from lilbee.data.store import ChunkWrite
@@ -2790,8 +2832,8 @@ class TestRemoveDocuments:
 
         assert result.removed == ["doc0.md"]
         assert {s["filename"] for s in store.get_sources()} == {"doc1.md"}
-        assert store.get_chunks_by_source("doc0.md") == []
-        assert len(store.get_chunks_by_source("doc1.md")) == 1
+        assert store.get_chunks_by_source("doc0.md", SourceType.DOCUMENT) == []
+        assert len(store.get_chunks_by_source("doc1.md", SourceType.DOCUMENT)) == 1
 
 
 class TestBm25Probe:
@@ -2873,14 +2915,14 @@ class TestChunkTypeField:
     def test_chunk_type_stored_and_retrieved(self, store):
         records = _make_records(n=1, chunk_type="wiki")
         store.add_chunks(records)
-        results = store.get_chunks_by_source("doc0.md")
+        results = store.get_chunks_by_source("doc0.md", SourceType.WIKI)
         assert len(results) == 1
         assert results[0].chunk_type == "wiki"
 
     def test_chunk_type_defaults_to_raw(self, store):
         records = _make_records(n=1)
         store.add_chunks(records)
-        results = store.get_chunks_by_source("doc0.md")
+        results = store.get_chunks_by_source("doc0.md", SourceType.DOCUMENT)
         assert results[0].chunk_type == "raw"
 
     def test_get_chunks_by_source_filters_with_fts_index_built(self, store):
@@ -2892,7 +2934,7 @@ class TestChunkTypeField:
         """
         store.add_chunks(_make_records(n=3))
         store.ensure_fts_index()
-        results = store.get_chunks_by_source("doc1.md")
+        results = store.get_chunks_by_source("doc1.md", SourceType.DOCUMENT)
         assert [r.source for r in results] == ["doc1.md"]
 
 
@@ -2907,32 +2949,32 @@ def _one_source_records(source: str, n: int) -> list[dict]:
 class TestGetChunksByIndices:
     def test_returns_requested_indices_in_order(self, store):
         store.add_chunks(_one_source_records("a.md", 5))
-        results = store.get_chunks_by_indices("a.md", [3, 1])
+        results = store.get_chunks_by_indices("a.md", SourceType.DOCUMENT, [3, 1])
         assert [r.chunk_index for r in results] == [1, 3]
         assert all(r.source == "a.md" for r in results)
 
     def test_missing_indices_are_absent(self, store):
         store.add_chunks(_one_source_records("a.md", 2))
-        results = store.get_chunks_by_indices("a.md", [1, 99])
+        results = store.get_chunks_by_indices("a.md", SourceType.DOCUMENT, [1, 99])
         assert [r.chunk_index for r in results] == [1]
 
     def test_other_sources_are_excluded(self, store):
         store.add_chunks(_one_source_records("a.md", 2) + _one_source_records("b.md", 2))
-        results = store.get_chunks_by_indices("a.md", [0, 1])
+        results = store.get_chunks_by_indices("a.md", SourceType.DOCUMENT, [0, 1])
         assert {r.source for r in results} == {"a.md"}
 
     def test_empty_indices_returns_empty(self, store):
         store.add_chunks(_one_source_records("a.md", 1))
-        assert store.get_chunks_by_indices("a.md", []) == []
+        assert store.get_chunks_by_indices("a.md", SourceType.DOCUMENT, []) == []
 
     def test_no_table_returns_empty(self, store):
-        assert store.get_chunks_by_indices("a.md", [0]) == []
+        assert store.get_chunks_by_indices("a.md", SourceType.DOCUMENT, [0]) == []
 
     def test_filters_with_fts_index_built(self, store):
         """The compound source+index predicate survives an FTS-indexed table."""
         store.add_chunks(_one_source_records("a.md", 3) + _one_source_records("b.md", 3))
         store.ensure_fts_index()
-        results = store.get_chunks_by_indices("a.md", [0, 2])
+        results = store.get_chunks_by_indices("a.md", SourceType.DOCUMENT, [0, 2])
         assert [r.chunk_index for r in results] == [0, 2]
         assert {r.source for r in results} == {"a.md"}
 
@@ -3116,6 +3158,30 @@ class TestGetSourcesPagination:
         store.upsert_source("50xdone.md", "h2", 1)
         matches = {s["filename"] for s in store.get_sources(search="50%done")}
         assert matches == {"50%done.md"}
+
+
+class TestSourceHashes:
+    def test_an_open_library_gives_the_hash_of_each_listed_source(self, store):
+        store.upsert_source("a.md", "h1", 1)
+        store.upsert_source("b.md", "h2", 1)
+        store.upsert_source("wiki/page.md", "h3", 1, source_type=SourceType.WIKI)
+        assert store.source_hashes() == {"h1", "h2"}
+        assert store.is_open
+
+    def test_a_closed_library_is_read_and_stays_closed(self, store):
+        store.upsert_source("a.md", "h1", 1)
+        store.close()
+        assert store.source_hashes() == {"h1"}
+        assert store.is_open is False
+
+    def test_a_closed_library_without_sources_gives_none(self, store, test_config):
+        test_config.lancedb_dir.mkdir(parents=True)
+        assert store.source_hashes() == set()
+        assert store.is_open is False
+
+    def test_an_absent_library_gives_none_and_makes_no_folder(self, store, test_config):
+        assert store.source_hashes() == set()
+        assert not test_config.lancedb_dir.exists()
 
 
 class TestSourceNames:
@@ -3351,6 +3417,42 @@ class TestCitationCrud:
 
     def test_add_empty_list_returns_zero(self, store):
         assert store.add_citations([]) == 0
+
+    def test_a_citation_of_a_page_reads_back_as_a_page(self, store):
+        store.replace_chunks("wiki/e/a.md", ChunkType.WIKI, _page_records("wiki/e/a.md", 1))
+        store.add_citations(
+            [_make_citation(source_filename="wiki/e/a.md", source_type=SourceType.WIKI)]
+        )
+        [read] = store.get_citations_for_wiki("wiki/summaries/doc.md")
+        assert (read["source_filename"], read["source_type"]) == ("wiki/e/a.md", SourceType.WIKI)
+
+    def test_a_citation_of_a_document_reads_back_with_no_type(self, store):
+        store.add_citations([_make_citation(source_filename="docs/a.md")])
+        [read] = store.get_citations_for_wiki("wiki/summaries/doc.md")
+        assert "source_type" not in read
+
+    def test_a_document_and_a_page_of_one_name_are_cited_by_their_own_rows(self, store):
+        name = "wiki/e/a.md"
+        store.replace_chunks(name, ChunkType.WIKI, _page_records(name, 1))
+        store.upsert_source(name, "h", 1, SourceType.DOCUMENT)
+        page = _make_citation(source_filename=name, citation_key="page")
+        page["source_type"] = SourceType.WIKI
+        store.add_citations([_make_citation(source_filename=name, citation_key="doc"), page])
+        read = store.get_citations_for_wiki("wiki/summaries/doc.md")
+        assert {r["citation_key"]: r.get("source_type") for r in read} == {
+            "doc": None,
+            "page": SourceType.WIKI,
+        }
+        assert [r["citation_key"] for r in store.get_citations_for_source(name)] == ["doc"]
+
+    def test_a_citation_whose_source_row_is_gone_is_not_read_back(self, store):
+        store.add_citations([_make_citation(source_filename="docs/b.md", citation_key="kept")])
+        table = store.open_table(CITATIONS_TABLE)
+        assert table is not None
+        rows = table.search().limit(None).to_list()
+        orphan = {**rows[0], "source_id": "no-such-id", "citation_key": "gone"}
+        read = store._shown_citations([orphan, rows[0]])
+        assert [r["citation_key"] for r in read] == ["kept"]
 
     def test_get_citations_for_nonexistent_wiki(self, store):
         assert store.get_citations_for_wiki("nonexistent.md") == []
@@ -3693,6 +3795,16 @@ class TestChunkTypePredicate:
         rows = store.bm25_probe("text", chunk_type=ChunkType.RAW)
 
         assert [r.chunk_type for r in rows] == [ChunkType.TABLE]
+
+    def test_raw_scoped_search_returns_figure_rows_and_wiki_does_not(self, store):
+        """A figure caption is document content: ``raw`` serves it, ``wiki`` does not."""
+        store.add_chunks(_make_records(1, chunk_type=ChunkType.FIGURE))
+
+        raw = store.bm25_probe("text", chunk_type=ChunkType.RAW)
+        wiki = store.bm25_probe("text", chunk_type=ChunkType.WIKI)
+
+        assert [r.chunk_type for r in raw] == [ChunkType.FIGURE]
+        assert wiki == []
 
 
 class TestEmbeddingModelGate:
@@ -4223,7 +4335,7 @@ class TestDeleteBySourceConceptRows:
         cc_table.checkout_latest()  # bypass the read-consistency interval
         remaining = cc_table.search().limit(None).to_list()
         assert [r["source_id"] for r in remaining] == ["other"]
-        assert store.get_chunks_by_source("doc.md") == []
+        assert store.get_chunks_by_source("doc.md", SourceType.DOCUMENT) == []
 
 
 class TestAnnNprobesScaling:
@@ -4477,7 +4589,7 @@ class TestTitleSearch:
         assert "title" not in table.schema.names
         store.add_chunks(_titled_records("new.pdf", 1, title="fresh document"))
         assert "title" in store.open_table("chunks").schema.names
-        rows = store.get_chunks_by_source("new.pdf")
+        rows = store.get_chunks_by_source("new.pdf", SourceType.DOCUMENT)
         assert [r.title for r in rows] == ["fresh document"]
 
     def test_title_search_enable_at_runtime_builds_index_on_next_query(self, store, test_config):
@@ -4630,13 +4742,13 @@ class TestRelocateSources:
             r["source"] = "old/a.md"
         store.add_chunks(records)
         store.upsert_source("old/a.md", "hash123", 2, SourceType.DOCUMENT)
-        before = store.get_chunks_by_source("old/a.md")
+        before = store.get_chunks_by_source("old/a.md", SourceType.DOCUMENT)
         assert len(before) == 2
 
         store.relocate_sources([SourceMove(("old/a.md",), "new/a.md", SourceStat(10, 20, 30))])
 
-        assert store.get_chunks_by_source("old/a.md") == []
-        after = store.get_chunks_by_source("new/a.md")
+        assert store.get_chunks_by_source("old/a.md", SourceType.DOCUMENT) == []
+        after = store.get_chunks_by_source("new/a.md", SourceType.DOCUMENT)
         assert len(after) == 2  # chunks (and their vectors) carried over, not rebuilt
         names = {s["filename"] for s in store.get_sources()}
         assert "new/a.md" in names
@@ -4679,8 +4791,8 @@ class TestRelocateSources:
 
         store.relocate_sources([SourceMove(("old/a.md",), "new/a.md", SourceStat(1, 2, 3))])
 
-        assert len(store.get_chunks_by_source("new/a.md")) == 1
-        assert store.get_chunks_by_source("old/a.md") == []
+        assert len(store.get_chunks_by_source("new/a.md", SourceType.DOCUMENT)) == 1
+        assert store.get_chunks_by_source("old/a.md", SourceType.DOCUMENT) == []
         assert [row["source"] for row in store.get_page_texts("new/a.md")] == ["new/a.md"]
         assert store.get_page_texts("old/a.md") == []
         assert len(store.get_citations_for_source("new/a.md")) == 1
@@ -4714,7 +4826,7 @@ class TestRelocateSources:
             "new/bundle.zip/m0.md",
             "old/bundle.zip.md",
         ]
-        assert len(store.get_chunks_by_source("new/bundle.zip/m0.md")) == 1
+        assert len(store.get_chunks_by_source("new/bundle.zip/m0.md", SourceType.DOCUMENT)) == 1
 
     def test_relocate_empty_is_noop(self, store):
         store.relocate_sources([])  # must not raise or acquire the lock
@@ -4733,7 +4845,7 @@ class TestRelocateTitles:
         store.relocate_sources([SourceMove(("old_report.md",), "annual_summary.md", None)])
         row = next(s for s in store.get_sources() if s["filename"] == "annual_summary.md")
         assert row["title"] == "annual summary"
-        chunks = store.get_chunks_by_source("annual_summary.md")
+        chunks = store.get_chunks_by_source("annual_summary.md", SourceType.DOCUMENT)
         assert all(c.title == "annual summary" for c in chunks)
 
     def test_a_folder_move_of_files_with_the_same_title_writes_no_chunk_row(self, store):
@@ -4762,7 +4874,7 @@ class TestRelocateTitles:
         chunks = store.open_table(CHUNKS_TABLE)
         assert chunks.version == version
         assert chunks.index_stats(index).num_unindexed_rows == 0
-        assert len(store.get_chunks_by_source("new/report_1.md")) == 2
+        assert len(store.get_chunks_by_source("new/report_1.md", SourceType.DOCUMENT)) == 2
 
     def test_extraction_title_survives_the_move(self, store):
         from lilbee.data.store import SourceMeta, SourceType
@@ -4778,7 +4890,7 @@ class TestRelocateTitles:
         store.relocate_sources([SourceMove(("notes-2024.md",), "renamed.md", None)])
         row = next(s for s in store.get_sources() if s["filename"] == "renamed.md")
         assert row["title"] == "Frankenstein Analysis"
-        chunks = store.get_chunks_by_source("renamed.md")
+        chunks = store.get_chunks_by_source("renamed.md", SourceType.DOCUMENT)
         assert all(c.title == "Frankenstein Analysis" for c in chunks)
 
     def test_junk_new_stem_clears_the_stem_title(self, store):
@@ -4998,9 +5110,9 @@ class TestRelocateGivesEachMoveOneCandidate:
 
         assert step == SourceRelocation({"moved.md": "kept.md"}, settled=2)
         # The skipped move re-keys nothing: its chunks keep the old name.
-        assert len(store.get_chunks_by_source("ghost.md")) == 1
-        assert store.get_chunks_by_source("new.md") == []
-        assert len(store.get_chunks_by_source("moved.md")) == 1
+        assert len(store.get_chunks_by_source("ghost.md", SourceType.DOCUMENT)) == 1
+        assert store.get_chunks_by_source("new.md", SourceType.DOCUMENT) == []
+        assert len(store.get_chunks_by_source("moved.md", SourceType.DOCUMENT)) == 1
         assert [row["filename"] for row in store.get_sources()] == ["moved.md"]
 
     def test_moves_that_share_candidates_take_one_each_in_order(self, store):
@@ -5015,7 +5127,9 @@ class TestRelocateGivesEachMoveOneCandidate:
 
         assert taken == {"x.md": "a.md", "y.md": "b.md"}
         assert sorted(row["filename"] for row in store.get_sources()) == ["c.md", "x.md", "y.md"]
-        assert [len(store.get_chunks_by_source(name)) for name in ("x.md", "y.md")] == [1, 1]
+        assert [
+            len(store.get_chunks_by_source(name, SourceType.DOCUMENT)) for name in ("x.md", "y.md")
+        ] == [1, 1]
 
     def test_a_move_takes_the_next_candidate_when_another_writer_took_the_first(self, store):
         for name in ("a.md", "b.md"):
@@ -5030,7 +5144,7 @@ class TestRelocateGivesEachMoveOneCandidate:
             [SourceMove(shared, "second.md", None), SourceMove(shared, "third.md", None)]
         ) == SourceRelocation({"second.md": "b.md"}, settled=2)
         assert sorted(row["filename"] for row in store.get_sources()) == ["first.md", "second.md"]
-        assert store.get_chunks_by_source("third.md") == []
+        assert store.get_chunks_by_source("third.md", SourceType.DOCUMENT) == []
 
     def test_more_candidates_than_one_filter_holds_are_all_asked(self, store, monkeypatch):
         monkeypatch.setattr("lilbee.data.store.core._SOURCE_STAT_BATCH_ROWS", 2)
@@ -5246,7 +5360,7 @@ class TestRelocateInOnePass:
         assert [(row["filename"], row["file_hash"]) for row in store.get_sources()] == [
             ("new.md", "hash of the moved file")
         ]
-        assert len(store.get_chunks_by_source("new.md")) == 1
+        assert len(store.get_chunks_by_source("new.md", SourceType.DOCUMENT)) == 1
         assert store.open_table(CHUNKS_TABLE).count_rows() == 1
 
     def test_two_sources_that_swap_names_both_move(self, store):

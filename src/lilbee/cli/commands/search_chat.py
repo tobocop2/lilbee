@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import functools
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NoReturn
@@ -40,6 +39,7 @@ from lilbee.cli.helpers import (
     announce_ready,
     announce_retrieval_query,
     auto_sync,
+    is_interactive_terminal,
     json_output,
     print_prefixed,
 )
@@ -466,7 +466,7 @@ def chat(
     if cfg.json_mode:
         json_output({"error": "Chat requires a terminal, not --json"})
         raise SystemExit(1)
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
+    if not is_interactive_terminal():
         console.print(styled(("Error:", theme.ERROR), " Chat requires a terminal."))
         raise SystemExit(1)
     from lilbee.cli.tui import run_tui

@@ -25,6 +25,7 @@ from lilbee.runtime.lock import (
     LibraryUnlockableError,
     LockingUnsupportedError,
 )
+from tests._closing_run import closing_run
 from tests._held import held_hashes, held_kinds, held_reasons, hold_failed, hold_removed
 from tests.conftest import (
     filesystem_without_locking,
@@ -153,7 +154,9 @@ def _write_wiki_page(store: Store, keys: list[str], subdir: str = "entities") ->
     from lilbee.wiki.citations import render_citation_block
     from lilbee.wiki.page import assemble_content, build_frontmatter, write_page
 
-    chunks = [chunk for key in keys for chunk in store.get_chunks_by_source(key)]
+    chunks = [
+        chunk for key in keys for chunk in store.get_chunks_by_source(key, SourceType.DOCUMENT)
+    ]
     records = [rec for key in keys for rec in store.get_citations_for_source(key)]
     content = assemble_content(
         build_frontmatter(cfg, keys, 0.9, chunks=chunks),
@@ -267,7 +270,7 @@ def _raw_rows(store: Store) -> dict[str, list[str]]:
 def _register_as(roots: dict[str, Path]) -> None:
     """Write *roots* as the registry, label to path, as a hand edit leaves it."""
     stored = {label: str(path.resolve()) for label, path in roots.items()}
-    settings.set_value(cfg.data_root, "linked_roots", stored)
+    settings.update_values(cfg.data_root, {"linked_roots": stored})
     cfg.linked_roots = dict(stored)
 
 
@@ -311,9 +314,9 @@ class TestTheParentTakesTheChild:
 
         assert _keys(library) == ["notes/loose.md", "notes/work/budget.md", "notes/work/plan.md"]
         assert synced.updated == ["notes/work/budget.md"]
-        chunks = library.store.get_chunks_by_source("notes/work/budget.md")
+        chunks = library.store.get_chunks_by_source("notes/work/budget.md", SourceType.DOCUMENT)
         assert chunks and all("doubled" in chunk.chunk for chunk in chunks)
-        assert library.store.get_chunks_by_source("work/budget.md") == []
+        assert library.store.get_chunks_by_source("work/budget.md", SourceType.DOCUMENT) == []
 
     def test_the_add_changes_no_row_of_the_index(self, library, notes):
         store = library.store
@@ -329,7 +332,7 @@ class TestTheParentTakesTheChild:
         assert not shown & {"work/plan.md", "work/budget.md"}
 
     def test_the_wiki_page_and_the_subject_index_follow_the_absorb(self, library, notes):
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
         from lilbee.wiki.stubs import load_stub_index, shown_sources
 
         store = library.store
@@ -587,7 +590,10 @@ class TestAMovedFolderWithASourceInside:
         assert sorted(_registry()) == ["deep", "work"]
         assert _registry()["work"] == str(after.resolve())
         assert _keys(library) == ["deep/a.md", "work/plan.md"]
-        assert "second text" in library.store.get_chunks_by_source("deep/a.md")[0].chunk
+        assert (
+            "second text"
+            in library.store.get_chunks_by_source("deep/a.md", SourceType.DOCUMENT)[0].chunk
+        )
 
     async def test_the_entry_of_the_inner_source_lands(self, library, tmp_path):
         after = await _moved_folder_with_a_source_inside(tmp_path)
@@ -600,7 +606,7 @@ class TestAMovedFolderWithASourceInside:
         assert _keys(library) == ["after/work/deep/a.md", "after/work/plan.md"]
         landed = {row["filename"]: row["file_hash"] for row in store.get_sources()}
         assert landed["after/work/deep/a.md"] == inner
-        assert len(store.get_chunks_by_source("after/work/deep/a.md")) == 1
+        assert len(store.get_chunks_by_source("after/work/deep/a.md", SourceType.DOCUMENT)) == 1
         assert synced.added == [] and synced.updated == []
 
 
@@ -711,7 +717,7 @@ class TestAMovedFolderWithARemovedFile:
         """A move a sync finds carries no removal, so the file at the new place is new."""
         after = await _moved_folder_with_a_removed_file(tmp_path)
 
-        settings.set_value(cfg.data_root, "linked_roots", {"work": str(after.resolve())})
+        settings.update_values(cfg.data_root, {"linked_roots": {"work": str(after.resolve())}})
         synced = await sync(quiet=True)
 
         assert _keys(library) == ["work/gone.md", "work/plan.md"]
@@ -751,7 +757,7 @@ class TestARootPointedAroundAnUnmovedRemovedFile:
         remove_documents_durably([old_name])
         roots = {label: str((src / at).resolve()) for label, at in after.items()}
 
-        settings.set_value(cfg.data_root, "linked_roots", roots)
+        settings.update_values(cfg.data_root, {"linked_roots": roots})
         synced = await sync(quiet=True)
 
         assert name not in _keys(library)
@@ -899,11 +905,8 @@ class TestWhatIsNotAbsorbed:
     async def test_a_parent_inside_another_source_is_refused_as_before(self, library, notes):
         vault = notes.parent
         await _add(notes / "work")
-        settings.set_value(
-            cfg.data_root,
-            "linked_roots",
-            {"work": str((notes / "work").resolve()), "src": str(vault.resolve())},
-        )
+        roots = {"work": str((notes / "work").resolve()), "src": str(vault.resolve())}
+        settings.update_values(cfg.data_root, {"linked_roots": roots})
         before = _keys(library)
 
         result = register_sources([notes])
@@ -994,7 +997,7 @@ class TestACancelledAdd:
         assert _snapshot(library.store) == before
         assert _registry() == {"work": str((notes / "work").resolve())}
         assert _keys(library) == ["work/budget.md", "work/plan.md"]
-        assert library.store.get_chunks_by_source("work/plan.md")
+        assert library.store.get_chunks_by_source("work/plan.md", SourceType.DOCUMENT)
 
     async def test_the_restored_source_keeps_its_rows_records_and_wiki_pages(self, library, notes):
         _seeded_child(library.store, notes)
@@ -1217,7 +1220,7 @@ class TestEveryEntryPoint:
         reporter.is_set.return_value = False
         with (
             mock.patch("lilbee.cli.tui.screens.chat.call_from_thread", notify),
-            mock.patch("lilbee.runtime.asyncio_loop.run", return_value=SyncResult()),
+            mock.patch("lilbee.runtime.asyncio_loop.run", new=closing_run(SyncResult())),
             mock.patch("lilbee.cli.tui.screens.chat.forget_unfinished_on_cancel") as rollback,
         ):
             screen._do_add([notes], reporter)
@@ -1238,7 +1241,9 @@ class TestEveryEntryPoint:
         reporter.is_set.return_value = False
         with (
             mock.patch("lilbee.cli.tui.screens.chat.call_from_thread"),
-            mock.patch("lilbee.runtime.asyncio_loop.run", side_effect=RuntimeError("disk")),
+            mock.patch(
+                "lilbee.runtime.asyncio_loop.run", new=closing_run(raises=RuntimeError("disk"))
+            ),
             pytest.raises(RuntimeError, match="disk"),
         ):
             screen._do_add([notes], reporter)
@@ -1481,7 +1486,7 @@ def _pending_draft(store: Store, key: str, excerpt: str) -> Path:
     from lilbee.wiki.persistence import persist_and_finalize
     from lilbee.wiki.shared import PageTarget, WikiSubdir
 
-    chunk = store.get_chunks_by_source(key)[0]
+    chunk = store.get_chunks_by_source(key, SourceType.DOCUMENT)[0]
     assert excerpt in chunk.chunk
     content = assemble_content(
         build_frontmatter(cfg, [key], 0.2, chunks=[chunk]),
@@ -1503,8 +1508,8 @@ class TestAPendingDraft:
     _EXCERPT = "The plan for the spring release."
 
     async def test_a_pending_draft_is_accepted_after_an_absorb(self, library, notes):
+        from lilbee.core.frontmatter import parse_frontmatter
         from lilbee.wiki.drafts import accept_draft
-        from lilbee.wiki.shared import parse_frontmatter
 
         await _add(notes / "work")
         store = library.store

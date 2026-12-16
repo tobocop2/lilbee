@@ -4,6 +4,7 @@
 # directly, so lilbee's server overhead is a measured delta. Emits one
 # summary JSON per cell under $RESULTS.
 set -uo pipefail
+# shellcheck source=/dev/null
 source /root/bench.env   # PORT, TOKEN
 RESULTS=${RESULTS:-/root/results/sweep}
 MODEL="unsloth/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q8_0.gguf"
@@ -35,6 +36,7 @@ done
 
 # Direct-to-engine comparison: llama-swap's chat proxy speaks /v1 with the
 # model alias from its own config.
+# shellcheck disable=SC2012  # first matching state file; plain cache paths
 STATE=$(ls /root/.cache/lilbee/engine/llama-swap-chat.*.json 2>/dev/null | head -1)
 PROXY_PORT=$(python3 -c "import json,sys,re; s=open('$STATE').read(); m=re.search(r'listen[^0-9]*(\d+)', s); print(m.group(1)) if m else sys.exit(1)" 2>/dev/null)
 ALIAS=$(python3 -c "import json; d=json.load(open('$STATE')); print(next(iter(d.get('models',{}).keys())))" 2>/dev/null)

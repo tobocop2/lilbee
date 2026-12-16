@@ -141,7 +141,9 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
-          version: "latest"
+          # 0.13.8 installs Python 3.12.16 from python-build-standalone 20261110 and writes the
+          # BUILD file that the notice step reads. A newer uv moves to another release.
+          version: "0.13.8"
 
       - name: Set up Python
         run: uv python install 3.12
@@ -264,7 +266,7 @@ jobs:
 
       - name: Install dependencies
         if: matrix.os != 'macos-15-intel'
-        run: uv sync --extra release && uv pip install 'nuitka[onefile]==4.3.1' pip
+        run: uv sync --extra release --no-dev && uv pip install 'nuitka[onefile]==4.3.1' pip
 
       # Intel Mac: `uv sync` can't run here -- stock lancedb 0.40.0 ships no
       # macosx_x86_64 wheel. One install resolves the whole cell: lancedb comes
@@ -370,6 +372,14 @@ jobs:
           CXXFLAGS: ${{ matrix.march && format('-march={0}', matrix.march) || '' }}
         run: bash tools/wheel-build/build_lilbee_binary.sh
 
+      # The executable ships the licence text of each distribution that it bundles. Read the
+      # standalone tree under dist/ before a later step deletes it.
+      - name: The executable carries a notice for each bundled distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-sync python tools/qa/assert_executable_notices.py dist
+
       # Save even when the build's smoke test later fails -- the objects are
       # still valid and make the retry fast. Non-tag only, like ccache.
       - name: Save Nuitka cache (Windows)
@@ -421,6 +431,7 @@ jobs:
           BACKEND: ${{ matrix.backend }}
         run: |
           set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then uv pip install --require-hashes -r tools/wheel-build/windows-bundle-tools.constraints; fi
           bin_dir=$(bash tools/qa/find_engine_bin.sh dist)
           uv run --no-sync python tools/qa/assert_engine_bundle.py \
             --backend "${BACKEND}" --platform "${RUNNER_OS}" "${bin_dir}"

@@ -406,7 +406,7 @@ async def test_a_question_uses_a_top_k_another_process_wrote_without_a_focus_eve
     async with app.run_test(size=(80, 24)) as pilot:
         screen = await await_chat(app, pilot)
         new_top_k = cfg.top_k + 7
-        persistent_settings.set_value(cfg.data_root, "top_k", new_top_k)
+        persistent_settings.update_values(cfg.data_root, {"top_k": new_top_k})
         with patch.object(ChatScreen, "_do_stream_response", autospec=True, side_effect=_record):
             screen._send_message("Q1")
             assert await pump_until(pilot, lambda: bool(seen))

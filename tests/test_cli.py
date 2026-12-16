@@ -43,7 +43,7 @@ from lilbee.core.security import PathTraversalError
 from lilbee.crawler.bootstrap import CrawlEngineRefusedError, CrawlerBrowserError
 from lilbee.crawler.url_filter import UNPARSED_ADDRESS
 from lilbee.data.ingest import SyncResult
-from lilbee.data.store import IndexMismatch, SearchChunk, SourceSummary
+from lilbee.data.store import IndexMismatch, SearchChunk, SourceSummary, SourceType
 from lilbee.modelhub.models import ensure_chat_model as _real_ensure_chat_model
 from lilbee.modelhub.models import list_installed_models
 from lilbee.retrieval.query.searcher import SearchReport
@@ -62,6 +62,7 @@ from lilbee.runtime.progress import (
     WikiPhaseEvent,
     noop_callback,
 )
+from lilbee.wiki.lazy import NoValidCitationError
 from lilbee.wiki.lint import IssueSeverity, IssueType, LintIssue, LintReport
 from lilbee.wiki.stats import BuildStats
 from tests._cli_text import plain_cli_text
@@ -2345,6 +2346,13 @@ class TestARefusedVariableStopsEveryEntry:
         assert result.exit_code == 1
         mcp_main.assert_not_called()
 
+    def test_acp_stops_before_the_agent_starts(self, tmp_path, variable, value, stored, line):
+        with mock.patch("lilbee.acp_server.main") as acp_main:
+            result = runner.invoke(app, ["acp", "-d", str(tmp_path)], env={variable: value})
+        assert result.output.splitlines() == [f"Error: {line}"]
+        assert result.exit_code == 1
+        acp_main.assert_not_called()
+
     def test_the_tui_stops_before_it_starts(
         self, monkeypatch, capsys, variable, value, stored, line
     ):
@@ -3104,7 +3112,7 @@ class TestRemove:
         source = tmp_path / "corpus"
         source.mkdir()
         (source / "a.txt").write_text("keep")
-        settings.set_value(cfg.data_root, "linked_roots", {"corpus": str(source)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"corpus": str(source)}})
 
         mock_svc.store.get_sources.return_value = [{"filename": "corpus/a.txt"}]
         mock_svc.store.remove_documents.side_effect = lambda names, held=None: RemoveResult(
@@ -3200,6 +3208,7 @@ class TestChunks:
         ]
         result = runner.invoke(app, ["chunks", "test.txt"])
         assert result.exit_code == 0
+        mock_svc.store.get_chunks_by_source.assert_called_once_with("test.txt", SourceType.DOCUMENT)
         assert "2 chunks" in result.output
         assert "First chunk" in result.output
 
@@ -6694,7 +6703,7 @@ class TestWikiBuild:
         ]
         chunk_calls: list[str] = []
 
-        def fake_chunks(source: str) -> list:
+        def fake_chunks(source: str, source_type: SourceType) -> list:
             chunk_calls.append(source)
             return []
 
@@ -6803,7 +6812,7 @@ class TestWikiBuild:
         ]
         chunk_calls: list[str] = []
 
-        def fake_chunks(source: str) -> list:
+        def fake_chunks(source: str, source_type: SourceType) -> list:
             chunk_calls.append(source)
             return []
 
@@ -7606,6 +7615,76 @@ class TestWikiIndexAndGenerate:
         assert result.exit_code == 1
         assert "sources are gone" in result.output
 
+    def _index_greywick(self, mock_svc, *, sources_indexed: bool) -> None:
+        from lilbee.data.store import SearchChunk
+        from lilbee.providers.base import ChatResult, FinishReason
+        from lilbee.wiki.entity_extractor import EntityKind
+        from lilbee.wiki.stubs import WikiStub, save_stub_index
+
+        cfg.wiki = True
+        save_stub_index(
+            {
+                "greywick": WikiStub(
+                    slug="greywick",
+                    label="Greywick",
+                    kind=EntityKind.ENTITY,
+                    type_hint="PLACE",
+                    source_mentions=(("a.md", 1),),
+                    chunk_refs=(("a.md", 0),),
+                )
+            }
+        )
+        chunk = SearchChunk(
+            source="a.md",
+            content_type="text",
+            chunk_type="raw",
+            page_start=0,
+            page_end=0,
+            line_start=0,
+            line_end=0,
+            chunk="Greywick is a pier.",
+            chunk_index=0,
+            vector=[0.1] * cfg.embedding_dim,
+        )
+        store = mock_svc.store
+        store.source_paths.side_effect = lambda ids: {i: i for i in ids}
+        store.get_chunks_by_source.side_effect = lambda name, source_type: (
+            [chunk] if sources_indexed and name == "a.md" else []
+        )
+        mock_svc.provider.get_capabilities.return_value = []
+        mock_svc.provider.chat.return_value = ChatResult(
+            text="# Greywick\n\nGreywick is a pier on the coast.\n",
+            tool_calls=(),
+            finish_reason=FinishReason.STOP,
+        )
+
+    def test_generate_with_no_valid_citation_does_not_blame_the_index(self, mock_svc, isolated_env):
+        self._index_greywick(mock_svc, sources_indexed=True)
+        result = runner.invoke(app, ["wiki", "generate", "greywick"])
+        output = " ".join(result.output.split())
+        assert result.exit_code == 1
+        assert str(NoValidCitationError("greywick")) in output
+        assert "wiki index" not in output
+        assert "sources are gone" not in output
+
+    def test_generate_with_no_valid_citation_reports_json_error(self, mock_svc, isolated_env):
+        self._index_greywick(mock_svc, sources_indexed=True)
+        result = runner.invoke(app, ["--json", "wiki", "generate", "greywick"])
+        assert result.exit_code == 1
+        error = json.loads(result.output)["error"]
+        assert error == str(NoValidCitationError("greywick"))
+        assert "wiki index" not in error
+
+    def test_generate_with_the_sources_gone_keeps_its_message(self, mock_svc, isolated_env):
+        self._index_greywick(mock_svc, sources_indexed=False)
+        result = runner.invoke(app, ["wiki", "generate", "greywick"])
+        assert result.exit_code == 1
+        assert " ".join(result.output.split()) == (
+            "Nothing left in the index for greywick; its sources are gone. "
+            "Run `lilbee wiki index` to refresh."
+        )
+        mock_svc.provider.chat.assert_not_called()
+
     def test_generate_json_output_carries_the_read_slug(self, mock_svc, isolated_env):
         """`wiki read` addresses pages by section, so the JSON slug must be
         the sectioned form, not the bare form the caller typed."""
@@ -8191,7 +8270,7 @@ class TestLoginCommand:
         self, monkeypatch, flags, on_terminal, browser_opens
     ):
         monkeypatch.setattr(
-            "lilbee.cli.commands.setup._is_interactive_terminal", lambda: on_terminal
+            "lilbee.cli.commands.setup.is_interactive_terminal", lambda: on_terminal
         )
         with (
             mock.patch("huggingface_hub.login") as mock_hf_login,
@@ -8206,19 +8285,6 @@ class TestLoginCommand:
             opened.assert_called_once_with("https://huggingface.co/settings/tokens")
         else:
             opened.assert_not_called()
-
-    @pytest.mark.parametrize(
-        ("stdin_tty", "stdout_tty", "expected"),
-        [(True, True, True), (True, False, False), (False, True, False), (False, False, False)],
-    )
-    def test_interactive_terminal_needs_stdin_and_stdout_ttys(
-        self, monkeypatch, stdin_tty, stdout_tty, expected
-    ):
-        from lilbee.cli.commands.setup import _is_interactive_terminal
-
-        monkeypatch.setattr("sys.stdin", mock.Mock(isatty=lambda: stdin_tty))
-        monkeypatch.setattr("sys.stdout", mock.Mock(isatty=lambda: stdout_tty))
-        assert _is_interactive_terminal() is expected
 
     def test_login_fresh(self):
         """Login with fresh token."""
@@ -8258,18 +8324,121 @@ class TestLoginCommand:
         assert "Login failed" in result.output
         assert "fakesecret" not in result.output
 
-    def test_login_empty_token(self):
-        """Login with empty token exits with error."""
+    def test_login_asks_again_on_an_empty_answer(self):
         with (
-            mock.patch("huggingface_hub.login"),
+            mock.patch("huggingface_hub.login") as mock_hf_login,
             mock.patch("huggingface_hub.get_token", return_value=None),
             mock.patch("webbrowser.open"),
         ):
-            # typer.prompt with hide_input requires a non-empty value;
-            # supply a whitespace-only token to trigger the "No token" error path
-            result = runner.invoke(app, ["login"], input="   \n")
-            assert result.exit_code == 1
-            assert "No token" in result.output
+            result = runner.invoke(app, ["login"], input="\n\nhf_after_empty\n")
+        assert result.exit_code == 0, result.output
+        assert result.output.count("Paste your HuggingFace token") == 3
+        assert "No token provided." not in result.output
+        assert mock_hf_login.call_args.kwargs["token"] == "hf_after_empty"
+
+    def test_login_aborts_when_the_input_ends_before_a_token(self):
+        with (
+            mock.patch("huggingface_hub.login") as mock_hf_login,
+            mock.patch("huggingface_hub.get_token", return_value=None),
+            mock.patch("webbrowser.open"),
+        ):
+            result = runner.invoke(app, ["login"], input="")
+        assert result.exit_code == 1
+        assert "Aborted." in result.output
+        assert "No token provided." not in result.output
+        mock_hf_login.assert_not_called()
+
+    @pytest.mark.parametrize("blank", ["   ", "\t", " \t "], ids=["spaces", "tab", "mixed"])
+    def test_login_refuses_a_blank_answer_the_prompt_accepts(self, blank):
+        """The prompt only asks again on an empty answer, so a blank one reaches the check."""
+        with (
+            mock.patch("huggingface_hub.login") as mock_hf_login,
+            mock.patch("huggingface_hub.get_token", return_value=None),
+            mock.patch("webbrowser.open"),
+        ):
+            result = runner.invoke(app, ["login"], input=f"{blank}\n")
+        assert result.exit_code == 1
+        assert result.stderr.splitlines()[-1] == "No token provided."
+        assert "No token provided." not in result.stdout
+        mock_hf_login.assert_not_called()
+
+
+_LOGIN_PAGE_LINE = "HuggingFace token page: https://huggingface.co/settings/tokens"
+_LOGIN_HINT_LINE = "Create a token with 'Read' access, then paste it below."
+_LOGIN_TOKEN_PROMPT = "Paste your HuggingFace token: "
+_LOGIN_ASK_AGAIN = "Log in again? [y/N]:"
+_LOGIN_DONE_LINE = "Logged in! Gated models (Mistral, Llama, etc.) are now accessible."
+_LOGIN_ASK_LINES = [_LOGIN_PAGE_LINE, _LOGIN_HINT_LINE, "", _LOGIN_TOKEN_PROMPT]
+
+
+def _run_login(answers: str, *, token_on_file: bool = False, hf_login=None):
+    """Run `lilbee login` with the HuggingFace library stubbed; return the result."""
+    stored = "hf_old" if token_on_file else None
+    with (
+        mock.patch("huggingface_hub.login", new=hf_login or mock.Mock()),
+        mock.patch("huggingface_hub.get_token", return_value=stored),
+        mock.patch("webbrowser.open"),
+    ):
+        return runner.invoke(app, ["login", "--no-open"], input=answers)
+
+
+class TestLoginOutput:
+    """Each prompt and message of `lilbee login`, and the stream it goes to."""
+
+    def test_a_fresh_login_prints_its_prompts_and_success_line_on_stdout_only(self):
+        result = _run_login("hf_good_token\n")
+        assert result.exit_code == 0
+        assert result.stdout.splitlines() == [*_LOGIN_ASK_LINES, _LOGIN_DONE_LINE]
+        assert result.stderr == ""
+
+    def test_a_declined_login_again_stops_after_the_question(self):
+        result = _run_login("n\n", token_on_file=True)
+        assert result.exit_code == 0
+        assert result.stdout.splitlines() == [
+            "Already logged in to HuggingFace.",
+            f"{_LOGIN_ASK_AGAIN} n",
+        ]
+        assert result.stderr == ""
+
+    def test_a_confirmed_login_again_goes_on_to_the_token_prompt(self):
+        result = _run_login("y\nhf_new\n", token_on_file=True)
+        assert result.exit_code == 0
+        assert result.stdout.splitlines() == [
+            "Already logged in to HuggingFace.",
+            f"{_LOGIN_ASK_AGAIN} y",
+            *_LOGIN_ASK_LINES,
+            _LOGIN_DONE_LINE,
+        ]
+        assert result.stderr == ""
+
+    def test_a_blank_token_is_reported_on_stderr_and_stdout_has_no_success_line(self):
+        result = _run_login("   \n")
+        assert result.exit_code == 1
+        assert result.stdout.splitlines() == _LOGIN_ASK_LINES
+        assert result.stderr.splitlines() == ["No token provided."]
+
+    def test_a_token_that_cannot_be_sent_is_reported_on_stderr(self):
+        hf_login = mock.Mock()
+        result = _run_login("hf_bad\x00token\n", hf_login=hf_login)
+        assert result.exit_code == 1
+        assert result.stdout.splitlines() == _LOGIN_ASK_LINES
+        assert result.stderr.splitlines() == [
+            "The token holds a character that cannot be sent. Copy it again."
+        ]
+        hf_login.assert_not_called()
+
+    def test_a_failed_login_is_reported_on_stderr_without_the_library_text(self):
+        hf_login = mock.Mock(side_effect=ValueError("library says hf_good_token"))
+        result = _run_login("hf_good_token\n", hf_login=hf_login)
+        assert result.exit_code == 1
+        assert result.stdout.splitlines() == _LOGIN_ASK_LINES
+        assert result.stderr.splitlines() == ["Login failed. Check the token and try again."]
+        assert "hf_good_token" not in result.stdout + result.stderr
+
+    def test_the_token_is_stripped_and_sent_without_git_credential_storage(self):
+        hf_login = mock.Mock()
+        _run_login("  hf_spaced  \n", hf_login=hf_login)
+        hf_login.assert_called_once_with(token="hf_spaced", add_to_git_credential=False)
 
 
 class TestSyncProgressPrinter:
@@ -8951,6 +9120,36 @@ class TestSelfCheck:
         assert "Chat response:" in result.output
         assert "Embedding dims" not in result.output
 
+    @pytest.mark.parametrize("bad", ["-1", "0"])
+    def test_self_check_refuses_a_max_tokens_the_config_refuses(self, bad: str) -> None:
+        with mock.patch("lilbee.cli.commands.setup._self_check_chat") as check_chat:
+            result = runner.invoke(app, ["self-check", "--max-tokens", bad])
+        assert result.exit_code == 2, result.output
+        assert "--max-tokens" in plain_cli_text(result.output)
+        assert "greater than or equal to 1" in plain_cli_text(result.output)
+        check_chat.assert_not_called()
+
+    def test_self_check_passes_a_positive_max_tokens_to_the_chat_leg(self, tmp_path: Path) -> None:
+        chat = tmp_path / "chat.gguf"
+        chat.write_bytes(b"chat")
+        with mock.patch(
+            "lilbee.cli.commands.setup._self_check_chat", return_value=" ok"
+        ) as check_chat:
+            result = runner.invoke(
+                app,
+                [
+                    "self-check",
+                    "--skip-embedding",
+                    "--chat-model-path",
+                    str(chat),
+                    "--max-tokens",
+                    "3",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        assert check_chat.call_args.args[1] == 3
+        assert cfg.max_tokens is None
+
     def test_self_check_invokes_helpers_for_each_leg(self, tmp_path: Path) -> None:
         """Both legs must route through _self_check_chat and _self_check_embed."""
         chat = tmp_path / "chat.gguf"
@@ -9293,6 +9492,24 @@ class TestSelfCheckHelpers:
         assert isinstance(load, functools.partial)
         assert load.func is provider.load_role
         assert load.args == (WorkerRole.CHAT,)
+
+    @pytest.mark.parametrize(("role_name", "lifts"), [("CHAT", True), ("EMBED", False)])
+    def test_self_check_client_lifts_reasoning_only_for_chat(
+        self, monkeypatch, tmp_path, role_name, lifts
+    ) -> None:
+        from unittest import mock
+
+        from lilbee.cli.commands import setup
+        from lilbee.providers.roles import WorkerRole
+
+        self._patch_fleet_primitives(monkeypatch, swap=mock.MagicMock(), client=mock.MagicMock())
+        seen: dict[str, object] = {}
+        monkeypatch.setattr(
+            "lilbee.providers.fleet.client.LlamaServerClient",
+            lambda _endpoint, _model, **kw: seen.update(kw) or mock.MagicMock(),
+        )
+        setup._self_check_server(WorkerRole[role_name], tmp_path / "m.gguf")
+        assert seen["lift_reasoning"] is lifts
 
     def test_self_check_embed_applies_decoder_pooling(self, monkeypatch, tmp_path) -> None:
         # The embed self-check must launch with the same pooling a real ingest uses,

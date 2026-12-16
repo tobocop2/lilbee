@@ -18,6 +18,7 @@ from litestar.testing import AsyncTestClient
 
 from lilbee.app.services import set_services
 from lilbee.core.config import cfg
+from lilbee.providers.base import ChatResult, FinishReason
 from lilbee.retrieval.query.compaction import CompactionResult
 from lilbee.retrieval.query.searcher import RagContext
 from lilbee.runtime.progress import SseErrorCode, SseEvent
@@ -55,6 +56,10 @@ def grounded_services():
     provider = MagicMock()
     provider.max_concurrent_chats.return_value = 1
     provider.supports_tools.return_value = False
+    # The intent call before retrieval reads a topical question.
+    provider.chat.return_value = ChatResult(
+        text='{"kind": "topical"}', tool_calls=(), finish_reason=FinishReason.STOP
+    )
     services = make_mock_services(provider=provider)
     services.registry.list_installed = MagicMock(return_value=[_installed_manifest(cfg.chat_model)])
     services.searcher.build_rag_context = MagicMock(

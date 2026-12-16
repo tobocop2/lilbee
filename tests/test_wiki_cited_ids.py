@@ -9,11 +9,13 @@ import pytest
 
 from lilbee.core.config import cfg
 from lilbee.data.store import SourceType, Store
+from lilbee.wiki.citations import verify_citations
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
 from lilbee.wiki.persistence import persist_and_finalize, recorded_source_ids
 from lilbee.wiki.shared import PageTarget, WikiSubdir
 from lilbee.wiki.stubs import load_stub_index, refresh_stub_index
 from lilbee.wiki.synthesis import generate_source_batch
+from tests.conftest import make_citation
 from tests.test_source_writes import _SHARED, _batch, _ids, _replace
 from tests.test_wiki_batch_generation import (
     _chunk,
@@ -75,8 +77,6 @@ class TestADraftRecordsTheDocumentItCites:
         document = _ids(shared)[SourceType.DOCUMENT.value]
         page = _ids(shared)[SourceType.WIKI.value]
         assert document != page
-        # The pages now live elsewhere, so a citation of the old name is not wiki-sourced.
-        cfg.wiki_dir = "notes"
 
         def _text(source: str) -> str:
             return (
@@ -102,6 +102,16 @@ class TestADraftRecordsTheDocumentItCites:
         drafts = cfg.data_root / cfg.wiki_dir / WikiSubdir.DRAFTS
         [marker] = list(drafts.glob("brake-system-collision-*.md"))
         assert recorded_source_ids(marker.read_text(encoding="utf-8")) == {_SHARED: document}
+
+
+class TestACitationOfADocumentUnderTheWikiFolderName:
+    def test_the_pool_read_for_the_document_verifies_its_excerpt(self, shared):
+        """The store read for a document returns the document's chunk, not the page's."""
+        pool = shared.get_chunks_by_source(_SHARED, SourceType.DOCUMENT)
+        record = make_citation(source_filename=_SHARED, excerpt=f"{_SHARED} body")
+
+        assert [c.chunk_type for c in pool] == ["raw"]
+        assert verify_citations([record], pool, "label") == [record]
 
 
 class _NamesNothing:

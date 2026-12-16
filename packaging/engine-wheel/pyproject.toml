@@ -3,7 +3,7 @@
 # llama-swap, gguf-parser). lilbee's core dependency (the local engine). CI sets
 # the version to match lilbee and fills lilbee_engine_llama_cpp/bin/ before building.
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]

@@ -22,6 +22,7 @@ from lilbee.app.services import reset_services as reset_provider
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.data.ingest import sync
+from lilbee.data.store import SourceType
 from lilbee.providers.fleet.engines import LLAMA
 from tests.integration.conftest import EMBED_ENTRY
 
@@ -95,7 +96,9 @@ class TestPdfExtraction:
     )
     def test_scanned_pdf_indexed(self, pdf_pipeline):
         """Scanned PDF is ingested and appears in the store."""
-        pdf_rows = get_services().store.get_chunks_by_source("scanned_maintenance.pdf")
+        pdf_rows = get_services().store.get_chunks_by_source(
+            "scanned_maintenance.pdf", SourceType.DOCUMENT
+        )
         assert len(pdf_rows) > 0, "No chunks from scanned PDF"
 
     @pytest.mark.skipif(

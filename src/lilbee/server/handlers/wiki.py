@@ -67,7 +67,8 @@ async def wiki_generate_stream(slug: str) -> AsyncGenerator[str, None]:
     """Generate one indexed page, streaming progress.
 
     The done event carries the written page's read slug and path; a stale
-    index entry surfaces as an error event.
+    index entry, or an answer with no valid citation, surfaces as an error
+    event.
     """
     async for event in _wiki_run_stream(partial(_generate_one_page, slug), "Wiki generate stream"):
         yield event

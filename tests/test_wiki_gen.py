@@ -31,7 +31,7 @@ from lilbee.wiki.citations import (
     verify_citations,
 )
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
-from lilbee.wiki.generation import generate_synthesis_pages
+from lilbee.wiki.generation import _corpus_chunks, _generate_for_cluster, generate_synthesis_pages
 from lilbee.wiki.page import (
     WIKI_DEFAULT_SEED,
     chunks_to_text,
@@ -392,7 +392,7 @@ def _resolve_citations(
 class TestResolveCitations:
     def test_resolves_excerpt_to_chunk_location(self):
         chunks = [_make_chunk("Python supports typing.", page_start=3, page_end=3)]
-        parsed = [ParsedCitation("src1", 'doc.pdf, excerpt: "Python supports typing."', 1)]
+        parsed = [ParsedCitation("src1", 'doc.pdf, excerpt: "Python supports typing."')]
         records = _resolve_citations(parsed, "doc.pdf", "hash123", chunks)
         assert len(records) == 1
         assert records[0]["page_start"] == 3
@@ -401,7 +401,7 @@ class TestResolveCitations:
     def test_missing_excerpt_is_still_a_fact_claim(self):
         """A footnote the model left unquoted is a parse failure, not an inference."""
         chunks = [_make_chunk("Some text")]
-        parsed = [ParsedCitation("src1", "doc.md, no excerpt here", 1)]
+        parsed = [ParsedCitation("src1", "doc.md, no excerpt here")]
         records = _resolve_citations(parsed, "doc.md", "hash", chunks)
         assert records[0]["claim_type"] == "fact"
         assert records[0]["excerpt"] == ""
@@ -414,7 +414,7 @@ class TestResolveCitations:
         is not in the source reads as located and verified when it is neither.
         """
         chunks = [_make_chunk("Different text entirely", page_start=5, page_end=5)]
-        parsed = [ParsedCitation("src1", 'doc.md, excerpt: "Not in any chunk"', 1)]
+        parsed = [ParsedCitation("src1", 'doc.md, excerpt: "Not in any chunk"')]
         records = _resolve_citations(parsed, "doc.md", "hash", chunks)
         assert records[0]["page_start"] == 0
         assert records[0]["line_start"] == 0
@@ -439,7 +439,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 1
 
     def test_keeps_excerpts_that_differ_only_in_whitespace(self):
@@ -469,7 +469,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 1
 
     def test_drops_unmatched_excerpts(self):
@@ -490,7 +490,7 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
+        verified = verify_citations(recs, chunks, "test")
         assert len(verified) == 0
 
     @pytest.mark.parametrize("claim_type", ["fact", "inference"])
@@ -498,13 +498,13 @@ class TestVerifyCitations:
         """The gate has to be able to fail: an unquoted footnote verifies nothing."""
         chunks = [_make_chunk("text")]
         recs = [make_citation(excerpt="", claim_type=claim_type)]
-        assert verify_citations(recs, chunks, "test", cfg) == []
+        assert verify_citations(recs, chunks, "test") == []
 
     def test_drops_excerpt_stitched_across_two_chunks(self):
         """Joining the chunk pool into one string would match a quote no source carries."""
         chunks = [_make_chunk("chunk one end"), _make_chunk("start chunk two", chunk_index=1)]
         recs = [make_citation(excerpt="chunk one end start chunk two")]
-        assert verify_citations(recs, chunks, "test", cfg) == []
+        assert verify_citations(recs, chunks, "test") == []
 
     @pytest.mark.parametrize(("source_filename", "kept"), [("a.md", 1), ("b.md", 0)])
     def test_verifies_against_the_source_the_record_names(self, source_filename: str, kept: int):
@@ -515,10 +515,10 @@ class TestVerifyCitations:
             _make_chunk("Chevrolet built the Bel Air.", source="b.md"),
         ]
         recs = [make_citation(source_filename=source_filename, excerpt="Ford built the Model T.")]
-        assert len(verify_citations(recs, chunks, "test", cfg)) == kept
+        assert len(verify_citations(recs, chunks, "test")) == kept
 
-    def test_skips_wiki_sourced_citations(self):
-        chunks = [_make_chunk("text")]
+    def test_a_document_under_the_wiki_folder_name_is_verified_against_its_chunks(self):
+        chunks = [_make_chunk("text", source="wiki/summaries/page.md")]
         recs: list[CitationRecord] = [
             {
                 "wiki_source": "",
@@ -535,8 +535,8 @@ class TestVerifyCitations:
                 "created_at": "now",
             }
         ]
-        verified = verify_citations(recs, chunks, "test", cfg)
-        assert len(verified) == 0
+        verified = verify_citations(recs, chunks, "test")
+        assert len(verified) == 1
 
 
 class TestDroppedCitationMarkers:
@@ -592,6 +592,34 @@ class TestDroppedCitationMarkers:
         assert "[^src2]" not in body
         assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 1)
 
+    def test_a_document_under_the_wiki_folder_name_is_rendered_not_dropped(self):
+        from lilbee.wiki.page import generate_page
+
+        source = f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/a.md"
+        chunks = [_make_chunk("Disc brakes use friction pads.", source)]
+        response = (
+            "# Brakes\n\n> Disc brakes use friction pads.[^src1]\n\n---\n"
+            "<!-- citations (auto-generated from _citations table -- do not edit) -->\n"
+            f'[^src1]: {source}, excerpt: "Disc brakes use friction pads."\n'
+        )
+        stats = BuildStats()
+        page = generate_page(
+            label="Brakes",
+            prompt="p",
+            chunks=chunks,
+            citation_resolver=lambda parsed: _resolve_citations(parsed, source, "hash", chunks),
+            page_type=WikiSubdir.CONCEPTS,
+            slug="brakes",
+            source_names=[source],
+            provider=self._provider(response),
+            store=MagicMock(spec=Store),
+            config=cfg,
+            stats=stats,
+        )
+        assert page is not None
+        assert "[^src1]" in page.read_text(encoding="utf-8")
+        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 0)
+
     def test_a_scrubbed_claim_is_visible_to_the_unmarked_gate(self):
         chunks = [_make_chunk("Disc brakes use friction pads.", "a.txt")]
         page = self._generate(
@@ -600,22 +628,6 @@ class TestDroppedCitationMarkers:
         assert page is not None
         unmarked = find_unmarked_claims(page.read_text(encoding="utf-8"))
         assert any("invented in 1902" in claim for claim in unmarked)
-
-    def test_a_wiki_sourced_citation_is_skipped_not_dropped(self):
-        """Skipping a citation that names a wiki page must not skew the verify rate."""
-        resolved = [
-            make_citation(
-                source_filename="a.txt", excerpt="Disc brakes use friction pads.", source_hash="h"
-            ),
-            make_citation(
-                citation_key="src2",
-                source_filename=f"{cfg.wiki_dir}/{WikiSubdir.SUMMARIES}/other.md",
-                excerpt="Brakes were invented in 1902.",
-            ),
-        ]
-        stats = BuildStats()
-        assert self._generate(lambda _parsed: resolved, stats) is not None
-        assert (stats.citations_rendered, stats.citations_dropped_unverified) == (1, 0)
 
 
 class TestBuildWikiMessages:
@@ -877,8 +889,8 @@ class TestResolveMultiSourceCitations:
         chunks_a = [_make_chunk("Alpha fact.", source="a.md", page_start=1, page_end=1)]
         chunks_b = [_make_chunk("Beta fact.", source="b.md")]
         parsed = [
-            ParsedCitation("src1", 'a.md, excerpt: "Alpha fact."', 1),
-            ParsedCitation("src2", 'b.md, excerpt: "Beta fact."', 2),
+            ParsedCitation("src1", 'a.md, excerpt: "Alpha fact."'),
+            ParsedCitation("src2", 'b.md, excerpt: "Beta fact."'),
         ]
         records = resolve_multi_source_citations(
             parsed,
@@ -893,7 +905,7 @@ class TestResolveMultiSourceCitations:
 
     def test_falls_back_to_excerpt_search(self):
         chunks = {"a.md": [_make_chunk("Special text", source="a.md")]}
-        parsed = [ParsedCitation("src1", 'excerpt: "Special text"', 1)]
+        parsed = [ParsedCitation("src1", 'excerpt: "Special text"')]
         records = resolve_multi_source_citations(
             parsed,
             ["a.md"],
@@ -905,7 +917,7 @@ class TestResolveMultiSourceCitations:
     def test_drops_unattributable_citation(self, caplog: pytest.LogCaptureFixture):
         """Defaulting to the first source would invent the provenance."""
         caplog.set_level("WARNING", logger="lilbee.wiki.citations")
-        parsed = [ParsedCitation("src1", 'excerpt: "Not found anywhere"', 1)]
+        parsed = [ParsedCitation("src1", 'excerpt: "Not found anywhere"')]
         records = resolve_multi_source_citations(
             parsed,
             ["fallback.md"],
@@ -1205,7 +1217,7 @@ class TestGenerateSynthesisPages:
 
         store = _mock_store()
         # Only 2 sources have chunks (need 3)
-        store.get_chunks_by_source.side_effect = lambda name: (
+        store.get_chunks_by_source.side_effect = lambda name, source_type: (
             [_make_chunk("text", source=name)] if name != "c.md" else []
         )
         provider = MagicMock()
@@ -1229,7 +1241,7 @@ class TestGenerateSynthesisPages:
             (tmp_path / "documents" / name).write_text(f"Fact from {name}.")
 
         store = _mock_store()
-        store.get_chunks_by_source.side_effect = lambda name: [
+        store.get_chunks_by_source.side_effect = lambda name, source_type: [
             _make_chunk(f"Fact from {name}.", source=name)
         ]
 
@@ -1255,7 +1267,7 @@ class TestGenerateSynthesisPages:
 
         store = _mock_store()
         # Returning empty chunks for every source means no cluster qualifies.
-        store.get_chunks_by_source.side_effect = lambda name: []
+        store.get_chunks_by_source.side_effect = lambda name, source_type: []
         provider = _mock_provider("")
         clusterer = _FakeClusterer(
             [
@@ -1269,6 +1281,38 @@ class TestGenerateSynthesisPages:
 
         result = generate_synthesis_pages(provider, store, clusterer)
         assert result == []
+
+
+def _store_holding_a_document_and_a_page_of_each_name(names: list[str]) -> MagicMock:
+    """A store that answers a read of a name by the type asked: document rows or page rows."""
+    store = MagicMock()
+    store.get_sources.return_value = [{"filename": name} for name in names]
+
+    def read(name: str, source_type: SourceType) -> list[SearchChunk]:
+        text = "DOCUMENT" if source_type == SourceType.DOCUMENT else "PAGE"
+        return [_make_chunk(f"{text} of {name}", source=name)]
+
+    store.get_chunks_by_source.side_effect = read
+    return store
+
+
+class TestWikiGenerationReadsTheDocumentsItCites:
+    def test_a_cluster_is_built_from_the_document_rows_of_its_sources(self):
+        names = ["a.md", "b.md", "c.md"]
+        store = _store_holding_a_document_and_a_page_of_each_name(names)
+
+        with patch("lilbee.wiki.generation.generate_synthesis_page") as generate:
+            _generate_for_cluster("topic", frozenset(names), MagicMock(), store, cfg, BuildStats())
+
+        chunks_by_source = generate.call_args.args[2]
+        assert {name: [c.chunk for c in rows] for name, rows in chunks_by_source.items()} == {
+            name: [f"DOCUMENT of {name}"] for name in names
+        }
+
+    def test_the_corpus_is_the_document_rows_of_every_source(self):
+        store = _store_holding_a_document_and_a_page_of_each_name(["a.md", "b.md"])
+
+        assert [c.chunk for c in _corpus_chunks(store)] == ["DOCUMENT of a.md", "DOCUMENT of b.md"]
 
 
 class TestContentChangeRatio:
@@ -2036,8 +2080,8 @@ class TestBuildFrontmatter:
         assert "llm_tagged" not in fm
 
     def test_provenance_round_trips_through_parse_frontmatter(self):
+        from lilbee.core.frontmatter import parse_frontmatter
         from lilbee.wiki.page import build_frontmatter
-        from lilbee.wiki.shared import parse_frontmatter
 
         chunks = [_make_chunk("a", source="foo.pdf", chunk_index=5)]
         fm = build_frontmatter(cfg, ["foo.pdf"], 0.7, chunks=chunks)
@@ -2048,7 +2092,7 @@ class TestBuildFrontmatter:
     def test_existing_frontmatter_without_provenance_still_parses(self):
         """Pages generated before B2 have no provenance block; the
         parser must still return a dict (backwards-compat)."""
-        from lilbee.wiki.shared import parse_frontmatter
+        from lilbee.core.frontmatter import parse_frontmatter
 
         fm = (
             "---\n"
@@ -2074,8 +2118,8 @@ class TestBuildFrontmatter:
         (not part of this PR); pass a benign value for the sources
         list so the test isolates the provenance-block behavior.
         """
+        from lilbee.core.frontmatter import parse_frontmatter
         from lilbee.wiki.page import build_frontmatter
-        from lilbee.wiki.shared import parse_frontmatter
 
         pathological = 'weird "name": with\\slash\n'
         chunks = [_make_chunk("body", source=pathological, chunk_index=0)]
@@ -2407,7 +2451,9 @@ class TestRunFullSynthesizeWhenTheModelFails:
         from lilbee.wiki.generation import run_full_synthesize
 
         store = _mock_store()
-        store.get_chunks_by_source.side_effect = lambda name: [_make_chunk("text", source=name)]
+        store.get_chunks_by_source.side_effect = lambda name, source_type: [
+            _make_chunk("text", source=name)
+        ]
         services = MagicMock()
         services.store = store
         services.clusterer = _FakeClusterer(

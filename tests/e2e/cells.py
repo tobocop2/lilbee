@@ -1,20 +1,15 @@
-"""Expands an engine-matrix scenario into the six paths of an engine cell, as ordinary steps.
+"""Expands an engine-matrix scenario into the five paths of an engine cell, as ordinary steps.
 
-The terminal carries keys only: the start of the TUI and the keys of the model picker. Every
-check reads a stable fact of the product: `engine roles`, `engine use` and `placement show`, each
-polled with a timeout. The one text that the terminal must show is the prompt of the Chat screen,
-because the TUI exposes no other signal that it is ready for keys.
+The terminal starts the TUI and sends the quit key; every model and engine choice comes from the
+config file or the environment. Every check reads a stable fact of the product: `engine roles`
+and `placement show`, each polled with a timeout. The one text that the terminal must show is the
+prompt of the Chat screen, because the TUI exposes no other signal that it is ready for keys.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
-import sys
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
 
 from lilbee.catalog.refs import ModelRef
@@ -34,8 +29,6 @@ from tests.e2e.scenarios import (
     StepKind,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-ROWS_TIMEOUT = 120.0
 SERVE_PORT = 18642
 START_TIMEOUT = 90.0
 POLL_TIMEOUT = 300.0
@@ -47,9 +40,6 @@ CELL_SIZE = (200, 50)
 # The prompt of the Chat screen: the screen shows it once the chat model is installed and loads.
 TUI_READY = msg.CHAT_INPUT_PLACEHOLDER_DEFAULT
 QUIT_KEY = "C-c"
-# F6 puts the cursor on the first pill of the model bar; Enter on a pill opens its picker.
-MODEL_BAR_KEYS = ("F6", "Enter")
-SEARCH_KEY = "literal:/"
 # Whether `placement show` lists a card for the device of a cell. The intel-igpu device is left
 # out: no run has shown how the probe reports an integrated card.
 DEVICE_HAS_GPU = {"cpu": False, "cuda": True, "metal": True, "vulkan": True}
@@ -63,11 +53,10 @@ REQUIRED_ROLES = ("chat", "embed", "rerank")
 
 
 class CellPathName(StrEnum):
-    """The six paths of the engine-cell recipe."""
+    """The five paths of the engine-cell recipe."""
 
     CONFIG_START = "config-start"
     ENV_START = "env-start"
-    TUI_PICK = "tui-pick"
     RESTART = "restart"
     SYNC_ANSWER = "sync-answer"
     ASK_SERVE = "ask-serve"
@@ -136,36 +125,6 @@ def provision_plan(scenario: Scenario) -> Provision:
         engine for engine in scenario.engines.values() if not ADAPTERS[EngineName(engine)].bundled
     )
     return Provision(tuple(engines), tuple(dict.fromkeys(_models(scenario).values())))
-
-
-def _picker_rows(ref: str) -> list[tuple[str, bool]]:
-    """The name and selectable flag of each engine row the picker lists for `ref`, after auto.
-
-    A fresh interpreter reads them: the test process runs with a fake host and data folder,
-    which list other engines than the product lists on the real host. The coverage variables
-    stay out of its environment: it would write statement data that cannot combine with ours.
-    """
-    env = {key: value for key, value in os.environ.items() if not key.startswith("COV_CORE")}
-    done = subprocess.run(
-        [sys.executable, "-m", "tests.e2e.picker_rows", ref],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        encoding="utf-8",
-        check=True,
-        timeout=ROWS_TIMEOUT,
-    )
-    return [(name, selectable) for name, selectable in json.loads(done.stdout)]
-
-
-def picker_engines(ref: str) -> list[str]:
-    """The engines the engine picker lists for `ref` on this host, in row order after auto."""
-    return [name for name, _ in _picker_rows(ref)]
-
-
-def selectable_engines(ref: str) -> list[str]:
-    """The engines the picker cursor stops on, in row order; a disabled row is skipped."""
-    return [name for name, selectable in _picker_rows(ref) if selectable]
 
 
 def _models(scenario: Scenario) -> dict[str, str]:
@@ -252,66 +211,6 @@ def _env_start(scenario: Scenario) -> CellPath:
     return CellPath(CellPathName.ENV_START, setup, _start_and_check(scenario))
 
 
-def _use_engine(scenario: Scenario, role: str) -> Step:
-    """Save the engine of a role with `engine use`; the JSON it prints names the engine."""
-    model, engine = _models(scenario)[role], scenario.engines[role]
-    return Step(
-        kind=StepKind.CLI,
-        argv=("--json", "engine", "use", role, model, engine, "--yes"),
-        json=True,
-        json_checks=(JsonCheck("engine", JsonOp.EQUALS, engine),),
-        timeout=ENGINE_TIMEOUT,
-    )
-
-
-def _keys(*keys: str) -> Step:
-    """Send keys to the TUI and let the screen settle; nothing reads the screen."""
-    return Step(kind=StepKind.TUI, keys=keys, timeout=ENGINE_TIMEOUT)
-
-
-def _pick_chat(scenario: Scenario) -> list[Step]:
-    """Pick the chat model in the model picker, and its engine in the engine picker.
-
-    The keys are the only thing that the terminal proves. The engine picker lists only the
-    engines that load the format of the model, and it does not open for fewer than two. With
-    fewer than two, Enter picks the model and `engine use` saves the engine. With more, the
-    engine of the cell must be a row that the cursor stops on: Down skips a row that is not
-    installed and has no download. The roles poll that follows reads the result.
-    """
-    ref, engine = _models(scenario)["chat"], scenario.engines["chat"]
-    search = scenario.models["chat"].rsplit("/", maxsplit=1)[-1]
-    rows = picker_engines(ref)
-    steps = [
-        _start(),
-        _keys(*MODEL_BAR_KEYS),
-        _keys(SEARCH_KEY, f"literal:{search}"),
-        _keys("Enter"),
-    ]
-    if len(rows) >= 2:
-        stops = selectable_engines(ref)
-        if engine not in stops:
-            raise ScenarioError(
-                f"{scenario.id}: the engine picker for {ref} lists {rows} and stops on {stops}"
-            )
-        downs = ("Down",) * (1 + stops.index(engine))
-        steps.append(_keys(*downs, "Enter"))
-    steps.append(_roles_step(scenario, ("chat",)))
-    steps.append(_quit())
-    if len(rows) < 2:
-        steps.append(_use_engine(scenario, "chat"))
-    return steps
-
-
-def _tui_pick(scenario: Scenario) -> CellPath:
-    steps = _pick_chat(scenario)
-    steps += [_use_engine(scenario, role) for role in _models(scenario) if role != "chat"]
-    steps.append(_roles_step(scenario))
-    # The chat model is set, so the app opens on the Chat screen; the picker then picks it again
-    # with the engine of the cell. No engine is saved before the picker does.
-    setup = Setup(config=_model_config(scenario, tuple(ROLE_FIELDS)))
-    return CellPath(CellPathName.TUI_PICK, setup, tuple(steps))
-
-
 def _restart(scenario: Scenario) -> CellPath:
     return CellPath(CellPathName.RESTART, Setup(), _start_and_check(scenario), continues=True)
 
@@ -377,12 +276,11 @@ def _ask_serve(scenario: Scenario) -> CellPath:
 
 
 def expand(scenario: Scenario) -> tuple[CellPath, ...]:
-    """The six paths of an engine cell, in the order the issue lists them."""
+    """The five paths of an engine cell, in the order the recipe lists them."""
     return (
         _config_start(scenario),
-        _env_start(scenario),
-        _tui_pick(scenario),
         _restart(scenario),
+        _env_start(scenario),
         _sync_answer(scenario),
         _ask_serve(scenario),
     )

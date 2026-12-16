@@ -18,11 +18,10 @@ from lilbee.retrieval.entities import (
     normalize_value,
     save_schema,
 )
-from lilbee.retrieval.language import noun_variants
 
 
-def _text_result(text):
-    return SimpleNamespace(text=text)
+def _text_result(text, *reasoning):
+    return SimpleNamespace(text=text, reasoning=reasoning)
 
 
 def _chunk(text, source="a.txt", idx=0, page=1):
@@ -99,48 +98,39 @@ class TestSchemaPersistence:
         assert loaded is not None
         assert [t.name for t in loaded.types] == ["person"]
 
-    def test_type_for_noun_matches_synonyms_and_plurals(self):
-        schema = EntitySchema(types=[PART])
-        assert schema.type_for_noun("part numbers") is not None
-        assert schema.type_for_noun("Part Number") is not None
-        assert schema.type_for_noun("vessels") is None
+    @pytest.mark.parametrize(
+        "name",
+        ["part_number", "Part Number", "part-number", "  part   number ", "PART_NUMBER"],
+    )
+    def test_type_named_ignores_case_hyphens_and_underscores(self, name):
+        found = EntitySchema(types=[PART, PERSON]).type_named(name)
+        assert found is not None
+        assert found.name == "part_number"
 
-    def test_type_for_noun_matches_irregular_plurals(self):
-        schema = EntitySchema(types=[PERSON])
-        assert schema.type_for_noun("people") is not None
+    def test_type_named_matches_a_synonym(self):
+        grade = EntityType(name="grade", kind=ExtractorKind.REGEX, synonyms=["year-group"])
+        found = EntitySchema(types=[PART, grade]).type_named("year group")
+        assert found is not None
+        assert found.name == "grade"
 
-    def test_type_for_noun_matches_ies_plurals(self):
-        company = EntityType(name="company", kind=ExtractorKind.LLM, description="orgs")
-        assert EntitySchema(types=[company]).type_for_noun("companies") is not None
+    @pytest.mark.parametrize(
+        "name",
+        ["vessel", "part numbers", "partner", "", "numéro de pièce"],
+    )
+    def test_type_named_finds_no_type_for_another_name(self, name):
+        assert EntitySchema(types=[PART, PERSON]).type_named(name) is None
 
-
-class TestNounVariants:
-    def test_inflects_only_the_last_word(self):
-        assert "tail number" in noun_variants("tail numbers")
-        assert "tail numbers" in noun_variants("tail number")
-
-    def test_irregular_forms_map_both_ways(self):
-        assert "people" in noun_variants("person")
-        assert "person" in noun_variants("people")
-
-    def test_es_and_ies_forms(self):
-        assert "box" in noun_variants("boxes")
-        assert "company" in noun_variants("companies")
-        assert "companies" in noun_variants("company")
-
-    def test_normalizes_case_and_spacing(self):
-        assert "part number" in noun_variants("  Part   Numbers ")
-
-    def test_blank_has_no_variants(self):
-        assert noun_variants("   ") == set()
+    def test_type_named_returns_the_first_of_two_types_that_share_a_name(self):
+        twin = EntityType(name="twin", kind=ExtractorKind.REGEX, synonyms=["person"])
+        found = EntitySchema(types=[PERSON, twin]).type_named("person")
+        assert found is PERSON
 
 
 class TestInduceSchema:
     def test_parses_valid_proposal(self):
         provider = MagicMock()
         provider.chat.return_value = _text_result(
-            "<think>identifiers dominate</think>"
-            + json.dumps(
+            json.dumps(
                 {
                     "types": [
                         {
@@ -153,7 +143,8 @@ class TestInduceSchema:
                         {"name": "person", "kind": "spacy", "pattern": "PERSON"},
                     ]
                 }
-            )
+            ),
+            "identifiers dominate",
         )
         schema = induce_schema(["part PX4471 shipped"], provider)
         assert schema is not None
@@ -464,7 +455,7 @@ class TestExtractEntities:
 
     def test_extraction_turns_thinking_off(self):
         """The call wants one JSON object on a fixed cap. A thinking model
-        spends the cap inside <think> and every batch parses to nothing."""
+        spends the cap reasoning and every batch parses to nothing."""
         provider = MagicMock()
         provider.chat.return_value = _text_result(json.dumps({"0": []}))
         extract_entities([_chunk("no ships here")], EntitySchema(types=[VESSEL]), provider=provider)

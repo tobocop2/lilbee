@@ -13,7 +13,8 @@
 # its run yet, are not blocked: the caller keeps waiting. Without RC_RUN_ID only
 # the first rule applies. The release assets are read after the verdicts, so an
 # upload that lands while the verdicts are read is never reported as blocked. A
-# lookup that fails exits non-zero.
+# lookup that fails exits non-zero. Artifacts that share a publish workflow
+# share one run-list call, so a call costs one lookup per workflow.
 #
 # Environment:
 #   REPO        owner/name (required)
@@ -50,9 +51,16 @@ for asset in "$@"; do
   spec=$(producer "${asset}") || continue
   IFS='|' read -r workflow prefix dispatch <<< "${spec}"
 
-  run=$(gh run list --repo "${REPO}" --workflow="${workflow}" --limit 30 \
-    --json databaseId,status,conclusion,displayTitle \
-    | jq -c --arg title "${prefix} ${TAG}" '[.[] | select(.displayTitle == $title)] | first // empty')
+  # The newest run of this workflow for the tag, read once per workflow: the
+  # first asset of a workflow stores it in a variable named for the workflow.
+  cache="run_of_${workflow//[^A-Za-z0-9]/_}"
+  if [ -z "${!cache+set}" ]; then
+    run=$(gh run list --repo "${REPO}" --workflow="${workflow}" --limit 30 \
+      --json databaseId,status,conclusion,displayTitle \
+      | jq -c --arg title "${prefix} ${TAG}" '[.[] | select(.displayTitle == $title)] | first // empty')
+    printf -v "${cache}" '%s' "${run}"
+  fi
+  run="${!cache}"
   if [ -n "${run}" ]; then
     if [ "$(jq -r .status <<< "${run}")" = "completed" ]; then
       blocked+=("${asset}: ${workflow} run $(jq -r .databaseId <<< "${run}") finished ($(jq -r .conclusion <<< "${run}")) without it")

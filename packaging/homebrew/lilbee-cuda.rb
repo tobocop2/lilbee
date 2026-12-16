@@ -4,7 +4,7 @@ class LilbeeCuda < Formula
   version "0.0.0"
   license "MIT"
 
-  conflicts_with "tobocop2/lilbee/lilbee", because: "both install the lilbee binary"
+  conflicts_with "tobocop2/tap/lilbee", because: "both install the lilbee binary"
 
   on_linux do
     on_intel do
@@ -32,7 +32,7 @@ class LilbeeCuda < Formula
       uninstall it first:
 
         brew uninstall lilbee
-        brew install tobocop2/lilbee/lilbee-cuda
+        brew install tobocop2/tap/lilbee-cuda
 
       Requires an NVIDIA GPU and a matching CUDA driver (run `nvidia-smi` to check).
     EOS

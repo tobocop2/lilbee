@@ -1,7 +1,10 @@
 #!/usr/bin/env bats
 # site/install.sh: the build it picks for every machine case, and what it does with a download.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
+  load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   SCRIPT="${REPO_ROOT}/site/install.sh"
   CASES="${REPO_ROOT}/tests/installer/cases.tsv"
@@ -397,4 +400,22 @@ tool_dir() {
   [ "$status" -eq 143 ]
   [ -z "$(find "${LILBEE_INSTALL_DIR}" -name '.lilbee.*')" ]
   [ ! -e "${LILBEE_INSTALL_DIR}/lilbee" ]
+}
+
+@test "scratch files that cannot be removed keep the exit code of an install" {
+  publish lilbee-linux-x86_64 "body"
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm" -f -rf
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}" run --separate-stderr sh "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [ -x "${LILBEE_INSTALL_DIR}/lilbee" ]
+  [[ "$stderr" == *"could not remove"* ]]
+}
+
+@test "scratch files that cannot be removed keep the exit code of a refused download" {
+  publish lilbee-linux-x86_64 "body" 0000
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm" -f -rf
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}" run --separate-stderr sh "${SCRIPT}"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"does not match SHA256SUMS"* ]]
+  [[ "$stderr" == *"could not remove"* ]]
 }

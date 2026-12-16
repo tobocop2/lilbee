@@ -113,10 +113,30 @@ def _answers(url: str) -> bool:
     return True
 
 
+def _wrapper(script: Path) -> Path:
+    """A launcher that runs *script* with Python and does not replace itself with it.
+
+    The engine is then a child of the launcher. Windows cannot start a shebang script, so it gets
+    a ``.cmd`` file; other systems get a ``/bin/sh`` file of the same shape.
+    """
+    if sys.platform == "win32":
+        shim = script.with_suffix(".cmd")
+        shim.write_text(
+            f'@"{sys.executable}" "{script}" %*\r\n@exit /b %ERRORLEVEL%\r\n', encoding="ascii"
+        )
+        return shim
+    shim = script.with_name(script.name + "-wrapper")
+    shim.write_text(f'#!/bin/sh\n"{sys.executable}" "{script}" "$@"\nexit $?\n', encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    return shim
+
+
 class _Run:
     """One call of the driver with the install, the model fetch and the recorder replaced."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, wrapped: bool = False
+    ) -> None:
         self.tmp = tmp_path
         self.commands: list[list[str]] = []
         self.installs: list[str] = []
@@ -125,9 +145,10 @@ class _Run:
         self.installed_backend = _BACKEND
         self.results = tmp_path / "engine-results.md"
         self.results.write_text(_RESULTS_PAGE, encoding="utf-8")
-        binary = tmp_path / "engine"
-        binary.write_text(_ENGINE.format(python=sys.executable), encoding="utf-8")
-        binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+        script = tmp_path / "engine"
+        script.write_text(_ENGINE.format(python=sys.executable), encoding="utf-8")
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        binary = _wrapper(script) if wrapped or sys.platform == "win32" else script
         self.binary = binary
         monkeypatch.setattr(runnable, "session_host", lambda: _host(_L4))
         monkeypatch.setattr(engine_service, "install", self._install)
@@ -194,6 +215,13 @@ class _Run:
 def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
     monkeypatch.setenv("FAKE_HW_DEVICE", "cuda")
     return _Run(monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def wrapped_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
+    """A run whose engine starts through a launcher, as on Windows, on every system."""
+    monkeypatch.setenv("FAKE_HW_DEVICE", "cuda")
+    return _Run(monkeypatch, tmp_path, wrapped=True)
 
 
 def _flag(command: list[str], name: str) -> str:
@@ -309,6 +337,12 @@ class TestRun:
         assert "--embed-url" in command
         assert "--vision-url" in command
         assert "--rerank-url" not in command
+        assert not _answers(_flag(command, "--url"))
+        assert not _answers(_flag(command, "--embed-url"))
+
+    def test_a_run_stops_an_engine_that_a_launcher_started(self, wrapped_run: _Run) -> None:
+        assert wrapped_run.main("mistral.rs") == 0
+        (command,) = wrapped_run.commands
         assert not _answers(_flag(command, "--url"))
         assert not _answers(_flag(command, "--embed-url"))
 
@@ -551,7 +585,7 @@ class TestOvmsOnTheCpu:
             assert _flag(argv, "--target_device") == "CPU"
             assert _flag(argv, "--task") == tasks[role]
             assert _flag(argv, "--model_name") == "default_model"
-            assert _flag(argv, "--model_path").endswith(f"/models/ovms-{role}")
+            assert Path(_flag(argv, "--model_path")).parts[-2:] == ("models", f"ovms-{role}")
         ports = [_flag(line.split(), "--rest_port") for line in by_role.values()]
         assert len(set(ports)) == 4
         assert _flag(command, "--url") == f"http://127.0.0.1:{ports[0]}/v3"
@@ -656,9 +690,6 @@ class TestOvmsOnTheCpu:
 class TestOvmsPackOnTheCpu:
     """With the real pin, a CPU run of OVMS installs the pack and never reads PATH."""
 
-    @pytest.mark.skipif(
-        sys.platform == "win32", reason="the stand-in binary is a POSIX executable script"
-    )
     def test_a_cpu_run_installs_the_published_pack_and_ignores_the_binary_on_path(
         self, run: _Run, monkeypatch: pytest.MonkeyPatch
     ) -> None:

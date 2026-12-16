@@ -1045,7 +1045,7 @@ def test_a_wheel_with_two_entries_of_one_notice_is_refused(
     assert store.installed() == []
 
 
-def test_a_wheel_with_two_entries_of_a_file_that_is_no_notice_still_installs(
+def test_a_wheel_with_two_entries_of_a_file_that_is_no_notice_is_refused(
     store: EngineStore, tmp_path: Path
 ) -> None:
     path = tmp_path / "d.whl"
@@ -1053,8 +1053,33 @@ def test_a_wheel_with_two_entries_of_a_file_that_is_no_notice_still_installs(
     with zipfile.ZipFile(path, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
         archive.writestr(_DIST_LICENSES + "LICENSE", "MIT")
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    store.install_from_wheel(pin(sha), path)
-    assert len(store.installed()) == 1
+    with pytest.raises(UnsafeWheelError, match=r"'p-1\.dist-info/licenses/LICENSE' \(2 entries\)"):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+def test_the_repeated_name_refusal_names_every_repeated_entry_with_its_count(
+    store: EngineStore, tmp_path: Path
+) -> None:
+    # zzz is written first (3 copies) and aaa second (2 copies): the text lists aaa first.
+    path = tmp_path / "d.whl"
+    make_wheel(path)
+    with zipfile.ZipFile(path, "a") as archive:
+        for name, extra in (("lilbee_engine_fx/zzz.txt", 2), ("lilbee_engine_fx/aaa.txt", 1)):
+            archive.writestr(name, "x")
+            for _ in range(extra):
+                with pytest.warns(UserWarning, match="Duplicate name"):
+                    archive.writestr(name, "x")
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(
+        UnsafeWheelError,
+        match=(
+            r"'lilbee_engine_fx/aaa\.txt' \(2 entries\), "
+            r"'lilbee_engine_fx/zzz\.txt' \(3 entries\)\."
+        ),
+    ):
+        store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
 
 
 _BUNDLED_METADATA = "p/python/lib/site-packages/q-2.dist-info/METADATA"
@@ -1537,14 +1562,11 @@ def test_install_reads_no_hold_when_the_build_is_absent(
     assert len(store.installed()) == 1
 
 
-def test_remove_deletes_an_idle_build_with_a_canary_warning(
-    store: EngineStore, tmp_path: Path
-) -> None:
+def test_remove_deletes_an_idle_build(store: EngineStore, tmp_path: Path) -> None:
     installed_store(store, tmp_path)
     seen: list[tuple[str, str, str]] = []
-    result = store.remove("fx", "1", "cpu", in_use=lambda e, v, b: seen.append((e, v, b)) or False)
+    store.remove("fx", "1", "cpu", in_use=lambda e, v, b: seen.append((e, v, b)) or False)
     assert seen == [("fx", "1", "cpu")]
-    assert result.canary_warning is True
     assert names(store.root / "fx") == []
     assert store.installed() == []
 
@@ -2869,6 +2891,21 @@ def test_the_same_gpl_text_under_another_name_is_refused(
     )  # fmt: skip
     with pytest.raises(LicenceRefusedError, match=re.escape(notice)):
         store.install_from_wheel(pin(sha), path)
+    assert store.installed() == []
+
+
+@pytest.mark.parametrize("folder", ["p", "p-1.dist-info.bak", "dist-info-p"])
+@pytest.mark.parametrize(("term", "notice", "text"), _COPYLEFT_NOTICES)
+def test_a_copyleft_notice_outside_a_dist_info_folder_is_refused(
+    store: EngineStore, tmp_path: Path, folder: str, term: str, notice: str, text: str
+) -> None:
+    path = tmp_path / "k.whl"
+    misplaced = f"{folder}/licenses/{notice}"
+    sha = _cuda_wheel(
+        path, notice=True, licence=f"MIT AND {term}", notice_path=misplaced, notice_text=text
+    )
+    with pytest.raises(LicenceRefusedError, match=f"carries a GPL.*{re.escape(misplaced)}"):
+        store.install_from_wheel(pin(sha, licences=(f"MIT AND {term}",)), path)
     assert store.installed() == []
 
 

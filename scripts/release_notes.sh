@@ -34,8 +34,9 @@ if [ -n "$prev" ]; then
   old_archs=$(mktemp)
   new_archs=$(mktemp)
   # set -e can end the script inside the table generator, after the body is
-  # already on stdout. Cleanup must be a trap.
-  trap 'rm -f "$old_archs" "$new_archs"' EXIT
+  # already on stdout. Cleanup must be a trap. A delete that fails is reported,
+  # and it does not change the exit code.
+  trap 'rm -f "$old_archs" "$new_archs" || echo "release_notes: could not remove $old_archs $new_archs" >&2' EXIT
   archs_path="src/lilbee/_generated/engine_archs.py"
   root=$(cd "$(dirname "$0")/.." && pwd)
   if git -C "$root" show "${prev}:${archs_path}" > "$old_archs" 2>/dev/null \

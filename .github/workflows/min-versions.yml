@@ -7,6 +7,7 @@ name: Minimum versions
 # that starts to use a newer API without a change to pyproject.toml.
 on:
   pull_request:
+    branches: [main]
     paths:
       - pyproject.toml
       - .github/workflows/min-versions.yml
@@ -54,6 +55,10 @@ jobs:
             echo "::error::A direct dependency has no lower bound. Add one in pyproject.toml."
             exit 1
           fi
+
+      - name: Restore the committed uv.lock
+        # The sync re-resolves the lock in the copy; tests read the committed one.
+        run: cp "$GITHUB_WORKSPACE/uv.lock" "$RUNNER_TEMP/min-versions/uv.lock"
 
       - name: Run the full test suite
         working-directory: ${{ runner.temp }}/min-versions

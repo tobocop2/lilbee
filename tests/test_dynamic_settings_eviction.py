@@ -33,6 +33,9 @@ class _RecordingProvider:
     def replan_fleet(self, *, wait: bool = False) -> None:
         self.replanned += 1
 
+    def chat_write_refusal(self) -> str | None:
+        return None
+
     def vision_ocr(
         self, image_bytes: bytes, model: str, prompt: str = "", *, timeout: float | None = None
     ) -> str:
@@ -182,7 +185,7 @@ def test_gpu_memory_fraction_taken_from_the_file_replans_the_fleet():
     provider = _install_recording_provider()
     try:
         reading = read_config_state()
-        persistent_settings.set_value(cfg.data_root, "gpu_memory_fraction", 0.5)
+        persistent_settings.update_values(cfg.data_root, {"gpu_memory_fraction": 0.5})
         _after, result = adopt_external_changes(reading)
         assert result is not None
         assert result.updated == ["gpu_memory_fraction"]

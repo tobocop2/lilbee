@@ -202,9 +202,13 @@ class TestLoadabilityGate:
     def test_refuses_an_unsupported_arch_on_the_resolved_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A bare repo ref names no file, so the ref-level guard decides nothing."""
+        """A bare repo ref is refused on the arch of the file the pull resolves."""
         _stub_services()
-        monkeypatch.setattr(compat, "resolve_arch_for_pull", lambda _ref, _client: "")
+        monkeypatch.setattr(
+            compat,
+            "resolve_arch_for_pull",
+            lambda ref, _client: "inkling" if ref.endswith("w-Q4_K_M.gguf") else "",
+        )
         models_dir = tmp_path / "models"
         models_dir.mkdir()
         monkeypatch.setattr(
@@ -219,10 +223,12 @@ class TestLoadabilityGate:
             lambda *_a, **_kw: pytest.fail("asked the parser about an unsupported arch"),
         )
         chosen = self._capture_download(monkeypatch, models_dir)
-        ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg)).pull(
-            "acme/foo-GGUF", ModelSource.NATIVE
-        )
-        assert chosen == ["w-Q4_K_M.gguf"]
+        with pytest.raises(UnsupportedArchError) as excinfo:
+            ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg)).pull(
+                "acme/foo-GGUF", ModelSource.NATIVE
+            )
+        assert excinfo.value.architecture == "inkling"
+        assert chosen == []
 
     def test_a_repo_that_will_not_resolve_is_left_to_the_download(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

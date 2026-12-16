@@ -58,6 +58,11 @@ SplitCtxFitter = Callable[[tuple[int, ...], Sequence[int]], int]
 # The same fitter for one candidate shard: (chosen cards, ratio, per-card peaks, room left per
 # card) -> the served context. It hands SplitCtxFitter each card's budget.
 _ShardCtxFitter = Callable[[list[int], tuple[int, ...], tuple[int, ...], dict[int, float]], int]
+# Builds the single-instance placer for one packing pass: (room left per card, the
+# instances placed so far in the pass) -> place one model.
+_Placer = Callable[
+    [dict[int, float], list["InstancePlan"]], Callable[["ModelPlacementInput"], "_Placed | None"]
+]
 # Plans the auto roles of a spec on the cards the other roles leave (index to
 # total bytes) and the roles that were charged to cards.
 AutoPlanner = Callable[[dict[int, int], frozenset[WorkerRole]], "Placement"]
@@ -221,11 +226,16 @@ def plan_placement(
     fit_slack = {idx: vram - cards[idx] - _FIT_MARGIN_BYTES for idx, vram in devices}
     misses: dict[WorkerRole, SplitMiss] = {}
     basis = {**dict(devices), **(budget_basis or {})}
-    shard_fit = (
-        None if chat_ctx_fit is None else _shard_ctx_fitter(chat_ctx_fit, cards, basis, models)
-    )
 
-    def placer(remaining: dict[int, float]) -> Callable[[ModelPlacementInput], _Placed | None]:
+    def placer(
+        remaining: dict[int, float], placed: list[InstancePlan]
+    ) -> Callable[[ModelPlacementInput], _Placed | None]:
+        shard_fit = (
+            None
+            if chat_ctx_fit is None
+            else _shard_ctx_fitter(chat_ctx_fit, cards, basis, models, placed)
+        )
+
         def place(model: ModelPlacementInput) -> _Placed | None:
             return _place_single(
                 model,
@@ -254,8 +264,9 @@ def plan_placement(
         _persistent_single(m) for m in replicated
     ]
 
-    instances, swap_classes, tight = _place_persistent(
-        persistent_singles, placer(remaining), remaining, fit_slack
+    instances: list[InstancePlan] = []
+    swap_classes, tight = _place_persistent(
+        persistent_singles, placer(remaining, instances), remaining, fit_slack, instances
     )
     instances.extend(_place_elastic(replicated, instances, remaining, class_roles(swap_classes)))
 
@@ -298,7 +309,7 @@ class _RefusingPack:
 def _place_refusing(
     models: list[ModelPlacementInput],
     cards: dict[int, float],
-    placer: Callable[[dict[int, float]], Callable[[ModelPlacementInput], _Placed | None]],
+    placer: _Placer,
 ) -> Placement:
     """Give each role a card or a refusal; a role with no device charge takes no card.
 
@@ -329,7 +340,7 @@ def _fewest_refusals(
     by_priority: list[ModelPlacementInput],
     by_size: list[ModelPlacementInput],
     cards: dict[int, float],
-    placer: Callable[[dict[int, float]], Callable[[ModelPlacementInput], _Placed | None]],
+    placer: _Placer,
 ) -> _RefusingPack:
     """The pack that refuses the fewest roles, the lowest rank first among equals."""
     lowest_first = list(reversed(by_priority))
@@ -346,12 +357,12 @@ def _fewest_refusals(
 def _pack_refusing(
     singles: list[ModelPlacementInput],
     cards: dict[int, float],
-    placer: Callable[[dict[int, float]], Callable[[ModelPlacementInput], _Placed | None]],
+    placer: _Placer,
 ) -> _RefusingPack:
     """Charge *singles* in the order given on fresh cards; a role with no room charges nothing."""
     remaining = dict(cards)
-    place = placer(remaining)
     instances: list[InstancePlan] = []
+    place = placer(remaining, instances)
     charges: dict[WorkerRole, dict[int, float]] = {}
     swap = _SwapGroup()
     refused: list[WorkerRole] = []
@@ -373,8 +384,9 @@ def _place_persistent(
     place: Callable[[ModelPlacementInput], _Placed | None],
     remaining: dict[int, float],
     fit_slack: Mapping[int, float],
-) -> tuple[list[InstancePlan], tuple[frozenset[WorkerRole], ...], dict[WorkerRole, int]]:
-    """Charge every persistent single in ``placement_rank`` order.
+    instances: list[InstancePlan],
+) -> tuple[tuple[frozenset[WorkerRole], ...], dict[WorkerRole, int]]:
+    """Charge every persistent single in ``placement_rank`` order, appending to *instances*.
 
     A role that does not fit refunds every already-charged role it is phase-disjoint
     from (never co-resident with) and retries; the roles that let it in become one
@@ -383,7 +395,6 @@ def _place_persistent(
     A role that still fits nowhere is placed tight (:func:`_place_tight`) instead
     of refused.
     """
-    instances: list[InstancePlan] = []
     charges: dict[WorkerRole, dict[int, float]] = {}
     swap = _SwapGroup()
     tight: dict[WorkerRole, int] = {}
@@ -399,7 +410,7 @@ def _place_persistent(
                 tight[model.role] = shortfall
         instances.append(placed.plan)
     swap.merge(remaining)
-    return instances, swap.classes, tight
+    return swap.classes, tight
 
 
 def _class_slot(
@@ -714,7 +725,7 @@ def _place_elastic(
     for model in replicated:
         if model.role not in placed_roles or model.role in co_tenants:
             continue  # unplaceable, or a co-tenant capped to its single instance
-        elastic.extend(_place_replicas(model, remaining, start=1))
+        elastic.extend(_place_replicas(model, remaining, start=1, placed=instances))
     return elastic
 
 
@@ -886,13 +897,15 @@ def _shard_ctx_fitter(
     cards: dict[int, float],
     basis: dict[int, int],
     models: list[ModelPlacementInput],
+    placed: Sequence[InstancePlan],
 ) -> _ShardCtxFitter:
     """*fit* for one candidate shard, fed each chosen card's :func:`card_budget`.
 
     A card is charged what the roles placed so far hold (*cards* less room left), then
     the elastic replicas that fit in the room beside this shard's peak, since the launch
     reserves those replicas against chat as well. The peak itself is not charged: it is
-    chat's own share, which the fit checks.
+    chat's own share, which the fit checks. *placed* keeps a one-server-per-card replica
+    off the card of its role's first server.
     """
     replicated = [m for m in models if m.replicas > 1 and m.role is not WorkerRole.CHAT]
 
@@ -907,7 +920,7 @@ def _shard_ctx_fitter(
             beside[idx] -= peak
         left = dict(beside)
         for model in replicated:
-            _place_replicas(model, left, start=1)
+            _place_replicas(model, left, start=1, placed=placed)
         charged = {idx: cards[idx] - remaining[idx] + beside[idx] - left[idx] for idx in chosen}
         return fit(ratio, [card_budget(basis[idx], charged[idx]) for idx in chosen])
 
@@ -1000,30 +1013,43 @@ def _charge_split(
 
 
 def _place_replicas(
-    model: ModelPlacementInput, remaining: dict[int, float], *, start: int = 0
+    model: ModelPlacementInput,
+    remaining: dict[int, float],
+    *,
+    start: int = 0,
+    placed: Sequence[InstancePlan] = (),
 ) -> list[InstancePlan]:
     """Place the elastic replicas ``start..model.replicas-1``, one per distinct GPU
     (most-free first).
 
     Spreads for throughput: each replica lands on a card not yet hosting one of this
-    role's replicas, only co-locating a second round once every card has one. Stops
-    early when no card has room, so the pool shrinks to the residual VRAM. ``start``
-    skips the indices already placed as persistent singles (1 for the elastic batch).
+    role's replicas, only co-locating a second round once every card has one. A
+    one-server-per-card role never co-locates: its cards in *placed* are taken and it
+    stops once every card holds a server. Stops early when no card has room, so the pool
+    shrinks to the residual VRAM. ``start`` skips the indices already placed as
+    persistent singles (1 for the elastic batch).
     """
+    one_per_card = ROLE_REGISTRY[model.role].one_server_per_card
+    used = _role_cards(model.role, placed) if one_per_card else set()
     plans: list[InstancePlan] = []
-    used: set[int] = set()
     for replica in range(start, model.replicas):
         candidates = [idx for idx, free in remaining.items() if free >= model.est_vram_bytes]
-        if not candidates:
-            break
         fresh = [idx for idx in candidates if idx not in used]
-        pick = max(fresh or candidates, key=lambda idx: remaining[idx])
+        pool = fresh if fresh or one_per_card else candidates
+        if not pool:
+            break
+        pick = max(pool, key=lambda idx: remaining[idx])
         remaining[pick] -= model.est_vram_bytes
         used.add(pick)
-        if len(used) == len(remaining):
+        if len(used) == len(remaining) and not one_per_card:
             used = set()
         plans.append(InstancePlan(role=model.role, devices=(pick,), replica=replica))
     return plans
+
+
+def _role_cards(role: WorkerRole, placed: Sequence[InstancePlan]) -> set[int]:
+    """Every card that an instance of *role* in *placed* occupies."""
+    return {idx for plan in placed if plan.role is role for idx in plan.devices}
 
 
 def _place_shared_memory(models: list[ModelPlacementInput], budget: int) -> Placement:
@@ -1043,7 +1069,8 @@ def _place_shared_memory(models: list[ModelPlacementInput], budget: int) -> Plac
     swap = _SwapGroup()
     for model in sorted(models, key=_shared_pool_order):
         placed = 0
-        for _ in range(model.replicas):
+        servers = 1 if ROLE_REGISTRY[model.role].one_server_per_card else model.replicas
+        for _ in range(servers):
             if model.est_vram_bytes > remaining:
                 break
             remaining -= model.est_vram_bytes

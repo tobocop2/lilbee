@@ -79,7 +79,8 @@ async def test_a_set_chat_model_whose_server_is_down_at_start_is_kept(
     assert resp.status_code == 404
     assert UNREACHABLE_CHAT in resp.text
     assert cfg.chat_model == UNREACHABLE_CHAT
-    provider.chat.assert_not_called()
+    # Only the intent call (internal) reaches the provider; no answer call is made.
+    assert [c for c in provider.chat.call_args_list if not c.kwargs.get("internal")] == []
 
 
 async def test_the_embedding_model_is_unchanged_after_startup_with_a_set_chat_model(
@@ -109,7 +110,8 @@ async def test_the_embedding_model_is_unchanged_after_startup_with_an_empty_chat
     ref, provider = installed_chat_model
     await _chat(app_module)
 
-    assert provider.chat.call_args.kwargs["model"] == ref
+    assert cfg.chat_model == ref
+    assert provider.chat.call_args.kwargs["model"] is None
     assert cfg.embedding_model == STALE_EMBEDDER
     assert cfg.embedding_dim == stale_embedder
 
@@ -170,5 +172,6 @@ async def test_an_empty_chat_role_answers_with_the_installed_chat_model(
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["answer"] == "hello"
-    assert provider.chat.call_args.kwargs["model"] == ref
+    assert cfg.chat_model == ref
+    assert provider.chat.call_args.kwargs["model"] is None
     assert f"No chat model configured; using installed {ref!r}." in caplog.messages

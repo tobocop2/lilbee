@@ -19,9 +19,12 @@ from lilbee.server.chat_dispatch.canonical import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     ToolUseBlock,
     ToolUseDelta,
 )
+from tests._part_stream import part_stream as _part_stream
 
 
 async def _drain(events, mode=ReasoningMode.SEPARATE):
@@ -113,13 +116,15 @@ async def test_stream_message_delta_reports_cache_read_input_tokens():
 
 
 @pytest.mark.asyncio
-async def test_think_tokens_split_into_thinking_then_text_blocks():
+async def test_a_thinking_block_then_a_text_block_stay_two_blocks():
     pairs = await _drain(
         [
-            ContentBlockStart(index=0, block=TextBlock(text="")),
-            ContentBlockDelta(index=0, delta=TextDelta(text="<think>plan")),
-            ContentBlockDelta(index=0, delta=TextDelta(text="</think>answer")),
+            ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+            ContentBlockDelta(index=0, delta=ThinkingDelta(text="plan")),
             ContentBlockStop(index=0),
+            ContentBlockStart(index=1, block=TextBlock(text="")),
+            ContentBlockDelta(index=1, delta=TextDelta(text="answer")),
+            ContentBlockStop(index=1),
             MessageDelta(stop_reason=StopReason.END_TURN),
             MessageStop(),
         ]
@@ -217,22 +222,48 @@ async def test_orphan_tool_delta_is_dropped():
     assert _types(pairs) == ["message_start", "message_delta", "message_stop"]
 
 
-def test_mapper_skips_empty_tokens():
-    """A token with no content must not open a block or emit a delta."""
-    from lilbee.retrieval.reasoning import StreamToken
-    from lilbee.server.anthropic_api.translate import _AnthropicStreamMapper
+@pytest.mark.asyncio
+async def test_an_empty_delta_opens_no_block():
+    """A delta with no text must not open a block or emit a delta."""
+    pairs = await _drain(
+        [
+            ContentBlockStart(index=0, block=TextBlock(text="")),
+            ContentBlockDelta(index=0, delta=TextDelta(text="")),
+            ContentBlockStop(index=0),
+            MessageDelta(stop_reason=StopReason.END_TURN),
+            MessageStop(),
+        ]
+    )
+    assert _types(pairs) == ["message_start", "message_delta", "message_stop"]
 
-    mapper = _AnthropicStreamMapper()
-    assert mapper._text_events([StreamToken(content="", is_reasoning=False)]) == []
+
+@pytest.mark.asyncio
+async def test_a_stream_that_ends_inside_a_text_block_closes_it_before_the_stop():
+    """The provider sent no message delta: the open block still closes, and message_stop is last."""
+    pairs = await _drain(
+        [
+            ContentBlockStart(index=0, block=TextBlock(text="")),
+            ContentBlockDelta(index=0, delta=TextDelta(text="hi")),
+        ]
+    )
+    assert _types(pairs) == [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_stop",
+    ]
 
 
 def _thinking_stream():
     return [
-        ContentBlockStart(index=0, block=TextBlock(text="")),
-        ContentBlockDelta(index=0, delta=TextDelta(text="<think>pl")),
-        ContentBlockDelta(index=0, delta=TextDelta(text="an</think>")),
-        ContentBlockDelta(index=0, delta=TextDelta(text="answer")),
+        ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+        ContentBlockDelta(index=0, delta=ThinkingDelta(text="pl")),
+        ContentBlockDelta(index=0, delta=ThinkingDelta(text="an")),
         ContentBlockStop(index=0),
+        ContentBlockStart(index=1, block=TextBlock(text="")),
+        ContentBlockDelta(index=1, delta=TextDelta(text="answer")),
+        ContentBlockStop(index=1),
         MessageDelta(stop_reason=StopReason.END_TURN),
         MessageStop(),
     ]
@@ -249,7 +280,7 @@ def _block_kinds(pairs):
 
 
 class TestReasoningModeOnStream:
-    """Each mode re-blocks the streamed ``<think>`` text its own way."""
+    """Each mode presents the streamed thinking block its own way."""
 
     @pytest.mark.asyncio
     async def test_separate_streams_a_thinking_block(self):
@@ -272,6 +303,34 @@ class TestReasoningModeOnStream:
         ]
 
     @pytest.mark.asyncio
+    async def test_inline_keeps_one_text_block_across_the_thinking_stop(self):
+        pairs = await _drain(_thinking_stream(), mode=ReasoningMode.INLINE)
+        assert _types(pairs).count("content_block_start") == 1
+        assert _types(pairs).count("content_block_stop") == 1
+        assert _types(pairs)[-3:] == ["content_block_stop", "message_delta", "message_stop"]
+
+    @pytest.mark.asyncio
+    async def test_inline_with_only_thinking_still_closes_its_block(self):
+        pairs = await _drain(
+            [
+                ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+                ContentBlockDelta(index=0, delta=ThinkingDelta(text="plan")),
+                ContentBlockStop(index=0),
+                MessageDelta(stop_reason=StopReason.END_TURN),
+                MessageStop(),
+            ],
+            mode=ReasoningMode.INLINE,
+        )
+        assert _types(pairs) == [
+            "message_start",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "message_delta",
+            "message_stop",
+        ]
+
+    @pytest.mark.asyncio
     async def test_off_emits_no_thinking_delta(self):
         pairs = await _drain(_thinking_stream(), mode=ReasoningMode.OFF)
         assert _block_kinds(pairs) == ["text"]
@@ -281,8 +340,8 @@ class TestReasoningModeOnStream:
     async def test_off_with_only_thinking_opens_no_block(self):
         pairs = await _drain(
             [
-                ContentBlockStart(index=0, block=TextBlock(text="")),
-                ContentBlockDelta(index=0, delta=TextDelta(text="<think>plan</think>")),
+                ContentBlockStart(index=0, block=ThinkingBlock(thinking="")),
+                ContentBlockDelta(index=0, delta=ThinkingDelta(text="plan")),
                 ContentBlockStop(index=0),
                 MessageDelta(stop_reason=StopReason.END_TURN),
                 MessageStop(),
@@ -336,6 +395,24 @@ class TestPseudoThinkingStripOnStream:
         assert joined == "answer <anti_codeblock>x</anti_codeblock>"
 
     @pytest.mark.asyncio
+    async def test_off_keeps_a_pseudo_tag_that_follows_a_thinking_block_as_answer_text(self):
+        pairs = await _drain(
+            _part_stream(("thinking", ["plan"]), ("text", ["<thinking>plan two</thinking>answer"])),
+            mode=ReasoningMode.OFF,
+        )
+        joined = "".join(delta["text"] for delta in _deltas(pairs))
+        assert joined == "<thinking>plan two</thinking>answer"
+
+    @pytest.mark.asyncio
+    async def test_off_keeps_a_pseudo_tag_that_opens_a_second_text_block_as_answer_text(self):
+        pairs = await _drain(
+            _part_stream(("text", ["first "]), ("text", ["<thinking>x</thinking>second"])),
+            mode=ReasoningMode.OFF,
+        )
+        joined = "".join(delta["text"] for delta in _deltas(pairs))
+        assert joined == "first <thinking>x</thinking>second"
+
+    @pytest.mark.asyncio
     async def test_separate_streams_pseudo_tags_verbatim(self):
         pairs = await _drain(
             _text_stream(["<anthropic_thinking> plan"]), mode=ReasoningMode.SEPARATE
@@ -345,10 +422,10 @@ class TestPseudoThinkingStripOnStream:
 
 
 @pytest.mark.asyncio
-async def test_text_held_as_a_possible_tag_still_reaches_the_client():
+async def test_off_text_held_as_a_possible_tag_still_reaches_the_client():
     """A stream that stops mid-tag must not swallow the buffered text.
 
-    The parser holds anything that could still become an opening tag, so a
+    The OFF splitter holds anything that could still become an opening tag, so a
     reply ending in "<thi" sits in its buffer with nothing left to disambiguate
     it. Without the flush at block_stop those characters never ship, and the
     client sees a truncated answer.
@@ -364,7 +441,8 @@ async def test_text_held_as_a_possible_tag_still_reaches_the_client():
                 usage=CanonicalUsage(input_tokens=1, output_tokens=1),
             ),
             MessageStop(),
-        ]
+        ],
+        mode=ReasoningMode.OFF,
     )
     text = "".join(
         p["delta"]["text"]
@@ -372,3 +450,63 @@ async def test_text_held_as_a_possible_tag_still_reaches_the_client():
         if t == "content_block_delta" and p["delta"].get("type") == "text_delta"
     )
     assert text == "done <thi"
+
+
+@pytest.mark.asyncio
+async def test_off_drops_a_thinking_block_and_keeps_the_answer_index_order():
+    pairs = await _drain(_thinking_stream(), mode=ReasoningMode.OFF)
+    starts = [
+        (p["index"], p["content_block"]["type"]) for t, p in pairs if t == "content_block_start"
+    ]
+    assert starts == [(0, "text")]
+
+
+def _payloads(pairs, kind):
+    return [payload for event, payload in pairs if event == kind]
+
+
+async def test_a_content_block_delta_names_its_type_and_the_open_block_index():
+    pairs = await _drain(_part_stream(("thinking", ["plan"]), ("text", ["ok"])))
+    deltas = _payloads(pairs, "content_block_delta")
+    assert [(d["type"], d["index"]) for d in deltas] == [
+        ("content_block_delta", 0),
+        ("content_block_delta", 1),
+    ]
+
+
+async def test_the_message_delta_names_its_type():
+    pairs = await _drain(_part_stream(("text", ["ok"])))
+    assert [d["type"] for d in _payloads(pairs, "message_delta")] == ["message_delta"]
+
+
+async def test_the_message_delta_carries_a_null_stop_sequence():
+    pairs = await _drain(_part_stream(("text", ["ok"])))
+    assert _payloads(pairs, "message_delta")[0]["delta"] == {
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+    }
+
+
+async def test_the_message_start_carries_a_null_stop_sequence():
+    pairs = await _drain(_part_stream(("text", ["ok"])))
+    message = _payloads(pairs, "message_start")[0]["message"]
+    assert ("stop_sequence", None) in message.items()
+
+
+async def test_a_stream_without_usage_reports_zero_tokens():
+    pairs = await _drain(_part_stream(("text", ["ok"])))
+    assert _payloads(pairs, "message_delta")[0]["usage"] == {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+
+
+async def test_each_thinking_part_opens_its_own_block():
+    pairs = await _drain(_part_stream(("thinking", ["a"]), ("thinking", ["b"])))
+    starts = _payloads(pairs, "content_block_start")
+    assert [(s["index"], s["content_block"]["type"]) for s in starts] == [
+        (0, "thinking"),
+        (1, "thinking"),
+    ]

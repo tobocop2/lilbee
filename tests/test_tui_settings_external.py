@@ -35,7 +35,7 @@ class _App(LilbeeAppHost):
 
 def _write_from_another_process(key: str, value: object) -> None:
     """Write config.toml the way the CLI does, leaving this process's cfg alone."""
-    persistent_settings.set_value(cfg.data_root, key, value)
+    persistent_settings.update_values(cfg.data_root, {key: value})
 
 
 async def _open_retrieval(app: _App, pilot) -> tuple[SettingsScreen, Input]:
@@ -98,7 +98,7 @@ def test_an_unchanged_file_changes_nothing():
 
 
 def test_a_process_only_value_survives_a_change_to_another_key():
-    persistent_settings.set_value(cfg.data_root, "temperature", 0.7)
+    persistent_settings.update_values(cfg.data_root, {"temperature": 0.7})
     persistent_settings.overlay_persisted_settings(cfg.data_root)
     reading = read_config_state()
     cfg.temperature = 0.2  # a one-off --temperature for this process

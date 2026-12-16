@@ -2,7 +2,10 @@
 # scripts/release.sh and scripts/promote_release.sh against a throwaway repo and
 # a bare origin. Real git, not the stub: the assertion is the tag object type.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
+  load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   FIXTURE="${BATS_TEST_TMPDIR}/fx"
   ORIGIN="${FIXTURE}/origin.git"
@@ -326,4 +329,42 @@ check_publish() {  # tag, package version, package lilbee.release, listing versi
   run check_publish v1.2.3b1000 1.2.3-beta.1000 v1.2.3b1000 "" "" "" io.example/lilbee
   [ "$status" -eq 1 ]
   [[ "$output" == *"must equal the name in server.json"* ]]
+}
+
+# A git that refuses `worktree remove`, so the cleanup of the promote script falls back to rm.
+stub_git_without_worktree_remove() {
+  STUB_REAL_GIT="$(command -v git)"
+  export STUB_REAL_GIT
+  mkdir -p "${FIXTURE}/nowt"
+  cat > "${FIXTURE}/nowt/git" <<'STUB'
+#!/bin/sh
+if [ "$1" = worktree ] && [ "$2" = remove ]; then exit 1; fi
+exec "${STUB_REAL_GIT}" "$@"
+STUB
+  chmod +x "${FIXTURE}/nowt/git"
+}
+
+@test "a promote work folder that cannot be removed keeps the exit code of a pass" {
+  make_repo false
+  seed_source_tag
+  stub_git_without_worktree_remove
+  stub_failing_rm "${FIXTURE}/failrm"
+  PATH="${FIXTURE}/nowt:${FIXTURE}/failrm:${PATH}" run --separate-stderr promote
+  [ "$status" -eq 0 ]
+  [ "$(git -C "${ORIGIN}" cat-file -t v1.2.3b8)" = "commit" ]
+  [[ "$stderr" == *"could not remove"* ]]
+}
+
+@test "a promote work folder that cannot be removed keeps the exit code of a refused promotion" {
+  make_repo false
+  seed_source_tag
+  stub_git_without_worktree_remove
+  stub_failing_rm "${FIXTURE}/failrm"
+  # Drop the tag from origin so the version check is the refusal; the local tag stays.
+  git -C "${ORIGIN}" tag -d v1.2.3b7
+  cd "${WORK}"
+  PATH="${FIXTURE}/nowt:${FIXTURE}/failrm:${PATH}" run --separate-stderr bash "${REPO_ROOT}/scripts/promote_release.sh" v1.2.3b7 1.2.3b7
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"is already version 1.2.3b7"* ]]
+  [[ "$stderr" == *"could not remove"* ]]
 }

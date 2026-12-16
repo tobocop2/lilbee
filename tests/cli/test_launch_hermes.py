@@ -402,7 +402,7 @@ def _launch_on_a_terminal(*args: str, answer: bool, on_confirm=None):
     completed = MagicMock(returncode=0)
     with (
         patch("lilbee.cli.launchers.hermes.shutil.which", return_value="/usr/local/bin/hermes"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch(
             "lilbee.cli.launchers.setup_gate.typer.confirm",
             return_value=answer,

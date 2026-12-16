@@ -18,6 +18,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config
 from lilbee.core.file_replace import move_past_sharing_refusal
 from lilbee.core.text import make_slug
@@ -30,7 +31,6 @@ from lilbee.wiki.citations import (
     scrub_unverified_markers,
     strip_citation_block,
     verify_citations,
-    wiki_sourced_count,
 )
 from lilbee.wiki.entity_extractor import EntityKind
 from lilbee.wiki.page import assemble_content, build_frontmatter
@@ -44,7 +44,6 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     PageTarget,
     WikiSubdir,
-    atomic_write_text,
 )
 from lilbee.wiki.stats import BuildStats
 
@@ -247,8 +246,8 @@ def finalize_section(
     section_keys = footnote_marker_keys(strip_citation_block(body))
     relevant = [c for c in shared_parsed_citations if c.citation_key in section_keys]
     resolved = citation_resolver(relevant)
-    verified = verify_citations(resolved, chunks, header_label, config)
-    dropped = len(relevant) - wiki_sourced_count(resolved, config) - len(verified)
+    verified = verify_citations(resolved, chunks, header_label)
+    dropped = len(relevant) - len(verified)
     if not verified:
         stats.record_citations(0, dropped)
         log.info("No valid citations for batched section %s, skipping", header_label)

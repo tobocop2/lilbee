@@ -30,7 +30,13 @@ import httpx
 
 from lilbee.catalog import clean_display_name
 from lilbee.catalog.refs import canonical_ref
-from lilbee.core.config import active_config
+from lilbee.core.config import active_config, config_scope
+from lilbee.core.config.context import (
+    library_config,
+    published_config_scope,
+    unpinned_config,
+)
+from lilbee.core.config.model import published_config
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.settings import read_persisted
 from lilbee.core.vectors import Vector
@@ -97,7 +103,10 @@ from lilbee.providers.model_ref import parse_model_ref
 from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
     MODEL_FIELD_TO_ROLE,
+    ChatModelAdopt,
     WorkerRole,
+    chat_model_kept_message,
+    chat_switch_refused_message,
     configured_model_message,
 )
 from lilbee.providers.warm_progress import (
@@ -148,6 +157,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
     from contextlib import AbstractContextManager
 
+    from lilbee.core.config.model import Config
     from lilbee.providers.base import (
         ChatMessage,
         ChatResult,
@@ -321,7 +331,7 @@ def _sum_held(first: HeldMemory | None, second: HeldMemory | None) -> HeldMemory
     cards = dict(first.bytes_by_pci)
     for address, used in second.bytes_by_pci.items():
         cards[address] = cards.get(address, 0) + used
-    return HeldMemory(cards, first.source)
+    return HeldMemory(cards)
 
 
 def _by_role(launches: list[InstanceLaunch]) -> dict[WorkerRole, list[InstanceLaunch]]:
@@ -380,6 +390,130 @@ class _LivePool(Generic[_Item]):
                 live = self.read()
                 if live:
                     return choose(live)
+
+
+class _HeldInOrder:
+    """Two locks as one context manager: taken first to second, given back in reverse.
+
+    Each ``with`` takes them again, so one instance serves every pick of a pool.
+    """
+
+    def __init__(
+        self, first: AbstractContextManager[object], second: AbstractContextManager[object]
+    ) -> None:
+        self._first = first
+        self._second = second
+
+    def __enter__(self) -> None:
+        self._first.__enter__()
+        self._second.__enter__()
+
+    def __exit__(self, *exc: object) -> None:
+        self._second.__exit__(None, None, None)
+        self._first.__exit__(None, None, None)
+
+
+class _ChatHold:
+    """A request's hold of the chat switch lock for *wanted*; no model holds nothing.
+
+    Release is idempotent, so the first pick and the request's own exit can both end it.
+    """
+
+    def __init__(self, wanted: str | None, lock: threading.RLock) -> None:
+        self.wanted = wanted
+        self._lock = lock
+        self._held = wanted is not None
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._lock.release()
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class _ChatTrial:
+    """A chat model that a request asked for and the config does not name yet.
+
+    Two trials are equal only when they are one object, so a later trial of the
+    same model is another trial.
+    """
+
+    model: str
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class _PlanBase:
+    """The Config a fleet thread plans from: a library call's own, or None for the published one."""
+
+    library: Config | None
+
+
+# Bound for a fleet step and, by the context copy, for each thread the step starts. Fleet
+# work that such a thread starts later plans from this base, never from the Config that
+# the step bound.
+_plan_base: contextvars.ContextVar[_PlanBase | None] = contextvars.ContextVar(
+    "lilbee_fleet_plan_base", default=None
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class _KeptChat:
+    """The chat model that stays served because the config's chat model did not load."""
+
+    model: str
+    notice: str
+
+
+@dataclasses.dataclass
+class _SwitchOutcome:
+    """What a chat model switch leaves for a chat model write that lands during it."""
+
+    # Set when the running switch ends; None when none runs.
+    ended: threading.Event | None = None
+    # Planned in place of a config's chat model that did not load. A chat model write empties it.
+    kept: _KeptChat | None = None
+
+
+@contextmanager
+def _plan_scope(chat_model: str | None) -> Iterator[None]:
+    """Bind the Config one fleet step plans, with *chat_model* in place of its own when given.
+
+    The Config is a library call's own, else the published one.
+    """
+    base = _plan_base.get() or _PlanBase(library_config())
+    token = _plan_base.set(base)
+    config = base.library
+    if chat_model is not None:
+        config = (published_config() if config is None else config).model_copy()
+        config.chat_model = chat_model
+    scope = published_config_scope() if config is None else config_scope(config)
+    try:
+        with scope:
+            yield
+    finally:
+        _plan_base.reset(token)
+
+
+def _adopt_in_place(ref: str, still_wanted: Callable[[], bool]) -> bool:
+    """Name *ref* as the chat model on the active config when *still_wanted* answers true."""
+    if not still_wanted():
+        return False
+    active_config().chat_model = ref
+    return True
+
+
+@dataclasses.dataclass(frozen=True)
+class _HeldPool(_LivePool[_Item]):
+    """A live pool whose pick ends the request's hold of the chat switch lock."""
+
+    hold: _ChatHold
+
+    def pick(self, choose: Callable[[Sequence[_Item]], _T]) -> _T:
+        """Run *choose* on the live members, then end the hold, also on a failed pick."""
+        try:
+            return super().pick(choose)
+        finally:
+            self.hold.release()
 
 
 def _reserve_least_busy(clients: Sequence[LlamaServerClient]) -> LlamaServerClient:
@@ -952,16 +1086,26 @@ def _reload_message(role: WorkerRole) -> str:
     )
 
 
-def _cut_message(role: WorkerRole, *, stuck: bool, replanned: bool) -> str | None:
+def _switch_cut_message(role: WorkerRole) -> str:
+    """User-facing reason a request ended because a chat model switch restarted *role*'s server."""
+    return (
+        f"The {role.value} model server restarted for a chat model switch, so this request "
+        "was cut. Send your request again."
+    )
+
+
+def _cut_message(role: WorkerRole, *, stuck: bool, replanned: bool, switching: bool) -> str | None:
     """The error line for a request that the stop of *role*'s server breaks.
 
     A server that stopped answering names the restart, and a server that a new plan
-    replaces names the reload. A dead server that is only rebuilt gets no line: its
-    requests keep their own error.
+    replaces names the chat model switch while one runs, else the reload. A dead
+    server that is only rebuilt gets no line: its requests keep their own error.
     """
     if stuck:
         return _restart_message(role)
-    return _reload_message(role) if replanned else None
+    if not replanned:
+        return None
+    return _switch_cut_message(role) if switching else _reload_message(role)
 
 
 class _EngineRestartedError(ProviderError):
@@ -1069,7 +1213,7 @@ def load_role(role: WorkerRole, client: LlamaServerClient) -> None:
     """Send the cheapest request that loads *role*'s upstream behind llama-swap.
 
     Chat, embed, and rerank each issue a minimal call to trigger the upstream start.
-    The chat warm ends when its client closes, so a shutdown never waits out a load.
+    Each warm ends when its client closes, so a shutdown never waits out a load.
     A failed load raises the reason the engine reports for it, when it reports one.
     """
     try:
@@ -1079,9 +1223,9 @@ def load_role(role: WorkerRole, client: LlamaServerClient) -> None:
                 options={"max_tokens": _WARM_MAX_TOKENS},
             )
         elif role is WorkerRole.EMBED:
-            client.embed([_WARM_PROMPT])
+            client.warm_embed(_WARM_PROMPT)
         else:
-            client.rerank(_WARM_PROMPT, [_WARM_PROMPT])
+            client.warm_rerank(_WARM_PROMPT, _WARM_PROMPT)
     except ProviderError as exc:
         client.explain_load_failure(exc)
         raise
@@ -1414,6 +1558,17 @@ def _reload_timeout_message(role: WorkerRole) -> str:
     )
 
 
+_SWITCH_NOT_APPLIED = "another chat model started in its place; try again"
+
+
+def _switch_wait_message(requested: str) -> str:
+    """User-facing reason a request gave up waiting for another chat model switch."""
+    return (
+        f"The chat model is still switching, so '{requested}' could not start yet. "
+        "Wait for the switch to finish, then try again."
+    )
+
+
 def _failed_start_message(role: WorkerRole, cause: str) -> str:
     """User-facing reason *role* has no server after its restart did not start it again."""
     return (
@@ -1647,7 +1802,11 @@ class FleetProvider:
         config_refresh: Callable[[], None] | None = None,
         held_writes: Callable[[], Mapping[str, object]] | None = None,
         followed_keys: Callable[[], frozenset[str]] | None = None,
+        adopt_chat_model: ChatModelAdopt | None = None,
     ) -> None:
+        # Names a chat model that a request loaded on the config. The process with a
+        # settings layer injects it, so the write is in order with each settings write.
+        self._adopt_chat_model = adopt_chat_model or _adopt_in_place
         # Takes config.toml changes now. The process that follows the file injects it,
         # so a retry plans on the settings an owner restarted its fleet with.
         self._config_refresh = config_refresh
@@ -1726,6 +1885,24 @@ class FleetProvider:
         # Single-flight for starting vision on request: concurrent OCR pages wait
         # for the first page's re-plan instead of each re-planning.
         self._vision_request_lock = threading.Lock()
+        # Held by a chat model switch, by each chat request from its model check to
+        # its client reservation, and by every chat pick, so no switch runs between the
+        # check and the reservation, and no chat request starts while a switch waits.
+        # Reentrant, because the request's pick takes it again. Lock order: this lock,
+        # the lock of a settings write, ``_lock``. A settings write is never started
+        # while ``_lock`` is held.
+        self._chat_switch = threading.RLock()
+        # True while a chat model switch reloads, so a request its stop cuts names the switch.
+        self._chat_switching = False
+        # The chat model a switch loads now. A fleet step plans it in place of the
+        # config's chat model. A chat model write empties it. Guarded by ``_lock``.
+        self._chat_trial: _ChatTrial | None = None
+        # Counts the chat model writes, so a switch sees one that lands before its trial.
+        # Guarded by ``_lock``.
+        self._chat_writes = 0
+        # What a switch leaves for a chat model write that lands during it. Guarded
+        # by ``_lock``.
+        self._after_write = _SwitchOutcome()
         # Spawn-lifecycle listeners, every one that add_spawn_listener was given, in
         # the order given. Warm-up calls each as it pre-loads each upstream.
         self._on_spawning: list[Callable[[WorkerRole], None]] = []
@@ -1969,7 +2146,9 @@ class FleetProvider:
         changes what it wants and reads the field in one lock hold, so a request either
         reaches this loop or starts the next one. A failed pass with a later write runs
         again, since the fresh plan can succeed; any other failure ends the work. The
-        owed roles clear in the lock hold that finds no further forced pass.
+        owed roles clear in the lock hold that finds no further forced pass. Each step
+        reads the published Config, or the Config of a library call,
+        with the chat model of a running trial in place of its own.
         """
         step: Callable[[], None] | None = None
         failure: BaseException | None = None
@@ -1991,8 +2170,11 @@ class FleetProvider:
                     self._end_fleet_work(failure)
                     break
                 seen = self._writes_wanted
+                chat_model = self._chat_model_in_place()
             try:
-                step()
+                # A write from any request is planned, not the config of the starter.
+                with _plan_scope(chat_model):
+                    step()
             except BaseException as exc:  # the waiters hear it through result()
                 failure = exc
             else:
@@ -2652,7 +2834,7 @@ class FleetProvider:
                     timeout=_request_timeout_s(launch),
                     rerank_mode=launch.rerank_mode,
                     rerank_pair=launch.rerank_pair,
-                    inline_reasoning=role is WorkerRole.CHAT,
+                    lift_reasoning=role is WorkerRole.CHAT,
                     on_prefill=self._record_chat_prefill if role is WorkerRole.CHAT else None,
                     engine_log=_output_log_of(engine, launch, swap.log_path),
                     model_ref=launch.model,
@@ -3077,6 +3259,8 @@ class FleetProvider:
         with self._lock:
             if self._fleet_work is not None and self._writes_wanted != self._writes_done:
                 return RELOADING_NOTICE
+            if self._after_write.kept is not None:
+                return self._after_write.kept.notice
             if self._reload_failed and not self._shut_down:
                 return RELOAD_FAILED_NOTICE if self._swaps else NO_ENGINE_NOTICE
         return None
@@ -3172,10 +3356,9 @@ class FleetProvider:
         # releases no hold that the release step must stop as the last user.
         with self._dirs_held():
             self._drop_swap_refs(close_all=True)
-            # The close above ends a running chat warm; the latch stops any later one. An
-            # embed or rerank warm blocks in a read that a close does not wake, so the
-            # engines stop first: the read then fails at once. The warm needs no engine
-            # past the latch, because it starts nothing and reports no failure.
+            # The close above ends a running warm of any role; the latch stops any later
+            # one. The warm needs no engine past the latch, because it starts nothing and
+            # reports no failure.
             self._release_engines()
         with self._lock:
             warm = self._warm_thread
@@ -3307,15 +3490,291 @@ class FleetProvider:
     ) -> None:
         """Reject a per-call model that differs from the server's configured one.
 
-        The fleet serves the configured model for each role; switching models is
-        a config change that respawns the server, not a per-call override. An
-        empty/None ``model`` means "use the configured one" and is always accepted.
+        Vision serves its configured model, and a chat token count counts on the
+        served chat model; neither switches the model per call. An empty/None
+        ``model`` means "use the configured one" and is always accepted.
         """
         if model and canonical_ref(model) != configured:
             raise ProviderError(
                 configured_model_message(role, configured, model),
                 kind=ProviderErrorKind.BAD_REQUEST,
             )
+
+    def _hold_chat_model(self, model: str | None) -> _ChatHold:
+        """Take ``_chat_switch`` with the chat role serving *model*; no model takes no hold.
+
+        A request that names no model gets the model served at that moment. A switch
+        waits behind a running switch and then for the running chat requests, both
+        within one ``_RELOAD_GAP_WAIT_S``. The hold ends at the request's client
+        reservation, or when the caller releases it.
+        """
+        if not model:
+            return _ChatHold(None, self._chat_switch)
+        wanted = canonical_ref(model)
+        deadline = time.monotonic() + _RELOAD_GAP_WAIT_S
+        if not self._chat_switch.acquire(timeout=_RELOAD_GAP_WAIT_S):
+            raise ProviderError(_switch_wait_message(wanted), kind=ProviderErrorKind.STARTING)
+        hold = _ChatHold(wanted, self._chat_switch)
+        try:
+            self._switch_chat_model(wanted, deadline)
+        except BaseException:
+            hold.release()
+            raise
+        return hold
+
+    @contextmanager
+    def _chat_model_held(self, model: str | None) -> Iterator[_ChatHold]:
+        """Hold the chat role on *model* for the block, or until a pick reserves a client."""
+        hold = self._hold_chat_model(model)
+        try:
+            yield hold
+        finally:
+            hold.release()
+
+    def _switch_chat_model(self, wanted: str, deadline: float) -> None:
+        """Serve *wanted* as the chat model of this run; the caller holds ``_chat_switch``.
+
+        The model is a trial until it loaded: the fleet work plans it and the config
+        keeps its own chat model. The reload starts only once no chat request runs,
+        so the old model's requests end whole; the wait for them ends at *deadline*.
+        The config takes the model once it loaded, for this process only, never in
+        config.toml. A model the plan refuses, or one that fails to load, raises a
+        ``ProviderError`` that names it and the config's model, which the fleet work
+        then serves. A chat model write during the trial ends it with a retryable
+        error, and the written model is served. If the written model does not load,
+        the model that ran before the switch is served.
+        """
+        with self._lock:
+            writes = self._chat_writes
+            previous = str(unpinned_config().chat_model)
+            if canonical_ref(previous) == wanted and self._chat_serves(wanted):
+                return
+            before = self._loaded_chat_model()
+            ended = self._after_write.ended = threading.Event()
+        try:
+            self._try_chat_model(wanted, previous, writes, deadline)
+        finally:
+            self._end_chat_switch(before, writes, ended)
+
+    def _try_chat_model(self, wanted: str, previous: str, writes: int, deadline: float) -> None:
+        """Load *wanted* as a trial and name it on the config; raises when it is not served."""
+        self._wait_chat_idle(wanted, deadline)
+        started = time.monotonic()
+        trial = _ChatTrial(wanted)
+        try:
+            self._load_chat_trial(trial, self._start_chat_trial(trial, writes))
+            self._adopt_chat_trial(trial)
+        except ProviderError as exc:
+            stays = str(unpinned_config().chat_model)
+            with self._lock:
+                replaced = self._chat_trial is not trial
+            # An error of a model that a write put in place of the trial is not the asker's.
+            reason = _SWITCH_NOT_APPLIED if replaced else str(exc)
+            kind = ProviderErrorKind.STARTING if replaced else exc.kind
+            raise ProviderError(
+                chat_switch_refused_message(wanted, stays, reason), kind=kind
+            ) from exc
+        finally:
+            self._end_chat_trial(trial)
+        log.info(
+            "Chat model switched from %s to %s in %.1f s",
+            previous,
+            wanted,
+            time.monotonic() - started,
+        )
+
+    def _end_chat_switch(self, before: str | None, writes: int, ended: threading.Event) -> None:
+        """Keep *before* served if a chat model written during the switch did not load."""
+        try:
+            if before is not None:
+                self._keep_chat_served(before, writes)
+        finally:
+            with self._lock:
+                self._after_write.ended = None
+            ended.set()
+
+    def _keep_chat_served(self, before: str, writes: int) -> None:
+        """Plan *before* in place of a chat model that was written since *writes* and did not load.
+
+        The config keeps the written model.
+        """
+        with self._lock:
+            seen = self._chat_writes
+            work = self._fleet_work
+        if seen == writes:
+            return
+        reason = self._chat_not_loaded(work)
+        written = str(unpinned_config().chat_model)
+        same = canonical_ref(written) == canonical_ref(before)
+        with self._lock:
+            if reason is None or same or self._chat_writes != seen:
+                return
+            notice = chat_model_kept_message(written, before, reason)
+            self._after_write.kept = _KeptChat(before, notice)
+            work = self._want_pass()
+        log.warning("%s", notice)
+        self._join_quietly(work)
+
+    def _chat_not_loaded(self, work: DaemonCall[None] | None) -> str | None:
+        """Why no chat model answers once *work* and its load end; None when one answers.
+
+        None also while the engines still start, when nothing is known yet.
+        """
+        try:
+            self._await_chat_load(work)
+        except ProviderError as exc:
+            return None if exc.kind is ProviderErrorKind.STARTING else str(exc)
+        with self._lock:
+            loaded = self._chat_answers()
+        return None if loaded else self._chat_load_failure()
+
+    def _await_chat_load(self, work: DaemonCall[None] | None) -> None:
+        """Wait for *work*, for the chat clients and for the load that the work started."""
+        if work is not None:
+            self._join_fleet_work(work)
+        self._require_clients(WorkerRole.CHAT)
+        with self._lock:
+            warm = self._warm_thread
+        if warm is not None:
+            warm.join()
+
+    def _join_quietly(self, work: DaemonCall[None] | None) -> None:
+        """Wait for *work*; a failure is logged, and the fleet work goes on to the next plan."""
+        try:
+            if work is not None:
+                self._join_fleet_work(work)
+        except Exception as exc:
+            log.warning("The chat model did not start after a switch ended: %s", exc)
+
+    def _chat_answers(self) -> bool:
+        """Whether a chat client is healthy. Caller holds ``_lock``."""
+        return any(client.healthy for client in self._clients.get(WorkerRole.CHAT, ()))
+
+    def _loaded_chat_model(self) -> str | None:
+        """The model that every chat launch runs while a chat client answers, else None.
+
+        Caller holds ``_lock``.
+        """
+        models = {launch.model for launch in self._role_launches(WorkerRole.CHAT)}
+        answers = self._chat_answers()
+        return min(models) if answers and len(models) == 1 else None
+
+    def _chat_model_in_place(self) -> str | None:
+        """The chat model a fleet step plans in place of the config's, or None.
+
+        Caller holds ``_lock``.
+        """
+        if self._chat_trial is not None:
+            return self._chat_trial.model
+        return None if self._after_write.kept is None else self._after_write.kept.model
+
+    def chat_write_refusal(self) -> str | None:
+        """Why the chat model of the config is not the one served, after a running switch ends."""
+        with self._lock:
+            ended = self._after_write.ended
+        if ended is not None:
+            ended.wait(_FLEET_WAIT_S)
+        with self._lock:
+            return None if self._after_write.kept is None else self._after_write.kept.notice
+
+    def _start_chat_trial(self, trial: _ChatTrial, writes: int) -> DaemonCall[None] | None:
+        """Make *trial* the model the fleet work plans, and return the work that plans it.
+
+        Raises the retryable error when a chat model write landed since the switch
+        read *writes*: that write is served, not the trial.
+        """
+        with self._lock:
+            if self._chat_writes != writes:
+                raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
+            self._chat_trial = trial
+            self._chat_switching = True
+            return self._want_pass()
+
+    def _load_chat_trial(self, trial: _ChatTrial, work: DaemonCall[None] | None) -> None:
+        """Wait until the model of *trial* has loaded.
+
+        Raises ``ProviderError`` with the plan's refusal, the engine's load failure, or
+        a retryable error when the chat launches run another model, as after a chat
+        model write. A write of the trial's own model is refused at the adopt.
+        """
+        self._await_chat_load(work)
+        with self._lock:
+            served = bool(self._role_launches(WorkerRole.CHAT)) and self._chat_serves(trial.model)
+            loaded = self._chat_answers()
+        if not served:
+            raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
+        if not loaded:
+            raise ProviderError(self._chat_load_failure(), kind=ProviderErrorKind.BAD_REQUEST)
+
+    def _adopt_chat_trial(self, trial: _ChatTrial) -> None:
+        """Name the loaded model of *trial* on the config, unless a write replaced the trial."""
+
+        def still_wanted() -> bool:
+            with self._lock:
+                return self._chat_trial is trial
+
+        if not self._adopt_chat_model(trial.model, still_wanted):
+            raise ProviderError(_SWITCH_NOT_APPLIED, kind=ProviderErrorKind.STARTING)
+        with self._lock:
+            if self._chat_trial is trial:
+                # The config names the model now, so its plan is the plan of the trial.
+                self._chat_trial = None
+                self._after_write.kept = None
+
+    def _end_chat_trial(self, trial: _ChatTrial) -> None:
+        """Drop *trial* if it is still the planned model, and wait for the plan without it."""
+        work: DaemonCall[None] | None = None
+        with self._lock:
+            if self._chat_trial is trial:
+                self._chat_trial = None
+                work = self._want_pass()
+        try:
+            # The caller hears why the trial ended.
+            self._join_quietly(work)
+        finally:
+            with self._lock:
+                self._chat_switching = False
+
+    def _wait_chat_idle(self, wanted: str, deadline: float) -> None:
+        """Wait until no chat request runs; the caller holds ``_chat_switch``, so none starts.
+
+        Every chat pick takes ``_chat_switch``, so the reload that follows finds no chat
+        request to drain or cut. Past *deadline* the request for *wanted* gets the
+        still-switching error and the served model stays.
+        """
+        with self._lock:
+            clients = list(self._clients.get(WorkerRole.CHAT, ()))
+        self._drain_clients(clients, deadline)
+        if any(client.in_flight for client in clients):
+            raise ProviderError(_switch_wait_message(wanted), kind=ProviderErrorKind.STARTING)
+
+    def _chat_serves(self, wanted: str) -> bool:
+        """Whether every chat launch runs *wanted*; true with no launch. Caller holds ``_lock``."""
+        launches = self._role_launches(WorkerRole.CHAT)
+        return all(canonical_ref(launch.model) == wanted for launch in launches)
+
+    def _chat_pool(self, hold: _ChatHold) -> _LivePool[LlamaServerClient]:
+        """The chat pool for the request of *hold*; a pick reserves only on its model.
+
+        The first pick ends *hold*. Each pick reads the pool under ``_chat_switch``
+        and ``_lock``, and a switch waits until no reservation runs before it
+        reloads, so a request never runs on another model. A later pick that finds
+        another model served switches back first. A hold with no model takes any
+        served model.
+        """
+        pool = self._live_pool(WorkerRole.CHAT)
+        wanted = hold.wanted
+        if wanted is None:
+            return pool
+
+        def read() -> Sequence[LlamaServerClient]:
+            return pool.read() if self._chat_serves(wanted) else ()
+
+        def wait() -> None:
+            self._hold_chat_model(wanted).release()
+            pool.wait()
+
+        return _HeldPool(pool.lock, read, wait, hold)
 
     @overload
     def chat(
@@ -3364,8 +3823,7 @@ class FleetProvider:
         """
         from lilbee.providers.engine_params import chat_options_to_kwargs
 
-        self._require_configured_model(model, str(active_config().chat_model), WorkerRole.CHAT)
-        with self._lazy_warm_scope():
+        with self._chat_model_held(model) as hold, self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
             messages = self._fit_chat_context(
                 messages, tools, options, model or str(active_config().chat_model), tool_choice
@@ -3381,7 +3839,7 @@ class FleetProvider:
                 # caller as a retry error, and rediscovery covers the next call.
                 return self._with_rediscover(
                     lambda: _stream_reserved(
-                        self._live_pool(WorkerRole.CHAT),
+                        self._chat_pool(hold),
                         lambda client: client.chat_stream_items(
                             messages,
                             tools=tools,
@@ -3394,7 +3852,7 @@ class FleetProvider:
                 )
             return self._with_rediscover(
                 lambda: _call_reserved(
-                    self._live_pool(WorkerRole.CHAT),
+                    self._chat_pool(hold),
                     lambda client: client.chat_result(
                         messages,
                         tools=tools,
@@ -3419,8 +3877,7 @@ class FleetProvider:
         """Route a tool-enabled chat turn to the least-busy chat server."""
         from lilbee.providers.engine_params import chat_options_to_kwargs
 
-        self._require_configured_model(model, str(active_config().chat_model), WorkerRole.CHAT)
-        with self._lazy_warm_scope():
+        with self._chat_model_held(model) as hold, self._lazy_warm_scope():
             self._require_clients(WorkerRole.CHAT)
             messages = self._fit_chat_context(
                 messages, tools, options, model or str(active_config().chat_model), tool_choice
@@ -3428,7 +3885,7 @@ class FleetProvider:
             server_options = chat_options_to_kwargs(options) or None
             return self._with_rediscover(
                 lambda: _call_reserved(
-                    self._live_pool(WorkerRole.CHAT),
+                    self._chat_pool(hold),
                     lambda client: client.chat_tools(
                         messages,
                         tools=tools,
@@ -3567,7 +4024,8 @@ class FleetProvider:
 
         Takes the arguments :meth:`chat` takes and sends the same body. The
         conversation is not fitted to the served window first, so the count
-        covers the whole prompt the caller asked about.
+        covers the whole prompt the caller asked about. A count never switches the
+        chat model: one that names another model is refused.
         """
         self._require_configured_model(model, str(active_config().chat_model), WorkerRole.CHAT)
         with self._lazy_warm_scope():
@@ -3617,9 +4075,16 @@ class FleetProvider:
         return max(1, sum(launch.slots for launch in launches))
 
     def _live_pool(self, role: WorkerRole) -> _LivePool[LlamaServerClient]:
-        """*role*'s clients, read under the lock a reload retires them under."""
+        """*role*'s clients, read under the lock a reload retires them under.
+
+        A chat pick also takes ``_chat_switch`` first, so no chat request reserves a
+        client while a chat model switch waits for the running ones to end.
+        """
+        lock: AbstractContextManager[object] = (
+            _HeldInOrder(self._chat_switch, self._lock) if role is WorkerRole.CHAT else self._lock
+        )
         return _LivePool(
-            self._lock, lambda: self._clients.get(role, []), lambda: self._require_clients(role)
+            lock, lambda: self._clients.get(role, []), lambda: self._require_clients(role)
         )
 
     def _live_vision_pool(
@@ -4193,7 +4658,7 @@ class FleetProvider:
         """
         if role is WorkerRole.VISION:
             planning.revoke_vision_on_request()
-        self._dispatch_reload(wait=wait)
+        self._dispatch_reload(wait=wait, chat_model_write=role is WorkerRole.CHAT)
 
     def replan_fleet(self, *, wait: bool = False) -> None:
         """Apply a placement or load-setting change with current cfg, restarting only moved roles.
@@ -4205,24 +4670,36 @@ class FleetProvider:
         """
         self._dispatch_reload(wait=wait)
 
-    def _dispatch_reload(self, *, wait: bool) -> None:
+    def _dispatch_reload(self, *, wait: bool, chat_model_write: bool = False) -> None:
         """Ask the fleet work to apply current cfg; join it when *wait*.
 
         With no group up and no work running, this returns at once and the next use
         plans from current cfg. A caller on *wait* returns once the proxies answer
         (a restarted role's model still loads lazily), hears the outcome of the work
         it joined, and hears ``ProviderError`` at ``_FLEET_WAIT_S``; its write stays
-        wanted, so the work applies it if it ends with a group up.
+        wanted, so the work applies it if it ends with a group up. A *chat_model_write*
+        ends the trial of a chat model switch, and a model kept in place of the
+        config's, in the same lock hold, so the work plans the written model.
         """
         with self._lock:
-            self._writes_wanted += 1
-            work = self._fleet_work
-            if work is None:
-                if self._shut_down or not self._swaps:
-                    return
-                work = self._start_fleet_work()
-        if wait:
+            if chat_model_write:
+                self._chat_trial = None
+                self._after_write.kept = None
+                self._chat_writes += 1
+            work = self._want_pass()
+        if wait and work is not None:
             self._join_fleet_work(work)
+
+    def _want_pass(self) -> DaemonCall[None] | None:
+        """Count one write and return the fleet work that applies it; caller holds ``_lock``.
+
+        None with no group up or after a shutdown: the next build reads the config.
+        """
+        self._writes_wanted += 1
+        work = self._fleet_work
+        if work is None and self._swaps and not self._shut_down:
+            work = self._start_fleet_work()
+        return work
 
     def _rebind_or_overflow(self) -> list[WorkerRole]:
         """Re-acquire a bound engine after a config change; runs as a step of the fleet work.
@@ -4461,7 +4938,10 @@ class FleetProvider:
                 with self._lock:
                     for role in [r for r, g in self._role_group.items() if g is group]:
                         message = _cut_message(
-                            role, stuck=role in stuck, replanned=group in replanned
+                            role,
+                            stuck=role in stuck,
+                            replanned=group in replanned,
+                            switching=self._chat_switching,
                         )
                         for client in drained.pop(role, []):
                             client.restart_message = message

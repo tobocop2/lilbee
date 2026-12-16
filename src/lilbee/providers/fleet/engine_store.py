@@ -43,7 +43,7 @@ from lilbee.providers.fleet.build_use import (
 )
 from lilbee.providers.fleet.engine_crates import MPL_CRATE_CHECKSUMS, MPL_PYPI_CHECKSUMS
 from lilbee.providers.fleet.engine_record import PACKAGES_URL
-from lilbee.providers.fleet.wheel_server import server_entry, server_problems
+from lilbee.providers.fleet.wheel_server import repeated_entries, server_entry, server_problems
 from lilbee.runtime.cancellation import CancelSignal
 
 log = logging.getLogger(__name__)
@@ -192,6 +192,8 @@ LOCK_DIR = ".locks"
 _LOCK_TIMEOUT_S = 300.0
 _COPY_CHUNK_BYTES = 1024 * 1024
 STAGE_PREFIX = ".stage-"
+# Short ids keep pack notice paths under the 260-character Windows limit.
+_SCRATCH_ID_CHARS = 8
 # The next step of an in-use refusal, by the command that met it.
 _INSTALL_AGAIN = "install it again"
 _REMOVE_AGAIN = "remove it again"
@@ -379,14 +381,6 @@ class InstalledEngine:
     binary: Path | None
 
 
-@dataclass(frozen=True)
-class RemoveResult:
-    """What a removal deleted, and whether an index may depend on it."""
-
-    path: Path
-    canary_warning: bool
-
-
 def licence_permitted(expression: str, notices: frozenset[str] = frozenset()) -> bool:
     """True when every OR/AND term of *expression* is permissive.
 
@@ -481,6 +475,8 @@ def _check_wheel(lock: PinLock, wheel: Path) -> None:
         text = _pack_metadata(lock, archive)
         found = [(name, info) for info in archive.infolist() if (name := _notice_name(info))]
         _refuse_repeated_notices(lock, [info.filename for _, info in found])
+        # The METADATA and notice refusals name their own ambiguity, so they run first.
+        _refuse_repeated_entries(lock, archive)
         notices = _verified_notices((name, _read_entry(archive, info)) for name, info in found)
         _refuse_copyleft_files(
             lock,
@@ -668,6 +664,17 @@ def _refuse_linked_binary(lock: PinLock, archive: zipfile.ZipFile) -> None:
         )
 
 
+def _refuse_repeated_entries(lock: PinLock, archive: zipfile.ZipFile) -> None:
+    """Refuse a wheel that holds one entry name twice: readers disagree on which copy to take."""
+    repeated = repeated_entries(archive.namelist())
+    if repeated:
+        names = ", ".join(f"{name!r} ({count} entries)" for name, count in repeated.items())
+        raise UnsafeWheelError(
+            f"The wheel for engine {lock.engine} {lock.version} repeats entry names: {names}. "
+            "lilbee cannot tell which copy to install."
+        )
+
+
 def _refuse_unusable_server(lock: PinLock, archive: zipfile.ZipFile) -> None:
     problems = server_problems(archive, lock.tool, lock.libraries)
     if problems:
@@ -696,6 +703,11 @@ def _binary_usable(binary: Path, directory: Path) -> bool:
     if not binary.resolve().is_relative_to(directory.resolve()):
         return False
     return stat.S_ISREG(mode) and (sys.platform == "win32" or bool(mode & stat.S_IXUSR))
+
+
+def scratch_name(prefix: str) -> str:
+    """A folder name of *prefix* and a short random id."""
+    return f"{prefix}{uuid.uuid4().hex[:_SCRATCH_ID_CHARS]}"
 
 
 def _unpack(wheel: Path, stage: Path) -> None:
@@ -871,7 +883,7 @@ def discard_build(build: Path, retry: str) -> None:
             delete_tree(build)
             return
         with removing(build):
-            trash = build.with_name(f"{_TRASH_PREFIX}{uuid.uuid4().hex}")
+            trash = build.with_name(scratch_name(_TRASH_PREFIX))
             build.rename(trash)
             delete_tree(trash)
     except BuildInUseError as exc:
@@ -1101,7 +1113,7 @@ class EngineStore:
             if self.complete_build(lock) is not None:
                 return final
             self._refuse_held_replace(lock)
-            stage = final.parent / f"{STAGE_PREFIX}{uuid.uuid4().hex}"
+            stage = final.parent / scratch_name(STAGE_PREFIX)
             final.parent.mkdir(parents=True, exist_ok=True)
             try:
                 _unpack(wheel, stage)
@@ -1135,7 +1147,7 @@ class EngineStore:
         in_use: Callable[[str, str, str], bool],
         *,
         wait_s: float = _LOCK_TIMEOUT_S,
-    ) -> RemoveResult:
+    ) -> None:
         """Delete one build; refuse while *in_use* says a launch uses it.
 
         The install lock of the engine is awaited for *wait_s* seconds.
@@ -1167,7 +1179,6 @@ class EngineStore:
                 discard_build(target, _REMOVE_AGAIN)
             except FileNotFoundError as exc:
                 raise EngineNotInstalledError(absent) from exc
-        return RemoveResult(path=target, canary_warning=True)
 
     def prune(
         self, keep: set[tuple[str, str, str]], in_use: Callable[[str, str, str], bool]
@@ -1461,7 +1472,6 @@ __all__ = [
     "PackUrlError",
     "PinLock",
     "PlatformAsset",
-    "RemoveResult",
     "StorePathError",
     "UnsafeWheelError",
     "UnsupportedPlatformError",

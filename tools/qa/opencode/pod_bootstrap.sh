@@ -66,6 +66,7 @@ cd "$REPO_DIR"
 #    engine-versions.env. After the clone because that file carries the pin.
 if [ ! -x /usr/local/go/bin/go ] && ! command -v go >/dev/null; then
   log "installing Go"
+  # shellcheck source=/dev/null
   source engine-versions.env
   curl -fsSL "https://go.dev/dl/go${ENGINE_GO_VERSION}.linux-amd64.tar.gz" | tar -C /usr/local -xz
 fi
@@ -90,12 +91,14 @@ if [[ "$BACKEND" == cu* ]] && ! ldconfig -p 2>/dev/null | grep -q 'libcudart\.so
   # GitHub Actions propagates the toolkit's location to later steps via $GITHUB_ENV;
   # on a pod there is no such boundary, so source it ourselves (nvcc on PATH) and
   # refresh the linker cache so the engine resolves libcudart at runtime.
+  # shellcheck source=/dev/null
   source /tmp/toolkit-env.sh
   # The toolkit drops the runtime libs under /usr/local/cuda*/targets/.../lib but
   # does not add that dir to the linker search path, so `ldconfig` alone never
   # indexes libcudart.so.12 and a cached-engine boot dies with "cannot open
   # libcudart.so.12". Register the dir in ld.so.conf so the engine resolves it
   # system-wide (no per-process LD_LIBRARY_PATH needed).
+  # shellcheck disable=SC2012  # first cuda toolkit dir; plain system paths
   CUDA_LIB_DIR=$(ls -d /usr/local/cuda*/targets/x86_64-linux/lib 2>/dev/null | head -1)
   [ -n "$CUDA_LIB_DIR" ] && echo "$CUDA_LIB_DIR" > /etc/ld.so.conf.d/cuda-lilbee.conf
   ldconfig
@@ -146,6 +149,7 @@ fi
 # 8b. Smoke-test VHS now so a regression is caught at bootstrap, not at record time
 #     (relative Output + VHS_NO_SANDBOX; a frame count > 1 means the pipeline works).
 log "VHS smoke-test"
+# shellcheck disable=SC2015  # the || arm is the intended smoke-failure handler
 ( cd /tmp && printf 'Output vhscheck.gif\nSet Width 800\nSet Height 400\nType "echo vhs-ok"\nEnter\nSleep 1s\n' > vhscheck.tape \
   && VHS_NO_SANDBOX=true vhs vhscheck.tape >/dev/null 2>&1 \
   && [ "$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 vhscheck.gif 2>/dev/null)" -gt 1 ] \

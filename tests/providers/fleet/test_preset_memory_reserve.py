@@ -98,12 +98,12 @@ class TestAdmissionBudget:
         assert planning_mod._unified_admission_budget([card], LLAMA) is None
 
     def test_an_unreadable_store_reserves_nothing(self):
-        settings.set_value(cfg.data_root, PRESETS_KEY, "not json")
+        settings.update_values(cfg.data_root, {PRESETS_KEY: "not json"})
         assert _budgets() == (SIZING, ADMISSION)
 
     def test_a_row_with_a_bad_reserve_reserves_nothing(self):
         row = '[{"name": "x", "url": "http://127.0.0.1:1/v1", "roles": ["chat"], '
-        settings.set_value(cfg.data_root, PRESETS_KEY, row + '"memory_reserve_gb": -3}]')
+        settings.update_values(cfg.data_root, {PRESETS_KEY: row + '"memory_reserve_gb": -3}]'})
         assert loopback_reserve_bytes() == 0
 
 

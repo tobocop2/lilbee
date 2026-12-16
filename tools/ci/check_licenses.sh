@@ -10,7 +10,8 @@ set -euo pipefail
 
 requirements="${1:-}"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# A delete that fails is reported, and it does not change the exit code.
+trap 'rm -rf "$work" || echo "check_licenses: could not remove $work" >&2' EXIT
 
 if [ -z "$requirements" ]; then
   requirements="$work/requirements.txt"

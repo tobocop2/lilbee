@@ -19,7 +19,7 @@ from enum import StrEnum
 from typing import Any, TypeVar
 
 from lilbee.providers.base import ProviderErrorKind
-from lilbee.retrieval.reasoning import split_reasoning
+from lilbee.providers.reasoning import split_think_tags
 from tests.conformance.harness import (
     _FINISH_LENGTH,
     _REASONING_FIELDS,
@@ -246,7 +246,7 @@ def template(
 
     def absolute(body: Body) -> str:
         message, _ = _chat(body)
-        answer = split_reasoning(str(message.get("content") or "")).answer
+        answer = split_think_tags(str(message.get("content") or ""))[1]
         if fact.lower() not in answer.lower():
             return f"the answer lacks {fact!r}"
         return "" if _prompt_tokens(body) is not None else "the reply reports no prompt_tokens"

@@ -543,12 +543,12 @@ def wiki_generate(
     apply_overrides(data_dir=data_dir, use_global=use_global)
     if not cfg.wiki:
         _fail_wiki_disabled()
-    from lilbee.wiki.lazy import UnknownStubError, generate_stub_page
+    from lilbee.wiki.lazy import NoValidCitationError, UnknownStubError, generate_stub_page
 
     try:
         with _library_refusal_exits(), _wiki_progress():
             path = generate_stub_page(slug, get_services().store)
-    except UnknownStubError as exc:
+    except (UnknownStubError, NoValidCitationError) as exc:
         if cfg.json_mode:
             json_output({"error": str(exc)})
         else:

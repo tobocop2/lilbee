@@ -17,6 +17,7 @@ htmlcov/
 *.txt
 !tests/fixtures/**
 !tests/installer/*.txt
+!tests/conformance/fixtures/engines/*.txt
 # QA matrix corpus + pinned requirements need to be tracked.
 !tools/qa/**/*.txt
 !tools/qa/**/*.pdf
@@ -25,6 +26,8 @@ htmlcov/
 !tests/e2e/fixtures/corpus/*.pdf
 # The mlx pack's pinned requirements and licence texts must be tracked.
 !packaging/engine-mlx/**/*.txt
+# The executable build's supplied licence texts and allow-list must be tracked.
+!packaging/lilbee-executable/*.txt
 # Site files served by GitHub Pages must be tracked.
 !site/robots.txt
 !site/a6304ff876c16bda1e4371eb04f45c7d.txt

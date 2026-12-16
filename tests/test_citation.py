@@ -2,7 +2,6 @@
 
 import pytest
 
-from lilbee.core.config import cfg
 from lilbee.data.store import CitationRecord
 from lilbee.wiki.citations import (
     CitationStatus,
@@ -15,7 +14,6 @@ from lilbee.wiki.citations import (
     scrub_unverified_markers,
     strip_citation_block,
     verify_citation,
-    wiki_sourced_count,
 )
 from tests.conftest import make_citation as _citation_record
 
@@ -49,12 +47,10 @@ class TestParseWikiCitations:
         assert result[0] == ParsedCitation(
             citation_key="src1",
             source_ref="python-docs/typing.md, lines 12-45",
-            line_number=18,
         )
         assert result[1] == ParsedCitation(
             citation_key="src2",
             source_ref="pep-695.txt, lines 1-30",
-            line_number=19,
         )
 
     def test_a_key_defined_twice_parses_once(self):
@@ -78,17 +74,16 @@ class TestParseWikiCitations:
         )
         result = parse_wiki_citations(md)
         assert [c.citation_key for c in result] == ["src1", "src2"]
-        assert result[0].line_number == 3
 
     def test_a_definition_repeated_in_the_block_keeps_its_body_position(self):
         md = (
             'Claim one.[^src1]\n\n[^src1]: doc.md, excerpt: "quote one"\n\n'
             "---\n"
             "<!-- citations (auto-generated from _citations table -- do not edit) -->\n"
-            '[^src1]: doc.md, excerpt: "quote one"\n'
+            '[^src1]: doc.md, excerpt: "a later quote"\n'
         )
         [citation] = parse_wiki_citations(md)
-        assert citation.line_number == 3
+        assert citation.source_ref == 'doc.md, excerpt: "quote one"'
 
     def test_a_definition_inside_a_code_fence_is_an_example_not_a_citation(self):
         md = (
@@ -457,7 +452,7 @@ class TestCitationStatusEnum:
 
 class TestParsedCitationDataclass:
     def test_frozen(self):
-        pc = ParsedCitation(citation_key="src1", source_ref="doc.md", line_number=5)
+        pc = ParsedCitation(citation_key="src1", source_ref="doc.md")
         with pytest.raises(AttributeError):
             pc.citation_key = "src2"  # type: ignore[misc]
 
@@ -591,12 +586,3 @@ class TestFootnoteMarkerKeys:
         section pass the citation gate with no citation in its prose."""
         body = "Prose.[^src1]\n\n```markdown\nUse [^src2] markers\n```\n"
         assert footnote_marker_keys(body) == {"src1"}
-
-
-class TestWikiSourcedCount:
-    def test_counts_only_citations_naming_a_wiki_page(self):
-        records = [
-            _citation_record(source_filename=f"{cfg.wiki_dir}/summaries/page.md"),
-            _citation_record(source_filename="doc.md"),
-        ]
-        assert wiki_sourced_count(records, cfg) == 1

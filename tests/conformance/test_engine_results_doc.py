@@ -12,6 +12,8 @@ REPO = Path(__file__).resolve().parents[2]
 DOC = REPO / "docs" / "engine-results.md"
 FIXTURES = Path(__file__).parent / "fixtures" / "engines"
 NOT_RECORDED = "not recorded"
+DRIVER_FILE_SUFFIXES = (".nvidia-smi.txt", ".nvidia-smi-query.txt", ".driver-version.txt")
+RECORDED_DRIVER = "570.211.01"
 
 
 class Row(NamedTuple):
@@ -198,8 +200,29 @@ def test_every_fixture_has_a_row() -> None:
     stems = {row.fixture.removesuffix(".json") for row in RECORDED if row.fixture.endswith(".json")}
     held = {path.name for path in FIXTURES.iterdir()}
     assert held
-    uncited = {n for n in held if n not in cited and n.removesuffix(".log") not in stems}
+    uncited = {
+        n
+        for n in held
+        if n not in cited
+        and n.removesuffix(".log") not in stems
+        and n.removesuffix(_driver_suffix(n)) not in stems
+    }
     assert not uncited, f"no row cites {sorted(uncited)}"
+
+
+def _driver_suffix(name: str) -> str:
+    """The driver-file suffix that `name` ends with, or an empty string."""
+    return next((s for s in DRIVER_FILE_SUFFIXES if name.endswith(s)), "")
+
+
+def test_the_driver_files_name_the_driver_that_the_page_names() -> None:
+    page = DOC.read_text(encoding="utf-8")
+    held = sorted(p for p in FIXTURES.iterdir() if _driver_suffix(p.name))
+    assert len(held) == len(DRIVER_FILE_SUFFIXES)
+    assert RECORDED_DRIVER in page
+    for path in held:
+        assert RECORDED_DRIVER in path.read_text(encoding="utf-8"), path.name
+        assert path.name.removesuffix(_driver_suffix(path.name)) in page
 
 
 @pytest.mark.parametrize("name", ["engine-integration.md", "presets.md"])

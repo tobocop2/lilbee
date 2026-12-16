@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
@@ -13,7 +12,7 @@ from rich.progress import BarColumn, TextColumn
 from lilbee.app import engine_service
 from lilbee.catalog.models import DownloadProgress
 from lilbee.cli.app import console, json_out
-from lilbee.cli.helpers import print_error_text
+from lilbee.cli.helpers import is_interactive_terminal, print_error_text
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.proof import (
@@ -169,17 +168,12 @@ _YES_OPTION = typer.Option(
 )
 
 
-def _interactive() -> bool:
-    """True when a person can answer a prompt on this terminal."""
-    return sys.stdin.isatty()
-
-
 def _confirming(action: Callable[[bool], str], yes: bool) -> str:
     """Run *action*; ask once to confirm, or refuse and name ``--yes`` when none can answer."""
     try:
         return action(yes)
     except engine_service.EmbedConfirmRequiredError as exc:
-        if cfg.json_mode or not _interactive():
+        if cfg.json_mode or not is_interactive_terminal():
             raise engine_service.EngineRefusedError(
                 f"{exc} Run the command again with --yes."
             ) from exc

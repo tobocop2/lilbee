@@ -204,13 +204,15 @@ case "${BACKEND}" in
     test -f "${BIN_DIR}/libggml-hip.so"
     ROCM_TARGETS="${rocm_targets}" "${script_dir}/bundle_rocm_runtime.sh" "${BIN_DIR}"
     # The wheel ships the licence texts of the packages that own the libraries it carries.
-    packages="$(for f in "${BIN_DIR}"/*; do
+    # Each text opens with the names of the shipped libraries of its package.
+    owners="$(for f in "${BIN_DIR}"/*; do
       for dir in "${ROCM_PATH}/lib" "${ROCM_PATH}/lib/llvm/lib"; do
         if [ -f "${dir}/${f##*/}" ]; then
-          rpm -qf --qf '%{NAME}\n' "$(readlink -f "${dir}/${f##*/}")"
+          printf '%s %s\n' "$(rpm -qf --qf '%{NAME}' "$(readlink -f "${dir}/${f##*/}")")" "${f##*/}"
         fi
       done
     done | sort -u)"
+    packages="$(printf '%s\n' "${owners}" | cut -d' ' -f1 | sort -u)"
     [ -n "${packages}" ] || { echo "no ROCm package owns a shipped library" >&2; exit 1; }
     # libamd_comgr embeds the LLVM compiler, so the licence of rocm-llvm ships with it.
     packages="$(printf '%s\nrocm-llvm\n' "${packages}" | sort -u)"
@@ -223,6 +225,13 @@ case "${BACKEND}" in
         { echo "== ${f}"; cat "${f}"; echo; } >> "${out}"
       done < <(rpm -ql "${pkg}" | grep -E '/share/doc/[^/]+/LICENSE[^/]*$')
       [ -s "${out}" ] || { echo "${pkg} ships no licence file" >&2; exit 1; }
+      {
+        echo "Shipped libraries of the ${pkg} package:"
+        printf '%s\n' "${owners}" | awk -v pkg="${pkg}" '$1 == pkg { print "  " $2 }'
+        echo
+        cat "${out}"
+      } > "${out}.named"
+      mv "${out}.named" "${out}"
       chown "${OWNER}" "${out}"
     done
     ;;

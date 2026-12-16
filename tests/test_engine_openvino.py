@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,14 +14,17 @@ import pytest
 from lilbee.catalog import runnable
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engine_manifest, engine_store, host_caps
-from lilbee.providers.fleet.engines import choice, proof
+from lilbee.providers.fleet.engines import choice, openvino, proof
 from lilbee.providers.fleet.engines.base import EngineName, LaunchRequest
 from lilbee.providers.fleet.engines.llama import _WHEEL_VERSION
 from lilbee.providers.fleet.engines.openvino import (
     GPU_MISSING,
+    NO_INTEL_DEVICE_LISTED,
     NPU_MISSING,
     OPENVINO,
+    ListedDevice,
     OpenvinoAdapter,
+    Presence,
     parse_devices,
 )
 from lilbee.providers.fleet.host_caps import HostCaps
@@ -177,7 +183,18 @@ def test_s12_an_unread_platform_is_unknown() -> None:
     assert gate.known is False
 
 
-def test_s4_a_gpu_target_without_the_runtime_refuses_in_user_words(cpu_only: None) -> None:
+NPU_ONLY_LIST = (
+    "Available devices:\n"
+    "  OPENVINO0: GGML_OPENVINO_DEVICE=CPU - cpu (1 MiB, 1 MiB free)\n"
+    "  OPENVINO1: GGML_OPENVINO_DEVICE=NPU - Intel(R) AI Boost (1 MiB, 1 MiB free)\n"
+)
+_CPU_ADVICE = "place this role on the CPU"
+
+
+def test_s4_a_gpu_target_without_intel_graphics_refuses_in_user_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _with_list(monkeypatch, NPU_ONLY_LIST)
     with pytest.raises(ProviderError) as raised:
         _argv(RoleTarget.GPU)
     assert str(raised.value) == GPU_MISSING
@@ -186,12 +203,30 @@ def test_s4_a_gpu_target_without_the_runtime_refuses_in_user_words(cpu_only: Non
     assert "does not switch to the CPU" in GPU_MISSING
 
 
-def test_s4_a_cpu_target_still_launches_without_the_runtime(cpu_only: None) -> None:
+def test_s4_the_refusal_texts_never_advise_the_cpu() -> None:
+    assert _CPU_ADVICE not in GPU_MISSING
+    assert _CPU_ADVICE not in NPU_MISSING
+    assert _CPU_ADVICE not in NO_INTEL_DEVICE_LISTED
+
+
+@pytest.mark.parametrize("target", [RoleTarget.CPU, RoleTarget.GPU, RoleTarget.NPU])
+def test_s4_a_list_with_no_intel_device_refuses_every_target(
+    cpu_only: None, target: RoleTarget
+) -> None:
+    with pytest.raises(ProviderError) as raised:
+        _argv(target)
+    assert str(raised.value) == NO_INTEL_DEVICE_LISTED
+    assert "Intel GPU" in NO_INTEL_DEVICE_LISTED
+    assert "Intel NPU" in NO_INTEL_DEVICE_LISTED
+    assert "compute runtime" in NO_INTEL_DEVICE_LISTED
+
+
+def test_s4_a_cpu_target_launches_beside_a_listed_intel_device(both_devices: None) -> None:
     assert _argv(RoleTarget.CPU)[1] == "GGML_OPENVINO_DEVICE=CPU"
 
 
 def test_s4_the_targets_follow_the_device_list(cpu_only: None) -> None:
-    assert OPENVINO.device_targets(BINARY) == {RoleTarget.CPU}
+    assert OPENVINO.device_targets(BINARY) == frozenset()
 
 
 def test_s4_both_devices_give_both_targets(both_devices: None) -> None:
@@ -256,7 +291,7 @@ def test_s4_the_listing_runs_the_binary_with_list_devices(monkeypatch: pytest.Mo
         return "Available devices:\n  OPENVINO0: GGML_OPENVINO_DEVICE=CPU (selected) - x\n", 0
 
     monkeypatch.setattr("lilbee.providers.fleet.engines.openvino.run_bounded", fake)
-    assert OPENVINO.device_targets(BINARY) == {RoleTarget.CPU}
+    assert OPENVINO.device_targets(BINARY) == frozenset()
     assert seen == [[str(BINARY), "--list-devices"]]
 
 
@@ -369,10 +404,10 @@ def test_a_host_with_no_intel_gpu_reports_the_gpu_as_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _with_list(monkeypatch, TWO_GPU_LIST)
-    assert OPENVINO.device_targets(BINARY) == {RoleTarget.CPU}
+    assert OPENVINO.device_targets(BINARY) == frozenset()
     with pytest.raises(ProviderError) as raised:
         _argv(RoleTarget.GPU)
-    assert str(raised.value) == GPU_MISSING
+    assert str(raised.value) == NO_INTEL_DEVICE_LISTED
 
 
 def test_an_intel_gpu_next_to_an_nvidia_card_is_the_one_launched(
@@ -408,7 +443,7 @@ def test_a_card_that_only_mentions_intel_is_not_an_intel_gpu(
         monkeypatch,
         "  OPENVINO0: GGML_OPENVINO_DEVICE=GPU.0 - Foo (Intel-compatible) (1 MiB, 1 MiB free)\n",
     )
-    assert OPENVINO.device_targets(BINARY) == {RoleTarget.CPU}
+    assert OPENVINO.device_targets(BINARY) == frozenset()
 
 
 def test_the_lowest_numbered_intel_gpu_wins_and_ten_follows_two(
@@ -420,7 +455,7 @@ def test_the_lowest_numbered_intel_gpu_wins_and_ten_follows_two(
 
 def test_a_name_that_only_starts_with_gpu_is_not_a_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
     _with_list(monkeypatch, LOOKALIKE_LIST)
-    assert OPENVINO.device_targets(BINARY) == {RoleTarget.CPU}
+    assert OPENVINO.device_targets(BINARY) == frozenset()
 
 
 def test_one_plain_gpu_still_launches_as_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,3 +529,250 @@ def test_a_gpu_launch_does_not_plan_from_a_listing_that_crashed(
     _probe_exits(monkeypatch, _PARTIAL_LIST, 139)
     with pytest.raises(ProviderError, match=r"exited with status 139"):
         _argv(RoleTarget.GPU)
+
+
+_P, _A, _U = Presence.PRESENT, Presence.ABSENT, Presence.UNKNOWN
+_ALL = frozenset({RoleTarget.CPU, RoleTarget.GPU, RoleTarget.NPU})
+
+
+@pytest.mark.parametrize(
+    ("graphics", "npu", "offered"),
+    [
+        (_A, _A, frozenset()),
+        (_P, _A, frozenset({RoleTarget.CPU, RoleTarget.GPU})),
+        (_A, _P, frozenset({RoleTarget.CPU, RoleTarget.NPU})),
+        (_P, _P, _ALL),
+        (_U, _A, frozenset({RoleTarget.CPU, RoleTarget.GPU})),
+        (_A, _U, frozenset({RoleTarget.CPU, RoleTarget.NPU})),
+        (_U, _U, _ALL),
+    ],
+)
+def test_the_rule_offers_the_cpu_only_beside_an_intel_device(
+    graphics: Presence, npu: Presence, offered: frozenset[RoleTarget]
+) -> None:
+    assert OpenvinoAdapter.offered_targets(graphics, npu) == offered
+
+
+def _installed(monkeypatch: pytest.MonkeyPatch, binary: Path, listing: str) -> list[Path]:
+    runs: list[Path] = []
+
+    def listed(path: Path) -> tuple[ListedDevice, ...]:
+        runs.append(path)
+        return parse_devices(listing)
+
+    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(listed))
+    return runs
+
+
+def test_gate_an_installed_runtime_with_no_intel_device_refuses_a_host_that_cannot_tell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _installed(monkeypatch, BINARY, "Available devices:\n")
+    gate = OPENVINO.host_gate(_host("no-accel-linux"))
+    assert (gate.ok, gate.reason) == (False, NO_INTEL_DEVICE_LISTED)
+
+
+def test_gate_an_installed_runtime_with_no_intel_device_refuses_an_intel_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _installed(monkeypatch, BINARY, "Available devices:\n")
+    gate = OPENVINO.host_gate(_linux(display=(INTEL,), accel=[]))
+    assert (gate.ok, gate.reason) == (False, NO_INTEL_DEVICE_LISTED)
+
+
+def test_gate_an_installed_runtime_that_lists_intel_graphics_offers_a_host_that_cannot_tell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _installed(monkeypatch, BINARY, ONE_GPU_LIST)
+    gate = OPENVINO.host_gate(_host("no-accel-linux"))
+    assert (gate.ok, gate.known) == (True, True)
+
+
+def test_gate_a_runtime_that_is_not_installed_leaves_the_host_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(_self: OpenvinoAdapter) -> Path:
+        raise ProviderError("not installed", kind=ProviderErrorKind.NOT_FOUND)
+
+    monkeypatch.setattr(OpenvinoAdapter, "binary", missing)
+    gate = OPENVINO.host_gate(_host("no-accel-linux"))
+    assert (gate.ok, gate.known) == (True, False)
+
+
+def test_gate_a_host_reading_that_refuses_never_runs_the_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = _installed(monkeypatch, BINARY, ONE_GPU_LIST)
+    assert not OPENVINO.host_gate(_linux(display=(NVIDIA,), accel=[])).ok
+    assert runs == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ProviderError("exited with status 139"),
+        subprocess.TimeoutExpired("llama-server", 60.0),
+        PermissionError("not executable"),
+    ],
+    ids=["exit-status", "timeout", "no-exec"],
+)
+def test_gate_a_list_that_fails_leaves_the_host_reading(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    def crashed(_binary: Path) -> tuple[ListedDevice, ...]:
+        raise failure
+
+    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: BINARY)
+    monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(crashed))
+    gate = OPENVINO.host_gate(_host("no-accel-linux"))
+    assert (gate.ok, gate.known) == (True, False)
+
+
+def test_gate_the_list_of_one_build_runs_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = tmp_path / "llama-server"
+    binary.write_bytes(b"one")
+    runs = _installed(monkeypatch, binary, ONE_GPU_LIST)
+    host = _linux(display=(INTEL,), accel=[])
+    assert OPENVINO.host_gate(host).ok and OPENVINO.host_gate(host).ok
+    assert runs == [binary]
+    binary.write_bytes(b"a new build")
+    assert OPENVINO.host_gate(host).ok
+    assert runs == [binary, binary]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_listing_cache() -> None:
+    openvino._listing_cache.clear()
+
+
+def _past_the_ttl() -> None:
+    """Age every kept device list beyond its time to live."""
+    openvino._listing_cache.expire(time.monotonic() + openvino._LISTING_TTL_S + 1)
+
+
+def _build(tmp_path: Path) -> Path:
+    binary = tmp_path / "llama-server"
+    binary.write_bytes(b"one")
+    return binary
+
+
+def test_gate_a_runtime_installed_after_a_refusal_is_read_again_within_a_ttl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = _build(tmp_path)
+    shown = ["Available devices:\n"]
+    runs: list[Path] = []
+
+    def listed(path: Path) -> tuple[ListedDevice, ...]:
+        runs.append(path)
+        return parse_devices(shown[0])
+
+    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(listed))
+    host = _host("no-accel-linux")
+    assert not OPENVINO.host_gate(host).ok
+    shown[0] = ONE_GPU_LIST
+    assert not OPENVINO.host_gate(host).ok
+    assert len(runs) == 1
+    _past_the_ttl()
+    assert OPENVINO.host_gate(host).ok
+    assert len(runs) == 2
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [ProviderError("exited with status 139"), subprocess.TimeoutExpired("llama-server", 60.0)],
+    ids=["exit-status", "timeout"],
+)
+def test_a_cpu_launch_whose_device_list_fails_still_starts(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    def crashed(_binary: Path) -> tuple[ListedDevice, ...]:
+        raise failure
+
+    monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(crashed))
+    assert _argv(RoleTarget.CPU)[1] == "GGML_OPENVINO_DEVICE=CPU"
+
+
+def test_a_cpu_launch_reads_the_list_that_the_gate_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = _build(tmp_path)
+    runs = _installed(monkeypatch, binary, ONE_GPU_LIST)
+    assert OPENVINO.host_gate(_host("no-accel-linux")).ok
+    request = replace(_request(RoleTarget.CPU), binary=binary)
+    spec = OPENVINO.role_spec(WorkerRole.CHAT, None, None)
+    assert OPENVINO.launch_argv(spec, request)[1] == "GGML_OPENVINO_DEVICE=CPU"
+    assert runs == [binary]
+
+
+def test_gate_a_list_that_fails_runs_once_within_a_ttl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = _build(tmp_path)
+    runs: list[Path] = []
+
+    def hung(path: Path) -> tuple[ListedDevice, ...]:
+        runs.append(path)
+        raise subprocess.TimeoutExpired("llama-server", 60.0)
+
+    monkeypatch.setattr(OpenvinoAdapter, "binary", lambda _self: binary)
+    monkeypatch.setattr(OpenvinoAdapter, "_listed", staticmethod(hung))
+    host = _host("no-accel-linux")
+    assert [OPENVINO.host_gate(host).known for _ in range(3)] == [False, False, False]
+    assert len(runs) == 1
+    _past_the_ttl()
+    assert not OPENVINO.host_gate(host).known
+    assert len(runs) == 2
+
+
+def test_gate_a_binary_rebuilt_with_a_new_mtime_is_listed_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = _build(tmp_path)
+    runs = _installed(monkeypatch, binary, ONE_GPU_LIST)
+    host = _linux(display=(INTEL,), accel=[])
+    assert OPENVINO.host_gate(host).ok
+    stamp = binary.stat()
+    os.utime(binary, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 5_000_000_000))
+    assert binary.stat().st_size == stamp.st_size
+    assert OPENVINO.host_gate(host).ok
+    assert runs == [binary, binary]
+
+
+def test_gate_a_binary_rebuilt_with_a_new_size_is_listed_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = _build(tmp_path)
+    runs = _installed(monkeypatch, binary, ONE_GPU_LIST)
+    host = _linux(display=(INTEL,), accel=[])
+    assert OPENVINO.host_gate(host).ok
+    stamp = binary.stat()
+    binary.write_bytes(b"a longer build")
+    os.utime(binary, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert binary.stat().st_mtime_ns == stamp.st_mtime_ns
+    assert OPENVINO.host_gate(host).ok
+    assert runs == [binary, binary]
+
+
+def test_gate_a_binary_that_cannot_be_stat_is_listed_on_each_call_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    missing = tmp_path / "no-such-llama-server"
+    runs = _installed(monkeypatch, missing, ONE_GPU_LIST)
+    host = _linux(display=(INTEL,), accel=[])
+    assert OPENVINO.host_gate(host).ok
+    assert OPENVINO.host_gate(host).ok
+    assert runs == [missing, missing]
+
+
+def test_gate_no_intel_graphics_and_an_unreadable_npu_list_gives_the_npu_reason() -> None:
+    host = _linux(display=(NVIDIA,), accel=None)
+    gate = OPENVINO.host_gate(host)
+    assert (gate.ok, gate.known) == (True, False)
+    assert host.npu_reason
+    assert gate.reason == host.npu_reason
+    assert gate.reason != openvino._GRAPHICS_UNREAD

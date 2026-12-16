@@ -9,11 +9,17 @@ from __future__ import annotations
 import re
 import stat
 import zipfile
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import PurePosixPath
 
 _BIN_FILE = re.compile(r"[^/]+/bin/[^/]+")
 _LIBRARY_SUFFIX = r"(\.[\d.]+)?\.(so|dylib|dll)(\.[\d.]+)?"
+
+
+def repeated_entries(names: Iterable[str]) -> dict[str, int]:
+    """Each entry name held more than once, mapped to its count, in name order."""
+    return dict(sorted((n, c) for n, c in Counter(names).items() if c > 1))
 
 
 def server_entry(names: list[str], tool: str) -> str | None:
@@ -39,7 +45,7 @@ def server_problems(
 ) -> list[str]:
     """What stops the server *tool* of *archive* from running; empty when nothing does.
 
-    The server must be present and carry the owner execute bit unless it is an ``.exe``.
+    The server must be present. Every copy needs the owner execute bit unless it is an ``.exe``.
     Each of *libraries* must be a shared library somewhere in the package of the server.
     """
     names = archive.namelist()
@@ -47,8 +53,9 @@ def server_problems(
     if server is None:
         return [f"has no {tool} in its bin directory"]
     problems = []
-    mode = archive.getinfo(server).external_attr >> 16
-    if not server.endswith(".exe") and not mode & stat.S_IXUSR:
+    copies = [info for info in archive.infolist() if info.filename == server]
+    runs = all(info.external_attr >> 16 & stat.S_IXUSR for info in copies)
+    if not server.endswith(".exe") and not runs:
         problems.append(f"holds {server!r} without the execute bit")
     package = server.split("/", 1)[0]
     problems.extend(

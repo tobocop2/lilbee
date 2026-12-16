@@ -89,7 +89,9 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
-          version: "latest"
+          # 0.13.8 installs Python 3.12.16 from python-build-standalone 20261110 and writes the
+          # BUILD file that the notice step reads. A newer uv moves to another release.
+          version: "0.13.8"
 
       - name: Set up Python
         run: uv python install 3.12
@@ -188,7 +190,7 @@ jobs:
         run: echo "NUITKA_CACHE_DIR=${GITHUB_WORKSPACE}/nuitka-cache" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: uv sync --extra release && uv pip install 'nuitka[onefile]==4.3.1' pip
+        run: uv sync --extra release --no-dev && uv pip install 'nuitka[onefile]==4.3.1' pip
 
       - name: Verify extras installed in build venv
         shell: bash
@@ -231,6 +233,14 @@ jobs:
           CFLAGS: ${{ matrix.march && format('-march={0}', matrix.march) || '' }}
           CXXFLAGS: ${{ matrix.march && format('-march={0}', matrix.march) || '' }}
         run: bash tools/wheel-build/build_lilbee_binary.sh
+
+      # The executable ships the licence text of each distribution that it bundles. Read the
+      # standalone tree under dist/ before a later step deletes it.
+      - name: The executable carries a notice for each bundled distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-sync python tools/qa/assert_executable_notices.py dist
 
       # Save even when the smoke test later fails: the objects are still valid
       # and make the retry fast. Non-tag only, like ccache.
@@ -275,6 +285,7 @@ jobs:
           BACKEND: ${{ matrix.backend }}
         run: |
           set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then uv pip install --require-hashes -r tools/wheel-build/windows-bundle-tools.constraints; fi
           # Nuitka names the standalone tree after the entry module (__main__.dist);
           # find it by shape rather than by that name.
           bin_dir=$(bash tools/qa/find_engine_bin.sh dist)

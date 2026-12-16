@@ -181,7 +181,7 @@ def test_launch_claude_no_mcp_decline_writes_no_skill(tmp_path):
     _write_server_session()
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=False) as confirm,
         patch("lilbee.cli.launchers.launcher.subprocess.run") as run,
     ):
@@ -198,7 +198,7 @@ def _launch_on_a_terminal(*args: str, answer: bool):
     completed = MagicMock(returncode=0)
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=answer) as confirm,
         patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed),
     ):
@@ -231,7 +231,7 @@ def test_launch_claude_interactive_decline_skips_launch(tmp_path):
     _write_server_session()
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=False),
         patch("lilbee.cli.launchers.launcher.subprocess.run") as run,
     ):
@@ -290,7 +290,7 @@ def test_launch_claude_asks_to_proceed_with_the_client_name(tmp_path):
     completed = MagicMock(returncode=0)
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm", return_value=True) as confirm,
         patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed),
     ):
@@ -304,7 +304,7 @@ def test_launch_claude_yes_flag_skips_the_question_on_a_terminal(tmp_path):
     completed = MagicMock(returncode=0)
     with (
         patch("lilbee.cli.launchers.claude.shutil.which", return_value="/usr/local/bin/claude"),
-        patch("lilbee.cli.launchers.setup_gate._is_interactive", return_value=True),
+        patch("lilbee.cli.launchers.setup_gate.is_interactive_terminal", return_value=True),
         patch("lilbee.cli.launchers.setup_gate.typer.confirm") as confirm,
         patch("lilbee.cli.launchers.launcher.subprocess.run", return_value=completed),
     ):

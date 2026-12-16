@@ -28,7 +28,6 @@ from lilbee.providers.factory import create_sdk_provider
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
-from lilbee.retrieval.reasoning import split_reasoning
 from tests.conformance.harness import (
     BLUE,
     NEAR_COPY_COSINE,
@@ -214,7 +213,7 @@ def _chat(
 
 def _template(setup: Setup) -> Outcome:
     result = _chat(setup, CONVERSATION, {**PINNED_SAMPLING, "num_predict": 1024})
-    answer = split_reasoning(result.text).answer
+    answer = result.text
     return Outcome(TEMPLATE_FACT in answer.lower(), f"finish={result.finish_reason}")
 
 

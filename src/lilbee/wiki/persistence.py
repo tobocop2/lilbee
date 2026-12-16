@@ -10,23 +10,22 @@ content assembly.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 
+from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config
+from lilbee.core.frontmatter import frontmatter_span, parse_frontmatter
 from lilbee.data.store import CitationRecord, SourceType, Store
+from lilbee.data.store.draft_keying import DRAFT_SOURCES_FIELD, SOURCE_IDS_FIELD, with_source_ids
 from lilbee.wiki.index import append_wiki_log, update_wiki_index
 from lilbee.wiki.shared import (
     PENDING_COLLISION_MARKER_PREFIX,
     PageTarget,
     WikiLogAction,
     WikiSubdir,
-    atomic_write_text,
-    frontmatter_span,
     is_pending_marker_text,
-    parse_frontmatter,
 )
 from lilbee.wiki.stats import BuildStats
 
@@ -55,23 +54,6 @@ _WIKI_SOURCE_MIN_PARTS = 2
 # Drift-marker field carrying the hash of the diverting page's sources, so a
 # later divert can tell its own draft from another source's.
 _DRIFT_SOURCE_FIELD = "source: "
-
-# Frontmatter field listing the sources a generated page was written from.
-_DRAFT_SOURCES_FIELD = "sources"
-
-# Frontmatter field of a draft naming the id of each source path it was written with.
-SOURCE_IDS_FIELD = "source_ids"
-
-
-def with_source_ids(content: str, source_ids: Mapping[str, str]) -> str:
-    """*content* with a frontmatter line naming the id of each source path it shows."""
-    lines = content.split("\n")
-    span = frontmatter_span(lines)
-    if span is None:
-        return content
-    _start, end = span
-    lines.insert(end, f"{SOURCE_IDS_FIELD}: {json.dumps(dict(sorted(source_ids.items())))}")
-    return "\n".join(lines)
 
 
 def without_source_ids(text: str) -> str:
@@ -133,7 +115,7 @@ def _listed_sources(text: str) -> list[str] | None:
     A PENDING marker carries no ``sources`` field and so reads as unowned: it is
     a placeholder, not review content.
     """
-    listed = parse_frontmatter(text).get(_DRAFT_SOURCES_FIELD)
+    listed = parse_frontmatter(text).get(DRAFT_SOURCES_FIELD)
     # Frontmatter is untyped YAML: a hand-edited draft can hold anything.
     return listed if isinstance(listed, list) else None
 

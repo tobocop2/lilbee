@@ -10,6 +10,7 @@ from functools import partial
 from litestar.exceptions import ClientException
 from litestar.status_codes import HTTP_409_CONFLICT
 
+from lilbee.app.cited_source import cited_source_path_checked
 from lilbee.app.services import get_services
 from lilbee.app.titles import stored_web_titles
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, failed_pages
@@ -140,9 +141,7 @@ def _get_source_content_sync(source: str, raw: bool) -> SourceContentResponse | 
     """Blocking body of :func:`get_source_content`: path validation + file read."""
     if not source or not source.strip():
         raise ValueError("source must not be empty")
-    from lilbee.data.ingest.discovery import resolve_source_path_checked
-
-    resolved = resolve_source_path_checked(source)
+    resolved = cited_source_path_checked(source)
     if resolved is None:
         raise ValueError(f"source path escapes its root: {source}")
     if not resolved.is_file():

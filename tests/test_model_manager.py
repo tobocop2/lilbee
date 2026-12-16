@@ -26,7 +26,6 @@ from lilbee.modelhub.model_manager import (
 )
 from lilbee.providers.factory import sdk_library
 from lilbee.providers.routing_provider import RoutingProvider
-from lilbee.providers.sdk_backend import detect_backend_name
 from tests import _fake_sdk
 from tests._quiet_http_server import QuietHTTPServer
 from tests._sys_modules import inject_modules
@@ -759,7 +758,9 @@ class TestModelManagerPull:
         ):
             result = mgr.pull("test-model", ModelSource.NATIVE)
 
-        mock_resolve.assert_called_once_with("test-model", hf_client=mgr._hf_client)
+        # once for the arch guard, once for the download
+        assert mock_resolve.call_count == 2
+        mock_resolve.assert_called_with("test-model", hf_client=mgr._hf_client)
         mock_dl.assert_called_once()
         call = mock_dl.call_args
         # the pull resolves the file before handing the entry down
@@ -1177,33 +1178,6 @@ class TestRemoveNativeRegistry:
         mgr = ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
         assert mgr._remove_native(ref) is True
         assert not registry.is_installed(ref)
-
-
-class TestDetectProvider:
-    def test_localhost_ollama(self) -> None:
-        assert detect_backend_name("http://localhost:11434") == "Ollama"
-
-    def test_ollama_in_url(self) -> None:
-        assert detect_backend_name("http://ollama.local:11434") == "Ollama"
-
-    def test_openai_url(self) -> None:
-        assert detect_backend_name("https://api.openai.com/v1") == "OpenAI"
-
-    def test_anthropic_url(self) -> None:
-        assert detect_backend_name("https://api.anthropic.com") == "Anthropic"
-
-    def test_gemini_url(self) -> None:
-        assert detect_backend_name("https://generativelanguage.googleapis.com") == "Gemini"
-
-    def test_gemini_substring_fallback(self) -> None:
-        """Non-canonical URLs with 'gemini' in the path also match."""
-        assert detect_backend_name("https://proxy.example.com/gemini/v1") == "Gemini"
-
-    def test_unknown_url(self) -> None:
-        assert detect_backend_name("http://192.168.1.100:8080") == "Remote"
-
-    def test_case_insensitive(self) -> None:
-        assert detect_backend_name("http://LOCALHOST:11434") == "Ollama"
 
 
 class TestClassifyRemoteTask:
@@ -1905,6 +1879,7 @@ class TestKnownModelCache:
         assert cache._expires_at == 0.0
 
 
+@pytest.mark.real_discovery_http
 class TestDiscoveryHttpSeam:
     """The probes go through one shared client, not per-call httpx.get."""
 
@@ -1971,6 +1946,7 @@ def keyed_lm_studio() -> Iterator[tuple[str, list[str | None]]]:
         thread.join(timeout=5)
 
 
+@pytest.mark.real_discovery_http
 class TestKeyedLmStudioDiscovery:
     """Discovery sends the key the chat request sends, so a keyed LM Studio lists its models."""
 

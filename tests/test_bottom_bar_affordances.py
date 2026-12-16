@@ -430,7 +430,7 @@ async def test_cycle_theme_persists_to_config(_patch_chat_setup) -> None:
         assert app.theme != before
         assert cfg.theme == app.theme
         # Round-trip through the on-disk store
-        assert settings.get(cfg.data_root, "theme") == app.theme
+        assert settings.load(cfg.data_root).get("theme") == app.theme
 
 
 async def test_set_theme_persists_to_config(_patch_chat_setup) -> None:
@@ -447,7 +447,7 @@ async def test_set_theme_persists_to_config(_patch_chat_setup) -> None:
 
         assert app.theme == "dracula"
         assert cfg.theme == "dracula"
-        assert settings.get(cfg.data_root, "theme") == "dracula"
+        assert settings.load(cfg.data_root).get("theme") == "dracula"
 
 
 async def test_app_restores_persisted_theme_on_startup(_patch_chat_setup) -> None:

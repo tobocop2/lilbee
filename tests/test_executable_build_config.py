@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import re
+import shlex
 import subprocess
 import sys
 import types
@@ -100,6 +101,53 @@ def test_every_nuitka_install_site_is_counted() -> None:
     )
 
     assert sites == 5
+
+
+def _release_syncs() -> list[str]:
+    """Every `uv sync` command with the release extra, in any workflow or action file."""
+    files = [*_WORKFLOWS.glob("*.y*ml"), *_ACTIONS.rglob("*.y*ml")]
+    syncs: list[str] = []
+    for path in files:
+        text = path.read_text(encoding="utf-8").replace("\\\n", " ")
+        for command in re.findall(r"uv sync\b[^&|;\n]*", text):
+            if re.search(r"(?:--extra[ =]|-E ?)release\b", command):
+                syncs.append(f"{path.name}: {command.strip()}")
+    return syncs
+
+
+def test_every_release_environment_sync_leaves_out_the_dev_group() -> None:
+    syncs = _release_syncs()
+
+    assert len(syncs) >= 3
+    assert all(re.search(r"\s--no-dev\b", sync) for sync in syncs), syncs
+
+
+_WINDOWS_PREDICATE = re.compile(r'^if \[ "\$\{RUNNER_OS\}" = "Windows" \]; then (?P<body>.+); fi$')
+_PEFILE_INSTALL = (
+    "uv pip install --require-hashes -r tools/wheel-build/windows-bundle-tools.constraints"
+)
+
+
+def _command_lines(run: str) -> list[str]:
+    stripped = (re.sub(r"(^|\s)#.*$", "", line).strip() for line in run.splitlines())
+    return [line for line in stripped if line]
+
+
+@pytest.mark.parametrize("name", ["release.yml", "build-gpu-executables.yml"])
+def test_the_windows_bundle_check_installs_pefile_before_it_runs(name: str) -> None:
+    steps = [s for job in _load(_WORKFLOWS / name)["jobs"].values() for s in job.get("steps", [])]
+    checks = [s["run"] for s in steps if "assert_engine_bundle.py" in s.get("run", "")]
+
+    assert checks
+    for run in checks:
+        lines = _command_lines(run)
+        installs = [line for line in lines if "pefile" in line or "windows-bundle-tools" in line]
+        assert len(installs) == 1, installs
+        guard = _WINDOWS_PREDICATE.match(installs[0])
+        assert guard is not None, installs[0]
+        assert guard["body"] == _PEFILE_INSTALL
+        check = next(i for i, line in enumerate(lines) if "assert_engine_bundle.py" in line)
+        assert lines.index(installs[0]) < check
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -201,6 +249,51 @@ def test_every_windows_trigger_also_triggers_the_check() -> None:
     assert set(_windows_filter()) <= set(paths)
 
 
+_GLOB_METACHARACTERS = ("*", "?", "[", "]")
+
+
+def _filter_covers(entry: str, changed: str) -> bool:
+    """One paths-filter entry against one changed file, as the action matches it."""
+    if entry.endswith("/**"):
+        # A changed-file list holds files only, never a bare directory, so a
+        # `dir/**` entry covers exactly the files under dir/.
+        return changed.startswith(entry[: -len("/**")] + "/")
+    return changed == entry
+
+
+def _windows_cell_runs(changed: list[str]) -> bool:
+    """True when a pull request whose whole diff touches `changed` builds Windows."""
+    return any(_filter_covers(entry, path) for entry in _windows_filter() for path in changed)
+
+
+def test_a_smoke_script_change_runs_the_windows_cell() -> None:
+    # The Windows cell builds its executable and then runs
+    # tools/qa/artifact_smoke.sh against it, so a change to the script is a
+    # change to what the cell runs.
+    assert _windows_cell_runs(["tools/qa/artifact_smoke.sh"])
+
+
+def test_a_wheel_build_change_runs_the_windows_cell() -> None:
+    # Positive control for the planted-input pins: the filter's `dir/**` form,
+    # the only glob form the filter uses.
+    assert _windows_cell_runs(["tools/wheel-build/build_lilbee_binary.sh"])
+
+
+def test_a_uv_lock_change_alone_builds_linux_only() -> None:
+    # The workflow's header comment: a dependency change compiles the Linux
+    # cell only, the cell that compiles the whole Python graph.
+    assert not _windows_cell_runs(["uv.lock"])
+
+
+def test_the_windows_filter_stays_within_the_forms_the_pins_cover() -> None:
+    # _filter_covers reads exact paths and `dir/**` prefixes. An entry in any
+    # other glob form would match on the runner but not in these pins, so it
+    # fails here instead of passing silently.
+    for entry in _windows_filter():
+        globbed = any(char in entry for char in _GLOB_METACHARACTERS)
+        assert entry.endswith("/**") or not globbed, entry
+
+
 _PACKAGE = "src/lilbee"
 _CODE_SUFFIXES = (".py", ".pyc")
 _WHOLE_PACKAGE_DATA = "--include-package-data=lilbee"
@@ -239,10 +332,21 @@ def _wheel_package_data() -> set[str]:
     }
 
 
+_NUITKA_COMMAND = "python -m nuitka"
+
+
 def _nuitka_flags(script: str) -> list[str]:
-    """The option lines of the script's Nuitka call: each line that starts with ``--``."""
-    lines = (line.strip().removesuffix("\\").strip() for line in script.splitlines())
-    return [line for line in lines if line.startswith("--")]
+    """The options of the script's one Nuitka command, split the way the shell splits it."""
+    lines = script.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.rstrip("\\ ").endswith(_NUITKA_COMMAND))
+    command: list[str] = []
+    for number, line in enumerate(lines[start:]):
+        if number and line.lstrip().startswith("#"):
+            break
+        command.append(line.strip().removesuffix("\\"))
+        if not line.endswith("\\"):
+            break
+    return [word for word in shlex.split(" ".join(command)) if word.startswith("--")]
 
 
 def _executable_package_data(script: str, files: set[str]) -> set[str]:
@@ -268,6 +372,50 @@ def test_the_executable_ships_the_probe_file_that_hermes_runs_by_path() -> None:
 
     assert hermes_mcp._PROBE.is_file()
     assert f"--include-data-files={source}={shipped}" in _nuitka_flags(script)
+
+
+def test_the_executable_ships_all_of_huggingface_hub() -> None:
+    """The lazily loaded utils submodules (the cache scan among them) need the whole package."""
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+
+    assert "--include-package=huggingface_hub" in _nuitka_flags(script)
+
+
+def test_the_flag_reader_sees_both_flags_of_a_shared_line_and_nothing_outside_the_command() -> None:
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+    flags = _nuitka_flags(script)
+
+    assert "--include-package=litestar" in flags
+    assert "--include-package-data=litestar" in flags
+    assert "--include-package=mcp" in flags
+    assert "--include-package-data=mcp" in flags
+    outside = "# --include-package=stray\necho --include-package=other\n--include-package=bare\n"
+    stray = outside + script
+    assert _nuitka_flags(stray) == flags
+    assert "--include-package=stray" not in flags
+
+
+def test_the_flag_reader_stops_at_the_end_of_the_command_and_keeps_quoted_words_whole() -> None:
+    script = (
+        "echo --include-package=before\n"
+        "python -m nuitka \\\n"
+        '  --include-data-files="src/a b.txt=a b.txt" \\\n'
+        "  --include-package=real\n"
+        "echo --include-package=after --verbose\n"
+        "--include-package=bare\n"
+    )
+
+    assert _nuitka_flags(script) == [
+        "--include-data-files=src/a b.txt=a b.txt",
+        "--include-package=real",
+    ]
+
+
+def test_the_executable_ships_every_engine_module() -> None:
+    """Engines are found by walking their package, so no import names the other modules."""
+    script = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+
+    assert "--include-package=lilbee.providers.fleet.engines" in _nuitka_flags(script)
 
 
 @pytest.mark.no_mutation_copy
@@ -311,7 +459,8 @@ _RECORD = "lilbee/providers/fleet/engine_packs.json"
 def test_only_an_option_line_of_the_nuitka_call_counts_as_a_data_rule(
     script: str, covered: set[str]
 ) -> None:
-    assert _executable_package_data(script, {_PROFILE, _RECORD}) == covered
+    call = f"uv run --no-sync {_NUITKA_COMMAND} \\\n"
+    assert _executable_package_data(call + script, {_PROFILE, _RECORD}) == covered
 
 
 _OLDMAC = _WORKFLOWS / "build-oldmac-executables.yml"

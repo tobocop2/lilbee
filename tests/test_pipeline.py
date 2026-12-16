@@ -207,12 +207,12 @@ class TestGetChunksBySource:
                 },
             ]
         )
-        chunks = store.get_chunks_by_source("doc.txt")
+        chunks = store.get_chunks_by_source("doc.txt", SourceType.DOCUMENT)
         assert len(chunks) == 1
         assert chunks[0].chunk == "Hello world"
 
     def test_empty_store_returns_empty(self, store):
-        assert store.get_chunks_by_source("nope.txt") == []
+        assert store.get_chunks_by_source("nope.txt", SourceType.DOCUMENT) == []
 
     def test_filters_by_source(self, store):
         vec = [0.1] * 768
@@ -244,7 +244,7 @@ class TestGetChunksBySource:
                 },
             ]
         )
-        chunks = store.get_chunks_by_source("a.txt")
+        chunks = store.get_chunks_by_source("a.txt", SourceType.DOCUMENT)
         assert len(chunks) == 1
         assert chunks[0].source == "a.txt"
 
@@ -315,10 +315,12 @@ class TestMaxConcurrent:
 
     def test_scales_to_total_vision_slots_when_replicated(self, monkeypatch) -> None:
         # Before the fleet is up (capacity None) the estimate stands: 8 vision replicas
-        # x 4 OCR slots each = 32, which must outvote a 4-core quota so GPUs aren't starved.
+        # (one per card) x 4 OCR slots each = 32, which must outvote a 4-core quota so GPUs
+        # aren't starved.
         from lilbee.data.ingest import pipeline
 
         self._stub_vision_capacity(monkeypatch, None)
+        monkeypatch.setattr("lilbee.providers.fleet.replicas.gpu_device_count", lambda _engine: 8)
         monkeypatch.setattr(pipeline, "cpu_quota", lambda: 4)
         monkeypatch.setattr(cfg, "vision_model", "org/repo/model.gguf")
         monkeypatch.setattr(cfg, "vision_replicas", 8)

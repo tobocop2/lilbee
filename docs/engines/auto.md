@@ -38,6 +38,11 @@ lilbee takes the first engine of that order that obeys all these rules:
 `auto` never chooses an opt-in engine: `ik_llama.cpp`, `mistral.rs`, `tei`,
 `openvino`, `ovms` and `lemonade` run only when you choose them.
 
+If only one engine loads the format of a model, that engine is installed, and no choice
+selects it, lilbee refuses to set the model for a role. The message names the engine
+and the command `lilbee engine prefer <engine>`. Run the command, then choose the model
+again. For example, `ovms` is the only engine that loads `openvino` models.
+
 ## The default for each format
 
 | Format | Default engine |

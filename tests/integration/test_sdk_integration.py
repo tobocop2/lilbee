@@ -34,6 +34,7 @@ from lilbee.providers.fleet.swap_manager import _pick_free_ports
 from lilbee.providers.local_servers import OLLAMA
 from lilbee.providers.local_servers.spec import LocalServerSpec
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
+from tests.conformance.stop_procs import stop_all
 
 importlib.import_module(sdk_library().module)
 
@@ -65,8 +66,7 @@ def ollama_stub_base() -> Iterator[str]:
             raise RuntimeError("ollama stub did not become ready")
         yield base
     finally:
-        proc.terminate()
-        proc.wait(timeout=10.0)
+        stop_all([proc], 10.0)
 
 
 @pytest.fixture(autouse=True)

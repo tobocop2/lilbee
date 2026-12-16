@@ -136,6 +136,7 @@ def _build_recording_width(monkeypatch) -> list[int]:
         config_refresh=None,
         held_writes=None,
         followed_keys=None,
+        adopt_chat_model=None,
     ):
         built.append(config.embedding_dim)
         return make_mock_services(store=Store(config))

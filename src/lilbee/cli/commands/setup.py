@@ -9,7 +9,6 @@ import json
 import shutil
 import signal
 import ssl
-import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -21,12 +20,14 @@ from rich.text import Text
 
 from lilbee.cli import theme
 from lilbee.cli.app import (
+    MAX_TOKENS_FLAG,
     apply_overrides,
     console,
     data_dir_option,
     global_option,
+    refuse_bad_option,
 )
-from lilbee.cli.helpers import json_output, print_prefixed
+from lilbee.cli.helpers import is_interactive_terminal, json_output, print_prefixed
 from lilbee.cli.tui import messages as msg
 from lilbee.core.config import cfg
 from lilbee.crawler import CrawlerBrowserError, bootstrap_chromium, chromium_installed
@@ -128,7 +129,7 @@ _self_check_embed_path_option = typer.Option(
     "--embed-model-path",
     help="Path to an embedding GGUF file. Skips the HuggingFace download.",
 )
-_self_check_max_tokens_option = typer.Option(5, "--max-tokens", help="Tokens to generate.")
+_self_check_max_tokens_option = typer.Option(5, MAX_TOKENS_FLAG, help="Tokens to generate.")
 _self_check_skip_embedding_option = typer.Option(
     False,
     "--skip-embedding",
@@ -204,7 +205,7 @@ def _self_check_server(
     client = LlamaServerClient(
         swap.endpoint(),
         launch.model_id,
-        inline_reasoning=role is WorkerRole.CHAT,
+        lift_reasoning=role is WorkerRole.CHAT,
         profile=engine.request_profile(role),
         load=functools.partial(load_role, role),
     )
@@ -318,6 +319,7 @@ def self_check_cmd(
     """
     from lilbee.catalog.types import ModelTask
 
+    refuse_bad_option("max_tokens", MAX_TOKENS_FLAG, max_tokens)
     try:
         if chat_model_path is None:
             chat_model_path = _installed_model_path(ModelTask.CHAT, cfg.chat_model)
@@ -459,11 +461,6 @@ _login_open_option = typer.Option(
 )
 
 
-def _is_interactive_terminal() -> bool:
-    """True when stdin and stdout are both a terminal."""
-    return sys.stdin.isatty() and sys.stdout.isatty()
-
-
 def login(open_browser: bool | None = _login_open_option) -> None:
     """Log in to HuggingFace for access to gated models (Mistral, Llama, etc.)."""
     import webbrowser
@@ -478,7 +475,7 @@ def login(open_browser: bool | None = _login_open_option) -> None:
 
     typer.echo(f"HuggingFace token page: {_HF_SETTINGS_PAGE}")
     typer.echo("Create a token with 'Read' access, then paste it below.\n")
-    if _is_interactive_terminal() if open_browser is None else open_browser:
+    if is_interactive_terminal() if open_browser is None else open_browser:
         webbrowser.open(_HF_SETTINGS_PAGE)
 
     token = typer.prompt("Paste your HuggingFace token", hide_input=True)

@@ -1,7 +1,10 @@
 #!/usr/bin/env bats
 # scripts/write_release_sums.sh against a stubbed gh.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
+  load helpers
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   SCRIPT="${REPO_ROOT}/scripts/write_release_sums.sh"
   FIXTURE="${BATS_TEST_TMPDIR}/fx"
@@ -94,4 +97,22 @@ release() {  # asset JSON objects; PRERELEASE says whether the release is a prer
   run bash "${SCRIPT}"
   [ "$status" -ne 0 ]
   [[ "$output" == *"usage:"* ]]
+}
+
+@test "a work folder that cannot be removed keeps the exit code of a pass" {
+  release "$(asset lilbee-linux-x86_64 aaa)"
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm"
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}" run --separate-stderr bash "${SCRIPT}" v1.0.0
+  [ "$status" -eq 0 ]
+  [ "$(cat "${FIXTURE}/uploaded/SHA256SUMS")" = "aaa  lilbee-linux-x86_64" ]
+  [[ "$stderr" == *"could not remove"* ]]
+}
+
+@test "a work folder that cannot be removed keeps the exit code of a failed run" {
+  release "$(asset openapi.json hhh)"
+  stub_failing_rm "${BATS_TEST_TMPDIR}/failrm"
+  PATH="${BATS_TEST_TMPDIR}/failrm:${PATH}" run --separate-stderr bash "${SCRIPT}" v1.0.0
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"no binary assets to list"* ]]
+  [[ "$stderr" == *"could not remove"* ]]
 }

@@ -161,12 +161,12 @@ design. The current design has no merge, and no run has measured it at this size
 | Setup, before the sync window (stage, count, pull the 8 GB embedder) | 9 min 25 s, 20:46:41 to 20:56:06 UTC | `ingest.log` |
 | Sync wall clock, setup excluded | 26,244 s (7 h 17 m) | `counts` in the run telemetry |
 | Host busy, setup included | 7 h 27 m, 20:45:58 to 04:13:34 UTC | `ingest.log` |
-| Embed, 8 workers: card, then `rows.csv` | 6 h 05 min, 406 docs/s; all shards full at 6 h 10 m 31 s | dataset card; `rows.csv` |
+| Embed, 8 workers: card, then `rows.csv` | 6 h 05 min, 406 docs/s; all shards full at 6 h 10 m 31 s. The card's 6 h 05 min is the 6.05 h GPU window written as minutes: 6.05 h is 6 h 03 min, and 8,841,823 / 406 docs/s is also 6 h 03 min | dataset card; `rows.csv` |
 | Merge, before the merge change: card, then `rows.csv` | 59 min; 6 h 12 m 32 s to 7 h 00 m 32 s, 48 min | dataset card; `rows.csv` |
 | Vector and full-text index build: card, then `rows.csv` | 9 min; 17 min from the end of the merge to the end of the sync | dataset card; `rows.csv` |
 | Whole sync | 337 docs/s | `SUMMARY.txt` |
 | Index on disk (`data/`) | 146 GiB (the dataset card lists 156 GB, the same size in decimal units) | `du` on the volume |
-| Shard stores left on the volume, before the merge change | about 147 GiB (the dataset card says 147 GB) | `du` on the volume |
+| Shard stores left on the volume, before the merge change | about 147 GiB per the `du` note. The dataset card has 147 GB on the merge row, about 137 GiB. See [Disk](#disk) | `du` on the volume; dataset card |
 | Lowest `MemAvailable` | 1,125 GiB, at 5 h 31 min, while embedding | `host.csv` |
 | `MemAvailable` at the first sample | 1,443 GiB | `host.csv` |
 | `MemAvailable` from the start of the merge to the end | never below 1,423 GiB | `host.csv` |
@@ -191,11 +191,48 @@ for the current design.
 
 ### Disk
 
-The index is 146 GiB. The run kept the 8 shard stores, about 147 GiB, beside it.
-Both copies existed at the end, so the disk need before the merge change was
-about 293 GiB. The current design writes one index and keeps no second copy. It
-has not been measured at this size. The disk use during the merge is not
-recorded.
+The index is 146 GiB. The run kept the 8 shard stores beside it. The `du` note
+says 147 GiB. The dataset card gives no shard size. It gives 147 GB on the merge
+row: "fold 8 shards into one index (147 GB) | 59 min". That figure can be the shard
+input or the merged table, and 147 GB is 137 GiB. The telemetry does not decide:
+`sys.csv` samples the whole network volume, 190 TB used and shared, not the run's
+folders. Both copies existed at the end, so the disk need before the merge change
+was between about 283 GiB (146 + 137) and 293 GiB (146 + 147). The current design
+writes one index and keeps no second copy. It has not been measured at this size.
+The disk use during the merge is not recorded.
+
+### Where the run records are
+
+The run records are public in the Hugging Face dataset
+[`lilbeee/msmarco-ingest`](https://huggingface.co/datasets/lilbeee/msmarco-ingest),
+folder `telemetry/`. They are not in this repository. The files that this page
+cites are `ingest.log`, `counts`, `rows.csv`, `host.csv`, `SUMMARY.txt` and
+`run.env`. The folder also holds `gpu.csv`, `sys.csv`, `config.toml`,
+`extract.summary` and `extract.trace.log.gz`.
+
+### Check against the run records
+
+Recomputed from `rows.csv`, `host.csv`, `counts` and `ingest.log`.
+
+| Figure on this page | Recomputed from the run record | Result |
+|---|---|---|
+| Sync wall clock 26,244 s | `counts`: `ingest_secs=26244` | match |
+| 8,841,823 passages landed | `counts`: `landed` and `shard_sources` | match |
+| 337 docs/s for the whole sync | `counts`: `docs_per_s=336.9` | match |
+| Setup 9 min 25 s | `ingest.log`: 20:46:41 to 20:56:06 | match |
+| Host busy 7 h 27 m | `ingest.log`: 20:45:58 to 04:13:34 | match (7 h 27 m 36 s) |
+| All shards full at 6 h 10 m 31 s | `rows.csv`: every shard column at its final count | match |
+| Merge 6 h 12 m 32 s to 7 h 00 m 32 s, 48 min | `rows.csv`: merged rows first above 0, then equal to the total | match |
+| 17 min from the end of the merge to the end of the sync | `rows.csv`: 16 m 51 s | match |
+| `MemAvailable` first sample 1,443 GiB | `host.csv`: 1,477,402 MiB, 1,442.8 GiB | match |
+| Lowest `MemAvailable` 1,125 GiB at 5 h 31 min | `host.csv`: 1,151,972 MiB, 1,125.0 GiB, at 5 h 30 m 53 s | match |
+| Fall of about 318 GiB | `host.csv`: 317.8 GiB | match |
+| Never below 1,423 GiB from the start of the merge | `host.csv`: lowest 1,457,500 MiB, 1,423.3 GiB | match |
+| Embed 6 h 05 min | 6.05 h is 6 h 03 min | fixed above |
+| Shard stores 147 GiB | card has 147 GB on the merge row, 137 GiB | conflict, stated in [Disk](#disk) |
+| Index 146 GiB, card 156 GB | 156 GB is 145.3 GiB | match within rounding |
+| Merge 59 min and index build 9 min (card) | `rows.csv` gives 48 min and 17 min with a different phase boundary | both stated in the table |
+| `du` sizes | no record in the telemetry | not verifiable here |
 
 ### What is not recorded
 

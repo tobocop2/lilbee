@@ -141,22 +141,6 @@ class TestPickDefaultModel:
         assert result.size_gb == max(m.size_gb for m in fitting)
 
 
-class TestModelDownloadSizeGb:
-    def test_known_models(self):
-        first = models._get_model_catalog(hf_client=get_services().hf_client)[0]
-        assert (
-            models._model_download_size_gb(first.ref, hf_client=get_services().hf_client)
-            == first.size_gb
-        )
-
-    def test_unknown_model_returns_fallback(self):
-        result = models._model_download_size_gb(
-            "unknown:latest", hf_client=get_services().hf_client
-        )
-        assert isinstance(result, float)
-        assert result > 0
-
-
 class TestDisplayModelPicker:
     def test_renders_table(self, capsys):
         recommended = models.display_model_picker(16.0, 50.0, hf_client=get_services().hf_client)

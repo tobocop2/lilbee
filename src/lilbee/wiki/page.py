@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.app.services import get_services
+from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import DEFAULT_NUM_CTX, Config
 from lilbee.data.extract.chunk import chunk_text
 from lilbee.data.store import (
@@ -26,8 +27,8 @@ from lilbee.data.store import (
     SearchChunk,
     Store,
 )
+from lilbee.data.store.draft_keying import with_source_ids
 from lilbee.providers.base import ChosenSeed, LLMProvider, StructuredOutputRefusedError
-from lilbee.retrieval.reasoning import strip_reasoning
 from lilbee.wiki.citations import (
     ParsedCitation,
     extract_body,
@@ -37,7 +38,6 @@ from lilbee.wiki.citations import (
     scrub_unverified_markers,
     strip_citation_block,
     verify_citations,
-    wiki_sourced_count,
 )
 from lilbee.wiki.persistence import (
     IdsHeld,
@@ -48,14 +48,12 @@ from lilbee.wiki.persistence import (
     origin_marker,
     persist_and_finalize,
     subdir_from_wiki_source,
-    with_source_ids,
 )
 from lilbee.wiki.quality import check_faithfulness, content_change_ratio, diff_summary
 from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     PageTarget,
     WikiSubdir,
-    atomic_write_text,
 )
 from lilbee.wiki.stats import EMPTY_RESPONSE, BuildStats
 
@@ -129,6 +127,28 @@ def prompt_overhead_tokens(config: Config, prompt_chars: int | None = None) -> i
     return -(-(chars + len(_NO_THINK_DIRECTIVE)) // _CHARS_PER_TOKEN)
 
 
+def chunk_budget_chars(config: Config, prompt_chars: int | None = None) -> int:
+    """Characters of chunk text one prompt can carry within the context window."""
+    context_window = config.num_ctx or DEFAULT_NUM_CTX
+    overhead = prompt_overhead_tokens(config, prompt_chars)
+    available = context_window - config.wiki_summary_max_tokens - overhead
+    budget_tokens = (
+        available if available > 0 else int(context_window * _MIN_CONTEXT_BUDGET_FRACTION)
+    )
+    return budget_tokens * _CHARS_PER_TOKEN
+
+
+def chunk_prompt_chars(chunk: SearchChunk, position: int) -> int:
+    """Characters one chunk adds to the prompt at *position*, separator included."""
+    return len(_format_chunk(chunk, position)) + len(_CHUNK_SEPARATOR)
+
+
+def chunks_fit_budget(chunks: list[SearchChunk], budget_chars: int) -> bool:
+    """Whether :func:`truncate_chunks_to_budget` would keep every chunk for *budget_chars*."""
+    total = sum(chunk_prompt_chars(chunk, position) for position, chunk in enumerate(chunks))
+    return len(chunks) <= 1 or total <= budget_chars
+
+
 def truncate_chunks_to_budget(
     chunks: list[SearchChunk],
     config: Config,
@@ -144,17 +164,12 @@ def truncate_chunks_to_budget(
     included. Uses a chars/4 heuristic for token estimation.
     """
     context_window = config.num_ctx or DEFAULT_NUM_CTX
-    overhead = prompt_overhead_tokens(config, prompt_chars)
-    available = context_window - config.wiki_summary_max_tokens - overhead
-    budget_tokens = (
-        available if available > 0 else int(context_window * _MIN_CONTEXT_BUDGET_FRACTION)
-    )
-    budget_chars = budget_tokens * _CHARS_PER_TOKEN
+    budget_chars = chunk_budget_chars(config, prompt_chars)
 
     total_chars = 0
     kept: list[SearchChunk] = []
     for index, chunk in enumerate(chunks):
-        chunk_chars = len(_format_chunk(chunk, index)) + len(_CHUNK_SEPARATOR)
+        chunk_chars = chunk_prompt_chars(chunk, index)
         if total_chars + chunk_chars > budget_chars and kept:
             break
         kept.append(chunk)
@@ -417,7 +432,7 @@ def request_wiki_text(
         log.warning("Model call failed for %s: %s", label, exc)
         stats.record_model_call(str(exc), error_type=type(exc).__name__)
         return None
-    text = strip_reasoning(response.text).strip()
+    text = response.text.strip()
     if not text:
         log.warning("Model call returned an empty response for %s", label)
         stats.record_model_call(EMPTY_RESPONSE)
@@ -464,10 +479,10 @@ def generate_page(
 
     parsed_citations = parse_wiki_citations(wiki_text)
     resolved = citation_resolver(parsed_citations)
-    verified = verify_citations(resolved, chunks, label, config)
+    verified = verify_citations(resolved, chunks, label)
     stats.record_citations(
         len(verified),
-        len(parsed_citations) - wiki_sourced_count(resolved, config) - len(verified),
+        len(parsed_citations) - len(verified),
     )
     if not verified:
         log.warning("No valid citations for %s, skipping", label)

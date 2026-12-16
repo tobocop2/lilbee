@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
 # Records the requested duration and returns at once, so a bats run does not
-# spend the backoff it is asserting.
+# spend the backoff it is asserting. A one second sleep is the download poll:
+# it returns when the stub pull has written its output, so the poll reads a
+# settled file whatever the load on the runner.
 #
 # Reads:
-#   SLEEP_LOG  file the durations are appended to (required)
+#   SLEEP_LOG        file the durations are appended to (required)
+#   SMOKE_PULL_READY file the stub pull creates when its output is written (optional)
 
 set -euo pipefail
 
 echo "$1" >> "${SLEEP_LOG:?SLEEP_LOG is required}"
+
+if [ "$1" = 1 ] && [ -n "${SMOKE_PULL_READY:-}" ]; then
+  for _ in $(seq 1 600); do
+    [ ! -e "${SMOKE_PULL_READY}" ] || exit 0
+    /bin/sleep 0.05
+  done
+  echo "sleep stub: the stub pull never wrote its output" >&2
+  exit 1
+fi

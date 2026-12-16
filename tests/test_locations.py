@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import random
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
+import lilbee.data.store.core as core_mod
 from lilbee.core import settings
 from lilbee.core.config import CITATIONS_TABLE, SOURCES_TABLE, cfg
 from lilbee.data.store import ChunkType, SourceType, Store
 from lilbee.data.store.lance_helpers import table_names
 from lilbee.data.store.locations import SourceLocations, root_location, under_sql
+from lilbee.runtime.lock import LockTimeoutError
+from lilbee.runtime.progress import UPGRADE_HEADLINE, LibraryUpgradeEvent, UpgradePhase
 from tests.test_store import _citation, _dump, _holders, _seed_source
 
 
@@ -249,6 +253,60 @@ class TestTheOpenStoresLocations:
 
         assert Store(config).sources_version() == version
 
+    def test_an_upgrade_that_only_stores_locations_reports_that_it_runs_before_it_ends(
+        self, config, tmp_path
+    ):
+        _label_keyed_library(config, tmp_path)
+        events: list[LibraryUpgradeEvent] = []
+
+        Store(config, on_upgrade=lambda _kind, event: events.append(event)).get_db()
+
+        assert [(e.phase, e.table) for e in events] == [
+            (UpgradePhase.TABLE, None),
+            (UpgradePhase.DONE, None),
+        ]
+        assert events[0].running
+
+    def test_an_upgrade_that_only_stores_locations_and_waits_for_the_lock_reports_one_table_event(
+        self, config, tmp_path
+    ):
+        root = _label_keyed_library(config, tmp_path).as_posix()
+        events: list[LibraryUpgradeEvent] = []
+
+        def _lock(lancedb_dir=None, timeout=None):
+            if timeout == 0.0:
+                raise LockTimeoutError("busy")
+            return nullcontext()
+
+        with mock.patch.object(core_mod, "write_lock", _lock):
+            store = Store(config, on_upgrade=lambda _kind, event: events.append(event))
+            store.get_db()
+
+        assert [e.phase for e in events] == [
+            UpgradePhase.WAITING,
+            UpgradePhase.TABLE,
+            UpgradePhase.DONE,
+        ]
+        assert f"{root}/a.md" in _paths(store)
+
+    def test_the_command_line_shows_the_headline_for_an_upgrade_that_only_stores_locations(
+        self, config, tmp_path
+    ):
+        from io import StringIO
+
+        from lilbee.cli.upgrade_line import UpgradeLine
+        from lilbee.runtime.console import PlainConsole
+
+        _label_keyed_library(config, tmp_path)
+        out = StringIO()
+        line = UpgradeLine(PlainConsole(stderr=True, file=out, width=100), live=False)
+
+        Store(config, on_upgrade=line).get_db()
+
+        shown = out.getvalue().splitlines()
+        assert shown[0] == UPGRADE_HEADLINE
+        assert shown[-1].startswith("Library upgrade finished in")
+
     def test_an_open_killed_after_one_label_is_finished_by_the_next(self, config, tmp_path):
         root = _label_keyed_library(config, tmp_path)
         _seed_source(Store(config.model_copy(update={"linked_roots": {}})), "other/x.md")
@@ -299,7 +357,7 @@ class TestTheOpenStoresLocations:
 
         assert _names(store) == ["deep/a.md", "deep/only.md"]
         assert store.source_ids(["deep/a.md"], SourceType.DOCUMENT) == {"deep/a.md": inner_id}
-        assert len(store.get_chunks_by_source("deep/a.md")) == 1
+        assert len(store.get_chunks_by_source("deep/a.md", SourceType.DOCUMENT)) == 1
         cited = store.open_table(CITATIONS_TABLE).search().limit(None).to_list()
         assert sorted(row["source_id"] for row in cited).count(inner_id) == 2
         assert _holders(store, (inner / "a.md").as_posix()) == {("_sources", "path")}
@@ -320,18 +378,18 @@ class TestTheRegistryIsReadAgain:
 
     def test_a_root_another_process_registered_is_shown_by_its_label(self, config, tmp_path):
         root = tmp_path / "notes"
-        settings.set_value(config.data_root, "linked_roots", {"work": str(root / "work")})
+        settings.update_values(config.data_root, {"linked_roots": {"work": str(root / "work")}})
         store = Store(config)
         _seed_source(store, "work/a.md")
         assert _names(store) == ["work/a.md"]
 
-        settings.set_value(config.data_root, "linked_roots", {"notes": str(root)})
+        settings.update_values(config.data_root, {"linked_roots": {"notes": str(root)}})
 
         assert _names(store) == ["notes/work/a.md"]
         assert config.linked_roots == {"notes": str(root)}
 
     def test_an_unchanged_file_is_not_read_again(self, config, tmp_path):
-        settings.set_value(config.data_root, "linked_roots", {"notes": str(tmp_path)})
+        settings.update_values(config.data_root, {"linked_roots": {"notes": str(tmp_path)}})
         store = Store(config)
         store.get_sources()
 
@@ -351,7 +409,7 @@ class TestTheRegistryIsReadAgain:
         _seed_source(store, "work/a.md")
 
         with store.registry_pinned():
-            settings.set_value(config.data_root, "linked_roots", {"notes": str(root)})
+            settings.update_values(config.data_root, {"linked_roots": {"notes": str(root)}})
             config.linked_roots = {"notes": str(root)}
             assert _names(store) == ["work/a.md"]
             assert store.source_ids(["work/a.md"], SourceType.DOCUMENT)
@@ -576,7 +634,7 @@ class TestTheFillInBatches:
                 ("k3", outer),
             ]
         )
-        assert len(store.get_chunks_by_source("deep/a.md")) == 1
+        assert len(store.get_chunks_by_source("deep/a.md", SourceType.DOCUMENT)) == 1
         assert "_fill_pairs" not in table_names(store.get_db())
 
     @pytest.mark.parametrize(
@@ -635,7 +693,7 @@ class TestAResolverInALongRunningProcess:
             yield config
 
     def _another_process_registers(self, config, label, root):
-        settings.set_value(config.data_root, "linked_roots", {label: str(root)})
+        settings.update_values(config.data_root, {"linked_roots": {label: str(root)}})
 
     def test_a_label_added_since_resolves_to_its_root(self, server, tmp_path):
         from lilbee.data.ingest.discovery import resolve_source_path

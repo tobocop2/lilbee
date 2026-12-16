@@ -111,16 +111,6 @@ def read_config_table(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def toml_is_readable(path: Path) -> bool:
-    """Whether the config.toml at *path* opens and parses."""
-    try:
-        with path.open("rb") as f:
-            load_toml(f)
-    except (ValueError, OSError):
-        return False
-    return True
-
-
 def _profile_table(data: Mapping[str, Any], path: Path) -> ProfileTable:
     """The ``[profile]`` table in *data*, keeping only the values a profile may hold."""
     table = data.get(PROFILE_TABLE)

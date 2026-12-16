@@ -45,7 +45,6 @@ import importlib.util
 import re
 import sys
 import zipfile
-from collections import Counter
 from pathlib import Path
 
 _RULE = Path(__file__).resolve().parents[2] / "src/lilbee/providers/fleet/wheel_server.py"
@@ -325,17 +324,39 @@ def _duplicate_entries(bundle: Path) -> list[str]:
     if bundle.is_dir():
         return []
     with zipfile.ZipFile(bundle) as zf:
-        counts = Counter(zf.namelist())
-    return sorted(name for name, count in counts.items() if count > 1)
+        return list(wheel_server.repeated_entries(zf.namelist()))
 
 
 def _bin_entries(bundle: Path) -> list[str]:
     """The files under ``lilbee_engine_llama_cpp/bin`` of a wheel, or under a bin directory."""
     if bundle.is_dir():
-        return sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if not p.is_dir())
+        return sorted(
+            p.relative_to(bundle).as_posix()
+            for p in bundle.rglob("*")
+            if not p.is_dir() and p.exists()
+        )
     with zipfile.ZipFile(bundle) as zf:
         names = zf.namelist()
     return [n[len(BIN_DIR) :] for n in names if n.startswith(BIN_DIR) and not n.endswith("/")]
+
+
+def _dangling_links(bundle: Path) -> list[str]:
+    """The symlinks of a directory bundle whose target is missing; a wheel has none."""
+    if not bundle.is_dir():
+        return []
+    return sorted(
+        p.relative_to(bundle).as_posix()
+        for p in bundle.rglob("*")
+        if p.is_symlink() and not p.exists()
+    )
+
+
+def _dangling_problems(bundle: Path, name: str) -> list[str]:
+    """One problem line for each dangling symlink of *bundle*."""
+    return [
+        f"{name}: {link} is a symlink to a file that does not exist (the bundle cannot be read)"
+        for link in _dangling_links(bundle)
+    ]
 
 
 def _pe_imports(data: bytes, file: str) -> list[str]:
@@ -460,6 +481,7 @@ def check(
         "readers disagree on which copy to take)"
         for entry in _duplicate_entries(bundle)
     )
+    problems.extend(_dangling_problems(bundle, name))
     entries = _bin_entries(bundle)
     if not entries:
         return [*problems, f"{name}: no {BIN_DIR} payload at all"]
@@ -576,6 +598,11 @@ def _prune_runtime(folders: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
+    dangling = [problem for path in paths for problem in _dangling_problems(path, str(path))]
+    for problem in dangling:
+        print(f"FAIL: {problem}", file=sys.stderr)
+    if dangling:
+        return 1
     for path in paths:
         for unused in _unused_runtime(path):
             print(f"pruned {unused.name}: nothing in {path} imports it")
@@ -600,8 +627,11 @@ def _imports_only(folders: list[str]) -> int:
     problems = [
         problem
         for path in paths
-        for problem in _import_problems(
-            path, str(path), _bin_entries(path), "executable", frozenset(allowed)
+        for problem in (
+            *_dangling_problems(path, str(path)),
+            *_import_problems(
+                path, str(path), _bin_entries(path), "executable", frozenset(allowed)
+            ),
         )
     ]
     for problem in problems:

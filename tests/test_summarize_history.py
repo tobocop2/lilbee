@@ -15,7 +15,7 @@ def _searcher(provider: MagicMock) -> Searcher:
 
 def _provider(text: str = "notes") -> MagicMock:
     provider = MagicMock()
-    provider.chat.return_value = MagicMock(text=text)
+    provider.chat.return_value = MagicMock(text=text, reasoning=())
     return provider
 
 
@@ -31,17 +31,18 @@ def _thinking_provider() -> MagicMock:
 
     Measured against Qwen3-4B on real hardware: given a budget and thinking left
     on, it spends the whole budget reasoning, llama.cpp force-closes the block at
-    the limit, and the reply is one complete ``<think>...</think>`` and nothing
-    else -- which ``strip_reasoning`` deletes in full, leaving "". Every other
-    provider double in this file returns clean prose, which no reasoning model
-    does; that is why this shipped green.
+    the limit, and the reply is one complete reasoning block and nothing
+    else, so the answer text is "" and only the reasoning part holds words. Every
+    other provider double in this file returns clean prose, which no reasoning
+    model does; that is why this shipped green.
     """
     provider = MagicMock()
 
     def chat(_messages, *, stream=False, options=None, internal=False):
         thinking_off = (options or {}).get("think") is False
-        text = "notes" if thinking_off else "<think>Okay, let me work through this. That</think>"
-        return MagicMock(text=text)
+        if thinking_off:
+            return MagicMock(text="notes", reasoning=())
+        return MagicMock(text="", reasoning=("Okay, let me work through this. That",))
 
     provider.chat.side_effect = chat
     return provider
@@ -73,14 +74,14 @@ def test_a_non_native_reasoning_model_recovers_the_reasoning() -> None:
     """think=False reaches only llama-server; other providers strip it.
 
     Over Ollama, LM Studio, or a cloud API a reasoning model can spend the whole
-    budget inside <think> even with think=False requested, because that provider
+    budget reasoning even with think=False requested, because that provider
     ignored the flag. The reasoning is a summary of the turns, so it must be
     recovered rather than the turns stranded for an empty answer.
     """
     provider = MagicMock()
     # An answerless reply, as a provider that could not disable thinking returns.
-    only_reasoning = "<think>They discussed head bolt torque: 30, 60, then 90 deg.</think>"
-    provider.chat.return_value = MagicMock(text=only_reasoning)
+    only_reasoning = ("They discussed head bolt torque: 30, 60, then 90 deg.",)
+    provider.chat.return_value = MagicMock(text="", reasoning=only_reasoning)
     result = _searcher(provider).summarize_history(_msgs(6), "")
     assert "90 deg" in result.summary, "the reasoning content is the recovered summary"
     assert result.condensed > 0

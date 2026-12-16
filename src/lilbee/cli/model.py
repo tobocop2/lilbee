@@ -7,7 +7,6 @@ the Rich renderers below adapt them for human-readable terminal output.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -37,7 +36,12 @@ from lilbee.cli.app import (
     global_option,
 )
 from lilbee.cli.commands._shared import emit, run_or_fail
-from lilbee.cli.helpers import json_output, print_error_text, print_prefixed
+from lilbee.cli.helpers import (
+    is_interactive_terminal,
+    json_output,
+    print_error_text,
+    print_prefixed,
+)
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.asyncio_loop import run_main
@@ -413,16 +417,6 @@ def use_cmd(
     emit(result, _render)
 
 
-def _is_interactive_terminal() -> bool:
-    """Return True when both stdin and stdout are connected to a TTY.
-
-    Extracted as a module-level helper so tests can patch it deterministically;
-    CliRunner replaces ``sys.stdin`` during invoke which makes direct
-    monkey-patching of ``sys.stdin.isatty`` unreliable.
-    """
-    return sys.stdin.isatty() and sys.stdout.isatty()
-
-
 @model_app.command("browse")
 def browse_cmd(
     data_dir: Path | None = data_dir_option,
@@ -438,7 +432,7 @@ def browse_cmd(
     if cfg.json_mode:
         json_output({"error": "model browse is interactive, not available in --json mode"})
         raise typer.Exit(2)
-    if not _is_interactive_terminal():
+    if not is_interactive_terminal():
         console.print(styled(("Error:", theme.ERROR), " model browse requires a terminal."))
         raise typer.Exit(1)
 

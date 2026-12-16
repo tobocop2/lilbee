@@ -15,11 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
-# Display name for the active backend the SDK is talking to. The
-# adapter's own identity is exposed separately via provider_name.
-from lilbee.providers.backend_names import BackendName
 from lilbee.providers.base import ClosableIterator, TokenUsage
-from lilbee.providers.local_servers import LocalServerSpec, detect_local_server
+from lilbee.providers.local_servers import LocalServerSpec
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import RerankWire
 
@@ -67,37 +64,6 @@ def get_provider_api_key(provider: str) -> str | None:
     return value or None
 
 
-# Hosted API providers identified by URL substring. Local OpenAI-compatible
-# servers (Ollama, LM Studio) are matched ahead of this table via the
-# local-servers registry, so they are not listed here.
-_REMOTE_API_URL_PATTERNS: tuple[tuple[str, BackendName], ...] = (
-    ("openrouter", BackendName.OPENROUTER),
-    ("openai", BackendName.OPENAI),
-    ("anthropic", BackendName.ANTHROPIC),
-    ("googleapis", BackendName.GEMINI),
-    ("gemini", BackendName.GEMINI),
-    ("mistral", BackendName.MISTRAL),
-    ("deepseek", BackendName.DEEPSEEK),
-)
-
-
-def detect_backend_name(base_url: str) -> BackendName:
-    """Return the display name of the backend behind ``base_url``.
-
-    Adapter-agnostic; any SDK implementation can delegate to this helper.
-    Checks the local-server registry (Ollama, LM Studio) first, then the
-    hosted-API URL patterns, and falls back to ``BackendName.REMOTE``.
-    """
-    local = detect_local_server(base_url)
-    if local is not None:
-        return local.display_name
-    url_lower = base_url.lower()
-    for pattern, name in _REMOTE_API_URL_PATTERNS:
-        if pattern in url_lower:
-            return name
-    return BackendName.REMOTE
-
-
 @dataclass(frozen=True)
 class SdkToolCall:
     """One tool call extracted from a non-streaming SDK chat response."""
@@ -131,6 +97,7 @@ class CompletionResult:
     model: str | None = None
     tool_calls: tuple[SdkToolCall, ...] = ()
     usage: TokenUsage = field(default_factory=TokenUsage)
+    reasoning: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -141,6 +108,7 @@ class StreamChunk:
     finish_reason: str | None = None
     tool_call_deltas: tuple[SdkToolCallDelta, ...] = ()
     usage: TokenUsage | None = None
+    reasoning: str = ""
 
 
 @dataclass(frozen=True)
@@ -160,8 +128,7 @@ class CompletionRequest:
     message list (may contain ``images`` bytes); the adapter formats it
     for its SDK. ``api_base`` is populated for local/Ollama deployments
     and omitted for API-hosted models. ``role`` is the role the call serves:
-    the adapter names it in an error and re-inlines server-extracted reasoning
-    as ``<think>`` text for the chat role only.
+    the adapter names it in an error.
     """
 
     ref: ProviderModelRef
@@ -222,20 +189,6 @@ class LlmSdkBackend(Protocol):
     errors (httpx errors, third-party SDK exceptions) into
     ``ProviderError`` so the provider can pass them through.
     """
-
-    @property
-    def provider_name(self) -> str:
-        """Stable identifier used when wrapping errors in ``ProviderError``."""
-        ...
-
-    def active_backend_name(self, base_url: str) -> str:
-        """Return the display name of the backend the adapter is talking to.
-
-        ``"Ollama"`` for an Ollama URL, ``"OpenAI"`` for an OpenAI URL,
-        etc.; unknown URLs fall back to ``"Remote"``. The adapter's own
-        identity is exposed separately through ``provider_name``.
-        """
-        ...
 
     def available(self) -> bool:
         """Return True when the underlying SDK is importable."""

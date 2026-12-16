@@ -11,6 +11,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from lilbee.app.services import get_services
+from lilbee.catalog.types import ModelTask
 from lilbee.core.config import cfg
 from lilbee.providers.base import (
     IMAGE_TOKEN_ESTIMATE,
@@ -20,12 +21,17 @@ from lilbee.providers.base import (
     FinishReason,
     ProviderError,
     ProviderErrorKind,
+    ReasoningDelta,
     StreamFinish,
     TokenUsage,
     ToolCallDelta,
 )
 from lilbee.providers.model_ref import parse_model_ref
-from lilbee.providers.roles import WorkerRole, configured_model_message
+from lilbee.providers.roles import (
+    WorkerRole,
+    configured_model_message,
+    not_a_chat_model_message,
+)
 from lilbee.server.chat_dispatch.canonical import (
     IMAGES_DROPPED_REASON,
     CanonicalChatRequest,
@@ -47,6 +53,8 @@ from lilbee.server.chat_dispatch.canonical import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     TokenCountAccuracy,
     ToolResultBlock,
     ToolUseBlock,
@@ -124,6 +132,7 @@ _TOOL_IMAGE_LABEL = "Image returned by tool call {tool_use_id}:"
 class _OpenBlockKind(StrEnum):
     NONE = "none"
     TEXT = "text"
+    THINKING = "thinking"
     TOOL = "tool"
 
 
@@ -132,7 +141,7 @@ def _provider_chat_kwargs(req: CanonicalChatRequest, canonical_model: str) -> di
     return {
         "messages": _provider_messages(req),
         "options": _provider_options(req),
-        "model": canonical_model,
+        "model": canonical_model if req.names_model else None,
         "tools": _provider_tools(req.tools),
         "tool_choice": _provider_tool_choice(req.tool_choice),
     }
@@ -154,7 +163,9 @@ def _stop_reason_for(result: ChatResult) -> StopReason:
 
 def _content_blocks_from_result(result: ChatResult) -> list[ContentBlock]:
     """Build canonical content blocks from a non-streaming provider result."""
-    content: list[ContentBlock] = []
+    content: list[ContentBlock] = [
+        ThinkingBlock(thinking=part) for part in result.reasoning if part
+    ]
     if result.text:
         content.append(TextBlock(text=result.text))
     for call in result.tool_calls:
@@ -179,6 +190,7 @@ def _canonical_usage(usage: TokenUsage) -> CanonicalUsage:
         input_tokens=usage.prompt_tokens,
         output_tokens=usage.completion_tokens,
         cached_input_tokens=min(usage.cached_prompt_tokens, usage.prompt_tokens),
+        reasoning_tokens=usage.reasoning_tokens,
     )
 
 
@@ -297,6 +309,8 @@ class _StreamState:
     def feed(self, frame: ChatStreamItem) -> Iterator[CanonicalStreamEvent]:
         if isinstance(frame, str):
             yield from self._feed_text(frame)
+        elif isinstance(frame, ReasoningDelta):
+            yield from self._feed_reasoning(frame)
         elif isinstance(frame, TokenUsage):
             # Terminator-only frame: carries token totals, no content. Stash it
             # so finish() can attach the counts to the closing MessageDelta.
@@ -328,6 +342,14 @@ class _StreamState:
             self._open = _OpenBlockKind.TEXT
             yield ContentBlockStart(index=self._index, block=TextBlock(text=""))
         yield ContentBlockDelta(index=self._index, delta=TextDelta(text=text))
+
+    def _feed_reasoning(self, frame: ReasoningDelta) -> Iterator[CanonicalStreamEvent]:
+        if self._open != _OpenBlockKind.THINKING:
+            yield from self._close_current()
+            self._index += 1
+            self._open = _OpenBlockKind.THINKING
+            yield ContentBlockStart(index=self._index, block=ThinkingBlock(thinking=""))
+        yield ContentBlockDelta(index=self._index, delta=ThinkingDelta(text=frame.text))
 
     def _feed_tool(self, frame: ToolCallDelta) -> Iterator[CanonicalStreamEvent]:
         self._stop_reason = StopReason.TOOL_USE
@@ -391,19 +413,17 @@ def _ensure_tool_capability(req: CanonicalChatRequest, model: str) -> None:
         raise ModelDoesNotSupportToolsError(model)
 
 
-def _ensure_configured_local_model(canonical: str) -> None:
-    """Reject a local-route model that is not the configured chat model.
+def _ensure_local_chat_model(canonical: str) -> None:
+    """Reject an installed local model whose task is not chat.
 
-    Mirrors the fleet's own configured-model guard (which stays in place as
-    defense in depth for direct provider users) so streaming clients get a
-    clean 400 before headers instead of an SSE error frame mid-stream.
+    Any installed chat model is served: the fleet switches its chat role to it.
+    A streaming client gets this 400 before headers instead of an SSE error frame.
     """
     if not parse_model_ref(canonical).is_local or canonical == cfg.chat_model:
         return
-    raise ProviderError(
-        configured_model_message(WorkerRole.CHAT, cfg.chat_model, canonical),
-        kind=ProviderErrorKind.BAD_REQUEST,
-    )
+    manifest = get_services().registry.get_manifest(canonical)
+    if manifest is not None and manifest.task != ModelTask.CHAT:
+        raise ProviderError(not_a_chat_model_message(canonical), kind=ProviderErrorKind.BAD_REQUEST)
 
 
 def resolve_served_model(req: CanonicalChatRequest) -> str:
@@ -413,7 +433,22 @@ def resolve_served_model(req: CanonicalChatRequest) -> str:
     route layer can return a real 4xx status. Returns the canonical model ref.
     """
     canonical = _resolve_canonical_model(req.model)
-    _ensure_configured_local_model(canonical)
+    _ensure_local_chat_model(canonical)
+    return canonical
+
+
+def resolve_counted_model(req: CanonicalChatRequest) -> str:
+    """Resolve *req*'s model ref for a token count, which never switches the chat model.
+
+    A local model other than the served chat model is a ``BAD_REQUEST``
+    ``ProviderError``. Returns the canonical model ref.
+    """
+    canonical = resolve_served_model(req)
+    if parse_model_ref(canonical).is_local and canonical != cfg.chat_model:
+        raise ProviderError(
+            configured_model_message(WorkerRole.CHAT, cfg.chat_model, canonical),
+            kind=ProviderErrorKind.BAD_REQUEST,
+        )
     return canonical
 
 
@@ -643,6 +678,8 @@ def _block_text(block: ContentBlock) -> str:
     if block.type == "text":
         return block.text
     if block.type == "image":
+        return ""
+    if block.type == "thinking":
         return ""
     if block.type == "tool_use":
         return block.name + _PIECE_SEPARATOR + json.dumps(block.input)

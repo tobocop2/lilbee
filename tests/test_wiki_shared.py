@@ -10,12 +10,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from lilbee.core.config import cfg
+from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.core.text import clean_label_for_display, is_valid_label, make_slug, strip_possessive
 from lilbee.wiki.shared import (
     SUBDIR_TO_TYPE,
     WikiPageType,
     WikiSubdir,
-    parse_frontmatter,
 )
 
 
@@ -285,7 +285,7 @@ class TestRewriteKeepingTime:
     def test_the_text_is_replaced_and_the_modified_time_stays(self, tmp_path):
         import os
 
-        from lilbee.wiki.shared import rewrite_keeping_time
+        from lilbee.core.atomic_write import rewrite_keeping_time
 
         path = tmp_path / "brakes.md"
         path.write_text("first", encoding="utf-8")
@@ -300,7 +300,7 @@ class TestRewriteKeepingTime:
 
 class TestAtomicWriteText:
     def test_replaces_the_previous_file(self, tmp_path):
-        from lilbee.wiki.shared import atomic_write_text
+        from lilbee.core.atomic_write import atomic_write_text
 
         path = tmp_path / "pages" / "brakes.md"
         atomic_write_text(path, "first")
@@ -311,7 +311,7 @@ class TestAtomicWriteText:
     def test_failed_replace_keeps_the_old_file_and_leaves_no_temp(self, tmp_path, monkeypatch):
         import os
 
-        from lilbee.wiki.shared import atomic_write_text
+        from lilbee.core.atomic_write import atomic_write_text
 
         def _disk_full(*_args, **_kwargs):
             raise OSError("disk full")
@@ -342,7 +342,7 @@ def temp_name_of_this_process() -> str:
     import os
     import tempfile
 
-    from lilbee.wiki.shared import atomic_write_text
+    from lilbee.core.atomic_write import atomic_write_text
 
     seen: list[str] = []
     real_replace = os.replace

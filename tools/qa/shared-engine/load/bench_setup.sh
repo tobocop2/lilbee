@@ -24,6 +24,8 @@ log "bootstrap"
 curl -fsSL "https://raw.githubusercontent.com/tobocop2/lilbee/$BRANCH/tools/qa/opencode/pod_bootstrap.sh" -o /tmp/pod_bootstrap.sh
 BRANCH="$BRANCH" bash /tmp/pod_bootstrap.sh > /root/bootstrap.log 2>&1 || { log "BOOTSTRAP FAILED"; exit 1; }
 
+# pod venv written by the bootstrap step above, never present at lint time
+# shellcheck source=/dev/null
 source /root/lilbee_venv/bin/activate
 export PATH="/root/lilbee_venv/bin:$PATH"
 export LILBEE_ENGINE_DIR=/root/.cache/lilbee/engine LILBEE_MODELS_DIR=/root/models
@@ -37,6 +39,7 @@ keep_engine_warm = true
 engine_idle_ttl_minutes = 0
 chat_n_ctx_target = 65536
 EOF
+# shellcheck disable=SC2164  # the mkdir -p above created /root/bench; a failed cd only degrades the kb/ doc copy
 cd /root/bench
 for i in 1 2 3; do lilbee model pull "$CHAT" && break; log "pull retry $i"; sleep 5; done
 lilbee model pull "$EMBED"

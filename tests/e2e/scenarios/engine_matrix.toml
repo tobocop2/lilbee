@@ -6,8 +6,6 @@
 # Engines with no scenario, and why:
 #   infinity: no adapter
 #   lemonade: owner: no NPU hardware, so NPU cells are excluded
-# Rows of the coverage table with no scenario, and why:
-#   openvino on cpu: no host kind runs openvino on cpu; linux-intel lists gpu only
 
 [[scenario]]
 id = "linux-cpu:ik_llama.cpp:cpu:chat"
@@ -301,6 +299,21 @@ rerank = "gpustack/bge-reranker-v2-m3-GGUF"
 vision = "ggml-org/SmolVLM-256M-Instruct-GGUF"
 [scenario.expect]
 panel = [{ role = "chat", engine = "llama.cpp", device = "Vulkan GPU" }, { role = "embed", engine = "llama.cpp", device = "Vulkan GPU" }, { role = "rerank", engine = "llama.cpp", device = "Vulkan GPU" }, { role = "vision", engine = "llama.cpp", device = "Vulkan GPU" }]
+
+[[scenario]]
+id = "linux-intel:openvino:cpu:chat"
+host = "linux-intel"
+device = "cpu"
+[scenario.engines]
+chat = "openvino"
+embed = "llama.cpp"
+rerank = "llama.cpp"
+[scenario.models]
+chat = "Qwen/Qwen3-1.7B-GGUF"
+embed = "Qwen/Qwen3-Embedding-0.6B-GGUF"
+rerank = "gpustack/bge-reranker-v2-m3-GGUF"
+[scenario.expect]
+panel = [{ role = "chat", engine = "openvino", device = "Intel CPU" }, { role = "embed", engine = "llama.cpp", device = "Vulkan GPU" }, { role = "rerank", engine = "llama.cpp", device = "Vulkan GPU" }]
 
 [[scenario]]
 id = "linux-intel:openvino:intel-igpu:chat"

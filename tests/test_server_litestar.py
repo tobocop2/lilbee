@@ -7,16 +7,20 @@ import os
 import threading
 import time
 from pathlib import Path
+from typing import get_args
 from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
+from litestar import Litestar
 from litestar.exceptions import (
     ClientException,
     HTTPException,
     NotAuthorizedException,
     NotFoundException,
 )
+from litestar.response import Stream
+from litestar.routes import HTTPRoute
 from litestar.testing import TestClient
 
 from lilbee.catalog.types import ModelTask
@@ -1986,39 +1990,65 @@ class TestDocumentsRemoveRoute:
         assert resp.json()["detail"] == refused
 
 
-SSE_ROUTES = [
-    ("get", "/api/warm/stream"),
-    ("get", "/api/gpus/stream"),
-    ("post", "/api/ask/stream"),
-    ("post", "/api/chat/stream"),
-    ("post", "/api/sync"),
-    ("post", "/api/add"),
-    ("post", "/api/add/upload"),
-    ("post", "/api/import"),
-    ("post", "/api/models/pull"),
-    ("post", "/api/crawl"),
-    ("post", "/setup/crawler"),
-    ("post", "/api/wiki/build"),
-    ("post", "/api/wiki/synthesize"),
-    ("patch", "/api/wiki/update"),
-]
+INLINE_SSE_ROUTES = {("post", "/v1/chat/completions"), ("post", "/v1/messages")}
+JSON_SPEC_SSE_ROUTES = {("post", "/api/profiles/discard"), ("post", "/api/profiles/{name}/apply")}
+
+
+def _stream_routes(app: Litestar) -> dict[tuple[str, str], str]:
+    """The decorator media type of each (method, openapi path) whose handler holds a ``Stream``."""
+    found = {}
+    for route in app.routes:
+        # Litestar mixes HTTP, websocket and ASGI routes; only HTTP routes hold handlers
+        if not isinstance(route, HTTPRoute):
+            continue
+        path = route.path.replace(":path}", "}").replace(":str}", "}")
+        for handler in route.route_handlers:
+            annotation = handler.parsed_fn_signature.return_type.annotation
+            if annotation is Stream or Stream in get_args(annotation):
+                for method in handler.http_methods:
+                    found[(method.lower(), path)] = str(handler.media_type)
+    return found
 
 
 class TestOpenAPISchema:
-    @pytest.mark.parametrize(("method", "path"), SSE_ROUTES)
-    def test_streaming_routes_publish_the_sse_media_type(self, client, method, path):
+    def test_streaming_routes_publish_the_sse_media_type(self, client):
         """Litestar reads the documented content type off the decorator, not off
         the returned Stream, so a missing media_type publishes these as JSON and
-        no client can tell an SSE route from a body route."""
+        no client can tell an SSE route from a body route. The routes are the ones
+        whose handler return annotation holds a Stream, bare or in a union with a
+        JSON response, so a new stream route joins the check. The OpenAI and
+        Anthropic chat routes set the media type on the Stream they return and
+        publish no SSE entry in the schema, so they are named and left out. The
+        profile discard and apply routes declare their 200 as JSON for the
+        non-stream arm, so only their decorator media type is checked."""
         schema = client.get("/schema/openapi.json").json()
-        operation = schema["paths"][path][method]
-        streamed = [
-            media_type
-            for response in operation["responses"].values()
-            for media_type in (response.get("content") or {})
-            if media_type == "text/event-stream"
+        stream_routes = _stream_routes(client.app)
+        for route in [
+            ("post", "/api/analyze"),
+            ("post", "/api/wiki/generate/{slug}"),
+            ("post", "/api/wiki/build"),
+            *INLINE_SSE_ROUTES,
+            *JSON_SPEC_SSE_ROUTES,
+        ]:
+            assert route in stream_routes
+        checked = {
+            route: media_type
+            for route, media_type in stream_routes.items()
+            if route not in INLINE_SSE_ROUTES
+        }
+        assert {route for route, kind in checked.items() if kind != "text/event-stream"} == set()
+        published_as_json = [
+            (method, path)
+            for method, path in checked
+            if (method, path) not in JSON_SPEC_SSE_ROUTES
+            and "text/event-stream"
+            not in {
+                media_type
+                for response in schema["paths"][path][method]["responses"].values()
+                for media_type in (response.get("content") or {})
+            }
         ]
-        assert streamed == ["text/event-stream"]
+        assert published_as_json == []
 
     def test_greedy_path_params_publish_the_path_format(self, client):
         """OpenAPI writes ``{slug:path}`` as ``{slug}``, the same as a one-segment

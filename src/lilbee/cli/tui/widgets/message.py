@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
@@ -47,10 +47,15 @@ def _answer_markdown_parser() -> MarkdownIt:
     return _AnswerMarkdownIt("gfm-like")
 
 
-def _shown_text(text: str, sources: Sequence[SourceRef], markdown: bool) -> str:
+def _shown_text(
+    text: str,
+    sources: Sequence[SourceRef],
+    markdown: bool,
+    urls: Mapping[str, str | None] | None = None,
+) -> str:
     """*text* followed by the Sources list of *sources*, as markdown with each label and
     locator shown as written when *markdown*. *text* is shown as saved; each source line is
-    made safe for a terminal."""
+    made safe for a terminal. *urls* gives the file URLs a worker already resolved."""
     # Lazy: formatting transitively imports the store stack, which widget
     # import must not pay at TUI startup.
     from lilbee.core.text import strip_control_characters
@@ -63,7 +68,9 @@ def _shown_text(text: str, sources: Sequence[SourceRef], markdown: bool) -> str:
     if not sources:
         return text
     render = markdown_source_line if markdown else source_ref_line
-    return append_sources_block(text, sources, lambda ref: strip_control_characters(render(ref)))
+    return append_sources_block(
+        text, sources, lambda ref: strip_control_characters(render(ref, urls))
+    )
 
 
 _REASONING_BLOCK_CLASS = "reasoning-block"
@@ -110,6 +117,7 @@ class AssistantMessage(Vertical):
         self._reasoning_parts: list[str] = []
         self._content_parts: list[str] = [content] if content else []
         self._sources: Sequence[SourceRef] = sources
+        self._urls: Mapping[str, str | None] | None = None
         # A restored turn is finished by definition: it must not raise a spinner.
         self._finished = bool(content)
         self._content_widget: Markdown | Static | None = None
@@ -141,7 +149,7 @@ class AssistantMessage(Vertical):
 
     def _shown(self, markdown: bool) -> str:
         """The answer text and its Sources list, as markdown when *markdown*."""
-        return _shown_text("".join(self._content_parts), self._sources, markdown)
+        return _shown_text("".join(self._content_parts), self._sources, markdown, self._urls)
 
     def _build_content_widget(self) -> Markdown | Static:
         """Create the content widget based on the current rendering mode.
@@ -190,9 +198,16 @@ class AssistantMessage(Vertical):
         else:
             widget.update(Content(self._shown(markdown=False)))
 
-    def show_sources(self, sources: Sequence[SourceRef]) -> None:
-        """Show *sources* as the Sources list under the answer."""
+    def show_sources(
+        self, sources: Sequence[SourceRef], urls: Mapping[str, str | None] | None = None
+    ) -> None:
+        """Show *sources* as the Sources list under the answer.
+
+        *urls* gives their file URLs, resolved on a worker thread. Without it the
+        links resolve here, on the thread that renders.
+        """
         self._sources = sources
+        self._urls = urls
         if self._content_widget is not None:
             self._set_content(self._content_widget)
 

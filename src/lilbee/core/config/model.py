@@ -50,6 +50,7 @@ from .enums import (
     LlmProvider,
     OcrMode,
     OcrPageStrategy,
+    PdfBackend,
     ProfileScope,
     ReasoningMode,
     RerankerType,
@@ -322,6 +323,8 @@ class Config(BaseSettings):
     )
     # Gate for the pre-ask sync; --no-sync overrides per invocation.
     auto_sync: bool = ConfigField(default=True, writable=True)
+    # Opt-in: add each image a chat request carries to the library.
+    ingest_chat_images: bool = ConfigField(default=False, writable=True)
     max_embed_chars: int = Field(
         default=2000,
         ge=1,
@@ -415,6 +418,12 @@ class Config(BaseSettings):
     table_extraction: bool = ConfigField(
         default=False, writable=True, profile=ProfileScope.INGEST, reindex=True
     )
+    # Caption each PDF figure through vision_model and index it as its own chunk.
+    # Off by default; vision_model alone does not turn it on. Without a vision
+    # model, no figure is captioned.
+    figure_captions: bool = ConfigField(
+        default=False, writable=True, profile=ProfileScope.INGEST, reindex=True
+    )
     # Layout-aware PDF extraction (reading-order sort, header/footer stripping),
     # run in xberg's AUTO strategy so detection only fires when it helps. Off by
     # default: enabling it downloads the ONNX layout and table-structure models
@@ -425,6 +434,10 @@ class Config(BaseSettings):
     # Table structure model; only applied when layout_detection is on.
     table_model: TableModel = ConfigField(
         default=TableModel.SLANET_AUTO, writable=True, reindex=True
+    )
+    # PDF reader; a different reader gives different text, so a change marks a rebuild.
+    pdf_backend: PdfBackend = ConfigField(
+        default=PdfBackend.NATIVE, writable=True, profile=ProfileScope.INGEST, reindex=True
     )
     # Wall-clock cap per file for one xberg extraction, seconds. 0 = no cap.
     # xberg's own default is 600s and applies on its batch path, so leaving this
@@ -610,11 +623,12 @@ class Config(BaseSettings):
         default=False, writable=True, profile=ProfileScope.RETRIEVAL, reindex=True
     )
 
-    # Drop tables-of-contents and classification-banner cover/title pages from
-    # search results. OFF by default; validate per corpus, since the cover-page
-    # heuristic can also fire on short banner-carrying body pages. A query-matched
-    # or top-ranked page is never dropped, so removal is limited to structural
-    # chunks the query did not hit.
+    # Drop tables of contents, indexes, running headers and classification-banner
+    # cover/title pages from search results. OFF by default; validate per corpus,
+    # since the cover-page heuristic can also fire on short banner-carrying body
+    # pages. A query-matched or top-ranked page is never dropped, so removal is
+    # limited to structural chunks the query did not hit. Neighbor expansion tests the
+    # chunk text alone, so it keeps a running header, which needs the document title.
     filter_structural_chunks: bool = ConfigField(
         default=False, writable=True, profile=ProfileScope.RETRIEVAL
     )
@@ -634,16 +648,11 @@ class Config(BaseSettings):
         default=False, writable=True, profile=ProfileScope.RETRIEVAL
     )
 
-    # Route questions by shape before top-k retrieval: a question naming a
-    # document resolves to that document's chunks; a count-shaped question
-    # runs a full-corpus scan (a count is a corpus property top-k cannot
-    # answer). Unrecognized shapes take the topical path unchanged.
+    # Route questions before top-k retrieval: the chat model reads the question
+    # in any language; one naming a document resolves to that document's
+    # chunks and a count question runs a full-corpus scan (a count is a corpus
+    # property top-k cannot answer). Other questions take the topical path.
     intent_routing: bool = ConfigField(default=True, writable=True, profile=ProfileScope.RETRIEVAL)
-
-    # Ask the chat model to classify count questions the deterministic
-    # patterns miss (phrasing variants, other languages). Adds one short LLM
-    # call to every turn the patterns don't already route, so it's opt-in.
-    intent_llm: bool = ConfigField(default=False, writable=True, profile=ProfileScope.RETRIEVAL)
 
     # LLM-generated alternative queries for expansion. 0 disables.
     query_expansion_count: int = ConfigField(
@@ -936,9 +945,9 @@ class Config(BaseSettings):
     # servers, round-robined, so large-scale ingest fans the embedding / OCR work
     # across the whole box. 0 means "auto": one replica per detected GPU, capped by
     # the VRAM left after the persistent query fleet (chat, one embed, rerank, one
-    # vision) is reserved. A positive value pins the count. The extra replicas are
-    # ingest-only and reclaimed when ingest ends; the persistent query embedder /
-    # vision (replica 0) always exists if its model fits.
+    # vision) is reserved. A positive value pins the count; vision stops at one per GPU.
+    # The extra replicas are ingest-only and reclaimed when ingest ends; the persistent
+    # query embedder / vision (replica 0) always exists if its model fits.
     embed_replicas: int = ConfigField(default=0, ge=0, writable=True, derived=True)
     vision_replicas: int = ConfigField(default=0, ge=0, writable=True, derived=True)
 

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
+from textual import work
 from textual.app import ComposeResult
 from textual.content import Content
 from textual.timer import Timer
@@ -16,6 +17,7 @@ from textual.widgets import Label, Static
 from lilbee.catalog.formatting import display_label_for_ref
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.task_queue import Task, TaskQueue, TaskStatus
+from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress
 
@@ -27,6 +29,9 @@ log = logging.getLogger(__name__)
 _CSS_FILE = Path(__file__).parent / "task_bar.tcss"
 
 _DONE_FLASH_SECONDS = 2.0
+# Columns the bar keeps for its dot and padding around an upgrade line.
+_UPGRADE_LINE_MARGIN = 4
+_ELLIPSIS = "…"
 _POLL_INTERVAL_ACTIVE_S = 0.1
 _POLL_INTERVAL_IDLE_S = 1.0
 
@@ -140,6 +145,9 @@ class TaskBar(Static):
         # the fingerprint cache short-circuits the render path. Flips
         # back on the first non-idle event.
         self._idle_mode: bool = True
+        # Answer of the last engine probe; the tick reads it, a worker refreshes it.
+        self._engine_ready = False
+        self._engine_probing = False
 
     def compose(self) -> ComposeResult:
         yield Label("", id="task-status-label")
@@ -280,7 +288,14 @@ class TaskBar(Static):
         # disabled, so it outranks a passive task summary (which stays in the Task
         # Center). Hiding it behind a background sync left a dead input unexplained.
         warm_line = self._warm_line()
-        fully_idle = idle and pending == 0 and not spawning_roles and warm_line is None
+        upgrade_line = self._upgrade_line()
+        fully_idle = (
+            idle
+            and pending == 0
+            and not spawning_roles
+            and warm_line is None
+            and upgrade_line is None
+        )
         self._sync_poll_cadence(fully_idle)
         if fully_idle:
             self.display = False
@@ -289,7 +304,14 @@ class TaskBar(Static):
 
         self.display = True
         dot_color, summary = self._status_line(
-            active, queued, spawning_roles, pending, warm_line, idle=idle, cancelling=cancelling
+            active,
+            queued,
+            spawning_roles,
+            pending,
+            warm_line,
+            upgrade_line,
+            idle=idle,
+            cancelling=cancelling,
         )
         hint_text = self._hint_copy()
         # Fingerprint captures every variable the label content depends
@@ -305,6 +327,7 @@ class TaskBar(Static):
             pending,
             tuple(spawning_roles),
             warm_line,
+            upgrade_line,
         )
         if fingerprint == self._last_render_fingerprint:
             return
@@ -329,11 +352,14 @@ class TaskBar(Static):
         spawning_roles: list[str],
         pending: int,
         warm_line: str | None,
+        upgrade_line: str | None,
         *,
         idle: bool,
         cancelling: list[Task] | None = None,
     ) -> tuple[str, Content]:
         """Pick the dot color and summary text for the current bar state."""
+        if upgrade_line is not None:
+            return "$primary", Content(upgrade_line)
         if warm_line is not None:
             return "$primary", Content(warm_line)
         if idle and spawning_roles:
@@ -343,12 +369,48 @@ class TaskBar(Static):
             return "$text-muted", Content.from_markup(template.format(count=pending))
         return self._compose_segments(active, queued, cancelling or [])
 
-    def _warm_line(self) -> str | None:
-        """The cold-start chat warm line, or None when chat isn't warming."""
-        from lilbee.app.placement import active_chat_warm_progress
+    @work(thread=True, group="engine-probe", exit_on_error=False)
+    def _probe_engine(self) -> None:
+        """Ask the engine whether chat is ready, off the UI thread."""
+        from lilbee.app.placement import chat_engine_ready
 
-        progress = active_chat_warm_progress()
-        detail = _warm_detail(progress, self._tick_count)
+        ready = False
+        try:
+            ready = chat_engine_ready()
+        finally:
+            call_from_thread(self, self._apply_engine_probe, ready)
+
+    def _apply_engine_probe(self, ready: bool) -> None:
+        self._engine_ready = ready
+        self._engine_probing = False
+
+    def _upgrade_line(self) -> str | None:
+        """The running library upgrade's line, clipped to the bar; None when none runs."""
+        line = self._controller.library_upgrade_line()
+        if line is None or self.size.width == 0:
+            return line
+        room = self.size.width - _UPGRADE_LINE_MARGIN
+        if len(line) <= room:
+            return line
+        head, separator, seconds = line.rpartition(" · ")
+        keep = room - len(separator) - len(seconds) - len(_ELLIPSIS)
+        return f"{head[: max(keep, 0)]}{_ELLIPSIS}{separator}{seconds}"
+
+    def _warm_line(self) -> str | None:
+        """The cold-start chat warm line, or None when chat isn't warming.
+
+        Reads the answer of the last engine probe; a worker refreshes it, so the UI
+        thread never waits on the engine.
+        """
+        from lilbee.app.placement import active_chat_warm_snapshot
+
+        progress = active_chat_warm_snapshot()
+        if progress is None:
+            self._engine_ready = False
+        elif not self._engine_probing:
+            self._engine_probing = True
+            self._probe_engine()
+        detail = _warm_detail(None if self._engine_ready else progress, self._tick_count)
         if detail is None:
             return None
         name = (

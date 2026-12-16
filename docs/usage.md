@@ -674,6 +674,12 @@ lilbee_memory_recall({"query": "where are retrieval settings"})
 # -> returns that note next session; lilbee_search results never mix in memory
 ```
 
+### Editor chat over the Agent Client Protocol
+
+`lilbee acp` runs lilbee as an agent for editors that speak the Agent Client Protocol. The editor starts the command and talks to it over stdin and stdout. Each prompt is one chat turn: the answer streams back as it is written, and each cited source arrives as a link to its file.
+
+The agent reads text prompts only. It refuses an attachment with an error that names the block. A session is saved when `sessions_enabled` is on, so the editor can load it again, and the TUI and the REST API can continue it. The command refuses `--json`, because stdout carries the protocol.
+
 ### JSON CLI fallback
 
 Every lilbee CLI command accepts `--json` (or `-j`) before the subcommand for
@@ -1056,6 +1062,7 @@ happens if you edit `config.toml` to point the folder at its new place.
 | `lilbee rebuild` | Drop the index and re-ingest every document |
 | `lilbee export pages.parquet` | Write a per-page text dataset (parquet or jsonl, no vectors) |
 | `lilbee import pages.parquet` | Import a dataset, re-embedding it with the current model |
+| `lilbee merge-stores slice0/lancedb slice1/lancedb` | Merge the libraries that hosts built from slices of one corpus into this data folder's library. Any conflict refuses the merge: another embedding model, width or chunk setting, a file with two contents, a slice that did not finish, a library that already exists here. `--corpus DIR` also refuses when a file under `DIR` is in no slice. Every file of a slice found under this data folder's documents folder is read and hashed to catch one that changed since the slice read it, so the merge costs one read of those files; a file that cannot be read refuses the merge, and a source with no file there is listed in the result and not checked. A source that failed or was removed merges as it is. Indexes are rebuilt over the merged rows; concept, wiki and citation tables are not carried over |
 | `lilbee reset` | Factory reset. Deletes all documents and data. Refuses while a sync, an import or a wiki build runs on the same library |
 
 A file that fails to ingest is held out of later syncs, and `lilbee status`
@@ -1253,6 +1260,14 @@ lilbee status --list-sources           # print every indexed document, one per l
 lilbee --global status                 # skip any .lilbee/ and use the platform default
 lilbee --data-dir ~/kb status          # use an explicit data dir
 ```
+
+### Third-party notices
+
+```bash
+lilbee licenses                        # print the third-party notices of this executable
+```
+
+The executable bundles its dependencies, so a copy that you redistribute must carry their notices. The command prints them from inside the executable. In a pip install, the command says that each dependency keeps its own licence text in its dist-info folder.
 
 ### Top-level flags
 
@@ -1538,7 +1553,7 @@ faster and dodges the Vulkan-loader crash that affects NVIDIA-on-Windows
 setups. Same `lilbee` command, links straight against your NVIDIA driver:
 
 ```bash
-brew install tobocop2/lilbee/lilbee-cuda
+brew install tobocop2/tap/lilbee-cuda
 paru -S lilbee-cuda
 nix run github:tobocop2/lilbee#lilbee-cuda
 pip install --pre lilbee   # devs; downloads the CUDA engine pack
@@ -1558,7 +1573,7 @@ bundled, so it needs NVIDIA driver 550+ on Linux and 551.61+ on Windows. It
 conflicts with `lilbee` and provides it, like the other variants:
 
 ```bash
-brew install tobocop2/lilbee/lilbee-compat-cuda
+brew install tobocop2/tap/lilbee-compat-cuda
 paru -S lilbee-compat-cuda
 nix run github:tobocop2/lilbee#lilbee-compat-cuda
 scoop install lilbee-compat-cuda

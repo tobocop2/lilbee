@@ -13,9 +13,11 @@ from enum import Enum
 from pathlib import Path
 
 from lilbee.core.config import Config, cfg
+from lilbee.core.frontmatter import parse_frontmatter
 from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.data.ingest import file_hash
-from lilbee.data.store import CitationRecord, Store
+from lilbee.data.ingest.discovery import cited_page_paths, cites_page
+from lilbee.data.store import CitationRecord, SourceType, Store
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.wiki.citations import (
     CitationStatus,
@@ -29,7 +31,6 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     WikiLogAction,
     WikiSubdir,
-    parse_frontmatter,
 )
 
 _ORPHAN_CANDIDATE_SUBDIRS: tuple[str, ...] = (WikiSubdir.CONCEPTS, WikiSubdir.ENTITIES)
@@ -98,6 +99,7 @@ class LintReport:
 def _lint_citation(
     rec: CitationRecord,
     store: Store,
+    wiki_paths: dict[str, Path | None],
 ) -> LintIssue | None:
     """Check a single citation record against the filesystem and the chunk store.
     Returns a LintIssue if the citation is stale or broken, None if valid.
@@ -105,10 +107,14 @@ def _lint_citation(
     from lilbee.data.ingest.discovery import resolve_source_path_checked
 
     wiki_source = rec["wiki_source"]
-    # A registered root legitimately lives outside documents_dir, so containment
-    # is checked against every allowed root: a key that climbs out of all of them
-    # (a crafted ``../`` citation) is rejected before any file is read.
-    source_path = resolve_source_path_checked(rec["source_filename"])
+    source_path: Path | None
+    if cites_page(rec) and rec["source_filename"] in wiki_paths:
+        source_path = wiki_paths[rec["source_filename"]]
+    else:
+        # A registered root legitimately lives outside documents_dir, so containment
+        # is checked against every allowed root: a key that climbs out of all of them
+        # (a crafted ``../`` citation) is rejected before any file is read.
+        source_path = resolve_source_path_checked(rec["source_filename"])
     if source_path is None:
         return LintIssue(
             wiki_source=wiki_source,
@@ -146,7 +152,8 @@ def _lint_excerpt(rec: CitationRecord, store: Store) -> LintIssue | None:
     ``wiki_prune_raw`` cleared at publish time: the citation was verified at
     build and is not re-flagged.
     """
-    chunk_texts = [c.chunk for c in store.get_chunks_by_source(rec["source_filename"])]
+    chunks = store.get_chunks_by_source(rec["source_filename"], SourceType.DOCUMENT)
+    chunk_texts = [c.chunk for c in chunks]
     status = verify_citation(rec, chunk_texts)
     if status is CitationStatus.UNVERIFIABLE:
         log.debug(
@@ -208,8 +215,9 @@ def lint_wiki_page(
     issues: list[LintIssue] = []
 
     citations = store.get_citations_for_wiki(wiki_source)
+    wiki_paths = cited_page_paths(citations, store, config)
     for rec in citations:
-        issue = _lint_citation(rec, store)
+        issue = _lint_citation(rec, store, wiki_paths)
         if issue is not None:
             issues.append(issue)
 
@@ -231,41 +239,6 @@ def lint_wiki_page(
             issues.append(model_issue)
 
     return issues
-
-
-def lint_changed_sources(
-    changed_sources: list[str],
-    store: Store,
-    config: Config | None = None,
-) -> LintReport:
-    """Lightweight lint for wiki pages citing changed or removed sources.
-
-    Callable from tools that already know the set of changed sources
-    (e.g. a future `lilbee wiki check <source>` command); the sync
-    pipeline uses `lilbee.wiki.ingest.incremental_update` instead, which runs full
-    extraction rather than citation replay.
-    """
-    if config is None:
-        config = cfg
-    report = LintReport()
-
-    seen_pages: set[str] = set()
-    for source_name in changed_sources:
-        citations = store.get_citations_for_source(source_name)
-        for rec in citations:
-            wiki_source = rec["wiki_source"]
-            if wiki_source in seen_pages:
-                continue
-            seen_pages.add(wiki_source)
-            report.issues.extend(lint_wiki_page(wiki_source, store, config))
-
-    if report.issues:
-        log.info(
-            "Wiki lint: %d error(s), %d warning(s)",
-            report.error_count,
-            report.warning_count,
-        )
-    return report
 
 
 def lint_all(

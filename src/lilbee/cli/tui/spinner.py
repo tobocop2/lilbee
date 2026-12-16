@@ -15,8 +15,3 @@ from rich.spinner import SPINNERS
 # Rich stores the frames as one glyph-per-character string, but types the spinner
 # table loosely (the entry values are ``object``), so narrow it here.
 SPINNER_FRAMES: tuple[str, ...] = tuple(cast(str, SPINNERS["dots"]["frames"]))
-
-
-def spinner_frame(tick: int) -> str:
-    """The braille spinner glyph for *tick*, wrapping over the frame set."""
-    return SPINNER_FRAMES[tick % len(SPINNER_FRAMES)]

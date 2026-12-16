@@ -36,7 +36,7 @@ def loop_world(tmp_path):
         }
     )
     with config_scope(config):
-        settings.set_value(config.data_root, "linked_roots", {})
+        settings.update_values(config.data_root, {"linked_roots": {}})
         yield docs
 
 

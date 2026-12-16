@@ -650,6 +650,14 @@ def test_replica_count_reads_per_role_knobs(monkeypatch) -> None:
     assert planning_mod._replica_count(WorkerRole.RERANK, device_count=4) == 1  # rerank never
 
 
+def test_vision_replica_knob_is_capped_at_the_device_count(monkeypatch) -> None:
+    monkeypatch.setattr(cfg, "vision_replicas", 4)
+    monkeypatch.setattr(cfg, "embed_replicas", 4)
+    assert planning_mod._replica_count(WorkerRole.VISION, device_count=2) == 2
+    assert planning_mod._replica_count(WorkerRole.VISION, device_count=1) == 1
+    assert planning_mod._replica_count(WorkerRole.EMBED, device_count=2) == 4
+
+
 def test_replica_count_auto_uses_device_count(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "embed_replicas", 0)  # 0 = auto = one per GPU
     monkeypatch.setattr(cfg, "vision_replicas", 0)
@@ -5232,7 +5240,7 @@ def test_estimator_argv_keeps_the_rest_of_the_command_after_the_override(monkeyp
         expert_offload=(r"blk\.0\.ffn_x",),
     )
     at = argv.index("--override-tensor")
-    assert argv[0] == "/fake/gguf-parser"
+    assert argv[0] == str(Path("/fake/gguf-parser"))
     assert argv[argv.index("--path") + 1] == "/m/m.gguf"
     assert argv[argv.index("--ctx-size") + 1] == "4096"
     assert argv[at:] == [

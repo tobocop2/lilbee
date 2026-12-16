@@ -25,7 +25,7 @@ from lilbee.cli.tui.screens.status import StatusScreen
 from lilbee.cli.tui.screens.task_center import TaskCenter
 from lilbee.cli.tui.widgets.chat_input import ChatInput
 from lilbee.core.config import cfg
-from tests._lilbee_app_test_host import await_chat, pump_until, send_key_burst
+from tests._lilbee_app_test_host import await_chat, pump_until, pump_until_settled, send_key_burst
 
 
 @pytest.fixture(autouse=True)
@@ -142,8 +142,9 @@ async def test_view_switch_guard_held_until_transition_completes():
         assert app.active_view == "Catalog"
 
         # Guard releases only after the transition finishes; then the waiting
-        # switch runs.
-        assert await pump_until(
+        # switch runs. The wait spans the deferred transition, so it settles on
+        # the bus, not on a wall-clock bound.
+        await pump_until_settled(
             pilot,
             lambda: isinstance(app.screen, SettingsScreen) and not app._switching,
         )
@@ -170,7 +171,9 @@ async def test_last_view_command_wins():
         app.switch_view("Catalog")
         app.switch_view("Tasks")
         app.switch_view("Settings")
-        assert await pump_until(
+        # The queued commands run as each transition ends, so the wait settles
+        # on the bus, not on a wall-clock bound.
+        await pump_until_settled(
             pilot,
             lambda: isinstance(app.screen, SettingsScreen) and not app._switching,
         )

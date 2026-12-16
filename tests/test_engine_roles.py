@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from conftest import make_hf_client
+from conftest import make_hf_client, reset_ingest_pool_size
 from lilbee.app import engine_choice, placement
 from lilbee.app import services as services_mod
 from lilbee.app.engine_choice import EngineBook, engine_for_ref
@@ -340,7 +340,7 @@ async def test_the_models_handler_pull_of_an_embedding_model_reports_the_gguf_en
 
 
 @pytest.mark.asyncio
-async def test_the_catalog_install_of_an_embedding_model_resolves_a_file_with_the_gguf_engine(
+async def test_the_catalog_install_of_an_embedding_model_resolves_a_file_with_the_role_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from textual.app import ComposeResult
@@ -351,14 +351,28 @@ async def test_the_catalog_install_of_an_embedding_model_resolves_a_file_with_th
     from lilbee.cli.tui.task_queue import TaskQueue
     from tests._lilbee_app_test_host import LilbeeAppHost
 
+    class _RoleGgufEngine(BundledFakeAdapter):
+        name = "openvino"
+        formats = frozenset({"gguf"})
+        architectures = frozenset({"role_arch"})
+        served_roles = frozenset(WorkerRole)
+
+    role_engine = _RoleGgufEngine()
+    monkeypatch.setitem(choice.ADAPTERS, EngineName.OPENVINO, role_engine)  # type: ignore[arg-type]
+    role_config = _config(WorkerRole.CHAT)
+    row = _row(ModelTask.EMBEDDING)
+    role_config.engine_choices = json.dumps({row.pull_ref: "openvino"})
+    assert _tag(EngineBook(cfg).for_ref(row.pull_ref)) == "gguf"
+    assert EngineBook(role_config).for_ref(row.pull_ref) is role_engine
+
     class _App(LilbeeAppHost):
         def compose(self) -> ComposeResult:
             yield Static("host")
 
-    seen: list[str] = []
+    seen: list[Any] = []
 
     def _plan(entry: CatalogModel, _models_dir: Path, engine: Any, _token: object) -> PullPlan:
-        seen.append(_tag(engine))
+        seen.append(engine)
         return PullPlan(entry.hf_repo)
 
     monkeypatch.setattr("lilbee.cli.tui.screens.catalog.plan_pull", _plan)
@@ -371,13 +385,11 @@ async def test_the_catalog_install_of_an_embedding_model_resolves_a_file_with_th
         monkeypatch.setattr(screen, "notify", lambda message, **_kw: None)
         # The mount-time grid refresh can still run after this patch and reads the other
         # services, so the stand-in keeps every service and swaps only the engines.
-        services = dataclasses.replace(
-            services_mod.get_services(), engines=EngineBook(_config(WorkerRole.CHAT))
-        )
+        services = dataclasses.replace(services_mod.get_services(), engines=EngineBook(role_config))
         monkeypatch.setattr("lilbee.cli.tui.screens.catalog.get_services", lambda: services)
-        screen._install_model(_row(ModelTask.EMBEDDING))
+        screen._install_model(row)
         await wait_for_pull_check(screen.app)
-    assert seen == ["gguf"]
+    assert seen == [role_engine]
 
 
 @pytest.fixture
@@ -429,7 +441,7 @@ def test_a_chat_launch_config_builds_while_only_embed_has_no_engine(
     launch = InstanceLaunch(
         role=WorkerRole.CHAT, replica=0, argv=["/bin/llama-server"], env_overrides={}, model="m"
     )
-    offload.reset_max_workers()
+    reset_ingest_pool_size()
     config = json.loads(
         swap_config.build_swap_config([launch], {launch.model_id: 9000}, engine_logs={})
     )

@@ -78,7 +78,7 @@ if [ -n "${notice_file}" ]; then
   [ -s "${redist_txt}" ] || { echo "${redist_txt} is empty" >&2; exit 1; }
   # The Distributable Code terms come from the Visual Studio Community licence, pinned by digest.
   work="$(mktemp -d)"
-  license_url="${VS_LICENSE_URL:-https://visualstudio.microsoft.com/wp-content/uploads/2021/11/Visual-Studio-2022-Community-License-EN.docx}"
+  license_url="${VS_LICENSE_URL:-https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-Studio-2022-Community-License-EN-3-1.docx}"
   license_sha256="${VS_LICENSE_SHA256:-41a207b10c8ab91d0d2f10a854715f73dca54509581692d2fe179aa3ffcb8540}"
   curl -fsSL --retry 3 --retry-delay 5 "${license_url}" -o "${work}/license.docx"
   if command -v sha256sum >/dev/null; then

@@ -22,7 +22,8 @@ dirs=("$@")
 host_sections=(.text .rodata .dynsym .dynstr)
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "${tmp}"' EXIT
+# A delete that fails is reported, and it does not change the exit code.
+trap 'rm -rf "${tmp}" || echo "check_ik_repro: could not remove ${tmp}" >&2' EXIT
 
 # Print the first 16 hex digits of the sha256 of a file, or "none" when the file is missing.
 digest() {
