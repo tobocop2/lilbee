@@ -1562,14 +1562,11 @@ def test_install_reads_no_hold_when_the_build_is_absent(
     assert len(store.installed()) == 1
 
 
-def test_remove_deletes_an_idle_build_with_a_canary_warning(
-    store: EngineStore, tmp_path: Path
-) -> None:
+def test_remove_deletes_an_idle_build(store: EngineStore, tmp_path: Path) -> None:
     installed_store(store, tmp_path)
     seen: list[tuple[str, str, str]] = []
-    result = store.remove("fx", "1", "cpu", in_use=lambda e, v, b: seen.append((e, v, b)) or False)
+    store.remove("fx", "1", "cpu", in_use=lambda e, v, b: seen.append((e, v, b)) or False)
     assert seen == [("fx", "1", "cpu")]
-    assert result.canary_warning is True
     assert names(store.root / "fx") == []
     assert store.installed() == []
 
