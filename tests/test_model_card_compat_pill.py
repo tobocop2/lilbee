@@ -198,7 +198,7 @@ class TestWorstCaseCardLayout:
     def test_no_line_exceeds_the_narrowest_grid_column(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import _local_lines
 
-        narrowest_column = 30  # GridSelect(min_column_width=30) on every catalog grid
+        narrowest_column = 30  # the narrowest column of every catalog grid
         lines = _local_lines(self._worst_case_row(), selected=True)
         assert max(len(line.plain) for line in lines) <= narrowest_column
 
