@@ -40,7 +40,7 @@ from lilbee.providers.fleet.placement import (
 )
 from lilbee.providers.fleet.vram import GgufVramEstimate
 from lilbee.providers.roles import EngineBackend, RerankMode, RoleTarget, WorkerRole
-from tests._fleet_engines import Role, cards_of, engines_for_all_roles, prepare_host
+from tests._fleet_engines import CardEngine, Role, cards_of, engines_for_all_roles, prepare_host
 from tests._gguf_fixture import GGUF_MAGIC
 from tests._safetensors import safetensors_bytes
 from tests._stated_sizes import state_size
@@ -4602,6 +4602,10 @@ class TestEmbedSlotsGuard:
 
     @staticmethod
     def _plan_with_embed_slots(monkeypatch, slots: int):
+        return TestEmbedSlotsGuard._plan_role_with_slots(monkeypatch, WorkerRole.EMBED, slots)
+
+    @staticmethod
+    def _plan_role_with_slots(monkeypatch, role: WorkerRole, slots: int):
         device = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 23 * _GB)
         monkeypatch.setattr(
             "lilbee.providers.fleet.engines.llama.resolve_llama_server",
@@ -4616,8 +4620,8 @@ class TestEmbedSlotsGuard:
             planning_mod,
             "_server_model_inputs",
             lambda *_roles, **_kw: (
-                [ModelPlacementInput(WorkerRole.EMBED, 1 * _GB)],
-                {WorkerRole.EMBED: "org/embed.gguf"},
+                [ModelPlacementInput(role, 1 * _GB)],
+                {role: "org/embed.gguf"},
                 0,
                 {},
             ),
@@ -4626,13 +4630,13 @@ class TestEmbedSlotsGuard:
             planning_mod,
             "plan_placement",
             lambda inputs, devices, *, estimate_peak, unified_budget=None, **_kw: Placement(
-                instances=(InstancePlan(WorkerRole.EMBED, (0,)),), unplaceable_roles=()
+                instances=(InstancePlan(role, (0,)),), unplaceable_roles=()
             ),
         )
         monkeypatch.setattr(
             planning_mod,
             "_draft_launch",
-            _drafted(lambda *a, **kw: TestEmbedSlotsGuard._launch(WorkerRole.EMBED, slots)),
+            _drafted(lambda *a, **kw: TestEmbedSlotsGuard._launch(role, slots)),
         )
         return planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA))
 
@@ -4657,6 +4661,64 @@ class TestEmbedSlotsGuard:
     def test_the_plan_keeps_an_embed_launch_with_one_slot(self, monkeypatch) -> None:
         plan = self._plan_with_embed_slots(monkeypatch, 1)
         assert [launch.role for launch in plan.launches] == [WorkerRole.EMBED]
+        assert plan.refused_roles == {}
+
+    @pytest.mark.parametrize("role", [WorkerRole.RERANK, WorkerRole.VISION])
+    def test_the_plan_keeps_a_rerank_or_vision_launch_at_four_slots(
+        self, monkeypatch, role: WorkerRole
+    ) -> None:
+        plan = self._plan_role_with_slots(monkeypatch, role, 4)
+        assert [(launch.role, launch.slots) for launch in plan.launches] == [(role, 4)]
+        assert plan.refused_roles == {}
+
+    @pytest.mark.parametrize("role", [WorkerRole.RERANK, WorkerRole.VISION])
+    def test_a_rerank_or_vision_launch_with_two_slots_has_no_reason(self, role) -> None:
+        assert planning_mod._embed_slots_reason(self._launch(role, 2)) is None
+
+    def test_an_embed_launch_with_no_slot_is_refused(self, monkeypatch) -> None:
+        reason = planning_mod._embed_slots_reason(self._launch(WorkerRole.EMBED, 0))
+        assert reason is not None
+        assert "0 slots" in reason
+        plan = self._plan_with_embed_slots(monkeypatch, 0)
+        assert plan.launches == ()
+        assert plan.refused_roles == {WorkerRole.EMBED: reason}
+
+    def test_the_refusal_reason_reads_in_full(self) -> None:
+        reason = planning_mod._embed_slots_reason(self._launch(WorkerRole.EMBED, 4))
+        assert reason == (
+            "The embed model org/embed.gguf would run on 4 slots, and batched requests then "
+            "return different vectors for the same text. The embed server runs 1 slot, so it "
+            "will not be served."
+        )
+
+    def test_the_embed_threshold_is_one_slot_and_so_is_the_rerank_default(self) -> None:
+        assert planning_mod._embed_slots_reason(self._launch(WorkerRole.EMBED, 2)) is not None
+        for role in (WorkerRole.EMBED, WorkerRole.RERANK):
+            slots = planning_mod._slots_for(role, Path("/m/x.gguf"), 512, engine=LLAMA)
+            assert slots == 1
+
+    def test_the_refusal_reaches_the_caller_as_a_bad_request_with_the_same_text(
+        self, monkeypatch
+    ) -> None:
+        from lilbee.providers.base import ProviderError, ProviderErrorKind
+        from lilbee.providers.fleet.provider import FleetProvider
+
+        plan = self._plan_with_embed_slots(monkeypatch, 4)
+        provider = FleetProvider()
+        provider._refused_roles = dict(plan.refused_roles)
+        with pytest.raises(ProviderError) as raised:
+            provider._raise_no_clients(WorkerRole.EMBED)
+        assert str(raised.value) == plan.refused_roles[WorkerRole.EMBED]
+        assert raised.value.kind is ProviderErrorKind.BAD_REQUEST
+
+    def test_a_default_embed_launch_planned_for_real_keeps_one_slot(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        roles = (Role(WorkerRole.EMBED, 1),)
+        prepare_host(monkeypatch, tmp_path, roles, 64 * _GB)
+        engine = CardEngine("engine-e", tmp_path / "e", roles, cards_of((24,)))
+        plan = planning_mod.plan_all_launches(engines=engines_for_all_roles(engine))
+        assert [(launch.role, launch.slots) for launch in plan.launches] == [(WorkerRole.EMBED, 1)]
         assert plan.refused_roles == {}
 
 

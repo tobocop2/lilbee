@@ -57,6 +57,64 @@ class TestKvBytesPerToken:
         # head_dim = 4096 / 32 = 128 -> kv_dim = 256 -> 32*8*256*2
         assert kv_bytes_per_token(meta) == 32 * 8 * 256 * 2
 
+    def test_head_count_stands_for_a_missing_kv_head_count(self) -> None:
+        """A file with no head_count_kv has one KV head per attention head."""
+        meta = {
+            "block_count": "4",
+            "head_count": "8",
+            "key_length": "64",
+            "value_length": "32",
+        }
+        assert kv_bytes_per_token(meta) == 4 * 8 * (64 + 32) * 2
+
+    def test_a_zero_kv_head_count_is_not_replaced_by_head_count(self) -> None:
+        meta = {
+            "block_count": "4",
+            "head_count": "8",
+            "head_count_kv": "0",
+            "key_length": "64",
+            "value_length": "64",
+        }
+        assert kv_bytes_per_token(meta) == _KV_BYTES_PER_CTX_TOKEN
+
+    def test_a_file_with_no_head_count_at_all_takes_the_default(self) -> None:
+        meta = {"block_count": "4", "key_length": "64", "value_length": "64"}
+        assert kv_bytes_per_token(meta) == _KV_BYTES_PER_CTX_TOKEN
+
+    def test_head_count_kv_stands_for_a_missing_head_count_in_the_width_split(self) -> None:
+        """With no head_count, the width divides by the KV head count."""
+        meta = {"block_count": "4", "head_count_kv": "2", "embedding_length": "256"}
+        assert kv_bytes_per_token(meta) == 4 * 2 * (128 + 128) * 2
+
+    @pytest.mark.parametrize("present", ["key_length", "value_length"])
+    def test_one_length_key_alone_does_not_set_the_head_width(self, present: str) -> None:
+        """The width comes from embedding_length unless both lengths are present."""
+        meta = {
+            "block_count": "4",
+            "head_count": "8",
+            "head_count_kv": "2",
+            "embedding_length": "1024",
+            present: "16",
+        }
+        # 1024 / 8 = 128 per head, not the 16 that one length key states.
+        assert kv_bytes_per_token(meta) == 4 * 2 * (128 + 128) * 2
+
+    @pytest.mark.parametrize("present", ["key_length", "value_length"])
+    def test_one_length_key_with_no_width_takes_the_default(self, present: str) -> None:
+        meta = {"block_count": "4", "head_count": "8", present: "16"}
+        assert kv_bytes_per_token(meta) == _KV_BYTES_PER_CTX_TOKEN
+
+    def test_both_lengths_win_over_the_width_split(self) -> None:
+        meta = {
+            "block_count": "4",
+            "head_count": "8",
+            "head_count_kv": "2",
+            "embedding_length": "1024",
+            "key_length": "16",
+            "value_length": "32",
+        }
+        assert kv_bytes_per_token(meta) == 4 * 2 * (16 + 32) * 2
+
     def test_returns_default_on_missing_keys(self) -> None:
         assert kv_bytes_per_token({"block_count": "abc"}) == _KV_BYTES_PER_CTX_TOKEN
 
