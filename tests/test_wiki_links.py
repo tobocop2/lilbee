@@ -114,6 +114,11 @@ class TestScriptsWithoutSpaces:
         content = "[[東京]]は大きい"
         assert rewrite_wiki_links(content, {"東京": "tokyo"}) == content
 
+    def test_page_does_not_link_to_itself(self) -> None:
+        surfaces = {"東京": "tokyo", "大阪": "osaka"}
+        result = rewrite_wiki_links("東京と大阪", surfaces, skip_slug="tokyo")
+        assert result == "東京と[[osaka]]"
+
 
 class TestSkipRegions:
     def test_frontmatter_not_rewritten(self) -> None:

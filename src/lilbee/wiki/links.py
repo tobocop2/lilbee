@@ -137,9 +137,10 @@ def _rewrite_line(
     skip_slug: str | None = None,
 ) -> str:
     def replace(match: regex.Match[str]) -> str:
-        slug = lookup[match.group(0).lower()]
+        matched: str = match.group(0)
+        slug = lookup[matched.lower()]
         if slug == skip_slug:
-            return match.group(0)
+            return matched
         return f"[[{slug}]]"
 
     return pattern.sub(replace, line)
