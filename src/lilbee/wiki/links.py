@@ -17,10 +17,7 @@ import regex
 
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CODE_FENCE_RE
 
-_UNSPACED_SCRIPT_RE = regex.compile(
-    r"[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}"
-    r"\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]"
-)
+_UNSPACED_SCRIPT_RE = regex.compile(r"[\p{LB=SA}\p{LB=ID}\p{LB=CJ}]")
 
 
 @dataclass(frozen=True)
@@ -112,7 +109,9 @@ def _compile_surface_pattern(surface_to_slug: dict[str, str]) -> regex.Pattern[s
     when both are in the slug set. The lookbehind blocks matching
     inside an existing ``[[...]]`` link by rejecting a preceding ``[``,
     and the lookahead blocks matching inside the closing ``]]``. A name
-    edge in a script written without spaces needs no word boundary.
+    edge in a script written without spaces (Unicode line-break class SA,
+    ID or CJ) needs no word boundary, so a short name inside a longer word
+    in such a script still links.
     """
     sorted_surfaces = sorted(surface_to_slug, key=len, reverse=True)
     alternation = "|".join(_surface_branch(s) for s in sorted_surfaces if s)
