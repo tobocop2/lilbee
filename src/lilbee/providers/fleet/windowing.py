@@ -131,23 +131,20 @@ def _grow_to_measured(
     """Move the kept start back to the oldest turn whose measured prompt still fits.
 
     *measured* is the count at *start*, which fits. The count only grows as older
-    turns join, so a binary search over the turns before *start* finds the oldest
-    fitting one in about log2(start) measures.
+    turns join, so a binary search over the whole-unit cuts before *start* finds
+    the oldest fitting one in about log2(start) measures.
     """
     convo = [messages[i] for i in convo_at]
-    low, high = 0, start
+    cuts = [i for i in range(start) if convo[i].get("role") != _TOOL_ROLE]
+    low, high = 0, len(cuts)
     while low < high:
         mid = (low + high) // 2
-        candidate = _first_whole_unit(convo, mid)
-        if candidate >= high:
-            low = mid + 1
-            continue
-        candidate_measured = measure(_assemble(messages, convo_at[candidate]))
+        candidate_measured = measure(_assemble(messages, convo_at[cuts[mid]]))
         if candidate_measured <= budget:
-            high, measured = candidate, candidate_measured
+            high, start, measured = mid, cuts[mid], candidate_measured
         else:
             low = mid + 1
-    return high, measured
+    return start, measured
 
 
 def _fit_to_measured(

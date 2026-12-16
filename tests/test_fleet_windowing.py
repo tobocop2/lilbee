@@ -573,3 +573,37 @@ def test_window_measure_does_not_grow_past_a_turn_that_overflows() -> None:
 
     assert _kept_turns(msgs, at_the_edge) == fit
     assert _kept_turns(msgs, one_short) == fit - 1
+
+
+def _result_run(i: int, results: int, result_len: int) -> list[dict]:
+    """One assistant call followed by *results* tool results."""
+    call = _pair(i, 20, result_len)[0]
+    tool = {"role": "tool", "tool_call_id": f"c{i}", "content": "r9f" * result_len}
+    return [call, *[tool] * results]
+
+
+def test_window_measure_keeps_turn_zero_when_the_whole_history_fits() -> None:
+    msgs = _history([240] * 12)
+    measure = _packed_count(6, 300)
+    budget = measure(msgs)
+    assert _kept_turns(msgs, window_messages(msgs, None, budget)) < len(msgs) - 1
+
+    result = window_messages(msgs, None, budget, measure=measure)
+
+    assert result.dropped == 0
+    assert result.messages == msgs
+
+
+@pytest.mark.parametrize("results", [2, 5])
+def test_window_measure_finds_the_longest_fit_across_runs_of_tool_results(results: int) -> None:
+    convo = [m for i in range(8) for m in _result_run(i, results, 40 + 12 * i)]
+    msgs = [_SYS, *convo, _USER]
+    measure = _packed_count(6, 300)
+    budgets = range(measure([_SYS, _USER]), measure(msgs) + 1)
+    assert len(budgets) > 0
+
+    for budget in budgets:
+        result = window_messages(msgs, None, budget, measure=measure)
+
+        assert _kept_turns(msgs, result) == _turns_that_fit(msgs, budget, measure), budget
+        assert result.messages[1]["role"] != "tool"
