@@ -23,7 +23,9 @@ def _backend(ocr_fn=None, model="vendor/glm-ocr"):
         calls.append((image_bytes, model, prompt, timeout, cancel))
         return "# extracted"
 
-    be = VisionOcrBackend(ocr_fn=ocr_fn or default_fn, model_ref_fn=lambda: model)
+    be = VisionOcrBackend(
+        ocr_fn=ocr_fn or default_fn, model_ref_fn=lambda: model, slot_limit_fn=lambda: 1
+    )
     return be, calls
 
 
