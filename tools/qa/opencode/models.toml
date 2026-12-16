@@ -1,7 +1,6 @@
 # QA matrix model list. Local-only; not pulled in by CI.
-# Reordered largest-first by tools/qa/reorder-largest-first.py for the
-# cloud GPU sweep. Cleanup-per-cell keeps disk usage flat at the peak
-# single-model size.
+# Ordered largest-first for the cloud GPU sweep. Cleanup-per-cell keeps
+# disk usage flat at the peak single-model size.
 #
 # tier picks the prompt from matrix.py's _TIER_PROMPTS:
 #   giant -> Tier 3 natural codegen (verify API against the indexed reference)

@@ -53,7 +53,7 @@ _MTIME_NS = 1_700_000_000_000_000_000
 
 def _write_from_another_process(key: str, value: Any, tick: int = 1) -> None:
     """Write config.toml the way the CLI does, with an mtime no earlier write had."""
-    persistent_settings.set_value(cfg.data_root, key, value)
+    persistent_settings.update_values(cfg.data_root, {key: value})
     stamp = _MTIME_NS + tick * 1_000_000_000
     os.utime(cfg.data_root / CONFIG_FILE_NAME, ns=(stamp, stamp))
 

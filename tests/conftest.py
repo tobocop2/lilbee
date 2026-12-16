@@ -610,14 +610,41 @@ def _fresh_session_host(request, monkeypatch):
     session_host.cache_clear()
 
 
+@pytest.fixture
+def gpu_footprint(tmp_path, monkeypatch):
+    """The GPU bytes the production launch check reads from an engine load report."""
+    from lilbee.providers.fleet import readback
+    from lilbee.providers.roles import WorkerRole
+
+    def footprint(text: str) -> int:
+        seen: list[int] = []
+
+        def record(role, model, estimated_bytes, actual_bytes, *, tolerance):
+            seen.append(actual_bytes)
+
+        readback.engine_log_path(tmp_path, "footprint").write_text(text, encoding="utf-8")
+        with monkeypatch.context() as scoped:
+            scoped.setattr(readback, "report_divergence", record)
+            readback.check_launch(tmp_path, "footprint", WorkerRole.CHAT, "model", 1)
+        return seen[-1]
+
+    return footprint
+
+
+def reset_ingest_pool_size() -> None:
+    """Forget the fleet-sized pool count and the warned override values."""
+    from lilbee.data import offload
+
+    offload._fleet_sized_workers.cache_clear()
+    offload._warn_ignored_override.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def _fresh_ingest_pool_size():
     """Size the ingest pool afresh per test; a cached count would fix it for later tests."""
-    from lilbee.data.offload import reset_max_workers
-
-    reset_max_workers()
+    reset_ingest_pool_size()
     yield
-    reset_max_workers()
+    reset_ingest_pool_size()
 
 
 @pytest.fixture(autouse=True)
@@ -1021,11 +1048,11 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
 
 
 @pytest.fixture(autouse=True)
-def _forget_shown_load_warnings():
+def _forget_shown_load_warnings(monkeypatch):
     """Start each test with no load warning marked as already logged by this process."""
-    from lilbee.core.config.load_warnings import forget_shown
-
-    forget_shown()
+    # The package attribute of the same name is the tuple of load warnings, not the module.
+    load_warnings = importlib.import_module("lilbee.core.config.load_warnings")
+    monkeypatch.setattr(load_warnings, "_shown", set())
 
 
 @pytest.fixture(scope="session")
@@ -1905,8 +1932,8 @@ PICKS_RERANK: tuple[CatalogModel, ...] = tuple(m for m in SAMPLE_PICKS if m.task
 
 
 @pytest.fixture(autouse=True)
-def _seed_model_picks(request):
-    """Seed deterministic picks so no unit test fetches HuggingFace trending.
+def _seed_model_picks(request, monkeypatch):
+    """Resolve deterministic picks so no unit test fetches HuggingFace trending.
 
     Opt out with ``@pytest.mark.live_picks`` when a test drives the real
     resolution path itself.
@@ -1916,7 +1943,8 @@ def _seed_model_picks(request):
     if request.node.get_closest_marker("live_picks"):
         yield
         return
-    picks_mod.seed_picks(SAMPLE_PICKS)
+    monkeypatch.setattr(picks_mod, "_resolve_picks", lambda **_: SAMPLE_PICKS)
+    picks_mod.reset_picks()
     yield
     picks_mod.reset_picks()
 

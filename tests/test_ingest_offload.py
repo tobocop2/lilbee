@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import reset_ingest_pool_size
 from lilbee.core.config import cfg
 from lilbee.data import offload
 from lilbee.providers.base import ProviderError
@@ -276,7 +277,7 @@ async def test_a_run_reports_a_fleet_sized_pool_above_the_cpu_default(
     """The ceiling inside a run is the fleet-sized pool, not the CPU default."""
     monkeypatch.setattr(offload.os, "cpu_count", lambda: 8)
     monkeypatch.setattr(cfg, "ingest_max_inflight", 64)
-    offload.reset_max_workers()
+    reset_ingest_pool_size()
 
     @offload.owns_ingest_pool
     async def run() -> tuple[int, int]:
@@ -287,7 +288,7 @@ async def test_a_run_reports_a_fleet_sized_pool_above_the_cpu_default(
     try:
         ceiling, pool_size = await run()
     finally:
-        offload.reset_max_workers()
+        reset_ingest_pool_size()
     assert pool_size == 64
     assert ceiling == 64
 

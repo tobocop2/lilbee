@@ -1,0 +1,2 @@
+name, driver_version, compute_cap
+NVIDIA RTX PRO 6000 Blackwell Server Edition, 570.211.01, 12.0

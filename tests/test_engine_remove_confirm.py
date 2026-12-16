@@ -149,7 +149,7 @@ def standalone_library(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(canary_probe, "engine_build_id", lambda: f"pack:{binary}@1")
     # The CLI start-up points the paths at the data root and reads the saved settings again,
     # so the embedder is saved and the library sits where the root derives it.
-    settings.set_value(cfg.data_root, "embedding_model", EMBED_MODEL)
+    settings.update_values(cfg.data_root, {"embedding_model": EMBED_MODEL})
     monkeypatch.setattr(cfg, "embedding_model", EMBED_MODEL)
     monkeypatch.setattr(cfg, "lancedb_dir", cfg.data_root / "data" / "lancedb")
     monkeypatch.setattr(engine_service, "peek_services", lambda: None)

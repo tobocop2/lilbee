@@ -270,7 +270,7 @@ def _raw_rows(store: Store) -> dict[str, list[str]]:
 def _register_as(roots: dict[str, Path]) -> None:
     """Write *roots* as the registry, label to path, as a hand edit leaves it."""
     stored = {label: str(path.resolve()) for label, path in roots.items()}
-    settings.set_value(cfg.data_root, "linked_roots", stored)
+    settings.update_values(cfg.data_root, {"linked_roots": stored})
     cfg.linked_roots = dict(stored)
 
 
@@ -717,7 +717,7 @@ class TestAMovedFolderWithARemovedFile:
         """A move a sync finds carries no removal, so the file at the new place is new."""
         after = await _moved_folder_with_a_removed_file(tmp_path)
 
-        settings.set_value(cfg.data_root, "linked_roots", {"work": str(after.resolve())})
+        settings.update_values(cfg.data_root, {"linked_roots": {"work": str(after.resolve())}})
         synced = await sync(quiet=True)
 
         assert _keys(library) == ["work/gone.md", "work/plan.md"]
@@ -757,7 +757,7 @@ class TestARootPointedAroundAnUnmovedRemovedFile:
         remove_documents_durably([old_name])
         roots = {label: str((src / at).resolve()) for label, at in after.items()}
 
-        settings.set_value(cfg.data_root, "linked_roots", roots)
+        settings.update_values(cfg.data_root, {"linked_roots": roots})
         synced = await sync(quiet=True)
 
         assert name not in _keys(library)
@@ -905,11 +905,8 @@ class TestWhatIsNotAbsorbed:
     async def test_a_parent_inside_another_source_is_refused_as_before(self, library, notes):
         vault = notes.parent
         await _add(notes / "work")
-        settings.set_value(
-            cfg.data_root,
-            "linked_roots",
-            {"work": str((notes / "work").resolve()), "src": str(vault.resolve())},
-        )
+        roots = {"work": str((notes / "work").resolve()), "src": str(vault.resolve())}
+        settings.update_values(cfg.data_root, {"linked_roots": roots})
         before = _keys(library)
 
         result = register_sources([notes])

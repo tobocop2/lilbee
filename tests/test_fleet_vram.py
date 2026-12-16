@@ -255,7 +255,6 @@ class TestEstimateInstanceFootprint:
         assert argv[argv.index("--tensor-split") + 1] == "1,1,1"
         assert argv[argv.index("--split-mode") + 1] == "layer"
         assert est.per_device_vram == (100, 110, 120)
-        assert est.peak_footprint(unified=False) == 120
         assert est.vram_bytes == 100 + 110 + 120
 
     def test_disabled_flash_passes_no_flash_flag(

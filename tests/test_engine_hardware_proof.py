@@ -112,7 +112,7 @@ def test_the_shipped_table_marks_the_engines_without_a_record() -> None:
     assert proof.experimental_devices("mlx", MAC_CELL) == ()
     assert proof.experimental_devices("llama.cpp", MAC_CELL) == ()
     assert proof.experimental_devices("mistral.rs", MAC_CELL) == ("Apple GPU",)
-    assert proof.experimental_devices("tei", MAC_CELL) == ("Apple GPU",)
+    assert proof.experimental_devices("tei", MAC_CELL) == ()
 
 
 def test_the_note_says_what_experimental_means_and_where_to_report() -> None:

@@ -572,7 +572,7 @@ class TestANewKeyRepairsAStoredBadKey:
     ):
         _fresh_store(tmp_path / surface, (), monkeypatch)
         row = {**OMLX_STORED, "api_key": bad_key}
-        settings.set_value(cfg.data_root, "server_presets", json.dumps([row]))
+        settings.update_values(cfg.data_root, {"server_presets": json.dumps([row])})
         case = Case("repair", "edit", (), {"name": "omlx", "key": NEW_KEY}, ok=True, stored=[])
         outcome = _run(surface, client, case)
         assert outcome.ok, outcome.error

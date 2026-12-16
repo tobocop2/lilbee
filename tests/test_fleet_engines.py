@@ -240,9 +240,6 @@ def test_llama_memory_estimate_charges_what_the_parser_estimate_charged(
         assert estimate.host_bytes == parsed.ram_bytes
         for unified in (False, True):
             assert estimate.footprint(unified=unified) == parsed.footprint(unified=unified)
-            assert estimate.peak_footprint(unified=unified) == parsed.peak_footprint(
-                unified=unified
-            )
             compared += 1
     assert compared == 2 * _SWEEP_INPUTS
 

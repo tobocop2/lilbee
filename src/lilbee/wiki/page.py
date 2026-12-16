@@ -129,6 +129,28 @@ def _prompt_tokens(text: str) -> int:
     return measure_text(text).tokens(PROSE_CHARS_PER_TOKEN)
 
 
+def chunk_budget_tokens(config: Config, prompt: str | None = None) -> int:
+    """Tokens of chunk text one prompt can carry within the context window."""
+    context_window = config.num_ctx or DEFAULT_NUM_CTX
+    overhead = prompt_overhead_tokens(config, prompt)
+    available = context_window - config.wiki_summary_max_tokens - overhead
+    return available if available > 0 else int(context_window * _MIN_CONTEXT_BUDGET_FRACTION)
+
+
+def chunk_prompt_weight(chunk: SearchChunk, position: int) -> TextWeight:
+    """The weight one chunk adds to the prompt at *position*, separator included."""
+    return measure_text(_format_chunk(chunk, position) + _CHUNK_SEPARATOR)
+
+
+def chunks_fit_budget(chunks: list[SearchChunk], budget_tokens: int) -> bool:
+    """Whether :func:`truncate_chunks_to_budget` would keep every chunk for *budget_tokens*."""
+    total = sum(
+        (chunk_prompt_weight(chunk, position) for position, chunk in enumerate(chunks)),
+        TextWeight(),
+    )
+    return len(chunks) <= 1 or total.tokens(PROSE_CHARS_PER_TOKEN) <= budget_tokens
+
+
 def truncate_chunks_to_budget(
     chunks: list[SearchChunk],
     config: Config,
@@ -144,16 +166,12 @@ def truncate_chunks_to_budget(
     included.
     """
     context_window = config.num_ctx or DEFAULT_NUM_CTX
-    overhead = prompt_overhead_tokens(config, prompt)
-    available = context_window - config.wiki_summary_max_tokens - overhead
-    budget_tokens = (
-        available if available > 0 else int(context_window * _MIN_CONTEXT_BUDGET_FRACTION)
-    )
+    budget_tokens = chunk_budget_tokens(config, prompt)
 
     spent = TextWeight()
     kept: list[SearchChunk] = []
     for index, chunk in enumerate(chunks):
-        weight = measure_text(_format_chunk(chunk, index) + _CHUNK_SEPARATOR)
+        weight = chunk_prompt_weight(chunk, index)
         if (spent + weight).tokens(PROSE_CHARS_PER_TOKEN) > budget_tokens and kept:
             break
         kept.append(chunk)

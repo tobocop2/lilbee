@@ -108,7 +108,7 @@ class TestPresetTrigger:
             "url": "http://user:hunter2@10.0.0.7:9000/v1?token=querysecret#frag",
             "roles": ["embed"],
         }
-        settings.set_value(cfg.data_root, "server_presets", json.dumps([entry]))
+        settings.update_values(cfg.data_root, {"server_presets": json.dumps([entry])})
 
         trigger = _trigger(registry)
 

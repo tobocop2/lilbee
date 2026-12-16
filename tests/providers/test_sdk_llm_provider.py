@@ -55,7 +55,6 @@ class FakeBackend:
     show_not_supported: bool = False
     list_chat_models_not_supported: bool = False
     list_chat_models_result: list[str] = field(default_factory=list)
-    provider_name: str = "fake"
     supports_tools_result: bool = False
     complete_calls: list[CompletionRequest] = field(default_factory=list)
     embed_calls: list[EmbeddingRequest] = field(default_factory=list)

@@ -7,8 +7,8 @@ from lilbee.data.store import ChunkType, SearchChunk, SourceType
 from lilbee.retrieval.query import neighbors
 from lilbee.retrieval.query.neighbors import (
     NeighborCache,
+    _merge_span,
     expand_neighbors,
-    merge_adjacent_texts,
 )
 
 
@@ -52,6 +52,10 @@ def _store_with(rows: list[SearchChunk]) -> MagicMock:
         if r.source == source and r.source_type == source_type and r.chunk_index in set(indices)
     ]
     return store
+
+
+def merge_adjacent_texts(texts: list[str]) -> str:
+    return _merge_span(list(range(len(texts))), dict(enumerate(texts)), {})
 
 
 class TestMergeAdjacentTexts:

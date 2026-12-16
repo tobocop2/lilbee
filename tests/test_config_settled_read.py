@@ -47,7 +47,7 @@ def _stamp_file(tick: int) -> None:
 
 def _write(key: str, value: Any, tick: int) -> None:
     """An atomic write, as lilbee and `lilbee set` make it: a new inode."""
-    persistent_settings.set_value(cfg.data_root, key, value)
+    persistent_settings.update_values(cfg.data_root, {key: value})
     _stamp_file(tick)
 
 

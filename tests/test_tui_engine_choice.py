@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -11,7 +12,9 @@ from unittest import mock
 
 import pytest
 from rich.console import Console
+from textual import events
 from textual.app import ComposeResult
+from textual.css.query import NoMatches
 from textual.widget import Widget
 from textual.widgets import KeyPanel, OptionList, Static
 from textual.widgets._key_panel import BindingsTable
@@ -166,7 +169,9 @@ async def test_the_bar_shows_a_choice_another_process_saved_when_the_terminal_re
         await pilot.pause()
         chips = "#model-bar-engine-chips"
         assert _text(app, chips) == "engine: chat ■ llama.cpp  embed ■ llama.cpp"
-        settings.set_value(cfg.data_root, "engine_choices", json.dumps({GGUF_REF: "openvino"}))
+        settings.update_values(
+            cfg.data_root, {"engine_choices": json.dumps({GGUF_REF: "openvino"})}
+        )
         app.on_app_focus()
         await pilot.pause()
         assert _text(app, "#model-bar-engine-chips") == "engine: chat ■ openvino  embed ■ llama.cpp"
@@ -1201,7 +1206,7 @@ async def test_the_picker_marks_no_engine_as_current_when_none_can_load_the_mode
                 "No installed engine loads the gguf format."
             )
             await pilot.press("e")
-            assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+            assert await wait_until(pilot, lambda: _picker_is_open(app))
         picked = app.screen.query_one(OptionList)
         labels = [str(picked.get_option_at_index(i).prompt) for i in range(picked.option_count)]
         assert not any("(now)" in label for label in labels)
@@ -1456,6 +1461,40 @@ async def test_a_press_on_the_engine_cell_opens_the_picker_of_its_role() -> None
     async with app.run_test(size=(120, 40)) as pilot:
         await _fleet_ready(app, pilot)
         app.query_one("#eng-embed", FleetPill).press()
+        assert await wait_until(pilot, lambda: _picker_is_open(app))
+        assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
+        assert sum(isinstance(screen, EnginePickerModal) for screen in app.screen_stack) == 1
+
+
+@pytest.mark.usefixtures("_default_fleet_view")
+async def test_the_picker_wait_holds_until_a_pressed_picker_mounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pressed pill puts the picker on the stack before its rows compose.
+
+    The picker waits must refuse that gap, or a row query raises NoMatches.
+    """
+    from lilbee.cli.tui.widgets.fleet_body import FleetPill
+
+    release = asyncio.Event()
+    composed = EnginePickerModal._on_compose
+
+    async def _held_compose(self, event: events.Compose) -> None:
+        await release.wait()
+        await composed(self, event)
+
+    monkeypatch.setattr(EnginePickerModal, "_on_compose", _held_compose)
+    app = _FleetApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _fleet_ready(app, pilot)
+        app.query_one("#eng-embed", FleetPill).press()
+        try:
+            assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+            with pytest.raises(NoMatches):
+                app.screen.query_one("#engine-picker-title")
+            assert not _picker_is_open(app)
+        finally:
+            release.set()
         assert await wait_until(pilot, lambda: _picker_is_open(app))
         assert _text(app.screen, "#engine-picker-title") == "Engine for the embed model"
         assert sum(isinstance(screen, EnginePickerModal) for screen in app.screen_stack) == 1

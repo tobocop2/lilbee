@@ -52,16 +52,16 @@ def _assert_comments_and_order(text: str) -> None:
     assert text.index("zeta") < text.index("alpha") < text.index("mid")
 
 
-def test_set_value_changes_one_value_and_keeps_every_comment(root: Path) -> None:
-    settings.set_value(root, "alpha", "y")
+def test_update_values_changes_one_value_and_keeps_every_comment(root: Path) -> None:
+    settings.update_values(root, {"alpha": "y"})
     text = _text(root)
     _assert_comments_and_order(text)
     assert tomllib.loads(text)["alpha"] == "y"
     assert tomllib.loads(text)["zeta"] == 1
 
 
-def test_set_value_of_a_new_key_appends_it_and_keeps_every_comment(root: Path) -> None:
-    settings.set_value(root, "fresh", 7)
+def test_update_values_of_a_new_key_appends_it_and_keeps_every_comment(root: Path) -> None:
+    settings.update_values(root, {"fresh": 7})
     text = _text(root)
     _assert_comments_and_order(text)
     parsed = tomllib.loads(text)
@@ -97,7 +97,7 @@ def test_write_profile_table_keeps_every_comment_outside_the_table(root: Path) -
 
 def test_a_write_of_the_value_a_key_has_leaves_the_file_bytes(root: Path) -> None:
     before = (root / "config.toml").read_bytes()
-    settings.set_value(root, "alpha", "x")
+    settings.update_values(root, {"alpha": "x"})
     settings.update_values(root, {"zeta": 1, "mid": True})
     assert (root / "config.toml").read_bytes() == before
 
@@ -152,7 +152,7 @@ def test_a_file_nested_too_deep_is_replaced_by_the_new_values(tmp_path: Path) ->
 
 @posix_only
 def test_the_written_file_is_owner_only(root: Path) -> None:
-    settings.set_value(root, "alpha", "y")
+    settings.update_values(root, {"alpha": "y"})
     assert stat.S_IMODE((root / "config.toml").stat().st_mode) == 0o600
 
 
@@ -219,7 +219,7 @@ class TestTheFileKeepsItsLineEnds:
     def test_a_write_of_the_value_a_key_has_leaves_crlf_bytes(self, tmp_path: Path) -> None:
         before = CORPUS.replace("\n", "\r\n").encode()
         (tmp_path / "config.toml").write_bytes(before)
-        settings.set_value(tmp_path, "alpha", "x")
+        settings.update_values(tmp_path, {"alpha": "x"})
         assert (tmp_path / "config.toml").read_bytes() == before
 
     def test_a_changed_and_a_new_key_use_crlf(self, tmp_path: Path) -> None:
@@ -233,9 +233,9 @@ class TestTheFileKeepsItsLineEnds:
 
     def test_a_file_with_mixed_line_ends_gets_lf(self, tmp_path: Path) -> None:
         (tmp_path / "config.toml").write_bytes(b"a = 1\r\nb = 2\n")
-        settings.set_value(tmp_path, "c", 3)
+        settings.update_values(tmp_path, {"c": 3})
         assert (tmp_path / "config.toml").read_bytes() == b"a = 1\nb = 2\nc = 3\n"
 
     def test_a_new_file_gets_lf(self, tmp_path: Path) -> None:
-        settings.set_value(tmp_path, "c", 3)
+        settings.update_values(tmp_path, {"c": 3})
         assert (tmp_path / "config.toml").read_bytes() == b"c = 3\n"

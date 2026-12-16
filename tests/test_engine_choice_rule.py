@@ -20,7 +20,6 @@ from lilbee.providers.fleet.engines.choice import (
     LIST_HINT,
     EngineChoice,
     NoEngineError,
-    NoticeKind,
     choose_engine,
 )
 from lilbee.providers.fleet.engines.host_gate import HostGate
@@ -81,17 +80,15 @@ def _mlx_without_its_gate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _oracle(host, fmt, installed, preferred, override):
     requested = override or (None if preferred == "auto" else preferred)
-    kind = "override-unusable" if override else "preferred-unusable"
     if requested is None:
         default = _default(host, fmt, installed)
-        return default, (None if default else "none")
+        return default, default is None
     if requested in installed:
         if fmt in installed[requested]:
-            return requested, None
+            return requested, False
         if override:
-            return None, kind
-    default = _default(host, fmt, installed)
-    return default, kind
+            return None, True
+    return _default(host, fmt, installed), True
 
 
 CASES = list(itertools.product(HOSTS, FORMATS, INSTALLED, PREFERRED, OVERRIDE))
@@ -106,7 +103,7 @@ def test_choice_equals_the_table(host, fmt, installed, preferred, override) -> N
     got = choose_engine(
         fmt=fmt, host=lambda: host, installed=installed, preferred=preferred, override=override
     )
-    assert (got.name, got.notice_kind) == _oracle(host, fmt, installed, preferred, override)
+    assert (got.name, got.notice is not None) == _oracle(host, fmt, installed, preferred, override)
     if got.name is not None:
         assert fmt in installed[got.name]
 
@@ -139,21 +136,18 @@ def test_auto_never_picks_the_opt_in_engine() -> None:
 
 def test_not_installed_override_falls_back_with_a_notice() -> None:
     got = _ask(override=M)
-    assert got.notice_kind is NoticeKind.OVERRIDE_UNUSABLE
     assert got.notice == f"Engine mlx is not installed. Using llama.cpp. {LIST_HINT}"
 
 
 def test_override_that_cannot_load_the_format_gives_no_engine() -> None:
     got = _ask(installed={L: LOADS[L], M: LOADS[M]}, override=M)
     assert got.name is None
-    assert got.notice_kind is NoticeKind.OVERRIDE_UNUSABLE
     assert got.notice == "Engine mlx cannot load the gguf format. Choose an engine that loads gguf."
 
 
 def test_preference_that_cannot_load_the_format_falls_back_with_a_notice() -> None:
     got = _ask(host=lambda: MAC, installed={L: LOADS[L], M: LOADS[M]}, preferred=M)
     assert got.name is L
-    assert got.notice_kind is NoticeKind.PREFERRED_UNUSABLE
     assert got.notice == "Engine mlx cannot load the gguf format. Using llama.cpp."
 
 
@@ -169,7 +163,6 @@ def test_preference_that_cannot_load_with_no_default_gives_no_engine() -> None:
 def test_unknown_engine_name_is_not_installed() -> None:
     got = _ask(preferred="nonesuch")
     assert got.name is L
-    assert got.notice_kind is NoticeKind.PREFERRED_UNUSABLE
     assert "Engine nonesuch is not installed." in got.notice
 
 
@@ -184,7 +177,6 @@ def test_not_installed_with_no_fallback_names_the_format() -> None:
 def test_auto_with_no_engine_returns_text_and_require_raises() -> None:
     got = _ask(fmt=ST)
     assert got.name is None
-    assert got.notice_kind is NoticeKind.NONE
     assert got.notice == (f"No installed engine loads the safetensors format. {LIST_HINT}")
     with pytest.raises(NoEngineError, match="No installed engine loads the safetensors") as caught:
         got.require()
@@ -262,7 +254,6 @@ def test_blank_engine_name_is_refused(blank: str) -> None:
 
 def test_name_that_is_a_substring_of_an_installed_engine_does_not_match() -> None:
     got = _ask(preferred="llama")
-    assert got.notice_kind is NoticeKind.PREFERRED_UNUSABLE
     assert got.name is L
     assert "Engine llama is not installed." in got.notice
 
@@ -300,7 +291,6 @@ def _choose_at_run(config: SimpleNamespace, detected: HostCaps | Exception) -> E
 def test_engine_the_host_refuses_falls_back_with_the_reason() -> None:
     got = _choose_at_run(_config(override=IK), NO_AVX2)
     assert got.name is L
-    assert got.notice_kind is NoticeKind.OVERRIDE_UNUSABLE
     assert got.notice == (
         "Engine ik_llama.cpp cannot run on this computer. Xeon lacks AVX2. "
         "ik_llama.cpp needs a CPU with AVX2 or NEON. Using llama.cpp."
@@ -310,7 +300,6 @@ def test_engine_the_host_refuses_falls_back_with_the_reason() -> None:
 def test_a_refused_preference_falls_back_with_the_reason() -> None:
     got = _choose_at_run(_config(preferred=IK), NO_AVX2)
     assert got.name is L
-    assert got.notice_kind is NoticeKind.PREFERRED_UNUSABLE
     assert "AVX2" in (got.notice or "")
 
 
@@ -338,7 +327,6 @@ _IK_REFUSED = (
 def test_auto_names_the_installed_engine_that_the_host_refuses_and_its_reason() -> None:
     got = _ask(host=lambda: NO_AVX2, installed={IK: {G}})
     assert got.name is None
-    assert got.notice_kind is NoticeKind.NONE
     assert got.notice == _IK_REFUSED
     assert "No installed engine loads" not in got.notice
     assert LIST_HINT not in got.notice

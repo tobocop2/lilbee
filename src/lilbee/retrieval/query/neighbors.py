@@ -85,16 +85,6 @@ def _merge_span(
     return merged
 
 
-def merge_adjacent_texts(texts: list[str]) -> str:
-    """Concatenate adjacent chunk texts, deduplicating their shared overlap.
-
-    Adjacent texts with no real overlap (a chunk_overlap=0 build, or only a
-    coincidental short match) join with a newline seam rather than gluing two
-    words together or deleting text.
-    """
-    return _merge_span(list(range(len(texts))), dict(enumerate(texts)), {})
-
-
 class NeighborCache:
     """The neighbor rows and seam scans of one request, shared by its assemblies.
 

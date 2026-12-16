@@ -12,6 +12,5 @@ LM_STUDIO = LocalServerSpec(
     default_base_url="http://localhost:1234/v1",
     url_patterns=("localhost:1234", "127.0.0.1:1234"),
     appends_latest_tag=False,
-    supports_pull=False,
     supports_show=False,
 )

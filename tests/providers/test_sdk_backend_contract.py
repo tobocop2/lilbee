@@ -62,31 +62,6 @@ def _embedding_request(
     return EmbeddingRequest(**fields)
 
 
-class TestProviderName:
-    def test_provider_name_is_stable(self, backend: LlmSdkBackend) -> None:
-        assert backend.provider_name == "remote"
-
-
-class TestActiveBackendName:
-    def test_ollama_url_returns_ollama(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("http://localhost:11434") == "Ollama"
-
-    def test_openai_url_returns_openai(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("https://api.openai.com/v1") == "OpenAI"
-
-    def test_anthropic_url_returns_anthropic(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("https://api.anthropic.com") == "Anthropic"
-
-    def test_gemini_url_returns_gemini(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("https://generativelanguage.googleapis.com") == "Gemini"
-
-    def test_unknown_url_falls_back_to_remote(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("http://192.168.1.50:9000") == "Remote"
-
-    def test_case_insensitive(self, backend: LlmSdkBackend) -> None:
-        assert backend.active_backend_name("http://LOCALHOST:11434") == "Ollama"
-
-
 class TestAvailable:
     def test_reads_the_installed_distribution(self, backend: LlmSdkBackend) -> None:
         assert backend.available() is True

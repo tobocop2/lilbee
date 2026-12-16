@@ -97,6 +97,7 @@ from tests._profiles_e2e import (
     sse_events,
     until,
 )
+from tests._settings_test_app import populate_every_pane
 from tests._toasts import posted_toasts
 
 
@@ -1002,7 +1003,7 @@ async def _all_panes(app: LilbeeApp, pilot: Pilot, keys: tuple[str, ...]) -> Set
 
     def _editors_mounted() -> bool:
         # A pane body that is not mounted yet is skipped, so ask again on every poll.
-        screen.populate_all_panes()
+        populate_every_pane(screen)
         return all(screen.query(f"#ed-{k}") for k in keys)
 
     assert await until(pilot, _editors_mounted)

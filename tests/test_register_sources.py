@@ -366,7 +366,7 @@ class TestOnePathInAnotherLetterCase:
         one_entry = _one_entry(notes / "work", typed)
         if not one_entry:
             _write(typed / "plan.md")
-        settings.set_value(cfg.data_root, "linked_roots", {"work": str(typed)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"work": str(typed)}})
 
         result = register_sources([notes, notes / "work"])
 
@@ -384,7 +384,7 @@ class TestOnePathInAnotherLetterCase:
         one_entry = _one_entry(notes, typed)
         if not one_entry:
             _write(typed / "loose.md")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(typed)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(typed)}})
 
         inside = register_sources([notes / "work"])
         same = register_sources([notes])
@@ -408,7 +408,7 @@ class TestOnePathInAnotherLetterCase:
         if not one_entry:
             _write(typed / "loose.md")
         stored, named = (typed, notes) if stored_as_typed else (notes, typed)
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(stored)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(stored)}})
         cfg.linked_roots = {"notes": str(stored)}
         hold_removed({"notes/loose.md": "0" * 64})
 
@@ -507,7 +507,7 @@ class TestTwoSourcesOfOneFolder:
         elif not _one_entry(notes, other):
             _write(other / "loose.md")
         pair = {"notes": str(notes), other.name: str(other)}
-        settings.set_value(cfg.data_root, "linked_roots", pair)
+        settings.update_values(cfg.data_root, {"linked_roots": pair})
         cfg.linked_roots = dict(pair)
         hold_removed({"notes/loose.md": "0" * 64, f"{other.name}/loose.md": "1" * 64})
 
