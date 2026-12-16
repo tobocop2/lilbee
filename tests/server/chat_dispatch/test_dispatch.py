@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
+import logging
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from itertools import pairwise
@@ -1160,6 +1162,49 @@ class _BlockingStream:
         self.closed.set()
 
 
+_CALLER = contextvars.ContextVar("caller", default="unset")
+
+
+class _ContextStream:
+    """A provider stream that records the context variable it sees in each read and in close."""
+
+    def __init__(self) -> None:
+        self.seen: dict[str, list[str]] = {"next": [], "close": []}
+        self._sent = False
+
+    def __iter__(self) -> _ContextStream:
+        return self
+
+    def __next__(self) -> str:
+        self.seen["next"].append(_CALLER.get())
+        if self._sent:
+            raise StopIteration
+        self._sent = True
+        return "hi"
+
+    def close(self) -> None:
+        self.seen["close"].append(_CALLER.get())
+
+
+class _FailingCloseStream(_BlockingStream):
+    """A blocking stream whose close raises after recording itself."""
+
+    def _close(self) -> None:
+        super()._close()
+        raise RuntimeError("close boom")
+
+
+class _CloseFailureLog(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.seen = threading.Event()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+        self.seen.set()
+
+
 class TestDispatchChatStreamSyncProvider:
     """``dispatch_chat_stream`` must work for providers whose stream is sync-only."""
 
@@ -1209,6 +1254,53 @@ class TestDispatchChatStreamSyncProvider:
         assert await asyncio.to_thread(stream.closed.wait, _CLOSE_WAIT_S)
         assert stream.events == ["read-start", "read-end", "close"]
         assert stream.close_thread == stream.read_thread
+
+    async def test_frame_reads_and_the_close_run_in_the_callers_context(
+        self, services_with_model
+    ) -> None:
+        stream = _ContextStream()
+        services_with_model.provider.chat.return_value = stream
+
+        async def consume() -> None:
+            _CALLER.set("request-1")
+            async for _event in dispatch_chat_stream(_req()):
+                pass
+
+        await asyncio.create_task(consume())
+
+        assert stream.seen == {"next": ["request-1", "request-1"], "close": ["request-1"]}
+
+    async def test_a_close_that_raises_after_a_cancel_is_logged_as_a_warning(
+        self, services_with_model
+    ) -> None:
+        close_requested = asyncio.Event()
+        stream = _FailingCloseStream(close_requested)
+        services_with_model.provider.chat.return_value = stream
+        handler = _CloseFailureLog()
+        dispatch_log = logging.getLogger("lilbee.server.chat_dispatch.dispatch")
+        dispatch_log.addHandler(handler)
+
+        async def consume() -> None:
+            async for _event in dispatch_chat_stream(_req()):
+                pass
+
+        try:
+            consumer = asyncio.create_task(consume())
+            await asyncio.to_thread(stream.read_entered.wait)
+            consumer.cancel()
+            await close_requested.wait()
+            consumer.cancel()  # the second cancel, as an anyio scope re-cancels each wait
+            stream.release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+            assert await asyncio.to_thread(handler.seen.wait, _CLOSE_WAIT_S)
+        finally:
+            dispatch_log.removeHandler(handler)
+
+        assert [r.levelno for r in handler.records] == [logging.WARNING]
+        assert "close failed after a cancel" in handler.records[0].getMessage()
+        assert handler.records[0].exc_info is not None
+        assert str(handler.records[0].exc_info[1]) == "close boom"
 
     async def _drain(self, gen):
         return [event async for event in gen]

@@ -9,7 +9,7 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from enum import StrEnum
 from typing import Any, Literal, TypeVar
 
@@ -256,7 +256,18 @@ async def dispatch_chat_stream(
         # The shield keeps a cancel of this wait from dropping the queued close.
         closing = reader.submit(contextvars.copy_context().run, stream.close)
         reader.shutdown(wait=False)
-        await asyncio.shield(asyncio.wrap_future(closing))
+        try:
+            await asyncio.shield(asyncio.wrap_future(closing))
+        except asyncio.CancelledError:
+            closing.add_done_callback(_warn_if_close_failed)
+            raise
+
+
+def _warn_if_close_failed(closing: Future[None]) -> None:
+    """Log a close that raised after its waiter was cancelled; nobody else sees the error."""
+    error = closing.exception()
+    if error is not None:
+        log.warning("chat stream close failed after a cancel", exc_info=error)
 
 
 async def _on_reader(reader: ThreadPoolExecutor, call: Callable[[], _T]) -> _T:
