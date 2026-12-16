@@ -355,6 +355,34 @@ class TestClearWikiMentions:
 
         assert events == ["lock", "token", "unlock"]
 
+    def test_the_clear_deletes_the_mention_rows_under_the_same_lock_after_its_token(
+        self, seeded, monkeypatch
+    ):
+        events = _record_lock_events(monkeypatch)
+        real_clear = Store._clear_unlocked
+
+        def clear(self, name, predicate):
+            events.append(f"delete {name}")
+            return real_clear(self, name, predicate)
+
+        monkeypatch.setattr(Store, "_clear_unlocked", clear)
+
+        assert seeded.clear_wiki_mentions() is True
+
+        assert events == ["lock", "token", f"delete {WIKI_MENTIONS_TABLE}", "unlock"]
+        assert _slugs(seeded) == set()
+
+    def test_the_swap_checks_the_token_then_overwrites_under_one_lock(self, seeded, monkeypatch):
+        since = seeded.wiki_mention_snapshot()
+        events = _record_lock_events(monkeypatch)
+        real = seeded.get_db()
+        monkeypatch.setattr(seeded, "get_db", lambda: _Db(real, events))
+
+        seeded.replace_all_wiki_mentions([_mention("fresh", "doc0.md", 1, [0])], since)
+
+        assert events == ["lock", "check", "overwrite", "unlock"]
+        assert _slugs(seeded) == {"fresh"}
+
     def test_the_wipe_deletes_everything_under_one_lock_after_its_token(self, seeded, monkeypatch):
         events = _record_lock_events(monkeypatch)
         real_clear = Store._clear_unlocked

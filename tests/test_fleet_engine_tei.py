@@ -517,6 +517,29 @@ def test_the_planner_charges_a_cpu_role_on_a_turing_host_as_a_cpu_launch(
     assert launch.est_vram_bytes == expected
 
 
+@pytest.mark.parametrize(
+    ("gpu_layers", "cuda_charge"),
+    [(None, True), (0, False)],
+    ids=["layers-on-the-card", "no-layer-on-a-card"],
+)
+def test_the_placement_input_charges_a_cpu_target_encoder_on_a_turing_host_by_vocabulary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gpu_layers: int | None, cuda_charge: bool
+) -> None:
+    from lilbee.providers.fleet import planning
+
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: _caps(gpu=T4))
+    monkeypatch.setattr(
+        type(TEI), "binary", lambda _self: Path("/engines/bin/text-embeddings-router")
+    )
+    folder, size = _mixed_encoder_folder(tmp_path, {"F16": 3_000}, {})
+    monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _ref: folder)
+    placed = planning._estimate_role(
+        WorkerRole.EMBED, str(folder), engine=TEI, gpu_layers=gpu_layers
+    )
+    expected = size + 3_000 + ENCODER_RUNTIME_BYTES if cuda_charge else _vocabulary_charge(size)
+    assert placed.est_vram_bytes == expected
+
+
 def _small_card_roles(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, refuse_oversize: bool
 ) -> Placement:
