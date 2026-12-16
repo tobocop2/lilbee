@@ -16,7 +16,7 @@ from markdown_it.token import Token
 
 from lilbee.app.session_sources import message_sources
 from lilbee.core.security import write_private_text
-from lilbee.core.text import collapse_whitespace, make_slug
+from lilbee.core.text import collapse_whitespace, cut_slug, make_slug
 from lilbee.retrieval.query.formatting import (
     SourceRef,
     append_sources_block,
@@ -207,7 +207,7 @@ def _inside_spans(matches: Iterator[re.Match[str]], spans: list[dict[str, int]])
 
 def default_export_name(meta: SessionMeta) -> str:
     """``<title-slug>-<id prefix>.md``, or ``chat-<id prefix>.md`` when the title has no slug."""
-    slug = make_slug(meta.title)[:SLUG_MAX_LEN].strip("-") or _FALLBACK_STEM
+    slug = cut_slug(make_slug(meta.title), SLUG_MAX_LEN) or _FALLBACK_STEM
     return f"{slug}-{meta.id[:_ID_PREFIX_LEN]}{_EXPORT_SUFFIX}"
 
 

@@ -1,8 +1,8 @@
 """Tests for the entity-extractor package scaffolding.
 
-Covers the protocol, record shapes, factory dispatch, stub NotImplementedError
-behaviour, and the config + settings_map plumbing. The per-strategy logic
-(NER, concepts, LLM) is exercised in the strategy-specific test modules.
+Covers the protocol, record shapes, factory dispatch and fallback, and the config and
+settings_map plumbing. The per-strategy logic (NER, concepts, LLM) is exercised in the
+strategy-specific test modules.
 """
 
 from __future__ import annotations
@@ -23,9 +23,8 @@ from lilbee.wiki.entity_extractor import (
 from lilbee.wiki.entity_extractor.factory import effective_entity_mode
 from lilbee.wiki.entity_extractor.llm_tagged import LlmTaggedExtractor
 from lilbee.wiki.entity_extractor.ner_concepts import NerConceptsExtractor
-from lilbee.wiki.entity_extractor.ner_concepts_plus_llm_types import (
-    NerConceptsPlusLlmTypesExtractor,
-)
+
+CHAT_MODEL_REF = "test/Test-Model-GGUF/test-Q4_K_M.gguf"
 
 
 class TestExtractedEntityRecord:
@@ -57,51 +56,66 @@ class TestFactoryDispatch:
     @pytest.mark.no_mutation_copy
     def test_implemented_mode_returns_its_class(self) -> None:
         provider = MagicMock()
-        extractor = get_entity_extractor(WikiEntityMode.NER_ENTITIES, provider, cfg)
+        extractor = get_entity_extractor(WikiEntityMode.NER_ENTITIES, provider, cfg, MagicMock())
         assert isinstance(extractor, NerConceptsExtractor)
         # Implementations must satisfy the runtime-checkable protocol.
         assert isinstance(extractor, EntityExtractor)
 
 
-class TestUnimplementedModesFallBack:
-    """Unimplemented strategies fall back to NER_ENTITIES via the factory.
+class TestLlmTaggedMode:
+    """``llm_tagged`` runs on a chat model and falls back to NER_ENTITIES without one."""
 
-    The stub classes themselves still raise on direct use, so future
-    implementation work has a clear TODO site, but routing through
-    ``get_entity_extractor`` never hands a caller something that crashes
-    mid-build.
-    """
-
-    @pytest.mark.parametrize(
-        "mode",
-        [WikiEntityMode.NER_CONCEPTS_PLUS_LLM_TYPES, WikiEntityMode.LLM_TAGGED],
-    )
-    def test_unimplemented_mode_returns_ner_entities(
-        self, mode: WikiEntityMode, caplog: pytest.LogCaptureFixture
+    @pytest.mark.no_mutation_copy
+    def test_a_chat_model_gets_the_llm_tagged_extractor_with_no_log_line(
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        provider = MagicMock()
-        with caplog.at_level("WARNING"):
-            extractor = get_entity_extractor(mode, provider, cfg)
-        assert isinstance(extractor, NerConceptsExtractor)
-        assert any("not yet implemented" in r.message for r in caplog.records)
-
-    @pytest.mark.parametrize("mode", list(WikiEntityMode))
-    def test_the_mode_that_runs_is_built_with_no_log_line(
-        self, mode: WikiEntityMode, caplog: pytest.LogCaptureFixture
-    ) -> None:
+        config = cfg.model_copy(update={"chat_model": CHAT_MODEL_REF})
         with caplog.at_level("DEBUG"):
-            extractor = get_entity_extractor(effective_entity_mode(mode), MagicMock(), cfg)
-        assert isinstance(extractor, NerConceptsExtractor)
+            extractor = get_entity_extractor(
+                WikiEntityMode.LLM_TAGGED, MagicMock(), config, MagicMock()
+            )
+        assert isinstance(extractor, LlmTaggedExtractor)
+        assert isinstance(extractor, EntityExtractor)
         assert caplog.records == []
 
+    def test_the_llm_tagged_extractor_reads_the_store_it_was_given(self) -> None:
+        config = cfg.model_copy(update={"chat_model": CHAT_MODEL_REF})
+        store = MagicMock()
+        store.wiki_mention_rows.return_value = []
+        extractor = get_entity_extractor(WikiEntityMode.LLM_TAGGED, MagicMock(), config, store)
+        chunk = MagicMock(source="doc.txt", chunk_index=0, chunk="text")
+        assert extractor.extract([chunk]) == []
+        store.wiki_mention_rows.assert_called_once_with()
+
+    def test_no_chat_model_falls_back_to_ner_entities_with_a_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        config = cfg.model_copy(update={"chat_model": ""})
+        with caplog.at_level("WARNING"):
+            extractor = get_entity_extractor(
+                WikiEntityMode.LLM_TAGGED, MagicMock(), config, MagicMock()
+            )
+        assert isinstance(extractor, NerConceptsExtractor)
+        assert any("needs a chat model" in r.message for r in caplog.records)
+
     @pytest.mark.parametrize(
-        "cls",
-        [NerConceptsPlusLlmTypesExtractor, LlmTaggedExtractor],
+        ("mode", "chat_model", "expected"),
+        [
+            (WikiEntityMode.LLM_TAGGED, CHAT_MODEL_REF, WikiEntityMode.LLM_TAGGED),
+            (WikiEntityMode.LLM_TAGGED, "", WikiEntityMode.NER_ENTITIES),
+            (WikiEntityMode.NER_ENTITIES, CHAT_MODEL_REF, WikiEntityMode.NER_ENTITIES),
+            (WikiEntityMode.NER_ENTITIES, "", WikiEntityMode.NER_ENTITIES),
+        ],
     )
-    def test_stub_extract_still_raises_when_used_directly(self, cls: type) -> None:
-        extractor = cls(MagicMock(), cfg)
-        with pytest.raises(NotImplementedError):
-            extractor.extract([])
+    def test_the_effective_mode_names_the_extractor_that_runs(
+        self, mode: WikiEntityMode, chat_model: str, expected: WikiEntityMode
+    ) -> None:
+        config = cfg.model_copy(update={"chat_model": chat_model})
+        assert effective_entity_mode(mode, config) is expected
+
+    def test_the_removed_schema_mode_is_not_accepted(self) -> None:
+        assert "NER_CONCEPTS_PLUS_LLM_TYPES" not in WikiEntityMode.__members__
+        assert {m.value for m in WikiEntityMode} == {"ner_entities", "llm_tagged"}
 
 
 class TestConfigPlumbing:

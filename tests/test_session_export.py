@@ -6,6 +6,7 @@ import os
 import random
 import sys
 import timeit
+import unicodedata
 
 import pytest
 import yaml
@@ -687,9 +688,35 @@ def test_default_name_is_the_title_slug_and_the_id_prefix():
     assert default_export_name(_meta("Brake specs!")) == "brake-specs-3f2a1b2c.md"
 
 
-@pytest.mark.parametrize("title", ["制动", "🙂🙂", "!!!"])
+HEART_EMOJI = "❤️"
+TRIP_TITLE = "Trip✈️"
+INFORMATION_SOURCE = unicodedata.lookup("INFORMATION SOURCE")
+INFORMATION_TITLE = INFORMATION_SOURCE + unicodedata.lookup("VARIATION SELECTOR-16")
+DECOMPOSED_Q = "q́"
+
+
+@pytest.mark.parametrize("title", ["🙂🙂", "!!!", HEART_EMOJI])
 def test_a_title_with_nothing_to_slug_falls_back_to_chat(title):
     assert default_export_name(_meta(title)) == "chat-3f2a1b2c.md"
+
+
+@pytest.mark.parametrize(
+    ("title", "stem"), [(TRIP_TITLE, "trip"), (INFORMATION_TITLE, INFORMATION_SOURCE)], ids=ascii
+)
+def test_a_variation_selector_in_a_title_stays_out_of_the_name(title, stem):
+    assert default_export_name(_meta(title)) == f"{stem}-3f2a1b2c.md"
+
+
+def test_the_length_cut_never_splits_a_letter_from_its_accent():
+    title = "x" * (SLUG_MAX_LEN - 1) + DECOMPOSED_Q + "yz"
+    assert default_export_name(_meta(title)) == "x" * (SLUG_MAX_LEN - 1) + "-3f2a1b2c.md"
+
+
+CHINESE_TITLE = "制动"
+
+
+def test_a_title_in_another_script_is_its_own_slug():
+    assert default_export_name(_meta(CHINESE_TITLE)) == f"{CHINESE_TITLE}-3f2a1b2c.md"
 
 
 def test_a_long_title_is_capped_without_a_trailing_hyphen():
