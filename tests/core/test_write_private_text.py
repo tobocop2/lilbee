@@ -234,7 +234,7 @@ class TestPersistedSettingsPermissions:
 
         from lilbee.core import settings
 
-        settings.set_value(tmp_path, "api_key", "sk-secret")
+        settings.update_values(tmp_path, {"api_key": "sk-secret"})
         assert file_mode(Path(f"{tmp_path / 'config.toml'}.lock")) == 0o600
 
 
@@ -305,7 +305,7 @@ class TestPersistedSettingsAreHardenedOnLoad:
     def test_a_read_only_config_stays_read_only_on_read(self, tmp_path):
         from lilbee.core import settings
 
-        settings.set_value(tmp_path, "api_key", "sk-secret")
+        settings.update_values(tmp_path, {"api_key": "sk-secret"})
         path = tmp_path / "config.toml"
         path.chmod(0o444)
 
@@ -315,7 +315,7 @@ class TestPersistedSettingsAreHardenedOnLoad:
     def test_a_world_readable_config_is_narrowed_on_read(self, tmp_path):
         from lilbee.core import settings
 
-        settings.set_value(tmp_path, "api_key", "sk-secret")
+        settings.update_values(tmp_path, {"api_key": "sk-secret"})
         path = tmp_path / "config.toml"
         path.chmod(0o644)
 
@@ -327,7 +327,7 @@ class TestPersistedSettingsAreHardenedOnLoad:
     ):
         from lilbee.core import security, settings
 
-        settings.set_value(tmp_path, "api_key", "sk-secret")
+        settings.update_values(tmp_path, {"api_key": "sk-secret"})
         (tmp_path / "config.toml").chmod(0o644)
 
         def refuse(*_args, **_kwargs):

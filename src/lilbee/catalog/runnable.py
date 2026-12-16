@@ -134,14 +134,6 @@ def explain(
     return Hidden(HiddenReason.HOST_UNSUPPORTED, f"This computer cannot run it. {reasons}")
 
 
-def hidden_reason(
-    formats: Collection[str], host: HostCaps, offers: Sequence[EngineOffer]
-) -> HiddenReason | None:
-    """The reason a model with *formats* is hidden, or ``None`` when it shows."""
-    hidden = explain(formats, host, offers)
-    return None if hidden is None else hidden.reason
-
-
 def hidden_summary(texts: Collection[str]) -> str:
     """One line for the hidden rows: the count and each distinct reason; empty when none."""
     if not texts:

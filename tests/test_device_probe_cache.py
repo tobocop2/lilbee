@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import reset_ingest_pool_size
 from lilbee.core.config import cfg
 from lilbee.data import offload
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -332,9 +333,9 @@ def test_pool_size_after_a_failed_probe_is_not_kept(
     monkeypatch.delenv("LILBEE_INGEST_MAX_WORKERS", raising=False)
     monkeypatch.setattr(cfg, "ingest_max_inflight", 0)
     monkeypatch.setattr(cfg, "embed_replicas", 0)
-    offload.reset_max_workers()
+    reset_ingest_pool_size()
     assert offload.max_workers() == 12
     current[0] = healthy
     clock.now += PROBE_TIMEOUT_S
     assert offload.max_workers() == 16
-    offload.reset_max_workers()
+    reset_ingest_pool_size()

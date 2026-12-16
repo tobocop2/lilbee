@@ -60,8 +60,8 @@ class MemoryRequest:
 class MemoryEstimate:
     """One instance's memory footprint under both memory models.
 
-    A tensor-split instance fails on its busiest device, so the planner fits
-    ``peak_footprint`` (the largest device), never the sum.
+    A tensor-split instance fails on its busiest device, so the planner fits the largest
+    device, never the sum.
     """
 
     kind: MemoryKind
@@ -91,8 +91,3 @@ class MemoryEstimate:
     def resident_footprint(self, *, unified: bool) -> int:
         """Bytes a shared pool must back: the unified figure plus the mapped weights."""
         return self.shared_bytes + self.mapped_weights_bytes if unified else self.device_bytes
-
-    def peak_footprint(self, *, unified: bool) -> int:
-        """The busiest single device's bytes, or the total without a per-device breakdown."""
-        per_device = self.per_device_shared if unified else self.per_device
-        return max(per_device) if per_device else self.footprint(unified=unified)

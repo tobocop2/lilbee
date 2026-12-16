@@ -41,7 +41,7 @@ class TestUnregisterAddedRoots:
         source = tmp_path / "corpus"
         source.mkdir()
         (source / "a.txt").write_text("keep me")
-        settings.set_value(cfg.data_root, "linked_roots", {"corpus": str(source)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"corpus": str(source)}})
 
         unregister_added_roots(["corpus"])
 
@@ -56,10 +56,9 @@ class TestUnregisterAddedRoots:
     def test_leaves_other_roots_alone(self, isolated_documents, tmp_path):
         from lilbee.core import settings
 
-        settings.set_value(
+        settings.update_values(
             cfg.data_root,
-            "linked_roots",
-            {"keep": str(tmp_path / "keep"), "drop": str(tmp_path / "drop")},
+            {"linked_roots": {"keep": str(tmp_path / "keep"), "drop": str(tmp_path / "drop")}},
         )
         unregister_added_roots(["drop"])
         assert "keep" in cfg.linked_roots

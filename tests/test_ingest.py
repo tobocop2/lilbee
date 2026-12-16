@@ -9884,8 +9884,8 @@ class TestRegisterSources:
 
         # A root registered to a path that no longer exists (the source moved):
         # re-adding the new location re-points the label, no force needed.
-        settings.set_value(
-            cfg.data_root, "linked_roots", {"corpus": str(tmp_path / "old" / "corpus")}
+        settings.update_values(
+            cfg.data_root, {"linked_roots": {"corpus": str(tmp_path / "old" / "corpus")}}
         )
         moved = tmp_path / "new" / "corpus"
         moved.mkdir(parents=True)
@@ -9925,7 +9925,7 @@ class TestRegisterSources:
 
         other = tmp_path / "a" / "other"
         other.mkdir(parents=True)
-        settings.set_value(cfg.data_root, "linked_roots", {"other": str(other)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"other": str(other)}})
         cfg.linked_roots = {}  # stale snapshot: does not know about "other"
 
         mine = tmp_path / "b" / "mine"
@@ -11187,7 +11187,7 @@ class TestSyncLoadsThePersistedRegistry:
         from lilbee.data.ingest import sync
 
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {}  # what a server started before the add still holds
 
         result = await sync(quiet=True)
@@ -11201,7 +11201,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         (isolated_env / "owned.txt").write_text("owned text", encoding="utf-8")
-        settings.set_value(cfg.data_root, "linked_roots", {})
+        settings.update_values(cfg.data_root, {"linked_roots": {}})
         cfg.linked_roots = {"work": str(work)}
 
         result = await sync(quiet=True)
@@ -11544,7 +11544,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {"work": str(work)}
 
         monkeypatch.setenv("LILBEE_SKIP_TOML_CONFIG", "1")
@@ -11584,7 +11584,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {"work": str(work)}
 
         result = await sync(quiet=True, shard=ShardId(index=0, count=1, corpus_root=cfg.data_root))
@@ -11601,7 +11601,7 @@ class TestSyncLoadsThePersistedRegistry:
 
         work = self._root(tmp_path, "work", "old.txt")
         notes = self._root(tmp_path, "notes", "plan.txt")
-        settings.set_value(cfg.data_root, "linked_roots", {"notes": str(notes)})
+        settings.update_values(cfg.data_root, {"linked_roots": {"notes": str(notes)}})
         cfg.linked_roots = {"work": str(work)}
         scoped = cfg.model_copy(update={"linked_roots": {}})
 

@@ -8,7 +8,6 @@ from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.gpu_backends import process_memory as pm
 from lilbee.providers.fleet.gpu_backends.process_memory import (
     HeldMemory,
-    MemorySource,
     held_memory,
     parse_compute_apps,
     probe_compute_apps,
@@ -71,19 +70,13 @@ def test_parse_drops_a_row_that_does_not_parse(text: str) -> None:
 
 def test_held_one_pid_on_two_cards() -> None:
     held = held_memory({1234}, SMI)
-    assert held == HeldMemory({CARD_A: 4096 * MIB, CARD_B: 512 * MIB}, MemorySource.NVIDIA_SMI)
+    assert held == HeldMemory({CARD_A: 4096 * MIB, CARD_B: 512 * MIB})
 
 
 def test_held_adds_two_pids_on_one_card() -> None:
     held = held_memory({1234, 5678}, SMI)
     assert held is not None
     assert held.bytes_by_pci == {CARD_A: 5120 * MIB, CARD_B: 512 * MIB}
-
-
-def test_held_source_prints_as_the_tool_name() -> None:
-    held = held_memory({1234}, SMI)
-    assert held is not None
-    assert str(held.source) == "nvidia-smi"
 
 
 def test_held_counts_a_repeated_pid_once() -> None:

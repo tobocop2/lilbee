@@ -42,7 +42,7 @@ def isolated_env(tmp_path, monkeypatch):
 
 def _write_from_another_process(key: str, value: Any, tick: int) -> None:
     """Write config.toml the way the CLI does, with an mtime no earlier write had."""
-    persistent_settings.set_value(cfg.data_root, key, value)
+    persistent_settings.update_values(cfg.data_root, {key: value})
     stamp = _MTIME_NS + tick * 1_000_000_000
     os.utime(cfg.data_root / CONFIG_FILE_NAME, ns=(stamp, stamp))
 
@@ -177,7 +177,7 @@ if not cfg.data_root.resolve().is_relative_to(home):
     sys.exit(f"not a tmp data root: {cfg.data_root}")
 apply_overrides()
 assert cfg.top_k == 12, cfg.top_k
-persistent_settings.set_value(cfg.data_root, "top_k", 21)
+persistent_settings.update_values(cfg.data_root, {"top_k": 21})
 stamp = int(sys.argv[4])
 os.utime(cfg.data_root / CONFIG_FILE_NAME, ns=(stamp, stamp))
 
@@ -231,7 +231,7 @@ def test_the_default_path_takes_a_write_made_before_the_product_started(
     root = default_data_dir()
     assert root.is_relative_to(home)
     root.mkdir(parents=True)
-    persistent_settings.set_value(root, "top_k", 12)
+    persistent_settings.update_values(root, {"top_k": 12})
     first = _MTIME_NS + 1_000_000_000
     os.utime(root / CONFIG_FILE_NAME, ns=(first, first))
 

@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from conftest import make_hf_client
+from conftest import make_hf_client, reset_ingest_pool_size
 from lilbee.app import engine_choice, placement
 from lilbee.app import services as services_mod
 from lilbee.app.engine_choice import EngineBook, engine_for_ref
@@ -441,7 +441,7 @@ def test_a_chat_launch_config_builds_while_only_embed_has_no_engine(
     launch = InstanceLaunch(
         role=WorkerRole.CHAT, replica=0, argv=["/bin/llama-server"], env_overrides={}, model="m"
     )
-    offload.reset_max_workers()
+    reset_ingest_pool_size()
     config = json.loads(
         swap_config.build_swap_config([launch], {launch.model_id: 9000}, engine_logs={})
     )

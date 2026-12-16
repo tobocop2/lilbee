@@ -240,24 +240,11 @@ class TestProviderModelRefProperties:
         assert ref.is_api is False
         assert ref.is_local is False
 
-    def test_api_model_does_not_need_api_base(self) -> None:
-        ref = parse_model_ref("openai/gpt-4o")
-        assert ref.needs_api_base is False
-
-    def test_local_model_needs_api_base(self) -> None:
-        ref = parse_model_ref(_LOCAL_REF)
-        assert ref.needs_api_base is True
-
-    def test_ollama_model_needs_api_base(self) -> None:
-        ref = parse_model_ref("ollama/qwen3:8b")
-        assert ref.needs_api_base is True
-
-    def test_lm_studio_model_is_remote_and_needs_api_base(self) -> None:
+    def test_lm_studio_model_is_remote(self) -> None:
         ref = parse_model_ref("lm_studio/qwen2.5-7b-instruct")
         assert ref.is_remote is True
         assert ref.is_api is False
         assert ref.is_local is False
-        assert ref.needs_api_base is True
 
 
 class TestForOpenaiPrefix:

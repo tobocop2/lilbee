@@ -39,7 +39,7 @@ def _make_eager_settings_screen(*, eager: bool = True, keys: tuple[str, ...] = (
         # Textual runs the on_mount of every class in the tree, SettingsScreen's after this one.
         def on_mount(self) -> None:
             if eager:
-                self.populate_all_panes()
+                populate_every_pane(self)
             else:
                 for key in keys:
                     populate_pane_of(self, key)
@@ -72,6 +72,12 @@ class LazySettingsTestApp(SettingsTestApp):
     def __init__(self, *keys: str) -> None:
         super().__init__()
         self.settings_to_populate = keys
+
+
+def populate_every_pane(screen) -> None:
+    """Build every pane body, as activating each tab does."""
+    for pane_id in screen._pane_ids:
+        screen._populate_pane(pane_id)
 
 
 def populate_pane_of(screen, key: str) -> None:

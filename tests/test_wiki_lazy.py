@@ -189,12 +189,10 @@ class TestGenerateStubPage:
                 ParsedCitation(
                     citation_key="src1",
                     source_ref='a.md, excerpt: "the model T sold well"',
-                    line_number=1,
                 ),
                 ParsedCitation(
                     citation_key="src2",
                     source_ref='excerpt: "the plant opened in 1913"',
-                    line_number=2,
                 ),
             ]
         )

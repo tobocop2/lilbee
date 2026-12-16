@@ -166,7 +166,9 @@ async def test_the_bar_shows_a_choice_another_process_saved_when_the_terminal_re
         await pilot.pause()
         chips = "#model-bar-engine-chips"
         assert _text(app, chips) == "engine: chat ■ llama.cpp  embed ■ llama.cpp"
-        settings.set_value(cfg.data_root, "engine_choices", json.dumps({GGUF_REF: "openvino"}))
+        settings.update_values(
+            cfg.data_root, {"engine_choices": json.dumps({GGUF_REF: "openvino"})}
+        )
         app.on_app_focus()
         await pilot.pause()
         assert _text(app, "#model-bar-engine-chips") == "engine: chat ■ openvino  embed ■ llama.cpp"

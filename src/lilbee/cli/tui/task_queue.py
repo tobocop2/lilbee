@@ -64,18 +64,6 @@ TERMINAL_STATUSES = (
 COMPLETED_STATUSES = (TaskStatus.DONE, TaskStatus.PARTIAL)
 
 
-# Every icon is one cell wide. An emoji here is double-width and shifts its row
-# out of the column the other statuses share.
-STATUS_ICONS: dict[TaskStatus, str] = {
-    TaskStatus.QUEUED: "⋯",
-    TaskStatus.ACTIVE: "▶",
-    TaskStatus.DONE: "✓",
-    TaskStatus.PARTIAL: "▲",
-    TaskStatus.FAILED: "✗",
-    TaskStatus.CANCELLED: "⊘",
-}
-
-
 @dataclass(frozen=True)
 class TaskReport:
     """The files an ingest task did not fully index, and how many it did index."""

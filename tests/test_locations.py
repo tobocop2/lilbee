@@ -378,18 +378,18 @@ class TestTheRegistryIsReadAgain:
 
     def test_a_root_another_process_registered_is_shown_by_its_label(self, config, tmp_path):
         root = tmp_path / "notes"
-        settings.set_value(config.data_root, "linked_roots", {"work": str(root / "work")})
+        settings.update_values(config.data_root, {"linked_roots": {"work": str(root / "work")}})
         store = Store(config)
         _seed_source(store, "work/a.md")
         assert _names(store) == ["work/a.md"]
 
-        settings.set_value(config.data_root, "linked_roots", {"notes": str(root)})
+        settings.update_values(config.data_root, {"linked_roots": {"notes": str(root)}})
 
         assert _names(store) == ["notes/work/a.md"]
         assert config.linked_roots == {"notes": str(root)}
 
     def test_an_unchanged_file_is_not_read_again(self, config, tmp_path):
-        settings.set_value(config.data_root, "linked_roots", {"notes": str(tmp_path)})
+        settings.update_values(config.data_root, {"linked_roots": {"notes": str(tmp_path)}})
         store = Store(config)
         store.get_sources()
 
@@ -409,7 +409,7 @@ class TestTheRegistryIsReadAgain:
         _seed_source(store, "work/a.md")
 
         with store.registry_pinned():
-            settings.set_value(config.data_root, "linked_roots", {"notes": str(root)})
+            settings.update_values(config.data_root, {"linked_roots": {"notes": str(root)}})
             config.linked_roots = {"notes": str(root)}
             assert _names(store) == ["work/a.md"]
             assert store.source_ids(["work/a.md"], SourceType.DOCUMENT)
@@ -693,7 +693,7 @@ class TestAResolverInALongRunningProcess:
             yield config
 
     def _another_process_registers(self, config, label, root):
-        settings.set_value(config.data_root, "linked_roots", {label: str(root)})
+        settings.update_values(config.data_root, {"linked_roots": {label: str(root)}})
 
     def test_a_label_added_since_resolves_to_its_root(self, server, tmp_path):
         from lilbee.data.ingest.discovery import resolve_source_path

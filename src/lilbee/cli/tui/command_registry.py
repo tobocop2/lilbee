@@ -202,16 +202,6 @@ COMMANDS: tuple[SlashCommand, ...] = (
 )
 
 
-def build_dispatch_dict() -> dict[str, str]:
-    """Build a mapping from command name (and aliases) to handler method name."""
-    dispatch: dict[str, str] = {}
-    for cmd in COMMANDS:
-        dispatch[cmd.name] = cmd.handler
-        for alias in cmd.aliases:
-            dispatch[alias] = cmd.handler
-    return dispatch
-
-
 def get_command(name: str) -> SlashCommand:
     """Return the registry entry whose name is exactly *name* (aliases excluded)."""
     for cmd in COMMANDS:

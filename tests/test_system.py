@@ -24,7 +24,6 @@ from lilbee.core.system import (
     is_ignored_dir,
     is_network_path,
     scaled_chat_ctx_target_default,
-    stderr_suppressed,
 )
 
 # The run patches the module's default_cache_dir, so the platform original
@@ -366,50 +365,6 @@ class TestScaledChatCtxTargetDefault:
 
             assert _read_total_memory_bytes() == 0
             assert scaled_chat_ctx_target_default() == 8192
-
-
-class TestStderrSuppressed:
-    @pytest.mark.skipif(sys.platform == "win32", reason="fd redirection is a win32 no-op")
-    def test_fd2_points_at_devnull_inside_then_restores(self):
-        devnull_stat = os.stat(os.devnull)
-        with stderr_suppressed():
-            inside = os.fstat(2)
-        # Inside the block fd 2 is the null device...
-        assert (inside.st_dev, inside.st_ino) == (devnull_stat.st_dev, devnull_stat.st_ino)
-        # ...and afterwards fd 2 is restored to a valid descriptor (no OSError).
-        os.fstat(2)
-
-    @pytest.mark.skipif(sys.platform == "win32", reason="fd redirection is a win32 no-op")
-    def test_restores_fd2_even_when_body_raises(self):
-        with pytest.raises(ValueError, match="boom"), stderr_suppressed():
-            raise ValueError("boom")
-        os.fstat(2)  # restored despite the exception
-
-    def test_win32_passthrough_is_noop(self, monkeypatch):
-        """On win32 the context manager is a passthrough; fd 2 is left alone."""
-        import sys as _sys
-
-        monkeypatch.setattr(_sys, "platform", "win32")
-        original_stat = os.fstat(2)
-        executed = []
-        with stderr_suppressed():
-            executed.append(True)
-            current_stat = os.fstat(2)
-        assert executed == [True]
-        # fd 2 was not redirected.
-        assert (current_stat.st_dev, current_stat.st_ino) == (
-            original_stat.st_dev,
-            original_stat.st_ino,
-        )
-
-
-def test_stderr_suppressed_can_nest():
-    """A suppressed block can re-enter this, directly or via a native helper
-    that wraps its own stderr. A plain Lock self-deadlocked there."""
-    from lilbee.core.system import stderr_suppressed
-
-    with stderr_suppressed(), stderr_suppressed():
-        pass
 
 
 class TestCgroupCappedMemory:

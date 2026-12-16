@@ -68,26 +68,26 @@ class TestARealVisionLoad:
         assert "reserve_compute_meta" in self._log()
         assert set(parse_device_buffers(self._log())) == {"CPU", "Vulkan0", "Vulkan_Host"}
 
-    def test_the_projector_weights_appear_in_no_buffer_line(self) -> None:
+    def test_the_projector_weights_appear_in_no_buffer_line(self, gpu_footprint) -> None:
         # The engine states them only as prose ("worst-case memory usage of
         # mmproj"), which the pattern correctly refuses. That absence is the
         # entire reason the estimate has to be adjusted before comparing.
-        from lilbee.providers.fleet.readback import device_footprint
-
         assert "worst-case memory usage of mmproj" in self._log()
         # 136.47 model + 45.00 KV + 13.26 compute + 21.00 clip compute.
-        assert round(device_footprint(self._log()) / 1024**2, 2) == 215.73
+        assert round(gpu_footprint(self._log()) / 1024**2, 2) == 215.73
 
-    def test_the_correction_silences_a_correctly_sized_load(self, tmp_path, caplog) -> None:
+    def test_the_correction_silences_a_correctly_sized_load(
+        self, tmp_path, caplog, gpu_footprint
+    ) -> None:
         import logging
         import shutil
         from pathlib import Path
 
-        from lilbee.providers.fleet.readback import check_launch, device_footprint
+        from lilbee.providers.fleet.readback import check_launch
 
         src = Path(__file__).parent / "fixtures" / "engine-load-vision-vulkan.log"
         shutil.copy(src, tmp_path / "engine-vision.log")
-        actual = device_footprint(self._log())
+        actual = gpu_footprint(self._log())
         mmproj = int(98.96 * 1024**2)
         planned = actual + mmproj  # what the planner charges, projector included
 

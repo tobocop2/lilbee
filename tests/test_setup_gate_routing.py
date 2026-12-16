@@ -119,7 +119,7 @@ async def test_chat_stays_reachable_without_models() -> None:
 
 @pytest.mark.asyncio
 async def test_settling_records_the_answer_before_it_returns() -> None:
-    """The flags are written by the time settle_landing returns.
+    """The flag is written by the time settle_landing returns.
 
     Driven from a worker thread, as the gate drives it: the marshalled apply
     has to have landed by the time the call returns, or the gate could hand
@@ -127,11 +127,9 @@ async def test_settling_records_the_answer_before_it_returns() -> None:
     """
     app = LilbeeAppHost()
     async with app.run_test(size=(120, 40)):
-        chat_pin, embed_pin = _readiness(False, True)
-        with chat_pin, embed_pin:
+        with patch("lilbee.cli.tui.app.chat_ready", return_value=False):
             await asyncio.to_thread(app.settle_landing)
         assert app.chat_is_ready is False
-        assert app.embedding_is_ready is True
 
 
 @pytest.mark.asyncio
@@ -195,3 +193,19 @@ def test_no_ready_role_builds_nothing() -> None:
     ):
         body(app)
     adopt.assert_not_called()
+
+
+@pytest.mark.parametrize(("chat", "embedding"), [(True, False), (False, True)])
+def test_the_recorded_chat_readiness_is_the_chat_answer_alone(chat: bool, embedding: bool) -> None:
+    """The flag handed to the UI thread follows chat, whatever embedding says."""
+    body = LilbeeApp.refresh_readiness.__wrapped__
+    app = LilbeeAppHost()
+    chat_pin, embed_pin = _readiness(chat, embedding)
+    with (
+        chat_pin,
+        embed_pin,
+        patch("lilbee.cli.tui.app.peek_services", return_value=object()),
+        patch("lilbee.cli.tui.app.call_from_thread") as hand_over,
+    ):
+        body(app)
+    hand_over.assert_called_once_with(app, app._apply_readiness, chat)

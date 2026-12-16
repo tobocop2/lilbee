@@ -623,7 +623,8 @@ class TestBackoffAndConcurrency:
 
         def resolve_then_race(**kwargs: object) -> tuple:
             result = real_resolve(**kwargs)
-            picks.seed(landed)  # another thread completes mid-fetch
+            picks._picks = landed  # another thread completes mid-fetch
+            picks._complete = True
             return result
 
         monkeypatch.setattr(picks_mod, "_resolve_picks", resolve_then_race)

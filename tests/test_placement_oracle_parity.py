@@ -21,7 +21,7 @@ import pytest
 
 from lilbee.providers.fleet.groups import class_roles
 from lilbee.providers.fleet.placement import ModelPlacementInput, plan_placement
-from lilbee.providers.fleet.vram import USABLE_VRAM_FRACTION
+from lilbee.providers.fleet.vram import usable_vram_fraction
 from lilbee.providers.roles import WorkerRole
 
 GB = 1024**3
@@ -48,12 +48,12 @@ def _gb(x: float) -> int:
 def _budget(sc: Scenario) -> int:
     """The usable budget the planner charges against, per path.
 
-    The GPU path applies the 90% ``USABLE_VRAM_FRACTION`` headroom; the unified path
+    The GPU path applies the 90% ``usable_vram_fraction`` headroom; the unified path
     charges the raw free-RAM budget it is given. The oracle is gated at the same
     basis so the comparison isolates the co-residency policy, not the headroom.
     """
     if sc.devices:
-        return int(sum(v for _, v in sc.devices) * USABLE_VRAM_FRACTION)
+        return int(sum(v for _, v in sc.devices) * usable_vram_fraction())
     assert sc.unified_budget is not None
     return sc.unified_budget
 

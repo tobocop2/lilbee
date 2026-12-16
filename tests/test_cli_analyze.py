@@ -536,7 +536,7 @@ def test_a_second_add_prints_the_tip_again_until_it_is_hidden(project, notes, tm
     more = tmp_path / "more"
     more.mkdir()
     (more / "c.md").write_text("# C\n", encoding="utf-8")
-    settings.set_value(project, "linked_roots", {"notes": str(notes)})
+    settings.update_values(project, {"linked_roots": {"notes": str(notes)}})
     with _library_sync_patch():
         second = _add(project, more)
     assert second.exit_code == 0, second.output

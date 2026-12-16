@@ -63,7 +63,6 @@ TaskRow {
     &.-partial { border-left: heavy $warning; }
     &.-failed { border-left: heavy $error; }
     &.-cancelled { border-left: heavy $warning; }
-    &.-just-completed { background: $primary 20%; }
 
     .row-head { padding: 0 0 0 1; }
     .row-meta { color: $text-muted; padding: 0 0 0 1; }

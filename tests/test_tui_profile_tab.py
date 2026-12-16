@@ -56,6 +56,7 @@ from lilbee.cli.tui.widgets.slash_command_catalog import CATALOG_GROUPS
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
+from lilbee.core.config.resolve import read_layers
 from lilbee.core.profile_files import PROFILES_DIRNAME, ProfileFolder, ProfileStore
 from lilbee.core.system import default_data_dir
 from lilbee.data.store.types import HeldOut, HeldRecord
@@ -71,7 +72,7 @@ from tests._profile_fixtures import (
     isolated_cfg,  # noqa: F401 -- autouse fixture, applied by import
     sources_totaling,
 )
-from tests._settings_test_app import _wait_for_pane_rows
+from tests._settings_test_app import _wait_for_pane_rows, populate_every_pane
 from tests._toasts import posted_toasts
 
 
@@ -523,7 +524,7 @@ async def test_apply_sets_cfg_and_refreshes_the_ingest_editor_and_the_line(sourc
     app = _SettingsApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = await _loaded(app, pilot, "Default")
-        screen.populate_all_panes()
+        populate_every_pane(screen)
         assert await _until(pilot, lambda: bool(screen.query("#ed-table_extraction")))
         editor = screen.query_one("#ed-table_extraction", Checkbox)
         assert editor.value is False
@@ -853,7 +854,7 @@ async def test_save_as_refuses_a_builtin_name_then_saves_to_this_project() -> No
         assert await _until(pilot, lambda: not screen.query_one("#profile-changes").display)
     saved = cfg.data_root / PROFILES_DIRNAME / "my-filings.toml"
     assert tomllib.loads(saved.read_text(encoding="utf-8"))["values"]["chunk_size"] == 384
-    assert profiles.your_changes() == ()
+    assert profiles._changes_in(read_layers(cfg.data_root)) == ()
     assert set(seen) == {"chunk_size", "layout_detection", "max_chunks_per_file"}
 
 
@@ -1169,7 +1170,7 @@ async def test_a_value_you_set_elsewhere_reaches_an_unfocused_editor_but_not_a_f
     app = _SettingsApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = await _loaded(app, pilot, "Default")
-        screen.populate_all_panes()
+        populate_every_pane(screen)
         assert await _until(pilot, lambda: bool(screen.query("#ed-chunk_overlap")))
         chunk = screen.query_one("#ed-chunk_size", Input)
         overlap = screen.query_one("#ed-chunk_overlap", Input)

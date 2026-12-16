@@ -2503,10 +2503,6 @@ class CatalogScreen(Screen[None]):
             return self.focused
         return None
 
-    def _list_count(self) -> int:
-        """Total options currently shown in the list view (excluding headings)."""
-        return self._list_widget.row_count
-
     def _focus_list_item(self, index: int) -> None:
         """Highlight the row at *index*, clamped to the visible range."""
         count = self._list_widget.option_count

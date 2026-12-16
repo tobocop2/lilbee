@@ -575,19 +575,6 @@ class TestThinkingHeader:
                 assert header._frame == start + 1
                 update_mock.assert_called_once()
 
-    async def test_redirect_to_routes_frames_to_target(self) -> None:
-        """``redirect_to`` swaps the render target so callers can intercept frames."""
-        app = _ThinkingHeaderApp()
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            header = app._header
-            sink = mock.Mock()
-            header.redirect_to(sink)
-            with mock.patch.object(header, "update") as update_mock:
-                header._tick()
-                update_mock.assert_not_called()
-                sink.assert_called_once()
-
     async def test_on_unmount_stops_timer(self) -> None:
         """Unmounting the header cancels the running interval."""
         app = _ThinkingHeaderApp()
@@ -3819,12 +3806,11 @@ class TestMatchesSearchWidget:
 
 class TestLoginCommandRegistered:
     def test_login_in_registry(self) -> None:
-        from lilbee.cli.tui.command_registry import COMMANDS, build_dispatch_dict
+        from lilbee.cli.tui.command_registry import COMMANDS, get_command
 
         names = [c.name for c in COMMANDS]
         assert "/login" in names
-        dispatch = build_dispatch_dict()
-        assert dispatch["/login"] == "_cmd_login"
+        assert get_command("/login").handler == "_cmd_login"
 
 
 class TestRunTuiKeyboardInterrupt:

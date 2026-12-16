@@ -59,12 +59,6 @@ def shown_marks() -> str:
         return _MARK_SEPARATOR.join(sorted(_shown))
 
 
-def forget_shown() -> None:
-    """Forget which warnings this process logged, so the next one logs again."""
-    with _shown_lock:
-        _shown.clear()
-
-
 def refuse_variable(message: str) -> None:
     """Raise RefusedVariableError, except in a collecting load, whose entry point raises it."""
     if _collected.get() is None:

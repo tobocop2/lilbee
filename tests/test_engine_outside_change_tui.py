@@ -77,7 +77,7 @@ def remove_elsewhere(engine: str = "tei", version: str = "0.9") -> None:
 
 def prefer_elsewhere(engine: str) -> None:
     """Write the preferred engine into config.toml only; this process's settings stay."""
-    persistent_settings.set_value(cfg.data_root, "preferred_engine", engine)
+    persistent_settings.update_values(cfg.data_root, {"preferred_engine": engine})
 
 
 class _App(LilbeeAppHost):

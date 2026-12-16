@@ -38,8 +38,6 @@ _IR_MODEL_STEM = "openvino_model"
 _IR_WEIGHTS_SUFFIX = ".bin"
 _IR_WEIGHT_SPAN = re.compile(r'<data\b[^>]*?\boffset="(\d+)"[^>]*?\bsize="(\d+)"')
 """A constant's ``offset`` and ``size`` in the ``.bin``, in the order the IR writer emits them."""
-_GGUF_KEY_METADATA = "metadata"
-_GGUF_KEY_FILE_SIZE = "fileSize"
 
 _DTYPE_BYTES: Mapping[str, int] = {
     "F64": 8,
@@ -165,13 +163,6 @@ class KvPerToken:
     bytes_per_token: int
     upper_bound: bool
     """True when some layers hold a shorter window than the context: the real cache is smaller."""
-
-
-def _known_or_reserve(weight_bytes: int | None) -> int:
-    """*weight_bytes* when it is a known positive size, else the unknown-size reserve."""
-    if weight_bytes is None or weight_bytes <= 0:
-        return UNKNOWN_SIZE_RESERVE_BYTES
-    return weight_bytes
 
 
 def _whole_number(value: object) -> int | None:
@@ -377,25 +368,6 @@ def _ir_weight_bytes(sizes: Mapping[str, int]) -> int | None:
         if posixpath.basename(name).startswith(_IR_MODEL_STEM) and name.endswith(_IR_WEIGHTS_SUFFIX)
     )
     return total if total > 0 else None
-
-
-def weights_from_files(sizes: Mapping[str, int]) -> int:
-    """Weight bytes of an OpenVINO IR model from a ``name -> size`` listing.
-
-    Only the ``.xml`` and ``.bin`` of each IR part in the shallowest IR folder count (see
-    ``ir_parts``): a pickled ``pytorch_model.bin``, ONNX files and tokenizer IR files are
-    not the model's weights. A repo with no complete IR counts the total of its
-    ``openvino_model*.bin`` files, and a repo with none gives the unknown-size reserve.
-    """
-    return _known_or_reserve(_ir_weight_bytes(sizes))
-
-
-def weights_from_gguf_report(report: Mapping[str, Any]) -> int:
-    """The file size a GGUF parser report states, or the unknown-size reserve."""
-    metadata = report.get(_GGUF_KEY_METADATA)
-    if not isinstance(metadata, Mapping):
-        return UNKNOWN_SIZE_RESERVE_BYTES
-    return _known_or_reserve(_whole_number(metadata.get(_GGUF_KEY_FILE_SIZE)))
 
 
 def _installed_sizes(model_path: Path) -> dict[str, int]:
