@@ -297,7 +297,7 @@ class TestRefusals:
         first = _slice(tmp_path, "a", {"x.md": "alpha"})
         _table(first, SOURCES_TABLE).update(where="path = 'x.md'", values={"file_hash": ""})
 
-        with pytest.raises(MergeRefused, match=r"a/lancedb did not finish x\.md"):
+        with pytest.raises(MergeRefused, match=r"a[/\\]lancedb did not finish x\.md"):
             _merge(tmp_path, first)
 
     def test_a_source_whose_chunk_count_disagrees_is_a_slice_that_died(self, tmp_path):
@@ -486,7 +486,9 @@ class TestRefusals:
         second = _slice(tmp_path, "b", {"z.md": "gamma"})
         _table(second, CHUNKS_TABLE).add_columns({"extra": "'x'"})
 
-        with pytest.raises(MergeRefused, match=r"chunks table of .*b/lancedb has another schema"):
+        with pytest.raises(
+            MergeRefused, match=r"chunks table of .*b[/\\]lancedb has another schema"
+        ):
             _merge(tmp_path, first, second)
 
         assert not (tmp_path / "merged" / "lancedb").exists()
@@ -497,7 +499,7 @@ class TestRefusals:
         second = _slice(tmp_path, "b", {"z.md": "gamma"})
         _table(second, SOURCES_TABLE).add_columns({"extra": "'x'"})
 
-        with pytest.raises(MergeRefused, match=r"_sources table of .*b/lancedb differs"):
+        with pytest.raises(MergeRefused, match=r"_sources table of .*b[/\\]lancedb differs"):
             _merge(tmp_path, first, second)
 
     def test_rows_of_the_sources_left_out_are_not_read_on(self, tmp_path):

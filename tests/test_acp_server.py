@@ -678,9 +678,11 @@ class TestStdio:
             yield reader, writer, (out_read, err_read, in_write), fake_out, fake_err
         finally:
             writer.close()
+            # The Windows reader thread holds fake_in's lock inside readline until stdin ends.
+            os.close(in_write)
             for stream in (fake_out, fake_err, fake_in):
                 stream.close()
-            for fd in (out_read, err_read, in_write):
+            for fd in (out_read, err_read):
                 os.close(fd)
 
     async def test_the_protocol_owns_stdout_and_stray_writes_go_to_stderr(

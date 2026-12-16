@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from unittest import mock
 
@@ -12,6 +11,7 @@ from typer.testing import CliRunner
 from lilbee.cli import app
 from lilbee.cli.commands import servers
 from lilbee.core.config import cfg
+from tests._cli_text import plain_cli_text
 
 runner = CliRunner()
 
@@ -22,8 +22,8 @@ def test_help_names_the_protocol_and_the_command_is_listed():
     help_result = runner.invoke(app, ["acp", "--help"])
     top_result = runner.invoke(app, ["--help"])
     assert help_result.exit_code == 0
-    assert "Agent Client Protocol" in help_result.output
-    assert re.search(r"^\W*acp\b", top_result.output, re.M)
+    assert "Agent Client Protocol" in plain_cli_text(help_result.output)
+    assert "acp Run lilbee as an Agent Client Protocol agent" in plain_cli_text(top_result.output)
 
 
 def test_applies_the_data_dir_then_starts_the_agent(tmp_path: Path):

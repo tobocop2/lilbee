@@ -13,6 +13,7 @@ from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.memories import MemoriesScreen
 from lilbee.core.config import cfg
 from lilbee.data.store import LOCAL_OWNER, MemoryKind, MemoryRow, MemorySource
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conftest import make_mock_services
 
@@ -143,8 +144,8 @@ async def test_filter_with_no_matches_says_no_matches(store):
         await pilot.pause()
         search = app.screen.query_one("#memories-search", Input)
         search.value = "zzz"
-        await pilot.pause()
         empty = app.screen.query_one("#memories-empty", Static)
+        await wait_until(pilot, lambda: empty.has_class("-visible"))
         assert empty.has_class("-visible")
         assert str(empty.render()) == msg.MEMORIES_NO_MATCHES
 
