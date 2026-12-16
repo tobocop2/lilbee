@@ -127,6 +127,28 @@ def prompt_overhead_tokens(config: Config, prompt_chars: int | None = None) -> i
     return -(-(chars + len(_NO_THINK_DIRECTIVE)) // _CHARS_PER_TOKEN)
 
 
+def chunk_budget_chars(config: Config, prompt_chars: int | None = None) -> int:
+    """Characters of chunk text one prompt can carry within the context window."""
+    context_window = config.num_ctx or DEFAULT_NUM_CTX
+    overhead = prompt_overhead_tokens(config, prompt_chars)
+    available = context_window - config.wiki_summary_max_tokens - overhead
+    budget_tokens = (
+        available if available > 0 else int(context_window * _MIN_CONTEXT_BUDGET_FRACTION)
+    )
+    return budget_tokens * _CHARS_PER_TOKEN
+
+
+def chunk_prompt_chars(chunk: SearchChunk, position: int) -> int:
+    """Characters one chunk adds to the prompt at *position*, separator included."""
+    return len(_format_chunk(chunk, position)) + len(_CHUNK_SEPARATOR)
+
+
+def chunks_fit_budget(chunks: list[SearchChunk], budget_chars: int) -> bool:
+    """Whether :func:`truncate_chunks_to_budget` would keep every chunk for *budget_chars*."""
+    total = sum(chunk_prompt_chars(chunk, position) for position, chunk in enumerate(chunks))
+    return len(chunks) <= 1 or total <= budget_chars
+
+
 def truncate_chunks_to_budget(
     chunks: list[SearchChunk],
     config: Config,
@@ -142,17 +164,12 @@ def truncate_chunks_to_budget(
     included. Uses a chars/4 heuristic for token estimation.
     """
     context_window = config.num_ctx or DEFAULT_NUM_CTX
-    overhead = prompt_overhead_tokens(config, prompt_chars)
-    available = context_window - config.wiki_summary_max_tokens - overhead
-    budget_tokens = (
-        available if available > 0 else int(context_window * _MIN_CONTEXT_BUDGET_FRACTION)
-    )
-    budget_chars = budget_tokens * _CHARS_PER_TOKEN
+    budget_chars = chunk_budget_chars(config, prompt_chars)
 
     total_chars = 0
     kept: list[SearchChunk] = []
     for index, chunk in enumerate(chunks):
-        chunk_chars = len(_format_chunk(chunk, index)) + len(_CHUNK_SEPARATOR)
+        chunk_chars = chunk_prompt_chars(chunk, index)
         if total_chars + chunk_chars > budget_chars and kept:
             break
         kept.append(chunk)
