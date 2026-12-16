@@ -16,7 +16,6 @@ from lilbee.app.search import clean_results, resolve_vault_path, source_labels
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning, WarningCode, warnings_payload
-from lilbee.core.results import DocumentResult, group
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.store import ChunkType, EmbeddingEngineChangedError, EmbeddingModelMismatchError
 from lilbee.data.store.types import SourceType, source_type_of
@@ -85,10 +84,11 @@ from lilbee.server.models import (
     MemoryExtractedEvent,
     MemoryExtractedItem,
 )
+from lilbee.server.results import DocumentResult, group
 from lilbee.sessions import SessionNotFoundError, sessions_enabled
 
 if TYPE_CHECKING:
-    from lilbee.core.results import SearchChunk
+    from lilbee.data.store import SearchChunk
     from lilbee.retrieval.query import ChatMessage
     from lilbee.retrieval.query.searcher import Searcher
 

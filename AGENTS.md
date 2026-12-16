@@ -166,7 +166,7 @@ The package layers go bottom-up. A module may import from its own layer and any 
 
 | Layer | Packages | What lives here |
 |---|---|---|
-| 0 (foundation) | `core/` | Config singleton, settings I/O, security helpers, results. No upward imports. |
+| 0 (foundation) | `core/` | Config singleton, settings I/O, security helpers. No upward imports. |
 | 1 | `catalog/` | Featured catalog, HF ref helpers, downloads, **shared domain types** (`ModelTask`, `ModelSource`). |
 | 2 | `modelhub/`, `providers/`, `runtime/`, `data/` | Model registry, lifecycle, providers, ingest pipeline. May import catalog + core. |
 | 3 | `retrieval/`, `wiki/`, `crawler/` | Search, RAG, wiki generation, web crawl. May import any lower layer. |
