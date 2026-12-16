@@ -91,17 +91,21 @@ def _record_entry(gate: VisionRequestGate, limit_fn, order: list[str], name: str
         order.append(name)
 
 
-def _gate_lock_owned(gate: VisionRequestGate) -> bool:
-    """Whether the calling thread owns any condition the gate keeps."""
+def _gate_conditions(gate: VisionRequestGate) -> list[threading.Condition]:
+    """Every condition the gate keeps; at least one."""
     conditions = [v for v in vars(gate).values() if isinstance(v, threading.Condition)]
     assert conditions, "the gate keeps no condition to check"
-    return any(condition._is_owned() for condition in conditions)
+    return conditions
+
+
+def _gate_lock_owned(gate: VisionRequestGate) -> bool:
+    """Whether the calling thread owns any condition the gate keeps."""
+    return any(condition._is_owned() for condition in _gate_conditions(gate))
 
 
 def _wait_sleepers(gate: VisionRequestGate, count: int) -> bool:
     """Wait until *count* threads sleep on the gate's condition; False at the timeout."""
-    conditions = [v for v in vars(gate).values() if isinstance(v, threading.Condition)]
-    assert conditions, "the gate keeps no condition to count sleepers on"
+    conditions = _gate_conditions(gate)
     deadline = time.monotonic() + JOIN_SECONDS
     while sum(len(condition._waiters) for condition in conditions) < count:
         if time.monotonic() > deadline:
