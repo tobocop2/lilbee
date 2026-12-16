@@ -5,9 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, TextWeight
 from lilbee.data.store import SearchChunk, cosine_sim
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
-from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, TextWeight
 from lilbee.wiki.page import chunk_prompt_weight
 from lilbee.wiki.section_select import (
     NEAREST_EXTRA_CHUNKS,
