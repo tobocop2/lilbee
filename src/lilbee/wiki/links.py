@@ -143,7 +143,8 @@ def _rewrite_line(
             return matched
         return f"[[{slug}]]"
 
-    return pattern.sub(replace, line)
+    rewritten: str = pattern.sub(replace, line)
+    return rewritten
 
 
 def _classify_lines(lines: list[str]) -> list[tuple[str, bool]]:
