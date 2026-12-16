@@ -29,6 +29,7 @@ _BODY_1 = "Replace the hydraulic valve seal every 400 hours. Inspect the cover b
 _BODY_2 = "Torque the actuator bolts evenly. Record the reading in the log after each service."
 _SOUP = "Simmer the onions in butter until soft, then add stock and cook slowly for an hour."
 _QUERY = "maintenance manual"
+_ALL_ROWS = 100
 
 
 def _vector(seed: int) -> list[float]:
@@ -211,8 +212,10 @@ def test_title_arm_keeps_chunk_zero_when_the_prose_chunk_is_outside_the_fetched_
     fetched: list[list[dict[str, Any]]] = []
     real_rows = core._lexical_rows
 
-    def record(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        fetched.append(real_rows(*args, **kwargs))
+    def record(table: Any, query: str, fetch: int, *args: Any, **kwargs: Any) -> Any:
+        # Title ties have no defined order; the window takes the lowest chunk indexes.
+        ranked = real_rows(table, query, _ALL_ROWS, *args, **kwargs)
+        fetched.append(sorted(ranked, key=lambda row: row["chunk_index"])[:fetch])
         return fetched[-1]
 
     with mock.patch.object(core, "_lexical_rows", side_effect=record):

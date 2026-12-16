@@ -90,7 +90,11 @@ ANSWERS_OK = {
 INLINE_STREAM_PATHS = {"/v1/chat/completions", "/v1/messages"}
 
 # Routes that declare their 200 as JSON for the non-stream arm.
-JSON_SPEC_STREAM_PATHS = {"/api/profiles/discard", "/api/profiles/{name:str}/apply"}
+JSON_SPEC_STREAM_PATHS = {
+    "/api/profiles/discard",
+    "/api/profiles/{name:str}/apply",
+    "/api/wiki/build",
+}
 
 EXPECTED = (
     dict.fromkeys(CREATES_AN_ITEM | UNDECIDED, CREATED) | dict.fromkeys(ANSWERS_OK, OK) | EXPLICIT

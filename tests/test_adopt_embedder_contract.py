@@ -1,4 +1,4 @@
-"""adopt_embedder checks the install state of the ref and leaves the no-engine report to the update."""
+"""adopt_embedder checks the ref install state and leaves the no-engine report to the update."""
 
 from __future__ import annotations
 
