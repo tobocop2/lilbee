@@ -37,6 +37,9 @@ if TYPE_CHECKING:
     import httpx
 
 
+pytestmark = pytest.mark.usefixtures("source_files_exist")
+
+
 @pytest.fixture(autouse=True)
 def _services():
     store = MagicMock()

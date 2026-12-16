@@ -14,7 +14,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Generator, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -2097,3 +2097,23 @@ def optimize_due(monkeypatch: pytest.MonkeyPatch) -> None:
     from lilbee.data.store import core
 
     monkeypatch.setattr(core, "_OPTIMIZE_MIN_SMALL_FRAGMENTS", 0)
+
+
+@pytest.fixture
+def source_files_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Create the file of every source key that resolves inside the documents folder."""
+    from lilbee.core.config import active_config
+    from lilbee.data.ingest import discovery
+
+    resolve = discovery.resolve_source_path
+
+    def _resolve_and_create(filename: str) -> Path:
+        path = resolve(filename)
+        # a key that names no creatable file stays missing, as it does in the product
+        with suppress(OSError, ValueError):
+            if path.resolve().is_relative_to(active_config().documents_dir.resolve()):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+        return path
+
+    monkeypatch.setattr(discovery, "resolve_source_path", _resolve_and_create)

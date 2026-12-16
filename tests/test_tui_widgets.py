@@ -38,6 +38,8 @@ from tests._crafted_titles import (
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat
 from tests._lilbee_app_test_host import ready_services as _ready_services
 
+pytestmark = pytest.mark.usefixtures("source_files_exist")
+
 
 def _no_late_pick(_ref: str) -> None:
     """The model picker in these tests never changes an engine, so no pick comes late."""
