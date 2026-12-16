@@ -523,6 +523,8 @@ async def test_a_plain_check_before_a_publishing_check_ends_keeps_the_publish(
         publish_engines_changed(app)
         app.check_engines()
         assert await wait_until(pilot, lambda: watch.keys.count(CHOICES_KEY) >= 1)
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
         assert app.engines_stamp == before
         assert watch.keys.count(CHOICES_KEY) == 1
 

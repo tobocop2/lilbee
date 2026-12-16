@@ -13,12 +13,14 @@ from textual.geometry import Size
 from textual.screen import Screen
 from textual.widgets import Button, DataTable, Footer, Static
 
+from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.screens import status as status_screen
 from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.cli.tui.screens.model_picker import ModelPickerModal
 from lilbee.cli.tui.screens.profile_library import ProfileLibrary
 from lilbee.cli.tui.screens.startup_gate import StartupGate
 from lilbee.cli.tui.screens.status import StatusScreen
+from lilbee.cli.tui.task_queue import TaskType
 from lilbee.cli.tui.widgets.dialog import Dialog
 from lilbee.cli.tui.widgets.model_list import ModelList
 from lilbee.cli.tui.widgets.status_bar import ViewTab
@@ -30,6 +32,7 @@ from tests._lilbee_app_test_host import LilbeeAppHost
 from tests._tui_census import (
     SIZE_IDS,
     SIZES,
+    TASK_ENQUEUED,
     NoBuilder,
     Recorder,
     SurfaceApp,
@@ -468,3 +471,87 @@ async def test_the_picker_footer_and_cancel_stay_in_view_over_a_long_list(
         assert is_reached(modal, modal.query_one("#dialog-cancel"))
         assert root.region.contains_region(footer.region)
         assert modal.region.contains_region(root.region)
+
+
+class _EnqueueKey(Static, can_focus=True):
+    """A control whose Enter enqueues a task and whose click does nothing."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("enter", "enqueue", "Go")]
+    app: LilbeeApp  # type: ignore[assignment]
+
+    def action_enqueue(self) -> None:
+        self.app.task_bar.queue.enqueue(lambda: None, "job", TaskType.SYNC.value)
+
+
+class _EnqueueKeyAndClick(_EnqueueKey):
+    """A control whose Enter and whose click both enqueue a task."""
+
+    def on_click(self) -> None:
+        self.action_enqueue()
+
+
+class _EnqueueScreen(Screen[None]):
+    def compose(self) -> ComposeResult:
+        yield _EnqueueKey("go", id="go")
+
+
+class _EnqueueBothScreen(Screen[None]):
+    def compose(self) -> ComposeResult:
+        yield _EnqueueKeyAndClick("go", id="go")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+async def test_a_control_whose_enter_only_enqueues_a_task_is_not_matched_by_a_dead_click(
+    size: tuple[int, int],
+) -> None:
+    by_key = await probe_widget(_EnqueueScreen, size, 0, "enter")
+    by_click = await probe_widget(_EnqueueScreen, size, 0, "click")
+    assert by_key.owns_enter
+    assert by_key.effects - by_click.effects == {TASK_ENQUEUED}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+async def test_a_click_that_enqueues_the_task_that_enter_enqueues_is_matched(
+    size: tuple[int, int],
+) -> None:
+    by_key = await probe_widget(_EnqueueBothScreen, size, 0, "enter")
+    by_click = await probe_widget(_EnqueueBothScreen, size, 0, "click")
+    assert TASK_ENQUEUED in by_key.effects
+    assert by_key.effects <= by_click.effects
+
+
+class _TallFocus(Static, can_focus=True):
+    pass
+
+
+class _TallHost(App[None]):
+    """One focusable widget taller than the terminal, so the middle of its region is off screen."""
+
+    CSS = "#tall { height: 100; }"
+
+    def compose(self) -> ComposeResult:
+        yield _TallFocus("tall", id="tall")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+async def test_a_widget_taller_than_the_terminal_is_reached_inside_its_visible_part(
+    size: tuple[int, int],
+) -> None:
+    app = _TallHost()
+    async with app.run_test(size=size) as pilot:
+        tall = app.query_one("#tall", _TallFocus)
+        assert await wait_until(pilot, lambda: tall.region.height == 100)
+        assert tall.region.y + tall.region.height // 2 >= size[1]
+        assert is_reached(app.screen, tall)
+
+
+@pytest.mark.asyncio
+async def test_a_widget_under_a_cover_is_not_reached() -> None:
+    app = _Covered()
+    async with app.run_test(size=(80, 24)) as pilot:
+        under = app.query_one("#under", Button)
+        assert await wait_until(pilot, lambda: under.region.width > 0)
+        assert not is_reached(app.screen, under)

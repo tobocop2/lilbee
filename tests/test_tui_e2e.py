@@ -1237,6 +1237,7 @@ class TestCatalogInteractions:
         from textual.widgets import Input
 
         from lilbee.cli.tui.app import LilbeeApp
+        from lilbee.cli.tui.screens.catalog import CatalogScreen
 
         with _mock_catalog_deps(), _mock_remote_models():
             app = LilbeeApp()
@@ -1244,19 +1245,24 @@ class TestCatalogInteractions:
                 await await_chat(app, pilot)
                 await pilot.pause()
                 app.switch_view("Catalog")
-                await pilot.pause()
+                assert await wait_until(
+                    pilot, lambda: isinstance(app.screen, CatalogScreen), timeout=30.0
+                )
                 await settle_on_first_tab(pilot, app)
                 await pilot.press("slash")
-                await pilot.pause()
                 search = app.screen.query_one("#catalog-search", Input)
+                assert await wait_until(pilot, lambda: search.has_focus, timeout=30.0)
                 search.value = "test"
+
+                def grid_has_focus() -> bool:
+                    grids = app.screen.query("#grid-chat ModelGrid")
+                    return bool(grids) and grids.first().has_focus
+
                 # Enter installs the first match; stop the chain before it
                 # spawns a download worker that would outlive the test.
                 with mock.patch.object(app.screen, "_enqueue_download"):
                     await search.action_submit()
-                    await pilot.pause()
-                    grid = app.screen.query("#grid-chat ModelGrid").first()
-                    assert grid.has_focus
+                    assert await wait_until(pilot, grid_has_focus, timeout=30.0)
 
     async def test_search_filters_list_view(self, _mock_resolve):
         """Typing in the filter narrows the visible row count in list view."""
