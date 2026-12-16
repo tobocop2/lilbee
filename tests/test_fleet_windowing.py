@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Callable
+
+import pytest
 
 from lilbee.providers.base import CHAT_MESSAGE_OVERHEAD_TOKENS, IMAGE_TOKEN_ESTIMATE
 from lilbee.providers.fleet.windowing import (
@@ -468,3 +472,104 @@ def test_an_image_costs_tokens_and_overflows_a_budget_below_the_estimate() -> No
     assert IMAGE_TOKEN_ESTIMATE > 0
     result = window_messages([_SYS, _image_message(10)], None, IMAGE_TOKEN_ESTIMATE - 1)
     assert result.fits is False
+
+
+def _packed_count(chars_per_token: int, preamble: int) -> Callable[[list[dict]], int]:
+    """A stand-in engine count: a fixed tool preamble plus one token per *chars_per_token* chars."""
+
+    def measure(messages: list[dict]) -> int:
+        total = preamble
+        for message in messages:
+            text = (message.get("content") or "") + json.dumps(message.get("tool_calls") or [])
+            total += 4 + -(-len(text) // chars_per_token)
+        return total
+
+    return measure
+
+
+def _history(lengths: list[int]) -> list[dict]:
+    """A system message, one user or assistant turn per length, and a final user turn."""
+    roles = ("user", "assistant")
+    turns = [{"role": roles[i % 2], "content": "ab12" * (n // 4)} for i, n in enumerate(lengths)]
+    return [_SYS, *turns, {"role": "user", "content": "q"}]
+
+
+def _turns_that_fit(msgs: list[dict], budget: int, measure: Callable[[list[dict]], int]) -> int:
+    """Conversation messages in the longest valid suffix whose measured prompt fits the budget."""
+    convo = [m for m in msgs if m["role"] != "system"]
+    return max(
+        len(convo) - start
+        for start in range(len(convo))
+        if convo[start]["role"] != "tool" and measure([_SYS, *convo[start:]]) <= budget
+    )
+
+
+def _kept_turns(msgs: list[dict], result: WindowResult) -> int:
+    return len(msgs) - 1 - result.dropped
+
+
+_DENSE_HISTORIES = {
+    "hex": ([240] * 30, 6, 300, 1500),
+    "code": ([60, 180, 420] * 10, 5, 300, 1500),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_DENSE_HISTORIES))
+def test_window_measure_keeps_every_turn_that_fits_a_dense_history(name: str) -> None:
+    lengths, chars_per_token, preamble, budget = _DENSE_HISTORIES[name]
+    msgs = _history(lengths)
+    measure = _packed_count(chars_per_token, preamble)
+    fit = _turns_that_fit(msgs, budget, measure)
+    assert _kept_turns(msgs, window_messages(msgs, None, budget)) < fit
+
+    result = window_messages(msgs, None, budget, measure=measure)
+
+    assert _kept_turns(msgs, result) == fit
+    assert result.fits is True
+    assert result.prompt_tokens == measure(result.messages)
+    assert result.prompt_tokens <= budget
+    assert result.messages[0] == _SYS
+    assert result.messages[-1]["content"] == "q"
+
+
+def test_window_measure_grows_the_kept_turns_in_a_logarithmic_number_of_measures() -> None:
+    lengths, chars_per_token, preamble, budget = _DENSE_HISTORIES["hex"]
+    msgs = _history(lengths)
+    counted = _packed_count(chars_per_token, preamble)
+    calls: list[int] = []
+
+    def measure(messages: list[dict]) -> int:
+        calls.append(len(messages))
+        return counted(messages)
+
+    window_messages(msgs, None, budget, measure=measure)
+
+    assert 1 < len(calls) <= 1 + math.ceil(math.log2(len(msgs)))
+
+
+def test_window_measure_grows_over_tool_pairs_without_orphaning_a_result() -> None:
+    msgs = [_SYS, *[m for i in range(14) for m in _pair(i, 120, 300)], _USER]
+    measure = _packed_count(6, 300)
+    budget = 1500
+    fit = _turns_that_fit(msgs, budget, measure)
+    assert _kept_turns(msgs, window_messages(msgs, None, budget)) < fit
+
+    result = window_messages(msgs, None, budget, measure=measure)
+
+    assert _kept_turns(msgs, result) == fit
+    assert result.messages[1]["role"] != "tool"
+    assert result.prompt_tokens == measure(result.messages)
+    assert result.prompt_tokens <= budget
+
+
+def test_window_measure_does_not_grow_past_a_turn_that_overflows() -> None:
+    msgs = _history([240] * 30)
+    measure = _packed_count(6, 300)
+    fit = _turns_that_fit(msgs, 1500, measure)
+    exact = measure([_SYS, *msgs[-fit:]])
+
+    at_the_edge = window_messages(msgs, None, exact, measure=measure)
+    one_short = window_messages(msgs, None, exact - 1, measure=measure)
+
+    assert _kept_turns(msgs, at_the_edge) == fit
+    assert _kept_turns(msgs, one_short) == fit - 1

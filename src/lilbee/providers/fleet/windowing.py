@@ -93,21 +93,19 @@ def _shrink_to_measured(
     messages: list[dict[str, Any]],
     convo_at: list[int],
     start: int,
+    measured: int,
     budget: int,
     measure: Callable[[list[dict[str, Any]]], int],
 ) -> tuple[int, int]:
     """Drop the oldest kept turns until the measured prompt fits; return the start and the count.
 
-    *convo_at* holds the index in *messages* of each conversation message and
-    *start* is the first kept one. Each round drops enough turns, by estimate,
-    to cover the measured overshoot (at least one), then measures again. The
-    last turn is never dropped.
+    *convo_at* holds the index in *messages* of each conversation message,
+    *start* is the first kept one and *measured* is the count there. Each round
+    drops enough turns, by estimate, to cover the measured overshoot (at least
+    one), then measures again. The last turn is never dropped.
     """
     convo = [messages[i] for i in convo_at]
-    while True:
-        measured = measure(_assemble(messages, convo_at[start]))
-        if measured <= budget or start == len(convo) - 1:
-            return start, measured
+    while measured > budget and start < len(convo) - 1:
         overshoot = measured - budget
         dropped = 0
         cut = start
@@ -116,8 +114,59 @@ def _shrink_to_measured(
             cut += 1
         cut = _first_whole_unit(convo, cut)
         if cut <= start:
-            return start, measured
+            break
         start = cut
+        measured = measure(_assemble(messages, convo_at[start]))
+    return start, measured
+
+
+def _grow_to_measured(
+    messages: list[dict[str, Any]],
+    convo_at: list[int],
+    start: int,
+    measured: int,
+    budget: int,
+    measure: Callable[[list[dict[str, Any]]], int],
+) -> tuple[int, int]:
+    """Move the kept start back to the oldest turn whose measured prompt still fits.
+
+    *measured* is the count at *start*, which fits. The count only grows as older
+    turns join, so a binary search over the turns before *start* finds the oldest
+    fitting one in about log2(start) measures.
+    """
+    convo = [messages[i] for i in convo_at]
+    low, high = 0, start
+    while low < high:
+        mid = (low + high) // 2
+        candidate = _first_whole_unit(convo, mid)
+        if candidate >= high:
+            low = mid + 1
+            continue
+        candidate_measured = measure(_assemble(messages, convo_at[candidate]))
+        if candidate_measured <= budget:
+            high, measured = candidate, candidate_measured
+        else:
+            low = mid + 1
+    return high, measured
+
+
+def _fit_to_measured(
+    messages: list[dict[str, Any]],
+    convo_at: list[int],
+    start: int,
+    budget: int,
+    measure: Callable[[list[dict[str, Any]]], int],
+) -> tuple[int, int]:
+    """Settle the kept start on the engine's own count; return the start and the count.
+
+    The estimate gives *start*. When the measured prompt there fits, turns the
+    estimate dropped come back while they still fit. When it does not, kept
+    turns drop until it does.
+    """
+    measured = measure(_assemble(messages, convo_at[start]))
+    if measured <= budget:
+        return _grow_to_measured(messages, convo_at, start, measured, budget, measure)
+    return _shrink_to_measured(messages, convo_at, start, measured, budget, measure)
 
 
 @dataclass(frozen=True)
@@ -147,11 +196,13 @@ def window_messages(
     error that reports the size of what is kept.
 
     The estimate reads the wire JSON, so it misses the chat template's own
-    tool preamble. When *measure* is given it returns the engine's own token
-    count for a message list (the caller renders the tools). The kept suffix
-    shrinks until that count fits ``budget``. The preamble is a fixed size,
-    not a share of the estimate, so no estimate is trusted: *measure* runs
-    at least once whenever a conversation remains.
+    tool preamble, and it over-counts token-dense text. When *measure* is given
+    it returns the engine's own token count for a message list (the caller
+    renders the tools). The kept suffix shrinks until that count fits
+    ``budget`` and grows back over turns the estimate dropped while it still
+    fits. The preamble is a fixed size, not a share of the estimate, so no
+    estimate is trusted: *measure* runs at least once whenever a conversation
+    remains.
     """
     system = [m for m in messages if _is_system(m)]
     convo_at = [i for i, m in enumerate(messages) if not _is_system(m)]
@@ -176,7 +227,7 @@ def window_messages(
 
     prompt_tokens = fixed + sum(_message_tokens(m) for m in convo[start:])
     if measure is not None:
-        start, prompt_tokens = _shrink_to_measured(messages, convo_at, start, budget, measure)
+        start, prompt_tokens = _fit_to_measured(messages, convo_at, start, budget, measure)
     return WindowResult(
         _assemble(messages, convo_at[start]),
         prompt_tokens <= budget,
