@@ -283,8 +283,12 @@ class TestAsk:
         result = runner.invoke(app, ["--json", "ask", "What is the oil capacity?"])
         assert result.exit_code == 0, result.output
         data = _parse_json_output(result.output)
-        answer = data.get("answer", "").lower()
-        assert "6.5" in answer or "quart" in answer, f"Expected oil capacity in: {answer}"
+        retrieved = [
+            s["chunk"] for s in data.get("sources", []) if "specs.md" in s.get("source", "")
+        ]
+        assert any("Oil capacity: 6.5 quarts" in chunk for chunk in retrieved), (
+            f"Expected the oil capacity line in the retrieved specs.md chunks: {retrieved}"
+        )
 
     def test_ask_includes_citations(self, isolated_env, sync_with_docs):
         sync_with_docs()

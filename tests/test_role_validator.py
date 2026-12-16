@@ -283,3 +283,65 @@ class TestRoleWriteNeedsNoServicesUnlessRemote:
             assert _coerce_value("chat_model", ref) == ref
         finally:
             set_services(None)
+
+
+class TestRefusalArguments:
+    def test_the_mismatch_names_the_installed_ref_and_both_tasks(self) -> None:
+        from lilbee.catalog.types import ModelTask
+
+        ref = install_fake_model("other/Chat-Model-GGUF", "chat-Q4_K_M.gguf", "chat")
+        with pytest.raises(TaskMismatchError) as caught:
+            validate_model_task_assignment(
+                "embedding_model",
+                ref,
+                allow_bypass=False,
+                hf_client_for=lambda: get_services().hf_client,
+            )
+        assert caught.value.ref == ref
+        assert caught.value.entry_task == ModelTask.CHAT
+        assert caught.value.expected_task == ModelTask.EMBEDDING
+        assert str(caught.value) == f"Model '{ref}' is a chat model, not embedding."
+
+    def test_the_mismatch_of_a_bare_repo_names_the_installed_quant(self) -> None:
+        ref = install_fake_model("other/Chat-Model-GGUF", "chat-Q4_K_M.gguf", "chat")
+        with pytest.raises(TaskMismatchError) as caught:
+            validate_model_task_assignment(
+                "embedding_model",
+                "other/Chat-Model-GGUF",
+                allow_bypass=False,
+                hf_client_for=lambda: get_services().hf_client,
+            )
+        assert caught.value.ref == ref
+
+    def test_the_not_installed_error_names_the_ref_and_the_way_to_install_it(self) -> None:
+        ref = "nobody/Not-A-Pick-GGUF"
+        with pytest.raises(ValueError) as caught:
+            validate_model_task_assignment(
+                "chat_model",
+                ref,
+                allow_bypass=False,
+                hf_client_for=lambda: get_services().hf_client,
+            )
+        assert not isinstance(caught.value, TaskMismatchError)
+        assert str(caught.value) == (
+            f"Model '{ref}' is not installed. Install it with 'lilbee model pull <ref>' "
+            "(or POST /api/models/pull) before assigning it to a role."
+        )
+
+    def test_the_remote_lookup_runs_only_for_a_ref_that_is_not_installed(self) -> None:
+        looked_up: list[str] = []
+
+        def client_for():
+            looked_up.append("built")
+            return get_services().hf_client
+
+        ref = install_fake_model("other/Chat-Model-GGUF", "chat-Q4_K_M.gguf", "chat")
+        validate_model_task_assignment(
+            "chat_model", ref, allow_bypass=False, hf_client_for=client_for
+        )
+        assert looked_up == []
+        with pytest.raises(ValueError, match="not installed"):
+            validate_model_task_assignment(
+                "chat_model", "nobody/Not-A-Pick-GGUF", allow_bypass=False, hf_client_for=client_for
+            )
+        assert looked_up == ["built"]

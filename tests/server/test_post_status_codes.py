@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from typing import get_args
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
+from litestar.response import Stream
+from litestar.routes import HTTPRoute
 from litestar.testing import TestClient
 
 from lilbee.app import services as svc_mod
@@ -83,21 +86,11 @@ ANSWERS_OK = {
     "/setup/crawler",
 }
 
-# Routes that answer with a server-sent event stream.
-STREAMS = {
-    "/api/add",
-    "/api/add/upload",
-    "/api/ask/stream",
-    "/api/chat/stream",
-    "/api/crawl",
-    "/api/engines/install/stream",
-    "/api/import",
-    "/api/models/pull",
-    "/api/sync",
-    "/api/wiki/generate/{slug:path}",
-    "/api/wiki/synthesize",
-    "/setup/crawler",
-}
+# Routes that set the event-stream type on the Stream they return, so the schema holds no entry.
+INLINE_STREAM_PATHS = {"/v1/chat/completions", "/v1/messages"}
+
+# Routes that declare their 200 as JSON for the non-stream arm.
+JSON_SPEC_STREAM_PATHS = {"/api/profiles/discard", "/api/profiles/{name:str}/apply"}
 
 EXPECTED = (
     dict.fromkeys(CREATES_AN_ITEM | UNDECIDED, CREATED) | dict.fromkeys(ANSWERS_OK, OK) | EXPLICIT
@@ -111,6 +104,23 @@ def _declared_post_codes(app) -> dict[str, int]:
         for handler in getattr(route, "route_handlers", []):
             if "POST" in handler.http_methods:
                 found[route.path] = handler.status_code
+    return found
+
+
+def _declared_post_streams(app) -> dict[str, str]:
+    """The decorator media type of each POST route that returns a Stream or declares one."""
+    found: dict[str, str] = {}
+    for route in app.routes:
+        if not isinstance(route, HTTPRoute):
+            continue
+        path = route.path
+        for handler in route.route_handlers:
+            if "POST" not in handler.http_methods:
+                continue
+            annotation = handler.parsed_fn_signature.return_type.annotation
+            returns_stream = annotation is Stream or Stream in get_args(annotation)
+            if returns_stream or str(handler.media_type) == EVENT_STREAM:
+                found[path] = str(handler.media_type)
     return found
 
 
@@ -165,12 +175,18 @@ class TestCensus:
             checked += 1
         assert checked == len(EXPECTED) - len(UNDECIDED)
 
-    @pytest.mark.parametrize("path", sorted(STREAMS))
-    def test_openapi_lists_the_event_stream_type_for_each_stream(self, client, path):
+    def test_every_stream_route_publishes_the_event_stream_type(self, client):
+        declared = _declared_post_streams(client.app)
+        streams = {p: kind for p, kind in declared.items() if p not in INLINE_STREAM_PATHS}
+        assert {"/api/add", "/api/import", "/api/analyze"} <= streams.keys()
+        assert {path: kind for path, kind in streams.items() if kind != EVENT_STREAM} == {}
         schema = client.app.openapi_schema.to_schema()
-        key = path.replace(":str", "").replace(":path", "")
-        content = schema["paths"][key]["post"]["responses"][str(OK)]["content"]
-        assert list(content) == [EVENT_STREAM]
+        published = {}
+        for path in streams.keys() - JSON_SPEC_STREAM_PATHS:
+            key = path.replace(":str", "").replace(":path", "")
+            published[path] = list(schema["paths"][key]["post"]["responses"][str(OK)]["content"])
+        assert published
+        assert {path: kinds for path, kinds in published.items() if kinds != [EVENT_STREAM]} == {}
 
 
 class TestStreamingRoutesAnswer200:

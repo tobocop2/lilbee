@@ -2980,6 +2980,32 @@ class TestTemporalFilter:
         assert [r.source for r in typed] == ["new.md"]
         assert f"Question: {question}" in mock_svc.provider.chat.call_args.args[0][0]["content"]
 
+    @pytest.mark.parametrize("question", ["notes from last week", "vec: notes from last week"])
+    def test_search_drops_the_sources_outside_the_range(self, mock_svc, monkeypatch, question):
+        """The bare search keeps only the dated sources in range, plain or with a mode prefix."""
+        searcher = get_services().searcher
+        monkeypatch.setattr(searcher, "_should_skip_expansion", lambda *a, **k: True)
+        mock_svc.provider.chat.return_value = _text_result(self._reply("2026-03-09", "2026-03-15"))
+        mock_svc.store.search.return_value = [
+            _make_result(source="old.md"),
+            _make_result(source="new.md"),
+        ]
+        mock_svc.store.dates_of.return_value = {
+            "old.md": ("", "2020-01-01T00:00:00+00:00"),
+            "new.md": ("", "2026-03-12T10:00:00+00:00"),
+        }
+        assert [r.source for r in searcher.search(question)] == ["new.md"]
+
+    def test_a_start_of_today_filters_and_a_start_of_tomorrow_does_not(self, mock_svc):
+        dates = {
+            "yesterday.md": ("2026-03-21T23:59:59+00:00", ""),
+            "today.md": ("2026-03-22T00:00:00+00:00", ""),
+        }
+        today = self._kept(mock_svc, self._reply("2026-03-22", None), dates)
+        tomorrow = self._kept(mock_svc, self._reply("2026-03-23", None), dates)
+        assert today == ["today.md"]
+        assert tomorrow == ["yesterday.md", "today.md"]
+
     def test_filter_is_off_by_default(self):
         from lilbee.core.config import Config
 
