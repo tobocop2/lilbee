@@ -35,6 +35,7 @@ from textual.widgets import (
 )
 from textual.widgets._toggle_button import ToggleButton
 
+from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.core.config import cfg
 from tests._async_wait import wait_until
@@ -47,6 +48,8 @@ NOISE_MODULES = ("textual.events", "textual.messages")
 FOCUS_NOISE = ("Blurred", "Focused")
 
 Effects = set[str]
+# A control that only enqueues a task shows nothing on screen: the task bar polls the queue.
+TASK_ENQUEUED = "task:enqueued"
 # Lists and tables: a click on a row chooses it, and a choice also closes a picker.
 CHOICE_WIDGETS = (OptionList, DataTable, ListView)
 
@@ -238,7 +241,8 @@ def _screen_state(screen: Screen[Any]) -> list[tuple[object, ...]]:
     """The state of every widget that a control can change.
 
     The task bar is left out: it polls the task queue on its own timer, so it shows a
-    task that a control started at a time that no Textual signal reports. The Footer is
+    task that a control started at a time that no Textual signal reports; the Recorder reads
+    the task queue itself instead. The Footer is
     left out: it rebuilds its keys after any focus change, later than any Textual wait.
     """
     return [
@@ -248,8 +252,16 @@ def _screen_state(screen: Screen[Any]) -> list[tuple[object, ...]]:
     ]
 
 
+def _task_ids(app: App[Any]) -> set[str]:
+    """The id of every task that the shared queue holds: queued, active or finished."""
+    if not isinstance(app, LilbeeApp):  # a bare App in a census self-test has no task queue
+        return set()
+    queue = app.task_bar.queue
+    return {task.task_id for task in (*queue.queued_tasks, *queue.active_tasks, *queue.history)}
+
+
 class Recorder:
-    """Records the effects of one input: messages, the screen stack, visible state, focus."""
+    """Records the effects of one input: messages, the screen stack, visible state, focus, tasks."""
 
     def __init__(self, app: App[Any], *, track_focus: bool = False) -> None:
         self.app = app
@@ -262,6 +274,7 @@ class Recorder:
         self.screen_before = self.app.screen
         self.focus_before = self.app.focused
         self.state_before = _screen_state(self.app.screen)
+        self.tasks_before = _task_ids(self.app)
         real_post = self._real_post
         effects = self.effects
 
@@ -288,6 +301,8 @@ class Recorder:
             and _screen_state(self.app.screen) != self.state_before
         ):
             self.effects.add("dom:changed")
+        if _task_ids(self.app) - self.tasks_before:
+            self.effects.add(TASK_ENQUEUED)
         focused = self.app.focused
         if self.track_focus and focused is not None and focused is not self.focus_before:
             self.effects.add(f"focus:{label(focused)}")
