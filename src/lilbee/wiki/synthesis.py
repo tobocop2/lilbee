@@ -4,7 +4,8 @@ Two related orchestrators live here:
 
 - ``generate_synthesis_page`` and friends produce a single
   cross-source page from a concept cluster spanning 3+ documents.
-- ``generate_source_batch`` issues one LLM call per source that
+- ``generate_source_batch`` issues one LLM call per source (one per group
+  of sections when the source does not fit the prompt) that
   emits sections for every pre-extracted entity plus 3-5 LLM-curated
   concepts; the response is split into per-section bodies and each
   section is finalized via :func:`finalize_section`.
@@ -26,6 +27,7 @@ from typing import Any, TypeGuard
 
 import yaml
 
+from lilbee.app.services import get_services
 from lilbee.core.config import Config
 from lilbee.core.text import clean_label_for_display, make_slug
 from lilbee.data.store import CitationRecord, SearchChunk, Store
@@ -43,12 +45,15 @@ from lilbee.wiki.citations import (
 from lilbee.wiki.entity_extractor import EntityKind, ExtractedEntity
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.page import (
+    chunk_budget_chars,
+    chunks_fit_budget,
     chunks_to_text,
     generate_page,
     request_wiki_text,
     truncate_chunks_to_budget,
 )
 from lilbee.wiki.persistence import write_pending_marker
+from lilbee.wiki.section_select import plan_section_groups
 from lilbee.wiki.shared import (
     PENDING_PARSE_MARKER_PREFIX,
     PendingKind,
@@ -442,7 +447,7 @@ def generate_source_batch(
     written_concept_slugs: dict[str, str],
     stats: BuildStats | None = None,
 ) -> list[Path]:
-    """Issue one LLM call for *source* and finalize every recovered section.
+    """Write the pages of *source*, one LLM call when its chunks fit the prompt.
 
     Returns the list of page paths written (entities + concepts
     combined). Every expected entity that produced no page leaves a
@@ -452,6 +457,10 @@ def generate_source_batch(
     an earlier source produce a PENDING-COLLISION marker on the losing
     side (see :func:`divert_concept_collision`).
 
+    A source whose chunks do not fit one prompt gets one call for each group
+    of sections, each carrying the chunks chosen for its sections, plus one
+    concept call over the leading chunks.
+
     ``written_concept_slugs`` is the per-build ledger of
     slug → first_source. Callers share one dict across the per-source
     loop. The second source to propose a slug is the one that gets
@@ -460,21 +469,111 @@ def generate_source_batch(
     stats = BuildStats.ensure(stats)
     if not chunks:
         return []
-    wiki_root = config.data_root / config.wiki_dir
-    drafts_dir = wiki_root / WikiSubdir.DRAFTS
-    existing_concepts = _existing_concept_labels(wiki_root) if extract_concepts else []
+    existing_concepts = _existing_concept_labels(_wiki_root(config)) if extract_concepts else []
+    budget = _batch_budget_chars(source, entities, config, existing_concepts, extract_concepts)
 
-    def render_for(
-        batch: list[ExtractedEntity], fmt: BatchFormat, chunks_text: str, *, with_concepts: bool
-    ) -> str:
-        instruction = _concept_instruction(existing_concepts, fmt) if with_concepts else ""
-        return _build_batch_prompt(source, batch, chunks_text, instruction, config, fmt)
+    def write(
+        batch: list[ExtractedEntity], batch_chunks: list[SearchChunk], *, with_concepts: bool
+    ) -> list[Path]:
+        return _write_batch(
+            source,
+            batch,
+            batch_chunks,
+            provider,
+            store,
+            config,
+            extract_concepts=with_concepts,
+            written_concept_slugs=written_concept_slugs,
+            stats=stats,
+        )
 
-    # Budget against the prompt as it renders: the concept instruction and the
-    # entity list are per-call substitutions the raw template does not carry.
-    overhead = max(
-        len(render_for(entities, fmt, "", with_concepts=extract_concepts)) for fmt in BatchFormat
+    if not entities or chunks_fit_budget(chunks, budget):
+        return write(entities, chunks, with_concepts=extract_concepts)
+    queries = get_services().embedder.embed_batch([entity.label for entity in entities])
+    groups = plan_section_groups(
+        source,
+        entities,
+        chunks,
+        queries,
+        lambda batch: _batch_budget_chars(source, batch, config, [], False),
     )
+    log.info("Writing %s in %d calls for %d sections", source, len(groups), len(entities))
+    pages = write([], chunks, with_concepts=True) if extract_concepts else []
+    for group in groups:
+        pages.extend(write(group.entities, group.chunks, with_concepts=False))
+    return pages
+
+
+def _wiki_root(config: Config) -> Path:
+    return config.data_root / config.wiki_dir
+
+
+def _render_batch(
+    source: str,
+    config: Config,
+    existing_concepts: list[str],
+    batch: list[ExtractedEntity],
+    fmt: BatchFormat,
+    chunks_text: str,
+    *,
+    with_concepts: bool,
+) -> str:
+    """Render the batch prompt for *batch*, with the concept instruction when asked."""
+    instruction = _concept_instruction(existing_concepts, fmt) if with_concepts else ""
+    return _build_batch_prompt(source, batch, chunks_text, instruction, config, fmt)
+
+
+def _batch_overhead_chars(
+    source: str,
+    batch: list[ExtractedEntity],
+    config: Config,
+    existing_concepts: list[str],
+    with_concepts: bool,
+) -> int:
+    """Length of the longest rendering of the batch prompt without chunks.
+
+    The concept instruction and the entity list are per-call substitutions the raw
+    template does not carry.
+    """
+    return max(
+        len(
+            _render_batch(
+                source, config, existing_concepts, batch, fmt, "", with_concepts=with_concepts
+            )
+        )
+        for fmt in BatchFormat
+    )
+
+
+def _batch_budget_chars(
+    source: str,
+    batch: list[ExtractedEntity],
+    config: Config,
+    existing_concepts: list[str],
+    with_concepts: bool,
+) -> int:
+    """Chunk characters one call for *batch* can carry."""
+    overhead = _batch_overhead_chars(source, batch, config, existing_concepts, with_concepts)
+    return chunk_budget_chars(config, overhead)
+
+
+def _write_batch(
+    source: str,
+    entities: list[ExtractedEntity],
+    chunks: list[SearchChunk],
+    provider: LLMProvider,
+    store: Store,
+    config: Config,
+    *,
+    extract_concepts: bool,
+    written_concept_slugs: dict[str, str],
+    stats: BuildStats,
+) -> list[Path]:
+    """Issue one LLM call for *entities* over *chunks* and finalize every recovered section."""
+    drafts_dir = _wiki_root(config) / WikiSubdir.DRAFTS
+    existing_concepts = _existing_concept_labels(_wiki_root(config)) if extract_concepts else []
+    render_for = functools.partial(_render_batch, source, config, existing_concepts)
+    overhead = _batch_overhead_chars(source, entities, config, existing_concepts, extract_concepts)
     budgeted = truncate_chunks_to_budget(chunks, config, overhead)
     chunks_text = chunks_to_text(budgeted)
     text, structured = _request_batch_sections(
