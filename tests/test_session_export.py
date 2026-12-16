@@ -6,6 +6,7 @@ import os
 import random
 import sys
 import timeit
+import unicodedata
 
 import pytest
 import yaml
@@ -689,8 +690,8 @@ def test_default_name_is_the_title_slug_and_the_id_prefix():
 
 HEART_EMOJI = "❤️"
 TRIP_TITLE = "Trip✈️"
-INFORMATION_TITLE = "ℹ️"
-INFORMATION_SOURCE = "ℹ"
+INFORMATION_SOURCE = unicodedata.lookup("INFORMATION SOURCE")
+INFORMATION_TITLE = INFORMATION_SOURCE + unicodedata.lookup("VARIATION SELECTOR-16")
 DECOMPOSED_Q = "q́"
 
 

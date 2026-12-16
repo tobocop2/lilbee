@@ -50,7 +50,8 @@ def is_slug_base(char: str) -> bool:
 
 def visible_combining_marks(marks: str) -> str:
     """*marks* without enclosing marks and default-ignorable ones (variation selectors, CGJ)."""
-    return _UNKEPT_MARK_RE.sub("", marks)
+    visible: str = _UNKEPT_MARK_RE.sub("", marks)
+    return visible
 
 
 def token_unit(extra_chars: str = "") -> str:
