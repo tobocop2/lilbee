@@ -7,6 +7,7 @@ from typing import Any
 from unittest import mock
 
 import numpy as np
+import pytest
 
 from lilbee.core.config import CHUNKS_TABLE, Config, cfg
 from lilbee.data.store import SearchChunk, Store, core
@@ -28,6 +29,7 @@ _BODY_1 = "Replace the hydraulic valve seal every 400 hours. Inspect the cover b
 _BODY_2 = "Torque the actuator bolts evenly. Record the reading in the log after each service."
 _SOUP = "Simmer the onions in butter until soft, then add stock and cook slowly for an hour."
 _QUERY = "maintenance manual"
+_ALL_ROWS = 100
 
 
 def _vector(seed: int) -> list[float]:
@@ -193,3 +195,31 @@ def test_representative_falls_back_to_chunk_zero_when_a_source_has_no_prose_row(
         "long.pdf": 0,
         "short.pdf": 5,
     }
+
+
+def test_title_arm_keeps_chunk_zero_when_the_prose_chunk_is_outside_the_fetched_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(core, "_TITLE_FETCH_FACTOR", 1)
+    monkeypatch.setattr(core, "_TITLE_MIN_FETCH", 3)
+    store = _store(
+        tmp_path,
+        {"long.pdf": ("Maintenance Manual", [_TOC, _TOC_CONTINUED, _TOC_LAST, _BODY_1])},
+        filter_structural_chunks=True,
+    )
+    table = store.open_table(CHUNKS_TABLE)
+    indices = core._index_registry(table, store._config.lancedb_dir)
+    fetched: list[list[dict[str, Any]]] = []
+    real_rows = core._lexical_rows
+
+    def record(table: Any, query: str, fetch: int, *args: Any, **kwargs: Any) -> Any:
+        # Title ties have no defined order; the window takes the lowest chunk indexes.
+        ranked = real_rows(table, query, _ALL_ROWS, *args, **kwargs)
+        fetched.append(sorted(ranked, key=lambda row: row["chunk_index"])[:fetch])
+        return fetched[-1]
+
+    with mock.patch.object(core, "_lexical_rows", side_effect=record):
+        rows = store._title_arm(table, _QUERY, 1, None, indices)
+
+    assert [sorted(row["chunk_index"] for row in window) for window in fetched] == [[0, 1, 2]]
+    assert [row.chunk_index for row in rows] == [0]
