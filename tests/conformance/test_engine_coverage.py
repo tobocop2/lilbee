@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -485,6 +486,23 @@ def test_a_recorded_row_needs_a_recording_under_the_engines_folder() -> None:
     ]
     good = _row(status=Coverage.RECORDED, record=f"{RECORDING_DIR}/openvino-gpu.json")
     assert row_faults(good) == []
+
+
+# A "no" and the comparison it denies in one clause: no comma, semicolon or sentence break
+# between them. A period inside a word ("llama.cpp") does not end the clause.
+_MISSING_COMPARISON = re.compile(r"\bno\b(?:(?!\.\s)[^,;])*\bcomparison\b")
+
+
+def _names_the_missing_comparison(reason: str) -> bool:
+    """Whether the reason says, in one clause, that the comparison is missing."""
+    return _MISSING_COMPARISON.search(reason) is not None
+
+
+def test_every_recorded_row_reason_names_the_missing_comparison() -> None:
+    recorded = [r for r in COVERAGE_ROWS if r.status is Coverage.RECORDED]
+    assert recorded
+    for row in recorded:
+        assert _names_the_missing_comparison(row.reason), row
 
 
 @pytest.fixture
