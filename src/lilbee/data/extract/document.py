@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from lilbee.app.services import get_services
 from lilbee.core.config import active_config
 from lilbee.core.config.enums import OcrMode, OcrPageStrategy, PdfBackend
+from lilbee.core.tokens import BUDGET_CHARS_PER_TOKEN
 from lilbee.core.web_names import is_web_source
 from lilbee.data.offload import to_ingest_thread
 from lilbee.data.store import ChunkType, PageTextRecord, SourceMeta
@@ -45,14 +46,13 @@ from lilbee.runtime.progress import (
     noop_callback,
 )
 
-from .backends.tokenizer import FALLBACK_CHARS_PER_TOKEN
 from .backends.vision_ocr import backend_options_for, ocr_request
 from .batch import active_extract_batcher
 from .chunk import (
     ChunkLimitError,
+    bound_embed_tokens,
     build_chunking_config,
     chunk_text,
-    count_embed_tokens,
     enforce_chunk_limit,
     fit_table_budget,
     fit_token_budget,
@@ -177,13 +177,13 @@ def _head_budget() -> _HeadBudget:
     config = active_config()
     prefix = resolve_embedding_profile(config.embedding_model).doc_prefix
     if config.embedding_model and parse_model_ref(config.embedding_model).is_remote:
-        longest_chunk = config.chunk_size * FALLBACK_CHARS_PER_TOKEN
+        longest_chunk = config.chunk_size * BUDGET_CHARS_PER_TOKEN
         return _HeadBudget(embed_char_budget(config) - len(prefix) - 1 - longest_chunk, len)
     full = config.chunk_size + INPUT_HEADROOM_TOKENS
     window = get_services().provider.embed_token_cap()
     total = full if window is None else min(window, full)
-    room = total - config.chunk_size - count_embed_tokens(prefix) - count_embed_tokens("\n")
-    return _HeadBudget(room, count_embed_tokens)
+    room = total - config.chunk_size - bound_embed_tokens(prefix) - bound_embed_tokens("\n")
+    return _HeadBudget(room, bound_embed_tokens)
 
 
 def _bounded_head(head: str, budget: _HeadBudget) -> str:

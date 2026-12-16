@@ -20,6 +20,7 @@ from lilbee.core.config.enums import ChatMode
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.llm_json import json_reply_format
 from lilbee.core.structural import is_structural_chunk
+from lilbee.core.tokens import BUDGET_CHARS_PER_TOKEN, PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.core.vectors import Vector
 from lilbee.data.store import (
     INGEST_FAILURES,
@@ -36,13 +37,11 @@ from lilbee.data.store import (
 from lilbee.data.store.fusion import fuse_ranked_lists
 from lilbee.data.store.types import SourceRecord
 from lilbee.providers.base import (
-    BUDGET_CHARS_PER_TOKEN,
     CHAT_MESSAGE_OVERHEAD_TOKENS,
     LLMProvider,
     ProviderError,
     ProviderErrorKind,
     aux_options,
-    estimate_budget_tokens,
     prompt_token_budget,
 )
 from lilbee.providers.fleet import first_use
@@ -81,7 +80,6 @@ from lilbee.retrieval.query.formatting import (
     cited_subset,
     strip_llm_citations,
 )
-from lilbee.retrieval.query.history_window import estimate_text_tokens
 from lilbee.retrieval.query.intent import (
     INTENT_CLASSIFY_DATE_MAX_TOKENS,
     INTENT_CLASSIFY_MAX_TOKENS,
@@ -372,12 +370,17 @@ class _Measurement(NamedTuple):
 
 
 def _scaled_cost(ratio: float) -> Callable[[str], int]:
-    """The character rule scaled by *ratio*.
+    """The token estimate scaled by *ratio*, never below one token per three characters."""
+    return lambda text: max(
+        -(-len(text) // BUDGET_CHARS_PER_TOKEN), 1, math.ceil(estimate_tokens(text) * ratio)
+    )
 
-    The ratio never drops below 1, so a text never costs less than the
-    provider's own window check charges for it.
-    """
-    return lambda text: max(1, math.ceil(len(text) * ratio / BUDGET_CHARS_PER_TOKEN))
+
+def _more_sources(kept: _Assembly | None, assembly: _Assembly) -> _Assembly:
+    """Whichever of two measured fits keeps more sources; the earlier one on a tie."""
+    if kept is None or len(assembly.fitted) > len(kept.fitted):
+        return assembly
+    return kept
 
 
 def _rag_messages(
@@ -1033,7 +1036,7 @@ class Searcher:
                 stranded += len(batch)
         merged = merge_notes(previous_summary, notes)
         cap = summary_cap(ctx_target)
-        if estimate_text_tokens(merged) > cap:
+        if estimate_tokens(merged, PROSE_CHARS_PER_TOKEN) > cap:
             merged = self._summarize_batch([{"role": "user", "content": merged}]) or merged
         return CompactionResult(
             summary=merged or previous_summary, condensed=condensed, stranded=stranded
@@ -1357,35 +1360,44 @@ class Searcher:
         history: list[ChatMessage] | None,
         scale: float,
     ) -> _Assembly:
-        """Fit *results* by estimate, then measure the assembled prompt until it fits.
+        """Fit *results* by estimate, then measure the assembled prompt and refit by the count.
 
         Each measurement is one tokenize request for the prompt as it is sent, so
         its cost is bounded by the window, not by the candidate count. An
         overflow scales the estimate by the measured ratio, keeps
-        _REFIT_MARGIN of the source budget free, and fits again. After
-        _MAX_SCALED_MEASUREMENTS overflows, or when a refit repeats the prompt
-        that overflowed, a binary search over the kept count finds the most
-        sources that a measurement says fit. No prompt is measured twice. A
-        failed measurement sends the best fit already measured in the search,
-        or else the latest assembly, which the character rule bounds.
+        _REFIT_MARGIN of the source budget free, and fits again. A fit whose
+        measured ratio is below both the current ratio and 1 fits again at that
+        ratio, and the measured fit with the most sources is sent. After
+        _MAX_SCALED_MEASUREMENTS measurements, or when a refit repeats a prompt
+        already measured, the best measured fit is sent, else a binary
+        search over the kept count finds the most sources that a measurement
+        says fit. A failed measurement sends the best measured fit, else the
+        assembly, which the estimate bounds.
         """
         target = prompt_token_budget(self._chat_window())
         ratio, fill = 1.0, scale
-        overflowed: _Assembly | None = None
+        best: _Assembly | None = None
+        measured_prompts: list[list[ChatMessage]] = []
         # Each refit widens the same passages again; the rows and seams stay the same.
         neighbors = NeighborCache()
         for _ in range(_MAX_SCALED_MEASUREMENTS):
             assembly = self._assemble_by_estimate(
                 results, system, question, history, fill, ratio, neighbors=neighbors
             )
-            if overflowed is not None and assembly.messages == overflowed.messages:
+            if assembly.messages in measured_prompts:
                 break
-            overflowed = assembly
+            measured_prompts.append(assembly.messages)
             measured = self._measure(assembly.messages)
-            if measured is None or measured.tokens <= target:
-                return assembly
-            ratio, fill = max(ratio, measured.ratio), scale * (1 - _REFIT_MARGIN)
-        return self._search_kept_count(assembly, system, question, history, target)
+            if measured is None:
+                return best or assembly
+            if measured.tokens > target:
+                ratio, fill = max(ratio, measured.ratio), scale * (1 - _REFIT_MARGIN)
+                continue
+            best = _more_sources(best, assembly)
+            if measured.ratio >= min(ratio, 1.0):
+                return best
+            ratio = measured.ratio
+        return best or self._search_kept_count(assembly, system, question, history, target)
 
     def _assemble_by_estimate(
         self,
@@ -1459,7 +1471,7 @@ class Searcher:
         if not tokens:
             return None
         overhead = CHAT_MESSAGE_OVERHEAD_TOKENS * len(messages)
-        return _Measurement(tokens + overhead, tokens / estimate_budget_tokens(joined))
+        return _Measurement(tokens + overhead, tokens / estimate_tokens(joined))
 
     def _chat_window(self) -> int:
         """The chat window the prompt must fit: the served one when it is smaller."""
@@ -1473,7 +1485,7 @@ class Searcher:
         question: str,
         history: list[ChatMessage] | None,
         scale: float = 1.0,
-        cost: Callable[[str], int] = estimate_budget_tokens,
+        cost: Callable[[str], int] = estimate_tokens,
     ) -> int:
         """Token budget left for source passages after the fixed prompt parts.
 
@@ -1500,7 +1512,7 @@ class Searcher:
         self,
         results: list[SearchChunk],
         budget: int,
-        cost: Callable[[str], int] = estimate_budget_tokens,
+        cost: Callable[[str], int] = estimate_tokens,
     ) -> tuple[list[SearchChunk], int, list[SearchChunk]]:
         """Fit *results* into *budget*: kept sources, tokens spent, dropped sources.
 
@@ -1536,7 +1548,7 @@ class Searcher:
         self,
         results: list[SearchChunk],
         leftover: int,
-        cost: Callable[[str], int] = estimate_budget_tokens,
+        cost: Callable[[str], int] = estimate_tokens,
         neighbors: NeighborCache | None = None,
     ) -> list[SearchChunk]:
         """Widen each fitted passage with adjacent same-source chunks.

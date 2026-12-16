@@ -92,13 +92,13 @@ def select_section_chunks(
     similarity: Mapping[int, float],
     source: str,
     chunks_by_index: dict[int, SearchChunk],
-    budget_chars: int,
+    budget_tokens: int,
 ) -> set[int]:
-    """Choose the chunk indexes for one section, best first, while they fit *budget_chars*."""
+    """Choose the chunk indexes for one section, best first, while they fit *budget_tokens*."""
     chosen: set[int] = set()
     for index in _rank_chunks(entity, similarity, source, chunks_by_index):
         candidate = _in_source_order(chosen | {index}, chunks_by_index)
-        if not chunks_fit_budget(candidate, budget_chars):
+        if not chunks_fit_budget(candidate, budget_tokens):
             break
         chosen.add(index)
     return chosen

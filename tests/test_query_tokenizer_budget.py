@@ -6,6 +6,7 @@ import pytest
 
 from lilbee.app.services import get_services, set_services
 from lilbee.core.config import cfg
+from lilbee.core.tokens import estimate_tokens
 from lilbee.providers.base import (
     CHAT_MESSAGE_OVERHEAD_TOKENS,
     ProviderError,
@@ -20,6 +21,7 @@ _DENSE_CHUNK = "4471 0482 " * 100
 _CHUNKS = 12
 # A fixed cost on every request that a per-character ratio cannot capture.
 _FIXED_TOKENS = 6000
+_JAPANESE = "東京の人口は約千四百万人で、日本の首都として政治と経済の中心になっています。"
 
 
 @pytest.fixture(autouse=True)
@@ -79,11 +81,7 @@ class TestEngineTokenizerBudget:
         assert 0 < len(rag.results) < _CHUNKS
 
     def test_sparse_text_never_costs_less_than_the_provider_window_check(self, _services):
-        """The provider refuses a prompt its own 3-character estimate puts over the window.
-
-        An engine that counts six characters per token must not make retrieval
-        keep more than the character rule keeps, or the provider rejects the prompt.
-        """
+        """An engine that counts six characters per token keeps what the character rule keeps."""
         _services.provider.count_chat_text_tokens.return_value = None
         fallback_kept = len(_build(count=30).results)
         assert 0 < fallback_kept < 30
@@ -124,22 +122,22 @@ class TestEngineTokenizerBudget:
         assert _measured(rag, _mixed_tokens) <= prompt_token_budget(_WINDOW)
         assert _sent(rag) in _counted(_services)
 
-    def test_the_refit_margin_saves_a_measurement_on_a_mixed_list(self, _services):
-        """The ratio is an average over the prompt.
-
-        A refit packed to the brim by the ratio alone overflows again on this
-        list, so it takes a third measurement.
-        """
+    def test_a_mixed_list_the_count_reads_below_the_estimate_keeps_more_sources(self, _services):
+        """The estimate prices dense text at its bytes, so the count refits to keep more."""
         dense = "一二三四" * 400
         sparse = "plain english words " * 120
-        _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
         results = [
             _make_result(source=f"d{i}.pdf", chunk=dense, chunk_index=i) for i in range(3)
         ] + [_make_result(source=f"s{i}.pdf", chunk=sparse, chunk_index=i) for i in range(10)]
-        rag = get_services().searcher._finalize_context(results, "what is in them?", None)
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = len(get_services().searcher._finalize_context(results, "q?", None).results)
+        _services.provider.count_chat_text_tokens.reset_mock()
+        _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
+        rag = get_services().searcher._finalize_context(results, "q?", None)
         counted = _counted(_services)
-        assert len(counted) == 2
-        assert counted[-1] == _sent(rag)
+        assert len(rag.results) > bounded
+        assert 1 < len(counted) <= 3
+        assert _sent(rag) in counted
         assert _measured(rag, _mixed_tokens) <= prompt_token_budget(_WINDOW)
 
     def test_long_source_paths_do_not_make_the_refit_cheaper_than_the_character_rule(
@@ -305,6 +303,55 @@ class TestEngineTokenizerBudget:
         assert "earlier question about marigolds" in text
         assert "earlier answer about marigolds" in text
 
+    def test_a_prompt_measured_exactly_at_the_target_is_sent(self, _services):
+        target = prompt_token_budget(_WINDOW)
+        overhead = CHAT_MESSAGE_OVERHEAD_TOKENS * 2  # the system message and the question
+
+        def at_target_then_huge(_text: str) -> int:
+            first = _services.provider.count_chat_text_tokens.call_count == 1
+            return target - overhead if first else 10**6
+
+        _services.provider.count_chat_text_tokens.side_effect = at_target_then_huge
+        rag = _build()
+        assert len(rag.messages) == 2
+        assert _sent(rag) == _counted(_services)[0]
+
+    def test_a_refit_after_an_overflow_returns_at_a_ratio_between_one_and_the_measured(
+        self, _services
+    ):
+        """An overflow at three times the estimate, then a fit at one and a half: sent at once."""
+
+        def triple_then_one_and_a_half(text: str) -> int:
+            factor = 3 if _services.provider.count_chat_text_tokens.call_count == 1 else 1.5
+            return int(factor * estimate_tokens(text))
+
+        _services.provider.count_chat_text_tokens.side_effect = triple_then_one_and_a_half
+        rag = _build()
+        counted = _counted(_services)
+        assert len(counted) == 2
+        assert _sent(rag) == counted[1]
+
+    def test_the_end_search_measures_the_prompt_with_its_question(self, _services):
+        _services.provider.count_chat_text_tokens.side_effect = _fixed_cost_tokens
+        rag = _build(count=30)
+        probes = _counted(_services)[3:]
+        assert probes
+        assert all("what is in them?" in text for text in probes)
+        assert "what is in them?" in rag.messages[-1]["content"]
+
+    def test_the_end_search_keeps_the_history_in_the_sent_prompt(self, _services):
+        _services.provider.count_chat_text_tokens.side_effect = _fixed_cost_tokens
+        history = [
+            {"role": "user", "content": "earlier question about marigolds"},
+            {"role": "assistant", "content": "earlier answer about marigolds"},
+        ]
+        results = [
+            _make_result(source=f"{i}.pdf", chunk=_DENSE_CHUNK, chunk_index=i) for i in range(30)
+        ]
+        rag = get_services().searcher._finalize_context(results, "what is in them?", history)
+        assert len(_counted(_services)) > 3
+        assert rag.messages[1:3] == history
+
     def test_neighbor_widening_spends_the_engine_measured_leftover(self, _services):
         """Widening stops where the engine's count says the window is full."""
         cfg.neighbor_expansion = 3
@@ -375,3 +422,82 @@ class TestEngineTokenizerBudget:
     def test_a_zero_count_keeps_the_character_rule(self, _services):
         _services.provider.count_chat_text_tokens.return_value = 0
         assert len(_build().results) == _CHUNKS
+
+
+class TestScriptIndependentCharacterRule:
+    def test_the_measured_ratio_is_the_engine_count_over_the_character_rule(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = 180
+        messages = [{"role": "user", "content": "猫" * 30}]
+        measurement = _services.searcher._measure(messages)
+        assert measurement is not None
+        # The rule charges a Japanese character its three UTF-8 bytes (90), so 180 is 2.0.
+        assert measurement.ratio == 2.0
+        assert measurement.tokens == 180 + CHAT_MESSAGE_OVERHEAD_TOKENS
+
+    def test_japanese_sources_fit_the_window_when_the_engine_cannot_count(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        rag = _build(_JAPANESE * 30, 24)
+        # A dense tokenizer: a token per non-ASCII UTF-8 byte and per four ASCII characters.
+        assert 0 < len(rag.results) < 24
+        sent = _sent(rag)
+        ascii_chars = sum(1 for c in sent if c.isascii())
+        dense = len(sent.encode("utf-8")) - ascii_chars + math.ceil(ascii_chars / 4)
+        sent_tokens = dense + CHAT_MESSAGE_OVERHEAD_TOKENS * len(rag.messages)
+        assert sent_tokens <= prompt_token_budget(_WINDOW)
+
+    def test_japanese_sources_fill_the_window_by_the_engine_count(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = len(_build(_JAPANESE * 30, 24).results)
+        _services.provider.count_chat_text_tokens.side_effect = _mixed_tokens
+        rag = _build(_JAPANESE * 30, 24)
+        assert len(rag.results) > bounded
+        assert _measured(rag, _mixed_tokens) <= prompt_token_budget(_WINDOW)
+
+    def test_of_two_measured_fits_the_one_with_more_sources_is_sent(self, _services):
+        from lilbee.retrieval.query.searcher import _Assembly, _more_sources
+
+        top, second = _make_result(source="a.pdf"), _make_result(source="b.pdf")
+        two = _Assembly([top, second], [], [], [top, second])
+        one = _Assembly([top], [], [second], [top])
+        other_two = _Assembly([second, top], [], [], [second, top])
+        assert _more_sources(None, one) is one
+        assert _more_sources(one, two) is two
+        assert _more_sources(two, one) is two
+        assert _more_sources(two, other_two) is two
+
+    def test_a_later_fit_with_fewer_sources_does_not_replace_the_first(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = _build(_JAPANESE * 5, 24).results
+        _services.provider.count_chat_text_tokens.reset_mock()
+        counts = iter([1000, 10**6, prompt_token_budget(_WINDOW) - 100])
+        _services.provider.count_chat_text_tokens.side_effect = lambda _text: next(counts)
+        rag = _build(_JAPANESE * 5, 24)
+        counted = _counted(_services)
+        assert len(set(counted)) == len(counted) == 3
+        assert rag.results == bounded
+
+    def test_a_refit_by_the_count_that_overflows_sends_the_first_fit(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = _build(_JAPANESE * 30, 24).results
+        _services.provider.count_chat_text_tokens.reset_mock()
+        counts = iter([1000, 10**6, 10**6])
+        _services.provider.count_chat_text_tokens.side_effect = lambda _text: next(counts)
+        rag = _build(_JAPANESE * 30, 24)
+        counted = _counted(_services)
+        assert rag.results == bounded
+        assert len(counted) == len(set(counted))
+
+    def test_a_failed_count_after_a_refit_by_the_count_sends_the_measured_fit(self, _services):
+        _services.provider.count_chat_text_tokens.return_value = None
+        bounded = _build(_JAPANESE * 30, 24).results
+        counts = iter([1000])
+
+        def second_fails(_text: str) -> int:
+            tokens = next(counts, None)
+            if tokens is None:
+                raise ProviderError("engine down", kind=ProviderErrorKind.CONNECTION)
+            return tokens
+
+        _services.provider.count_chat_text_tokens.side_effect = second_fails
+        rag = _build(_JAPANESE * 30, 24)
+        assert rag.results == bounded
