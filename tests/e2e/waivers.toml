@@ -772,10 +772,6 @@ surface = "tui-key:StatusScreen:tab:app.focus_next"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:TaskCenter:C:clear_history"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:TaskCenter:G:jump_bottom"
 issue = "#2070"
 
@@ -792,19 +788,7 @@ surface = "tui-key:TaskCenter:g:jump_top"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:TaskCenter:i:task_detail"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:TaskCenter:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:q:go_back"
 issue = "#2070"
 
 [[waiver]]
