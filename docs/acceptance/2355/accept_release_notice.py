@@ -435,9 +435,9 @@ def g4(report: Report) -> None:
             return got == GITHUB_DEFAULT, f"default={got!r}"
 
         def parity() -> tuple[bool, str]:
-            from lilbee.app.settings_map import SETTINGS
+            from lilbee.app.settings_map import SETTINGS_MAP
 
-            d = SETTINGS.get("release_check_url")
+            d = SETTINGS_MAP.get("release_check_url")
             if d is None:
                 raise Absent("contract symbol absent: settings_map entry release_check_url")
             docs = Path(__file__).resolve().parents[2] / "settings.md"
@@ -461,7 +461,10 @@ def run_cli(args: list[str], env: dict[str, str], tty_stderr: bool, timeout: flo
         deadline = time.time() + timeout
         while proc.poll() is None and time.time() < deadline:
             if select.select([master], [], [], 0.2)[0]:
-                chunks.append(os.read(master, 65536))
+                try:
+                    chunks.append(os.read(master, 65536))
+                except OSError:
+                    break
         while select.select([master], [], [], 0.2)[0]:
             try:
                 data = os.read(master, 65536)
