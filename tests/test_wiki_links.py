@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from lilbee.wiki.links import apply_rewriter, compile_rewriter, rewrite_wiki_links
 
 
@@ -76,6 +78,77 @@ class TestBoundaryConditions:
         assert result == "[[ford]]'s mission statement"
 
 
+class TestScriptsWithoutSpaces:
+    def test_japanese_name_followed_by_particle_links(self) -> None:
+        result = rewrite_wiki_links("豊田章男は東京で会社を設立した。", {"豊田章男": "toyoda-akio"})
+        assert result == "[[toyoda-akio]]は東京で会社を設立した。"
+
+    def test_name_preceded_by_text_links(self) -> None:
+        result = rewrite_wiki_links("創業者の豊田章男", {"豊田章男": "toyoda-akio"})
+        assert result == "創業者の[[toyoda-akio]]"
+
+    def test_longer_name_wins_over_name_inside_it(self) -> None:
+        surfaces = {"東京": "tokyo", "東京大学": "university-of-tokyo"}
+        result = rewrite_wiki_links("東京大学は有名だ", surfaces)
+        assert result == "[[university-of-tokyo]]は有名だ"
+
+    def test_katakana_name_ending_in_prolonged_sound_mark_links(self) -> None:
+        result = rewrite_wiki_links("コンピューターは便利", {"コンピューター": "computer"})
+        assert result == "[[computer]]は便利"
+
+    def test_thai_name_links_inside_running_text(self) -> None:
+        result = rewrite_wiki_links("ฉันไปกรุงเทพมหานครวันนี้", {"กรุงเทพมหานคร": "bangkok"})
+        assert result == "ฉันไป[[bangkok]]วันนี้"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "東京大阪名古屋",
+            "ひらがなのもじ",
+            "カタカナモジ",
+            "กรุงเทพมหานคร",
+            "ກຸງເທບມະຫານະຄອນ",
+            "ភ្នំពេញរាជធានី",
+            "မြန်မာနိုင်ငံ",
+            "𗀀𗀁𗀂𗀃𗀄",
+            "ᨠᨡᨣᨤᨥ",
+            "ᥐᥑᥒᥓᥔ",
+            "ᦀᦁᦂᦃᦄ",
+            "ꀀꀁꀂꀃꀄ",
+            "ㄅㄆㄇㄈㄉ",
+        ],
+    )
+    def test_name_inside_text_of_a_script_without_spaces_links(self, text: str) -> None:
+        name = text[1:3]
+        result = rewrite_wiki_links(text, {name: "name"})
+        assert result == f"{text[0]}[[name]]{text[3:]}"
+
+    @pytest.mark.parametrize("text", ["한국어이름입니다", "имяслово", "ελληνικά"])
+    def test_name_inside_text_of_a_spaced_script_stays_unlinked(self, text: str) -> None:
+        assert rewrite_wiki_links(text, {text[1:3]: "name"}) == text
+
+    def test_latin_name_does_not_link_inside_longer_word(self) -> None:
+        result = rewrite_wiki_links("A category of cats", {"cat": "cat"})
+        assert result == "A category of cats"
+
+    def test_latin_name_next_to_han_text_still_needs_a_boundary(self) -> None:
+        result = rewrite_wiki_links("category東京", {"cat": "cat", "東京": "tokyo"})
+        assert result == "category[[tokyo]]"
+
+    def test_mixed_name_checks_each_edge_by_its_own_script(self) -> None:
+        result = rewrite_wiki_links("GPT東京は", {"東京": "tokyo", "GPT東京": "gpt-tokyo"})
+        assert result == "[[gpt-tokyo]]は"
+
+    def test_name_inside_existing_link_stays_unlinked(self) -> None:
+        content = "[[東京]]は大きい"
+        assert rewrite_wiki_links(content, {"東京": "tokyo"}) == content
+
+    def test_page_does_not_link_to_itself(self) -> None:
+        surfaces = {"東京": "tokyo", "大阪": "osaka"}
+        result = rewrite_wiki_links("東京と大阪", surfaces, skip_slug="tokyo")
+        assert result == "東京と[[osaka]]"
+
+
 class TestSkipRegions:
     def test_frontmatter_not_rewritten(self) -> None:
         content = (
@@ -139,3 +212,68 @@ class TestSkipRegions:
         content = "tire pressure above.\n\n---\n\ntire pressure below.\n"
         result = rewrite_wiki_links(content, {"tire pressure": "tire-pressure"})
         assert result.count("[[tire-pressure]]") == 2
+
+
+class TestSpacedEdgesFollowTheWordRule:
+    @pytest.mark.parametrize(
+        ("content", "surfaces", "expected"),
+        [
+            ("cafe\u0301 and cafe", {"cafe": "cafe"}, "[[cafe]]\u0301 and [[cafe]]"),
+            ("\u0301cafe", {"cafe": "cafe"}, "\u0301[[cafe]]"),
+            ("दिल्लीं में", {"दिल्ली": "delhi"}, "[[delhi]]ं में"),
+            ("मैंदिल्ली", {"दिल्ली": "delhi"}, "मैं[[delhi]]"),
+            ("القاهرةَ هنا", {"القاهرة": "cairo"}, "[[cairo]]َ هنا"),
+            ("cat\u20dd x", {"cat": "cat"}, "[[cat]]\u20dd x"),
+        ],
+    )
+    def test_combining_mark_next_to_a_spaced_name_is_not_a_word_character(
+        self, content: str, surfaces: dict[str, str], expected: str
+    ) -> None:
+        assert rewrite_wiki_links(content, surfaces) == expected
+
+    @pytest.mark.parametrize(
+        ("content", "surfaces"),
+        [
+            ("x² + y", {"x": "x"}),
+            ("m² area", {"m": "m"}),
+            ("H₂O is water", {"h": "h"}),
+            ("cm½ here", {"cm": "cm"}),
+        ],
+    )
+    def test_superscript_subscript_or_fraction_next_to_a_spaced_name_is_a_word_character(
+        self, content: str, surfaces: dict[str, str]
+    ) -> None:
+        assert rewrite_wiki_links(content, surfaces) == content
+
+    def test_circled_digits_at_a_spaced_name_edge_are_word_characters(self) -> None:
+        assert rewrite_wiki_links("①②③", {"①②": "circled"}) == "①②③"
+
+    def test_zero_width_non_joiner_after_a_spaced_name_is_not_a_word_character(self) -> None:
+        assert rewrite_wiki_links("می\u200cروم", {"می": "mi"}) == "[[mi]]\u200cروم"
+
+    def test_short_lowercase_name_does_not_beat_a_longer_uppercase_name(self) -> None:
+        surfaces = {"ford": "ford", "FORD MOTOR COMPANY": "fmc"}
+        assert rewrite_wiki_links("FORD MOTOR COMPANY", surfaces) == "[[fmc]]"
+
+    def test_spaced_name_does_not_link_after_a_word_character(self) -> None:
+        assert rewrite_wiki_links("bobcat and cat", {"cat": "cat"}) == "bobcat and [[cat]]"
+
+    @pytest.mark.parametrize(
+        ("content", "surfaces"),
+        [("xA東京は", {"A東京": "a-tokyo"}), ("東京Gx", {"東京G": "tokyo-g"})],
+    )
+    def test_name_edge_is_decided_by_its_own_first_and_last_character(
+        self, content: str, surfaces: dict[str, str]
+    ) -> None:
+        assert rewrite_wiki_links(content, surfaces) == content
+
+    def test_name_without_spaces_links_between_latin_letters(self) -> None:
+        assert rewrite_wiki_links("X東京X", {"東京": "tokyo"}) == "X[[tokyo]]X"
+
+    def test_name_with_regex_metacharacters_matches_only_itself(self) -> None:
+        assert rewrite_wiki_links("a.b and axb", {"a.b": "ab"}) == "[[ab]] and axb"
+
+    def test_name_without_spaces_links_in_the_body_only(self) -> None:
+        content = "---\ntitle: 東京\n---\n```\n東京と大阪\n```\n東京と大阪\n"
+        expected = "---\ntitle: 東京\n---\n```\n東京と大阪\n```\n[[tokyo]]と[[osaka]]\n"
+        assert rewrite_wiki_links(content, {"東京": "tokyo", "大阪": "osaka"}) == expected
