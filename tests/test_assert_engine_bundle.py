@@ -12,6 +12,7 @@ from types import ModuleType
 import pytest
 import yaml
 
+from tests._elf_fixture import elf_file as _elf
 from tests._pe_fixture import pe_file as _pe
 from tests._workflow_steps import commands, steps
 
@@ -1534,3 +1535,99 @@ def test_a_directory_with_a_mixed_arch_file_after_the_first_is_rejected(tmp_path
     problems = acb.check(root, "cpu", "macOS")
     assert len(problems) == 1
     assert "cannot tell which architecture" in problems[0]
+
+
+_CPU_WHEEL = "lilbee_engine_llama_cpp-1.0-1.cpu-py3-none-manylinux_2_17_x86_64.whl"
+_BASE_SYSTEM = ["libc.so.6", "libm.so.6", "libstdc++.so.6", "libgcc_s.so.1"]
+
+
+def _linux_cpu_files(server_needs: list[str], extra: dict[str, bytes] | None = None) -> dict:
+    """The files of a Linux cpu bundle whose server needs *server_needs*."""
+    files = {f"libggml-cpu-{v}.so": _elf(_BASE_SYSTEM) for v in ("x64", "haswell")}
+    files["llama-server"] = _elf(server_needs)
+    return {**files, **(extra or {})}
+
+
+def _file_wheel(tmp_path: Path, name: str, files: dict[str, bytes]) -> Path:
+    path = tmp_path / name
+    with zipfile.ZipFile(path, "w") as zf:
+        for entry, data in files.items():
+            zf.writestr(f"lilbee_engine_llama_cpp/bin/{entry}", data)
+    return path
+
+
+def test_elf_needed_lists_the_libraries_in_file_order() -> None:
+    assert acb._elf_needed(_elf(["libb.so.1", "liba.so.2"]), "x.so") == ["libb.so.1", "liba.so.2"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b"MZ\x90\x00", b"plain text", b"\x7fELF\x01\x01", b"\x7fELF\x02\x02"],
+    ids=["pe", "text", "elf32", "elf64-big-endian"],
+)
+def test_elf_needed_reads_only_little_endian_elf64(data: bytes) -> None:
+    assert acb._elf_needed(data, "x") == []
+
+
+def test_elf_needed_refuses_a_file_without_section_headers() -> None:
+    with pytest.raises(ValueError, match=r"x\.so has no section headers"):
+        acb._elf_needed(_elf(["libgomp.so.1"], section_headers=False), "x.so")
+
+
+def test_linux_wheel_that_needs_libgomp_without_carrying_it_is_rejected(tmp_path: Path) -> None:
+    # The shipped-broken shape of #2361: the build host had libgomp, the bundle did not.
+    files = _linux_cpu_files([*_BASE_SYSTEM, "libgomp.so.1"])
+    problems = acb.check(_file_wheel(tmp_path, _CPU_WHEEL, files))
+    assert len(problems) == 1
+    assert "llama-server needs libgomp.so.1" in problems[0]
+    assert "a Linux host does not provide" in problems[0]
+
+
+def test_linux_wheel_that_carries_what_it_needs_passes(tmp_path: Path) -> None:
+    files = _linux_cpu_files([*_BASE_SYSTEM, "libgomp.so.1"], {"libgomp.so.1": _elf([])})
+    assert acb.check(_file_wheel(tmp_path, _CPU_WHEEL, files)) == []
+
+
+def test_linux_wheel_needing_only_the_base_system_passes(tmp_path: Path) -> None:
+    files = _linux_cpu_files([*_BASE_SYSTEM, "ld-linux-x86-64.so.2", "libdl.so.2", "librt.so.1"])
+    assert acb.check(_file_wheel(tmp_path, _CPU_WHEEL, files)) == []
+
+
+def test_every_file_of_a_linux_wheel_is_read_not_only_the_server(tmp_path: Path) -> None:
+    # libggml-base is where the released engine named libgomp, not llama-server itself.
+    files = _linux_cpu_files(_BASE_SYSTEM, {"libggml-base.so": _elf(["libgomp.so.1"])})
+    problems = acb.check(_file_wheel(tmp_path, _CPU_WHEEL, files))
+    assert len(problems) == 1
+    assert "libggml-base.so needs libgomp.so.1" in problems[0]
+
+
+def test_the_cuda_driver_library_is_left_to_the_host(tmp_path: Path) -> None:
+    files = _linux_cpu_files(_BASE_SYSTEM, {"libggml-cpu-extra.so": _elf(["libcuda.so.1"])})
+    assert acb.check(_file_wheel(tmp_path, _CPU_WHEEL, files)) == []
+
+
+def test_only_the_rocm_bundle_leaves_the_driver_packages_to_the_host(tmp_path: Path) -> None:
+    files = _linux_cpu_files(
+        _BASE_SYSTEM, {"libhsa-runtime64.so.1": _elf(["libdrm.so.2", "libz.so.1"])}
+    )
+    wheel = _file_wheel(tmp_path, _CPU_WHEEL, files)
+    cpu = acb.check(wheel)
+    assert len(cpu) == 1
+    assert "libhsa-runtime64.so.1 needs libdrm.so.2, libz.so.1" in cpu[0]
+    assert acb._linux_import_problems(wheel, "w", ["libhsa-runtime64.so.1"], "wheel", "rocm") == []
+
+
+def test_linux_directory_bundle_that_needs_libgomp_is_rejected(tmp_path: Path) -> None:
+    root = _bin_dir(tmp_path, ("libggml-cpu-x64.so", "libggml-cpu-haswell.so"))
+    (root / "llama-server").write_bytes(_elf(["libgomp.so.1"]))
+    problems = acb.check(root, "cpu", "Linux")
+    assert len(problems) == 1
+    assert "llama-server needs libgomp.so.1" in problems[0]
+    (root / "libgomp.so.1").write_bytes(_elf([]))
+    assert acb.check(root, "cpu", "Linux") == []
+
+
+def test_a_macos_bundle_is_not_read_for_elf_needs(tmp_path: Path) -> None:
+    root = _bin_dir(tmp_path, ("llama-server", "libggml-metal.dylib"))
+    (root / "llama-server").write_bytes(_elf(["libgomp.so.1"]))
+    assert acb.check(root, "metal", "macOS") == []
