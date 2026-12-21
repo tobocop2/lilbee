@@ -160,6 +160,19 @@ def test_a_chat_request_gets_a_cited_page_in_an_assistant_completion(served: Scr
     assert '[^src1]: pier.md, excerpt: "Greywick pier opens at dawn."' in page
 
 
+def test_a_streamed_chat_request_gets_the_answer_as_server_sent_events(
+    served: ScriptedChat,
+) -> None:
+    body = {"stream": True, "messages": [{"role": "user", "content": "hello there"}]}
+    reply = httpx.post(f"{served.config['lm_studio_base_url']}/chat/completions", json=body)
+    assert reply.headers["content-type"].startswith("text/event-stream")
+    events = [line.removeprefix("data: ") for line in reply.text.splitlines() if line]
+    assert events[-1] == "[DONE]"
+    deltas = [json.loads(event)["choices"][0] for event in events[:-1]]
+    assert deltas[0]["delta"]["content"] == "scripted chat server: not a wiki page prompt"
+    assert deltas[-1]["finish_reason"] == "stop"
+
+
 def test_every_chat_request_adds_one_line_to_the_log(served: ScriptedChat, corpus: Path) -> None:
     _ask(served, "Greywick")
     _ask(served, "Tidehaven")
