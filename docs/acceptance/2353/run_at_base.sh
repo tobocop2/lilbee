@@ -3,6 +3,8 @@
 set -u
 LANE=r-des-2353
 W=/home/jobs/$LANE
+PATH=$HOME/.local/bin:$PATH
+export PATH
 export UV_PYTHON_INSTALL_DIR=$W/python
 export UV_PYTHON_PREFERENCE=only-managed
 cd "$W/lilbee" || { echo "ACCEPT2353 rc=11"; exit 11; }
