@@ -1,0 +1,54 @@
+# The Memories screen of the TUI with no stored memory (the scripted run has no embedding backend to store one).
+
+[[scenario]]
+id = "tui-memories:empty-list"
+title = "The Memories screen shows its empty state, takes a typed filter after the slash key and leaves on escape"
+frame = 3
+covers = [
+  "tui-screen:MemoriesScreen", "tui-slash:/memories",
+  "tui-key:MemoriesScreen:slash:focus_search", "tui-key:MemoriesScreen:escape:dismiss_or_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+[scenario.setup.config]
+memory_enabled = true
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/memories", "Enter"]
+wait_for = "No memories stored"
+[scenario.steps.expect]
+screen_contains = ["Filter memories...", "No memories stored. Use /remember to add one."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "literal:/", "literal:zzz"]
+wait_for = "zzz"
+[scenario.steps.expect]
+screen_contains = ["zzz"]
+screen_not_contains = ["Filter memories..."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "No memories stored"
+[scenario.steps.expect]
+screen_contains = ["Filter memories...", "Memories are notes lilbee keeps"]
+screen_not_contains = ["zzz"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Press / for commands"
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+screen_not_contains = ["Filter memories..."]

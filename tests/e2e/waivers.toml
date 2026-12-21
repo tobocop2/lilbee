@@ -108,14 +108,6 @@ surface = "tui-screen:TaskDetailModal"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:WikiDraftsScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:WikiScreen"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:AnalyzeReportScreen:escape:go_back"
 issue = "#2070"
 
@@ -432,10 +424,6 @@ surface = "tui-key:MemoriesScreen:d:delete"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:MemoriesScreen:escape:dismiss_or_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:MemoriesScreen:g:jump_top"
 issue = "#2070"
 
@@ -449,10 +437,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:MemoriesScreen:s:toggle_shared"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:MemoriesScreen:slash:focus_search"
 issue = "#2070"
 
 [[waiver]]
@@ -756,43 +740,11 @@ surface = "tui-key:ViewTab:space:activate"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:WikiDraftsScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:WikiDraftsScreen:a:accept"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:WikiDraftsScreen:escape:dismiss_or_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:WikiDraftsScreen:r:reject"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiDraftsScreen:slash:focus_search"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:D:open_drafts"
 issue = "#2070"
 
 [[waiver]]
@@ -808,14 +760,6 @@ surface = "tui-key:WikiScreen:b:wikify"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:WikiScreen:escape:dismiss_or_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:WikiScreen:h:cursor_left"
 issue = "#2070"
 
@@ -825,18 +769,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:WikiScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:l:cursor_right"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:WikiScreen:slash:focus_search"
 issue = "#2070"
 
 [[waiver]]

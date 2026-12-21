@@ -1,0 +1,139 @@
+# The Wiki screen and its Drafts screen of the TUI on a prebuilt wiki with three drafts.
+
+[[scenario]]
+id = "tui-wiki:pages-and-drafts"
+title = "The Wiki tree collapses and filters; the Drafts screen steps between drafts and shows each diff"
+frame = 3
+covers = [
+  "tui-screen:WikiScreen", "tui-screen:WikiDraftsScreen",
+  "tui-key:WikiScreen:g:jump_top", "tui-key:WikiScreen:l:cursor_right",
+  "tui-key:WikiScreen:slash:focus_search", "tui-key:WikiScreen:escape:dismiss_or_back",
+  "tui-key:WikiScreen:D:open_drafts", "tui-key:WikiScreen:q:go_back",
+  "tui-key:WikiDraftsScreen:j:cursor_down", "tui-key:WikiDraftsScreen:k:cursor_up",
+  "tui-key:WikiDraftsScreen:G:jump_bottom", "tui-key:WikiDraftsScreen:g:jump_top",
+  "tui-key:WikiDraftsScreen:slash:focus_search", "tui-key:WikiDraftsScreen:escape:dismiss_or_back",
+  "tui-key:WikiDraftsScreen:q:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-wiki"
+chat = "cited"
+[scenario.setup.config]
+wiki = true
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/wiki", "Enter"]
+wait_for = "Pier bell"
+[scenario.steps.expect]
+screen_contains = ["Filter pages...", "▼ Concepts", "Pier bell", "Harbor notes"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "g", "l"]
+wait_for = "▶ Concepts"
+[scenario.steps.expect]
+screen_contains = ["▶ Concepts", "Harbor notes"]
+screen_not_contains = ["Pier bell"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/", "literal:zzq"]
+wait_for = "zzq"
+[scenario.steps.expect]
+screen_contains = ["zzq"]
+screen_not_contains = ["Harbor notes"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Harbor notes"
+[scenario.steps.expect]
+screen_contains = ["Filter pages...", "Harbor notes"]
+screen_not_contains = ["zzq"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "D"]
+wait_for = "Filter drafts..."
+[scenario.steps.expect]
+screen_contains = ["Filter drafts...", "ferry-schedule", "harbor-notes", "old-ferry"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j"]
+[scenario.steps.expect]
+screen_contains = ["@@ -1,11 +1,9 @@"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["G"]
+[scenario.steps.expect]
+screen_contains = ["old-ferry.md"]
+screen_not_contains = ["@@ -1,11 +1,9 @@"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["k"]
+[scenario.steps.expect]
+screen_contains = ["@@ -1,11 +1,9 @@"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g"]
+[scenario.steps.expect]
+screen_contains = ["ferry-schedule.md"]
+screen_not_contains = ["@@ -1,11 +1,9 @@"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/", "literal:qqx"]
+wait_for = "qqx"
+[scenario.steps.expect]
+screen_contains = ["qqx"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Filter drafts..."
+[scenario.steps.expect]
+screen_contains = ["Filter drafts...", "ferry-schedule"]
+screen_not_contains = ["qqx"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Filter pages..."
+[scenario.steps.expect]
+screen_contains = ["Filter pages...", "Harbor notes"]
+screen_not_contains = ["Filter drafts..."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "D"]
+wait_for = "Filter drafts..."
+[scenario.steps.expect]
+screen_contains = ["Filter drafts...", "old-ferry"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "Filter pages..."
+[scenario.steps.expect]
+screen_contains = ["Filter pages...", "Harbor notes"]
+screen_not_contains = ["Filter drafts..."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "q"]
+wait_for = "Press / for commands"
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+screen_not_contains = ["Filter pages..."]
