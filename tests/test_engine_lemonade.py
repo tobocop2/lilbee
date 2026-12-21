@@ -117,7 +117,8 @@ def test_b1_a_host_with_no_npu_runs_on_gpu_or_cpu_and_is_never_automatic() -> No
     gate = LEMONADE.host_gate(_host("no-accel-linux"))
     assert (gate.ok, gate.known, gate.auto_selectable) == (True, False, False)
     assert not gate.lists_models
-    assert gate.reason == "This computer has no amd NPU. Lemonade needs an AMD XDNA2 NPU."
+    assert gate.reason == "This computer has no amd NPU. Lemonade runs on the GPU or CPU here."
+    assert gate.hidden_text == "This computer has no amd NPU. These models need an AMD XDNA2 NPU."
 
 
 OLDER_XDNA = host_caps.collect(
