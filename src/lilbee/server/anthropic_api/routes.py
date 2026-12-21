@@ -192,16 +192,8 @@ async def _preflight_and_admit(
     model = await _preflight_resolved_model(req)
     if isinstance(model, Response):
         return model
-    admitted = await _admit_images(req, model)
-    if isinstance(admitted, Response):
-        return admitted
-    return model, admitted
-
-
-async def _admit_images(req: CanonicalChatRequest, model: str) -> CanonicalChatRequest | Response:
-    """Drop the images *model* cannot read from *req*, or answer the 4xx when nothing is left."""
     try:
-        return await asyncio.to_thread(admit_images, req, model)
+        return model, await asyncio.to_thread(admit_images, req, model)
     except Exception as exc:
         return _classified_error_response(exc)
 

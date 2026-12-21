@@ -237,23 +237,15 @@ async def _preflight_resolved_model(req: CanonicalChatRequest) -> str | Response
 async def _preflight_and_admit(
     req: CanonicalChatRequest,
 ) -> tuple[str, CanonicalChatRequest] | Response:
-    """The resolved model and *req* as that model reads it, or the 4xx that stops the request."""
+    """The resolved model and *req* as that model reads it, or the 4xx that stops the request.
+
+    Image admission runs in a thread: the capability check can start the engine fleet.
+    """
     model = await _preflight_resolved_model(req)
     if isinstance(model, Response):
         return model
-    admitted = await _admit_images(req, model)
-    if isinstance(admitted, Response):
-        return admitted
-    return model, admitted
-
-
-async def _admit_images(req: CanonicalChatRequest, model: str) -> CanonicalChatRequest | Response:
-    """Drop the images *model* cannot read from *req*, or answer the 4xx when nothing is left.
-
-    Runs in a thread: the capability check can start the engine fleet.
-    """
     try:
-        return await asyncio.to_thread(admit_images, req, model)
+        return model, await asyncio.to_thread(admit_images, req, model)
     except Exception as exc:
         classified = classify_provider_error(exc)
         if classified is None:
