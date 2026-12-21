@@ -34,6 +34,7 @@ screen_contains = ["Sessions are turned off"]
 kind = "tui"
 keys = ["Enter"]
 [scenario.steps.expect]
+screen_contains = ["INSERT"]
 screen_not_contains = ["Sessions are turned off"]
 
 [[scenario.steps]]
@@ -47,6 +48,7 @@ screen_contains = ["Sessions are turned off"]
 kind = "tui"
 keys = ["Escape"]
 [scenario.steps.expect]
+screen_contains = ["INSERT"]
 screen_not_contains = ["Sessions are turned off"]
 
 [[scenario.steps]]
@@ -60,6 +62,7 @@ screen_contains = ["Add server preset"]
 kind = "tui"
 keys = ["Escape"]
 [scenario.steps.expect]
+screen_contains = ["INSERT"]
 screen_not_contains = ["Add server preset"]
 
 [[scenario]]
@@ -104,6 +107,7 @@ screen_contains = ["Fork after an answer"]
 kind = "tui"
 keys = ["Escape"]
 [scenario.steps.expect]
+screen_contains = ["INSERT"]
 screen_not_contains = ["Fork after an answer"]
 
 [[scenario]]
