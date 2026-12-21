@@ -67,6 +67,8 @@ from tests._crafted_titles import (
     shown_inline,
 )
 
+pytestmark = pytest.mark.usefixtures("source_files_exist")
+
 
 def _text_result(text: str, *reasoning: str) -> ChatResult:
     """Build a ``ChatResult`` for non-streaming chat mocks; *reasoning* are its parts."""
