@@ -19,8 +19,8 @@ on:
 # group holds the run id, so each run has its own group. A shared group would
 # also drop a pending run when a newer one queues.
 concurrency:
-  group: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/landing-2026-12') && format('ci-{0}-{1}', github.ref, github.run_id) || format('ci-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/landing-2026-12' }}
+  group: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/landing-2026-12b') && format('ci-{0}-{1}', github.ref, github.run_id) || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/landing-2026-12b' }}
 
 jobs:
   changes:
