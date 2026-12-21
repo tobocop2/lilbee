@@ -1,0 +1,18 @@
+engine: ik-llama-cuda
+version: ik_llama.cpp 0+gitacb18b1da8df linux-x86_64-cuda
+host: Linux-7.0.0-1017-gcp-x86_64-with-glibc2.39
+backend: cuda
+reported-backend: cuda
+devices: CUDA0,Host
+devices-from: memory
+models: chat=Qwen3-1.7B-Q8_0,embed=Qwen3-Embedding-0.6B-Q8_0
+server-flags: chat: <home>/.local/share/lilbee/engines/ik_llama.cpp/0+gitacb18b1da8df-cuda/lilbee_engine_ik_llama_cpp/bin/llama-server --model /var/tmp/hw-models/chat17/Qwen3-1.7B-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 16384 --memory --no-context-shift --jinja --reasoning-format deepseek --no-prefill-assistant --port 39415 --alias Qwen3-1.7B-Q8_0; embed: <home>/.local/share/lilbee/engines/ik_llama.cpp/0+gitacb18b1da8df-cuda/lilbee_engine_ik_llama_cpp/bin/llama-server --model /var/tmp/hw-models/qwen3-embedding-0.6b-gguf/Qwen3-Embedding-0.6B-Q8_0.gguf --host 127.0.0.1 --n-gpu-layers -1 --parallel 1 --cont-batching --ctx-size 16384 --memory --no-context-shift --embeddings --port 58279 --alias Qwen3-Embedding-0.6B-Q8_0
+gpu: NVIDIA L4
+STEP ik-llama-cuda template ok=True finish=stop
+STEP ik-llama-cuda tool ok=True tool_calls=['get_weather']
+STEP ik-llama-cuda overflow ok=True kind=context_overflow
+STEP ik-llama-cuda json_object ok=True finish=stop
+STEP ik-llama-cuda json_schema ok=True finish=stop
+STEP ik-llama-cuda reasoning ok=True finish=stop
+STEP ik-llama-cuda embed ok=True dims=[1024]
+STEP ik-llama-cuda named ok=True log=['served by engine=ik-llama-cuda version=preset build=none role=chat model=ik-llama-cuda/Qwen3-1.7B-Q8_0'] status={<WorkerRole.CHAT: 'chat'>: 'ik-llama-cuda', <WorkerRole.EMBED: 'embed'>: 'ik-llama-cuda'}
