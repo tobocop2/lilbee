@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 
 import pytest
 
@@ -17,6 +18,16 @@ from lilbee.data.types import OcrReport
 from lilbee.runtime.progress import OcrBackendUsed
 
 _VISION = OcrBackendUsed.VISION
+
+
+@pytest.fixture(autouse=True)
+def _restore_logger_levels() -> Iterator[None]:
+    """Give back the root, trace and vision logger levels that a test changes."""
+    loggers = (logging.getLogger(), trace_log, vision_log)
+    levels = [logger.level for logger in loggers]
+    yield
+    for logger, level in zip(loggers, levels, strict=True):
+        logger.setLevel(level)
 
 
 def _trace(ocr_pages: int = 0, backend: OcrBackendUsed = _VISION, **kw: object) -> ExtractionTrace:
