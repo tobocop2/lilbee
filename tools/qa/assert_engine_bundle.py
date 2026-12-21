@@ -11,6 +11,10 @@ the published rocm wheel shipped as a CPU build. A CUDA wheel missing cudart/cub
 dies at process start on Windows and drops to CPU on Linux; non-CUDA wheels are
 checked the other way, that no copy step quietly bloated them.
 
+A Linux bundle is also read for the libraries its ELF files need: each one is in the
+bundle, or is one a Linux host provides (glibc, the C++ runtime, the GPU driver). The
+build host holds more, such as the OpenMP runtime, so a library resolved there proves nothing.
+
 ``--backend`` at build time, where the wheel has no ``-1.<backend>-`` tag yet.
 A directory has no file name to read the platform from: ``--platform`` takes the
 runner OS (``Linux``, ``macOS`` or ``Windows``).
@@ -43,8 +47,10 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import struct
 import sys
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 _RULE = Path(__file__).resolve().parents[2] / "src/lilbee/providers/fleet/wheel_server.py"
@@ -135,6 +141,38 @@ WINDOWS_SYSTEM_DLLS = frozenset(
         "ws2_32.dll",
     }
 )
+# The libraries a Linux host provides for every engine: glibc, the compiler's C++ runtime and
+# the GPU driver. Anything else a bundled file needs must sit beside it; the compiler's OpenMP
+# runtime (libgomp.so.1) is not here on purpose, because a minimal host lacks it.
+LINUX_SYSTEM_LIBS = frozenset(
+    {
+        "ld-linux-x86-64.so.2",
+        "libc.so.6",
+        "libcuda.so.1",
+        "libdl.so.2",
+        "libgcc_s.so.1",
+        "libm.so.6",
+        "libpthread.so.0",
+        "librt.so.1",
+        "libstdc++.so.6",
+    }
+)
+# What the ROCm bundle leaves to the host, as the packages its loader check installs.
+ROCM_HOST_LIBS = frozenset(
+    {
+        "libdrm.so.2",
+        "libdrm_amdgpu.so.1",
+        "libelf.so.1",
+        "libnuma.so.1",
+        "libz.so.1",
+        "libzstd.so.1",
+    }
+)
+# ELF64 header and section constants, read in _elf_needed.
+_ELF_MAGIC = b"\x7fELF"
+_ELF_CLASS, _ELF_DATA, _ELF_SHOFF = 4, 5, 0x28
+_ELF_64, _ELF_LSB = 2, 1
+_SHT_DYNAMIC, _DT_NEEDED = 6, 1
 # Windows maps these virtual names onto the system's own files.
 _WINDOWS_SYSTEM_PREFIXES = ("api-ms-win-", "ext-ms-win-")
 # What a ROCm wheel carries beside its backend. Matched on the library, not its
@@ -416,25 +454,104 @@ def _unbundled_imports(
     }
 
 
-def _import_problems(
-    bundle: Path, name: str, entries: list[str], kind: str, allowed: frozenset[str] = frozenset()
-) -> list[str]:
-    """The problems with a Windows *bundle* importing a DLL it does not carry."""
+def _elf_needed(data: bytes, file: str) -> list[str]:
+    """The shared libraries that the ELF file *data* needs, in file order; empty for any other file.
+
+    Reads the DT_NEEDED entries of the dynamic section through the section headers. Raises
+    ValueError, naming *file*, for a 64-bit ELF with no section headers: the answer would be
+    empty and read as "needs nothing".
+    """
+    if data[:4] != _ELF_MAGIC or data[_ELF_CLASS] != _ELF_64 or data[_ELF_DATA] != _ELF_LSB:
+        return []
+    shoff, shentsize, shnum = struct.unpack_from("<Q10xHH", data, _ELF_SHOFF)
+    if not shnum:
+        raise ValueError(f"{file} has no section headers, so its needed libraries cannot be read")
+
+    def section(index: int) -> tuple[int, int, int, int]:
+        """The type, file offset, size and linked section of section *index*."""
+        header = struct.unpack_from("<4xI16xQQI", data, shoff + index * shentsize)
+        return header[0], header[1], header[2], header[3]
+
+    names = []
+    for index in range(shnum):
+        kind, offset, size, link = section(index)
+        if kind != _SHT_DYNAMIC:
+            continue
+        strings = section(link)[1]
+        for tag, value in struct.iter_unpack("<qQ", data[offset : offset + size]):
+            if tag == _DT_NEEDED:
+                end = data.index(b"\0", strings + value)
+                names.append(data[strings + value : end].decode("ascii", "replace"))
+    return names
+
+
+def _read_imports(
+    bundle: Path,
+    entries: list[str],
+    wanted: Callable[[str], bool],
+    parse: Callable[[bytes, str], list[str]],
+) -> dict[str, list[str]]:
+    """The names that each entry of *bundle* accepted by *wanted* imports, as *parse* reads them."""
     imports: dict[str, list[str]] = {}
     archive = None if bundle.is_dir() else zipfile.ZipFile(bundle)
     try:
-        for entry in entries:
-            if not entry.lower().endswith(PE_SUFFIXES):
-                continue
+        for entry in filter(wanted, entries):
             data = (
                 (bundle / entry).read_bytes()
                 if archive is None
                 else archive.read(f"{BIN_DIR}{entry}")
             )
-            imports[entry] = _pe_imports(data, entry)
+            imports[entry] = parse(data, entry)
     finally:
         if archive is not None:
             archive.close()
+    return imports
+
+
+def _linux_import_problems(
+    bundle: Path, name: str, entries: list[str], kind: str, backend: str | None
+) -> list[str]:
+    """The problems with a Linux *bundle* needing a library that it does not carry.
+
+    A build host holds the compiler runtime (libgomp is one), so a library it resolved there
+    can be missing on a user's machine. Only the base system and the driver may be left out.
+    """
+    host_libs = LINUX_SYSTEM_LIBS | (ROCM_HOST_LIBS if backend == "rocm" else frozenset())
+    bundled = {e.rsplit("/", 1)[-1] for e in entries}
+    imports = _read_imports(bundle, entries, lambda _: True, _elf_needed)
+    return [
+        f"{name}: linux {kind} {file} needs {', '.join(missing)}, which the bundle does not "
+        "carry and a Linux host does not provide (a machine without it cannot start the engine)"
+        for file, needed in imports.items()
+        if (missing := [n for n in needed if n not in bundled and n not in host_libs])
+    ]
+
+
+def _rocm_runtime_problems(name: str, entries: list[str], kind: str) -> list[str]:
+    """The ROCm runtime libraries a rocm bundle lacks, once its HIP backend is there."""
+    return [
+        f"{name}: rocm {kind} is missing {display} from {BIN_DIR} "
+        f"(libggml-hip links it, and only the kernel driver comes from the host)"
+        for display, pattern in ROCM_RUNTIME
+        if not any(re.fullmatch(pattern, entry) for entry in entries)
+    ]
+
+
+def _linux_problems(
+    bundle: Path, name: str, entries: list[str], kind: str, backend: str | None, no_backend: bool
+) -> list[str]:
+    """The Linux-only problems: libraries the bundle needs, and the ROCm runtime of a rocm one."""
+    problems = _linux_import_problems(bundle, name, entries, kind, backend)
+    if backend == "rocm" and not no_backend:
+        problems.extend(_rocm_runtime_problems(name, entries, kind))
+    return problems
+
+
+def _import_problems(
+    bundle: Path, name: str, entries: list[str], kind: str, allowed: frozenset[str] = frozenset()
+) -> list[str]:
+    """The problems with a Windows *bundle* importing a DLL it does not carry."""
+    imports = _read_imports(bundle, entries, lambda e: e.lower().endswith(PE_SUFFIXES), _pe_imports)
     return [
         f"{name}: windows {kind} {file} imports {', '.join(missing)}, which the bundle does not "
         "carry and Windows does not provide (a machine without it cannot start the engine)"
@@ -495,15 +612,8 @@ def check(
     if backend:
         problems.extend(_missing_dispatch_modules(name, backend, platform, entries, kind))
 
-    if backend == "rocm" and platform == "linux" and not missing:
-        # Only worth asking once the backend is actually there: a wheel with no
-        # libggml-hip.so has a bigger problem than a missing runtime beside it.
-        problems.extend(
-            f"{name}: rocm {kind} is missing {display} from {BIN_DIR} "
-            f"(libggml-hip links it, and only the kernel driver comes from the host)"
-            for display, pattern in ROCM_RUNTIME
-            if not any(re.fullmatch(pattern, entry) for entry in entries)
-        )
+    if platform == "linux":
+        problems.extend(_linux_problems(bundle, name, entries, kind, backend, bool(missing)))
 
     if platform == "win_amd64":
         # A wheel ships only the runtime DLLs its files import (--prune-runtime), so the

@@ -221,6 +221,15 @@ jobs:
         shell: bash
         run: bash tools/qa/assert_rocm_bundle_loads.sh "${PKG_DIR}/lilbee_engine_llama_cpp/bin"
 
+      - name: The Linux engine resolves on a machine with no compiler runtime
+        if: steps.engine.outputs.needs-build == 'true' && runner.os == 'Linux' && matrix.backend != 'rocm'
+        shell: bash
+        run: |
+          set -euo pipefail
+          no_exec=()
+          case "${{ matrix.backend }}" in cu*) no_exec=(--no-exec) ;; esac
+          docker run --rm -v "${PWD}/${PKG_DIR}/lilbee_engine_llama_cpp/bin:/pack:ro" -v "${PWD}/tools/wheel-build/check_server_minimal.sh:/check.sh:ro" ubuntu:22.04 bash /check.sh --bundle ${no_exec[@]+"${no_exec[@]}"} /pack/llama-server
+
       # The mirror is the only place a built engine is stored. Writing it to the
       # Actions cache as well cost ~2.5 GiB of a 10 GiB cap to duplicate what the
       # mirror already holds durably, and that cap is what the Nuitka object

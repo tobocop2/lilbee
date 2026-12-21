@@ -157,6 +157,11 @@ case "${backend}_${runner_os}" in
     ;;
 esac
 
+# The bundle cannot carry libgomp (it comes from the compiler). ROCm bundles LLVM's OpenMP.
+if [ "${runner_os}" = "Linux" ] && [ "${backend}" != "rocm" ]; then
+  args="${args} -DGGML_OPENMP=OFF"
+fi
+
 # Default: assignable. With --print: bare value for capture.
 case "${1:-}" in
   --print)
