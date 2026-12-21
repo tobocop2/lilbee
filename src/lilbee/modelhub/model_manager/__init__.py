@@ -10,6 +10,7 @@ from lilbee.modelhub.model_manager.discovery import (
 )
 from lilbee.modelhub.model_manager.types import (
     ModelNotFoundError,
+    ReadOnlySourceError,
     RemoteModel,
     ValidationResult,
 )
@@ -24,6 +25,7 @@ __all__ = [
     "CanonicalRef",
     "ModelManager",
     "ModelNotFoundError",
+    "ReadOnlySourceError",
     "RemoteModel",
     "ValidationResult",
     "canonicalize_chat_model",

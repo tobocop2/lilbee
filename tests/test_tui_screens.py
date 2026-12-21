@@ -6642,11 +6642,11 @@ async def test_catalog_jump_top_bottom():
 
 
 async def test_catalog_grid_actions_drive_focused_grid():
-    """Grid-view page/jump actions forward to the focused GridSelect.
+    """Grid-view page/jump actions forward to the focused ModelGrid.
 
     Mocks ``_focused_grid`` so the grid branches in ``action_page_down`` /
     ``action_page_up`` / ``action_jump_top`` / ``action_jump_bottom`` are
-    exercised deterministically on every xdist shard. A live GridSelect is
+    exercised deterministically on every xdist shard. A live ModelGrid is
     expensive to mount with the empty patched catalog, and a real grid race
     is what makes those branches occasionally drop off the Windows-3.11/3.13
     coverage gate.
@@ -11795,7 +11795,7 @@ async def test_fetch_installed_names_exception(caplog):
 
 
 async def test_catalog_nav_actions_forward_to_grid_in_grid_view():
-    """Navigation actions forward to focused GridSelect in grid view mode."""
+    """Navigation actions forward to the focused ModelGrid in grid view mode."""
     from lilbee.cli.tui.screens.catalog import CatalogScreen
 
     app = CatalogTestApp()
@@ -11807,7 +11807,7 @@ async def test_catalog_nav_actions_forward_to_grid_in_grid_view():
             screen._active_tab_id_cache = "chat"
             screen._refresh_view = lambda: None  # type: ignore[method-assign]
             assert screen._grid_view is True
-            # These should all run without error (forwarding to GridSelect or no-op)
+            # These should all run without error (forwarding to ModelGrid or no-op)
             screen.action_page_down()
             screen.action_page_up()
             screen.action_cursor_down()
@@ -11891,32 +11891,36 @@ async def test_catalog_grid_leave_down_at_last_grid_with_no_more_keeps_focus():
             assert screen.focused is last
 
 
-@pytest.mark.xdist_group("tui_pilot")
-async def test_catalog_grid_leave_up_focuses_previous():
-    """LeaveUp on a NON-first grid moves focus to the previous grid."""
+async def test_catalog_grid_leave_up_enters_previous_grid():
+    """LeaveUp from a non-first grid enters the previous grid's last row."""
     from lilbee.cli.tui.screens.catalog import CatalogScreen
     from lilbee.cli.tui.widgets.model_grid import ModelGrid
 
     app = CatalogTestApp()
-    async with app.run_test(size=(120, 40)) as pilot:
+    async with app.run_test(size=(120, 40)) as _pilot:
         with _patch_catalog()[0], _patch_catalog()[1], _patch_catalog()[2]:
             screen = CatalogScreen()
             app.push_screen(screen)
-            await pilot.pause()
+            await _pilot.pause()
             screen._active_tab_id_cache = "chat"
+            screen._refresh_view = lambda: None  # type: ignore[method-assign]
             screen._activation_settled = True
-            # Chat pane only: the Discover rails are sibling ModelGrids the
-            # leave handlers deliberately ignore.
-            grids = list(screen.query("#grid-chat ModelGrid"))
-            if len(grids) < 2:
-                pytest.skip("test requires at least two grids mounted")
-            grids[1].focus()
-            await pilot.wait_for_scheduled_animations()
-            grids[1].post_message(ModelGrid.LeaveUp(grids[1]))
-            # The focus move lands with the message and any scroll it starts;
-            # a bare pause reads back mid-flight on a slow host.
-            await pilot.wait_for_scheduled_animations()
-            assert screen.focused is not grids[1]
+            screen._grid_view = True
+            first_grid = ModelGrid([_grid_leave_row("a")])
+            second_grid = ModelGrid([_grid_leave_row("b")])
+            event = ModelGrid.LeaveUp(second_grid)
+            with (
+                patch.object(
+                    type(screen._grid_container),
+                    "query",
+                    return_value=[first_grid, second_grid],
+                ),
+                patch.object(screen, "_enter_grid") as enter_grid,
+                patch.object(screen, "focus_previous") as focus_previous,
+            ):
+                screen._on_grid_leave_up(event)
+                enter_grid.assert_called_once_with(first_grid, from_above=False)
+                assert not focus_previous.called
 
 
 async def test_catalog_grid_leave_up_at_first_grid_keeps_focus():
@@ -14089,43 +14093,6 @@ async def test_catalog_grid_selected_delegates_to_select_row():
                 mock_sel.assert_called_once_with(row)
 
 
-async def test_catalog_grid_select_selected_with_model_card():
-    """GridSelect.Selected with a ModelCard delegates to _select_row."""
-    from lilbee.cli.tui.screens.catalog import CatalogScreen
-    from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
-    from lilbee.cli.tui.widgets.grid_select import GridSelect
-    from lilbee.cli.tui.widgets.model_card import ModelCard
-
-    app = CatalogTestApp()
-    async with app.run_test(size=(120, 40)) as _pilot:
-        with _patch_catalog()[0], _patch_catalog()[1], _patch_catalog()[2]:
-            screen = CatalogScreen()
-            app.push_screen(screen)
-            await _pilot.pause()
-            screen._active_tab_id_cache = "chat"
-            screen._refresh_view = lambda: None  # type: ignore[method-assign]
-
-            row = LocalCatalogRow(
-                name="grid-select-row",
-                task="chat",
-                params="7B",
-                size="4.0 GB",
-                quant="Q4_K_M",
-                downloads="1K",
-                installed=False,
-                featured=False,
-                sort_downloads=1000,
-                sort_size=4.0,
-            )
-            mock_card = MagicMock(spec=ModelCard)
-            mock_card.row = row
-            event = MagicMock(spec=GridSelect.Selected)
-            event.widget = mock_card
-            with patch.object(screen, "_select_row") as mock_sel:
-                screen._on_grid_select_selected(event)
-                mock_sel.assert_called_once_with(row)
-
-
 async def test_task_bar_indeterminate_flag_propagated():
     """BEE-65f: indeterminate flag is stored on the task in the queue.
 
@@ -14545,17 +14512,33 @@ async def test_catalog_maybe_prefetch_returns_when_no_focus():
             mock_load.assert_not_called()
 
 
-def test_catalog_get_highlighted_name_non_model_card_child():
-    """_get_highlighted_model_name returns None when the highlighted child
-    is neither a ModelListItem nor a ModelCard (defensive branch)."""
+def _grid_screen_with_rows(highlighted: int | None):
+    """A catalog stand-in whose focused grid holds three real rows."""
+    rows = [catalog_to_row(_make_catalog_model(name=f"m-{i}B"), installed=False) for i in range(3)]
+    screen = MagicMock()
+    screen._grid_view = True
+    screen._focused_grid.return_value = MagicMock(rows=rows, highlighted=highlighted)
+    return screen, rows
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_catalog_highlighted_row_and_delete_name_follow_a_grid_index(index):
+    """Every in-range index, first row included, names its own row."""
+    from lilbee.cli.tui.screens.catalog import CatalogScreen
+    from lilbee.cli.tui.screens.catalog_utils import row_delete_id
+
+    screen, rows = _grid_screen_with_rows(index)
+    assert CatalogScreen._highlighted_row(screen) is rows[index]
+    assert CatalogScreen._get_highlighted_model_name(screen) == row_delete_id(rows[index])
+
+
+@pytest.mark.parametrize("index", [-1, 3])
+def test_catalog_highlighted_row_and_delete_name_reject_an_index_outside_the_rows(index):
+    """An index below zero or equal to the row count names no row."""
     from lilbee.cli.tui.screens.catalog import CatalogScreen
 
-    screen = MagicMock()
-    screen.focused = None
-    fake_grid = MagicMock()
-    fake_grid.highlighted = 0
-    fake_grid.children = [object()]  # Not a ModelCard / ModelListItem
-    screen._focused_grid.return_value = fake_grid
+    screen, _rows = _grid_screen_with_rows(index)
+    assert CatalogScreen._highlighted_row(screen) is None
     assert CatalogScreen._get_highlighted_model_name(screen) is None
 
 
@@ -15534,51 +15517,6 @@ def test_catalog_on_screen_resume_re_arms_only_when_loading():
     with patch.object(screen, "_sync_loading_spinner") as sync:
         screen.on_screen_resume()
         sync.assert_called_once()
-
-
-async def test_catalog_get_highlighted_model_name_grid_select_branch():
-    """GridSelect branch returns the row.ref when the focused child is a ModelCard."""
-    from unittest.mock import patch
-
-    from lilbee.cli.tui.screens.catalog import CatalogScreen
-    from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
-    from lilbee.cli.tui.widgets.grid_select import GridSelect
-    from lilbee.cli.tui.widgets.model_card import ModelCard
-    from tests._async_wait import wait_until
-
-    row = LocalCatalogRow(
-        name="m0",
-        task="chat",
-        params="--",
-        size="--",
-        quant="--",
-        downloads="--",
-        featured=False,
-        installed=False,
-        sort_downloads=0,
-        sort_size=0.0,
-        ref="ref-grid",
-        backend="native",
-    )
-    app = CatalogTestApp()
-    async with app.run_test(size=(120, 40)) as _pilot:
-        with _patch_catalog()[0], _patch_catalog()[1], _patch_catalog()[2]:
-            screen = CatalogScreen()
-            # Same pre-mount repaint shield as the model_grid_branch test above.
-            screen._active_tab_id_cache = "chat"
-            screen._refresh_view = lambda: None  # type: ignore[method-assign]
-            screen._refresh_grid = lambda: None  # type: ignore[method-assign]
-            app.push_screen(screen)
-            await _pilot.pause()
-            grid = GridSelect(min_column_width=20)
-            await screen._grid_container.mount(grid)
-            await grid.mount(ModelCard(row))
-            await wait_until(_pilot, lambda: bool(grid.children))
-            grid.focus()
-            # Widget.focus() only queues the focus change; the cursor is set by the app on focus.
-            assert await wait_until(_pilot, lambda: grid.has_focus and grid.highlighted == 0)
-            with patch.object(screen, "_focused_grid", return_value=grid):
-                assert screen._get_highlighted_model_name() == "ref-grid"
 
 
 @pytest.mark.skipif(

@@ -15,7 +15,6 @@ from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.css.query import NoMatches
 from textual.events import Click, Key, MouseScrollDown
-from textual.message import Message
 from textual.notifications import SeverityLevel
 from textual.screen import Screen
 from textual.timer import Timer
@@ -91,8 +90,6 @@ from lilbee.cli.tui.widgets.catalog_detail import CatalogDetailDrawer
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
 from lilbee.cli.tui.widgets.format_picker import FormatPicker
-from lilbee.cli.tui.widgets.grid_select import GridSelect
-from lilbee.cli.tui.widgets.model_card import ModelCard
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
 from lilbee.cli.tui.widgets.model_pick import apply_model_pick
@@ -245,7 +242,7 @@ class CatalogScreen(Screen[None]):
     app: LilbeeApp  # type: ignore[assignment]
 
     CSS_PATH = "catalog.tcss"
-    AUTO_FOCUS = ""  # GridSelect is mounted dynamically; focused in on_mount
+    AUTO_FOCUS = ""  # the model grids are mounted dynamically; focused in on_mount
 
     HELP = (
         "# Catalog\n"
@@ -675,9 +672,6 @@ class CatalogScreen(Screen[None]):
             grids = self._pane_grids_with_rows()
             if grids:
                 self.set_focus(grids[0])
-                return
-        with contextlib.suppress(Exception):
-            self.set_focus(self._grid_container.query(GridSelect).first())
 
     def _initial_focus_first_grid(self) -> None:
         """Focus the first grid on open, unless something already holds focus."""
@@ -1830,9 +1824,8 @@ class CatalogScreen(Screen[None]):
             grid.highlight_last()
         grid.focus()
 
-    @on(GridSelect.LeaveDown)
     @on(ModelGrid.LeaveDown)
-    def _on_grid_leave_down(self, event: Message) -> None:
+    def _on_grid_leave_down(self, event: ModelGrid.LeaveDown) -> None:
         """Enter the next grid in the active pane, or fetch more at the end.
 
         Only grids are arrow targets (never the generic focus chain, which
@@ -1841,46 +1834,32 @@ class CatalogScreen(Screen[None]):
         below the last grid via ``_mount_grid_ctas``) by scrolling the
         container to its end; cursor stays parked on the last cell.
         """
-        if isinstance(event, ModelGrid.LeaveDown):
-            grids = self._pane_grids_with_rows()
-            try:
-                index = grids.index(event.grid)
-            except ValueError:
-                return
-            if index + 1 < len(grids):
-                self._enter_grid(grids[index + 1], from_above=True)
-                return
-            self._grid_container.scroll_end(animate=False, immediate=True)
-            if self._active_task_has_more() and not self._loading_more:
-                self._load_more()
+        grids = self._pane_grids_with_rows()
+        try:
+            index = grids.index(event.grid)
+        except ValueError:
             return
-        self.focus_next()
+        if index + 1 < len(grids):
+            self._enter_grid(grids[index + 1], from_above=True)
+            return
+        self._grid_container.scroll_end(animate=False, immediate=True)
+        if self._active_task_has_more() and not self._loading_more:
+            self._load_more()
 
-    @on(GridSelect.LeaveUp)
     @on(ModelGrid.LeaveUp)
-    def _on_grid_leave_up(self, event: Message) -> None:
+    def _on_grid_leave_up(self, event: ModelGrid.LeaveUp) -> None:
         """Enter the previous grid in the active pane.
 
         On the topmost grid, return without moving focus so the cursor
         stays parked at the top row instead of leaking focus upward.
         """
-        if isinstance(event, ModelGrid.LeaveUp):
-            grids = self._pane_grids_with_rows()
-            try:
-                index = grids.index(event.grid)
-            except ValueError:
-                return
-            if index > 0:
-                self._enter_grid(grids[index - 1], from_above=False)
+        grids = self._pane_grids_with_rows()
+        try:
+            index = grids.index(event.grid)
+        except ValueError:
             return
-        self.focus_previous()
-
-    @on(GridSelect.Selected)
-    def _on_grid_select_selected(self, event: GridSelect.Selected) -> None:
-        """Handle model selection from a GridSelect (setup wizard path)."""
-        widget = event.widget
-        if isinstance(widget, ModelCard):
-            self._select_row(widget.row)
+        if index > 0:
+            self._enter_grid(grids[index - 1], from_above=False)
 
     @on(ModelGrid.Selected)
     def _on_grid_selected(self, event: ModelGrid.Selected) -> None:
@@ -2384,14 +2363,9 @@ class CatalogScreen(Screen[None]):
         focused_grid = self._focused_grid()
         if focused_grid is None or focused_grid.highlighted is None:
             return None
-        if isinstance(focused_grid, ModelGrid):
-            rows = focused_grid.rows
-            index = focused_grid.highlighted
-            return rows[index] if 0 <= index < len(rows) else None
-        child = focused_grid.children[focused_grid.highlighted]
-        if isinstance(child, ModelCard):
-            return child.row
-        return None
+        rows = focused_grid.rows
+        index = focused_grid.highlighted
+        return rows[index] if 0 <= index < len(rows) else None
 
     def action_delete_model(self) -> None:
         """Delete an installed model. First press asks confirmation, second confirms."""
@@ -2454,16 +2428,10 @@ class CatalogScreen(Screen[None]):
         focused_grid = self._focused_grid()
         if focused_grid is None or focused_grid.highlighted is None:
             return None
-        if isinstance(focused_grid, ModelGrid):
-            rows = focused_grid.rows
-            index = focused_grid.highlighted
-            if 0 <= index < len(rows):
-                return row_delete_id(rows[index])
-            return None
-        # GridSelect path: cards are direct children indexed positionally.
-        child = focused_grid.children[focused_grid.highlighted]
-        if isinstance(child, ModelCard):
-            return row_delete_id(child.row)
+        rows = focused_grid.rows
+        index = focused_grid.highlighted
+        if 0 <= index < len(rows):
+            return row_delete_id(rows[index])
         return None
 
     @work(thread=True)
@@ -2497,9 +2465,9 @@ class CatalogScreen(Screen[None]):
         self._refresh_view()
         self._fetch_remote_models()
 
-    def _focused_grid(self) -> ModelGrid | GridSelect | None:
+    def _focused_grid(self) -> ModelGrid | None:
         """Return the focused grid widget (grid view), else None."""
-        if self._grid_view and isinstance(self.focused, (ModelGrid, GridSelect)):
+        if self._grid_view and isinstance(self.focused, ModelGrid):
             return self.focused
         return None
 

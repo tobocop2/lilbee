@@ -10,6 +10,7 @@ from lilbee.catalog.compat import UnsupportedArchError
 from lilbee.catalog.models import CatalogModel, CatalogResult
 from lilbee.catalog.types import ModelCompat, ModelTask
 from lilbee.mcp_server import catalog_browse, model_pull
+from lilbee.modelhub.model_manager import ReadOnlySourceError
 
 
 @pytest.fixture
@@ -63,6 +64,24 @@ async def test_model_pull_returns_unsupported_arch_error() -> None:
     assert result["error"]["ref"] == "acme/foo-GGUF"
     assert isinstance(result["error"]["supported_examples"], list)
     assert isinstance(result["error"]["total_supported"], int)
+
+
+@pytest.mark.asyncio
+async def test_model_pull_from_a_read_only_source_returns_the_refusal() -> None:
+    refusal = "lilbee runs Ollama models but doesn't download them. Add the model in Ollama."
+    with patch("lilbee.app.models.pull_model_data", side_effect=ReadOnlySourceError(refusal)):
+        result = await model_pull(model="llama3:latest", source="ollama")
+
+    assert "doesn't download them" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_model_pull_leaves_an_unrelated_value_error_uncaught() -> None:
+    with (
+        patch("lilbee.app.models.pull_model_data", side_effect=ValueError("bad ref")),
+        pytest.raises(ValueError, match="bad ref"),
+    ):
+        await model_pull(model="llama3:latest")
 
 
 @pytest.mark.asyncio

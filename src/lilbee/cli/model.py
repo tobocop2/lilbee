@@ -217,6 +217,7 @@ def _run_pull(
 ) -> PullResult:
     """Invoke ``pull_model_data`` and translate known errors to typer.Exit."""
     from lilbee.catalog.compat import UnsupportedArchError
+    from lilbee.modelhub.model_manager import ReadOnlySourceError
     from lilbee.providers.fleet.engines.choice import NoEngineError
 
     try:
@@ -248,6 +249,12 @@ def _run_pull(
             json_output({"error": str(exc)})
         else:
             print_prefixed(console, "Error: ", exc, style=theme.ERROR)
+        raise typer.Exit(1) from None
+    except ReadOnlySourceError as exc:
+        if cfg.json_mode:
+            json_output({"error": str(exc)})
+        else:
+            print_error_text(console, exc)
         raise typer.Exit(1) from None
 
 

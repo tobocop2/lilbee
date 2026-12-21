@@ -1913,6 +1913,7 @@ async def model_pull(
     from lilbee.app.models import pull_model_data
     from lilbee.catalog import DownloadProgress
     from lilbee.catalog.compat import UnsupportedArchError
+    from lilbee.modelhub.model_manager import ReadOnlySourceError
 
     try:
         src = ModelSource.parse(source) or ModelSource.NATIVE
@@ -1959,7 +1960,7 @@ async def model_pull(
                     "total_supported": len(engine.architectures),
                 },
             }
-        except (RuntimeError, PermissionError, NoEngineError) as exc:
+        except (RuntimeError, PermissionError, NoEngineError, ReadOnlySourceError) as exc:
             return _error(str(exc))
     return result.model_dump()
 

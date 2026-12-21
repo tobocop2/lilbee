@@ -282,8 +282,10 @@ def path_within_roots(resolved: Path) -> bool:
         return _within_roots(resolved)
 
 
-def resolve_source_path_checked(filename: str) -> Path | None:
+def resolve_source_path_checked(filename: str, *, must_exist: bool = False) -> Path | None:
     """Resolve *filename*, returning None if it escapes its owning root.
+
+    With *must_exist*, a path that is not on disk also gives None.
 
     Guards a surface that resolves a caller-supplied source key (the HTTP
     document-serving endpoint, the Sources link): a key with ``..`` that would
@@ -294,7 +296,9 @@ def resolve_source_path_checked(filename: str) -> Path | None:
     with settings.fresh_registry_pinned(active_config()):
         resolved = _resolve_unless_looped(resolve_source_path(filename))
         inside = resolved is not None and _within_roots(resolved)
-    return resolved if inside else None
+    if resolved is None or not inside or (must_exist and not resolved.exists()):
+        return None
+    return resolved
 
 
 def wiki_page_paths(names: Iterable[str], store: Store, config: Config) -> dict[str, Path | None]:

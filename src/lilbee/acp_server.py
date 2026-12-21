@@ -103,7 +103,7 @@ def _question_text(blocks: Sequence[Any]) -> str:
 
 def _source_link(entry: dict[str, Any]) -> schema.ResourceContentBlock | None:
     """A resource link to the file of one source; None when the file is out of reach."""
-    path = resolve_source_path_checked(entry["source"])
+    path = resolve_source_path_checked(entry["source"], must_exist=True)
     if path is None:
         return None
     return schema.ResourceContentBlock(type="resource_link", name=entry["label"], uri=path.as_uri())

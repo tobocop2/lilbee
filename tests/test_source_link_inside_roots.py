@@ -101,7 +101,6 @@ def _safe_sources(w) -> list[str]:
         "notes/c.md",
         "paper.pdf",
         "sub/../a.md",
-        "missing-file.md",
         *[name for name, ok in w["links"].items() if ok],
     ]
 
@@ -175,8 +174,18 @@ class TestLinkBuilder:
 
     def test_generated_keys_link_exactly_when_the_oracle_says_inside(self, world):
         for key, inside in _generated(world):
+            if inside:
+                on_disk = Path(os.path.realpath(world["docs"] / key))
+                on_disk.parent.mkdir(parents=True, exist_ok=True)
+                on_disk.write_text("x", encoding="utf-8")
             line = source_ref_link(_ref(key))
             assert ("file:" in line) is inside, (key, inside, line)
+
+    @pytest.mark.parametrize("renderer", sorted(_renderers()))
+    def test_a_source_inside_a_root_whose_file_is_gone_shows_as_plain_text(self, world, renderer):
+        line = _renderers()[renderer](_ref("missing-file.md"))
+        assert "file:" not in line
+        assert "missing-file.md" in line
 
     def test_a_sibling_directory_with_the_root_name_as_prefix_is_outside(self, world):
         line = source_ref_link(_ref(str(world["tmp"] / "docs-evil" / "x.md")))
