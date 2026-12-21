@@ -40,14 +40,6 @@ surface = "tui-screen:FormatPicker"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:LilbeeCommandPalette"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ModelPickerModal"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:NoticeDialog"
 issue = "#2070"
 
@@ -201,18 +193,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:ModelInfoModal:e:pick_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerButton:e:pick_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerButton:enter:open_picker"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerButton:space:open_picker"
 issue = "#2070"
 
 [[waiver]]

@@ -1,0 +1,114 @@
+# The model bar buttons reached with Tab, and the command palette.
+
+[[scenario]]
+id = "tui-picker-buttons:enter-space-engine"
+title = "Enter and Space on a model bar button open its picker, and e opens the engine picker"
+frame = 3
+covers = [
+  "tui-key:ModelPickerButton:enter:open_picker", "tui-key:ModelPickerButton:space:open_picker",
+  "tui-key:ModelPickerButton:e:pick_engine", "tui-screen:ModelPickerModal",
+  "tui-screen:LilbeeCommandPalette",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "Tab"]
+[scenario.steps.expect]
+screen_contains = ["e Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
+wait_for = "Pick a chat model"
+[scenario.steps.expect]
+screen_contains = ["Pick a chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+screen_not_contains = ["Pick a chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Tab", "Tab", "Tab"]
+[scenario.steps.expect]
+screen_contains = ["e Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Space"]
+wait_for = "Pick a vision model"
+[scenario.steps.expect]
+screen_contains = ["Pick a vision model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+screen_not_contains = ["Pick a vision model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "Tab"]
+[scenario.steps.expect]
+screen_contains = ["e Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["e"]
+wait_for = "The engine is the program"
+[scenario.steps.expect]
+screen_contains = ["The engine is the program that runs the model file."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+screen_not_contains = ["The engine is the program that runs the model file."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-p"]
+wait_for = "Search for commands"
+[scenario.steps.expect]
+screen_contains = ["Search for commands", "Open chat"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+screen_not_contains = ["Search for commands"]
