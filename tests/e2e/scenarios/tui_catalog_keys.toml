@@ -1,0 +1,275 @@
+# The Catalog cursor, page, tab, source and delete keys. The info card names the model under the cursor.
+
+[[scenario]]
+id = "tui-catalog-keys:cursor-tabs-and-delete"
+title = "The Catalog cursor keys move over the grid, the number keys pick tabs and the delete keys ask first"
+frame = 3
+covers = [
+  "tui-key:CatalogScreen:G:jump_bottom", "tui-key:CatalogScreen:g:jump_top",
+  "tui-key:CatalogScreen:j:cursor_down", "tui-key:CatalogScreen:k:cursor_up",
+  "tui-key:CatalogScreen:down:cursor_down", "tui-key:CatalogScreen:up:cursor_up",
+  "tui-key:ModelGrid:down:cursor_down", "tui-key:ModelGrid:up:cursor_up",
+  "tui-key:ModelGrid:l:cursor_right", "tui-key:ModelGrid:h:cursor_left",
+  "tui-key:ModelGrid:right:cursor_right", "tui-key:ModelGrid:left:cursor_left",
+  "tui-key:CatalogScreen:ctrl+d:page_down", "tui-key:CatalogScreen:ctrl+u:page_up",
+  "tui-key:CatalogScreen:space:page_down", "tui-key:CatalogScreen:n:load_more",
+  "tui-key:CatalogScreen:o:cycle_source",
+  "tui-key:CatalogScreen:1:select_tab(0)", "tui-key:CatalogScreen:4:select_tab(3)",
+  "tui-key:CatalogScreen:5:select_tab(4)", "tui-key:CatalogScreen:6:select_tab(5)",
+  "tui-key:CatalogScreen:d:delete_model", "tui-key:CatalogScreen:x:delete_model",
+  "tui-key:CatalogScreen:backspace:delete_model",
+  "tui-key:CatalogScreen:escape:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["Catalog"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "m"]
+wait_for = "1 Discover"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["G", "i"]
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+screen_not_contains = ["lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g", "i"]
+[scenario.steps.expect]
+screen_contains = ["lm_studio/scripted-writer"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right", "i"]
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+screen_not_contains = ["lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Left", "i"]
+[scenario.steps.expect]
+screen_contains = ["lm_studio/scripted-writer"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["l", "i"]
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+screen_not_contains = ["lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["h", "i"]
+[scenario.steps.expect]
+screen_contains = ["lm_studio/scripted-writer"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right", "Down", "i"]
+[scenario.steps.expect]
+screen_contains = ["Esc / i / q to close"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF", "lm_studio/scripted-writer"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Up", "i"]
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["j", "i"]
+[scenario.steps.expect]
+screen_contains = ["Esc / i / q to close"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["k", "i"]
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-d", "i"]
+[scenario.steps.expect]
+screen_contains = ["Esc / i / q to close"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-u", "i"]
+[scenario.steps.expect]
+screen_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Space", "i"]
+[scenario.steps.expect]
+screen_contains = ["Esc / i / q to close"]
+screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["n", "o"]
+wait_for = "keep scrolling for more"
+[scenario.steps.expect]
+screen_contains = ["loaded · keep scrolling for more"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["4"]
+wait_for = "Muse Glimmer 30B"
+[scenario.steps.expect]
+screen_contains = ["Muse Glimmer 30B", "vision"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["5"]
+wait_for = "Bge Reranker v2 m3"
+[scenario.steps.expect]
+screen_contains = ["Bge Reranker v2 m3", "rerank"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["6"]
+wait_for = "lm studio"
+[scenario.steps.expect]
+screen_contains = ["scripted-writer", "installed"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g"]
+[scenario.steps.expect]
+screen_contains = ["Installed"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["d"]
+wait_for = "Press d again to confirm"
+[scenario.steps.expect]
+screen_contains = ["? Press d again to confirm"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["x"]
+[scenario.steps.expect]
+screen_contains = ["? Press"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BSpace"]
+[scenario.steps.expect]
+screen_contains = ["? Press"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["1"]
+wait_for = "For You"
+[scenario.steps.expect]
+screen_contains = ["For You"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "your local AI stack"
+[scenario.steps.expect]
+screen_contains = ["your local AI stack and personal encyclopedia."]
+screen_not_contains = ["1 Discover"]

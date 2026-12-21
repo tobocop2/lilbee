@@ -108,78 +108,6 @@ surface = "tui-key:ApplyProfileDialog:right:next_pill"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:CatalogScreen:1:select_tab(0)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:4:select_tab(3)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:5:select_tab(4)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:6:select_tab(5)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:backspace:delete_model"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:ctrl+d:page_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:ctrl+u:page_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:d:delete_model"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:down:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:n:load_more"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:o:cycle_source"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:space:page_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:up:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:x:delete_model"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatInput:shift+enter:newline"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+enter."
 
@@ -320,31 +248,7 @@ surface = "tui-key:MemoriesScreen:s:toggle_shared"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ModelGrid:down:cursor_down"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ModelGrid:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:h:cursor_left"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:l:cursor_right"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:left:cursor_left"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:right:cursor_right"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:up:cursor_up"
 issue = "#2070"
 
 [[waiver]]
