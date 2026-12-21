@@ -22,7 +22,7 @@ from lilbee.providers.fleet.engines import choice, lemonade, proof
 from lilbee.providers.fleet.engines.base import PORT_SLOT, EngineName, LaunchRequest
 from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.engines.lemonade_models import parse_models
-from lilbee.providers.fleet.host_caps import HostCaps
+from lilbee.providers.fleet.host_caps import HostCaps, HostOS
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.memory_types import MemoryKind
 from lilbee.providers.fleet.swap_config import build_swap_config
@@ -115,7 +115,7 @@ def test_b1_an_xdna2_host_passes() -> None:
 def test_b1_a_host_with_no_npu_runs_on_gpu_or_cpu_and_is_never_automatic() -> None:
     gate = LEMONADE.host_gate(_host("no-accel-linux"))
     assert (gate.ok, gate.known, gate.auto_selectable) == (True, False, False)
-    assert "XDNA2" in gate.reason
+    assert "no amd NPU" in gate.reason
     assert "GPU or CPU" in gate.reason
 
 
@@ -210,7 +210,7 @@ def test_the_record_names_the_pack_licences_and_the_linux_library() -> None:
     assert record["libraries"] == ["drm_amdgpu"]
 
 
-def test_the_windows_record_names_no_library() -> None:
+def test_only_the_linux_pack_names_a_library() -> None:
     assert LEMONADE.pack_libraries(HostOS.WINDOWS) == ()
     assert LEMONADE.pack_libraries(HostOS.LINUX) == ["drm_amdgpu"]
 
