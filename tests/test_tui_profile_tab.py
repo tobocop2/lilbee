@@ -240,13 +240,14 @@ async def _press(pilot: Pilot, widget: Widget) -> None:
 
 
 async def _dialog(app: LilbeeAppHost, pilot: Pilot, kind: type[Screen]) -> Screen:
-    """Wait until a *kind* dialog is on top and has put focus inside itself."""
+    """Wait until a *kind* dialog is on top, holds focus, and has filled its change table."""
     assert await _until(
         pilot,
         lambda: (
             isinstance(app.screen, kind)
             and app.focused is not None
             and app.focused.screen is app.screen
+            and all(t.row_count for t in app.screen.query("#apply-changes").results(DataTable))
         ),
     ), kind
     return app.screen
