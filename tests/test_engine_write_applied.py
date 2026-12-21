@@ -37,6 +37,7 @@ from lilbee.providers.fleet.provider import RELOAD_FAILED_NOTICE, FleetProvider
 from lilbee.providers.roles import WorkerRole
 from tests.conftest import CALLER_THREAD
 from tests.test_engine_real_fleet import _GIB, _MESSAGES, GGUF_CHAT, GGUF_EMBED, MLX_REF, _Gguf
+from tests.test_hang_watchdog import _is_pid_running
 
 _REPO = Path(__file__).resolve().parents[1]
 _WAIT_S = 10.0
@@ -226,13 +227,6 @@ def _wait_for(condition: Any) -> None:
     assert condition()
 
 
-def _running(pid: int) -> bool:
-    try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
-
-
 def test_an_engine_process_exits_when_its_parent_exits_without_stopping_it(
     tmp_path: Path,
 ) -> None:
@@ -251,9 +245,9 @@ def test_an_engine_process_exits_when_its_parent_exits_without_stopping_it(
     pid, port = (int(field) for field in ran.stdout.split())
     assert port > 0
     try:
-        _wait_for(lambda: not _running(pid))
+        _wait_for(lambda: not _is_pid_running(pid))
     finally:
-        if _running(pid):
+        if _is_pid_running(pid):
             psutil.Process(pid).kill()
 
 

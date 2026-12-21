@@ -22,6 +22,7 @@ from unittest import mock
 import pytest
 
 from lilbee.providers.fleet import child_guard
+from tests.test_hang_watchdog import _is_pid_running
 
 
 @pytest.fixture(autouse=True)
@@ -461,22 +462,6 @@ _GUARDS_THEN_FORKS = (
 )
 
 
-def _is_running(pid: int) -> bool:
-    """True while *pid* is alive and not a zombie awaiting a reaper."""
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    stat = subprocess.run(
-        ["ps", "-o", "stat=", "-p", str(pid)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    ).stdout.strip()
-    return bool(stat) and not stat.startswith("Z")
-
-
 class TestTheDeathPipe:
     """The mock-based cases run on every platform (the death-pipe code is POSIX but
     exercised through a mocked spawn); only the real-``sh`` cases are POSIX-gated."""
@@ -554,14 +539,14 @@ class TestTheDeathPipe:
         victim_pid, lingerer_pid = (int(word) for word in pids.read_text(encoding="utf-8").split())
         try:
             deadline = time.monotonic() + 20
-            while time.monotonic() < deadline and _is_running(victim_pid):
+            while time.monotonic() < deadline and _is_pid_running(victim_pid):
                 time.sleep(0.1)
 
-            assert not _is_running(victim_pid), "the guarded process outlived its parent"
-            assert _is_running(lingerer_pid), "the forked child died; the check proves nothing"
+            assert not _is_pid_running(victim_pid), "the guarded process outlived its parent"
+            assert _is_pid_running(lingerer_pid), "the forked child died; the check proves nothing"
         finally:
             for pid in (victim_pid, lingerer_pid):
-                if _is_running(pid):
+                if _is_pid_running(pid):
                     os.kill(pid, signal.SIGKILL)
 
     def test_release_death_pipe_closes_the_write_end_for_a_stopped_child(self, monkeypatch):
