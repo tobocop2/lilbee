@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from lilbee.app import engine_service
-from lilbee.catalog import xdna
+from lilbee.catalog import runnable, xdna
 from lilbee.catalog.download import download_model
 from lilbee.catalog.types import ModelFormat, ModelTask
 from lilbee.core.config import cfg
@@ -91,6 +91,11 @@ def _data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cfg, "models_dir", tmp_path / "models")
 
 
+@pytest.fixture(autouse=True)
+def _npu_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("amd-xdna2-linux"))
+
+
 def test_lemonade_is_the_one_engine_with_a_silent_prefill() -> None:
     """lemond pings only once flm answers, so its chat bound starts at the first frame."""
     silent = {
@@ -107,13 +112,14 @@ def test_b1_an_xdna2_host_passes() -> None:
     assert (gate.ok, gate.known, gate.auto_selectable) == (True, True, True)
 
 
-def test_b1_a_host_with_no_npu_is_refused_and_the_reason_names_xdna2() -> None:
+def test_b1_a_host_with_no_npu_runs_on_gpu_or_cpu_and_is_never_automatic() -> None:
     gate = LEMONADE.host_gate(_host("no-accel-linux"))
-    assert not gate.ok
+    assert (gate.ok, gate.known, gate.auto_selectable) == (True, False, False)
     assert "XDNA2" in gate.reason
+    assert "GPU or CPU" in gate.reason
 
 
-def test_b1_an_older_xdna_npu_is_refused() -> None:
+def test_b1_an_older_xdna_npu_runs_on_gpu_or_cpu_and_is_never_automatic() -> None:
     caps = host_caps.collect(
         system="Linux",
         machine="x86_64",
@@ -121,7 +127,8 @@ def test_b1_an_older_xdna_npu_is_refused() -> None:
         nvidia=None,
         accel_devices=[("0x1022", "0x1502")],
     )
-    assert not LEMONADE.host_gate(caps).ok
+    gate = LEMONADE.host_gate(caps)
+    assert (gate.ok, gate.known, gate.auto_selectable) == (True, False, False)
 
 
 def test_b1_an_unread_generation_is_unknown_and_not_auto_selectable() -> None:
@@ -149,6 +156,63 @@ def test_b3_the_engine_serves_chat_and_embed_on_the_npu() -> None:
     assert LEMONADE.served_roles == {WorkerRole.CHAT, WorkerRole.EMBED}
     assert LEMONADE.device_targets(BINARY) == {RoleTarget.NPU}
     assert LEMONADE.formats == {ModelFormat.XDNA}
+
+
+def test_a_host_with_no_npu_targets_the_gpu_and_the_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("no-accel-linux"))
+    assert LEMONADE.device_targets(BINARY) == {RoleTarget.GPU, RoleTarget.CPU}
+
+
+@pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED])
+def test_a_host_with_no_npu_registers_the_llamacpp_recipe(
+    role: WorkerRole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("no-accel-linux"))
+    _launch(role)
+    entry = _config_file(role, "user_models.json")[f"lilbee-{role.value}"]
+    assert entry["recipe"] == "llamacpp"
+
+
+@pytest.mark.parametrize("role", [WorkerRole.CHAT, WorkerRole.EMBED])
+def test_an_npu_host_still_registers_the_flm_recipe(role: WorkerRole) -> None:
+    _launch(role)
+    entry = _config_file(role, "user_models.json")[f"lilbee-{role.value}"]
+    assert entry["recipe"] == "flm"
+
+
+def test_a_host_with_no_npu_checks_no_npu_device_and_reads_no_flm_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: _host("no-accel-linux"))
+    profile = LEMONADE.request_profile(WorkerRole.CHAT)
+    assert profile.device_check is None
+    assert profile.load_failure_check is None
+
+
+def test_the_pack_lib_folder_leads_the_library_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "lib").mkdir()
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib/other")
+    env = LEMONADE.runtime_env(tmp_path / "bin" / "lemond")
+    assert env == {"LD_LIBRARY_PATH": f"{tmp_path.resolve() / 'lib'}:/usr/lib/other"}
+
+
+def test_a_binary_with_no_lib_folder_adds_no_library_path(tmp_path: Path) -> None:
+    (tmp_path / "bin").mkdir()
+    assert LEMONADE.runtime_env(tmp_path / "bin" / "lemond") == {}
+
+
+def test_the_record_names_the_pack_licences_and_the_linux_library() -> None:
+    record = LEMONADE.pin_record()
+    assert record["licenses"] == ["Apache-2.0 AND MIT AND BSD-3-Clause AND ISC AND curl"]
+    assert record["libraries"] == ["drm_amdgpu"]
+
+
+def test_the_windows_record_names_no_library() -> None:
+    assert LEMONADE.pack_libraries(HostOS.WINDOWS) == ()
+    assert LEMONADE.pack_libraries(HostOS.LINUX) == ["drm_amdgpu"]
 
 
 def test_b3_rerank_is_refused_because_no_npu_recipe_serves_it() -> None:
