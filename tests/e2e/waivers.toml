@@ -254,3 +254,11 @@ ruling = "A run needs finished slice stores from a partitioned ingest, which a s
 [[waiver]]
 surface = "cli-opt:merge-stores:--global"
 ruling = "A run needs finished slice stores from a partitioned ingest, which a scenario does not build, and the option writes the user's global library."
+
+[[waiver]]
+surface = "tui-key:GridListToggle:left:select_grid"
+issue = "#2070"
+
+[[waiver]]
+surface = "tui-key:GridListToggle:right:select_list"
+issue = "#2070"

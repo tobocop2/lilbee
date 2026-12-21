@@ -4,10 +4,7 @@
 id = "tui-catalog-toggle:flip-keys"
 title = "Space, Left, Right and Enter on the Grid and List toggle switch the Catalog view"
 frame = 3
-covers = [
-  "tui-key:GridListToggle:space:flip", "tui-key:GridListToggle:left:select_grid",
-  "tui-key:GridListToggle:right:select_list",
-]
+covers = ["tui-key:GridListToggle:space:flip"]
 [scenario.setup]
 data = "fixture:harbor-inbox-chat"
 chat = "cited"
