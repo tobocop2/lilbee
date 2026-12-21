@@ -39,7 +39,7 @@ the same behavior, so a developer can reproduce a CI build off-runner.
   out, and a Windows archive with an ffmpeg library is refused), adds the Visual C++ runtime on
   Windows, stamps the project and runs `check_ovms_wheel.py` and the server (`ovms --version`).
   The engine-packs repository runs it through its `scripts/pack.sh`.
-- `pack_lemonade.sh` — builds and checks the Lemonade engine pack of the Linux or Windows
+- `pack_lemonade.sh`: builds and checks the Lemonade engine pack of the Linux or Windows
   cell that `engines/lemonade.env` pins. It repacks the Ubuntu release archive or the Windows
   zip (`repack_lemonade.py`: the `lemonade` client is dropped, the licence of each linked
   library is added, and any FastFlowLM file is refused), adds `libdrm_amdgpu.so.1` from the

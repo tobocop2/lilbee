@@ -251,7 +251,7 @@ class LemonadeAdapter:
         gate = npu_gate(host, NpuVendor.AMD, _XDNA2)
         if gate.ok:
             return gate
-        reason = f"{gate.reason} Lemonade runs on the GPU or CPU here."
+        reason = f"{gate.reason} Lemonade needs an AMD XDNA2 NPU."
         return HostGate(True, reason, known=False, lists_models=False)
 
     def binary(self) -> Path:
@@ -356,8 +356,10 @@ class LemonadeAdapter:
 
     def runtime_env(self, binary: Path) -> Mapping[str, str]:
         """The ``lib`` folder of the pack on ``LD_LIBRARY_PATH``, when the pack has one."""
-        lib = binary.resolve().parent.parent / "lib"
-        if not lib.is_dir():
+        resolved = binary.resolve()
+        lib = resolved.parent.parent / "lib"
+        in_store = engines_root(active_config().models_dir).resolve() in resolved.parents
+        if not (in_store and lib.is_dir()):
             return {}
         existing = os.environ.get(_LIBRARY_PATH_VAR, "")
         return {_LIBRARY_PATH_VAR: os.pathsep.join(p for p in (str(lib), existing) if p)}

@@ -119,8 +119,10 @@ Lemonade serves chat and embed models on an AMD XDNA2 NPU, through its `flm` rec
 does not serve rerank. On Windows lilbee cannot read the NPU. lilbee has no recorded run
 of Lemonade on an NPU. A computer with no XDNA2 NPU can still start the Lemonade server on
 its GPU or CPU, through the `llamacpp` recipe, when you choose `lemonade` by name. `auto`
-never chooses it. lilbee gives Lemonade `xdna` models only, so lilbee loads no GGUF model into it. To install it, see [Install, list and remove engine
-builds](install.md#engines-you-install-yourself).
+never chooses it. lilbee gives Lemonade `xdna` models only, so lilbee loads no GGUF model
+into it. On Windows lilbee cannot read the NPU list, so a Windows computer with no NPU
+still uses the `flm` recipe and the NPU target. To install it, see [Install, list and
+remove engine builds](install.md#engines-you-install-yourself).
 
 The Lemonade pack of lilbee holds `lemond` and no FastFlowLM. The terms of FastFlowLM
 limit commercial use by company revenue, so lilbee does not redistribute it. On the first
