@@ -6713,6 +6713,7 @@ class TestFigureCaptions:
         """Figure captions on, a vision model set, and a provider that captions by image size."""
         monkeypatch.setattr(cfg, "figure_captions", True)
         monkeypatch.setattr(cfg, "vision_model", "ollama/vision-model")
+        mock_svc.provider.vision_slot_capacity.return_value = 1
         mock_svc.provider.vision_ocr.side_effect = lambda png, model, prompt, **kw: (
             f"caption of {len(png)} bytes"
         )
@@ -8603,7 +8604,11 @@ def _vision_cut_at_the_token_cap(*, read_first: bool = False):
 
     cfg.ocr = OcrMode.ALL
     cfg.vision_model = "org/Test-Vision-GGUF/test-vision-Q4_K_M.gguf"
-    register_ocr_backend(VisionOcrBackend(ocr_fn=_ocr, model_ref_fn=lambda: cfg.vision_model))
+    register_ocr_backend(
+        VisionOcrBackend(
+            ocr_fn=_ocr, model_ref_fn=lambda: cfg.vision_model, slot_limit_fn=lambda: 1
+        )
+    )
     try:
         yield sent
     finally:
@@ -8674,7 +8679,11 @@ class TestFailedOcrPagesFromXberg:
         cfg.ocr = OcrMode.ALL
         cfg.vision_model = "ollama/llava:7b"
         config = extraction_config(ExtractMode.PAGINATED)
-        register_ocr_backend(VisionOcrBackend(ocr_fn=_ocr, model_ref_fn=lambda: cfg.vision_model))
+        register_ocr_backend(
+            VisionOcrBackend(
+                ocr_fn=_ocr, model_ref_fn=lambda: cfg.vision_model, slot_limit_fn=lambda: 1
+            )
+        )
         try:
             with mock.patch.object(provider, "chat", side_effect=_slow_chat):
                 doc = extract_document(
@@ -8776,7 +8785,9 @@ class TestVisionOcrStopsOnCancel:
                 set_on_call.set()
             return "OCR-TEXT"
 
-        backend = VisionOcrBackend(ocr_fn=_ocr, model_ref_fn=lambda: cfg.vision_model)
+        backend = VisionOcrBackend(
+            ocr_fn=_ocr, model_ref_fn=lambda: cfg.vision_model, slot_limit_fn=lambda: 1
+        )
         register_ocr_backend(backend)
         try:
             yield
@@ -9155,7 +9166,10 @@ class TestOcrCancel:
             calls.append(image_bytes)
             return "OCR-TEXT"
 
-        return VisionOcrBackend(ocr_fn=ocr_fn, model_ref_fn=lambda: _VISION_MODEL), calls
+        backend = VisionOcrBackend(
+            ocr_fn=ocr_fn, model_ref_fn=lambda: _VISION_MODEL, slot_limit_fn=lambda: 1
+        )
+        return backend, calls
 
     @staticmethod
     def _ocr_pages_like_xberg(backend, ocr_config, on_page, pages: int) -> None:
@@ -11024,7 +11038,7 @@ async def _sync_scan(isolated_env, pages: list[str | None]):
 
 
 class TestIngestSizingAsksTheOcrChooser:
-    """Admission is sized to vision slots only when extraction would run vision OCR."""
+    """Admission never reads the vision slots; the request gate does."""
 
     _VISION_MODEL = "org/Test-Vision-GGUF/test-vision-Q4_K_M.gguf"
 
@@ -11040,7 +11054,7 @@ class TestIngestSizingAsksTheOcrChooser:
         get_services().provider.vision_slot_capacity.assert_not_called()
 
     @pytest.mark.parametrize("ocr", [OcrMode.AUTO, OcrMode.ALL])
-    async def test_ocr_on_with_a_vision_model_requests_vision_slots(
+    async def test_ocr_on_with_a_vision_model_requests_no_vision_slots_for_admission(
         self, isolated_env, mock_svc, ocr
     ):
         from lilbee.app.services import get_services
@@ -11048,7 +11062,7 @@ class TestIngestSizingAsksTheOcrChooser:
         cfg.ocr = ocr
         cfg.vision_model = self._VISION_MODEL
         await _sync_scan(isolated_env, ["lilbee-vision"])
-        get_services().provider.vision_slot_capacity.assert_called_once_with()
+        get_services().provider.vision_slot_capacity.assert_not_called()
 
     async def test_per_request_ocr_off_with_a_vision_model_requests_no_vision_slots(
         self, isolated_env, mock_svc
@@ -11063,7 +11077,7 @@ class TestIngestSizingAsksTheOcrChooser:
         assert config.ocr is None
         get_services().provider.vision_slot_capacity.assert_not_called()
 
-    async def test_per_request_auto_over_ocr_off_reads_with_the_vision_model(
+    async def test_per_request_auto_over_ocr_off_uses_vision_without_slot_sizing(
         self, isolated_env, mock_svc
     ):
         from lilbee.app.ingest import temporary_ocr_config
@@ -11074,7 +11088,7 @@ class TestIngestSizingAsksTheOcrChooser:
         with temporary_ocr_config(ocr=OcrMode.AUTO):
             _, config = await _sync_scan(isolated_env, ["lilbee-vision"])
         assert config.ocr.backend == OcrBackendName.LILBEE_VISION
-        get_services().provider.vision_slot_capacity.assert_called_once_with()
+        get_services().provider.vision_slot_capacity.assert_not_called()
 
 
 class TestSkippedScanReportsTheOcrThatRan:

@@ -25,6 +25,8 @@ from lilbee.cli.commands import setup as setup_cmd
 from lilbee.cli.launchers import server as launcher
 from lilbee.core.config import Config, cfg
 from lilbee.data import offload
+from lilbee.data.extract import vision_gate
+from lilbee.data.extract.vision_gate import vision_slot_limit
 from lilbee.data.ingest import fanout
 from lilbee.data.ingest import pipeline as ingest_pipeline
 from lilbee.providers.fleet.engines import choice
@@ -232,15 +234,12 @@ def test_vision_replicas_count_devices_of_the_vision_engine(
 ) -> None:
     seen: list[str] = []
     services = _services(_config(mlx_role))
-    monkeypatch.setattr(ingest_pipeline, "get_services", lambda: services)
+    monkeypatch.setattr(vision_gate, "get_services", lambda: services)
     monkeypatch.setattr(
         "lilbee.providers.fleet.replicas.gpu_device_count",
         lambda engine: seen.append(_tag(engine)) or 1,
     )
-    monkeypatch.setattr(
-        ingest_pipeline, "ocr_backend", lambda: ingest_pipeline.OcrBackendUsed.VISION
-    )
-    ingest_pipeline._max_concurrent()
+    vision_slot_limit(services.provider)
     assert seen == [_expected(WorkerRole.VISION, mlx_role)]
 
 

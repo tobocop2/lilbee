@@ -11,6 +11,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from lilbee.data.extract.vision_gate import vision_gate, vision_slot_limit
 from lilbee.data.types import MARKDOWN_MIME, OcrBackendName
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.vision import resolve_ocr_prompt
@@ -134,11 +135,19 @@ def _lilbee_version() -> str:
 
 class VisionOcrBackend:
     """Routes xberg OCR calls to lilbee's vision model through the injected
-    ``ocr_fn`` (single-image OCR) and ``model_ref_fn`` (the active vision model)."""
+    ``ocr_fn`` (single-image OCR) and ``model_ref_fn`` (the active vision model),
+    one request per slot that ``slot_limit_fn`` reports."""
 
-    def __init__(self, *, ocr_fn: _OcrFn, model_ref_fn: Callable[[], str]) -> None:
+    def __init__(
+        self,
+        *,
+        ocr_fn: _OcrFn,
+        model_ref_fn: Callable[[], str],
+        slot_limit_fn: Callable[[], int],
+    ) -> None:
         self._ocr_fn = ocr_fn
         self._model_ref_fn = model_ref_fn
+        self._slot_limit_fn = slot_limit_fn
 
     def name(self) -> str:
         return OcrBackendName.LILBEE_VISION
@@ -184,7 +193,8 @@ class VisionOcrBackend:
         try:
             if cancel is not None and cancel.is_set():
                 raise TaskCancelledError
-            text = self._ocr_fn(image_bytes, model, prompt, timeout=ctx.timeout, cancel=cancel)
+            with vision_gate.slot(self._slot_limit_fn, cancel):
+                text = self._ocr_fn(image_bytes, model, prompt, timeout=ctx.timeout, cancel=cancel)
         except TaskCancelledError:
             if cancel is not None and cancel.is_set():
                 ctx.cancel_refused.set()
@@ -210,7 +220,9 @@ register_binding(
         name=OcrBackendName.LILBEE_VISION,
         enabled=lambda cfg: bool(cfg.vision_model),
         make=lambda provider, cfg: VisionOcrBackend(
-            ocr_fn=provider.vision_ocr, model_ref_fn=lambda: cfg.vision_model
+            ocr_fn=provider.vision_ocr,
+            model_ref_fn=lambda: cfg.vision_model,
+            slot_limit_fn=lambda: vision_slot_limit(provider),
         ),
     )
 )

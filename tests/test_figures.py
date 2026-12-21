@@ -14,6 +14,12 @@ PAGE = (595.0, 842.0)
 PAGES = {1: PAGE, 2: PAGE, 3: PAGE}
 
 
+def _provider(slots=2):
+    provider = mock.MagicMock()
+    provider.vision_slot_capacity.return_value = slots
+    return provider
+
+
 def _image(page, box, data, index=0, size=(100, 100)):
     bounding_box = (
         None if box is None else mock.MagicMock(x0=box[0], y0=box[1], x1=box[2], y1=box[3])
@@ -114,7 +120,7 @@ class TestPickFigures:
 
 class TestCaptionFigures:
     def test_an_image_with_no_page_number_gets_no_vision_call(self):
-        provider = mock.MagicMock()
+        provider = _provider()
         figures = caption_figures(
             [_image(None, (0, 0, 1, 1), b"png")], provider, "m", timeout=7.0, cancel=None
         )
@@ -122,7 +128,7 @@ class TestCaptionFigures:
         provider.vision_ocr.assert_not_called()
 
     def test_captions_each_image_and_strips_the_text(self):
-        provider = mock.MagicMock()
+        provider = _provider()
         provider.vision_ocr.return_value = "  a bar chart \n"
         figures = caption_figures(
             [_image(3, (0, 0, 1, 1), b"png")], provider, "m", timeout=7.0, cancel=None
@@ -131,7 +137,7 @@ class TestCaptionFigures:
         assert provider.vision_ocr.call_args.kwargs == {"timeout": 7.0, "cancel": None}
 
     def test_a_provider_failure_skips_that_figure_and_goes_on(self, caplog):
-        provider = mock.MagicMock()
+        provider = _provider()
         provider.vision_ocr.side_effect = [ProviderError("server down"), "a map"]
         images = [_image(1, (0, 0, 1, 1), b"a"), _image(2, (0, 0, 2, 2), b"b")]
         with caplog.at_level("WARNING"):
@@ -140,14 +146,14 @@ class TestCaptionFigures:
         assert "Skipped a figure on page 1: server down" in caplog.text
 
     def test_a_blank_caption_gives_no_figure(self):
-        provider = mock.MagicMock()
+        provider = _provider()
         provider.vision_ocr.return_value = "   "
         assert (
             caption_figures([_image(1, None, b"a")], provider, "m", timeout=0.0, cancel=None) == []
         )
 
     def test_a_cancel_stops_the_run(self):
-        provider = mock.MagicMock()
+        provider = _provider()
         provider.vision_ocr.side_effect = TaskCancelledError
         with pytest.raises(TaskCancelledError):
             caption_figures([_image(1, None, b"a")], provider, "m", timeout=0.0, cancel=None)
