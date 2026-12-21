@@ -11,6 +11,7 @@ import functools
 import logging
 import re
 import threading
+import unicodedata
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from lilbee.core.text import collapse_whitespace, is_valid_label, make_slug, strip_possessive
@@ -157,7 +158,7 @@ def _accumulate_doc_entities(
         # Collapse first: spaCy spans cross wrapped lines constantly in PDF
         # text, and the label is interpolated raw into a single-line marker.
         # Rejecting the wrapped form instead would lose the mention entirely.
-        surface = collapse_whitespace(ent.text)
+        surface = collapse_whitespace(unicodedata.normalize("NFC", ent.text))
         if not is_valid_label(surface):
             funnel["label_sanity_dropped_entities"] += 1
             if debug_enabled:
@@ -209,20 +210,11 @@ def _sorted_refs(refs: set[ChunkRef]) -> tuple[ChunkRef, ...]:
 
 
 def _make_record(agg: _Aggregate, kind: EntityKind, min_mentions: int) -> ExtractedEntity | None:
-    """Turn an aggregate into an ``ExtractedEntity`` or drop it.
-
-    Filters records below the mention threshold and records whose label
-    slug-cleans to an empty string (e.g. labels of only punctuation);
-    without the empty-slug guard those would try to write files named
-    just ``.md`` on disk.
-    """
+    """Turn an aggregate into an ``ExtractedEntity``, or drop it below the mention threshold."""
     if len(agg.refs) < min_mentions:
         return None
-    slug = make_slug(agg.label)
-    if not slug:
-        return None
     return ExtractedEntity(
-        slug=slug,
+        slug=make_slug(agg.label),
         kind=kind,
         label=agg.label,
         type_hint=agg.type_hint,

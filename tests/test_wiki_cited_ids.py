@@ -141,12 +141,14 @@ class _NamesBoeing(_NamesNothing):
 class TestAStubIndexFollowsTheDocumentItLists:
     def test_a_document_that_no_longer_names_a_subject_drops_the_stub(self, shared, monkeypatch):
         cfg.wiki_entity_min_mentions = 1
-        monkeypatch.setattr("lilbee.wiki.stubs._available_extractor", lambda config: _NamesBoeing())
+        monkeypatch.setattr(
+            "lilbee.wiki.stubs._available_extractor", lambda config, store: _NamesBoeing()
+        )
         refresh_stub_index(shared, cfg)
         assert list(load_stub_index(cfg)) == ["boeing"]
 
         monkeypatch.setattr(
-            "lilbee.wiki.stubs._available_extractor", lambda config: _NamesNothing()
+            "lilbee.wiki.stubs._available_extractor", lambda config, store: _NamesNothing()
         )
         refresh_stub_index(shared, cfg, sources={_SHARED})
 

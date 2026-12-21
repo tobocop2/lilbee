@@ -335,6 +335,26 @@ class TestPerEntityRetry:
         assert _markers(labels) == labels
         assert "Left 4 entities" in caplog.text
 
+    def test_entities_exactly_at_the_cap_are_all_retried_with_no_warning(self, caplog):
+        labels = [f"Entity {chr(65 + i)}" for i in range(_MAX_ENTITY_RETRIES)]
+        provider = FakeProvider(
+            lambda labels, options: _result("{"), single=lambda labels, options: _result("x")
+        )
+        with caplog.at_level(logging.WARNING, logger="lilbee.wiki.synthesis"):
+            _run(provider, labels)
+        assert len(provider.calls) == 2 + _MAX_ENTITY_RETRIES
+        assert "Left" not in caplog.text
+
+    def test_one_entity_over_the_cap_is_left_with_a_warning_that_counts_it(self, caplog):
+        labels = [f"Entity {chr(65 + i)}" for i in range(_MAX_ENTITY_RETRIES + 1)]
+        provider = FakeProvider(
+            lambda labels, options: _result("{"), single=lambda labels, options: _result("x")
+        )
+        with caplog.at_level(logging.WARNING, logger="lilbee.wiki.synthesis"):
+            _run(provider, labels)
+        assert len(provider.calls) == 2 + _MAX_ENTITY_RETRIES
+        assert "Left 1 entities" in caplog.text
+
     def test_a_failed_retry_call_stops_the_retries(self):
         provider = FakeProvider(
             lambda labels, options: _result("{"), single=RuntimeError("engine went away")
@@ -413,11 +433,26 @@ class TestFormatPieces:
         assert '[^src1]: {source_name}, excerpt: "exact quoted text"' in text
 
     def test_the_schema_lists_concepts_only_when_asked(self):
-        with_concepts = _batch_response_format(True)["json_schema"]["schema"]
-        without = _batch_response_format(False)["json_schema"]["schema"]
+        with_concepts = _batch_response_format(True, False)["json_schema"]["schema"]
+        without = _batch_response_format(False, False)["json_schema"]["schema"]
         assert sorted(with_concepts["required"]) == ["citations", "concepts", "sections"]
         assert sorted(without["required"]) == ["citations", "sections"]
         assert without["additionalProperties"] is False
+
+    def test_the_schema_lists_entities_only_when_subjects_are_asked_for(self):
+        with_subjects = _batch_response_format(True, True)["json_schema"]["schema"]
+        without = _batch_response_format(True, False)["json_schema"]["schema"]
+        assert sorted(with_subjects["required"]) == [
+            "citations",
+            "concepts",
+            "entities",
+            "sections",
+        ]
+        assert with_subjects["properties"]["entities"] == {
+            "type": "array",
+            "items": {"type": "string"},
+        }
+        assert "entities" not in without["properties"]
 
     def test_the_json_concept_instruction_does_not_ask_for_the_declaration_line(self):
         assert "CONCEPTS: first" in _concept_instruction([], BatchFormat.MARKDOWN)
@@ -425,12 +460,12 @@ class TestFormatPieces:
 
 
 def _schema_of(extract_concepts: bool) -> dict:
-    return _batch_response_format(extract_concepts)["json_schema"]["schema"]
+    return _batch_response_format(extract_concepts, False)["json_schema"]["schema"]
 
 
 class TestBatchResponseFormatValues:
     def test_the_response_format_is_a_strict_json_schema_named_wiki_batch(self):
-        fmt = _batch_response_format(False)
+        fmt = _batch_response_format(False, False)
         assert fmt["type"] == "json_schema"
         assert fmt["json_schema"]["name"] == "wiki_batch"
         assert fmt["json_schema"]["strict"] is True

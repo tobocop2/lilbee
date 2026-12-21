@@ -370,7 +370,7 @@ def preview_build_entities(config: Config) -> list[WikiEntityCandidate]:
     batched call, so they are absent here: see :data:`DRY_RUN_CONCEPT_NOTE`.
     """
     svc = get_services()
-    extractor = get_entity_extractor(config.wiki_entity_mode, svc.provider, config)
+    extractor = get_entity_extractor(config.wiki_entity_mode, svc.provider, config, svc.store)
     return [
         WikiEntityCandidate(
             slug=entity.slug,
@@ -412,7 +412,7 @@ def run_full_build(
         WIKI_BUILD_LOCK,
     ):
         on_progress(EventType.WIKI_PHASE, WikiPhaseEvent(phase=WikiPhase.EXTRACT))
-        extractor = get_entity_extractor(config.wiki_entity_mode, svc.provider, config)
+        extractor = get_entity_extractor(config.wiki_entity_mode, svc.provider, config, svc.store)
         entities = extractor.extract(_corpus_chunks(svc.store))
         pages = build_wiki(
             entities,
