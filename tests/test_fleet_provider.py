@@ -1934,6 +1934,30 @@ def test_fit_chat_context_renders_twice_when_one_drop_clears_the_overshoot() -> 
     assert client.count_chat_prompt_tokens.call_count == 2
 
 
+def _packed_render(messages: list[dict], **_: object) -> int:
+    """A stand-in engine count: a 300-token tool preamble, six chars per token."""
+    return 300 + sum(4 + -(-len(m["content"]) // 6) for m in messages)
+
+
+def test_fit_chat_context_keeps_every_turn_the_engine_count_fits() -> None:
+    client = _fake_client()
+    client.count_chat_prompt_tokens.side_effect = _packed_render
+    p = _provider_with_clients({WorkerRole.CHAT: [client]})
+    p._chat_ctx = 2652  # a prompt budget of 1500 tokens
+    msgs: list[dict] = [{"role": "system", "content": "s"}]
+    for i in range(30):
+        msgs.append({"role": ("user", "assistant")[i % 2], "content": "ab12" * 60})
+    msgs.append({"role": "user", "content": "q"})
+    fit = max(n for n in range(1, len(msgs)) if _packed_render([msgs[0], *msgs[-n:]]) <= 1500)
+    estimated = window_messages(msgs, None, 1500)
+    assert fit > len(estimated.messages) - 1
+
+    out = p._fit_chat_context(msgs, [_SEARCH_TOOL], None, "m")
+
+    assert out == [msgs[0], *msgs[-fit:]]
+    assert _packed_render(out) <= 1500
+
+
 def test_fit_chat_context_renders_once_far_under_the_budget() -> None:
     client = _fake_client()
     client.count_chat_prompt_tokens.side_effect = _rendered_count
