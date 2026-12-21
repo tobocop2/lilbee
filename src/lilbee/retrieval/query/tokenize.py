@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import math
+import re
 
 from lilbee.core.token_pattern import TOKEN_WITH_UNDERSCORE_RE
 
 _MIN_TOKEN_LEN = 1
+_CJK_CHARS = "\u3005\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
+_SCRIPT_RUN_RE = re.compile(f"[{_CJK_CHARS}]+|[^{_CJK_CHARS}]+")
+_CJK_RUN_RE = re.compile(f"[{_CJK_CHARS}]+")
+_BIGRAM_LEN = 2
 
 # A single-character match counts at most this much: enough to prefer the
 # chunk naming the subject (C, R, W-2), too little for a stray contraction
@@ -14,10 +19,22 @@ _MIN_TOKEN_LEN = 1
 _SINGLE_CHAR_MAX_WEIGHT = 1.0
 
 
+def _split_script_runs(word: str) -> list[str]:
+    """*word* with each Han or Kana run cut into overlapping character pairs."""
+    terms: list[str] = []
+    for run in _SCRIPT_RUN_RE.findall(word):
+        if not _CJK_RUN_RE.fullmatch(run) or len(run) < _BIGRAM_LEN:
+            terms.append(run)
+            continue
+        terms.extend(run[i : i + _BIGRAM_LEN] for i in range(len(run) - _BIGRAM_LEN + 1))
+    return terms
+
+
 def _tokenize(text: str) -> list[str]:
-    """Lowercase tokens of letters, digits, marks, underscores and joined joiners."""
-    tokens: list[str] = TOKEN_WITH_UNDERSCORE_RE.findall(text.lower())
-    return [word for word in tokens if len(word) >= _MIN_TOKEN_LEN]
+    """Lowercase word tokens with joined joiners kept, Han and Kana runs as pairs."""
+    words: list[str] = TOKEN_WITH_UNDERSCORE_RE.findall(text.lower())
+    kept = [word for word in words if len(word) >= _MIN_TOKEN_LEN]
+    return [term for word in kept for term in _split_script_runs(word)]
 
 
 def _idf_weights(
