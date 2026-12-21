@@ -249,6 +249,12 @@ def test_quit_ends_the_program_of_the_pty_backend() -> None:
     assert session.is_alive() is False
 
 
+def test_the_pty_backend_names_that_it_reads_no_exit_status() -> None:
+    terminal = PtyTerminal(Path(sys.executable), terminal_env(Path("data"), {}), "status")
+    with pytest.raises(StepFailure, match="read on the tmux backend only"):
+        terminal.exit_status()
+
+
 def test_the_backend_values_are_what_cell_json_records() -> None:
     assert [kind.value for kind in TerminalKind] == ["tmux", "pty"]
 

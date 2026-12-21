@@ -21,6 +21,7 @@ from tests.e2e.terminal import (
 )
 
 SESSION = "e2e"
+STATUS_WAIT = 2.0
 
 
 class TmuxTerminal(Terminal):
@@ -52,6 +53,18 @@ class TmuxTerminal(Terminal):
             start_directory=str(self._cwd) if self._cwd is not None else None,
         )
         self._pane = session.active_window.active_pane
+        # A dead pane stays on the screen, so that its exit status can be read.
+        self._server.cmd("set-option", "-g", "remain-on-exit", "on")
+
+    def _pane_state(self) -> list[str]:
+        """The dead flag and the exit status of the pane; empty once the session is gone."""
+        if not self._server.has_session(SESSION):
+            return []
+        pane_id = self.pane.pane_id or ""
+        shown = self._server.cmd(
+            "display-message", "-p", "-t", pane_id, "#{pane_dead} #{pane_dead_status}"
+        )
+        return shown.stdout[0].split(" ") if shown.stdout else []
 
     @property
     def pane(self) -> libtmux.Pane:
@@ -74,11 +87,21 @@ class TmuxTerminal(Terminal):
 
     def has_exited(self, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
-        while self._server.has_session(SESSION):
+        while self._pane_state()[:1] == ["0"]:
             if time.monotonic() >= deadline:
                 return False
             time.sleep(POLL_PAUSE)
         return True
+
+    def exit_status(self) -> int:
+        deadline = time.monotonic() + STATUS_WAIT
+        state = self._pane_state()
+        while len(state) != 2 or not state[1].isdigit():
+            if time.monotonic() >= deadline:
+                raise StepFailure(f"the program has no exit status (pane state {state!r})")
+            time.sleep(POLL_PAUSE)
+            state = self._pane_state()
+        return int(state[1])
 
     def quit(self) -> None:
         if self._server.is_alive():
