@@ -50,7 +50,6 @@ from lilbee.data.extract.document import (
     ingest_archive,
     ingest_document,
     ingest_markdown,
-    ocr_backend,
     warn_if_table_model_ignored,
 )
 from lilbee.data.extract.trace import configure_from_env as configure_trace_from_env
@@ -171,26 +170,9 @@ def _max_concurrent() -> int:
     """Files allowed in their compute phase at once.
 
     ``cpu_quota()`` (cpu_count // 2) keeps worker storms from starving the TUI's asyncio
-    main thread, and is the cap for text/code ingest. Vision OCR is different: every file
-    in compute holds a continuous-batching slot on a vision server, so an OCR run is bounded
-    by the vision slot capacity. Once the fleet is up that capacity is the servers' real
-    fitted ``--parallel`` slots (a memory-constrained card fits fewer than requested); until
-    then it is estimated from ``replicas x per-server pages``. Sizing to real capacity keeps
-    the OCR queue shallow instead of piling pages behind the dispatcher with their deadlines
-    ticking, and still keeps every slot fed.
+    main thread. Vision requests are bounded separately, by the gate around each request.
     """
-    from lilbee.providers.fleet.replicas import resolve_replica_count, sizing_device_count
-
     config = active_config()
-    if ocr_backend() is OcrBackendUsed.VISION:
-        fitted = get_services().provider.vision_slot_capacity()
-        if fitted is not None:
-            return fitted
-        replicas = resolve_replica_count(
-            WorkerRole.VISION,
-            sizing_device_count(get_services().engines.for_role(WorkerRole.VISION).adapter),
-        )
-        return max(1, replicas * config.vision_ocr_concurrency)
     if config.ingest_max_inflight > 0:
         return config.ingest_max_inflight  # explicit override
     # Auto: keep every embed replica fed. The CPU-bound quota alone leaves a
