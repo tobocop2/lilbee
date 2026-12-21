@@ -110,11 +110,13 @@ def test_lemonade_is_the_one_engine_with_a_silent_prefill() -> None:
 def test_b1_an_xdna2_host_passes() -> None:
     gate = LEMONADE.host_gate(_host("amd-xdna2-linux"))
     assert (gate.ok, gate.known, gate.auto_selectable) == (True, True, True)
+    assert gate.lists_models
 
 
 def test_b1_a_host_with_no_npu_runs_on_gpu_or_cpu_and_is_never_automatic() -> None:
     gate = LEMONADE.host_gate(_host("no-accel-linux"))
     assert (gate.ok, gate.known, gate.auto_selectable) == (True, False, False)
+    assert not gate.lists_models
     assert "no amd NPU" in gate.reason
     assert "GPU or CPU" in gate.reason
 

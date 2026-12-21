@@ -101,6 +101,11 @@ def _names(adapter: EngineAdapter, formats: Collection[str]) -> bool:
     return bool(adapter.formats & set(formats))
 
 
+def _lists(adapter: EngineAdapter, host: HostCaps) -> bool:
+    gate = adapter.host_gate(host)
+    return gate.ok and gate.lists_models
+
+
 def runnable_formats(
     formats: Collection[str], host: HostCaps, offers: Sequence[EngineOffer]
 ) -> frozenset[ModelFormat]:
@@ -111,7 +116,7 @@ def runnable_formats(
         if any(
             o.state is not EngineState.UNAVAILABLE
             and fmt in o.adapter.formats
-            and o.adapter.host_gate(host).ok
+            and _lists(o.adapter, host)
             for o in offers
         )
     )
@@ -128,7 +133,7 @@ def explain(
         wanted = ", ".join(sorted(formats))
         return Hidden(HiddenReason.NO_ENGINE, f"no engine for {wanted}")
     gates = [o.adapter.host_gate(host) for o in naming]
-    if any(g.ok for g in gates):
+    if any(g.ok and g.lists_models for g in gates):
         return None
     reasons = " ".join(dict.fromkeys(g.reason for g in gates if g.reason))
     return Hidden(HiddenReason.HOST_UNSUPPORTED, f"This computer cannot run it. {reasons}")

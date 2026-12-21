@@ -14,11 +14,13 @@ class HostGate:
     An unknown field neither passes nor refuses: ``ok`` stays true so an explicit
     choice and a catalog row stand, and ``auto_selectable`` is false so the engine
     is never picked for the user. ``reason`` says why in both cases.
+    ``lists_models`` is false when the engine runs here but none of its catalog models do.
     """
 
     ok: bool
     reason: str = ""
     known: bool = True
+    lists_models: bool = True
 
     @property
     def auto_selectable(self) -> bool:
