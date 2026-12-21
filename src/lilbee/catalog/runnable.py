@@ -135,7 +135,7 @@ def explain(
     gates = [o.adapter.host_gate(host) for o in naming]
     if any(g.ok and g.lists_models for g in gates):
         return None
-    reasons = " ".join(dict.fromkeys(g.reason for g in gates if g.reason))
+    reasons = " ".join(dict.fromkeys(g.hidden_text or g.reason for g in gates if g.reason))
     return Hidden(HiddenReason.HOST_UNSUPPORTED, f"This computer cannot run it. {reasons}")
 
 

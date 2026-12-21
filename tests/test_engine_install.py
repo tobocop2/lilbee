@@ -48,6 +48,7 @@ from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import installed_engines
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
+from lilbee.providers.fleet.engines.lemonade import LEMONADE
 from lilbee.providers.fleet.host_caps import Feature, HostArch, HostCaps, HostOS
 from lilbee.providers.fleet.router_install import RouterDownloadError
 from lilbee.runtime.console import PlainConsole
@@ -1224,6 +1225,32 @@ def test_a_note_from_the_host_gate_reaches_every_install_surface(
     assert _rest({"engine": ENGINE.value})[1]["note"] == NOTE
     assert mcp_server.engine_install_tool(ENGINE.value)["note"] == NOTE
     assert NOTE in run_engine_command(f"install {ENGINE.value}").text
+
+
+LEMONADE_NO_NPU_HOSTS = {
+    "no-npu": ([], "This computer has no amd NPU."),
+    "older-xdna": ([("0x1022", "0x1502")], "AMD NPU is not XDNA2."),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LEMONADE_NO_NPU_HOSTS))
+def test_the_install_note_of_lemonade_on_a_host_with_no_xdna2_npu_says_it_runs_there(
+    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    devices, reason = LEMONADE_NO_NPU_HOSTS[case]
+    host = host_caps.collect(
+        system="Linux", machine="x86_64", cpu_info={}, nvidia=None, accel_devices=devices
+    )
+    gate = LEMONADE.host_gate(host)
+    wheel = tmp_path / "lemonade.whl"
+    monkeypatch.setitem(
+        choice.ADAPTERS,
+        ENGINE,
+        StandIn(make_wheel(wheel), gate),  # type: ignore[arg-type]
+    )
+    note = engine_service.install(ENGINE.value, wheel).note
+    assert note == f"{reason} Lemonade runs on the GPU or CPU here."
+    assert "needs an AMD XDNA2 NPU" not in note
 
 
 def _two_digest_pin(

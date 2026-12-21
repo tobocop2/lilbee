@@ -223,7 +223,7 @@ def test_a_host_without_the_npu_hides_the_rows_with_the_gate_reason(
     monkeypatch: pytest.MonkeyPatch, listing: list[dict[str, object]]
 ) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: NO_NPU)
-    reason = LEMONADE.host_gate(NO_NPU).reason
+    reason = LEMONADE.host_gate(NO_NPU).hidden_text
     result = get_catalog(task=ModelTask.CHAT, search="qwen3:4b", hf_client=get_services().hf_client)
     assert _refs(result) == []
     assert [(h.hf_repo, h.reason, h.text) for h in result.hidden] == [
@@ -239,7 +239,7 @@ def test_the_hidden_text_of_a_host_without_the_npu_does_not_say_lemonade_runs_th
     assert hidden is not None
     assert hidden.text == (
         "This computer cannot run it. This computer has no amd NPU. "
-        "Lemonade needs an AMD XDNA2 NPU."
+        "These models need an AMD XDNA2 NPU."
     )
 
 

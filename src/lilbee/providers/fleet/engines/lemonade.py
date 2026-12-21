@@ -98,6 +98,8 @@ _STATE_UNSUPPORTED = "unsupported"
 _NPU_FIX = "Check that the AMD XDNA driver is installed, then restart lilbee."
 _NO_NPU = "This machine has no NPU that Lemonade can use"
 _NO_NPU_FIX = "Choose a CPU or GPU engine for this role."
+_RUNS_HERE = "Lemonade runs on the GPU or CPU here."
+_MODELS_NEED_NPU = "These models need an AMD XDNA2 NPU."
 
 
 def npu_refusal(health: Any, name: str) -> str | None:
@@ -251,8 +253,13 @@ class LemonadeAdapter:
         gate = npu_gate(host, NpuVendor.AMD, _XDNA2)
         if gate.ok:
             return gate
-        reason = f"{gate.reason} Lemonade needs an AMD XDNA2 NPU."
-        return HostGate(True, reason, known=False, lists_models=False)
+        return HostGate(
+            True,
+            f"{gate.reason} {_RUNS_HERE}",
+            known=False,
+            lists_models=False,
+            hidden_text=f"{gate.reason} {_MODELS_NEED_NPU}",
+        )
 
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host

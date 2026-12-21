@@ -15,12 +15,14 @@ class HostGate:
     choice and a catalog row stand, and ``auto_selectable`` is false so the engine
     is never picked for the user. ``reason`` says why in both cases.
     ``lists_models`` is false when the engine runs here but none of its catalog models do.
+    ``hidden_text`` replaces ``reason`` in the catalog text for those hidden models.
     """
 
     ok: bool
     reason: str = ""
     known: bool = True
     lists_models: bool = True
+    hidden_text: str = ""
 
     @property
     def auto_selectable(self) -> bool:
