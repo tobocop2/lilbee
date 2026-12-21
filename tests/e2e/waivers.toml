@@ -32,10 +32,6 @@ surface = "tui-screen:Dialog"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:EnginePickerModal"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:ForkPicker"
 issue = "#2070"
 
@@ -136,19 +132,7 @@ surface = "tui-key:CrawlDialog:escape:cancel"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:EnginePickerModal:escape:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:EnginesPane:u:update_build"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetBody:e:pick_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetDrawer:ctrl+r:preview"
 issue = "#2070"
 
 [[waiver]]
@@ -160,19 +144,7 @@ surface = "tui-key:FleetDrawer:ctrl+x:clear"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:FleetDrawer:escape:close"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:FleetDrawer:f5:apply"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetPill:enter:press"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetPill:space:press"
 issue = "#2070"
 
 [[waiver]]
@@ -197,10 +169,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:GridListToggle:space:flip"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:ctrl+g:toggle_fleet"
 issue = "#2070"
 
 [[waiver]]
