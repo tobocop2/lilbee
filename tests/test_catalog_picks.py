@@ -496,6 +496,40 @@ class TestPickFlagAndCaching:
         with pytest.raises(TypeError, match="unexpected keyword"):
             picks_for(ModelTask.CHAT, hf_client=get_services().hf_client)
 
+    def test_reset_clears_the_projector_answers_it_kept(self, monkeypatch) -> None:
+        from types import SimpleNamespace
+
+        from lilbee.catalog import hf_client
+        from lilbee.catalog import picks as picks_mod
+
+        _stub_fetch(monkeypatch, _ALL_ROLES)
+        asked: list[str] = []
+
+        class _Api:
+            def __init__(self, token: object = None) -> None:
+                pass
+
+            def model_info(self, repo: str, timeout: float | None = None) -> object:
+                asked.append(repo)
+                return SimpleNamespace(siblings=[SimpleNamespace(rfilename="mmproj-f16.gguf")])
+
+        monkeypatch.setattr("huggingface_hub.HfApi", _Api)
+        hf_client.repo_has_mmproj.cache_clear()
+        picks = picks_mod.ModelPicks()
+        client = get_services().hf_client
+        try:
+            first = picks.all(hf_client=client)
+            assert "v/Qwen-VL-GGUF" in asked
+            asked.clear()
+            picks.reset()
+            hf_client.repo_has_mmproj.cache_clear()
+            second = picks.all(hf_client=client)
+        finally:
+            hf_client.repo_has_mmproj.cache_clear()
+
+        assert {m.hf_repo for m in second} == {m.hf_repo for m in first}
+        assert "v/Qwen-VL-GGUF" in asked
+
     def test_reset_drops_the_memo(self, monkeypatch) -> None:
         from lilbee.catalog.picks import get_picks, reset_picks
 
