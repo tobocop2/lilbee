@@ -69,6 +69,9 @@ MACHINE_ARCH = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64", "amd64
 WATCH_PAUSE = 0.1
 WATCH_TIMEOUT = 30.0
 DATA_ENV = "LILBEE_DATA"
+SMALL_DISK_ENV = "LILBEE_E2E_SMALL_DISK"
+SMALL_DISK_TOKEN = "{small_disk}"
+SMALL_DISK_MAX_FREE = 300 * 1024 * 1024
 TUI_ENV_KEYS = (
     "PATH",
     "HOME",
@@ -661,6 +664,8 @@ class Run:
         for index, step in enumerate(steps, start=1):
             if step.kind is StepKind.CLI:
                 self.cli_step(index, step)
+            elif step.kind is StepKind.TUI and step.known_gap:
+                self.known_gap_step(index, step)
             elif step.kind is StepKind.TUI:
                 self.tui_step(index, step)
             elif step.kind is StepKind.SERVE:
@@ -669,6 +674,25 @@ class Run:
                 self.write_step(index, step)
             else:
                 self.http_step(index, step)
+
+    def check_exit_status(self, index: int, expected: int) -> None:
+        """Fail the step unless the ended TUI program exited with the expected status."""
+        try:
+            status = self.tui.exit_status()
+        except StepFailure as exc:
+            raise self.fail(index, [str(exc)]) from exc
+        self.write(index, "exit_status", str(status))
+        if status != expected:
+            raise self.fail(index, [f"exit status is {status}, expected {expected}"])
+
+    def known_gap_step(self, index: int, step: Step) -> None:
+        """Run a step that shows an open issue: it must fail, and a pass means the fix landed."""
+        try:
+            self.tui_step(index, step)
+        except StepFailure as gap:
+            self.write(index, "known_gap", f"{step.known_gap}: {gap}")
+            return
+        raise self.fail(index, [f"known gap {step.known_gap} is fixed: remove known_gap"])
 
     def tui_step(self, index: int, step: Step) -> None:
         """Run a TUI step: send keys, wait, and check the settled screen."""
@@ -684,6 +708,8 @@ class Run:
             self.write(index, "result.json", json.dumps({"exited": gone}))
             if not gone:
                 raise self.fail(index, [f"the TUI is still running after {step.timeout:g} s"])
+            if step.exit_rc is not None:
+                self.check_exit_status(index, step.exit_rc)
             return
         try:
             screen = (
@@ -716,8 +742,34 @@ def scenario_folder_name(scenario: Scenario) -> str:
 
 
 def expand_env_value(value: str, data: Path) -> str:
-    """An env value with {data} as the data folder and {path} as the PATH of this process."""
-    return value.replace("{data}", str(data)).replace("{path}", os.environ.get("PATH", ""))
+    """An env value with {data}, {path} and {small_disk} replaced.
+
+    {data} is the data folder, {path} the PATH of this process, and {small_disk} the folder
+    that LILBEE_E2E_SMALL_DISK names: a mount that a few megabytes fill.
+    """
+    expanded = value.replace("{data}", str(data)).replace("{path}", os.environ.get("PATH", ""))
+    if SMALL_DISK_TOKEN not in expanded:
+        return expanded
+    small_disk = os.environ.get(SMALL_DISK_ENV)
+    if not small_disk:
+        raise StepFailure(
+            f"{SMALL_DISK_TOKEN} needs {SMALL_DISK_ENV} to name a folder on a small file system"
+        )
+    require_small_disk(small_disk)
+    return expanded.replace(SMALL_DISK_TOKEN, small_disk)
+
+
+def require_small_disk(folder: str) -> None:
+    """Fail unless the folder that LILBEE_E2E_SMALL_DISK names exists on a small file system."""
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError as exc:
+        raise StepFailure(f"{SMALL_DISK_ENV} names {folder}, which cannot be read: {exc}") from exc
+    if free >= SMALL_DISK_MAX_FREE:
+        raise StepFailure(
+            f"{SMALL_DISK_ENV} names {folder}, which has {free // 2**20} MB free; "
+            f"the folder must be on a file system with under {SMALL_DISK_MAX_FREE // 2**20} MB free"
+        )
 
 
 def apply_setup(setup: Setup, data: Path, fixtures: Path, corpus: Path) -> None:

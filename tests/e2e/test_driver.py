@@ -13,6 +13,7 @@ import tempfile
 import tomllib
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -460,6 +461,43 @@ def test_data_in_a_scenario_env_value_is_the_data_folder(tmp_path: Path) -> None
     run_scenario(_scenario(step, setup=Setup(env={"E2E_WHERE": "{data}/moved"})), install, tmp_path)
 
 
+def test_small_disk_in_a_scenario_env_value_is_the_folder_the_host_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(driver.SMALL_DISK_ENV, str(tmp_path))
+    monkeypatch.setattr(driver.shutil, "disk_usage", lambda _: SimpleNamespace(free=4 * 2**20))
+    assert driver.expand_env_value("{small_disk}/models", tmp_path) == f"{tmp_path}/models"
+
+
+def test_small_disk_on_a_big_file_system_fails_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(driver.SMALL_DISK_ENV, str(tmp_path))
+    free = driver.SMALL_DISK_MAX_FREE
+    monkeypatch.setattr(driver.shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
+    expected = rf"LILBEE_E2E_SMALL_DISK names {tmp_path}, which has 300 MB free"
+    with pytest.raises(StepFailure, match=expected):
+        driver.expand_env_value("{small_disk}/models", tmp_path)
+
+
+def test_small_disk_that_does_not_exist_fails_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    gone = tmp_path / "no-such-mount"
+    monkeypatch.setenv(driver.SMALL_DISK_ENV, str(gone))
+    expected = rf"LILBEE_E2E_SMALL_DISK names {gone}, which cannot be read"
+    with pytest.raises(StepFailure, match=expected):
+        driver.expand_env_value("{small_disk}/models", tmp_path)
+
+
+def test_small_disk_without_a_named_folder_fails_the_scenario(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv(driver.SMALL_DISK_ENV, raising=False)
+    with pytest.raises(StepFailure, match="LILBEE_E2E_SMALL_DISK to name a folder"):
+        driver.expand_env_value("{small_disk}/models", tmp_path)
+
+
 def test_path_in_a_scenario_env_value_is_the_path_of_this_process(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -571,6 +609,37 @@ def test_a_tui_step_that_fails_a_guard_or_a_wait_or_an_exit_is_a_failure(tmp_pat
         run_scenario(_scenario(stays), install, tmp_path)
     settle = Step(kind=StepKind.TUI, keys=("literal:z",), timeout=5)
     run_scenario(_scenario(settle), install, tmp_path)
+
+
+def _exits_with(tmp_path: Path, status: int) -> Install:
+    program = tmp_path / "exit-with"
+    program.write_text(f"#!/bin/sh\nread line\nexit {status}\n", encoding="utf-8")
+    program.chmod(0o755)
+    return Install(Target.SOURCE, program)
+
+
+@needs_tmux
+def test_an_exited_tui_step_checks_the_exit_status_of_the_program(tmp_path: Path) -> None:
+    install = _exits_with(tmp_path, 130)
+    end = Step(kind=StepKind.TUI, keys=("Enter",), exited=True, exit_rc=130, timeout=10)
+    run_scenario(_scenario(end), install, tmp_path / "ok")
+    wrong = replace(end, exit_rc=0)
+    with pytest.raises(StepFailure, match="step 1: exit status is 130, expected 0"):
+        run_scenario(_scenario(wrong), install, tmp_path / "wrong")
+
+
+@needs_tmux
+def test_a_known_gap_step_passes_while_it_fails_and_fails_once_it_passes(tmp_path: Path) -> None:
+    install = Install(Target.SOURCE, Path(CAT))
+    shows = Step(kind=StepKind.TUI, keys=("literal:shown", "Enter"), wait_for="shown", timeout=10)
+    gap = Step(kind=StepKind.TUI, wait_for="never", timeout=1, known_gap="#1")
+    end = Step(kind=StepKind.TUI, keys=("C-d",), exited=True, timeout=10)
+    run_scenario(_scenario(shows, gap, end), install, tmp_path / "open")
+    note = (tmp_path / "open" / "unit_driver" / "2.known_gap").read_text(encoding="utf-8")
+    assert note.startswith("#1: unit:driver step 2: ")
+    fixed = replace(gap, wait_for="shown")
+    with pytest.raises(StepFailure, match="step 2: known gap #1 is fixed: remove known_gap"):
+        run_scenario(_scenario(shows, fixed, end), install, tmp_path / "fixed")
 
 
 def test_the_json_ops_filled_and_includes() -> None:

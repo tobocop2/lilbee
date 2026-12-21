@@ -103,6 +103,10 @@ class Terminal(ABC):
         """True once the program has ended, within the timeout."""
 
     @abstractmethod
+    def exit_status(self) -> int:
+        """The exit status of the ended program (128 plus the signal number for a signal)."""
+
+    @abstractmethod
     def quit(self) -> None:
         """End the program and its child processes and release the terminal; safe to repeat."""
 

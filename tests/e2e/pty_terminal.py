@@ -64,6 +64,9 @@ class PtyTerminal(Terminal):
             time.sleep(POLL_PAUSE)
         return True
 
+    def exit_status(self) -> int:
+        raise StepFailure("the exit status of a program is read on the tmux backend only")
+
     def quit(self) -> None:
         session = self._session
         if session is None:
