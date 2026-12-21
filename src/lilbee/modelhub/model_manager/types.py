@@ -15,6 +15,10 @@ class ModelNotFoundError(RuntimeError):
     """
 
 
+class ReadOnlySourceError(ValueError):
+    """Raised when a pull targets a source that lilbee only reads."""
+
+
 @dataclass
 class RemoteModel:
     """A model from the SDK backend with inferred task classification."""

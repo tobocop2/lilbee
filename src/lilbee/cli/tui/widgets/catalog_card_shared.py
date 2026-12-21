@@ -1,10 +1,10 @@
 """Rendering helpers shared by the catalog card, grid, and list widgets.
 
 The local-card body (name, pill lines, specs, status, hint) is built here
-once; ``model_grid`` renders the slots as a fixed-height card and
-``model_card`` as an auto-height card. ``model_list`` keeps its own two-line
-text presentation but draws its labels, colors, and spec strip from the same
-maps so the three surfaces cannot drift apart.
+once; ``model_grid`` renders the slots as a fixed-height card.
+``model_list`` keeps its own two-line text presentation but draws its labels,
+colors, and spec strip from the same maps so the two surfaces cannot drift
+apart.
 """
 
 from __future__ import annotations

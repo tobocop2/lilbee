@@ -21,6 +21,7 @@ from lilbee.catalog.types import ModelFormat, ModelSource, ModelTask
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import (
     ModelManager,
+    ReadOnlySourceError,
     RemoteModel,
     discover_api_models,
 )
@@ -956,7 +957,7 @@ class TestModelManagerPull:
         mgr = ModelManager(models_dir, cfg, hf_client=make_hf_client(cfg))
         with (
             mock.patch("httpx.Client") as mock_client,
-            pytest.raises(ValueError, match="Ollama"),
+            pytest.raises(ReadOnlySourceError, match="Ollama"),
         ):
             mgr.pull("llama3:latest", ModelSource.OLLAMA)
         mock_client.assert_not_called()

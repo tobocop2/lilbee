@@ -242,6 +242,19 @@ class TestPrompt:
         saved = rig.store.get(session_id).messages[-1]
         assert saved.source_refs == (StoredSourceRef("../outside.md", 1),)
 
+    async def test_a_source_file_removed_after_ingest_gets_no_link_but_is_kept(
+        self, rig: _Rig
+    ) -> None:
+        (rig.docs / "gone.md").write_text("rises 14 hours", encoding="utf-8")
+        session_id = await rig.session()
+        (rig.docs / "gone.md").unlink()
+        rig.stream_with(_token("14 hours [1]"), _sources("gone.md"), DONE)
+        response = await rig.ask(session_id)
+        assert response.stop_reason == "end_turn"
+        assert rig.client.links() == []
+        saved = rig.store.get(session_id).messages[-1]
+        assert saved.source_refs == (StoredSourceRef("gone.md", 1),)
+
     async def test_the_second_prompt_carries_the_first_turn_as_history(self, rig: _Rig) -> None:
         rig.stream_with(_token("14 hours"), DONE)
         session_id = await rig.session()

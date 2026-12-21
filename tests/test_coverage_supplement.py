@@ -1112,7 +1112,7 @@ class TestCatalogActionShowInfoEarlyReturns:
 
 
 class TestCatalogHighlightedRow:
-    """`_highlighted_row` covers list-view, no-grid, ModelGrid, GridSelect paths."""
+    """`_highlighted_row` covers list-view, no-grid and ModelGrid paths."""
 
     async def test_list_view_with_focused_list_returns_highlighted_row(self) -> None:
         from textual.app import ComposeResult
@@ -1204,73 +1204,6 @@ class TestCatalogHighlightedRow:
                 assert screen._highlighted_row() is row
             # Out-of-bounds index returns None.
             fake_grid.highlighted = 7
-            with mock.patch.object(screen, "_focused_grid", return_value=fake_grid):
-                assert screen._highlighted_row() is None
-
-    async def test_grid_select_returns_row_when_child_is_model_card(self) -> None:
-        from textual.app import ComposeResult
-        from textual.widgets import Footer
-
-        from lilbee.cli.tui.screens.catalog import CatalogScreen
-        from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
-        from lilbee.cli.tui.widgets.model_card import ModelCard
-
-        row = LocalCatalogRow(
-            name="Y",
-            task="chat",
-            params="1B",
-            size="500 MB",
-            quant="Q4",
-            downloads="1",
-            featured=False,
-            installed=False,
-            sort_downloads=1,
-            sort_size=0.5,
-            ref="y/y",
-        )
-
-        class _Probe(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield Footer()
-
-            def on_mount(self) -> None:
-                self.push_screen(CatalogScreen())
-
-        async with _Probe().run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
-            screen = pilot.app.screen
-            assert isinstance(screen, CatalogScreen)
-            fake_card = mock.MagicMock(spec=ModelCard)
-            fake_card.row = row
-            fake_grid = mock.MagicMock()
-            fake_grid.highlighted = 0
-            fake_grid.children = [fake_card]
-            # Force isinstance(focused_grid, ModelGrid) → False so the
-            # GridSelect branch runs.
-            with mock.patch.object(screen, "_focused_grid", return_value=fake_grid):
-                assert screen._highlighted_row() is row
-
-    async def test_grid_select_non_model_card_returns_none(self) -> None:
-        from textual.app import ComposeResult
-        from textual.widgets import Footer
-
-        from lilbee.cli.tui.screens.catalog import CatalogScreen
-
-        class _Probe(LilbeeAppHost):
-            def compose(self) -> ComposeResult:
-                yield Footer()
-
-            def on_mount(self) -> None:
-                self.push_screen(CatalogScreen())
-
-        async with _Probe().run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
-            screen = pilot.app.screen
-            assert isinstance(screen, CatalogScreen)
-            non_card = mock.MagicMock()
-            fake_grid = mock.MagicMock()
-            fake_grid.highlighted = 0
-            fake_grid.children = [non_card]
             with mock.patch.object(screen, "_focused_grid", return_value=fake_grid):
                 assert screen._highlighted_row() is None
 
@@ -1648,7 +1581,7 @@ class TestChatInputUnconsumedKey:
                 assert inp.check_consume_key("a", "a") is True
 
 
-class TestModelCardTruncate:
+class TestCatalogCardTruncate:
     """`_truncate_name` shortens names longer than the visible budget."""
 
     def test_long_name_is_truncated(self) -> None:

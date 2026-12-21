@@ -23,12 +23,18 @@ def cited_wiki_lookup(source: str, source_type: SourceType | None = None) -> dic
     return wiki_page_paths([source], get_services().store, config)
 
 
-def cited_source_path_checked(source: str, source_type: SourceType | None = None) -> Path | None:
+def cited_source_path_checked(
+    source: str, source_type: SourceType | None = None, *, must_exist: bool = False
+) -> Path | None:
     """The file of *source*, in the wiki folder for a wiki page and else as a document.
 
-    None when the path escapes its root. A wiki row under the wiki folder never falls back
-    to the documents folder. A key outside the wiki folder is a document key: wiki pages
-    are stored under the wiki folder, and the lookup skips the store for any other key.
+    None when the path escapes its root, or with *must_exist* when the file is gone. A wiki
+    row under the wiki folder never falls back to the documents folder. A key outside the
+    wiki folder is a document key: wiki pages are stored under the wiki folder, and the
+    lookup skips the store for any other key.
     """
     wiki = cited_wiki_lookup(source, source_type)
-    return wiki[source] if source in wiki else resolve_source_path_checked(source)
+    if source not in wiki:
+        return resolve_source_path_checked(source, must_exist=must_exist)
+    page = wiki[source]
+    return None if page is None or (must_exist and not page.exists()) else page

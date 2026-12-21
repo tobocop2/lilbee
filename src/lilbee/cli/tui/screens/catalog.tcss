@@ -119,27 +119,6 @@ CatalogScreen.-grid-view #sort-label { display: none; }
 CatalogScreen.-list-view #catalog-grid { display: none; }
 CatalogScreen.-list-view .catalog-grid-pane { display: none; }
 
-GridSelect {
-    height: auto;
-    padding: 0;
-    margin: 0 1;
-    grid-gutter: 1;
-    border: round $secondary 50%;
-    keyline: none;
-
-    &.-highlight {
-        background: $surface;
-        border: $rail $primary 30%;
-    }
-
-    &:focus * {
-        &.-highlight {
-            background: $surface;
-            border: $rail $primary;
-        }
-    }
-}
-
 .grid-cta {
     text-align: center;
     text-style: bold;
