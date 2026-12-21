@@ -13,7 +13,7 @@ from lilbee.retrieval.query.neighbors import (
 
 
 def _cost(text: str) -> int:
-    """Mirror estimate_budget_tokens (3 chars per token, ceil 1)."""
+    """Mirror estimate_tokens (3 chars per token, ceil 1)."""
     return max(1, math.ceil(len(text) / 3))
 
 

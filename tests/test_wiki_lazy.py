@@ -76,6 +76,24 @@ class TestGenerateStubPage:
         with pytest.raises(UnknownStubError, match="no indexed page"):
             generate_stub_page("ford", MagicMock(), cfg)
 
+    def test_the_rendered_page_prompt_is_charged_against_the_chunk_budget(self, monkeypatch):
+        monkeypatch.setattr(cfg, "num_ctx", 4096)
+        monkeypatch.setattr(cfg, "wiki_summary_max_tokens", 512)
+        refs = tuple(("a.md", i) for i in range(40))
+        save_stub_index({"ford": _stub("ford", refs)})
+        chunks = [make_search_chunk("a.md", i, chunk="x" * 400) for i in range(40)]
+
+        def kept_chunks() -> int:
+            with patch("lilbee.wiki.lazy.generate_page", return_value=Path("p.md")) as gen:
+                generate_stub_page("ford", _store_with({"a.md": chunks}), cfg)
+            return len(gen.call_args.kwargs["chunks"])
+
+        plain = kept_chunks()
+        padded_prompt = cfg.wiki_entity_page_prompt + "東京" * 300
+        monkeypatch.setattr(cfg, "wiki_entity_page_prompt", padded_prompt)
+        padded = kept_chunks()
+        assert 0 < padded < plain < len(chunks)
+
     def test_gathers_evidence_across_every_source_naming_the_subject(self):
         """A build assigns an entity to the one source mentioning it most and
         never sees the rest. Generating the page directly uses all of them."""

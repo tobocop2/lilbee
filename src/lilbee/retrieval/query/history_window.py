@@ -2,39 +2,45 @@
 
 from __future__ import annotations
 
+import logging
+from bisect import bisect_left
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from lilbee.data.extract.chunk import CHARS_PER_TOKEN
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
+from lilbee.providers.base import ProviderError
 
 if TYPE_CHECKING:
     from lilbee.retrieval.query.searcher import ChatMessage
 
+log = logging.getLogger(__name__)
 
-def estimate_text_tokens(text: str) -> int:
-    """Cheap char/4 token estimate for a string."""
-    return max(1, len(text) // CHARS_PER_TOKEN)
-
-
-def chars_for_tokens(tokens: int) -> int:
-    """Rough char budget for a token budget: the inverse of estimate_text_tokens.
-
-    The chars-per-token ratio itself is owned by :mod:`lilbee.data.extract.chunk`, the
-    one place it is defined; this is the token->char direction of it.
-    """
-    return tokens * CHARS_PER_TOKEN
+TextCount = Callable[[str], int | None]
+"""The chat engine's token count of a text, None when its engine has no tokenize route."""
 
 
-def estimate_tokens(message: ChatMessage) -> int:
-    """Cheap char/4 token estimate for one message."""
-    return estimate_text_tokens(message["content"])
+class HistoryFit(NamedTuple):
+    """The turns a history share keeps and their tokens, counted when the engine counted."""
+
+    messages: list[ChatMessage]
+    tokens: int
+
+
+def estimate_message_tokens(message: ChatMessage) -> int:
+    """Token estimate for one message, Latin at 4 characters per token."""
+    return estimate_tokens(message["content"], PROSE_CHARS_PER_TOKEN)
+
+
+def _character_message_tokens(message: ChatMessage) -> int:
+    """One token per 4 characters of one message, whatever its script."""
+    return max(1, len(message["content"]) // PROSE_CHARS_PER_TOKEN)
 
 
 def windowed_history(
     messages: list[ChatMessage],
     *,
     max_tokens: int,
-    estimator: Callable[[ChatMessage], int] = estimate_tokens,
+    estimator: Callable[[ChatMessage], int] = estimate_message_tokens,
 ) -> list[ChatMessage]:
     """Return the suffix of *messages* whose token cost fits in *max_tokens*.
 
@@ -67,3 +73,82 @@ def windowed_history(
             total -= sizes[i]
         start += drop
     return list(messages[start:])
+
+
+def _bound_fit(messages: list[ChatMessage], max_tokens: int) -> HistoryFit:
+    kept = windowed_history(messages, max_tokens=max_tokens)
+    return HistoryFit(kept, sum(estimate_message_tokens(m) for m in kept))
+
+
+def _joined(kept: list[ChatMessage]) -> str:
+    return "\n".join(m["content"] for m in kept)
+
+
+def _utf8_length(kept: list[ChatMessage]) -> int:
+    """UTF-8 bytes of the joined *kept* contents, which no byte-level count exceeds."""
+    return len(_joined(kept).encode("utf-8"))
+
+
+def _count_of(kept: list[ChatMessage], count: TextCount) -> int | None:
+    """The engine's count of the joined *kept* contents, None when it cannot count them."""
+    try:
+        return count(_joined(kept))
+    except ProviderError:
+        log.debug("Chat engine tokenize failed; the history share keeps the bytes bound.")
+        return None
+
+
+def _pair_starts(messages: list[ChatMessage]) -> list[int]:
+    """Each start :func:`windowed_history` can cut *messages* at, ending at the newest pair."""
+    starts: list[int] = []
+    start = 0
+    while start < len(messages) - 2:
+        starts.append(start)
+        start += 2 if messages[start]["role"] == "user" else 1
+    starts.append(start)
+    return starts
+
+
+def _count_fit(
+    kept: list[ChatMessage], kept_tokens: int, max_tokens: int, count: TextCount
+) -> HistoryFit | None:
+    """The longest whole-pair suffix of *kept* the count fits, else the newest pair.
+
+    The suffix is found by bisection, so a history of n pairs costs about log2(n) counts.
+    None when the count cannot answer.
+    """
+    counted: dict[int, int | None] = {0: kept_tokens}
+
+    def fits(start: int) -> bool:
+        tokens = _count_of(kept[start:], count)
+        counted[start] = tokens
+        return tokens is None or tokens <= max_tokens
+
+    starts = _pair_starts(kept)
+    index = bisect_left(starts, True, lo=1, key=fits)
+    chosen = starts[min(index, len(starts) - 1)]
+    tokens = counted[chosen]
+    if tokens is None or None in counted.values():
+        return None
+    return HistoryFit(kept[chosen:], tokens)
+
+
+def fit_history(
+    messages: list[ChatMessage], *, max_tokens: int, count: TextCount | None
+) -> HistoryFit:
+    """The newest turns of *messages* for a share of *max_tokens*, dropped in pairs.
+
+    With no count the bytes bound keeps the turns, and a history whose UTF-8 bytes fit is
+    never counted. With one, the character fit is cut further only as far as the count requires.
+    """
+    bound = _bound_fit(messages, max_tokens)
+    if count is None or _utf8_length(messages) <= max_tokens:
+        return bound
+    kept = windowed_history(messages, max_tokens=max_tokens, estimator=_character_message_tokens)
+    counted = _count_of(kept, count)
+    if counted is None:
+        return bound
+    if counted <= max_tokens:
+        return HistoryFit(kept, counted)
+    fit = _count_fit(kept, counted, max_tokens, count)
+    return bound if fit is None else fit
