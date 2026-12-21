@@ -251,7 +251,8 @@ class LemonadeAdapter:
         gate = npu_gate(host, NpuVendor.AMD, _XDNA2)
         if gate.ok:
             return gate
-        return HostGate(True, f"{gate.reason} Lemonade runs on the GPU or CPU here.", known=False)
+        reason = f"{gate.reason} Lemonade runs on the GPU or CPU here."
+        return HostGate(True, reason, known=False, lists_models=False)
 
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host
