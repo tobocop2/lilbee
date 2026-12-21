@@ -347,7 +347,25 @@ class Sandbox:
         log = self.root / "old.log"
         wheel = self.wheel(version, log, self.root / "none")
         sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
-        return EngineStore(engines_root(models)).install_from_wheel(self.lock(version, sha), wheel)
+        build = EngineStore(engines_root(models)).install_from_wheel(self.lock(version, sha), wheel)
+        self.stamp_pin_digest(build)
+        return build
+
+    def stamp_pin_digest(self, build: Path) -> None:
+        """Write the compiled pin's digest into the record: the list counts a build by that digest."""
+        from lilbee.providers.fleet.engine_manifest import MANIFESTS
+
+        cells = MANIFESTS[self.engine]["1.9.4"]
+        digest = cells["linux-x86_64-cpu"]["sha256"]
+        record = build / "ENGINE-RECORD.json"
+        data = json.loads(record.read_text(encoding="utf-8"))
+        data["sha256"] = digest
+        record.write_text(json.dumps(data), encoding="utf-8")
+
+
+def json_of(output: str) -> Any:
+    """The JSON object of a command's output; log lines before it are skipped."""
+    return json.loads(output[output.index('{"') :])
 
 
 def group_update_run(report: Report) -> None:
@@ -448,11 +466,12 @@ def group_unchanged(report: Report, compiled: list[dict[str, Any]]) -> None:
             result = CliRunner().invoke(app, ["--json", "engine", "list"])
         finally:
             cfg.models_dir = saved
-        print("LISTOUT", repr(result.output[:300]), repr(result.exception))
-        keys = set(json.loads(result.output)) if result.exit_code == 0 else set()
+        keys = set(json_of(result.output)) if result.exit_code == 0 else set()
         want = {"builds", "damaged", "not_installed", "experimental", "engines_folder"}
         report.add("G4", "list_json_keys_kept", want <= keys, f"rc={result.exit_code} keys={sorted(keys)}")
-        listed = json.loads(result.output)["builds"] if result.exit_code == 0 else []
+        listed = json_of(result.output)["builds"] if result.exit_code == 0 else []
+        absent = json_of(result.output)["not_installed"] if result.exit_code == 0 else ["?"]
+        report.add("G4", "list_counts_the_pinned_build_installed", "tei" not in absent, f"{absent}")
         build = listed[0] if listed else {}
         report.add(
             "G4",
