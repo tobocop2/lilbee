@@ -40,10 +40,6 @@ surface = "tui-slash:/set"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-slash:/settings"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-slash:/sync"
 issue = "#2070"
 
@@ -724,10 +720,6 @@ surface = "tui-key:SessionsScreen:k:cursor_up"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:SettingsScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:SettingsScreen:ctrl+r:reset_focused"
 issue = "#2070"
 
@@ -736,19 +728,7 @@ surface = "tui-key:SettingsScreen:ctrl+shift+r:reset_all"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as ctrl+shift+r."
 
 [[waiver]]
-surface = "tui-key:SettingsScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:SettingsScreen:escape:leave_field"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:greater_than_sign:cycle_pane(1)"
 issue = "#2070"
 
 [[waiver]]
@@ -757,10 +737,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:SettingsScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:less_than_sign:cycle_pane(-1)"
 issue = "#2070"
 
 [[waiver]]
