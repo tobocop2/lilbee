@@ -255,9 +255,7 @@ async def engine_update_cancel_route(
     """
     if not cancel_engine_update(data.engine):
         what = "every engine" if data.engine is None else f"the engine '{data.engine}'"
-        raise HTTPException(
-            status_code=_HTTP_NOT_FOUND, detail=f"No update of {what} is running"
-        )
+        raise HTTPException(status_code=_HTTP_NOT_FOUND, detail=f"No update of {what} is running")
     return EngineUpdateCancelResponse(engine=data.engine, cancelling=True)
 
 

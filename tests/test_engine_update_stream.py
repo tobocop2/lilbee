@@ -27,12 +27,16 @@ from lilbee.server.handlers.engines import (
     engine_update_stream,
 )
 from lilbee.server.routes import engines as routes
+from tests import test_engine_update_store as store_tests
 from tests._litestar_test_client import create_test_client
 from tests.conftest import make_mock_services
 from tests.server.conftest import parse_sse_events
-from tests.test_engine_update_store import LABEL, NEW, OLD, World, world  # noqa: F401
+from tests.test_engine_update_store import LABEL, NEW, OLD, World
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the engine is a shell script")
+
+world = store_tests.world
+"""The real engine store with one installed build, from the update tests."""
 
 STREAM = "/api/engines/update/stream"
 CANCEL = "/api/engines/update/cancel"
