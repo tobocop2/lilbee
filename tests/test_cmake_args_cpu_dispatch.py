@@ -125,3 +125,25 @@ def test_no_cell_downloads_ui_assets(backend: str, runner_os: str, target_arch: 
     flags = _flags(backend, runner_os, target_arch)
     assert "-DLLAMA_BUILD_UI=OFF" in flags
     assert "-DLLAMA_USE_PREBUILT_UI=OFF" in flags
+
+
+_LINUX_GCC_CELLS = [(b, o) for b, o in _DISPATCH_CELLS + _CAPPED_CELLS if o == "Linux"]
+
+
+@pytest.mark.parametrize(("backend", "runner_os"), [c for c in _LINUX_GCC_CELLS if c[0] != "rocm"])
+def test_linux_gcc_cells_build_without_openmp(backend: str, runner_os: str) -> None:
+    # GCC's libgomp is not in the build tree, so the bundle cannot carry it (#2361).
+    assert "-DGGML_OPENMP=OFF" in _flags(backend, runner_os, "x86_64")
+
+
+@pytest.mark.parametrize(
+    ("backend", "runner_os"),
+    [c for c in _DISPATCH_CELLS + _CAPPED_CELLS if c[1] != "Linux" or c[0] == "rocm"],
+)
+def test_cells_that_bundle_their_own_openmp_keep_it(backend: str, runner_os: str) -> None:
+    # ROCm ships clang's runtime, Windows ships vcomp140, macOS never had libgomp.
+    assert not any(f.startswith("-DGGML_OPENMP") for f in _flags(backend, runner_os, "x86_64"))
+
+
+def test_the_linux_openmp_cells_are_a_nonempty_set() -> None:
+    assert {"cpu", "vulkan", "cu124"} <= {b for b, _ in _LINUX_GCC_CELLS}
