@@ -36,7 +36,7 @@ from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.cli.tui.task_queue import TaskStatus
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
-from lilbee.providers.fleet import engine_manifest, engine_store, host_caps
+from lilbee.providers.fleet import engine_manifest, engine_store, first_use, host_caps
 from lilbee.providers.fleet.build_use import BuildHolds
 from lilbee.providers.fleet.engine_store import (
     LOCK_DIR,
@@ -1488,6 +1488,72 @@ def test_the_router_install_hears_the_progress_the_retries_and_the_cancel(
     heard["on_retry"](2, 3, "the link dropped")
     assert len(retries) == 1
     assert "the link dropped" in retries[0]
+
+
+def test_a_router_install_with_no_callbacks_hears_none_and_no_cancel(
+    good: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heard: dict[str, Any] = {}
+
+    def router(**signals: Any) -> Path:
+        heard.update(signals)
+        return Path("llama-swap")
+
+    monkeypatch.setattr(engine_service, "install_router", router)
+    engine_service.install(ENGINE.value, good)
+    assert heard == {"on_progress": None, "on_retry": None, "cancel": None}
+
+
+def test_the_llama_pack_install_gets_the_wheel_the_progress_the_retries_and_the_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heard: dict[str, Any] = {}
+    wheel = tmp_path / "pack.whl"
+
+    def install_pack(given: Path | None, **signals: Any) -> Any:
+        heard["wheel"] = given
+        heard.update(signals)
+        return mock.Mock(engine=EngineName.LLAMA.value, version=VERSION, backend="cpu")
+
+    monkeypatch.setattr(engine_service, "_pack_installable", lambda: True)
+    monkeypatch.setattr(engine_service, "refresh_session_host", lambda: None)
+    monkeypatch.setattr(first_use, "install_pack", install_pack)
+    monkeypatch.setattr(engine_service, "install_router", lambda **_signals: Path("llama-swap"))
+    cancel = threading.Event()
+    retries: list[str] = []
+    updates: list[DownloadProgress] = []
+    built = engine_service.install(
+        EngineName.LLAMA.value,
+        wheel,
+        on_update=updates.append,
+        on_retry=retries.append,
+        cancel=cancel,
+    )
+    assert built.version == VERSION
+    assert heard["wheel"] == wheel
+    assert heard["cancel"] is cancel
+    heard["on_progress"](50, 100)
+    assert [update.percent for update in updates] == [50.0]
+    heard["on_retry"](2, 3, "the link dropped")
+    assert len(retries) == 1
+    assert "the link dropped" in retries[0]
+
+
+def test_the_llama_pack_install_with_no_callbacks_hears_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heard: dict[str, Any] = {}
+
+    def install_pack(given: Path | None, **signals: Any) -> Any:
+        heard.update(signals)
+        return mock.Mock(engine=EngineName.LLAMA.value, version=VERSION, backend="cpu")
+
+    monkeypatch.setattr(engine_service, "_pack_installable", lambda: True)
+    monkeypatch.setattr(engine_service, "refresh_session_host", lambda: None)
+    monkeypatch.setattr(first_use, "install_pack", install_pack)
+    monkeypatch.setattr(engine_service, "install_router", lambda **_signals: Path("llama-swap"))
+    engine_service.install(EngineName.LLAMA.value, None)
+    assert heard == {"on_progress": None, "on_retry": None, "cancel": None}
 
 
 class _Report(BaseModel):

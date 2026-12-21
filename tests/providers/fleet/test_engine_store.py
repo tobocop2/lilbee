@@ -3125,3 +3125,21 @@ def test_a_new_pack_skips_an_older_folder_that_vanishes_before_its_lock(
     with partial_folder(store.root, "fx-cpu", "a" * 64) as held:
         assert held.name == "a" * 16
     assert not gone.exists()
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ("p-1.dist-info/licenses/NOTICE-NVIDIA-CUDA", "NOTICE-NVIDIA-CUDA"),
+        ("p/licenses/NOTICE-NVIDIA-CUDA", None),
+        ("p-1.dist-info.bak/licenses/NOTICE-NVIDIA-CUDA", None),
+        ("dist-info-p/licenses/NOTICE-NVIDIA-CUDA", None),
+        ("p/vendor/p-1.dist-info/licenses/NOTICE-NVIDIA-CUDA", None),
+        ("p-1.dist-info/licenses/sub/NOTICE-NVIDIA-CUDA", None),
+        ("p-1.dist-info/licenses/NOTICE-UNKNOWN", None),
+    ],
+)
+def test_a_notice_name_comes_only_from_a_top_level_dist_info_licenses_folder(
+    entry: str, expected: str | None
+) -> None:
+    assert engine_store._notice_name(zipfile.ZipInfo(entry)) == expected

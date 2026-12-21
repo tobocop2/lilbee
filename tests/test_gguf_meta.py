@@ -115,6 +115,47 @@ class TestMetadataDiskCache:
         gguf_meta.read_gguf_metadata(model)
         assert len(calls) == 2
 
+    @pytest.mark.parametrize(
+        ("fixed", "keep_mtime"),
+        [(b"GGUF" + b"x" * 28, False), (b"GGUF" + b"x" * 60, True)],
+        ids=["same-size-new-mtime", "new-size-same-mtime"],
+    )
+    @pytest.mark.parametrize("fresh_process", [False, True], ids=["memory", "disk"])
+    def test_a_file_fixed_in_place_reads_again_after_it_was_cached_as_empty(
+        self, monkeypatch, tmp_path, fixed: bytes, keep_mtime: bool, fresh_process: bool
+    ) -> None:
+        gguf_meta = self._isolate(monkeypatch, tmp_path)
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"XXXX" + b"x" * 28)
+        broken_mtime = model.stat().st_mtime_ns
+
+        def parse(path):
+            ok = path.read_bytes().startswith(b"GGUF")
+            return {"context_length": "4096"} if ok else None
+
+        monkeypatch.setattr(gguf_meta, "_read_gguf_metadata_uncached", parse)
+        assert gguf_meta.read_gguf_metadata(model) is None
+        if fresh_process:
+            gguf_meta._METADATA_CACHE.clear()
+        model.write_bytes(fixed)
+        bumped = broken_mtime if keep_mtime else broken_mtime + 5_000_000_000
+        os.utime(model, ns=(bumped, bumped))
+        assert gguf_meta.read_gguf_metadata(model) == {"context_length": "4096"}
+
+    def test_a_file_cached_as_empty_stays_empty_while_it_is_unchanged(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gguf_meta = self._isolate(monkeypatch, tmp_path)
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"XXXX" + b"x" * 28)
+        calls: list[str] = []
+        monkeypatch.setattr(
+            gguf_meta, "_read_gguf_metadata_uncached", lambda p: calls.append(str(p))
+        )
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert gguf_meta.read_gguf_metadata(model) is None
+        assert len(calls) == 1
+
     def test_a_corrupt_cache_entry_falls_back_to_parsing(self, monkeypatch, tmp_path) -> None:
         gguf_meta = self._isolate(monkeypatch, tmp_path)
         model = tmp_path / "m.gguf"

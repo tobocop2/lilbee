@@ -678,6 +678,14 @@ class TestAnEngineThatCannotDraftAtTheSlotCount:
     def test_ik_llama_states_a_limit_of_one_slot(self) -> None:
         assert IK_LLAMA.max_spec_slots == 1
 
+    def test_openvino_states_no_slot_limit_and_drafts_at_any_slot_count(self, monkeypatch) -> None:
+        _file_layers(monkeypatch, OPENVINO, "2")
+        assert OPENVINO.max_spec_slots is None
+        for slots in (1, 2, 4):
+            chosen = planning_mod._speculation_at(WorkerRole.CHAT, _MODEL, OPENVINO, slots=slots)
+            assert chosen is SpecType.DRAFT_MTP
+        assert planning_mod._role_mtp_layers(WorkerRole.CHAT, _MODEL, engine=OPENVINO, slots=4) == 2
+
     def test_the_launch_logs_the_limit_once_per_plan(
         self, monkeypatch, caplog, one_slot_engine
     ) -> None:
