@@ -112,22 +112,6 @@ surface = "tui-key:FormatPicker:escape:cancel"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:GridListToggle:enter:flip"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridListToggle:left:select_grid"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridListToggle:right:select_list"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:GridListToggle:space:flip"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:MemoriesScreen:G:jump_bottom"
 issue = "#2070"
 
@@ -149,14 +133,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:MemoriesScreen:s:toggle_shared"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelGrid:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelInfoModal:e:pick_engine"
 issue = "#2070"
 
 [[waiver]]

@@ -1,0 +1,160 @@
+# The Catalog grid and list toggle, the card Enter, the section headings and the model info engine key.
+
+[[scenario]]
+id = "tui-catalog-toggle:flip-keys"
+title = "Space, Left, Right and Enter on the Grid and List toggle switch the Catalog view"
+frame = 3
+covers = [
+  "tui-key:GridListToggle:space:flip", "tui-key:GridListToggle:left:select_grid",
+  "tui-key:GridListToggle:right:select_list",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "m"]
+wait_for = "1 Discover"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab", "BTab", "Enter", "BTab", "Space"]
+wait_for = "press n for more"
+[scenario.steps.expect]
+screen_contains = ["press n for more"]
+screen_not_contains = ["For You"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "Left"]
+wait_for = "For You"
+[scenario.steps.expect]
+screen_contains = ["For You"]
+screen_not_contains = ["press n for more"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right"]
+wait_for = "press n for more"
+[scenario.steps.expect]
+screen_contains = ["press n for more"]
+screen_not_contains = ["Picks"]
+
+[[scenario]]
+id = "tui-catalog-toggle:enter-flip"
+title = "Enter on the Grid and List toggle switches the Catalog view"
+frame = 3
+covers = ["tui-key:GridListToggle:enter:flip"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "m"]
+wait_for = "1 Discover"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab", "BTab", "Enter", "BTab", "Enter"]
+wait_for = "press n for more"
+[scenario.steps.expect]
+screen_contains = ["press n for more"]
+screen_not_contains = ["For You"]
+
+[[scenario]]
+id = "tui-catalog-toggle:card-enter"
+title = "Enter on a Catalog card queues its download"
+frame = 3
+covers = ["tui-key:ModelGrid:enter:select"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "m"]
+wait_for = "1 Discover"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "Enter"]
+wait_for = "Queued download"
+[scenario.steps.expect]
+screen_contains = ["Queued download"]
+
+[[scenario]]
+id = "tui-catalog-toggle:info-engine"
+title = "e in the model info of a list row opens the engine picker"
+frame = 3
+covers = ["tui-key:ModelInfoModal:e:pick_engine"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "m"]
+wait_for = "1 Discover"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["BTab", "BTab", "BTab", "Enter", "BTab", "Space"]
+wait_for = "press n for more"
+[scenario.steps.expect]
+screen_contains = ["press n for more"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right", "i"]
+wait_for = "to change the engine"
+[scenario.steps.expect]
+screen_contains = ["to change the engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["e"]
+wait_for = "Engine for this model"
+[scenario.steps.expect]
+screen_contains = ["Engine for this model"]
