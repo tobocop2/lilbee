@@ -40,6 +40,14 @@ timeout = 60
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
+# The installed Qwen card lands after the tab shows, and G jumps to the last card.
+[[scenario.steps]]
+kind = "tui"
+wait_for = "~2.1 GB"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["~2.1 GB"]
+
 [[scenario.steps]]
 kind = "tui"
 keys = ["G", "i"]
