@@ -24,14 +24,13 @@ screen_contains = ["INSERT"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "C-g"]
-wait_for = "Placement"
+wait_for = "Engine backend"
 [scenario.steps.expect]
 screen_contains = ["Placement", "Preview", "Apply"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Tab", "Tab"]
-wait_for = "Engine backend"
 [scenario.steps.expect]
 screen_contains = ["Engine backend"]
 
