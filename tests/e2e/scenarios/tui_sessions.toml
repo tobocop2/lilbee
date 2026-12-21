@@ -1,0 +1,135 @@
+# Saved chats in the TUI: the sessions panel over the chat and the full Sessions screen.
+# The active chat is marked with a filled dot, so a resume shows as the dot moving to another row.
+
+[[scenario]]
+id = "tui-sessions:panel-and-screen"
+title = "The sessions panel resumes, renames and starts chats; the Sessions screen resumes the row under its cursor"
+frame = 3
+covers = [
+  "tui-key:LilbeeApp:ctrl+o:toggle_sessions",
+  "tui-key:SessionListPanel:down:cursor_down", "tui-key:SessionListPanel:up:cursor_up",
+  "tui-key:SessionListPanel:enter:select", "tui-key:SessionListPanel:ctrl+n:new_chat",
+  "tui-key:SessionListPanel:ctrl+r:rename", "tui-key:SessionListPanel:escape:close",
+  "tui-key:SessionsScreen:G:jump_bottom", "tui-key:SessionsScreen:escape:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F3"]
+wait_for = "Mode: Chat"
+[scenario.steps.expect]
+screen_contains = ["Mode: Chat"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:hello there", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["hello there", "scripted chat server: not a wiki page prompt"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-o"]
+wait_for = "↵ resume"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…", "● hello there", "○ Lighthouse keeper"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down", "Enter"]
+wait_for = "The keeper writes it each night."
+[scenario.steps.expect]
+screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
+screen_not_contains = ["↵ resume", "scripted chat server: not a wiki page prompt"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-o"]
+wait_for = "↵ resume"
+[scenario.steps.expect]
+screen_contains = ["● Lighthouse keeper", "○ hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Up", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["hello there"]
+screen_not_contains = ["↵ resume"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-o", "C-r"]
+wait_for = "↵ resume"
+[scenario.steps.expect]
+screen_contains = ["hello there"]
+screen_not_contains = ["Filter conversations…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…", "● hello there"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-n"]
+[scenario.steps.expect]
+screen_contains = ["Qwen3 0.6B"]
+screen_not_contains = ["↵ resume", "scripted chat server: not a wiki page prompt"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-o"]
+wait_for = "↵ resume"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…", "hello there", "Lighthouse keeper"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Qwen3 0.6B"]
+screen_not_contains = ["↵ resume"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "]", "]", "]", "]", "]", "]"]
+wait_for = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…", "hello there", "Lighthouse keeper"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["G", "Enter"]
+wait_for = "The keeper writes it each night."
+[scenario.steps.expect]
+screen_contains = ["Who keeps the lighthouse log?", "The keeper writes it each night."]
+screen_not_contains = ["Filter conversations…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "]", "]", "]", "]", "]", "]"]
+wait_for = "Filter conversations…"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Placement"
+[scenario.steps.expect]
+screen_contains = ["Placement"]
+screen_not_contains = ["Filter conversations…"]

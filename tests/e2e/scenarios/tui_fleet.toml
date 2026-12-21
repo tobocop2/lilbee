@@ -1,0 +1,79 @@
+# The Fleet screen of the TUI on a host with no GPU: its placement keys and the way back.
+
+[[scenario]]
+id = "tui-fleet:placement-keys"
+title = "The Fleet tab probes the GPUs, shows the placement table, refuses to apply without a GPU and goes back"
+frame = 3
+covers = [
+  "tui-screen:FleetScreen",
+  "tui-key:FleetScreen:ctrl+r:preview", "tui-key:FleetScreen:ctrl+x:clear",
+  "tui-key:FleetScreen:ctrl+s:apply", "tui-key:FleetScreen:f5:apply",
+  "tui-key:FleetScreen:q:go_back", "tui-key:FleetScreen:escape:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 36]
+[scenario.steps.expect]
+screen_contains = ["Catalog", "Fleet"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "]", "]", "]", "]", "]"]
+wait_for = "Engine backend: cpu"
+[scenario.steps.expect]
+screen_contains = ["Placement", "Preview", "Apply", "Auto"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-r"]
+[scenario.steps.expect]
+screen_contains = ["no GPUs detected", "Engine backend: cpu"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-x"]
+[scenario.steps.expect]
+screen_contains = ["Engine backend: cpu", "embed     ■ llama.cpp"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-s"]
+wait_for = "embed needs at least one GPU"
+[scenario.steps.expect]
+screen_contains = ["embed needs at least one GPU"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F5"]
+wait_for = "embed needs at least one GPU"
+[scenario.steps.expect]
+screen_contains = ["embed needs at least one GPU"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "Background Tasks"
+[scenario.steps.expect]
+screen_contains = ["Background Tasks", "no background tasks"]
+screen_not_contains = ["Placement"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["]"]
+wait_for = "Placement"
+[scenario.steps.expect]
+screen_contains = ["Placement"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "Background Tasks"
+[scenario.steps.expect]
+screen_contains = ["Background Tasks", "no background tasks"]
+screen_not_contains = ["Placement"]

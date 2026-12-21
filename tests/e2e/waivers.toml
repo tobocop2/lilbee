@@ -376,30 +376,6 @@ surface = "tui-key:FleetPill:space:press"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:FleetScreen:ctrl+r:preview"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:ctrl+s:apply"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:ctrl+x:clear"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:f5:apply"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:FleetScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ForkPicker:escape:cancel"
 issue = "#2070"
 
@@ -433,10 +409,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:LilbeeApp:ctrl+g:toggle_fleet"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:ctrl+o:toggle_sessions"
 issue = "#2070"
 
 [[waiver]]
@@ -664,26 +636,6 @@ surface = "tui-key:SessionListPanel:ctrl+d:delete"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:SessionListPanel:ctrl+n:new_chat"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:ctrl+r:rename"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:down:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:escape:close"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:SessionListPanel:g:jump_top"
 issue = "#2070"
 
@@ -693,18 +645,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:SessionListPanel:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:up:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:escape:go_back"
 issue = "#2070"
 
 [[waiver]]
