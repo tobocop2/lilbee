@@ -448,6 +448,7 @@ def group_unchanged(report: Report, compiled: list[dict[str, Any]]) -> None:
             result = CliRunner().invoke(app, ["--json", "engine", "list"])
         finally:
             cfg.models_dir = saved
+        print("LISTOUT", repr(result.output[:300]), repr(result.exception))
         keys = set(json.loads(result.output)) if result.exit_code == 0 else set()
         want = {"builds", "damaged", "not_installed", "experimental", "engines_folder"}
         report.add("G4", "list_json_keys_kept", want <= keys, f"rc={result.exit_code} keys={sorted(keys)}")
@@ -487,8 +488,11 @@ def main() -> int:
         group_index_failures(report, product, server)
     finally:
         server.close()
-    group_update_run(report)
-    group_unchanged(report, compiled)
+    for step in (group_update_run, lambda r: group_unchanged(r, compiled)):
+        try:
+            step(report)
+        except Exception as error:  # noqa: BLE001 - a harness fault is a red row, not a crash
+            report.add("HARNESS", getattr(step, "__name__", "step"), False, repr(error)[:160])
     report.show()
     return 0
 
