@@ -43,6 +43,7 @@ screen_contains = ["1 Discover"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["G", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
 [scenario.steps.expect]
 screen_contains = ["Qwen/Qwen3-4B-GGUF"]
 screen_not_contains = ["lm_studio/scripted-writer"]
@@ -50,12 +51,14 @@ screen_not_contains = ["lm_studio/scripted-writer"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["g", "i"]
+wait_for = "lm_studio/scripted-writer"
 [scenario.steps.expect]
 screen_contains = ["lm_studio/scripted-writer"]
 screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
@@ -63,12 +66,14 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Right", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
 [scenario.steps.expect]
 screen_contains = ["Qwen/Qwen3-4B-GGUF"]
 screen_not_contains = ["lm_studio/scripted-writer"]
@@ -76,12 +81,14 @@ screen_not_contains = ["lm_studio/scripted-writer"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Left", "i"]
+wait_for = "lm_studio/scripted-writer"
 [scenario.steps.expect]
 screen_contains = ["lm_studio/scripted-writer"]
 screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
@@ -89,12 +96,14 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["l", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
 [scenario.steps.expect]
 screen_contains = ["Qwen/Qwen3-4B-GGUF"]
 screen_not_contains = ["lm_studio/scripted-writer"]
@@ -102,12 +111,14 @@ screen_not_contains = ["lm_studio/scripted-writer"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["h", "i"]
+wait_for = "lm_studio/scripted-writer"
 [scenario.steps.expect]
 screen_contains = ["lm_studio/scripted-writer"]
 screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
@@ -115,12 +126,14 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Right", "Down", "i"]
+wait_for = "Esc / i / q to close"
 [scenario.steps.expect]
 screen_contains = ["Esc / i / q to close"]
 screen_not_contains = ["Qwen/Qwen3-4B-GGUF", "lm_studio/scripted-writer"]
@@ -128,24 +141,28 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF", "lm_studio/scripted-writer"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Up", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
 [scenario.steps.expect]
 screen_contains = ["Qwen/Qwen3-4B-GGUF"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["j", "i"]
+wait_for = "Esc / i / q to close"
 [scenario.steps.expect]
 screen_contains = ["Esc / i / q to close"]
 screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
@@ -153,24 +170,28 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["k", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
 [scenario.steps.expect]
 screen_contains = ["Qwen/Qwen3-4B-GGUF"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-d", "i"]
+wait_for = "Esc / i / q to close"
 [scenario.steps.expect]
 screen_contains = ["Esc / i / q to close"]
 screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
@@ -178,24 +199,28 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-u", "i"]
+wait_for = "Qwen/Qwen3-4B-GGUF"
 [scenario.steps.expect]
 screen_contains = ["Qwen/Qwen3-4B-GGUF"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
+wait_for = "1 Discover"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["Space", "i"]
+wait_for = "Esc / i / q to close"
 [scenario.steps.expect]
 screen_contains = ["Esc / i / q to close"]
 screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
@@ -234,11 +259,19 @@ wait_for = "lm studio"
 [scenario.steps.expect]
 screen_contains = ["scripted-writer", "installed"]
 
+# Issue #2362: a number-key tab switch drops focus, so g and d do nothing until a cursor key places the cursor.
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down"]
+wait_for = "D / ⌫ to delete"
+[scenario.steps.expect]
+screen_contains = ["D / ⌫ to delete"]
+
 [[scenario.steps]]
 kind = "tui"
 keys = ["g"]
 [scenario.steps.expect]
-screen_contains = ["Installed"]
+screen_contains = ["D / ⌫ to delete"]
 
 [[scenario.steps]]
 kind = "tui"
