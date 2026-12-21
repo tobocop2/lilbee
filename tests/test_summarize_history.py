@@ -211,6 +211,24 @@ def test_merged_notes_over_the_cap_get_one_compression_pass() -> None:
     assert result.summary
 
 
+def test_japanese_notes_over_the_cap_get_the_compression_pass() -> None:
+    """A Japanese note of 100 characters costs 300 tokens, past summary_cap(2048) of 256."""
+    provider = _provider("東京の人口" * 20)
+    cfg.chat_n_ctx_target = 2048
+    plan = plan_compaction(_msgs(4), ctx_target=2048)
+    _searcher(provider).summarize_history(_msgs(4))
+    assert summary_cap(2048) == 256
+    assert provider.chat.call_count == len(plan.batches) + 1
+
+
+def test_ascii_notes_within_the_cap_get_no_compression_pass() -> None:
+    provider = _provider("x" * 100)
+    cfg.chat_n_ctx_target = 2048
+    plan = plan_compaction(_msgs(4), ctx_target=2048)
+    _searcher(provider).summarize_history(_msgs(4))
+    assert provider.chat.call_count == len(plan.batches)
+
+
 def test_caps_the_reply_length_to_the_window() -> None:
     provider = _provider()
     cfg.chat_n_ctx_target = 2048

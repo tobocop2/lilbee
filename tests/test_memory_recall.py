@@ -5,9 +5,9 @@ from unittest.mock import MagicMock
 import numpy as np
 
 from lilbee.core.config import cfg
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.data.store import LOCAL_OWNER, MemoryKind, MemoryRow, MemorySource
 from lilbee.retrieval.query import Searcher
-from lilbee.retrieval.query.history_window import estimate_text_tokens
 from lilbee.retrieval.query.memory import (
     MEMORY_BLOCK_FOOTER,
     MEMORY_BLOCK_HEADER,
@@ -34,13 +34,8 @@ def _searcher(store: MagicMock, embedder: MagicMock) -> Searcher:
     return Searcher(cfg, MagicMock(), store, embedder, MagicMock(), MagicMock())
 
 
-class TestEstimateTextTokens:
-    def test_floor_is_one(self):
-        assert estimate_text_tokens("") == 1
-        assert estimate_text_tokens("abc") == 1
-
-    def test_char_over_four(self):
-        assert estimate_text_tokens("a" * 40) == 10
+def estimate_text_tokens(text: str) -> int:
+    return estimate_tokens(text, PROSE_CHARS_PER_TOKEN)
 
 
 class TestFormatMemoryBlock:
@@ -67,6 +62,16 @@ class TestFormatMemoryBlock:
         block = format_memory_block(prefs, facts, budget)
         assert "p" * 80 in block
         assert "f" * 80 not in block
+
+    def test_a_japanese_line_costs_its_utf8_bytes(self):
+        line = "猫" * 40
+        framing = estimate_text_tokens(MEMORY_BLOCK_HEADER) + estimate_text_tokens(
+            MEMORY_BLOCK_FOOTER
+        )
+        line_cost = 120  # 40 characters of three bytes; the two ASCII characters round down
+        assert line_cost == estimate_text_tokens("- " + line)
+        assert line in format_memory_block([_mem(line)], [], framing + line_cost)
+        assert format_memory_block([_mem(line)], [], framing + line_cost - 1) == ""
 
     def test_tiny_budget_returns_empty(self):
         assert format_memory_block([_mem("anything")], [], 1) == ""

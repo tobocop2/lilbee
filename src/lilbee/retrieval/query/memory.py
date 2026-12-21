@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.data.store import (
     MEMORY_CONTENT_TYPE,
     MemoryRow,
     SearchChunk,
     memory_source,
 )
-from lilbee.retrieval.query.history_window import estimate_text_tokens
 
 # The block is framed as untrusted data so a poisoned or agent-authored memory
 # cannot steer the model with system authority.
@@ -32,11 +32,13 @@ def format_memory_block(
     rather than ending the fill, so one oversized preference cannot strand
     every fact behind it. Returns an empty string when nothing fits.
     """
-    used = estimate_text_tokens(MEMORY_BLOCK_HEADER) + estimate_text_tokens(MEMORY_BLOCK_FOOTER)
+    used = estimate_tokens(MEMORY_BLOCK_HEADER, PROSE_CHARS_PER_TOKEN) + estimate_tokens(
+        MEMORY_BLOCK_FOOTER, PROSE_CHARS_PER_TOKEN
+    )
     lines: list[str] = []
     for memory in [*preferences, *facts]:
         line = f"- {memory.text}"
-        cost = estimate_text_tokens(line)
+        cost = estimate_tokens(line, PROSE_CHARS_PER_TOKEN)
         if used + cost > token_budget:
             continue
         lines.append(line)

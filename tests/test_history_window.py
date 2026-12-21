@@ -2,10 +2,142 @@
 
 from __future__ import annotations
 
+import pytest
+
+from lilbee.providers.base import ProviderError
 from lilbee.retrieval.query.history_window import (
-    estimate_tokens,
+    HistoryFit,
+    estimate_message_tokens,
+    fit_history,
     windowed_history,
 )
+
+_CJK = "東京の人口は約千四百万人です。" * 4
+
+
+def _cjk_history(turns: int) -> list[dict[str, str]]:
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i}{_CJK}"}
+        for i in range(turns)
+    ]
+
+
+def _fails(text: str) -> int | None:
+    raise ProviderError("tokenize failed")
+
+
+def _refuses(text: str) -> int | None:
+    raise AssertionError("the engine must not be asked")
+
+
+class TestFitHistory:
+    def test_with_no_count_it_keeps_the_bound_fit(self) -> None:
+        history = _cjk_history(20)
+        fit = fit_history(history, max_tokens=400, count=None)
+        assert fit.messages == windowed_history(history, max_tokens=400)
+        assert fit.tokens == sum(estimate_message_tokens(m) for m in fit.messages)
+
+    def test_a_history_whose_utf8_bytes_fit_is_not_counted(self) -> None:
+        history = _cjk_history(4)
+        assert fit_history(history, max_tokens=10_000, count=_refuses).messages == history
+
+    def test_a_dense_latin_history_the_estimate_keeps_whole_is_counted(self) -> None:
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i:02x}" * 100}
+            for i in range(36)
+        ]
+        asked: list[int] = []
+
+        def count(text: str) -> int:
+            asked.append(text.count("\n") + 1)
+            return len(text) * 3 // 4
+
+        assert fit_history(history, max_tokens=2048, count=None).messages == history
+        fit = fit_history(history, max_tokens=2048, count=count)
+        assert fit.messages == history[-12:]
+        assert fit.tokens == (12 * 200 + 11) * 3 // 4
+        assert asked[0] == 36
+
+    def test_the_history_share_on_a_count_engine_keeps_the_turns_its_count_fits(self) -> None:
+        history = _cjk_history(20)
+        by_bound = fit_history(history, max_tokens=400, count=None)
+        counted = fit_history(history, max_tokens=400, count=lambda text: 1)
+        assert len(counted.messages) > len(by_bound.messages)
+        assert counted.tokens == 1
+        assert counted.messages == history[-len(counted.messages) :]
+
+    def test_a_count_engine_starts_from_the_character_fit(self) -> None:
+        history = _cjk_history(20)
+        by_chars = windowed_history(
+            history, max_tokens=60, estimator=lambda m: max(1, len(m["content"]) // 4)
+        )
+        assert len(by_chars) < len(history)
+        assert fit_history(history, max_tokens=60, count=lambda text: 1).messages == by_chars
+
+    def test_it_drops_pairs_until_the_count_fits(self) -> None:
+        history = _cjk_history(20)
+        seen: list[int] = []
+
+        def count(text: str) -> int:
+            seen.append(text.count(_CJK))
+            return 50 * text.count(_CJK)
+
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == HistoryFit(history[-8:], 400)
+        assert seen[-1] == 8
+        assert len(seen) < len(history)
+
+    def test_a_latin_history_the_count_reads_above_its_estimate_keeps_every_pair_it_fits(
+        self,
+    ) -> None:
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"{i:02d}" + "a" * 98}
+            for i in range(20)
+        ]
+        seen: list[int] = []
+
+        def count(text: str) -> int:
+            seen.append(text.count("\n") + 1)
+            return len(text) // 2
+
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == HistoryFit(history[-6:], (6 * 100 + 5) // 2)
+        assert len(seen) < len(history) // 2
+
+    def test_a_count_that_fails_during_the_search_keeps_the_bound_fit(self) -> None:
+        history = _cjk_history(20)
+        answers = iter([9_999])
+
+        def count(text: str) -> int:
+            answer = next(answers, None)
+            if answer is None:
+                raise ProviderError("tokenize failed")
+            return answer
+
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == fit_history(history, max_tokens=400, count=None)
+
+    def test_a_count_that_answers_none_during_the_search_keeps_the_bound_fit(self) -> None:
+        history = _cjk_history(20)
+        answers = {20: 1000, 10: None, 14: 300}
+
+        def count(text: str) -> int | None:
+            turns = text.count(_CJK)
+            return answers.get(turns, 50 * turns)
+
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == fit_history(history, max_tokens=400, count=None)
+
+    def test_the_newest_pair_the_count_puts_over_is_kept(self) -> None:
+        history = _cjk_history(4)
+        fit = fit_history(history, max_tokens=30, count=lambda text: 9_999)
+        assert fit == HistoryFit(history[-2:], 9_999)
+
+    @pytest.mark.parametrize("count", [_fails, lambda text: None], ids=["error", "no route"])
+    def test_a_count_that_cannot_answer_keeps_the_bound_fit(self, count) -> None:
+        history = _cjk_history(20)
+        fit = fit_history(history, max_tokens=400, count=count)
+        assert fit == fit_history(history, max_tokens=400, count=None)
 
 
 def _msg(role: str, chars: int, marker: str = "") -> dict[str, str]:
@@ -15,10 +147,16 @@ def _msg(role: str, chars: int, marker: str = "") -> dict[str, str]:
 
 class TestEstimateTokens:
     def test_at_least_one_token(self) -> None:
-        assert estimate_tokens({"role": "user", "content": ""}) == 1
+        assert estimate_message_tokens({"role": "user", "content": ""}) == 1
 
     def test_chars_over_four_rule(self) -> None:
-        assert estimate_tokens({"role": "user", "content": "x" * 40}) == 10
+        assert estimate_message_tokens({"role": "user", "content": "x" * 40}) == 10
+
+    def test_a_partial_group_of_four_characters_rounds_down(self) -> None:
+        assert estimate_message_tokens({"role": "user", "content": "x" * 7}) == 1
+
+    def test_a_japanese_message_costs_its_utf8_bytes(self) -> None:
+        assert estimate_message_tokens({"role": "user", "content": "猫" * 8}) == 24
 
 
 class TestWindowedHistory:

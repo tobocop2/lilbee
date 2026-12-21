@@ -45,10 +45,11 @@ from lilbee.wiki.citations import (
 from lilbee.wiki.entity_extractor import EntityKind, ExtractedEntity
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CITATION_BLOCK_SEP
 from lilbee.wiki.page import (
-    chunk_budget_chars,
+    chunk_budget_tokens,
     chunks_fit_budget,
     chunks_to_text,
     generate_page,
+    prompt_overhead_tokens,
     request_wiki_text,
     truncate_chunks_to_budget,
 )
@@ -128,7 +129,7 @@ def generate_synthesis_page(
     render = functools.partial(template.format, topic=display_topic, source_list=source_list)
     # Budget against the prompt as it renders: the source list is a per-call
     # substitution the raw template does not carry.
-    all_chunks = truncate_chunks_to_budget(all_chunks, config, len(render(chunks_text="")))
+    all_chunks = truncate_chunks_to_budget(all_chunks, config, render(chunks_text=""))
     prompt = render(chunks_text=chunks_to_text(all_chunks))
     slug = make_slug(topic)
 
@@ -470,7 +471,7 @@ def generate_source_batch(
     if not chunks:
         return []
     existing_concepts = _existing_concept_labels(_wiki_root(config)) if extract_concepts else []
-    budget = _batch_budget_chars(source, entities, config, existing_concepts, extract_concepts)
+    budget = _batch_budget_tokens(source, entities, config, existing_concepts, extract_concepts)
 
     def write(
         batch: list[ExtractedEntity], batch_chunks: list[SearchChunk], *, with_concepts: bool
@@ -495,7 +496,7 @@ def generate_source_batch(
         entities,
         chunks,
         queries,
-        lambda batch: _batch_budget_chars(source, batch, config, [], False),
+        lambda batch: _batch_budget_tokens(source, batch, config, [], False),
     )
     log.info("Writing %s in %d calls for %d sections", source, len(groups), len(entities))
     pages = write([], chunks, with_concepts=True) if extract_concepts else []
@@ -523,38 +524,39 @@ def _render_batch(
     return _build_batch_prompt(source, batch, chunks_text, instruction, config, fmt)
 
 
-def _batch_overhead_chars(
+def _batch_overhead_prompt(
     source: str,
     batch: list[ExtractedEntity],
     config: Config,
     existing_concepts: list[str],
     with_concepts: bool,
-) -> int:
-    """Length of the longest rendering of the batch prompt without chunks.
+) -> str:
+    """The costliest rendering of the batch prompt without chunks.
 
     The concept instruction and the entity list are per-call substitutions the raw
     template does not carry.
     """
     return max(
-        len(
+        (
             _render_batch(
                 source, config, existing_concepts, batch, fmt, "", with_concepts=with_concepts
             )
-        )
-        for fmt in BatchFormat
+            for fmt in BatchFormat
+        ),
+        key=lambda prompt: prompt_overhead_tokens(config, prompt),
     )
 
 
-def _batch_budget_chars(
+def _batch_budget_tokens(
     source: str,
     batch: list[ExtractedEntity],
     config: Config,
     existing_concepts: list[str],
     with_concepts: bool,
 ) -> int:
-    """Chunk characters one call for *batch* can carry."""
-    overhead = _batch_overhead_chars(source, batch, config, existing_concepts, with_concepts)
-    return chunk_budget_chars(config, overhead)
+    """Chunk tokens one call for *batch* can carry."""
+    overhead = _batch_overhead_prompt(source, batch, config, existing_concepts, with_concepts)
+    return chunk_budget_tokens(config, overhead)
 
 
 def _write_batch(
@@ -573,7 +575,7 @@ def _write_batch(
     drafts_dir = _wiki_root(config) / WikiSubdir.DRAFTS
     existing_concepts = _existing_concept_labels(_wiki_root(config)) if extract_concepts else []
     render_for = functools.partial(_render_batch, source, config, existing_concepts)
-    overhead = _batch_overhead_chars(source, entities, config, existing_concepts, extract_concepts)
+    overhead = _batch_overhead_prompt(source, entities, config, existing_concepts, extract_concepts)
     budgeted = truncate_chunks_to_budget(chunks, config, overhead)
     chunks_text = chunks_to_text(budgeted)
     text, structured = _request_batch_sections(

@@ -160,7 +160,9 @@ def test_pull_refusal_shows_the_ref_as_typed() -> None:
 
 
 def test_prompt_budget_error_shows_the_ref_as_typed() -> None:
-    provider = _provider_with_clients({WorkerRole.CHAT: [_fake_client()]})
+    client = _fake_client()
+    client.count_chat_prompt_tokens.side_effect = NotImplementedError("no render route")
+    provider = _provider_with_clients({WorkerRole.CHAT: [client]})
     provider._chat_ctx = 64
     msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 9000}]
     with pytest.raises(ProviderError) as excinfo:
