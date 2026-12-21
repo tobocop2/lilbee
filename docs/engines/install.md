@@ -142,6 +142,38 @@ engine and answers `{"engine": "ENGINE", "cancelling": true}`. The stream then e
 and a note: the build stays, and the router that starts it is missing. The route answers 404 when no install of the engine runs. It needs
 `allow_http_engines`.
 
+### Update with progress over REST
+
+`POST /api/engines/update/stream` takes the body of `POST /api/engines/update` and answers
+with server-sent events. It needs `allow_http_engines`. The events are:
+
+| Event | Data |
+|---|---|
+| `progress` | `percent` and `detail` |
+| `retry` | `message`, the cause and number of a failed attempt |
+| `done` | `updated` and `engines_folder`, or `{"cancelled": true}` after a cancel |
+| `error` | `message` |
+
+Before the stream opens, an unknown engine answers 422. A change of the engine that embeds
+answers 409 with the code `embed_engine_confirm_required`, until `confirm_embed_change` is
+true. Every other refusal, such as a running engine or a wrong digest, arrives as an `error`
+event.
+
+The route answers 409 while an update of the same engine runs. An update of every engine and
+an update of one engine exclude each other. Updates of different engines run in parallel. An
+install and an update do not exclude each other. A client that closes the stream stops the
+download. The engine stays reserved until the download ends.
+
+`POST /api/engines/update/cancel` takes `{"engine": "ENGINE"}` and answers
+`{"engine": "ENGINE", "cancelling": true}`. To stop an update of every engine, send `{}`. The
+answer then holds `"engine": null`. The route answers 404 when no such update runs. It needs
+`allow_http_engines`.
+
+A cancel during a download keeps the old build, and the stream ends with `done` and
+`cancelled`. In an update of every engine, the engines that were updated before the cancel
+stay updated. A cancel after the download of an engine ends does not stop the update of that
+engine. If it was the last download, the stream ends with `done` and `updated`.
+
 ### How each llama.cpp pack reports memory
 
 After a launch, lilbee compares the memory that the engine used with its own

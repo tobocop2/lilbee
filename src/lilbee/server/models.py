@@ -1402,6 +1402,19 @@ class EngineInstallCancelResponse(BaseModel):
     cancelling: bool
 
 
+class EngineUpdateCancelBody(BaseModel):
+    """Request body for stopping an engine update; no engine stops the update of every engine."""
+
+    engine: str | None = None
+
+
+class EngineUpdateCancelResponse(BaseModel):
+    """Answer of the update cancel: the update stops, and its stream ends with ``done``."""
+
+    engine: str | None
+    cancelling: bool
+
+
 class PresetAddBody(BaseModel):
     """Request body for adding a server preset. The key is write only."""
 

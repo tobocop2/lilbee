@@ -595,6 +595,8 @@ def create_app() -> Litestar:
             engine_routes.engine_update_route,
             engine_routes.engine_install_stream_route,
             engine_routes.engine_install_cancel_route,
+            engine_routes.engine_update_stream_route,
+            engine_routes.engine_update_cancel_route,
             preset_routes.presets_list_route,
             preset_routes.presets_add_route,
             preset_routes.presets_edit_route,

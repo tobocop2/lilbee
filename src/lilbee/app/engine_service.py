@@ -561,14 +561,32 @@ def update(
     A new build is installed beside the old one and started once. The old build goes last,
     so a refusal or a failed start leaves the old build in place.
     """
-    if name is not None:
-        _installable(name)
     config = active_config()
-    fetch_pack_list(config)
-    wanted = [u for u in available_updates(config) if name is None or u.engine == name]
+    wanted = _wanted_updates(name, config)
     for found in wanted:
         _update_one(found, config, on_update, on_retry, cancel, confirmed)
     return wanted
+
+
+def check_update(name: str | None = None, confirmed: bool = False) -> None:
+    """Raise for an unknown engine, or for an embedder change that *confirmed* does not allow.
+
+    An engine that runs ends the check: the update itself refuses it, before it asks anything.
+    """
+    config = active_config()
+    store = EngineStore(engines_root(config.models_dir))
+    for found in _wanted_updates(name, config):
+        if launch_uses_engine(store.root, found.engine, found.version, found.backend):
+            return
+        _check_removal_keeps_embedder(store, found.engine, found.version, found.backend, confirmed)
+
+
+def _wanted_updates(name: str | None, config: Config) -> list[EngineUpdate]:
+    """The offers that an update of *name*, or of every engine, applies."""
+    if name is not None:
+        _installable(name)
+    fetch_pack_list(config)
+    return [u for u in available_updates(config) if name is None or u.engine == name]
 
 
 def _update_one(
