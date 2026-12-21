@@ -116,10 +116,6 @@ surface = "tui-slash:/settings"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-slash:/status"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-slash:/sync"
 issue = "#2070"
 
@@ -144,14 +140,6 @@ surface = "tui-screen:ApplyProfileDialog"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:CatalogScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ChatScreen"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:ConfirmDialog"
 issue = "#2070"
 
@@ -168,10 +156,6 @@ surface = "tui-screen:EnginePickerModal"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:FleetScreen"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:ForkPicker"
 issue = "#2070"
 
@@ -185,10 +169,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-screen:MemoriesScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ModelInfoModal"
 issue = "#2070"
 
 [[waiver]]
@@ -216,27 +196,11 @@ surface = "tui-screen:SaveProfileDialog"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:SessionsScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:SettingsScreen"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:SlashCommandCatalog"
 issue = "#2070"
 
 [[waiver]]
 surface = "tui-screen:StartupGate"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:StatusScreen"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:TaskCenter"
 issue = "#2070"
 
 [[waiver]]
@@ -284,14 +248,6 @@ surface = "tui-key:CatalogScreen:1:select_tab(0)"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:CatalogScreen:2:select_tab(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:3:select_tab(2)"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:CatalogScreen:4:select_tab(3)"
 issue = "#2070"
 
@@ -309,10 +265,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:CatalogScreen:backspace:delete_model"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:ctrl+b:toggle_drawer"
 issue = "#2070"
 
 [[waiver]]
@@ -340,23 +292,11 @@ surface = "tui-key:CatalogScreen:g:jump_top"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:CatalogScreen:greater_than_sign:cycle_tab(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:i:show_info"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:CatalogScreen:j:cursor_down"
 issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:CatalogScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:less_than_sign:cycle_tab(-1)"
 issue = "#2070"
 
 [[waiver]]
@@ -368,27 +308,11 @@ surface = "tui-key:CatalogScreen:o:cycle_source"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:CatalogScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:s:cycle_sort"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:slash:focus_search"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:CatalogScreen:space:page_down"
 issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:CatalogScreen:up:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CatalogScreen:v:toggle_view"
 issue = "#2070"
 
 [[waiver]]
@@ -680,19 +604,7 @@ surface = "tui-key:LilbeeApp:f4:toggle_lilbee_path"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:LilbeeApp:left_square_bracket:nav_prev"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:m:open_catalog"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:LilbeeApp:question_mark:push_help"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:right_square_bracket:nav_next"
 issue = "#2070"
 
 [[waiver]]
@@ -793,18 +705,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:ModelInfoModal:e:pick_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelInfoModal:escape:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelInfoModal:i:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelInfoModal:q:dismiss(None)"
 issue = "#2070"
 
 [[waiver]]
@@ -988,10 +888,6 @@ surface = "tui-key:SessionsScreen:k:cursor_up"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:SessionsScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:SettingsScreen:G:jump_bottom"
 issue = "#2070"
 
@@ -1032,10 +928,6 @@ surface = "tui-key:SettingsScreen:less_than_sign:cycle_pane(-1)"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:SettingsScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:SettingsScreen:shift+tab:prev_field_or_pane"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
 
@@ -1052,15 +944,7 @@ surface = "tui-key:SlashCommandCatalog:escape:cancel"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:StatusScreen:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:StatusScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:g:jump_top"
 issue = "#2070"
 
 [[waiver]]
