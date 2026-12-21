@@ -23,6 +23,9 @@ covers = [
 [scenario.setup]
 data = "fixture:harbor-inbox-chat"
 chat = "cited"
+# The fixture models folder holds the installed Qwen3 4B card, so no host state decides the grid.
+[scenario.setup.env]
+LILBEE_MODELS_DIR = "{data}/models"
 
 [[scenario.steps]]
 kind = "tui"
