@@ -23,7 +23,7 @@ from lilbee.wiki.entity_extractor.llm_tagged import (
 )
 from lilbee.wiki.generation import preview_build_entities, run_full_build
 from lilbee.wiki.ingest import incremental_update
-from lilbee.wiki.page import truncate_chunks_to_budget
+from lilbee.wiki.page import prompt_overhead_tokens, truncate_chunks_to_budget
 from lilbee.wiki.shared import WikiSubdir
 from lilbee.wiki.stats import BuildStats
 from lilbee.wiki.synthesis import (
@@ -484,16 +484,16 @@ def _scoring_chunk_texts(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     return scored
 
 
-def _prompt_overheads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    overheads: list[int] = []
+def _overhead_prompts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    prompts: list[str] = []
 
-    def spy(chunks: list[SearchChunk], config: Any, prompt_chars: int | None = None) -> Any:
-        assert prompt_chars is not None
-        overheads.append(prompt_chars)
-        return truncate_chunks_to_budget(chunks, config, prompt_chars)
+    def spy(chunks: list[SearchChunk], config: Any, prompt: str | None = None) -> Any:
+        assert prompt is not None
+        prompts.append(prompt)
+        return truncate_chunks_to_budget(chunks, config, prompt)
 
     monkeypatch.setattr("lilbee.wiki.synthesis.truncate_chunks_to_budget", spy)
-    return overheads
+    return prompts
 
 
 class TestSubjectCallSites:
@@ -508,14 +508,17 @@ class TestSubjectCallSites:
     def test_the_prompt_budget_counts_the_subject_instruction(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        overheads = _prompt_overheads(monkeypatch)
+        prompts = _overhead_prompts(monkeypatch)
         answer = _json_answer([], [], JAPANESE_EXCERPT)
         _run(_Provider(lambda _c: answer), JAPANESE_SENTENCE)
         cfg.wiki_entity_mode = WikiEntityMode.NER_ENTITIES
         _run(_Provider(lambda _c: answer), JAPANESE_SENTENCE)
-        with_subjects, without_subjects = overheads
-        shortest = min(len(_subject_instruction(fmt)) for fmt in BatchFormat)
-        assert with_subjects - without_subjects >= shortest
+        with_subjects, without_subjects = prompts
+        least = min(
+            prompt_overhead_tokens(cfg, without_subjects + _subject_instruction(fmt))
+            for fmt in BatchFormat
+        )
+        assert prompt_overhead_tokens(cfg, with_subjects) >= least
 
     def test_a_prompt_that_asks_for_subjects_still_asks_for_concepts(self) -> None:
         provider = _Provider(lambda _c: _json_answer([], [], JAPANESE_EXCERPT))
