@@ -101,11 +101,19 @@ def test_the_platform_tag_gives_the_cell_and_the_floor(
         ("llama_cpp", "llama.cpp"),
         ("mlx", "mlx"),
         ("ovms", "ovms"),
+        ("lemonade", "lemonade"),
     ],
 )
 def test_the_project_slug_gives_the_engine_name(slug: str, engine: str) -> None:
     name = f"lilbee_engine_{slug}-1.0-1.cpu-py3-none-win_amd64.whl"
     assert list(build_manifests([entry(name)])) == [engine]
+
+
+def test_a_lemonade_wheel_becomes_the_npu_cell_of_its_platform() -> None:
+    name = "lilbee_engine_lemonade-2026.44.1-1.npu-py3-none-manylinux_2_38_x86_64.whl"
+    cells = build_manifests([entry(name)])["lemonade"]["2026.44.1"]
+    assert list(cells) == ["linux-x86_64-npu"]
+    assert cells["linux-x86_64-npu"]["min_os"] == "2.38"
 
 
 def test_the_build_tag_gives_the_backend_with_dashes() -> None:
