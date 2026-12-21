@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from collections.abc import Mapping, Sequence
@@ -47,15 +48,20 @@ _MODELS_URL = f"https://raw.githubusercontent.com/ROCm/FastFlowLM/{_FLM_TAG}/src
 _TOOL = "lemond"
 _BACKEND = "npu"
 _HOST = "127.0.0.1"
-_LICENCES = ["Apache-2.0"]
+_LICENCES = ["Apache-2.0 AND MIT AND BSD-3-Clause AND ISC AND curl"]
+"""The licence terms of the pack: Lemonade, the libraries that it links in, and libdrm on Linux."""
+_PACK_LIBRARIES = ["drm_amdgpu"]
+"""Libraries that the Linux pack must hold, by name without prefix or suffix; the Windows pack holds none."""
+_LIBRARY_PATH_VAR = "LD_LIBRARY_PATH"
 _XDNA2 = "XDNA2"
-_NPU_SYSTEMS = frozenset({HostOS.LINUX, HostOS.WINDOWS})
+_SUPPORTED_SYSTEMS = frozenset({HostOS.LINUX, HostOS.WINDOWS})
 _ENDPOINTS = {
     WorkerRole.CHAT: "/v1/chat/completions",
     WorkerRole.EMBED: "/v1/embeddings",
 }
 _DATA_DIRNAME = "lemonade-data"
 _RECIPE = "flm"
+_RECIPE_LLAMACPP = "llamacpp"
 _USER_PREFIX = "user."
 _KEY_CHECKPOINT = "checkpoint"
 _KEY_RECIPE = "recipe"
@@ -175,9 +181,24 @@ def _write_atomic(path: Path, text: str) -> None:
         raise
 
 
-def _registration(role: WorkerRole, tag: str) -> dict[str, dict[str, Any]]:
-    """The ``user_models.json`` content: one NPU-recipe model named by its tag."""
-    entry: dict[str, Any] = {_KEY_CHECKPOINT: tag, _KEY_RECIPE: _RECIPE}
+def uses_npu(host: HostCaps) -> bool:
+    """True when *host* runs the NPU recipe: it has an XDNA2 NPU, or its NPU list is unread.
+
+    Any other host runs the llama.cpp recipe of Lemonade, which picks the GPU or the CPU backend.
+    """
+    return npu_gate(host, NpuVendor.AMD, _XDNA2).ok
+
+
+def _session_uses_npu() -> bool:
+    from lilbee.catalog.runnable import session_host
+
+    return uses_npu(session_host())
+
+
+def _registration(role: WorkerRole, tag: str, npu: bool) -> dict[str, dict[str, Any]]:
+    """The ``user_models.json`` content: one model named by its tag, on the NPU or the llama.cpp recipe."""
+    recipe = _RECIPE if npu else _RECIPE_LLAMACPP
+    entry: dict[str, Any] = {_KEY_CHECKPOINT: tag, _KEY_RECIPE: recipe}
     if role is WorkerRole.EMBED:
         entry[_KEY_LABELS] = [_LABEL_EMBEDDINGS]
     return {_entry_name(role): entry}
@@ -187,7 +208,7 @@ def _prepare(spec: RoleServerSpec, request: LaunchRequest) -> Path:
     """Write the folders, the config and the model registration of one role; safe to repeat."""
     root = role_dir(spec.role, request.replica)
     (root / "cache").mkdir(parents=True, exist_ok=True)
-    registry = _registration(spec.role, read_checkpoint(request.model_path))
+    registry = _registration(spec.role, read_checkpoint(request.model_path), _session_uses_npu())
     options = {model_name(spec.role): {_KEY_CTX: request.ctx_per_slot * request.slots}}
     config = root / "config"
     _write_atomic(config / "config.json", json.dumps({"websocket_port": "auto"}, indent=2))
@@ -197,7 +218,7 @@ def _prepare(spec: RoleServerSpec, request: LaunchRequest) -> Path:
 
 
 class LemonadeAdapter:
-    """Lemonade behind the engine contract; chat and embed on the AMD XDNA2 NPU."""
+    """Lemonade behind the engine contract; chat and embed on the AMD XDNA2 NPU, else the GPU or CPU."""
 
     name = EngineName.LEMONADE
     formats = frozenset({ModelFormat.XDNA})
@@ -222,25 +243,27 @@ class LemonadeAdapter:
         return True
 
     def host_gate(self, host: HostCaps) -> HostGate:
-        """Linux or Windows on x86_64 with an AMD XDNA2 NPU; an unread NPU list is unknown."""
+        """Linux or Windows on x86_64. A host with no XDNA2 NPU runs the GPU or CPU backend, by name only."""
         if host.os is None or host.arch is None:
             return PLATFORM_UNREAD
-        if host.os not in _NPU_SYSTEMS or host.arch is not HostArch.X86_64:
+        if host.os not in _SUPPORTED_SYSTEMS or host.arch is not HostArch.X86_64:
             return HostGate(False, f"Lemonade is not offered on {host.os.value} {host.arch.value}.")
         gate = npu_gate(host, NpuVendor.AMD, _XDNA2)
-        return (
-            gate if gate.ok else HostGate(False, f"{gate.reason} Lemonade needs an AMD XDNA2 NPU.")
-        )
+        if gate.ok:
+            return gate
+        return HostGate(True, f"{gate.reason} Lemonade runs on the GPU or CPU here.", known=False)
 
     def binary(self) -> Path:
         from lilbee.catalog.runnable import session_host
-        from lilbee.providers.fleet.engines.choice import store_tool
+        from lilbee.providers.fleet.engines.choice import install_advice, store_tool
 
-        tool = store_tool(self.pin_record(), _TOOL, session_host())
-        tool = tool or self.user_binary()
+        host = session_host()
+        record = self.pin_record()
+        tool = store_tool(record, _TOOL, host) or self.user_binary()
         if tool is None:
+            advice = install_advice(self, host) if record["sha256"] else _INSTALL_HINT
             raise ProviderError(
-                f"The Lemonade engine is not installed. {_INSTALL_HINT}",
+                f"The Lemonade engine is not installed. {advice}",
                 kind=ProviderErrorKind.NOT_FOUND,
             )
         return tool
@@ -254,7 +277,7 @@ class LemonadeAdapter:
         return f"{self.name.value} {_VERSION} {binary}"
 
     def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
-        return ()
+        return () if host_os is HostOS.WINDOWS else _PACK_LIBRARIES
 
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host
@@ -270,6 +293,7 @@ class LemonadeAdapter:
             "platforms": pack_platforms(self.name.value, _VERSION, host, _BACKEND),
             "memory": {"sizing": None, "rule": MemoryKind.FIXED_RESERVE.value},
             "licenses": _LICENCES,
+            "libraries": self.pack_libraries(host.os),
         }
 
     def role_spec(
@@ -298,7 +322,9 @@ class LemonadeAdapter:
         ]
 
     def device_targets(self, binary: Path) -> frozenset[RoleTarget]:
-        return frozenset({RoleTarget.NPU})
+        if _session_uses_npu():
+            return frozenset({RoleTarget.NPU})
+        return frozenset({RoleTarget.GPU, RoleTarget.CPU})
 
     def discover_devices(self, binary: Path) -> DeviceProbe:
         return DeviceProbe(devices=[], output="", spoke_protocol=False, has_listing=False)
@@ -328,7 +354,12 @@ class LemonadeAdapter:
         return None
 
     def runtime_env(self, binary: Path) -> Mapping[str, str]:
-        return {}
+        """The pack's ``lib`` folder on ``LD_LIBRARY_PATH``; nothing when the binary has no such folder."""
+        lib = binary.resolve().parent.parent / "lib"
+        if not lib.is_dir():
+            return {}
+        existing = os.environ.get(_LIBRARY_PATH_VAR, "")
+        return {_LIBRARY_PATH_VAR: os.pathsep.join(p for p in (str(lib), existing) if p)}
 
     def target_env(self, target: RoleTarget, cards: int) -> Mapping[str, str]:
         return {}
@@ -340,7 +371,7 @@ class LemonadeAdapter:
         return {"checkEndpoint": "/live", "useModelName": model_name(launch.role)}
 
     def request_profile(self, role: WorkerRole) -> RequestProfile:
-        return _PROFILES.get(role, _PROFILE)
+        return _PROFILES.get(role, _PROFILE) if _session_uses_npu() else _PROFILE
 
 
 LEMONADE = LemonadeAdapter()
