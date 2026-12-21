@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -261,7 +262,7 @@ class TestTakeLocks:
             retried.set()
             real_sleep(seconds)
 
-        monkeypatch.setattr(launch_gate.time, "sleep", note_retry)
+        monkeypatch.setattr(launch_gate, "time", SimpleNamespace(sleep=note_retry))
 
         def hold_until_seen() -> None:
             with FileLock(busy):
