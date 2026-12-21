@@ -1,0 +1,369 @@
+# The Chat screen of the TUI on the scripted chat server: a streamed answer, the vim and history
+# keys, completion, the slash-command catalog and the slash commands that print a notice.
+
+[[scenario]]
+id = "tui-chat:turn-keys-and-commands"
+title = "A question gets a streamed answer; the mode, history, completion and catalog keys act on it"
+frame = 3
+covers = [
+  "tui-screen:ChatScreen", "tui-screen:SlashCommandCatalog",
+  "tui-key:ChatInput:enter:submit",
+  "tui-key:ChatScreen:f3:toggle_chat_mode",
+  "tui-key:ChatScreen:escape:enter_normal_mode",
+  "tui-key:ChatScreen:i:insert_mode", "tui-key:ChatScreen:a:insert_mode",
+  "tui-key:ChatScreen:o:insert_mode",
+  "tui-key:ChatScreen:up:history_prev", "tui-key:ChatScreen:down:history_next",
+  "tui-key:ChatScreen:tab:complete",
+  "tui-key:LilbeeApp:ctrl+t:cycle_theme", "tui-key:ChatScreen:ctrl+r:toggle_markdown",
+  "tui-key:ChatScreen:f2:show_command_catalog", "tui-key:SlashCommandCatalog:enter:select",
+  "tui-key:SlashCommandCatalog:escape:cancel",
+  "tui-key:LilbeeApp:question_mark:push_help", "tui-key:LilbeeApp:escape:dismiss_help_if_open",
+  "tui-key:LilbeeApp:ctrl+c:quit",
+  "tui-slash:/version", "tui-slash:/export-chat", "tui-slash:/clear", "tui-slash:/cancel",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+[scenario.steps.expect]
+screen_contains = ["INSERT", "Press / for commands, or just ask."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F3"]
+wait_for = "Mode: Chat"
+[scenario.steps.expect]
+screen_contains = ["Mode: Chat"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:hello there", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["you", "hello there", "scripted chat server: not a wiki page prompt"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "NORMAL"
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["i"]
+wait_for = "INSERT"
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "NORMAL"
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["a"]
+wait_for = "INSERT"
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+wait_for = "NORMAL"
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["o"]
+wait_for = "INSERT"
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Up"]
+[scenario.steps.expect]
+screen_contains = ["hello there"]
+screen_not_contains = ["Ask…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down"]
+wait_for = "Ask…"
+[scenario.steps.expect]
+screen_contains = ["Ask…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/vers", "Tab"]
+[scenario.steps.expect]
+screen_contains = ["/version"]
+screen_not_contains = ["Ask…"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
+wait_for = "lilbee 0."
+[scenario.steps.expect]
+screen_contains = ["lilbee 0."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/version", "Enter"]
+wait_for = "lilbee 0."
+[scenario.steps.expect]
+screen_contains = ["lilbee 0."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "C-t"]
+wait_for = "Theme: "
+[scenario.steps.expect]
+screen_contains = ["Theme: "]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-r"]
+wait_for = "Rendering: "
+[scenario.steps.expect]
+screen_contains = ["Rendering: "]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F2"]
+wait_for = "Slash Commands"
+[scenario.steps.expect]
+screen_contains = ["Slash Commands", "/sessions", "/export-chat"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+screen_not_contains = ["Slash Commands"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F2", "literal:version", "Enter", "Enter"]
+wait_for = "lilbee 0."
+[scenario.steps.expect]
+screen_contains = ["lilbee 0."]
+screen_not_contains = ["Slash Commands"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/export-chat", "Enter"]
+wait_for = "Exported to"
+[scenario.steps.expect]
+screen_contains = ["Exported to"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/cancel", "Enter"]
+wait_for = "Cancelled active operations"
+[scenario.steps.expect]
+screen_contains = ["Cancelled active operations"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/clear", "Enter"]
+wait_for = "Conversation cleared"
+[scenario.steps.expect]
+screen_contains = ["Conversation cleared"]
+screen_not_contains = ["hello there", "scripted chat server: not a wiki"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "?"]
+wait_for = "Ask questions about your knowledge"
+[scenario.steps.expect]
+screen_contains = ["Ask questions about your knowledge"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+screen_not_contains = ["Ask questions about your knowledge"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 15
+[scenario.steps.expect]
+exited = true
+
+[[scenario]]
+id = "tui-chat:slash-notices"
+title = "The slash commands that report a result print it, open their screen or ask to confirm"
+frame = 3
+covers = [
+  "tui-screen:ConfirmDialog", "tui-screen:MemoriesScreen",
+  "tui-slash:/wiki", "tui-slash:/remember", "tui-slash:/analyze",
+  "tui-slash:/add", "tui-slash:/remove", "tui-slash:/prune-ignored", "tui-slash:/import",
+  "tui-slash:/export", "tui-slash:/engine", "tui-slash:/help", "tui-slash:/models",
+  "tui-slash:/sessions", "tui-slash:/profile", "tui-slash:/memories", "tui-slash:/theme",
+  "tui-slash:/rebuild", "tui-slash:/quit",
+  "tui-key:ConfirmDialog:n:cancel", "tui-key:MemoriesScreen:q:go_back",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/wiki", "Enter"]
+wait_for = "Wiki is disabled"
+[scenario.steps.expect]
+screen_contains = ["Wiki is disabled"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/remember the lamp is blue", "Enter"]
+wait_for = "Memory is off"
+[scenario.steps.expect]
+screen_contains = ["Memory is off"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/add /nonexistent", "Enter"]
+wait_for = "Not found: /nonexistent"
+[scenario.steps.expect]
+screen_contains = ["Not found: /nonexistent"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/remove nothing", "Enter"]
+wait_for = "nothing is not installed"
+[scenario.steps.expect]
+screen_contains = ["nothing is not installed"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/prune-ignored", "Enter"]
+wait_for = "Nothing indexed matches your ignore patterns."
+[scenario.steps.expect]
+screen_contains = ["Nothing indexed matches your ignore patterns."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/import /nonexistent", "Enter"]
+wait_for = "Could not infer format"
+[scenario.steps.expect]
+screen_contains = ["Could not infer format"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/export", "Enter"]
+wait_for = "Usage: /export"
+[scenario.steps.expect]
+screen_contains = ["Usage: /export"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/analyze", "Enter"]
+wait_for = "Analyze of your documents finished"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["Analyze of your documents finished"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/engine", "Enter"]
+wait_for = "on llama.cpp"
+[scenario.steps.expect]
+screen_contains = ["chat: lm_studio/scripted-writer", "on llama.cpp"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/theme", "Enter"]
+wait_for = "tokyo-night"
+[scenario.steps.expect]
+screen_contains = ["monokai", "tokyo-night"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+screen_not_contains = ["tokyo-night", "/add  Add file"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/help", "Enter"]
+wait_for = "Slash Commands"
+[scenario.steps.expect]
+screen_contains = ["Slash Commands", "/sessions", "/quit"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:/sessions", "Enter"]
+wait_for = "Filter conversations"
+[scenario.steps.expect]
+screen_contains = ["Filter conversations", "Lighthouse keeper"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "literal:/memories", "Enter"]
+wait_for = "Filter memories"
+[scenario.steps.expect]
+screen_contains = ["Filter memories"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q"]
+wait_for = "Press / for commands"
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/models", "Enter"]
+wait_for = "1 Discover"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["1 Discover", "Voltron"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q", "literal:/profile", "Enter"]
+wait_for = "Manage profiles"
+[scenario.steps.expect]
+screen_contains = ["Manage profiles"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["q", "literal:/rebuild", "Enter"]
+wait_for = "Rebuild the index?"
+[scenario.steps.expect]
+screen_contains = ["Rebuild the index?", "Yes (y)", "No (n)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["n"]
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+screen_not_contains = ["Rebuild the index?"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/quit", "Enter"]
+timeout = 15
+[scenario.steps.expect]
+exited = true

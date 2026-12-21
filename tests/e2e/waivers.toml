@@ -8,22 +8,6 @@ surface = "cli:topics"
 issue = "#2117"
 
 [[waiver]]
-surface = "tui-slash:/add"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/analyze"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/clear"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-slash:/crawl"
 issue = "#2070"
 
@@ -32,27 +16,7 @@ surface = "tui-slash:/delete"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-slash:/engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/export"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/export-chat"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-slash:/fork"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/help"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/import"
 issue = "#2070"
 
 [[waiver]]
@@ -60,15 +24,7 @@ surface = "tui-slash:/login"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-slash:/memories"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-slash:/model"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/models"
 issue = "#2070"
 
 [[waiver]]
@@ -76,35 +32,7 @@ surface = "tui-slash:/preset"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-slash:/profile"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/prune-ignored"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/quit"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/rebuild"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/remember"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/remove"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-slash:/reset"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/sessions"
 issue = "#2070"
 
 [[waiver]]
@@ -120,27 +48,11 @@ surface = "tui-slash:/sync"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-slash:/theme"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/version"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/wiki"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:AnalyzeReportScreen"
 issue = "#2070"
 
 [[waiver]]
 surface = "tui-screen:ApplyProfileDialog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ConfirmDialog"
 issue = "#2070"
 
 [[waiver]]
@@ -168,10 +80,6 @@ surface = "tui-screen:LilbeeCommandPalette"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:MemoriesScreen"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:ModelPickerModal"
 issue = "#2070"
 
@@ -193,10 +101,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-screen:SaveProfileDialog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:SlashCommandCatalog"
 issue = "#2070"
 
 [[waiver]]
@@ -320,10 +224,6 @@ surface = "tui-key:CatalogScreen:x:delete_model"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatInput:enter:submit"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatInput:shift+enter:newline"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+enter."
 
@@ -340,10 +240,6 @@ surface = "tui-key:ChatScreen:G:vim_scroll_end"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatScreen:a:insert_mode"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:ctrl+c:cancel_stream"
 issue = "#2070"
 
@@ -356,31 +252,11 @@ surface = "tui-key:ChatScreen:ctrl+n:complete_next"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatScreen:ctrl+r:toggle_markdown"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:ctrl+u:half_page_up"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatScreen:down:history_next"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:enter:insert_or_send"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:escape:enter_normal_mode"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:f2:show_command_catalog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:f3:toggle_chat_mode"
 issue = "#2070"
 
 [[waiver]]
@@ -393,10 +269,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:ChatScreen:h:enter_model_strip(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:i:insert_mode"
 issue = "#2070"
 
 [[waiver]]
@@ -413,10 +285,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:ChatScreen:left:enter_model_strip(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:o:insert_mode"
 issue = "#2070"
 
 [[waiver]]
@@ -440,14 +308,6 @@ surface = "tui-key:ChatScreen:slash:focus_commands"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatScreen:tab:complete"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:up:history_prev"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:CompletionOverlay:escape:dismiss_overlay"
 issue = "#2070"
 
@@ -457,10 +317,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:ConfirmDialog:left:app.focus_previous"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmDialog:n:cancel"
 issue = "#2070"
 
 [[waiver]]
@@ -580,10 +436,6 @@ surface = "tui-key:LilbeeApp:c:open_chat"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:LilbeeApp:ctrl+c:quit"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:LilbeeApp:ctrl+g:toggle_fleet"
 issue = "#2070"
 
@@ -592,19 +444,7 @@ surface = "tui-key:LilbeeApp:ctrl+o:toggle_sessions"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:LilbeeApp:ctrl+t:cycle_theme"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:escape:dismiss_help_if_open"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:LilbeeApp:f4:toggle_lilbee_path"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:question_mark:push_help"
 issue = "#2070"
 
 [[waiver]]
@@ -637,10 +477,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:MemoriesScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:MemoriesScreen:q:go_back"
 issue = "#2070"
 
 [[waiver]]
@@ -933,14 +769,6 @@ ruling = "ruling: no run can send it. The terminal key table has no key that the
 
 [[waiver]]
 surface = "tui-key:SettingsScreen:tab:next_field_or_pane"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SlashCommandCatalog:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SlashCommandCatalog:escape:cancel"
 issue = "#2070"
 
 [[waiver]]
