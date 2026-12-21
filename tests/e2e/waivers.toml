@@ -12,35 +12,7 @@ surface = "tui-slash:/crawl"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-slash:/delete"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-slash:/fork"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/login"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/model"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/preset"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/reset"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/set"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-slash:/sync"
 issue = "#2070"
 
 [[waiver]]
@@ -176,10 +148,6 @@ surface = "tui-key:CatalogScreen:down:cursor_down"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:CatalogScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:CatalogScreen:g:jump_top"
 issue = "#2070"
 
@@ -300,27 +268,11 @@ surface = "tui-key:CompletionOverlay:escape:dismiss_overlay"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ConfirmDialog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmDialog:left:app.focus_previous"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ConfirmDialog:right:app.focus_next"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ConfirmDialog:y:confirm"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ConfirmPill:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmPill:space:select"
 issue = "#2070"
 
 [[waiver]]
