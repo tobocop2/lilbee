@@ -1,0 +1,206 @@
+# The model bar, the model picker, the engine picker and the chat keys that reach them.
+
+[[scenario]]
+id = "tui-pickers:model-bar-and-picker"
+title = "The model bar steps between slots, the picker filters and hands off to the engine picker"
+frame = 3
+covers = [
+  "tui-key:ModelBar:l:step(1)", "tui-key:ModelBar:right:step(1)", "tui-key:ModelBar:h:step(-1)",
+  "tui-key:ModelBar:left:step(-1)", "tui-key:ModelBar:end:step_end(1)", "tui-key:ModelBar:home:step_end(-1)",
+  "tui-key:ModelPickerModal:down:list_cursor_down", "tui-key:ModelPickerModal:up:list_cursor_up",
+  "tui-key:ModelPickerModal:slash:focus_search", "tui-key:ModelPickerModal:escape:dismiss(None)",
+  "tui-key:ModelPickerModal:e:change_engine", "tui-key:ModelPickerModal:ctrl+l:change_engine",
+  "tui-key:ChatScreen:h:enter_model_strip(-1)", "tui-key:ChatScreen:l:enter_model_strip(1)",
+  "tui-key:ChatScreen:left:enter_model_strip(-1)", "tui-key:ChatScreen:right:enter_model_strip(1)",
+  "tui-key:ChatScreen:slash:focus_commands", "tui-key:CompletionOverlay:escape:dismiss_overlay",
+  "tui-key:ChatScreen:ctrl+n:complete_next", "tui-key:ChatScreen:enter:insert_or_send",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 30]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "Enter"]
+wait_for = "Pick a chat model"
+[scenario.steps.expect]
+screen_contains = ["Pick a chat model", "Qwen3 4B"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down"]
+[scenario.steps.expect]
+screen_contains = ["Qwen3 4B"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Up"]
+[scenario.steps.expect]
+screen_contains = ["Qwen3 0.6B"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/", "literal:Qwen3"]
+[scenario.steps.expect]
+screen_contains = ["Qwen3 0.6B"]
+screen_not_contains = ["scripted-writer (LM Studio)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+screen_not_contains = ["Pick a chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "Enter"]
+wait_for = "Pick a chat model"
+[scenario.steps.expect]
+screen_contains = ["scripted-writer (LM Studio)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Down", "e"]
+wait_for = "The engine is the program that runs the model file."
+[scenario.steps.expect]
+screen_contains = ["The engine is the program that runs the model file."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Pick a chat model"]
+screen_not_contains = ["The engine is the program that runs the model file."]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-l"]
+wait_for = "The engine is the program that runs the model file."
+[scenario.steps.expect]
+screen_contains = ["Enter to choose, Esc to cancel"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "Escape"]
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+screen_not_contains = ["Pick a chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "l", "Enter"]
+wait_for = "Pick an embedding model"
+[scenario.steps.expect]
+screen_contains = ["Pick an embedding model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_not_contains = ["Pick an embedding model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "Right", "Enter"]
+wait_for = "Pick an embedding model"
+[scenario.steps.expect]
+screen_contains = ["Pick an embedding model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_not_contains = ["Pick an embedding model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "l", "h", "Enter"]
+wait_for = "Pick a chat model"
+[scenario.steps.expect]
+screen_contains = ["Pick a chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_not_contains = ["Pick a chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "Right", "Left", "Enter"]
+wait_for = "Pick a chat model"
+[scenario.steps.expect]
+screen_contains = ["Pick a chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_not_contains = ["Pick a chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "End"]
+[scenario.steps.expect]
+screen_contains = ["esc Normal mode"]
+screen_not_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Home"]
+[scenario.steps.expect]
+screen_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "Escape", "h", "Home"]
+[scenario.steps.expect]
+screen_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "Escape", "Escape", "l"]
+[scenario.steps.expect]
+screen_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "Escape", "Escape", "Left", "Home"]
+[scenario.steps.expect]
+screen_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "Escape", "Escape", "Right"]
+[scenario.steps.expect]
+screen_contains = ["Pick engine"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "Escape", "Escape", "literal:/"]
+wait_for = "Switch chat model"
+[scenario.steps.expect]
+screen_contains = ["Switch chat model (no arg opens the catalog)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["Press / for commands, or just ask."]
+screen_not_contains = ["Switch chat model"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/", "C-n", "Enter"]
+wait_for = "1 Discover"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]

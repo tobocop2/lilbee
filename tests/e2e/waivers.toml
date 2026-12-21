@@ -204,15 +204,7 @@ surface = "tui-key:ChatScreen:ctrl+d:half_page_down"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatScreen:ctrl+n:complete_next"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:ctrl+u:half_page_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:enter:insert_or_send"
 issue = "#2070"
 
 [[waiver]]
@@ -224,23 +216,11 @@ surface = "tui-key:ChatScreen:g:vim_scroll_home"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatScreen:h:enter_model_strip(-1)"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:j:vim_scroll_down"
 issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:ChatScreen:k:vim_scroll_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:l:enter_model_strip(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:left:enter_model_strip(-1)"
 issue = "#2070"
 
 [[waiver]]
@@ -252,19 +232,7 @@ surface = "tui-key:ChatScreen:pageup:scroll_up"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatScreen:right:enter_model_strip(1)"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:s:cycle_scope"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:slash:focus_commands"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:CompletionOverlay:escape:dismiss_overlay"
 issue = "#2070"
 
 [[waiver]]
@@ -392,30 +360,6 @@ surface = "tui-key:MemoriesScreen:s:toggle_shared"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ModelBar:end:step_end(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:h:step(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:home:step_end(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:l:step(1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:left:step(-1)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelBar:right:step(1)"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ModelGrid:down:cursor_down"
 issue = "#2070"
 
@@ -457,30 +401,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:ModelPickerButton:space:open_picker"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:ctrl+l:change_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:down:list_cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:e:change_engine"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:escape:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:slash:focus_search"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ModelPickerModal:up:list_cursor_up"
 issue = "#2070"
 
 [[waiver]]
