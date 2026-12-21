@@ -1,4 +1,4 @@
-"""Unit tests for the compat pill rendering in ModelCard."""
+"""Unit tests for the compat pill rendering in the catalog cards."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from lilbee.catalog.types import ModelCompat, ModelTask
 from lilbee.cli.tui.messages import COMPAT_PILL_UNKNOWN, COMPAT_PILL_UNSUPPORTED
 from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
 from lilbee.cli.tui.widgets.catalog_card_shared import _compat_pill
-from lilbee.cli.tui.widgets.model_card import _render_local
 
 
 def _row(compat: ModelCompat) -> LocalCatalogRow:
@@ -44,26 +43,6 @@ def test_unknown_pill_text() -> None:
     out = _compat_pill(ModelCompat.UNKNOWN)
     assert out is not None
     assert COMPAT_PILL_UNKNOWN in out.plain
-
-
-@pytest.mark.parametrize(
-    "compat,expected",
-    [
-        (ModelCompat.UNSUPPORTED, COMPAT_PILL_UNSUPPORTED),
-        (ModelCompat.UNKNOWN, COMPAT_PILL_UNKNOWN),
-    ],
-)
-def test_render_local_includes_compat_pill_for_non_supported(
-    compat: ModelCompat, expected: str
-) -> None:
-    rendered = _render_local(_row(compat), selected=False)
-    assert expected in rendered.plain
-
-
-def test_render_local_omits_compat_pill_for_supported() -> None:
-    rendered = _render_local(_row(ModelCompat.SUPPORTED), selected=False)
-    assert COMPAT_PILL_UNSUPPORTED not in rendered.plain
-    assert COMPAT_PILL_UNKNOWN not in rendered.plain
 
 
 @pytest.mark.parametrize(
@@ -142,16 +121,20 @@ def test_variant_row_is_supported() -> None:
 
 
 def test_native_backend_pill_is_dropped() -> None:
-    """The implied 'native' backend pill is not rendered (parity with grid/list)."""
-    out = _render_local(_row(ModelCompat.SUPPORTED), selected=False)
-    assert "native" not in out.plain
+    """The implied 'native' backend pill is not rendered."""
+    from lilbee.cli.tui.widgets.model_grid import _local_lines
+
+    lines = _local_lines(_row(ModelCompat.SUPPORTED), selected=False)
+    assert "native" not in "\n".join(line.plain for line in lines)
 
 
 def test_non_native_backend_pill_is_shown() -> None:
+    from lilbee.cli.tui.widgets.model_grid import _local_lines
+
     row = _row(ModelCompat.SUPPORTED)
     row.backend = "Ollama"
-    out = _render_local(row, selected=False)
-    assert "Ollama" in out.plain
+    lines = _local_lines(row, selected=False)
+    assert "Ollama" in "\n".join(line.plain for line in lines)
 
 
 class TestWorstCaseCardLayout:
@@ -198,7 +181,7 @@ class TestWorstCaseCardLayout:
     def test_no_line_exceeds_the_narrowest_grid_column(self) -> None:
         from lilbee.cli.tui.widgets.model_grid import _local_lines
 
-        narrowest_column = 30  # GridSelect(min_column_width=30) on every catalog grid
+        narrowest_column = 30  # the narrowest column of every catalog grid
         lines = _local_lines(self._worst_case_row(), selected=True)
         assert max(len(line.plain) for line in lines) <= narrowest_column
 
@@ -274,32 +257,3 @@ class TestSizeVariantStripFitsTheCard:
         body_width = 27
         lines = _local_lines(row, selected=True, body_width=body_width)
         assert max(line.cell_length for line in lines) <= body_width
-
-
-def test_watch_selected_before_compose_is_a_no_op() -> None:
-    """A highlight that lands before the card composes must not crash the watch."""
-    from lilbee.cli.tui.widgets.model_card import ModelCard
-
-    card = ModelCard(_row(ModelCompat.SUPPORTED))
-    card.watch_selected(True)  # un-mounted: no .card-body to update yet
-
-
-async def test_watch_selected_rerenders_a_mounted_card() -> None:
-    """Moving the highlight onto a mounted card repaints its body with the hint."""
-    from textual.widgets import Static
-
-    from lilbee.cli.tui.widgets.model_card import ModelCard
-    from tests._lilbee_app_test_host import LilbeeAppHost
-
-    class _Host(LilbeeAppHost):
-        def compose(self):
-            yield ModelCard(_row(ModelCompat.SUPPORTED))
-
-    app = _Host()
-    async with app.run_test(size=(60, 20)) as pilot:
-        card = app.query_one(ModelCard)
-        before = str(app.query_one(".card-body", Static).render())
-        card.selected = True
-        await pilot.pause()
-        after = str(app.query_one(".card-body", Static).render())
-        assert before != after  # the highlight-only hint appeared

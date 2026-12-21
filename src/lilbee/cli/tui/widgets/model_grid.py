@@ -49,9 +49,9 @@ _DEFAULT_COLUMNS = 4
 _CARD_MIN_WIDTH = 32
 _CARD_GUTTER = 1
 
-# Body width of the narrowest grid column (GridSelect min_column_width 30,
-# less the gutter and the two side borders). Used when a caller renders card
-# lines without a concrete column width.
+# Body width of the narrowest grid column (a column of 30, less the gutter and
+# the two side borders). Used when a caller renders card lines without a
+# concrete column width.
 _DEFAULT_BODY_WIDTH = 27
 
 _BORDER_TOP_LEFT = "╭"
@@ -295,10 +295,10 @@ class ModelGrid(Widget, can_focus=True):
             self.highlighted = 0
 
     def on_blur(self) -> None:
-        # Mirrors toad's GridSelect: when the user crosses into a sibling grid,
-        # this grid's cursor goes away entirely instead of lingering as a
-        # blurred ghost. Otherwise stacked catalog sections show two cursors
-        # simultaneously and the user can't tell which grid owns focus.
+        # When the user crosses into a sibling grid, this grid's cursor goes
+        # away entirely instead of lingering as a blurred ghost. Otherwise
+        # stacked catalog sections show two cursors and the user can't tell
+        # which grid owns focus.
         self.highlighted = None
 
     def action_cursor_up(self) -> None:
@@ -340,12 +340,12 @@ class ModelGrid(Widget, can_focus=True):
             self.post_message(self.Selected(self, self._rows[self.highlighted]))
 
     def highlight_first(self) -> None:
-        """Move highlight to the first card; mirrors the GridSelect surface."""
+        """Move highlight to the first card."""
         if self._rows:
             self.highlighted = 0
 
     def highlight_last(self) -> None:
-        """Move highlight to the last card; mirrors the GridSelect surface."""
+        """Move highlight to the last card."""
         if self._rows:
             self.highlighted = len(self._rows) - 1
 
