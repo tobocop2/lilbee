@@ -265,22 +265,29 @@ screen_contains = ["Bge Reranker v2 m3", "rerank"]
 
 [[scenario.steps]]
 kind = "tui"
-keys = ["6"]
+keys = ["6", "6"]
 wait_for = "lm studio"
 [scenario.steps.expect]
 screen_contains = ["scripted-writer", "installed"]
 
 # Issue #2362: a number-key tab switch drops focus, so g and d do nothing until a cursor key places the cursor.
+# Whether the grid already holds focus here depends on when its rows land, so Down may move the cursor
+# off the first card. g then jumps to the first card, and the hint shows on it in both cases.
 [[scenario.steps]]
 kind = "tui"
 keys = ["Down"]
-wait_for = "D / ⌫ to delete"
 [scenario.steps.expect]
-screen_contains = ["D / ⌫ to delete"]
+screen_contains = ["6 Library"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["g"]
+[scenario.steps.expect]
+screen_contains = ["6 Library"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "D / ⌫ to delete"
 [scenario.steps.expect]
 screen_contains = ["D / ⌫ to delete"]
 
