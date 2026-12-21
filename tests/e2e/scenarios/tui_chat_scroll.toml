@@ -1,0 +1,118 @@
+# The chat transcript scroll keys of the normal mode.
+
+[[scenario]]
+id = "tui-chat-scroll:transcript-keys"
+title = "A long transcript scrolls by line, half page, page, top and bottom in the normal mode"
+frame = 3
+covers = [
+  "tui-key:ChatScreen:G:vim_scroll_end", "tui-key:ChatScreen:g:vim_scroll_home",
+  "tui-key:ChatScreen:j:vim_scroll_down", "tui-key:ChatScreen:k:vim_scroll_up",
+  "tui-key:ChatScreen:ctrl+d:half_page_down", "tui-key:ChatScreen:ctrl+u:half_page_up",
+  "tui-key:ChatScreen:pagedown:scroll_down", "tui-key:ChatScreen:pageup:scroll_up",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [100, 16]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["F3"]
+wait_for = "Mode: Chat"
+[scenario.steps.expect]
+screen_contains = ["Mode: Chat"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:alpha", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["alpha"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:bravo", "Enter"]
+wait_for = "bravo"
+[scenario.steps.expect]
+screen_contains = ["bravo"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:charlie", "Enter"]
+wait_for = "charlie"
+[scenario.steps.expect]
+screen_contains = ["charlie"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:delta", "Enter"]
+wait_for = "delta"
+[scenario.steps.expect]
+screen_contains = ["delta"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:foxtrot", "Enter"]
+wait_for = "foxtrot"
+[scenario.steps.expect]
+screen_contains = ["foxtrot"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "g"]
+[scenario.steps.expect]
+screen_contains = ["alpha"]
+screen_not_contains = ["foxtrot"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["G"]
+[scenario.steps.expect]
+screen_contains = ["foxtrot"]
+screen_not_contains = ["alpha"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["PageUp"]
+[scenario.steps.expect]
+screen_contains = ["delta"]
+screen_not_contains = ["foxtrot"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["PageDown"]
+[scenario.steps.expect]
+screen_contains = ["foxtrot"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-u", "C-u", "C-u"]
+[scenario.steps.expect]
+screen_contains = ["scripted chat server: not a wiki page prompt"]
+screen_not_contains = ["foxtrot"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-d", "C-d", "C-d"]
+[scenario.steps.expect]
+screen_contains = ["foxtrot"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["g", "j", "j", "j", "j", "j", "j"]
+[scenario.steps.expect]
+screen_contains = ["scripted chat server: not a wiki page prompt"]
+screen_not_contains = ["alpha"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["k", "k", "k", "k", "k", "k"]
+[scenario.steps.expect]
+screen_contains = ["alpha"]

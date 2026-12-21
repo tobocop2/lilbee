@@ -184,51 +184,11 @@ surface = "tui-key:ChatInput:shift+enter:newline"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+enter."
 
 [[waiver]]
-surface = "tui-key:ChatModePill:enter:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatModePill:space:select"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:G:vim_scroll_end"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:ctrl+c:cancel_stream"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ChatScreen:ctrl+d:half_page_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:ctrl+u:half_page_up"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ChatScreen:f6:focus_model_bar"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:g:vim_scroll_home"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:j:vim_scroll_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:k:vim_scroll_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:pagedown:scroll_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ChatScreen:pageup:scroll_up"
 issue = "#2070"
 
 [[waiver]]

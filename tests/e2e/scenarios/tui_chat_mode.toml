@@ -1,0 +1,60 @@
+# The Search and Chat mode pills of the model bar choose how the next question is answered.
+
+[[scenario]]
+id = "tui-chat-mode:pills"
+title = "The mode pills switch the next turn between chat and search with enter and space"
+frame = 3
+covers = [
+  "tui-key:ChatModePill:enter:select", "tui-key:ChatModePill:space:select",
+]
+[scenario.setup]
+data = "fixture:harbor-wiki"
+chat = "cited"
+[scenario.setup.config]
+wiki = true
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [170, 30]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "End", "Enter"]
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:bell", "Enter"]
+wait_for = "scripted chat server: not a wiki page prompt"
+[scenario.steps.expect]
+screen_contains = ["scripted chat server: not a wiki page prompt"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "F6", "End", "Left", "Space"]
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape"]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:harbor", "Enter"]
+wait_for = "Your library is empty"
+[scenario.steps.expect]
+screen_contains = ["Your library is empty, so there's nothing to search yet."]
