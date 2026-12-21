@@ -51,7 +51,7 @@ screen_not_contains = ["lm_studio/scripted-writer"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -66,7 +66,7 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -81,7 +81,7 @@ screen_not_contains = ["lm_studio/scripted-writer"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -96,7 +96,7 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -111,7 +111,7 @@ screen_not_contains = ["lm_studio/scripted-writer"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -126,7 +126,7 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -141,7 +141,7 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF", "lm_studio/scripted-writer"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -155,7 +155,7 @@ screen_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -170,7 +170,7 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -184,7 +184,7 @@ screen_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -199,7 +199,7 @@ screen_not_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -213,7 +213,7 @@ screen_contains = ["Qwen/Qwen3-4B-GGUF"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape"]
-wait_for = "1 Discover"
+wait_for = "[ ] Views"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
