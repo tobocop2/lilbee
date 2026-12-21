@@ -600,19 +600,19 @@ class TestAsk:
     def test_a_server_that_answers_health_late_is_waited_for(
         self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        calls: list[int] = []
-        real_get = httpx.get
+        calls: list[str] = []
 
         def _get(url: str, **kw: Any) -> httpx.Response:
-            calls.append(1)
+            calls.append(url)
             if len(calls) == 1:
                 raise httpx.ConnectError("not yet")
-            return real_get(url, **kw)
+            return httpx.Response(httpx.codes.OK)
 
         monkeypatch.setattr(canary_serve.httpx, "get", _get)
         monkeypatch.setattr(canary_serve, "_READY_POLL_S", 0.01)
-        assert canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU)
-        assert len(calls) == 2
+        vectors = canary_serve.ask(FAKE, WorkerRole.EMBED, model, RoleTarget.CPU)
+        assert calls == [served["engine"].url + "/health"] * 2
+        assert len(vectors) == len(CANARY_TEXTS)
 
     def test_a_server_that_cannot_start_is_a_fault(
         self, served: dict[str, Any], model: Path, monkeypatch: pytest.MonkeyPatch
