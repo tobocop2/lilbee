@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, call, patch
@@ -957,6 +958,21 @@ def _save_failed_toasts(app: LilbeeApp) -> list[str]:
     return [n.message for n in app._notifications if n.message == text and n.severity == "error"]
 
 
+_TOAST_LANDING_DELAY_S = 0.25
+
+
+def _defer_toasts(app: LilbeeApp, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Land every toast a fixed offset after it is asked for, past the turn's end."""
+    real_notify = app.notify
+
+    def notify_later(message: str, **kwargs: Any) -> None:
+        loop = asyncio.get_running_loop()
+        late = functools.partial(real_notify, message, **kwargs)
+        loop.call_later(_TOAST_LANDING_DELAY_S, late)
+
+    monkeypatch.setattr(app, "notify", notify_later)
+
+
 async def test_the_toast_of_a_question_that_cannot_be_saved_is_posted_on_the_ui_thread(
     sessions, monkeypatch
 ):
@@ -968,7 +984,9 @@ async def test_the_toast_of_a_question_that_cannot_be_saved_is_posted_on_the_ui_
         with patch.object(sessions, "create", side_effect=OSError("disk full")):
             await _ask(pilot, screen, "q", side_effect=_answering("a"))
         assert threads == [loop_thread]
-        assert len(_save_failed_toasts(app)) == 1
+        assert await pump_until(pilot, lambda: len(_save_failed_toasts(app)) == 1), (
+            "the unsaved-question toast never landed"
+        )
 
 
 async def test_the_toast_of_an_answer_that_cannot_be_saved_is_posted_on_the_ui_thread(
@@ -986,10 +1004,13 @@ async def test_the_toast_of_an_answer_that_cannot_be_saved_is_posted_on_the_ui_t
     async with app.run_test(size=(120, 40)) as pilot:
         screen = await await_chat(app, pilot)
         threads = _spy_on_real_toasts(screen, monkeypatch)
+        _defer_toasts(app, monkeypatch)
         with patch.object(sessions, "add_message", side_effect=add):
             await _ask(pilot, screen, "q", side_effect=_answering("a"))
         assert threads == [loop_thread]
-        assert len(_save_failed_toasts(app)) == 1
+        assert await pump_until(pilot, lambda: len(_save_failed_toasts(app)) == 1), (
+            "the unsaved-answer toast never landed"
+        )
         assert [m.content for m in sessions.get(screen._session_id).messages] == ["q"]
 
 
@@ -1008,7 +1029,9 @@ async def test_the_toast_of_notes_that_cannot_be_saved_is_posted_on_the_ui_threa
         with patch.object(sessions, "set_summary", side_effect=OSError("disk full")):
             await _ask(pilot, screen, "q2", side_effect=_answering("a2"))
         assert threads == [loop_thread]
-        assert len(_save_failed_toasts(app)) == 1
+        assert await pump_until(pilot, lambda: len(_save_failed_toasts(app)) == 1), (
+            "the unsaved-notes toast never landed"
+        )
 
 
 async def test_notes_for_a_session_deleted_in_the_meantime_are_dropped_without_a_toast(
