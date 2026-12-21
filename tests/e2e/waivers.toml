@@ -268,38 +268,6 @@ surface = "tui-key:ScopePill:space:select"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:SessionListPanel:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:ctrl+d:delete"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionListPanel:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SessionsScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:SettingsScreen:ctrl+shift+r:reset_all"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as ctrl+shift+r."
 
