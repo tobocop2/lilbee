@@ -1116,9 +1116,11 @@ async def test_an_engine_that_is_not_installed_is_saved_only_after_the_confirm_a
             mock.patch.object(engine_service, "install", side_effect=install),
         ):
             await pilot.press("e")
-            assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+            assert await wait_until(pilot, lambda: _picker_is_open(app))
             await pilot.press("down", "down", "enter")
-            assert await wait_until(pilot, lambda: isinstance(app.screen, ConfirmDialog))
+            assert await wait_until(
+                pilot, lambda: isinstance(app.screen, ConfirmDialog) and subtree_mounted(app.screen)
+            )
             assert installed == []
             assert _stored() == {}
             await pilot.press("y")
@@ -1397,9 +1399,11 @@ async def test_a_fleet_row_engine_not_installed_is_saved_after_the_confirm_and_i
             mock.patch.object(engine_service, "install", side_effect=install),
         ):
             await pilot.press("e")
-            assert await wait_until(pilot, lambda: isinstance(app.screen, EnginePickerModal))
+            assert await wait_until(pilot, lambda: _picker_is_open(app))
             await pilot.press("down", "down", "enter")
-            assert await wait_until(pilot, lambda: isinstance(app.screen, ConfirmDialog))
+            assert await wait_until(
+                pilot, lambda: isinstance(app.screen, ConfirmDialog) and subtree_mounted(app.screen)
+            )
             assert installed == []
             assert _stored() == {}
             await pilot.press("y")

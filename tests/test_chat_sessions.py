@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -934,6 +934,78 @@ async def test_notes_that_cannot_be_saved_are_reported_and_the_answer_is_still_s
         saved = sessions.get(screen._session_id)
         assert [m.content for m in saved.messages] == ["q2", "a2"]
         assert saved.summary == ""
+
+
+def _spy_on_real_toasts(screen: ChatScreen, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Let the real notify run and record the id of each thread that calls it."""
+    threads: list[int] = []
+    real_notify = screen.notify
+
+    def spy(*args: Any, **kwargs: Any) -> None:
+        threads.append(threading.get_ident())
+        real_notify(*args, **kwargs)
+
+    monkeypatch.setattr(screen, "notify", spy)
+    return threads
+
+
+def _save_failed_toasts(app: LilbeeApp) -> list[str]:
+    text = msg.SESSIONS_SAVE_FAILED.format(error="disk full")
+    return [n.message for n in app._notifications if n.message == text and n.severity == "error"]
+
+
+async def test_the_toast_of_a_question_that_cannot_be_saved_is_posted_on_the_ui_thread(
+    sessions, monkeypatch
+):
+    loop_thread = threading.get_ident()
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        threads = _spy_on_real_toasts(screen, monkeypatch)
+        with patch.object(sessions, "create", side_effect=OSError("disk full")):
+            await _ask(pilot, screen, "q", side_effect=_answering("a"))
+        assert threads == [loop_thread]
+        assert len(_save_failed_toasts(app)) == 1
+
+
+async def test_the_toast_of_an_answer_that_cannot_be_saved_is_posted_on_the_ui_thread(
+    sessions, monkeypatch
+):
+    loop_thread = threading.get_ident()
+    real_add = sessions.add_message
+
+    def add(session_id, message, **kwargs):
+        if message.role is MessageRole.ASSISTANT:
+            raise OSError("disk full")
+        return real_add(session_id, message, **kwargs)
+
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        threads = _spy_on_real_toasts(screen, monkeypatch)
+        with patch.object(sessions, "add_message", side_effect=add):
+            await _ask(pilot, screen, "q", side_effect=_answering("a"))
+        assert threads == [loop_thread]
+        assert len(_save_failed_toasts(app)) == 1
+        assert [m.content for m in sessions.get(screen._session_id).messages] == ["q"]
+
+
+async def test_the_toast_of_notes_that_cannot_be_saved_is_posted_on_the_ui_thread(
+    sessions, monkeypatch
+):
+    loop_thread = threading.get_ident()
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await await_chat(app, pilot)
+        monkeypatch.setattr(cfg, "sessions_enabled", False)
+        await _ask(pilot, screen, "q1", side_effect=_answering("a1"))
+        screen._summary = "NOTES"
+        monkeypatch.setattr(cfg, "sessions_enabled", True)
+        threads = _spy_on_real_toasts(screen, monkeypatch)
+        with patch.object(sessions, "set_summary", side_effect=OSError("disk full")):
+            await _ask(pilot, screen, "q2", side_effect=_answering("a2"))
+        assert threads == [loop_thread]
+        assert len(_save_failed_toasts(app)) == 1
 
 
 async def test_notes_for_a_session_deleted_in_the_meantime_are_dropped_without_a_toast(
