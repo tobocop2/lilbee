@@ -367,3 +367,116 @@ def test_the_stage_stops_when_the_runtime_names_no_inline_copy(
     assert problems == [
         "devtool: the runtime licence or the licences of its inline copies are missing"
     ]
+
+
+@pytest.fixture
+def driver_site(site: Path) -> Path:
+    """The *site* plus a package that ships a driver folder with its notices and other files."""
+    driver = site / "browserkit" / "driver"
+    (driver / "package" / "lib").mkdir(parents=True)
+    (driver / "LICENSE").write_text("terms of the node runtime", encoding="utf-8")
+    (driver / "README.md").write_text("not a notice", encoding="utf-8")
+    (driver / "node").write_text("binary", encoding="utf-8")
+    (driver / "package" / "LICENSE").write_text("apache terms", encoding="utf-8")
+    (driver / "package" / "NOTICE").write_text("copyright", encoding="utf-8")
+    (driver / "package" / "ThirdPartyNotices.txt").write_text("npm packages", encoding="utf-8")
+    (driver / "package" / "package.json").write_text("{}", encoding="utf-8")
+    (driver / "package" / "lib" / "bundle.js.LICENSE").write_text("bundled", encoding="utf-8")
+    (driver / "package" / "lib" / "bundle.js").write_text("code", encoding="utf-8")
+    return site
+
+
+def _driver_staged(target: Path) -> dict[str, str]:
+    base = target / "runtime" / "browserkit-driver"
+    return {
+        p.relative_to(base).as_posix(): p.read_text(encoding="utf-8")
+        for p in sorted(base.rglob("*"))
+        if p.is_file()
+    }
+
+
+def test_the_stage_copies_the_notice_files_of_the_driver_and_nothing_else(
+    tmp_path: Path, driver_site: Path, psf: Path
+) -> None:
+    target = tmp_path / "stage"
+    stage.main(["--driver", "browserkit", str(driver_site), str(target), "devtool"])
+    assert _driver_staged(target) == {
+        "LICENSE": "terms of the node runtime",
+        "package/LICENSE": "apache terms",
+        "package/NOTICE": "copyright",
+        "package/ThirdPartyNotices.txt": "npm packages",
+        "package/lib/bundle.js.LICENSE": "bundled",
+    }
+
+
+def test_the_stage_takes_the_runtime_and_the_driver_options_in_either_order(
+    tmp_path: Path, driver_site: Path, runtime_site: Path, psf: Path
+) -> None:
+    target = tmp_path / "stage"
+    args = [str(driver_site), str(target), "devtool"]
+    stage.main(["--driver", "browserkit", "--runtime", "devtool", *args])
+    assert (target / "runtime" / "browserkit-driver" / "LICENSE").is_file()
+    assert (target / "runtime" / "devtool-runtime" / "NOTICE.txt").is_file()
+
+
+def test_the_stage_stages_no_driver_notice_without_the_option(
+    tmp_path: Path, driver_site: Path, psf: Path
+) -> None:
+    target = tmp_path / "stage"
+    stage.main([str(driver_site), str(target), "devtool"])
+    assert not (target / "runtime").exists()
+
+
+def test_the_stage_stops_when_the_driver_folder_holds_no_notice_file(
+    tmp_path: Path, driver_site: Path, psf: Path
+) -> None:
+    bare = driver_site / "bare" / "driver"
+    bare.mkdir(parents=True)
+    (bare / "node").write_text("binary", encoding="utf-8")
+    (bare / "README.md").write_text("not a notice", encoding="utf-8")
+    problems = stage.stage(driver_site, tmp_path / "stage", ["devtool"], driver="bare")
+    assert problems == [f"bare: the driver folder {bare} holds no notice file"]
+
+
+def test_the_stage_stops_when_the_package_has_no_driver_folder(
+    tmp_path: Path, site: Path, psf: Path
+) -> None:
+    problems = stage.stage(site, tmp_path / "stage", ["devtool"], driver="alpha")
+    assert problems == [
+        f"alpha: the driver folder {site / 'alpha' / 'driver'} holds no notice file"
+    ]
+
+
+def test_a_tree_that_holds_a_driver_without_its_notices_is_refused(
+    tmp_path: Path, site: Path
+) -> None:
+    tree = _tree(tmp_path, notices=_FULL, index=_INDEX)
+    _bundle(tree)
+    (tree / "browserkit" / "driver").mkdir(parents=True)
+    found = check.problems(tree, site)
+    assert found == [
+        "browserkit: the driver has no notice file under lilbee/third_party/browserkit-driver"
+    ]
+    done = _run(_CHECK, tree.parent, site)
+    assert done.returncode == 1
+    assert "browserkit-driver" in done.stderr
+
+
+def test_a_tree_that_holds_a_driver_with_its_notices_passes(tmp_path: Path, site: Path) -> None:
+    tree = _tree(tmp_path, notices=_FULL, index=_INDEX)
+    _bundle(tree)
+    (tree / "browserkit" / "driver").mkdir(parents=True)
+    notices = tree / "lilbee" / "third_party" / "browserkit-driver" / "package"
+    notices.mkdir(parents=True)
+    (notices / "NOTICE").write_text("copyright", encoding="utf-8")
+    assert check.problems(tree, site) == []
+
+
+def test_a_tree_whose_driver_notice_files_are_empty_is_refused(tmp_path: Path, site: Path) -> None:
+    tree = _tree(tmp_path, notices=_FULL, index=_INDEX)
+    _bundle(tree)
+    (tree / "browserkit" / "driver").mkdir(parents=True)
+    notices = tree / "lilbee" / "third_party" / "browserkit-driver"
+    notices.mkdir()
+    (notices / "LICENSE").write_text("", encoding="utf-8")
+    assert len(check.problems(tree, site)) == 1

@@ -140,6 +140,10 @@ def rocm_tree(tmp_path: pathlib.Path) -> pathlib.Path:
     # ROCm ships three names for comgr; only the SONAME form may be bundled.
     (lib / "libamd_comgr.so").write_text("elf: libamd_comgr.so.3", encoding="utf-8")
     (lib / "libamd_comgr.so.3.0.0").write_text("elf: libamd_comgr.so.3", encoding="utf-8")
+    for package in _NOTICE_PACKAGES:
+        docs = tmp_path / "rocm/share/doc" / package
+        docs.mkdir(parents=True)
+        (docs / "LICENSE.txt").write_text(_licence_text(package), encoding="utf-8")
     return tmp_path / "rocm"
 
 
@@ -188,7 +192,9 @@ _REAL_TOOLS = (
     # resolves through this PATH like everything else.
     "bash",
     "env",
+    "awk",
     "basename",
+    "cat",
     "cmp",
     "cp",
     "cut",
@@ -197,12 +203,70 @@ _REAL_TOOLS = (
     "find",
     "grep",
     "head",
+    "ls",
     "mkdir",
     "mktemp",
+    "mv",
+    "readlink",
     "rm",
     "sed",
+    "sort",
     "tr",
 )
+
+# The ROCm package that owns each library of the fake install, as rpm -qf answers.
+_OWNERS = {
+    "libamdhip64.so.7": "hip-runtime-amd",
+    "librocblas.so.5": "rocblas",
+    "libhipblas.so.3": "hipblas",
+    "libomp.so": "rocm-llvm",
+    "libamd_comgr.so.3": "comgr",
+}
+_DEB_SUFFIX = "7.2.0"
+_NOTICE_PACKAGES = ("comgr", "hip-runtime-amd", "hipblas", "rocblas", "rocm-llvm")
+
+
+def _licence_text(package: str) -> str:
+    return f"licence text of the {package} package"
+
+
+def _write_stub_rpm(bin_dir: pathlib.Path, rocm_tree: pathlib.Path) -> None:
+    """An rpm that names the owner of a library, a licence and the licence files of a package."""
+    cases = "\n".join(f"    {lib}) printf '%s' {pkg} ;;" for lib, pkg in _OWNERS.items())
+    stub = bin_dir / "rpm"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        "  -qf)\n"
+        '    case "$(basename "${!#}")" in\n'
+        f"{cases}\n"
+        "    esac ;;\n"
+        '  -q) echo "${!#}: MIT" ;;\n'
+        f'  -ql) ls "{rocm_tree}/share/doc/${{!#}}/"* 2>/dev/null ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+
+
+def _write_stub_dpkg(bin_dir: pathlib.Path, rocm_tree: pathlib.Path) -> None:
+    """A dpkg that names the owner of a library and lists the files of a versioned package."""
+    cases = "\n".join(
+        f"    {lib}) echo '{pkg}{_DEB_SUFFIX}: '\"${{!#}}\" ;;" for lib, pkg in _OWNERS.items()
+    )
+    stub = bin_dir / "dpkg"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        "  -S)\n"
+        '    case "$(basename "${!#}")" in\n'
+        f"{cases}\n"
+        "    esac ;;\n"
+        f'  -L) name="${{!#}}"; ls "{rocm_tree}/share/doc/${{name%{_DEB_SUFFIX}}}/"* ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
 
 def _link_real_tools(stub_dir: pathlib.Path) -> None:
@@ -257,10 +321,12 @@ def _run(
     build_fails: int = 0,
     build_calls_solver: bool = False,
     rm_fails: bool = False,
+    dpkg: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     stub_dir = tmp_path / "stub"
     _write_stub_readelf(stub_dir, _NEEDED if needed is None else needed)
     _write_stub_nm(stub_dir)
+    (_write_stub_dpkg if dpkg else _write_stub_rpm)(stub_dir, rocm_tree)
     if with_patchelf:
         _write_stub_patchelf(stub_dir, tmp_path / "patchelf.log")
     _link_real_tools(stub_dir)
@@ -281,7 +347,7 @@ def _run(
     bash = shutil.which("bash")
     assert bash, "bash not on PATH"
     return subprocess.run(
-        [bash, str(_sandbox(tmp_path)), str(bin_dir)],
+        [bash, str(_sandbox(tmp_path)), str(bin_dir), str(tmp_path / "notices")],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -705,3 +771,59 @@ def test_the_hipblas_configure_cannot_download_rocm_cmake():
         begins=("cmake", "-S"),
     )
     assert "-DFETCHCONTENT_FULLY_DISCONNECTED=ON" in words
+
+
+def test_writes_one_licence_for_each_package_that_owns_a_shipped_library(
+    bin_dir, rocm_tree, tmp_path
+):
+    """The notice of each shipped package is its own licence file, read from the install."""
+    result = _run(bin_dir, rocm_tree, tmp_path)
+    assert result.returncode == 0, result.stderr
+    written = sorted(path.name for path in (tmp_path / "notices").iterdir())
+    assert written == [f"LICENSE-ROCm-{package}" for package in _NOTICE_PACKAGES]
+    for package in _NOTICE_PACKAGES:
+        text = (tmp_path / "notices" / f"LICENSE-ROCm-{package}").read_text(encoding="utf-8")
+        assert _licence_text(package) in text
+
+
+def test_each_licence_opens_with_the_libraries_of_its_package(bin_dir, rocm_tree, tmp_path):
+    """A reader of the notice sees which shipped files the licence covers."""
+    result = _run(bin_dir, rocm_tree, tmp_path)
+    assert result.returncode == 0, result.stderr
+    rocblas = (tmp_path / "notices/LICENSE-ROCm-rocblas").read_text(encoding="utf-8")
+    assert rocblas.startswith("Shipped libraries of the rocblas package:\n  librocblas.so.5\n")
+    llvm = (tmp_path / "notices/LICENSE-ROCm-rocm-llvm").read_text(encoding="utf-8")
+    assert "  libomp.so\n" in llvm
+
+
+def test_a_dpkg_image_names_each_licence_without_the_version_suffix(bin_dir, rocm_tree, tmp_path):
+    """The Ubuntu runner versions its package names; the notice file does not carry the version."""
+    result = _run(bin_dir, rocm_tree, tmp_path, dpkg=True)
+    assert result.returncode == 0, result.stderr
+    written = sorted(path.name for path in (tmp_path / "notices").iterdir())
+    assert written == [f"LICENSE-ROCm-{package}" for package in _NOTICE_PACKAGES]
+    llvm = (tmp_path / "notices/LICENSE-ROCm-rocm-llvm").read_text(encoding="utf-8")
+    assert _licence_text("rocm-llvm") in llvm
+
+
+def test_a_package_without_a_licence_file_stops_the_bundle(bin_dir, rocm_tree, tmp_path):
+    """A shipped library with no licence text is not a bundle that can be published."""
+    (rocm_tree / "share/doc/rocblas/LICENSE.txt").unlink()
+    result = _run(bin_dir, rocm_tree, tmp_path)
+    assert result.returncode == 1
+    assert "rocblas ships no licence file" in result.stderr
+
+
+def test_rocm_llvm_notice_is_written_when_no_shipped_library_belongs_to_it(
+    bin_dir, rocm_tree, tmp_path
+):
+    """With no shipped library owned by rocm-llvm, its notice comes from the explicit entry."""
+    (rocm_tree / "lib/llvm/lib/libomp.so").unlink()
+    result = _run(bin_dir, rocm_tree, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert not (bin_dir / "libomp.so").exists()
+    written = sorted(path.name for path in (tmp_path / "notices").iterdir())
+    assert written == [f"LICENSE-ROCm-{package}" for package in _NOTICE_PACKAGES]
+    llvm = (tmp_path / "notices/LICENSE-ROCm-rocm-llvm").read_text(encoding="utf-8")
+    assert _licence_text("rocm-llvm") in llvm
+    assert "  libomp.so" not in llvm

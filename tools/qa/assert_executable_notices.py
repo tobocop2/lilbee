@@ -9,6 +9,9 @@ running interpreter, which is the build environment. A distribution of <site-pac
 when one of its import names is a top-level entry of the tree, or when the tree holds its dist-info.
 The tree must hold ``lilbee/third_party/NOTICES.txt``, which is not empty and names each bundled
 distribution as ``<name>-<version>``, and a folder of that name with one non-empty file or more.
+A tree that holds ``<package>/driver``
+(a bundled browser driver) must also hold ``lilbee/third_party/<package>-driver`` with one
+non-empty file or more.
 """
 
 from __future__ import annotations
@@ -63,6 +66,13 @@ def problems(tree: Path, site: Path) -> list[str]:
             found.append(f"{name}: no non-empty notice file under {(NOTICE_DIR / name).as_posix()}")
         if name not in named:
             found.append(f"{name}: not named in {(NOTICE_DIR / INDEX).as_posix()}")
+    for driver in sorted(tree.glob("*/driver")):
+        folder = base / f"{driver.parent.name}-driver"
+        if not any(p.is_file() and p.stat().st_size for p in folder.rglob("*")):
+            found.append(
+                f"{driver.parent.name}: the driver has no notice file under "
+                f"{(NOTICE_DIR / folder.name).as_posix()}"
+            )
     return found
 
 
