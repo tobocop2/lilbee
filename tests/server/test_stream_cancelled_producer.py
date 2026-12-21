@@ -2,6 +2,7 @@
 
 ``terminal_frame`` returns None for a cancelled producer, and every streaming
 handler then closes the stream silently instead of inventing a terminal event.
+A cancel of the task reading the stream cancels the producer and reaches the reader.
 """
 
 from __future__ import annotations
@@ -75,3 +76,25 @@ async def test_drain_skips_a_second_sentinel_left_in_the_queue() -> None:
     sse.queue.put_nowait(second)
     frames = [frame async for frame in sse.drain(task, "Test stream")]
     assert frames == [first, second]
+
+
+async def test_a_cancel_of_the_reader_reaches_it_and_stops_the_producer() -> None:
+    started = asyncio.Event()
+    producer_cancelled = asyncio.Event()
+
+    async def _runs_until_cancelled(*_args: object) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            producer_cancelled.set()
+            raise
+
+    request = analyze_handlers.AnalyzeRequest(directory=None, apply=False)
+    with patch.object(analyze_handlers, "_run", _runs_until_cancelled):
+        reader = asyncio.create_task(_collect(analyze_handlers.analyze_stream(request)))
+        await started.wait()
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+    await producer_cancelled.wait()
