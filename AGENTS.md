@@ -694,7 +694,8 @@ slug generator lives at `core/text.py:make_slug`.
 **Page lifecycle**. `lilbee wiki build` runs the Phase D migration once
 (archives pre-Phase-D noun-chunk concept pages and unwraps stale
 `[[concept-slug]]` links), extracts NER entities from the chunk store
-via `cfg.wiki_entity_mode` (default `ner_entities`: spaCy NER only),
+via `cfg.wiki_entity_mode` (default `ner_entities`: spaCy NER only;
+`llm_tagged` takes the subjects the concept call declared, in any language),
 and then per source issues one batched LLM call that both identifies
 3–5 concepts worth a wiki page AND writes a section for each identified
 concept plus each extracted entity. Sections are split, citation-verified

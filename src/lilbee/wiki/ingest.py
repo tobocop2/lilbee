@@ -35,7 +35,7 @@ async def incremental_update(changed_sources: set[str], config: Config | None = 
     from lilbee.wiki.stats import BuildStats
 
     svc = get_services()
-    extractor = get_entity_extractor(config.wiki_entity_mode, svc.provider, config)
+    extractor = get_entity_extractor(config.wiki_entity_mode, svc.provider, config, svc.store)
 
     chunks: list[SearchChunk] = []
     for record in svc.store.get_sources():

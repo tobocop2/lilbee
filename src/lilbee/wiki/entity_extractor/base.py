@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from lilbee.data.store import SearchChunk
@@ -39,6 +39,37 @@ class ExtractedEntity:
     label: str
     type_hint: str
     chunk_refs: tuple[ChunkRef, ...]
+
+
+def mention_rows_by_source(
+    entities: list[ExtractedEntity], cap: int
+) -> dict[str, list[dict[str, Any]]]:
+    """Split extracted entities into per-(subject, source) store rows.
+
+    One extraction pass yields entities whose refs span every source; the store
+    keeps them per source so a later sync can replace one source's evidence
+    without re-reading the rest. ``mention_count`` is the true per-source count;
+    the indices are capped, since the aggregate re-caps across sources anyway.
+    """
+    by_source: dict[str, list[dict[str, Any]]] = {}
+    for entity in entities:
+        per_source: dict[str, list[int]] = {}
+        for ref in entity.chunk_refs:
+            per_source.setdefault(ref.source, []).append(ref.chunk_index)
+        for source, indices in per_source.items():
+            unique = sorted(set(indices))
+            by_source.setdefault(source, []).append(
+                {
+                    "slug": entity.slug,
+                    "label": entity.label,
+                    "kind": entity.kind.value,
+                    "type_hint": entity.type_hint,
+                    "source": source,
+                    "mention_count": len(unique),
+                    "chunk_indices": unique[:cap],
+                }
+            )
+    return by_source
 
 
 @runtime_checkable

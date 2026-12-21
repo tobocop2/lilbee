@@ -144,7 +144,11 @@ class TestMarkdown:
         store.set_title(session_id, title, TitleSource.CUSTOM)
         header = client.get(f"/api/sessions/{session_id}/markdown").headers["content-disposition"]
         assert header.isascii()
-        assert _disposition_names(header) == (default_export_name(store.get(session_id).meta),) * 2
+        fallback, decoded = _disposition_names(header)
+        name = default_export_name(store.get(session_id).meta)
+        assert decoded == name
+        assert fallback.isascii() and fallback.isprintable()
+        assert len(fallback) == len(name)
 
     def test_a_name_outside_ascii_keeps_an_ascii_fallback(self, client, store, monkeypatch):
         name = 'Bremsbeläge "制动"\\\x85\ufeff\x1c\x7f.md'

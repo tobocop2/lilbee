@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Callable
 
-_SLUG_CLEAN_RE = re.compile(r"[^a-z0-9-]")
+from lilbee.core.token_pattern import (
+    CombiningSequence,
+    combining_sequences,
+    has_logographic_script,
+    is_slug_base,
+    visible_combining_marks,
+)
+
 _WHITESPACE_RE = re.compile(r"\s+")
 # ECMA-48 escape sequences: CSI, string commands (OSC and the like) up to their terminator,
 # and two-character escapes. A C1 byte stands for its ESC form.
@@ -59,17 +68,27 @@ _STRUCTURAL_CHARS = frozenset("|#>")
 _DISPLAY_STRUCTURAL_RE = re.compile(f"[{re.escape(''.join(_STRUCTURAL_CHARS))}]+")
 
 LABEL_SANITY_MIN_LEN = 3
+# A word in these scripts is one or two characters.
+LABEL_SANITY_MIN_LEN_LOGOGRAPHIC = 2
 LABEL_SANITY_MIN_ALNUM_RATIO = 0.5
+# A file name is at most 255 bytes on common file systems; the cap leaves room for ".md".
+SLUG_MAX_BYTES = 200
+_SLUG_HYPHEN = "-"
+_SLUG_ENCODING = "utf-8"
 
 
 def make_slug(label: str) -> str:
     """Turn a concept label into a filesystem-safe slug.
 
-    Lowercases, maps whitespace to single hyphens and slashes to double
-    hyphens (path encoding), strips anything outside ``[a-z0-9-]``, and
-    trims leading and trailing hyphens. Returns ``""`` when no sluggable
-    characters remain; callers must treat an empty slug as "skip this
-    entity" so the generator never writes a file called ``.md``.
+    Normalizes to NFC, lowercases, maps whitespace to single hyphens and
+    slashes to double hyphens (path encoding), and keeps each combining
+    character sequence whose base is a visible letter or digit of any script,
+    with its non-enclosing visible marks, plus hyphens. The kept text is NFC
+    again, trimmed of leading and trailing hyphens, and cut between sequences
+    to ``SLUG_MAX_BYTES`` of UTF-8. Diacritics and vowel signs stay, so
+    ``Müller`` and ``Mller`` are two slugs. Returns ``""`` when nothing remains;
+    callers treat an empty slug as "skip this entity" so the generator never
+    writes a file called ``.md``.
 
     Internal hyphen runs from the ``/`` path encoding are preserved;
     only leading and trailing hyphens (e.g. ``--body`` from a stripped
@@ -77,10 +96,49 @@ def make_slug(label: str) -> str:
     """
     # ``--`` is the reserved encoding for ``/``, so collapse whitespace first:
     # a double space would produce it and collide two entities onto one page.
-    slug = collapse_whitespace(label.lower())
-    slug = slug.replace("/", "--").replace(" ", "-")
-    slug = _SLUG_CLEAN_RE.sub("", slug)
-    return slug.strip("-")
+    slug = collapse_whitespace(unicodedata.normalize("NFC", label).lower())
+    slug = slug.replace("/", "--").replace(" ", _SLUG_HYPHEN)
+    kept = "".join(_kept_text(sequence) for sequence in combining_sequences(slug))
+    kept = unicodedata.normalize("NFC", kept)
+    return _cut_between_sequences(kept, SLUG_MAX_BYTES, _utf8_size)
+
+
+def cut_slug(slug: str, max_chars: int) -> str:
+    """*slug* cut between combining sequences to at most *max_chars*, without end hyphens."""
+    return _cut_between_sequences(slug, max_chars, len)
+
+
+def _kept_text(sequence: CombiningSequence) -> str:
+    """What a slug keeps of *sequence*: a hyphen, a visible base with its marks, or nothing."""
+    if sequence.base == _SLUG_HYPHEN:
+        return _SLUG_HYPHEN
+    if not is_slug_base(sequence.base):
+        return ""
+    return sequence.base + visible_combining_marks(sequence.marks)
+
+
+def _utf8_size(text: str) -> int:
+    """The length of *text* in UTF-8 bytes."""
+    return len(text.encode(_SLUG_ENCODING))
+
+
+def _cut_between_sequences(text: str, limit: int, size: Callable[[str], int]) -> str:
+    """*text*'s leading sequences whose total *size* fits *limit*, without end hyphens."""
+    kept: list[str] = []
+    used = 0
+    for sequence in combining_sequences(text):
+        used += size(sequence.text)
+        if used > limit:
+            break
+        kept.append(sequence.text)
+    return "".join(kept).strip(_SLUG_HYPHEN)
+
+
+def _min_label_length(text: str) -> int:
+    """The shortest label *text* may be, by the scripts it is written in."""
+    if has_logographic_script(text):
+        return LABEL_SANITY_MIN_LEN_LOGOGRAPHIC
+    return LABEL_SANITY_MIN_LEN
 
 
 def is_valid_label(label: str) -> bool:
@@ -88,14 +146,16 @@ def is_valid_label(label: str) -> bool:
 
     Catches the noise patterns observed in QA (bb-8b7s):
 
-    - empty or sub-three-char fragments,
+    - empty or sub-three-char fragments (two chars in Han, kana and Hangul),
     - markdown table delimiters (``| | designer``),
     - page-number-prefixed tokens (``158 vehicle``),
     - paren-prefixed numerics (``(7.0 l)``: would otherwise slug to
       ``70-l`` after punctuation cleanup),
     - hyphen-prefixed fragments (``-answers``: trailing text from
       markdown bracket-link extraction),
-    - labels carrying a line break.
+    - labels carrying a line break,
+    - labels whose slug is empty (only default-ignorable letters or no letter
+      or digit that renders).
 
     The line-break rule is defensive only: no current caller can trip it.
     Both extractors run :func:`collapse_whitespace` first, which folds every
@@ -114,7 +174,7 @@ def is_valid_label(label: str) -> bool:
     catch those downstream.
     """
     stripped = label.strip()
-    if len(stripped) < LABEL_SANITY_MIN_LEN:
+    if len(stripped) < _min_label_length(stripped):
         return False
     if not stripped[0].isalpha():
         return False
@@ -128,7 +188,9 @@ def is_valid_label(label: str) -> bool:
     if any(ch in _STRUCTURAL_CHARS for ch in stripped):
         return False
     alnum = sum(1 for ch in stripped if ch.isalnum())
-    return alnum / len(stripped) >= LABEL_SANITY_MIN_ALNUM_RATIO
+    if alnum / len(stripped) < LABEL_SANITY_MIN_ALNUM_RATIO:
+        return False
+    return make_slug(stripped) != ""
 
 
 def clean_label_for_display(label: str) -> str:
