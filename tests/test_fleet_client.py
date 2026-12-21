@@ -5729,12 +5729,44 @@ def test_count_text_tokens_without_tokenize_route_is_none() -> None:
     assert _no_route_client(handler).count_text_tokens("x" * 10) is None
 
 
-def test_count_tokens_without_tokenize_route_estimates_by_characters() -> None:
+def test_count_tokens_without_a_count_route_raises_not_implemented() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError(f"no request expected, got {request.url.path}")
 
-    client = _no_route_client(handler)
-    assert client.count_tokens("x" * 10) == 4
+    with pytest.raises(NotImplementedError, match="no token count route"):
+        _no_route_client(handler).count_tokens("x" * 10)
+
+
+@pytest.mark.parametrize(("text", "tokens"), [("x" * 10, 4), ("猫" * 10, 10), ("д" * 9, 6)])
+def test_chunk_sizing_on_an_engine_with_no_count_route_uses_the_sizing_estimate(
+    text: str, tokens: int
+) -> None:
+    from lilbee.data.extract.backends.tokenizer import LilbeeTokenizerBackend
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"no request expected, got {request.url.path}")
+
+    backend = LilbeeTokenizerBackend(count_fn=_no_route_client(handler).count_tokens)
+    assert backend.count_tokens(text) == tokens
+
+
+def test_the_embed_window_on_an_engine_with_no_count_route_holds_the_bytes_bound() -> None:
+    from unittest.mock import MagicMock
+
+    from lilbee.app.services import set_services
+    from lilbee.data.extract.chunk import bound_embed_tokens, count_embed_tokens
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"no request expected, got {request.url.path}")
+
+    services = MagicMock()
+    services.provider.count_tokens = _no_route_client(handler).count_tokens
+    set_services(services)
+    try:
+        assert bound_embed_tokens("猫" * 10) == 30
+        assert count_embed_tokens("猫" * 10) == 10
+    finally:
+        set_services(None)
 
 
 def _tei_client(handler) -> LlamaServerClient:
@@ -7091,3 +7123,30 @@ def test_chat_stream_items_passes_reasoning_before_a_recovered_bare_json_call() 
     assert json.loads(call.arguments_delta or "") == {"city": "SF"}
     assert not any(isinstance(i, str) for i in items)
     assert isinstance(items[-1], StreamFinish)
+
+
+def _stub_without_a_tokenize_route():
+    from types import SimpleNamespace
+
+    profile = SimpleNamespace(tokenize_path=None, input_limit_path=None)
+    return SimpleNamespace(_profile=profile)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["東京の人口は約千四百万人で、日本の首都です。" * 80, "北京的人口约为两千万人。" * 120],
+)
+def test_a_cjk_input_is_cut_to_the_cap_when_the_engine_has_no_tokenize_route(text: str) -> None:
+    cap = 512
+    sent, count = LlamaServerClient._fit_input(
+        _stub_without_a_tokenize_route(), text, cap, estimate=True
+    )
+    assert count == cap
+    assert len(sent) == cap // 3
+
+
+def test_a_latin_input_is_cut_to_three_characters_per_token_without_a_tokenize_route() -> None:
+    sent, count = LlamaServerClient._fit_input(
+        _stub_without_a_tokenize_route(), "word " * 1000, 100, estimate=True
+    )
+    assert (len(sent), count) == (300, 100)

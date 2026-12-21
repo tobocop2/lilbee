@@ -56,6 +56,8 @@ def grounded_services():
     provider = MagicMock()
     provider.max_concurrent_chats.return_value = 1
     provider.supports_tools.return_value = False
+    # An engine with no chat count: the history share keeps its estimate.
+    provider.count_chat_text_tokens.return_value = None
     # The intent call before retrieval reads a topical question.
     provider.chat.return_value = ChatResult(
         text='{"kind": "topical"}', tool_calls=(), finish_reason=FinishReason.STOP

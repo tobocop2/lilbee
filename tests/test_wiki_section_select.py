@@ -5,9 +5,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, TextWeight
 from lilbee.data.store import SearchChunk, cosine_sim
 from lilbee.wiki.entity_extractor import ChunkRef, EntityKind, ExtractedEntity
-from lilbee.wiki.page import chunk_prompt_chars
+from lilbee.wiki.page import chunk_prompt_weight
 from lilbee.wiki.section_select import (
     NEAREST_EXTRA_CHUNKS,
     chunk_similarities,
@@ -51,15 +52,16 @@ def _entity(label: str, refs: list[int], source: str = SOURCE) -> ExtractedEntit
 
 
 def _budget(chunk_count: int) -> int:
-    """Characters that hold exactly *chunk_count* of the test chunks."""
-    return chunk_count * chunk_prompt_chars(_chunks(1)[0], 0)
+    """Tokens that hold exactly *chunk_count* of the test chunks."""
+    weight = chunk_prompt_weight(_chunks(1)[0], 0)
+    return sum([weight] * chunk_count, TextWeight()).tokens(PROSE_CHARS_PER_TOKEN)
 
 
 def _select(
-    entity: ExtractedEntity, query: list[float], chunks: dict[int, SearchChunk], budget_chars: int
+    entity: ExtractedEntity, query: list[float], chunks: dict[int, SearchChunk], budget_tokens: int
 ) -> set[int]:
     similarity = chunk_similarities(list(chunks.values()), [query])[0]
-    return select_section_chunks(entity, similarity, SOURCE, chunks, budget_chars)
+    return select_section_chunks(entity, similarity, SOURCE, chunks, budget_tokens)
 
 
 class TestChunkSimilarities:

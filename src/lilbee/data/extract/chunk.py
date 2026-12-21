@@ -6,8 +6,11 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from lilbee.core.config import active_config
+from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, estimate_tokens, sizing_tokens
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from xberg import (
         ChunkingConfig,
         ChunkSizing,
@@ -15,9 +18,6 @@ if TYPE_CHECKING:
         HeadingContext,
         TableChunkingMode,
     )
-
-# Char->token ratio for English.
-CHARS_PER_TOKEN = 4
 
 _SEMANTIC_CHUNKER = "semantic"
 _MARKDOWN_CHUNKER = "markdown"
@@ -28,19 +28,31 @@ _BREADCRUMB_SEPARATOR = " > "
 
 def _embed_token_cap(*, known_only: bool = False) -> int | None:
     """Tokens the embedder truncates one input to; None when it has no fixed cap."""
-    # circular: chunk -> app.services -> retrieval.embedder -> chunk via CHARS_PER_TOKEN
     from lilbee.app.services import get_services
 
     return get_services().provider.embed_token_cap(known_only=known_only)
 
 
 def count_embed_tokens(text: str) -> int:
-    """Tokens in *text* under the embedder's tokenizer, or a character estimate without one."""
+    """Tokens in *text* under the embedder's tokenizer, or the sizing estimate without one."""
+    return _embed_tokens(text, sizing_tokens)
+
+
+def bound_embed_tokens(text: str) -> int:
+    """Tokens in *text* under the embedder's tokenizer, or the UTF-8 bytes bound without one."""
+    return _embed_tokens(text, estimate_tokens)
+
+
+def _embed_tokens(text: str, fallback: Callable[[str], int]) -> int:
+    """Tokens in *text* under the embedder's tokenizer, or *fallback* without one."""
     from lilbee.app.services import get_services
 
     from .backends.tokenizer import LilbeeTokenizerBackend
 
-    return LilbeeTokenizerBackend(count_fn=get_services().provider.count_tokens).count_tokens(text)
+    backend = LilbeeTokenizerBackend(
+        count_fn=get_services().provider.count_tokens, fallback=fallback
+    )
+    return backend.count_tokens(text)
 
 
 class EmbedWindowError(RuntimeError):
@@ -91,8 +103,8 @@ def token_budget() -> int:
 def _char_budget() -> tuple[int, int]:
     """Return (max_chars, max_overlap) in characters from the token-based cfg."""
     config = active_config()
-    max_chars = config.chunk_size * CHARS_PER_TOKEN
-    max_overlap = min(config.chunk_overlap * CHARS_PER_TOKEN, max_chars // 2)
+    max_chars = config.chunk_size * PROSE_CHARS_PER_TOKEN
+    max_overlap = min(config.chunk_overlap * PROSE_CHARS_PER_TOKEN, max_chars // 2)
     return max_chars, max_overlap
 
 
