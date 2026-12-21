@@ -100,7 +100,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-providers = ["liter-llm>=2.5.0,<3"]
+providers = ["liter-llm>=2.5.0,<4"]
 graph = ["spacy>=3.8", "graspologic-native>=1.2"]
 # playwright installs the headless Chromium shell that browser-mode crawls launch.
 # ada-url parses a page address with the URL standard the crawler keys pages by.
