@@ -883,14 +883,15 @@ class CatalogScreen(Screen[None]):
         """Put the list cursor on the first row, if there is one."""
         if not self._list_widget.option_count:
             return
-        self._list_widget.highlighted = 0
-        self._list_widget.focus()
+        self._list_widget.action_first()
+        self.set_focus(self._list_widget)
 
     def _focus_first_grid_card(self) -> None:
         """Put the grid cursor on the first card of the first populated grid."""
         for grid in self._grid_container.query(ModelGrid):
             if grid.rows:
-                grid.focus()
+                # Widget.focus() queues the move, which can take focus back from the filter.
+                self.set_focus(grid)
                 grid.highlighted = 0
                 return
 
@@ -1727,8 +1728,8 @@ class CatalogScreen(Screen[None]):
             tabs = self.query_one("#catalog-tabs", TabbedContent)
         except Exception:
             return
-        self.set_focus(None)
         if tabs.active != target:
+            self.set_focus(None)
             tabs.active = target
         self._active_tab_id_cache = target
 
@@ -2142,6 +2143,7 @@ class CatalogScreen(Screen[None]):
         self._update_sort_label()
         if new_tab == TAB_LIBRARY:
             self._populate_library_list()
+            self.call_after_refresh(self._focus_tab_cursor)
         elif new_tab == TAB_DISCOVER:
             self._populate_discover_rails()
         elif new_tab in TASK_TAB_IDS:
@@ -2152,6 +2154,12 @@ class CatalogScreen(Screen[None]):
             # Refresh the newly active task tab. Per-tab cache key skips
             # the rebuild when the row shape hasn't changed since last paint.
             self._refresh_view()
+            self.call_after_refresh(self._focus_tab_cursor)
+
+    def _focus_tab_cursor(self) -> None:
+        """Put the cursor on the first result of the shown tab, unless the filter has focus."""
+        if not self._search_focused:
+            self._focus_first_result()
 
     def _populate_discover_rails(self) -> None:
         """Push three curated row slices into the Discover landing.

@@ -383,6 +383,11 @@ def row_delete_id(row: CatalogRow) -> str | None:
     return row.ref or None
 
 
+def row_key(row: CatalogRow) -> tuple[CatalogRowKind, str]:
+    """Identity used to re-locate the highlighted row across a dataset swap."""
+    return (row.kind, row.name)
+
+
 def matches_search(row: CatalogRow, search: str) -> bool:
     """Return True if the row matches the search text (hyphen/underscore-insensitive).
 
