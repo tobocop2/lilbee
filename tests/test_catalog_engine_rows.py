@@ -234,6 +234,25 @@ def test_a_host_without_the_npu_hides_the_rows_with_the_gate_reason(
     )
 
 
+def test_the_hidden_text_of_a_host_without_the_npu_does_not_say_lemonade_runs_there() -> None:
+    hidden = runnable.explain({ModelFormat.XDNA}, NO_NPU, [_lemonade_offer()])
+    assert hidden is not None
+    assert hidden.text == (
+        "This computer cannot run it. This computer has no amd NPU. "
+        "Lemonade needs an AMD XDNA2 NPU."
+    )
+
+
+def _lemonade_offer() -> runnable.EngineOffer:
+    return runnable.EngineOffer(LEMONADE, EngineState.INSTALLED)
+
+
+def test_a_host_without_the_npu_runs_no_xdna_format() -> None:
+    offers = [_lemonade_offer()]
+    assert runnable.runnable_formats({ModelFormat.XDNA}, NO_NPU, offers) == frozenset()
+    assert runnable.runnable_formats({ModelFormat.XDNA}, XDNA2, offers) == {ModelFormat.XDNA}
+
+
 def test_hidden_rows_follow_the_task_filter(
     monkeypatch: pytest.MonkeyPatch, listing: list[dict[str, object]]
 ) -> None:

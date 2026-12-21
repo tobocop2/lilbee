@@ -117,20 +117,45 @@ def test_b1_a_host_with_no_npu_runs_on_gpu_or_cpu_and_is_never_automatic() -> No
     gate = LEMONADE.host_gate(_host("no-accel-linux"))
     assert (gate.ok, gate.known, gate.auto_selectable) == (True, False, False)
     assert not gate.lists_models
-    assert "no amd NPU" in gate.reason
-    assert "GPU or CPU" in gate.reason
+    assert gate.reason == "This computer has no amd NPU. Lemonade needs an AMD XDNA2 NPU."
+
+
+OLDER_XDNA = host_caps.collect(
+    system="Linux",
+    machine="x86_64",
+    cpu_info={},
+    nvidia=None,
+    accel_devices=[("0x1022", "0x1502")],
+)
 
 
 def test_b1_an_older_xdna_npu_runs_on_gpu_or_cpu_and_is_never_automatic() -> None:
-    caps = host_caps.collect(
-        system="Linux",
-        machine="x86_64",
-        cpu_info={},
-        nvidia=None,
-        accel_devices=[("0x1022", "0x1502")],
-    )
-    gate = LEMONADE.host_gate(caps)
+    gate = LEMONADE.host_gate(OLDER_XDNA)
     assert (gate.ok, gate.known, gate.auto_selectable) == (True, False, False)
+    assert not gate.lists_models
+
+
+def test_an_older_xdna_npu_targets_the_gpu_and_the_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: OLDER_XDNA)
+    assert lemonade.uses_npu(OLDER_XDNA) is False
+    assert LEMONADE.device_targets(BINARY) == {RoleTarget.GPU, RoleTarget.CPU}
+
+
+def test_an_older_xdna_npu_registers_the_llamacpp_recipe(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: OLDER_XDNA)
+    _launch(WorkerRole.CHAT)
+    entry = _config_file(WorkerRole.CHAT, "user_models.json")["lilbee-chat"]
+    assert entry["recipe"] == "llamacpp"
+
+
+def test_a_windows_host_with_no_readable_npu_list_uses_the_npu_recipe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """lilbee cannot read the NPU list on Windows, so the flm recipe stays."""
+    windows = _host("windows-amd64")
+    monkeypatch.setattr(runnable, "session_host", lambda: windows)
+    assert lemonade.uses_npu(windows) is True
+    assert LEMONADE.device_targets(BINARY) == {RoleTarget.NPU}
 
 
 def test_b1_an_unread_generation_is_unknown_and_not_auto_selectable() -> None:
@@ -191,19 +216,44 @@ def test_a_host_with_no_npu_checks_no_npu_device_and_reads_no_flm_failure(
     assert profile.load_failure_check is None
 
 
-def test_the_pack_lib_folder_leads_the_library_path(
+def _pack_folder(*, with_lib: bool) -> Path:
+    """A pack folder in the engine store, with a ``bin`` folder and maybe a ``lib`` folder."""
+    pack = lemonade.engines_root(cfg.models_dir) / "lemonade" / "build" / "lemonade-pack"
+    (pack / "bin").mkdir(parents=True)
+    if with_lib:
+        (pack / "lib").mkdir()
+    return pack
+
+
+def test_the_pack_lib_folder_leads_the_library_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    pack = _pack_folder(with_lib=True)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib/other")
+    env = LEMONADE.runtime_env(pack / "bin" / "lemond")
+    assert env == {"LD_LIBRARY_PATH": f"{pack.resolve() / 'lib'}:/usr/lib/other"}
+
+
+def test_the_pack_lib_folder_alone_is_the_library_path_when_the_variable_is_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pack = _pack_folder(with_lib=True)
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    env = LEMONADE.runtime_env(pack / "bin" / "lemond")
+    assert env == {"LD_LIBRARY_PATH": str(pack.resolve() / "lib")}
+
+
+def test_a_binary_with_no_lib_folder_adds_no_library_path() -> None:
+    pack = _pack_folder(with_lib=False)
+    assert LEMONADE.runtime_env(pack / "bin" / "lemond") == {}
+
+
+def test_a_lemond_outside_the_engine_store_adds_no_library_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "bin").mkdir()
-    (tmp_path / "lib").mkdir()
+    """A user-installed ``lemond`` has system library folders beside it; none goes first."""
+    (tmp_path / "usr" / "bin").mkdir(parents=True)
+    (tmp_path / "usr" / "lib").mkdir()
     monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib/other")
-    env = LEMONADE.runtime_env(tmp_path / "bin" / "lemond")
-    assert env == {"LD_LIBRARY_PATH": f"{tmp_path.resolve() / 'lib'}:/usr/lib/other"}
-
-
-def test_a_binary_with_no_lib_folder_adds_no_library_path(tmp_path: Path) -> None:
-    (tmp_path / "bin").mkdir()
-    assert LEMONADE.runtime_env(tmp_path / "bin" / "lemond") == {}
+    assert LEMONADE.runtime_env(tmp_path / "usr" / "bin" / "lemond") == {}
 
 
 def test_the_record_names_the_pack_licences_and_the_linux_library() -> None:
@@ -416,6 +466,44 @@ def test_g3_a_missing_install_says_where_to_get_lemonade(
     assert EMBEDDABLE in text
     assert "PATH" in text
     assert "lilbee engine install" not in text
+
+
+def test_g3_the_store_lookup_asks_for_lemond_of_the_pin_on_the_session_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[object, ...]] = []
+
+    def _record(*args: object) -> Path:
+        asked.append(args)
+        return BINARY
+
+    monkeypatch.setattr(choice, "store_tool", _record)
+    assert LEMONADE.binary() == BINARY
+    [(pin, tool, host)] = asked
+    assert pin == LEMONADE.pin_record()
+    assert tool == "lemond"
+    assert host == runnable.session_host()
+
+
+def test_g3_a_missing_install_with_a_pack_gives_the_install_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _no_store_build(monkeypatch)
+    monkeypatch.setattr(lemonade.shutil, "which", lambda name: None)
+    monkeypatch.setattr(lemonade, "pack_digest", lambda *_a: "ab" * 32)
+    advised: list[tuple[object, object]] = []
+
+    def _advice(adapter: object, host: object) -> str:
+        advised.append((adapter, host))
+        return "Run lilbee engine install lemonade."
+
+    monkeypatch.setattr(choice, "install_advice", _advice)
+    with pytest.raises(ProviderError) as exc:
+        LEMONADE.binary()
+    assert str(exc.value) == (
+        "The Lemonade engine is not installed. Run lilbee engine install lemonade."
+    )
+    assert advised == [(LEMONADE, runnable.session_host())]
 
 
 def test_g3_a_missing_install_is_not_found_for_the_callers(
