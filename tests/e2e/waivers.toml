@@ -112,14 +112,6 @@ surface = "tui-key:ChatScreen:s:cycle_scope"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ConfirmDialog:right:app.focus_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ConfirmPill:enter:select"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:CrawlDialog:escape:cancel"
 issue = "#2070"
 

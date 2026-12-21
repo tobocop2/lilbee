@@ -1,0 +1,64 @@
+# The reset confirmation dialog driven with the arrow keys and Enter.
+
+[[scenario]]
+id = "tui-confirm-dialog:arrows-and-enter"
+title = "Right moves the reset dialog to No and Enter on Yes resets the knowledge base"
+frame = 3
+covers = ["tui-key:ConfirmDialog:right:app.focus_next", "tui-key:ConfirmPill:enter:select"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [140, 40]
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/reset", "Enter"]
+wait_for = "Reset the knowledge base"
+[scenario.steps.expect]
+screen_contains = ["Yes (y)", "No (n)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Left"]
+[scenario.steps.expect]
+screen_contains = ["Yes (y)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Right"]
+[scenario.steps.expect]
+screen_contains = ["No (n)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
+[scenario.steps.expect]
+screen_contains = ["your local AI stack"]
+screen_not_contains = ["Reset the knowledge base", "Knowledge base reset"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["literal:/reset", "Enter"]
+wait_for = "Reset the knowledge base"
+[scenario.steps.expect]
+screen_contains = ["Yes (y)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Left"]
+[scenario.steps.expect]
+screen_contains = ["Yes (y)"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Enter"]
+wait_for = "Knowledge base reset"
+[scenario.steps.expect]
+screen_contains = ["Knowledge base reset"]
