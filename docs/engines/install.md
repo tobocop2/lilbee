@@ -10,6 +10,7 @@ See [the engine table](README.md) for the engines.
 |---|---|---|---|---|
 | List the builds | `lilbee engine list` | `/engine list` | `GET /api/engines` | `engine_list` |
 | Install an engine | `lilbee engine install ENGINE` | `/engine install ENGINE` | `POST /api/engines/install` | `engine_install` |
+| Update the builds | `lilbee engine update [ENGINE]` | `/engine update [ENGINE]` | `POST /api/engines/update` | `engine_update` |
 | Remove a build | `lilbee engine remove ENGINE VERSION BACKEND` | `/engine remove ENGINE VERSION BACKEND` | `DELETE /api/engines/{engine}/{version}/{backend}` | `engine_remove` |
 
 The body of `POST /api/engines/install` holds `engine`. The REST route and the MCP
@@ -24,7 +25,14 @@ tool take only an engine name. They do not take a pack file.
 `GET /api/engines` keeps its own shape, which is the same on the CLI, REST and MCP. The
 rows route needs no setting.
 
-On the HTTP server, the install and the removal need the setting
+The body of `POST /api/engines/update` holds `engine` and `confirm_embed_change`. With no
+`engine`, the route updates every engine. The answer holds `updated`, one line for each
+change, and `engines_folder`. `GET /api/engines`, `lilbee --json engine list` and the
+`engine_list` tool add `update` to each build. It is the newer version, or null when no
+newer pack fits this lilbee. A build that the embedder runs on answers 409 until
+`confirm_embed_change` is true.
+
+On the HTTP server, the install, the update and the removal need the setting
 `allow_http_engines`. The MCP engine tools need the setting `mcp_engines_enabled`.
 See [Choose the engine of a model](choose.md#every-surface).
 
@@ -38,13 +46,15 @@ and `lilbee engine install` print the line `Engines folder:` with its path. The
 The list shows only the engines that this computer can run. It prints one line
 `<engine> not installed` for each of those engines with no installed build.
 
-With `--json`, the CLI, the MCP tool and the REST route return the same five fields:
+With `--json`, the CLI, the MCP tool and the REST route return the same six fields:
 
 - `builds`: the installed builds.
 - `damaged`: each engine folder that lilbee cannot use, as its `folder` and an `error`.
 - `not_installed`: the engines with no installed build.
 - `experimental`: each engine with devices that have no record, and those devices.
 - `engines_folder`: the path that the `Engines folder:` line shows.
+- `notice`: the text that says that lilbee could not read the list of published packs,
+  or null.
 
 Each build in `builds` has a `not_run_on` field with the devices of its own cell.
 It also has a `differs_from_pin` field. The field is `true` for a build that is not the build the pin names for this computer. lilbee runs only the pin build, so a build that differs stays on disk and runs nothing. If the pin build of the engine is installed too, `engine list` ends the line of the other build with `, differs from the pin`. If the pin build is missing, see below. The Engines tab shows the same words, and keeps Remove on that row.
@@ -242,8 +252,19 @@ version `ovms` is.
 ## Update an engine
 
 Each lilbee release names one build of each engine for each computer. This is the pin.
-lilbee has no separate update command. To update an engine after you upgrade lilbee, do
-these steps:
+To get a newer pack without a lilbee release, run `lilbee engine update [ENGINE]`.
+lilbee reads the list of published packs at `engine_index_url` (environment
+`LILBEE_ENGINE_INDEX_URL`) once for each process and caches it for 24 hours. The update
+command, the engine list and the Engines tab wait for the list. An engine start uses the
+cached list and reads the new one in the background. If lilbee cannot read the list, the
+engine list shows the updates of the cached list and says so. An empty value turns the
+check off. A pack is offered when it is newer than the installed build
+and its `lilbee` range holds the running version. The command downloads the pack,
+checks its digest and licence, installs it beside the old build, starts it once, and
+then removes the old build. If a step fails, the old build stays. The command refuses
+an engine that is running: stop it, then run the update again.
+
+To move to the pin of a new lilbee release, do these steps:
 
 1. Run `lilbee engine list`. The pin build is missing, so the list shows `<engine> not
    installed`. If an older build still runs, the line adds `: the installed build

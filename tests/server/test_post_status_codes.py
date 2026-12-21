@@ -48,6 +48,7 @@ EXPLICIT = {
     "/api/engines/install": OK,
     "/api/engines/install/cancel": OK,
     "/api/engines/install/stream": OK,
+    "/api/engines/update": OK,
     "/api/placement/preview": OK,
     "/api/profiles": OK,
     "/api/profiles/discard": OK,

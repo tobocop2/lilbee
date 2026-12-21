@@ -72,6 +72,74 @@ def _installed(app: LilbeeApp, then: Callable[[], object]) -> None:
     then()
 
 
+def update_then(
+    app: LilbeeApp, name: str, then: Callable[[], object], confirmed: bool = False
+) -> None:
+    """Update the builds of engine *name* as a task; run *then* on the UI thread when it ends well.
+
+    An update that can orphan the index vectors ends the task and asks first; on yes the
+    update runs again as confirmed. A refusal or a failed start fails the task.
+    """
+    asked: list[engine_service.EmbedConfirmRequiredError] = []
+    changed: list[engine_service.EngineUpdate] = []
+
+    def target(reporter: ProgressReporter) -> None:
+        def on_update(progress: DownloadProgress) -> None:
+            reporter.update(progress.percent, f"{name}: {progress.detail}")
+
+        def on_retry(text: str) -> None:
+            call_from_thread(app, app.notify, text, severity="warning")
+
+        try:
+            changed.extend(engine_service.update(name, on_update, on_retry, reporter, confirmed))
+        except engine_service.EmbedConfirmRequiredError as exc:
+            asked.append(exc)
+
+    def succeeded() -> None:
+        if asked:
+            call_from_thread(app, _confirm_update, app, name, asked[0], then)
+        else:
+            call_from_thread(app, _updated, app, changed, then)
+
+    app.task_bar.start_task(
+        msg.ENGINE_UPDATE_TASK_NAME.format(engine=name),
+        TaskType.ENGINE,
+        target,
+        on_success=succeeded,
+    )
+
+
+def _updated(
+    app: LilbeeApp, changed: list[engine_service.EngineUpdate], then: Callable[[], object]
+) -> None:
+    done = [engine_service.UPDATE_DONE.format(change=c.label) for c in changed]
+    app.notify("\n".join(done or [engine_service.NO_UPDATES]))
+    publish_engines_changed(app)
+    then()
+
+
+def _confirm_update(
+    app: LilbeeApp,
+    name: str,
+    asked: engine_service.EmbedConfirmRequiredError,
+    then: Callable[[], object],
+) -> None:
+    dialog = ConfirmDialog(
+        msg.ENGINE_EMBED_CONFIRM_TITLE,
+        msg.ENGINE_UPDATE_EMBED_MESSAGE.format(
+            build=name, library=asked.library, documents=asked.documents
+        ),
+    )
+
+    def answered(yes: bool | None) -> None:
+        if yes:
+            update_then(app, name, then, True)
+        else:
+            app.notify(msg.ENGINE_EMBED_CANCELLED)
+
+    app.push_screen(dialog, answered)
+
+
 def choose_for_model(
     app: LilbeeApp,
     model: str,

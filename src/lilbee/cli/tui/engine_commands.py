@@ -35,11 +35,13 @@ _USE_ARGS = 3
 _PREFER_ARGS = 1
 _INSTALL = "install"
 _INSTALL_ARGS = 1
+_UPDATE = "update"
+_UPDATE_ARGS_MAX = 1
 YES_WORD = "--yes"
 USAGE = (
     "Use /engine roles, /engine list, /engine remove NAME VERSION BACKEND, "
     "/engine use ROLE MODEL ENGINE [--yes], /engine prefer ENGINE [--yes], "
-    "or /engine install ENGINE."
+    "/engine install ENGINE, or /engine update [ENGINE] [--yes]."
 )
 
 
@@ -63,12 +65,12 @@ def _roles_text() -> str:
 
 
 def _builds_text() -> str:
-    lines = [view.label for view in engine_service.engine_list().builds] or [
-        engine_service.NO_BUILDS
-    ]
-    damaged = [str(error) for error in engine_service.damaged_folders()]
-    folder = engine_service.FOLDER_LINE.format(folder=engine_service.engines_folder())
-    return "\n".join([*lines, *damaged, folder])
+    listed = engine_service.engine_list()
+    lines = [view.label for view in listed.builds] or [engine_service.NO_BUILDS]
+    damaged = [str(error) for error in listed.damaged]
+    notices = [listed.notice] if listed.notice else []
+    folder = engine_service.FOLDER_LINE.format(folder=listed.folder)
+    return "\n".join([*lines, *damaged, *notices, folder])
 
 
 def _use(role: WorkerRole, model: str, engine: str, confirmed: bool = False) -> EngineCommandResult:
@@ -93,6 +95,12 @@ def _store_verb(
         name, version, backend = words
         label = engine_service.remove_build(name, version, backend, confirmed=confirmed)
         text = engine_service.REMOVE_DONE.format(build=label)
+        return EngineCommandResult(True, text, CHOICES_KEY)
+    if verb == _UPDATE and len(words) <= _UPDATE_ARGS_MAX:
+        target = words[0] if words else None
+        changed = engine_service.update(target, on_update, on_retry, cancel, confirmed)
+        updated = [engine_service.UPDATE_DONE.format(change=c.label) for c in changed]
+        text = "\n".join(updated or [engine_service.NO_UPDATES])
         return EngineCommandResult(True, text, CHOICES_KEY)
     if verb == _INSTALL and len(words) == _INSTALL_ARGS:
         built = engine_service.install(
@@ -217,6 +225,17 @@ def install_name(args: str) -> str | None:
         return None
     if len(words) == _INSTALL_ARGS + 1 and words[0] == _INSTALL:
         return words[1]
+    return None
+
+
+def update_names(args: str) -> list[str] | None:
+    """The engines an /engine update names (none means every engine); None for another command."""
+    try:
+        words = [word for word in shlex.split(args) if word != YES_WORD]
+    except ValueError:
+        return None
+    if words and words[0] == _UPDATE and len(words) <= _UPDATE_ARGS_MAX + 1:
+        return words[1:]
     return None
 
 

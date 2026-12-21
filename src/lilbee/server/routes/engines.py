@@ -41,6 +41,8 @@ from lilbee.server.models import (
     EngineRolesResponse,
     EngineRowResponse,
     EngineRowsResponse,
+    EngineUpdateBody,
+    EngineUpdatedResponse,
     EngineUseBody,
 )
 from lilbee.server.route_names import name_damaged_folders, name_routes
@@ -200,6 +202,20 @@ async def engine_install_route(data: EngineInstallBody) -> EngineInstalledRespon
     """Install an engine build from its pack. Refused unless allow_http_engines is enabled."""
     built = await _call(lambda: service.install(data.engine))
     return installed_response(built)
+
+
+@post("/api/engines/update", status_code=200, guards=[_require_engines_enabled])
+async def engine_update_route(data: EngineUpdateBody) -> EngineUpdatedResponse:
+    """Update installed engine builds to the newest pack. Refused unless allow_http_engines is on.
+
+    The body names one engine, or none to update every engine. A build that the embedder
+    runs on answers 409 until confirm_embed_change is true.
+    """
+    changed = await _call(lambda: service.update(data.engine, confirmed=data.confirm_embed_change))
+    return EngineUpdatedResponse(
+        updated=[change.label for change in changed],
+        engines_folder=str(service.engines_folder()),
+    )
 
 
 @post(

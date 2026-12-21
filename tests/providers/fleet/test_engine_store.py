@@ -43,6 +43,7 @@ from lilbee.providers.fleet.engine_store import (
     partial_folder,
 )
 from lilbee.providers.fleet.engines.choice import PinError, pin_lock
+from lilbee.providers.fleet.host_caps import Feature, HostCaps
 from tests._pack_workflow import pack_workflow
 from tests._unreadable import POSIX_DENIES_READS
 
@@ -825,7 +826,17 @@ def test_the_mistral_cuda_pin_record_installs_a_cuda_wheel(
     from lilbee.catalog import runnable
     from lilbee.providers.fleet.engines import mistral
 
-    monkeypatch.setattr(runnable, "session_host", lambda: object())
+    unknown_host = HostCaps(
+        os=None,
+        arch=None,
+        avx2=Feature(present=False),
+        neon=Feature(present=False),
+        gpus=(),
+        nvidia_driver_cuda=None,
+        nvidia_reason="",
+        nvidia_known=True,
+    )
+    monkeypatch.setattr(runnable, "session_host", lambda: unknown_host)
     monkeypatch.setattr(
         mistral.MistralAdapter,
         "pick_build",

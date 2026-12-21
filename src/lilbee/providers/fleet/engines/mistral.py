@@ -14,7 +14,11 @@ from lilbee.catalog.types import ModelFormat
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, visible_nvidia_cards
-from lilbee.providers.fleet.engine_manifest import pack_digest, pack_platforms
+from lilbee.providers.fleet.engine_manifest import (
+    pack_digest,
+    pack_platforms,
+    pinned_version,
+)
 from lilbee.providers.fleet.engines.base import (
     PORT_SLOT,
     EngineName,
@@ -337,12 +341,13 @@ class MistralAdapter:
 
         host = session_host()
         backend = self.pick_build(host).backend or _CPU
-        platforms = pack_platforms(self.name.value, _VERSION, host, backend)
+        version = pinned_version(self.name.value, _VERSION, host, backend)
+        platforms = pack_platforms(self.name.value, version, host, backend)
         return {
             "engine": self.name.value,
-            "version": _VERSION,
+            "version": version,
             "backend": backend,
-            "sha256": pack_digest(self.name.value, _VERSION, host, backend),
+            "sha256": pack_digest(self.name.value, version, host, backend),
             "tool": _TOOL,
             "launch": [_TOOL, "serve"],
             "platforms": platforms,

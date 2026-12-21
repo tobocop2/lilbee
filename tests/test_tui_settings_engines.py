@@ -87,6 +87,7 @@ def _config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("LILBEE_DATA", str(tmp_path))
     cfg.data_root = tmp_path
     cfg.preferred_engine = EngineSetting.AUTO
+    cfg.engine_index_url = ""
     yield
     for field in type(snapshot).model_fields:
         setattr(cfg, field, getattr(snapshot, field))

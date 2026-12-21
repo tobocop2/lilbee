@@ -1242,6 +1242,7 @@ class EngineBuildResponse(BaseModel):
     backend: str
     not_run_on: list[str] = []
     differs_from_pin: bool = False
+    update: str | None = None
 
 
 class EngineDamagedResponse(BaseModel):
@@ -1259,6 +1260,7 @@ class EngineBuildsResponse(BaseModel):
     not_installed: list[str]
     experimental: dict[str, list[str]]
     engines_folder: str
+    notice: str | None = None
 
 
 class EngineRemovedResponse(BaseModel):
@@ -1370,6 +1372,20 @@ class EngineInstalledResponse(BaseModel):
     backend: str
     note: str = ""
     not_run_on: list[str] = []
+    engines_folder: str
+
+
+class EngineUpdateBody(BaseModel):
+    """Request body for updating installed engine builds; no engine updates every engine."""
+
+    engine: str | None = None
+    confirm_embed_change: bool = False
+
+
+class EngineUpdatedResponse(BaseModel):
+    """Response for an engine update: each change as one line, and the folder of the builds."""
+
+    updated: list[str]
     engines_folder: str
 
 

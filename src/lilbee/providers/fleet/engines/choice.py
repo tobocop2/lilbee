@@ -527,8 +527,11 @@ def store_tool(pin: Mapping[str, Any], tool: str, host: HostCaps) -> Path | None
         raise ProviderError(str(exc)) from exc
     except BUILD_UNREADABLE:
         return None
-    if build is None:
-        return None
+    return None if build is None else built_tool(build, tool)
+
+
+def built_tool(build: Path, tool: str) -> Path | None:
+    """The executable *tool* inside the build folder *build*, or ``None`` when it has none."""
     return next((p for p in sorted(build.glob("*/bin/*")) if p.name in (tool, f"{tool}.exe")), None)
 
 
