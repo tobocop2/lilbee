@@ -200,27 +200,7 @@ surface = "tui-key:GridListToggle:space:flip"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:LilbeeApp:S:run_sync"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:c:open_chat"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:LilbeeApp:ctrl+g:toggle_fleet"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:f4:toggle_lilbee_path"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:slash:global_slash_to_chat"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:LilbeeApp:t:open_tasks"
 issue = "#2070"
 
 [[waiver]]
@@ -380,80 +360,16 @@ surface = "tui-key:SessionsScreen:k:cursor_up"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:SettingsScreen:ctrl+r:reset_focused"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:SettingsScreen:ctrl+shift+r:reset_all"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as ctrl+shift+r."
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:escape:leave_field"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:k:cursor_up"
-issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:SettingsScreen:shift+tab:prev_field_or_pane"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
 
 [[waiver]]
-surface = "tui-key:SettingsScreen:tab:next_field_or_pane"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:j:cursor_down"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:StatusScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:StatusScreen:shift+tab:app.focus_previous"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
-
-[[waiver]]
-surface = "tui-key:StatusScreen:tab:app.focus_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:G:jump_bottom"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:c:cancel_task"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:g:jump_top"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:k:cursor_up"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:TaskCenter:r:refresh_tasks"
-issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:TaskDetailModal:escape:dismiss(None)"
