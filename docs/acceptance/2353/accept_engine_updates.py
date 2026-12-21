@@ -444,15 +444,21 @@ def group_unchanged(report: Report, compiled: list[dict[str, Any]]) -> None:
         saved = cfg.models_dir
         cfg.models_dir = models
         try:
-            Sandbox(root).install_old(models, "1.0.0")
+            Sandbox(root).install_old(models, "1.9.4")
             result = CliRunner().invoke(app, ["--json", "engine", "list"])
         finally:
             cfg.models_dir = saved
         keys = set(json.loads(result.output)) if result.exit_code == 0 else set()
         want = {"builds", "damaged", "not_installed", "experimental", "engines_folder"}
         report.add("G4", "list_json_keys_kept", want <= keys, f"rc={result.exit_code} keys={sorted(keys)}")
-        build = json.loads(result.output)["builds"][0] if result.exit_code == 0 else {}
-        report.add("G4", "list_build_fields_kept", {"engine", "version", "backend"} <= set(build), "")
+        listed = json.loads(result.output)["builds"] if result.exit_code == 0 else []
+        build = listed[0] if listed else {}
+        report.add(
+            "G4",
+            "list_build_fields_kept",
+            {"engine", "version", "backend"} <= set(build),
+            f"builds={len(listed)} out={result.output[:120]!r}",
+        )
     with tempfile.TemporaryDirectory(prefix="accept2353-") as tmp:
         box = Sandbox(Path(tmp))
         wheel = box.wheel("1.0.0", Path(tmp) / "x.log", Path(tmp) / "none")
