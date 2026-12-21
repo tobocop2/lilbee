@@ -263,6 +263,7 @@ wait_for = "Bge Reranker v2 m3"
 [scenario.steps.expect]
 screen_contains = ["Bge Reranker v2 m3", "rerank"]
 
+# Issue #2374: a number key sent while the previous tab loads can be lost. The second 6 goes when #2374 is fixed.
 [[scenario.steps]]
 kind = "tui"
 keys = ["6", "6"]
@@ -300,21 +301,25 @@ screen_contains = ["D / ⌫ to delete"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["d"]
-wait_for = "Press d again to confirm"
+wait_for = "Delete scripted-writer?"
 [scenario.steps.expect]
-screen_contains = ["? Press d again to confirm"]
+screen_contains = ["Delete scripted-writer? Press d again to confirm"]
 
+# x confirms the delete of the server model, which is refused, so nothing is removed.
 [[scenario.steps]]
 kind = "tui"
 keys = ["x"]
+wait_for = "doesn't remove them"
 [scenario.steps.expect]
-screen_contains = ["? Press"]
+screen_contains = ["doesn't remove them"]
 
+# G moves to the Qwen card, so BSpace asks about a model that no earlier toast names.
 [[scenario.steps]]
 kind = "tui"
-keys = ["BSpace"]
+keys = ["G", "BSpace"]
+wait_for = "Delete Qwen/"
 [scenario.steps.expect]
-screen_contains = ["? Press"]
+screen_contains = ["Delete Qwen/Qwen3-4B-GGUF? Press d again to confirm"]
 
 [[scenario.steps]]
 kind = "tui"
