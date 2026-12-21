@@ -123,7 +123,7 @@ NOTICE_OUT="${NOTICE_STAGE}/third_party"
 mkdir -p build
 # purelib, not getsitepackages()[0]: on Windows the first entry is the prefix. tr drops the CR.
 NOTICE_SITE=$(uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('purelib'))" | tr -d '\r')
-uv run --no-sync python tools/wheel-build/stage_notice_closure.py --runtime nuitka "$NOTICE_SITE" "$NOTICE_STAGE" nuitka
+uv run --no-sync python tools/wheel-build/stage_notice_closure.py --runtime nuitka --driver playwright "$NOTICE_SITE" "$NOTICE_STAGE" nuitka
 mkdir -p "$NOTICE_OUT"
 uv run --no-sync python -I tools/wheel-build/collect_python_licences.py \
     --mpl "$NOTICE_STAGE/mpl.txt" \
@@ -178,6 +178,7 @@ cp -R "$NOTICE_STAGE/runtime/." "$NOTICE_OUT/"
 printf '%s\n' \
     "The folder python-${PY_VERSION} holds the notices of the interpreter and of the libraries that it links." \
     "The folder nuitka-runtime holds the notices of the runtime that the compiler links into the executable." \
+    "The folder playwright-driver holds the notices of the browser driver, its Node.js runtime and its npm packages." \
     >> "$NOTICE_OUT/NOTICES.txt"
 
 # One cache directory per build: two builds of one version sharing {VERSION}

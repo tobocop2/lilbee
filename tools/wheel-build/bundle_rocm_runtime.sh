@@ -8,12 +8,14 @@
 #   ROCM_PATH     the ROCm install to pack from (default from engine-versions.env)
 #   ROCM_TARGETS  the gfx targets the engine was compiled for; rocBLAS kernels for any
 #                 other architecture are dropped. Unset keeps them all.
-# Argument:
+# Arguments:
 #   the wheel's bin/ directory, holding the freshly built engine
+#   the directory that receives LICENSE-ROCm-<package>, one text for each ROCm package shipped
 
 set -euo pipefail
 
 pkg_bin_dir="${1:?the wheel bin/ directory is required}"
+notice_dir="${2:?the notice directory is required}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 source "${script_dir}/../../engine-versions.env"
@@ -296,6 +298,60 @@ assert_bundle_is_complete() {
   }
 }
 
+# Each ROCm package that owns a shipped library gets LICENSE-ROCm-<package> in the notice folder,
+# read from the licence files of the installed package. The text opens with the shipped libraries
+# of that package. libamd_comgr embeds the LLVM compiler, so the licence of rocm-llvm ships too.
+# The image is an rpm system (the wheel build) or a dpkg system (the Ubuntu runner, whose package
+# names end in the ROCm version). The notice file names the package without that suffix.
+package_of() {
+  if command -v rpm >/dev/null; then
+    rpm -qf --qf '%{NAME}' "$1"
+  else
+    dpkg -S "$1" | head -1 | cut -d: -f1
+  fi
+}
+
+package_files() {
+  if command -v rpm >/dev/null; then rpm -ql "$1"; else dpkg -L "$1"; fi
+}
+
+write_rocm_notices() {
+  local owners packages pkg label out file lib dir suffix=""
+  owners="$(for file in "${pkg_bin_dir}"/*; do
+    lib="$(basename "${file}")"
+    for dir in ${rocm_lib_dirs}; do
+      if [ -f "${dir}/${lib}" ]; then
+        printf '%s %s\n' "$(package_of "$(readlink -f "${dir}/${lib}")")" "${lib}"
+      fi
+    done
+  done | sort -u)"
+  packages="$(printf '%s\n' "${owners}" | cut -d' ' -f1 | sort -u)"
+  [ -n "${packages}" ] || { echo "no ROCm package owns a shipped library" >&2; exit 1; }
+  if ! command -v rpm >/dev/null; then
+    pkg="$(printf '%s\n' "${packages}" | head -1)"
+    suffix="${pkg##*[!0-9.]}"
+  fi
+  packages="$(printf '%s\nrocm-llvm%s\n' "${packages}" "${suffix}" | sort -u)"
+  mkdir -p "${notice_dir}"
+  for pkg in ${packages}; do
+    label="${pkg%"${suffix}"}"
+    out="${notice_dir}/LICENSE-ROCm-${label}"
+    : > "${out}"
+    while IFS= read -r file; do
+      [ -f "${file}" ] || continue
+      { echo "== ${file}"; cat "${file}"; echo; } >> "${out}"
+    done < <(package_files "${pkg}" | grep -E '/share/doc/[^/]+/LICENSE[^/]*$')
+    [ -s "${out}" ] || { echo "${label} ships no licence file" >&2; exit 1; }
+    {
+      echo "Shipped libraries of the ${label} package:"
+      printf '%s\n' "${owners}" | awk -v pkg="${pkg}" '$1 == pkg { print "  " $2 }'
+      echo
+      cat "${out}"
+    } > "${out}.named"
+    mv "${out}.named" "${out}"
+  done
+}
+
 assert_patchelf_available
 assert_rocm_dirs_exist
 assert_backend_was_built
@@ -306,4 +362,5 @@ repoint_runpaths "${bundled}"
 copy_rocblas_kernels
 assert_hipblas_calls_no_rocsolver
 assert_bundle_is_complete
+write_rocm_notices
 echo "rocm bundle size: $(du -sh "${pkg_bin_dir}" | cut -f1)"

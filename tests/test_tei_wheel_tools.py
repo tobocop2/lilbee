@@ -686,6 +686,63 @@ def test_main_refuses_a_carried_library_that_attachment_a_lacks(
     assert not (tmp_path / "n").exists()
 
 
+_DLL_SHA_LIST = (
+    f"{'a' * 64} *cudart64_12.dll\n{'b' * 64} *cublas64_12.dll\n{'c' * 64} *cublasLt64_12.dll\n"
+    f"{'d' * 64} *nvrtc64_120_0.dll\n{'e' * 64} *nvrtc-builtins64_129.dll\n"
+)
+_EULA_WINDOWS = (
+    "Attachment A\nThe following CUDA Toolkit files may be distributed with applications "
+    "developed by you.\nWindows\ncudart.dll, cudart_static.lib\nWindows\ncublas.dll, cublasLt.dll\n"
+    "Windows\nnvrtc.dll, nvrtc-builtins.dll\nAttachment B\ncudnn64_9.dll is not here\n"
+)
+
+
+def test_shipped_files_name_a_windows_library_by_its_dll_name_in_attachment_a() -> None:
+    other = f"{'f' * 64} *ggml-cuda.dll\n{'1' * 64} *vcruntime140.dll\n"
+    assert notice_tool.shipped_nvidia_files(_DLL_SHA_LIST + other) == [
+        "cublas.dll",
+        "cublasLt.dll",
+        "cudart.dll",
+        "nvrtc-builtins.dll",
+        "nvrtc.dll",
+    ]
+
+
+def test_attachment_a_files_hold_the_windows_dll_names() -> None:
+    allowed = notice_tool.attachment_a_files(_EULA_WINDOWS)
+    assert {"cudart.dll", "cublasLt.dll", "nvrtc-builtins.dll"} <= allowed
+    assert "cudnn64_9.dll" not in allowed
+
+
+def test_main_writes_the_notice_for_the_dlls_a_windows_wheel_carries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sums = tmp_path / "cuda-libs.sha256"
+    sums.write_text(_DLL_SHA_LIST, encoding="utf-8")
+    monkeypatch.setattr(
+        notice_tool, "eula_text", lambda version: ("https://eula.test", _EULA_WINDOWS)
+    )
+    out = tmp_path / "NOTICE-NVIDIA-CUDA"
+    notice_tool.main(["notice", str(out), "12.9.1", str(sums)])
+    text = out.read_text(encoding="utf-8")
+    assert "carries NVIDIA CUDA 12.9.1 shared libraries without change" in text
+    assert "cublas.dll, cublasLt.dll, cudart.dll, nvrtc-builtins.dll, nvrtc.dll." in text
+    assert "NVIDIA CUDA Toolkit EULA, version 12.9.1, from https://eula.test" in text
+
+
+def test_main_refuses_a_carried_dll_that_attachment_a_lacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sums = tmp_path / "cuda-libs.sha256"
+    sums.write_text(_DLL_SHA_LIST + f"{'f' * 64} *cufft64_11.dll\n", encoding="utf-8")
+    monkeypatch.setattr(
+        notice_tool, "eula_text", lambda version: ("https://eula.test", _EULA_WINDOWS)
+    )
+    with pytest.raises(SystemExit, match=r"does not list: cufft\.dll"):
+        notice_tool.main(["notice", str(tmp_path / "n"), "12.9.1", str(sums)])
+    assert not (tmp_path / "n").exists()
+
+
 def test_main_needs_three_arguments_for_the_notice() -> None:
     with pytest.raises(SystemExit, match=r"Usage: write_cuda_notice\.py"):
         notice_tool.main(["notice"])

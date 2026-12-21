@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stage the dist-info folders of the build environment for collect_python_licences.py.
 
-Usage: stage_notice_closure.py [--runtime <tool>] <site-packages> <stage> [<excluded name> ...]
+Usage: stage_notice_closure.py [--runtime <tool>] [--driver <package>]
+           <site-packages> <stage> [<excluded name> ...]
 
 Each ``*.dist-info`` of <site-packages> is copied to <stage>/lib/site-packages, except the packages
 that the trailing names give. The build tool is such a package: it is installed beside the program
@@ -15,6 +16,10 @@ With ``--runtime <tool>`` the script also copies the notices of the runtime that
 into every program it builds, to <stage>/runtime/<tool>-runtime: the licence files of the tool's
 dist-info except its own ``LICENSE.txt``, and the licence files of each inline copy that its build
 recipes name with ``getInlineCopyFolderIfExists``. It stops when the tool has none of either.
+
+With ``--driver <package>`` the script copies each licence, notice and third-party notice file under
+<site-packages>/<package>/driver to <stage>/runtime/<package>-driver, with the layout of the driver
+folder. A driver folder with no such file stops the script.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from pathlib import Path
 INTERPRETER = "LICENSE.txt"
 # The AGPL text of the compiler is not part of the code it builds; its runtime exception is.
 COMPILER_LICENCE = "LICENSE.txt"
+NOTICE_PREFIXES = ("LICENSE", "LICENCE", "NOTICE", "THIRDPARTYNOTICES")
 INLINE_COPY = re.compile(r'getInlineCopyFolderIfExists\("(\w+)"\)')
 
 
@@ -91,7 +97,37 @@ def stage_runtime(site: Path, target: Path, tool: str) -> list[str]:
     return found
 
 
-def stage(site: Path, target: Path, excluded: list[str], runtime: str | None = None) -> list[str]:
+def is_notice_file(name: str) -> bool:
+    """Whether a file name is a licence, a notice or a third-party notice of a bundled component."""
+    upper = name.upper()
+    return upper.startswith(NOTICE_PREFIXES) or upper.endswith(".LICENSE")
+
+
+def stage_driver(site: Path, target: Path, package: str) -> list[str]:
+    """Copy the notice files of <site>/<package>/driver to <target>/runtime/<package>-driver."""
+    driver = site / package / "driver"
+    files = (
+        sorted(p for p in driver.rglob("*") if p.is_file() and is_notice_file(p.name))
+        if driver.is_dir()
+        else []
+    )
+    if not files:
+        return [f"{package}: the driver folder {driver} holds no notice file"]
+    out = target / "runtime" / f"{package}-driver"
+    for path in files:
+        destination = out / path.relative_to(driver)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+    return []
+
+
+def stage(
+    site: Path,
+    target: Path,
+    excluded: list[str],
+    runtime: str | None = None,
+    driver: str | None = None,
+) -> list[str]:
     """Copy the dist-info folders to *target*; return the problems found."""
     skipped = {normal(name) for name in excluded}
     licence = interpreter_licence()
@@ -104,16 +140,23 @@ def stage(site: Path, target: Path, excluded: list[str], runtime: str | None = N
         if normal(dist.name.removesuffix(".dist-info").rsplit("-", 1)[0]) not in skipped:
             shutil.copytree(dist, packages / dist.name)
     shutil.copyfile(licence, target / "lib" / INTERPRETER)
-    return stage_runtime(site, target, runtime) if runtime else []
+    found = stage_runtime(site, target, runtime) if runtime else []
+    return found + (stage_driver(site, target, driver) if driver else [])
 
 
 def main(argv: list[str]) -> None:
-    runtime = None
-    if argv[:1] == ["--runtime"] and len(argv) >= 2:
-        runtime, argv = argv[1], argv[2:]
+    options: dict[str, str] = {}
+    while argv[:1] in (["--runtime"], ["--driver"]) and len(argv) >= 2:
+        options[argv[0]], argv = argv[1], argv[2:]
     if len(argv) < 2:
         raise SystemExit(__doc__)
-    problems = stage(Path(argv[0]), Path(argv[1]), argv[2:], runtime)
+    problems = stage(
+        Path(argv[0]),
+        Path(argv[1]),
+        argv[2:],
+        options.get("--runtime"),
+        options.get("--driver"),
+    )
     for problem in problems:
         print(f"stage_notice_closure: {problem}", file=sys.stderr)
     if problems:
