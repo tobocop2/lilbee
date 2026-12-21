@@ -496,11 +496,25 @@ def group_unchanged(report: Report, compiled: list[dict[str, Any]]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--seed", type=int, default=2353)
+    parser.add_argument("--selftest", action="store_true", help="run G1 against the oracle itself")
     args = parser.parse_args()
     random.seed(args.seed)
     report = Report()
     compiled = compiled_rows()
     product = Product()
+    if args.selftest:
+        offered = {"yes": 0, "no": 0}
+
+        def stand_in(rows: Any, engine: str, cell: str, installed: Any, lilbee: str) -> str | None:
+            found = Oracle.offer(rows, engine, cell, installed, lilbee)
+            offered["no" if found is None else "yes"] += 1
+            return found
+
+        product.offer = stand_in  # type: ignore[method-assign]
+        group_decision_table(report, product, compiled)
+        print(f"SELFTEST offered={offered}")
+        report.show()
+        return 0
     group_decision_table(report, product, compiled)
     server = IndexServer()
     try:
