@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 from typer.testing import CliRunner
 
 from lilbee.catalog.compat import UnsupportedArchError
 from lilbee.cli.model import model_app
+from lilbee.modelhub.model_manager import ReadOnlySourceError
 
 
 def test_pull_exits_nonzero_on_unsupported() -> None:
@@ -88,3 +90,46 @@ def test_pull_of_a_safetensors_repo_names_the_working_command(monkeypatch) -> No
     assert "lilbee model pull Qwen/Qwen3-Embedding-0.6B#safetensors" in result.stdout.replace(
         "\n", ""
     )
+
+
+_OLLAMA_REFUSAL = (
+    "lilbee runs Ollama models but doesn't download them. "
+    "Add the model in Ollama, then pick it here."
+)
+
+
+def test_pull_from_a_read_only_source_prints_the_refusal_and_exits_1() -> None:
+    with patch(
+        "lilbee.cli.model.pull_model_data", side_effect=ReadOnlySourceError(_OLLAMA_REFUSAL)
+    ):
+        result = CliRunner().invoke(model_app, ["pull", "acme/foo-GGUF", "--source", "ollama"])
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert "doesn't download them" in result.stdout.replace("\n", " ")
+    assert "Traceback" not in result.stdout
+
+
+def test_pull_from_a_read_only_source_in_json_mode_emits_the_error() -> None:
+    from lilbee.cli.app import app as root_app
+    from lilbee.core.config import cfg
+
+    original_json_mode = cfg.json_mode
+    try:
+        with patch(
+            "lilbee.cli.model.pull_model_data", side_effect=ReadOnlySourceError(_OLLAMA_REFUSAL)
+        ):
+            result = CliRunner().invoke(
+                root_app, ["--json", "model", "pull", "acme/foo-GGUF", "--source", "ollama"]
+            )
+        assert isinstance(result.exception, SystemExit)
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == {"error": _OLLAMA_REFUSAL}
+    finally:
+        cfg.json_mode = original_json_mode
+
+
+def test_pull_leaves_an_unrelated_value_error_uncaught() -> None:
+    with patch("lilbee.cli.model.pull_model_data", side_effect=ValueError("bad ref")):
+        result = CliRunner().invoke(model_app, ["pull", "acme/foo-GGUF"])
+    assert isinstance(result.exception, ValueError)
+    assert str(result.exception) == "bad ref"
