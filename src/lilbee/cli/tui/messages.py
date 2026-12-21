@@ -1004,6 +1004,7 @@ ENGINE_EMBED_CONFIRM_MESSAGE = (
     "unusable by the index. Continue?"
 )
 ENGINE_EMBED_CANCELLED = "The engine is unchanged."
+MODEL_PULL_CANCELLED = "Cancelled the pull of {ref}. Run the same command to start it again."
 ENGINE_INSTALL_DONE = "Installed engine {build}."
 ENGINE_DOWNLOAD_ONLY_MESSAGE = "Download {engine} ({size})?"
 ENGINE_DOWNLOAD_ONLY_MESSAGE_NO_SIZE = "Download {engine}?"
