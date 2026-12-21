@@ -3749,6 +3749,28 @@ class TestUnrecordedOrphanSelection:
         monkeypatch.setattr(sm.psutil, "pid_exists", lambda pid: pid == 1)
         assert [p.pid for p in sm._unrecorded_orphan_swaps(tmp_path, {76})] == [77]
 
+    def test_the_reap_stops_every_orphan_and_warns_with_their_count(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        dead_config = str(tmp_path / sm._config_filename(2, "chat"))
+        swaps = [
+            self._swap(76, ["llama-swap", "-config", dead_config]),
+            self._swap(77, ["llama-swap", "-config", dead_config]),
+        ]
+        stopped: list[tuple[list[int], tuple[int, ...]]] = []
+        monkeypatch.setattr(sm.psutil, "process_iter", lambda *a, **k: swaps)
+        monkeypatch.setattr(sm.psutil, "pid_exists", lambda pid: pid == 1)
+        monkeypatch.setattr(
+            sm, "_stop_swaps", lambda procs, ports: stopped.append(([p.pid for p in procs], ports))
+        )
+        with caplog.at_level(logging.WARNING, logger=sm.log.name):
+            sm._reap_unrecorded_swaps(tmp_path)
+        assert stopped == [([76, 77], ())]
+        assert "Stopping 2 llama-swap" in caplog.text
+
     def test_flag_value_reads_the_word_after_the_flag(self) -> None:
         assert sm._flag_value(["a", "-config", "c.json", "-listen", "x"], "-config") == "c.json"
         assert sm._flag_value(["a", "-listen", "x"], "-config") is None

@@ -1,5 +1,6 @@
 """The engine's cross-process lifecycle primitives: dirs, build lock, user locks."""
 
+import errno
 import hashlib
 import os
 import re
@@ -595,6 +596,23 @@ def test_kernel_arbitrates_locks_assumes_support_when_the_probe_is_unusable(
         assert not list((tmp_path / "engine").glob(".flock-probe*"))
     finally:
         el.kernel_arbitrates_locks.cache_clear()
+
+
+@pytest.mark.parametrize(("code", "arbitrates"), [(errno.ENOSYS, False), (errno.EIO, True)])
+def test_kernel_arbitrates_locks_reads_only_enosys_from_the_probe_as_no_locks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: int, arbitrates: bool
+) -> None:
+    class _Failing(engine_lock.FileLock):
+        def acquire(self, *_args: object, **_kwargs: object) -> None:
+            raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(engine_lock, "FileLock", _Failing)
+    engine_lock.kernel_arbitrates_locks.cache_clear()
+    try:
+        assert engine_lock.kernel_arbitrates_locks(tmp_path / "engine") is arbitrates
+        assert not list((tmp_path / "engine").glob(".flock-probe*"))
+    finally:
+        engine_lock.kernel_arbitrates_locks.cache_clear()
 
 
 def test_a_restart_reclaims_its_own_prior_keep_warm(tmp_path: Path) -> None:

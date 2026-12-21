@@ -547,6 +547,41 @@ def test_a_live_saved_wakeup_reads_as_its_descriptor_at_entry() -> None:
         assert signal.set_wakeup_fd(-1) == saved.fd
 
 
+class _RefusesOneWakeup:
+    """``signal`` for asyncio_loop: Python refuses one descriptor as the wakeup fd."""
+
+    def __init__(self, refused: int, current: int, error: type[Exception]) -> None:
+        self._refused = refused
+        self._error = error
+        self.current = current
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(signal, name)
+
+    def set_wakeup_fd(self, fd: int, **_kwargs: Any) -> int:
+        if fd == self._refused:
+            raise self._error(f"the descriptor {fd} is closed")
+        previous, self.current = self.current, fd
+        return previous
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError])
+def test_a_saved_wakeup_python_refuses_reads_as_none_and_stays_cleared(
+    monkeypatch, error: type[Exception]
+) -> None:
+    refusing = _RefusesOneWakeup(refused=91, current=91, error=error)
+    monkeypatch.setattr(asyncio_loop, "signal", refusing)
+    assert (asyncio_loop.saved_wakeup_fd(), refusing.current) == (-1, -1)
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError])
+def test_a_restore_python_refuses_sets_no_wakeup(monkeypatch, error: type[Exception]) -> None:
+    refusing = _RefusesOneWakeup(refused=91, current=7, error=error)
+    monkeypatch.setattr(asyncio_loop, "signal", refusing)
+    asyncio_loop.restore_wakeup_fd(91)
+    assert refusing.current == -1
+
+
 @posix_only
 def test_an_empty_wakeup_socket_ends_the_read_without_an_error(monkeypatch) -> None:
     """A ready socket can be empty when its reader runs; the read must not raise."""

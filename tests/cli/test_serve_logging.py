@@ -542,6 +542,16 @@ def test_an_arm_after_the_alarm_handle_closed_opens_and_registers_again(
     assert len(alarm_registrations) == 2
 
 
+def test_a_dump_with_the_alarm_handle_open_keeps_it_and_registers_nothing(
+    tmp_path: Path, alarm_registrations: list[dict[str, Any]]
+) -> None:
+    with (tmp_path / "alarm.log").open("a", encoding="utf-8") as handle:
+        serve_logging._fault_log._alarm_handle = handle
+        serve_logging._fault_log.dump_on_alarm()
+        assert serve_logging._fault_log._alarm_handle is handle
+    assert alarm_registrations == []
+
+
 def test_a_fault_log_that_cannot_open_leaves_the_alarm_unregistered(
     monkeypatch: pytest.MonkeyPatch, alarm_registrations: list[dict[str, Any]]
 ) -> None:
