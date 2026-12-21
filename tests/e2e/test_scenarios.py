@@ -313,6 +313,18 @@ def test_a_terminal_that_must_exit_reads_an_effect() -> None:
         parse_scenario(_raw(covers=[cover], steps=[{**keys, "expect": {}}]), SOURCE)
 
 
+def test_a_terminal_step_reads_the_exit_status_and_the_open_issue_it_shows() -> None:
+    expect = {"exited": True, "exit_rc": 130}
+    keys = {"kind": "tui", "keys": ["C-c"], "expect": expect, "known_gap": "#1"}
+    scenario = parse_scenario(_raw(covers=["tui-key:S:ctrl+c:quit"], steps=[keys]), SOURCE)
+    assert (scenario.steps[0].exit_rc, scenario.steps[0].known_gap) == (130, "#1")
+    plain = parse_scenario(
+        _raw(covers=["tui-key:S:ctrl+c:quit"], steps=[{**keys, "expect": {"exited": True}}]),
+        SOURCE,
+    )
+    assert (plain.steps[0].exit_rc, plain.steps[0].known_gap) == (None, "#1")
+
+
 def test_a_screen_is_read_from_its_text_and_not_from_the_exit_of_the_terminal() -> None:
     keys = {"kind": "tui", "keys": ["Enter"]}
     cover = "tui-screen:S"

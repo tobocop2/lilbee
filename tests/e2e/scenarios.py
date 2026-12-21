@@ -49,7 +49,9 @@ CLI_STEP_KEYS = frozenset(
     {"kind", "argv", "stdin", "stdin_until", "json", "timeout", "expect", "watch"}
 )
 WATCH_KEYS = frozenset({"argv", "contains"})
-TUI_STEP_KEYS = frozenset({"kind", "argv", "keys", "wait_for", "timeout", "size", "expect"})
+TUI_STEP_KEYS = frozenset(
+    {"kind", "argv", "keys", "wait_for", "timeout", "size", "expect", "known_gap"}
+)
 SERVE_STEP_KEYS = frozenset({"kind", "port", "timeout", "args", "expect"})
 SERVE_EXPECT_KEYS = frozenset({"log_contains"})
 WRITE_STEP_KEYS = frozenset({"kind", "path", "text"})
@@ -58,7 +60,7 @@ CLI_EXPECT_KEYS = frozenset(
     {"rc", "stdout_contains", "stdout_not_contains", "stderr_contains", "json", "roles", "files"}
 )
 FILE_CHECK_KEYS = frozenset({"path", "contains", "absent"})
-TUI_EXPECT_KEYS = frozenset({"screen_contains", "screen_not_contains", "exited"})
+TUI_EXPECT_KEYS = frozenset({"screen_contains", "screen_not_contains", "exited", "exit_rc"})
 HTTP_EXPECT_KEYS = frozenset({"status", "json"})
 JSON_CHECK_KEYS = frozenset({"path", "op", "value"})
 ROLE_CHECK_KEYS = frozenset({"role", "engine", "model"})
@@ -172,6 +174,10 @@ class Step:
     screen_contains: tuple[str, ...] = ()
     screen_not_contains: tuple[str, ...] = ()
     exited: bool = False
+    # The exit status that the program of an exited step ends with; None leaves it unchecked.
+    exit_rc: int | None = None
+    # An open issue that this step shows: the step must fail until the issue is fixed.
+    known_gap: str = ""
 
 
 @dataclass(frozen=True)
@@ -352,6 +358,8 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
         screen_contains=_strings(expect.get("screen_contains", []), f"{where}.expect"),
         screen_not_contains=_strings(expect.get("screen_not_contains", []), f"{where}.expect"),
         exited=bool(expect.get("exited", False)),
+        exit_rc=int(expect["exit_rc"]) if "exit_rc" in expect else None,
+        known_gap=str(raw.get("known_gap", "")),
     )
 
 

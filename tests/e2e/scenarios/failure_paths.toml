@@ -1,0 +1,245 @@
+# Frame 4, the first run and the failure paths: a real install meets a real failure.
+# Each scenario runs on its own HOME and models folder, so the machine starts clean.
+# The full-disk scenario needs LILBEE_E2E_SMALL_DISK to name a folder on a mount of a few megabytes.
+# Make one with: sudo mkdir -p /mnt/lilbee-small && sudo mount -t tmpfs -o size=64m tmpfs /mnt/lilbee-small && sudo chown "$USER" /mnt/lilbee-small
+# The driver refuses a folder with 300 MB or more free. The scenario covers the space check
+# before a download starts, not a disk that fills during the write.
+
+[[scenario]]
+id = "failure:first-run"
+title = "A clean machine installs the engine, pulls two models, indexes a document and answers with a citation"
+frame = 4
+covers = [
+  "cli:engine install", "cli:model pull", "cli:model use", "cli:use-embedder", "cli:sync",
+  "cli:ask", "cli:status",
+]
+[scenario.setup]
+data = "fixture:harbor-inbox"
+files = ["lighthouse-log.pdf"]
+[scenario.setup.env]
+HOME = "{data}/home"
+LILBEE_MODELS_DIR = "{data}/models"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status"]
+expect = { stdout_contains = ["No documents indexed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["engine", "install"]
+timeout = 1800
+expect = { stdout_contains = ["llama.cpp"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 3600
+expect = { stdout_contains = ["Pulled Qwen/Qwen3-0.6B-GGUF."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+timeout = 3600
+expect = { stdout_contains = ["Pulled Qwen/Qwen3-Embedding-0.6B-GGUF."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "Qwen/Qwen3-0.6B-GGUF"]
+expect = { stdout_contains = ["chat model is now Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["use-embedder", "Qwen/Qwen3-Embedding-0.6B-GGUF"]
+expect = { stdout_contains = ["Now embedding with Qwen/Qwen3-Embedding-0.6B-GGUF."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["sync"]
+timeout = 900
+expect = { stdout_contains = ["Syncing [1/1]: lighthouse-log.pdf", "Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["add", "inbox/harbor-notes.md"]
+timeout = 900
+expect = { stdout_contains = ["Registered 1 source(s)", "Syncing [1/1]: harbor-notes.md", "Added: 1"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "--no-sync", "What rings twice at low tide?"]
+timeout = 900
+expect = { stdout_contains = ["Sources:", "harbor-notes.md"] }
+
+[[scenario]]
+id = "failure:no-network"
+title = "A pull with no route to the model hub says so and leaves the library usable"
+frame = 4
+covers = ["cli:model pull", "cli:model list", "cli:status"]
+[scenario.setup]
+data = "fixture:harbor-inbox"
+[scenario.setup.env]
+HOME = "{data}/home"
+LILBEE_MODELS_DIR = "{data}/models"
+HF_ENDPOINT = "http://127.0.0.1:9"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 300
+expect = { rc = 1, stdout_contains = ["Cannot reach HuggingFace to list the files of Qwen/Qwen3-0.6B-GGUF", "Connect to the network, or turn offline mode off, and pull again."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "model", "list"]
+json = true
+expect = { stdout_contains = ['"total": 0'] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status"]
+expect = { stdout_contains = ["No documents indexed."] }
+
+[[scenario]]
+id = "failure:missing-model"
+title = "Commands that need a model name the missing one and the command that installs it"
+frame = 4
+covers = ["cli:ask", "cli:search", "cli:status", "cli:model use"]
+[scenario.setup]
+data = "fixture:harbor-inbox"
+[scenario.setup.env]
+HOME = "{data}/home"
+LILBEE_MODELS_DIR = "{data}/models"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "--no-sync", "What rings twice at low tide?"]
+expect = { rc = 1, stdout_contains = ["No chat model is installed.", "lilbee model pull <model>"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["search", "Greywick pier bell"]
+expect = { rc = 1, stdout_contains = ["No embedding model is configured.", "lilbee model pull <model>"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "use", "chat", "nobody/never-pulled-GGUF"]
+expect = { rc = 1, stdout_contains = ["nobody/never-pulled-GGUF"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["ask", "--no-sync", "What rings twice at low tide?"]
+expect = { rc = 1, stdout_contains = ["No chat model is installed."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status"]
+expect = { stdout_contains = ["No documents indexed."] }
+
+[[scenario]]
+id = "failure:full-disk"
+title = "A pull that does not fit the models folder says how much space it needs and writes nothing"
+frame = 4
+covers = ["cli:model pull", "cli:model list", "cli:status"]
+[scenario.setup]
+data = "fixture:harbor-inbox"
+[scenario.setup.env]
+HOME = "{data}/home"
+LILBEE_MODELS_DIR = "{small_disk}/models"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-0.6B-GGUF"]
+timeout = 300
+expect = { rc = 1, stdout_contains = ["Not enough disk space for Qwen/Qwen3-0.6B-GGUF: needs 0.6 GB"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "model", "list"]
+json = true
+expect = { stdout_contains = ['"total": 0'] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status"]
+expect = { stdout_contains = ["No documents indexed."] }
+
+[[scenario]]
+id = "failure:cancelled-download"
+title = "Ctrl-C in the middle of a pull ends it with no model installed, and the next pull completes"
+frame = 4
+covers = ["cli:model pull", "cli:model list"]
+[scenario.setup]
+data = "clean"
+[scenario.setup.env]
+HOME = "{data}/home"
+LILBEE_MODELS_DIR = "{data}/models"
+
+[[scenario.steps]]
+kind = "tui"
+argv = ["model", "pull", "Qwen/Qwen3-4B-GGUF"]
+wait_for = "Downloading Qwen/Qwen3-4B-GGUF"
+timeout = 120
+expect = { screen_contains = ["Downloading Qwen/Qwen3-4B-GGUF"] }
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-c"]
+timeout = 60
+expect = { exited = true, exit_rc = 130 }
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "cancelled"
+timeout = 5
+known_gap = "#2360"
+expect = { screen_contains = ["cancelled"] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "model", "list"]
+json = true
+expect = { stdout_contains = ['"total": 0'] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "Qwen/Qwen3-4B-GGUF"]
+timeout = 3600
+expect = { stdout_contains = ["Pulled Qwen/Qwen3-4B-GGUF."] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "model", "list"]
+json = true
+expect = { json = [{ path = "models", op = "includes", value = { task = "chat" } }], stdout_contains = ['"total": 1'] }
+
+[[scenario]]
+id = "failure:second-start"
+title = "A second server on one data folder is refused, and the first keeps answering"
+frame = 4
+covers = ["cli:serve", "cli:status"]
+[scenario.setup]
+data = "fixture:harbor-inbox"
+[scenario.setup.env]
+HOME = "{data}/home"
+LILBEE_MODELS_DIR = "{data}/models"
+
+[[scenario.steps]]
+kind = "serve"
+port = 18461
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["serve", "--port", "18462"]
+timeout = 120
+expect = { rc = 3, stdout_contains = ["Another lilbee server is already running for this data directory. Stop it or wait for it to exit, then retry."] }
+
+[[scenario.steps]]
+kind = "http"
+route = "/api/health"
+expect = { json = [{ path = "status", op = "filled" }, { path = "version", op = "filled" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["status"]
+expect = { stdout_contains = ["No documents indexed."] }

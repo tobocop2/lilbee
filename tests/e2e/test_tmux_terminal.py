@@ -39,6 +39,24 @@ def test_the_terminal_reads_what_a_program_prints_and_sees_it_exit(tmp_path: Pat
 
 
 @needs_tmux
+def test_the_terminal_reports_the_exit_status_of_the_program(tmp_path: Path) -> None:
+    program = tmp_path / "exit-with"
+    program.write_text("#!/bin/sh\nread line\nexit 130\n", encoding="utf-8")
+    program.chmod(0o755)
+    terminal = TmuxTerminal(program, terminal_env(tmp_path, {}), name="driver-status")
+    try:
+        terminal.start((80, 24))
+        assert terminal.has_exited(0.5) is False
+        with pytest.raises(StepFailure, match="the program has no exit status"):
+            terminal.exit_status()
+        terminal.send(("Enter",))
+        assert terminal.has_exited(10) is True
+        assert terminal.exit_status() == 130
+    finally:
+        terminal.quit()
+
+
+@needs_tmux
 def test_the_terminal_wait_fails_with_the_screen_when_the_text_never_shows(
     tmp_path: Path,
 ) -> None:
