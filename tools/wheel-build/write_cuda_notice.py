@@ -5,7 +5,8 @@ Usage: write_cuda_notice.py <output> <cuda-version> <cargo-build-log | sha256-li
 <cuda-version> is a full toolkit version such as 12.9.1; the EULA text is read from the archive
 page of that version. The last argument is the output of `cargo build -vv`: the notice names the
 NVIDIA libraries that the log shows linked. It can also be the sha256sum list of the shared
-libraries that a wheel carries unchanged (such as libcudart.so.12): the notice names those. The
+libraries that a wheel carries unchanged (such as libcudart.so.12, or cudart64_12.dll on
+Windows): the notice names those by the file names of Attachment A. The
 script stops when Attachment A of the EULA does not list one of them (cuDNN, for example).
 """
 
@@ -24,6 +25,9 @@ NVIDIA_LIB = re.compile(
 )
 # A sha256sum line: the digest, a space, then '*' in binary mode (-b) or a second space.
 SHIPPED_LINE = re.compile(r"[0-9a-f]{64} [ *](lib[\w+-]+)\.so(?:\.\d+)*")
+# The same for a Windows library: cudart64_12.dll names cudart.dll in Attachment A.
+SHIPPED_DLL_LINE = re.compile(r"[0-9a-f]{64} [ *]([A-Za-z][\w+-]*?)(?:64)?(?:_\d+)+\.dll")
+DLL_NAME = re.compile(r"\b([\w+-]+\.dll)\b")
 DRIVER_LIBS = frozenset({"cuda"})
 
 
@@ -69,7 +73,7 @@ def attachment_a_files(body: str) -> set[str]:
         raise SystemExit("the EULA text has no Attachment A file list")
     end = body.find("Attachment B", start)
     section = body[start : end if end > start else len(body)]
-    return set(FILE_NAME.findall(section))
+    return set(FILE_NAME.findall(section)) | set(DLL_NAME.findall(section))
 
 
 def linked_nvidia_files(build_log: str) -> list[str]:
@@ -83,12 +87,15 @@ def linked_nvidia_files(build_log: str) -> list[str]:
 
 
 def shipped_nvidia_files(sha_list: str) -> list[str]:
-    """The NVIDIA shared libraries of a sha256sum list, as the .so names Attachment A uses."""
+    """The NVIDIA shared libraries of a sha256sum list, by the file names of Attachment A."""
     files: set[str] = set()
     for line in sha_list.splitlines():
-        match = SHIPPED_LINE.fullmatch(line.strip())
-        if match and NVIDIA_LIB.search(match[1]):
-            files.add(f"{match[1]}.so")
+        so_match = SHIPPED_LINE.fullmatch(line.strip())
+        dll_match = SHIPPED_DLL_LINE.fullmatch(line.strip())
+        if so_match and NVIDIA_LIB.search(so_match[1]):
+            files.add(f"{so_match[1]}.so")
+        if dll_match and NVIDIA_LIB.search(dll_match[1]):
+            files.add(f"{dll_match[1]}.dll")
     return sorted(files)
 
 

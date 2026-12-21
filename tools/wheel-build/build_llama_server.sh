@@ -260,7 +260,7 @@ if [ "${backend}" = "rocm" ]; then
   # The targets cmake was actually given, so the bundler can drop rocBLAS kernels for
   # architectures this engine cannot run on.
   rocm_targets="$(printf '%s\n' ${CMAKE_ARGS} | sed -n 's/^-DAMDGPU_TARGETS=//p')"
-  ROCM_TARGETS="${rocm_targets}" "${script_dir}/bundle_rocm_runtime.sh" "${pkg_bin_dir}"
+  ROCM_TARGETS="${rocm_targets}" "${script_dir}/bundle_rocm_runtime.sh" "${pkg_bin_dir}" "${notices_dir}"
 fi
 
 # The copied closure must actually resolve: exec the bundled binary from the
@@ -338,11 +338,11 @@ deps=()
 if [ -d "${src}/server-build/_deps" ]; then deps=("${src}/server-build/_deps"); fi
 bash "${script_dir}/collect_vendored_licences.sh" "${llama_src}" "${notices_dir}/THIRD-PARTY/llama.cpp" \
   "${WORK}/vendored-terms.txt" ${deps[@]+"${deps[@]}"}
-# The NVIDIA CUDA EULA names the runtime libraries that the engine carries. The Windows CUDA bundle has no notice yet.
+# The NVIDIA CUDA EULA names the runtime libraries that the engine carries, on Linux and on Windows.
 extra_terms=()
-if [ "${cuda_platform}" = linux ]; then
-  cuda_names=(libcudart.so.12 libcublas.so.12 libcublasLt.so.12)
-  if [ -e "${pkg_bin_dir}/libnvrtc.so.12" ]; then cuda_names+=(libnvrtc.so.12); fi
+if [ -n "${cuda_platform}" ]; then
+  cuda_names=()
+  for lib in ${cuda_libs[@]+"${cuda_libs[@]}"}; do cuda_names+=("$(basename "${lib}")"); done
   (cd "${pkg_bin_dir}" && sha256sum -b "${cuda_names[@]}") > "${WORK}/cuda-libs.sha256"
   # CUDA_TOOLKIT_VERSION is the full toolkit version of the cell (12.4.0). Without it, cu124 means 12.4.0.
   cuda_digits="${backend#cu}"
