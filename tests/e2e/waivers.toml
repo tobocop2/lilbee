@@ -12,14 +12,6 @@ surface = "tui-slash:/crawl"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-slash:/fork"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:AnalyzeReportScreen"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:CrawlDialog"
 issue = "#2070"
 
@@ -28,19 +20,7 @@ surface = "tui-screen:Dialog"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:ForkPicker"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:FormatPicker"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:NoticeDialog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:PresetDialog"
 issue = "#2070"
 
 [[waiver]]
@@ -49,22 +29,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-screen:TaskDetailModal"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:AnalyzeReportScreen:escape:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:AnalyzeReportScreen:left:app.focus_previous"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:AnalyzeReportScreen:q:go_back"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:AnalyzeReportScreen:right:app.focus_next"
 issue = "#2070"
 
 [[waiver]]
@@ -104,10 +68,6 @@ surface = "tui-key:FleetDrawer:f5:apply"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ForkPicker:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:FormatPicker:escape:cancel"
 issue = "#2070"
 
@@ -133,18 +93,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:MemoriesScreen:s:toggle_shared"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:NoticeDialog:enter:dismiss_notice"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:NoticeDialog:escape:dismiss_notice"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:PresetDialog:escape:cancel"
 issue = "#2070"
 
 [[waiver]]

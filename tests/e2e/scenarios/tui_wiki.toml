@@ -69,27 +69,31 @@ screen_contains = ["Filter drafts...", "ferry-schedule", "harbor-notes", "old-fe
 [[scenario.steps]]
 kind = "tui"
 keys = ["j"]
+wait_for = "@@ -1,11 +1,9 @@"
 [scenario.steps.expect]
 screen_contains = ["@@ -1,11 +1,9 @@"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["G"]
+wait_for = "+The old ferry no longer runs."
 [scenario.steps.expect]
-screen_contains = ["old-ferry.md"]
+screen_contains = ["+The old ferry no longer runs."]
 screen_not_contains = ["@@ -1,11 +1,9 @@"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["k"]
+wait_for = "@@ -1,11 +1,9 @@"
 [scenario.steps.expect]
 screen_contains = ["@@ -1,11 +1,9 @@"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["g"]
+wait_for = "+The ferry leaves Greywick pier after the bell stops."
 [scenario.steps.expect]
-screen_contains = ["ferry-schedule.md"]
+screen_contains = ["+The ferry leaves Greywick pier after the bell stops."]
 screen_not_contains = ["@@ -1,11 +1,9 @@"]
 
 [[scenario.steps]]

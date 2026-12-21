@@ -13,6 +13,8 @@ covers = [
 [scenario.setup]
 data = "fixture:harbor-inbox-chat"
 chat = "cited"
+[scenario.setup.config]
+placement = '{"embed": {"target": "cpu"}}'
 
 [[scenario.steps]]
 kind = "tui"
@@ -25,21 +27,24 @@ screen_contains = ["Catalog", "Fleet"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "]", "]", "]", "]", "]"]
-wait_for = "Engine backend: cpu"
+wait_for = "Placement  manual"
 [scenario.steps.expect]
-screen_contains = ["Placement", "Preview", "Apply", "Auto"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["C-r"]
-[scenario.steps.expect]
-screen_contains = ["no GPUs detected", "Engine backend: cpu"]
+screen_contains = ["Placement  manual", "Preview", "Apply", "Auto"]
 
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-x"]
+wait_for = "Placement  auto"
 [scenario.steps.expect]
-screen_contains = ["Engine backend: cpu", "embed     ■ llama.cpp"]
+screen_contains = ["Placement  auto", "Engine backend: cpu"]
+screen_not_contains = ["Placement  manual"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["C-r"]
+wait_for = "embed needs at least one GPU"
+[scenario.steps.expect]
+screen_contains = ["embed needs at least one GPU", "no GPUs detected"]
 
 [[scenario.steps]]
 kind = "tui"
