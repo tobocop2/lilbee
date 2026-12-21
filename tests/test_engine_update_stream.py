@@ -181,13 +181,16 @@ def test_an_embedder_change_answers_409_before_the_stream_opens(
             raise engine_service.EmbedConfirmRequiredError("docs", 3)
 
     monkeypatch.setattr(engine_service, "_check_removal_keeps_embedder", check)
-    code, text, media = _post(STREAM, {"engine": "tei"})
+    code, text, _ = _post(STREAM, {"engine": "tei"})
 
     assert code == 409
-    assert not media.startswith("text/event-stream")
-    assert '"code":"embed_engine_confirm_required"' in text.replace(" ", "")
-    assert '"documents":3' in text.replace(" ", "")
-    assert "Send confirm_embed_change: true to confirm." in text
+    refusal = json.loads(text)
+    assert refusal["extra"] == {
+        "code": "embed_engine_confirm_required",
+        "library": "docs",
+        "documents": 3,
+    }
+    assert refusal["detail"].endswith("Send confirm_embed_change: true to confirm.")
     assert world.downloads == []
     assert not _registry().running()
 
@@ -198,11 +201,10 @@ def test_an_embedder_change_answers_409_before_the_stream_opens(
 
 
 def test_an_unknown_engine_answers_422_before_the_stream_opens(world: World) -> None:
-    code, text, media = _post(STREAM, {"engine": "nonesuch"})
+    code, text, _ = _post(STREAM, {"engine": "nonesuch"})
 
     assert code == 422
-    assert not media.startswith("text/event-stream")
-    assert "nonesuch" in text
+    assert "nonesuch" in json.loads(text)["detail"]
 
 
 @pytest.mark.parametrize("path", [STREAM, CANCEL])
