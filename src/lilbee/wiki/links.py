@@ -14,7 +14,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+import regex
+
 from lilbee.wiki.grammar import CITATION_BLOCK_COMMENT, CODE_FENCE_RE
+
+_UNSPACED_SCRIPT_RE = regex.compile(r"[\p{LB=SA}\p{LB=ID}\p{LB=CJ}]")
 
 
 @dataclass(frozen=True)
@@ -105,14 +109,25 @@ def _compile_surface_pattern(surface_to_slug: dict[str, str]) -> re.Pattern[str]
     Longest-first matters so ``"ford motor company"`` beats ``"ford"``
     when both are in the slug set. The lookbehind blocks matching
     inside an existing ``[[...]]`` link by rejecting a preceding ``[``,
-    and the lookahead blocks matching inside the closing ``]]``.
+    and the lookahead blocks matching inside the closing ``]]``. A name
+    edge in a script written without spaces (Unicode line-break class SA,
+    ID or CJ) needs no word boundary, so a short name inside a longer word
+    in such a script still links. Every other edge keeps the word-character boundary.
     """
     sorted_surfaces = sorted(surface_to_slug, key=len, reverse=True)
-    alternation = "|".join(re.escape(s) for s in sorted_surfaces if s)
-    return re.compile(
-        r"(?<![\w\[])(" + alternation + r")(?![\w\]])",
-        re.IGNORECASE,
-    )
+    alternation = "|".join(_surface_branch(s) for s in sorted_surfaces if s)
+    return re.compile(alternation, re.IGNORECASE)
+
+
+def _surface_branch(surface: str) -> str:
+    """Return the pattern for one surface form, bounded at each edge in a spaced script."""
+    before = "" if _is_unspaced(surface[0]) else r"\w"
+    after = "" if _is_unspaced(surface[-1]) else r"\w"
+    return rf"(?<![{before}\[]){re.escape(surface)}(?![{after}\]])"
+
+
+def _is_unspaced(char: str) -> bool:
+    return _UNSPACED_SCRIPT_RE.match(char) is not None
 
 
 def _rewrite_line(
