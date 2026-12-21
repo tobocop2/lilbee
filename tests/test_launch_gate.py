@@ -137,6 +137,17 @@ def engine(tmp_path: Path) -> Iterator[_Engine]:
 _HOST: dict[str, Path] = {}
 
 
+class _StillLoading:
+    """An engine process that is still running at each wait."""
+
+    def __init__(self) -> None:
+        self.waits = 0
+
+    def wait(self, timeout: float) -> int:
+        self.waits += 1
+        raise subprocess.TimeoutExpired("engine", timeout)
+
+
 @pytest.fixture(autouse=True)
 def _host_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test gets its own host-wide lock, and a host whose card list does not read."""
@@ -239,27 +250,45 @@ class TestTakeLocks:
         assert not _lock_is_held(_HOST["lock"])
 
     def test_a_busy_card_leaves_the_host_lock_and_the_other_cards_free_while_it_waits(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         free, busy = tmp_path / "card-0.lock", tmp_path / "card-1.lock"
         seen: dict[str, bool] = {}
-        taken = threading.Event()
+        taken, retried = threading.Event(), threading.Event()
+        real_sleep = time.sleep
 
-        def hold_a_while() -> None:
+        def note_retry(seconds: float) -> None:
+            retried.set()
+            real_sleep(seconds)
+
+        monkeypatch.setattr(launch_gate.time, "sleep", note_retry)
+
+        def hold_until_seen() -> None:
             with FileLock(busy):
                 taken.set()
-                time.sleep(0.6)
-                seen["host free while waiting"] = not _lock_is_held(_HOST["lock"])
+                seen["waiting"] = retried.wait(timeout=30)
+                host = FileLock(_HOST["lock"])
+                try:
+                    host.acquire(timeout=10)
+                except LockTimeout:
+                    seen["host free while waiting"] = False
+                    return
+                seen["host free while waiting"] = True
                 seen["other card free while waiting"] = not _lock_is_held(free)
+                host.release()
 
-        thread = threading.Thread(target=hold_a_while)
+        thread = threading.Thread(target=hold_until_seen)
         thread.start()
         assert taken.wait(timeout=30)
         with ExitStack() as stack:
             take_locks(stack, _HOST["lock"], [free, busy], None)
             assert _lock_is_held(busy)
         thread.join(timeout=30)
-        assert seen == {"host free while waiting": True, "other card free while waiting": True}
+        assert seen == {
+            "waiting": True,
+            "host free while waiting": True,
+            "other card free while waiting": True,
+        }
 
     def test_a_sweep_waits_for_a_held_card_and_ignores_a_free_stale_one(
         self, tmp_path: Path
@@ -474,6 +503,21 @@ class TestRun:
             "engine still running": True,
             "returned": True,
         }
+
+    def test_an_engine_still_loading_at_its_wait_is_polled_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        polls: list[str] = []
+        answers = iter([False, True])
+
+        def healthy(_port: int, path: str) -> bool:
+            polls.append(path)
+            return next(answers)
+
+        monkeypatch.setattr(launch_gate, "engine_is_healthy", healthy)
+        child = _StillLoading()
+        launch_gate._wait_until_loaded(child, 8080, "/health")
+        assert (polls, child.waits) == (["/health", "/health"], 1)
 
     def test_the_lock_is_freed_when_an_engine_that_exits_at_start_ends_the_wait(
         self, engine: _Engine, tmp_path: Path
