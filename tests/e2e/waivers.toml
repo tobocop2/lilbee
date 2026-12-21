@@ -20,10 +20,6 @@ surface = "tui-screen:AnalyzeReportScreen"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:ApplyProfileDialog"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:CrawlDialog"
 issue = "#2070"
 
@@ -48,18 +44,6 @@ surface = "tui-screen:PresetDialog"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-screen:ProfileLibrary"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:ProfilePathDialog"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-screen:SaveProfileDialog"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-screen:StartupGate"
 issue = "#2070"
 
@@ -81,18 +65,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:AnalyzeReportScreen:right:app.focus_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ApplyProfileDialog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ApplyProfileDialog:left:previous_pill"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ApplyProfileDialog:right:next_pill"
 issue = "#2070"
 
 [[waiver]]
@@ -200,63 +172,11 @@ surface = "tui-key:PresetDialog:escape:cancel"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ProfileLibrary:d:run('duplicate')"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:e:run('export')"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:enter:apply"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:escape:close"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:i:run('import')"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:r:run('rename')"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLibrary:x:run('delete')"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ProfileLinePill:enter:jump"
 issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:ProfileLinePill:space:jump"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfilePathDialog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfilePathDialog:left:app.focus_previous"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfilePathDialog:right:app.focus_next"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SaveProfileDialog:escape:cancel"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SaveProfileDialog:left:app.focus_previous"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:SaveProfileDialog:right:app.focus_next"
 issue = "#2070"
 
 [[waiver]]
