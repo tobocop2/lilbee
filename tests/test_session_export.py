@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import random
 import sys
+import time
 import timeit
 
 import pytest
@@ -516,6 +517,9 @@ _SIZE_STEP = 16
 # for linear code and 124x for a quadratic HTML rule: the limit is 2.8x above the first and
 # 1.9x below the second.
 _LINEAR_GROWTH_LIMIT = 64.0
+# Thread CPU time leaves out the time the host holds the thread off its core. Windows
+# counts it in 15.6 ms ticks, too coarse for these calls, so it keeps the wall clock.
+_GROWTH_TIMER = time.perf_counter if sys.platform == "win32" else time.thread_time
 
 
 def _demotion_growth(monkeypatch, make, n: int, number: int, *, with_parse: bool = False) -> float:
@@ -537,7 +541,10 @@ def _demotion_growth(monkeypatch, make, n: int, number: int, *, with_parse: bool
 
     def best(text: str, calls: int) -> float:
         _nest_headings(text)
-        return min(timeit.repeat(lambda: _nest_headings(text), number=calls, repeat=5)) / calls
+        runs = timeit.repeat(
+            lambda: _nest_headings(text), number=calls, repeat=5, timer=_GROWTH_TIMER
+        )
+        return min(runs) / calls
 
     small = best(make(max(n // 4, 1)), number * _SIZE_STEP)
     return best(make(4 * n), number) / small
