@@ -15,7 +15,7 @@ Under `$LILBEE_DATA/$wiki_dir/` (default `wiki/`):
 | Directory | Contents |
 |-----------|----------|
 | `concepts/` | One page per LLM-identified concept (e.g. `braking-systems.md`) |
-| `entities/` | One page per proper-noun entity extracted by NER (e.g. `henry-ford.md`) |
+| `entities/` | One page per proper-noun entity extracted by NER, or per subject the concept call declared in `llm_tagged` mode (e.g. `henry-ford.md`) |
 | `drafts/` | Low-faithfulness output and PENDING markers for parse failures or slug collisions. Reviewed via `lilbee wiki drafts accept / reject`. |
 | `summaries/` | Landing spot for accepted drafts with no published counterpart and no recorded origin type |
 | `archive/` | Pages retired by `lilbee wiki prune` |
@@ -27,7 +27,7 @@ Slugs are lowercase hyphen-separated filenames that double as the `[[link]]` tar
 
 ### Build
 
-`lilbee wiki build` runs a one-time Phase D migration (archives pre-Phase-D noun-chunk concept pages, unwraps stale `[[concept-slug]]` links), then extracts NER entities from the chunk store via `cfg.wiki_entity_mode` (default `ner_entities`, spaCy NER only). Per source, a batched LLM call (several when the source is larger than one prompt, see "Chunk selection inside wiki generation") identifies 3-5 concepts worth their own page and drafts a section for each concept plus each extracted entity. Sections are split, citation-verified against the source chunk pool, embedding-faithfulness-scored (`wiki/quality.py::check_faithfulness`, cosine of body vs mean source-chunk vector), and written to `concepts/` or `entities/`. Sections that fail to parse become PENDING markers in `drafts/`.
+`lilbee wiki build` runs a one-time Phase D migration (archives pre-Phase-D noun-chunk concept pages, unwraps stale `[[concept-slug]]` links), then extracts NER entities from the chunk store via `cfg.wiki_entity_mode` (default `ner_entities`, spaCy NER only; `llm_tagged` takes the subjects of each source, in any language, from the concept call below and keeps those the source contains). Per source, a batched LLM call (several when the source is larger than one prompt, see "Chunk selection inside wiki generation") identifies 3-5 concepts worth their own page and drafts a section for each concept plus each extracted entity. Sections are split, citation-verified against the source chunk pool, embedding-faithfulness-scored (`wiki/quality.py::check_faithfulness`, cosine of body vs mean source-chunk vector), and written to `concepts/` or `entities/`. Sections that fail to parse become PENDING markers in `drafts/`.
 
 ### Wikification and incremental update
 
@@ -38,7 +38,7 @@ A build spends one LLM call per source document that fits the context window, ca
 
 ### Chunk selection inside wiki generation
 
-Wiki generation does not search. NER assigns each extracted entity to the source that mentions it most (its `chunk_refs`), and the batched call for that source is handed that source's own chunks straight from `store.get_chunks_by_source`. When they fit the context window (prompt plus the output cap `LILBEE_WIKI_SUMMARY_MAX_TOKENS`), the call carries all of them. When they do not, `wiki/section_select.py` picks chunks for each section: the entity's `chunk_refs`, their neighbours, then the nearest other chunks by cosine of the section label vector against the chunk vectors, best first while they fit. Consecutive sections whose chunks fit one prompt share a call, and each call carries only its group's chunks. The concept call keeps the leading chunks that fit. Synthesis pages take the chunks of every source in the cluster, and there `wiki/page.py::truncate_chunks_to_budget` drops trailing chunks until the prompt plus the output cap fits the context window, with a quarter-window fallback when the output cap and prompt overhead alone would exceed it. The same function bounds every per-source call as a last guard. Hybrid search, the reranker, and the per-source diversity cap play no part in what a page is built from.
+Wiki generation does not search. The extractor (NER, or the stored subjects in `llm_tagged` mode) assigns each extracted entity to the source that mentions it most (its `chunk_refs`), and the batched call for that source is handed that source's own chunks straight from `store.get_chunks_by_source`. When they fit the context window (prompt plus the output cap `LILBEE_WIKI_SUMMARY_MAX_TOKENS`), the call carries all of them. When they do not, `wiki/section_select.py` picks chunks for each section: the entity's `chunk_refs`, their neighbours, then the nearest other chunks by cosine of the section label vector against the chunk vectors, best first while they fit. Consecutive sections whose chunks fit one prompt share a call, and each call carries only its group's chunks. The concept call keeps the leading chunks that fit. Synthesis pages take the chunks of every source in the cluster, and there `wiki/page.py::truncate_chunks_to_budget` drops trailing chunks until the prompt plus the output cap fits the context window, with a quarter-window fallback when the output cap and prompt overhead alone would exceed it. The same function bounds every per-source call as a last guard. Hybrid search, the reranker, and the per-source diversity cap play no part in what a page is built from.
 
 ### `[[wiki links]]`
 
@@ -46,7 +46,7 @@ After each build, `wiki/links.py::rewrite_wiki_links` rewrites plain-text slug s
 
 ### Lazy generation
 
-A build spends at least one LLM call per source document, so its cost tracks library size rather than what anyone reads. `wiki/stubs.py` splits that in half: NER already names every entity in the corpus with its chunk refs and spends no call, so the index of pages-that-could-exist is free and refreshes on every sync while the wiki is enabled (not gated on `wiki_auto_update`, which governs generation). `wiki/lazy.py::generate_stub_page` then writes one page for one call.
+A build spends at least one LLM call per source document, so its cost tracks library size rather than what anyone reads. `wiki/stubs.py` splits that in half: the extractor already names every entity in the corpus with its chunk refs and spends no call (in `llm_tagged` mode it reads the subjects the concept call stored), so the index of pages-that-could-exist is free and refreshes on every sync while the wiki is enabled (not gated on `wiki_auto_update`, which governs generation). `wiki/lazy.py::generate_stub_page` then writes one page for one call.
 
 Only entities are enumerable this way; LLM-curated concepts come from the per-source batched call and still arrive published from an explicit build.
 

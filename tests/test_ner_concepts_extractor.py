@@ -20,9 +20,8 @@ from lilbee.wiki.entity_extractor.ner_concepts import (
     NerConceptsExtractor,
     pre_clean_for_ner,
 )
-from lilbee.wiki.entity_extractor.ner_concepts_plus_llm_types import (
-    NerConceptsPlusLlmTypesExtractor,
-)
+
+GREEK_LABEL = "αβγ"
 
 
 @dataclass
@@ -262,14 +261,12 @@ class TestAvailability:
             assert extractor.available() is False
 
     @pytest.mark.parametrize("quiet", [False, True], ids=["with-work", "quiet"])
-    @pytest.mark.parametrize("extractor", [LlmTaggedExtractor, NerConceptsPlusLlmTypesExtractor])
-    def test_llm_backed_extractors_report_available(
-        self, extractor: type, quiet: bool, caplog: pytest.LogCaptureFixture
+    def test_llm_tagged_extractor_reports_available(
+        self, quiet: bool, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """The LLM-schema extractors have no loadable backend to miss, so they
-        report available; their extract raises NotImplementedError on use."""
+        """It has no loadable backend to miss, so it reports available."""
         with caplog.at_level("DEBUG"):
-            assert extractor(MagicMock(), cfg).available(quiet=quiet) is True
+            assert LlmTaggedExtractor(cfg, MagicMock()).available(quiet=quiet) is True
         assert caplog.records == []
 
 
@@ -343,13 +340,31 @@ class TestReturnRecordShape:
         assert isinstance(rec, ExtractedEntity)
         assert rec.slug == "ford-motor-company"
 
-    def test_unicode_label_passes_sanity_but_slugs_empty(self) -> None:
-        doc = _FakeDoc(ents=[_FakeSpan("αβγ", "PERSON"), _FakeSpan("Ford", "ORG")])
+    @pytest.mark.parametrize(
+        "label",
+        ["豊田章男", "Москва", "Сергей Королёв", "القاهرة", "नई दिल्ली", GREEK_LABEL, "Ford Москва"],
+    )
+    def test_a_label_in_any_script_is_kept_in_an_english_document(self, label: str) -> None:
+        doc = _FakeDoc(ents=[_FakeSpan(label, "PERSON"), _FakeSpan("Ford", "ORG")])
         extractor = NerConceptsExtractor(MagicMock(), cfg)
         with _patch_pipeline({"t": doc}):
             result = extractor.extract([_chunk("s.txt", 0, "t")])
-        labels = {e.label for e in result}
-        assert labels == {"Ford"}
+        assert sorted(e.label for e in result) == sorted([label, "Ford"])
+
+    @pytest.mark.parametrize("filler", ["\u3164", "\u115f", "\uffa0"])
+    def test_a_label_of_default_ignorable_letters_is_dropped(self, filler: str) -> None:
+        doc = _FakeDoc(ents=[_FakeSpan(filler * 3, "PERSON"), _FakeSpan("Ford", "ORG")])
+        extractor = NerConceptsExtractor(MagicMock(), cfg)
+        with _patch_pipeline({"t": doc}):
+            result = extractor.extract([_chunk("s.txt", 0, "t")])
+        assert [(e.label, e.slug) for e in result] == [("Ford", "ford")]
+
+    def test_a_latin_label_with_diacritics_is_kept_in_nfc(self) -> None:
+        doc = _FakeDoc(ents=[_FakeSpan("Müller", "PERSON")])
+        extractor = NerConceptsExtractor(MagicMock(), cfg)
+        with _patch_pipeline({"t": doc}):
+            result = extractor.extract([_chunk("s.txt", 0, "t")])
+        assert [(e.label, e.slug) for e in result] == [("Müller", "müller")]
 
 
 class TestWrappedSurfaces:
