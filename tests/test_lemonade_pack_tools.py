@@ -108,7 +108,8 @@ def test_the_server_is_executable_and_the_resources_are_not(tmp_path: Path) -> N
     tree = tmp_path / "tree"
     repack.repack(_tar(tmp_path / "a.tar.gz", _files()), tree)
     assert (tree / PACKAGE / "bin" / "lemond").stat().st_mode & stat.S_IXUSR
-    assert not (tree / PACKAGE / "bin" / "resources" / "defaults.json").stat().st_mode & stat.S_IXUSR
+    resource = tree / PACKAGE / "bin" / "resources" / "defaults.json"
+    assert not resource.stat().st_mode & stat.S_IXUSR
 
 
 def test_repack_reads_the_windows_zip(tmp_path: Path) -> None:
@@ -281,7 +282,8 @@ def test_a_windows_wheel_with_no_server_is_a_problem(tmp_path: Path) -> None:
 
 def test_a_version_that_the_adapter_does_not_pin_is_a_problem(tmp_path: Path) -> None:
     name = NAME.replace(VERSION, "2026.5.0")
-    assert any("adapter pins version" in p for p in _problems(_wheel(tmp_path, name), LINUX, "2026.5.0"))
+    found = _problems(_wheel(tmp_path, name), LINUX, "2026.5.0")
+    assert any("adapter pins version" in p for p in found)
 
 
 def test_a_wheel_with_no_metadata_is_one_problem(tmp_path: Path) -> None:
@@ -328,7 +330,7 @@ def _cell(platform_key: str) -> dict[str, Any]:
     return cell
 
 
-def test_the_lemonade_cells_build_the_version_the_backend_and_the_platforms_of_the_pin_file() -> None:
+def test_the_cells_build_the_version_the_backend_and_the_platforms_of_the_pin_file() -> None:
     assert pack_pins("lemonade")["WHEEL_VERSION"] == _pin("LEMONADE_VERSION") == VERSION
     for key in ("LEMONADE_PLATFORM", "LEMONADE_WINDOWS_PLATFORM"):
         assert _cell(key)["backend"] == _pin("LEMONADE_BACKEND")

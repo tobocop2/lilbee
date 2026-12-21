@@ -51,7 +51,7 @@ _HOST = "127.0.0.1"
 _LICENCES = ["Apache-2.0 AND MIT AND BSD-3-Clause AND ISC AND curl"]
 """The licence terms of the pack: Lemonade, the libraries that it links in, and libdrm on Linux."""
 _PACK_LIBRARIES = ["drm_amdgpu"]
-"""Libraries that the Linux pack must hold, by name without prefix or suffix; the Windows pack holds none."""
+"""Libraries of the Linux pack, by name without prefix or suffix; the Windows pack holds none."""
 _LIBRARY_PATH_VAR = "LD_LIBRARY_PATH"
 _XDNA2 = "XDNA2"
 _SUPPORTED_SYSTEMS = frozenset({HostOS.LINUX, HostOS.WINDOWS})
@@ -196,7 +196,7 @@ def _session_uses_npu() -> bool:
 
 
 def _registration(role: WorkerRole, tag: str, npu: bool) -> dict[str, dict[str, Any]]:
-    """The ``user_models.json`` content: one model named by its tag, on the NPU or the llama.cpp recipe."""
+    """The ``user_models.json`` content: one model by its tag, on the flm or the llamacpp recipe."""
     recipe = _RECIPE if npu else _RECIPE_LLAMACPP
     entry: dict[str, Any] = {_KEY_CHECKPOINT: tag, _KEY_RECIPE: recipe}
     if role is WorkerRole.EMBED:
@@ -218,7 +218,7 @@ def _prepare(spec: RoleServerSpec, request: LaunchRequest) -> Path:
 
 
 class LemonadeAdapter:
-    """Lemonade behind the engine contract; chat and embed on the AMD XDNA2 NPU, else the GPU or CPU."""
+    """Lemonade behind the engine contract: chat and embed on an XDNA2 NPU, else the GPU or CPU."""
 
     name = EngineName.LEMONADE
     formats = frozenset({ModelFormat.XDNA})
@@ -243,7 +243,7 @@ class LemonadeAdapter:
         return True
 
     def host_gate(self, host: HostCaps) -> HostGate:
-        """Linux or Windows on x86_64. A host with no XDNA2 NPU runs the GPU or CPU backend, by name only."""
+        """Linux or Windows on x86_64; with no XDNA2 NPU it runs on the GPU or CPU, by name only."""
         if host.os is None or host.arch is None:
             return PLATFORM_UNREAD
         if host.os not in _SUPPORTED_SYSTEMS or host.arch is not HostArch.X86_64:
@@ -277,7 +277,7 @@ class LemonadeAdapter:
         return f"{self.name.value} {_VERSION} {binary}"
 
     def pack_libraries(self, host_os: HostOS | None) -> Sequence[str]:
-        return () if host_os is HostOS.WINDOWS else _PACK_LIBRARIES
+        return _PACK_LIBRARIES if host_os is HostOS.LINUX else ()
 
     def pin_record(self) -> Mapping[str, Any]:
         from lilbee.catalog.runnable import session_host
@@ -354,7 +354,7 @@ class LemonadeAdapter:
         return None
 
     def runtime_env(self, binary: Path) -> Mapping[str, str]:
-        """The pack's ``lib`` folder on ``LD_LIBRARY_PATH``; nothing when the binary has no such folder."""
+        """The ``lib`` folder of the pack on ``LD_LIBRARY_PATH``, when the pack has one."""
         lib = binary.resolve().parent.parent / "lib"
         if not lib.is_dir():
             return {}
