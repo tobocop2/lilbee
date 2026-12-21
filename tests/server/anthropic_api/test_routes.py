@@ -440,6 +440,7 @@ class TestValidation:
             resp = await client.post("/v1/messages", json=body, headers=_h())
         assert resp.status_code == 503
         assert resp.headers["retry-after"] == str(UNAVAILABLE_RETRY_AFTER_SECONDS)
+        assert resp.json()["error"]["type"] == "api_error"
 
     async def test_unknown_model_is_404_not_found_error(
         self, services_with_chat_model, _auth_token

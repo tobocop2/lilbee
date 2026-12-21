@@ -732,6 +732,8 @@ class TestNonStreamingCompletion:
             )
         assert resp.status_code == 503
         assert resp.headers["retry-after"] == str(UNAVAILABLE_RETRY_AFTER_SECONDS)
+        assert resp.json()["error"]["code"] == "internal_error"
+        assert resp.json()["error"]["type"] == "api_error"
 
     @pytest.mark.parametrize(
         "url",
