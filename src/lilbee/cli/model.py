@@ -42,6 +42,7 @@ from lilbee.cli.helpers import (
     print_error_text,
     print_prefixed,
 )
+from lilbee.cli.tui.messages import MODEL_PULL_CANCELLED
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.asyncio_loop import run_main
@@ -267,26 +268,30 @@ def _pull_json_stream(ref: str, src: ModelSource, *, allow_unsupported: bool) ->
 def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported: bool) -> None:
     """Drive Rich's Live progress bar during a native HuggingFace download."""
     err_console = PlainConsole(stderr=True, force_terminal=True)
-    with live_progress(
-        literal_text_column("{task.description}", style="progress.description"),
-        BarColumn(),
-        TextColumn("{task.percentage:>3.0f}%"),
-        literal_text_column("{task.fields[detail]}"),
-        TimeRemainingColumn(),
-        console=err_console,
-        transient=False,
-    ) as progress:
-        task_id = progress.add_task(f"Downloading {ref}", total=100, detail="")
+    try:
+        with live_progress(
+            literal_text_column("{task.description}", style="progress.description"),
+            BarColumn(),
+            TextColumn("{task.percentage:>3.0f}%"),
+            literal_text_column("{task.fields[detail]}"),
+            TimeRemainingColumn(),
+            console=err_console,
+            transient=False,
+        ) as progress:
+            task_id = progress.add_task(f"Downloading {ref}", total=100, detail="")
 
-        def on_update(p: DownloadProgress) -> None:
-            progress.update(task_id, completed=p.percent, detail=p.detail)
+            def on_update(p: DownloadProgress) -> None:
+                progress.update(task_id, completed=p.percent, detail=p.detail)
 
-        def on_retry(text: str) -> None:
-            progress.update(task_id, detail=text)
+            def on_retry(text: str) -> None:
+                progress.update(task_id, detail=text)
 
-        final = _run_pull(
-            ref, src, on_update, on_retry=on_retry, allow_unsupported=allow_unsupported
-        )
+            final = _run_pull(
+                ref, src, on_update, on_retry=on_retry, allow_unsupported=allow_unsupported
+            )
+    except KeyboardInterrupt:
+        console.print(Text(MODEL_PULL_CANCELLED.format(ref=ref)), soft_wrap=True)
+        raise
 
     if final.status == PullStatus.ALREADY_INSTALLED:
         console.print(Text(f"{ref} is already installed."), soft_wrap=True)

@@ -925,6 +925,50 @@ class TestPullCmd:
         assert parsed[-1]["status"] == PullStatus.OK.value
         assert parsed[-1]["model"] == "Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"
 
+    def test_ctrl_c_prints_the_cancel_line_and_keeps_the_interrupt(self, capsys):
+        from lilbee.cli import model as cli_model
+
+        with (
+            patch.object(cli_model, "pull_model_data", side_effect=KeyboardInterrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            cli_model._pull_interactive_progress(
+                "org/repo", ModelSource.NATIVE, allow_unsupported=False
+            )
+        assert (
+            "Cancelled the pull of org/repo. Run the same command to start it again."
+            in capsys.readouterr().out
+        )
+
+    def test_cancel_line_stays_one_unbroken_line_on_a_narrow_console(self):
+        import io
+
+        from lilbee.cli import model as cli_model
+        from lilbee.runtime.console import PlainConsole
+
+        ref = "organisation/a-long-repository-name-GGUF"
+        sink = io.StringIO()
+        narrow = PlainConsole(file=sink, width=30)
+        with (
+            patch.object(cli_model, "console", narrow),
+            patch.object(cli_model, "pull_model_data", side_effect=KeyboardInterrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            cli_model._pull_interactive_progress(ref, ModelSource.NATIVE, allow_unsupported=False)
+        assert sink.getvalue() == (
+            f"Cancelled the pull of {ref}. Run the same command to start it again.\n"
+        )
+
+    def test_ctrl_c_during_a_json_pull_prints_no_cancel_line(self, capsys):
+        from lilbee.cli import model as cli_model
+
+        with (
+            patch.object(cli_model, "pull_model_data", side_effect=KeyboardInterrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            cli_model._pull_json_stream("org/repo", ModelSource.NATIVE, allow_unsupported=False)
+        assert "Cancelled" not in capsys.readouterr().out
+
     def test_human_mode_prints_pulled(self, fake_manager, native_manifests):
         result = runner.invoke(app, ["model", "pull", "Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"])
         assert result.exit_code == 0, result.output
