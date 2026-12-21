@@ -196,9 +196,9 @@ def installed_pair(state: str, base: dict[str, Any]) -> tuple[str, int] | None:
 def index_for(state: str, base: dict[str, Any]) -> list[dict[str, Any]] | str:
     """The published list of one index state; a str is raw text the server sends as is."""
     top = wheel_parts(base["file"])[3] + 2
-    other = dict(base, file=base["file"].replace("manylinux_2_34_x86_64", "win_amd64"))
-    if "win_amd64" not in other["file"]:
-        other["file"] = base["file"].replace("macosx", "win_amd64")
+    stem = base["file"].rsplit("-", 1)[0]
+    elsewhere = "manylinux_2_34_x86_64" if "win_amd64" in base["file"] else "win_amd64"
+    other = dict(base, file=f"{stem}-{elsewhere}.whl")
     table: dict[str, Callable[[], list[dict[str, Any]] | str]] = {
         "newer_in_range": lambda: [row_for(base, top + 1, IN_RANGE)],
         "newer_out_of_range": lambda: [row_for(base, top + 1, OUT_OF_RANGE)],
