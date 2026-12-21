@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import lilbee.app.services as services_module
+from lilbee.cli.commands.serve_logging import _BACKSTOP_LEAD_S
 from lilbee.providers.base import LLMProvider, ProviderError
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.routing_provider import RoutingProvider
@@ -34,10 +35,21 @@ _SIGINT_EXIT_STATUS = 130
 _WRITTEN_KEY = "temperature"
 _OLD_VALUE = 0.25
 _NEW_VALUE = 0.75
+_STALL_BOUND_S = 5.0
+_BUSY_DEADLINE_S = 0.2
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery")
 
-_SERVE_PROBE = """\
+# The kernel backstop of a probe fires _STALL_BOUND_S after its deadline, so a stall of the whole
+# probe up to that long cannot end it before the Python deadline does.
+_STALL_BOUND = (
+    "from lilbee.cli.commands import serve_logging as _stall_bound\n"
+    f"_stall_bound._BACKSTOP_LEAD_S = {_STALL_BOUND_S!r}\n"
+)
+
+_SERVE_PROBE = (
+    _STALL_BOUND
+    + """\
 import os, sys, threading, time
 import lilbee.app.services as services
 import lilbee.cli.commands.servers as servers
@@ -141,6 +153,7 @@ if os.environ.get("X_BLOCK_LOOP"):
 sys.argv = ["lilbee", "serve", "--host", "127.0.0.1", "--port", "0"]
 app()
 """
+)
 
 _DIES_IN_THE_WRITE_PROBE = """\
 import os, sys
@@ -501,8 +514,12 @@ def _run_probe(tmp_path: Path, probe: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-_BUSY_THREADS_PROBE = """\
-import threading, time
+# The deadline plus the product's backstop lead, on the probe's CPU clock: a stall stops that
+# clock and the probe's busy threads run it, so SIGPROF ends a probe whose deadline they starve.
+_BUSY_THREADS_PROBE = (
+    _STALL_BOUND
+    + f"""\
+import signal, sys, threading
 from lilbee.cli.commands.serve_logging import arm_exit_deadline
 
 def churn(depth=0):
@@ -514,9 +531,12 @@ def churn(depth=0):
 
 for _ in range(8):
     threading.Thread(target=churn, daemon=True).start()
-arm_exit_deadline(0.2)
+arm_exit_deadline({_BUSY_DEADLINE_S!r})
+if sys.platform != "win32":
+    signal.setitimer(signal.ITIMER_PROF, {_BUSY_DEADLINE_S + _BACKSTOP_LEAD_S!r})
 threading.Event().wait()
 """
+)
 
 
 @pytest.mark.parametrize("attempt", range(12))
@@ -640,7 +660,7 @@ def test_the_deadline_leaves_the_interpreter_timer_and_the_fault_target_alone(
 def test_a_failed_dump_still_exits_at_the_deadline(tmp_path: Path, broken: str) -> None:
     result = _run_probe(
         tmp_path,
-        "import threading\n"
+        _STALL_BOUND + "import threading\n"
         "from lilbee.cli.commands import serve_logging\n"
         "def no_dump(**_kwargs):\n"
         "    raise OSError('the disk is full')\n"
@@ -656,7 +676,7 @@ def test_a_closed_stderr_and_a_closed_fault_descriptor_still_exit_at_the_deadlin
     tmp_path: Path,
 ) -> None:
     probe = (
-        "import faulthandler, os, sys, threading\n"
+        _STALL_BOUND + "import faulthandler, os, sys, threading\n"
         "from lilbee.cli.commands.serve_logging import _fault_log, arm_exit_deadline\n"
         "_fault_log.enable()\n"
         "os.close(_fault_log._handle.fileno())\n"
