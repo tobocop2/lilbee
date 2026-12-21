@@ -172,14 +172,6 @@ surface = "tui-key:PresetDialog:escape:cancel"
 issue = "#2070"
 
 [[waiver]]
-surface = "tui-key:ProfileLinePill:enter:jump"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ProfileLinePill:space:jump"
-issue = "#2070"
-
-[[waiver]]
 surface = "tui-key:ScopePill:enter:select"
 issue = "#2070"
 
@@ -190,10 +182,6 @@ issue = "#2070"
 [[waiver]]
 surface = "tui-key:SettingsScreen:ctrl+shift+r:reset_all"
 ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as ctrl+shift+r."
-
-[[waiver]]
-surface = "tui-key:SettingsScreen:shift+tab:prev_field_or_pane"
-ruling = "ruling: no run can send it. The terminal key table has no key that the program reads as shift+tab."
 
 [[waiver]]
 surface = "tui-key:StatusScreen:shift+tab:app.focus_previous"
@@ -209,14 +197,6 @@ issue = "#2070"
 
 [[waiver]]
 surface = "tui-key:TaskDetailModal:q:dismiss(None)"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ViewTab:enter:activate"
-issue = "#2070"
-
-[[waiver]]
-surface = "tui-key:ViewTab:space:activate"
 issue = "#2070"
 
 [[waiver]]
