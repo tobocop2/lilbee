@@ -382,6 +382,9 @@ def test_picks_leave_out_an_architecture_no_engine_lists(monkeypatch) -> None:
         {"text-generation": [_row("a/known", "llama"), _row("b/unlisted", "no-such-arch")]},
     )
     found = picks._fetch_trending(
-        ModelTask.CHAT, 10, hf_client=get_services().hf_client, reads=picks._ProjectorReads(answers={})
+        ModelTask.CHAT,
+        10,
+        hf_client=get_services().hf_client,
+        reads=picks._ProjectorReads(answers={}),
     )
     assert [m.hf_repo for m in found] == ["a/known"]
