@@ -80,6 +80,7 @@ def _listing(builds: list[dict[str, object]]) -> dict[str, object]:
         "experimental": {},
         "engines_folder": "/fake/engines",
         "notice": None,
+        "server_build": None,
     }
 
 

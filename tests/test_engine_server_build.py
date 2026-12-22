@@ -368,8 +368,8 @@ def test_every_list_surface_reports_the_same_record(
     server = _override(tmp_path, _new(OLD_BUILD))
     # The CLI reads its settings again, so the path comes from the environment.
     monkeypatch.setenv("LILBEE_LLAMA_SERVER_PATH", str(server))
-    cfg.mcp_engines_enabled = True
     record = _list_json()["server_build"]
+    cfg.mcp_engines_enabled = True
     assert record == {
         "source": "override",
         "file": str(server),

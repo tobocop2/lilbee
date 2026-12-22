@@ -100,6 +100,7 @@ def listing() -> dict[str, object]:
         "experimental": {},
         "engines_folder": "/fake/engines",
         "notice": None,
+        "server_build": None,
     }
 
 
