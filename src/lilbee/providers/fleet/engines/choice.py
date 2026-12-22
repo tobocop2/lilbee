@@ -234,6 +234,16 @@ def _skips_preference(
     return kind is NoticeKind.PREFERRED_UNUSABLE and name in installed and name not in eligible
 
 
+def _telling_the_skip(
+    request: tuple[str, NoticeKind] | None, chosen: EngineChoice, of_model: str
+) -> EngineChoice:
+    """The default *chosen*, with the reason when a preference was skipped for it."""
+    if request is None or chosen.name is None:
+        return chosen
+    reason = f"Engine {request[0]} does not support the architecture{of_model}."
+    return EngineChoice(chosen.name, f"{reason} Using {chosen.name}.")
+
+
 def engines_loading(fmt: str, installed: InstalledEngines) -> list[EngineName]:
     """The installed engines whose adapter loads *fmt*."""
     return [name for name, formats in installed.items() if fmt in formats]
@@ -368,14 +378,8 @@ def choose_engine(
     request = _request(preferred, override)
     of_model = f" of {model}" if model else ""
     eligible = _eligible(installed, listed)
-    if request is None:
-        return _by_default(fmt, host, eligible, role, of_model)
-    if _skips_preference(request, installed, eligible):
-        chosen = _by_default(fmt, host, eligible, role, of_model)
-        if chosen.name is None:
-            return chosen
-        skipped = f"Engine {request[0]} does not support the architecture{of_model}."
-        return EngineChoice(chosen.name, f"{skipped} Using {chosen.name}.")
+    if request is None or _skips_preference(request, installed, eligible):
+        return _telling_the_skip(request, _by_default(fmt, host, eligible, role, of_model), of_model)
     name, kind = request
     loads = name in engines_loading(fmt, installed)
     # A gated role is served only for a choice made for that role; a preference skips it.
