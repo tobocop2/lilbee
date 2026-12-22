@@ -5,7 +5,12 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
-from lilbee.catalog.models import CatalogModel, CatalogResult
+from lilbee.catalog.models import (
+    PARAMS_PER_BILLION,
+    PARAMS_PER_MILLION,
+    CatalogModel,
+    CatalogResult,
+)
 from lilbee.catalog.refs import (
     FORMAT_SEPARATOR,
     canonical_ref,
@@ -21,7 +26,8 @@ if TYPE_CHECKING:
     # circular: the engine modules import the catalog
     from lilbee.providers.fleet.engines.base import EngineName
 
-PARAM_COUNT_RE = re.compile(r"(\d+\.?\d*B)", re.IGNORECASE)
+PARAM_COUNT_RE = re.compile(r"(\d+\.?\d*[BM])", re.IGNORECASE)
+_PARAM_UNITS = {"B": PARAMS_PER_BILLION, "M": PARAMS_PER_MILLION}
 
 # One alternation strips every kind of trailing noise from a display name:
 # name suffixes (anywhere they precede ``-`` or end-of-string), trailing GGUF
@@ -133,6 +139,15 @@ def quant_tier(quant: str) -> str:
     if not quant:
         return "--"
     return QUANT_TIERS.get(quant, "--")
+
+
+def parse_param_count(name: str) -> int:
+    """The parameter count that a ``7B`` or ``135M`` token of *name* states; 0 when none."""
+    match = PARAM_COUNT_RE.search(name)
+    if match is None:
+        return 0
+    token = match.group(1)
+    return int(float(token[:-1]) * _PARAM_UNITS[token[-1].upper()])
 
 
 def derive_param_count(model: CatalogModel) -> str:

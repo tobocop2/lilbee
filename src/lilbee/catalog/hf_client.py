@@ -407,6 +407,7 @@ class HfClient:
             maxsize=_LAYOUT_CACHE_SIZE, ttl=_LAYOUT_TTL_S
         )
         self._engine_cache: dict[str, tuple[float, list[CatalogModel]]] = {}
+        self._repo_cache: dict[tuple[str, ModelFormat], tuple[float, CatalogModel | None]] = {}
         # A source that never warned reads as -inf, not 0.0: on a freshly booted machine
         # ``time.monotonic()`` can be smaller than the window, which would push the first
         # failure to DEBUG.
@@ -507,6 +508,37 @@ class HfClient:
             if model is not None:
                 models.append(model)
         return HfPage(models=models, next_cursor=_next_cursor(resp))
+
+    def fetch_model(self, repo: str, fmt: ModelFormat) -> CatalogModel | None:
+        """The listing row of one repo, or None when the read fails or it ships no *fmt* file.
+
+        Cached for ``CACHE_TTL``, a failed read included.
+        """
+        key = (repo, fmt)
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._repo_cache.get(key)
+            if cached and now - cached[0] < self.CACHE_TTL:
+                return cached[1]
+        row = self._read_model(repo, fmt)
+        with self._cache_lock:
+            self._repo_cache[key] = (now, row)
+        return row
+
+    def _read_model(self, repo: str, fmt: ModelFormat) -> CatalogModel | None:
+        try:
+            resp = httpx.get(
+                f"{HF_API_URL}/{repo}",
+                params=httpx.QueryParams(expand=_HF_EXPAND_FIELDS),
+                timeout=DEFAULT_TIMEOUT,
+                headers=hf_headers(),
+            )
+            if resp.status_code >= HTTPStatus.BAD_REQUEST:
+                raise ValueError(f"HTTP {resp.status_code} for {repo}")
+            return self._catalog_row(resp.json(), fmt)
+        except (httpx.HTTPError, ValueError) as exc:
+            self._log_fetch_failure(exc)
+            return None
 
     def fetch_engine_models(self, engine: ListsModels) -> list[CatalogModel]:
         """The rows of the model list that *engine* publishes, cached for ``CACHE_TTL``.

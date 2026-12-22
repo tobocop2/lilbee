@@ -49,6 +49,7 @@ from lilbee.catalog.query import (
     listed_models,
     resolve_pull_target,
     size_bucket,
+    with_hub_data,
 )
 from lilbee.catalog.refs import DEFAULT_MMPROJ_PATTERN
 
@@ -88,4 +89,5 @@ __all__ = [
     "resolve_filename",
     "resolve_pull_target",
     "size_bucket",
+    "with_hub_data",
 ]

@@ -10,10 +10,9 @@ from typing import TYPE_CHECKING
 from cachetools import TTLCache
 
 from lilbee.catalog.compat import UnsupportedQuantError
-from lilbee.catalog.formatting import PARAM_COUNT_RE, clean_display_name
+from lilbee.catalog.formatting import clean_display_name, parse_param_count
 from lilbee.catalog.models import (
     BYTES_PER_GB,
-    PARAMS_PER_BILLION,
     CatalogModel,
     estimate_min_ram_gb,
 )
@@ -52,8 +51,6 @@ class _NativeSnapshot:
 def _installed_entry(manifest: ModelManifest) -> CatalogModel:
     """The catalog row of an installed model, built from its manifest alone."""
     size_gb = manifest.disk_size_bytes / BYTES_PER_GB
-    # A manifest records no parameter count, so the name is its only source.
-    count = PARAM_COUNT_RE.search(clean_display_name(manifest.hf_repo))
     return CatalogModel(
         hf_repo=manifest.hf_repo,
         gguf_filename=manifest.gguf_filename,
@@ -63,7 +60,8 @@ def _installed_entry(manifest: ModelManifest) -> CatalogModel:
         featured=False,
         downloads=0,
         task=ModelTask(manifest.task),
-        params=int(float(count.group(1)[:-1]) * PARAMS_PER_BILLION) if count else 0,
+        # A manifest records no parameter count, so the name is its only source.
+        params=parse_param_count(clean_display_name(manifest.hf_repo)),
         compat=ModelCompat.SUPPORTED,
         format=manifest.format,
         formats=frozenset({manifest.format}),

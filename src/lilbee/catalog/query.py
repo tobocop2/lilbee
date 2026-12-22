@@ -3,6 +3,7 @@
 import functools
 import heapq
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from itertools import islice
@@ -58,6 +59,9 @@ _PARAM_TIER_CEILINGS: tuple[tuple[float, CatalogSize], ...] = (
     (70.0, CatalogSize.LARGE),
 )
 
+# Parallel HuggingFace reads for the rows of the installed models.
+_HUB_LOOKUP_WORKERS = 8
+
 # HuggingFace rows per listing request, and the requests a browse makes per
 # pipeline tag: a filtered page scans at most 2000 rows of each tag.
 _HF_SCAN_PAGE_SIZE = 200
@@ -94,14 +98,16 @@ def get_catalog(
     """One page of the rows that pass every filter: the picks lead, HuggingFace rows follow.
 
     With a *model_manager*, each installed model that is no pick and no engine-listed
-    row gets a row from its local manifest, so no HuggingFace answer is needed.
+    row gets a row: the HuggingFace one, or one from its local manifest when
+    HuggingFace gives none.
 
     Filters apply before paging, so *offset* counts matching rows and
     ``has_more`` means another match exists. A page that ends inside the picks
-    makes no HuggingFace request. The browse total is unknown because
+    makes no HuggingFace listing request. The browse total is unknown because
     HuggingFace exposes no count, so it is None. *warm_fit* gets each batch of rows
     just before *fit_filter* checks them, so their layouts are read at once.
-    *listed* False leaves out the rows of the engines' own model lists.
+    *listed* False leaves out the rows of the engines' own model lists and of the
+    installed models, for a caller that lists both itself.
     """
     all_picks = get_picks(hf_client=hf_client)
     host, offers = runnable.session_host(), default_offers()
@@ -112,7 +118,8 @@ def get_catalog(
     if not featured and listed:
         published = _listed_rows(host, offers, hf_client)
         engine_rows = list(_runnable_rows(published, host, offers, refused, on_disk))
-    installed_rows = _local_rows(model_manager, picks + engine_rows) if listed else []
+    local_rows = _local_rows(model_manager, picks + engine_rows) if listed else []
+    installed_rows = with_hub_data(local_rows, hf_client=hf_client)
     local = {_row_key(m) for m in installed_rows}
     keep = _row_filter(
         task=task,
@@ -312,6 +319,24 @@ def _local_rows(model_manager: Any, others: Sequence[CatalogModel]) -> list[Cata
         return []
     listed = {_row_key(m) for m in others}
     return [m for m in model_manager.installed_entries() if _row_key(m) not in listed]
+
+
+def with_hub_data(rows: Sequence[CatalogModel], *, hf_client: HfClient) -> list[CatalogModel]:
+    """Each installed row as HuggingFace has it; the local row where it gives none.
+
+    The task stays the local one, which is the role the model is installed for.
+    """
+    host, offers = runnable.session_host(), default_offers()
+    engines = runnable.runnable_engines(host, offers)
+
+    def _one(local: CatalogModel) -> CatalogModel:
+        hub = hf_client.fetch_model(local.hf_repo, local.format)
+        if hub is None:
+            return local
+        return runnable.judged(replace(hub, task=local.task), engines, host)
+
+    with ThreadPoolExecutor(max_workers=_HUB_LOOKUP_WORKERS) as pool:
+        return list(pool.map(_one, rows))
 
 
 def _installed_filter(

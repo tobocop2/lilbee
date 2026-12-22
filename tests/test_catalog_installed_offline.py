@@ -12,10 +12,12 @@ from textual.widgets import TabbedContent
 
 from lilbee import mcp_server
 from lilbee.app.services import get_services, set_services
-from lilbee.catalog.hf_client import HfClient, HfPage
+from lilbee.catalog.formatting import parse_param_count
+from lilbee.catalog.hf_client import HF_API_URL
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog
-from lilbee.catalog.types import CatalogSize, ModelTask
+from lilbee.catalog.runnable import Hidden, HiddenReason
+from lilbee.catalog.types import CatalogSize, ModelFormat, ModelTask
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import TAB_CHAT, TAB_DISCOVER, TAB_LIBRARY
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
@@ -37,6 +39,7 @@ from tests.conftest import (
 
 # Two unrelated models that are in no pick list and no engine list.
 _CHAT_REPO = "acme/Aurora-8B-GGUF"
+_OTHER_CHAT_REPO = "lantern/Quill-3B-GGUF"
 _EMBED_REPO = "lantern/Harbor-Embed-GGUF"
 
 
@@ -115,12 +118,33 @@ def _hub_row() -> CatalogModel:
     return make_test_catalog_model(name="Aurora", hf_repo=_CHAT_REPO)
 
 
+def _repo_payload(repo: str) -> dict[str, object]:
+    return {
+        "id": repo,
+        "pipeline_tag": "text-generation",
+        "downloads": 4321,
+        "tags": ["gguf", "abliterated"],
+        "cardData": {"description": "A model card."},
+        "gguf": {"total": 8_000_000_000, "architecture": "llama"},
+        "siblings": [{"rfilename": "aurora-8b-Q4_K_M.gguf"}],
+    }
+
+
+def _answer(url: str, **_kwargs: object) -> httpx.Response:
+    """A Hub that lists the installed chat model and knows it by id."""
+    if url == HF_API_URL:
+        body: object = [_repo_payload(_CHAT_REPO)]
+    elif url == f"{HF_API_URL}/{_CHAT_REPO}":
+        body = _repo_payload(_CHAT_REPO)
+    else:
+        return httpx.Response(404, request=httpx.Request("GET", url))
+    return httpx.Response(200, json=body, request=httpx.Request("GET", url))
+
+
 @pytest.fixture
 def hub_lists_the_installed_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    page = HfPage(models=[_hub_row()], next_cursor=None)
-    monkeypatch.setattr(HfClient, "fetch_models", lambda self, **_kwargs: page)
     monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
-    monkeypatch.setattr(httpx, "get", _refuse_connection)
+    monkeypatch.setattr(httpx, "get", _answer)
 
 
 def test_the_hub_row_of_an_installed_model_is_not_listed_twice(
@@ -131,6 +155,66 @@ def test_the_hub_row_of_an_installed_model_is_not_listed_twice(
     )
     rows = [m for m in result.models if m.hf_repo == _CHAT_REPO]
     assert [m.gguf_filename for m in rows] == ["aurora-8b-Q4_K_M.gguf"]
+
+
+def test_an_installed_row_carries_what_the_hub_says(
+    hub_lists_the_installed_model, manager
+) -> None:
+    rows = {r.hf_repo: r for r in asyncio.run(models_catalog(installed=True)).models}
+    hub = rows[_CHAT_REPO]
+    assert (hub.safety_stripped, hub.architecture, hub.downloads) == (True, "llama", 4321)
+    assert hub.description == "A model card."
+    # The Hub does not know the embedding model, so its manifest stands.
+    assert (rows[_EMBED_REPO].downloads, rows[_EMBED_REPO].safety_stripped) == (0, False)
+
+
+def test_an_installed_row_keeps_its_local_data_while_the_hub_is_down(hub_down, manager) -> None:
+    (row,) = [m for m in get_catalog(
+        hf_client=get_services().hf_client, model_manager=manager, installed=True
+    ).models if m.hf_repo == _CHAT_REPO]
+    (entry,) = [m for m in manager.installed_entries() if m.hf_repo == _CHAT_REPO]
+    assert row == entry
+    assert (row.size_gb > 0, row.description, row.downloads) == (True, "", 0)
+    assert row.gguf_filename == "aurora-8b-Q4_K_M.gguf"
+
+
+def test_a_repo_read_is_cached(hub_lists_the_installed_model, monkeypatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(httpx, "get", lambda url, **_k: calls.append(url) or _answer(url))
+    client = make_hf_client(cfg)
+    first = client.fetch_model(_CHAT_REPO, ModelFormat.GGUF)
+    assert client.fetch_model(_CHAT_REPO, ModelFormat.GGUF) == first
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "count"),
+    [("SmolLM2 135M", 135_000_000), ("Aurora 8B", 8_000_000_000), ("Harbor 0.6b", 600_000_000),
+     ("Lantern Q4_K_M", 0)],
+)
+def test_the_parameter_count_of_a_name(name: str, count: int) -> None:
+    assert parse_param_count(name) == count
+
+
+def test_an_installed_model_named_in_millions_passes_the_small_size_filter(
+    hub_down, manager
+) -> None:
+    install_fake_model("lantern/Pebble-135M-GGUF", "pebble-Q4_K_M.gguf", ModelTask.CHAT)
+    assert "lantern/Pebble-135M-GGUF" in _listed(manager, installed=True, size=CatalogSize.SMALL)
+
+
+def test_a_refused_installed_row_is_not_also_listed_as_hidden(
+    hub_lists_the_installed_model, manager, monkeypatch
+) -> None:
+    refusal = Hidden(HiddenReason.NO_ENGINE, "no engine")
+    monkeypatch.setattr("lilbee.catalog.query.explain", lambda *_args: refusal)
+    result = get_catalog(
+        hf_client=get_services().hf_client, model_manager=manager, task=ModelTask.CHAT, limit=100
+    )
+    hidden = [h.hf_repo for h in result.hidden]
+    assert hidden, "the picks are refused, so the list is not empty"
+    assert _CHAT_REPO not in hidden
+    assert _CHAT_REPO in [m.hf_repo for m in result.models]
 
 
 def test_an_engine_listed_row_stands_for_its_installed_model(
@@ -201,6 +285,51 @@ async def test_the_tabs_list_an_installed_model_once_when_the_hub_lists_it(
         assert _grid_refs(screen, TAB_CHAT).count(_CHAT_REPO) == 1
 
 
+async def test_the_tabs_carry_what_the_hub_says_about_an_installed_model(
+    hub_lists_the_installed_model, manager
+) -> None:
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        assert await wait_until(
+            pilot,
+            lambda: [
+                r.safety_stripped
+                for g in screen._grid_for_tab(TAB_CHAT).query(ModelGrid)
+                for r in g.rows
+                if r.ref == _CHAT_REPO
+            ]
+            == [True],
+        )
+
+
+async def test_a_later_hub_page_does_not_repeat_an_installed_model(hub_down, manager) -> None:
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        await pilot.press("v")
+        assert await wait_until(pilot, lambda: _CHAT_REPO in _list_refs(screen, TAB_CHAT))
+        screen._append_more_hf_to_list(
+            [_hub_row(), make_test_catalog_model(name="Other", hf_repo="lantern/Other-GGUF")]
+        )
+        refs = _list_refs(screen, TAB_CHAT)
+        assert "lantern/Other-GGUF" in refs
+        assert refs.count(_CHAT_REPO) == 1
+
+
+async def test_the_for_you_rail_offers_an_installed_model(
+    hub_down, manager, monkeypatch
+) -> None:
+    monkeypatch.setattr("lilbee.catalog.picks._resolve_picks", lambda **_: ())
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = await _open_chat(pilot)
+        await pilot.press("1")
+        rails = screen.query_one(DiscoverRails)
+        assert await wait_until(
+            pilot,
+            lambda: _CHAT_REPO
+            in [r.ref for r in rails.query_one("#discover-grid-for-you", ModelGrid).rows],
+        )
+
+
 async def test_delete_removes_an_installed_row_while_the_hub_is_down(hub_down, manager) -> None:
     # One quant per repo, so a single delete removes the whole row.
     assert manager.remove(f"{_CHAT_REPO}/aurora-8b-Q8_0.gguf")
@@ -226,8 +355,10 @@ async def test_an_installed_pick_is_listed_once(hub_down, manager) -> None:
 
 
 async def test_search_and_discover_show_installed_models(hub_down, manager) -> None:
+    install_fake_model(_OTHER_CHAT_REPO, "quill-Q4_K_M.gguf", ModelTask.CHAT)
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = await _open_chat(pilot)
+        assert _OTHER_CHAT_REPO in _grid_refs(screen, TAB_CHAT)
         await pilot.press("slash", *"aurora")
         assert await wait_until(pilot, lambda: _grid_refs(screen, TAB_CHAT) == [_CHAT_REPO])
         await pilot.press("escape", "1")

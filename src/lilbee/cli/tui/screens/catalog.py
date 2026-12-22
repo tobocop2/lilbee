@@ -30,6 +30,7 @@ from lilbee.catalog import (
     ModelVariant,
     disk_shortfall,
     get_catalog,
+    with_hub_data,
     get_families,
     listed_models,
 )
@@ -171,6 +172,7 @@ _WORKER_FETCH_REMOTE = "fetch_remote_models"
 _WORKER_FETCH_SEARCH = "fetch_hf_search"
 _WORKER_FETCH_FRONTIER = "fetch_frontier_models"
 _WORKER_FETCH_FAMILIES = "fetch_families"
+_WORKER_FETCH_INSTALLED = "fetch_installed_hub_rows"
 _WORKER_CHECK_PULL = "check_pull"
 
 # Seconds after which the layout worker starts no further GGUF header read.
@@ -741,6 +743,12 @@ class CatalogScreen(Screen[None]):
             log.warning("Could not read the model registry; catalog install marks may be stale")
             return
         self._data_version += 1
+        self._fetch_installed_hub_rows(self._installed_entries)
+
+    @work(thread=True, name=_WORKER_FETCH_INSTALLED, group=_WORKER_FETCH_INSTALLED, exclusive=True)
+    def _fetch_installed_hub_rows(self, entries: list[CatalogModel]) -> list[CatalogModel]:
+        """The installed rows with what HuggingFace says about them."""
+        return with_hub_data(entries, hf_client=get_services().hf_client)
 
     def _active_tab_id(self) -> str:
         """Return the cached active tab id; falls back to TAB_CHAT pre-mount.
@@ -1188,6 +1196,8 @@ class CatalogScreen(Screen[None]):
             self._resume_search_if_term_moved_on()
         elif name == _WORKER_FETCH_REMOTE:
             self._remote_models = result
+        elif name == _WORKER_FETCH_INSTALLED:
+            self._installed_entries = result
         elif name == _WORKER_FETCH_FRONTIER:
             self._frontier_rows = result
             self._populate_library_list()
