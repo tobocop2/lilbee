@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The llama.cpp engine pack is now built from llama.cpp b13614. It loads Inkling 2 models such as Muse-Glimmer, which the older pack refused with `unknown pre-tokenizer inkling2`.
+
 A reasoning model now stops thinking in time to answer. The limit is the room left in the context, and on a streamed turn also 900 seconds, under a ceiling of 64,000 tokens. llama.cpp ends the thinking and answers in the same generation. The setting `max_reasoning_chars` is gone. In its place are `max_reasoning_tokens` (blank by default) and `max_reasoning_seconds` (900 by default). An old `max_reasoning_chars` value in `config.toml` or the environment has no effect. A `thinking.budget_tokens` value on `/v1/messages` is now the limit for that call. With thinking off, lilbee now passes no reasoning on: llama.cpp gets a budget of 0, and a model that reasons anyway elsewhere is stopped and asked again.
 
 The model catalog no longer lists a Hugging Face model twice when a search and a page of results load at the same time.
