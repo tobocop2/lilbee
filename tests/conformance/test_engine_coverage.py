@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -485,6 +486,38 @@ def test_a_recorded_row_needs_a_recording_under_the_engines_folder() -> None:
     ]
     good = _row(status=Coverage.RECORDED, record=f"{RECORDING_DIR}/openvino-gpu.json")
     assert row_faults(good) == []
+
+
+# "no comparison yet", with at most one word before "comparison" and an optional "record in git".
+_MISSING_COMPARISON = re.compile(r"\bno (?:[\w.]+ )?comparison (?:record in git )?yet\b")
+
+
+def _names_the_missing_comparison(reason: str) -> bool:
+    """Whether the reason says that there is no comparison yet."""
+    return _MISSING_COMPARISON.search(reason) is not None
+
+
+def test_every_recorded_row_reason_names_the_missing_comparison() -> None:
+    recorded = [r for r in COVERAGE_ROWS if r.status is Coverage.RECORDED]
+    assert recorded
+    for row in recorded:
+        assert _names_the_missing_comparison(row.reason), row
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "one hardware recording",
+        "no longer needs a comparison",
+        "no more comparison needed",
+        "there is no doubt the comparison passed",
+        "no other fault: the comparison matched",
+        "no new recording and the comparison is in git",
+        "no timing yet, the comparison record is in git",
+    ],
+)
+def test_a_reason_that_does_not_say_the_comparison_is_missing_is_refused(reason: str) -> None:
+    assert not _names_the_missing_comparison(reason)
 
 
 @pytest.fixture
